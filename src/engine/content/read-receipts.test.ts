@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  ReceiptLedger, collusionCeilingBytes,
-  PER_READER_EPOCH_CAP_BYTES, MIN_DISTINCT_READERS,
+  ReceiptLedger, collusionCeilingBytes, MIN_DISTINCT_READERS,
   ReaderReceiptBook,
   type ReadReceipt,
 } from './read-receipts.js';
@@ -131,30 +130,47 @@ describe('settlement cannot pay for the same bytes twice', () => {
 });
 
 describe('collusion is priced, not prevented — stated honestly', () => {
-  it('caps what any single reader can be worth', () => {
+  it('applies NO flat clamp by default', () => {
+    // Removed 2026-09-22. Three attempts to pick the number all failed, and
+    // the last one left 39-50% of honest service unpaid under realistic
+    // provider selection (sim/reader-concentration.ts). An undefended default
+    // would quietly reintroduce exactly that shape.
     const l = new ReceiptLedger();
-    // Three readers, one of them claiming an absurd figure.
+    l.record(receipt({ reader: 'honest1', provider: 'P', bytesTotal: 5 * MB }), ok);
+    l.record(receipt({ reader: 'honest2', provider: 'P', bytesTotal: 5 * MB }), ok);
+    l.record(receipt({ reader: 'heavy', provider: 'P', bytesTotal: 400 * MB }), ok);
+    const e = l.earnings('P');
+    expect(e.payableBytes).toBe(410 * MB);
+    expect(e.payableBytes).toBe(e.attestedBytes);
+  });
+
+  it('still honours a ceiling a caller supplies', () => {
+    // The parameter survives so a derived ceiling — from committed catalogue
+    // size, once the held-set root exists — can be passed in without changing
+    // this code. What was removed is the CONSTANT, not the capability.
+    const l = new ReceiptLedger();
     l.record(receipt({ reader: 'honest1', provider: 'P', bytesTotal: 5 * MB }), ok);
     l.record(receipt({ reader: 'honest2', provider: 'P', bytesTotal: 5 * MB }), ok);
     l.record(receipt({ reader: 'friend', provider: 'P', bytesTotal: 1024 * 1024 * MB }), ok);
-    const e = l.earnings('P');
-    expect(e.attestedBytes).toBeGreaterThan(PER_READER_EPOCH_CAP_BYTES);
-    // The inflated reader is worth at most the cap, not what it claimed.
-    expect(e.payableBytes).toBe(10 * MB + PER_READER_EPOCH_CAP_BYTES);
+    const e = l.earnings('P', { perReaderCap: 100 * MB });
+    expect(e.payableBytes).toBe(10 * MB + 100 * MB);
   });
 
-  it('makes collusion earnings scale with IDENTITIES, which cost nullifiers', () => {
-    // The honest statement of the defence: not impossible, priced. Each fake
-    // reader is a human-gated identity and is worth at most the cap.
-    expect(collusionCeilingBytes({ identities: 1 })).toBe(PER_READER_EPOCH_CAP_BYTES);
-    expect(collusionCeilingBytes({ identities: 10 })).toBe(10 * PER_READER_EPOCH_CAP_BYTES);
-    // Linear, with a per-unit price set by the Sybil gate — which is the only
-    // shape this project has ever been able to defend.
-    const l = new ReceiptLedger();
-    for (let i = 0; i < 10; i++) {
-      l.record(receipt({ reader: `sybil${i}`, provider: 'P', bytesTotal: 1e15 }), ok);
-    }
-    expect(l.earnings('P').payableBytes).toBe(collusionCeilingBytes({ identities: 10 }));
+  it('prices collusion by identities AND by content actually held', () => {
+    // The honest statement of the defence. A read pays once per file per
+    // window, so a colluding pair can claim at most the catalogue per window -
+    // and the catalogue has to be genuinely held, because sampled custody
+    // challenges are drawn from a seed the provider does not choose.
+    const held = 10 * MB;
+    expect(collusionCeilingBytes({ identities: 1, heldBytes: held, windowsPerPeriod: 10 }))
+      .toBe(100 * MB);
+    // Identities still multiply, and that is stated rather than hidden:
+    // cache-gating cannot stop a colluding reader claiming a read it never made.
+    expect(collusionCeilingBytes({ identities: 10, heldBytes: held, windowsPerPeriod: 10 }))
+      .toBe(1000 * MB);
+    // What changed is the SHAPE: the bound now scales with bytes the attacker
+    // must really store and really answer challenges for.
+    expect(collusionCeilingBytes({ identities: 10, heldBytes: 0, windowsPerPeriod: 10 })).toBe(0);
   });
 });
 

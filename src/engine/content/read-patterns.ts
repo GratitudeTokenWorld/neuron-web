@@ -211,8 +211,7 @@ export function taperRatioFor(
 // ── The backstop ─────────────────────────────────────────────────────────────
 
 /**
- * The ceiling lives with the code that enforces it (`read-receipts.ts`);
- * re-exported here so the sim reads as one story. One constant, one home — two
- * copies of a number that must agree is a drift waiting to happen.
+ * There is no flat per-pair ceiling any more — see `read-receipts.ts` →
+ * `NO_FLAT_PER_PAIR_CAP` for what replaced it and why three attempts to pick
+ * the number all failed.
  */
-export { PER_READER_EPOCH_CAP_BYTES as PER_PAIR_PERIOD_CEILING_BYTES } from './read-receipts.js';

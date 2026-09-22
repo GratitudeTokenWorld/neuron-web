@@ -2,9 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { judge, sweep, floorSensitivity, storageYieldOfPair } from './read-patterns.js';
 import {
   patternStats, suspicion, taperRatioFor, MIN_WINDOWS_FOR_PATTERN,
-  PER_PAIR_PERIOD_CEILING_BYTES,
 } from '../content/read-patterns.js';
-import { STORE_SERVE_RATIO, FREE_TIER_BYTES, GB_BYTES } from '../content/storage-settlement.js';
+import { STORE_SERVE_RATIO } from '../content/storage-settlement.js';
+import { readCreditWindowMs } from '../content/read-credit.js';
+import { collusionCeilingBytes } from '../content/read-receipts.js';
 
 /**
  * H-R1: read-pattern shape separates honest readers from wash readers well
@@ -110,33 +111,24 @@ describe('sensitivity: there is no floor that works', () => {
   });
 });
 
-describe('the ceiling: Lucian\'s arithmetic, confirmed and qualified', () => {
-  it('makes one fabricated pair worth a tenth of a free signup', () => {
-    // "what would that do really is get the reader 1/10 of the free storage
-    // provided?" — msg 68. Exactly right: at the fixed store/serve rate a
-    // credited byte buys a tenth of a byte of storage.
-    expect(PER_PAIR_PERIOD_CEILING_BYTES / STORE_SERVE_RATIO).toBe(FREE_TIER_BYTES / 10);
+describe('what bounds credit now that the flat ceiling is gone', () => {
+  it('the careful attacker F3 evades is bounded by the WINDOW, not by a cap', () => {
+    // F3 defeats the shape measure completely, so something else has to bound
+    // it. Self-dealing mints storedBytes per window and burns storedBytes x
+    // ratio per period, so it loses whenever windowsPerPeriod <= ratio — which
+    // readCreditWindowMs guarantees by construction.
+    const PERIOD = 30 * 24 * 60 * 60 * 1000;
+    const windows = PERIOD / readCreditWindowMs(PERIOD, STORE_SERVE_RATIO);
+    expect(windows).toBe(STORE_SERVE_RATIO);
   });
 
-  it('bounds even the attacker the shape measure misses', () => {
-    // F3 evades detection completely, so the ceiling is the only thing standing
-    // between it and unlimited minting. A year of it buys ~1.2 GB of storage.
-    const yearly = storageYieldOfPair({
-      creditedBytesPerPeriod: Infinity,
-      ceilingBytes: PER_PAIR_PERIOD_CEILING_BYTES,
-      periodsPerYear: 12,
-      costRatio: STORE_SERVE_RATIO,
-    });
-    expect(yearly).toBeGreaterThan(FREE_TIER_BYTES);   // NOT dominated — stated plainly
-    expect(yearly).toBeLessThan(2 * GB_BYTES);         // but bounded and small
-  });
-
-  it('is 8x better than what it replaces, and still clips honest breadth', () => {
-    // The qualification. 1 GB fixes most of the damage — but a provider with a
-    // 10,000-file catalogue read once by one reader still loses ~90%, because
-    // a flat number cannot know how much content legitimately exists.
-    const honestCatalogue = 10_000 * MB;
-    expect(PER_PAIR_PERIOD_CEILING_BYTES).toBe(8 * 128 * MB);
-    expect(honestCatalogue / PER_PAIR_PERIOD_CEILING_BYTES).toBeGreaterThan(9);
+  it('and by content the attacker must really hold', () => {
+    // The other half: replica farming carries no burn, so its ceiling is
+    // heldBytes x windows — a quantity sampled custody challenges, unlike
+    // burstiness or trend, which cost an attacker nothing to fake.
+    const GB = 1024 * 1024 * 1024;
+    expect(collusionCeilingBytes({ identities: 3, heldBytes: 10 * GB, windowsPerPeriod: 10 }))
+      .toBe(300 * GB);
+    expect(collusionCeilingBytes({ identities: 3, heldBytes: 0, windowsPerPeriod: 10 })).toBe(0);
   });
 });

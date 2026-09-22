@@ -121,6 +121,42 @@ Lucian's idea that *does* work is already shipped — the per-file,
 per-cache-window taper in `read-credit.ts` — because the reader knows its own
 cache and applies the taper as it reads.
 
+### D6 — the flat per-pair cap is GONE (msg 70)
+
+Three attempts to pick the number — 8 GB, 128 MB, 1 GB — and the third measured
+39–50% of honest service unpaid under realistic provider selection. The lesson
+is not that the number was wrong; it is that a flat ceiling of C silently
+asserts every reader-month spreads over at least `monthlyBytes / C` providers,
+which is a topology claim hiding inside a constant.
+
+Lucian's improved rule replaced it: **one paid read per file per cache window,
+network-wide.** Most of it was already built, and not by bookkeeping — credit is
+gated on *who served the bytes*, so a local cache hit pays nobody
+(`lastServedBy = undefined`) and another reader's cache pays nobody (not a
+registered provider). No global cache index is needed, because whether the file
+is cached in the network is what decides whether the request reaches a provider
+at all.
+
+Two bounds replaced the constant, and both are things an attacker must pay for:
+
+| bound | what it stops | measured |
+|---|---|---|
+| credit window = `period / STORE_SERVE_RATIO` | self-dealing (publish + fake reads) | −590 GB/period for a 100 GB attacker |
+| sampled custody on held bytes | replica farming | ceiling is `identities × heldBytes × windows`, zero at zero held |
+
+**Shortening the window breaks the first one.** It is derived, not chosen: at a
+1-day window self-dealing mints 3× what it burns.
+
+Also shipped: `retrieve` is now a **two-stage fetch** — cache mesh first under a
+1.5 s deadline, registered providers only on miss. The old single
+`Promise.any` let a provider win a race the mesh would have satisfied, billing
+custody for work the mesh had done.
+
+And two defects found on the way, both pattern repeats: `readsPerCid` was a
+**lifetime counter** (a CID paid zero forever after ~11 reads — the same bug
+`custody.ts` fixed when demand became a sliding window) and had **no remover**
+(the sustained-load harness would have caught it; this map was never a subject).
+
 ### D4 — `MIN_DISTINCT_READERS = 3` is mine, not a decision ⚠
 
 Never asked for. Defensible (three readers are an observation, one is a

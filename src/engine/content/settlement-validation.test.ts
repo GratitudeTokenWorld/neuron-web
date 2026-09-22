@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { ProviderLedger, GB_BYTES, MAX_HEARTBEATS_PER_EPOCH, HEARTBEAT_INTERVAL_MS, REWARD_EPOCH_MS } from './provider-ledger.js';
-import { receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, MIN_DISTINCT_READERS, PER_READER_EPOCH_CAP_BYTES, type ReadReceipt } from './read-receipts.js';
+import { receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, MIN_DISTINCT_READERS, type ReadReceipt } from './read-receipts.js';
+
+/** The flat cap removed 2026-09-22; kept here only to size the fixture. */
+const BIG = 1024 * 1024 * 1024;
 import { generateKeyPair, sign } from '../core/keys.js';
 import { createBlock, type Block } from '../core/block.js';
 import { AccountAccumulator } from '../core/accumulator.js';
@@ -118,11 +121,14 @@ describe('what the receipts must survive', () => {
   });
 
   it('caps what any single reader can be worth', () => {
-    const whale = signedReceipt(generateKeyPair(), PER_READER_EPOCH_CAP_BYTES * 100);
+    const whale = signedReceipt(generateKeyPair(), BIG * 100);
     const rest = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, 1_000_000));
     const pl = ledgerWithProvider();
     const credit = pl.settlementCredit(settleBlock([whale, ...rest], 1n));
-    expect(credit.payableBytes).toBe(PER_READER_EPOCH_CAP_BYTES + 2_000_000);
+    // No flat clamp any more: the whale's own attested figure is credited,
+    // and what bounds it is the credit window plus sampled custody, not a
+    // constant (read-receipts.ts -> NO_FLAT_PER_PAIR_CAP).
+    expect(credit.payableBytes).toBe(BIG * 100 + 2_000_000);
   });
 
   it('needs the distinct-reader floor', () => {

@@ -681,6 +681,11 @@ export class StorageManager extends EventEmitter {
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   async start(): Promise<void> {
+    // Tell the store which peers are registered providers, so `retrieve` can
+    // try the cache mesh before billing custody (SmokeStore → two-stage fetch).
+    // The store has no ledger and must not grow one, so the classifier is
+    // injected rather than looked up there.
+    this.store.setProviderClassifier((addr) => !!this.providerBySmokeAddr(addr));
     if (this.started) return;
     this.started = true;
     this.startedAt = Date.now();

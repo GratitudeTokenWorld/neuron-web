@@ -3,7 +3,13 @@ import {
   concentration, providersNeededForNoClipping, derivedCeiling,
   HEAVY_READER_MONTHLY_BYTES,
 } from './reader-concentration.js';
-import { PER_READER_EPOCH_CAP_BYTES } from '../content/read-receipts.js';
+
+/**
+ * The flat per-pair ceiling, as it stood before removal. Kept as a LITERAL so
+ * this file goes on measuring the thing that justified removing it — importing
+ * the live constant would make the evidence move with the code it indicts.
+ */
+const FORMER_FLAT_CAP = 1024 * 1024 * 1024;
 import { maxCreditPerFile, DEFAULT_TAPER } from '../content/read-credit.js';
 
 /**
@@ -20,13 +26,13 @@ import { maxCreditPerFile, DEFAULT_TAPER } from '../content/read-credit.js';
 const GB = 1024 * 1024 * 1024;
 const MB = 1024 * 1024;
 
-describe('H-C2: is the per-pair ceiling invisible to a heavy reader?', () => {
+describe('H-C2: why the flat per-pair ceiling was removed', () => {
   it('first, the scope: the ceiling is per PAIR, so nothing limits a reader overall', () => {
     // Lucian's objection, answered directly. 300 GB a month spread over 500
     // providers is 600 MB per pair — every byte credited, nothing clipped.
     const r = concentration({
       monthlyBytes: HEAVY_READER_MONTHLY_BYTES,
-      providers: 500, skew: 0, ceilingBytes: PER_READER_EPOCH_CAP_BYTES,
+      providers: 500, skew: 0, ceilingBytes: FORMER_FLAT_CAP,
     });
     expect(r.readBytes / GB).toBe(300);
     expect(r.clippedProviders).toBe(0);
@@ -39,7 +45,7 @@ describe('H-C2: is the per-pair ceiling invisible to a heavy reader?', () => {
     // top provider takes a large share of the month and is clipped hard.
     const r = concentration({
       monthlyBytes: HEAVY_READER_MONTHLY_BYTES,
-      providers: 500, skew: 1, ceilingBytes: PER_READER_EPOCH_CAP_BYTES,
+      providers: 500, skew: 1, ceilingBytes: FORMER_FLAT_CAP,
     });
     expect(r.biggestPairBytes).toBeGreaterThan(40 * GB);   // legitimately served
     expect(r.clippedProviders).toBeGreaterThan(5);
@@ -52,10 +58,10 @@ describe('H-C2: is the per-pair ceiling invisible to a heavy reader?', () => {
     // the one paid least relative to its work.
     const r = concentration({
       monthlyBytes: HEAVY_READER_MONTHLY_BYTES,
-      providers: 500, skew: 1, ceilingBytes: PER_READER_EPOCH_CAP_BYTES,
+      providers: 500, skew: 1, ceilingBytes: FORMER_FLAT_CAP,
     });
     const topShare = r.biggestPairBytes / r.readBytes;
-    const topPaid = PER_READER_EPOCH_CAP_BYTES / r.biggestPairBytes;
+    const topPaid = FORMER_FLAT_CAP / r.biggestPairBytes;
     expect(topShare).toBeGreaterThan(0.1);                 // served >10% of the month
     expect(topPaid).toBeLessThan(0.03);                    // paid <3% of what it served
   });
@@ -64,7 +70,7 @@ describe('H-C2: is the per-pair ceiling invisible to a heavy reader?', () => {
     // A flat ceiling of C silently asserts that every reader's month is spread
     // over at least monthlyBytes / C providers. Written down, that assumption
     // is obviously not something a constant should be making.
-    expect(providersNeededForNoClipping(HEAVY_READER_MONTHLY_BYTES, PER_READER_EPOCH_CAP_BYTES))
+    expect(providersNeededForNoClipping(HEAVY_READER_MONTHLY_BYTES, FORMER_FLAT_CAP))
       .toBe(300);
   });
 });
@@ -87,7 +93,7 @@ describe('what a derived ceiling would do instead', () => {
     const perFile = maxCreditPerFile(DEFAULT_TAPER);
     const tiny = derivedCeiling({ filesHeld: 10, avgFileBytes: 4 * MB, maxCreditPerFile: perFile });
     expect(tiny / MB).toBe(80);
-    expect(tiny).toBeLessThan(PER_READER_EPOCH_CAP_BYTES);
+    expect(tiny).toBeLessThan(FORMER_FLAT_CAP);
   });
 
   it('scales with content held, which is the property a flat number lacks', () => {

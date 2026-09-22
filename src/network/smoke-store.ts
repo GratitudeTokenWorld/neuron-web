@@ -59,6 +59,22 @@ export interface StreamChunk {
 const MAX_PEER_FALLBACKS = 256;
 
 /**
+ * How long the cache mesh gets before the read falls back to custody.
+ *
+ * ASSUMED, and deliberately short. A cached copy on a nearby peer answers in
+ * well under a second, so a mesh that has not replied by now probably does not
+ * hold the block — and Lucian's constraint governs the trade: *people lose
+ * patience waiting 3 seconds for an image*, so preferring the mesh must never
+ * cost more than a fraction of that. This bounds the added latency of a mesh
+ * MISS at this value; a mesh HIT is faster than the old behaviour, because the
+ * fan-out is smaller.
+ *
+ * Replace with a measurement when there is real WebRTC latency data: the right
+ * value is a high percentile of successful mesh fetches, not a round number.
+ */
+const MESH_FIRST_DEADLINE_MS = 1_500;
+
+/**
  * Peers raced in parallel for one block.
  *
  * The amplification bound. A block lives on its assigned holders or on a reader
@@ -278,6 +294,22 @@ export class SmokeStore {
   onReadReceipt?: (envelope: unknown) => void;
 
   private peerFallbacks = new Set<string>();
+
+  /**
+   * Is this smoke address a REGISTERED PROVIDER, as opposed to another reader
+   * serving from its cache?
+   *
+   * Injected by `StorageManager`, which holds the provider registry; the store
+   * itself has no ledger and must not grow one. Undefined means "we cannot
+   * tell", and the fetch then behaves exactly as it did before — unknown must
+   * never become a reason to refuse a read (Principle 1).
+   */
+  private isProviderAddr?: (addr: string) => boolean;
+
+  /** Let the storage manager classify peers for the two-stage fetch. */
+  setProviderClassifier(fn: (addr: string) => boolean): void {
+    this.isProviderAddr = fn;
+  }
 
   /** OPFS directory handle for large blocks — null if OPFS unavailable */
   private opfsBlocks: FileSystemDirectoryHandle | null = null;
@@ -604,15 +636,31 @@ export class SmokeStore {
     const prioritySet = new Set(priorityPeers ?? []);
     // Bounded fan-out. `Promise.any` over EVERY known peer turned one read into
     // N parallel WebRTC fetches — amplification that grew as the node stayed
-    // up. Known holders first, then the most recently useful fallbacks, capped:
-    // a block is either on one of these or the repair path is the right answer,
-    // and asking a hundred peers was never going to find it either.
-    const peers = [
+    // up. Capped: a block is either on one of these or the repair path is the
+    // right answer, and asking a hundred peers was never going to find it.
+    const candidates = [
       ...Array.from(prioritySet),
       ...Array.from(this.peerFallbacks).reverse().filter(p => !prioritySet.has(p)),
     ].slice(0, MAX_PARALLEL_FETCH);
-    console.log(`[SmokeStore] retrieve: ${shortCid}… not local — trying ${peers.length} peer(s)`);
-    if (peers.length === 0) throw new Error(`Block not found locally and no peer fallbacks: ${shortCid}`);
+    console.log(`[SmokeStore] retrieve: ${shortCid}… not local — trying ${candidates.length} peer(s)`);
+    if (candidates.length === 0) throw new Error(`Block not found locally and no peer fallbacks: ${shortCid}`);
+
+    // TWO STAGES: the cache mesh first, registered providers only on failure.
+    //
+    // Lucian's rule (2026-09-22) is that a read pays only when the network's
+    // cache could not have served it. Credit already enforces that by paying
+    // nobody unless a registered provider served the bytes — but a single
+    // `Promise.any` over everyone let a provider WIN a race the mesh would
+    // have satisfied, so custody was billed for work the mesh had done. Racing
+    // the mesh first makes the accounting rule true instead of nearly true.
+    //
+    // It is also the cheaper order at scale: popular content lives in many
+    // caches, so this moves the common read off the custody fleet entirely and
+    // onto capacity that popularity itself created (ARCHITECTURE.md → Fan-IN).
+    const mesh = this.isProviderAddr
+      ? candidates.filter(p => !this.isProviderAddr!(p))
+      : [];
+    const custody = candidates.filter(p => !mesh.includes(p));
 
     const timeout = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error(`retrieve timeout after ${timeoutMs}ms`)), timeoutMs));
@@ -645,7 +693,27 @@ export class SmokeStore {
       return data;
     };
 
-    const data = await Promise.race([Promise.any(peers.map(fetchFromPeer)), timeout]);
+    const tryStage = async (stage: readonly string[], budgetMs: number): Promise<Uint8Array> => {
+      if (stage.length === 0) throw new Error('no peers in stage');
+      const deadline = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('stage deadline')), budgetMs));
+      return Promise.race([Promise.any(stage.map(fetchFromPeer)), deadline]);
+    };
+
+    let data: Uint8Array;
+    if (mesh.length > 0) {
+      try {
+        data = await Promise.race([tryStage(mesh, MESH_FIRST_DEADLINE_MS), timeout]);
+      } catch {
+        // The mesh did not have it, or was too slow to be worth waiting for.
+        // Say so: a silent fall-through is indistinguishable from the mesh
+        // never being tried (SCREENING.md → 2).
+        console.log(`[SmokeStore] retrieve: ${shortCid}… mesh miss — falling back to ${custody.length} provider(s)`);
+        data = await Promise.race([tryStage(custody, timeoutMs), timeout]);
+      }
+    } else {
+      data = await Promise.race([tryStage(custody, timeoutMs), timeout]);
+    }
     this.lastServedBy = servedBy;
     return data;
   }
