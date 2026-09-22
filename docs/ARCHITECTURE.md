@@ -1310,6 +1310,39 @@ untenable at 10B.
 credential-quorum verification. **Replace:** per-relay face DB + hash-only ledger
 count → global commitment registry + pluggable attestation quorum.
 
+### OPEN security finding: the 2-of-n custody split is one domain deep (2026-09-22)
+
+**Counting relays is the wrong question.** `src/core/shamir.ts` splits the v3
+recovery share — the third key factor — across the attesters at k=2, and its
+header says no single relay holds the factor. True of a *relay*, false of a
+*custodian*: `shamirCombine` needs any two shares, so whoever reaches two shares
+has the secret.
+
+**Measured:** the two cloudify boxes answer each other in ~1.1 ms — one
+datacentre, one operator account, one jurisdiction. Both attesters and both
+Shamir shares therefore sit in **one failure domain**, so the split is
+arithmetically correct and buys nothing against the exact adversary it exists
+for (a rogue, compromised or subpoenaed custodian). The same is true of
+`REQUIRED_ATTESTERS = 2`: 2-of-2 inside one domain is 1-of-1 wearing a hat.
+
+**The rule, now pinned by a test** (`custodyIsSplit` / `domainsToCompromise`):
+*no single failure domain may hold k or more shares.* A domain is what a single
+loss or seizure takes with it — the operator, the datacentre, the jurisdiction —
+not the hostname. Two VPS from one provider are one domain on different IPs,
+the same reasoning `engine/content/failure-domain.ts` applies to replicas.
+
+**What does NOT fix it:** adding a third attester somewhere new while both
+cloudify boxes keep a share. The original domain still reaches k, so
+`domainsToCompromise` stays at 1. Several browser windows on one laptop are
+likewise several nodes and one custodian.
+
+**What does:** one share per domain. The minimum useful set is two custodians on
+genuinely separate infrastructure; three lets one be offline and still recover
+(k=2 of three distinct domains) while still demanding two independent
+compromises. A custodian must also be **reachable inbound** on 9090–9092 —
+an attester nobody can dial attests only for clients on its own machine (the
+laptop returned `000` from relay-1 on both ports).
+
 ### Implementation status & the single-attester SPOF (current build)
 
 **What "nullifier" means here.** A nullifier is a per-human tag — the same human

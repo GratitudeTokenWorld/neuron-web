@@ -90,3 +90,64 @@ export function shamirCombine(a: ShamirShare, b: ShamirShare): Uint8Array {
   }
   return out;
 }
+
+// ── Whether a split actually buys anything ───────────────────────────────────
+
+/** k, fixed. Any two shares of one split reconstruct the secret. */
+export const SHAMIR_K = 2;
+
+/**
+ * Does distributing one share per attester actually deny the secret to a
+ * single adversary?
+ *
+ * **Counting relays is the wrong question, and it took a measurement to see
+ * it.** The module header above says the split means "no single relay — rogue,
+ * compromised, or subpoenaed — holds the third key factor". That is true of a
+ * *relay* and false of a *custodian*: `shamirCombine` needs any two shares, so
+ * whoever can reach two shares holds the secret, and two relays in one rack
+ * behind one hypervisor, one operator account and one court order are one
+ * reachable thing.
+ *
+ * Measured 2026-09-22: the two cloudify boxes answer each other in ~1.1 ms,
+ * which is one datacentre. So today's production topology is two shares in one
+ * failure domain with k=2 — the split is arithmetically correct and buys
+ * nothing against the exact adversary it was built for.
+ *
+ * The rule is therefore about domains, not counts: **no single failure domain
+ * may hold k or more shares.** Note what this implies and what it does not —
+ * adding a third attester in a new location does NOT fix a 2-in-one-domain
+ * set, because the original domain still reaches k. The fix is to stop the
+ * co-located pair holding two shares.
+ *
+ * `domains` maps each attester base to its failure domain: not its hostname,
+ * but the thing whose loss or seizure takes it — the operator, the datacentre,
+ * the jurisdiction. Two VPS from one provider are one domain even on different
+ * IPs, which is the same reasoning `engine/content/failure-domain.ts` applies
+ * to replicas, for the same reason.
+ */
+export function custodyIsSplit(domains: readonly string[], k = SHAMIR_K): boolean {
+  if (domains.length < k) return false;
+  const perDomain = new Map<string, number>();
+  for (const d of domains) perDomain.set(d, (perDomain.get(d) ?? 0) + 1);
+  for (const n of perDomain.values()) if (n >= k) return false;
+  return true;
+}
+
+/**
+ * How many domains must be compromised to reconstruct — the number to report,
+ * because `custodyIsSplit` returning false does not say how badly.
+ *
+ * Greedy largest-first, which is what an attacker does: take the domain holding
+ * the most shares, then the next.
+ */
+export function domainsToCompromise(domains: readonly string[], k = SHAMIR_K): number {
+  const counts = new Map<string, number>();
+  for (const d of domains) counts.set(d, (counts.get(d) ?? 0) + 1);
+  const sorted = [...counts.values()].sort((a, b) => b - a);
+  let have = 0, used = 0;
+  for (const n of sorted) {
+    if (have >= k) break;
+    have += n; used++;
+  }
+  return have >= k ? used : Infinity;
+}

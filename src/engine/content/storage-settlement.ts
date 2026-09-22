@@ -76,9 +76,14 @@ export interface SettlementClaim extends StorageRoots {
 }
 
 export interface SettlementOutcome {
-  /** UNITS minted for service. */
+  /**
+   * Milli-UNIT minted for service. An INTEGER, like every on-chain amount:
+   * this is a consensus quantity that every node recomputes from the same
+   * receipts, and a float would let two correct nodes disagree in the last
+   * bit and reject each other's block mid-chain.
+   */
   minted: number;
-  /** UNITS burned for storage. */
+  /** Milli-UNIT burned for storage. Integer, same reason. */
   burned: number;
   net: number;
 }
@@ -153,6 +158,68 @@ export function validateSettlement(args: {
   return null;
 }
 
+// ── Denomination ────────────────────────────────────────────────────────
+
+/**
+ * Bytes in a gigabyte. Restated here rather than imported: `src/core` is the
+ * legacy app layer and the engine stays dependency-light.
+ */
+export const GB_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * Milli-UNIT minted per GB **served**.
+ *
+ * Not a new choice. The denomination was fixed long ago — `UNIT_DECIMALS = 3`,
+ * so every on-chain amount is an integer number of milli-UNIT — and
+ * `BASE_STORAGE_RATE_MILLI` already set the rate at 1 UNIT per GB. What changed
+ * is only what the GB is measured on: the old rule paid 1 UNIT per GB
+ * **stored** per day, which was the self-metered defect (a provider was paid
+ * for a number it reported about itself). The rate carries over to GB
+ * **served**, which is reader-attested and cannot be self-asserted.
+ *
+ * `mintRate` is pure denomination — doubling it doubles every balance and
+ * changes nothing real (`sim/token-economy.ts`). The only economically
+ * meaningful parameter is the ratio below.
+ */
+export const MINT_MILLI_PER_GB_SERVED = 1_000;
+
+/**
+ * Storing one byte beyond the free tier costs what serving ten earns.
+ *
+ * Mirrors `sim/token-economy.ts` → `COST_RATIO`, and equals
+ * `REDUNDANCY_TARGET`: the economics and the physics agree by construction,
+ * because a stored byte really does occupy ten bytes of fleet.
+ */
+export const STORE_SERVE_RATIO = 10;
+
+/**
+ * Storage every human gets for life without earning it (Lucian, 2026-09-22).
+ *
+ * **1 GB, not 10.** The number is decided by what the fleet has to hold, which
+ * is the free tier times redundancy times humanity:
+ *
+ * | free tier | at 10B humans | physical at 10x | share of ~8 ZB world storage |
+ * |---|---|---|---|
+ * |  1 GB |  9.3 EB | 0.09 ZB |  ~1.1% |
+ * |  5 GB | 46.6 EB | 0.45 ZB |  ~5.7% |
+ * | 10 GB | 93.1 EB | 0.91 ZB | ~11.4% |
+ *
+ * Ten GB asks the network to be a ninth of all storage ever manufactured
+ * before anybody stores anything they chose to store. One GB asks for about a
+ * hundredth, which a network whose whole premise is spare capacity can plainly
+ * carry. It can be raised later — raising a floor is safe, lowering one
+ * retroactively bills people for data they were told was free.
+ *
+ * It is also the number that keeps wash-reading pointless rather than merely
+ * bounded: the 128 MB per-pair cap in `read-receipts.ts` yields ~156 MB of
+ * storage a year to a fake human, so an attested signup hands out more than
+ * six years of the attack for nothing (`sim/token-economy.ts` →
+ * `capForWashYieldBelowFreeTier`). **The cap and the tier are coupled** —
+ * raising the cap or cutting the tier breaks the argument, so change neither
+ * without re-running that test.
+ */
+export const FREE_TIER_BYTES = 1 * GB_BYTES;
+
 /**
  * Mint and burn for one settlement, under the fixed store/serve exchange rate.
  *
@@ -162,14 +229,22 @@ export function validateSettlement(args: {
  */
 export function settlementOutcome(args: {
   claim: SettlementClaim;
-  mintPerByteServed: number;
-  costRatio: number;
-  /** Bytes the account stores for free, not charged. */
-  freeBytes: number;
+  /** Milli-UNIT minted per GB served. Defaults to the network rate. */
+  mintMilliPerGB?: number;
+  costRatio?: number;
+  /** Bytes the account stores for free, not charged. Defaults to the free tier. */
+  freeBytes?: number;
 }): SettlementOutcome {
-  const minted = args.claim.creditedBytes * args.mintPerByteServed;
-  const chargeable = Math.max(0, args.claim.storedBytes - args.freeBytes);
-  const burned = chargeable * args.mintPerByteServed * args.costRatio;
+  const rate = args.mintMilliPerGB ?? MINT_MILLI_PER_GB_SERVED;
+  const ratio = args.costRatio ?? STORE_SERVE_RATIO;
+  const free = args.freeBytes ?? FREE_TIER_BYTES;
+
+  // Mint rounds DOWN, burn rounds UP. See the note above: dust must never
+  // resolve in the claimant's favour, because at 10B accounts a quantum of
+  // free money per account per period is 10M UNITS a period out of nothing.
+  const minted = Math.floor((args.claim.creditedBytes * rate) / GB_BYTES);
+  const chargeable = Math.max(0, args.claim.storedBytes - free);
+  const burned = Math.ceil((chargeable * rate * ratio) / GB_BYTES);
   return { minted, burned, net: minted - burned };
 }
 

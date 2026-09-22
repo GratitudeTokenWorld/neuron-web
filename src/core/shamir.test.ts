@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { shamirSplit, shamirCombine } from './shamir.js';
+import { shamirSplit, shamirCombine, custodyIsSplit, domainsToCompromise } from './shamir.js';
 
 const rand = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
@@ -58,5 +58,56 @@ describe('shamir 2-of-n over GF(256)', () => {
     expect(() => shamirSplit(secret, 256)).toThrow();
     const [a] = shamirSplit(secret, 2);
     expect(() => shamirCombine(a, a)).toThrow();
+  });
+});
+
+/**
+ * Hypothesis H-K1: the 2-of-n split denies the recovery share to any single
+ * adversary.
+ *
+ * Disproved by a topology where one failure domain reaches k shares — which is
+ * exactly what the production topology is today.
+ */
+describe('H-K1: a split is only as good as its failure domains', () => {
+  it('reports the CURRENT production topology as not split', () => {
+    // The finding, as a test rather than a claim: two cloudify boxes measured
+    // ~1.1 ms apart are one datacentre, so both shares are one seizure away.
+    expect(custodyIsSplit(['cloudify', 'cloudify'])).toBe(false);
+    expect(domainsToCompromise(['cloudify', 'cloudify'])).toBe(1);
+  });
+
+  it('is NOT fixed by adding a third attester elsewhere', () => {
+    // The non-obvious part, and the reason this is a function and not a
+    // sentence. A third custodian adds fault tolerance and no secrecy: the
+    // original domain still reaches k on its own.
+    expect(custodyIsSplit(['cloudify', 'cloudify', 'work'])).toBe(false);
+    expect(domainsToCompromise(['cloudify', 'cloudify', 'work'])).toBe(1);
+  });
+
+  it('IS fixed by one share per domain', () => {
+    expect(custodyIsSplit(['cloudify', 'work'])).toBe(true);
+    expect(domainsToCompromise(['cloudify', 'work'])).toBe(2);
+  });
+
+  it('wants three domains, so one custodian may be down', () => {
+    // k=2 of three distinct domains: still recoverable with one offline, and
+    // still needs two independent compromises.
+    const three = ['cloudify', 'work', 'home'];
+    expect(custodyIsSplit(three)).toBe(true);
+    expect(domainsToCompromise(three)).toBe(2);
+  });
+
+  it('counts browser windows on one laptop as ONE domain', () => {
+    // Several windows on one machine are several NODES and one custodian.
+    // The same distinction failure-domain.ts makes for replicas: what matters
+    // is what a single loss takes with it.
+    expect(custodyIsSplit(['laptop', 'laptop', 'laptop'])).toBe(false);
+    expect(domainsToCompromise(['laptop', 'laptop', 'laptop'])).toBe(1);
+  });
+
+  it('refuses a set too small to split at all', () => {
+    // One custodian is the legacy full-secret fallback, not a split.
+    expect(custodyIsSplit(['cloudify'])).toBe(false);
+    expect(custodyIsSplit([])).toBe(false);
   });
 });
