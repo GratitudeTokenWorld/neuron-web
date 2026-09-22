@@ -4,6 +4,18 @@ import { receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, MIN_DISTINCT_READERS, type
 
 /** The flat cap removed 2026-09-22; kept here only to size the fixture. */
 const BIG = 1024 * 1024 * 1024;
+const GB = 1024 * 1024 * 1024;
+
+/**
+ * Milli-UNIT minted for a number of served bytes, at the network rate.
+ *
+ * Spelled out because these fixtures used to claim `bytesTotal` AS the amount,
+ * which silently asserted that one byte served is worth one milli-UNIT — a
+ * factor of ~1,073,741 over the decided 1 UNIT per GB. Both sides of the
+ * comparison used the same wrong unit, so every test passed
+ * (docs/DECISIONS.md → D7).
+ */
+const milli = (bytes: number) => Math.floor((bytes * 1_000) / GB);
 import { generateKeyPair, sign } from '../core/keys.js';
 import { createBlock, type Block } from '../core/block.js';
 import { AccountAccumulator } from '../core/accumulator.js';
@@ -62,8 +74,8 @@ function settleBlock(receipts: ReturnType<typeof signedReceipt>[], amount: bigin
 describe('H-P10: two nodes with different history agree exactly', () => {
   it('lets a peer that has never seen a receipt validate the block', () => {
     const readers = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
-    const receipts = readers.map(r => signedReceipt(r, 1_000_000));
-    const blk = settleBlock(receipts, 3_000_000n);
+    const receipts = readers.map(r => signedReceipt(r, GB));
+    const blk = settleBlock(receipts, BigInt(milli(3 * GB)));
 
     // The issuer, which holds every receipt locally.
     const issuer = ledgerWithProvider();
@@ -77,7 +89,7 @@ describe('H-P10: two nodes with different history agree exactly', () => {
 
   it('REJECTS an inflated figure — on every node, from the block alone', () => {
     const readers = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
-    const receipts = readers.map(r => signedReceipt(r, 1_000_000));
+    const receipts = readers.map(r => signedReceipt(r, GB));
     // The provider signs this block and is paid by it, and still cannot choose
     // the number.
     const inflated = settleBlock(receipts, 99_000_000n);
@@ -89,19 +101,19 @@ describe('H-P10: two nodes with different history agree exactly', () => {
 
 describe('what the receipts must survive', () => {
   it('ignores a receipt whose signature does not verify', () => {
-    const good = [generateKeyPair(), generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, 1_000_000));
+    const good = [generateKeyPair(), generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, GB));
     const forged = signedReceipt(generateKeyPair(), 50_000_000);
     forged.signature = 'ff'.repeat(64);
-    const blk = settleBlock([...good, forged], 3_000_000n);
+    const blk = settleBlock([...good, forged], BigInt(milli(3 * GB)));
     const pl = ledgerWithProvider();
     // The forged one contributes nothing, so the honest total still stands.
-    expect(pl.settlementCredit(blk).payableBytes).toBe(3_000_000);
+    expect(pl.settlementCredit(blk).payableBytes).toBe(3 * GB);
     expect(pl.validate(blk, DAY + REWARD_EPOCH_MS)).toBeNull();
   });
 
   it('refuses a provider vouching for itself', () => {
     const selfReceipt = signedReceipt(PROVIDER, 50_000_000);
-    const others = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, 1_000_000));
+    const others = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, GB));
     const blk = settleBlock([selfReceipt, ...others], 2_000_000n);
     const pl = ledgerWithProvider();
     // Only the two real readers count — below the floor, so nothing is payable.
@@ -112,27 +124,28 @@ describe('what the receipts must survive', () => {
   it('counts a duplicated reader once', () => {
     const r1 = generateKeyPair();
     const dup = [signedReceipt(r1, 1_000_000, 1), signedReceipt(r1, 9_000_000, 2)];
-    const rest = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, 1_000_000));
-    const blk = settleBlock([...dup, ...rest], 3_000_000n);
+    const rest = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, GB));
+    const blk = settleBlock([...dup, ...rest], BigInt(milli(3 * GB)));
     const pl = ledgerWithProvider();
     // The first receipt for the pair wins; the second cannot stack on it.
     expect(pl.settlementCredit(blk).distinctReaders).toBe(3);
-    expect(pl.settlementCredit(blk).payableBytes).toBe(3_000_000);
+    // The dup pair contributes its FIRST receipt only, not the inflated second.
+    expect(pl.settlementCredit(blk).payableBytes).toBe(2 * GB + 1_000_000);
   });
 
   it('caps what any single reader can be worth', () => {
     const whale = signedReceipt(generateKeyPair(), BIG * 100);
-    const rest = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, 1_000_000));
+    const rest = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, GB));
     const pl = ledgerWithProvider();
     const credit = pl.settlementCredit(settleBlock([whale, ...rest], 1n));
     // No flat clamp any more: the whale's own attested figure is credited,
     // and what bounds it is the credit window plus sampled custody, not a
     // constant (read-receipts.ts -> NO_FLAT_PER_PAIR_CAP).
-    expect(credit.payableBytes).toBe(BIG * 100 + 2_000_000);
+    expect(credit.payableBytes).toBe(BIG * 100 + 2 * GB);
   });
 
   it('needs the distinct-reader floor', () => {
-    const two = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, 1_000_000));
+    const two = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, GB));
     expect(MIN_DISTINCT_READERS).toBe(3);
     const pl = ledgerWithProvider();
     expect(pl.validate(settleBlock(two, 2_000_000n), DAY + REWARD_EPOCH_MS)).toMatch(/distinct reader/);
@@ -142,14 +155,14 @@ describe('what the receipts must survive', () => {
 describe('the same bytes cannot settle twice', () => {
   it('moves the baselines, so a repeat settles nothing', () => {
     const readers = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
-    const receipts = readers.map(r => signedReceipt(r, 1_000_000));
+    const receipts = readers.map(r => signedReceipt(r, GB));
     const pl = ledgerWithProvider();
-    const first = settleBlock(receipts, 3_000_000n, 0);
+    const first = settleBlock(receipts, BigInt(milli(3 * GB)), 0);
     expect(pl.validate(first, DAY + REWARD_EPOCH_MS)).toBeNull();
     pl.apply(first, DAY + REWARD_EPOCH_MS);
 
     // Same receipts, next period: the deltas are now zero.
-    const repeat = settleBlock(receipts, 3_000_000n, 1);
+    const repeat = settleBlock(receipts, BigInt(milli(3 * GB)), 1);
     expect(pl.settlementCredit(repeat).payableBytes).toBe(0);
     expect(pl.validate(repeat, DAY + REWARD_EPOCH_MS)).toMatch(/distinct reader|exceeds/);
   });
@@ -157,19 +170,19 @@ describe('the same bytes cannot settle twice', () => {
   it('pays only the DELTA when readers come back with more', () => {
     const readers = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const pl = ledgerWithProvider();
-    const first = settleBlock(readers.map(r => signedReceipt(r, 1_000_000)), 3_000_000n, 0);
+    const first = settleBlock(readers.map(r => signedReceipt(r, GB)), BigInt(milli(3 * GB)), 0);
     pl.apply(first, DAY + REWARD_EPOCH_MS);
 
-    const grown = settleBlock(readers.map(r => signedReceipt(r, 2_500_000, 2)), 1n, 1);
-    expect(pl.settlementCredit(grown).payableBytes).toBe(3 * 1_500_000);
+    const grown = settleBlock(readers.map(r => signedReceipt(r, 2.5 * GB, 2)), 1n, 1);
+    expect(pl.settlementCredit(grown).payableBytes).toBe(3 * 1.5 * GB);
   });
 
   it('refuses a replayed period', () => {
     const readers = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const pl = ledgerWithProvider();
-    const first = settleBlock(readers.map(r => signedReceipt(r, 1_000_000)), 3_000_000n, 5);
+    const first = settleBlock(readers.map(r => signedReceipt(r, GB)), BigInt(milli(3 * GB)), 5);
     pl.apply(first, DAY + REWARD_EPOCH_MS);
-    const replay = settleBlock(readers.map(r => signedReceipt(r, 9_000_000, 2)), 1n, 5);
+    const replay = settleBlock(readers.map(r => signedReceipt(r, 9 * GB, 2)), 1n, 5);
     expect(pl.validate(replay, DAY + REWARD_EPOCH_MS)).toMatch(/is not after/);
   });
 });
@@ -177,14 +190,14 @@ describe('the same bytes cannot settle twice', () => {
 describe('block size is bounded', () => {
   it('refuses more receipts than the cap', () => {
     const many = Array.from({ length: MAX_RECEIPTS_PER_SETTLEMENT + 1 },
-      () => signedReceipt(generateKeyPair(), 1_000));
+      () => signedReceipt(generateKeyPair(), 8 * 1024 * 1024));
     const pl = ledgerWithProvider();
     expect(pl.validate(settleBlock(many, 1n), DAY + REWARD_EPOCH_MS)).toMatch(/exceeds 256/);
   });
 
   it('accepts exactly the cap, so the bound is not off by one', () => {
     const exact = Array.from({ length: MAX_RECEIPTS_PER_SETTLEMENT },
-      () => signedReceipt(generateKeyPair(), 1_000));
+      () => signedReceipt(generateKeyPair(), 8 * 1024 * 1024));
     const pl = ledgerWithProvider();
     expect(pl.validate(settleBlock(exact, 1n), DAY + REWARD_EPOCH_MS)).toBeNull();
   });

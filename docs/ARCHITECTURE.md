@@ -173,6 +173,61 @@ What replaced it is priced rather than proven, and that is stated where it
 lives: collusion is bounded by a per-reader cap, a distinct-reader floor and
 the identity gate, not made impossible (CUSTODY-PROOFS.md → 2b–2d).
 
+## The storage economy, as decided and as built (2026-09-23)
+
+Lucian's rules, and where each one lives. `docs/DECISIONS.md` has the full
+decision→implementation map with supersessions.
+
+**The rate.** Denomination was fixed long ago (`UNIT_DECIMALS = 3`, so every
+on-chain amount is an integer number of milli-UNIT). Serving pays **1 UNIT per
+GB**; storing beyond the free tier costs **10×** what serving earns, because
+`STORE_SERVE_RATIO` equals `REDUNDANCY_TARGET` — the economics and the physics
+agree by construction, since a stored byte really does occupy ten bytes of
+fleet. Emission is **inflationary and tied to activity**: supply appears nowhere
+on the right-hand side, so there is no feedback term and no ponzi dynamic
+(Principle 6).
+
+**Amounts are integers, and rounding goes against the claimant.** Mint rounds
+down, burn rounds up. At 10B accounts a quantum of dust per account per period
+would be 10M UNITS a period out of nothing. Settlement amounts are also a
+consensus quantity recomputed by every node, so a float would let two correct
+nodes disagree in the last bit and reject each other's block mid-chain.
+
+**The free tier is 1 GB per human for life.** Decided by fleet footprint: at 10B
+humans that is ~1.1% of world storage, against ~11.4% for 10 GB. It is *not*
+justified by wash-reading — that finding was muted, and tying the tier to a read
+cap re-imports a rebutted argument as a constraint.
+
+**There is no flat per-pair read cap.** Three values were tried and all were
+wrong in *shape*: a flat ceiling of C silently asserts that every reader-month
+spreads over at least `monthlyBytes / C` providers, which is a topology claim
+hiding inside a constant. Measured, a 1 GB ceiling left 39–50% of honest service
+unpaid under Zipf provider selection, and it was regressive. What bounds credit
+instead:
+
+| bound | stops | measured |
+|---|---|---|
+| credit window = `period / STORE_SERVE_RATIO` | self-dealing (publish + fake reads) | −590 GB/period for a 100 GB attacker |
+| sampled custody on held bytes | replica farming | `identities × heldBytes × windows`, zero at zero held |
+
+Both are derived from something an attacker must actually pay for — burn, or
+stored bytes that answer challenges drawn from a seed it does not control. The
+window is therefore a **security parameter** and may not be shortened for the
+comfort of re-readers: at a 1-day window self-dealing mints 3× what it burns.
+
+**A read pays only when the cache could not have served it** (Lucian, msg 69).
+This needs no global cache index, because credit is gated on *who served the
+bytes*: a local hit sets `lastServedBy = undefined`, and a peer that is not a
+registered provider is never credited. `SmokeStore.retrieve` is a two-stage
+fetch — cache mesh first under a short deadline, registered providers only on a
+miss — so custody is not billed for work the mesh had already done. That is the
+fan-IN doctrine expressed in the payment layer: popularity adds capacity and
+stops costing custody bandwidth.
+
+**Known limitation.** A period whose burn exceeds its mint settles at **zero**
+rather than going negative; the ledger has no debt primitive. Documented rather
+than silently floored — see HANDOFF.
+
 ## The invariant has two dimensions (2026-09-21)
 
 A technical refinement of the scale invariant, not a new principle — the goal

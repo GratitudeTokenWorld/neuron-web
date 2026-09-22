@@ -1,5 +1,6 @@
 import { creditFromSignedReceipts, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT } from './read-receipts.js';
 import { CustodyLiveness } from './custody-sampling.js';
+import { settlementOutcome } from './storage-settlement.js';
 import { verify } from '../core/keys.js';
 import type { Block } from '../core/block.js';
 
@@ -498,13 +499,30 @@ export class ProviderLedger {
         }
         const derived = this.settlementCredit(block);
         if (derived.payableBytes <= 0) return `storage-settle: ${derived.reason}`;
+
+        // Bytes are not currency. Until 2026-09-22 this compared a milli-UNIT
+        // `amount` against a BYTE count, which minted ~1,073,741 UNIT per GB
+        // served against a decided rate of 1 — a six-order-of-magnitude error
+        // that no test caught because both sides used the same wrong unit.
+        // The conversion is `settlementOutcome`, and mint and burn are derived
+        // together so they cannot drift apart.
+        const outcome = settlementOutcome({
+          claim: {
+            creditedBytes: derived.payableBytes,
+            distinctReaders: derived.distinctReaders,
+            storedBytes: Math.max(0, Number(st.storedBytes ?? 0)),
+            periodIndex: st.periodIndex,
+          },
+        });
+        const payable = Math.max(0, outcome.net);
         const claimed = Number(block.amount ?? 0n);
         if (!(claimed > 0)) return 'storage-settle: amount must be positive';
-        if (claimed > derived.payableBytes) {
+        if (claimed > payable) {
           // THE check. The provider signs this block and is paid by it, and
           // still cannot choose the number: every node recomputes it from the
-          // reader-signed receipts carried inside.
-          return `storage-settle: amount ${claimed} exceeds ${derived.payableBytes} supported by receipts`;
+          // reader-signed receipts carried inside, converts at the fixed rate,
+          // and subtracts what its own stored bytes burn.
+          return `storage-settle: amount ${claimed} exceeds ${payable} milli-UNIT supported by receipts`;
         }
         return null;
       }

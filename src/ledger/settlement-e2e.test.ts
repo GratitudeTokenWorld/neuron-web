@@ -42,6 +42,13 @@ function readerAttesting(provider: string, reads: number, bytes: number) {
   return { keys, envelope };
 }
 
+/**
+ * Milli-UNIT for a number of bytes served, at the decided rate of 1 UNIT per
+ * GB. Bytes are not currency; conflating them minted six orders of magnitude
+ * too much and every test agreed with it.
+ */
+const milliUnitFor = (bytes: number) => Math.floor((bytes * 1_000) / (1024 ** 3));
+
 describe('readers attest, the provider settles, a stranger validates', () => {
   it('mints exactly what the receipts support', async () => {
     const ledger = new EngineLedger('testnet');
@@ -60,7 +67,13 @@ describe('readers attest, the provider settles, a stranger validates', () => {
     expect(settled.block).toBeDefined();
 
     // 4 + 3 + 5 reads of 1 MB, each credited in full.
-    expect(Number(settled.block!.amount)).toBe(12_000_000);
+    // 12 MB served, minted at the NETWORK RATE rather than one-milli-UNIT-per-
+    // byte. Asserted through the rate, not as a magic number: this test passed
+    // for weeks against an amount that was ~1,073,741x too large, because the
+    // expectation carried the same unit error as the code
+    // (docs/DECISIONS.md -> D7).
+    expect(Number(settled.block!.amount)).toBe(milliUnitFor(12 * 1_000_000));
+    expect(Number(settled.block!.amount)).toBe(11);
 
     // A node that has never seen any of these receipts accepts the block and
     // derives the same balance — the property the earlier version did not have.
@@ -104,7 +117,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
       return { receipt: r, signature: sign(receiptPayload(r), keys.priv) };
     });
     const first = await ledger.createStorageSettle(provider.pub, provider, sign1, 0);
-    expect(Number(first.block!.amount)).toBe(9_000_000);
+    expect(Number(first.block!.amount)).toBe(milliUnitFor(9 * 1_000_000));
 
     // Each reads another 1 MB: the cumulative total is 4 MB, the DELTA is 1 MB.
     const sign2 = books.map(({ keys, book }) => {
@@ -112,7 +125,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
       return { receipt: r, signature: sign(receiptPayload(r), keys.priv) };
     });
     const second = await ledger.createStorageSettle(provider.pub, provider, sign2, 1);
-    expect(Number(second.block!.amount)).toBe(3_000_000);
+    expect(Number(second.block!.amount)).toBe(milliUnitFor(3 * 1_000_000));
 
     // And the stranger still agrees about the balance after both.
     const stranger = new EngineLedger('testnet');

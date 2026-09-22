@@ -10,6 +10,7 @@ import {
   type StoragePayload,
 } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
+import { settlementOutcome } from '../engine/content/storage-settlement.js';
 import {
   buildPacketFromChain, verifyPacket, buildMintProofFromChain, verifyMintProof,
   type CounterpartyPacket, type MintProof,
@@ -660,7 +661,8 @@ export class EngineLedger extends EventEmitter {
    */
   async createStorageSettle(
     pub: string, keys: SignerKeys, receipts: ReadonlyArray<{ receipt: unknown; signature: string }>,
-    periodIndex: number, roots?: { publishRoot?: string; serviceRoot?: string },
+    periodIndex: number,
+    roots?: { publishRoot?: string; serviceRoot?: string; storedBytes?: number },
   ): Promise<{ block?: Block; error?: string }> {
     const head = this.getAccountHead(pub);
     if (!head) return { error: 'Account not opened' };
@@ -673,6 +675,10 @@ export class EngineLedger extends EventEmitter {
       receipts: receipts as never,
       ...(roots?.publishRoot ? { publishRoot: roots.publishRoot } : {}),
       ...(roots?.serviceRoot ? { serviceRoot: roots.serviceRoot } : {}),
+      // What this account stores, and therefore what it BURNS. Carried in the
+      // block so every validator subtracts the same figure; omitting it would
+      // let a provider collect the mint and skip the burn.
+      storedBytes: Math.max(0, Math.floor(roots?.storedBytes ?? 0)),
     } as StoragePayload;
 
     // Derive the amount with the validator's own function rather than trusting
@@ -681,7 +687,26 @@ export class EngineLedger extends EventEmitter {
     const credit = this.providerLedger.settlementCredit(probe);
     if (credit.payableBytes <= 0) return { error: `Nothing payable: ${credit.reason}` };
 
-    const amount = BigInt(Math.floor(credit.payableBytes));
+    // Bytes are not currency. `settlementOutcome` converts at the fixed rate
+    // (1 UNIT per GB served) and subtracts what the stored bytes burn beyond
+    // the free tier, in whole milli-UNIT. Minting `payableBytes` directly, as
+    // this did until 2026-09-22, paid ~1,073,741 UNIT per GB served.
+    const outcome = settlementOutcome({
+      claim: {
+        creditedBytes: credit.payableBytes,
+        distinctReaders: credit.distinctReaders,
+        storedBytes: storage.storedBytes ?? 0,
+        periodIndex,
+      },
+    });
+    // A period whose burn exceeds its mint currently settles at zero rather
+    // than going negative: the ledger has no debt primitive, and inventing one
+    // silently would be worse than the documented floor. See docs/HANDOFF.md.
+    const payable = Math.max(0, outcome.net);
+    if (payable <= 0) {
+      return { error: `Nothing payable: storage burn ${outcome.burned} exceeds service credit ${outcome.minted}` };
+    }
+    const amount = BigInt(payable);
     return this.appendStorageBlock(
       pub, keys, 'storage-settle', head.balance + amount, storage, amount,
     );

@@ -57,6 +57,85 @@ evidence, and it was wrong about a decision Lucian had explicitly reversed.**
 
 ---
 
+## Decision → implementation map (audited 2026-09-23)
+
+Newest decision wins; superseded ones are struck through with what replaced
+them. Every row was checked in the code, not recalled.
+
+### Superseded during the session — do not reinstate
+
+| earlier | superseded by | note |
+|---|---|---|
+| 29: claim manually every 24 h **and** auto every 30 days | **31**: auto-only, no manual claim at all | 365 claims/user/year is too many |
+| 29: penalise earnings on a read/write failure | **30/B4**: no failure penalty | self-limiting successful reads are enough |
+| 32: the reward should cover the cost of running the device | **33**: forget device running costs | and no device-type weighting anywhere |
+| 34: free tier of "1 GB or even 10" | **68**: 1 GB | fleet-footprint measurement decided it |
+| my 128 MB / 1 GB flat per-pair caps | **70**: no flat cap | three numbers, all wrong in shape |
+| my pattern-suspicion penalty | **measured, not shipped** | convicts honest users, misses careful ones |
+
+### Implemented, wired and verified
+
+| # | decision | where |
+|---|---|---|
+| 13, 14 | trinity + black-hat screening | `PRINCIPLES.md`, `SCREENING.md`, `CLAUDE.md` |
+| 36 | abundance / regeneration | `PRINCIPLES.md` → Principle 6 |
+| 21 | ≥ 10 copies, demand-scaled, released back down | `custody.ts` → `replicaTarget`, sliding window |
+| 22 | `deviceId` is unsafe | `failure-domain.ts` — observed co-failure |
+| 23 | device type → concurrency → saturation replication | `device-capacity.ts` → `planBySaturation`, wired |
+| 24 | calibration is mandatory | `calibration.ts`, enforced at SELECTION not `validate()` |
+| 18 | reverse `planRejoin` | `custody.ts` — returning nodes keep foreign bytes |
+| 29, 40 | delete the heartbeat | gone: block type, scheduling, uptime, UI |
+| 30/B1 | a successful read IS the custody proof | `custody-sampling.ts` |
+| 30/B5 | two updateable objects | `publishRoot` (uploads) / `serviceRoot` (service) |
+| 31, 32 | auto-settle only, spread out | `settlementSlot`, minute granularity |
+| 33 | reward = size + reads, device-neutral | device class touches capacity only, never earnings |
+| 34, 35 | inflationary, activity-tied, **served** not declared | `token-economy.ts`, `settlementOutcome` |
+| 38 | per-file diminishing returns, reader-side | `read-credit.ts`; reporting is reader-signed |
+| 68 | free tier 1 GB | `FREE_TIER_BYTES` |
+| 69 | one paid read per file per cache window, network-wide | cache-gated credit + mesh-first `retrieve` |
+| 70 | no flat cap | `NO_FLAT_PER_PAIR_CAP` |
+
+### Implemented but NOT wired — real gaps
+
+| decision | state |
+|---|---|
+| 31, 32: sub-accounts, `lucian.subaccount1` | `sub-accounts.ts` is complete and tested with **zero callers** — no ledger or network integration |
+| 25: compress manifests | `encodeManifest`/`decodeManifest` exist in `chunking.ts` and **nothing in `src/network` uses them** |
+
+---
+
+## D7 — bytes were being minted as currency (found 2026-09-23)
+
+The worst defect of the session, found while auditing decision 34/35 against the
+code rather than against my own changelog.
+
+`createStorageSettle` set `amount = BigInt(payableBytes)`. Amounts are
+**milli-UNIT**; `payableBytes` is **bytes**. So 1 GB served minted
+1,073,741,824 milli-UNIT ≈ **1,073,741 UNIT**, against a decided rate of **1**.
+A factor of ~1.07 million.
+
+The validator had the same error — it compared a milli-UNIT `amount` against a
+byte count — so the two agreed perfectly and every test passed. `settlementOutcome`,
+which does the conversion correctly and was written for exactly this, had **zero
+production callers**. The burn could not be computed at all, because the
+settlement payload carried no `storedBytes`, so the whole economy of msgs 34/35
+existed as tested pure functions attached to nothing.
+
+**Why nothing caught it:** the fixtures asserted `amount === bytesTotal`. Both
+sides of every comparison used the same wrong unit, which is the "test that
+cannot fail" pattern in its purest form — a test can only catch a unit error if
+something in it is denominated independently.
+
+Fixed: `storedBytes` added to the payload, `settlementOutcome` wired into both
+block creation and validation, and the tests re-expressed through an explicit
+`milli(bytes)` helper so the conversion is stated rather than assumed.
+
+**Known limitation, documented not hidden:** a period whose burn exceeds its
+mint settles at **zero** rather than going negative. The ledger has no debt
+primitive, and inventing one silently would be worse than a stated floor.
+
+---
+
 ## Reverse pass — what drifted after the arguing stopped
 
 Read backwards from the last implementation commits against the decisions above.

@@ -91,6 +91,13 @@ export interface StoragePayload {
   /** settle: roots of the off-chain publish and service records. */
   publishRoot?: string;
   serviceRoot?: string;
+  /**
+   * Logical bytes this account stores on the network, from its own publish
+   * record. **This is what gets BURNED**, so under-reporting it is the
+   * profitable lie — which is why `validateSettlement` checks it against the
+   * publish record rather than accepting it (`storage-settlement.ts`).
+   */
+  storedBytes?: number;
 }
 
 /** The signed content of a block (everything except the derived root/hash/sig). */

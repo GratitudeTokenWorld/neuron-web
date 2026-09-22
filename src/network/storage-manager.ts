@@ -50,6 +50,7 @@ import {
 import { readCredit, DEFAULT_TAPER, readCreditWindowMs } from '../engine/content/read-credit';
 import {
   settlementDue, settlementPeriodMs, publishRecordRoot, serviceRecordRoot, STORE_SERVE_RATIO,
+  storedBytesOf,
 } from '../engine/content/storage-settlement';
 import { PresenceStore, presencePayload, type SignedPresence } from '../engine/content/presence';
 import type { Block as EngineBlock } from '../engine/core/block';
@@ -453,6 +454,10 @@ export class StorageManager extends EventEmitter {
       const roots = {
         publishRoot: publishRecordRoot(own),
         serviceRoot: serviceRecordRoot(this.ledger.providerLedger.settledFor(pub)),
+        // What this account STORES, which is what the settlement burns. Taken
+        // from the same records the publishRoot commits to, so the figure a
+        // validator re-derives is the figure that was signed.
+        storedBytes: storedBytesOf(own),
       };
 
       const res = await this.ledger.createStorageSettle(pub, keys, envelopes, due.periodIndex, roots);

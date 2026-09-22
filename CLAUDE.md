@@ -107,7 +107,7 @@ npm test             # vitest, all of src/**/*.test.ts
 npm run typecheck    # engine + src/storage; NOT the app layer — see below
 ```
 
-Current baseline: **803 tests / 93 files passing**, `npm run build` clean.
+Current baseline: **837 tests / 95 files passing**, `npm run build` clean.
 E2E lives in `e2e/` (Playwright, `npm run e2e`) and has its own skill —
 `.claude/skills/e2e-browser-test/SKILL.md`. Reach for it when a change needs
 verifying in the app rather than in a unit test: every display defect of
@@ -240,6 +240,14 @@ enumerate them before changing what it broadcasts (see the free-rider trap
 below).
 
 ### Storage custody rules (decided; they constrain Phase 3)
+
+> **`docs/DECISIONS.md` is the authority on what Lucian decided**, in order,
+> with supersessions marked and a decision→implementation map. If your memory of
+> a decision disagrees with that file, the file wins. It exists because a
+> compacted summary keeps the finding and drops the rebuttal — which cost a
+> constant being moved 64× in the wrong direction (D1) and a 10⁶ unit error in
+> the money path surviving a full test suite (D7).
+
 
 - **Durability is a FLOW property.** Content survives because the network
   re-distributes the minimum replica count faster than holders are lost
@@ -716,7 +724,11 @@ Check this list before any deploy that is not a dev server.
 ## Development mode — data is disposable
 
 **The network is in development mode until Lucian explicitly says otherwise.**
-The three cloud relays are the only relays that exist (old neuronweb.org /
+The three cloud relays are **DELETED as of 2026-09-23** (Lucian, to stop them
+billing overnight) — their identities are backed up in `.relay-backups/*.tgz`
+and their floating IPs are still held, so a restore needs no code change. See
+docs/HANDOFF.md → *Infrastructure*. They are the only relays that exist
+(old neuronweb.org /
 akashicrecords.dev deployments are dead — never account for them), and all
 blockchain/relay data is disposable: don't preserve chain state, write migration
 shims, or fear resets when a change calls for wiping `.relay-data/` and client
