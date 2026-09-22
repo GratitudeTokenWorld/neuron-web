@@ -47,9 +47,9 @@ import {
   ReaderReceiptBook, ReceiptLedger, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT,
   type SignedReceipt,
 } from '../engine/content/read-receipts';
-import { readCredit, DEFAULT_TAPER } from '../engine/content/read-credit';
+import { readCredit, DEFAULT_TAPER, readCreditWindowMs } from '../engine/content/read-credit';
 import {
-  settlementDue, settlementPeriodMs, publishRecordRoot, serviceRecordRoot,
+  settlementDue, settlementPeriodMs, publishRecordRoot, serviceRecordRoot, STORE_SERVE_RATIO,
 } from '../engine/content/storage-settlement';
 import { PresenceStore, presencePayload, type SignedPresence } from '../engine/content/presence';
 import type { Block as EngineBlock } from '../engine/core/block';
@@ -219,8 +219,30 @@ export class StorageManager extends EventEmitter {
    */
   private readonly readerBooks = new Map<string, ReaderReceiptBook>();
 
-  /** Reads of each CID by this node, for the per-file taper. */
-  private readonly readsPerCid = new Map<string, number>();
+  /**
+   * Reads of each CID by this node in the CURRENT credit window, for the
+   * per-file taper.
+   *
+   * Two things here were defects, both fixed 2026-09-22, and both are pattern
+   * repeats this codebase has paid for before:
+   *
+   * - **It was a lifetime counter.** After ~11 reads the taper pinned credit
+   *   at zero for that CID *forever*, so an honest re-read a year later paid
+   *   the provider nothing. Exactly the bug `custody.ts` fixed when demand went
+   *   from a lifetime counter to a sliding window — a counter that only rises
+   *   can never come back down.
+   * - **Nothing removed an entry.** Keyed by CID, which an outsider chooses,
+   *   so it grew with every distinct file this node ever read
+   *   (ARCHITECTURE.md → *The invariant has two dimensions*). The sustained-load
+   *   harness would have caught it, but this map was never made a subject.
+   *
+   * The window is `readCreditWindowMs`, which is derived from the store/serve
+   * ratio rather than chosen — see that function for why it may not be
+   * shortened.
+   */
+  private readsPerCid = new Map<string, number>();
+  /** Start of the window `readsPerCid` counts within. */
+  private readWindowStartedAt = Date.now();
 
   /**
    * Receipts OTHERS have handed us, waiting to be settled.
@@ -317,7 +339,26 @@ export class StorageManager extends EventEmitter {
    * names what removes an entry, or it is an attack surface rather than a
    * cache.
    */
+  /**
+   * Start a fresh per-file credit window once the old one has elapsed.
+   *
+   * Replace, don't accumulate: the whole map is dropped rather than decayed,
+   * because the rule is "one paid read per file per window" and a window that
+   * carries residue is not a window. Dropping it is also what bounds the map —
+   * the remover SCREENING.md → 1 asks every keyed structure to name.
+   */
+  private rollReadWindow(now: number = Date.now()): void {
+    const windowMs = readCreditWindowMs(settlementPeriodMs(REWARD_EPOCH_MS), STORE_SERVE_RATIO);
+    if (now - this.readWindowStartedAt < windowMs) return;
+    if (this.readsPerCid.size > 0) {
+      console.log(`[StorageManager] read-credit window rolled; cleared ${this.readsPerCid.size} CID counter(s)`);
+    }
+    this.readsPerCid = new Map();
+    this.readWindowStartedAt = now;
+  }
+
   private sweepProviderState(): void {
+    this.rollReadWindow();
     const known = this.ledger.storageProviders;
     let dropped = 0;
     for (const pub of [...this.calibrations.keys()]) {
@@ -351,6 +392,7 @@ export class StorageManager extends EventEmitter {
     // anyway, and the bytes hashed to the CID or `retrieve` would have thrown.
     this.ledger.providerLedger.liveness.record(provider, true);
 
+    this.rollReadWindow();
     const nth = (this.readsPerCid.get(cid) ?? 0) + 1;
     this.readsPerCid.set(cid, nth);
     const credited = Math.round(bytes * readCredit(nth, DEFAULT_TAPER));

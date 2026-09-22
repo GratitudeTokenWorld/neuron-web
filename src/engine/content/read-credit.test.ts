@@ -1,8 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   readCredit, cumulativeCredit, maxCreditPerFile, providerCeilingPerReader,
-  FREE_READS_PER_FILE_PER_WINDOW, DEFAULT_TAPER, type TaperPolicy,
-} from './read-credit.js';
+  FREE_READS_PER_FILE_PER_WINDOW, DEFAULT_TAPER, type TaperPolicy, readCreditWindowMs } from './read-credit.js';
 
 /**
  * Hypothesis H-P9: counting reads per FILE with diminishing returns separates
@@ -92,5 +91,36 @@ describe('the ceiling now scales with content the attacker must PAY for', () => 
     const MB = 1024 ** 2;
     const c = providerCeilingPerReader({ filesHeld: 10_000, policy: HARMONIC, avgFileBytes: 5 * MB });
     expect(c.creditedReads).toBe(Infinity);
+  });
+});
+
+/**
+ * Hypothesis H-W1: the per-file credit window is a security parameter, not a
+ * convenience — shortening it makes self-dealing profitable.
+ *
+ * Disproved by: a window short enough to be friendly to re-readers that still
+ * leaves the attack negative.
+ */
+describe('H-W1: the window is derived from the exchange rate', () => {
+  const PERIOD = 30 * 24 * 60 * 60 * 1000;
+  const RATIO = 10;
+
+  it('is the period divided by the store/serve ratio', () => {
+    expect(readCreditWindowMs(PERIOD, RATIO)).toBe(3 * 24 * 60 * 60 * 1000);
+  });
+
+  it('lands exactly on the self-dealing break-even', () => {
+    // Minting is storedBytes once per window; burning is storedBytes x ratio
+    // once per period. Equal when windows-per-period equals the ratio.
+    const windows = PERIOD / readCreditWindowMs(PERIOD, RATIO);
+    expect(windows).toBe(RATIO);
+  });
+
+  it('turns the attack profitable the moment it is shortened', () => {
+    // The falsifier, and it fires: a 1-day window is 30 windows a period
+    // against a ratio of 10, so faking reads on your own content mints 3x what
+    // it burns. This is why the window may not be tuned for comfort.
+    const oneDay = 24 * 60 * 60 * 1000;
+    expect(PERIOD / oneDay).toBeGreaterThan(RATIO);
   });
 });

@@ -36,6 +36,34 @@
  */
 export const FREE_READS_PER_FILE_PER_WINDOW = 1;
 
+/**
+ * How long a paid read of a file lasts before another one earns.
+ *
+ * **Derived, not chosen — this is a security parameter.** Measured in
+ * `sim/cache-gated-credit.ts`: an attacker who publishes content and fakes
+ * reads of it mints `storedBytes` once per window and burns
+ * `storedBytes × STORE_SERVE_RATIO` per settlement period, so self-dealing is
+ * profitable exactly when
+ *
+ * ```
+ * windowsPerPeriod > STORE_SERVE_RATIO
+ * ```
+ *
+ * At a 30-day period and a ratio of 10 the break-even is **10 windows**, i.e. a
+ * 3-day window. Shorter and faking reads on your own content turns a profit;
+ * at or above it, the attack is strictly negative — measured at
+ * −590 GB per period for a 100 GB attacker at a 7.5-day window.
+ *
+ * So the window is `settlementPeriod / STORE_SERVE_RATIO`, and the margin is
+ * deliberate: the real cache lifetime is longer still, because eviction is
+ * driven by disk pressure rather than a clock (`custody.ts` → `planEviction`).
+ * **Do not shorten this to be generous to re-readers.** It is the term that
+ * makes self-dealing lose, and Lucian's network-wide rule rests on it.
+ */
+export function readCreditWindowMs(settlementPeriodMs: number, costRatio: number): number {
+  return settlementPeriodMs / costRatio;
+}
+
 export type TaperPolicy =
   /** Nothing after the free read. Simplest, and slightly unfair to genuine re-reads. */
   | { kind: 'hard' }
