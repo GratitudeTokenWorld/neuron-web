@@ -13,13 +13,21 @@ import { PER_READER_EPOCH_CAP_BYTES } from '../content/read-receipts.js';
 const MB = 1024 ** 2, GB = 1024 ** 3;
 
 describe('H-C1: does the flat cap still earn its place?', () => {
-  it('DISPROVES it — the cap destroys honest breadth', () => {
+  it('DISPROVED it at 128 MB, and the fix is measured here', () => {
     // Lucian, 2026-09-22: "allow at least 1 read for every file that a provider
     // has per day ... so people can read everything and cache it". One reader,
-    // one pass over a 10,000-file catalogue, nothing repeated.
-    const legitimate = 10_000 * MB;                       // 9.8 GB, all first reads
-    const credited = Math.min(legitimate, PER_READER_EPOCH_CAP_BYTES);
-    expect(credited / legitimate).toBeLessThan(0.02);     // ~1.3% survives
+    // one pass over a catalogue, nothing repeated.
+    const pass = (files: number) => Math.min(files * MB, PER_READER_EPOCH_CAP_BYTES) / (files * MB);
+
+    // An ordinary catalogue is now credited in FULL, where 128 MB clipped it.
+    expect(pass(500)).toBe(1);
+    expect(500 * MB / (128 * MB)).toBeGreaterThan(3);   // it used to lose 74%
+
+    // A very large one is still clipped, and that is the honest residual: a
+    // flat number cannot know how much content legitimately exists. 10 GB of
+    // first reads keeps ~10%, against ~1.3% before.
+    expect(pass(10_000)).toBeGreaterThan(0.10);
+    expect(pass(10_000)).toBeLessThan(0.11);
   });
 
   it('while the taper alone already reduces wash depth to nothing', () => {

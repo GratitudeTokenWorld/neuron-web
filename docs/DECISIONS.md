@@ -80,7 +80,14 @@ is credited **1.3%** of what it read. Meanwhile the taper alone already reduces
 10,000 re-reads of one file to **2.0** credits. The flat cap is not doing the
 security work; it is only destroying breadth.
 
-**Status: open.** What replaces the flat cap is Lucian's call.
+**Resolved 2026-09-22 (msg 68).** Ceiling raised to **1 GB**, from Lucian's own
+arithmetic: at the fixed store/serve rate a credited byte buys a tenth of a byte
+of storage, so a 1 GB ceiling makes one fabricated pair worth 0.1 GB — a tenth
+of what the free tier gives every human for nothing. 8× the value it replaced.
+Residual, stated rather than hidden: a flat number cannot know how much content
+legitimately exists, so a 10,000-file catalogue read once still keeps only ~10%.
+The fix is a ceiling derived from distinct files held, which needs the catalogue
+size committed in the service record so every validator derives the same number.
 
 ### D2 — I then wrote a test that locks the reversed decision in ❌
 
@@ -94,6 +101,25 @@ guard. **Removed.**
 The 1 GB tier is right, but I justified it partly by wash-reading. It stands on
 its own measurement: at 10B humans, 1 GB is ~1.1% of world storage against
 ~11.4% for 10 GB. **Rationale corrected; the number is unchanged.**
+
+### D5 — pattern-based credit: built, measured, NOT shipped
+
+Lucian proposed (msg 68) replacing the cap with a pattern measure — watch reads
+per hour/day/month, and if a reader reads more and more, taper faster. Built as
+`content/read-patterns.ts` and measured in `sim/read-patterns.ts`. **H-R1 is
+falsified on three counts**, so the classifier is not wired into credit:
+
+| | measured |
+|---|---|
+| F1 — burstiness convicts the honest **power user** | mean suspicion **0.67** for a steady heavy reader (CV ~0.26, under any useful floor) |
+| F2 — trend convicts the honest **growing** reader | mean **0.71**, and no burstiness floor changes it |
+| F3 — a **careful** attacker evades entirely | mean **0.01** while out-claiming the flat pump that is caught at 0.95 |
+
+F3 is the structural one: every number a validator sees about a reader is a
+number that reader signed, so shape is fabricable at no cost. The half of
+Lucian's idea that *does* work is already shipped — the per-file,
+per-cache-window taper in `read-credit.ts` — because the reader knows its own
+cache and applies the taper as it reads.
 
 ### D4 — `MIN_DISTINCT_READERS = 3` is mine, not a decision ⚠
 
