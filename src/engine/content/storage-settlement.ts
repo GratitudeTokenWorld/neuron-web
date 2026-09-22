@@ -210,13 +210,11 @@ export const STORE_SERVE_RATIO = 10;
  * carry. It can be raised later — raising a floor is safe, lowering one
  * retroactively bills people for data they were told was free.
  *
- * It is also the number that keeps wash-reading pointless rather than merely
- * bounded: the 128 MB per-pair cap in `read-receipts.ts` yields ~156 MB of
- * storage a year to a fake human, so an attested signup hands out more than
- * six years of the attack for nothing (`sim/token-economy.ts` →
- * `capForWashYieldBelowFreeTier`). **The cap and the tier are coupled** —
- * raising the cap or cutting the tier breaks the argument, so change neither
- * without re-running that test.
+ * **It is NOT justified by wash-reading**, and that matters because I argued it
+ * that way once. Lucian muted that finding (msg 37) and asked for the read cap
+ * to be widened, not narrowed (msg 38) — so tying the tier to the cap would
+ * re-import a rebutted argument as a constraint. The footprint table above is
+ * the whole case. See docs/DECISIONS.md → D1/D3.
  */
 export const FREE_TIER_BYTES = 1 * GB_BYTES;
 

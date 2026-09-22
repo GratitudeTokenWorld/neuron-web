@@ -1,0 +1,133 @@
+# Decision log — session of 2026-09-21/22
+
+Written because I got one wrong. Lucian asked (msg 67) for the corrections and
+decisions of this session in order, and then read backwards to find what drifted
+after he stopped arguing. Both passes are below.
+
+Every entry cites the message number from the session transcript, so a claim
+here can be checked against what was actually said rather than against what I
+remember. That is the point of the file: **my summary of a long session is not
+evidence, and it was wrong about a decision Lucian had explicitly reversed.**
+
+---
+
+## Forward pass — what was decided, in order
+
+### 2026-09-21 — method
+
+| # | Decision |
+|---|---|
+| 5 | The core principles go into `docs/` and `CLAUDE.md`. |
+| 6 | Development mode: data is disposable, clean up at the end, don't engineer around stale state. |
+| 13 | **The trinity: SECURITY → PERFORMANCE → DECENTRALISATION, in that order.** Also: the scale-invariant improvement is *not* a principle change — it is a core technical improvement. Also: keep a running list of what to screen for and what to stress-test (→ `SCREENING.md`). |
+| 14 | **Principle: when testing security, think like a black hat** — find it before the real ones do on mainnet. |
+| 16 | When stuck, ask *what can we remove that is problematic* and replace it. Decentralisation's priority is **flexibility and adaptation speed**; cleaning up cache or content is **secondary**. Performance is king for storage — nobody waits 3 seconds for an image. **Minting or issuing blocks for storage may itself be the problem.** |
+| 18 | **Stop paying for heartbeats; pay for successful reads and writes, especially reads.** The reader signals the read, the size, and the time it took. Keep these as *balances* — **replace the value, don't append blocks**. Also: reverse `planRejoin`. Also: what happens to an account with a billion followers? (→ fan-in) |
+| 19 | `PRINCIPLES.md` must be concise and abstract; detail belongs in the other docs. |
+
+### 2026-09-22 — storage and replication
+
+| # | Decision |
+|---|---|
+| 21 | **Minimum 10 copies of every file; more for high demand; give them back when reads fall.** Prove it scientifically. |
+| 22 | A cap of 30 holders against a million readers is a problem — but **reader-side cache scales reads for free**, so the permanent copy is the real concern. `deviceId` needs a safer replacement. |
+| 23 | **Device TYPE sets a concurrent-read limit** (a phone is not a server). Saturation of that limit creates a new permanent copy; release back down to 10 when demand falls. |
+| 24 | **Calibration is mandatory**: a node hosts a small and a big file, real peers fetch at increasing concurrency, and the knee is the measured capacity. |
+| 25 | Consider compressing manifests. |
+| 27 | Don't remove payment yet. Deploy the laptop and use it. |
+| 28 | "This is a really bad system that can be fooled." |
+
+### 2026-09-22 — the payment rework (the main debate)
+
+| # | Decision |
+|---|---|
+| 29 | **Delete the heartbeat.** Custody is proved by successful reads. Earnings depend on **volume of reads and size read**, not on intervals. Claim manually (24 h floor) and automatically every 30 days. Throttle reads per IP and device. |
+| 30 | **B1** — a fake read is impossible: the hash will not match, so a successful read *is* the proof. **B2/B3** — track it per provider. **B4** — **the failure penalty is not required**; self-limiting successful reads are enough. **B5** — no minting per file; **one updateable object per user, and two of them: one for uploading, one for providing service.** **B6** — the synthetic face is temporary and must never be screened against; the real software is **one human = one account**, and sub-accounts are a *future* feature for IoT. |
+| 31 | **Auto-claim only, every 30 days — no manual claim at all** (365 claims/user/year is too many). Implement sub-accounts now. Work the reward formula scientifically. |
+| 32 | Sub-accounts are named `lucian.subaccount1`, domain-style. **Do not fix the auto-claim day** — spread it out or it overwhelms the chain. |
+| 33 | **Correction.** Storing alone pays nothing, so a datacentre hoarding unread content is a non-problem — **no compensation for small devices, no device-type weighting.** Reward is **total file size + their reads, consistent across device types.** Forget device running costs. |
+| 34 | **UNIT is inflationary — no max supply.** Storing content **burns** UNITS. Provide 10× your data and it pays for itself. Free **1 GB** (or 10) per human for life. **1M UNITS at signup.** |
+| 35 | **Correction.** Emission as a % of supply and burn as a quantity of bytes were *my* assumptions, not the design. Inflation is fine. **Tie emission to activity**: storing 1 GB extra requires providing **10 GB served — not declared capacity** — and it zeroes out. |
+| 36 | **Correction, and the one that reframed everything.** Decentralisation does not require a deflationary currency. *"The universe is abundant, everything regenerates and recycles and so must our system... a deflationary currency is a ponzi scheme."* (→ Principle 6) |
+| 37 | Update the principles, and **the wash-reading finding is MUTED** by the session's reasoning. |
+| 38 | **The reading cap gets diminishing returns AND IS EXPANDED AT THE SAME TIME.** At least one paid read of *every* file a provider holds, per reader, per cache-expiry window, so people can read everything and cache it; beyond that, stop counting or taper, from the same reader, per file. Also: **reporting happens on the reader's machine and updates a chain object the provider can never alter**, even though it mints for him. |
+| 39 | Fix the self-reported bytes. Clean up the old code. |
+| 40 | Delete the obsolete machinery now — development, things can come back if needed. |
+| 48+ | **Free tier = 1 GB for now.** Denomination was already decided long ago (`UNIT_DECIMALS = 3`) — the open question was precision, and it was not open. |
+
+---
+
+## Reverse pass — what drifted after the arguing stopped
+
+Read backwards from the last implementation commits against the decisions above.
+
+### D1 — I shrank the read cap 64× when the decision was to EXPAND it ❌
+
+The decision (38, 14:40) was *diminishing returns **and** expand the cap*. The
+shipped constant went the other way:
+
+- `4d9c91e` (14:34) — `PER_READER_EPOCH_CAP_BYTES = 8 GB`
+- `67175ab` (17:24) — **128 MB**, a 64× reduction, landing ~3 hours *after* the
+  instruction to expand it
+
+Worse, the comment justifying the reduction argues from wash-reading — the
+finding Lucian had muted ten minutes earlier (37). So a muted argument was not
+merely retained, it was promoted to the rationale for a constant.
+
+**Measured** (`sim/cap-vs-breadth.test.ts`): one reader making a single pass over
+a provider's 10,000-file catalogue — the exact behaviour 38 calls legitimate —
+is credited **1.3%** of what it read. Meanwhile the taper alone already reduces
+10,000 re-reads of one file to **2.0** credits. The flat cap is not doing the
+security work; it is only destroying breadth.
+
+**Status: open.** What replaces the flat cap is Lucian's call.
+
+### D2 — I then wrote a test that locks the reversed decision in ❌
+
+`storage-settlement.test.ts` gained *"keeps the free tier above a year of
+wash-reading"*, hard-coupling the 128 MB cap to the 1 GB free tier so that
+raising the cap fails CI. That is the muted argument turned into a regression
+guard. **Removed.**
+
+### D3 — I offered the muted argument as a reason for the free tier ⚠
+
+The 1 GB tier is right, but I justified it partly by wash-reading. It stands on
+its own measurement: at 10B humans, 1 GB is ~1.1% of world storage against
+~11.4% for 10 GB. **Rationale corrected; the number is unchanged.**
+
+### D4 — `MIN_DISTINCT_READERS = 3` is mine, not a decision ⚠
+
+Never asked for. Defensible (three readers are an observation, one is a
+testimonial) but it is a barrier to a brand-new provider earning anything, which
+brushes Principle 1. **Flagged for a decision rather than left as furniture.**
+
+### Verified as NOT drifted ✓
+
+Each checked in the code, not from memory:
+
+- Device class touches capacity and replication, and **nothing in earnings** (33)
+- **No manual claim path exists**; settlement is automatic and spread by
+  `settlementSlot` at minute granularity (31, 32)
+- Two objects: `publishRoot` for uploads, `serviceRoot` for service (30/B5)
+- Credit is attested reader-side; the provider's own numbers enter nowhere (38)
+- The exchange rate is on **served** bytes, never declared capacity (35)
+- Inflationary, no max supply, and **no supply term on the right-hand side** of
+  emission at all (34, 35, 36)
+- No failure penalty anywhere (30/B4)
+- Heartbeat, `storage-reward`, uptime scoring: deleted (29, 40)
+- Calibration mandatory at the selection layer, never in `validate()` (24)
+- Saturation-driven replication, releasing down to the floor of 10 (21, 23)
+- Sub-accounts named `lucian.subaccount1`, consensus weight 0 (31, 32)
+
+---
+
+## The lesson worth keeping
+
+A long session's decisions get summarised, and **a summary is lossy in a
+specific direction: it keeps the finding and drops the rebuttal.** Wash-reading
+was memorable because I had measured it; "that is muted" was one clause in one
+sentence. The measured thing survived compaction and the instruction did not.
+
+Two guards follow. Write the reversal down *where the constant lives*, not only
+in prose — and when a constant's comment argues from a finding, check the
+finding is still live before trusting the constant.

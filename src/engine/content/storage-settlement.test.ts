@@ -5,7 +5,7 @@ import {
   settlementOutcome, GB_BYTES, FREE_TIER_BYTES, STORE_SERVE_RATIO,
   type SettlementClaim,
 } from './storage-settlement.js';
-import { MIN_DISTINCT_READERS, PER_READER_EPOCH_CAP_BYTES } from './read-receipts.js';
+import { MIN_DISTINCT_READERS } from './read-receipts.js';
 
 /**
  * Scheduling and the two record roots.
@@ -187,11 +187,11 @@ describe('H-D1: denomination and the free tier', () => {
     }
   });
 
-  it('keeps the free tier above a year of wash-reading', () => {
-    // The coupling between the per-pair cap and the tier, asserted so that
-    // changing either one without the other fails here rather than in the wild.
-    const PERIODS_PER_YEAR = 12;
-    const yieldPerYear = (PER_READER_EPOCH_CAP_BYTES / STORE_SERVE_RATIO) * PERIODS_PER_YEAR;
-    expect(yieldPerYear).toBeLessThan(FREE_TIER_BYTES);
-  });
+  // REMOVED 2026-09-22: a test coupling the free tier to the per-pair read cap
+  // used to live here, asserting that wash-reading yields less than the tier
+  // gives away. Lucian muted the wash-reading finding (msg 37) and asked for
+  // the cap to be EXPANDED (msg 38); this test would have failed the moment
+  // anyone did that, so it was a reversed decision wearing a regression
+  // guard's clothes. The tier stands on its own measurement — the fleet
+  // footprint in the FREE_TIER_BYTES comment. See docs/DECISIONS.md -> D2.
 });
