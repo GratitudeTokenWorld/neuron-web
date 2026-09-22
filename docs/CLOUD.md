@@ -248,4 +248,25 @@ this way; `systemctl is-active` proves neither.
 
 Clients never see the secret: the relay mints time-limited credentials at
 `GET /turn-credentials` (coturn REST scheme, 1 h ttl) and the client caches to
-90% of that, falling back to STUN-only when no relay answers.
+90% of that, falling back to STUN-only when no relay answers.## Relay boxes (current)
+
+| name | private | public | peerId |
+|---|---|---|---|
+| `neuron-relay-1` | 10.10.0.214 | 80.97.27.224 | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` |
+| `neuron-relay-2` | 10.10.0.55 | 80.97.27.112 | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` |
+| `neuron-relay-3` | 10.10.0.154 | 81.181.166.215 | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` |
+
+All three are `b2i.2c-2g` on `base-ubuntu-26.04`, in security group `neuron-relay`.
+`PEER_RELAYS` on each names the OTHER two (comma-separated `/ip4/<ip>/tcp/9091/p2p/<peerId>`),
+exported from `~/.profile` and captured into pm2 via `pm2 restart --update-env && pm2 save`.
+
+⚠ **All three share one failure domain.** cloudify exposes a single availability
+zone (`nova`) and relay-1/relay-2 answer each other in ~1.1 ms. That is fine for
+everything being tested — different IPs is all the software looks at, and nothing
+gates on domains. It matters for **mainnet key custody only**: the Shamir recovery
+share is 2-of-n at k=2, so an adversary reaching any two shares reconstructs it,
+and three co-located custodians are one seizure. See ARCHITECTURE.md → *OPEN
+security finding: the 2-of-n custody split is one domain deep*, and
+`custodyIsSplit` / `domainsToCompromise` in `src/core/shamir.ts`.
+
+

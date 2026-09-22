@@ -716,7 +716,7 @@ Check this list before any deploy that is not a dev server.
 ## Development mode — data is disposable
 
 **The network is in development mode until Lucian explicitly says otherwise.**
-The two cloud relays are the only relays that exist (old neuronweb.org /
+The three cloud relays are the only relays that exist (old neuronweb.org /
 akashicrecords.dev deployments are dead — never account for them), and all
 blockchain/relay data is disposable: don't preserve chain state, write migration
 shims, or fear resets when a change calls for wiping `.relay-data/` and client
@@ -734,7 +734,7 @@ now made disposable too — accounts are created on demand).
 
 ## Two-relay dev network & manual testing
 
-The dev/test topology is 2 cloud relays (each = archive super-node + attester) +
+The dev/test topology is 3 cloud relays (each = archive super-node + attester) +
 the local dev relay. The manual E2E matrix (face flows can't be automated —
 account creation with 2-of-2 attesters, cross-relay sync, transfers, NFTs,
 recovery-after-wipe, operator reset) lives in [docs/TESTPLAN.md](docs/TESTPLAN.md).
