@@ -13,7 +13,7 @@ import {
   tombstoneRetainMs,
   type FileRecord,
 } from './file-index.js';
-import { MAX_OFFLINE_MS } from './provider-ledger.js';
+import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS, applyStorageTiming } from './provider-ledger.js';
 
 /**
  * A stand-in signer: the "signature" is the payload the signer actually signed,
@@ -226,6 +226,19 @@ describe('countLiveFiles', () => {
 
   it('ignores malformed rows', () => {
     expect(countLiveFiles([rec({ cid: 'a' }), { cid: '' } as unknown as FileRecord])).toBe(1);
+  });
+});
+
+describe('tombstone retention follows the live storage clock', () => {
+  it('is 30 epochs under either profile — never frozen at import', () => {
+    try {
+      applyStorageTiming('fast');
+      expect(tombstoneRetainMs()).toBe(30 * STORAGE_EPOCH_MS);
+      expect(tombstoneRetainMs()).toBe(30 * 12 * 60 * 1000);
+    } finally {
+      applyStorageTiming('normal');
+    }
+    expect(tombstoneRetainMs()).toBe(30 * 24 * 60 * 60 * 1000);
   });
 });
 

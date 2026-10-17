@@ -4,6 +4,7 @@ import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-ne
 import { resolveAccountDetailed, relayHttpBase, looksLikeAccountPub, fetchPendingSends, fetchBlockByHash, fetchHeadProof, fetchMintProof, fetchProviders, fetchFileRecords } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { pollIntervalMs } from '../engine/content/custody';
+import { MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
 import { signStorageMsg, verifyStorageMsg } from './storage-signing';
 import { foldFileRecords, verifiedWithdrawals, type FileRecord } from '../engine/content/file-index';
 import { allDevRelayBases } from './dev-relay-proxy';
@@ -82,6 +83,8 @@ export class NeuronNode extends EventEmitter {
   private providerDiscoveryTimer: ReturnType<typeof setTimeout> | null = null;
   /** Engine blocks waiting for their parent (same TTL). */
   private pendingEngineBlocks: Map<string, { blocks: EngineBlock[]; addedAt: number }> = new Map();
+  /** When this device last checked every held CID for a withdrawal (sweepWithdrawnContent). */
+  private static readonly WITHDRAWAL_FULL_CHECK_KEY = 'neuronchain_withdrawal_full_check';
   private static readonly PENDING_BLOCK_TTL_MS = 5 * 60 * 1000;
   /** Accounts dirtied since the last resync — an empty set skips the pass. */
   private dirtyAccounts: Set<string> = new Set();
@@ -898,13 +901,39 @@ export class NeuronNode extends EventEmitter {
     try { held = new Set(await this.store.listCached()); } catch { return 0; }
     if (held.size === 0) return 0;
 
-    let records: FileRecord[];
-    try {
-      ({ records } = await fetchFileRecords(
-        this.relayResolveBases(), this.ledger.network, { withdrawn: true, limit: 200 },
-        undefined, undefined, (base, ok) => this.reportRelayBase(base, ok),
-      ));
-    } catch { return 0; }                       // no archive reachable — try next poll
+    // The recent page holds only the 200 newest tombstones network-wide, so
+    // after a gap longer than a lease ours may have scrolled off it: then ask
+    // per held CID (own data only), and fall back to the page between gaps.
+    let lastFull = 0;
+    try { lastFull = Number(localStorage.getItem(NeuronNode.WITHDRAWAL_FULL_CHECK_KEY) || 0); } catch { /* none */ }
+    const full = Date.now() - lastFull > MAX_OFFLINE_MS;
+    const report = (base: string, ok: boolean) => this.reportRelayBase(base, ok);
+    let records: FileRecord[] = [];
+    if (full) {
+      const queue = [...held];
+      let answered = 0;
+      const worker = async () => {
+        for (let cid = queue.pop(); cid; cid = queue.pop()) {
+          try {
+            const r = await fetchFileRecords(this.relayResolveBases(), this.ledger.network, { cid, limit: 50 },
+              undefined, undefined, report);
+            records.push(...r.records);
+            answered++;
+          } catch { /* that CID retries on the next full check */ }
+        }
+      };
+      await Promise.all(Array.from({ length: 4 }, worker));
+      if (answered === held.size) {
+        try { localStorage.setItem(NeuronNode.WITHDRAWAL_FULL_CHECK_KEY, String(Date.now())); } catch { /* best effort */ }
+      }
+    } else {
+      try {
+        ({ records } = await fetchFileRecords(
+          this.relayResolveBases(), this.ledger.network, { withdrawn: true, limit: 200 },
+          undefined, undefined, report,
+        ));
+      } catch { return 0; }                     // no archive reachable — try next poll
+    }
     if (records.length === 0) return 0;
 
     const withdrawn = await verifiedWithdrawals(records, (payload, pub, signature) =>

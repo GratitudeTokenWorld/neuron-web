@@ -1,5 +1,7 @@
 # Stream D — Presence scoping and the other gossip topics (Q6)
 
+> **Status 2026-10-17:** the shard publish is now incremental (`publishLocalData`, a WeakSet of published blocks), the `snapshots` topic is deleted and the legacy `blocks/0..3` messages are ignored. The other topics are unchanged pending D8.
+
 > **Status, 2026-10-17** (the report below is unchanged; check the code first).
 > `acceptPresence` now applies beacons to discovered providers too, and
 > `PresenceStore.get` has a caller (`applyKnownPresence`, re-applied after each

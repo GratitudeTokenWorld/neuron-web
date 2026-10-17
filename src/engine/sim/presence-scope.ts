@@ -49,8 +49,8 @@ import { buildSenderChain } from './counterparty.js';
  * cites its source and must be re-read when that code changes:
  *   - peer-addrs broadcast every 15 s          (libp2p-network.ts `peerAddrTimer`)
  *   - publishLocalData every 20 s               (node.ts `publishInterval`) —
- *     republishes EVERY engine block held, the `full` flag is ignored and
- *     `lastPublishedAt` is written but never read
+ *     republished EVERY engine block held when this was measured; incremental
+ *     since 2026-10-17, so the "incremental" scenario here is now the shipping one
  *   - generation publish every 20 s             (node.ts → `publishGeneration`)
  *   - own-file re-announce every 5 min          (storage-manager.ts `reannounceInterval`)
  *   - relay re-gossip every 20 min, echoed by every client (libp2p-network.ts start)
