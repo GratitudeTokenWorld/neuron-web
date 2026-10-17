@@ -1697,20 +1697,12 @@ export class StorageManager extends EventEmitter {
     const oldCids = [req.oldCid, ...(Array.isArray(req.oldAdditionalCids) ? req.oldAdditionalCids : [])];
     const newCids = [req.newCid, ...(Array.isArray(req.newAdditionalCids) ? req.newAdditionalCids : [])];
 
-    // Were we a holder of the old content?
-    const myProviderPub = Array.from(this.localKeys.keys()).find(pub => {
-      const provider = this.ledger.storageProviders.get(pub);
-      return provider && provider.capacityGB > 0;
-    });
+    // Were we a holder of the old content? Fails closed like every other path
+    // (servesFromThisDevice): a provider with no deviceId is not this device.
+    const myProviderPub = Array.from(this.localKeys.keys()).find(pub =>
+      this.servesFromThisDevice(pub) && (this.ledger.storageProviders.get(pub)?.capacityGB ?? 0) > 0);
 
-    let wasProvider = false;
-    if (myProviderPub) {
-      const localDeviceId = getDeviceId();
-      const provider = this.ledger.storageProviders.get(myProviderPub);
-      if (provider && (!provider.deviceId || provider.deviceId === localDeviceId)) {
-        wasProvider = await this.store.isCached(req.oldCid);
-      }
-    }
+    const wasProvider = !!myProviderPub && await this.store.isCached(req.oldCid);
 
     for (const cid of oldCids) {
       await this.store.deleteBlock(cid);
