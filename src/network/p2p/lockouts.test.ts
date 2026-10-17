@@ -46,6 +46,19 @@ describe('LockoutTable', () => {
     expect(t.isLockedOut('b', 0)).toBe(true);
   });
 
+  it('our own notice (set) goes through the same cap', () => {
+    const t = new LockoutTable(2);
+    t.offer(notice('a', 10));
+    t.offer(notice('b', 20));
+    t.set(notice('own', 30));
+    expect(t.size).toBe(2);
+    expect(t.isLockedOut('own', 0)).toBe(true);
+    expect(t.isLockedOut('a', 0)).toBe(false); // expired first, so evicted
+    t.set(notice('own', 40, 1)); // updating our own entry evicts nothing, whatever the count
+    expect(t.size).toBe(2);
+    expect(t.isLockedOut('own', 35)).toBe(true);
+  });
+
   it('an expired lockout is not a lockout', () => {
     const t = new LockoutTable();
     t.set(notice('a', 100));

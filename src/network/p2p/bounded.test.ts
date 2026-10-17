@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { capSet, upsertPeerAddrs, PeerRateLimiter, BUCKET_CAPACITY, PEER_ADDR_TTL_MS, type PeerAddrEntry } from './bounded';
+import {
+  capSet, upsertPeerAddrs, PeerRateLimiter, BUCKET_CAPACITY, PEER_ADDR_TTL_MS, BUCKET_IDLE_MS, MAX_BUCKETS,
+  MAX_PEER_ADDRS, MAX_ADDRS_PER_PEER, type PeerAddrEntry,
+} from './bounded';
 
 describe('capSet', () => {
   it('trims to the cap, dropping the oldest insertions', () => {
@@ -32,6 +35,27 @@ describe('upsertPeerAddrs', () => {
     expect([...m.keys()].sort()).toEqual(['mid', 'new']);
     expect(m.get('new')).toEqual({ addrs: ['/c'], updatedAt: PEER_ADDR_TTL_MS + 1 });
   });
+
+  it('is capped inside the TTL, dropping the least recently updated (minted peer ids cost nothing)', () => {
+    const m = new Map<string, PeerAddrEntry>();
+    for (let i = 0; i < 5_000; i++) upsertPeerAddrs(m, `p${i}`, ['/a'], 0);
+    expect(m.size).toBe(MAX_PEER_ADDRS);
+    expect(m.has('p4999')).toBe(true);
+    expect(m.has('p0')).toBe(false);
+    // An update moves a peer to the back of the eviction order.
+    const small = new Map<string, PeerAddrEntry>();
+    upsertPeerAddrs(small, 'a', ['/1'], 0, PEER_ADDR_TTL_MS, 2);
+    upsertPeerAddrs(small, 'b', ['/1'], 0, PEER_ADDR_TTL_MS, 2);
+    upsertPeerAddrs(small, 'a', ['/2'], 1, PEER_ADDR_TTL_MS, 2);
+    upsertPeerAddrs(small, 'c', ['/1'], 2, PEER_ADDR_TTL_MS, 2);
+    expect([...small.keys()]).toEqual(['a', 'c']);
+  });
+
+  it('keeps at most MAX_ADDRS_PER_PEER addrs per peer', () => {
+    const m = new Map<string, PeerAddrEntry>();
+    upsertPeerAddrs(m, 'p', Array.from({ length: 500 }, (_, i) => `/a${i}`), 0);
+    expect(m.get('p')!.addrs).toHaveLength(MAX_ADDRS_PER_PEER);
+  });
 });
 
 describe('PeerRateLimiter', () => {
@@ -50,5 +74,32 @@ describe('PeerRateLimiter', () => {
     let ok = 0;
     for (let i = 0; i < 5; i++) if (r.consume('p', 1_000_000)) ok++;
     expect(ok).toBe(2);
+  });
+
+  it('evicts idle buckets (idle means full, so dropping one is lossless)', () => {
+    const r = new PeerRateLimiter();
+    for (let i = 0; i < 1_000; i++) r.consume(`minted-${i}`, 0);
+    expect(r.size).toBe(1_000);
+    r.consume('later', BUCKET_IDLE_MS + 1);
+    expect(r.size).toBe(1);
+  });
+
+  it('a recently used bucket survives the sweep and keeps its debt', () => {
+    const r = new PeerRateLimiter(2, 0.001); // refills ~never
+    r.consume('old', 0);
+    r.consume('busy', 0); r.consume('busy', 0);
+    r.consume('busy', BUCKET_IDLE_MS); // touched again: back of the order
+    const later = BUCKET_IDLE_MS + 60_001; // past the sweep interval
+    r.consume('x', later);
+    expect(r.size).toBe(2); // 'old' swept, 'busy' kept
+    expect(r.consume('busy', later + 1)).toBe(false); // still drained
+  });
+
+  it('never holds more than maxBuckets, even with no idle time', () => {
+    const r = new PeerRateLimiter(BUCKET_CAPACITY, 10, BUCKET_IDLE_MS, 100);
+    for (let i = 0; i < 10_000; i++) r.consume(`minted-${i}`, i);
+    expect(r.size).toBe(100);
+    expect(new PeerRateLimiter().size).toBe(0);
+    expect(MAX_BUCKETS).toBeGreaterThan(0);
   });
 });

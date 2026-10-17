@@ -6,7 +6,7 @@ import { createAttestation } from '../../engine/core/attestation';
 import { deriveCommitment } from '../../engine/core/identity';
 import { bytesToHex } from '../../engine/core/hash';
 import {
-  acceptReset, resetPayload, RESET_FRESH_MS, acceptRelayAnnouncement, relayAnnouncePayload,
+  acceptReset, resetPayload, RESET_FRESH_MS, acceptRelayAnnouncement, relayAnnouncePayload, RELAY_ANNOUNCE_SKEW_MS,
   parseEngineBlockMessage, parseDeltaRequest, parseConflictMessage, isCommitteeVoteMessage,
   legacyVoteKey, isStorableAccountGossip, parsePeerAddrs, encode, decode,
 } from './gossip';
@@ -48,6 +48,12 @@ describe('acceptReset', () => {
     expect(acceptReset(undated, ctx)).toBeNull();
   });
 
+  it('rejects a future-dated reset beyond the skew (it would otherwise stay fresh forever)', () => {
+    expect(acceptReset(signed(5, now + 60_000), ctx)).toBe(5);              // ordinary clock skew
+    expect(acceptReset(signed(5, now + RESET_FRESH_MS), ctx)).toBeNull();
+    expect(acceptReset(signed(5, now + 365 * 86_400_000), ctx)).toBeNull(); // replayable a year on
+  });
+
   it('is testnet-only', () => {
     expect(acceptReset(signed(5, now), { ...ctx, network: 'mainnet' })).toBeNull();
   });
@@ -76,20 +82,32 @@ describe('acceptRelayAnnouncement', () => {
       addr: RELAY, peerId: 'x', timestamp: 0, pub: 'announcer', signature: '',
       signingPub: 'ATTACKER-KEY', faceVerifyUrl: 'https://evil.example',
     });
-    expect(out).toEqual({ addr: RELAY, announcerPub: 'announcer' });
+    // Unsigned, so the claimed announcer is dropped too.
+    expect(out).toEqual({ addr: RELAY, announcerPub: '' });
     expect(Object.keys(out!).sort()).toEqual(['addr', 'announcerPub']);
   });
 
   it('checks the signature when one is present', async () => {
     const payload = relayAnnouncePayload(RELAY, 42);
-    expect(await acceptRelayAnnouncement({ addr: RELAY, timestamp: 42, pub: 'p', signature: payload }, okVerify))
+    expect(await acceptRelayAnnouncement({ addr: RELAY, timestamp: 42, pub: 'p', signature: payload }, okVerify, 42))
       .toEqual({ addr: RELAY, announcerPub: 'p' });
-    expect(await acceptRelayAnnouncement({ addr: RELAY, timestamp: 42, pub: 'p', signature: 'other' }, okVerify)).toBeNull();
-    expect(await acceptRelayAnnouncement({ addr: RELAY, timestamp: 42, pub: 'p', signature: 'x' }, async () => undefined)).toBeNull();
+    expect(await acceptRelayAnnouncement({ addr: RELAY, timestamp: 42, pub: 'p', signature: 'other' }, okVerify, 42)).toBeNull();
+    expect(await acceptRelayAnnouncement({ addr: RELAY, timestamp: 42, pub: 'p', signature: 'x' }, async () => undefined, 42)).toBeNull();
   });
 
-  it('accepts an unsigned announcement (current behaviour) with an empty announcer', async () => {
+  it('a validly signed announcement outside ±RELAY_ANNOUNCE_SKEW_MS is a replay and is rejected', async () => {
+    const now = 1_000_000_000;
+    const at = (ts: number) => ({ addr: RELAY, timestamp: ts, pub: 'p', signature: relayAnnouncePayload(RELAY, ts) });
+    expect(await acceptRelayAnnouncement(at(now - 60_000), okVerify, now)).toEqual({ addr: RELAY, announcerPub: 'p' });
+    expect(await acceptRelayAnnouncement(at(now - RELAY_ANNOUNCE_SKEW_MS - 1), okVerify, now)).toBeNull();
+    expect(await acceptRelayAnnouncement(at(now + RELAY_ANNOUNCE_SKEW_MS + 1), okVerify, now)).toBeNull();
+    const { timestamp: _t, ...undated } = at(now);
+    expect(await acceptRelayAnnouncement(undated, okVerify, now)).toBeNull();
+  });
+
+  it('accepts an unsigned announcement as an address only — a claimed pub is not attribution', async () => {
     expect(await acceptRelayAnnouncement({ addr: RELAY })).toEqual({ addr: RELAY, announcerPub: '' });
+    expect(await acceptRelayAnnouncement({ addr: RELAY, pub: 'VICTIM', timestamp: 1 })).toEqual({ addr: RELAY, announcerPub: '' });
   });
 
   it('rejects addresses without a trailing /p2p/<id>, and non-strings', async () => {

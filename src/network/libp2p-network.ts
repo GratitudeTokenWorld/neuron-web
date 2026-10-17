@@ -56,7 +56,7 @@ import {
 } from './p2p/gossip';
 import { LockoutTable, isFreshLockoutNotice, isSignedLockoutNotice } from './p2p/lockouts';
 import {
-  KnownRelayTable, relayPeerIdFromAddr, reconnectCandidates,
+  KnownRelayTable, DialBudget, relayPeerIdFromAddr, reconnectCandidates,
   lsLoadRelayAddrs, lsAddRelayAddr, lsRemoveRelayAddr, type KnownRelayRecord,
 } from './p2p/known-relays';
 import { capSet, upsertPeerAddrs, PeerRateLimiter, type PeerAddrEntry } from './p2p/bounded';
@@ -115,6 +115,13 @@ export class Libp2pNetwork extends EventEmitter {
   private relayInfoTimer: ReturnType<typeof setInterval> | null = null;
   private peerAddrBroadcastDebounce: ReturnType<typeof setTimeout> | null = null;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private relayRegossipTimer: ReturnType<typeof setInterval> | null = null;
+  /**
+   * Every one-shot timer start() and its listeners schedule (startup retries,
+   * staggered peer-addr broadcasts). stop() clears them all, so a stop()/start()
+   * cycle cannot leave a previous run's callbacks firing into the next one.
+   */
+  private pendingTimeouts: Set<ReturnType<typeof setTimeout>> = new Set();
   /** Whether circuit-relay addresses are currently held (re-armed when lost). */
   private relayAddrsAvailable = false;
   /** Last proactive relay reconnect attempt — rate-limited to once per 5 s. */
@@ -125,8 +132,12 @@ export class Libp2pNetwork extends EventEmitter {
   private relayReconnectBackoff = 2_000;
   /** Our smoke Hub address, included in peer-addrs broadcasts. */
   private smokeAddr = '';
-  /** Community relay registry (mirrors the IDB knownRelays store). */
-  private knownRelays = new KnownRelayTable();
+  /** Relays the cap never evicts: the baked bootstraps, plus the same-origin relay once known. */
+  private pinnedRelays: Set<string> = new Set(bakedBootstrapAddrs());
+  /** Community relay registry (mirrors the IDB knownRelays store), capped. */
+  private knownRelays = new KnownRelayTable(addr => this.pinnedRelays.has(addr));
+  /** How many gossip-announced NEW relay addrs we will dial per window. */
+  private newRelayDials = new DialBudget();
 
   constructor(network: string) {
     super();
@@ -143,28 +154,75 @@ export class Libp2pNetwork extends EventEmitter {
   getBlockVersionCounter(): number { return this.store.getBlockVersionCounter(); }
   getEngineBlockVersionCounter(): number { return this.store.getEngineBlockVersionCounter(); }
 
+  /**
+   * Whether a relay may go into the localStorage bootstrap cache or be
+   * re-gossiped by us: confirmed or pinned only. That cache is a short FIFO
+   * (LS_RELAY_CAP) read first by buildBootstrapList and reconnectCandidates, so
+   * letting gossip candidates in would let a flood push every real relay out.
+   */
+  private isVouchable(r: KnownRelayRecord): boolean {
+    return r.confirmedAt !== undefined || this.pinnedRelays.has(r.addr);
+  }
+
   private async loadKnownRelaysFromDB(): Promise<void> {
     try {
       const records = await this.store.loadKnownRelays();
       const drop = this.knownRelays.load(records, Date.now());
       for (const addr of drop) await this.store.deleteKnownRelay(addr);
-      for (const r of this.knownRelays.values()) lsAddRelayAddr(r.addr);
+      for (const r of this.knownRelays.values()) if (this.isVouchable(r)) lsAddRelayAddr(r.addr);
     } catch { /* fresh DB */ }
   }
 
+  /** Delete whatever the table's cap evicted from IDB and the localStorage cache. */
+  private async persistRelayEvictions(): Promise<void> {
+    for (const addr of this.knownRelays.drainEvicted()) {
+      lsRemoveRelayAddr(addr);
+      try { await this.store.deleteKnownRelay(addr); } catch { /* ignore */ }
+    }
+  }
+
+  /** A relay we reached or chose ourselves — confirmed (see KnownRelayTable.upsert). */
   async upsertKnownRelay(addr: string, announcerPub: string, signingPub?: string, faceVerifyUrl?: string): Promise<void> {
     const record = this.knownRelays.upsert(addr, announcerPub, Date.now(), signingPub, faceVerifyUrl);
     if (!record) return;
     lsAddRelayAddr(addr);
     try { await this.store.putKnownRelay(record); } catch { /* ignore */ }
+    await this.persistRelayEvictions();
     this.emit('relays:updated');
   }
 
-  /** A relay answered — clear its failure streak (see KnownRelayTable.markSeen). */
+  /** A relay answered — confirm it, clear its failure streak (see KnownRelayTable.markSeen). */
   recordRelaySeen(addr: string): void {
     const record = this.knownRelays.markSeen(addr, Date.now());
     if (!record) return;
+    lsAddRelayAddr(addr);
     try { void this.store.putKnownRelay(record).catch(() => {}); } catch { /* ignore */ }
+  }
+
+  /**
+   * A gossip-announced relay: filed as an unconfirmed candidate if new, and
+   * dialled only within the new-address budget. A known address changes
+   * nothing and is not re-dialled (the liveness check owns known relays).
+   */
+  private async offerAnnouncedRelay(addr: string, announcerPub: string): Promise<void> {
+    const now = Date.now();
+    const record = this.knownRelays.offerAnnounced(addr, announcerPub, now);
+    if (!record) return;
+    try { await this.store.putKnownRelay(record); } catch { /* ignore */ }
+    await this.persistRelayEvictions();
+    this.emit('relays:updated');
+    this.emit('relay:discovered', addr);
+    if (!this.newRelayDials.take(now)) return;
+    try {
+      await this.libp2p.dial(multiaddr(addr) as unknown as DialTarget);
+      this.recordRelaySeen(addr);
+    } catch { /* unreachable, skip */ }
+  }
+
+  /** Schedule a one-shot that stop() cancels. */
+  private later(fn: () => void, ms: number): void {
+    const t = setTimeout(() => { this.pendingTimeouts.delete(t); fn(); }, ms);
+    this.pendingTimeouts.add(t);
   }
 
   async markRelayFailed(addr: string): Promise<void> {
@@ -330,9 +388,9 @@ export class Libp2pNetwork extends EventEmitter {
 
     // Staggered re-broadcasts: GossipSub streams take 2-8 s to form.
     this.libp2p.addEventListener('peer:connect', () => {
-      setTimeout(() => this.broadcastPeerAddrs(), 2_000);
-      setTimeout(() => this.broadcastPeerAddrs(), 6_000);
-      setTimeout(() => this.broadcastPeerAddrs(), 16_000);
+      this.later(() => this.broadcastPeerAddrs(), 2_000);
+      this.later(() => this.broadcastPeerAddrs(), 6_000);
+      this.later(() => this.broadcastPeerAddrs(), 16_000);
     });
 
     this.peerAddrTimer = setInterval(() => this.broadcastPeerAddrs(), 15_000);
@@ -365,7 +423,7 @@ export class Libp2pNetwork extends EventEmitter {
     // fetchRelayInfo exhausted its retries (relay still starting, e.g. right
     // after a reset): one more attempt 3 s in.
     if (!relayInfo) {
-      setTimeout(async () => {
+      this.later(async () => {
         if (!this.running) return;
         const info = await fetchRelayInfo(3, 2000);
         if (info) {
@@ -376,16 +434,22 @@ export class Libp2pNetwork extends EventEmitter {
         }
       }, 3000);
     } else {
+      this.pinnedRelays.add(relayInfo.bootstrapAddr);
       lsAddRelayAddr(relayInfo.bootstrapAddr);
     }
 
-    // Dial known community relays and gossip them to new peers.
-    setTimeout(async () => {
+    // Dial known community relays and gossip them to new peers. The table is
+    // capped (MAX_KNOWN_RELAYS, at most MAX_CANDIDATE_RELAYS of them unconfirmed),
+    // so this loop is too; a dial that connects confirms a candidate.
+    this.later(async () => {
       if (!this.running) return;
       const primaryAddr = relayInfo?.bootstrapAddr;
-      for (const r of this.knownRelays.values()) {
+      for (const r of this.knownRelays.list()) {
         if (r.addr === primaryAddr) continue;
-        try { await this.libp2p.dial(multiaddr(r.addr) as unknown as DialTarget); } catch { /* unreachable at startup */ }
+        try {
+          await this.libp2p.dial(multiaddr(r.addr) as unknown as DialTarget);
+          this.recordRelaySeen(r.addr);
+        } catch { /* unreachable at startup */ }
       }
       if (relayInfo) {
         this.publish(topicRelays(this.network), { addr: relayInfo.bootstrapAddr, peerId: relayInfo.peerId, timestamp: Date.now(), pub: '', signature: '', signingPub: relayInfo.signingPub || '', faceVerifyUrl: relayInfo.faceVerifyUrl || '' });
@@ -394,15 +458,19 @@ export class Libp2pNetwork extends EventEmitter {
       for (const addr of bakedBootstrapAddrs()) {
         if (relayPeerIdFromAddr(addr)) await this.upsertKnownRelay(addr, '');
       }
+      // Forward only what we vouch for (confirmed or pinned): re-gossiping
+      // unconfirmed candidates would let one announcement echo network-wide.
       for (const r of this.knownRelays.values()) {
+        if (!this.isVouchable(r)) continue;
         this.publish(topicRelays(this.network), { addr: r.addr, peerId: r.peerId, timestamp: r.lastSeen, pub: r.announcerPub, signature: '', signingPub: r.signingPub || '', faceVerifyUrl: r.faceVerifyUrl || '' });
       }
     }, 5000);
 
     // Re-gossip community relays every 20 min for late joiners.
-    setInterval(() => {
+    this.relayRegossipTimer = setInterval(() => {
       if (!this.running) return;
       for (const r of this.knownRelays.values()) {
+        if (!this.isVouchable(r)) continue;
         this.publish(topicRelays(this.network), { addr: r.addr, peerId: r.peerId, timestamp: r.lastSeen, pub: r.announcerPub, signature: '' });
       }
     }, 20 * 60 * 1000);
@@ -419,6 +487,9 @@ export class Libp2pNetwork extends EventEmitter {
     if (this.relayInfoTimer) { clearInterval(this.relayInfoTimer); this.relayInfoTimer = null; }
     if (this.peerAddrBroadcastDebounce) { clearTimeout(this.peerAddrBroadcastDebounce); this.peerAddrBroadcastDebounce = null; }
     if (this.relayReconnectTimer) { clearTimeout(this.relayReconnectTimer); this.relayReconnectTimer = null; }
+    if (this.relayRegossipTimer) { clearInterval(this.relayRegossipTimer); this.relayRegossipTimer = null; }
+    for (const t of this.pendingTimeouts) clearTimeout(t);
+    this.pendingTimeouts.clear();
     await this.libp2p?.stop();
     this.trackedPeers.clear();
     this.emit('network:stopped');
@@ -612,14 +683,13 @@ export class Libp2pNetwork extends EventEmitter {
         return;
       }
 
-      // Community relay announcements — verify signature when present, upsert, dial.
-      // Address only: see acceptRelayAnnouncement (SCREENING.md §15).
+      // Community relay announcements — signed ones must be fresh; any accepted
+      // address is only a CANDIDATE until we reach it, and new ones are dialled
+      // within a budget. Address only: see acceptRelayAnnouncement (SCREENING.md §15).
       case 'relays': {
         const ann = await acceptRelayAnnouncement(decode<RelayAnnouncement>(data));
         if (!ann) return;
-        await this.upsertKnownRelay(ann.addr, ann.announcerPub);
-        this.emit('relay:discovered', ann.addr);
-        try { await this.libp2p.dial(multiaddr(ann.addr) as unknown as DialTarget); } catch { /* unreachable, skip */ }
+        await this.offerAnnouncedRelay(ann.addr, ann.announcerPub);
         return;
       }
 
@@ -631,6 +701,7 @@ export class Libp2pNetwork extends EventEmitter {
   publishBlock(block: AccountBlock): void {
     if (!this.running) return;
     this.processedBlocks.add(block.hash);
+    capSet(this.processedBlocks);
     const data = serializeLegacyBlock(block);
     data._gen = this.generation;
     const topic = topicBlocks(this.network, getSynapseIndex(block.accountPub));
@@ -654,6 +725,7 @@ export class Libp2pNetwork extends EventEmitter {
   publishEngineBlock(block: EngineBlock): void {
     if (!this.running) return;
     this.processedEngineBlocks.add(block.hash);
+    capSet(this.processedEngineBlocks);
     this.publish(topicEngineBlocks(this.network, block.shard), { blockHex: bytesToHex(encodeBlock(block)), _gen: this.generation });
     this.saveEngineBlock(block).catch(() => {});
   }
@@ -674,6 +746,7 @@ export class Libp2pNetwork extends EventEmitter {
     if (!this.running) return;
     const key = `${vote.blockHash}:${vote.voterPub}`;
     this.processedVotes.add(key);
+    capSet(this.processedVotes);
     this.publish(topicVotes(this.network), {
       blockHash: vote.blockHash, voterPub: vote.voterPub,
       approve: vote.approve, stake: vote.stake,

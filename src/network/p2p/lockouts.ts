@@ -52,16 +52,24 @@ export class LockoutTable {
   offer(notice: LockoutNotice): boolean {
     const existing = this.notices.get(notice.accountPub);
     if (existing && notice.failedAttempts < existing.failedAttempts) return false;
-    if (!existing && this.notices.size >= this.max) {
-      const evict = lockoutToEvict(this.notices);
-      if (evict) this.notices.delete(evict);
-    }
-    this.notices.set(notice.accountPub, notice);
+    this.store(notice);
     return true;
   }
 
-  /** Our own notice: stored unconditionally. */
+  /**
+   * Our own notice: stored whatever the attempt count (it is the newest word on
+   * our own account), but through the same cap as everything else — "our own"
+   * is not a size exemption.
+   */
   set(notice: LockoutNotice): void {
+    this.store(notice);
+  }
+
+  private store(notice: LockoutNotice): void {
+    if (!this.notices.has(notice.accountPub) && this.notices.size >= this.max) {
+      const evict = lockoutToEvict(this.notices);
+      if (evict) this.notices.delete(evict);
+    }
     this.notices.set(notice.accountPub, notice);
   }
 

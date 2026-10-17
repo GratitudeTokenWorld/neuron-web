@@ -39,7 +39,10 @@ export function acceptReset(
   verify: (sig: string, message: string, pub: string) => boolean = engineVerify,
 ): number | null {
   if (typeof msg.generation !== 'number' || msg.generation <= ctx.generation) return null;
-  const fresh = typeof msg.resetAt === 'number' && (ctx.now - msg.resetAt < RESET_FRESH_MS);
+  // Two-sided: a one-sided `now - resetAt < window` holds FOREVER for a
+  // future-dated resetAt, so a signed reset dated ahead would replay
+  // indefinitely. Future-dated beyond the same skew is rejected.
+  const fresh = typeof msg.resetAt === 'number' && Math.abs(ctx.now - msg.resetAt) < RESET_FRESH_MS;
   const valid = ctx.network === 'testnet' && fresh && !!msg.operatorPub && ctx.operators.includes(msg.operatorPub)
     && !!msg.signature && verify(msg.signature, resetPayload(msg.generation, msg.resetAt as number), msg.operatorPub);
   return valid ? msg.generation : null;
@@ -136,10 +139,22 @@ export interface RelayAnnouncement {
   signingPub?: string; faceVerifyUrl?: string;
 }
 
+/** A signed announcement dated further than this from our clock (either way) is a replay or junk. */
+export const RELAY_ANNOUNCE_SKEW_MS = 10 * 60 * 1000;
+
 /**
- * What a relay announcement may contribute: an address and its announcer.
- * The signature is checked only when one is present (unsigned announcements
- * are accepted).
+ * What a relay announcement may contribute: an address, and an announcer ONLY
+ * when the announcer signed it.
+ *
+ * Unsigned announcements are still accepted — as an unconfirmed CANDIDATE
+ * address the caller files at the lowest priority (KnownRelayTable.offerAnnounced),
+ * never as attribution. Requiring a signature would buy nothing: the signer is
+ * any keypair, not the relay's key and not checked against an identity, so it
+ * costs an attacker one keygen; and the client's own forwarding (startup and
+ * the 20-min re-gossip) relays other people's addresses it cannot re-sign. What
+ * a signature DOES prove is who said it and when, so a signed announcement must
+ * be fresh (±RELAY_ANNOUNCE_SKEW_MS) or a captured one replays forever, and an
+ * unsigned one's `pub` is the sender's assertion and is dropped.
  *
  * ⚠ Address only. A relay's signing key and face-verify URL decide where a
  * RAW FACE DESCRIPTOR goes and whose attestation counts, so they come only
@@ -148,12 +163,16 @@ export interface RelayAnnouncement {
 export async function acceptRelayAnnouncement(
   msg: RelayAnnouncement,
   verify: (signed: string, pub: string) => Promise<string | undefined> = verifySignature,
+  now: number = Date.now(),
 ): Promise<{ addr: string; announcerPub: string } | null> {
   if (!msg.addr || typeof msg.addr !== 'string') return null;
   if (!relayPeerIdFromAddr(msg.addr)) return null;
-  if (msg.signature && msg.pub && msg.timestamp) {
+  if (msg.signature && msg.pub) {
+    // Cheap check first: a stale or undated signed announcement is never verified.
+    if (typeof msg.timestamp !== 'number' || Math.abs(now - msg.timestamp) > RELAY_ANNOUNCE_SKEW_MS) return null;
     const result = await verify(msg.signature, msg.pub);
     if (result !== relayAnnouncePayload(msg.addr, msg.timestamp)) return null;
+    return { addr: msg.addr, announcerPub: msg.pub };
   }
-  return { addr: msg.addr, announcerPub: msg.pub || '' };
+  return { addr: msg.addr, announcerPub: '' };
 }
