@@ -128,6 +128,51 @@ refresh; relay `X-Forwarded-For` honoured only from a trusted proxy.
 - `vite.config.ts` → `requiredAttesters()`: a build never requires fewer than 2
   attesters; `LOCAL_ONLY` / `REQUIRED_ATTESTERS` lower it on the dev server only.
 
+### Done 2026-10-17 — the lightweight pass
+
+- Docs audited against the code (~60 fixes, `ef2e7d2`); CLAUDE.md cut from 806
+  to ~270 lines of rules; face-capture rationale moved to ARCHITECTURE §10.6.
+- Comments: 10,174 → 4,907 lines in non-test, non-sim source (`898721d`,
+  `5173e89`, `07289b6`), each commit proven comment-only by comparing
+  comment-stripped transpiler output.
+- Bugs found by checking comments against code: S17, S18, S19 fixed (ARCHITECTURE
+  §13); S20–S22 recorded open. Smaller ones below under *Found 2026-10-17*.
+
+### Found 2026-10-17, not yet fixed (no security impact; fix when touching the area)
+
+- **Calibration can never become confident.** `recordProbe` tags every sample
+  with the local key, so `distinctProbers` is always 1 < `MIN_DISTINCT_PROBERS`
+  (3): with `requireMeasured`, every provider is credited the smallest rung.
+  The large-file throughput half and `proberBound` are unwired too. Probe
+  results would have to be shared between nodes to ever reach 3 — a design gap.
+- **Honest service goes unpaid after a receipt-book sweep.** `ReaderReceiptBook`
+  is swept at TTL = period while the provider keeps owed pairs; a later read
+  restarts the reader's counter at 1 and `bytesTotal` at 0, `ReceiptLedger`
+  rejects those as stale, and credit is zero until the new totals overtake the
+  settled baseline.
+- **`publishLocalData` is not incremental**: it ignores `full` and republishes
+  all of `ledger.allBlocks` every 20 s and on every peer connect;
+  `lastPublishedAt` is written but never read (PROPOSALS Q6).
+- **`archiving-store` genesis idempotency** checks `hot[0]`, which is no longer
+  the genesis after archiving — re-applying the open block reports a conflict.
+- **Unmeasured numbers rendered as fact:** `EngineLedger.getStats` returns
+  placeholders (confirmed = every block, pending 0, tps 0) that the UI shows as
+  "Confirmed"/"Pending"; the Storage tab says "we hold none of this provider's
+  chain" for any non-live provider, including our own.
+- **Duplicated logic that can drift (SCREENING §3):** storage-manager builds the
+  `file:`/`file-remove:` payload strings inline instead of calling
+  `fileAnnouncePayload`/`fileRemovePayload`; relay re-implements
+  `windowExpired`; relay's local `peerRelayHttpBase` shadows account-resolver's.
+- **Misc:** gossipsub compat shims applied twice (module load + `start()`);
+  lockout eviction drops the first-inserted entry, not the least-locked;
+  `tab-lock` UI claims a Sybil control it is not; `createUpdate` has no
+  production caller; `neuronchain-api` quick start describes working contracts.
+- **Dead code:** `VoteManager` instances, `validateBlockStructure` /
+  `createAccountBlock` / `hashAccountBlock` / `ConfirmedBlock`
+  (`dag-block.ts`), `encryptData`/`decryptData` (`crypto.ts`),
+  `signFaceMapHash` (relay), the no-op `createServer().listen()` in
+  `vite-plugin.ts`, `void fetched` in `handleCacheRequest`.
+
 ## What shipped most recently, and why it matters
 
 The storage economy was rebuilt on **observation instead of testimony**, and

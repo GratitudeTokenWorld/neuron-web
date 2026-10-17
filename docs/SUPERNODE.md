@@ -106,6 +106,22 @@ relay still holding an older split is not a usable custodian (shares from
 different splits do not combine) and is counted as missing. `status` returns
 only `{has, x, ts}` — never share bytes.
 
+**Write order is the safety property** (`refreshShareRedundancy` /
+`orderRefreshTargets`, `src/network/recovery-share.ts`). Writing a new-split
+share to a relay invalidates the old share it held, so a "write to everyone at
+once" that partly fails can strand one new share and leave the old holders one
+short — that broke a live dev account on 2026-08-15. The refresh therefore runs
+in two phases under one invariant: **at every moment either the old generation
+or the new one has ≥2 holders.** (1) Non-holders first (including stale-split
+holders, which have nothing usable to lose); if **none** accepts, abort without
+touching the holders. (2) Then convert the holders one at a time — a failed
+conversion leaves that relay's old share intact — and convert all of them, so
+the next session sees one consistent generation. Unreachable relays are left out
+of the count rather than counted as non-holders. A relay can only custody for a
+human it has attested (it binds `accountId → nid` at store time), so one that
+was down at creation refuses with 409 and cannot be healed onto by a session
+sweep, which has no live descriptor; creation and recovery, which do, can.
+
 **`/recovery-share/release` is the exception to "a relay can serve or withhold,
 never forge".** The share is not client-verifiable content — it is a secret the
 relay custodies, and the face match that gates it runs ON the relay (against its
