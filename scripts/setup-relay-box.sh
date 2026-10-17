@@ -24,15 +24,18 @@ RELAY_HOME="$(getent passwd "$RELAY_USER" | cut -d: -f6)"
 REPO_DIR="$RELAY_HOME/neuron-web"
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y git curl ca-certificates
+# A fresh box runs unattended-upgrades on first boot: wait for its dpkg lock
+# instead of failing (exit 100 on 2026-10-17; a first-boot run took >10 min).
+APT="apt-get -o DPkg::Lock::Timeout=1800"
+$APT update
+$APT install -y git curl ca-certificates
 
 # Node 26 = newest release line (LTS from Oct 2026). Rule: newest patched Node,
 # 0 high/critical vulns on the boxes. NOT 25 (odd line, EOL mid-2026, unpatched).
 # libp2p v3 / tsx need >=20, so 24 LTS is the fallback if 26 ever misbehaves.
 if ! command -v node >/dev/null || [ "$(node -v | cut -c2-3)" -lt 26 ]; then
   curl -fsSL https://deb.nodesource.com/setup_26.x | bash -
-  apt-get install -y nodejs
+  $APT install -y nodejs
   npm install -g pm2   # global modules don't survive the nodejs package swap
 fi
 npm install -g pm2
@@ -63,6 +66,32 @@ sudo -u "$RELAY_USER" -H bash -c "touch $RELAY_HOME/.relay-env"
 sudo -u "$RELAY_USER" -H grep -q '.relay-env' "$RELAY_HOME/.profile" || \
   sudo -u "$RELAY_USER" -H bash -c "echo '[ -f ~/.relay-env ] && . ~/.relay-env' >> $RELAY_HOME/.profile"
 
+# TURN/STUN (coturn) on 3478 — clients' only path across symmetric NAT, and
+# their STUN fallback (docs/CLOUD.md → TURN). SETUP_TURN=0 skips it. The secret
+# is kept if present, so re-running never invalidates issued credentials.
+if [ "${SETUP_TURN:-1}" = "1" ]; then
+  $APT install -y coturn
+  PUBLIC_IP="${PUBLIC_IP:-$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')}"
+  SECRET_FILE="$REPO_DIR/.relay-data/.relay-turn-secret"
+  sudo -u "$RELAY_USER" -H mkdir -p "$REPO_DIR/.relay-data"
+  [ -s "$SECRET_FILE" ] || sudo -u "$RELAY_USER" -H bash -c "umask 077; openssl rand -hex 32 > $SECRET_FILE"
+  cat > /etc/turnserver.conf <<EOF
+use-auth-secret
+static-auth-secret=$(cat "$SECRET_FILE")
+realm=neuron
+listening-port=3478
+min-port=49160
+max-port=49200
+external-ip=$PUBLIC_IP
+no-tls
+no-dtls
+no-cli
+EOF
+  chmod 640 /etc/turnserver.conf; chown root:turnserver /etc/turnserver.conf 2>/dev/null || true
+  sed -i 's/^#*TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn 2>/dev/null || true
+  systemctl enable coturn; systemctl restart coturn
+fi
+
 # start under pm2 + survive reboot (2 GB box → 1.5G leak backstop). 1500M is a
 # DEFAULT only: a RELAY_MAX_MEMORY set in ~/.relay-env wins. The `\$` keeps the
 # expansion for the inner shell, which is the one that has sourced the file.
@@ -79,4 +108,4 @@ echo "── relay up ──"
 sleep 3
 curl -s http://localhost:9092/relay-info || true
 echo
-echo "peerId + multiaddrs above. Open ports 9090-9092/tcp (+22) in the cloud firewall, and if TURN (coturn, not scripted here) runs, 3478/tcp+udp plus the relay range 49160-49200/udp (docs/CLOUD.md → TURN)."
+echo "peerId + multiaddrs above. Cloud firewall: 9090-9092/tcp (+22), and for TURN 3478/tcp+udp plus 49160-49200/udp (docs/CLOUD.md → TURN)."

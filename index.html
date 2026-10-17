@@ -1926,7 +1926,7 @@ function getCount() { return state.counter; }"></textarea>
           <!-- OVERVIEW -->
           <div class="help-section" id="help-overview">
             <h2>Overview</h2>
-            <p>NeuronChain is a browser-based blockchain using a <strong>block-lattice DAG</strong> with <strong>stake-weighted voting</strong> and <strong>two-factor face + PIN locked keys</strong>. Every account has its own chain; transfers, contracts, and storage actions all land as signed blocks on those chains. No seed phrases - your private key is double-encrypted by your face and a 4-digit PIN.</p>
+            <p>NeuronChain is a browser-based blockchain using a <strong>block-lattice DAG</strong> with <strong>fraud-proof safety and VRF committee finality</strong> (weight is age-weighted personhood, not stake) and <strong>two-factor face + PIN locked keys</strong>. Every account has its own chain; transfers, NFTs and storage actions all land as signed blocks on those chains. No seed phrases - your private key is double-encrypted by your face and a 4-digit PIN.</p>
             <p>The native currency is the <strong>Neuron Unit (UNIT)</strong>. The network runs peer-to-peer in the browser via <strong>libp2p</strong> (WebRTC + GossipSub + Kademlia DHT) and <strong>@sinclair/smoke</strong> (HTTP-over-WebRTC + IndexedDB) for content storage - no central server on the data path.</p>
           </div>
 
@@ -1951,7 +1951,7 @@ function getCount() { return state.counter; }"></textarea>
             <ul>
               <li><strong>1,000,000 UNIT</strong> minted per new account at creation (FaceID mandatory)</li>
               <li><strong>3 decimal precision</strong> - smallest unit is 0.001 UNIT (1 milli-UNIT)</li>
-              <li><strong>Zero fees</strong> - transfers and contracts; storage is free up to 1 GB per human, and publishing beyond that is charged against what you earn by serving (see below)</li>
+              <li><strong>Zero fees</strong> - transfers and NFTs; storage is free up to 1 GB per human, and publishing beyond that is charged against what you earn by serving (see below)</li>
               <li><strong>Inflationary</strong> - supply grows with each new account, capped by the number of living humans</li>
               <li><strong>Mainnet:</strong> 1 account per face &nbsp;|&nbsp; <strong>Testnet:</strong> up to 3 per face</li>
               <li>Usernames are always lowercase (auto-converted)</li>
@@ -1970,8 +1970,8 @@ function getCount() { return state.counter; }"></textarea>
                 <tr><td class="mono">open</td><td>First block - FaceID verified, mints 1,000,000 UNIT. Carries <code>faceMapHash</code> and <code>linkedAnchor</code> on-chain.</td><td>Yes</td></tr>
                 <tr><td class="mono">send</td><td>Deducts <code>amount</code> from sender balance and records <code>recipient</code>. Receiver must claim with a <code>receive</code> block.</td><td>Yes</td></tr>
                 <tr><td class="mono">receive</td><td>Credits <code>receiveAmount</code> to recipient. References the matching <code>sendBlockHash</code>. Auto-claimed when node is online.</td><td>No</td></tr>
-                <tr><td class="mono">deploy</td><td>Publishes a smart contract. <code>contractData</code> carries the JS source.</td><td>Yes</td></tr>
-                <tr><td class="mono">call</td><td>Calls a contract method. <code>contractData</code> carries <code>{ contractId, method, args }</code>. No PIN - may originate from other accounts or external inputs.</td><td>No</td></tr>
+                <tr><td class="mono">nft-mint / nft-send / nft-receive / nft-burn</td><td>Native NFTs: minted on the owner's chain, transferred like a payment, claimed on receive, burned by the holder.</td><td>Yes (mint, send)</td></tr>
+                <tr><td class="mono">storage-register / -deregister / -settle</td><td>Storage provider lifecycle and the periodic settlement of reader-attested service.</td><td>Yes</td></tr>
                 <tr><td class="mono">update</td><td>Changes PIN or re-enrolls face. Updates <code>linkedAnchor</code>, <code>newFaceMapHash</code>, and optionally PQ keys on-chain.</td><td>Yes</td></tr>
               </tbody>
             </table>
@@ -2294,7 +2294,8 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
           <!-- SMART CONTRACTS -->
           <div class="help-section" id="help-contracts">
             <h2>Smart Contracts</h2>
-            <p>Contracts are written in plain <strong>JavaScript</strong> and execute in a <strong>sandboxed null-origin iframe</strong> - the iframe has no <code>allow-same-origin</code> permission, so it cannot access <code>localStorage</code>, <code>IndexedDB</code>, cookies, or the parent page. Network APIs (<code>fetch</code>, <code>WebSocket</code>, <code>XMLHttpRequest</code>) and timing globals (<code>setTimeout</code>, <code>setInterval</code>) are blocked by overriding them on the iframe's <code>window</code> before execution. Execution is terminated after 3 seconds by the parent frame. Load templates from the <strong>Contracts</strong> tab, edit the code, and click <strong>Deploy</strong>.</p>
+            <div class="help-callout"><strong>Not available.</strong> There is no contract VM by design (ARCHITECTURE.md §4.2): deploying or calling a contract always returns an error, and the Contracts tab is hidden. The NFT section below is the native, working surface. The rest of this section describes the earlier neuronchain sandbox and is kept for reference only.</div>
+            <p>Contracts were written in plain <strong>JavaScript</strong> and execute in a <strong>sandboxed null-origin iframe</strong> - the iframe has no <code>allow-same-origin</code> permission, so it cannot access <code>localStorage</code>, <code>IndexedDB</code>, cookies, or the parent page. Network APIs (<code>fetch</code>, <code>WebSocket</code>, <code>XMLHttpRequest</code>) and timing globals (<code>setTimeout</code>, <code>setInterval</code>) are blocked by overriding them on the iframe's <code>window</code> before execution. Execution is terminated after 3 seconds by the parent frame. Load templates from the <strong>Contracts</strong> tab, edit the code, and click <strong>Deploy</strong>.</p>
 
             <div id="help-contracts-sandbox">
               <h3>Sandbox Environment</h3>
@@ -2609,7 +2610,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>
                   <tr><td class="mono">getBlock(hash)</td><td class="mono">AccountBlock | undefined</td><td>Block by hash</td></tr>
                   <tr><td class="mono">getChain(pub)</td><td class="mono">AccountBlock[]</td><td>Full account chain in order</td></tr>
                   <tr><td class="mono">getRecentBlocks(limit?)</td><td class="mono">AccountBlock[]</td><td>Last N blocks across all accounts (default 50)</td></tr>
-                  <tr><td class="mono">getLedgerStats()</td><td class="mono">DAGStats</td><td>{ network, totalAccounts, totalBlocks, pendingBlocks, confirmedBlocks, tps }</td></tr>
+                  <tr><td class="mono">getLedgerStats()</td><td class="mono">LedgerStats</td><td>{ network, totalAccounts, totalBlocks, finalBlocks, confirmedBlocks, pendingBlocks, rejectedBlocks } — counted over the chains this node holds, not the whole network</td></tr>
                 </tbody>
               </table>
               <h4>Events</h4>

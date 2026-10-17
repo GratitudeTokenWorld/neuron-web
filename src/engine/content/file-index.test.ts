@@ -10,7 +10,7 @@ import {
   countLiveFiles,
   verifiedWithdrawals,
   tombstoneExpired,
-  TOMBSTONE_RETAIN_MS,
+  tombstoneRetainMs,
   type FileRecord,
 } from './file-index.js';
 import { MAX_OFFLINE_MS } from './provider-ledger.js';
@@ -234,18 +234,18 @@ describe('tombstone retention', () => {
     // A node absent longer than MAX_OFFLINE discards everything on rejoin, so it
     // never needs to hear about individual deletions — the window only has to
     // cover holders whose lease is still alive.
-    expect(TOMBSTONE_RETAIN_MS).toBeGreaterThan(MAX_OFFLINE_MS);
+    expect(tombstoneRetainMs()).toBeGreaterThan(MAX_OFFLINE_MS);
   });
 
   it('expires a withdrawal only after the window', () => {
     const t = rec({ cid: 'a', timestamp: 1_000, removed: true });
-    expect(tombstoneExpired(t, 1_000 + TOMBSTONE_RETAIN_MS)).toBe(false);
-    expect(tombstoneExpired(t, 1_000 + TOMBSTONE_RETAIN_MS + 1)).toBe(true);
+    expect(tombstoneExpired(t, 1_000 + tombstoneRetainMs())).toBe(false);
+    expect(tombstoneExpired(t, 1_000 + tombstoneRetainMs() + 1)).toBe(true);
   });
 
   it('never expires a live announcement — this prunes deletions only', () => {
     const live = rec({ cid: 'a', timestamp: 1_000 });
-    expect(tombstoneExpired(live, 1_000 + TOMBSTONE_RETAIN_MS * 100)).toBe(false);
+    expect(tombstoneExpired(live, 1_000 + tombstoneRetainMs() * 100)).toBe(false);
   });
 });
 
