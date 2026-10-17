@@ -25,7 +25,7 @@ describe('key bridge (app WebCrypto ↔ engine @noble)', () => {
     const keys = engineKeysFromAppPrivate(appPrivB64);
     const msg = utf8ToBytes('cross-verify me');
     const sig = hexToBytes(engineSign(msg, keys.priv)); // raw r||s, low-S (noble)
-    const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pair.publicKey, sig, msg);
+    const ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pair.publicKey, sig as Uint8Array<ArrayBuffer>, msg as Uint8Array<ArrayBuffer>);
     expect(ok).toBe(true);
   });
 
@@ -37,7 +37,7 @@ describe('key bridge (app WebCrypto ↔ engine @noble)', () => {
     // the engine signs low-S itself, so over a few attempts a low-S one verifies.
     let verified = false;
     for (let i = 0; i < 8 && !verified; i++) {
-      const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, msg));
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, msg as Uint8Array<ArrayBuffer>));
       verified = engineVerify(bytesToHex(sig), msg, keys.pub);
     }
     expect(verified).toBe(true);

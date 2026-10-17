@@ -11,7 +11,8 @@
 
 import { NeuronNode } from '../network/node';
 import type { SignerKeys } from '../ledger/engine-ledger';
-import { AccountBlock, formatUNIT, parseUNIT } from '../core/dag-block';
+import { formatUNIT, parseUNIT } from '../core/dag-block';
+import type { Block } from '../engine/core/block';
 import { KeyPair } from '../core/crypto';
 import { NetworkType, StorageProvider } from '../core/dag-ledger';
 import { ContentMeta, StreamChunk } from '../network/smoke-store';
@@ -84,7 +85,7 @@ export class NeuronChainAPI extends EventEmitter {
   getAccountByUsername(username: string) { return this.node.ledger.getAccountByUsername(username); }
   /** Synchronous, local-only. Prefer {@link resolveAccount} which also fetches
    *  unknown counterparties on demand (G1 — records are no longer gossiped). */
-  resolveAddress(identifier: string): string | undefined { return this.node.ledger.resolveToPublicKey(identifier); }
+  resolveAddress(identifier: string): string | null { return this.node.ledger.resolveToPublicKey(identifier); }
   /** Resolve a username/accountId, fetching + verifying from a relay directory
    *  if unknown locally. Returns null if no relay has a verifiable record. */
   resolveAccount(identifier: string): Promise<string | null> { return this.node.resolveAccount(identifier); }
@@ -100,7 +101,7 @@ export class NeuronChainAPI extends EventEmitter {
     toIdentifier: string,
     amount: number,
     keys: KeyPair,
-  ): Promise<{ block?: AccountBlock; error?: string }> {
+  ): Promise<{ block?: Block; error?: string }> {
     // G1: records are not gossiped — resolve on demand so createSend's sync lookup succeeds.
     if (!(await this.node.resolveAccount(toIdentifier))) return { error: 'Recipient not found' };
     const result = await this.node.ledger.createSend(fromPub, toIdentifier, amount, keys);
@@ -278,7 +279,7 @@ export class NeuronChainAPI extends EventEmitter {
     args: unknown[],
     fromPub: string,
     keys: KeyPair,
-  ): Promise<{ block?: AccountBlock; error?: string }> {
+  ): Promise<{ block?: Block; error?: string }> {
     const result = await this.node.ledger.createCall(fromPub, contractId, method, args, keys);
     if (!result.block) return { error: result.error };
     const submitResult = await this.node.submitBlock(result.block);
@@ -368,8 +369,8 @@ export class NeuronChainAPI extends EventEmitter {
 
   // ── Block explorer ────────────────────────────────────────────────────────
 
-  getBlock(hash: string): AccountBlock | undefined { return this.node.ledger.getBlock(hash); }
-  getChain(pub: string): AccountBlock[] { return this.node.ledger.getAccountChain(pub); }
-  getRecentBlocks(limit = 50): AccountBlock[] { return this.node.ledger.getAllBlocks().slice(0, limit); }
+  getBlock(hash: string): Block | undefined { return this.node.ledger.getBlock(hash); }
+  getChain(pub: string): readonly Block[] { return this.node.ledger.getAccountChain(pub); }
+  getRecentBlocks(limit = 50): Block[] { return this.node.ledger.getAllBlocks().slice(0, limit); }
   getLedgerStats() { return this.node.ledger.getStats(); }
 }

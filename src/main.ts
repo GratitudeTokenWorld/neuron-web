@@ -4,7 +4,7 @@ import { NetworkType } from './core/dag-ledger';
 import { KeyPair, signData } from './core/crypto';
 import { startKeepAlive, stopKeepAlive } from './core/keepalive';
 import { writeReloadLog, initReloadMonitor, markNodeStopped } from './core/reload-monitor';
-import { formatUNIT, parseUNIT, VERIFICATION_MINT_AMOUNT, AccountBlock, RelayCredential } from './core/dag-block';
+import { formatUNIT, parseUNIT, VERIFICATION_MINT_AMOUNT, RelayCredential } from './core/dag-block';
 import { bakedBootstrapAddrs, peerIdFromMultiaddr } from './network/libp2p-network';
 import { loadModels, startCamera, stopCamera, enrollFace, detectChallenge, captureFaceDescriptor, deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, quantizeDescriptor, newPresenceGuard, holdPresence, calibrateNeutral, CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN, type ChallengeAction } from './core/face-verify';
 import { createEncryptedKeyBlob, recoverKeysWithFace, EncryptedKeyBlob, updateAttemptStateInBlob, verifyKeyBlobHash, deriveCombinedKey, deriveTripleKey, generateRecoveryShare } from './core/face-store';
@@ -21,7 +21,7 @@ import {
   storageTiming, STORAGE_TICK_MS, STORAGE_EPOCH_MS, MAX_OFFLINE_MS,
 } from './engine/content/provider-ledger';
 import type { TypedAttestation } from './engine/core/attestation';
-import { encodeBlock, decodeBlock } from './engine/core/block';
+import { encodeBlock, decodeBlock, type Block as EngineBlock } from './engine/core/block';
 import { bytesToHex, hexToBytes } from './engine/core/hash';
 import { initStreamSW, registerStreamURL, unregisterStreamURL } from './network/stream-sw';
 import {
@@ -98,6 +98,8 @@ function engineSigner(acc: { keys: KeyPair }) {
 // ── Block field normalization: engine accountId/amount/sourceHash vs the legacy
 //    AccountBlock accountPub/receiveAmount/sendFrom the renderers still read ──
 type AnyBlock = Record<string, unknown>;
+/** `contractData` is the legacy payload field: never set on an engine block, so branches reading it are inert. */
+type ExplorerBlock = EngineBlock & { contractData?: string };
 /** The account that authored a block (engine accountId, falling back to legacy accountPub). */
 function blockAccount(b: AnyBlock): string {
   return String(b.accountId ?? b.accountPub ?? '');
@@ -692,17 +694,17 @@ function showAccountDetail(pub: string) {
     </div>` : '';
 
   // Block history
-  const blockRows = chain.map(b => {
+  const blockRows = chain.map((b: ExplorerBlock) => {
     const status = node.ledger.getBlockStatus(b.hash);
     const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : 'var(--warning)';
-    const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : b.type === 'deploy' ? 'badge-deploy' : 'badge-call';
+    const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : (b.type as string) === 'deploy' ? 'badge-deploy' : 'badge-call';
     let detail2 = '-';
     const eb = b as unknown as AnyBlock;
     if (b.type === 'send') detail2 = `→ ${resolveName(String(eb.recipient ?? ''))} ${formatUNIT(blockAmount(eb))} UNIT`;
     else if (b.type === 'receive') detail2 = `← ${senderDisplay(eb)} +${formatUNIT(blockAmount(eb))} UNIT`;
     else if (b.type === 'open') detail2 = `+${formatUNIT(VERIFICATION_MINT_AMOUNT)} UNIT (genesis)`;
-    else if (b.type === 'deploy' && b.contractData) { try { const d = JSON.parse(b.contractData) as { name?: string }; detail2 = escHtml(d.name || 'contract'); } catch { /**/ } }
-    else if (b.type === 'call' && b.contractData) { try { const d = JSON.parse(b.contractData) as { contractId: string; method: string }; const c = node.ledger.contracts.get(d.contractId); detail2 = `${escHtml(c?.name ?? trunc(d.contractId))}.${escHtml(d.method)}()`; } catch { /**/ } }
+    else if ((b.type as string) === 'deploy' && b.contractData) { try { const d = JSON.parse(b.contractData) as { name?: string }; detail2 = escHtml(d.name || 'contract'); } catch { /**/ } }
+    else if ((b.type as string) === 'call' && b.contractData) { try { const d = JSON.parse(b.contractData) as { contractId: string; method: string }; const c = node.ledger.contracts.get(d.contractId); detail2 = `${escHtml(c?.name ?? trunc(d.contractId))}.${escHtml(d.method)}()`; } catch { /**/ } }
     else if ((b.type as string) === 'storage-settle') detail2 = `+${formatUNIT(blockAmount(eb))} UNIT (storage settlement)`;
     else if (b.type === 'storage-register' && b.contractData) { try { const d = JSON.parse(b.contractData) as { capacityGB: number }; detail2 = `${d.capacityGB} GB`; } catch { /**/ } }
     return `<tr>
@@ -803,7 +805,7 @@ async function getOrCreateSessionKey(): Promise<CryptoKey> {
 async function saveWallet() {
   const data = JSON.stringify(
     localAccounts.map((a) => {
-      const acc = a as AccountWithKeys & { pinSalt?: string; pinVerifier?: string; linkedAnchor?: string; pqPub?: string; pqKemPub?: string; encryptedFaceDescriptor?: string; openBlock?: AccountBlock };
+      const acc = a as AccountWithKeys & { pinSalt?: string; pinVerifier?: string; linkedAnchor?: string; pqPub?: string; pqKemPub?: string; encryptedFaceDescriptor?: string; openBlock?: EngineBlock };
       return {
         username: a.username, pub: a.pub, keys: a.keys, createdAt: a.createdAt, faceMapHash: a.faceMapHash,
         pinSalt: acc.pinSalt, pinVerifier: acc.pinVerifier, linkedAnchor: acc.linkedAnchor,
@@ -811,7 +813,7 @@ async function saveWallet() {
         // Persist the signed engine open block so it can be replayed verbatim on
         // restart. Encoded bigint-safely (engine blocks have bigint balances that
         // plain JSON.stringify can't serialize).
-        openBlock: acc.openBlock ? bytesToHex(encodeBlock(acc.openBlock as unknown as Parameters<typeof encodeBlock>[0])) : undefined,
+        openBlock: acc.openBlock ? bytesToHex(encodeBlock(acc.openBlock)) : undefined,
       };
     })
   );
@@ -1328,12 +1330,12 @@ function refreshChain() {
   const blocks = node.ledger.getAllBlocks().slice(0, 15);
   $('#recentBlocks').innerHTML = blocks.length === 0
     ? '<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">No blocks yet</td></tr>'
-    : blocks.map((b) => {
+    : blocks.map((b: ExplorerBlock) => {
         const status = node.ledger.getBlockStatus(b.hash);
-        const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : status === 'conflict' ? 'var(--danger)' : 'var(--warning)';
+        const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : (status as string) === 'conflict' ? 'var(--danger)' : 'var(--warning)';
         return `<tr>
           <td>${copyBtn(b.hash)}</td>
-          <td><span class="badge badge-${b.type === 'send' ? 'transfer' : b.type === 'receive' ? 'create' : b.type === 'deploy' ? 'deploy' : b.type === 'call' ? 'call' : 'verify'}">${b.type}</span></td>
+          <td><span class="badge badge-${b.type === 'send' ? 'transfer' : b.type === 'receive' ? 'create' : (b.type as string) === 'deploy' ? 'deploy' : (b.type as string) === 'call' ? 'call' : 'verify'}">${b.type}</span></td>
           <td>${resolveName(blockAccount(b as unknown as AnyBlock))}</td>
           <td>${
             b.type === 'send' ? '-' + formatUNIT(blockAmount(b as unknown as AnyBlock)) :
@@ -1684,10 +1686,10 @@ let nodeStartedAt = 0;
 let lastKnownBlockCount = 0;
 let blockCountStableSince = 0;
 
-function renderExplorerRow(b: AccountBlock): string {
+function renderExplorerRow(b: ExplorerBlock): string {
   const status = node.ledger.getBlockStatus(b.hash);
-  const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : status === 'conflict' ? 'var(--danger)' : 'var(--warning)';
-  const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : b.type === 'deploy' ? 'badge-deploy' : 'badge-call';
+  const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : (status as string) === 'conflict' ? 'var(--danger)' : 'var(--warning)';
+  const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : (b.type as string) === 'deploy' ? 'badge-deploy' : 'badge-call';
 
   let counterparty = '-';
   let name = '-';
@@ -1702,13 +1704,13 @@ function renderExplorerRow(b: AccountBlock): string {
     amount = formatUNIT(blockAmount(eb));
   } else if (b.type === 'open') {
     amount = formatUNIT(VERIFICATION_MINT_AMOUNT);
-  } else if (b.type === 'deploy' && b.contractData) {
+  } else if ((b.type as string) === 'deploy' && b.contractData) {
     try {
       const d = JSON.parse(b.contractData) as { name?: string };
       const cname = escHtml(d.name || 'Unnamed');
       name = `<a class="explorer-contract-link" style="cursor:pointer;color:var(--primary);text-decoration:underline;" data-contract-id="${escHtml(b.hash)}">${cname}</a>`;
     } catch { /* skip */ }
-  } else if (b.type === 'call' && b.contractData) {
+  } else if ((b.type as string) === 'call' && b.contractData) {
     try {
       const d = JSON.parse(b.contractData) as { contractId: string; method: string; args: unknown[] };
       const contract = node.ledger.contracts.get(d.contractId);
@@ -1950,7 +1952,7 @@ async function startNode() {
     void node.sweepWithdrawnContent().catch(() => {});
     for (const acc of localAccounts) {
       if (node.ledger.getAccountHead(acc.pub)) continue;
-      const stored = (acc as AccountWithKeys & { openBlock?: AccountBlock }).openBlock;
+      const stored = (acc as AccountWithKeys & { openBlock?: EngineBlock }).openBlock;
       try {
         if (stored) {
           // Replay the original signed engine open block verbatim (carries its
@@ -2385,7 +2387,7 @@ $('#btnCreateAccount').addEventListener('click', async () => {
     cachePinKey(accountId, pinKey, pinRawBits);
 
     // Store locally — keep the signed open block so it can be replayed verbatim on restart.
-    const fullAcc: AccountWithKeys & { openBlock?: AccountBlock } = { ...account, keys, balance: 1000000, openBlock };
+    const fullAcc: AccountWithKeys & { openBlock?: EngineBlock } = { ...account, keys, balance: 1000000, openBlock };
     partialPub = null; // fully committed — no rollback needed
     localAccounts.push(fullAcc);
     node.addLocalKey(accountId, keys);
@@ -3236,7 +3238,8 @@ $('#btnExplorerSearch').addEventListener('click', async () => {
   const block = node.ledger.getBlock(query);
   if (block) {
     const status = node.ledger.getBlockStatus(block.hash);
-    const tally = node.ledger.votes.getTally(block.hash);
+    // ⚠ Throws: the engine's inert votes stub has no getTally (no fork voting).
+    const tally = node.ledger.votes.getTally!(block.hash);
     detail.innerHTML = `<div class="card"><div class="card-title">Block Detail</div><div class="stats-grid">
       <div class="stat-item"><div class="stat-label">Hash</div><div class="stat-value small">${cpBtn(block.hash)}${block.hash}</div></div>
       <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">${block.type}</div></div>

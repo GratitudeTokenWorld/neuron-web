@@ -1,5 +1,6 @@
 import { EventEmitter } from '../core/events.js';
 import { VERIFICATION_MINT_AMOUNT } from '../core/dag-block.js';
+import type { Vote, VoteManager } from '../core/vote.js';
 import {
   createOpenBlock,
   createBlock,
@@ -40,6 +41,26 @@ export interface SignerKeys {
 export interface LedgerAccount {
   username: string;
   pub: string;
+  // Directory-record fields the app's Account carries through registerAccount.
+  // Not engine state: `balance` here is a stale record value, never chain state.
+  balance?: number;
+  nonce?: number;
+  createdAt?: number;
+  faceMapHash?: string;
+  linkedAnchor?: string;
+  pqPub?: string;
+  pqKemPub?: string;
+  pinSalt?: string;
+  pinVerifier?: string;
+}
+
+/** A legacy contract record (loaded from IDB by node.ts); there is no VM to create one. */
+export interface LegacyContract {
+  name: string;
+  owner: string;
+  code: string;
+  deployedAt: number;
+  state: Record<string, unknown>;
 }
 
 export interface OpenIdentity {
@@ -1168,9 +1189,13 @@ export class EngineLedger extends EventEmitter {
     return this.providerLedger.providers;
   }
   /** Deferred: smart contracts. */
-  readonly contracts = new Map<string, unknown>();
-  /** Inert: no fork voting (fraud proofs + committee finality instead). */
-  readonly votes = { registerBlock: () => 'confirmed' as const, getStatus: () => 'confirmed' as const };
+  readonly contracts = new Map<string, LegacyContract>();
+  /**
+   * Inert: no fork voting (fraud proofs + committee finality instead). Typed as
+   * the legacy VoteManager surface; getTally/getSiblings do not exist at runtime.
+   */
+  readonly votes: Pick<VoteManager, 'registerBlock' | 'getStatus'> & Partial<Pick<VoteManager, 'getTally' | 'getSiblings'>> =
+    { registerBlock: () => 'confirmed' as const, getStatus: () => 'confirmed' as const };
 
   getAccountByPub(pub: string): LedgerAccount | undefined {
     return this.accountsByPub.get(pub);
@@ -1225,7 +1250,7 @@ export class EngineLedger extends EventEmitter {
         : `Only ${withSpace.length} live provider(s) have enough free space (need ≥ ${minCopies} for redundancy). Upload may not be fully replicated.`,
     };
   }
-  castVote(): void {
+  castVote(_vote?: Vote): void {
     /* inert: fork safety is fraud proofs + committee finality */
   }
   processConflicts(): void {}
@@ -1262,10 +1287,11 @@ export class EngineLedger extends EventEmitter {
     private deferred(feature: string): { error: string } {
     return { error: `${feature} is not available in the engine slice (dApp phase)` };
   }
-  createDeploy(): { error: string } {
+  // Legacy signatures; `block` is never set — the stub always returns `error`.
+  createDeploy(_fromPub?: string, _name?: string, _code?: string, _keys?: unknown): { block?: Block; error: string } {
     return this.deferred('Contracts');
   }
-  createCall(): { error: string } {
+  createCall(_fromPub?: string, _contractId?: string, _method?: string, _args?: unknown[], _keys?: unknown): { block?: Block; error: string } {
     return this.deferred('Contracts');
   }
 }

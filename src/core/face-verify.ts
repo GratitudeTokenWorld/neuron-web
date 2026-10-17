@@ -50,7 +50,8 @@ export async function loadModels(): Promise<void> {
   // Synthetic face: no detector runs, so skip the ~6 MB of weights.
   const seed = testFaceSeed();
   if (seed) { testFaceNotice(seed); modelsLoaded = true; return; }
-  await faceapi.tf.ready();
+  // face-api's typings list a subset of tfjs; the bundled namespace has ready().
+  await (faceapi.tf as typeof faceapi.tf & { ready(): Promise<void> }).ready();
   await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
   await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
   await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);

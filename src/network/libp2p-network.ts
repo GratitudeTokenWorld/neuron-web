@@ -411,6 +411,13 @@ async function openNeuronDB(network: string): Promise<IDBPDatabase<NeuronDB>> {
 
 export const KNOWN_OPERATORS: string[] = [];
 
+/**
+ * What `libp2p.dial` takes. Our `multiaddr()` is @multiformats/multiaddr v12;
+ * libp2p's nested v13 differs only in the type of `bytes`' buffer and shares the
+ * runtime brand symbol, so a v12 Multiaddr is cast to this at each dial.
+ */
+export type DialTarget = Parameters<Awaited<ReturnType<typeof createLibp2p>>['dial']>[0];
+
 export class Libp2pNetwork extends EventEmitter {
   libp2p!: Awaited<ReturnType<typeof createLibp2p>>;
   private db!: IDBPDatabase<NeuronDB>;
@@ -628,7 +635,7 @@ export class Libp2pNetwork extends EventEmitter {
           return (components: Parameters<typeof factory>[0]) => {
             const t = factory(components);
             (t as unknown as Record<string, unknown>).dialFilter =
-              (mas: import('@multiformats/multiaddr').Multiaddr[]) =>
+              (mas: Parameters<typeof WsMatcher.matches>[0][]) =>
                 mas.filter(ma => WsMatcher.matches(ma) || WssMatcher.matches(ma));
             return t;
           };
@@ -765,7 +772,7 @@ export class Libp2pNetwork extends EventEmitter {
         const info = await fetchRelayInfo(3, 2000);
         if (info) {
           try {
-            await this.libp2p.dial(multiaddr(info.bootstrapAddr));
+            await this.libp2p.dial(multiaddr(info.bootstrapAddr) as unknown as DialTarget);
             lsAddRelayAddr(info.bootstrapAddr);
           } catch { /* ignore - bootstrap will retry automatically */ }
         }
@@ -780,7 +787,7 @@ export class Libp2pNetwork extends EventEmitter {
       const primaryAddr = relayInfo?.bootstrapAddr;
       for (const r of this.knownRelayMap.values()) {
         if (r.addr === primaryAddr) continue;
-        try { await this.libp2p.dial(multiaddr(r.addr)); } catch { /* unreachable at startup */ }
+        try { await this.libp2p.dial(multiaddr(r.addr) as unknown as DialTarget); } catch { /* unreachable at startup */ }
       }
       if (relayInfo) {
         this.publish(topicRelays(this.network), { addr: relayInfo.bootstrapAddr, peerId: relayInfo.peerId, timestamp: Date.now(), pub: '', signature: '', signingPub: relayInfo.signingPub || '', faceVerifyUrl: relayInfo.faceVerifyUrl || '' });
@@ -843,7 +850,7 @@ export class Libp2pNetwork extends EventEmitter {
     this.lastRelayReconnectAttempt = now;
     const relayAddrs = [...new Set([...lsLoadRelayAddrs(), ...this.knownRelayMap.keys()])].slice(0, 5);
     for (const addr of relayAddrs) {
-      try { this.libp2p.dial(multiaddr(addr)).catch(() => {}); } catch { /* ignore */ }
+      try { this.libp2p.dial(multiaddr(addr) as unknown as DialTarget).catch(() => {}); } catch { /* ignore */ }
     }
   }
 
@@ -857,7 +864,7 @@ export class Libp2pNetwork extends EventEmitter {
       const addrs = [...new Set([...lsLoadRelayAddrs(), ...this.knownRelayMap.keys()])].slice(0, 5);
       let connected = false;
       for (const addr of addrs) {
-        try { await this.libp2p.dial(multiaddr(addr)); connected = true; break; } catch { /* try next */ }
+        try { await this.libp2p.dial(multiaddr(addr) as unknown as DialTarget); connected = true; break; } catch { /* try next */ }
       }
       if (!connected) {
         this.relayReconnectBackoff = Math.min(this.relayReconnectBackoff * 2, 30_000);
@@ -1110,7 +1117,7 @@ export class Libp2pNetwork extends EventEmitter {
       // from the relay's own `/relay-info` — never from gossip (SCREENING.md §15).
       await this.upsertKnownRelay(msg.addr, msg.pub || '');
       this.emit('relay:discovered', msg.addr);
-      try { await this.libp2p.dial(multiaddr(msg.addr)); } catch { /* unreachable, skip */ }
+      try { await this.libp2p.dial(multiaddr(msg.addr) as unknown as DialTarget); } catch { /* unreachable, skip */ }
       return;
     }
 
