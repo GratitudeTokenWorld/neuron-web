@@ -16,6 +16,7 @@ import { devRelayBaseFor } from './network/dev-relay-proxy';
 import { sign as engineSignRecord } from './engine/core/keys';
 import { relayHttpBase } from './network/account-resolver';
 import { REQUIRED_ATTESTERS } from './ledger/engine-ledger';
+import { selectAttesterCandidates, attesterBases } from './core/attester-candidates';
 import { testFaceSeed, TEST_FACE_BUILD } from './core/test-face';
 import {
   storageTiming, STORAGE_TICK_MS, STORAGE_EPOCH_MS, MAX_OFFLINE_MS,
@@ -47,7 +48,7 @@ const shareRefreshChecked = new Set<string>();
 function repairShareRedundancy(accountId: string, secret: Uint8Array, enginePriv: string, descriptor?: number[]): void {
   if (shareRefreshChecked.has(accountId)) return;
   shareRefreshChecked.add(accountId);
-  void refreshShareRedundancy(node.relayHttpBases(), accountId, node.ledger.network, secret, enginePriv, descriptor)
+  void refreshShareRedundancy(attesterHttpBases(), accountId, node.ledger.network, secret, enginePriv, descriptor)
     .then(r => {
       if (r.refreshed) addLog(`Recovery: share redundancy repaired — ${r.reason}`, 'success');
       else if (r.custodians === 0) addLog(`Recovery: share redundancy NOT repaired — ${r.reason}`, 'error');
@@ -75,7 +76,7 @@ if (!acquireTabLock()) {
       <div>
         <div style="font-size:48px;margin-bottom:16px;">&#128683;</div>
         <h2 style="margin-bottom:8px;">NeuronChain is already running in another tab</h2>
-        <p style="color:#94a3b8;font-size:14px;">Only one node per browser is allowed to prevent account farming.<br>Close the other tab first, then refresh this page.</p>
+        <p style="color:#94a3b8;font-size:14px;">Only one tab per browser profile runs a node, so two tabs cannot race to write the same chains and local storage.<br>Close the other tab first, then refresh this page.</p>
       </div>
     </div>`;
   throw new Error('Tab locked - another NeuronChain tab is active');
@@ -108,6 +109,15 @@ function blockAccount(b: AnyBlock): string {
 function blockAmount(b: AnyBlock): number {
   const a = b.amount ?? b.receiveAmount ?? 0;
   return typeof a === 'bigint' ? Number(a) : Number(a);
+}
+/**
+ * A storage block's capacity as display text, or undefined. Coerced, because a
+ * deregister's capacityGB is unvalidated and these rows are raw innerHTML.
+ */
+function storageCapacityText(b: ExplorerBlock): string | undefined {
+  const n = Number(b.storage?.capacityGB);
+  if (!Number.isFinite(n)) return undefined;
+  return b.type === 'storage-deregister' ? `-${n} GB` : `${n} GB`;
 }
 /** For a receive block, the account that sent it (resolved via the source send block). */
 function blockSender(b: AnyBlock): string {
@@ -706,10 +716,10 @@ function showAccountDetail(pub: string) {
     else if ((b.type as string) === 'deploy' && b.contractData) { try { const d = JSON.parse(b.contractData) as { name?: string }; detail2 = escHtml(d.name || 'contract'); } catch { /**/ } }
     else if ((b.type as string) === 'call' && b.contractData) { try { const d = JSON.parse(b.contractData) as { contractId: string; method: string }; const c = node.ledger.contracts.get(d.contractId); detail2 = `${escHtml(c?.name ?? trunc(d.contractId))}.${escHtml(d.method)}()`; } catch { /**/ } }
     else if ((b.type as string) === 'storage-settle') detail2 = `+${formatUNIT(blockAmount(eb))} UNIT (storage settlement)`;
-    else if (b.type === 'storage-register' && b.contractData) { try { const d = JSON.parse(b.contractData) as { capacityGB: number }; detail2 = `${d.capacityGB} GB`; } catch { /**/ } }
+    else if (b.type === 'storage-register' || b.type === 'storage-deregister') detail2 = storageCapacityText(b) ?? '-';
     return `<tr>
       <td>${copyBtn(b.hash)}</td>
-      <td><span class="badge ${typeClass}">${b.type}</span></td>
+      <td><span class="badge ${typeClass}">${escHtml(b.type)}</span></td>
       <td>${fmtTime(b.timestamp)}</td>
       <td>${detail2}</td>
       <td style="color:${statusColor}">${status}</td>
@@ -1320,9 +1330,9 @@ function refreshChain() {
     <div class="stat-item"><div class="stat-label">Chain Size</div><div class="stat-value">${chainSize}</div></div>
     <div class="stat-item"><div class="stat-label">Accounts</div><div class="stat-value">${s.totalAccounts}</div></div>
     <div class="stat-item"><div class="stat-label">Total Blocks</div><div class="stat-value">${s.totalBlocks}</div></div>
-    <div class="stat-item"><div class="stat-label">Confirmed</div><div class="stat-value">${s.confirmedBlocks}</div></div>
-    <div class="stat-item"><div class="stat-label">Pending</div><div class="stat-value">${s.pendingBlocks}</div></div>
-    <div class="stat-item"><div class="stat-label">TPS</div><div class="stat-value">${s.tps}</div></div>
+    <div class="stat-item" title="Blocks in chains this node holds that a committee quorum finalized"><div class="stat-label">Final</div><div class="stat-value">${s.finalBlocks}</div></div>
+    <div class="stat-item" title="Held blocks past the challenge window with no fraud proof seen"><div class="stat-label">Confirmed</div><div class="stat-value">${s.confirmedBlocks}</div></div>
+    <div class="stat-item" title="Held blocks still inside the challenge window"><div class="stat-label">Pending</div><div class="stat-value">${s.pendingBlocks}</div></div>
     <div class="stat-item"><div class="stat-label">Currency</div><div class="stat-value small">UNIT</div></div>
     <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">Block-Lattice DAG</div></div>
   `;
@@ -1335,14 +1345,13 @@ function refreshChain() {
         const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : (status as string) === 'conflict' ? 'var(--danger)' : 'var(--warning)';
         return `<tr>
           <td>${copyBtn(b.hash)}</td>
-          <td><span class="badge badge-${b.type === 'send' ? 'transfer' : b.type === 'receive' ? 'create' : (b.type as string) === 'deploy' ? 'deploy' : (b.type as string) === 'call' ? 'call' : 'verify'}">${b.type}</span></td>
+          <td><span class="badge badge-${b.type === 'send' ? 'transfer' : b.type === 'receive' ? 'create' : (b.type as string) === 'deploy' ? 'deploy' : (b.type as string) === 'call' ? 'call' : 'verify'}">${escHtml(b.type)}</span></td>
           <td>${resolveName(blockAccount(b as unknown as AnyBlock))}</td>
           <td>${
             b.type === 'send' ? '-' + formatUNIT(blockAmount(b as unknown as AnyBlock)) :
             b.type === 'receive' ? '+' + formatUNIT(blockAmount(b as unknown as AnyBlock)) :
             b.type === 'open' ? '+' + formatUNIT(VERIFICATION_MINT_AMOUNT) :
-            b.type === 'storage-register' && b.contractData ? (() => { try { return (JSON.parse(b.contractData) as { capacityGB: number }).capacityGB + ' GB'; } catch { return '-'; } })() :
-            b.type === 'storage-deregister' && b.contractData ? (() => { try { return `-${(JSON.parse(b.contractData) as { capacityGB: number }).capacityGB} GB`; } catch { return '0 GB'; } })() :
+            b.type === 'storage-register' || b.type === 'storage-deregister' ? (storageCapacityText(b) ?? '-') :
             '-'
           }</td>
           <td style="color:${statusColor}">${status}</td>
@@ -1736,18 +1745,13 @@ function renderExplorerRow(b: ExplorerBlock): string {
   } else if ((b.type as string) === 'storage-settle') {
     amount = formatUNIT(blockAmount(eb));
     name = 'storage settlement';
-  } else if (b.type === 'storage-register' && b.contractData) {
-    try {
-      const d = JSON.parse(b.contractData) as { capacityGB: number };
-      amount = `${d.capacityGB} GB`;
-    } catch { /* skip */ }
-  } else if (b.type === 'storage-deregister' && b.contractData) {
-    try { amount = `-${(JSON.parse(b.contractData) as { capacityGB: number }).capacityGB} GB`; } catch { amount = '0 GB'; }
+  } else if (b.type === 'storage-register' || b.type === 'storage-deregister') {
+    amount = storageCapacityText(b) ?? '-';
   }
 
   return `<tr>
     <td>${copyBtn(b.hash)}</td>
-    <td><span class="badge ${typeClass}">${b.type}</span></td>
+    <td><span class="badge ${typeClass}">${escHtml(b.type)}</span></td>
     <td>${cpBtn(blockAccount(eb))}${resolveName(blockAccount(eb))}</td>
     <td>${counterparty}</td>
     <td>${name}</td>
@@ -1767,10 +1771,9 @@ function refreshExplorer() {
   const stats = node.ledger.getStats();
   const nodeStats = node.getStats();
   const isRunning = nodeStats.status !== 'stopped';
-  const confirmed = stats.confirmedBlocks;
   const total = stats.totalBlocks;
   const accounts = stats.totalAccounts;
-  const pending = total - confirmed;
+  const pending = stats.pendingBlocks;
 
   // Track when block count stabilizes (no new blocks for 10s = synced)
   if (total !== lastKnownBlockCount) {
@@ -1786,7 +1789,7 @@ function refreshExplorer() {
   } else if (total === 0 && isSyncing) {
     syncEl.innerHTML = '<span class="spinner"></span> Connecting to relay and syncing...';
   } else if (isSyncing) {
-    syncEl.innerHTML = `<span class="spinner"></span> Syncing - ${total} blocks &middot; ${accounts} accounts &middot; ${pending > 0 ? pending + ' pending' : 'confirming...'}`;
+    syncEl.innerHTML = `<span class="spinner"></span> Syncing - ${total} blocks &middot; ${accounts} accounts${pending > 0 ? ` &middot; ${pending} pending` : ''}`;
   } else {
     syncEl.innerHTML = `<span style="color:var(--success)">&#10003;</span> Synced - ${total} blocks &middot; ${accounts} accounts &middot; ${nodeStats.synapses} synapses`;
   }
@@ -2075,19 +2078,18 @@ function relayFaceVerifyBase(relay: import('./network/libp2p-network').KnownRela
 }
 
 /**
- * Candidate attesters: gossip-learned relays PLUS the baked ones, so identity
- * never depends on the gossiped table having populated (a fresh browser knows nothing).
+ * Candidate attesters: the BAKED relays plus the same-origin one — never a
+ * gossip-learned relay, which is a self-announced address (core/attester-candidates.ts).
  */
 function attesterCandidates(): import('./network/libp2p-network').KnownRelayRecord[] {
-  const known = node.getKnownRelays();
-  const seen = new Set(known.map(r => r.peerId).filter(Boolean));
-  const extra = bakedBootstrapAddrs()
-    .filter(addr => { const id = peerIdFromMultiaddr(addr); return id && !seen.has(id); })
-    .map(addr => ({
-      addr, peerId: peerIdFromMultiaddr(addr),
-      lastSeen: 0, failCount: 0, announcerPub: '',
-    })) as import('./network/libp2p-network').KnownRelayRecord[];
-  return withDevRelayBases([...known, ...extra]);
+  return withDevRelayBases(selectAttesterCandidates(node.getKnownRelays(), bakedBootstrapAddrs(), {
+    peerIdOf: peerIdFromMultiaddr, httpBaseOf: relayHttpBase,
+  }));
+}
+
+/** Bases a recovery share or release proof may go to: the attester set only. */
+function attesterHttpBases(): string[] {
+  return attesterBases(attesterCandidates(), relayFaceVerifyBase);
 }
 
 /**
@@ -2542,7 +2544,7 @@ $('#btnRecoverFace').addEventListener('click', async () => {
     );
     if (needsRelease) {
       setCameraStatus('<span class="spinner"></span> Asking relays for recovery challenges...');
-      challenges = await fetchRecoveryChallenges(node.relayHttpBases(), node.ledger.network);
+      challenges = await fetchRecoveryChallenges(attesterHttpBases(), node.ledger.network);
       if (!challenges.length) {
         hideCameraModal();
         addLog('Recovery: no relay issued a recovery challenge', 'error');
@@ -2680,7 +2682,7 @@ $('#btnRecoverFace').addEventListener('click', async () => {
             // update retries.
             let upgradeShare: Uint8Array | undefined = generateRecoveryShare();
             const up = await storeRecoveryShare(
-              node.relayHttpBases(), accountId, node.ledger.network, upgradeShare, engineKeysFromAppPrivate(keys.priv).priv,
+              attesterHttpBases(), accountId, node.ledger.network, upgradeShare, engineKeysFromAppPrivate(keys.priv).priv,
             );
             if (up.stored < REQUIRED_ATTESTERS) {
               addLog(`Recovery: v3 upgrade unavailable (share stored ${up.stored}/${REQUIRED_ATTESTERS}) — using face+PIN (v2)`, 'info');
@@ -3238,16 +3240,15 @@ $('#btnExplorerSearch').addEventListener('click', async () => {
   const block = node.ledger.getBlock(query);
   if (block) {
     const status = node.ledger.getBlockStatus(block.hash);
-    // ⚠ Throws: the engine's inert votes stub has no getTally (no fork voting).
-    const tally = node.ledger.votes.getTally!(block.hash);
+    // Finality is what this node has seen a committee quorum for; "not seen" is not "not final".
+    const finality = node.ledger.isFinal(block.hash) ? 'committee-final' : 'no committee quorum seen';
     detail.innerHTML = `<div class="card"><div class="card-title">Block Detail</div><div class="stats-grid">
-      <div class="stat-item"><div class="stat-label">Hash</div><div class="stat-value small">${cpBtn(block.hash)}${block.hash}</div></div>
-      <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">${block.type}</div></div>
+      <div class="stat-item"><div class="stat-label">Hash</div><div class="stat-value small">${cpBtn(block.hash)}${escHtml(block.hash)}</div></div>
+      <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">${escHtml(block.type)}</div></div>
       <div class="stat-item"><div class="stat-label">Account</div><div class="stat-value small">${cpBtn(blockAccount(block as unknown as AnyBlock))}${resolveName(blockAccount(block as unknown as AnyBlock))}</div></div>
       <div class="stat-item"><div class="stat-label">Balance</div><div class="stat-value">${formatUNIT(block.balance)} UNIT</div></div>
       <div class="stat-item"><div class="stat-label">Status</div><div class="stat-value small">${status}</div></div>
-      <div class="stat-item"><div class="stat-label">Approve Stake</div><div class="stat-value">${tally?.approveStake ?? 0}</div></div>
-      <div class="stat-item"><div class="stat-label">Voters</div><div class="stat-value">${tally?.voterCount ?? 0}</div></div>
+      <div class="stat-item"><div class="stat-label">Finality</div><div class="stat-value small">${finality}</div></div>
       <div class="stat-item"><div class="stat-label">Time</div><div class="stat-value small">${fmtTime(block.timestamp)}</div></div>
     </div></div>`;
     return;
@@ -3841,8 +3842,11 @@ function refreshStorage() {
       // provider; until then they are unmeasured, self included.
       const measuredPerf = node.storage.getReceipts(p.pub).length > 0;
       const noProbe = dash('not measured — no content has been fetched from this provider yet');
-      // Whether it is serving now: the lease, from observed service.
-      const status = node.ledger.isProviderLive(p.pub) ? 'serving' : noChain;
+      // Whether it is serving now: the lease, from observed service. A held
+      // chain (ours included) makes a lapse a known state, not an unknown.
+      const status = node.ledger.isProviderLive(p.pub) ? 'serving'
+        : unknown ? noChain
+        : '<span style="color:var(--warning)" title="lease lapsed — no service observed within the lease window">lapsed</span>';
       // Bytes held and country come from the provider's own signed presence
       // beacon, so they are knowable (self-reported) about a stranger.
       const usedBytes = p.lastActualStoredBytes;

@@ -147,37 +147,6 @@ export async function verifySignature(signed: string, pub: string): Promise<stri
   }
 }
 
-/**
- * Encrypt a string with the ECDH private key (AES-256-GCM, random IV).
- * Returns `"<base64-iv>:<base64-ciphertext>"`.
- */
-export async function encryptData(data: string, pair: KeyPair): Promise<string> {
-  const aesKey = await deriveAESFromECDH(pair.epriv);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
-    aesKey,
-    new TextEncoder().encode(data),
-  );
-  return `${bufToB64(iv.buffer as ArrayBuffer)}:${bufToB64(ct)}`;
-}
-
-/** Decrypt a string produced by `encryptData`. Returns undefined on failure. */
-export async function decryptData(encrypted: string, pair: KeyPair): Promise<string | undefined> {
-  try {
-    const [ivB64, ctB64] = encrypted.split(':');
-    const aesKey = await deriveAESFromECDH(pair.epriv);
-    const plain = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: b64ToBuf(ivB64) },
-      aesKey,
-      b64ToBuf(ctB64),
-    );
-    return new TextDecoder().decode(plain);
-  } catch {
-    return undefined;
-  }
-}
-
 /** Encrypt bytes with a raw AES-256-GCM key (output: 12-byte IV || ciphertext). Used by SmokeStore. */
 export async function encryptBytes(data: Uint8Array, aesKey: CryptoKey): Promise<Uint8Array> {
   const iv = crypto.getRandomValues(new Uint8Array(12));

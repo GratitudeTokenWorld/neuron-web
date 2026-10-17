@@ -7,6 +7,10 @@
  *   const { cid } = await api.storeContent(bytes, 'image/jpeg', keys);
  *   await api.mintNft(fromPub, cid, { name: 'x' }, engineKeys);     // native NFT
  *   api.on('block:confirmed', (block) => console.log(block));
+ *
+ * Smart contracts are NOT available: deployContract/callContract are deliberate
+ * stubs that always return an error (no contract VM — ARCHITECTURE.md §4.2).
+ * Use the native NFT methods for ownership.
  */
 
 import { NeuronNode } from '../network/node';
@@ -261,7 +265,7 @@ export class NeuronChainAPI extends EventEmitter {
     return this.node.store.retrieveText(cid, keys);
   }
 
-  // ── Smart Contracts ───────────────────────────────────────────────────────
+  // ── Smart Contracts (deliberate stubs — no contract VM) ───────────────────
 
   /** ⚠ Deferred stub — there is no contract VM (ARCHITECTURE.md §4.2); always returns an error. */
   async deployContract(name: string, code: string, fromPub: string, keys: KeyPair): Promise<{ contractId?: string; error?: string }> {
@@ -287,11 +291,12 @@ export class NeuronChainAPI extends EventEmitter {
     return { block: result.block };
   }
 
-  /** Get current contract state (read-only, local) */
+  /** Always undefined: no contract can be deployed (see deployContract). */
   getContractState(contractId: string): Record<string, unknown> | undefined {
     return this.node.ledger.contracts.get(contractId)?.state;
   }
 
+  /** Always empty: no contract can be deployed (see deployContract). */
   listContracts(): { id: string; name: string; owner: string; deployedAt: number }[] {
     return Array.from(this.node.ledger.contracts.entries()).map(([id, c]) => ({
       id, name: c.name, owner: c.owner, deployedAt: c.deployedAt,
@@ -349,9 +354,18 @@ export class NeuronChainAPI extends EventEmitter {
     return this.node.deregisterStorage(pub, keys);
   }
 
-  /** All registered providers, best score first — NOT lease-filtered. */
+  /**
+   * All registered providers, best score first — NOT lease-filtered, so it
+   * includes providers whose lease has lapsed. Use getLiveStorageProviders()
+   * for the set that counts toward redundancy.
+   */
   getStorageProviders(): StorageProvider[] {
     return this.node.ledger.getStorageProviders();
+  }
+
+  /** Providers whose liveness lease holds now (observed service). */
+  getLiveStorageProviders(): StorageProvider[] {
+    return this.node.ledger.liveStorageProviders();
   }
 
   /** Get a specific provider's live profile (undefined if not registered). */

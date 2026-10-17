@@ -1,6 +1,6 @@
 import { EventEmitter } from '../core/events.js';
 import { VERIFICATION_MINT_AMOUNT } from '../core/dag-block.js';
-import type { Vote, VoteManager } from '../core/vote.js';
+import type { Vote } from '../core/vote.js';
 import {
   createOpenBlock,
   createBlock,
@@ -1153,19 +1153,32 @@ export class EngineLedger extends EventEmitter {
     return all.sort((a, b) => a.timestamp - b.timestamp);
   }
 
+  /**
+   * Counts over the chains this node HOLDS, by `getBlockStatus` — this node's
+   * view, not the network's. O(held), which is O(own + followed).
+   */
   getStats(): {
-    network: string; totalAccounts: number; totalBlocks: number; confirmedBlocks: number;
-    pendingBlocks: number; tps: number; accounts: number; blocks: number;
+    network: string; totalAccounts: number; totalBlocks: number;
+    finalBlocks: number; confirmedBlocks: number; pendingBlocks: number; rejectedBlocks: number;
+    accounts: number; blocks: number;
   } {
-    let blocks = 0;
-    for (const h of this.held.values()) blocks += h.chain.length;
+    let blocks = 0, finalBlocks = 0, confirmedBlocks = 0, pendingBlocks = 0, rejectedBlocks = 0;
+    for (const h of this.held.values()) {
+      for (const b of h.chain) {
+        blocks++;
+        const st = this.getBlockStatus(b.hash);
+        if (st === 'final') finalBlocks++;
+        else if (st === 'confirmed') confirmedBlocks++;
+        else if (st === 'pending') pendingBlocks++;
+        else if (st === 'rejected') rejectedBlocks++;
+      }
+    }
     // Accounts we have any state for: registered records ∪ held chains (a remote
     // account synced via its open block lives in `held` before its record arrives).
     const totalAccounts = new Set<string>([...this.accountsByPub.keys(), ...this.held.keys()]).size;
-    // ⚠ confirmedBlocks / pendingBlocks / tps are placeholders, not measurements.
     return {
       network: this.network,
-      totalAccounts, totalBlocks: blocks, confirmedBlocks: blocks, pendingBlocks: 0, tps: 0,
+      totalAccounts, totalBlocks: blocks, finalBlocks, confirmedBlocks, pendingBlocks, rejectedBlocks,
       accounts: totalAccounts, blocks,
     };
   }
@@ -1191,11 +1204,15 @@ export class EngineLedger extends EventEmitter {
   /** Deferred: smart contracts. */
   readonly contracts = new Map<string, LegacyContract>();
   /**
-   * Inert: no fork voting (fraud proofs + committee finality instead). Typed as
-   * the legacy VoteManager surface; getTally/getSiblings do not exist at runtime.
+   * Inert: no fork voting (fraud proofs + committee finality instead). Every
+   * block reads 'confirmed', so node.ts's conflict-vote path never reaches
+   * getSiblings, which does not exist at runtime.
    */
-  readonly votes: Pick<VoteManager, 'registerBlock' | 'getStatus'> & Partial<Pick<VoteManager, 'getTally' | 'getSiblings'>> =
-    { registerBlock: () => 'confirmed' as const, getStatus: () => 'confirmed' as const };
+  readonly votes: {
+    registerBlock(blockHash: string, previousHash: string, accountPub: string): 'confirmed' | 'conflict';
+    getStatus(blockHash: string): 'confirmed' | 'rejected' | 'pending' | 'conflict';
+    getSiblings?(blockHash: string): string[];
+  } = { registerBlock: () => 'confirmed' as const, getStatus: () => 'confirmed' as const };
 
   getAccountByPub(pub: string): LedgerAccount | undefined {
     return this.accountsByPub.get(pub);

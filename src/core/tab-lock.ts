@@ -1,6 +1,8 @@
 /**
  * Single-tab lock: one node per browser profile. A localStorage record
  * refreshed every HEARTBEAT_MS; one older than STALE_MS counts as released.
+ * It stops two tabs of one profile racing the same chain and IndexedDB; it is
+ * NOT a Sybil control — another profile or browser skips it entirely.
  */
 
 const LOCK_KEY = 'neuronchain_tab_lock';

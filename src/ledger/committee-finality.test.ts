@@ -94,6 +94,13 @@ describe('committee finality in EngineLedger', () => {
     expect(finalized).toBe(true);
     expect(ledger.isFinal(send.hash)).toBe(true);
     expect(ledger.getBlockStatus(send.hash)).toBe('final');
+
+    // getStats counts statuses rather than reporting every block as confirmed.
+    const st = ledger.getStats();
+    expect(st.finalBlocks).toBe(1);
+    expect(st.confirmedBlocks).toBe(st.totalBlocks - 1);
+    expect(st.finalBlocks + st.confirmedBlocks + st.pendingBlocks + st.rejectedBlocks).toBe(st.totalBlocks);
+    expect('tps' in st).toBe(false);
   });
 
   it('verifies a late, cross-epoch vote against the epoch weight snapshot', async () => {
