@@ -573,24 +573,34 @@ export class SmokeStore {
    * providers). Fetched blocks ≥ OPFS_WRITE_THRESHOLD go to OPFS.
    */
   async retrieve(cidStr: string, timeoutMs = 600_000, priorityPeers?: string[]): Promise<Uint8Array> {
+    const { data, servedBy } = await this.retrieveWithSource(cidStr, timeoutMs, priorityPeers);
+    this.lastServedBy = servedBy;
+    return data;
+  }
+
+  /**
+   * `retrieve`, also returning which peer served THIS read (undefined = our own
+   * disk). Callers that credit a server must use this: `lastServedBy` is one
+   * field shared by every read in flight, so concurrent reads can swap it.
+   */
+  async retrieveWithSource(cidStr: string, timeoutMs = 600_000, priorityPeers?: string[]):
+    Promise<{ data: Uint8Array; servedBy?: string }> {
     this.assertStarted();
     const path = `/blocks/${cidStr}`;
     const shortCid = cidStr.slice(0, 20);
 
     if (await this.fs.exists(path)) {
       console.log(`[SmokeStore] retrieve: smoke FS hit for ${shortCid}…`);
-      this.lastServedBy = undefined;   // served from our own disk — nobody to credit
       const t0 = performance.now();
       const data = await this.fs.read(path);
       console.log(`[SmokeStore] retrieve: read ${(data.byteLength / 1_048_576).toFixed(2)} MB in ${(performance.now() - t0).toFixed(0)} ms`);
-      return data;
+      return { data };   // served from our own disk — nobody to credit
     }
 
     const opfsFile = await this.readFromOPFS(cidStr);
     if (opfsFile) {
       console.log(`[SmokeStore] retrieve: OPFS hit for ${shortCid}… (${(opfsFile.size / 1_048_576).toFixed(2)} MB)`);
-      this.lastServedBy = undefined;
-      return new Uint8Array(await opfsFile.arrayBuffer());
+      return { data: new Uint8Array(await opfsFile.arrayBuffer()) };
     }
 
     const prioritySet = new Set(priorityPeers ?? []);
@@ -660,8 +670,7 @@ export class SmokeStore {
     } else {
       data = await Promise.race([tryStage(custody, timeoutMs), timeout]);
     }
-    this.lastServedBy = servedBy;
-    return data;
+    return { data, servedBy };
   }
 
   async verifyBlockIntegrity(cidStr: string, data: Uint8Array): Promise<boolean> {

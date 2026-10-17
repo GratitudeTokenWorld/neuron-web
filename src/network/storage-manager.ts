@@ -1094,12 +1094,8 @@ export class StorageManager extends EventEmitter {
   async retrieve(cid: string, timeoutMs?: number): Promise<Uint8Array> {
     const start = Date.now();
     try {
-      const data = await this.store.retrieve(cid, timeoutMs, this.getCidSmokeAddrs(cid));
-      // Captured on the first line after the await and handed to the credit as
-      // THIS read's server. ⚠ `lastServedBy` is still one field on SmokeStore,
-      // so two reads settling in the same microtask turn can still swap it;
-      // closing that needs `retrieve` to return its server (smoke-store.ts).
-      const servedBy = this.store.lastServedBy;
+      // THIS read's server, returned with it — never a shared field.
+      const { data, servedBy } = await this.store.retrieveWithSource(cid, timeoutMs, this.getCidSmokeAddrs(cid));
       // Rate × service time = concurrency (Little's Law, custody.ts →
       // `concurrentReads`), which drives replication.
       this.signals.recordRead(cid, Date.now(), Date.now() - start);
