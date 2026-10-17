@@ -595,18 +595,16 @@ export class NeuronNode extends EventEmitter {
       });
     }
 
-    for (const [, chain] of chains) {
-      for (const block of chain) await this.ledger.addBlock(block as unknown as EngineBlock);
-    }
-    // Replay persisted engine blocks (sorted open→dependent). Idempotent vs
-    // main.ts's per-wallet open replay.
-    for (const block of await this.net.loadAllEngineBlocks()) {
-      const applied = this.ledger.addBlock(block);
-      // Proof-claimed foreign blocks (nft-mint, send) have no chain context, so
-      // addBlock rejects them; re-seat them or the NFT renders empty. Ownership
-      // still comes from our own receive block.
-      if (!applied.success) this.ledger.restoreVerifiedBlock(block);
-    }
+    // Replay persisted chains + engine blocks (sorted open→dependent) in ONE
+    // fixpoint: proof-claimed foreign blocks (nft-mint, send, nft-send) have no
+    // chain context, so addBlock rejects them and they are re-seated via
+    // restoreVerifiedBlock — but BEFORE any chain stuck on them is given up,
+    // or a round-tripped NFT's next burn/send cuts the owner's chain mid-replay
+    // (EngineLedger.replayPersisted). Idempotent vs main.ts's per-wallet open replay.
+    const persisted: EngineBlock[] = [];
+    for (const [, chain] of chains) for (const block of chain) persisted.push(block as unknown as EngineBlock);
+    for (const block of await this.net.loadAllEngineBlocks()) persisted.push(block);
+    this.ledger.replayPersisted(persisted);
 
     // Seed peer fallbacks from known smoke addresses. They come from off-chain
     // presence beacons, so on a cold start this is usually empty.

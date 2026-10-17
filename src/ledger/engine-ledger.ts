@@ -648,6 +648,70 @@ export class EngineLedger extends EventEmitter {
   }
 
   /**
+   * Start-up replay of persisted blocks: chains via `addBlock`, proof-claimed
+   * foreign blocks via {@link restoreVerifiedBlock} — interleaved to a fixpoint,
+   * so an honest chain is never cut for want of evidence that is in the set.
+   *
+   * Why a fixpoint and not one pass: a proof-claimed block can be what resolves
+   * a later check on ANOTHER account's chain. Round trip alice → bob → alice,
+   * with bob's return nft-send held only as a verified block: replaying bob's
+   * chain first leaves two holders, the two-holder rule keeps bob, and alice's
+   * next nft-burn/nft-send is "not the owner" — truncating her chain before the
+   * single pass ever reaches bob's send. Here, chains extend until stuck, then
+   * the DISCONNECTED blocks are re-seated, then the stuck chains retry.
+   *
+   * Live validation is untouched (no replay mode in `addBlock`): a block only
+   * lands once the ordinary ownership rule accepts it, so this cannot admit a
+   * double-spend the live path would refuse.
+   *
+   * "Disconnected" = its account's chain is not stuck. A chain is stuck when
+   * the block at head+1 is in the set and failed; its later blocks are behind
+   * that one, not proof-claimed, and re-seating them early would record
+   * custody ahead of the chain (and could itself make the retry fail).
+   * Whatever is still unresolved at the end is restored best-effort, as the
+   * single-pass loop did. Cost: one pass per round, rounds bounded by progress.
+   */
+  replayPersisted(blocks: Iterable<Block>): { applied: number; restored: number; failed: number } {
+    let pending = [...blocks];
+    let applied = 0;
+    let restored = 0;
+    for (;;) {
+      // 1. Extend chains until nothing more links.
+      for (;;) {
+        const next: Block[] = [];
+        for (const b of pending) {
+          if (this.addBlock(b).success) applied++;
+          else next.push(b);
+        }
+        const progressed = next.length < pending.length;
+        pending = next;
+        if (!progressed || pending.length === 0) break;
+      }
+      if (pending.length === 0) break;
+      // 2. Re-seat blocks that no held chain is waiting on.
+      const stuck = new Set<string>();
+      for (const b of pending) {
+        const head = this.getAccountHead(b.accountId);
+        if (b.index === (head ? head.index + 1 : 0)) stuck.add(b.accountId);
+      }
+      const next: Block[] = [];
+      for (const b of pending) {
+        if (!stuck.has(b.accountId) && this.restoreVerifiedBlock(b)) restored++;
+        else next.push(b);
+      }
+      const progressed = next.length < pending.length;
+      pending = next;
+      if (!progressed) break;   // 3. no new evidence: chains still stuck are genuinely invalid
+    }
+    let failed = 0;
+    for (const b of pending) {
+      if (this.restoreVerifiedBlock(b)) restored++;
+      else failed++;
+    }
+    return { applied, restored, failed };
+  }
+
+  /**
    * Re-seat a persisted FOREIGN block from an earlier proof claim, which
    * `addBlock` rejects for want of its chain. Lose the `nft-mint` and the token
    * renders as nothing; lose the `nft-send` (the sender's give-up index) and a
@@ -656,6 +720,11 @@ export class EngineLedger extends EventEmitter {
    */
   restoreVerifiedBlock(block: Block): boolean {
     if (computeContentHash(block) !== block.hash || !verifyBlockSignature(block)) return false;
+    // Same refusals as the claim paths (registerVerifiedSend / registerVerifiedMint):
+    // a frozen account's sends are void, so a restore must not re-offer them.
+    // ⚠ Freezes are memory-only — evidence seen after this restore voids the
+    // offer through freezeEquivocator; evidence from a previous session is gone.
+    if (this.equivocated.has(block.accountId)) return false;
     if (block.type === 'nft-mint') {
       if (!block.tokenId || !block.contentRef) return false;
       if (this.nfts.burned.has(block.tokenId)) return false;
@@ -667,6 +736,7 @@ export class EngineLedger extends EventEmitter {
     }
     if (block.type === 'nft-send') {
       if (!block.tokenId || !block.recipient) return false;
+      if (this.nfts.burned.has(block.tokenId)) return false;   // nothing left to claim
       this.allBlocks.set(block.hash, block);
       this.nfts.applySend(block);   // records "sender gave it up at index N"
       return true;
