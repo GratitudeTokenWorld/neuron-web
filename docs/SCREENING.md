@@ -276,8 +276,7 @@ the identity, so the floor counts keys.
   required: 20 forged settles at one timestamp minted 12.6M UNIT with no byte
   moved. R0 fixes proposed — PROPOSALS.md Part 1, D1.
 
-These are design decisions, not bugs to fix quietly — HANDOFF.md → *awaiting
-Lucian's decision*.
+These are design decisions, not bugs to fix quietly — PROPOSALS.md, Part 4.
 
 ### 12. Numbers without provenance
 

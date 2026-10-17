@@ -47,7 +47,7 @@ other documents carry what this one deliberately does not:
 | Phase 4 — Scale hardening | **in progress** | archive backfill built (§6.3); still missing: provider-record backfill, adaptive limits/compression, security bounds, a live sustained load test |
 | G1 / G2 / G3 (`O(N)` violations) | **closed** 2026-08-10 / 2026-08-15 | verified archive queries (§7) |
 | Key custody | **v3 split since 2026-08-15** | §10.3 |
-| Infrastructure | the three cloudify relays were **deleted 2026-09-23**; identities backed up | HANDOFF.md → *Infrastructure* |
+| Infrastructure | three cloudify relays **live**, rebuilt from zero 2026-10-17 | CLOUD.md → *Relay boxes* |
 
 History: HISTORY.md → *Where this stood* and *The migration plan*.
 
@@ -254,7 +254,7 @@ Every chain bootstraps centralized and decentralizes; state it honestly:
 1. **Genesis:** the team runs a few super-nodes + relays to guarantee
    reachability + durability while load is tiny. (That was three cloudify relays
    until 2026-09-23, when they were deleted to stop them billing; their
-   identities are backed up for a restore — HANDOFF.md → *Infrastructure*.) Centralized *by
+   identities are in `.relay-backups/` — CLOUD.md → *Relay boxes*.) Centralized *by
    necessity*, openly so.
 2. **Growth:** per-role incentives pull in volunteer storage/relay/validator nodes;
    the team's share shrinks; redundancy targets rise.
@@ -1224,7 +1224,7 @@ reader applies it and a colluding one need not.
 The burn is charged per settle block, not per elapsed period, so the refused
 period's burn is never charged and its receipt credit carries forward to the
 next settlement; an account that never settles (any non-provider) never burns.
-The ledger has no debt primitive — DECISIONS → D7, HANDOFF.
+The ledger has no debt primitive — DECISIONS → D7, R10 below.
 
 **Supply outside storage.** Primary issuance is the **1M UNIT free mint per
 verified human** (`VERIFICATION_MINT_AMOUNT`, enforced by `EngineLedger`).
@@ -1759,7 +1759,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S23 | **A fresh node applies any peer's snapshot unverified.** On an empty ledger, `snapshot:announced` fetches any announced CID (60 s, unbounded size) and `applySnapshot` calls `registerAccount` for every record with no `_sig` check; `registerAccount` keeps the first record seen, so an attacker pre-claims username→pub mappings on a new device (recovery by that name then fails; a send to it goes to the attacker). Not attacked live. Snapshot *creation* can never succeed (bigint `JSON.stringify`), so no honest node produces one. | **FIXED 2026-10-17** — the snapshot feature and its `snapshots` topic are deleted (Lucian: option A) | `network/node.ts`, `network/libp2p-network.ts`, `core/snapshot.ts` |
 | S24 | **The legacy block synapses persist unvalidated input.** Every message on `blocks/0..3` is written to the IndexedDB `blocks` store before validation and replayed on every start; each `open` registers a placeholder account in memory. The engine rejects every legacy block and nothing honest publishes there, so any peer can grow a client's store without bound (§1.1). | **FIXED 2026-10-17** — the handler ignores `blocks/0..3` (nothing persisted, no placeholder accounts); `handleIncomingBlock` deleted. The subscriptions go with D8 | `Libp2pNetwork` topic handler, `NeuronNode.handleIncomingBlock` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` |
-| S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). The relays are deleted now, and restoring them from backup reinstates the finding unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
+| S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). The three relays rebuilt on 2026-10-17 are again one cloudify zone, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
 | R2 | **Biometric uniqueness at 10B** hits statistical false-match limits even with ZK dedup — pluggable attestations hedge this; don't rely on face alone. | **open** | §10.4 |
 | R3 | **Inflation tuning & activity-age gaming.** The capped reward-inflation model (`engine/economy/rewards.ts`) is superseded and has no production caller, so bonding currently has no reward offset at all (payouts unbuilt, §14.5); and "activity-based age" must be defined so participation can't be cheaply simulated by idle/scripted accounts (else age farming returns). | **open** | `engine/economy`, `consensus/weight.ts` |
@@ -1769,11 +1769,29 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | R7 | **Governance is unbuilt, and must not be assumed away** — neither the code-sync/upgrade path nor the operator vote exists. | **open** — unbuilt | §14.1 |
 | R8 | **Failure-domain inference has residual gaps.** Correlated downtime is evidence and not proof — equally consistent with one datacentre, one ISP, or one bad afternoon. It needs time to accumulate, so a fleet of fresh identities is indistinguishable from a fleet of fresh honest nodes until they have failed a few times. And an attacker able to DoS two honest holders simultaneously can make them *look* correlated and steer placement away from both: a sustained attack that degrades placement without stealing anything — a poor trade for them, but a real capability. | recorded, not solved | `engine/content/failure-domain.ts` |
 | R9 | **The opportunistic cache hit rate has never been measured**, and every replication policy depends on caches absorbing 84–95% of reads on hot content. Holder serving capacity is assumed too, and Principle 1 guarantees a long low tail of small devices. **Both must be measured before the curve is tuned further.** | **open** — unmeasured | §8.3, `sim/demand-replication.ts` |
-| R10 | **A settlement whose burn exceeds its mint settles at zero** — the ledger has no debt primitive; in practice the burn has no payer at all (a non-provider never settles; 10 years of a 50 GB uploader collect 0% of the burn, `sim/storage-burn.ts`). | **open** — lazy-accrual design proposed (PROPOSALS D2) | DECISIONS → D7 |
+| R10 | **A settlement whose burn exceeds its mint is refused, and the burn is never charged.** `createStorageSettle` writes no block (`amount <= 0` is invalid), the burn is computed per settle block rather than per elapsed period, and an account that never registers as a provider never burns at all (`sim/storage-burn.ts`: 10 years of a 50 GB uploader collect 0%). | **open** — lazy-accrual design proposed (PROPOSALS D2) | DECISIONS → D7, `content/storage-settlement.ts` |
 | R11 | **Moderation is undecided** (§14.4). | **open** — undecided | §14.4 |
 | R12 | **Multi-device custody's open question** — a pseudonymous device-group tag — awaits Lucian's call (§14.3). | **open** — decision | §14.3 |
 
 ---
+
+### Open correctness and scale items (2026-10-17)
+
+Not security findings, recorded so they are not lost:
+- `providerSmokeAddr` is unsigned even in a self-receipt — a replayed
+  self-receipt with a swapped address can redirect routing (content stays
+  hash-checked). Fix: sign it in `storage-signing.ts` (payload change).
+- Smoke-hub addresses carry no proof of ownership (first live holder wins);
+  the peer-addrs cache key is not checked against the gossip sender.
+- `confirmedProviders` (persisted per tracked CID) has no bound; the engine
+  `ReceiptLedger` has no per-pair remover.
+- The relay's unattested `/resolve` username fallback scans the account
+  archive; `/head-proof`, `/token`, `/pending-sends`, `/providers` scan the
+  block store per request (the JSON-file stopgap).
+- A provider's local earnings estimate can overstate what consensus pays.
+- `createUpdate` has no production caller; `/relay-info` lists only loopback
+  multiaddrs (libp2p withholds unverified public ones; nothing reads them).
+- Calibration and the read economy: PROPOSALS D10, D11.
 
 ## 14. Unbuilt commitments
 

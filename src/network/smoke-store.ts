@@ -59,7 +59,7 @@ const MAX_PEER_FALLBACKS = 256;
  * How long the cache mesh gets before the read falls back to custody. ASSUMED
  * and deliberately short: it bounds the added latency of a mesh MISS, which
  * must stay well under the ~3 s users will wait for an image. Replace with a
- * high percentile of measured successful mesh fetches (HANDOFF.md).
+ * high percentile of measured successful mesh fetches (DECISIONS.md D6).
  */
 const MESH_FIRST_DEADLINE_MS = 1_500;
 

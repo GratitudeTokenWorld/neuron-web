@@ -281,7 +281,7 @@ peerId, for a fresh identity) in each:
 - tests and probes: `e2e/device.ts`, `scripts/g1-resolve-smoke.mts`,
   `scripts/backfill-smoke.mts`, `src/network/dev-relay-proxy.test.ts`,
   `src/network/account-resolver.test.ts`, `src/engine/sim/presence-scope.ts`
-- docs: this file, `docs/TESTPLAN.md`, `docs/HANDOFF.md`, `docs/SUPERNODE.md`
+- docs: this file, `docs/TESTPLAN.md`, `docs/SUPERNODE.md`
 
 `git grep -n '<old IP>'` after the edit must find nothing. The env vars
 `PEER_RELAYS` + `BOOTSTRAP_ADDRS` override the baked values for a dev stack

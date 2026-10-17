@@ -642,7 +642,8 @@ export class EngineLedger extends EventEmitter {
         periodIndex,
       },
     });
-    // Burn > mint settles at zero, not negative: there is no debt primitive (docs/HANDOFF.md).
+    // Burn > mint: no block is written and that period's burn is never charged —
+    // there is no debt primitive (ARCHITECTURE.md §13 R10, PROPOSALS D2).
     const payable = Math.max(0, outcome.net);
     if (payable <= 0) {
       return { error: `Nothing payable: storage burn ${outcome.burned} exceeds service credit ${outcome.minted}` };

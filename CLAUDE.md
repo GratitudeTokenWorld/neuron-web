@@ -1,10 +1,10 @@
 # CLAUDE.md
 
 Rules for working in this repository. This file holds what outlasts a session;
-the reasons behind each rule live in the linked docs. Current state and next
-tasks: [docs/HANDOFF.md](docs/HANDOFF.md). If they disagree about *state*,
-HANDOFF wins; about a *decision*, [docs/DECISIONS.md](docs/DECISIONS.md) wins;
-about either, the code wins.
+the reasons behind each rule live in the linked docs. What awaits Lucian:
+[docs/PROPOSALS.md](docs/PROPOSALS.md). Open findings: ARCHITECTURE.md §13. If
+a doc and [docs/DECISIONS.md](docs/DECISIONS.md) disagree about a *decision*,
+DECISIONS wins; if either disagrees with the code, the code wins — fix the doc.
 
 ## Core principles — judge every change against them
 
@@ -62,7 +62,7 @@ silently.
 npm run dev          # Vite dev server + auto-spawned relay
 npm run relay        # standalone relay (tsx relay/server.ts)
 npm run build        # → dist/
-npm test             # vitest, src/**/*.test.ts
+npm test             # vitest: src/**/*.test.ts and relay/**/*.test.ts
 npm run typecheck    # engine, storage, relay and app layer — all must stay at 0
 npm run e2e          # Playwright (e2e/), see .claude/skills/e2e-browser-test
 ```
@@ -74,7 +74,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-10-17): **945 tests / 99 files**, typecheck clean, build clean.
+Baseline (2026-10-17): **1,167 tests / 127 files** (incl. 114 relay tests), typecheck clean (all four configs), build clean.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -111,11 +111,13 @@ argues from a finding, check the finding is still live.
 ## Layout
 
 ```
-src/main.ts       app entry + UI (large, legacy ledger types)
+src/main.ts       143-line entry: boots, then wires the UI modules in order
+src/ui/           the browser UI, one module per area; shared state has ONE owner (ui/state.ts)
 src/api/          neuronchain-api.ts — app-facing API
 src/core/         legacy app core + identity: face-verify (liveness), face-store,
                   pin-crypto, shamir, recovery-challenge, eye-hold, test-face (dev only)
-src/network/      node.ts (orchestrator), libp2p-network, storage-manager,
+src/network/      node.ts (orchestrator), libp2p-network, storage-manager (façade) +
+                  storage/ (selection, ownership, economy, spot checks, … — one owner per state),
                   storage-signing (signer + verifier together), account-resolver
                   (archive queries, every response verified), recovery-share,
                   smoke-store, dev-relay-proxy (dev only)
@@ -133,7 +135,8 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   net/            relay-directory, archive-backfill, window-limiter
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)
 src/storage/      Node block backends: filesystem (default, CI) + opt-in S3 client
-relay/            server.ts (9090 ws, 9091 tcp, 9092 HTTP; TURN 3478), vite-plugin.ts
+relay/            server.ts (134-line entry; 9090 ws, 9091 tcp, 9092 HTTP; TURN 3478) + one module
+                  per area (rate-limit, face, recovery, accounts, files, p2p, …) with tests
 scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
 ```
 
@@ -144,9 +147,11 @@ scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
   typecheck, so run it; never add an error, `@ts-ignore` or blanket `any`.
 - The app layer still carries legacy `AccountBlock`/`Account` shapes beside
   engine `Block`/`LedgerAccount`; the legacy block-ingest pipeline in node.ts
-  is dead (the engine rejects every legacy block) — see HANDOFF.
-- `relay/` is typechecked (`tsconfig.relay.json`) but has no tests. Re-read relay edits
-  carefully; `relay/` edits need a **relay restart**, not a Vite reload; after a
+  is dead (the engine rejects every legacy block; its topics go with PROPOSALS D8).
+- `relay/` is typechecked (`tsconfig.relay.json`) and unit-tested (`relay/*.test.ts`),
+  but nothing tests it end to end except the live probes — run
+  `scripts/g1-resolve-smoke.mts` and `scripts/backfill-smoke.mts` after a
+  deploy. `relay/` edits need a **relay restart**, not a Vite reload; after a
   deploy check `pm2 jlist` restart counts **after 60 s**.
 - `EngineLedger` carries a DAGLedger compatibility surface (`allBlocks`,
   `accounts`, …). When migrating a caller, delete its use of that surface

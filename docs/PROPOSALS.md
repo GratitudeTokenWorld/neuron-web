@@ -347,3 +347,12 @@ without a battery clock are the P1 case). To measure it, relays log
 3. **D7 + D6:** liveness and handoff. Client-only, no wipe.
 4. **D8:** topology, in D's migration order. Client and relay, no wipe; restart all nodes per step.
 5. **D2 + D3 (+ D4, D5):** the economy. Consensus-visible, after D0, because both rest on identity. Wipe.
+
+## Part 7. Surfaced since (2026-10-17)
+
+Found while auditing the docs and code; not researched like Q1–Q8.
+
+| # | decision | recommendation |
+|---|---|---|
+| **D10** | **Connect app reads to the read economy.** The UI reads through `node.store.retrieveAuto` / `retrieveStream`; `StorageManager.retrieve` — credit, read receipt, demand signal, repair on a failed read — has no app caller in the repo's history. Pay-for-reads (DECISIONS #18/#29) and demand-driven replication are built but not connected. | Wire it after D1 (and D3): connecting it starts real minting while the settle validator bounds nothing (S9). |
+| **D11** | **Calibration needs shared probe results.** Every sample carries the local key, so `distinctProbers` is always 1 < `MIN_DISTINCT_PROBERS` (3) and mandatory calibration credits every provider the smallest rung. | Decide whether probers publish signed results (and to whom), or whether one local prober is enough for selection. |
