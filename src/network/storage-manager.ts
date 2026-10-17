@@ -7,7 +7,7 @@
  * `storage-settle` block carrying reader-signed receipts.
  *
  * To store content, the owner selects providers (`selectProviders`: weighted by
- * capacity × score, spread by country and failure domain) up to the CID's
+ * capacity × score, spread by region hint and failure domain) up to the CID's
  * replica target, publishes a cache request, and pushes small blocks; holders
  * pull the rest over smoke Http. Gossip receipts update latency/pass-rate —
  * the displayed score, never settlement validation.
@@ -21,7 +21,7 @@ import { SmokeStore } from './smoke-store';
 import { AccountBlock } from '../core/dag-block';
 import { KeyPair } from '../core/crypto';
 import { signStorageMsg, verifyStorageMsg, receiptSigningPayload, verifyReceipt } from './storage-signing';
-import { getDeviceId, getCountryCode } from './node';
+import { getDeviceId, getRegionHint } from './node';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 // Timing comes from the engine ONLY — a fixed-value copy elsewhere would ignore
 // the `fast` dev profile, and two clocks for one thing has bitten three times.
@@ -34,7 +34,7 @@ import { FailureCorrelation, inferDomains } from '../engine/content/failure-doma
 import { planBySaturation, DEFAULT_CONCURRENCY, type DeviceClass } from '../engine/content/device-capacity';
 import { CalibrationRun, effectiveCapacity, LADDER } from '../engine/content/calibration';
 import {
-  ReaderReceiptBook, ReceiptLedger, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT,
+  ReaderReceiptBook, ReceiptLedger, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, resumeEvidence, isRegressionRefusal,
   type SignedReceipt,
 } from '../engine/content/read-receipts';
 import { readCredit, DEFAULT_TAPER, readCreditWindowMs } from '../engine/content/read-credit';
@@ -43,6 +43,8 @@ import {
   storedBytesOf, MIN_SETTLE_BYTES,
 } from '../engine/content/storage-settlement';
 import { PresenceStore, presencePayload, type SignedPresence } from '../engine/content/presence';
+// One builder for signer and verifier (SCREENING.md §3).
+import { fileAnnouncePayload, fileRemovePayload } from '../engine/content/file-index';
 import type { Block as EngineBlock } from '../engine/core/block';
 
 // Every cadence is a FRACTION of the timing profile, never wall-clock, or the
@@ -323,15 +325,26 @@ export class StorageManager extends EventEmitter {
       if (!book) { book = new ReaderReceiptBook(pub); this.readerBooks.set(pub, book); }
       const receipt = book.record({ provider, creditedBytes: credited, latencyMs });
       if (!receipt) continue;
-      const envelope: SignedReceipt = {
-        receipt,
-        signature: this.signMsg(receiptPayload(receipt), keys),
-      };
-      await this.store.sendReadReceipt(peer, envelope).catch(err => {
+      const send = (r: typeof receipt) => this.store.sendReadReceipt(peer, {
+        receipt: r, signature: this.signMsg(receiptPayload(r), keys),
+      } satisfies SignedReceipt).catch(err => {
         // Say why (SCREENING.md §2).
         console.warn(`[StorageManager] read receipt to ${peer.slice(0, 12)}… not delivered:`,
           err instanceof Error ? err.message : String(err));
+        return undefined;
       });
+      const reply = await send(receipt);
+      // The provider holds a higher receipt of OURS (we swept or reloaded):
+      // resume from it, after checking it is our own signature, and re-send once.
+      let resumed: typeof receipt | null = null;
+      const evidence = (reply as { resume?: unknown } | undefined)?.resume;
+      for (const env of Array.isArray(evidence) ? evidence.slice(0, 2) as SignedReceipt[] : []) {
+        const r = env?.receipt;
+        if (!r || r.reader !== pub || r.provider !== provider || typeof env.signature !== 'string') continue;
+        if (!this.verifyMsg(env.signature, receiptPayload(r), pub)) continue;
+        resumed = book.resume(r) ?? resumed;
+      }
+      if (resumed) await send(resumed);
       break;                                        // one reader identity is enough
     }
   }
@@ -403,17 +416,37 @@ export class StorageManager extends EventEmitter {
     return undefined;
   }
 
-  /** A reader handed us a receipt: verify now (nothing unsigned is held), keep it if it supersedes. */
-  private acceptReadReceipt(raw: unknown): void {
+  /**
+   * A reader handed us a receipt: verify now (nothing unsigned is held), keep it
+   * if it supersedes. If it regresses below what we hold, return the reader's own
+   * higher receipts so it can resume (`resumeEvidence`) rather than stall.
+   */
+  private acceptReadReceipt(raw: unknown): { resume: SignedReceipt[] } | undefined {
     const env = raw as SignedReceipt | undefined;
-    if (!env?.receipt || typeof env.signature !== 'string') return;
+    if (!env?.receipt || typeof env.signature !== 'string') return undefined;
     const err = this.inboundReceipts.record(env.receipt, r =>
       this.verifyMsg(env.signature, receiptPayload(r), r.reader));
-    if (err) {
-      console.warn(`[StorageManager] read receipt refused: ${err}`);
-      return;
+    if (err) console.warn(`[StorageManager] read receipt refused: ${err}`);
+    else this.pendingEnvelopes.set(`${env.receipt.reader}`, env);
+
+    const { reader, provider } = env.receipt;
+    if (!this.localKeys.has(provider)) return undefined;
+    const baseline = this.ledger.providerLedger.settledFor(provider).get(reader) ?? 0;
+    const candidates: SignedReceipt[] = [];
+    const pending = this.pendingEnvelopes.get(reader);
+    if (pending && pending !== env) candidates.push(pending);
+    // Settled receipts live in our own settle blocks — O(own chain), and only
+    // walked when a receipt has actually regressed.
+    if (isRegressionRefusal(err) || (!err && env.receipt.bytesTotal < baseline)) {
+      for (const b of this.ledger.getAccountChain(provider)) {
+        if (b.type !== 'storage-settle') continue;
+        for (const s of b.storage?.receipts ?? []) {
+          if (s.receipt.reader === reader) candidates.push({ receipt: s.receipt, signature: s.signature });
+        }
+      }
     }
-    this.pendingEnvelopes.set(`${env.receipt.reader}`, env);
+    const resume = resumeEvidence({ received: env.receipt, refusal: err, baseline, candidates });
+    return resume.length > 0 ? { resume } : undefined;
   }
 
   /**
@@ -437,7 +470,7 @@ export class StorageManager extends EventEmitter {
     const beacon = {
       pub,
       smokeAddr: await this.store.getSmokeHostname(),
-      countryCode: provider?.countryCode,
+      countryCode: getRegionHint(),
       capacityGB: provider?.capacityGB,
       storedBytes: actualBytes,
       ts: Date.now(),
@@ -692,9 +725,6 @@ export class StorageManager extends EventEmitter {
       }
       this.emit('file:index-updated');
     });
-
-    // Resolve the country code before the first presence beacon.
-    getCountryCode().catch(() => {});
 
     // Re-announce own files once the mesh forms, so archives that missed one learn it.
     setTimeout(() => this.reannounceTrackedFiles(), 5_000);
@@ -1049,8 +1079,9 @@ export class StorageManager extends EventEmitter {
   // ── Provider selection ────────────────────────────────────────────────────
 
   /**
-   * Select up to `count` live providers, maximising distinct countries: rounds
-   * of one weighted-random pick per country (unknown = one bucket). Weight =
+   * Select up to `count` live providers, maximising distinct regions: rounds of
+   * one weighted-random pick per `countryCode` hint — an IANA time zone, or a
+   * legacy 2-letter code — with unknown as one bucket. Weight =
    * min(capacityGB, 100) × max(0.1, score); this device excluded, and at most
    * one per declared failure domain.
    */
@@ -1494,7 +1525,6 @@ export class StorageManager extends EventEmitter {
       // Each CID is independent and held ones are skipped, so retries converge.
       // (One failure aborting the loop once kept a 101 MB file at its manifest forever.)
       const failed: string[] = [];
-      let fetched = 0;
       for (const c of allCids) {
         if (await this.store.isCached(c).catch(() => false)) continue;   // keep what we already have
         console.log(`[StorageManager] handleCacheRequest: caching ${c.slice(0, 20)}…`);
@@ -1517,7 +1547,6 @@ export class StorageManager extends EventEmitter {
             continue;                                  // the next chunk may well succeed
           }
         }
-        fetched++;
         console.log(`[StorageManager] handleCacheRequest: cached ${c.slice(0, 20)}… OK`);
       }
 
@@ -1529,7 +1558,6 @@ export class StorageManager extends EventEmitter {
           + `No receipt published; will retry.`);
         return;
       }
-      void fetched;
       const latencyMs = Date.now() - start;
       console.log(`[StorageManager] Cached ${req.cid.slice(0, 16)}... in ${latencyMs}ms`);
 
@@ -2018,8 +2046,7 @@ export class StorageManager extends EventEmitter {
 
   async announceFile(cid: string, sizeBytes: number, mimeType: string | undefined, uploaderPub: string, keys: KeyPair): Promise<void> {
     const timestamp = Date.now();
-    const payload = `file:${cid}:${sizeBytes}:${uploaderPub}:${timestamp}`;
-    const signature = this.signMsg(payload, keys);
+    const signature = this.signMsg(fileAnnouncePayload({ cid, sizeBytes, uploaderPub, timestamp }), keys);
     const record: FileIndexRecord = { cid, sizeBytes, mimeType, timestamp, uploaderPub };
     this.fileIndex.set(cid, record);
     await this.net.saveFileIndexRecord(record);
@@ -2057,8 +2084,7 @@ export class StorageManager extends EventEmitter {
 
   async removeFileAnnouncement(cid: string, ownerPub: string, keys: KeyPair): Promise<void> {
     const timestamp = Date.now();
-    const payload = `file-remove:${cid}:${ownerPub}:${timestamp}`;
-    const signature = this.signMsg(payload, keys);
+    const signature = this.signMsg(fileRemovePayload(cid, ownerPub, timestamp), keys);
     this.fileIndex.delete(cid);
     await this.net.deleteFileIndexRecord(cid);
     this.trackedCids.delete(cid);
@@ -2080,8 +2106,7 @@ export class StorageManager extends EventEmitter {
     for (const rec of records) {
       const keys = this.localKeys.get(rec.uploaderPub);
       if (!keys) continue;
-      const payload = `file:${rec.cid}:${rec.sizeBytes}:${rec.uploaderPub}:${rec.timestamp}`;
-      const signature = this.signMsg(payload, keys);
+      const signature = this.signMsg(fileAnnouncePayload(rec), keys);
       this.net.publishFileAnnouncement({ ...rec, signature });
     }
   }

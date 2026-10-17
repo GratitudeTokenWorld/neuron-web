@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   ReceiptLedger, collusionCeilingBytes, MIN_DISTINCT_READERS,
-  ReaderReceiptBook,
-  type ReadReceipt,
+  ReaderReceiptBook, resumeEvidence, creditFromSignedReceipts,
+  type ReadReceipt, type SignedReceipt,
 } from './read-receipts.js';
 
 /**
@@ -293,5 +293,102 @@ describe('ReaderReceiptBook — the attesting side', () => {
     book.record({ provider: 'P', creditedBytes: 1, latencyMs: 1, now: 1_000 });
     expect(book.sweep(2_000, 500)).toBe(1);
     expect(book.size()).toBe(0);
+  });
+});
+
+/**
+ * A swept (or reloaded) reader restarts at counter 1 / zero bytes. Without a
+ * resume the provider refuses that as stale and the chain's settled baseline
+ * credits it at zero until the new totals overtake it — honest service unpaid.
+ */
+describe('a swept reader book resumes instead of stalling the provider', () => {
+  const env = (r: ReadReceipt): SignedReceipt => ({ receipt: r, signature: 'sig' });
+  const credit = (r: ReadReceipt, baseline: number) => creditFromSignedReceipts({
+    provider: 'P', receipts: [env(r)], verify: ok,
+    settledBytes: new Map([['R', baseline]]), minDistinctReaders: 1,
+  }).payableBytes;
+
+  it('resumes from the provider-held receipt, so the next read is accepted and paid', () => {
+    const book = new ReaderReceiptBook('R');
+    const ledger = new ReceiptLedger();
+    book.record({ provider: 'P', creditedBytes: 100, latencyMs: 1, now: 1 });
+    const r2 = book.record({ provider: 'P', creditedBytes: 200, latencyMs: 1, now: 2 })!;
+    expect(ledger.record(r2, ok)).toBeNull();
+    const baseline = r2.bytesTotal;                      // settled on chain
+
+    expect(book.sweep(10_000, 1_000)).toBe(1);
+    const r3 = book.record({ provider: 'P', creditedBytes: 50, latencyMs: 1, now: 10_001 })!;
+    const refusal = ledger.record(r3, ok);
+    expect(refusal).toMatch(/^stale receipt/);           // the stall, as shipped
+    expect(credit(r3, baseline)).toBe(0);
+
+    const evidence = resumeEvidence({ received: r3, refusal, baseline, candidates: [env(r2)] });
+    expect(evidence.map(e => e.receipt)).toEqual([r2]);
+    const r4 = book.resume(evidence[0]!.receipt, 10_002)!;
+    expect(r4.counter).toBeGreaterThan(r2.counter);
+    expect(r4.bytesTotal).toBe(350);                     // 300 settled + 50 new, nothing twice
+    expect(ledger.record(r4, ok)).toBeNull();
+    expect(credit(r4, baseline)).toBe(50);
+    // Later reads build on the resumed totals.
+    expect(book.record({ provider: 'P', creditedBytes: 10, latencyMs: 1, now: 10_003 })!.bytesTotal).toBe(360);
+  });
+
+  it('answers a provider that forgot the pair but still has the settled baseline', () => {
+    const book = new ReaderReceiptBook('R');
+    const settled = { ...book.record({ provider: 'P', creditedBytes: 300, latencyMs: 1, now: 1 })! };
+    book.sweep(10_000, 1_000);
+    const fresh = new ReceiptLedger();                   // provider reloaded / swept its side too
+    const r = book.record({ provider: 'P', creditedBytes: 40, latencyMs: 1, now: 10_001 })!;
+    const refusal = fresh.record(r, ok);
+    expect(refusal).toBeNull();
+    expect(credit(r, 300)).toBe(0);
+    const ev = resumeEvidence({ received: r, refusal, baseline: 300, candidates: [env(settled)] });
+    const again = book.resume(ev[0]!.receipt, 10_002)!;
+    expect(fresh.record(again, ok)).toBeNull();
+    expect(credit(again, 300)).toBe(40);
+  });
+
+  it('offers nothing when nothing regressed, or for a bad signature', () => {
+    const r = receipt({ reader: 'R', provider: 'P', counter: 5, bytesTotal: 500 });
+    const held = env(receipt({ reader: 'R', provider: 'P', counter: 9, bytesTotal: 900 }));
+    expect(resumeEvidence({ received: r, refusal: null, baseline: 100, candidates: [held] })).toEqual([]);
+    expect(resumeEvidence({ received: r, refusal: 'signature does not verify for the reader', baseline: 900, candidates: [held] })).toEqual([]);
+    const other = env(receipt({ reader: 'X', provider: 'P', counter: 9, bytesTotal: 900 }));
+    expect(resumeEvidence({ received: r, refusal: null, baseline: 900, candidates: [other] })).toEqual([]);
+  });
+
+  it('a provider cannot inflate the reader through resume', () => {
+    const book = new ReaderReceiptBook('R');
+    const a = book.record({ provider: 'P', creditedBytes: 100, latencyMs: 1, now: 1 })!;
+    const b = book.record({ provider: 'P', creditedBytes: 100, latencyMs: 1, now: 2 })!;
+    // A receipt this session signed is not an earlier session's: no double count.
+    expect(book.resume(a, 3)).toBeNull();
+    expect(book.resume(b, 3)).toBeNull();
+    // Someone else's receipt, or one for another provider, is not ours to resume from.
+    expect(book.resume({ ...b, reader: 'X', counter: 99 }, 3)).toBeNull();
+    expect(book.resume({ ...b, provider: 'Q', counter: 99 }, 3)).toBeNull();
+    expect(book.latest('P')!.bytesTotal).toBe(200);
+  });
+
+  it('never claims more than was served across several restarts, whatever order evidence arrives in', () => {
+    const served = { total: 0 };
+    const read = (book: ReaderReceiptBook, n: number, now: number) => {
+      served.total += n;
+      return book.record({ provider: 'P', creditedBytes: n, latencyMs: 1, now })!;
+    };
+    let book = new ReaderReceiptBook('R');
+    const s1 = read(book, 300, 1);
+    book = new ReaderReceiptBook('R');                   // reload
+    read(book, 20, 2);
+    const s2 = book.resume(s1, 3)!;
+    expect(s2.bytesTotal).toBe(320);
+    book = new ReaderReceiptBook('R');                   // reload again
+    read(book, 5, 4);
+    // The provider hands back the OLDER session first, then the newer one.
+    const x = book.resume(s1, 5)!;
+    const y = book.resume(s2, 6)!;
+    for (const r of [x, y]) expect(r.bytesTotal).toBeLessThanOrEqual(served.total);
+    expect(y.bytesTotal).toBe(325);
+    expect(book.resume(s2, 7)).toBeNull();               // idempotent: settles after one round
   });
 });

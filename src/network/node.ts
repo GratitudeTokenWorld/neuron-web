@@ -32,9 +32,6 @@ export function getDeviceId(): string {
   } catch { return ''; }
 }
 
-const COUNTRY_CODE_KEY = 'neuronchain_country_code';
-const COUNTRY_CODE_TS_KEY = 'neuronchain_country_code_ts';
-const COUNTRY_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // re-check weekly
 /**
  * Base interval for re-asking the archives which storage providers exist —
  * not the 4 h storage tick, so a newly registered provider is seen promptly.
@@ -45,37 +42,17 @@ const PROVIDER_DISCOVERY_BASE_MS = 10 * 60 * 1000;
 /** Early retry delays while the relay connections are still coming up. */
 const PROVIDER_DISCOVERY_RETRIES_MS = [15_000, 30_000, 60_000];
 
-let _countryCode: string | null | undefined = undefined; // undefined = not yet resolved
-
 /**
- * ISO 3166-1 alpha-2 country code for this device, via ipapi.co (only the code
- * is kept), cached 7 days. Undefined on failure.
+ * A self-reported region hint for replica diversity: the device's IANA time
+ * zone (e.g. 'Europe/Bucharest'), read locally. It used to be a country code
+ * from a third-party IP lookup, which sent every client's IP to that service at
+ * startup. Rides the beacon's `countryCode` field; undefined when unavailable.
  */
-export async function getCountryCode(): Promise<string | undefined> {
-  if (_countryCode !== undefined) return _countryCode ?? undefined;
+export function getRegionHint(): string | undefined {
   try {
-    const ts = parseInt(localStorage.getItem(COUNTRY_CODE_TS_KEY) ?? '0', 10);
-    if (Date.now() - ts < COUNTRY_CODE_TTL_MS) {
-      const cached = localStorage.getItem(COUNTRY_CODE_KEY);
-      if (cached) { _countryCode = cached; return cached; }
-    }
-  } catch { /* ignore */ }
-  try {
-    const res = await fetch('https://ipapi.co/country/', { signal: AbortSignal.timeout(5_000) });
-    if (res.ok) {
-      const code = (await res.text()).trim().slice(0, 2).toUpperCase();
-      if (/^[A-Z]{2}$/.test(code)) {
-        _countryCode = code;
-        try {
-          localStorage.setItem(COUNTRY_CODE_KEY, code);
-          localStorage.setItem(COUNTRY_CODE_TS_KEY, String(Date.now()));
-        } catch { /* ignore */ }
-        return code;
-      }
-    }
-  } catch { /* network error or timeout — proceed without country */ }
-  _countryCode = null;
-  return undefined;
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === 'string' && tz.length > 0 && tz.length <= 64 ? tz : undefined;
+  } catch { return undefined; }
 }
 
 export interface NodeStats {
@@ -108,8 +85,13 @@ export class NeuronNode extends EventEmitter {
   private static readonly PENDING_BLOCK_TTL_MS = 5 * 60 * 1000;
   /** Accounts dirtied since the last resync — an empty set skips the pass. */
   private dirtyAccounts: Set<string> = new Set();
-  /** Time of the last publishLocalData call (currently written, never read). */
-  private lastPublishedAt = 0;
+  /**
+   * Blocks already broadcast, so an incremental publish sends only newer ones.
+   * Weak: an entry goes when its block leaves the ledger — nothing to sweep.
+   */
+  private publishedBlocks = new WeakSet<EngineBlock>();
+  /** A debounced publish that any caller asked to be full stays full. */
+  private publishFullPending = false;
   /** IDB version watermarks at the last resync, so resync reads only newer writes. */
   private lastSyncedAccountVersion = 0;
   private lastSyncedBlockVersion = 0;
@@ -150,6 +132,7 @@ export class NeuronNode extends EventEmitter {
         const valid = await NeuronNode.verifyAccountData(acc);
         if (!valid) { console.warn(`[Node] Rejected account ${pub.slice(0, 12)}... - invalid signature`); return; }
       }
+      const knownBefore = this.ledger.accounts.has(pub);
       // Always register (merge or create) — returning early for known accounts
       // once caused one-way sync.
       this.ledger.registerAccount({
@@ -163,12 +146,10 @@ export class NeuronNode extends EventEmitter {
         pinVerifier: acc.pinVerifier ? String(acc.pinVerifier) : undefined,
       });
       this.emit('account:synced', acc);
-      // A peer has data — reply with ours so the handshake completes both ways.
-      if (this.publishDebounce) clearTimeout(this.publishDebounce);
-      this.publishDebounce = setTimeout(() => {
-        this.publishDebounce = null;
-        this.publishLocalData();
-      }, 500);
+      // A NEW peer has data — reply with everything so the handshake completes
+      // both ways. A known one is only re-announcing (every 20 s), and a full
+      // reply to that was the full republish the timer no longer does.
+      this.schedulePublish(500, !knownBefore);
     });
 
     this.net.on('engineblock:received', async (block: unknown) => {
@@ -231,11 +212,7 @@ export class NeuronNode extends EventEmitter {
       this.emit('peer:connected', id);
       // Re-broadcast local data for the new peer — debounced, and delayed 2 s
       // so the GossipSub mesh forms first.
-      if (this.publishDebounce) clearTimeout(this.publishDebounce);
-      this.publishDebounce = setTimeout(() => {
-        this.publishDebounce = null;
-        this.publishLocalData();
-      }, 2000);
+      this.schedulePublish(2000, true);
     });
     this.net.on('peer:disconnected', (id: unknown) => this.emit('peer:disconnected', id));
 
@@ -648,7 +625,7 @@ export class NeuronNode extends EventEmitter {
     this.voteProcessInterval = setInterval(() => this.ledger.processConflicts(), 3000);
     this.resyncInterval = setInterval(() => this.resyncFromNet(), 60_000);
     this.relayLivenessInterval = setInterval(() => this.checkRelayLiveness(), 5 * 60 * 1000);
-    // Every 20 s: re-publish (NOT incremental — see publishLocalData), sweep.
+    // Every 20 s: publish what is new since the last publish, sweep.
     this.publishInterval = setInterval(() => {
       this.publishLocalData(false);
       this.sweepUnclaimedReceives();
@@ -755,10 +732,22 @@ export class NeuronNode extends EventEmitter {
     return engineVerify(String(acc._sig), payload, String(acc.pub));
   }
 
+  private schedulePublish(delayMs: number, full: boolean): void {
+    this.publishFullPending ||= full;
+    if (this.publishDebounce) clearTimeout(this.publishDebounce);
+    this.publishDebounce = setTimeout(() => {
+      this.publishDebounce = null;
+      const f = this.publishFullPending;
+      this.publishFullPending = false;
+      void this.publishLocalData(f);
+    }, delayMs);
+  }
+
   /**
-   * Broadcast local state: our OWN account records, then every engine block in
-   * the ledger. `full` is currently ignored — every call re-publishes all of
-   * `allBlocks`. Key blobs are never gossiped (saveKeyBlob POSTs them).
+   * Broadcast local state: our OWN account records, then engine blocks — every
+   * held block when `full` (a new peer, or an explicit re-broadcast), otherwise
+   * only blocks not yet broadcast. Key blobs are never gossiped (saveKeyBlob
+   * POSTs them).
    */
   async publishLocalData(full = true): Promise<void> {
     this.net.publishGeneration();
@@ -784,12 +773,13 @@ export class NeuronNode extends EventEmitter {
       this.net.saveAccount(pub, await this.signAccountData(accData, keys));
     }
 
-    // Re-broadcast every held engine block on its shard topic. Receivers dedup
-    // on hash; cost is bounded by what this node holds (own + followed).
+    // Each on its shard topic. Receivers dedup on hash; a full pass is bounded
+    // by what this node holds (own + followed).
     for (const block of this.ledger.allBlocks.values()) {
+      if (!full && this.publishedBlocks.has(block)) continue;
       this.net.publishEngineBlock(block);
+      this.publishedBlocks.add(block);
     }
-    this.lastPublishedAt = Date.now();
   }
 
   async stop(): Promise<void> {
@@ -897,7 +887,7 @@ export class NeuronNode extends EventEmitter {
   /**
    * Drop content whose owner has withdrawn it. A delete is one fire-and-forget
    * gossip message (SCREENING.md §7), so a holder that missed it would keep the
-   * bytes forever; instead archives keep signed tombstones (`TOMBSTONE_RETAIN_MS`)
+   * bytes forever; instead archives keep signed tombstones (`tombstoneRetainMs()`)
    * and holders converge. Cost is bounded by recent deletions, not CIDs held.
    * ⚠ Every tombstone is verified and must come from the uploader we cached FOR —
    * this drives destruction on a holder.
@@ -984,7 +974,7 @@ export class NeuronNode extends EventEmitter {
    * look stale because a register block predated our joining the mesh.
    */
   async broadcastLocalState(): Promise<void> {
-    await this.publishLocalData(false);
+    await this.publishLocalData(true);
   }
 
   /** Deregister from the storage ledger entirely. */

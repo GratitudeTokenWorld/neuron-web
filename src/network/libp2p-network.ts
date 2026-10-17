@@ -10,6 +10,7 @@ import { applyGossipsubCompat } from './gossipsub-compat.js';
 import { relayHttpBase } from './account-resolver.js';
 import { storeKeyBlobOnRelays, fetchKeyBlobFromRelays } from './recovery-share.js';
 import { webRTC } from '@libp2p/webrtc';
+import { stunServersFromBootstrap } from './smoke-store';
 import { webSockets } from '@libp2p/websockets';
 import { WebSockets as WsMatcher, WebSocketsSecure as WssMatcher } from '@multiformats/multiaddr-matcher';
 import { circuitRelayTransport } from '@libp2p/circuit-relay-v2';
@@ -23,69 +24,7 @@ import { bootstrap } from '@libp2p/bootstrap';
 import { peerIdFromString } from '@libp2p/peer-id';
 import { multiaddr } from '@multiformats/multiaddr';
 import { openDB, IDBPDatabase } from 'idb';
-import { AbstractMessageStream } from '@libp2p/utils';
 import { GossipSub } from '@chainsafe/libp2p-gossipsub';
-
-// Module-load copies of the gossipsub ↔ libp2p 3.x shims A/B/C — see
-// gossipsub-compat.ts for what each fixes (start() also calls applyGossipsubCompat).
-// Fix A: give AbstractMessageStream the .sink/.source duplex it-pipe expects.
-if (!('source' in AbstractMessageStream.prototype)) {
-  Object.defineProperty(AbstractMessageStream.prototype, 'source', {
-    get() { return this; },
-    configurable: true,
-    enumerable: false,
-  });
-  Object.defineProperty(AbstractMessageStream.prototype, 'sink', {
-    get() {
-      // eslint-disable-next-line @typescript-eslint/no-this-alias
-      const self = this as unknown as { send: (d: Uint8Array) => void } & AsyncIterable<Uint8Array>;
-      return async (source: AsyncIterable<Uint8Array>) => {
-        for await (const chunk of source) {
-          self.send(chunk);
-        }
-      };
-    },
-    configurable: true,
-    enumerable: false,
-  });
-}
-
-// Fix B: addPeer throws on libp2p 3.x multiaddrs (no .tuples()); add the peer manually.
-const _gsOrigAddPeer = (GossipSub.prototype as unknown as Record<string, unknown>)['addPeer'] as (p: unknown, d: unknown, a: unknown) => void;
-(GossipSub.prototype as unknown as Record<string, unknown>)['addPeer'] = function(
-  this: Record<string, unknown>,
-  peerId: unknown,
-  direction: unknown,
-  addr: unknown,
-) {
-  try {
-    return _gsOrigAddPeer.call(this, peerId, direction, addr);
-  } catch {
-    const id = (peerId as { toString(): string }).toString();
-    const peers = this['peers'] as Map<string, unknown>;
-    if (!peers.has(id)) {
-      peers.set(id, peerId);
-      (this['score'] as { addPeer?: (id: string) => void } | undefined)?.addPeer?.(id);
-      const outbound = this['outbound'] as Map<string, boolean>;
-      if (!outbound.has(id)) {
-        outbound.set(id, direction === 'outbound');
-      }
-    }
-  }
-};
-
-// Fix C: adapt handler(stream, connection) to gossipsub's handler({ stream, connection }).
-const _gsOrigOIS = (GossipSub.prototype as unknown as Record<string, unknown>)['onIncomingStream'] as (arg: unknown) => void;
-(GossipSub.prototype as unknown as Record<string, unknown>)['onIncomingStream'] = function(
-  this: unknown,
-  streamOrObj: unknown,
-  connection: unknown,
-) {
-  if (connection !== undefined && (streamOrObj as Record<string, unknown>)?.['connection'] === undefined) {
-    return _gsOrigOIS.call(this, { stream: streamOrObj, connection });
-  }
-  return _gsOrigOIS.call(this, streamOrObj);
-};
 
 import { EventEmitter } from '../core/events';
 import { AccountBlock } from '../core/dag-block';
@@ -247,6 +186,20 @@ function topicStorageReceipts(network: string): string { return `neuronchain/${P
 function topicStorageCacheRequests(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/storage/cache-requests`; }
 function topicStorageDeleteRequests(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/storage/delete-requests`; }
 function topicStorageReplaceRequests(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/storage/replace-requests`; }
+/**
+ * Which lockout to drop when the table is full: the one expiring first — it
+ * protects least, and an expired one protects nothing. Not insertion order,
+ * which dropped long lockouts to make room for short ones.
+ */
+export function lockoutToEvict(notices: ReadonlyMap<string, LockoutNotice>): string | undefined {
+  let key: string | undefined;
+  let earliest = Infinity;
+  for (const [k, n] of notices) {
+    if (n.lockedUntil < earliest) { earliest = n.lockedUntil; key = k; }
+  }
+  return key;
+}
+
 function topicLockouts(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/lockouts`; }
 // No keyblobs topic (G3): broadcasting every encrypted-key blob was O(N) and a
 // harvesting surface. Blobs move over targeted HTTP only (recovery-share.ts).
@@ -614,6 +567,7 @@ export class Libp2pNetwork extends EventEmitter {
     }] : [];
 
     // Without these shims a client can SEND via a patched relay but never RECEIVE.
+    // The ONLY application in the client (gossipsub-compat.ts guards re-entry).
     applyGossipsubCompat();
 
     this.libp2p = await createLibp2p({
@@ -639,7 +593,8 @@ export class Libp2pNetwork extends EventEmitter {
             return t;
           };
         })(),
-        webRTC(),
+        // Without this, @libp2p/webrtc defaults to Google/Twilio/Cloudflare/Mozilla STUN.
+        webRTC({ rtcConfiguration: { iceServers: stunServersFromBootstrap(bakedBootstrapAddrs()) } }),
         circuitRelayTransport(),
       ],
       connectionEncrypters: [noise()],
@@ -1056,10 +1011,9 @@ export class Libp2pNetwork extends EventEmitter {
         const existing = this.lockoutNotices.get(notice.accountPub);
         // Keep the notice with the higher-or-equal attempt count.
         if (!existing || notice.failedAttempts >= existing.failedAttempts) {
-          if (this.lockoutNotices.size >= Libp2pNetwork.MAX_LOCKOUTS) {
-            // Evict the oldest-inserted entry.
-            const oldestKey = this.lockoutNotices.keys().next().value;
-            if (oldestKey) this.lockoutNotices.delete(oldestKey);
+          if (!existing && this.lockoutNotices.size >= Libp2pNetwork.MAX_LOCKOUTS) {
+            const evict = lockoutToEvict(this.lockoutNotices);
+            if (evict) this.lockoutNotices.delete(evict);
           }
           this.lockoutNotices.set(notice.accountPub, notice);
           this.emit('lockout:received', notice);

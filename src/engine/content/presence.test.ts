@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { PresenceStore, presencePayload, type SignedPresence } from './presence.js';
+import { PresenceStore, presencePayload, MAX_REGION_HINT_LENGTH, type SignedPresence } from './presence.js';
 
 /**
  * The beacon replaces the heartbeat's only remaining job — telling peers where
@@ -38,6 +38,16 @@ describe('accepting a beacon', () => {
     // way to pin a stale address in place.
     const s = new PresenceStore();
     expect(s.record(beacon('P', NOW + SKEW * 10), ok, NOW, SKEW)).toMatch(/too far ahead/);
+  });
+
+  it('takes a time-zone region hint, refuses an oversized one', () => {
+    const s = new PresenceStore();
+    const tz = beacon('P', NOW);
+    tz.beacon.countryCode = 'Europe/Bucharest';
+    expect(s.record(tz, ok, NOW, SKEW)).toBeNull();
+    const big = beacon('Q', NOW);
+    big.beacon.countryCode = 'x'.repeat(MAX_REGION_HINT_LENGTH + 1);
+    expect(s.record(big, ok, NOW, SKEW)).toMatch(/region hint/);
   });
 
   it('keeps the newest and refuses a replay', () => {

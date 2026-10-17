@@ -65,6 +65,19 @@ describe('archival tiering (invariant #7 — no destructive history loss)', () =
     expect(verifyInclusion(hot.root, hot.block.hash, 299, hot.treeSize, hot.proof)).toBe(true);
   });
 
+  it('re-applying the open block after it was archived is idempotent, not a conflict', async () => {
+    const { k, blocks } = buildChain(10);
+    const store = new ArchivingStore(new BlockArchive(new ContentStore(1024 * 1024)), 4);
+    for (const b of blocks) expect((await store.apply(b)).ok).toBe(true);
+    expect(store.archivedCount()).toBeGreaterThan(0);   // the genesis is no longer hot
+
+    expect(await store.apply(blocks[0]!)).toEqual({ ok: true });
+    // A different, validly signed open block for the same account is still refused.
+    const c = deriveCommitment(k.pub.slice(0, 16), k.pub);
+    const rival = createOpenBlock({ accountId: k.pub, identityCommitment: c, attestations: [createAttestation('personhood', c, generateKeyPair())], timestamp: 2000 }, k.priv, new AccountAccumulator());
+    expect(await store.apply(rival)).toEqual({ ok: false, reason: 'conflicting open block' });
+  });
+
   it('detects a corrupt/missing archived body on retrieval', async () => {
     const { blocks } = buildChain(2);
     const store = new ContentStore(1024 * 1024);

@@ -12,11 +12,14 @@
 import { AbstractMessageStream } from '@libp2p/utils';
 import { GossipSub } from '@chainsafe/libp2p-gossipsub';
 
-let applied = false;
+// On the prototype, not in a module variable: a second copy of this module
+// (HMR, a duplicate chunk) must not wrap addPeer/onIncomingStream again.
+const APPLIED = Symbol.for('neuron.gossipsubCompatApplied');
 
 export function applyGossipsubCompat(): void {
-  if (applied) return;
-  applied = true;
+  const marker = GossipSub.prototype as unknown as Record<symbol, boolean>;
+  if (marker[APPLIED]) return;
+  marker[APPLIED] = true;
 
   // Fix A: AbstractMessageStream lacks the .sink/.source duplex it-pipe expects,
   // so gossipsub's outbound pipe() throws (swallowed) and no messages flow.

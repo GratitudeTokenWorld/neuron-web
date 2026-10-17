@@ -17,7 +17,10 @@ export interface PresenceBeacon {
   pub: string;
   /** Smoke/WebRTC address peers dial to fetch blocks. */
   smokeAddr?: string;
-  /** ISO 3166-1 alpha-2, self-reported; feeds geographic diversity in selection. */
+  /**
+   * Self-reported region hint — the device's IANA time zone (older clients sent
+   * ISO 3166-1 alpha-2). Feeds geographic diversity in selection only.
+   */
   countryCode?: string;
   /** Declared capacity — display and placement hints only. */
   capacityGB?: number;
@@ -47,6 +50,9 @@ export interface SignedPresence {
   signature: string;
 }
 
+/** Longest IANA zone name is ~30 characters; anything longer is not a hint. */
+export const MAX_REGION_HINT_LENGTH = 64;
+
 /** The freshest beacon per provider — replaced, never appended. */
 export class PresenceStore {
   private readonly latest = new Map<string, PresenceBeacon>();
@@ -66,6 +72,9 @@ export class PresenceStore {
     if (!Number.isFinite(b.ts)) return 'presence: missing timestamp';
     // A future-dated beacon would win every comparison, pinning a stale address.
     if (b.ts > now + maxSkewMs) return `presence: timestamp ${b.ts} is too far ahead`;
+    if (b.countryCode !== undefined && (typeof b.countryCode !== 'string' || b.countryCode.length > MAX_REGION_HINT_LENGTH)) {
+      return 'presence: region hint is not a short string';
+    }
     if (!verify(presencePayload(b), env.signature, b.pub)) return 'presence: signature does not verify';
 
     const prev = this.latest.get(b.pub);

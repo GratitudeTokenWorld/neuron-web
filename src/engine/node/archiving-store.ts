@@ -14,6 +14,8 @@ interface Held {
   hot: Block[];
   archived: Map<number, ArchiveRef>;
   length: number;
+  /** Kept apart from `hot`, whose first entry stops being the genesis once archiving starts. */
+  genesisHash: Hex;
 }
 
 export interface ArchiveApplyResult {
@@ -48,11 +50,9 @@ export class ArchivingStore {
         return { ok: false, reason: 'index 0 must be a genesis open block' };
       }
       if (held) {
-        const g = held.hot[0] ?? null;
-        return g && g.hash === block.hash ? { ok: true } : { ok: false, reason: 'conflicting open block' };
+        return held.genesisHash === block.hash ? { ok: true } : { ok: false, reason: 'conflicting open block' };
       }
-      held = { acc: new AccountAccumulator(), hot: [], archived: new Map(), length: 0 };
-      this.accounts.set(block.accountId, held);
+      held = { acc: new AccountAccumulator(), hot: [], archived: new Map(), length: 0, genesisHash: block.hash };
     } else {
       if (!held) return { ok: false, reason: 'missing prior chain (genesis not seen)' };
       const head = held.hot[held.hot.length - 1]!;
@@ -63,6 +63,8 @@ export class ArchivingStore {
     if (held.acc.rootWithHex(block.hash) !== block.accumulatorRoot) {
       return { ok: false, reason: 'accumulator root mismatch' };
     }
+    // Registered only once the genesis is fully valid, or a rejected one would pin the slot.
+    if (block.index === 0) this.accounts.set(block.accountId, held);
     held.acc.append(block.hash);
     held.hot.push(block);
     held.length++;

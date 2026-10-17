@@ -107,8 +107,26 @@ const dec2 = new TextDecoder();
  * the shared secret never reaches the bundle (CLOUD.md → TURN). Cached until
  * shortly before expiry; STUN-only is the fallback, never no connectivity.
  * A plain `turn:` URL is fine from HTTPS — mixed-content rules skip ICE servers.
+ * STUN is our own relays' coturn (3478), never a third party: every ICE
+ * candidate gathering would otherwise report each client's IP to one company.
  */
-const STUN_ONLY: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+declare const __BOOTSTRAP_ADDRS__: string[] | undefined;
+const RELAY_STUN_PORT = 3478;
+
+/** `stun:<host>:3478` for each distinct relay host in `/ip4|ip6|dns|dns4|dns6/<host>/…` multiaddrs. */
+export function stunServersFromBootstrap(addrs: readonly string[]): RTCIceServer[] {
+  const urls = new Set<string>();
+  for (const a of addrs) {
+    const m = /^\/(ip4|ip6|dns|dns4|dns6)\/([^/]+)\//.exec(a);
+    if (!m) continue;
+    const host = m[1] === 'ip6' ? `[${m[2]}]` : m[2]!;
+    urls.add(`stun:${host}:${RELAY_STUN_PORT}`);
+  }
+  return urls.size > 0 ? [{ urls: [...urls] }] : [];
+}
+
+const STUN_ONLY: RTCIceServer[] = stunServersFromBootstrap(
+  typeof __BOOTSTRAP_ADDRS__ !== 'undefined' && Array.isArray(__BOOTSTRAP_ADDRS__) ? __BOOTSTRAP_ADDRS__ : []);
 let turnBases: string[] = [];
 let iceCache: { servers: RTCIceServer[]; until: number } | null = null;
 
@@ -249,8 +267,11 @@ export class SmokeStore {
    */
   lastServedBy?: string;
 
-  /** Set by StorageManager to receive read receipts delivered by readers. */
-  onReadReceipt?: (envelope: unknown) => void;
+  /**
+   * Set by StorageManager to receive read receipts delivered by readers. A
+   * returned value is sent back as the JSON reply (resume evidence).
+   */
+  onReadReceipt?: (envelope: unknown) => unknown;
 
   /**
    * Peers that might hold a block, most-recently-seen last. BOUNDED (LRU,
@@ -320,8 +341,8 @@ export class SmokeStore {
         try {
           const body = await req.text();
           if (body.length > 4096) return new Response('Too Large', { status: 413 });
-          this.onReadReceipt?.(JSON.parse(body));
-          return new Response('OK');
+          const reply = this.onReadReceipt?.(JSON.parse(body));
+          return new Response(reply === undefined ? 'OK' : JSON.stringify(reply));
         } catch {
           // Logged so a malformed receipt never looks like one that never arrived.
           console.warn('[SmokeStore] rejected a malformed read receipt');
@@ -432,10 +453,15 @@ export class SmokeStore {
    * receipts are cumulative, so the next one recovers a loss, and retrying would
    * put work on the read path.
    */
-  async sendReadReceipt(peer: string, envelope: unknown): Promise<void> {
-    await this.network.Http.fetch(`http://${peer}:${SMOKE_BLOCK_PORT}/receipt`, {
+  async sendReadReceipt(peer: string, envelope: unknown): Promise<unknown> {
+    const res = await this.network.Http.fetch(`http://${peer}:${SMOKE_BLOCK_PORT}/receipt`, {
       method: 'POST', body: JSON.stringify(envelope),
     });
+    // The provider's reply is untrusted: the caller verifies anything it uses.
+    if (Number(res.headers.get('content-length') ?? 0) > 8192) return undefined;
+    const text = await res.text().catch(() => '');
+    if (!text.startsWith('{') || text.length > 8192) return undefined;
+    try { return JSON.parse(text) as unknown; } catch { return undefined; }
   }
 
   addPeerFallback(addr: string): void {
