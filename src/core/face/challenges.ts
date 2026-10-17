@@ -1,0 +1,427 @@
+/**
+ * Per-challenge liveness DECISIONS, pure: each frame's measurements (plain
+ * numbers, see `FaceMetrics`) and a timestamp go in; pass / progress / the cue
+ * to show come out. No DOM, no detector, no clock — so every rule here is
+ * testable at any frame rate, including the 3–5 fps a phone delivers.
+ *
+ * The three bug classes this file must not regress (ARCHITECTURE.md §10.6):
+ *  - a bar scaled by EXACTLY the terms of its pass condition, or it lies;
+ *  - rolling references fed only by frames that are clearly NOT the action;
+ *  - no time-boxed window carrying a hidden minimum frame count (eye-hold.ts).
+ *
+ * Every threshold is measured from `neuron_debug` traces; the numbers and the
+ * reasoning sit beside each one. Do not retune from intuition.
+ */
+import { closureHold, MIN_HOLD_SAMPLES } from '../eye-hold';
+import { type CaptureCue, type CaptureGuide, type ChallengeAction, actionGuide, actionPrompt, turnSideOf } from './cues';
+import { type FaceLog, NO_LOG } from './debug';
+import type { FaceMetrics, NeutralBaseline } from './landmarks';
+
+// Fallback calibration when no `neutral` is given: by SAMPLE COUNT, not
+// wall-clock (first inference costs 1-3 s of kernel compilation, which emptied
+// an 800 ms window). Collect 10, drop the first 4 (the previous action's tail:
+// yaw 0.198 / open 0.495 vs neutral ~0.59 / ~0.33), take the median.
+export const CALIBRATION_FRAMES = 10;
+export const CALIBRATION_DROP = 4;
+// Blink: EAR must fall to this fraction of the user's open-eye value. A real
+// closure only reaches ~0.70-0.80 of open on this model (0.62 rejected every
+// blink); 0.80 is deeper than jitter, shallower than a blink.
+export const BLINK_DROP = 0.80;
+// One sub-threshold frame counts: the closed phase (~100 ms) is about one
+// frame (60-150 ms). The open→closed transition defeats a photo; the 20% drop
+// rejects noise.
+export const BLINK_FRAMES = 1;
+// Smile: corners rise AND mouth widens (rejects mouth-open and jaw drop).
+// Fractions of inter-eye distance; tightened 15% / 10% after real runs passed too easily.
+export const SMILE_LIFT_DELTA = 0.0175;
+export const SMILE_WIDTH_DELTA = 0.0550;
+// Jaw drop over neutral: neutral ~0.1, a deliberate open mouth clears 0.4.
+export const MOUTH_OPEN_DELTA = 0.22;
+// Head turn, jaw-ratio delta. Measured: rest jitter ≤ 0.028, slight turn
+// 0.045-0.084, deliberate 0.105-0.33. Raised 0.13 → 0.22 on request (bar fills
+// ~half as fast); still inside the deliberate band, though the last trace
+// stopped at 0.133 on passing so its ceiling is unknown. Skew runs ~1.4x jaw.
+export const YAW_DELTA = 0.22;
+export const SKEW_DELTA = 0.15;
+// Max face drift across the frame while turning. A neck pivot moves it ~5-7%,
+// a yaw-faking slide 15-20% (0.035 rejected honest turns). rotationDominates is
+// the real slide defence: a pure slide reaching YAW_DELTA would travel ~0.6 of
+// the frame (DERIVED: 0.22 / TRANSLATION_YAW_GAIN).
+export const CENTRE_DRIFT_MAX = 0.08;
+// Yaw a pure slide explains: ~0.35 jaw-ratio per unit of frame-width drift
+// (60° lens, arm's length); observed yaw must be ROTATION_MARGIN times that.
+export const TRANSLATION_YAW_GAIN = 0.35;
+export const ROTATION_MARGIN = 3.0;
+// Brow raise as a ~400 ms WINDOWED MEAN over a rolling relaxed reference: per
+// frame, rest swings ±0.013 vs a 0.028 raise; windowed, rest sd 0.003 (8 sigma).
+// Measured: rest max +0.0081 (sd 0.0046), sustained raise 0.032-0.066. 0.038 =
+// 0.032 + 20% on request; the last raise ran 0.031 → 0.042, so if genuine
+// raises time out, walk this back first.
+export const BROW_DELTA = 0.038;
+export const BROW_WINDOW_MS = 400;
+// Eyes CLOSED AND HELD: a state, sampled many times at any frame rate (eye-hold.ts).
+export const CLOSE_HOLD_MS = 500;
+/** How far back the rolling open-eye reference looks. */
+export const OPEN_REF_MS = 3000;
+// Every action must be HELD: jitter crosses a threshold for a frame, a
+// deliberate expression stays.
+export const SUSTAIN_MS = 320;
+/**
+ * Hysteresis: `met` ARMS the hold, `holding` KEEPS it, so one noisy dip does
+ * not restart the 320 ms. Arming still costs the full threshold.
+ */
+export const HOLD_FRACTION = 0.75;
+
+/** What one frame decided. The driver shows `cue`, then acts on `kind`. */
+export type ChallengeStep =
+  /** Fallback calibration frame (no caller neutral): show cue, poll again soon. */
+  | { kind: 'calibrating'; cue: CaptureCue }
+  /** Passed: show cue, report `peakRatio` to the recovery proof, stop. */
+  | { kind: 'pass'; cue: CaptureCue; peakRatio: number }
+  /**
+   * Not yet. `progress` is the unclamped fraction the bar is drawn from (the
+   * cue's fill is it ×100, clamped to 0–99); `met` is whether this frame's
+   * instantaneous pass terms (everything but the sustain hold) held.
+   */
+  | { kind: 'progress'; cue: CaptureCue; progress: number; met: boolean };
+
+const median = (a: number[]) => {
+  const s = [...a].sort((x, y) => x - y);
+  return s.length ? s[Math.floor(s.length / 2)] : 0;
+};
+const settled = (a: number[]) => median(a.slice(CALIBRATION_DROP));
+const barPct = (progress: number) => Math.max(0, Math.min(99, Math.round(progress * 100)));
+
+/**
+ * One action's detector, measured against the user's OWN neutral face (the
+ * caller's `neutral`, else a per-action calibration of CALIBRATION_FRAMES) —
+ * absolute thresholds cannot hold across faces, glasses, angle and distance.
+ * Every action must be SUSTAINED.
+ */
+export class ChallengeDetector {
+  readonly guide: CaptureGuide;
+  readonly turnSide: 'left' | 'right';
+  readonly prompt: string;
+  /** Blink needs maximum frame rate for a ~100 ms closure; eye landmarks survive
+   * the smaller input, the rest keep 320 for stability. */
+  readonly inputSize: number;
+  /** Blink polls as tight as detection allows, or a ~100 ms closure falls between frames. */
+  readonly pollMs: number;
+
+  private earBelowCount = 0;
+  private sawEyesOpen = false;
+  private readonly earWindow: { t: number; ear: number }[] = [];
+  /** Open-eye reference history, fed only by frames that are NOT a closure. */
+  private readonly openRefHist: { t: number; ear: number }[] = [];
+  /** Relaxed-brow reference history, fed only by frames that are NOT a raise. */
+  private readonly browRefHist: { t: number; v: number }[] = [];
+  private readonly browWindow: { t: number; v: number }[] = [];
+  private metSince = 0;
+  private browNeutral = 0;
+  private earSdNeutral = 0;
+  /** Peak weakest-signal ratio seen so far — what onPass reports. */
+  private peakRatio = 0;
+  // Calibrated neutrals (filled during the calibration frames).
+  private readonly earOpenSamples: number[] = [];
+  private readonly liftSamples: number[] = [];
+  private readonly widthSamples: number[] = [];
+  private readonly openSamples: number[] = [];
+  private readonly yawSamples: number[] = [];
+  private readonly skewSamples: number[] = [];
+  private readonly centreSamples: number[] = [];
+  private openNeutral = 0; private yawNeutral = 0.5; private skewNeutral = 0; private centreNeutral = 0.5;
+  private earOpen = 0; private liftNeutral = 0; private widthNeutral = 0;
+  /** Deepest closure seen — reported on timeout so a near-miss is tunable. */
+  private earMin = Infinity;
+
+  constructor(
+    readonly type: ChallengeAction,
+    private readonly neutral?: NeutralBaseline,
+    private readonly log: FaceLog = NO_LOG,
+  ) {
+    this.guide = actionGuide(type);
+    this.turnSide = turnSideOf(type);
+    this.prompt = actionPrompt(type);
+    this.inputSize = type === 'blink' ? 224 : 320;
+    this.pollMs = type === 'blink' ? 20 : 60;
+  }
+
+  /** The cue shown before the first frame. */
+  initialCue(): CaptureCue {
+    return { label: this.prompt, guide: this.guide, dir: this.guide === 'turn' ? this.turnSide : undefined, left: 0, right: 0 };
+  }
+
+  /** The cue (and near-miss trace) when the deadline passes without a pass. */
+  timeoutCue(): CaptureCue {
+    // Log the near-miss: tells "did nothing" from "threshold too tight".
+    if (this.type === 'blink') {
+      this.log.metrics(`blink TIMEOUT deepest=${this.earMin === Infinity ? 'n/a' : this.earMin.toFixed(3)} needed<${((this.earOpen || 0.30) * BLINK_DROP).toFixed(3)} open=${this.earOpen.toFixed(3)}`);
+    }
+    return { label: 'Timed out — try again', guide: this.guide, state: 'fail', left: 0, right: 0 };
+  }
+
+  private sustained(t: number, met: boolean, holding?: boolean): boolean {
+    const keep = this.metSince ? (holding ?? met) : met;
+    if (!keep) { this.metSince = 0; return false; }
+    if (!this.metSince) this.metSince = t;
+    return t - this.metSince >= SUSTAIN_MS;
+  }
+
+  /** One detected single-face frame at time `t` (ms). */
+  step(m: FaceMetrics, t: number): ChallengeStep {
+    // ── Calibration: learn this user's neutral face ───────────────────────────
+    const neutral = this.neutral;
+    if (neutral && !this.widthNeutral) {
+      // Caller's baseline, measured before ANY action.
+      this.earOpen = neutral.ear; this.liftNeutral = neutral.lift; this.widthNeutral = neutral.width;
+      this.openNeutral = neutral.open; this.yawNeutral = neutral.yaw; this.skewNeutral = neutral.skew;
+      this.centreNeutral = neutral.centreX;
+      this.browNeutral = neutral.brow;
+      this.earSdNeutral = neutral.earSd;
+    }
+    if (!neutral && this.widthSamples.length < CALIBRATION_FRAMES) {
+      if (m.ear > 0.15) this.earOpenSamples.push(m.ear);   // ignore frames caught mid-blink
+      this.liftSamples.push(m.lift);
+      this.widthSamples.push(m.width);
+      this.openSamples.push(m.open);
+      this.yawSamples.push(m.yaw);
+      this.skewSamples.push(m.skew);
+      this.centreSamples.push(m.centreX);
+      const pct = Math.round((this.widthSamples.length / CALIBRATION_FRAMES) * 100);
+      return { kind: 'calibrating', cue: { label: 'Relax your face', guide: this.guide, left: pct, right: pct } };
+    }
+    // 70th percentile, not the mean: a blink during calibration would drag a mean
+    // down and make the real blink undetectable.
+    if (!this.earOpen && this.earOpenSamples.length) {
+      const sorted = [...this.earOpenSamples].sort((a, b) => a - b);
+      this.earOpen = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.7))];
+    }
+    if (!this.widthNeutral && this.widthSamples.length) {
+      this.liftNeutral = settled(this.liftSamples);
+      this.widthNeutral = settled(this.widthSamples);
+      this.openNeutral = settled(this.openSamples);
+      this.yawNeutral = settled(this.yawSamples);
+      this.skewNeutral = settled(this.skewSamples);
+      this.centreNeutral = settled(this.centreSamples);
+      this.log.metrics(`neutral: earOpen=${this.earOpen.toFixed(3)} lift=${this.liftNeutral.toFixed(4)} width=${this.widthNeutral.toFixed(4)} open=${this.openNeutral.toFixed(3)} yaw=${this.yawNeutral.toFixed(3)} skew=${this.skewNeutral.toFixed(3)}`);
+    }
+
+    switch (this.type) {
+      case 'blink': return this.blink(m);
+      case 'look-left': case 'look-right': return this.turn(m, t);
+      case 'smile': return this.smile(m, t);
+      case 'mouth-open': return this.mouthOpen(m, t);
+      case 'raise-brows': return this.brows(m, t);
+      case 'close-eyes': return this.closeEyes(m, t);
+    }
+  }
+
+  private blink(m: FaceMetrics): ChallengeStep {
+    const ear = m.ear;
+    const earOpen = this.earOpen;
+    const closedBelow = (earOpen || 0.30) * BLINK_DROP;
+    this.earMin = Math.min(this.earMin, ear);
+    this.log.frames(`blink ear=${ear.toFixed(3)} min=${this.earMin.toFixed(3)} threshold=${closedBelow.toFixed(3)} open=${earOpen.toFixed(3)}`);
+    if (ear < closedBelow) {
+      // Requires a real open→closed transition, defeating a static photo.
+      if (this.sawEyesOpen) {
+        this.earBelowCount++;
+        if (this.earBelowCount >= BLINK_FRAMES) {
+          return {
+            kind: 'pass',
+            cue: { label: 'Blink detected', guide: 'blink', left: 100, right: 100, state: 'ok' },
+            peakRatio: Math.max(this.peakRatio, (earOpen - ear) / Math.max(1e-6, earOpen - closedBelow)),
+          };
+        }
+      }
+    } else {
+      this.sawEyesOpen = true;
+      this.earBelowCount = 0;
+    }
+    const progress = earOpen > 0 ? (earOpen - ear) / (earOpen - closedBelow) : 0;
+    return {
+      kind: 'progress', progress, met: ear < closedBelow && this.sawEyesOpen,
+      cue: { label: this.sawEyesOpen ? 'Blink now' : 'Open your eyes', guide: 'blink', left: barPct(progress), right: barPct(progress) },
+    };
+  }
+
+  private turn(m: FaceMetrics, t: number): ChallengeStep {
+    const turnSide = this.turnSide;
+    // Acceptance is direction-agnostic (a sign rule would hard-block enrollment
+    // under an inverted mirror convention); the BAR uses the signed value.
+    const signed = m.yaw - this.yawNeutral;
+    const skewΔ = m.skew - this.skewNeutral;
+    const delta = Math.abs(signed);
+    // Yaw must arrive WITHOUT the face moving (see frameCentreX).
+    const driftΔ = Math.abs(m.centreX - this.centreNeutral);
+    const stayedPut = driftΔ <= CENTRE_DRIFT_MAX;
+    // ...and the yaw must be far more than the drift by itself could produce.
+    const explained = TRANSLATION_YAW_GAIN * driftΔ;
+    const rotationDominates = delta >= ROTATION_MARGIN * explained;
+    const agree = Math.sign(signed) === Math.sign(skewΔ);
+    this.log.frames(`turn jawΔ=${signed.toFixed(4)}/±${YAW_DELTA} skewΔ=${skewΔ.toFixed(4)}/±${SKEW_DELTA} drift=${driftΔ.toFixed(4)}/${CENTRE_DRIFT_MAX} explains=${explained.toFixed(4)} agree=${agree}`);
+    // Safety terms hold throughout; only the magnitudes get hysteresis, so a
+    // slide never sneaks through the hold.
+    const safe = agree && stayedPut && rotationDominates;
+    if (safe) this.peakRatio = Math.max(this.peakRatio, Math.min(delta / YAW_DELTA, Math.abs(skewΔ) / SKEW_DELTA));
+    const armTurn = delta >= YAW_DELTA && Math.abs(skewΔ) >= SKEW_DELTA && safe;
+    const holdTurn = delta >= YAW_DELTA * HOLD_FRACTION
+      && Math.abs(skewΔ) >= SKEW_DELTA * HOLD_FRACTION && safe;
+    if (this.sustained(t, armTurn, holdTurn)) {
+      return {
+        kind: 'pass', peakRatio: this.peakRatio,
+        cue: { label: 'Turn detected', guide: 'turn', dir: turnSide, left: 100, right: 100, state: 'ok' },
+      };
+    }
+    if (!stayedPut) {
+      return {
+        kind: 'progress', progress: 0, met: armTurn,
+        cue: { label: 'Keep your head in place — turn, don\'t move', guide: 'turn', left: 0, right: 0 },
+      };
+    }
+    // Bar = the WEAKER signal, and empty while the safety terms fail: on
+    // magnitudes alone a slide filled it to 99% that could never pass.
+    const progress = (agree && rotationDominates)
+      ? Math.min(delta / YAW_DELTA, Math.abs(skewΔ) / SKEW_DELTA)
+      : 0;
+    // Upper clamp only, as shipped: both terms are non-negative here.
+    const pct = (agree && rotationDominates) ? Math.min(99, Math.round(progress * 100)) : 0;
+    const movingLeft = signed > 0;   // nose drifts toward higher x when turning to their left
+    return {
+      kind: 'progress', progress, met: armTurn,
+      cue: {
+        label: `Turn head ${turnSide}`,
+        guide: 'turn', dir: turnSide,
+        left: movingLeft ? pct : 0,
+        right: movingLeft ? 0 : pct,
+      },
+    };
+  }
+
+  private smile(m: FaceMetrics, t: number): ChallengeStep {
+    const liftΔ = m.lift - this.liftNeutral;
+    const widthΔ = m.width - this.widthNeutral;
+    this.log.frames(`smile liftΔ=${liftΔ.toFixed(4)}/${SMILE_LIFT_DELTA} widthΔ=${widthΔ.toFixed(4)}/${SMILE_WIDTH_DELTA}`);
+    // BOTH must move: a jaw drop widens nothing; lift without widening is a head tilt.
+    this.peakRatio = Math.max(this.peakRatio, Math.min(liftΔ / SMILE_LIFT_DELTA, widthΔ / SMILE_WIDTH_DELTA));
+    const met = liftΔ >= SMILE_LIFT_DELTA && widthΔ >= SMILE_WIDTH_DELTA;
+    if (this.sustained(t, met)) {
+      return { kind: 'pass', peakRatio: this.peakRatio, cue: { label: 'Smile detected', guide: 'smile', left: 100, right: 100, state: 'ok' } };
+    }
+    const progress = Math.min((liftΔ / SMILE_LIFT_DELTA), (widthΔ / SMILE_WIDTH_DELTA));
+    return { kind: 'progress', progress, met, cue: { label: 'Smile', guide: 'smile', left: barPct(progress), right: barPct(progress) } };
+  }
+
+  private mouthOpen(m: FaceMetrics, t: number): ChallengeStep {
+    const openΔ = m.open - this.openNeutral;
+    this.log.frames(`mouth openΔ=${openΔ.toFixed(3)}/${MOUTH_OPEN_DELTA}`);
+    this.peakRatio = Math.max(this.peakRatio, openΔ / MOUTH_OPEN_DELTA);
+    const met = openΔ >= MOUTH_OPEN_DELTA;
+    if (this.sustained(t, met)) {
+      return { kind: 'pass', peakRatio: this.peakRatio, cue: { label: 'Mouth open detected', guide: 'mouth', left: 100, right: 100, state: 'ok' } };
+    }
+    const progress = openΔ / MOUTH_OPEN_DELTA;
+    return { kind: 'progress', progress, met, cue: { label: 'Open your mouth', guide: 'mouth', left: barPct(progress), right: barPct(progress) } };
+  }
+
+  private brows(m: FaceMetrics, t: number): ChallengeStep {
+    // Rolling RELAXED reference, not the baseline: brow-to-lid shifts with
+    // pitch and distance (rest sat 0.030 above neutral while a raise added
+    // 0.015). Fed only by non-raise frames, so holding cannot erase it.
+    const browNow = m.brow;
+    const sortedBrow = this.browRefHist.map(e => e.v).sort((a, b) => a - b);
+    const browRef = sortedBrow.length >= 6
+      ? sortedBrow[Math.floor(sortedBrow.length * 0.3)]
+      : this.browNeutral;
+    const browWindow = this.browWindow;
+    browWindow.push({ t, v: browNow });
+    while (browWindow.length && t - browWindow[0].t > BROW_WINDOW_MS) browWindow.shift();
+    const browMean = browWindow.reduce((a, b) => a + b.v, 0) / (browWindow.length || 1);
+    const browΔ = browMean - browRef;
+    if (browNow - browRef < BROW_DELTA * 0.5) {
+      this.browRefHist.push({ t, v: browNow });
+      while (this.browRefHist.length && t - this.browRefHist[0].t > OPEN_REF_MS) this.browRefHist.shift();
+    }
+    this.log.frames(`brow browΔ=${browΔ.toFixed(4)}/${BROW_DELTA} ref=${browRef.toFixed(4)} raw=${browNow.toFixed(4)} n=${browWindow.length}`);
+    this.peakRatio = Math.max(this.peakRatio, browΔ / BROW_DELTA);
+    const met = browΔ >= BROW_DELTA;
+    if (this.sustained(t, met)) {
+      return { kind: 'pass', peakRatio: this.peakRatio, cue: { label: 'Eyebrows detected', guide: 'brow', left: 100, right: 100, state: 'ok' } };
+    }
+    const progress = browΔ / BROW_DELTA;
+    return { kind: 'progress', progress, met, cue: { label: 'Raise your eyebrows', guide: 'brow', left: barPct(progress), right: barPct(progress) } };
+  }
+
+  private closeEyes(m: FaceMetrics, now: number): ChallengeStep {
+    const ear = m.ear;
+    const earWindow = this.earWindow;
+    earWindow.push({ t: now, ear });
+    // Keep MORE than the hold: pruning at CLOSE_HOLD_MS kept the span just under
+    // it by construction (observed stuck at ~330 ms), so it never passed.
+    while (earWindow.length && now - earWindow[0].t > OPEN_REF_MS) earWindow.shift();
+
+    // WINDOW MEAN against the RECENT open eye: EAR drifts ~0.05 per session vs
+    // a ~0.017 closure, so a fixed baseline false-passed open eyes (mean 0.311
+    // vs 0.314). MEDIAN, not 80th percentile: mean-vs-high-percentile builds in
+    // a gap that false-passed open eyes (mean 0.321 vs 0.321, openRef 0.336).
+    const sortedOpen = this.openRefHist.map(e => e.ear).sort((a, b) => a - b);
+    const openRef = sortedOpen.length >= 6
+      ? sortedOpen[Math.floor(sortedOpen.length * 0.5)]
+      : (this.earOpen || 0.30);
+    // Floor 0.018: a real closure drops 0.018-0.027, drift alone 0.015; 3-sigma
+    // of frame noise does not bound drift, so the floor governs.
+    const margin = Math.max(3.0 * (this.earSdNeutral || 0.008), 0.018);
+    const closedBelow = openRef - margin;
+    if (ear >= closedBelow + margin * 0.5) this.sawEyesOpen = true;   // clearly open first
+
+    // Sustained-for and measured-enough resolved separately (eye-hold.ts);
+    // `fps` is logged so a slow device is visible in the trace.
+    const hold = closureHold(earWindow, now, CLOSE_HOLD_MS);
+    const { mean: windowMean, held } = hold;
+    const span = hold.bufferSpan;
+    this.log.frames(`eyes ear=${ear.toFixed(3)} mean=${windowMean.toFixed(3)} openRef=${openRef.toFixed(3)} threshold=${closedBelow.toFixed(3)} span=${span}ms sampleSpan=${hold.sampleSpan}ms n=${hold.samples.length} fps=${hold.fps.toFixed(1)} held=${held}`);
+
+    const met = this.sawEyesOpen && held && windowMean <= closedBelow;
+    if (met) {
+      return {
+        kind: 'pass',
+        cue: { label: 'Eyes closed detected', guide: 'eyes', left: 100, right: 100, state: 'ok' },
+        peakRatio: Math.max(this.peakRatio, margin > 0 ? (openRef - windowMean) / margin : 1),
+      };
+    }
+    // Bar (for the approach; the pass is announced by tone) reads openRef, the
+    // SAME reference as the test: against the setup snapshot, drift (0.333 →
+    // 0.312, eyes open) showed 99% while the test could not fire.
+    const depth = openRef > 0 ? (openRef - windowMean) / margin : 0;
+    // Scaled by EVERY term the pass depends on — depth, time and sample count.
+    const coverage = Math.min(1, span / CLOSE_HOLD_MS)
+      * Math.min(1, hold.samples.length / MIN_HOLD_SAMPLES);
+    const progress = depth * coverage;
+    // Feed the reference only CLEARLY open frames (within 0.4 margin of it).
+    // "Not passing yet" includes the whole descent, which dragged the reference
+    // after the eyes (0.318 → 0.292) until a good closure could never pass.
+    if (ear >= openRef - margin * 0.4) {
+      this.openRefHist.push({ t: now, ear });
+      while (this.openRefHist.length && now - this.openRefHist[0].t > OPEN_REF_MS) this.openRefHist.shift();
+    }
+    return {
+      kind: 'progress', progress, met,
+      cue: {
+        label: this.sawEyesOpen ? (windowMean <= closedBelow ? 'Keep them closed' : 'Close your eyes') : 'Look at the camera',
+        guide: 'eyes', left: barPct(progress), right: barPct(progress),
+      },
+    };
+  }
+
+  /** The close-eyes rolling open-eye reference right now (for tests/traces). */
+  openEyeReference(): number {
+    const sortedOpen = this.openRefHist.map(e => e.ear).sort((a, b) => a - b);
+    return sortedOpen.length >= 6 ? sortedOpen[Math.floor(sortedOpen.length * 0.5)] : (this.earOpen || 0.30);
+  }
+
+  /** The raise-brows rolling relaxed reference right now (for tests/traces). */
+  browReference(): number {
+    const sortedBrow = this.browRefHist.map(e => e.v).sort((a, b) => a - b);
+    return sortedBrow.length >= 6 ? sortedBrow[Math.floor(sortedBrow.length * 0.3)] : this.browNeutral;
+  }
+}

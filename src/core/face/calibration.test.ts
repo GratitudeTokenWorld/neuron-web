@@ -1,0 +1,184 @@
+import { describe, it, expect } from 'vitest';
+import {
+  NeutralCalibrator, framingIssue, sweepLeg, neutralFrom, yawStable,
+  FRAMES, MIN_FACE_FRAC, MAX_FACE_FRAC, LEG_SIZE_RATIO, SHAPE_DELTA, FLAT_SIZE_MIN,
+  MAX_ROLL_DEG, STABLE_YAW_RANGE,
+} from './calibration';
+import type { FaceMetrics } from './landmarks';
+import { at, mulberry32 } from './fixtures.test-util';
+
+/**
+ * Setup: framing gate, the depth sweep (the one check a flat screen cannot
+ * pass) and the neutral baseline. A real head's eye-span/jaw ratio RISES on
+ * approach (eyes are nearer the lens); a print's does not. Modelled as
+ * shape ∝ frac^K for a head and shape = const for a photo.
+ */
+
+const F0 = 0.25;            // a good starting distance: inside [MIN_FACE_FRAC, MAX_FACE_FRAC]
+const SHAPE0 = 0.62;
+const K_HEAD = 0.15;        // DERIVED: 1.25^0.15 − 1 ≈ 0.034 > SHAPE_DELTA (0.022) per leg
+
+const head = (frac: number): FaceMetrics => at({ frac, shape: SHAPE0 * (frac / F0) ** K_HEAD });
+const photo = (frac: number): FaceMetrics => at({ frac, shape: SHAPE0 });
+
+/** Frac along the three legs: in to 1.3×, back to 1×, in to 1.3×, at `perLeg` frames each. */
+function sweepPath(perLeg = 10): number[] {
+  const out: number[] = [];
+  const lerp = (a: number, b: number) => { for (let i = 1; i <= perLeg; i++) out.push(a + (b - a) * (i / perLeg)); };
+  lerp(F0, F0 * 1.3); lerp(F0 * 1.3, F0); lerp(F0, F0 * 1.3);
+  return out;
+}
+
+type Kinds = string[];
+function runCalibration(frames: FaceMetrics[]): { kinds: Kinds; cal: NeutralCalibrator; last: ReturnType<NeutralCalibrator['frame']> | null } {
+  const cal = new NeutralCalibrator();
+  const kinds: Kinds = [];
+  let last = null;
+  for (const m of frames) {
+    last = cal.frame(m, 0);
+    kinds.push(last.kind);
+    if (last.kind !== 'continue') break;
+  }
+  return { kinds, cal, last };
+}
+
+describe('framing gate', () => {
+  it('names the first problem in a fixed order, null when framed', () => {
+    expect(framingIssue(at({ frac: MIN_FACE_FRAC - 0.01 }), 0)).toBe('Move closer');
+    expect(framingIssue(at({ frac: MAX_FACE_FRAC + 0.01 }), 0)).toBe('Move back');
+    expect(framingIssue(at({ frac: F0, centreX: 0.2 }), 0)).toBe('Centre your face');
+    expect(framingIssue(at({ frac: F0 }), MAX_ROLL_DEG + 1)).toBe('Hold your head level');
+    expect(framingIssue(at({ frac: F0, yaw: 0.75 }), 0)).toBe('Look straight at the camera');
+    expect(framingIssue(at({ frac: F0, skew: 0.2 }), 0)).toBe('Look straight at the camera');
+    expect(framingIssue(at({ frac: F0 }), 0)).toBeNull();
+  });
+
+  it('the face-size band is the traced 0.15 / 0.32 converted to the square short side', () => {
+    expect(MIN_FACE_FRAC).toBeCloseTo(0.15 * 4 / 3, 12);
+    expect(MAX_FACE_FRAC).toBeCloseTo(0.32 * 4 / 3, 12);
+  });
+});
+
+describe('depth sweep leg', () => {
+  it('a real head confirms a 1.25× approach; a photo does not', () => {
+    const f = F0 * LEG_SIZE_RATIO * 1.01;
+    expect(sweepLeg(true, head(f), F0, SHAPE0).confirmed).toBe(true);
+    expect(sweepLeg(true, photo(f), F0, SHAPE0).confirmed).toBe(false);
+  });
+
+  it('a photo moved FLAT_SIZE_MIN× the required change is declared flat; a head never is', () => {
+    const f = F0 * (1 + (LEG_SIZE_RATIO - 1) * FLAT_SIZE_MIN);
+    expect(sweepLeg(true, photo(f), F0, SHAPE0).flat).toBe(true);
+    expect(sweepLeg(true, head(f), F0, SHAPE0).flat).toBe(false);
+    // Just short of the flat line: not yet flat (a false flat locks a real person out).
+    expect(sweepLeg(true, photo(f * 0.99), F0, SHAPE0).flat).toBe(false);
+  });
+
+  it('a receding leg needs the shape to FALL', () => {
+    const f = F0 / (LEG_SIZE_RATIO * 1.01);
+    expect(sweepLeg(false, head(f), F0, SHAPE0).confirmed).toBe(true);
+    // Shape rising while receding is the wrong perspective response.
+    expect(sweepLeg(false, at({ frac: f, shape: SHAPE0 * 1.05 }), F0, SHAPE0).confirmed).toBe(false);
+  });
+
+  it('bar vs test: the leg bar never reads 100 unless the leg confirmed (random property)', () => {
+    const rnd = mulberry32(42);
+    let full = 0;
+    for (let i = 0; i < 5000; i++) {
+      const goIn = rnd() < 0.5;
+      const frac = F0 * (0.5 + rnd() * 1.5);
+      const shape = SHAPE0 * (1 + (rnd() - 0.5) * 4 * SHAPE_DELTA);
+      const s = sweepLeg(goIn, { frac, shape }, F0, SHAPE0);
+      expect(s.pct).toBeLessThanOrEqual(99);
+      expect(s.pct).toBeGreaterThanOrEqual(0);
+      // The bar is min(size, shape): if it would be full, both terms are met.
+      if (Math.min(s.sizeProgress, Math.max(s.shapeProgress, 0)) >= 1) { full++; expect(s.confirmed).toBe(true); }
+    }
+    expect(full).toBeGreaterThan(0);
+  });
+});
+
+describe('the whole setup, frame by frame', () => {
+  const framed = Array.from({ length: FRAMES }, () => head(F0));
+  const baseline = Array.from({ length: FRAMES }, () => head(F0 * 1.3));
+
+  it('a real head: frame → 3 legs → baseline → done, and the neutral is the baseline median', () => {
+    const { kinds, cal, last } = runCalibration([...framed, ...sweepPath().map(head), ...baseline]);
+    expect(last!.kind).toBe('done');
+    expect(cal.leg).toBe(3);
+    expect(kinds.filter(k => k === 'done').length).toBe(1);
+    const res = cal.finish();
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.neutral.frac).toBeCloseTo(F0 * 1.3, 9);
+      expect(res.neutral.earSd).toBe(0);
+    }
+  });
+
+  it('a flat photo walked through the same sweep fails "flat"', () => {
+    // A photo cannot confirm leg 1, so it keeps approaching until it reads flat.
+    const approach = Array.from({ length: 40 }, (_, i) => photo(F0 * (1 + i * 0.03)));
+    const { last, cal } = runCalibration([...framed.map(m => photo(m.frac)), ...approach]);
+    const step = last!;
+    expect(step.kind).toBe('fail');
+    if (step.kind === 'fail') {
+      expect(step.reason).toBe('flat');
+      expect(step.cue!.label).toBe('Flat image detected — use your real face');
+    }
+    expect(cal.leg).toBe(0);
+  });
+
+  it('a still photo held in place never leaves the sweep', () => {
+    const still = Array.from({ length: 500 }, () => photo(F0));
+    const { kinds, cal } = runCalibration([...framed.map(m => photo(m.frac)), ...still]);
+    expect(kinds.every(k => k === 'continue')).toBe(true);
+    expect(cal.phase).toBe('sweep');
+    expect(cal.finish().ok).toBe(false);
+  });
+
+  it('a bad frame outside the sweep restarts the hold window', () => {
+    const cal = new NeutralCalibrator();
+    for (let i = 0; i < FRAMES - 1; i++) cal.frame(head(F0), 0);
+    const bad = cal.frame(at({ frac: MIN_FACE_FRAC / 2 }), 0);
+    expect(bad.kind === 'continue' && bad.cue?.label).toBe('Move closer');
+    // One more good frame must NOT complete the window: it was cleared.
+    cal.frame(head(F0), 0);
+    expect(cal.phase).toBe('frame');
+  });
+
+  it('a second face clears the window', () => {
+    const cal = new NeutralCalibrator();
+    for (let i = 0; i < FRAMES - 1; i++) cal.frame(head(F0), 0);
+    const multi = cal.multiFace(2);
+    expect(multi.kind === 'continue' && multi.cue?.label).toBe('Only one face in frame');
+    cal.frame(head(F0), 0);
+    expect(cal.phase).toBe('frame');
+  });
+
+  it('yaw must be stable across the window before it is accepted', () => {
+    const wobble = Array.from({ length: FRAMES }, (_, i) => at({ yaw: 0.55 + (i % 2 ? STABLE_YAW_RANGE : 0) * 1.5 }));
+    expect(yawStable(wobble)).toBe(false);
+    expect(yawStable(Array.from({ length: FRAMES }, () => at()))).toBe(true);
+  });
+
+  it('neutral EAR is the 70th percentile of OPEN frames, so a blink cannot drag it', () => {
+    // Three frames mid-blink: counted, the 70th percentile of all 8 would be 0.32.
+    const frames = [0.10, 0.30, 0.10, 0.31, 0.32, 0.10, 0.33, 0.34].map(ear => at({ ear }));
+    expect(neutralFrom(frames).ear).toBe(0.33);
+  });
+
+  // KNOWN (reported, not fixed in this move): `finish()` — which runs after the
+  // 60 s deadline too — checks only `samples.length`, not the phase. In the
+  // 'frame' phase an unstable-but-full window stays at FRAMES samples, so a
+  // deadline that lands there returns ok:true having SKIPPED the depth sweep,
+  // the one check a flat image cannot pass. A photo wobbled by just over
+  // STABLE_YAW_RANGE for 60 s would exercise it.
+  it.fails('KNOWN: a deadline during framing must not yield a neutral (it skips the depth sweep)', () => {
+    const cal = new NeutralCalibrator();
+    for (let i = 0; i < FRAMES * 4; i++) {
+      cal.frame(at({ frac: F0, yaw: 0.55 + (i % 2 ? STABLE_YAW_RANGE * 1.5 : 0) }), 0);
+    }
+    expect(cal.phase).toBe('frame');
+    expect(cal.finish().ok).toBe(false);
+  });
+});
