@@ -16,16 +16,13 @@ not the whole matrix; run the whole matrix before a deploy or a phase boundary.
 **Topology under test:** 3 cloud relays (super-node archive + attester each) +
 your local dev relay + 2–3 browser profiles.
 
-> ⚠ **The cloud relays are DELETED (2026-09-23)** — identities backed up. A
-> rebuilt box gets a **new IP**, so every IP and `curl` below is the last known
-> one and must be updated on rebuild: [CLOUD.md → Building or rebuilding a relay](CLOUD.md#building-or-rebuilding-a-relay)
-> (ask Lucian first — billable). Until then, the rows that need no second relay
-> run against the local dev relay alone with `LOCAL_ONLY=1` (which drops
-> `REQUIRED_ATTESTERS` to 1 and stops the client dialling the cloud boxes);
-> T8–T10 are specified that way already. Cross-relay rows (T2 step 4, T5's
-> one-relay-down checks, T7 propagation, T10 "on every relay") need the restore.
+> The three cloud relays are **live** (rebuilt from zero 2026-10-17). A rebuild
+> gets new IPs — update the table and the baked addresses then
+> ([CLOUD.md → Building or rebuilding a relay](CLOUD.md#building-or-rebuilding-a-relay)).
+> Rows that need no second relay can also run against the local dev relay alone
+> with `LOCAL_ONLY=1` (`REQUIRED_ATTESTERS` 1, no cloud dialling).
 
-| Relay | Last IP | peerId | Baked into the client? |
+| Relay | IP | peerId | Baked into the client? |
 |---|---|---|---|
 | relay-1 | `81.181.166.215` | `12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn` | yes |
 | relay-2 | `80.97.27.220` | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` | yes |
@@ -34,8 +31,7 @@ your local dev relay + 2–3 browser profiles.
 ## Before you start
 
 All three relays are the **baked defaults** (bootstrap list in `vite.config.ts`,
-dev-relay federation in `relay/vite-plugin.ts`), so once they are restored plain
-`npm run dev` is enough. A rebuild gets new IPs, so the baked values must be
+dev-relay federation in `relay/vite-plugin.ts`), so plain `npm run dev` is enough. A rebuild gets new IPs, so the baked values must be
 updated then (CLOUD.md → *Baked addresses*). The env vars below exist to
 *override* the targets (e.g. pointing at replacement boxes before the baked
 addresses are edited — get peerIds from `curl http://<IP>:9092/relay-info`).

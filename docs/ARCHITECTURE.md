@@ -252,9 +252,8 @@ gateway is a chokepoint.
 Every chain bootstraps centralized and decentralizes; state it honestly:
 
 1. **Genesis:** the team runs a few super-nodes + relays to guarantee
-   reachability + durability while load is tiny. (That was three cloudify relays
-   until 2026-09-23, when they were deleted to stop them billing; their
-   identities are in `.relay-backups/` — CLOUD.md → *Relay boxes*.) Centralized *by
+   reachability + durability while load is tiny. (Today: three cloudify relays,
+   rebuilt from zero 2026-10-17 — CLOUD.md → *Relay boxes*.) Centralized *by
    necessity*, openly so.
 2. **Growth:** per-role incentives pull in volunteer storage/relay/validator nodes;
    the team's share shrinks; redundancy targets rise.
@@ -1347,9 +1346,8 @@ k=2, and its header says no single relay holds the factor. True of a *relay*,
 false of a *custodian*: `shamirCombine` needs any two shares, so whoever reaches
 two shares has the secret.
 
-*(The relays this was measured on — three cloudify boxes by then — were
-deleted on 2026-09-23. Restoring them from `.relay-backups` puts the shares
-back in the same single domain, so the finding stands unchanged. And
+*(The relays rebuilt on 2026-10-17 are again one cloudify zone, so the
+finding stands unchanged. And
 `custodyIsSplit` is test-only: no runtime path calls it, so nothing prevents
 the configuration it rejects.)*
 
