@@ -23,12 +23,37 @@ export class FailureDomains {
     providerOf: (pub: string) => { deviceId?: string } | undefined;
   }) {}
 
-  record(pub: string, ok: boolean): void {
-    this.correlation.record(pub, ok);
+  /**
+   * One observation of a KNOWN provider (`providerOf`). Receipts can name any
+   * key, and the history is keyed by it, so an unknown name records nothing —
+   * it could not be placed or counted anyway (SCREENING.md §1).
+   */
+  record(pub: string, ok: boolean, now: number = Date.now()): void {
+    if (!this.deps.providerOf(pub)) return;
+    this.correlation.record(pub, ok, now);
   }
 
   forget(pub: string): void {
     this.correlation.forget(pub);
+  }
+
+  /**
+   * The co-failure history's remover: holders silent for the retention window
+   * (`FailureCorrelation.sweep`) and providers no longer known. Without it only
+   * CALIBRATED providers were ever forgotten. Returns how many were dropped.
+   */
+  sweep(now: number = Date.now()): number {
+    let removed = this.correlation.sweep(now);
+    for (const pub of this.correlation.holders()) {
+      if (!this.deps.providerOf(pub)) { this.correlation.forget(pub); removed++; }
+    }
+    if (removed > 0) this.invalidate();
+    return removed;
+  }
+
+  /** Holders with co-failure history (tests, the scale invariant). */
+  trackedHolders(): number {
+    return this.correlation.holders().length;
   }
 
   /** Drop the cached inference, so the next lookup rebuilds it. */

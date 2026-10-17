@@ -44,7 +44,7 @@ import {
 } from './storage/types';
 import { selectionCandidates, pickAcrossRegions, fallbackAddrs } from './storage/selection';
 import { servesFromThisDevice, provableOwnerOf } from './storage/ownership';
-import { appendWindowed, receiptScore } from './storage/receipts';
+import { receiptScore } from './storage/receipts';
 import { FailureDomains } from './storage/domains';
 import { CalibrationBook } from './storage/calibration-book';
 import { ReadEconomy } from './storage/economy';
@@ -55,6 +55,7 @@ import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from '
 import { runSpotChecks, type SpotCheckDeps } from './storage/spot-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
 import { cachePayload, replacePayload } from './storage/payloads';
+import { GossipObservations } from './storage/gossip-observations';
 
 export type { StorageReceipt, CacheRequest, DeleteRequest, ReplaceRequest } from './storage/types';
 
@@ -77,14 +78,15 @@ export class StorageManager extends EventEmitter {
   private reannounceInterval: ReturnType<typeof setInterval> | null = null;
   private reannounceDebounce: ReturnType<typeof setTimeout> | null = null;
 
-  /** Third-party gossip receipts per provider, one epoch rolling (in memory). */
-  private receipts: Map<string, StorageReceipt[]> = new Map();
-
   /** Own CIDs tracked for redundancy. `confirmedProviders` is "ever confirmed" — count live via liveHolderCount. */
   private trackedCids: Map<string, TrackedCid> = new Map();
 
-  /** Holder smoke addresses per CID (from receipts), for targeted retrieval. */
-  private cidToSmokeAddrs: Map<string, Set<string>> = new Map();
+  /**
+   * Third-party receipt windows per KNOWN provider (the displayed score) and
+   * holder addresses per TRACKED CID (targeted retrieval) — outsider-keyed, so
+   * admitted for known parties only, capped, and swept (gossip-observations.ts).
+   */
+  private readonly observed: GossipObservations;
 
   /**
    * Own CID → holder → address from that holder's OWN signed receipt, so the
@@ -137,6 +139,12 @@ export class StorageManager extends EventEmitter {
     this.domains = new FailureDomains({
       knownProviders: () => this.ledger.storageProviders.keys(),
       providerOf: pub => this.providerOf(pub),
+    });
+    this.observed = new GossipObservations({
+      isKnownProvider: pub => !!this.providerOf(pub),
+      isTracked: cid => this.trackedCids.has(cid),
+      knownAddrOf: pub => this.providerOf(pub)?.smokeAddr,
+      windowMs: receiptWindowMs,
     });
     this.calibration = new CalibrationBook({
       providerOf: pub => this.providerOf(pub),
@@ -231,11 +239,12 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * Receipts for the next settlement, newest per reader, capped at
-   * `MAX_RECEIPTS_PER_SETTLEMENT` (the rest roll over — baselines move only on settlement).
+   * `provider`'s receipts for its next settlement: newest per reader, most
+   * unsettled credit first, capped at `MAX_RECEIPTS_PER_SETTLEMENT` (the rest
+   * roll over — baselines move only on settlement).
    */
-  settlementReceipts(): SignedReceipt[] {
-    return this.economy.settlementReceipts();
+  settlementReceipts(provider: string): SignedReceipt[] {
+    return this.economy.settlementReceipts(provider);
   }
 
   /**
@@ -259,6 +268,14 @@ export class StorageManager extends EventEmitter {
     this.economy.sweep(now);
     for (const cid of [...this.holderAddrs.keys()]) {
       if (!this.trackedCids.has(cid)) this.holderAddrs.delete(cid);
+    }
+    this.observed.sweep(now);
+    // Co-failure history: silent past retention, or no longer a known provider.
+    // `sweepProviderState` only ever forgot CALIBRATED providers.
+    const forgotten = this.domains.sweep(now);
+    if (forgotten > 0) {
+      // Say why (SCREENING.md §2).
+      console.log(`[StorageManager] Swept co-failure history for ${forgotten} silent or unknown holder(s)`);
     }
   }
 
@@ -402,9 +419,8 @@ export class StorageManager extends EventEmitter {
   /** Wipe all in-memory distribution state — call on testnet reset before page reload. */
   resetState(): void {
     this.trackedCids.clear();
-    this.cidToSmokeAddrs.clear();
     this.cidStuckCount.clear();
-    this.receipts.clear();
+    this.observed.clear();
     this.files.index.clear();
     this.signals.clear();
   }
@@ -457,7 +473,7 @@ export class StorageManager extends EventEmitter {
    * the sources that failed; only the OWNER can re-place, so it skips the backoff.
    */
   private repairOnReadFailure(cid: string): void {
-    this.cidToSmokeAddrs.delete(cid);        // every known source failed; re-learn them
+    this.observed.forgetCid(cid);            // every known source failed; re-learn them
 
     // Say why, always (SCREENING.md §2).
     const tracked = this.trackedCids.get(cid);
@@ -550,7 +566,7 @@ export class StorageManager extends EventEmitter {
 
   /** Fallback sources for a CacheRequest (selection.ts → fallbackAddrs). */
   private buildFallbackAddrs(cid: string, excludeAddr?: string): string[] {
-    return fallbackAddrs(this.cidToSmokeAddrs.get(cid), this.ledger.getStorageProviders(), getDeviceId(), excludeAddr);
+    return fallbackAddrs(this.observed.addrsFor(cid), this.ledger.getStorageProviders(), getDeviceId(), excludeAddr);
   }
 
   // ── Provider selection ────────────────────────────────────────────────────
@@ -910,13 +926,7 @@ export class StorageManager extends EventEmitter {
     this.trackedCids.delete(oldCid);
     this.net.deleteTrackedCid(oldCid);
     this.signals.forget(oldCid);
-    const oldAddrs = this.cidToSmokeAddrs.get(oldCid);
-    if (oldAddrs) {
-      this.cidToSmokeAddrs.delete(oldCid);
-      const newAddrs = this.cidToSmokeAddrs.get(newCid) ?? new Set<string>();
-      for (const a of oldAddrs) newAddrs.add(a);
-      this.cidToSmokeAddrs.set(newCid, newAddrs);
-    }
+    this.observed.moveCid(oldCid, newCid);
 
     const result = await this.distributeContent(newCid, ownerPub, keys, newAdditionalCids);
     console.log(`[StorageManager] Replace broadcast: ${oldCid.slice(0, 16)}… → ${newCid.slice(0, 16)}… (${result.providers.length} providers)`);
@@ -981,12 +991,13 @@ export class StorageManager extends EventEmitter {
           this.emit('storage:providers-updated', { cid: receipt.cid, count: tracked.confirmedProviders.size });
         }
       }
-      // Learn the address for fallback and per-CID targeted retrieval.
-      if (receipt.providerSmokeAddr) {
-        this.store.addPeerFallback(receipt.providerSmokeAddr);
-        const existing = this.cidToSmokeAddrs.get(receipt.cid) ?? new Set<string>();
-        existing.add(receipt.providerSmokeAddr);
-        this.cidToSmokeAddrs.set(receipt.cid, existing);
+      // Learn the address for fallback and per-CID targeted retrieval — only a
+      // KNOWN provider's address as we already hold it (the field is unsigned),
+      // and per-CID only for CIDs we track (gossip-observations.ts).
+      const addr = this.observed.routableAddr(receipt);
+      if (addr) {
+        this.store.addPeerFallback(addr);
+        this.observed.learnAddr(receipt.cid, addr);
       }
     }
 
@@ -1000,9 +1011,9 @@ export class StorageManager extends EventEmitter {
     // Self-receipts acknowledge only; third-party receipts drive latency and pass rate.
     if (receipt.requesterPub === receipt.providerPub) return;
 
-    // Keep one window of receipts.
-    const list = appendWindowed(this.receipts.get(receipt.providerPub), receipt, Date.now() - receiptWindowMs());
-    this.receipts.set(receipt.providerPub, list);
+    // Keep one window of receipts — for KNOWN providers only, capped.
+    const list = this.observed.recordScore(receipt);
+    if (!list) return;
 
     const provider = this.ledger.storageProviders.get(receipt.providerPub);
     if (provider) {
@@ -1015,7 +1026,7 @@ export class StorageManager extends EventEmitter {
   // ── Queries ───────────────────────────────────────────────────────────────
 
   getReceipts(providerPub: string): StorageReceipt[] {
-    return this.receipts.get(providerPub) || [];
+    return this.observed.receiptsFor(providerPub);
   }
 
   getTrackedCids(): Map<string, { ownerPub: string; confirmedProviders: Set<string> }> {
@@ -1059,7 +1070,7 @@ export class StorageManager extends EventEmitter {
     await this.files.forget(cid);
     this.trackedCids.delete(cid);
     this.net.deleteTrackedCid(cid);
-    this.cidToSmokeAddrs.delete(cid);
+    this.observed.forgetCid(cid);
     this.signals.forget(cid);
     const tombstone = { cid, uploaderPub: ownerPub, sizeBytes: 0, timestamp, removed: true, signature };
     this.net.publishFileAnnouncement(tombstone);
@@ -1072,7 +1083,7 @@ export class StorageManager extends EventEmitter {
 
   /** Return known provider smoke addresses for a specific CID, for targeted retrieval. */
   getCidSmokeAddrs(cid: string): string[] {
-    return Array.from(this.cidToSmokeAddrs.get(cid) ?? []);
+    return Array.from(this.observed.addrsFor(cid) ?? []);
   }
 
   /**
@@ -1084,11 +1095,16 @@ export class StorageManager extends EventEmitter {
     const start = Date.now();
     try {
       const data = await this.store.retrieve(cid, timeoutMs, this.getCidSmokeAddrs(cid));
+      // Captured on the first line after the await and handed to the credit as
+      // THIS read's server. ⚠ `lastServedBy` is still one field on SmokeStore,
+      // so two reads settling in the same microtask turn can still swap it;
+      // closing that needs `retrieve` to return its server (smoke-store.ts).
+      const servedBy = this.store.lastServedBy;
       // Rate × service time = concurrency (Little's Law, custody.ts →
       // `concurrentReads`), which drives replication.
       this.signals.recordRead(cid, Date.now(), Date.now() - start);
       // Unawaited: keep it off the read path; the next receipt supersedes a lost one.
-      void this.economy.creditServingPeer(cid, data.byteLength, Date.now() - start);
+      void this.economy.creditServingPeer(cid, data.byteLength, Date.now() - start, servedBy);
       return data;
     } catch (err) {
       this.repairOnReadFailure(cid);

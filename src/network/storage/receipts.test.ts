@@ -97,20 +97,20 @@ describe('ReadEconomy.acceptReadReceipt — receipts others hand us', () => {
     const e = economy();
     const env = signed(read(), reader);
     e.acceptReadReceipt(env);
-    expect(e.settlementReceipts()).toEqual([env]);
+    expect(e.settlementReceipts(providerPub)).toEqual([env]);
   });
 
   it('refuses one signed by anyone else, and holds nothing for it', () => {
     const e = economy();
     e.acceptReadReceipt(signed(read(), other));
-    expect(e.settlementReceipts()).toEqual([]);
+    expect(e.settlementReceipts(providerPub)).toEqual([]);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('read receipt refused: signature does not verify'));
   });
 
   it('refuses a provider vouching for itself', () => {
     const e = economy();
     e.acceptReadReceipt(signed(read({ reader: providerPub }), provider));
-    expect(e.settlementReceipts()).toEqual([]);
+    expect(e.settlementReceipts(providerPub)).toEqual([]);
   });
 
   it('ignores malformed envelopes without throwing', () => {
@@ -118,7 +118,7 @@ describe('ReadEconomy.acceptReadReceipt — receipts others hand us', () => {
     for (const bad of [undefined, null, {}, { receipt: read() }, { receipt: read(), signature: 7 }]) {
       expect(e.acceptReadReceipt(bad)).toBeUndefined();
     }
-    expect(e.settlementReceipts()).toEqual([]);
+    expect(e.settlementReceipts(providerPub)).toEqual([]);
   });
 
   it('a replayed counter does not displace the receipt held', () => {
@@ -126,7 +126,7 @@ describe('ReadEconomy.acceptReadReceipt — receipts others hand us', () => {
     const first = signed(read({ counter: 2, bytesTotal: 2_000 }), reader);
     e.acceptReadReceipt(first);
     e.acceptReadReceipt(signed(read({ counter: 2, bytesTotal: 9_000 }), reader));
-    expect(e.settlementReceipts()).toEqual([first]);
+    expect(e.settlementReceipts(providerPub)).toEqual([first]);
   });
 
   it('a regressed receipt gets the reader\'s OWN higher receipt back to resume from', () => {

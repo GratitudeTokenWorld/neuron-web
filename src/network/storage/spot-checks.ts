@@ -63,9 +63,11 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
     const totalProviders = confirmedEntries.length; // rank is relative to confirmed only
     let rankCounter = 0;
 
-    const wasConfirmed = (pub: string) => tracked.confirmedProviders.has(pub);
-
     await Promise.allSettled(providerEntries.map(async ({ pub, provider }) => {
+      // Snapshot BEFORE the check: an eviction below removes the holder, and
+      // the receipt guard must still see that it WAS a confirmed holder — or
+      // the very failure that evicted it is never recorded or published.
+      const wasConfirmed = tracked.confirmedProviders.has(pub);
       const start = Date.now();
       let latencyMs = 9999;
       let success = false;
@@ -79,6 +81,12 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
         if (!integrous) {
           // Wrong bytes are proof, not a flaky link — evict at once.
           console.warn(`[StorageManager] CID integrity failure from ${pub.slice(0, 12)}… - block is tampered`);
+          if (wasConfirmed) {
+            // Recorded like any failure (streak, lease, co-failure), then evicted.
+            signals.recordFailure(cid, pub);
+            ledger.providerLedger.liveness.record(pub, false);
+            deps.recordCoFailure(pub, false);
+          }
           tracked.confirmedProviders.delete(pub);
           cidStuckCount.delete(cid);
           tracked.lastDistributed = 0;
@@ -93,7 +101,7 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
           ledger.providerLedger.liveness.record(pub, true);
           // A free level-1 calibration sample.
           deps.recordProbe(pub, 1, true, latencyMs);
-          if (!wasConfirmed(pub)) {
+          if (!wasConfirmed) {
             console.log(`[StorageManager] Spot-check discovered unconfirmed provider ${pub.slice(0, 12)}… has ${cid.slice(0, 16)}…`);
           }
         }
@@ -101,7 +109,7 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
         // Only a confirmed holder can be evicted (an unconfirmed probe failing is
         // expected), and only after FAILURES_BEFORE_EVICTION consecutive failures —
         // one flaky WebRTC dial is not evidence.
-        if (wasConfirmed(pub)) {
+        if (wasConfirmed) {
           const streak = signals.recordFailure(cid, pub);
           ledger.providerLedger.liveness.record(pub, false);
           deps.recordCoFailure(pub, false);
@@ -115,7 +123,7 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
         }
       }
 
-      if (!success && !wasConfirmed(pub)) return; // unconfirmed probe failed — skip receipt
+      if (!success && !wasConfirmed) return; // unconfirmed probe failed — skip receipt
 
       const receipt = signReceipt(
         { providerPub: pub, requesterPub: myPub, cid, latencyMs, success, timestamp: Date.now() },

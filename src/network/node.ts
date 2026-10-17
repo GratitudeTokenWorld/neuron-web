@@ -10,6 +10,8 @@ import { foldFileRecords, verifiedWithdrawals, type FileRecord } from '../engine
 import { allDevRelayBases } from './dev-relay-proxy';
 import { SmokeStore, GossipSubAdapter, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
+// One builder for signer and verifier (SCREENING.md §3) — holders check this exact string.
+import { deletePayload } from './storage/payloads';
 import { AccountBlock } from '../core/dag-block';
 import type { Account } from '../core/account';
 import { VoteManager, Vote } from '../core/vote';
@@ -1030,8 +1032,7 @@ export class NeuronNode extends EventEmitter {
     }
     const ts = Date.now();
     // ENGINE-signed: providers verify against `ownerPub`, an engine id.
-    const payload = `delete:${cids.join(',')}:${ownerPub}:${ts}`;
-    const signature = signStorageMsg(payload, keys);
+    const signature = signStorageMsg(deletePayload(cids, ownerPub, ts), keys);
     this.net.publishDeleteRequest({ cids, ownerPub, timestamp: ts, signature });
   }
 
