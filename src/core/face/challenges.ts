@@ -44,12 +44,19 @@ export const MOUTH_OPEN_DELTA = 0.22;
 export const YAW_DELTA = 0.22;
 export const SKEW_DELTA = 0.15;
 // Max face drift across the frame while turning. A neck pivot moves it ~5-7%,
-// a yaw-faking slide 15-20% (0.035 rejected honest turns). rotationDominates is
-// the real slide defence: a pure slide reaching YAW_DELTA would travel ~0.6 of
-// the frame (DERIVED: 0.22 / TRANSLATION_YAW_GAIN).
+// a yaw-faking slide 15-20% (0.035 rejected honest turns). THIS is the slide
+// defence that decides passes: rotationDominates only refuses a turn whose
+// drift exceeds YAW_DELTA / (ROTATION_MARGIN · TRANSLATION_YAW_GAIN) = 0.22 /
+// 1.05 ≈ 0.21 of the frame (≈ 0.16 at HOLD_FRACTION) — DERIVED, and far past
+// this 0.08 limit, so at these constants it never binds on a pass (pinned in
+// challenges.test.ts → "turn slide defence"). Without the margin, a pure slide
+// would need ~0.63 of the frame (0.22 / TRANSLATION_YAW_GAIN) to fake YAW_DELTA.
 export const CENTRE_DRIFT_MAX = 0.08;
 // Yaw a pure slide explains: ~0.35 jaw-ratio per unit of frame-width drift
 // (60° lens, arm's length); observed yaw must be ROTATION_MARGIN times that.
+// Defence in depth only: inside CENTRE_DRIFT_MAX it can bind only below
+// 3 × 0.35 × 0.08 ≈ 0.084 of yaw (the bar's first ~third), and would become
+// load-bearing for passes only if CENTRE_DRIFT_MAX were raised past ~0.16.
 export const TRANSLATION_YAW_GAIN = 0.35;
 export const ROTATION_MARGIN = 3.0;
 // Brow raise as a ~400 ms WINDOWED MEAN over a rolling relaxed reference: per
@@ -61,6 +68,13 @@ export const BROW_DELTA = 0.038;
 export const BROW_WINDOW_MS = 400;
 // Eyes CLOSED AND HELD: a state, sampled many times at any frame rate (eye-hold.ts).
 export const CLOSE_HOLD_MS = 500;
+/**
+ * Consecutive clearly-open frames that END a closure (restart its span). A
+ * debounce, not a pass requirement, so it cannot make a hold harder to pass on
+ * a slow device: one noisy frame above the open line mid-hold must not restart
+ * the 500 ms, while a blink (open frames either side) still restarts it.
+ */
+export const OPEN_FRAMES_TO_END_CLOSURE = 2;
 /** How far back the rolling open-eye reference looks. */
 export const OPEN_REF_MS = 3000;
 // Every action must be HELD: jitter crosses a threshold for a frame, a
@@ -110,6 +124,10 @@ export class ChallengeDetector {
 
   private earBelowCount = 0;
   private sawEyesOpen = false;
+  /** Close-eyes: the current closure's first and latest not-open frames (start 0 = none), and the run of clearly-open frames that ends one. */
+  private closureStart = 0;
+  private closureLast = 0;
+  private openRun = 0;
   private readonly earWindow: { t: number; ear: number }[] = [];
   /** Open-eye reference history, fed only by frames that are NOT a closure. */
   private readonly openRefHist: { t: number; ear: number }[] = [];
@@ -129,6 +147,7 @@ export class ChallengeDetector {
   private readonly yawSamples: number[] = [];
   private readonly skewSamples: number[] = [];
   private readonly centreSamples: number[] = [];
+  private readonly browSamples: number[] = [];
   private openNeutral = 0; private yawNeutral = 0.5; private skewNeutral = 0; private centreNeutral = 0.5;
   private earOpen = 0; private liftNeutral = 0; private widthNeutral = 0;
   /** Deepest closure seen — reported on timeout so a near-miss is tunable. */
@@ -187,6 +206,10 @@ export class ChallengeDetector {
       this.yawSamples.push(m.yaw);
       this.skewSamples.push(m.skew);
       this.centreSamples.push(m.centreX);
+      // The brow too: unsampled, browNeutral stayed 0, the rolling reference
+      // started at 0, no rest frame was ever near enough to feed it, and a
+      // still face read as a full raise.
+      this.browSamples.push(m.brow);
       const pct = Math.round((this.widthSamples.length / CALIBRATION_FRAMES) * 100);
       return { kind: 'calibrating', cue: { label: 'Relax your face', guide: this.guide, left: pct, right: pct } };
     }
@@ -203,7 +226,8 @@ export class ChallengeDetector {
       this.yawNeutral = settled(this.yawSamples);
       this.skewNeutral = settled(this.skewSamples);
       this.centreNeutral = settled(this.centreSamples);
-      this.log.metrics(`neutral: earOpen=${this.earOpen.toFixed(3)} lift=${this.liftNeutral.toFixed(4)} width=${this.widthNeutral.toFixed(4)} open=${this.openNeutral.toFixed(3)} yaw=${this.yawNeutral.toFixed(3)} skew=${this.skewNeutral.toFixed(3)}`);
+      this.browNeutral = settled(this.browSamples);
+      this.log.metrics(`neutral: earOpen=${this.earOpen.toFixed(3)} lift=${this.liftNeutral.toFixed(4)} width=${this.widthNeutral.toFixed(4)} open=${this.openNeutral.toFixed(3)} yaw=${this.yawNeutral.toFixed(3)} skew=${this.skewNeutral.toFixed(3)} brow=${this.browNeutral.toFixed(4)}`);
     }
 
     switch (this.type) {
@@ -226,11 +250,15 @@ export class ChallengeDetector {
       // Requires a real open→closed transition, defeating a static photo.
       if (this.sawEyesOpen) {
         this.earBelowCount++;
+        // The TRUE peak across the closure's frames, not only the passing
+        // frame's (they differ whenever BLINK_FRAMES > 1); frames after the
+        // eyes were seen open only.
+        this.peakRatio = Math.max(this.peakRatio, (earOpen - ear) / Math.max(1e-6, earOpen - closedBelow));
         if (this.earBelowCount >= BLINK_FRAMES) {
           return {
             kind: 'pass',
             cue: { label: 'Blink detected', guide: 'blink', left: 100, right: 100, state: 'ok' },
-            peakRatio: Math.max(this.peakRatio, (earOpen - ear) / Math.max(1e-6, earOpen - closedBelow)),
+            peakRatio: this.peakRatio,
           };
         }
       }
@@ -238,7 +266,9 @@ export class ChallengeDetector {
       this.sawEyesOpen = true;
       this.earBelowCount = 0;
     }
-    const progress = earOpen > 0 ? (earOpen - ear) / (earOpen - closedBelow) : 0;
+    // Scaled by EVERY pass term, and eyes-seen-open is one: a closed-eyes photo
+    // (which can never pass) read 99% here.
+    const progress = earOpen > 0 && this.sawEyesOpen ? (earOpen - ear) / (earOpen - closedBelow) : 0;
     return {
       kind: 'progress', progress, met: ear < closedBelow && this.sawEyesOpen,
       cue: { label: this.sawEyesOpen ? 'Blink now' : 'Open your eyes', guide: 'blink', left: barPct(progress), right: barPct(progress) },
@@ -256,6 +286,8 @@ export class ChallengeDetector {
     const driftΔ = Math.abs(m.centreX - this.centreNeutral);
     const stayedPut = driftΔ <= CENTRE_DRIFT_MAX;
     // ...and the yaw must be far more than the drift by itself could produce.
+    // (Defence in depth: at current constants stayedPut rejects first — see
+    // CENTRE_DRIFT_MAX — so this term only ever empties the bar at small yaw.)
     const explained = TRANSLATION_YAW_GAIN * driftΔ;
     const rotationDominates = delta >= ROTATION_MARGIN * explained;
     const agree = Math.sign(signed) === Math.sign(skewΔ);
@@ -372,14 +404,36 @@ export class ChallengeDetector {
     // of frame noise does not bound drift, so the floor governs.
     const margin = Math.max(3.0 * (this.earSdNeutral || 0.008), 0.018);
     const closedBelow = openRef - margin;
-    if (ear >= closedBelow + margin * 0.5) this.sawEyesOpen = true;   // clearly open first
+    // The closure's OWN span. "Held" used to be the whole buffer's span, which
+    // the open-eye frames BEFORE the closure already satisfied, so a ~125 ms
+    // deep blink passed as a 500 ms hold. A closure begins at the first frame
+    // that is not clearly open (once the eyes have been seen open) and ends on
+    // OPEN_FRAMES_TO_END_CLOSURE consecutive clearly-open frames. Its span runs
+    // first → LAST not-open frame: an open frame never lengthens it, or at 3 fps
+    // the frame showing the eyes re-opened would complete a 450 ms closure.
+    const clearlyOpen = ear >= closedBelow + margin * 0.5;
+    if (clearlyOpen) {
+      if (!this.sawEyesOpen || ++this.openRun >= OPEN_FRAMES_TO_END_CLOSURE) this.closureStart = 0;
+      this.sawEyesOpen = true;   // clearly open first
+    } else {
+      this.openRun = 0;
+      if (this.sawEyesOpen) {
+        if (!this.closureStart) this.closureStart = now;
+        this.closureLast = now;
+      }
+    }
+    const closureSpan = this.closureStart ? this.closureLast - this.closureStart : 0;
 
-    // Sustained-for and measured-enough resolved separately (eye-hold.ts);
-    // `fps` is logged so a slow device is visible in the trace.
+    // Sustained-for and measured-enough resolved separately (eye-hold.ts). Its
+    // `held` keeps the frame-rate-aware sample rule — on a slow device the mean
+    // reaches back past the closure, which only raises it — and the closure's
+    // own span is the sustained-for test on top. `fps` is logged so a slow
+    // device is visible in the trace.
     const hold = closureHold(earWindow, now, CLOSE_HOLD_MS);
-    const { mean: windowMean, held } = hold;
+    const windowMean = hold.mean;
+    const held = hold.held && closureSpan >= CLOSE_HOLD_MS;
     const span = hold.bufferSpan;
-    this.log.frames(`eyes ear=${ear.toFixed(3)} mean=${windowMean.toFixed(3)} openRef=${openRef.toFixed(3)} threshold=${closedBelow.toFixed(3)} span=${span}ms sampleSpan=${hold.sampleSpan}ms n=${hold.samples.length} fps=${hold.fps.toFixed(1)} held=${held}`);
+    this.log.frames(`eyes ear=${ear.toFixed(3)} mean=${windowMean.toFixed(3)} openRef=${openRef.toFixed(3)} threshold=${closedBelow.toFixed(3)} span=${span}ms closure=${closureSpan}ms sampleSpan=${hold.sampleSpan}ms n=${hold.samples.length} fps=${hold.fps.toFixed(1)} held=${held}`);
 
     const met = this.sawEyesOpen && held && windowMean <= closedBelow;
     if (met) {
@@ -393,10 +447,14 @@ export class ChallengeDetector {
     // SAME reference as the test: against the setup snapshot, drift (0.333 →
     // 0.312, eyes open) showed 99% while the test could not fire.
     const depth = openRef > 0 ? (openRef - windowMean) / margin : 0;
-    // Scaled by EVERY term the pass depends on — depth, time and sample count.
-    const coverage = Math.min(1, span / CLOSE_HOLD_MS)
+    // Scaled by EVERY term the pass depends on — eyes seen open, depth, the
+    // closure's own time and the sample count — each capped at 1, so no term
+    // can make up for another: an uncapped depth (≈2 on a deep closure)
+    // outweighed coverage < 1 and read 99% before `held` could be true. With
+    // every factor ≤ 1, a full bar needs every factor full, which IS the pass.
+    const coverage = Math.min(1, closureSpan / CLOSE_HOLD_MS)
       * Math.min(1, hold.samples.length / MIN_HOLD_SAMPLES);
-    const progress = depth * coverage;
+    const progress = this.sawEyesOpen ? Math.max(0, Math.min(1, depth)) * coverage : 0;
     // Feed the reference only CLEARLY open frames (within 0.4 margin of it).
     // "Not passing yet" includes the whole descent, which dragged the reference
     // after the eyes (0.318 → 0.292) until a good closure could never pass.

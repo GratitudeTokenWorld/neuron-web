@@ -220,34 +220,39 @@ describe('fallback calibration (no caller neutral)', () => {
     expect(r.passed).toBe(true);
   });
 
-  it('a still face after fallback calibration passes nothing (except raise-brows — see it.fails below)', () => {
-    for (const type of ALL.filter(t => t !== 'raise-brows')) {
-      expect(drive(detector(type, false), 16, () => at()).passed, type).toBe(false);
+  it('a still face after fallback calibration passes nothing', () => {
+    for (const type of ALL) {
+      for (const fps of [3, 16]) {
+        expect(drive(detector(type, false), fps, () => at()).passed, `${type} @ ${fps}`).toBe(false);
+      }
     }
   });
 
-  // KNOWN (reported, not fixed in this move): the fallback calibration never
-  // samples the brow, so `browNeutral` stays 0, the rolling reference starts at
-  // 0, and no rest frame is ever within BROW_DELTA/2 of it to feed it — every
-  // frame then reads as a full raise. Latent: both callers in ui/capture.ts pass
-  // the setup `neutral`, so this path is unreached in the app today.
-  it.fails('KNOWN: raise-brows with NO caller neutral is passed by a still face', () => {
+  // Was a KNOWN defect (it.fails until fixed): the fallback calibration never
+  // sampled the brow, so `browNeutral` stayed 0, the rolling reference started
+  // at 0, no rest frame was ever within BROW_DELTA/2 of it to feed it, and
+  // every frame read as a full raise. Latent in the app (both callers in
+  // ui/capture.ts pass the setup `neutral`).
+  it('raise-brows with NO caller neutral: a still face fails, a real raise passes', () => {
     expect(drive(detector('raise-brows', false), 16, () => at()).passed).toBe(false);
+    for (const fps of [3, 16]) {
+      expect(drive(detector('raise-brows', false), fps, e => at({ brow: NEUTRAL.brow + 0.05 * ramp(e, 4000) })).passed, `${fps}`).toBe(true);
+    }
   });
 });
 
 describe('bar vs test: the bar never reads full while the pass condition is false', () => {
   /** Random walk around neutral, deltas spanning ±1.5× each threshold, random fps. */
-  function randomRun(type: ChallengeAction, seed: number): Run {
+  function randomRun(type: ChallengeAction, seed: number, ear0 = 0, earScale = 0.03): Run {
     const rnd = mulberry32(seed);
     const fps = 3 + rnd() * 27;
     const det = detector(type);
-    let lift = 0, width = 0, open = 0, brow = 0, ear = 0, yaw = 0, skew = 0, cx = 0;
+    let lift = 0, width = 0, open = 0, brow = 0, ear = ear0, yaw = 0, skew = 0, cx = 0;
     const jitter = (v: number, scale: number) => Math.max(-1.5 * scale, Math.min(1.5 * scale, v + (rnd() - 0.5) * scale * 0.6));
     return drive(det, fps, () => {
       lift = jitter(lift, SMILE_LIFT_DELTA); width = jitter(width, SMILE_WIDTH_DELTA);
       open = jitter(open, MOUTH_OPEN_DELTA); brow = jitter(brow, BROW_DELTA);
-      ear = jitter(ear, 0.03); yaw = jitter(yaw, YAW_DELTA); skew = jitter(skew, SKEW_DELTA);
+      ear = jitter(ear, earScale); yaw = jitter(yaw, YAW_DELTA); skew = jitter(skew, SKEW_DELTA);
       cx = jitter(cx, CENTRE_DRIFT_MAX);
       return at({
         lift: NEUTRAL.lift + lift, width: NEUTRAL.width + width, open: NEUTRAL.open + open,
@@ -274,24 +279,44 @@ describe('bar vs test: the bar never reads full while the pass condition is fals
     });
   }
 
-  it('close-eyes: 300 random sequences — bar ≤ 99 unless passed; once eyes were seen open, a full bar IS a pass', () => {
-    // Here `met` is the pass itself (no separate sustain), so a full bar on a
-    // non-pass frame would be the trap. The eyes-never-open case is the it.fails below.
-    let passes = 0;
-    for (let seed = 1; seed <= 300; seed++) {
-      const r = randomRun('close-eyes', seed * 104729);
-      if (r.passed) passes++;
-      r.steps.forEach(({ t, s }, i) => {
-        if (s.kind !== 'progress') return;
-        expect(s.cue.left!).toBeLessThanOrEqual(99);
-        if (s.cue.label === 'Look at the camera') return;
-        // Warm-up, before `held` can be true: see the it.fails on uncapped depth below.
-        if (t < CLOSE_HOLD_MS || i < MIN_HOLD_SAMPLES) return;
-        expect(s.progress, `seed ${seed} t=${t}`).toBeLessThan(1);
-      });
+  for (const type of ['close-eyes', 'blink'] as ChallengeAction[]) {
+    it(`${type}: 300 random sequences — on EVERY non-pass frame the bar is < 1, warm-up and eyes-never-open included`, () => {
+      // Here `met` is the pass itself (no separate sustain), so a full bar on a
+      // non-pass frame would be the trap. No frames are excused: not the
+      // warm-up before `held` can be true, not "Look at the camera".
+      let passes = 0, nearFull = 0;
+      for (let seed = 1; seed <= 300; seed++) {
+        // Half the walks start with the eyes CLOSED (a closed-eyes photo's
+        // reading), so the eyes-never-open case is exercised too.
+        // Blink needs a 20% EAR drop, so its walk spans wider.
+        const scale = type === 'blink' ? 0.06 : 0.03;
+        const r = randomRun(type, seed * 104729, seed % 2 ? 0 : -1.5 * scale, scale);
+        if (r.passed) passes++;
+        r.steps.forEach(({ t, s }) => {
+          if (s.kind !== 'progress') return;
+          expect(s.cue.left!).toBeLessThanOrEqual(99);
+          expect(s.cue.left!).toBeGreaterThanOrEqual(0);
+          expect(s.progress, `seed ${seed} t=${t}`).toBeLessThan(1);
+          if (s.progress >= 0.9) nearFull++;
+        });
+      }
+      // Exercised: walks did reach the closure, and the bar did get near full.
+      expect(passes).toBeGreaterThan(0);
+      expect(nearFull).toBeGreaterThan(0);
+    });
+  }
+
+  it('close-eyes: the bar cannot exceed its time term — at most closure-span / CLOSE_HOLD_MS', () => {
+    for (const fps of [3, 5, 16, 30]) {
+      const det = detector('close-eyes');
+      const r = drive(det, fps, e => at({ ear: e < 1000 ? NEUTRAL.ear : NEUTRAL.ear - 0.06 }), 3000);
+      for (const { t, s } of r.steps) {
+        if (s.kind !== 'progress' || t < 1000) continue;
+        // The first frame at/after 1000 ms opens the closure, so its span is ≤ t − 1000.
+        expect(s.progress, `${fps} fps t=${t}`).toBeLessThanOrEqual((t - 1000) / CLOSE_HOLD_MS + 1e-9);
+      }
+      expect(r.passed, `${fps} fps`).toBe(true);
     }
-    // Exercised: enough random walks did reach the closure to pass.
-    expect(passes).toBeGreaterThan(0);
   });
 
   it('every pass is preceded by SUSTAIN_MS of the condition holding (random sequences)', () => {
@@ -305,34 +330,67 @@ describe('bar vs test: the bar never reads full while the pass condition is fals
     }
   });
 
-  // ── Known defects, REPORTED not fixed (this is a move refactor). `it.fails`
-  // passes while the defect exists and starts failing once it is fixed — flip
-  // it to `it` then.
+  // ── Formerly KNOWN defects, pinned with `it.fails` until fixed. Each was
+  // checked to fail again with its fix reverted.
 
-  it.fails('KNOWN: close-eyes bar reads 99% for a closed-eyes PHOTO that can never pass (sawEyesOpen is not a bar term)', () => {
+  it('close-eyes bar stays empty for a closed-eyes PHOTO that can never pass (eyes-seen-open is a bar term)', () => {
     const r = drive(detector('close-eyes'), 16, () => at({ ear: NEUTRAL.ear - 0.06 }));
     expect(r.passed).toBe(false);
     expect(maxPct(r)).toBeLessThan(99);
+    expect(maxPct(r)).toBe(0);
   });
 
-  it.fails('KNOWN: blink bar reads 99% for a closed-eyes photo that can never pass (same gap)', () => {
+  it('blink bar stays empty for a closed-eyes photo that can never pass (same gap)', () => {
     const r = drive(detector('blink'), 16, () => at({ ear: 0.15 }));
     expect(r.passed).toBe(false);
     expect(maxPct(r)).toBeLessThan(99);
+    expect(maxPct(r)).toBe(0);
   });
 
-  it.fails('KNOWN: close-eyes bar can read full before the hold window exists — depth is uncapped, so it outweighs coverage < 1', () => {
-    // Eyes open for 200 ms, then a deep closure: by ~440 ms depth ≈ 2 and
-    // coverage ≈ 0.9, so the bar shows 99% while `held` is still false.
+  it('close-eyes bar cannot read full before the hold exists — depth is capped, so it cannot outweigh coverage < 1', () => {
+    // Eyes open for 200 ms, then a deep closure: depth ≈ 2 used to beat
+    // coverage ≈ 0.9 and show 99% by ~440 ms while `held` was still false.
     const r = drive(detector('close-eyes'), 16, e => at({ ear: e < 200 ? NEUTRAL.ear : 0.20 }), 480);
     expect(r.passed).toBe(false);
     expect(maxPct(r)).toBeLessThan(99);
   });
 
-  it.fails('KNOWN: close-eyes is passed by a 3-frame (~125 ms at 16 fps) deep closure — a blink — "held" is judged on the buffer span, which pre-closure open frames already satisfy', () => {
-    // Frames at 2000, 2063, 2125 ms read 0.20 inside 2 s of open eyes; it passes at 2125.
-    const r = drive(detector('close-eyes'), 16, e => at({ ear: e >= 2000 && e < 2190 ? 0.20 : NEUTRAL.ear }));
-    expect(r.passed).toBe(false);
+  it('close-eyes is NOT passed by a deep blink at any frame rate — "held" is the closure span itself', () => {
+    // The original case: 16 fps frames at 2000, 2063, 2125 ms read 0.20 inside
+    // 2 s of open eyes, and it passed at 2125.
+    expect(drive(detector('close-eyes'), 16, e => at({ ear: e >= 2000 && e < 2190 ? 0.20 : NEUTRAL.ear })).passed).toBe(false);
+    for (const fps of [3, 4, 5, 16, 30]) {
+      for (const ms of [125, 300, 450]) {
+        for (const start of [2000, 2111, 2250]) {
+          const blink = (e: number) => at({ ear: e >= start && e < start + ms ? 0.20 : NEUTRAL.ear });
+          expect(drive(detector('close-eyes'), fps, blink).passed, `${fps} fps, ${ms} ms at ${start}`).toBe(false);
+        }
+      }
+      // Repeated blinks at a brisk natural rate (~150 ms every 1.5 s) for 12 s: never a hold.
+      // (Not covered: eyes alternating closed/open on ALTERNATE frames — at 3 fps a
+      // 700 ms blink cadence aliases into that. The one-open-frame debounce
+      // (OPEN_FRAMES_TO_END_CLOSURE) tolerates it, and so did the code before
+      // this fix; it needs live eyes, not a photo.)
+      const blinking = (e: number) => at({ ear: e > 1000 && e % 1500 < 150 ? 0.20 : NEUTRAL.ear });
+      expect(drive(detector('close-eyes'), fps, blinking).passed, `${fps} fps repeated`).toBe(false);
+    }
+  });
+
+  it('close-eyes: one noisy open frame mid-hold does not restart the closure', () => {
+    // 16 fps, eyes closed from 1000 ms, a single clearly-open frame at ~1250 ms.
+    const r = drive(detector('close-eyes'), 16, e => at({ ear: e >= 1000 && !(e >= 1240 && e < 1300) ? NEUTRAL.ear - 0.04 : NEUTRAL.ear }));
+    expect(r.passed).toBe(true);
+    expect(r.passAt).toBeLessThan(1700);
+  });
+});
+
+describe('blink peak ratio', () => {
+  it('reports the ratio of the deepest closure frame, ≥ 1', () => {
+    const closedBelow = NEUTRAL.ear * BLINK_DROP;
+    const r = drive(detector('blink'), 16, e => at({ ear: e >= 1000 && e < 1070 ? 0.20 : NEUTRAL.ear }));
+    expect(r.passed).toBe(true);
+    expect(r.peakRatio).toBeCloseTo((NEUTRAL.ear - 0.20) / (NEUTRAL.ear - closedBelow), 9);
+    expect(r.peakRatio).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -341,5 +399,12 @@ describe('turn slide defence: which term binds (DERIVED from the constants)', ()
     // The yaw a maximal allowed drift could explain, times the margin.
     const needed = ROTATION_MARGIN * TRANSLATION_YAW_GAIN * CENTRE_DRIFT_MAX;
     expect(needed).toBeLessThan(YAW_DELTA * HOLD_FRACTION);
+  });
+
+  it('the drift at which rotationDominates would first refuse a passing turn is ~0.21 (0.16 held), far past CENTRE_DRIFT_MAX', () => {
+    const bindsAt = YAW_DELTA / (ROTATION_MARGIN * TRANSLATION_YAW_GAIN);
+    expect(bindsAt).toBeCloseTo(0.21, 2);
+    expect(bindsAt * HOLD_FRACTION).toBeCloseTo(0.157, 3);
+    expect(bindsAt * HOLD_FRACTION).toBeGreaterThan(CENTRE_DRIFT_MAX);
   });
 });

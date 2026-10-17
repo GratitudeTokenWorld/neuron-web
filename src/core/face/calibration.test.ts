@@ -167,18 +167,35 @@ describe('the whole setup, frame by frame', () => {
     expect(neutralFrom(frames).ear).toBe(0.33);
   });
 
-  // KNOWN (reported, not fixed in this move): `finish()` — which runs after the
-  // 60 s deadline too — checks only `samples.length`, not the phase. In the
-  // 'frame' phase an unstable-but-full window stays at FRAMES samples, so a
-  // deadline that lands there returns ok:true having SKIPPED the depth sweep,
-  // the one check a flat image cannot pass. A photo wobbled by just over
-  // STABLE_YAW_RANGE for 60 s would exercise it.
-  it.fails('KNOWN: a deadline during framing must not yield a neutral (it skips the depth sweep)', () => {
+  // Was a KNOWN defect (it.fails until fixed): `finish()` — which runs after
+  // the 60 s deadline too — checked only `samples.length`, not the phase. In
+  // the 'frame' phase an unstable-but-full window stays at FRAMES samples, so
+  // a deadline landing there returned ok:true having SKIPPED the depth sweep.
+  it('a deadline during framing does not yield a neutral (the depth sweep cannot be skipped)', () => {
     const cal = new NeutralCalibrator();
     for (let i = 0; i < FRAMES * 4; i++) {
       cal.frame(at({ frac: F0, yaw: 0.55 + (i % 2 ? STABLE_YAW_RANGE * 1.5 : 0) }), 0);
     }
     expect(cal.phase).toBe('frame');
+    const res = cal.finish();
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toBe('timeout');
+  });
+
+  it('a deadline mid-sweep does not yield a neutral, even with a full window', () => {
+    // Leg 1 confirmed, leg 2 never: the sweep has not PASSED.
+    const legOne = sweepPath().slice(0, 10).map(head);
+    const { cal } = runCalibration([...framed, ...legOne, ...Array.from({ length: 50 }, () => head(F0 * 1.3))]);
+    expect(cal.phase).toBe('sweep');
+    expect(cal.leg).toBe(1);
+    expect(cal.finish().ok).toBe(false);
+  });
+
+  it('a deadline in the baseline phase with an unstable window does not yield a neutral', () => {
+    const wobble = Array.from({ length: 40 }, (_, i) => at({ frac: F0 * 1.3, yaw: 0.55 + (i % 2 ? STABLE_YAW_RANGE * 1.5 : 0) }));
+    const { cal, kinds } = runCalibration([...framed, ...sweepPath().map(head), ...wobble]);
+    expect(cal.phase).toBe('baseline');
+    expect(kinds.includes('done')).toBe(false);
     expect(cal.finish().ok).toBe(false);
   });
 });

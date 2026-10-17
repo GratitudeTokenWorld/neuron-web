@@ -235,10 +235,17 @@ export class NeutralCalibrator {
   }
 
   /**
-   * After `done` OR the deadline. ⚠ As shipped, this judges only the sample
-   * count, not the phase: see the `it.fails` case in calibration.test.ts.
+   * After `done` OR the deadline. A neutral is only ever taken in the
+   * 'baseline' phase, i.e. after all three depth legs confirmed: the deadline
+   * used to judge only the sample count, and the 'frame' phase keeps a full
+   * (if unstable) window, so a photo wobbled just past STABLE_YAW_RANGE for
+   * 60 s came back ok:true having SKIPPED the sweep — the one check a flat
+   * image cannot pass. A real user who cannot finish the sweep in time fails
+   * too ('timeout': "get your face framed, level and lit"), which is the
+   * right side to err on for the liveness gate.
    */
   finish(): CalibrationResult {
+    if (this.phase !== 'baseline') return this.fail('timeout');
     if (this.samples.length < FRAMES) return this.fail('timeout');
     const neutral = neutralFrom(this.samples);
     const preNeutral = this.preNeutral;
