@@ -1,99 +1,37 @@
 /**
- * Telling independent replicas from replicas that merely look independent.
- *
- * A replica only buys durability if it fails separately from the others. The
- * first attempt at this (2026-09-22) grouped holders by `deviceId`, and that is
- * **not a security control**: `getDeviceId()` is `crypto.randomUUID()` kept in
- * localStorage, so it is self-asserted and an attacker changes it by typing. It
- * catches one honest user running two accounts in one browser, which is worth
- * having, and it stops there. Anyone who wants ten replicas on one machine gets
- * them for the price of ten UUIDs.
- *
- * The fix is the rule the reciprocity work arrived at from the other direction:
- * **observation replaces testimony.** Do not ask a node what machine it is on;
- * watch when it fails. Two holders that go down together are one failure
- * domain, whatever they claim, and the only way to look independent is to BE
- * independent — to have genuinely uncorrelated downtime, which costs real
- * separate infrastructure rather than a new identifier.
- *
- * ## What is actually measured
- *
- * **Co-failure, not co-availability.** Two honest holders that are both up all
- * month are perfectly correlated and completely unrelated; correlating
- * availability would mark the whole healthy fleet as one domain. Only joint
- * DOWN events carry information, so a pair is judged on its failures and is
- * left `unknown` until enough of them have been seen.
- *
- * The statistic is the phi coefficient over a 2×2 table of jointly-observed
- * buckets, which is Pearson correlation for binary variables. It is compared
- * against `MIN_JOINT_FAILURES` first: with two shared outages, any pair looks
- * perfectly correlated, and reporting that as a domain would be the project's
- * oldest mistake — rendering an unmeasured thing as fact. An aggregate here
- * carries its sample size or it is not returned at all.
- *
- * ## What this does NOT do, stated plainly
- *
- * - It is **evidence, not proof**. Correlated downtime is consistent with one
- *   machine, one datacentre, one ISP, or one bad afternoon.
- * - It needs **time**. A brand-new holder has no failure history, so it is
- *   `unknown` and must be treated as *possibly* independent — refusing to place
- *   on unknown holders would make joining impossible, which Principle 1
- *   forbids.
- * - An attacker who can DoS two honest holders simultaneously can make them
- *   *look* correlated and steer placement away from both. That costs a
- *   sustained attack on two nodes and degrades placement rather than stealing
- *   anything, so it is a real but poor trade for them — recorded, not solved.
- *
- * Pure and tested, like the rest of `content/`: the network layer that will
- * call it has no tests of its own.
+ * Failure domains inferred from observed CO-FAILURE, never from testimony:
+ * `deviceId` is a self-asserted localStorage UUID (SCREENING.md §1b), so it may
+ * only merge holders. Co-availability carries no information (a healthy fleet
+ * is perfectly correlated); only joint DOWN buckets do, scored by phi and
+ * withheld below `MIN_JOINT_FAILURES`. Unknown means possibly independent
+ * (Principle 1). Design: ARCHITECTURE.md §8.2; residual gaps: §13 R8.
  */
 
 import { STORAGE_TICK_MS } from './provider-ledger.js';
 
 /**
- * Joint failures a pair needs before any correlation is reported.
- *
- * Three, not one: a single shared outage is a coincidence and two is a thin
- * one. This is the gate that stops the statistic being confidently wrong while
- * it knows nothing.
+ * Joint failures a pair needs before any correlation is reported: with one or
+ * two shared outages any pair looks perfectly correlated (SCREENING.md §5).
  */
 export const MIN_JOINT_FAILURES = 3;
 
 /**
- * Phi above which a pair is treated as one domain.
- *
- * 0.8 is deliberately high. A false positive here *reduces* redundancy — the
- * network believes it has fewer independent copies than it does and places
- * more — which wastes capacity, while a false negative leaves correlated
- * copies counted, which loses data. Both are bad, but only one of them is
- * recoverable, so the threshold leans toward "not proven".
+ * Phi above which a pair is one domain. Deliberately high: a false positive
+ * wastes capacity (over-placement), a false negative counts correlated copies.
  */
 export const DOMAIN_PHI_THRESHOLD = 0.8;
 
 /**
- * Hard ceiling on holders entered into the pairwise sweep.
- *
- * The sweep is O(d²) in holders that have actually failed, and `groupable()`
- * keeps `d` small only while the fleet is healthy — which is not a promise
- * anyone makes. Measured: 240 holders that all have failure history cost 41 ms
- * a call. This caps the work whatever the fleet is doing.
- *
- * Above the cap the most-failed holders are kept, because they are the ones
- * carrying evidence. The rest are treated as singletons, which assumes MORE
- * independence than is proven — the unsafe direction — so the cap is set far
- * above any set a node has a legitimate reason to compare. A client only ever
- * compares holders of its OWN content, which is `own files × replicas`.
+ * Ceiling on holders in the O(d²) pairwise sweep (measured: 240 holders all
+ * with failure history cost 41 ms a call). Holders above it are treated as
+ * singletons — the unsafe direction — so it sits far above `own files ×
+ * replicas`, the only set a client compares.
  */
 export const MAX_PAIRWISE_HOLDERS = 256;
 
 /**
- * Observation bucket: one storage tick. Derived so it compresses with
- * `STORAGE_TIMING` like every other storage duration — a fixed bucket would
- * make this untestable under the fast profile.
- *
- * A function, not a constant: `STORAGE_TICK_MS` is an `export let`
- * reassigned by `applyStorageTiming`, and capturing it at module load is the
- * mismatch this codebase keeps paying for.
+ * One storage tick. A function because `STORAGE_TICK_MS` is reassigned by
+ * `applyStorageTiming`; capturing it at load breaks the fast profile.
  */
 export function observationBucketMs(): number {
   return STORAGE_TICK_MS;
@@ -109,27 +47,15 @@ export interface PairEvidence {
 }
 
 /**
- * Availability history per holder, as a sparse set of observed buckets.
- *
- * Bounded by construction: `retainBuckets` is the only memory, and every
- * accessor prunes past it. Unbounded observation history keyed by a holder an
- * outsider chooses is precisely the shape that has leaked twice already
- * (SCREENING.md → 1).
- */
-/**
- * How long co-failure history is kept, as a DURATION rather than a count.
- *
- * It was `168` buckets, which reads as "hours in a week" and is not: a bucket
- * is `observationBucketMs()` — one storage tick, four hours at
- * production timing — so the real retention was 28 days, four times the
- * evident intent. A fixed count against a configurable clock, which is
- * SCREENING.md → 8, and it surfaced only when the sustained-load harness ran
- * for a simulated month and found the structure still growing at the end.
- *
- * Expressed in milliseconds and converted, so the unit follows the profile.
+ * Co-failure retention as a DURATION, converted to buckets so it follows the
+ * timing profile (a fixed bucket count was 28 days, not 7 — SCREENING.md §8).
  */
 export const CORRELATION_RETAIN_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * Per-holder up/down buckets, bounded by `retainBuckets` (pruned on record,
+ * departed holders removed by `sweep`) — outsider-keyed state, SCREENING.md §1.
+ */
 export class FailureCorrelation {
   private readonly up = new Map<string, Set<number>>();
   private readonly down = new Map<string, Set<number>>();
@@ -152,9 +78,7 @@ export class FailureCorrelation {
     let set = target.get(holder);
     if (!set) { set = new Set<number>(); target.set(holder, set); }
     set.add(b);
-    // A bucket is up or down, never both: the latest observation in a bucket
-    // wins, so a holder that recovered within the bucket is not also counted as
-    // having failed in it.
+    // A bucket is up or down, never both: the latest observation wins.
     other.get(holder)?.delete(b);
     this.prune(holder, b);
   }
@@ -176,16 +100,9 @@ export class FailureCorrelation {
   }
 
   /**
-   * Drop holders that have stopped being observed entirely.
-   *
-   * `prune` only trims the holder currently being recorded, so a peer that
-   * leaves keeps its buckets forever — bounded per holder, unbounded in the
-   * number of holders. Found by the sustained-load harness (1,795 holders
-   * accumulated over a simulated month of churn), which is exactly the class
-   * of defect it exists to find and the second time this shape has appeared in
-   * code I wrote while documenting it.
-   *
-   * Returns how many went.
+   * Drop holders with no observation inside the window; returns how many.
+   * `prune` only trims the holder being recorded, so without this departed
+   * holders accumulate (found by sim/sustained-load.ts; SCREENING.md §1e).
    */
   sweep(now: number = Date.now(), retainBuckets = this.retainBuckets): number {
     const cutoff = this.bucketOf(now) - retainBuckets;
@@ -204,21 +121,15 @@ export class FailureCorrelation {
     return [...new Set([...this.up.keys(), ...this.down.keys()])];
   }
 
-  /**
-   * Holders that could possibly be grouped: those with at least
-   * `MIN_JOINT_FAILURES` observed failures.
-   *
-   * This is what keeps domain inference affordable. A pair needs that many
-   * JOINT failures to be judged at all, so a holder with fewer failures of its
-   * own can never reach the floor with anybody — no arithmetic required. In a
-   * healthy fleet almost every holder has zero, which turns an O(h²) sweep over
-   * all holders into O(d²) over the few that have actually failed.
-   */
   /** Observed failures for one holder, within the retention window. */
   failureCount(holder: string): number {
     return this.down.get(holder)?.size ?? 0;
   }
 
+  /**
+   * Holders with ≥ `MIN_JOINT_FAILURES` failures — the only ones that can reach
+   * the joint floor with anyone, turning the O(h²) sweep into O(d²).
+   */
   groupable(): Set<string> {
     const out = new Set<string>();
     for (const [holder, downs] of this.down) {
@@ -267,18 +178,9 @@ export class FailureCorrelation {
 }
 
 /**
- * Group holders into inferred failure domains.
- *
- * Union-find over the `sameDomain` relation, because the relation is not
- * transitive on the evidence but domains are: if A correlates with B and B with
- * C, all three share a fate even when A and C have never been observed failing
- * together. Taking the transitive closure is the conservative reading, and
- * conservative here means "assume less redundancy than claimed".
- *
- * `declared` is the self-asserted hint (today, `deviceId`). It can only MERGE
- * holders, never split them: a node admitting it shares a machine is believable
- * because the admission costs it something, while a node claiming to be
- * separate is exactly the lie this module exists to catch.
+ * Group holders into inferred domains: union-find over `sameDomain` (the
+ * transitive closure assumes less redundancy, the conservative reading).
+ * `declared` (today `deviceId`) can only MERGE — claiming separation is free.
  */
 export function inferDomains(args: {
   holders: readonly string[];
@@ -309,16 +211,12 @@ export function inferDomains(args: {
     }
   }
 
-  // Only holders that have failed enough times can possibly be grouped, so the
-  // pairwise sweep runs over those and not over the whole set. Measured: 120
-  // healthy holders cost 10.7 ms the naive way, which is paid per CID per
-  // repair cycle — an O(N) path reintroduced inside the code meant to police
-  // them (SCREENING.md → 9).
+  // Sweep only groupable holders: the naive sweep cost 10.7 ms for 120 healthy
+  // holders, paid per CID per repair cycle (SCREENING.md §9).
   const groupable = correlation.groupable();
   let candidates = holders.filter(h => groupable.has(h));
   if (candidates.length > MAX_PAIRWISE_HOLDERS) {
-    // Keep the holders with the most failure evidence — they are where a
-    // domain is most likely to be found.
+    // Keep the most-failed holders: they carry the evidence.
     candidates = [...candidates]
       .sort((a, b) => correlation.failureCount(b) - correlation.failureCount(a))
       .slice(0, MAX_PAIRWISE_HOLDERS);
@@ -334,10 +232,7 @@ export function inferDomains(args: {
   return out;
 }
 
-/**
- * Independent holders among a set — the number that may satisfy a redundancy
- * target.
- */
+/** Independent holders among a set — the number that may satisfy a redundancy target. */
 export function independentCount(args: {
   holders: readonly string[];
   correlation: FailureCorrelation;

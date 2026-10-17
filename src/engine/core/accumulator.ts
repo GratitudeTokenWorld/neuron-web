@@ -1,22 +1,12 @@
 import { hash, bytesToHex, hexToBytes, type Hex } from './hash.js';
 
 /**
- * Per-account Merkle accumulator — the keystone primitive for light verification.
- *
- * Each account is an append-only chain of blocks. The accumulator commits to that
- * whole history in a single root (carried in each block header). A light client
- * that holds only an account's *head* can then verify that any given block is
- * part of that account's history with an O(log n) inclusion proof — it never has
- * to replay or store the chain. That is what makes per-node cost O(own + followed)
- * instead of O(network).
- *
- * Construction is RFC 6962 (Certificate Transparency): domain-separated leaf
- * (0x00) and node (0x01) hashes, prevent second-preimage attacks.
- *
- * This reference implementation recomputes from the full leaf list (O(n) append,
- * O(n) proof). It is intentionally simple and obviously correct for Phase 0; a
- * production node swaps in an MMR / CT history-tree for O(log n) appends behind
- * the same interface (rootHex / proof / verifyInclusion).
+ * Per-account Merkle accumulator: each block header carries the root of its
+ * chain's history, so a node holding only the head verifies any block with an
+ * O(log n) inclusion proof instead of replaying the chain. RFC 6962 construction
+ * (0x00 leaf / 0x01 node prefixes stop second-preimage attacks).
+ * Reference implementation: recomputes from all leaves (O(n) append and proof);
+ * an MMR / CT history tree can replace it behind the same interface.
  */
 
 const LEAF_PREFIX = Uint8Array.of(0x00);
@@ -58,10 +48,7 @@ export function merkleProof(leaves: Uint8Array[], index: number): Uint8Array[] {
   return [...merkleProof(leaves.slice(k), index - k), merkleRoot(leaves.slice(0, k))];
 }
 
-/**
- * RFC 6962 §2.1.1 inclusion-proof verification. Returns true iff `leaf` at
- * `index` in a tree of `treeSize` leaves yields `root` given `proof`.
- */
+/** RFC 6962 §2.1.1 inclusion-proof verification. */
 export function verifyMerkleProof(
   root: Uint8Array,
   leaf: Uint8Array,
@@ -127,22 +114,16 @@ export class AccountAccumulator {
     return bytesToHex(this.root());
   }
 
-  /**
-   * The root this accumulator WOULD have if `leaf` were appended — without
-   * mutating. Lets a store verify a block's claimed accumulator root before
-   * committing the block (append-only, no rollback needed).
-   */
+  /** Root after appending `leaf`, without mutating — verify a block's claimed root before committing it. */
   rootWithHex(leaf: Uint8Array | Hex): Hex {
     return bytesToHex(merkleRoot([...this.leaves, toBytes(leaf)]));
   }
 
-  /** Audit path (hex) for the leaf at `index`. */
   proofHex(index: number): Hex[] {
     return merkleProof(this.leaves, index).map(bytesToHex);
   }
 }
 
-/** Hex-friendly inclusion check for callers working with serialised proofs. */
 export function verifyInclusion(
   rootHex: Hex,
   leaf: Uint8Array | Hex,

@@ -6,14 +6,8 @@ import type { Block } from '../core/block.js';
 import type { Hex } from '../core/hash.js';
 
 /**
- * Per-shard snapshots — fast bootstrap.
- *
- * A snapshot of a shard is just the set of light-verifiable head proofs for the
- * accounts in that shard (open block + head + inclusion proof). A node joining (or
- * a light client picking up a shard it now follows) can establish trusted heads by
- * verifying each proof independently — no chain replay. This reuses the Phase 0
- * light-verification primitive directly; the only new thing is scoping it to a
- * shard and shipping the proofs as a unit.
+ * Per-shard snapshot = the shard's light-verifiable head proofs, so a joining node
+ * establishes trusted heads by checking each proof independently, without replay.
  */
 
 export interface ShardSnapshot {
@@ -22,7 +16,6 @@ export interface ShardSnapshot {
   accounts: AccountHeadProof[];
 }
 
-/** Build a snapshot of every account in `shard` held by `source`. */
 export function createShardSnapshot(
   source: AccountStore,
   shard: number,
@@ -48,11 +41,7 @@ export interface ApplySnapshotResult {
   rejected: number;
 }
 
-/**
- * Consume a snapshot: independently verify each account head against the identity
- * quorum policy and the accumulator inclusion proof. Returns the trusted heads;
- * anything that fails verification is rejected (count returned).
- */
+/** Verifies each head independently; failures are counted, not trusted. */
 export function applyShardSnapshot(snapshot: ShardSnapshot, identityPolicy: QuorumPolicy): ApplySnapshotResult {
   const trusted: TrustedHead[] = [];
   let rejected = 0;

@@ -2,13 +2,10 @@ import type { Cid } from './cid.js';
 import type { Hex } from '../core/hash.js';
 
 /**
- * Replication, repair, and garbage collection for stored content.
- *
- * Tracks which providers hold each CID, detects under-replication when providers
- * churn, repairs back to the redundancy target from available candidates, and
- * garbage-collects content that is unpinned and past its TTL — so per-node storage
- * stays bounded. (Models the durability machinery that real spot-checks / receipts
- * drive; the policy here is the part worth specifying and testing.)
+ * Early model of replication + TTL garbage collection. No production caller:
+ * the shipping policy is `custody.ts` (lease-counted holders, floor of
+ * `REDUNDANCY_TARGET`, eviction under pressure rather than on a clock —
+ * ARCHITECTURE.md §8.2). Tests only.
  */
 export class ReplicationManager {
   private readonly providers = new Map<Cid, Set<Hex>>();
@@ -17,7 +14,6 @@ export class ReplicationManager {
 
   constructor(private readonly redundancy = 3) {}
 
-  /** Record that `provider` holds `cid`. */
   announce(cid: Cid, provider: Hex): void {
     let set = this.providers.get(cid);
     if (!set) this.providers.set(cid, (set = new Set()));
@@ -36,7 +32,7 @@ export class ReplicationManager {
     return this.replicationOf(cid) < this.redundancy;
   }
 
-  /** Provider churn: drop a provider from every CID it held. Returns CIDs now under-replicated. */
+  /** Returns the CIDs now under-replicated. */
   removeProvider(provider: Hex): Cid[] {
     const affected: Cid[] = [];
     for (const [cid, set] of this.providers) {
@@ -45,7 +41,7 @@ export class ReplicationManager {
     return affected;
   }
 
-  /** Repair `cid` up to the redundancy target using fresh candidates. Returns those added. */
+  /** Returns the candidates added. */
   repair(cid: Cid, candidates: readonly Hex[]): Hex[] {
     let set = this.providers.get(cid);
     if (!set) this.providers.set(cid, (set = new Set()));
@@ -60,7 +56,7 @@ export class ReplicationManager {
     return added;
   }
 
-  /** Pin content (refcount) and optionally set a TTL deadline. */
+  /** Refcounted. */
   pin(cid: Cid, ttlDeadline?: number): void {
     this.pins.set(cid, (this.pins.get(cid) ?? 0) + 1);
     if (ttlDeadline !== undefined) this.ttl.set(cid, ttlDeadline);
@@ -76,11 +72,7 @@ export class ReplicationManager {
     return this.pins.get(cid) ?? 0;
   }
 
-  /**
-   * Collect content that is unpinned AND past its TTL (TTL-less content is kept
-   * until explicitly unpinned-and-expired by policy). Returns the collected CIDs;
-   * they are dropped from all tracking.
-   */
+  /** Collects content that is unpinned AND past its TTL; TTL-less content is never collected. */
   collectGarbage(now: number): Cid[] {
     const collected: Cid[] = [];
     for (const cid of this.providers.keys()) {

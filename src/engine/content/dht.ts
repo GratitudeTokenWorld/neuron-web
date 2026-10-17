@@ -2,17 +2,10 @@ import { hash, utf8ToBytes, type Hex } from '../core/hash.js';
 import type { Cid } from './cid.js';
 
 /**
- * Provider-record DHT (Chord) — replaces the global gossiped file index.
- *
- * In the old design every node held a record for every file → O(total files) per
- * node, which breaks at scale. Here, a (cid → providers) record lives only on the
- * `k` nodes whose ids are closest to the cid's key on the ring. So:
- *   - per-node index size is O(total files · k / N) — i.e. independent of the
- *     total file count for a fixed files-per-node ratio (the scale fix), and
- *   - discovery routes in O(log N) hops via Chord finger tables.
- *
- * This is a simulation of the routing/storage distribution (production uses
- * libp2p's Kademlia). The ring is 32-bit; ids and cids map onto it by hashing.
+ * Chord model of a provider-record DHT: each (cid → providers) record lives on
+ * the k ring-closest nodes, so per-node index is O(files · k / N) and lookup is
+ * O(log N) hops. A model only — not built into the network; the file index went
+ * to verified archive queries instead (ARCHITECTURE.md §8.5, §14.2).
  */
 
 const RING_BITS = 32;
@@ -59,7 +52,7 @@ export class ChordDht {
     this.nodes.push({ id, key: ringKey(id), index: -1, fingers: [] });
   }
 
-  /** Sort the ring and precompute finger tables. Call once after adding nodes. */
+  /** Call once after adding nodes. */
   build(): void {
     this.nodes.sort((a, b) => a.key - b.key);
     this.nodes.forEach((n, i) => (n.index = i));
@@ -127,7 +120,7 @@ export class ChordDht {
     return out;
   }
 
-  /** Announce that `providerId` holds `cid`. The record lands on k responsible nodes. */
+  /** The record lands on the k responsible nodes. */
   provide(cid: Cid, providerId: Hex): void {
     if (!this.built) throw new Error('call build() first');
     let set = this.providers.get(cid);
@@ -136,7 +129,6 @@ export class ChordDht {
     for (const n of this.responsibleNodes(ringKey(cid))) this.nodeIndex.get(n.id)!.add(cid);
   }
 
-  /** Discover providers of `cid`, routing from `fromId`. Returns providers + hop count. */
   findProviders(cid: Cid, fromId: Hex): FindResult {
     if (!this.built) throw new Error('call build() first');
     const start = this.nodes.find((n) => n.id === fromId) ?? this.nodes[0]!;
@@ -144,7 +136,6 @@ export class ChordDht {
     return { providers: [...(this.providers.get(cid) ?? [])], hops };
   }
 
-  /** Number of provider records a node is responsible for holding. */
   indexSize(nodeId: Hex): number {
     return this.nodeIndex.get(nodeId)?.size ?? 0;
   }

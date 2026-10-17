@@ -3,12 +3,8 @@ import type { ValidatorRegistry } from './validators.js';
 import { ageMultiplier, stakeWeight, STAKE_CAP } from './weight.js';
 
 /**
- * Stake-bonded write/fork rate limit — the anti-spam moat.
- *
- * Block creation is not free: each account gets a per-epoch write budget that
- * scales with its bonded stake (concavely, √) and its activity-age. No wasted PoW,
- * no per-post fee; the cost of spamming forks is tied to the same scarce bond that
- * secures consensus. A spammer must bond (and risk) real stake to raise its budget.
+ * Stake-bonded per-epoch write budget (√stake × age): spam costs the same bond
+ * that secures consensus, with no PoW and no per-post fee. No production caller yet.
  */
 
 /** Floor budget so a minimally-bonded honest account can still act. */
@@ -26,7 +22,6 @@ export class RateLimiter {
   private used = new Map<Hex, number>();
   private epoch = 0;
 
-  /** Advance to `epoch`, clearing consumption when it changes. */
   rotate(epoch: number): void {
     if (epoch !== this.epoch) {
       this.epoch = epoch;
@@ -42,7 +37,7 @@ export class RateLimiter {
     return this.used.get(id) ?? 0;
   }
 
-  /** Attempt to spend `cost` of `id`'s budget this epoch. Returns false if over budget. */
+  /** False if over budget. */
   tryConsume(registry: ValidatorRegistry, id: Hex, cost = 1): boolean {
     const used = this.used.get(id) ?? 0;
     if (used + cost > this.budgetFor(registry, id)) return false;

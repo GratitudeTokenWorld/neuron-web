@@ -1,24 +1,16 @@
 import { MINT_AMOUNT } from '../core/block.js';
 
 /**
- * Voting weight — age-weighted personhood.
- *
- *   weight = ageMultiplier(activity) × stakeWeight(bonded, capped)
- *
- * Design (see docs/ARCHITECTURE.md, §5.3):
- *   - Stake is CAPPED at the free-mint amount, so no whale can out-bond anyone.
- *     With cap = mint, the stake term is ≈ flat for committed validators and AGE
- *     is the real differentiator → "one verified human, one age-weighted vote".
- *   - Stake is weighted CONCAVELY (√). That is only safe because one human = one
- *     account: see {@link splittingIsProfitableWithoutOneHumanOneAccount}. Pure-PoS
- *     chains can't use concave weight (a whale would split into a Sybil swarm); the
- *     identity layer is precisely what unlocks it here.
- *   - Age is ACTIVITY-based and SATURATING, so it rewards sustained participation
- *     without creating immortal early-cohort oligarchs, and resists sleeper/aged-
- *     account farming.
+ * Voting weight = ageMultiplier(activity) × √(bonded, capped) — age-weighted
+ * personhood (ARCHITECTURE.md §5.3). The cap makes stake ≈ flat, so age decides;
+ * √ is Sybil-safe only under one-human-one-account; age saturates so early
+ * cohorts do not become permanent oligarchs.
  */
 
-/** Max bonded stake counted toward weight, per account. Equal to the free mint. */
+/**
+ * Max bonded stake counted toward weight. ⚠ 10⁶ milli, while the ledger's bond
+ * cap is 10⁹ milli — open, PROPOSALS.md D5 (ARCHITECTURE.md §5.3).
+ */
 export const STAKE_CAP = MINT_AMOUNT;
 
 /** Active epochs needed for the age multiplier to fully mature. */
@@ -39,17 +31,13 @@ export function stakeWeight(bonded: bigint, cap: bigint = STAKE_CAP): number {
   return Math.sqrt(Number(capped));
 }
 
-/** Full voting weight of a validator. */
 export function votingWeight(bonded: bigint, activityEpochs: number): number {
   return ageMultiplier(activityEpochs) * stakeWeight(bonded);
 }
 
 /**
- * Illustrates WHY one-human-one-account is a precondition for concave weighting:
- * splitting a stake `S` across `n` accounts multiplies total √-weight by √n. If
- * accounts could be Sybil'd freely this would be a fatal exploit; because each
- * human gets exactly one account, it cannot be done. Returned for documentation
- * and as a guarded invariant in tests — not used in production weighting.
+ * Why √ needs one-human-one-account: splitting a stake across n accounts
+ * multiplies total √-weight by √n. Test-only invariant, not production weighting.
  */
 export function splittingIsProfitableWithoutOneHumanOneAccount(stake: bigint, splits: number): {
   single: number;

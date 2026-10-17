@@ -5,20 +5,11 @@ import type { QuorumPolicy } from './attestation.js';
 import type { Hex } from './hash.js';
 
 /**
- * Counterparty proof packet — the G2 fix, promoted from the sim harness
- * (`sim/counterparty.ts` measured it: ~3.4 KB flat vs an O(chain) pull).
- *
- * A recipient verifies a payment WITHOUT holding the sender's chain:
- *
- *   { openBlock, headBlock, openInclusionProof }  → verifyAccountHead: the head
- *     is the tip of a chain whose genesis proves a verified human (O(log n))
- *   { sendBlock, sendInclusionProof }             → the payment is committed by
- *     that same signed head (O(log n))
- *
- * Any chain holder can build a packet (a super-node archive, or a peer that
- * still holds the chain); nobody has to be TRUSTED to build one — every field
- * is verified against the sender's own signatures. After verifying, the
- * recipient keeps its own receive block and drops everything else.
+ * Counterparty proof packets (G2): a recipient verifies a transfer — and an NFT's
+ * mint record — WITHOUT holding the counterparty's chain, in O(log n). Any holder
+ * may build one; nobody need be trusted, since every field is checked against the
+ * sender's own signatures. Measured in sim/counterparty.ts (~3.4 KB flat vs
+ * O(chain)); ARCHITECTURE.md §7.
  */
 
 export interface CounterpartyPacket {
@@ -35,15 +26,9 @@ export interface CounterpartyPacket {
 }
 
 /**
- * Proof that an NFT's MINT record is genuinely on the minter's chain.
- *
- * A transfer packet proves "this account sent you this token"; it cannot prove
- * what the token IS. `contentRef` + metadata live in the `nft-mint` block on
- * the MINTER's chain — a different account from the sender after the first
- * hop — so a recipient that holds neither chain needs a second, independently
- * verified proof. Without it the claim succeeds but the token has no content
- * to render (`getNftsOwnedBy` skips tokens with no info), which is why NFT
- * claims stayed on the whole-chain pull until this existed.
+ * Proof that an NFT's mint record is on the MINTER's chain. A transfer packet
+ * cannot prove what the token IS, and after the first hop the minter is not the
+ * sender — without this the token claims but has no content to render.
  */
 export interface MintProof {
   /** Minter's genesis — carries the identity commitment + attestation quorum. */
@@ -63,11 +48,7 @@ export interface PacketVerification {
   reason?: string;
 }
 
-/**
- * Build a packet from a full, in-order chain (a holder's view — super-node
- * archive rows or a held chain). Recomputes the accumulator from the block
- * hashes, so the caller needs only the ordered blocks.
- */
+/** Build a packet from a full, in-order chain; recomputes the accumulator. */
 export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex): CounterpartyPacket | null {
   if (blocks.length === 0) return null;
   const sendIndex = blocks.findIndex((b) => b.hash === sendHash);
@@ -83,10 +64,7 @@ export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex): C
   };
 }
 
-/**
- * Build a mint proof from a holder's copy of the MINTER's chain. Same shape as
- * a transfer packet, anchored on the `nft-mint` block for `tokenId`.
- */
+/** Build a mint proof from the MINTER's chain, anchored on `tokenId`'s nft-mint. */
 export function buildMintProofFromChain(blocks: readonly Block[], tokenId: Hex): MintProof | null {
   if (blocks.length === 0) return null;
   const mintIndex = blocks.findIndex((b) => b.type === 'nft-mint' && b.tokenId === tokenId);
@@ -103,11 +81,8 @@ export function buildMintProofFromChain(blocks: readonly Block[], tokenId: Hex):
 }
 
 /**
- * The half both proof shapes share: the head is authentic (well-formed genesis
- * with a satisfied attestation quorum, correctly-signed head) and `block` is
- * genuinely committed by that head's accumulator root. Everything specific to
- * WHAT is being proven — a transfer to me, a token's mint — is layered on by
- * the callers below, so neither can accidentally skip the chain check.
+ * Shared by both proof shapes, so neither can skip it: the head is authentic
+ * (verified-human genesis, signed head) and `block` is committed by its root.
  */
 function verifyChainInclusion(
   openBlock: Block,
@@ -136,11 +111,7 @@ function verifyChainInclusion(
   return { ok: true };
 }
 
-/**
- * The recipient's full check, holding NOTHING of the sender beforehand:
- * chain authenticity + verified-human genesis + the transfer's inclusion +
- * that the transfer is addressed to `recipient`.
- */
+/** Recipient's full check: chain inclusion + addressed to `recipient`. */
 export function verifyPacket(
   packet: CounterpartyPacket,
   recipient: Hex,
@@ -158,11 +129,8 @@ export function verifyPacket(
 }
 
 /**
- * Verify a token's mint record against the minter's own chain, holding none of
- * it: the token id must match the one being claimed, and the mint block must be
- * committed by a head whose genesis proves a verified human. A relay can serve
- * this but cannot invent a token, re-point one at other content, or attribute
- * someone else's mint to itself.
+ * Verify a token's mint against the minter's chain. A relay can serve this but
+ * cannot invent a token, re-point it at other content, or claim another's mint.
  */
 export function verifyMintProof(
   proof: MintProof,

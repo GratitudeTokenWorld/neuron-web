@@ -4,20 +4,10 @@ import type { BlockBackend } from '../engine/content/backend.js';
 import type { Cid } from '../engine/content/cid.js';
 
 /**
- * Filesystem block backend — the default for any server-side storage node, and
- * the honest bottom layer of the storage tier: plain files, no service, no
- * account, no dependency. The protocol must run with every node on local disk
- * (ARCHITECTURE.md → §8.6), and this is that node.
- *
- * Lives outside `src/engine` on purpose: the engine is deliberately DOM- and
- * Node-free so it stays browser/worker-portable, and this file imports
- * `node:fs`. Everything policy-shaped (chunk cap, quota accounting, dedup
- * pre-check) stays in `ContentStore`; a backend only stores bytes.
- *
- * Layout: `<root>/<first 2 hex>/<cid>`. The two-character fan-out keeps
- * directory sizes sane on filesystems that degrade with very large flat
- * directories — a real concern for the Pi + SD-card class of node this tier is
- * meant to include. CIDs are hex hashes, so the prefix distributes evenly.
+ * Filesystem block backend — the zero-dependency default and bottom layer of the
+ * storage tier (ARCHITECTURE.md §8.6). Outside `src/engine` because it imports
+ * `node:fs`; policy (chunk cap, quota, dedup) stays in `ContentStore`. Layout
+ * `<root>/<first 2 hex>/<cid>` keeps directories small for SD-card class nodes.
  */
 export class FileSystemBackend implements BlockBackend {
   /** Cached total; -1 until the first scan (see {@link bytesUsed}). */
@@ -26,7 +16,7 @@ export class FileSystemBackend implements BlockBackend {
   constructor(private readonly root: string) {}
 
   private pathFor(cid: Cid): string {
-    // CIDs are hex; guard anyway so a malformed cid can never escape the root.
+    // Guard so a malformed cid can never escape the root.
     if (!/^[0-9a-f]{4,}$/i.test(cid)) throw new Error(`invalid cid: ${cid}`);
     return join(this.root, cid.slice(0, 2), cid);
   }
@@ -42,9 +32,7 @@ export class FileSystemBackend implements BlockBackend {
   }
 
   async get(cid: Cid): Promise<Uint8Array | undefined> {
-    // Resolve the path OUTSIDE the try. A malformed cid is a caller bug that
-    // must surface; swallowing it would report an attempted path escape as an
-    // ordinary cache miss.
+    // Path OUTSIDE the try: a path-escape attempt must throw, not read as a miss.
     const path = this.pathFor(cid);
     try {
       return new Uint8Array(await fs.readFile(path));
@@ -53,11 +41,7 @@ export class FileSystemBackend implements BlockBackend {
     }
   }
 
-  /**
-   * Write via a temp file + atomic rename, so a crash or a full disk mid-write
-   * can never leave a truncated block that would later fail its CID check and
-   * read as corruption rather than absence.
-   */
+  /** Temp file + atomic rename: a crash mid-write never leaves a truncated block. */
   async put(cid: Cid, bytes: Uint8Array): Promise<number> {
     if (await this.has(cid)) return 0; // content-addressed dedup
     const path = this.pathFor(cid);

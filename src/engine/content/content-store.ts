@@ -3,25 +3,11 @@ import { type Cid } from './cid.js';
 import { MemoryBackend, type BlockBackend } from './backend.js';
 
 /**
- * Quota-aware content store (a storage node's declared capacity).
- *
- * Two guarantees that together fix the old "100 MB file crashes the tab":
- *   1. No single stored blob ever exceeds the chunk size — large content is
- *      chunked first, so we never attempt a monolithic over-quota write.
- *   2. Every write is quota-checked up front (dedup-aware), so the store fails
- *      cleanly with a reason instead of throwing/crashing when space runs out.
- *
- * Chunks are content-addressed, so identical chunks across files are stored once.
- *
- * WHERE the blocks live is a {@link BlockBackend} — memory by default, and
- * (outside the engine, where their dependencies belong) a filesystem or an
- * operator-configured object store. This class owns the policy that must hold
- * for every backend — the chunk-size cap, the quota accounting, the
- * dedup-aware pre-check — so a new backend cannot accidentally opt out of it.
- *
- * `quotaBytes` is the node's DECLARED CAPACITY in the storage model: what it
- * advertises it will hold for the network, and the ceiling it refills to after
- * a lease expiry (ARCHITECTURE.md → §8.2).
+ * Quota-aware content store over a {@link BlockBackend}. It owns the policy every
+ * backend must obey, so a new backend cannot opt out: no blob larger than the
+ * chunk size (large content is chunked first — a monolithic write once crashed
+ * the tab) and a dedup-aware quota pre-check that fails with a reason, never a
+ * throw. `quotaBytes` is the node's declared capacity (ARCHITECTURE.md §8.2).
  */
 
 export interface StoreResult {
@@ -73,10 +59,7 @@ export class ContentStore {
     return { ok: true };
   }
 
-  /**
-   * Store arbitrary content: chunk it, pre-check quota for the *new* chunks, then
-   * write. Returns the manifest. Never writes a blob larger than the chunk size.
-   */
+  /** Chunk, pre-check quota for the NEW chunks only, then write. */
   async storeContent(bytes: Uint8Array): Promise<StoreResult> {
     const { manifest, chunks } = chunkContent(bytes, this.chunkSize);
     let need = 0;
@@ -105,10 +88,9 @@ export class ContentStore {
   }
 
   /**
-   * Drop blocks this node no longer holds on the network's behalf. Returns the
-   * bytes freed. This is the mechanism behind lease expiry and rejoin cleanup:
-   * a node past `MAX_OFFLINE` discards what was re-homed while it was away and
-   * refills to its declared capacity (ARCHITECTURE.md → §8.2).
+   * Drop blocks; returns the bytes freed. Not called on lease lapse — a lapsed
+   * holder keeps its bytes as spares; space goes only under real pressure or
+   * owner release (ARCHITECTURE.md §8.2).
    */
   async release(cids: Iterable<Cid>): Promise<number> {
     let freed = 0;

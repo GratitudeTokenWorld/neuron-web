@@ -1,26 +1,16 @@
 import type { Hex } from '../core/hash.js';
 
 /**
- * Modest, capped reward inflation — the incentive layer.
- *
- * Each epoch a bounded amount of new UNIT is minted and split among active
- * contributors (validators who produced/voted, storage providers with receipts)
- * in proportion to a contribution weight. Two guards keep this from diluting
- * holders or being gamed:
- *   - emission is capped at `inflationPpm` parts-per-million of current supply
- *     (with a small absolute floor for the bootstrap phase when supply is tiny);
- *   - nothing is minted when there are no contributors.
- *
- * This is the "allow modest minting for rewards" decision from the roadmap: the
- * 1M free mint is the primary issuance; this is the bounded top-up that funds the
- * bonded validators / super-nodes / storage providers that secure and serve the
- * network.
+ * SUPERSEDED: capped per-epoch reward inflation (emission ≤ `inflationPpm` of
+ * supply, floored by `baseEmission`, split by contribution weight). No production
+ * caller — kept only as a comparison model for sims. Storage is paid by
+ * receipt-priced settlement instead (`content/storage-settlement.ts`, ARCHITECTURE.md §9).
  */
 
 export interface RewardConfig {
-  /** Max emission per epoch as parts-per-million of current supply. */
+  /** Parts-per-million of current supply, per epoch. */
   inflationPpm: bigint;
-  /** Absolute minimum emission per epoch (bootstrap). */
+  /** Bootstrap floor per epoch. */
   baseEmission: bigint;
 }
 
@@ -45,24 +35,18 @@ export class RewardLedger {
     return this.earned.get(id) ?? 0n;
   }
 
-  /** The capped emission this epoch given current supply. */
   epochEmission(): bigint {
     const byRate = (this.supply * this.cfg.inflationPpm) / 1_000_000n;
     return byRate > this.cfg.baseEmission ? byRate : this.cfg.baseEmission;
   }
 
-  /**
-   * Mint the epoch's emission and split it across contributors by weight. Weights
-   * are arbitrary positive numbers (e.g. voting weight, receipts served); only
-   * their ratios matter. Returns the amount actually minted (≤ epochEmission; dust
-   * from integer division is left unminted).
-   */
+  /** Split the epoch's emission by weight ratio; integer-division dust stays unminted. */
   distribute(contributions: Map<Hex, number>): Distribution {
     const perRecipient = new Map<Hex, bigint>();
     const emission = this.epochEmission();
     if (emission <= 0n || contributions.size === 0) return { minted: 0n, perRecipient };
 
-    // Scale float weights to integers to keep the split deterministic and exact.
+    // Integer weights keep the split deterministic across nodes.
     const scaled = new Map<Hex, bigint>();
     let totalScaled = 0n;
     for (const [id, w] of contributions) {

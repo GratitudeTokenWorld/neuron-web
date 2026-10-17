@@ -1,27 +1,9 @@
 /**
- * Fixed-window rate-limit bookkeeping, and the sweep that keeps it bounded.
- *
- * ## Why this exists
- *
- * A per-IP rate limiter is a `Map` keyed by something the CALLER chooses. That
- * is fine for the counting and fatal for the memory: the relay's three IP logs
- * (`ipVerifyLog`, `ipReleaseLog`, `ipBlobLog`) created an entry per distinct
- * source address and never removed one, so their size was
- * `O(distinct addresses ever seen)` — a number an outsider picks. With IPv6 a
- * single /64 hands an attacker 2^64 addresses, which turns the anti-abuse
- * control into the thing being abused.
- *
- * The same shape had already bitten `BackfillLimiter`, which forgot to drop the
- * keys nothing ever answered. **Limiter bookkeeping is itself state an attacker
- * grows**, and it has to be swept like any other cache.
- *
- * ## Why sweeping is free
- *
- * `checkAndRecordIp` treats an entry whose window has fully elapsed exactly as
- * it treats a missing one: it starts a new window. So deleting expired entries
- * cannot change a single decision the limiter makes — it is a pure memory
- * reclaim, which is the reason it can be applied without re-reasoning about the
- * limits themselves. `sweepIsDecisionPreserving` in the tests pins that.
+ * Fixed-window rate-limit bookkeeping and the sweep that bounds it. A per-IP map
+ * is keyed by what an outsider chooses (an IPv6 /64 is 2^64 keys), so limiter
+ * state must be swept like any cache (SCREENING.md §1, ARCHITECTURE.md §1.1).
+ * Sweeping is decision-preserving — an expired entry is already treated as
+ * absent — pinned by "gives identical verdicts with and without sweeping".
  */
 
 /** One fixed window: how many requests, and when the window opened. */
@@ -31,11 +13,8 @@ export interface WindowEntry {
 }
 
 /**
- * Is this entry still meaningful, or has its window fully elapsed?
- *
- * The same predicate the limiter itself applies, exported so the sweep and the
- * decision can never drift apart — the rule this codebase learned the hard way
- * when a signer and a verifier lived in different files.
+ * Has this entry's window fully elapsed? Must match the limiter's own test —
+ * ⚠ `checkAndRecordIp` in relay/server.ts inlines it rather than calling this.
  */
 export function windowExpired(entry: WindowEntry | undefined, windowMs: number, now: number): boolean {
   if (!entry) return true;
@@ -43,11 +22,8 @@ export function windowExpired(entry: WindowEntry | undefined, windowMs: number, 
 }
 
 /**
- * Drop every entry whose window has fully elapsed. Returns how many went.
- *
- * Safe to call at any cadence: it removes only entries the limiter already
- * ignores. Call it on a timer rather than per request — per request it would be
- * `O(entries)` work on the hot path to save memory that is not yet a problem.
+ * Drop expired entries; returns how many. Call on a timer, not per request —
+ * it is `O(entries)` and would sit on the hot path.
  */
 export function sweepExpiredWindows(
   log: Map<string, WindowEntry>,

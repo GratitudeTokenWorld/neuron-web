@@ -2,14 +2,7 @@ import type { Hex } from '../core/hash.js';
 import type { ValidatorRegistry } from './validators.js';
 import type { Equivocation } from './vote.js';
 
-/**
- * Slashing — the "skin in the game" that turns nothing-at-stake into something.
- *
- * A validator that equivocates (votes for two blocks in the same conflict) has
- * produced cryptographic evidence against itself. Slashing burns its entire bond
- * and bars it. This is what makes turnout-capture and double-vote attacks
- * economically self-defeating.
- */
+/** Equivocation (two votes in one conflict) is self-signed evidence: burn the whole bond and bar the validator. */
 
 export interface SlashRecord {
   voterId: Hex;
@@ -22,7 +15,7 @@ export function slashForEquivocation(registry: ValidatorRegistry, eq: Equivocati
   return { voterId: eq.voterId, burned, reason: `equivocation in conflict ${eq.groupKey}` };
 }
 
-/** Apply slashing for a batch of equivocations, once per distinct validator. */
+/** Once per distinct validator. */
 export function applyEquivocationSlashes(
   registry: ValidatorRegistry,
   equivocations: readonly Equivocation[],

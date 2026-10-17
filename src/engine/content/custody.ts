@@ -2,53 +2,24 @@ import { MAX_OFFLINE_MS, STORAGE_TICK_MS } from './provider-ledger.js';
 import { FAILURES_BEFORE_EVICTION } from './custody-sampling.js';
 
 /**
- * Custody policy: what counts as a replica, when to repair, and what a returning
- * node keeps.
- *
- * `provider-ledger.ts` is the on-chain half — it answers "is this provider's
- * lease live?" from signed evidence. This module is the half that acts on that
- * answer: which holders count toward durability, which have to be replaced, what
- * a node discards when its own lease lapsed while it was away, and how often any
- * of that may be asked.
- *
- * Everything here is a pure function or a small counter with no I/O, because the
- * shape of the rules is the part worth pinning: the network layer that calls
- * them (`src/network/storage-manager.ts`) is covered by no test at all.
- *
- * ## The two rules everything else follows from
- *
- * **Durability is a FLOW.** Content survives because the network re-places the
- * minimum replica count faster than holders are lost — not because many copies
- * exist. A replica count that includes offline or unproven holders is not a
- * measurement, it is a guess, and the first honest failure takes the object
- * below the threshold that the guess said was met. So `liveHolders` is the only
- * count allowed to satisfy a target, and it is derived from the lease.
- *
- * **Verify on use, not continuously** (ARCHITECTURE.md → Fan-IN). Watching every
- * holder of every object costs `O(watchers × watched)`; discovering a dead holder
- * when a fetch actually fails costs `O(use)`. Content nobody reads is exactly the
- * content whose holder liveness matters least to a reader — its durability is
- * still handled, but by the lease expiring, not by anyone watching.
+ * Custody policy (pure, no I/O): what counts as a replica, when to repair, what
+ * a returning node keeps, what to evict. `provider-ledger.ts` decides whether a
+ * lease is live; this acts on it. Pure because its caller,
+ * `storage-manager.ts`, has no tests. Two rules (ARCHITECTURE.md §8.2, §11):
+ * durability is a FLOW, so only `liveHolders` may satisfy a target; and verify
+ * on use, not by watching every holder (`O(use)`, not `O(watchers × watched)`).
  */
 
-// ── Constants ────────────────────────────────────────────────────────────────
-
 /**
- * Assigned, leased holders a CID should have. This is a DURABILITY number: it
- * counts only providers under a live lease that the network can hold responsible,
- * never the opportunistic caches that also serve the bytes (see `replicaTarget`).
- *
- * Lives here rather than in `storage-manager.ts` because the constant and the
- * rules that read it have to agree, and only one of the two files is tested.
+ * Assigned, leased holders a CID should have — a DURABILITY number; caches never
+ * count. Lives here, not in storage-manager, so it is tested with its rules.
  */
 export const REDUNDANCY_TARGET = 10;
 
 /**
- * Live leases a publish must reach before the uploader may treat the content as
- * handed over. Deliberately far below `REDUNDANCY_TARGET`: the target is where
- * repair steadies out, this is the point at which losing the uploader stops
- * destroying the content. Two rather than one because one holder plus a lease
- * expiry is zero.
+ * Live leases before the uploader may treat content as handed over: the point at
+ * which losing the uploader stops destroying it. Two, because one holder plus a
+ * lease expiry is zero.
  */
 export const MIN_REPLICAS = 2;
 
@@ -56,130 +27,60 @@ export const MIN_REPLICAS = 2;
 export const MAX_REPLICA_TARGET = 30;
 
 /**
- * Reads **per demand window** at which popularity starts adding assigned
- * holders. Below this a CID is ordinary and `REDUNDANCY_TARGET` is the whole
- * answer.
- *
- * A RATE, not a lifetime total (changed 2026-09-22, Lucian). The distinction is
- * the whole of demand-scaled replication: a lifetime counter only ever rises,
- * so a CID that went viral once would hold conscripted capacity for the rest of
- * its existence and the target could never come back down. It is also the
- * sustained half of the invariant failing in a cache — a value that grows with
- * history and never shrinks (ARCHITECTURE.md → *The invariant has two
- * dimensions*).
+ * Reads per demand WINDOW at which popularity starts adding holders. A rate,
+ * never a lifetime total: a lifetime counter only rises, so the target could
+ * never come back down (ARCHITECTURE.md §1.1, §8.3).
  */
 export const POPULARITY_FLOOR = 10;
 
 /**
- * The window demand is measured over: one hour at production timing.
- *
- * Derived from the storage tick rather than hardcoded, so it compresses with
- * `STORAGE_TIMING=fast` (30 s) exactly like every other storage duration. A
- * fixed hour here would make demand-scaling untestable in a sitting, which is
- * the trap `fmtSpan` was written for — a fixed unit against a clock that moves.
- *
- * A function, not a constant, because `STORAGE_TICK_MS` is an `export
- * let` reassigned by `applyStorageTiming`; capturing it at module load is the
- * "two things measuring different things" failure this codebase keeps paying
- * for.
+ * The demand window: one hour at production timing, 30 s under
+ * `STORAGE_TIMING=fast`. A function because `STORAGE_TICK_MS` is reassigned by
+ * `applyStorageTiming`; capturing it at load would freeze the wrong value
+ * (SCREENING.md §8).
  */
 export function demandWindowMs(): number {
   return STORAGE_TICK_MS / 4;
 }
 
-/**
- * Buckets the demand window is divided into. Six gives 10-minute granularity at
- * production timing: fine enough that the rate tracks a spike within the hour,
- * coarse enough that the per-CID cost is six numbers.
- */
+/** Buckets per demand window: 10-minute granularity at production timing. */
 export const DEMAND_BUCKETS = 6;
 
 /**
- * Extra holders tolerated above target before any are released.
- *
- * Without it a target oscillating by one — which log2 growth does constantly
- * around a bucket boundary — would release and re-place a replica forever,
- * spending bandwidth to hold the same number of copies. Releasing is cheap and
- * re-placing is not, so the asymmetry is deliberate: drift up fast, shed slowly.
+ * Extra holders tolerated above target before any are released, so a target
+ * wobbling by one around a bucket boundary does not release and re-place
+ * forever. Drift up fast, shed slowly.
  */
 export const RELEASE_HYSTERESIS = 1;
 
-// Consecutive failed reads from one holder before its assignment is dropped.
-// Defined once, beside the liveness it also gates — two copies of this number
-// would let "evicted" and "not live" disagree about the same provider.
+// Defined once in custody-sampling.ts so "evicted" and "not live" cannot disagree.
 export { FAILURES_BEFORE_EVICTION };
-
-// ── Counting replicas ────────────────────────────────────────────────────────
 
 /** Does this provider hold a live custody lease? */
 export type LivePredicate = (pub: string) => boolean;
 
-/**
- * The holders that count. Everything else in this module measures durability
- * through this function, so there is exactly one place where "announced it once"
- * could be mistaken for "has it now".
- */
+/** The holders that count — the one place "announced once" vs "has it now" is decided. */
 export function liveHolders(holders: Iterable<string>, isLive: LivePredicate): string[] {
   return [...holders].filter(isLive);
 }
 
 /**
- * How many assigned holders a CID should have, given its CURRENT read rate.
- *
- * `readsPerWindow` is reads in the last `demandWindowMs()` — an hour at
- * production timing — so this number falls again when demand falls. That is the
- * half that was missing until 2026-09-22: the input was a lifetime counter, so
- * the target could only ever rise.
- *
- * The base is durability and never moves: **every file has at least
- * `REDUNDANCY_TARGET` copies**, however unpopular. The surplus is fan-in: a CID
- * with a large audience must not turn its holders into a bottleneck, and
- * *popularity has to add serving capacity rather than only load*
- * (ARCHITECTURE.md → Fan-IN, principle 2).
- *
- * **Growth is LINEAR, capped** — one more copy per `POPULARITY_FLOOR` reads in
- * the window (Lucian's rule, adopted 2026-09-22 after measuring it). The
- * previous log2 curve was chosen to stop a viral object conscripting the fleet,
- * and `sim/demand-replication.ts` showed that fear was misplaced: over a Zipf
- * workload uncapped linear costs ~2x total fleet storage, not 100x, because the
- * tail sits at the floor. The real risk was concentration — one object
- * demanding 82,721 copies — and `MAX_REPLICA_TARGET` is what answers that, not
- * the shape of the curve.
- *
- * With both capped, log and linear differ by ~11% of fleet storage and 1.6
- * points of required cache hit rate. What differs materially is responsiveness:
- * linear reaches the cap at 200 reads/window where log needs ~5 million, so hot
- * content gets its copies while the demand is still there. That is the entire
- * point of demand-scaling, and performance on reads is the priority
- * (CUSTODY-PROOFS.md → Reframe: people abandon an image at three seconds).
- *
- * Screened before the switch: security is unchanged (same cap, same
- * attacker-written target, same clamp on arrival); performance improves where
- * it is felt and costs ~11% more storage; decentralisation improves slightly,
- * since more copies sooner means more nodes serving.
- *
- * The cap is not a tuning choice. This target travels inside a `CacheRequest`,
- * so it is a number an ATTACKER writes; `MAX_REPLICA_TARGET` is what stops a
- * publisher claiming unbounded capacity, and receivers clamp it again on
- * arrival.
- *
- * Note what this is NOT doing: opportunistic caches are never counted here,
- * because a cache is bandwidth and a lease is durability. This function only
- * raises the number of holders the network holds *responsible*.
+ * Assigned holders for a CID at its current read rate (reads in the last
+ * `demandWindowMs()`): `REDUNDANCY_TARGET` plus one per `POPULARITY_FLOOR`
+ * reads, capped at `MAX_REPLICA_TARGET`. Linear because it reaches the cap
+ * sooner and the cap, not the curve, bounds cost (measured in
+ * `sim/demand-replication.ts`; ARCHITECTURE.md §8.3). The cap is a security
+ * bound: this target rides in an attacker-written `CacheRequest`, and receivers
+ * clamp it again.
  */
 export function replicaTarget(readsPerWindow: number): number {
   if (!(readsPerWindow > 0)) return REDUNDANCY_TARGET;
-  // One more copy per `POPULARITY_FLOOR` reads in the window — Lucian's rule,
-  // adopted 2026-09-22 after the measurement showed the curve barely matters
-  // once the cap is applied, and that this one reaches the cap far sooner.
   const surplus = Math.floor(readsPerWindow / POPULARITY_FLOOR);
   return Math.min(MAX_REPLICA_TARGET, REDUNDANCY_TARGET + surplus);
 }
 
-// ── Repair ───────────────────────────────────────────────────────────────────
-
 export interface RepairPlan {
-  /** Holders whose lease has lapsed — the network has re-homed their bytes. */
+  /** Holders whose lease has lapsed — removed from the holder set. */
   drop: string[];
   /** Candidates to hand the content to, in the order given. */
   add: string[];
@@ -188,26 +89,16 @@ export interface RepairPlan {
   /** Holders still missing after `add` is placed (0 = the plan restores the target). */
   shortfall: number;
   /**
-   * Assignments to hand back because demand fell: the lease obligation ends,
-   * the BYTES stay as an uncounted spare (see `planEviction`). Never takes the
-   * object below `REDUNDANCY_TARGET`.
+   * Assignments handed back because demand fell; the bytes stay as an uncounted
+   * spare. Never takes the object below `REDUNDANCY_TARGET`.
    */
   release: string[];
 }
 
 /**
- * What repairing this CID requires: who to forget, and who to hand it to.
- *
- * Lapsed holders are *dropped*, not merely uncounted. Keeping them would grow
- * the holder set without bound as the fleet churns, and — worse — would leave a
- * record that reads like custody long after the lease that made it custody
- * expired. The lease already decided this: past `MAX_OFFLINE_MS` the network
- * treats those replicas as gone and repairs onto live nodes, so the holder set
- * has to agree or the two views of durability drift apart.
- *
- * `candidates` is whatever selection produced (scored, capacity-filtered,
- * geographically spread); this function only takes as many as the shortfall
- * needs and skips anyone already holding it.
+ * Who to drop and who to hand this CID to. Lapsed holders are DROPPED, not just
+ * uncounted, or the holder set grows without bound under churn. Takes from
+ * `candidates` (already scored by selection) only what the shortfall needs.
  */
 export function planRepair(args: {
   holders: Iterable<string>;
@@ -215,16 +106,10 @@ export function planRepair(args: {
   candidates: readonly string[];
   target?: number;
   /**
-   * The failure domain a provider belongs to. **A replica is only a replica if
-   * it is on an independent machine** (Lucian, 2026-09-22), and a distinct
-   * public key does not establish that: multi-device custody gives one account
-   * several keys, and two accounts can run on one box. Ten copies inside one
-   * failure domain is one copy wearing ten names, and the redundancy is
-   * fictional in exactly the situation redundancy exists for.
-   *
-   * Defaults to the pub itself, which is the old behaviour, so a caller that
-   * has no domain information is no worse off than before. Callers that do —
-   * `storage-manager.ts` has `deviceId` today — should pass it.
+   * A provider's failure domain: a replica counts only on an independent
+   * machine, and a distinct key does not prove one (ARCHITECTURE.md §8.2 → *A
+   * copy means a distinct failure domain*). Defaults to the pub;
+   * storage-manager passes `inferDomains` (`failure-domain.ts`).
    */
   domainOf?: (pub: string) => string;
 }): RepairPlan {
@@ -245,18 +130,16 @@ export function planRepair(args: {
     if (add.length >= need) break;
     if (held.has(c)) continue;
     const d = domainOf(c);
-    // A new copy must be a new NODE. Skipping a candidate whose domain is
-    // already represented is what makes "another copy" mean another machine.
+    // A new copy must be a new machine.
     if (claimedDomains.has(d)) continue;
     held.add(c);
     claimedDomains.add(d);
     add.push(c);
   }
 
-  // Shedding surplus when demand falls. Released newest-first: the holders
-  // added for a popularity spike are the ones the spike conscripted, and the
-  // long-standing ones have proven they serve. Never below REDUNDANCY_TARGET,
-  // and never within the hysteresis band.
+  // Shed surplus newest-first (the holders a spike conscripted; long-standing
+  // ones have proven they serve). Never below REDUNDANCY_TARGET or inside the
+  // hysteresis band.
   const floor = Math.max(REDUNDANCY_TARGET, target);
   const surplus = liveDomains.size - floor;
   const release = surplus > RELEASE_HYSTERESIS
@@ -267,15 +150,9 @@ export function planRepair(args: {
 }
 
 /**
- * A duration in the largest unit that still says something.
- *
- * Hardcoded hours were wrong here: `MAX_OFFLINE_MS` scales with the active
- * timing profile, so under `STORAGE_TIMING=fast` (6-minute lease) the lapse
- * message read `lease lapsed 0h ago (max 0h)` — the same defect family as
- * `LAST REWARD -59066340h ago`, a fixed unit rendered against a clock that
- * moved. The unit has to follow the profile, or the one line that explains why
- * a node just discarded its entire disk is unreadable in exactly the profile
- * that discarding is tested under.
+ * A duration in the largest unit that still says something — the unit must
+ * follow the timing profile, or the fast profile logs "lapsed 0h ago"
+ * (SCREENING.md §8).
  */
 function fmtSpan(ms: number): string {
   if (ms < 60_000) return `${Math.round(ms / 1_000)}s`;
@@ -285,63 +162,31 @@ function fmtSpan(ms: number): string {
 }
 
 /**
- * May the publisher delete its own copy now?
- *
- * **Authorship is not custody.** Published content is handed to the network;
- * the publisher is not automatically a replica and keeps no copy by default —
- * only for as long as the network has not finished taking custody
- * (ARCHITECTURE.md → §8.2). Until this returns true the publisher's copy
- * is the only one in existence and the content is *staging*.
- *
- * The threshold is `MIN_REPLICAS`, not `REDUNDANCY_TARGET`, because that is
- * exactly what `MIN_REPLICAS` means: the point at which losing the uploader
- * stops destroying the content. Waiting for the full target before releasing
- * would pin every publisher's disk to a fleet that may simply not be that large
- * yet, and re-replication from the minimum up to the target is repair's job —
- * it pulls from the holders, not from the author.
- *
- * `live` must be LIVE holders, never "confirmed ever": releasing against a
- * remembered confirmation deletes the last real copy.
+ * May the publisher delete its staging copy? At `MIN_REPLICAS`, not the full
+ * target — repair grows the rest from the holders (ARCHITECTURE.md §8.2).
+ * `live` must be LIVE holders, never "confirmed ever", or this deletes the last
+ * real copy (SCREENING.md §6).
  */
 export function mayReleasePublisherCopy(live: number): boolean {
   return live >= MIN_REPLICAS;
 }
 
-// ── Rejoin ───────────────────────────────────────────────────────────────────
-
 export interface RejoinPlan {
   /** Foreign CIDs this node may go on serving. */
   keep: string[];
-  /** Foreign CIDs to delete locally. */
+  /** Foreign CIDs to delete locally (released by their owner). */
   discard: string[];
-  /** True when the absence outran the lease: everything foreign goes. */
+  /** True when the absence outran the lease: copies stop counting, but are kept. */
   lapsed: boolean;
   /** Human-readable reason, for the log line that will be the only trace of this. */
   reason: string;
 }
 
 /**
- * What a node that has been away keeps, and what it throws out.
- *
- * Past `MAX_OFFLINE_MS` the lease is gone and, with it, every assignment: the
- * network re-homed those bytes while the node was absent, so its copies stop
- * COUNTING toward redundancy. They do not stop existing — since 2026-09-21 a
- * returning node keeps them as uncounted spare redundancy and goes on serving
- * them (see the reversal note in the body). Space is reclaimed under real
- * pressure by `planEviction`, never on a clock, so the disk still cannot grow
- * without bound.
- *
- * Inside the lease, a restart costs nothing either way. `released` carries the
- * only thing that is dropped — CIDs an owner has since deleted or replaced,
- * which a provider can actually know about. A provider cannot otherwise self-determine that it was
- * unassigned; that judgement belongs to the owner's spot-check, which will
- * simply stop counting it.
- *
- * **Authorship buys no exemption, and this function is deliberately blind to
- * it.** `held` is foreign content — bytes held under a lease. A node's own
- * uploads are its own storage decision and are not in scope here, but they are
- * also not replicas: publishing hands content to the network, and the publisher
- * is not automatically one of its holders.
+ * What a returning node keeps: everything except CIDs their owner released.
+ * Past `MAX_OFFLINE_MS` its copies stop COUNTING but are kept and served as
+ * uncounted spares; space is reclaimed only under pressure (`planEviction`).
+ * Reversed 2026-09-21 from discard-on-lapse — ARCHITECTURE.md §8.2.
  */
 export function planRejoin(args: {
   /** Time since last observed service (`ProviderLedger.leaseClock`), or since registration if none. */
@@ -354,24 +199,8 @@ export function planRejoin(args: {
   const { offlineMs, held, released } = args;
   const lapsed = offlineMs >= MAX_OFFLINE_MS;
 
-  // KEEP THE BYTES. Reversed 2026-09-21 (Lucian's call).
-  //
-  // This used to discard every foreign byte once the lease had lapsed, on the
-  // reasoning that the network had re-homed the content so holding an uncounted
-  // copy was waste. That is tidiness winning over durability, and it is the
-  // wrong trade: over-replication is cheap and safe, under-replication is the
-  // risk, and the discarded bytes were redundancy the network had already spent
-  // bandwidth creating. Deleting them converts a returning node from "extra
-  // resilience, free" into "a node that must be re-fed".
-  //
-  // The decentralisation leg optimises for FLEXIBILITY and the speed at which
-  // the network restores redundancy — cleanup is secondary
-  // (PRINCIPLES.md → 3, CUSTODY-PROOFS.md → Reframe). So a lapsed lease stops
-  // the copy COUNTING toward `REDUNDANCY_TARGET`; it does not stop it existing
-  // or serving. Space is reclaimed under real pressure instead — `planEviction`.
-  //
-  // What a lapse still means, unchanged: `liveHolders` must not count this node,
-  // or the durability figure becomes a guess again.
+  // Keep the bytes: over-replication is cheap, under-replication is the risk.
+  // A lapse still means `liveHolders` must not count this node.
   const keep: string[] = [];
   const discard: string[] = [];
   for (const cid of held) (released?.has(cid) ? discard : keep).push(cid);
@@ -391,21 +220,9 @@ export function planRejoin(args: {
 }
 
 /**
- * What to delete when the disk is actually full.
- *
- * This is where cleanup belongs: driven by SPACE PRESSURE, not by a clock. A
- * node discards only as much as it must to get back under its declared
- * capacity, and it discards the least useful bytes first.
- *
- * Order of sacrifice, least valuable first:
- *  1. CIDs their owner released — nobody wants these at all.
- *  2. Copies whose lease has lapsed (uncounted spares) — losing one costs the
- *     network nothing it is counting on.
- *  3. Leased copies, oldest-touched first — only if the first two were not
- *     enough, because dropping one of these really does reduce redundancy.
- *
- * Returns the CIDs to delete, in order, stopping as soon as enough space is
- * freed. Deleting more than necessary is the behaviour this replaces.
+ * What to delete when the disk is over declared capacity — driven by space
+ * pressure, never a clock, and only as much as needed. Order: owner-released,
+ * then uncounted spares, then leased; oldest-touched first within each.
  */
 export function planEviction(args: {
   /** Bytes currently used. */
@@ -440,27 +257,11 @@ export function planEviction(args: {
   };
 }
 
-// ── Cadence ──────────────────────────────────────────────────────────────────
-
 /**
- * A polling interval that does not turn a growing population into growing load
- * on whoever answers.
- *
- * `P` clients on a fixed interval `T` hit the answering tier at `P/T`. Holding
- * that rate constant would need `T ∝ P`, which makes a large network's data
- * uselessly stale; leaving `T` fixed makes the answering tier's cost `O(N)` —
- * the scale invariant violated from the fan-in side, which is the direction that
- * is easy to miss because no single node is holding anything extra. The
- * compromise is sub-linear: `T = base × √(P / ref)`, clamped, so aggregate load
- * grows as `√P` and freshness degrades as `√P` instead of either growing as `P`.
- *
- * **The jitter is not decoration.** A million clients that computed the same
- * interval from the same population estimate fire together, and the tier sees
- * the entire population inside one round-trip no matter how large the average
- * interval was. Same reasoning as any fleet-wide timer, applied to queries.
- *
- * Below `refPopulation` this returns `base` — a two-relay dev network should not
- * pay for a scale it does not have.
+ * Poll interval `T = base × √(P / ref)`, clamped, ±jitter: aggregate load on the
+ * answering tier grows as √P rather than P (ARCHITECTURE.md §11). The jitter is
+ * load-bearing — clients computing the same interval would otherwise fire
+ * together. Below `refPopulation` it is `base` (± jitter).
  */
 export function pollIntervalMs(
   baseMs: number,
@@ -487,33 +288,16 @@ export function pollIntervalMs(
   return Math.max(1, Math.round(scaled + jitter));
 }
 
-// ── Use-driven evidence ──────────────────────────────────────────────────────
-
 /**
- * The evidence repair runs on: how much a CID is read, and which holders failed
- * to serve it.
- *
- * In-memory and lossy on purpose. Both signals are local observations of local
- * usage — the only measurements a relay cannot bias and the only ones that stay
- * bounded by what this node actually does (ARCHITECTURE.md → Fan-IN: network-wide
- * uptime history is deliberately abandoned). Losing them on restart costs a
- * little re-learning and nothing else; persisting them would invite treating a
- * stale local opinion as a network fact.
+ * The evidence repair runs on: per-CID read demand and per-holder failure
+ * streaks. In-memory and lossy on purpose — local observations of local use,
+ * which no relay can bias and which stay bounded by what this node does.
  */
 export class CustodySignals {
   /**
-   * Reads per CID as a SLIDING WINDOW, not a lifetime total.
-   *
-   * A ring of `DEMAND_BUCKETS` counters plus the bucket index they start at.
-   * Advancing zeroes whatever the clock has passed, so the sum is always "reads
-   * in the last `demandWindowMs()`" and it falls on its own when reading stops.
-   * No timer is involved: buckets are advanced lazily whenever the CID is
-   * touched, which costs O(1) and cannot leak a callback.
-   *
-   * An exponential decay would have been fewer lines, but its value is not a
-   * quantity anyone can state — a decayed count under constant load settles at
-   * `rate / ln 2`, which is a number you have to apologise for in the UI. This
-   * sums to a real measured rate, which matters because it is rendered.
+   * Reads per CID as a sliding window: a ring of `DEMAND_BUCKETS` counters,
+   * advanced lazily on touch (no timer). Not an exponential decay, because the
+   * sum must be a real rate — it is rendered.
    */
   private readonly demand = new Map<string, { buckets: number[]; startBucket: number }>();
   private readonly failures = new Map<string, number>();
@@ -523,10 +307,7 @@ export class CustodySignals {
     return Math.floor(now / (demandWindowMs() / DEMAND_BUCKETS));
   }
 
-  /**
-   * Roll the ring forward to `now`, zeroing every bucket the clock passed.
-   * Returns the entry, or undefined if the CID was never read.
-   */
+  /** Roll the ring forward to `now`, zeroing passed buckets; undefined if never read. */
   private advance(cid: string, now: number): { buckets: number[]; startBucket: number } | undefined {
     const e = this.demand.get(cid);
     if (!e) return undefined;
@@ -546,10 +327,7 @@ export class CustodySignals {
     return `${cid} ${pub}`;
   }
 
-  /**
-   * Mean service time per CID, as an EWMA — the second half of the concurrency
-   * estimate. Kept beside the rate because the two are only meaningful together.
-   */
+  /** Mean service time per CID (EWMA) — the other input to `concurrentReads`. */
   private readonly latencyMs = new Map<string, number>();
 
   /** A successful read of this CID — demand, which feeds `replicaTarget`. */
@@ -563,25 +341,15 @@ export class CustodySignals {
     e.buckets[idx % DEMAND_BUCKETS]! += 1;
     if (serviceMs !== undefined && serviceMs > 0) {
       const prev = this.latencyMs.get(cid);
-      // EWMA at 0.3: recent enough to track a change in conditions, smooth
-      // enough that one slow fetch does not rewrite the estimate.
+      // EWMA 0.3: tracks a change in conditions; one slow fetch does not rewrite it.
       this.latencyMs.set(cid, prev === undefined ? serviceMs : prev * 0.7 + serviceMs * 0.3);
     }
   }
 
   /**
-   * Concurrent readers of this CID, DERIVED (PRINCIPLES.md → 5) from two
-   * measured quantities by Little's Law: `L = λ × W`, average concurrency is
-   * arrival rate times average service time.
-   *
-   * Derived rather than counted deliberately. Counting in-flight reads would
-   * need begin/end bookkeeping threaded through every read path, and a gauge
-   * that leaks a decrement — a throw between begin and end — reports phantom
-   * load forever and quietly conscripts replicas. Both inputs here already
-   * exist and both decay on their own, so the estimate cannot get stuck.
-   *
-   * Returns 0 when either input is missing, which callers must read as "no
-   * evidence" and not as "no demand".
+   * Concurrent readers, DERIVED by Little's Law (`L = λ × W`) rather than
+   * counted: an in-flight gauge that leaks a decrement reports phantom load
+   * forever and conscripts replicas. 0 means "no evidence", not "no demand".
    */
   concurrentReads(cid: string, now: number = Date.now()): number {
     const perWindow = this.reads(cid, now);
@@ -606,12 +374,9 @@ export class CustodySignals {
   }
 
   /**
-   * Drop CIDs whose demand has fallen to zero. Returns how many went.
-   *
-   * The map is keyed by a CID any peer can cause us to read, so *something* has
-   * to remove an entry or this is unbounded state keyed by an outsider's choice
-   * (SCREENING.md → 1). Cheap and idempotent — call it from whatever loop is
-   * already running.
+   * Drop CIDs whose demand fell to zero; returns how many. The map is keyed by
+   * CIDs any peer can make us read, so something must remove entries
+   * (SCREENING.md §1).
    */
   sweepDemand(now: number = Date.now()): number {
     let removed = 0;
@@ -625,11 +390,7 @@ export class CustodySignals {
     return removed;
   }
 
-  /**
-   * A holder served the bytes. Clears its failure streak — the counter is
-   * *consecutive* failures, so one success means the previous failure was
-   * transport, not loss.
-   */
+  /** A holder served the bytes: clears its CONSECUTIVE-failure streak. */
   recordSuccess(cid: string, pub: string): void {
     this.failures.delete(this.key(cid, pub));
   }

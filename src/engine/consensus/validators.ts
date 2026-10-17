@@ -2,15 +2,10 @@ import type { Hex } from '../core/hash.js';
 import { votingWeight, STAKE_CAP } from './weight.js';
 
 /**
- * The validator set: per-account bonded stake + activity-age, with bonding rules
- * and slashing. This is the on-chain state that consensus weight, committee
- * sortition, slashing, and the rate limiter all read from.
- *
- * Bonding rules (see docs/ARCHITECTURE.md, §5.3):
- *   - bonding is opt-in and LOCKED while bonded (a human secures the network OR
- *     spends their mint, not both);
- *   - bonded stake is CAPPED per account (= the free mint);
- *   - a slashed validator's bond is burned and it is barred from re-counting.
+ * Validator set: bonded stake + activity-age per account (ARCHITECTURE.md §5.3).
+ * Bonding is opt-in and locked while bonded (secure the network OR spend the
+ * mint, not both); stake is capped per account; slashing burns the whole bond
+ * and bars the validator permanently.
  */
 
 export interface ValidatorState {
@@ -23,11 +18,9 @@ export class ValidatorRegistry {
   private readonly state = new Map<Hex, ValidatorState>();
 
   /**
-   * @param cap     max bonded stake per account (default = free mint).
-   * @param minBond minimum bond to be an eligible (committee-selectable) validator.
-   *   NOTE: the roadmap's capital-gate refinement requires this minimum to be
-   *   EARNED stake rather than the raw free mint; that policy is enforced by the
-   *   caller deciding what it bonds. Here it is simply a threshold.
+   * @param cap     max bonded stake per account (default `STAKE_CAP`).
+   * @param minBond minimum bond to be committee-eligible. Whether it must be EARNED
+   *   rather than minted is the caller's policy; here it is only a threshold.
    */
   constructor(
     private readonly cap: bigint = STAKE_CAP,
@@ -59,13 +52,13 @@ export class ValidatorRegistry {
     return { ok: true };
   }
 
-  /** Credit one or more epochs of sustained participation (activity-based age). */
+  /** Activity-based age. */
   creditActivity(id: Hex, epochs = 1): void {
     if (epochs <= 0) return;
     this.ensure(id).activityEpochs += epochs;
   }
 
-  /** Slash a validator: burn its entire bond and bar it. Returns the amount burned. */
+  /** Burns the entire bond and bars the validator; returns the amount burned. */
   slash(id: Hex): bigint {
     const s = this.ensure(id);
     const burned = s.bonded;
@@ -98,7 +91,6 @@ export class ValidatorRegistry {
     return votingWeight(s.bonded, s.activityEpochs);
   }
 
-  /** All currently-eligible validators. */
   validators(): Hex[] {
     const out: Hex[] = [];
     for (const [id, s] of this.state) {

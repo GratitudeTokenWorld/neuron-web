@@ -1,37 +1,9 @@
 /**
- * Archive backfill: what a relay may ask its peers for, and how often.
- *
- * ## The gap this closes
- *
- * A relay that was down when a block was gossiped never learns it. The
- * peer-relay poll syncs only the reset *generation*, so anything from an outage
- * window — sends, mints, account records, storage departures — is simply
- * missing from that archive forever. It is bounded rather than dangerous
- * (clients verify every answer and take the UNION across relays, and a client's
- * next full publish re-seeds whatever a relay missed), but a relay that answers
- * "I don't have it" for state the network holds is a hole in the directory.
- *
- * ## Why demand-driven, and never a sync-on-rejoin
- *
- * The obvious fix — a relay syncs its whole archive on restart — is `O(archive)`
- * on the ANSWERING side, which is the scale invariant violated at exactly the
- * place this project keeps violating it (ARCHITECTURE.md → Fan-IN). Instead a
- * relay asks only for what it was actually asked for and did not have:
- * `O(actual queries)`. It is the same "verify and repair on USE, not by
- * watching" shape as content repair — a miss is the cheapest possible evidence
- * that this archive is behind, and it was going to happen anyway.
- *
- * ## Why this module is a LIMITER and not just a "go ask"
- *
- * The common miss is not a relay being behind — it is a query for something
- * that does not exist: a typo, a probe, a scan. Asking peers for every one of
- * those turns a stranger's HTTP request into gossip traffic across the
- * federation, i.e. an amplifier pointed at the network by anyone who can spell
- * a URL. So the request is rate-limited per key, capped in flight, capped
- * globally, and backed off for keys that keep coming back empty.
- *
- * Pure and dependency-free on purpose: `relay/server.ts` is covered by neither
- * the typecheck nor any test, so every rule that can live here does.
+ * Archive backfill limiter: a relay asks peers only for what it was asked for and
+ * lacked — demand-driven, `O(actual queries)`, never an `O(archive)` sync-on-rejoin
+ * (ARCHITECTURE.md §6.3). It is a LIMITER because most misses are for things that
+ * do not exist (typos, scans); unlimited, any URL becomes a federation-wide
+ * amplifier. Pure on purpose: `relay/server.ts` is covered by no test.
  */
 
 /** Why a backfill request was or was not made. Never silent. */
@@ -51,28 +23,16 @@ export interface BackfillPolicy {
   /** Consecutive unanswered attempts before a key is abandoned. */
   maxAttempts: number;
   /**
-   * How long a key is remembered after its last ask.
-   *
-   * Without this the map grows by one entry per distinct key ever asked about
-   * and never healed — `settle` deletes the ones that WORKED, and an abandoned
-   * key was kept forever. At 60 asks a minute that is ~86k permanent entries a
-   * day for anyone scanning URLs: `O(queries)` memory with a remote trigger,
-   * which is the invariant this module exists to protect, violated by its own
-   * bookkeeping.
-   *
-   * Forgetting is also the correct BEHAVIOUR. "Nothing has this account" is a
-   * statement about a moment, not forever: an account that did not exist an
-   * hour ago may exist now, and a permanently abandoned key could never learn
-   * that.
+   * How long a key is remembered after its last ask. Without it abandoned keys
+   * accumulate forever (~86k/day for a scanner at 60/min) — remotely-triggered
+   * growth (SCREENING.md §1). Also correct behaviour: an absent account may exist later.
    */
   forgetAfterMs: number;
 }
 
 /**
- * Deliberately conservative. A backfill is an optimisation — the client asked
- * several relays and verifies every answer — so being slow to heal costs a
- * second query, while being eager costs the federation bandwidth on behalf of
- * whoever is scanning us.
+ * Deliberately conservative: clients already ask several relays, so slow healing
+ * costs a query while eager healing spends federation bandwidth for a scanner.
  */
 export const DEFAULT_BACKFILL_POLICY: BackfillPolicy = {
   cooldownMs: 60_000,
@@ -92,13 +52,7 @@ interface KeyState {
   inFlightSince?: number;
 }
 
-/**
- * Decides whether to ask peers for an account's blocks, and remembers enough to
- * stop asking.
- *
- * Keys are caller-chosen strings — `${network}:${accountId}` in the relay — so
- * this module needs to know nothing about either.
- */
+/** Decides whether to ask peers for a key (`${network}:${accountId}` in the relay). */
 export class BackfillLimiter {
   private readonly policy: BackfillPolicy;
   private readonly keys = new Map<string, KeyState>();
@@ -110,11 +64,8 @@ export class BackfillLimiter {
   }
 
   /**
-   * May we ask peers for `key` right now? Records the ask if the answer is yes.
-   *
-   * The order of the checks is the policy: per-key state first (cheap, and the
-   * common case), then the global ceilings. A key that is being abandoned must
-   * lose to the ceiling checks, or an abandoned key would still consume budget.
+   * May we ask peers for `key` now? Records the ask on yes. Per-key checks run
+   * first so an abandoned key never consumes global budget.
    */
   request(key: string, now = Date.now()): BackfillDecision {
     this.expire(now);
@@ -124,8 +75,6 @@ export class BackfillLimiter {
       return { ask: false, reason: 'already in flight' };
     }
     if (st && st.attempts >= this.policy.maxAttempts) {
-      // Nothing has answered this key `maxAttempts` times. Almost certainly it
-      // does not exist anywhere — asking again is only ever noise.
       return { ask: false, reason: 'giving up on this key' };
     }
     if (st && now - st.lastAskedAt < this.backoffFor(st.attempts)) {
@@ -148,19 +97,12 @@ export class BackfillLimiter {
   }
 
   /**
-   * An answer arrived for `key` — free the slot and forget the attempts.
-   *
-   * Called when blocks for that account are ingested, not when the peer
-   * acknowledges: the point of the request is the DATA, and a peer that replies
-   * with nothing has not healed anything.
+   * Data for `key` was INGESTED (not merely acknowledged — an empty reply heals
+   * nothing). Deletes the entry rather than zeroing it, so the map stays bounded.
    */
   settle(key: string): void {
     const st = this.keys.get(key);
     if (!st) return;
-    // Delete rather than zero the counters: a key that has been healed is no
-    // longer interesting, and keeping it would grow this map by one entry per
-    // account the relay was ever asked about — O(queries) memory, which is the
-    // invariant this whole module exists to respect.
     this.keys.delete(key);
   }
 
@@ -170,8 +112,7 @@ export class BackfillLimiter {
       if (st.inFlightSince !== undefined && now - st.inFlightSince >= this.policy.inFlightTtlMs) {
         st.inFlightSince = undefined;   // slot freed; attempts deliberately kept
       }
-      // Forget keys nothing is waiting on. An in-flight request is never
-      // dropped, or its slot would leak instead of its entry.
+      // Never drop an in-flight key, or its slot leaks instead of its entry.
       if (st.inFlightSince === undefined && now - st.lastAskedAt >= this.policy.forgetAfterMs) {
         this.keys.delete(key);
       }
@@ -199,10 +140,7 @@ export class BackfillLimiter {
     return { tracked: this.keys.size, inFlight: this.inFlightCount(), lastMinute: this.recent.length };
   }
 
-  /**
-   * Drop every key. Used on a network wipe: the generation changed, so what we
-   * were failing to find no longer exists in the sense we were asking about.
-   */
+  /** Drop every key — on a network wipe (generation change). */
   clear(): void {
     this.keys.clear();
     this.recent = [];

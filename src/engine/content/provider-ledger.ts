@@ -5,64 +5,21 @@ import { verify } from '../core/keys.js';
 import type { Block } from '../core/block.js';
 
 /**
- * The storage-provider registry — on-chain custody accounting.
- *
- * Three block types drive it, all on the provider's OWN account chain:
- *   - `storage-register`   declare capacity (the upper bound offered to the network)
- *   - `storage-deregister` release the lease and leave
- *   - `storage-settle`     claim payment for bytes served, proven by the
- *                          reader-signed receipts carried inside the block
- *   (The heartbeat and reward block types were removed 2026-09-22: liveness is
- *   observed service, payment is reader-signed receipts settled in bulk.)
- *
- * The custody model this implements (decided 2026-08-10, see CLAUDE.md):
- * **durability is a flow property.** Content survives because the network
- * re-distributes the minimum replica count faster than holders are lost, not
- * because many copies exist. So a replica is never *owned*: it is held under a
- * liveness LEASE that lapses `MAX_OFFLINE_MS` after the provider was last
- * observed serving (`CustodyLiveness` — spot checks and reads), and only
- * providers whose lease is live may be counted toward a redundancy target. A
- * provider that stops answering stops being load-bearing automatically —
- * nothing has to notice it left, and nothing has to be written to the chain.
- *
- * Pure and dependency-light (engine rule): no browser, no libp2p, no legacy app
- * types. `EngineLedger` composes it; `relay/` can too.
+ * Storage-provider registry: `storage-register` / `-deregister` / `-settle`
+ * blocks on the provider's OWN chain. A replica is held under a liveness LEASE
+ * (lapses `MAX_OFFLINE_MS` after the provider was last observed serving), and
+ * only live leases count toward redundancy (ARCHITECTURE.md §8.2). Settlement
+ * is re-derived from reader-signed receipts (§9).
  */
-
-// ── Constants ────────────────────────────────────────────────────────────────
 
 /** Bytes in one gigabyte. */
 export const GB_BYTES = 1_073_741_824;
 
 /**
- * ⚠ DEV-ONLY TIMING PROFILES — see CLAUDE.md → *Remove before production*.
- *
- * At production timing a storage cycle is a DAY: the lease lapses after twelve
- * hours unobserved and a settlement period is thirty days. Nothing in the
- * lease/repair/settlement path can be exercised end-to-end in a sitting, so it
- * was being verified by reading the code — which is how "deregistering resets
- * the lease clock" survived until someone thought to try it.
- *
- * `fast` divides every duration by 120: a 2-minute tick, a 12-minute epoch, a
- * 6-minute lease. Every RATIO is identical, so the rules being tested are the
- * rules that ship — only the clock moves.
- *
- * **Three things that will bite if forgotten.**
- *
- * 1. **Every node must agree.** The epoch feeds `settlementPeriodMs`, and the
- *    settlement period is part of what a `storage-settle` block claims, so a
- *    peer on a different profile disagrees about which periods exist. Relays do
- *    not validate storage blocks (they check hash + signature only), so this is
- *    a client-side agreement — in dev both devices load from one Vite server,
- *    so restart it for BOTH after changing `STORAGE_TIMING`, and confirm the
- *    badge on the Storage tab matches.
- * 2. **Switching profiles requires a wipe.** Period numbering is
- *    `floor(timestamp / period)`, so the periods of an existing chain are
- *    meaningless under the other profile. Dev data is disposable
- *    (CLAUDE.md → *Development mode*); reset before switching.
- * 3. **`fast` must never ship.** A 6-minute lease on a real network would
- *    re-home every replica of every provider that closed a laptop lid.
- *    vite.config.ts only honours `STORAGE_TIMING` under `vite serve`.
+ * ⚠ DEV-ONLY `fast` profile (CLAUDE.md → *Remove before production*): every
+ * duration ÷120, ratios unchanged. Consensus-visible — the epoch sets settlement
+ * periods, so all nodes must agree and switching needs a wipe. It must never
+ * ship (a 6-minute lease); vite.config.ts honours it only under `vite serve`.
  */
 export interface StorageTimingProfile {
   name: string;
@@ -77,38 +34,22 @@ export const STORAGE_TIMING_PROFILES: Record<string, StorageTimingProfile> = {
   fast: { name: 'fast', tickMs: 2 * 60 * 1000, epochMs: 12 * 60 * 1000 },
 };
 
-/**
- * The storage clock's base unit: 4 h at production timing.
- *
- * It was the heartbeat interval, and every other storage duration was derived
- * from it. The heartbeat is gone (2026-09-22) but the derivations were right,
- * so the unit stays under a name that no longer implies a block is written.
- */
+/** Storage clock base unit (4 h at production timing); every storage duration derives from it. */
 export let STORAGE_TICK_MS = STORAGE_TIMING_PROFILES.normal!.tickMs;
 
 /** Storage epoch: a day at production timing. Settlement periods are multiples of it. */
 export let STORAGE_EPOCH_MS = STORAGE_TIMING_PROFILES.normal!.epochMs;
 
 /**
- * How long a provider may go unobserved before its lease lapses and it stops
- * counting toward redundancy. Three ticks (12h) — slack for a reboot, a laptop
- * lid or a flaky hour, while a genuinely departed node stops counting within
- * half a day. This is the number the repair loop races: repair must re-place a
- * replica faster than leases lapse, or durability decays.
+ * Unobserved time before a lease lapses: three ticks (12 h) — slack for a
+ * reboot or a closed lid. The number repair must beat (ARCHITECTURE.md §8.2).
  */
 export let MAX_OFFLINE_MS = 3 * STORAGE_TICK_MS;
 
 /**
- * Switch the timing profile. Every derived value is recomputed here — a value
- * captured at module load would keep the old profile's number and disagree with
- * the rest, which is the "two things measuring different things" failure this
- * codebase keeps paying for.
- *
- * Importers see the change: these are `export let`, so ESM live bindings carry
- * it. They are still read-only to every other module — only this one can assign.
- *
- * Call before any block is applied. Switching mid-chain re-numbers settlement
- * periods under existing blocks.
+ * Switch the timing profile, recomputing every derived value (ESM live bindings
+ * carry it to importers). Call before any block is applied: switching mid-chain
+ * re-numbers settlement periods.
  */
 export function applyStorageTiming(profile: StorageTimingProfile | string): StorageTimingProfile {
   const p = typeof profile === 'string' ? STORAGE_TIMING_PROFILES[profile] : profile;
@@ -127,28 +68,18 @@ export function storageTiming(): StorageTimingProfile {
   return activeProfile;
 }
 
-// Selected at module load from the build-time define, so nothing can read a
-// constant before the profile is applied. `__STORAGE_TIMING__` is baked by
-// vite.config.ts from the STORAGE_TIMING env var (dev server only); in Node
-// (tests, relay, scripts) the global is absent and production timing is the
-// default.
+// Applied at module load from the vite define (dev server only); absent in
+// Node, so tests, relay and scripts run production timing.
 declare const __STORAGE_TIMING__: string | undefined;
 try {
   const configured = typeof __STORAGE_TIMING__ === 'string' ? __STORAGE_TIMING__ : 'normal';
   if (configured !== 'normal') applyStorageTiming(configured);
 } catch { /* unknown profile name — stay on production timing */ }
 
-// ── State ────────────────────────────────────────────────────────────────────
-
 /**
- * A provider's live profile. Chain-derived fields are authoritative; the
- * `avgLatencyMs` / `spotCheckPassRate` pair is off-chain telemetry that the
- * network layer writes in (informational — it moves `score`, never a settlement,
- * which only reader-signed receipts may price).
- *
- * Field names match the legacy `StorageProvider` shape on purpose: `StorageManager`
- * reads and mutates these objects directly, and parity means it keeps working
- * against the engine without a rewrite.
+ * A provider's live profile. Chain-derived fields are authoritative;
+ * `avgLatencyMs` / `spotCheckPassRate` are off-chain telemetry written in by
+ * `StorageManager` — they move `score`, never a settlement.
  */
 export interface StorageProviderState {
   pub: string;
@@ -158,16 +89,12 @@ export interface StorageProviderState {
   /** Declared capacity (GB) from the latest register block: an upper bound, not a claim of usage. */
   capacityGB: number;
   /**
-   * Declared device class and concurrent-read offer from the register block.
-   *
-   * Both are self-reported, so they are a STARTING POINT for calibration and
-   * never an answer: `effectiveCapacity` prefers what probers measured, and in
-   * mandatory mode ignores these entirely until a measurement exists
-   * (content/calibration.ts).
+   * Self-reported class and concurrent-read offer — never an answer:
+   * `effectiveCapacity` ignores them in mandatory mode (calibration.ts).
    */
   deviceClass?: string;
   declaredConcurrency?: number;
-  /** Bytes actually held, as of the latest signed stats message that reported them. */
+  /** Bytes actually held, as last self-reported (beacon / stats). */
   lastActualStoredBytes: number;
   /** Current smoke/WebRTC address, from the latest presence beacon. */
   smokeAddr?: string;
@@ -179,83 +106,45 @@ export interface StorageProviderState {
   /** Highest settlement period applied for this provider (-1 = never settled). */
   lastSettledPeriod?: number;
   /**
-   * True when this record came from discovery rather than from a chain we hold
-   * (see provider-discovery.ts). Its `score` is NOT a
-   * measurement — we have no history for it — so they must be shown as
-   * unknown, not as fact.
+   * From discovery, not a chain we hold (provider-discovery.ts): its `score` is
+   * not a measurement and must render as unknown (SCREENING.md §5).
    */
   discovered?: boolean;
 }
 
 export class ProviderLedger {
-  /**
-   * pub → live profile. Exposed directly (not a copy) because the network layer
-   * mutates off-chain telemetry on these objects in place.
-   */
+  /** pub → live profile; not a copy, because the network layer mutates telemetry in place. */
   readonly providers = new Map<string, StorageProviderState>();
 
   /**
-   * Providers learned by ASKING an archive rather than by holding their chain
-   * (see provider-discovery.ts). Kept separate from `providers` on purpose:
-   * these records are verified signatures, not verified chain state, so they may
-   * feed *selection* but must never be mistaken for the authoritative view that
-   * settlement validation reads. Where both know a provider, authoritative wins.
+   * Providers learned by asking an archive: verified signatures, not verified
+   * chain state, so they feed selection but never settlement validation.
+   * Authoritative `providers` wins on conflict.
    */
   private discovered = new Map<string, StorageProviderState>();
 
   /**
-   * Per-account facts that **deregistering must not erase**.
-   *
-   * `firstRegisteredAt` seeds the joining grace in `CustodyLiveness`. It lived on
-   * the live profile, which `storage-deregister` deletes, so a
-   * deregister/re-register cycle would refresh the grace and an account could
-   * look live forever without ever being observed serving. (The same reset once
-   * let a heartbeat-era provider bank a day's uptime in a minute — found by
-   * Lucian, 2026-08-15.)
-   *
-   * The rule: leaving the storage ledger releases the LEASE. It does not launder
-   * the account's history. Bounded by the chains this node holds.
+   * Facts deregistering must NOT erase: `firstRegisteredAt` seeds the joining
+   * grace, so a deregister/re-register cycle cannot refresh it and stay live
+   * unobserved forever. Bounded by the chains this node holds.
    */
   private readonly durable = new Map<string, { firstRegisteredAt: number }>();
 
   /**
-   * Cumulative bytes already settled, per (provider, reader).
-   *
-   * Derived only from settle blocks that have been APPLIED, so every node that
-   * holds the same chain holds the same baselines — which is what lets
-   * validation be deterministic without anyone sharing receipt history.
+   * Cumulative bytes settled per (provider, reader), derived only from APPLIED
+   * settle blocks — so validation is deterministic across nodes on one chain.
    */
   private readonly settledBytes = new Map<string, Map<string, number>>();
 
   /** Highest settled period per provider, so a period can never be replayed. */
   private readonly lastSettledPeriod = new Map<string, number>();
 
-  // ── Lease ──────────────────────────────────────────────────────────────────
-
-  /**
-   * Observed custody, feeding the lease.
-   *
-   * Populated from spot checks, reads and sampled challenges — evidence the
-   * network generates anyway. This is what replaced the heartbeat as the
-   * liveness signal: the heartbeat asked the holder, this watches what it did.
-   */
+  /** Observed custody (spot checks, reads, sampled challenges) — the lease's only input. */
   readonly liveness = new CustodyLiveness();
 
   /**
-   * Is this provider still holding?
-   *
-   * **Answered by observation since 2026-09-22.** The heartbeat lease worked,
-   * and cost a block per interval per provider forever — growth driven by the
-   * clock rather than by anything a user did. Sampled reads answer the same
-   * question from evidence that already exists.
-   *
-   * A registered provider nobody has probed yet is live for one window, so
-   * joining is possible (Principle 1), and no longer after that, so being
-   * unobserved is not a permanent free pass.
-   *
-   * This is the only question that may gate counting a replica toward a
-   * redundancy target — "declared capacity" and "once held it" both survive a
-   * node that has been gone for a week, and neither keeps content alive.
+   * Is this provider still holding? The only gate for counting a replica. An
+   * unobserved new registration is live for one window (Principle 1), then not.
    */
   isLive(pub: string, now: number): boolean {
     const p = this.get(pub);
@@ -264,21 +153,14 @@ export class ProviderLedger {
     return this.liveness.isLive(pub, now, MAX_OFFLINE_MS);
   }
 
-  /**
-   * A provider's record — the chain-backed one if we hold it, else whatever
-   * discovery taught us. Every liveness/capacity question goes through here so
-   * the two views cannot answer differently.
-   */
+  /** Chain-backed record if held, else discovered — the one lookup, so the views cannot disagree. */
   get(pub: string): StorageProviderState | undefined {
     return this.providers.get(pub) ?? this.discovered.get(pub);
   }
 
   /**
-   * When this provider was last observed serving, or when it registered if it
-   * never has been — the clock `isLive` runs the lease from. 0 if it holds no
-   * lease at all. Read this rather than re-deriving it: a second definition is
-   * how `leaseExpiresAt` went on reading the deleted heartbeat and disagreed
-   * with `isLive`.
+   * THE lease clock: last observed serving, else registration time; 0 if no
+   * lease. Never re-derive it — a second definition once disagreed with `isLive`.
    */
   leaseClock(pub: string): number {
     const p = this.get(pub);
@@ -299,11 +181,8 @@ export class ProviderLedger {
   }
 
   /**
-   * Every known registered provider, best score first — chains we hold plus
-   * anything discovery taught us, with the authoritative record winning on
-   * conflict. This is the selection pool; it is deliberately the widest view,
-   * because a provider you have never heard of is one you can never hand
-   * content to.
+   * The selection pool: every registered provider, held or discovered
+   * (authoritative wins), best score first.
    */
   allProviders(): StorageProviderState[] {
     const merged = new Map<string, StorageProviderState>();
@@ -314,12 +193,7 @@ export class ProviderLedger {
       .sort((a, b) => b.score - a.score);
   }
 
-  /**
-   * Replace what discovery knows. A whole-set replace rather than a merge, so a
-   * provider that has deregistered actually disappears instead of lingering on a
-   * stale record forever — the same "expand-only is wrong here" reasoning the
-   * lease itself rests on.
-   */
+  /** Replace (not merge) what discovery knows, so a deregistered provider disappears. */
   setDiscovered(records: readonly StorageProviderState[]): void {
     this.discovered = new Map(records.map(r => [r.pub, r]));
   }
@@ -336,20 +210,12 @@ export class ProviderLedger {
     return Math.max(0, p.capacityGB * GB_BYTES - p.lastActualStoredBytes);
   }
 
-  // ── Validation (shared by block creation and block application) ─────────────
-
   /** Baselines for one provider — empty until its first settlement. */
   settledFor(pub: string): ReadonlyMap<string, number> {
     return this.settledBytes.get(pub) ?? new Map();
   }
 
-  /**
-   * What a settle block is worth, re-derived from the receipts it carries.
-   *
-   * Pure in everything that matters: the only state it reads is the settled
-   * baselines, which come from applied blocks. Two nodes holding the same chain
-   * cannot disagree.
-   */
+  /** What a settle block is worth, re-derived from its receipts and the applied baselines only. */
   settlementCredit(block: Block): { payableBytes: number; distinctReaders: number; reason: string } {
     const receipts = block.storage?.receipts ?? [];
     return creditFromSignedReceipts({
@@ -361,13 +227,9 @@ export class ProviderLedger {
   }
 
   /**
-   * Validate a storage block against provider state. Returns an error string, or
-   * null if the block may be applied.
-   *
-   * Rejecting a block mid-chain truncates it — every later block then fails as
-   * non-sequential, the failure mode that made NFTs vanish on reload (see
-   * `nftCustody` in engine-ledger). So a rejection here must only ever be
-   * reachable by a chain that is lying, never by honest jitter.
+   * Validate a storage block; returns an error, or null to apply. A rejection
+   * truncates the chain behind it, so it must only be reachable by a lying
+   * chain, never by honest jitter.
    */
   validate(block: Block, now: number): string | null {
     switch (block.type) {
@@ -389,32 +251,25 @@ export class ProviderLedger {
         if (typeof st.periodIndex !== 'number') return 'storage-settle: missing periodIndex';
         const last = this.lastSettledPeriod.get(block.accountId) ?? -1;
         if (st.periodIndex <= last) {
-          // Replaying a period would pay twice for the same bytes: the
-          // baselines have already moved past them.
+          // A replayed period would pay twice for the same bytes.
           return `storage-settle: period ${st.periodIndex} is not after ${last}`;
         }
         const receipts = st.receipts ?? [];
         if (receipts.length > MAX_RECEIPTS_PER_SETTLEMENT) {
-          // Bounded so one block cannot be arbitrarily large. Readers that do
-          // not fit simply settle next period — their baselines have not moved.
+          // Bounds block size; readers that do not fit settle next period.
           return `storage-settle: ${receipts.length} receipts exceeds ${MAX_RECEIPTS_PER_SETTLEMENT}`;
         }
         const derived = this.settlementCredit(block);
         if (derived.payableBytes <= 0) return `storage-settle: ${derived.reason}`;
 
-        // Bytes are not currency. Until 2026-09-22 this compared a milli-UNIT
-        // `amount` against a BYTE count, which minted ~1,073,741 UNIT per GB
-        // served against a decided rate of 1 — a six-order-of-magnitude error
-        // that no test caught because both sides used the same wrong unit.
-        // The conversion is `settlementOutcome`, and mint and burn are derived
-        // together so they cannot drift apart.
+        // Bytes are not currency: `settlementOutcome` converts to milli-UNIT and
+        // derives mint and burn together (DECISIONS.md D7 — the 10⁶ unit error).
         const outcome = settlementOutcome({
           claim: {
             creditedBytes: derived.payableBytes,
             distinctReaders: derived.distinctReaders,
-            // ⚠ Taken as given — see `StoragePayload.storedBytes` in core/block.ts. The
-            // burn is only as honest as the provider until validation can
-            // obtain the publish record this figure is supposed to match.
+            // ⚠ Taken as given (`StoragePayload.storedBytes`): the burn is only
+            // as honest as the provider until validated against publish records.
             storedBytes: Math.max(0, Number(st.storedBytes ?? 0)),
             periodIndex: st.periodIndex,
           },
@@ -423,10 +278,8 @@ export class ProviderLedger {
         const claimed = Number(block.amount ?? 0n);
         if (!(claimed > 0)) return 'storage-settle: amount must be positive';
         if (claimed > payable) {
-          // THE check. The provider signs this block and is paid by it, and
-          // still cannot choose the number: every node recomputes it from the
-          // reader-signed receipts carried inside, converts at the fixed rate,
-          // and subtracts what its own stored bytes burn.
+          // THE check: the payee signs the block but cannot choose the number —
+          // every node recomputes it from the reader-signed receipts.
           return `storage-settle: amount ${claimed} exceeds ${payable} milli-UNIT supported by receipts`;
         }
         return null;
@@ -436,8 +289,6 @@ export class ProviderLedger {
         return null;
     }
   }
-
-  // ── Application ──────────────────────────────────────────────────────────────
 
   /** Fold a validated storage block into provider state. */
   apply(block: Block, now: number): void {
@@ -455,8 +306,7 @@ export class ProviderLedger {
     const deviceClass = block.storage?.deviceClass;
     const declaredConcurrency = block.storage?.declaredConcurrency;
     const existing = this.providers.get(pub);
-    // Seed from the durable record, so a deregister/re-register cycle inherits
-    // the account's real registration age instead of a fresh joining grace.
+    // Seed from `durable`, so re-registering cannot refresh the joining grace.
     let d = this.durable.get(pub);
     if (!d) this.durable.set(pub, (d = { firstRegisteredAt: block.timestamp }));
     const p: StorageProviderState = {
@@ -482,11 +332,8 @@ export class ProviderLedger {
   }
 
   /**
-   * Move the baselines so the same bytes can never be settled twice.
-   *
-   * Only receipts that actually verified are advanced, and only up to the
-   * cumulative total they attested — so a receipt rejected during validation
-   * leaves its reader's baseline untouched and it can settle later.
+   * Advance baselines so bytes never settle twice — only for receipts that
+   * verify, so a rejected receipt's reader can still settle later.
    */
   private applySettle(block: Block): void {
     const st = block.storage;
@@ -510,11 +357,6 @@ export class ProviderLedger {
    * cannot zero a provider out entirely.
    */
   updateScore(p: StorageProviderState, now: number = Date.now()): void {
-    // Uptime is no longer a factor: it was counted from heartbeat blocks, and
-    // those are gone. What remains is observation — how fast a provider
-    // answered, and whether it passed its spot checks — which is what a score
-    // should have been built on anyway. A provider that is not live does not
-    // reach scoring at all, because `isLive` gates custody first.
     const latencyFactor = p.avgLatencyMs > 0
       ? Math.max(0.1, Math.min(1, 1_000 / p.avgLatencyMs))
       : 1;
@@ -527,9 +369,8 @@ export class ProviderLedger {
     this.providers.clear();
     this.discovered.clear();
     this.durable.clear();
-    // Settlement baselines and observed liveness are ledger state too. Left
-    // behind, a reset would validate the next chain's settle blocks against
-    // the previous chain's baselines and remember providers that no longer exist.
+    // Baselines and liveness are ledger state: left behind, the next chain's
+    // settle blocks would validate against the previous chain's baselines.
     this.settledBytes.clear();
     this.lastSettledPeriod.clear();
     this.liveness.clear();

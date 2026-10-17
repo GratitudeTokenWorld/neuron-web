@@ -1,26 +1,15 @@
 import { hashHex, utf8ToBytes, type Hex } from './hash.js';
 
 /**
- * Global identity dedup — the basis of "one human, one account".
+ * Identity dedup — "one human, one account". A NULLIFIER is a deterministic
+ * per-human tag (same human → same nullifier, so a second account is refused);
+ * a COMMITMENT binds it to one account key so an attestation cannot be replayed
+ * for another key. ARCHITECTURE.md §10.1.
  *
- * Each verified human yields:
- *   - a NULLIFIER: a deterministic, unlinkable tag derived from the human's
- *     unique attestation (e.g. a hash of the biometric/credential). The same
- *     human always produces the same nullifier, so the registry can reject a
- *     second account for an already-seen human — globally, not per-relay.
- *   - a COMMITMENT: binds that human to the specific account public key they are
- *     opening, so an attestation for human X cannot be replayed to open an
- *     account for a different key.
- *
- * This is the schema + an in-memory reference registry. Production replaces the
- * registry with an on-chain, shardable commitment/nullifier set (optionally a
- * zero-knowledge set so the raw biometric never leaves the device); the
- * interface below is what consensus and the open-block validator depend on.
- *
- * SECURITY: in the capped age-weighted-personhood model, consensus security
- * reduces to the integrity of this layer — keep the nullifier derivation and the
- * dedup set adversarially audited (see roadmap "Defense-in-depth", Layer 2:
- * multi-provider attestations).
+ * The registry here is an in-memory reference with no production caller —
+ * consensus does not consult it yet (ARCHITECTURE.md §13, S8 / R4).
+ * SECURITY: consensus weight is personhood, so this layer is consensus-critical
+ * (§5.5 defense-in-depth).
  */
 
 /** Deterministic per-human tag. Same human → same nullifier (enables dedup). */
@@ -28,10 +17,7 @@ export type Nullifier = Hex;
 /** Per-account commitment binding a human's nullifier to an account key. */
 export type IdentityCommitment = Hex;
 
-/**
- * Derive the commitment that an open block carries. Binds the human's nullifier
- * to the account public key, so attestations are non-transferable across keys.
- */
+/** The commitment an open block carries: binds a nullifier to one account key. */
 export function deriveCommitment(nullifier: Nullifier, accountPub: Hex): IdentityCommitment {
   return hashHex(utf8ToBytes(`identity ${nullifier} ${accountPub}`));
 }
@@ -47,15 +33,10 @@ export interface IdentityRegistry {
   has(nullifier: Nullifier): boolean;
   /** Look up the commitment a nullifier was registered with, if any. */
   commitmentOf(nullifier: Nullifier): IdentityCommitment | undefined;
-  /**
-   * Register a (nullifier, commitment) pair. Fails if the nullifier was already
-   * used (the dedup guarantee) or if the commitment does not bind the nullifier
-   * to `accountPub`.
-   */
+  /** Fails if the nullifier was already used or the commitment does not bind it to `accountPub`. */
   register(nullifier: Nullifier, commitment: IdentityCommitment, accountPub: Hex): RegisterResult;
 }
 
-/** In-memory reference implementation. */
 export class InMemoryIdentityRegistry implements IdentityRegistry {
   private readonly used = new Map<Nullifier, IdentityCommitment>();
 

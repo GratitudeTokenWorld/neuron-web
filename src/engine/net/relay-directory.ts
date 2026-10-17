@@ -1,18 +1,11 @@
 import { hashHex, utf8ToBytes, type Hex } from '../core/hash.js';
 
 /**
- * Relay federation via Rendezvous (HRW) hashing.
- *
- * Replaces the old env-var relay list and the hard 1024-reservation ceiling. Each
- * peer deterministically maps to its `replication` highest-scoring relays out of
- * the federated set, where score = H(relayId ‖ peerId). Properties:
- *   - DETERMINISTIC + DISCOVERABLE: any node computes a peer's relays from the
- *     (gossiped/DHT-published) relay set — no central coordinator.
- *   - BALANCED: each relay serves ≈ peers · replication / relays.
- *   - MINIMAL RESHUFFLE: adding/removing one relay reassigns only ≈ 1/relays of
- *     peers (consistent-hashing property), so the federation can grow smoothly.
- *   - SCALES BY ADDING RELAYS, not by raising any single relay's cap: to serve P
- *     peers you provision ⌈P · replication / perRelayCap⌉ relays.
+ * Relay federation by rendezvous (HRW) hashing: a peer maps to its `replication`
+ * highest-scoring relays, score = H(relayId ‖ peerId). Deterministic with no
+ * coordinator, balanced, and adding/removing a relay reshuffles only ≈1/relays
+ * of peers — capacity scales by adding relays. ARCHITECTURE.md §6.2; used only
+ * by sims so far (no runtime caller).
  */
 export class RelayDirectory {
   private readonly relays = new Set<Hex>();

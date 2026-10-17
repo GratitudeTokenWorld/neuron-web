@@ -4,22 +4,10 @@ import { hmac } from '@noble/hashes/hmac';
 import { bytesToHex, hexToBytes, concatBytes, type Hex } from '../core/hash.js';
 
 /**
- * ECVRF-P256-SHA256-TAI — a Verifiable Random Function over NIST P-256
- * (RFC 9381, ciphersuite suite_string = 0x01, try-and-increment hash-to-curve).
- *
- * A VRF lets a key holder produce, for any input `alpha`, a pseudorandom output
- * `beta` plus a proof `pi` that ANYONE can check against the public key — without
- * the secret. Two properties make it the no-SPOF basis for committee sortition:
- *
- *   - **Uniqueness**: for a given (pubKey, alpha) there is exactly one valid beta,
- *     so a validator cannot grind its own committee membership.
- *   - **Pseudorandomness**: beta is unpredictable to anyone without the secret
- *     until pi is revealed, so no one can predict a future committee either.
- *
- * Each account's existing P-256 identity key (see {@link ../core/keys}) doubles as
- * its VRF key — no separate keypair. Built only on the already-trusted
- * `@noble/curves` P-256 primitives + SHA-256; validated against the RFC 9381
- * Appendix B.1 P-256-SHA256-TAI test vectors in `vrf.test.ts`.
+ * ECVRF-P256-SHA256-TAI (RFC 9381, suite 0x01). Uniqueness stops a validator
+ * grinding its committee membership; pseudorandomness stops anyone predicting a
+ * future committee. The account's P-256 identity key doubles as its VRF key.
+ * Pinned to the RFC 9381 Appendix B.1 vectors in `vrf.test.ts`.
  */
 
 const Point = p256.Point;
@@ -32,8 +20,6 @@ const QLEN = 32; // scalar length in octets (qlen / 8)
 const SUITE = 0x01;
 const ONE = 0x01;
 const ZERO = 0x00;
-
-// ---- small byte/scalar helpers -------------------------------------------------
 
 function bytesToBigInt(b: Uint8Array): bigint {
   let x = 0n;
@@ -55,8 +41,6 @@ function mod(x: bigint, m: bigint): bigint {
   return r < 0n ? r + m : r;
 }
 
-// ---- point (de)serialisation ---------------------------------------------------
-
 /** point_to_string: SEC1 compressed encoding (33 bytes). */
 function pointToBytes(p: PointT): Uint8Array {
   return p.toBytes(true);
@@ -71,11 +55,7 @@ function bytesToPoint(b: Uint8Array): PointT | null {
   }
 }
 
-/**
- * Public-scalar multiply (scalars c, s in verification are public, not secret):
- * reduces mod N and returns the identity for a zero scalar (which `multiply`
- * would otherwise reject).
- */
+/** Multiply by a PUBLIC scalar (c, s); a zero scalar yields the identity. */
 function mul(p: PointT, scalar: bigint): PointT {
   const k = mod(scalar, N);
   if (k === 0n) return Point.ZERO;
@@ -84,10 +64,7 @@ function mul(p: PointT, scalar: bigint): PointT {
 
 // ---- RFC 9381 §5.4.1.1 — ECVRF_encode_to_curve_try_and_increment --------------
 
-/**
- * Hash `alpha` to a curve point deterministically (try-and-increment). The salt is
- * the encoded public key, binding H to the verifier's key as the spec requires.
- */
+/** Hash `alpha` to a point; salted with the public key, as the spec requires. */
 function encodeToCurveTAI(pkBytes: Uint8Array, alpha: Uint8Array): PointT {
   for (let ctr = 0; ctr <= 0xff; ctr++) {
     const hashStr = sha256(
@@ -117,8 +94,7 @@ function nonceRFC6979(x: bigint, hString: Uint8Array): bigint {
   const xOct = bigIntToBytes(x, QLEN);
   const hOct = bits2octets(h1);
 
-  // Typed loosely (ArrayBufferLike) so reassignment from hmac() — whose return
-  // generic differs from a freshly-allocated Uint8Array — typechecks cleanly.
+  // ArrayBufferLike so reassignment from hmac() typechecks.
   let V: Uint8Array<ArrayBufferLike> = new Uint8Array(32).fill(0x01);
   let K: Uint8Array<ArrayBufferLike> = new Uint8Array(32).fill(0x00);
   K = hmac(sha256, K, concatBytes(V, new Uint8Array([0x00]), xOct, hOct));
@@ -152,8 +128,6 @@ function proofToHash(gamma: PointT): Uint8Array {
   return sha256(concatBytes(new Uint8Array([SUITE, 0x03]), pointToBytes(gamma), new Uint8Array([ZERO])));
 }
 
-// ---- public API ----------------------------------------------------------------
-
 export interface VrfProof {
   /** The proof pi (Gamma‖c‖s), hex — 81 bytes. */
   pi: Hex;
@@ -161,10 +135,7 @@ export interface VrfProof {
   beta: Hex;
 }
 
-/**
- * Produce a VRF proof + output for `alpha` under the P-256 secret key `privHex`.
- * Deterministic: the same (key, alpha) always yields the same (pi, beta).
- */
+/** VRF proof + output for `alpha` under `privHex`. Deterministic. */
 export function vrfProve(privHex: Hex, alpha: Uint8Array): VrfProof {
   const x = mod(bytesToBigInt(hexToBytes(privHex)), N);
   const Y = Point.BASE.multiply(x);
@@ -199,10 +170,7 @@ function decodeProof(pi: Uint8Array): DecodedProof | null {
   return { gamma, c, s };
 }
 
-/**
- * Verify a VRF proof `pi` for `alpha` under public key `pubHex` (compressed P-256).
- * Returns the VRF output beta (hex) iff valid, else null. Never throws.
- */
+/** Verify `pi` for `alpha` under `pubHex`; returns beta iff valid, else null. Never throws. */
 export function vrfVerify(pubHex: Hex, alpha: Uint8Array, piHex: Hex): Hex | null {
   let Y: PointT | null;
   try {

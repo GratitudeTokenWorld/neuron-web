@@ -2,14 +2,7 @@ import type { Block } from '../core/block.js';
 import type { AccountStore } from './account-store.js';
 import type { Hex } from '../core/hash.js';
 
-/**
- * Account-scoped delta sync.
- *
- * Because each account is an independent append-only chain, a node can catch up
- * on a single followed account by fetching only that account's tail — never the
- * whole network's history. This is what makes "follow N accounts" cost O(N) to
- * sync, and what lets a light client join late and still be cheap.
- */
+/** Account-scoped delta sync: catch up one account by fetching only its tail, never the network's history. */
 
 export interface DeltaRequest {
   accountId: Hex;
@@ -17,16 +10,12 @@ export interface DeltaRequest {
   haveIndex: number;
 }
 
-/** What a destination should ask for to catch up one account. */
 export function deltaRequestFor(dest: AccountStore, accountId: Hex): DeltaRequest {
   const head = dest.head(accountId);
   return { accountId, haveIndex: head ? head.index : -1 };
 }
 
-/**
- * Serve a delta from a source store: only the requested account's blocks with
- * index > haveIndex. Reads a single account — cost is O(tail), not O(store).
- */
+/** Blocks with index > haveIndex for one account — O(tail), not O(store). */
 export function serveDelta(source: AccountStore, req: DeltaRequest): Block[] {
   const chain = source.chain(req.accountId);
   const from = Math.max(0, req.haveIndex + 1);
@@ -38,7 +27,7 @@ export interface ApplyDeltaResult {
   reason?: string;
 }
 
-/** Apply a delta in order, stopping (and reporting) on the first invalid block. */
+/** Stops at the first invalid block. */
 export function applyDelta(dest: AccountStore, blocks: readonly Block[]): ApplyDeltaResult {
   let applied = 0;
   for (const b of blocks) {
@@ -49,7 +38,6 @@ export function applyDelta(dest: AccountStore, blocks: readonly Block[]): ApplyD
   return { applied };
 }
 
-/** One-shot helper: sync `accountId` from `source` into `dest`. */
 export function syncAccount(dest: AccountStore, source: AccountStore, accountId: Hex): ApplyDeltaResult {
   return applyDelta(dest, serveDelta(source, deltaRequestFor(dest, accountId)));
 }

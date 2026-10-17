@@ -1,48 +1,16 @@
 /**
- * The two per-account records, and how they live on the chain.
+ * Storage settlement: one `storage-settle` block per account per period,
+ * carrying the roots of two off-chain records — `publishRoot` (own file index:
+ * what it stores, so what it burns) and `serviceRoot` (what it served, so what
+ * it is owed). Two roots because the authors differ: the publish record is
+ * self-authored, the service record is credible only from receipts OTHER
+ * people signed; one signature must never cover both.
  *
- * Lucian asked the concrete question: *how are the publish record and the
- * service record actually stored and updated?* This module is the answer, and
- * it is built on a mechanism the ledger already has rather than a new one.
- *
- * ## Where they live
- *
- * **The records themselves are off-chain and content-addressed.** The chain
- * carries only their **root hash**, one field each on the account:
- *
- * - `publishRoot` — commits to the account's own file index, as an uploader.
- *   What it stores and therefore what it burns.
- * - `serviceRoot` — commits to what it served, as a provider. What it is owed.
- *
- * Two roots rather than one because the roles have different authors and
- * different trust. A publish record is authored by its owner and is a
- * statement of intent — "these are my files". A service record is only
- * credible when it is built from receipts **other people signed**. Merging them
- * would let one signature cover both, which is the self-attestation defect the
- * whole design exists to remove.
- *
- * ## How an update is really an update
- *
- * The same way a balance is. Every block already carries `balance` as a *value*
- * rather than a delta, and `updates` already applies a signed patch to account
- * fields — the newest block wins, and older ones are history rather than state.
- * A settlement writes ONE block carrying the new roots, and the previous roots
- * are superseded completely.
- *
- * So the chain grows by one block per settlement — not per read, not per file.
- * At a 30-day cadence with a minimum-claim threshold, that is a handful of
- * blocks per account per year against the heartbeat design's 2,555.
- *
- * ## What makes it unforgeable by the provider
- *
- * The provider signs the block — it is on its own chain, and the payout is to
- * it. But it **cannot choose the numbers**. `settlementFromReceipts` derives
- * the credited bytes from reader-signed receipts, and `validateSettlement`
- * re-derives them from the same evidence. A provider that writes a larger
- * figure produces a block every other node rejects.
- *
- * That is the whole inversion: the provider owns the record, and the readers
- * own its contents.
+ * The provider signs the block but cannot choose the amount: consensus
+ * (`ProviderLedger.validate`) re-derives credit from the reader-signed
+ * receipts the block carries and converts it with `settlementOutcome`
+ * (ARCHITECTURE.md §9). ⚠ The roots and `storedBytes` are not checked at
+ * consensus (`StoragePayload.storedBytes` in core/block.ts).
  */
 
 import type { ReceiptLedger } from './read-receipts.js';
@@ -58,16 +26,13 @@ export interface StorageRoots {
 }
 
 /**
- * What a settlement block claims.
- *
- * Every number here is DERIVED from evidence, never asserted. The block is a
- * commitment to a calculation anyone can repeat, which is why it can be signed
- * by the party being paid without that being a problem.
+ * What a settlement block claims — each number a calculation any node can
+ * repeat from evidence, so the payee may sign it.
  */
 export interface SettlementClaim extends StorageRoots {
   /** Credited bytes served since the previous settlement, after taper and caps. */
   creditedBytes: number;
-  /** Distinct HUMANS who attested — sub-accounts already collapsed to roots. */
+  /** Distinct readers who attested (per HUMAN only where a `rootOf` collapse was applied). */
   distinctReaders: number;
   /** Logical bytes the account stores, from its own publish record. */
   storedBytes: number;
@@ -77,10 +42,8 @@ export interface SettlementClaim extends StorageRoots {
 
 export interface SettlementOutcome {
   /**
-   * Milli-UNIT minted for service. An INTEGER, like every on-chain amount:
-   * this is a consensus quantity that every node recomputes from the same
-   * receipts, and a float would let two correct nodes disagree in the last
-   * bit and reject each other's block mid-chain.
+   * Milli-UNIT minted for service. An INTEGER: every node recomputes it, and a
+   * float could make two correct nodes reject each other's block mid-chain.
    */
   minted: number;
   /** Milli-UNIT burned for storage. Integer, same reason. */
@@ -89,11 +52,10 @@ export interface SettlementOutcome {
 }
 
 /**
- * Build a claim from reader-signed receipts.
- *
- * `creditedBytes` comes out of the ledger, which already applies the per-reader
- * cap and the distinct-reader floor. The provider's own view of how much it
- * served appears nowhere.
+ * Build a claim from a `ReceiptLedger` (which applies the per-reader cap and
+ * distinct-reader floor). No production caller — the live path is
+ * `EngineLedger` → `ProviderLedger.settlementCredit`. `rootOf` is accepted but
+ * unused.
  */
 export function settlementFromReceipts(args: {
   provider: string;
@@ -115,11 +77,10 @@ export function settlementFromReceipts(args: {
 }
 
 /**
- * Re-derive the claim from the same evidence and reject any disagreement.
- *
- * Returns an error string, or null when the block may be applied. Every
- * rejection says why — a silent refusal is indistinguishable from a block that
- * never arrived.
+ * Re-derive the claim from a `ReceiptLedger` and reject any disagreement.
+ * Returns why, or null (SCREENING.md §2). ⚠ Not on the consensus path —
+ * `ProviderLedger.validate` does not call it, so its `storedBytes` check is
+ * not enforced anywhere.
  */
 export function validateSettlement(args: {
   claim: SettlementClaim;
@@ -134,14 +95,12 @@ export function validateSettlement(args: {
     return 'creditedBytes must be a finite, non-negative number';
   }
   if (claim.periodIndex <= args.previousPeriodIndex) {
-    // A settlement may never re-cover a period: baselines have already moved,
-    // so replaying one would pay twice for the same bytes.
+    // Baselines have moved; replaying a period would pay twice.
     return `period ${claim.periodIndex} is not after ${args.previousPeriodIndex}`;
   }
 
   const derived = args.receipts.earnings(args.provider);
   if (claim.creditedBytes > derived.payableBytes) {
-    // The one check that makes the provider's signature harmless.
     return `claimed ${claim.creditedBytes} credited bytes, receipts support ${derived.payableBytes}`;
   }
   if (claim.distinctReaders !== derived.distinctReaders) {
@@ -151,79 +110,40 @@ export function validateSettlement(args: {
     return `only ${derived.distinctReaders} distinct reader(s) — below the floor of ${MIN_DISTINCT_READERS}`;
   }
   if (claim.storedBytes !== args.expectedStoredBytes) {
-    // Storage is what gets BURNED, so under-reporting it is the profitable
-    // lie — the mirror of over-reporting what was served.
+    // Storage is what gets BURNED, so under-reporting it is the profitable lie.
     return `claimed ${claim.storedBytes} stored bytes, publish record shows ${args.expectedStoredBytes}`;
   }
   return null;
 }
 
-// ── Denomination ────────────────────────────────────────────────────────
-
-/**
- * Bytes in a gigabyte. Restated here rather than imported: `src/core` is the
- * legacy app layer and the engine stays dependency-light.
- */
+/** Bytes in a gigabyte (binary). */
 export const GB_BYTES = 1024 * 1024 * 1024;
 
 /**
- * Milli-UNIT minted per GB **served**.
- *
- * Not a new choice. The denomination was fixed long ago — `UNIT_DECIMALS = 3`,
- * so every on-chain amount is an integer number of milli-UNIT — and
- * `BASE_STORAGE_RATE_MILLI` already set the rate at 1 UNIT per GB. What changed
- * is only what the GB is measured on: the old rule paid 1 UNIT per GB
- * **stored** per day, which was the self-metered defect (a provider was paid
- * for a number it reported about itself). The rate carries over to GB
- * **served**, which is reader-attested and cannot be self-asserted.
- *
- * `mintRate` is pure denomination — doubling it doubles every balance and
- * changes nothing real (`sim/token-economy.ts`). The only economically
- * meaningful parameter is the ratio below.
+ * Milli-UNIT minted per GB **served** (1 UNIT/GB; amounts are integer
+ * milli-UNIT). Pure denomination — scaling it changes nothing real
+ * (`sim/token-economy.ts`); only `STORE_SERVE_RATIO` matters. ARCHITECTURE.md §9.
  */
 export const MINT_MILLI_PER_GB_SERVED = 1_000;
 
 /**
- * Storing one byte beyond the free tier costs what serving ten earns.
- *
- * Mirrors `sim/token-economy.ts` → `COST_RATIO`, and equals
- * `REDUNDANCY_TARGET`: the economics and the physics agree by construction,
- * because a stored byte really does occupy ten bytes of fleet.
+ * Storing one byte beyond the free tier costs what serving ten earns. Mirrors
+ * `sim/token-economy.ts` → `COST_RATIO` and equals `REDUNDANCY_TARGET`: a
+ * stored byte occupies ten bytes of fleet (DECISIONS.md #35).
  */
 export const STORE_SERVE_RATIO = 10;
 
 /**
- * Storage every human gets for life without earning it (Lucian, 2026-09-22).
- *
- * **1 GB, not 10.** The number is decided by what the fleet has to hold, which
- * is the free tier times redundancy times humanity:
- *
- * | free tier | at 10B humans | physical at 10x | share of ~8 ZB world storage |
- * |---|---|---|---|
- * |  1 GB |  9.3 EB | 0.09 ZB |  ~1.1% |
- * |  5 GB | 46.6 EB | 0.45 ZB |  ~5.7% |
- * | 10 GB | 93.1 EB | 0.91 ZB | ~11.4% |
- *
- * Ten GB asks the network to be a ninth of all storage ever manufactured
- * before anybody stores anything they chose to store. One GB asks for about a
- * hundredth, which a network whose whole premise is spare capacity can plainly
- * carry. It can be raised later — raising a floor is safe, lowering one
- * retroactively bills people for data they were told was free.
- *
- * **It is NOT justified by wash-reading**, and that matters because I argued it
- * that way once. Lucian muted that finding (msg 37) and asked for the read cap
- * to be widened, not narrowed (msg 38) — so tying the tier to the cap would
- * re-import a rebutted argument as a constraint. The footprint table above is
- * the whole case. See docs/DECISIONS.md → D1/D3.
+ * Lifetime free storage per human: 1 GB, decided by fleet footprint (~1.1% of
+ * world storage at 10B humans, vs ~11.4% for 10 GB). NOT justified by
+ * wash-reading (DECISIONS.md D3). Raising a floor later is safe; lowering one
+ * bills people for data they were told was free.
  */
 export const FREE_TIER_BYTES = 1 * GB_BYTES;
 
 /**
- * Mint and burn for one settlement, under the fixed store/serve exchange rate.
- *
- * Both sides in one place so they cannot drift: the same block that pays for
- * service charges for storage, and a provider storing more than it serves
- * settles negative.
+ * Mint and burn for one settlement, derived together so they cannot drift; a
+ * provider storing more than it serves settles negative.
  */
 export function settlementOutcome(args: {
   claim: SettlementClaim;
@@ -237,36 +157,23 @@ export function settlementOutcome(args: {
   const ratio = args.costRatio ?? STORE_SERVE_RATIO;
   const free = args.freeBytes ?? FREE_TIER_BYTES;
 
-  // Mint rounds DOWN, burn rounds UP. See the note above: dust must never
-  // resolve in the claimant's favour, because at 10B accounts a quantum of
-  // free money per account per period is 10M UNITS a period out of nothing.
+  // Mint rounds DOWN, burn rounds UP: dust never favours the claimant — at 10B
+  // accounts one quantum each is 10M UNITS a period from nothing.
   const minted = Math.floor((args.claim.creditedBytes * rate) / GB_BYTES);
   const chargeable = Math.max(0, args.claim.storedBytes - free);
   const burned = Math.ceil((chargeable * rate * ratio) / GB_BYTES);
   return { minted, burned, net: minted - burned };
 }
 
-// ── When to settle ───────────────────────────────────────────────────────────
-
-/**
- * Settlement period. Thirty days at production timing, compressed with
- * `STORAGE_TIMING` like every other storage duration so it is testable in a
- * sitting.
- */
+/** Settlement period: 30 epochs (30 days at production timing). */
 export function settlementPeriodMs(epochMs: number): number {
   return epochMs * 30;
 }
 
 /**
- * Which slot inside the period this account settles in.
- *
- * A fixed day for everyone would put the whole network's settlement traffic on
- * one day in thirty. Deriving the slot from the account id spreads it with no
- * coordination and lets any observer check that a node settled in its own slot
- * rather than whenever it felt like it.
- *
- * Slots are minutes, not days: 30 days of minutes is 43,200 slots, so even a
- * very large network lands a trickle per slot instead of a spike per day.
+ * This account's settlement slot within the period, hashed from its id so
+ * settlement spreads with no coordination (DECISIONS.md #32). Callers use
+ * minute slots, not days, so load is a trickle rather than a daily spike.
  */
 export function settlementSlot(accountId: string, slotsInPeriod: number): number {
   let h = 2166136261;
@@ -276,35 +183,26 @@ export function settlementSlot(accountId: string, slotsInPeriod: number): number
   }
   h ^= h >>> 15;
   h = Math.imul(h, 2246822507) >>> 0;
-  // Forced back to unsigned before the modulo. Without this the result is
-  // SIGNED and the slot can come out negative — found by measuring the spread
-  // and counting more distinct slots than the period contains.
+  // `>>> 0` before the modulo, or the slot can come out negative.
   h = (h ^ (h >>> 13)) >>> 0;
   return h % Math.max(1, slotsInPeriod);
 }
 
-/** Period index for a timestamp. */
 export function periodIndexAt(now: number, periodMs: number): number {
   return Math.floor(now / periodMs);
 }
 
 /**
- * Minimum credited bytes before settling is worth a block.
- *
- * Most accounts earn a rounding error, so most settlements would write a block
- * to move almost nothing. Letting those accrue is free — receipts are
- * cumulative and baselines only move when settled — and it was measured to drop
- * claim volume by ~65x (`sim/reward-formula.ts`).
+ * Minimum credited bytes before settling is worth a block. Below it credit
+ * accrues for free (receipts are cumulative); measured to cut claim volume
+ * ~65× in `sim/reward-formula.ts`.
  */
 export const MIN_SETTLE_BYTES = 64 * 1024 * 1024;
 
 /**
- * Is this account due to settle right now?
- *
- * Both conditions must hold: the period must be new (never settle the same one
- * twice) and the clock must have reached this account's slot. The slot is a
- * floor rather than an exact match, so a node that was offline at its slot
- * still settles when it comes back instead of waiting another month.
+ * Due when the period is unsettled, enough is pending, and the clock has
+ * reached this account's slot — a floor, not an exact match, so a node
+ * offline at its slot still settles on return.
  */
 export function settlementDue(args: {
   accountId: string;
@@ -331,17 +229,9 @@ export function settlementDue(args: {
   return { due: true, periodIndex, reason: `due in slot ${slot}` };
 }
 
-// ── Building the two records ─────────────────────────────────────────────────
-
 /**
- * The publish record: what this account has put on the network.
- *
- * Its root goes on-chain and the record itself does not, so the chain commits
- * to the whole file index at a fixed cost per settlement however many files
- * there are. Entries are sorted by CID so two nodes holding the same files
- * compute the same root — an unordered hash would make the commitment depend
- * on iteration order, which is the kind of non-determinism that only shows up
- * once two implementations disagree.
+ * Root of the publish record (what this account has put on the network).
+ * Sorted by CID so the root is independent of iteration order.
  */
 export function publishRecordRoot(files: ReadonlyArray<{ cid: string; sizeBytes: number }>): string {
   const sorted = [...files].sort((a, b) => (a.cid < b.cid ? -1 : a.cid > b.cid ? 1 : 0));
@@ -353,11 +243,8 @@ export function publishRecordRoot(files: ReadonlyArray<{ cid: string; sizeBytes:
 }
 
 /**
- * The service record: what this account has served, per counterparty.
- *
- * Built from the settled baselines rather than from live receipts, so it
- * commits to what the chain has already accepted. A validator holding the same
- * chain recomputes the same root without holding a single receipt.
+ * Root of the service record (served bytes per counterparty), built from
+ * SETTLED baselines so it commits to what the chain already accepted.
  */
 export function serviceRecordRoot(settled: ReadonlyMap<string, number>): string {
   const entries = [...settled.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
@@ -368,7 +255,6 @@ export function serviceRecordRoot(settled: ReadonlyMap<string, number>): string 
   });
 }
 
-/** Total logical bytes an account stores, from its publish record. */
 export function storedBytesOf(files: ReadonlyArray<{ sizeBytes: number }>): number {
   return files.reduce((sum, f) => sum + f.sizeBytes, 0);
 }

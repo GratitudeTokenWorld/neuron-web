@@ -4,16 +4,9 @@ import { BlockArchive, type ArchiveRef } from './archive.js';
 import type { Hex } from '../core/hash.js';
 
 /**
- * Account store with a bounded hot window + archival of cold history.
- *
- * Keeps the most recent `hotWindow` block bodies in memory and moves older bodies
- * to a {@link BlockArchive} (content-addressed, super-node-backed). The Merkle
- * accumulator (leaf hashes only — tiny) is retained for the full chain, so any
- * block, hot or archived, can be produced with an inclusion proof against the
- * head root. This bounds hot memory while losing nothing.
- *
- * (Production keeps O(log n) accumulator peaks via an MMR rather than all leaf
- * hashes; the interface below is unchanged.)
+ * Account store with a bounded hot window: older block bodies move to a
+ * {@link BlockArchive}, while the accumulator keeps every leaf hash so any block,
+ * hot or archived, comes back with an inclusion proof against the head root.
  */
 
 interface Held {
@@ -90,21 +83,20 @@ export class ArchivingStore {
     return this.accounts.get(accountId)?.length ?? 0;
   }
 
-  /** Total block bodies kept hot in memory — the bounded footprint. */
+  /** The bounded in-memory footprint. */
   hotCount(): number {
     let n = 0;
     for (const h of this.accounts.values()) n += h.hot.length;
     return n;
   }
 
-  /** Total block bodies offloaded to the archive. */
   archivedCount(): number {
     let n = 0;
     for (const h of this.accounts.values()) n += h.archived.size;
     return n;
   }
 
-  /** Fetch any block (hot or archived) together with a proof of its membership. */
+  /** Any block, hot or archived, with its inclusion proof. */
   async getProven(accountId: Hex, index: number): Promise<ProvenBlock | null> {
     const h = this.accounts.get(accountId);
     if (!h || index < 0 || index >= h.length) return null;

@@ -4,18 +4,10 @@ import type { AccountHeadProof } from '../core/light-verify.js';
 import type { Hex } from '../core/hash.js';
 
 /**
- * Per-node storage of the account chains a node actually replicates.
- *
- * The whole point of the architecture is that a node holds ONLY the accounts it
- * cares about (its own + the ones it follows + — for super-nodes — its assigned
- * shards), so its footprint is O(own + followed), not O(network). This store is
- * that local state: a map of accountId → verified, in-order chain, with the
- * matching Merkle accumulator maintained as blocks are applied.
- *
- * Every applied block is fully validated: signature + content hash (verifyBlock),
- * sequential index, `previousHash` linkage to the current head, and that the
- * block's claimed `accumulatorRoot` matches the recomputed root. Out-of-order or
- * forged blocks are rejected without mutating state.
+ * The account chains this node replicates — own + followed (+ assigned shards
+ * on a super-node), never the network. Every block is checked (hash, signature,
+ * sequential index, `previousHash`, accumulator root) and a failure leaves
+ * state untouched.
  */
 
 interface HeldAccount {
@@ -31,13 +23,7 @@ export interface ApplyResult {
 export class AccountStore {
   private readonly accounts = new Map<Hex, HeldAccount>();
 
-  /**
-   * @param verifySignatures when true (default, production) every applied block's
-   *   signature is checked. Simulations that generate honest blocks themselves can
-   *   pass false to skip the redundant per-recipient signature re-verification —
-   *   all structural checks (content hash, index linkage, accumulator root) still
-   *   run, so routing/state correctness is unaffected.
-   */
+  /** @param verifySignatures false only for sims generating their own honest blocks; structural checks always run. */
   constructor(private readonly verifySignatures: boolean = true) {}
 
   hasAccount(id: Hex): boolean {
@@ -68,11 +54,7 @@ export class AccountStore {
     return [...this.accounts.keys()];
   }
 
-  /**
-   * A compact, light-verifiable proof of an account's head: its open block, its
-   * head block, and an inclusion proof tying the open block into the head's
-   * accumulator. Consumable by `verifyAccountHead` — the unit a snapshot ships.
-   */
+  /** Open block + head + inclusion proof of the open block — what `verifyAccountHead` checks and a snapshot ships. */
   headProof(accountId: Hex): AccountHeadProof | null {
     const a = this.accounts.get(accountId);
     if (!a || a.blocks.length === 0) return null;
@@ -83,7 +65,7 @@ export class AccountStore {
     };
   }
 
-  /** Apply a block, validating it fully. Idempotent on already-known blocks. */
+  /** Idempotent on already-known blocks. */
   apply(block: Block): ApplyResult {
     if (computeContentHash(block) !== block.hash) return { ok: false, reason: 'content hash mismatch' };
     if (this.verifySignatures && !verifyBlockSignature(block)) return { ok: false, reason: 'invalid signature' };
@@ -95,7 +77,6 @@ export class AccountStore {
 
     const head = held.blocks[held.blocks.length - 1]!;
     if (block.index <= head.index) {
-      // Already have this height — accept iff it's the exact same block (idempotent).
       const existing = held.blocks[block.index];
       if (existing && existing.hash === block.hash) return { ok: true };
       return { ok: false, reason: `stale or conflicting block at index ${block.index}` };
@@ -125,7 +106,7 @@ export class AccountStore {
     return this.commit(held, block);
   }
 
-  /** Verify the accumulator root then append (no rollback needed — peek first). */
+  /** Peek the accumulator root before appending, so no rollback is needed. */
   private commit(held: HeldAccount, block: Block): ApplyResult {
     if (held.accumulator.rootWithHex(block.hash) !== block.accumulatorRoot) {
       return { ok: false, reason: 'accumulator root mismatch' };

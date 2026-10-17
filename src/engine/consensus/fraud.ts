@@ -2,18 +2,10 @@ import { type Block, verifyBlock } from '../core/block.js';
 import type { Hex } from '../core/hash.js';
 
 /**
- * Double-spend fraud proof — the basis of recipient-witnessed cross-shard finality.
- *
- * An account double-spends by signing two different blocks at the same height
- * (same `accountId`, same `index`, same `previousHash`, different `hash`). Both
- * blocks carry the account's own signature, so the pair is self-incriminating: any
- * node — crucially, a RECIPIENT in another shard who is asked to accept one of the
- * spends — can present the two blocks as a compact, independently-verifiable proof
- * to reject the transfer and (if the account is a validator) trigger slashing.
- *
- * This is why a captured sender-shard committee cannot quietly defraud a recipient
- * in another shard: the evidence travels with the conflicting blocks and is
- * checkable without any shard's cooperation.
+ * Double-spend fraud proof: two blocks signed by one account at the same
+ * (index, previousHash) are self-incriminating, so a recipient in ANOTHER shard
+ * can reject the transfer and trigger slashing without any shard's cooperation —
+ * a captured sender-shard committee cannot hide it (ARCHITECTURE.md §5.1).
  */
 
 export interface DoubleSpendEvidence {
@@ -32,7 +24,7 @@ export function proveDoubleSpend(a: Block, b: Block): DoubleSpendEvidence | null
   return { accountId: a.accountId, index: a.index, previousHash: a.previousHash, a, b };
 }
 
-/** Independently verify double-spend evidence: both blocks valid + genuinely conflicting. */
+/** Both blocks valid and genuinely conflicting. */
 export function verifyDoubleSpend(ev: DoubleSpendEvidence): boolean {
   const { a, b } = ev;
   return (

@@ -6,22 +6,17 @@ import type { TypedAttestation } from './attestation.js';
 import type { IdentityCommitment } from './identity.js';
 
 /**
- * The account-chain block model.
- *
- * Each account is its own append-only chain (open → send/receive → …). Two things
- * make the chain light-verifiable and shardable:
- *   - every block carries the `accumulatorRoot` of the account's history up to and
- *     including itself, so a holder of the head commits to the whole past;
- *   - every block carries its `shard`, so routing/holding decisions need only the
- *     header.
- *
- * The genesis `open` block additionally carries the identity commitment and the
- * attestation quorum that prove the account belongs to a unique verified human.
+ * Per-account append-only chains. Each block carries the `accumulatorRoot` of
+ * its account's history (so the head commits to the whole past) and its `shard`
+ * (so routing needs only the header). ARCHITECTURE.md §4.1.
  */
 
 export const GENESIS_PREV: Hex = '0'.repeat(64);
 
-/** Free mint granted to each verified human on account open (see roadmap economics). */
+/**
+ * Free mint per verified human on open. ⚠ 10⁶ milli (1,000 UNIT), while the ledger
+ * grants 1M UNIT — open, PROPOSALS.md D5; `STAKE_CAP` derives from this.
+ */
 export const MINT_AMOUNT = 1_000_000n;
 
 export type BlockType =
@@ -29,18 +24,13 @@ export type BlockType =
   | 'send'
   | 'receive'
   | 'update'
-  // Native NFTs (Bucket B): an NFT is a small ownership key on the account-chain —
-  // mint binds a token to content (CID) + metadata; send/receive transfer ownership
-  // exactly like a payment (block-lattice, claim-on-receive); burn destroys it.
+  // Native NFTs (ARCHITECTURE.md §4.2): transferred like a payment, claim-on-receive.
   | 'nft-mint'
   | 'nft-send'
   | 'nft-receive'
   | 'nft-burn'
-  // Storage economy: a provider declares capacity (register), leaves
-  // (deregister), and claims payment for bytes served (settle), priced from the
-  // reader-signed receipts the block carries. Liveness is observed service, not
-  // a block — the heartbeat was deleted 2026-09-22. See
-  // engine/content/provider-ledger.
+  // Storage economy (content/provider-ledger.ts, ARCHITECTURE.md §9). Liveness
+  // is observed service, never a block.
   | 'storage-register'
   | 'storage-deregister'
   | 'storage-settle';
@@ -56,36 +46,23 @@ export interface ReadReceiptWire {
   ts: number;
 }
 
-/**
- * Payload for the three `storage-*` block types. One optional object rather than
- * many flat fields, so the storage economy stays legible next to the payment and
- * NFT fields — `canonicalJson` sorts nested keys, so hashing stays deterministic.
- */
+/** Payload for the `storage-*` block types (`canonicalJson` sorts nested keys). */
 export interface StoragePayload {
   /** register: declared capacity in GB — an upper bound offered, not usage. */
   capacityGB?: number;
   /** register: stable device id. Custody is per-device, not per-account. */
   deviceId?: string;
   /**
-   * register: what kind of device this is, and how many concurrent reads it
-   * offers to serve. Both are DECLARATIONS and neither is trusted on its own —
-   * they seed a measurement (`content/calibration.ts`), and the network plans
-   * bandwidth against what probers observed rather than against these.
+   * register: DECLARATIONS, never trusted alone — they seed calibration
+   * (`content/calibration.ts`); bandwidth is planned against what probers observe.
    */
   deviceClass?: string;
   declaredConcurrency?: number;
   /**
-   * settle: the reader-signed receipts the payout is derived from.
-   *
-   * They travel IN the block because validation may not depend on state a
-   * particular node happens to hold — a peer that had not seen the same
-   * receipts would reject a correctly-issued block and strand every block
-   * behind it. Carrying them makes the settlement self-contained: any node
-   * re-derives the same number from the same bytes.
-   *
-   * Bounded by `MAX_RECEIPTS_PER_SETTLEMENT`; readers that do not fit roll over
-   * to the next settlement, because their baselines only move when they are
-   * actually settled.
+   * settle: the reader-signed receipts the payout is derived from. Carried IN the
+   * block so any node re-derives the same amount — validation must not depend on
+   * state a node happens to hold, or an honest block is rejected mid-chain.
+   * Bounded by `MAX_RECEIPTS_PER_SETTLEMENT`; the overflow rolls to the next period.
    */
   receipts?: ReadonlyArray<{ receipt: ReadReceiptWire; signature: string }>;
   /** settle: the settlement period, strictly increasing per account. */
@@ -94,15 +71,9 @@ export interface StoragePayload {
   publishRoot?: string;
   serviceRoot?: string;
   /**
-   * Logical bytes this account stores on the network, from its own publish
-   * record. **This is what gets BURNED**, so under-reporting it is the
-   * profitable lie.
-   *
-   * ⚠ OPEN (2026-09-23): NOT yet checked at consensus. `validateSettlement`
-   * (`storage-settlement.ts`) can check it against the publish record, but the
-   * record is off-chain and validation has no way to obtain it, so
-   * `ProviderLedger.validate` takes this figure as given. A settle block
-   * claiming 0 burns nothing. See ARCHITECTURE.md → open security findings.
+   * Logical bytes this account stores — the BURN input, so under-reporting pays.
+   * ⚠ OPEN: taken as given at consensus (the publish record is off-chain), so a
+   * settle claiming 0 burns nothing. ARCHITECTURE.md §13, finding S2.
    */
   storedBytes?: number;
 }
@@ -125,26 +96,18 @@ export interface BlockContent {
   sourceHash?: Hex;
   // send/receive
   amount?: bigint;
-  // update-only: a signed metadata patch (username, profile fields, linkedAnchor,
-  // pqPub, …) applied to the account record. String→string keeps the canonical
-  // encoding deterministic and balance-free.
+  // update-only: signed metadata patch to the account record (string→string).
   updates?: Record<string, string>;
-  // nft-*: token id (all), the content reference (CID) + metadata (mint only).
-  // `recipient` (send) and `sourceHash` (receive) are reused from payments.
+  // nft-*: tokenId (all); contentRef + nftMeta (mint only). Reuses recipient/sourceHash.
   tokenId?: Hex;
   contentRef?: string;
   nftMeta?: Record<string, string>;
-  // Denormalized counterparty for display WITHOUT holding the counterparty's chain
-  // (a recipient discards the sender's chain after claiming — scale invariant). The
-  // pub enables a fresh username lookup when the account record is held; the name is
-  // a point-in-time snapshot fallback (a later rename won't change a past tx record,
-  // like a bank statement). `recipientName` on send/nft-send; `senderPub`+
-  // `senderName` on receive/nft-receive.
+  // Denormalized counterparty for display without holding its chain; the name is a
+  // point-in-time snapshot. recipientName on (nft-)send; senderPub/Name on (nft-)receive.
   recipientName?: string;
   senderPub?: Hex;
   senderName?: string;
-  // storage-*: the provider payload. `amount` (above) carries the minted
-  // milli-UNIT on a storage-settle, exactly as it carries value on a send.
+  // storage-*: provider payload. On storage-settle, `amount` is the minted milli-UNIT.
   storage?: StoragePayload;
 }
 
@@ -202,10 +165,8 @@ function canonicalContent(c: BlockContent): Record<string, unknown> {
   ) {
     out.storage = c.storage;
   } else if (c.type === 'storage-settle') {
-    // The receipts AND the minted amount are both signed. The settlement's
-    // whole security argument is that any node can re-derive the amount from
-    // the receipts carried here and compare it with what the signer committed
-    // to — so both have to be inside the signature.
+    // Receipts AND minted amount are both signed: any node re-derives the amount
+    // from the receipts and compares it with what the signer committed to.
     out.storage = c.storage;
     out.amount = c.amount?.toString();
   }
@@ -221,11 +182,7 @@ function blockSigningMessage(hash: Hex, accumulatorRoot: Hex): string {
   return `block ${hash} ${accumulatorRoot}`;
 }
 
-/**
- * Finalise a block: derive its content hash, append it to the account's
- * accumulator, capture the new root, and sign. Mutates `accumulator` (appends one
- * leaf). The caller owns one `AccountAccumulator` per account.
- */
+/** Hash, append to the account's accumulator (mutates it), and sign. */
 export function createBlock(
   content: BlockContent,
   signerPriv: Hex,
@@ -239,17 +196,15 @@ export function createBlock(
 }
 
 /**
- * Verify a block in isolation: its content hash is consistent and its signature
- * is valid under `accountId`. (This does NOT prove the accumulator root matches
- * the full chain — that is what inclusion proofs against the head are for; see
- * light-verify.)
+ * Hash + signature check in isolation. Does NOT prove the accumulator root
+ * matches the chain — that is light-verify's inclusion proofs.
  */
 export function verifyBlock(block: Block): boolean {
   if (computeContentHash(block) !== block.hash) return false;
   return verifyBlockSignature(block);
 }
 
-/** Signature-only check (assumes/!\ does not re-derive the content hash). */
+/** Signature-only check; does NOT re-derive the content hash. */
 export function verifyBlockSignature(block: Block): boolean {
   return verify(block.signature, blockSigningMessage(block.hash, block.accumulatorRoot), block.accountId);
 }

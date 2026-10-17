@@ -1,13 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, hexToBytes, utf8ToBytes, concatBytes } from '@noble/hashes/utils';
 
-/**
- * Hashing primitives shared by every other module.
- *
- * Everything is content-addressed with SHA-256. We expose both byte- and
- * hex-oriented helpers because the wire/storage format is hex strings while the
- * Merkle/crypto math wants raw bytes.
- */
+/** SHA-256 everywhere; hex helpers because the wire format is hex while the math wants bytes. */
 
 export type Hex = string;
 
@@ -19,16 +13,11 @@ export function hashHex(...parts: Uint8Array[]): Hex {
   return bytesToHex(hash(...parts));
 }
 
-/** Hash an arbitrary JSON-serialisable value via its canonical encoding. */
 export function hashJson(value: unknown): Hex {
   return hashHex(utf8ToBytes(canonicalJson(value)));
 }
 
-/**
- * Deterministic JSON: object keys sorted recursively so the same logical value
- * always produces the same bytes (and therefore the same hash) on every node.
- * `bigint` is encoded as a decimal string so 256-bit balances are exact.
- */
+/** Keys sorted recursively so every node hashes identical bytes; bigint as a decimal string so balances stay exact. */
 export function canonicalJson(value: unknown): string {
   return JSON.stringify(sortValue(value));
 }

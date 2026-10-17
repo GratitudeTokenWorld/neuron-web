@@ -3,29 +3,12 @@ import { sign as engineSign, verify as engineVerify } from '../core/keys.js';
 import { proveSortition, verifySortition } from './sortition.js';
 
 /**
- * Committee finality — fast, Byzantine-safe finalization on top of optimistic
- * confirmation, using V1–V4 (VRF self-sortition + age-weighted validator state).
- *
- * Each epoch, validators self-sort into per-shard committees ({@link ./sortition}).
- * A committee member signs a vote for the block it sees at a given chain position;
- * the vote carries its VRF sortition proof, so anyone can verify the member's seat
- * count without a coordinator. A block becomes **final** once votes covering
- * `threshold × committeeSize` seats back it — an ABSOLUTE quorum of the expected
- * committee, NOT a fraction of whoever happened to show up. That closes the
- * "one voter wins on timeout" weakness in the threat model: suppressing honest
- * votes can stall finality (the fraud-proof challenge window + recipient witnessing
- * remain the backstop) but cannot manufacture it.
- *
- * On a fork (two blocks at the same accountId:previousHash) the committee's votes
- * are tallied per block; the first to reach quorum wins and its siblings are
- * rejected. A member that votes for two siblings in one conflict equivocates —
- * surfaced here as slashable evidence (the bond is burned via the ledger). The
- * fraud-proof double-spend layer slashes the block author independently, so a
- * captured committee still cannot make a double-spend pay.
- *
- * Performance: votes ride per-shard topics (O(committee), never O(network)); a
- * verify is a handful of P-256 ops; the optimistic path is untouched — finality is
- * an ADDITIVE upgrade, not a new per-block cost.
+ * Committee finality over optimistic confirmation (ARCHITECTURE.md §5.1). Votes
+ * carry their VRF sortition proof, so seat counts verify without a coordinator.
+ * Final needs an ABSOLUTE quorum of the expected committee's seats, never a
+ * fraction of who showed up — suppressing votes can stall finality, not forge it.
+ * On a fork (same accountId:previousHash) the first sibling to quorum wins; a
+ * member backing two siblings is surfaced as slashable equivocation.
  */
 
 export interface CommitteeVote {
@@ -50,10 +33,8 @@ export interface CommitteeParams {
 }
 
 /**
- * Age-weighted validator weights AS OF a given epoch (the sortition denominator
- * source). Epoch-scoped so a vote always verifies against the weights its sortition
- * was computed under — late, cross-epoch votes verify correctly, and all nodes agree
- * on the committee for an epoch regardless of later bonding/slashing drift.
+ * Validator weights AS OF an epoch, so a late vote verifies against the weights
+ * its sortition used and all nodes agree on that epoch's committee.
  */
 export interface WeightSource {
   weightOf(id: Hex, epoch: number): number;
@@ -82,11 +63,7 @@ export function seatQuorum(params: CommitteeParams): number {
   return Math.max(1, Math.ceil((params.threshold ?? 2 / 3) * params.committeeSize));
 }
 
-/**
- * Cast this validator's committee vote for `block`, if it won any seats this epoch.
- * Returns null when not selected (seats === 0) — a non-member simply doesn't vote.
- * Pure: combines VRF self-sortition with a signature binding the block choice.
- */
+/** This validator's signed vote for `block`, or null if it won no seats this epoch. */
 export function castCommitteeVote(
   privHex: Hex,
   pub: Hex,
@@ -145,20 +122,19 @@ export class CommitteeFinality {
     const g = this.groups.get(key)!;
     if (g.final) return { accepted: false, reason: 'group already final' };
 
-    // 1. Authenticate the block choice.
     if (!engineVerify(v.sig, voteMessage(v.epoch, v.shard, v.blockHash), v.accountId)) {
       return { accepted: false, reason: 'bad signature' };
     }
-    // 2. Verify VRF self-sortition (seat count is self-proving).
     const seed = this.seedFor(v.epoch);
     if (seed === undefined) return { accepted: false, reason: 'unknown epoch seed' };
+    // ⚠ weight 0 is not rejected here, and sortition floors it to one ticket.
     const weight = this.weights.weightOf(v.accountId, v.epoch);
     const total = this.weights.totalWeight(v.epoch);
     const seats = verifySortition(v.accountId, seed, v.epoch, v.shard, weight, total, this.params.committeeSize, v.pi);
     if (seats === null) return { accepted: false, reason: 'invalid sortition proof' };
     if (seats <= 0 || seats !== v.seats) return { accepted: false, reason: 'seat count mismatch' };
 
-    // 3. Equivocation guard: a member backing two siblings in one conflict is slashable.
+    // Equivocation: backing two siblings in one conflict is slashable.
     const prior = g.voterChoice.get(v.accountId);
     if (prior !== undefined) {
       if (prior === v.blockHash) return { accepted: false, reason: 'duplicate vote' };
@@ -167,12 +143,10 @@ export class CommitteeFinality {
       return { accepted: false, reason: 'equivocation', equivocation };
     }
 
-    // 4. Tally.
     g.voterChoice.set(v.accountId, v.blockHash);
     g.seatsByBlock.set(v.blockHash, (g.seatsByBlock.get(v.blockHash) ?? 0) + seats);
     this.groupEpoch.set(key, Math.max(this.groupEpoch.get(key) ?? v.epoch, v.epoch));
 
-    // 5. Finalize on absolute quorum.
     if ((g.seatsByBlock.get(v.blockHash) ?? 0) >= seatQuorum(this.params)) {
       g.final = v.blockHash;
       this.finalBlocks.add(v.blockHash);
@@ -183,9 +157,8 @@ export class CommitteeFinality {
           rejected.push(h);
         }
       }
-      // Free the per-voter tally detail (scales with vote volume); keep a tiny
-      // tombstone (g.final + g.blocks) so late votes still short-circuit and
-      // status() stays correct.
+      // Free the per-voter tally; keep a tombstone (final + blocks) so late votes
+      // short-circuit and status() stays correct.
       g.voterChoice.clear();
       g.seatsByBlock.clear();
       this.groupEpoch.delete(key);
@@ -195,16 +168,13 @@ export class CommitteeFinality {
   }
 
   /**
-   * Drop UNDECIDED groups whose latest vote predates the retention window — a stalled
-   * fork that never reached quorum is governed by optimistic confirmation + the
-   * recipient challenge window, not committee finality, so its vote detail is dead
-   * weight. Decided groups keep their tiny tombstone. Returns the count dropped.
-   * Call once per epoch (the ledger drives this from `advanceEpoch`).
+   * Drop UNDECIDED groups older than the retention window (a stalled fork falls to
+   * the fraud-proof challenge window). Called per epoch from `advanceEpoch`.
    */
   pruneStale(currentEpoch: number, retainEpochs = 2): number {
     let dropped = 0;
     for (const [key, g] of this.groups) {
-      if (g.final) continue; // decided: keep the tombstone (cost is O(1) per group)
+      if (g.final) continue;
       const epoch = this.groupEpoch.get(key) ?? currentEpoch;
       if (epoch < currentEpoch - retainEpochs) {
         for (const h of g.blocks) this.groupOf.delete(h);

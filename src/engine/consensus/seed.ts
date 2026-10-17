@@ -1,49 +1,26 @@
 import { hash, hashHex, hexToBytes, utf8ToBytes, type Hex } from '../core/hash.js';
 
 /**
- * Accumulated-VRF epoch seed — the randomness that drives self-sortition
- * ({@link ./sortition}) WITHOUT a beacon node or coordinator (which would be a
- * single point of failure / bias).
- *
- *   seed[e+1] = H( seed[e] ‖ sorted committee VRF betas revealed during epoch e )
- *
- * Each committee member's beta is a VRF output it CANNOT choose (uniqueness), so
- * no participant can steer the next seed toward a committee it controls. The seed
- * is therefore intrinsic to the validator set: every honest node that observes the
- * same set of revealed betas derives the same next seed, and the value is
- * unpredictable until those betas are revealed.
- *
- * Betas are sorted + de-duplicated before hashing so the result is independent of
- * gossip arrival order (all nodes converge) and of a member voting twice.
- *
- * KNOWN RESIDUAL (roadmap, not this slice): a "last revealer" can bias the seed by
- * choosing whether to reveal its beta (withhold-or-publish = 1 bit of influence per
- * member). Standard mitigations — VRF-with-commit-reveal, a longer accumulation
- * window, or requiring reveals before seats count — are deferred; the fraud-proof
- * safety layer remains the backstop regardless of seed bias. Whether betas
- * accumulate per-shard or globally is a V5 wiring decision; this module is the pure
- * derivation either way.
+ * Accumulated-VRF epoch seed, with no beacon node:
+ *   seed[e+1] = H( seed[e] ‖ sorted, de-duplicated committee betas of epoch e )
+ * Betas are VRF outputs nobody can choose; sorting makes the result independent
+ * of gossip order. ⚠ KNOWN RESIDUAL: a last revealer can withhold its beta (1 bit
+ * of bias per member); mitigations (commit-reveal etc.) are deferred, and the
+ * fraud-proof layer is the backstop regardless.
  */
 
 /** Fixed genesis seed for epoch 0. Domain-separated and versioned. */
 export const GENESIS_SEED: Hex = hashHex(utf8ToBytes('neuron-epoch-seed/genesis/v1'));
 
-/**
- * Derive the next epoch's seed from this epoch's seed + the committee betas
- * revealed during it. Pure, deterministic, order- and duplicate-independent.
- */
+/** Next epoch's seed; order- and duplicate-independent. */
 export function deriveNextSeed(prevSeed: Hex, betas: readonly Hex[]): Hex {
   const unique = [...new Set(betas)].sort();
-  // All parts are fixed-length (32-byte seed + 32-byte betas), so concatenation is
-  // unambiguous without delimiters.
+  // Fixed-length 32-byte parts, so concatenation needs no delimiters.
   const parts = [hexToBytes(prevSeed), ...unique.map((b) => hexToBytes(b))];
   return hashHex(...parts);
 }
 
-/**
- * The chain of epoch seeds. Seeds are produced strictly in order: epoch e+1 cannot
- * be derived until epoch e's contributing betas are committed.
- */
+/** The chain of epoch seeds, produced strictly in order. */
 export class EpochSeeds {
   private readonly seeds = new Map<number, Hex>();
 
@@ -64,9 +41,8 @@ export class EpochSeeds {
   }
 
   /**
-   * Commit epoch `epoch`'s revealed betas, producing (and storing) the seed for
-   * `epoch + 1`. Idempotent for the same betas; throws if `epoch`'s seed is unknown
-   * (seeds must be built in order). Returns the next seed.
+   * Commit `epoch`'s betas and store/return the seed for `epoch + 1`. Idempotent
+   * for the same betas; throws if `epoch`'s seed is unknown.
    */
   commit(epoch: number, betas: readonly Hex[]): Hex {
     const prev = this.seeds.get(epoch);

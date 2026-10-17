@@ -1,61 +1,22 @@
 /**
- * Replication driven by measured SATURATION instead of a guessed read rate.
+ * Replication above the floor driven by measured SATURATION (DECISIONS.md #23,
+ * ARCHITECTURE.md §8.3): a CID gains a holder when observed concurrency nears
+ * its holders' aggregate capacity, and sheds back toward `REDUNDANCY_TARGET`.
+ * Per-class capacity lets small devices take part at their own scale (Principle 1).
  *
- * Lucian, 2026-09-22: give each node a concurrent-read limit set by what kind
- * of device it is — a phone cannot take what a server can — and when a CID's
- * holders reach that limit, place another permanent copy. When demand falls,
- * shed back down to `REDUNDANCY_TARGET`. "This will ensure the network is never
- * over capacity and makes it performant."
- *
- * This replaces an open loop with a closed one, and that is the whole gain.
- * `replicaTarget` maps a read RATE to a holder count through a curve calibrated
- * on nothing: it cannot know how big the object is, how fast the holders are,
- * or whether caches already absorbed the spike. Saturation is the quantity we
- * actually care about — can readers be served now? — measured rather than
- * inferred, which is why `sim/demand-replication.ts` ended up concluding that
- * the curve was the wrong question.
- *
- * It also serves Principle 1 directly. A uniform read limit is a resource floor
- * in disguise: it either excludes small devices or lets them be assigned work
- * they cannot do. Declaring capacity lets a phone participate honestly at a
- * phone's scale, which is what "runs on as many kinds of device as possible"
- * has to mean operationally.
- *
- * ## The security condition, which changes the design
- *
- * **Saturation must be observed by READERS, never self-reported by holders.**
- * A holder that can say "I am full" and thereby cause the network to make
- * another copy has a lever that turns one cheap message into real storage on
- * someone else's disk. That is capacity conscription, and it is the same defect
- * as the self-metered reward (SCREENING.md → 11) pointed at storage instead of
- * money. So `declaredCapacity` here is only ever used to interpret what readers
- * measured; the trigger is reader-side.
- *
- * The declaration is still attackable, in the direction that is easy to miss:
- * **under-declaring is the attack**, not over-declaring. Claiming to be a phone
- * wins a holder a smaller share of the work while still counting toward the
- * replica floor. Over-declaring is self-punishing, because failing to serve is
- * what the reader measures. Under-declaring is answered by the same rule that
- * answers everything else here — credit follows observed service, so a node
- * that declares little earns little (CUSTODY-PROOFS.md → reciprocity).
+ * Security: saturation must be observed by READERS, never self-reported by
+ * holders — "I am full" would conscript storage on others' disks from one
+ * message (SCREENING.md §11). A holder's declaration only interprets reader
+ * measurements. Under-declaring, not over-declaring, is the attack; credit
+ * following observed service is the answer.
  */
 
-/**
- * What a node is, for the purpose of how many reads it can serve at once.
- *
- * A coarse ladder on purpose: the precise number is measured later
- * (`calibratedCapacity`), and a long enum would imply a precision the
- * declaration does not have.
- */
+/** Device class for concurrent-read capacity; coarse on purpose (also a fingerprinting signal). */
 export type DeviceClass = 'sbc' | 'phone' | 'tablet' | 'laptop' | 'desktop' | 'server';
 
 /**
- * Default concurrent reads by class.
- *
- * ASSUMED, every one of them — these are starting points for a measurement,
- * not measurements. They are ordered and spaced by roughly what uplink and CPU
- * allow, and `calibratedCapacity` is expected to move them. Do not treat these
- * numbers as findings; the honest label is "plausible until observed".
+ * Default concurrent reads by class. ASSUMED, not measured — starting points
+ * that calibration (`calibration.ts`) replaces.
  */
 export const DEFAULT_CONCURRENCY: Record<DeviceClass, number> = {
   sbc: 2,
@@ -66,13 +27,7 @@ export const DEFAULT_CONCURRENCY: Record<DeviceClass, number> = {
   server: 64,
 };
 
-/**
- * Browser hints, used only to pre-fill the declaration the operator can change.
- *
- * Every one of these is spoofable and several are wrong on honest machines, so
- * this is a CONVENIENCE, not evidence. It exists so that a phone user is not
- * asked a question they have no way to answer.
- */
+/** Pre-fill the declaration from browser hints — spoofable, a convenience, never evidence. */
 export function suggestDeviceClass(hints: {
   mobile?: boolean;
   cores?: number;
@@ -90,19 +45,9 @@ export function suggestDeviceClass(hints: {
 }
 
 /**
- * Refine a declared capacity with what the node was actually observed doing.
- *
- * The declaration says what a node believes; this says what it demonstrated.
- * Capacity is raised only to what has genuinely been served concurrently, and
- * lowered whenever failures appear at a concurrency below the declaration —
- * so an over-declaring node is corrected by its own behaviour rather than by
- * anyone's judgement.
- *
- * `peakServedConcurrent` and `failuresAtPeak` come from the serving node's own
- * request handler, which makes them self-reported for that node. They are used
- * only to *lower* the number others rely on, never to raise it above what a
- * reader has observed, so the only lie available is "I am worse than I am" —
- * which is the direction that costs the liar.
+ * Lower a declared capacity to what was actually served, and below any level
+ * where failures appeared. Never exceeds `declared`, so the self-reported inputs
+ * can only make a node look worse. Unwired: production uses `calibration.ts`.
  */
 export function calibratedCapacity(args: {
   declared: number;
@@ -124,20 +69,14 @@ export function calibratedCapacity(args: {
 }
 
 /**
- * Fraction of aggregate capacity in use at which another holder is placed.
- *
- * Below 1 deliberately: placing a copy takes a transfer, so by the time the new
- * holder is serving, demand has moved. A loop that waits for saturation before
- * reacting is always late, and the lateness is exactly one replication delay.
+ * Utilisation at which another holder is placed. Below 1 because placing a copy
+ * takes a transfer; waiting for saturation is always one replication delay late.
  */
 export const HIGH_WATER = 0.75;
 
 /**
- * Fraction below which a holder is released. The gap to `HIGH_WATER` is the
- * hysteresis band, and it has to be wide: releasing a holder RAISES the ratio,
- * so a narrow band would release, re-saturate, and re-place forever — an
- * oscillation that costs a transfer every cycle and holds the same number of
- * copies.
+ * Utilisation below which a holder is released. The band to `HIGH_WATER` must
+ * be wide: releasing RAISES the ratio, so a narrow band oscillates forever.
  */
 export const LOW_WATER = 0.35;
 
@@ -153,17 +92,9 @@ export interface SaturationPlan {
 }
 
 /**
- * How many holders this CID should have, from measured demand and the
- * capacities of the holders it already has.
- *
- * `demandConcurrent` is the number of concurrent readers OBSERVED BY READERS —
- * see the security condition at the top of this file. Passing a holder's own
- * claim here reintroduces exactly the conscription lever the design avoids.
- *
- * `cap` remains, and is not a tuning choice: demand is ultimately a number an
- * attacker can generate, so an uncapped loop converts fake reads into real
- * storage on strangers' disks. The cap is what bounds that, and it is the
- * reason this is still not a fully closed loop.
+ * Holders this CID should have, from demand and current holder capacities.
+ * `demandConcurrent` must be reader-observed — a holder's own claim is the
+ * conscription lever. `cap` is a security bound: demand is attacker-generatable.
  */
 export function planBySaturation(args: {
   holderCapacities: readonly number[];
@@ -185,9 +116,7 @@ export function planBySaturation(args: {
   const ratio = demandConcurrent / capacity;
 
   if (ratio > HIGH_WATER) {
-    // Add enough that the ratio lands back at HIGH_WATER, not merely one copy:
-    // a spike that doubles demand needs the whole gap closed, and adding one at
-    // a time makes the loop take a replication delay per increment.
+    // Close the whole gap back to HIGH_WATER at once, not one copy per cycle.
     const wanted = demandConcurrent / HIGH_WATER;
     const extra = Math.ceil((wanted - capacity) / typical);
     return {
@@ -198,8 +127,7 @@ export function planBySaturation(args: {
   }
 
   if (ratio < LOW_WATER && holders > floor) {
-    // Shed only down to where the ratio would still sit below HIGH_WATER, so
-    // releasing cannot itself cause saturation.
+    // Shed only while the ratio stays below HIGH_WATER, so releasing cannot saturate.
     const minCapacity = demandConcurrent / HIGH_WATER;
     let target = holders;
     let remaining = capacity;

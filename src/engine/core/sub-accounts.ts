@@ -1,31 +1,14 @@
 /**
- * Sub-accounts and domain accounts — many keys, one human.
+ * Sub-accounts (device / domain keys) — many keys, one human. Built and tested,
+ * UNWIRED: no production caller (DECISIONS.md decision→implementation map).
  *
- * Lucian's planned feature for Web3 IoT: a person runs a phone, a laptop, a
- * fleet of sensors, and a domain-scoped identity, each needing its own signing
- * key because they are physically separate and one cannot hold another's
- * secret.
- *
- * The danger is precise and was found while screening the payment design
- * (CUSTODY-PROOFS.md → B6): **every Sybil defence in this system is priced in
- * humans.** The per-reader attestation cap, the distinct-reader floor, and
- * consensus weight all assume one key ≈ one person. Sub-accounts break that
- * assumption by construction, so unless they are collapsed to their human
- * everywhere it matters, this feature silently converts a
- * one-human-one-account network into one where identity is free.
- *
- * Hence the two rules this module exists to enforce:
- *
- * 1. **`rootOf` collapses a key to its human**, and every cap, floor or weight
- *    is counted against that root — never against the key that signed.
- * 2. **Depth is exactly one.** A sub-account may not issue sub-accounts.
- *    Without that, a compromised device mints an unbounded tree its owner never
- *    authorised, and the parent cannot even enumerate what exists in its name.
- *
- * What sub-accounts legitimately get: their own keys, their own storage
- * custody, their own reputation for routing, and their own device calibration.
- * What they never get: their own personhood, their own attestation budget, or a
- * vote.
+ * Every Sybil defence is priced in humans (CUSTODY-PROOFS.md → B6), so:
+ * 1. `rootOf` collapses a key to its human; every cap, floor and weight counts
+ *    the root, never the signing key.
+ * 2. Depth is exactly one — else a compromised device mints an unbounded tree
+ *    its human cannot enumerate.
+ * Sub-accounts get their own keys, custody, routing reputation and calibration;
+ * never personhood, an attestation budget, or a vote.
  */
 
 export type SubAccountKind = 'device' | 'domain';
@@ -45,40 +28,27 @@ export interface Delegation {
 export type DelegationVerifier = (d: Delegation) => boolean;
 
 /**
- * Registry of delegations, collapsing keys to humans.
- *
- * Bounded by the delegations actually issued, and `revoke` removes them. A
- * parent may hold many children; a child has exactly one parent, which is what
- * makes `rootOf` total and cheap.
+ * Registry of delegations, collapsing keys to humans. Bounded by delegations
+ * issued (`revoke`/`sweep` remove); one parent per child keeps `rootOf` total.
  */
 export class SubAccountRegistry {
   private readonly parentOf = new Map<string, Delegation>();
   private readonly childrenOf = new Map<string, Set<string>>();
 
-  /**
-   * Record a delegation. Returns why it was refused, or null.
-   *
-   * Every rejection says why — a silent refusal here would look identical to a
-   * delegation that never arrived (SCREENING.md → 2).
-   */
+  /** Record a delegation. Returns why it was refused, or null (no silent refusals — SCREENING.md §2). */
   register(d: Delegation, verify: DelegationVerifier, now: number = Date.now()): string | null {
     if (d.parent === d.child) return 'a key cannot delegate to itself';
     if (!verify(d)) return 'delegation is not signed by the parent';
     if (d.expiresAt !== undefined && d.expiresAt <= now) return 'delegation is already expired';
 
-    // Depth exactly one: a sub-account may not issue sub-accounts. A deeper
-    // tree is unbounded, unenumerable by the human at its root, and mintable by
-    // whoever compromises any device in it.
     if (this.parentOf.has(d.parent)) return 'a sub-account may not issue sub-accounts';
 
     const existing = this.parentOf.get(d.child);
     if (existing && existing.parent !== d.parent) {
-      // Two humans claiming one key would make `rootOf` ambiguous, and an
-      // ambiguous root is a cap that can be counted twice.
+      // An ambiguous root is a cap that can be counted twice.
       return 'child is already delegated to a different parent';
     }
-    // A key that is itself a parent cannot become somebody's child, for the
-    // same depth reason read from the other end.
+    // Depth rule from the other end.
     if (this.childrenOf.get(d.child)?.size) return 'a parent may not become a sub-account';
 
     this.parentOf.set(d.child, d);
@@ -97,10 +67,7 @@ export class SubAccountRegistry {
     return true;
   }
 
-  /**
-   * The human behind a key. Returns the key itself when it is not delegated,
-   * so callers can use it unconditionally and cannot forget the collapse.
-   */
+  /** The human behind a key; the key itself when not (or no longer) delegated. */
   rootOf(id: string, now: number = Date.now()): string {
     const d = this.parentOf.get(id);
     if (!d) return id;
@@ -117,12 +84,9 @@ export class SubAccountRegistry {
   }
 
   /**
-   * How many distinct HUMANS are represented by a set of keys.
-   *
-   * The security-critical function. The distinct-reader floor, the per-reader
-   * attestation cap and any quorum of "independent" parties must call this
-   * rather than counting keys, or one person with three devices satisfies a
-   * three-person threshold alone.
+   * Distinct HUMANS behind a set of keys. Every "N independent parties" threshold
+   * must count this, not keys. ⚠ No caller yet: the distinct-reader floor counts
+   * keys (ARCHITECTURE.md §13 S4).
    */
   distinctHumans(ids: Iterable<string>, now: number = Date.now()): number {
     const roots = new Set<string>();
@@ -130,28 +94,16 @@ export class SubAccountRegistry {
     return roots.size;
   }
 
-  /**
-   * Who owns the budget a key spends from.
-   *
-   * Identical to `rootOf`, named separately because the payment code should
-   * read as what it means: a device does not have an allowance, its human does.
-   */
+  /** Who owns the budget a key spends from — `rootOf`, named for payment code. */
   budgetOwner(id: string, now: number = Date.now()): string {
     return this.rootOf(id, now);
   }
 
-  /**
-   * Consensus weight contributed by a key.
-   *
-   * Always 0 for a sub-account. Consensus weight is age-weighted PERSONHOOD, so
-   * a device that added weight would let one human buy votes with hardware —
-   * the precise failure the nullifier exists to prevent.
-   */
+  /** Consensus weight factor: 0 for a sub-account, or one human buys votes with hardware. */
   consensusWeightFactor(id: string, now: number = Date.now()): number {
     return this.isSubAccount(id, now) ? 0 : 1;
   }
 
-  /** Delegations held. */
   size(): number {
     return this.parentOf.size;
   }
@@ -169,13 +121,7 @@ export class SubAccountRegistry {
   }
 }
 
-/**
- * Split a per-human budget across the keys spending from it.
- *
- * The rule from the payment screen: a sub-account draws on its parent's
- * allowance and never receives its own. Returns what remains for this key after
- * its siblings' spending, never more than the human's total.
- */
+/** What remains of a per-human budget after all its keys' spending; a sub-account has no allowance of its own. */
 export function remainingBudget(args: {
   perHumanBudget: number;
   spentByRoot: number;
@@ -183,39 +129,16 @@ export function remainingBudget(args: {
   return Math.max(0, args.perHumanBudget - args.spentByRoot);
 }
 
-// ── Human-readable names ─────────────────────────────────────────────────────
-
 /**
- * Sub-account names are domain-shaped: `lucian.sensor1` (Lucian, 2026-09-22).
- *
- * The label is scoped to its parent, so `lucian.phone` and `maria.phone` can
- * both exist. That is not only convenient — it removes the global namespace
- * contention that makes flat username systems a landrush, and it means adding a
- * device never requires competing for a name.
- *
- * ## The security rule that makes this safe
- *
- * **A root username may never contain a dot.** Without that rule, somebody
- * registers the top-level name `lucian.support` and is indistinguishable from
- * Lucian's sub-account — impersonation with no forgery required, because the
- * two namespaces would overlap. The dot has to mean exactly one thing.
- *
- * The binding is to the parent's **account id**, never to its current username.
- * A displayed name is derived at render time, so a parent that renames does not
- * strand or silently re-point its children — and a name that changed underneath
- * a delegation would be a way to inherit someone else's reputation.
+ * Sub-account names are parent-scoped and domain-shaped: `lucian.sensor1`
+ * (Lucian, 2026-09-22). ⚠ A ROOT name may never contain a dot, or a top-level
+ * `lucian.support` impersonates Lucian's sub-account. Delegations bind to the
+ * parent's account id, never its username, so a rename cannot re-point children.
  */
 export const MAX_LABEL_LENGTH = 32;
 export const MAX_ROOT_LENGTH = 32;
 
-/**
- * Characters a name may use: lowercase ASCII, digits, hyphen.
- *
- * Deliberately narrow. Unicode would let `luciаn` (Cyrillic а) sit beside
- * `lucian` and read identically — a homograph attack that costs nothing and
- * defeats every visual check a human can make. Case is excluded for the same
- * reason: `Lucian` and `lucian` must not be two accounts.
- */
+/** Lowercase ASCII, digits, hyphen only — Unicode and case allow homograph impersonation. */
 const NAME_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
 /** Is this a valid ROOT (human) username? Dots are forbidden here. */
@@ -231,12 +154,7 @@ export function isValidLabel(label: string): boolean {
   return NAME_RE.test(label);
 }
 
-/**
- * Build a sub-account name, or null if either part is invalid.
- *
- * Exactly one dot, exactly two levels — the same depth rule the delegation
- * graph enforces, expressed in the namespace so the two cannot disagree.
- */
+/** Build `root.label`, or null if either part is invalid; two levels, matching the delegation depth rule. */
 export function subAccountName(rootName: string, label: string): string | null {
   if (!isValidRootName(rootName) || !isValidLabel(label)) return null;
   return `${rootName}.${label}`;
@@ -248,13 +166,7 @@ export interface ParsedName {
   label?: string;
 }
 
-/**
- * Split a name into its root and optional label.
- *
- * Returns null rather than guessing for anything malformed — two dots, an empty
- * part, a bad character. A parser that salvages a malformed name is how
- * `lucian..support` or `lucian.` end up resolving to something.
- */
+/** Split a name into root and optional label; null for anything malformed, never salvaged. */
 export function parseName(name: string): ParsedName | null {
   const parts = name.split('.');
   if (parts.length === 1) {

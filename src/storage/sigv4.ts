@@ -1,24 +1,10 @@
 import { webcrypto } from 'node:crypto';
 
 /**
- * AWS Signature Version 4, in about a hundred lines and with no dependencies.
- *
- * The S3-compatible backend needs request signing and nothing else from an S3
- * SDK: content here is immutable and keyed by its own hash, so there is no
- * versioning, no ACLs, no multipart, no lifecycle — the entire surface is
- * HEAD/GET/PUT/DELETE on one key plus a listing. Pulling in an SDK for that
- * would add megabytes and a vendor to a subsystem whose whole design constraint
- * is that **no node may require an object store to exist** (ARCHITECTURE.md →
- * §8.6). A signer we can read is the proportionate answer.
- *
- * SigV4 is also what the alternatives speak — MinIO, Garage, Ceph RGW,
- * Backblaze B2, Wasabi — so "S3-compatible" here means the protocol, not the
- * company.
- *
- * Pure: no network, no clock (the caller passes the timestamp), no config. That
- * makes it testable against AWS's own published vectors, which is the only way
- * to know a signer is right — a signer tested against itself passes while
- * signing garbage.
+ * AWS Signature Version 4, zero dependencies — the S3 backend needs signing and
+ * nothing else from an SDK (ARCHITECTURE.md §8.6). Pure (the caller passes the
+ * clock) so it is pinned to AWS's published vectors: a signer tested against
+ * itself passes while signing garbage.
  */
 
 const encoder = new TextEncoder();
@@ -45,11 +31,8 @@ export async function payloadHash(body: Uint8Array | undefined): Promise<string>
 }
 
 /**
- * RFC 3986 encoding, which is NOT `encodeURIComponent`.
- *
- * `encodeURIComponent` leaves `!'()*` alone; SigV4 requires them percent-encoded,
- * and a signature over a differently-encoded path fails with a message that
- * blames your credentials. Only unreserved characters survive.
+ * RFC 3986 encoding — NOT `encodeURIComponent`, which leaves `!'()*` alone; SigV4
+ * needs them encoded, and a mismatch fails as a misleading credentials error.
  */
 export function uriEncode(str: string, encodeSlash = true): string {
   let out = '';
@@ -85,13 +68,9 @@ export interface SignRequestArgs {
 }
 
 /**
- * Sign a request. Returns the complete header set to send, including
- * `Authorization`.
- *
- * The canonical request is assembled exactly as the spec dictates and in the
- * spec's order — every field is load-bearing, and a mismatch anywhere produces
- * one indistinguishable `SignatureDoesNotMatch`, which is why this is separated
- * out and pinned by vectors rather than debugged against a live bucket.
+ * Sign a request; returns the full header set including `Authorization`. The
+ * canonical request follows the spec's exact order — any mismatch is one opaque
+ * `SignatureDoesNotMatch`, hence the vector tests.
  */
 export async function signRequest(args: SignRequestArgs): Promise<Record<string, string>> {
   const { method, path, query = {}, contentSha256, amzDate, region,

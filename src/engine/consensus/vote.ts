@@ -1,21 +1,11 @@
 import type { Hex } from '../core/hash.js';
 
 /**
- * Optimistic + conflict-only voting, weighted by age-weighted-personhood weight.
- *
- * Adapted from the original block-lattice model (which is good): a block confirms
- * INSTANTLY on local validation; voting fires ONLY when two blocks share the same
- * (accountId, previousHash) — a double-spend fork. Then committee members vote,
- * weighted by {@link votingWeight}, and a 2/3-of-participating-weight threshold (or
- * a timeout) resolves the winner.
- *
- * Two changes from the original make it scale-safe (see docs/ARCHITECTURE.md):
- *   - weight is injected (age-weighted personhood), not raw balance;
- *   - the resolver detects EQUIVOCATION — a voter backing two blocks in the same
- *     conflict — and surfaces it as slashable evidence.
- *
- * This type is transport-agnostic: in production these calls are driven by votes
- * gossiped on the per-shard vote topic and weighed against the shard committee.
+ * Optimistic + conflict-only voting (ARCHITECTURE.md §5.1): a block confirms on
+ * local validation; votes are needed only when two blocks share (accountId,
+ * previousHash). Weight is injected personhood weight, not balance; a voter
+ * backing two blocks in one conflict is surfaced as slashable equivocation.
+ * Transport-agnostic, and has no production caller yet (tests only).
  */
 
 export interface WeightedVote {
@@ -37,9 +27,9 @@ export interface VoteOutcome {
 }
 
 export interface ResolveOptions {
-  /** Fraction of participating weight to finalize early (default 2/3). */
+  /** Fraction of PARTICIPATING weight (default 2/3). */
   threshold?: number;
-  /** Force resolution (timeout): the highest-weight block wins. */
+  /** Timeout: the highest-weight block wins. */
   timedOut?: boolean;
 }
 
@@ -60,7 +50,7 @@ export class ConflictResolver {
   private readonly groups = new Map<string, Group>();
   private readonly equivocs: Equivocation[] = [];
 
-  /** Register a block. Optimistically confirmed unless it forks an existing one. */
+  /** Optimistically confirmed unless it forks an existing one. */
   register(blockHash: Hex, accountId: Hex, previousHash: Hex): 'confirmed' | 'conflict' {
     if (this.confirmed.has(blockHash)) return 'confirmed';
     if (this.rejected.has(blockHash)) return 'conflict';
@@ -86,7 +76,7 @@ export class ConflictResolver {
     return 'conflict';
   }
 
-  /** Cast a weighted vote. Only matters for blocks currently in conflict. */
+  /** Counted only for blocks currently in conflict. */
   vote(v: WeightedVote): VoteOutcome {
     const key = this.blockGroup.get(v.blockHash);
     if (!key) return { counted: false };
