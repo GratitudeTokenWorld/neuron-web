@@ -28,7 +28,9 @@ describe('copy buttons', () => {
   it('cannot be broken out of by a quote in the copied text', () => {
     const html = cpBtn(`a'); alert(1); ('`);
     expect(html).not.toContain(`'); alert`);
-    expect(html).toContain('&#39;');
+    // Not `&#39;`: the parser decodes that back to a quote before the handler
+    // runs (dom.test.ts runs the handler and proves it). The quote is a JS escape.
+    expect(html).toContain('\\u0027');
   });
   it('copyBtn shows the truncated text unless a display string is given', () => {
     expect(copyBtn('0123456789abcdefghij')).toContain('>0123456…defghij<');

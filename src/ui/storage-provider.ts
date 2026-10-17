@@ -4,7 +4,7 @@
  * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
  * who owns the shared mutable state.
  */
-import { $, toast } from './dom';
+import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { appState, node } from './state';
 import { refreshStorage } from './storage-tab';
@@ -46,7 +46,7 @@ export function wireStorageProvider(): void {
             setTimeout(() => { if (statusEl) statusEl.innerHTML = ''; }, 5000);
           }).catch((e: unknown) => {
             if (statusEl) statusEl.innerHTML =
-              `<span style="color:var(--warning)">Announcement failed: ${String(e)}</span>`;
+              `<span style="color:var(--warning)">Announcement failed: ${escHtml(String(e))}</span>`;
           });
         }
       }, 1000);

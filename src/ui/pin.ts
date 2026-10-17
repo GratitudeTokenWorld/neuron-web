@@ -8,6 +8,7 @@ import { AccountWithKeys } from '../core/account';
 import { signData } from '../core/crypto';
 import { LockoutNotice, checkPinLockout, decryptWithPinKey, derivePinRawBits, getBackoffMs, lockoutPayload, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
 import { toast } from './dom';
+import { fmtLockRemaining } from './format';
 import { node } from './state';
 import { saveWallet } from './wallet';
 
@@ -236,11 +237,7 @@ export async function requirePin(account: AccountWithKeys): Promise<boolean> {
 
   const lockout = await checkPinLockout(pub);
   if (lockout.locked) {
-    const remaining = Math.ceil(lockout.remainingMs / 1000);
-    const mins = Math.floor(remaining / 60);
-    const secs = remaining % 60;
-    const msg = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
-    toast(`PIN locked - try again in ${msg}`, 'error');
+    toast(`PIN locked - try again in ${fmtLockRemaining(lockout.remainingMs)}`, 'error');
     return false;
   }
 
@@ -277,10 +274,7 @@ export async function requirePin(account: AccountWithKeys): Promise<boolean> {
     }
 
     if (state.lockedUntil > Date.now()) {
-      const remaining = Math.ceil((state.lockedUntil - Date.now()) / 1000);
-      const mins = Math.floor(remaining / 60);
-      const secs = remaining % 60;
-      toast(`Wrong PIN - locked for ${mins > 0 ? `${mins}m ${secs}s` : `${secs}s`}`, 'error');
+      toast(`Wrong PIN - locked for ${fmtLockRemaining(state.lockedUntil - Date.now())}`, 'error');
       return 'cancel';
     }
 

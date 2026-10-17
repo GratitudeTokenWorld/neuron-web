@@ -4,7 +4,7 @@
  * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
  * who owns the shared mutable state.
  */
-import { $, escHtml, fmtTime, toast, trunc } from './dom';
+import { $, escHtml, fmtTime, jsArg, toast, trunc } from './dom';
 import { resolveName } from './names';
 import { requirePin } from './pin';
 import { appState, node } from './state';
@@ -26,7 +26,7 @@ export function refreshContracts() {
     ? '<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">No contracts yet.</td></tr>'
     : contracts.map(([id, c]) => `<tr>
         <td><span class="hash truncate">${escHtml(trunc(id, 14))}</span></td><td>${escHtml(c.name)}</td><td>${resolveName(c.owner)}</td>
-        <td>${fmtTime(c.deployedAt)}</td><td><button class="btn btn-outline" onclick="document.getElementById('callContractId').value='${escHtml(id)}'">Call</button></td>
+        <td>${fmtTime(c.deployedAt)}</td><td><button class="btn btn-outline" onclick="document.getElementById('callContractId').value='${jsArg(id)}'">Call</button></td>
       </tr>`).join('');
 }
 

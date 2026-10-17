@@ -92,9 +92,27 @@ export async function withAttesterKeys(
   }));
 }
 
-export function pickRandomRelays(relays: import('../network/libp2p-network').KnownRelayRecord[], n: number) {
+/** Up to `n` relays that have a signing key (only those can attest), in random order. */
+export function pickRandomRelays(
+  relays: import('../network/libp2p-network').KnownRelayRecord[], n: number, random: () => number = Math.random,
+) {
   const eligible = relays.filter(r => r.signingPub);
-  return eligible.sort(() => Math.random() - 0.5).slice(0, n);
+  return eligible.sort(() => random() - 0.5).slice(0, n);
+}
+
+/**
+ * Which user-facing failure an attester's refusal maps to. A 429 that names the
+ * face limit is the per-face account cap; a 409, or any refusal naming a taken
+ * username, is the username. Everything else is a generic refusal (undefined).
+ */
+export function classifyAttesterRejection(
+  status: number, error: unknown,
+): { faceLimitError?: string; usernameTakenError?: string } {
+  const text = String(error);
+  const out: { faceLimitError?: string; usernameTakenError?: string } = {};
+  if (status === 429 && /face limit/i.test(text)) out.faceLimitError = text;
+  if (status === 409 || /username taken/i.test(text)) out.usernameTakenError = text;
+  return out;
 }
 
 /**
@@ -164,8 +182,9 @@ export async function collectAttestation(
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: res.status })) as { error: unknown };
-        if (res.status === 429 && /face limit/i.test(String(err.error))) faceLimitError = String(err.error);
-        if (res.status === 409 || /username taken/i.test(String(err.error))) usernameTakenError = String(err.error);
+        const why = classifyAttesterRejection(res.status, err.error);
+        if (why.faceLimitError) faceLimitError = why.faceLimitError;
+        if (why.usernameTakenError) usernameTakenError = why.usernameTakenError;
         // Also to the app log + console: the status line is transient and a
         // rejection reason ("challenge expired", "faceMapHash does not match")
         // is the only thing that explains an otherwise silent HTTP 400.

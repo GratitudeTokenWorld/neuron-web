@@ -11,7 +11,7 @@ import { encryptWithPinKey, getCachedRecoveryShare } from '../core/pin-crypto';
 import { syncAccountRecord } from './account-record';
 import { refreshAccount } from './account-tab';
 import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, setCameraStatus, showCameraModal } from './capture';
-import { $, toast } from './dom';
+import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { getCachedPinKey, getCachedPinRawBits, requirePin } from './pin';
 import { appState, node } from './state';
@@ -180,7 +180,7 @@ export function wireUpdateFace(): void {
       refreshAccount();
     } catch (e) {
       toast('Face update failed', 'error');
-      statusEl.innerHTML = `<span style="color:var(--danger)">Error: ${String(e)}</span>`;
+      statusEl.innerHTML = `<span style="color:var(--danger)">Error: ${escHtml(String(e))}</span>`;
     }
   });
 }

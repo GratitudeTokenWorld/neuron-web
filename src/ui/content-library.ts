@@ -4,7 +4,7 @@
  * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
  * who owns the shared mutable state.
  */
-interface ContentRecord {
+export interface ContentRecord {
   cid: string;
   /** Inner content CID for small files (≤ 8 MB) */
   contentCid?: string;

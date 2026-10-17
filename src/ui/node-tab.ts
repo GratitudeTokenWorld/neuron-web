@@ -5,20 +5,17 @@
  * who owns the shared mutable state.
  */
 import { $, escHtml, trunc } from './dom';
+import { fmtAgo, fmtUptime } from './format';
 import { appState, node } from './state';
 
 export function refreshNode() {
   const s = node.getStats();
-  const uptimeSec = Math.floor(s.uptime / 1000);
-  const uptime = s.uptime <= 0 ? '-'
-    : uptimeSec < 60 ? `${uptimeSec}s`
-    : uptimeSec < 3600 ? `${Math.floor(uptimeSec / 60)}m ${uptimeSec % 60}s`
-    : `${Math.floor(uptimeSec / 3600)}h ${Math.floor((uptimeSec % 3600) / 60)}m`;
+  const uptime = fmtUptime(s.uptime);
   $('#nodeStats').innerHTML = `
     <div class="stat-item"><div class="stat-label">Status</div><div class="stat-value small" style="color:${s.status === 'stopped' ? 'var(--danger)' : s.status === 'validating' ? 'var(--success)' : 'var(--accent)'}">${s.status.toUpperCase()}</div></div>
     <div class="stat-item"><div class="stat-label">Uptime</div><div class="stat-value">${uptime}</div></div>
     <div class="stat-item"><div class="stat-label">Synapses</div><div class="stat-value">${s.synapses}</div></div>
-    <div class="stat-item"><div class="stat-label">Peer ID</div><div class="stat-value small">${trunc(s.peerId, 16)}</div></div>
+    <div class="stat-item"><div class="stat-label">Peer ID</div><div class="stat-value small">${escHtml(trunc(s.peerId, 16))}</div></div>
     <div class="stat-item"><div class="stat-label">Network</div><div class="stat-value small">${s.network}</div></div>
   `;
   refreshRelays();
@@ -64,8 +61,7 @@ export function refreshRelays() {
     <tbody>${byPeer.map(([peerId, addrs]) => {
       const live = connected.has(peerId);
       const lastSeen = Math.max(...addrs.map(a => a.lastSeen));
-      const ago = Math.floor((Date.now() - lastSeen) / 1000);
-      const agoStr = ago < 60 ? `${ago}s ago` : ago < 3600 ? `${Math.floor(ago / 60)}m ago` : `${Math.floor(ago / 3600)}h ago`;
+      const agoStr = fmtAgo(Date.now() - lastSeen);
       const fails = Math.min(...addrs.map(a => a.failCount));
       return `<tr>
         <td style="padding:4px 8px;vertical-align:top;" title="${live

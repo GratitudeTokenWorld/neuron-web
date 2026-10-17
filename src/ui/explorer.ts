@@ -7,11 +7,12 @@
 import { VERIFICATION_MINT_AMOUNT, formatUNIT } from '../core/dag-block';
 import { type AnyBlock, type ExplorerBlock, blockAccount, blockAmount, storageCapacityText } from './blocks';
 import { $, copyBtn, cpBtn, escHtml, fmtTime, trunc } from './dom';
+import { finiteNum } from './format';
 import { resolveName, senderDisplay } from './names';
 import { node } from './state';
 
-function showAccountDetail(pub: string) {
-  const detail = $('#explorerDetail');
+/** The account detail card's HTML: identity, balance (or "—" when we hold none of the chain), tokens, NFTs, storage, history. */
+export function accountDetailHtml(pub: string): string {
   const acc = node.ledger.getAccountByPub ? node.ledger.getAccountByPub(pub) : undefined;
   const username = acc?.username ?? trunc(pub);
   // "0 UNIT" and "we hold none of this chain" differ, and the second is normal
@@ -48,14 +49,18 @@ function showAccountDetail(pub: string) {
     contractRows.push(`<tr><td><a class="explorer-contract-link" style="cursor:pointer;color:var(--primary);text-decoration:underline;" data-contract-id="${escHtml(contractId)}">${escHtml(contract.name)}</a></td><td><span class="hash truncate">${escHtml(trunc(contractId, 16))}</span></td><td>${fmtTime(contract.deployedAt)}</td></tr>`);
   }
 
-  // Storage
+  // Storage. Coerced: a provider record may be a discovered stub built from an
+  // unvalidated register block (storage-view.ts).
+  const providerCap = finiteNum(provider?.capacityGB);
+  const providerScore = finiteNum(provider?.score);
+  const providerLatency = finiteNum(provider?.avgLatencyMs);
   const storageHtml = provider ? `
     <div class="card" style="margin-top:0;">
       <div class="card-title">Storage Provider</div>
       <div class="stats-grid">
-        <div class="stat-item"><div class="stat-label">Capacity</div><div class="stat-value">${provider.capacityGB} GB</div></div>
-        <div class="stat-item"><div class="stat-label">Score</div><div class="stat-value">${provider.score.toFixed(2)}</div></div>
-        <div class="stat-item"><div class="stat-label">Avg Latency</div><div class="stat-value">${provider.avgLatencyMs > 0 ? provider.avgLatencyMs + ' ms' : '-'}</div></div>
+        <div class="stat-item"><div class="stat-label">Capacity</div><div class="stat-value">${providerCap === undefined ? '&mdash;' : `${providerCap} GB`}</div></div>
+        <div class="stat-item"><div class="stat-label">Score</div><div class="stat-value">${providerScore === undefined ? '&mdash;' : providerScore.toFixed(2)}</div></div>
+        <div class="stat-item"><div class="stat-label">Avg Latency</div><div class="stat-value">${providerLatency !== undefined && providerLatency > 0 ? providerLatency + ' ms' : '-'}</div></div>
       </div>
     </div>` : '';
 
@@ -82,7 +87,7 @@ function showAccountDetail(pub: string) {
     </tr>`;
   }).join('');
 
-  detail.innerHTML = `
+  return `
     <div class="card">
       <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">
         <span>${escHtml(username)}</span>
@@ -96,7 +101,7 @@ function showAccountDetail(pub: string) {
             : '<span style="color:var(--text-muted)" title="This node holds none of this account&apos;s chain, so its balance is unknown here — not zero.">&mdash;</span>'
         }</div></div>
         <div class="stat-item"><div class="stat-label">Blocks</div><div class="stat-value">${chain.length}</div></div>
-        ${acc ? `<div class="stat-item"><div class="stat-label">Generation</div><div class="stat-value">${(acc as unknown as Record<string, unknown>).generation ?? 0}</div></div>` : ''}
+        ${acc ? `<div class="stat-item"><div class="stat-label">Generation</div><div class="stat-value">${escHtml(String((acc as unknown as Record<string, unknown>).generation ?? 0))}</div></div>` : ''}
       </div>
     </div>
 
@@ -133,6 +138,11 @@ function showAccountDetail(pub: string) {
         <tbody>${blockRows || '<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">No blocks.</td></tr>'}</tbody>
       </table></div>
     </div>`;
+}
+
+function showAccountDetail(pub: string) {
+  const detail = $('#explorerDetail');
+  detail.innerHTML = accountDetailHtml(pub);
 
   // Switch to explorer tab and scroll to detail
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
@@ -140,6 +150,21 @@ function showAccountDetail(pub: string) {
   $('#tab-explorer').classList.add('active');
   document.querySelector('.tab-btn[data-tab="explorer"]')?.classList.add('active');
   detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/**
+ * A network-archive block's balance. It arrives as JSON (bigint as a string or
+ * number), so a missing or garbled field must read "—", never "NaN UNIT".
+ */
+export function unitOrDash(v: unknown): string {
+  const n = typeof v === 'bigint' ? Number(v) : typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? `${formatUNIT(n)} UNIT` : '&mdash;';
+}
+
+/** An archive block's integer field (index, shard), or "—" — never "NaN". */
+export function numOrDash(v: unknown): string {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? String(n) : '&mdash;';
 }
 
 const EXPLORER_PAGE_SIZE = 20;
@@ -155,7 +180,8 @@ export function resetExplorerSyncTracking(): void {
   blockCountStableSince = 0;
 }
 
-function renderExplorerRow(b: ExplorerBlock): string {
+/** One explorer table row. Exported for explorer.test.ts. */
+export function renderExplorerRow(b: ExplorerBlock): string {
   const status = node.ledger.getBlockStatus(b.hash);
   const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : (status as string) === 'conflict' ? 'var(--danger)' : 'var(--warning)';
   const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : (b.type as string) === 'deploy' ? 'badge-deploy' : 'badge-call';
@@ -191,10 +217,10 @@ function renderExplorerRow(b: ExplorerBlock): string {
         if (hasSymbol) {
           // Token: transfer(to, amount)
           const sym = String((contract!.state as Record<string, unknown>).symbol ?? '');
-          amount = `${d.args[1]} ${escHtml(sym)}`;
+          amount = `${escHtml(String(d.args[1]))} ${escHtml(sym)}`;
         } else if (contract && (contract.state as Record<string, unknown>).tokens) {
           // NFT: transfer(tokenId, to)
-          amount = `NFT #${d.args[0]}`;
+          amount = `NFT #${escHtml(String(d.args[0]))}`;
         }
       } else if (d.method === 'mint' && Array.isArray(d.args)) {
         amount = `NFT mint`;
@@ -359,10 +385,10 @@ export function wireExplorer(): void {
         <div class="stat-item"><div class="stat-label">Hash</div><div class="stat-value small">${cpBtn(String(nb.hash))}${escHtml(String(nb.hash))}</div></div>
         <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">${escHtml(String(nb.type))}</div></div>
         <div class="stat-item"><div class="stat-label">Account</div><div class="stat-value small">${cpBtn(blockAccount(eb))}${resolveName(blockAccount(eb))}</div></div>
-        <div class="stat-item"><div class="stat-label">Balance</div><div class="stat-value">${formatUNIT(Number(nb.balance))} UNIT</div></div>
+        <div class="stat-item"><div class="stat-label">Balance</div><div class="stat-value">${unitOrDash(nb.balance)}</div></div>
         <div class="stat-item"><div class="stat-label">Status</div><div class="stat-value small">archived</div></div>
-        <div class="stat-item"><div class="stat-label">Index</div><div class="stat-value">${Number(nb.index)}</div></div>
-        <div class="stat-item"><div class="stat-label">Shard</div><div class="stat-value">${Number(nb.shard)}</div></div>
+        <div class="stat-item"><div class="stat-label">Index</div><div class="stat-value">${numOrDash(nb.index)}</div></div>
+        <div class="stat-item"><div class="stat-label">Shard</div><div class="stat-value">${numOrDash(nb.shard)}</div></div>
         <div class="stat-item"><div class="stat-label">Time</div><div class="stat-value small">${fmtTime(nb.timestamp)}</div></div>
       </div></div>`;
         return;

@@ -10,7 +10,7 @@ import { deriveFaceRawBits, quantizeDescriptor } from '../core/face-verify';
 import { decryptWithPinKey, derivePinRawBits, encryptWithPinKey, generatePinSalt, getCachedRecoveryShare } from '../core/pin-crypto';
 import { syncAccountRecord } from './account-record';
 import { refreshAccount } from './account-tab';
-import { $, toast } from './dom';
+import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { cachePinKey, getCachedPinKey, getCachedPinRawBits, promptSetPin, requirePin } from './pin';
 import { appState, node } from './state';
@@ -170,7 +170,7 @@ export function wireUpdatePin(): void {
       refreshAccount();
     } catch (e) {
       toast('PIN update failed', 'error');
-      statusEl.innerHTML = `<span style="color:var(--danger)">Error: ${String(e)}</span>`;
+      statusEl.innerHTML = `<span style="color:var(--danger)">Error: ${escHtml(String(e))}</span>`;
     }
   });
 }

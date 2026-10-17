@@ -6,7 +6,8 @@
  */
 import { loadContentLibrary } from './content-library';
 import { $, escHtml, toast } from './dom';
-import { fmtBytes, mimeToExt, mimeTypeIcon } from './format';
+import { fmtBytes } from './format';
+import { downloadFilename, manifestView, streamCardHtml } from './retrieve-view';
 import { appState, node } from './state';
 
 export function wireRetrieve(): void {
@@ -49,49 +50,8 @@ export function wireRetrieve(): void {
 
     // ── Step 2a: large file — show placeholder with download / play ──────────
     if (avail.isStream && avail.meta) {
-      const meta = avail.meta;
-      const mime = meta.mimeType || 'application/octet-stream';
-      const sizeStr = fmtBytes(meta.size);
-      const icon = mimeTypeIcon(mime);
-      const visLabel = meta.encrypted ? 'private / encrypted' : 'public / unencrypted';
-      const visColor = meta.encrypted ? 'var(--warning)' : 'var(--accent)';
-      const displayName = escHtml(meta.name || cid.slice(0, 16) + '…');
-      const safeCid = escHtml(cid);
-      const safeMime = escHtml(mime);
-      const statusId = `streamStatus_${cid.slice(0, 8)}`;
-      const mediaId  = `streamMedia_${cid.slice(0, 8)}`;
       const ownerPub = knownRecord?.ownerPub ?? pub;
-      const ext = mimeToExt(mime) || (mime.includes('json') ? '.json' : '');
-      const dlFilename = escHtml((meta.name || cid.slice(0, 12)) + ext);
-
-      const isVideo = mime.startsWith('video/');
-      const isAudio = mime.startsWith('audio/');
-      const mediaEl = isVideo
-        ? `<video id="${mediaId}" controls muted style="display:none;max-width:100%;border-radius:var(--radius);margin: 0 auto;margin-bottom:8px;"></video>`
-        : isAudio
-          ? `<audio id="${mediaId}" controls style="display:none;width:100%;margin-bottom:8px;"></audio>`
-          : '';
-      const playBtn = (isVideo || isAudio)
-        ? `<button class="btn btn-outline" style="font-size:12px;padding:6px 14px;" onclick="ncPlayStream('${safeCid}','${escHtml(ownerPub)}','${safeMime}',${meta.size},'${mediaId}','${statusId}')">▶ Play</button>`
-        : '';
-
-      resultEl.innerHTML = `
-      <div style="text-align:center;padding:20px 16px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface2);">
-        <div style="font-size:48px;margin-bottom:8px;line-height:1;">${icon}</div>
-        <div style="font-size:15px;font-weight:600;margin-bottom:4px;">${displayName}</div>
-        <div style="font-size:12px;color:var(--text-muted);margin-bottom:4px;">
-          ${escHtml(mime)} &nbsp;·&nbsp; ${sizeStr} &nbsp;·&nbsp;
-          <strong style="color:${visColor}">${visLabel}</strong> &nbsp;·&nbsp;
-          ${meta.streamChunks?.length ?? 0} chunks
-        </div>
-        ${mediaEl}
-        <div id="${statusId}" style="font-size:12px;margin:8px 0;min-height:18px;"></div>
-        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px;">
-          ${playBtn}
-          <button class="btn btn-primary" style="font-size:12px;padding:6px 14px;"
-            onclick="ncDownloadStream('${safeCid}','${escHtml(ownerPub)}','${safeMime}','${dlFilename}',${meta.size},'${statusId}')">⬇ Download</button>
-        </div>
-      </div>`;
+      resultEl.innerHTML = streamCardHtml(cid, manifestView(avail.meta as unknown as Record<string, unknown>), ownerPub);
       return;
     }
 
@@ -110,9 +70,11 @@ export function wireRetrieve(): void {
         return;
       }
 
-      const { data, meta, wasEncrypted } = result;
+      const { data, wasEncrypted } = result;
+      // Coerced: the manifest is publisher-chosen JSON (retrieve-view.ts).
+      const meta = manifestView(result.meta as unknown as Record<string, unknown>);
       const visLabel = wasEncrypted ? 'private / encrypted' : 'public / unencrypted';
-      const mime = meta.mimeType || 'application/octet-stream';
+      const mime = meta.mime;
       const sizeStr = fmtBytes(data.length);
 
       let preview = '';
@@ -138,8 +100,7 @@ export function wireRetrieve(): void {
       }
 
       const downloadUrl = URL.createObjectURL(new Blob([dataBuf], { type: mime }));
-      const ext = mimeToExt(mime) || (mime.includes('json') || mime.includes('neuron') ? '.json' : '');
-      const filename = escHtml((meta.name || cid.slice(0, 12)) + ext);
+      const filename = escHtml(downloadFilename(meta.name, cid, mime));
 
       resultEl.innerHTML = `
       ${preview}

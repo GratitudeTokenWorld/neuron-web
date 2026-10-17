@@ -4,7 +4,8 @@
  * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
  * who owns the shared mutable state.
  */
-import { formatUNIT, parseUNIT } from '../core/dag-block';
+import { formatUNIT } from '../core/dag-block';
+import { parseUnitAmount } from './amount';
 import { $, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
@@ -39,8 +40,8 @@ export function wireTransfer(): void {
     if (!(await node.resolveAccount(to.toLowerCase()))) { toast('Recipient not found', 'error'); return; }
 
     if (assetId === '__unit__') {
-      const amount = parseUNIT(amountInput);
-      if (amount <= 0) { toast('Invalid amount', 'error'); return; }
+      const amount = parseUnitAmount(amountInput);
+      if (amount === undefined) { toast('Invalid amount', 'error'); return; }
       const result = await node.ledger.createSend(sender.pub, to.toLowerCase(), amount, engineSigner(sender));
       if (result.error) { toast(result.error, 'error'); return; }
       const sub = await node.submitBlock(result.block!);

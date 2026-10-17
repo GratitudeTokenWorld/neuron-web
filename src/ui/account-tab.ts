@@ -7,7 +7,7 @@
 import { AccountWithKeys } from '../core/account';
 import { formatUNIT } from '../core/dag-block';
 import { refreshContracts } from './contracts';
-import { $, escHtml, toast, trunc } from './dom';
+import { $, escHtml, jsArg, toast, trunc } from './dom';
 import { clearPinCache } from './pin';
 import { appState, node } from './state';
 import { refreshTransfer } from './transfer-view';
@@ -24,7 +24,7 @@ export function refreshAccount() {
           <td><span class="hash truncate">${escHtml(trunc(acc.pub, 20))}</span></td>
           <td>${formatUNIT(bal)} UNIT</td>
           <td style="white-space:nowrap;">
-            <button class="btn btn-outline" onclick="navigator.clipboard.writeText('${escHtml(acc.username)}')">Copy</button>
+            <button class="btn btn-outline" onclick="navigator.clipboard.writeText('${jsArg(acc.username)}')">Copy</button>
             <button class="btn btn-delete-account" data-pub="${escHtml(acc.pub)}" style="background:var(--danger);color:#fff;margin-left:6px;">Delete</button>
           </td>
         </tr>`;

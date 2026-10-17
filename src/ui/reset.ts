@@ -8,6 +8,7 @@ import { writeReloadLog } from '../core/reload-monitor';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { saveContentLibrary } from './content-library';
 import { $, toast } from './dom';
+import { clearPinCache } from './pin';
 import { appState, node } from './state';
 import { WALLET_KEY } from './wallet';
 
@@ -25,6 +26,9 @@ export async function wipeLocalDeviceState(): Promise<void> {
   saveContentLibrary([]);
   appState.localAccounts = [];
   node.localKeys.clear();
+  // The derived PIN keys of the accounts just wiped: a deferred reload
+  // (mid-recovery) would otherwise keep them usable for up to the cache TTL.
+  clearPinCache();
   localStorage.removeItem(WALLET_KEY);
   localStorage.removeItem('neuronchain_tab');
   localStorage.removeItem('neuronchain_facemaps');

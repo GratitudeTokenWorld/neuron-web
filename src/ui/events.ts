@@ -22,9 +22,11 @@ import { refreshTransfer } from './transfer-view';
 let nodeEventsWired = false;
 let visibilityWired = false;
 /**
- * UI handlers on emitters that also carry the node's OWN listeners (storage,
- * ledger): removed one by one on unwire — removeAllListeners there would strip
- * the node's internals, and leaving them made every Stop/Start add another copy.
+ * Every UI handler, on every emitter (node, net, storage, ledger): removed one
+ * by one on unwire. The net, storage and ledger also carry the node's OWN
+ * listeners, so removeAllListeners there would strip the node's internals, and
+ * leaving UI handlers behind made every Stop/Start add another copy.
+ * Pinned by events.test.ts.
  */
 const uiHandlers: Array<{ off: () => void }> = [];
 function uiOn(em: { on(e: string, h: (...a: unknown[]) => void): void; off(e: string, h: (...a: unknown[]) => void): void },
@@ -46,7 +48,7 @@ function debouncedRefreshTab() {
 export function wireNodeEvents() {
   if (nodeEventsWired) return;
   nodeEventsWired = true;
-  node.on('block:confirmed', (b: unknown) => {
+  uiOn(node, 'block:confirmed', (b: unknown) => {
     const block = b as AnyBlock;
     addLog(`Confirmed: ${String(block.type)} by ${resolveNamePlain(blockAccount(block))}`, 'success');
     debouncedRefreshTab();
@@ -54,28 +56,28 @@ export function wireNodeEvents() {
     // when the confirmed block arrives while the user is on another tab.
     if (String(block.type).startsWith('storage-')) refreshStorage();
   });
-  node.on('block:conflict', (b: unknown) => {
+  uiOn(node, 'block:conflict', (b: unknown) => {
     const block = b as AnyBlock;
     addLog(`CONFLICT: fork detected for ${String(block.type)} by ${resolveNamePlain(blockAccount(block))} - voting started`, 'warn');
     debouncedRefreshTab();
   });
-  node.on('block:rejected', (b: unknown) => {
+  uiOn(node, 'block:rejected', (b: unknown) => {
     const block = b as { hash: string; type: string };
     addLog(`Rejected: ${block.type ?? 'block'} ${trunc(block.hash, 12)}`, 'error');
     debouncedRefreshTab();
   });
-  node.on('storage:settled', (d: unknown) => {
+  uiOn(node, 'storage:settled', (d: unknown) => {
     const { pub, amount, readers } = d as { pub: string; amount: number; readers: number };
     addLog(`Settled: +${formatUNIT(amount)} UNIT for ${resolveNamePlain(pub)}`
       + ` (attested by ${readers} reader${readers === 1 ? '' : 's'})`, 'success');
     refreshStorage();
   });
-  node.on('storage:cached', (d: unknown) => {
+  uiOn(node, 'storage:cached', (d: unknown) => {
     const { pub, cid } = d as { pub: string; cid: string };
     addLog(`Cached ${trunc(cid, 12)} for ${resolveNamePlain(pub)}`, 'info');
     refreshStorage();
   });
-  node.on('storage:replaced', (d: unknown) => {
+  uiOn(node, 'storage:replaced', (d: unknown) => {
     const { pub, oldCid, newCid } = d as { pub: string; oldCid: string; newCid: string };
     addLog(`Replaced ${trunc(oldCid, 12)} → ${trunc(newCid, 12)} for ${resolveNamePlain(pub)}`, 'info');
     refreshStorage();
@@ -84,48 +86,48 @@ export function wireNodeEvents() {
   uiOn(node.storage, 'storage:providers-updated', () => { refreshStorage(); });
   // Discovery emits on the NODE, not on StorageManager — listening only on the
   // latter meant the Storage tab never re-rendered when providers were found.
-  node.on('storage:providers-updated', () => { refreshStorage(); });
+  uiOn(node, 'storage:providers-updated', () => { refreshStorage(); });
   uiOn(node.ledger, 'storage:deregistered', () => { refreshStorage(); });
-  node.on('peer:connected', () => { refreshNode(); });
-  node.on('peer:disconnected', () => { refreshNode(); });
-  node.on('auto:received', (data: unknown) => {
+  uiOn(node, 'peer:connected', () => { refreshNode(); });
+  uiOn(node, 'peer:disconnected', () => { refreshNode(); });
+  uiOn(node, 'auto:received', (data: unknown) => {
     const d = data as { from: string; amount: number };
     addLog(`Auto-received: +${formatUNIT(d.amount)} UNIT`, 'success');
     refreshTab();
   });
-  node.on('nft:received', (data: unknown) => {
+  uiOn(node, 'nft:received', (data: unknown) => {
     const d = data as { from: string; tokenId?: string };
     addLog(`NFT received from ${resolveNamePlain(d.from)}`, 'success');
     refreshTab();
   });
-  node.on('inbox:signal', (data: unknown) => {
+  uiOn(node, 'inbox:signal', (data: unknown) => {
     const sig = data as { sender: string; amount: number };
     // NFT transfers signal the inbox too, and carry no amount — don't claim
     // "incoming 0 UNIT" for them.
     const what = sig.amount > 0 ? `${formatUNIT(sig.amount)} UNIT` : 'transfer';
     addLog(`Inbox: incoming ${what} from ${resolveNamePlain(sig.sender)}`, 'info');
   });
-  node.on('contract:deployed', (data: unknown) => {
+  uiOn(node, 'contract:deployed', (data: unknown) => {
     addLog(`Contract: ${(data as { name: string }).name}`, 'success');
     refreshContracts();
   });
-  node.on('contract:executed', () => {
+  uiOn(node, 'contract:executed', () => {
     refreshTransfer();
   });
-  node.on('contract:error', (data: unknown) => {
+  uiOn(node, 'contract:error', (data: unknown) => {
     addLog(`Contract error: ${(data as { error: string }).error}`, 'error');
   });
-  node.on('account:synced', () => {
+  uiOn(node, 'account:synced', () => {
     debouncedRefreshTab();
   });
-  node.on('resync', (data: unknown) => {
+  uiOn(node, 'resync', (data: unknown) => {
     const d = data as { newAccounts: number; newBlocks: number };
     if (d.newAccounts > 0 || d.newBlocks > 0) {
       addLog(`Resync: +${d.newAccounts} accounts, +${d.newBlocks} blocks`, 'info');
       refreshTab();
     }
   });
-  node.on('generation:reset', () => {
+  uiOn(node, 'generation:reset', () => {
     // A network reset (gossip, the 2-min poll, or offline catch-up): clear exactly
     // what the button clears. Mid-recovery, defer only the reload so the face
     // scan is not lost; the wipe still runs.
@@ -162,22 +164,22 @@ export function wireNodeEvents() {
     });
   }
 
-  node.net.on('peer:connected', (url: unknown) => {
+  uiOn(node.net, 'peer:connected', (url: unknown) => {
     addLog(`Relay connected: ${url}`, 'success');
   });
-  node.net.on('peer:disconnected', (url: unknown) => {
+  uiOn(node.net, 'peer:disconnected', (url: unknown) => {
     addLog(`Relay disconnected: ${url}`, 'warn');
   });
   // Here, not in node-control: unwire clears node.net, so a one-time listener
   // there died on the first Stop and the relay table stopped refreshing.
-  node.net.on('relays:updated', () => { if (document.getElementById('tab-node')?.classList.contains('active')) refreshRelays(); });
+  uiOn(node.net, 'relays:updated', () => { if (document.getElementById('tab-node')?.classList.contains('active')) refreshRelays(); });
 }
 
 export function unwireNodeEvents() {
   if (!nodeEventsWired) return;
   nodeEventsWired = false;
-  node.removeAllListeners();
-  node.net.removeAllListeners();
+  // Only what the UI added: removeAllListeners would also strip listeners the
+  // node or any other consumer registered on the same emitters.
   for (const h of uiHandlers.splice(0)) h.off();
 }
 

@@ -251,7 +251,7 @@ export function wireFaceRecovery(): void {
         saveWallet();
       }
 
-      statusEl.innerHTML = `<div style="margin-top:8px;"><span style="color:var(--success);font-weight:600;">Account recovered: ${username}</span></div>`;
+      statusEl.innerHTML = `<div style="margin-top:8px;"><span style="color:var(--success);font-weight:600;">Account recovered: ${escHtml(username)}</span></div>`;
       toast(`Recovered: ${username}`, 'success');
       addLog(`Account recovered via face + PIN: ${username}`, 'success');
       refreshAccount(); refreshTransfer(); refreshContracts();

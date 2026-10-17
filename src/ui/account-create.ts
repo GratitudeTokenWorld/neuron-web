@@ -95,7 +95,8 @@ export function wireAccountCreate(): void {
         statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Verifying identity with attester(s)...</span>';
         const result = await collectAttestation(
           pendingChallenges, faceMap.canonical, faceMap.hash, accountId, username,
-          (msg) => { statusEl.innerHTML = `<span style="color:var(--accent)"><span class="spinner"></span> ${msg}</span>`; },
+          // escHtml: the status carries the relay's own error text (attestation.ts).
+          (msg) => { statusEl.innerHTML = `<span style="color:var(--accent)"><span class="spinner"></span> ${escHtml(msg)}</span>`; },
         );
         attestations = result.attestations;
         nullifier = result.nullifier;
@@ -224,7 +225,7 @@ export function wireAccountCreate(): void {
       if (partialPub) { node.ledger.purgeAccount(partialPub); partialPub = null; }
       const msg = err instanceof Error ? err.message : String(err);
       addLog(`Account creation failed: ${msg}`, 'error');
-      statusEl.innerHTML = `<span style="color:var(--danger)">${msg}</span>`;
+      statusEl.innerHTML = `<span style="color:var(--danger)">${escHtml(msg)}</span>`;
       toast(`Error: ${msg}`, 'error');
       hideCameraModal();
     }

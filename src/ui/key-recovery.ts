@@ -10,7 +10,7 @@ import { engineAccountId } from '../ledger/key-bridge';
 import { refreshAccount } from './account-tab';
 import { decodeBackupKey } from './backup-key';
 import { refreshContracts } from './contracts';
-import { $, toast } from './dom';
+import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { appState, node } from './state';
 import { refreshTransfer } from './transfer-view';
@@ -74,7 +74,7 @@ export function wireKeyRecovery(): void {
         saveWallet();
       }
 
-      $('#recoverStatus').innerHTML = `<span style="color:var(--success);">Recovered: ${username}</span>`;
+      $('#recoverStatus').innerHTML = `<span style="color:var(--success);">Recovered: ${escHtml(username)}</span>`;
       toast(`Recovered: ${username}`, 'success');
       addLog(`Account recovered via backup code: ${username}`, 'success');
       refreshAccount(); refreshTransfer(); refreshContracts();
