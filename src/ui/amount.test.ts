@@ -47,11 +47,9 @@ describe('parseUnitAmount — the send path takes only exact, positive amounts',
     }
   });
 
-  it('KNOWN GAP (core/dag-block): grouping follows the locale but the decimal point is always "."', () => {
-    // In a locale that groups with "." (de, ro, …) 1234.567 UNIT renders
-    // "1.234.567" — indistinguishable from 1,234,567 UNIT. Locale-independent
-    // statement of the defect: the output is the locale's grouped integer + ".567".
-    expect(formatUNIT(1_234_567)).toBe(`${(1234).toLocaleString()}.567`);
+  it('groups with "," whatever the locale, because the decimal point is always "."', () => {
+    // Fixed 2026-10-17: a "." locale used to render 1234.567 UNIT as "1.234.567".
+    expect(formatUNIT(1_234_567)).toBe('1,234.567');
   });
 });
 
@@ -60,10 +58,12 @@ describe('formatUNIT boundaries (core/dag-block, used by every amount cell)', ()
     expect(formatUNIT(0)).toBe('0');
     expect(formatUNIT(1)).toBe('0.001');
     expect(formatUNIT(1500n)).toBe(formatUNIT(1500));
-    expect(formatUNIT(10n ** 9n)).toBe((1_000_000).toLocaleString());
+    expect(formatUNIT(10n ** 9n)).toBe('1,000,000');
   });
-  it('KNOWN GAP (not ui-owned): NaN and negatives render garbage, so UI callers must guard', () => {
-    expect(formatUNIT(NaN)).toContain('NaN');
-    expect(formatUNIT(-1500)).not.toBe('-1.5');
+  it('renders NaN/Infinity as "—" and negatives with their sign (fixed 2026-10-17)', () => {
+    expect(formatUNIT(NaN)).toBe('—');
+    expect(formatUNIT(Infinity)).toBe('—');
+    expect(formatUNIT(-1500)).toBe('-1.5');
+    expect(formatUNIT(-1)).toBe('-0.001');
   });
 });

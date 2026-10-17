@@ -72,6 +72,9 @@ export class PresenceStore {
     if (!Number.isFinite(b.ts)) return 'presence: missing timestamp';
     // A future-dated beacon would win every comparison, pinning a stale address.
     if (b.ts > now + maxSkewMs) return `presence: timestamp ${b.ts} is too far ahead`;
+    if (b.storedBytes !== undefined && !(typeof b.storedBytes === 'number' && Number.isFinite(b.storedBytes) && b.storedBytes >= 0)) {
+      return 'presence: storedBytes is not a non-negative number';
+    }
     if (b.countryCode !== undefined && (typeof b.countryCode !== 'string' || b.countryCode.length > MAX_REGION_HINT_LENGTH)) {
       return 'presence: region hint is not a short string';
     }

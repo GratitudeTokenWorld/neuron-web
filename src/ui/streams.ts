@@ -48,7 +48,8 @@ async function downloadFromStream(
     const data = await drainStream(result.stream, loaded => {
       statusEl.innerHTML = `<span class="spinner"></span> Streaming… ${fmtBytes(loaded)} / ${fmtBytes(totalBytes)}`;
     });
-    const blob = new Blob([data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer], { type: mime });
+    // octet-stream: a blob: URL runs in our origin (see retrieve.ts).
+    const blob = new Blob([data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer], { type: 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = filename; a.click();

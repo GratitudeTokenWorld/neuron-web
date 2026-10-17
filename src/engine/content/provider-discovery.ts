@@ -18,6 +18,12 @@ import { MAX_OFFLINE_MS, type StorageProviderState } from './provider-ledger.js'
  * deregister, `limit` PROVIDERS (unbounded = the firehose over HTTP), newest
  * registration first. Here, not in `relay/`, so it is tested.
  */
+
+/** A register's capacity is usable only as a finite, positive number. */
+function validCapacity(c: unknown): c is number {
+  return typeof c === 'number' && Number.isFinite(c) && c > 0;
+}
+
 export function selectDiscoveryBlocks(
   blocks: readonly Block[],
   limit: number,
@@ -45,7 +51,7 @@ export function selectDiscoveryBlocks(
   // Ranked by registration recency: a relay has no durable liveness signal;
   // liveness is the asker's job, from observed service.
   const ranked = [...registers.entries()]
-    .filter(([pub, reg]) => (reg.storage?.capacityGB ?? 0) > 0 && !gone(pub))
+    .filter(([pub, reg]) => validCapacity(reg.storage?.capacityGB) && !gone(pub))
     .sort((a, b) => b[1].timestamp - a[1].timestamp)
     .slice(0, Math.max(0, limit));
 
@@ -101,8 +107,10 @@ export function foldProviderBlocks(blocks: readonly Block[]): DiscoveredProvider
     // deregistered provider (TESTPLAN T8 step 4, 2026-08-16).
     const dr = deregisters.get(pub);
     if (dr && dr.index > reg.index) continue;
-    const capacityGB = reg.storage?.capacityGB ?? 0;
-    if (capacityGB <= 0) continue;                 // deregistered or malformed
+    const capacityGB = reg.storage?.capacityGB;
+    // Discovery never runs validate(): a signed register can carry any JSON,
+    // and `"<img…>" <= 0` is false — so require a real positive number.
+    if (!validCapacity(capacityGB)) continue;      // deregistered or malformed
     // Durable half only; routing details (address, country) come from presence.
     out.push({
       pub,

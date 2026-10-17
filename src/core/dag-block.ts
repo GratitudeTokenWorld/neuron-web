@@ -18,11 +18,16 @@ export const GB_BYTES = 1_073_741_824;
 export function formatUNIT(milliUnits: number | bigint): string {
   // Engine blocks carry bigint amounts; coerce so the same formatter works for both.
   if (typeof milliUnits === 'bigint') milliUnits = Number(milliUnits);
-  const whole = Math.floor(milliUnits / UNIT_FACTOR);
-  const frac = milliUnits % UNIT_FACTOR;
-  if (frac === 0) return whole.toLocaleString();
+  if (!Number.isFinite(milliUnits)) return '—';   // never render an unmeasured value as a number
+  const sign = milliUnits < 0 ? '-' : '';
+  const abs = Math.abs(Math.trunc(milliUnits));
+  // Fixed 'en-US' grouping: the decimal point is always '.', so a locale that
+  // groups with '.' made 1234.567 read as "1.234.567".
+  const whole = Math.floor(abs / UNIT_FACTOR).toLocaleString('en-US');
+  const frac = abs % UNIT_FACTOR;
+  if (frac === 0) return `${sign}${whole}`;
   const fracStr = frac.toString().padStart(UNIT_DECIMALS, '0').replace(/0+$/, '');
-  return `${whole.toLocaleString()}.${fracStr}`;
+  return `${sign}${whole}.${fracStr}`;
 }
 
 export function parseUNIT(input: string): number {

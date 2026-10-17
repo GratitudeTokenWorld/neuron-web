@@ -99,7 +99,9 @@ export function wireRetrieve(): void {
         preview = `<div style="color:var(--text-dim);font-size:13px;margin-bottom:8px;">Binary content — use the download button to save.</div>`;
       }
 
-      const downloadUrl = URL.createObjectURL(new Blob([dataBuf], { type: mime }));
+      // octet-stream, never the publisher's type: a blob: URL runs in OUR origin,
+      // so a text/html one opened instead of saved would execute as the app.
+      const downloadUrl = URL.createObjectURL(new Blob([dataBuf], { type: 'application/octet-stream' }));
       const filename = escHtml(downloadFilename(meta.name, cid, mime));
 
       resultEl.innerHTML = `

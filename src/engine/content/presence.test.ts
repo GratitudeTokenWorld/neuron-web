@@ -109,3 +109,13 @@ describe('what it must NOT be used for', () => {
     expect(Object.keys(s)).not.toContain('isLive');
   });
 });
+
+describe('beacon numbers are numbers', () => {
+  it('refuses a non-numeric or negative storedBytes', () => {
+    for (const storedBytes of ['<img>', -1, NaN, Infinity] as unknown[]) {
+      const b = beacon('P', NOW);
+      (b.beacon as { storedBytes?: unknown }).storedBytes = storedBytes;
+      expect(new PresenceStore().record(b, ok, NOW, SKEW)).toMatch(/storedBytes/);
+    }
+  });
+});

@@ -59,6 +59,16 @@ describe('deregistration must reach every node', () => {
     expect(page.filter(b => b.type === 'storage-deregister')).toHaveLength(1);
   });
 
+  it('a non-numeric capacity is not a provider — discovery never runs validate()', () => {
+    // `"<img…>" <= 0` is false, so a signed register carrying a string capacity
+    // used to be discovered and rendered raw in the Storage tab.
+    for (const capacityGB of ['<img src=x onerror=alert(1)>', NaN, Infinity, -5, 0] as unknown[]) {
+      const k = generateKeyPair();
+      const reg = signed(k, 'storage-register', 1, T0, { capacityGB: capacityGB as number, deviceId: 'd' });
+      expect(foldProviderBlocks([reg])).toHaveLength(0);
+    }
+  });
+
   it('the fold drops a provider whose newest block is a departure', () => {
     const k = generateKeyPair();
     const reg = signed(k, 'storage-register', 1, T0, { capacityGB: 10, deviceId: 'd' });
