@@ -14,6 +14,7 @@ import {
   type AccountRecord,
   type PendingSendHint,
 } from './account-resolver';
+import { verifiedWithdrawals, foldFileRecords, type FileRecord } from '../engine/content/file-index';
 
 /** A well-formed, engine-signed account record for tests. */
 function signedRecord(overrides: Partial<AccountRecord> = {}): AccountRecord {
@@ -343,5 +344,55 @@ describe('BaseResultReporter — retiring a base that never answers', () => {
     // and labels it as what an archive can see.
     expect(out.archiveTotals).toEqual([7, 7]);
     expect(Math.max(...out.archiveTotals)).toBe(7);
+  });
+});
+
+describe('fetchFileRecords — a timestamp orders only its own signer (SCREENING.md §15)', () => {
+  const OWNER = 'owner-pub';
+  const STRANGER = 'stranger-pub';
+  const CID = 'bafy-held';
+  const row = (uploaderPub: string, timestamp: number, removed: boolean, signature = 'ok'): FileRecord =>
+    ({ cid: CID, uploaderPub, timestamp, removed, signature, sizeBytes: 1 });
+  const fromRelays = (byBase: Record<string, FileRecord[]>): typeof fetch =>
+    (async (input: RequestInfo | URL) => {
+      const base = Object.keys(byBase).find((b) => String(input).startsWith(`${b}/files?`));
+      if (base === undefined) throw new Error('down');
+      return new Response(JSON.stringify({ records: byBase[base] }), { status: 200 });
+    }) as unknown as typeof fetch;
+  const verify = (_p: string, _pub: string, sig: string) => sig === 'ok';
+
+  it("a stranger's later announcement for the same CID does not hide the owner's tombstone", async () => {
+    const fetchFn = fromRelays({
+      'http://a': [row(OWNER, 100, true)],
+      'http://b': [row(STRANGER, 200, false)],
+    });
+    const { records } = await fetchFileRecords(['http://a', 'http://b'], 'testnet', { cid: CID }, fetchFn, 1_000);
+    const withdrawn = await verifiedWithdrawals(records, verify);
+    expect(withdrawn.get(CID)?.has(OWNER)).toBe(true);
+  });
+
+  it("one relay's forged, future-dated row for the owner cannot hide another relay's genuine withdrawal", async () => {
+    const fetchFn = fromRelays({
+      'http://a': [row(OWNER, 100, true)],
+      'http://evil': [row(OWNER, 9e15, false, 'forged')],
+    });
+    const { records } = await fetchFileRecords(['http://a', 'http://evil'], 'testnet', { cid: CID }, fetchFn, 1_000);
+    expect((await verifiedWithdrawals(records, verify)).get(CID)?.has(OWNER)).toBe(true);
+  });
+
+  it('the same row from several archives is kept once; display still picks one record per CID', async () => {
+    const live = row(STRANGER, 200, false);
+    const fetchFn = fromRelays({ 'http://a': [live], 'http://b': [live, row(OWNER, 100, false)] });
+    const { records } = await fetchFileRecords(['http://a', 'http://b'], 'testnet', { cid: CID }, fetchFn, 1_000);
+    expect(records).toHaveLength(2);
+    const folded = await foldFileRecords(records, verify);
+    expect(folded.size).toBe(1);
+    expect(folded.get(CID)?.uploaderPub).toBe(STRANGER);
+  });
+
+  it('reports how many archives answered — 0 when every relay is down', async () => {
+    const fetchFn = fromRelays({ 'http://a': [] });
+    expect((await fetchFileRecords(['http://a', 'http://down'], 'testnet', {}, fetchFn, 1_000)).answered).toBe(1);
+    expect((await fetchFileRecords(['http://down'], 'testnet', {}, fetchFn, 1_000)).answered).toBe(0);
   });
 });

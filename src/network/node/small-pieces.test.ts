@@ -3,7 +3,6 @@ import { regionHintFrom, getRegionHint, MAX_REGION_HINT_LENGTH } from './device'
 import { PendingBlocks, BoundedSeen, inboxSignalPayload, PENDING_BLOCK_TTL_MS } from './ingest';
 import { dialOrder } from './peers';
 import { discoveryRetryDelay, PROVIDER_DISCOVERY_RETRIES_MS } from './discovery';
-import { legacyConflictApproval } from './votes';
 import { ledgerAccountFrom, ownAccountRecord, accountRecordPayload } from './account-records';
 
 describe('region hint', () => {
@@ -48,6 +47,48 @@ describe('PendingBlocks', () => {
     expect(q.take('p1')).toBeUndefined();
     expect(q.size).toBe(1);
   });
+
+  const ab = (hash: string, previousHash: string, accountId: string) => ({ hash, previousHash, accountId });
+
+  it('a flood within one TTL is capped in total, evicting the oldest', () => {
+    const q = new PendingBlocks<ReturnType<typeof ab>>(PENDING_BLOCK_TTL_MS, 10, 1_000);
+    for (let i = 0; i < 50; i++) q.add(ab(`h${i}`, `p${i}`, `acct${i}`), i);
+    expect(q.blockCount).toBe(10);
+    expect(q.size).toBe(10);
+    expect(q.take('p0')).toBeUndefined();          // oldest went first
+    expect(q.take('p49')?.map((x) => x.hash)).toEqual(['h49']);
+    expect(q.blockCount).toBe(9);
+  });
+
+  it("one account's flood is capped per account and cannot evict another account's orphan", () => {
+    const q = new PendingBlocks<ReturnType<typeof ab>>(PENDING_BLOCK_TTL_MS, 100, 5);
+    q.add(ab('honest', 'hp', 'alice'), 0);
+    for (let i = 0; i < 1_000; i++) q.add(ab(`m${i}`, `mp${i}`, 'mallory'), 1 + i);
+    expect(q.blockCount).toBe(6);                  // 5 of mallory's + alice's one
+    expect(q.take('hp')?.map((x) => x.hash)).toEqual(['honest']);
+    expect(q.take('mp999')?.map((x) => x.hash)).toEqual(['m999']);
+    expect(q.take('mp0')).toBeUndefined();
+  });
+
+  it('holds a re-delivered orphan once', () => {
+    const q = new PendingBlocks<ReturnType<typeof ab>>();
+    for (let i = 0; i < 100; i++) q.add(ab('same', 'p', 'a'), i);
+    expect(q.blockCount).toBe(1);
+    expect(q.take('p')).toHaveLength(1);
+  });
+
+  it('counts fall back to zero as entries leave by take and by TTL', () => {
+    const q = new PendingBlocks<ReturnType<typeof ab>>(PENDING_BLOCK_TTL_MS, 3, 3);
+    q.add(ab('a1', 'p1', 'a'), 0);
+    q.add(ab('a2', 'p2', 'a'), 0);
+    q.take('p1');
+    q.add(ab('b1', 'p3', 'b'), PENDING_BLOCK_TTL_MS + 1); // expires p2
+    expect(q.blockCount).toBe(1);
+    // 'a' was fully released, so its cap is not stuck at a stale count.
+    for (let i = 0; i < 3; i++) q.add(ab(`a${i + 10}`, `q${i}`, 'a'), PENDING_BLOCK_TTL_MS + 2);
+    expect(q.blockCount).toBe(3);
+    expect(q.take('p3')).toBeUndefined();          // the total cap evicted b's (oldest)
+  });
 });
 
 describe('BoundedSeen', () => {
@@ -79,16 +120,6 @@ describe('discoveryRetryDelay', () => {
     expect(PROVIDER_DISCOVERY_RETRIES_MS.map((_, i) => discoveryRetryDelay(0, i))).toEqual(PROVIDER_DISCOVERY_RETRIES_MS);
     expect(discoveryRetryDelay(0, PROVIDER_DISCOVERY_RETRIES_MS.length)).toBeUndefined();
     expect(discoveryRetryDelay(1, 0)).toBeUndefined();
-  });
-});
-
-describe('legacyConflictApproval', () => {
-  const blocks: Record<string, { timestamp: number }> = { early: { timestamp: 1 }, tie: { timestamp: 5 } };
-  it('locked is rejected; an earlier sibling wins; ties go to the lower hash', () => {
-    expect(legacyConflictApproval({ hash: 'm', timestamp: 5 }, true, [], () => undefined)).toBe(false);
-    expect(legacyConflictApproval({ hash: 'm', timestamp: 5 }, false, ['early'], (h) => blocks[h])).toBe(false);
-    expect(legacyConflictApproval({ hash: 'z', timestamp: 5 }, false, ['tie'], (h) => blocks[h])).toBe(false);
-    expect(legacyConflictApproval({ hash: 'a', timestamp: 5 }, false, ['tie', 'missing'], (h) => blocks[h])).toBe(true);
   });
 });
 

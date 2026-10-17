@@ -12,35 +12,95 @@ export const PENDING_BLOCK_TTL_MS = 5 * 60 * 1000;
 export const MAX_INBOX = 10_000;
 
 /**
- * Engine blocks waiting for their parent, keyed by the parent hash. An entry
- * leaves when the parent lands (`take`) or when it outlives the TTL — swept on
- * every enqueue. ⚠ Bounded by TTL only, not by count: what gossip can put
- * here within one TTL is sender-chosen (an open item, not fixed by the split).
+ * Most orphan blocks held at once, network-wide. Gossip senders choose what
+ * lands here, so a TTL alone bounded it only by what one TTL of floods could
+ * deliver. Past this the oldest orphan goes: it is a hint, not state — the
+ * delta pull and the 60 s resync fetch it again once its parent is known.
  */
-export class PendingBlocks<B extends { previousHash: string }> {
+export const MAX_PENDING_BLOCKS = 4096;
+
+/**
+ * Most orphans held for any ONE account, so a single flooding account cannot
+ * fill the shared cap and evict every other account's honest orphans. Sized
+ * above an honest out-of-order delta burst; past it that account's oldest goes.
+ */
+export const MAX_PENDING_PER_ACCOUNT = 256;
+
+/**
+ * Engine blocks waiting for their parent, keyed by the parent hash. An entry
+ * leaves when the parent lands (`take`), when it outlives the TTL (swept on
+ * every enqueue), or when a cap evicts it — oldest first, per account
+ * (`maxPerAccount`) and in total (`maxTotal`). A re-delivered orphan (the
+ * ingest clears gossip dedup, so a re-broadcast arrives again) is held once.
+ */
+export class PendingBlocks<B extends { hash: string; previousHash: string; accountId?: string }> {
   private readonly byParent = new Map<string, { blocks: B[]; addedAt: number }>();
+  /** Held blocks per account; an account leaves at zero, so this is bounded by `byParent`. */
+  private readonly perAccount = new Map<string, number>();
+  private total = 0;
 
-  constructor(private readonly ttlMs = PENDING_BLOCK_TTL_MS) {}
+  constructor(
+    private readonly ttlMs = PENDING_BLOCK_TTL_MS,
+    private readonly maxTotal = MAX_PENDING_BLOCKS,
+    private readonly maxPerAccount = MAX_PENDING_PER_ACCOUNT,
+  ) {}
 
-  /** Queue `block` under its parent; expired entries are dropped first. */
+  /** Queue `block` under its parent; expired entries are dropped first, then the caps apply. */
   add(block: B, now: number): void {
     for (const [k, v] of this.byParent) {
-      if (now - v.addedAt > this.ttlMs) this.byParent.delete(k);
+      if (now - v.addedAt > this.ttlMs) this.dropEntry(k, v.blocks);
     }
     const existing = this.byParent.get(block.previousHash);
-    if (existing) existing.blocks.push(block);
+    if (existing?.blocks.some((b) => b.hash === block.hash)) return;
+
+    const acct = block.accountId ?? '';
+    if ((this.perAccount.get(acct) ?? 0) >= this.maxPerAccount) this.evictOldest((b) => (b.accountId ?? '') === acct);
+    if (this.total >= this.maxTotal) this.evictOldest(() => true);
+
+    const entry = this.byParent.get(block.previousHash);
+    if (entry) entry.blocks.push(block);
     else this.byParent.set(block.previousHash, { blocks: [block], addedAt: now });
+    this.count(block, +1);
   }
 
   /** The children waiting on `parentHash`, removed from the queue. */
   take(parentHash: string): B[] | undefined {
     const entry = this.byParent.get(parentHash);
     if (!entry) return undefined;
-    this.byParent.delete(parentHash);
+    this.dropEntry(parentHash, entry.blocks);
     return entry.blocks;
   }
 
+  /** Parents with waiting children. */
   get size(): number { return this.byParent.size; }
+
+  /** Orphan blocks held, across every parent. */
+  get blockCount(): number { return this.total; }
+
+  /** The oldest held block matching `match` (Map order is arrival order of the parent entry). */
+  private evictOldest(match: (b: B) => boolean): void {
+    for (const [k, v] of this.byParent) {
+      const i = v.blocks.findIndex(match);
+      if (i < 0) continue;
+      const [gone] = v.blocks.splice(i, 1);
+      this.count(gone!, -1);
+      if (v.blocks.length === 0) this.byParent.delete(k);
+      return;
+    }
+  }
+
+  private dropEntry(parentHash: string, blocks: B[]): void {
+    this.byParent.delete(parentHash);
+    for (const b of blocks) this.count(b, -1);
+  }
+
+  private count(block: B, delta: number): void {
+    const acct = block.accountId ?? '';
+    const n = (this.perAccount.get(acct) ?? 0) + delta;
+    if (n <= 0) this.perAccount.delete(acct);
+    else this.perAccount.set(acct, n);
+    this.total += delta;
+  }
 }
 
 /** Insertion-ordered seen-set that forgets its oldest entry past `max`. */

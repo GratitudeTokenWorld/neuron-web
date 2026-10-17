@@ -33,10 +33,31 @@ export function isFullCheckDue(lastFull: number, now: number, gapMs = MAX_OFFLIN
   return now - lastFull > gapMs;
 }
 
+/** Thrown when no archive answered a query — distinct from "answered with no records". */
+export class NoArchiveAnswered extends Error {
+  constructor() { super('no archive answered'); this.name = 'NoArchiveAnswered'; }
+}
+
+/**
+ * The records of an archive query that never throws (`fetchFileRecords`: a
+ * down relay is just absent), or a throw when NO base answered. Without this
+ * an all-relays-down full check returned empty for every CID, counted every
+ * CID as answered and recorded itself complete — skipping the per-CID check for
+ * the next MAX_OFFLINE_MS while having learned nothing.
+ */
+export async function requireAnswer(
+  q: Promise<{ records: FileRecord[]; answered: number }>,
+): Promise<FileRecord[]> {
+  const { records, answered } = await q;
+  if (answered === 0) throw new NoArchiveAnswered();
+  return records;
+}
+
 /**
  * Ask about every CID in `held`, `concurrency` at a time. `answered` counts the
- * CIDs whose query returned; a throwing query is skipped (that CID retries on
- * the next full check), so `answered === held.size` is the completion test.
+ * CIDs at least one archive answered for; a throwing query (no archive answered,
+ * see `requireAnswer`) is skipped and that CID retries on the next full check,
+ * so `answered === held.size` is the completion test.
  */
 export async function queryEachHeld(
   held: ReadonlySet<string>,

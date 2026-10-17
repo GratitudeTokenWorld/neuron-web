@@ -24,14 +24,13 @@ import { ledgerAccountFrom, ownAccountRecord, signAccountData, verifyAccountData
 import { resolveAccountWith } from './node/account-resolution';
 import { publishBlocks, PublishScheduler } from './node/publish';
 import {
-  sweepWithdrawn, WITHDRAWAL_FULL_CHECK_KEY, PER_CID_RECORD_LIMIT, RECENT_WITHDRAWALS_LIMIT,
+  sweepWithdrawn, requireAnswer, WITHDRAWAL_FULL_CHECK_KEY, PER_CID_RECORD_LIMIT, RECENT_WITHDRAWALS_LIMIT,
 } from './node/withdrawal-sweep';
 import { Claims } from './node/claims';
 import { dialOrder, gossipSubAdapter, type PubsubLike } from './node/peers';
 import { RelayBases, checkRelayLivenessWith, RELAY_LIVENESS_INTERVAL_MS } from './node/relays';
 import { PendingBlocks, BoundedSeen, inboxSignalKey, inboxSignalPayload, MAX_INBOX } from './node/ingest';
 import { localCommitteeVotes } from './node/votes';
-import { voteIfConflict, autoReceiveLegacy } from './node/legacy';
 import { discoveryRetryDelay, discoveryPollMs } from './node/discovery';
 
 // Public API re-exported unchanged: callers import these from './node'.
@@ -65,7 +64,20 @@ export class NeuronNode extends EventEmitter {
   private resyncDebounce: ReturnType<typeof setTimeout> | null = null;
   private pendingInboundTimer: ReturnType<typeof setInterval> | null = null;
   private providerDiscoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Engine blocks waiting for their parent (PENDING_BLOCK_TTL_MS). */
+  /**
+   * One-shot timers armed by start(), addLocalKey() and the discovery retries.
+   * stop() clears them all: left running, a stop()/start() cycle doubled every
+   * start-up task and every retry chain. An entry leaves when it fires or on stop().
+   */
+  private readonly lifecycleTimers = new Set<ReturnType<typeof setTimeout>>();
+  /**
+   * Bumped by stop(). An async chain (a discovery retry, the provider poll)
+   * captures it and stops re-arming once it changes — its timer may already
+   * have fired and be awaiting a fetch when stop() runs, so clearing timers
+   * alone cannot catch it.
+   */
+  private lifecycleEpoch = 0;
+  /** Engine blocks waiting for their parent — TTL plus total and per-account caps (node/ingest.ts). */
   private pendingEngineBlocks = new PendingBlocks<EngineBlock>();
   /** Accounts dirtied since the last resync — an empty set skips the pass. */
   private dirtyAccounts: Set<string> = new Set();
@@ -78,7 +90,6 @@ export class NeuronNode extends EventEmitter {
   private publishScheduler = new PublishScheduler((full) => { void this.publishLocalData(full); });
   /** IDB version watermarks at the last resync, so resync reads only newer writes. */
   private lastSyncedAccountVersion = 0;
-  private lastSyncedBlockVersion = 0;
   private lastSyncedEngineBlockVersion = 0;
 
   localKeys: Map<string, KeyPair> = new Map();
@@ -118,6 +129,12 @@ export class NeuronNode extends EventEmitter {
   }
 
   private eventsWired = false;
+
+  /** A one-shot timer stop() cancels (lifecycleTimers). */
+  private later(fn: () => void, ms: number): void {
+    const t = setTimeout(() => { this.lifecycleTimers.delete(t); fn(); }, ms);
+    this.lifecycleTimers.add(t);
+  }
 
   private wireEvents(): void {
     if (this.eventsWired) return;
@@ -215,7 +232,7 @@ export class NeuronNode extends EventEmitter {
       } else {
         // Generation-only update (IDB not cleared): re-publish so our messages
         // pass peers' _gen filter.
-        setTimeout(() => this.publishLocalData(), 1000);
+        this.later(() => { void this.publishLocalData(); }, 1000);
       }
     });
 
@@ -251,20 +268,15 @@ export class NeuronNode extends EventEmitter {
 
   async connectToKnownPeers(): Promise<void> {
     const known = [...this.net.knownPeerAddrs.entries()];
-    const myAddrs = (this.net.libp2p?.getMultiaddrs?.() ?? []).map(a => a.toString());
-    const conns = (this.net.libp2p?.getConnections?.() ?? []).map(c => c.remotePeer.toString());
     for (const [peerId, entry] of known) {
       await this.dialPeer(peerId, entry.addrs);
     }
   }
 
-  // Legacy AccountBlock path (node/legacy.ts) — the node is its host.
-  private voteIfConflict(block: AccountBlock): Promise<void> { return voteIfConflict(this, block); }
-  private autoReceive(block: AccountBlock): Promise<void> { return autoReceiveLegacy(this, block); }
-
   // ── Engine-block ingest ───────────────────────────────────────────────────
-  // Parallel to the legacy AccountBlock path; never routes through
-  // voteIfConflict/serializeBlock. addBlock is synchronous.
+  // The only block ingest: the legacy AccountBlock auto-receive / conflict-vote
+  // path is deleted (it fed on legacy IDB blocks the engine always rejects, and
+  // signed with app keys where the engine needs engine keys). addBlock is synchronous.
 
   private async handleIncomingEngineBlock(block: EngineBlock): Promise<void> {
     const result = this.ledger.addBlock(block);
@@ -320,30 +332,6 @@ export class NeuronNode extends EventEmitter {
     });
   }
 
-  private async resyncAccount(accountPub: string): Promise<void> {
-    try {
-      if (!this.ledger.accounts.has(accountPub)) {
-        const accData = await this.net.loadAccount(accountPub);
-        if (accData?.username) {
-          if (accData._sig) {
-            const valid = verifyAccountData(accData);
-            if (!valid) { console.warn(`[Resync] Rejected account - invalid signature`); return; }
-          }
-          this.ledger.registerAccount(ledgerAccountFrom(accData, String(accData.username), String(accData.pub || accountPub)));
-        }
-      }
-      const blocks = await this.net.loadAccountChain(accountPub);
-      let newBlocks = 0;
-      for (const block of blocks) {
-        if (!this.ledger.allBlocks.has(block.hash)) {
-          const result = await this.ledger.addBlock(block as unknown as EngineBlock);
-          if (result.success) { newBlocks++; this.voteIfConflict(block); this.autoReceive(block); }
-        }
-      }
-      if (newBlocks > 0) { this.emit('resync', { newAccounts: 0, newBlocks }); }
-    } catch (err) { console.error('[Resync] error:', err); }
-  }
-
   /**
    * Pull an engine account's chain tail from the shard's holders. Blocks arrive
    * on the engine-blocks topic → handleIncomingEngineBlock; this only asks.
@@ -357,7 +345,7 @@ export class NeuronNode extends EventEmitter {
     const haveIndex = this.ledger.getAccountHead(accountId)?.index ?? -1;
     this.net.requestEngineDelta(accountId, haveIndex, shard);
     // Retry once after the new shard's mesh forms.
-    setTimeout(() => {
+    this.later(() => {
       const idx = this.ledger.getAccountHead(accountId)?.index ?? -1;
       this.net.requestEngineDelta(accountId, idx, shard);
     }, 1500);
@@ -368,10 +356,10 @@ export class NeuronNode extends EventEmitter {
     this.net.subscribeEngineShard(this.ledger.getShardOf(pub)); // queues if not running
     if (this.status !== 'stopped') {
       this.startInboxWatch(pub);
-      setTimeout(() => this.claims.sweepUnclaimedReceives(), 1000);
+      this.later(() => { void this.claims.sweepUnclaimedReceives(); }, 1000);
       // An account added after start (recovery, new device) pulls its own chain
       // and asks the archive for sends made while it was offline.
-      setTimeout(() => { this.engineResyncAccount(pub); this.claims.checkPendingInbound(pub); }, 1500);
+      this.later(() => { this.engineResyncAccount(pub); void this.claims.checkPendingInbound(pub); }, 1500);
     }
   }
 
@@ -431,7 +419,6 @@ export class NeuronNode extends EventEmitter {
     }
 
     this.lastSyncedAccountVersion = this.net.getAccountVersionCounter();
-    this.lastSyncedBlockVersion = this.net.getBlockVersionCounter();
     this.lastSyncedEngineBlockVersion = this.net.getEngineBlockVersionCounter();
 
     this.voteProcessInterval = setInterval(() => this.ledger.processConflicts(), 3000);
@@ -443,21 +430,21 @@ export class NeuronNode extends EventEmitter {
       this.claims.sweepUnclaimedReceives();
     }, 20_000);
 
-    setTimeout(() => this.publishLocalData(), 3000);
-    setTimeout(() => this.claims.sweepUnclaimedReceives(), 4000);
-    setTimeout(() => this.connectToKnownPeers(), 5000);
+    this.later(() => { void this.publishLocalData(); }, 3000);
+    this.later(() => { void this.claims.sweepUnclaimedReceives(); }, 4000);
+    this.later(() => { void this.connectToKnownPeers(); }, 5000);
     // TURN credentials are minted per relay, so smoke needs the relay bases.
     // Provider discovery (storage blocks gossip per shard, so without it the
     // pool is only us) retries early because the first try races relay setup.
     setTurnCredentialBases(this.relayResolveBases());
-    setTimeout(() => { void this.discoverProvidersWithRetry(); }, 8000);
+    this.later(() => { void this.discoverProvidersWithRetry(); }, 8000);
     this.scheduleProviderDiscovery();
     // Bootstrap: pull our own chains (archives serve them) and ask for inbound
     // sends made while offline — delayed so connections and shard meshes form.
-    setTimeout(() => {
+    this.later(() => {
       for (const pub of this.localKeys.keys()) {
         this.engineResyncAccount(pub);
-        this.claims.checkPendingInbound(pub);
+        void this.claims.checkPendingInbound(pub);
       }
     }, 6000);
     // Backstop: a missed inbox signal heals within a minute, without a reload.
@@ -487,17 +474,8 @@ export class NeuronNode extends EventEmitter {
         if (!existing) newAccounts++;
       }
 
-      const newBlockList = await this.net.loadBlocksSince(this.lastSyncedBlockVersion);
-      let newBlocks = 0;
-      for (const block of newBlockList) {
-        if (!this.ledger.accounts.has(block.accountPub)) {
-          this.ledger.registerAccount({ username: block.accountPub.slice(0, 16), pub: block.accountPub, balance: 0, nonce: 0, createdAt: Date.now(), faceMapHash: '' });
-        }
-        if (!this.ledger.allBlocks.has(block.hash)) {
-          const result = await this.ledger.addBlock(block as unknown as EngineBlock);
-          if (result.success) { newBlocks++; this.voteIfConflict(block); this.autoReceive(block); }
-        }
-      }
+      // No legacy AccountBlock pass: the engine rejects every one (wrong hash
+      // encoding), so it only ever registered placeholder accounts for them.
       // Engine blocks persisted since the last resync — a safety net for gossip
       // the live mesh missed.
       for (const block of await this.net.loadEngineBlocksSince(this.lastSyncedEngineBlockVersion)) {
@@ -505,11 +483,11 @@ export class NeuronNode extends EventEmitter {
       }
 
       this.lastSyncedAccountVersion = this.net.getAccountVersionCounter();
-      this.lastSyncedBlockVersion = this.net.getBlockVersionCounter();
       this.lastSyncedEngineBlockVersion = this.net.getEngineBlockVersionCounter();
 
-      if (newAccounts > 0 || newBlocks > 0) {
-        this.emit('resync', { newAccounts, newBlocks });
+      // `newBlocks` was only ever counted on that legacy pass, so it was 0 in practice.
+      if (newAccounts > 0) {
+        this.emit('resync', { newAccounts, newBlocks: 0 });
       }
     } catch (err) { console.error('[Resync] error:', err); }
   }
@@ -556,6 +534,9 @@ export class NeuronNode extends EventEmitter {
     if (this.pendingInboundTimer) { clearInterval(this.pendingInboundTimer); this.pendingInboundTimer = null; }
     if (this.providerDiscoveryTimer) { clearTimeout(this.providerDiscoveryTimer); this.providerDiscoveryTimer = null; }
     if (this.resyncDebounce) { clearTimeout(this.resyncDebounce); this.resyncDebounce = null; }
+    for (const t of this.lifecycleTimers) clearTimeout(t);
+    this.lifecycleTimers.clear();
+    this.lifecycleEpoch++;
     this.publishScheduler.cancel();
     this.storage.stop();
     await this.store.stop();
@@ -671,14 +652,17 @@ export class NeuronNode extends EventEmitter {
         try { localStorage.setItem(WITHDRAWAL_FULL_CHECK_KEY, String(at)); } catch { /* best effort */ }
       },
       now: () => Date.now(),
-      fetchForCid: async (cid) => (await fetchFileRecords(
+      // fetchFileRecords never throws; requireAnswer throws when no archive
+      // answered, so an offline sweep neither records a full check complete
+      // nor mistakes silence for "no withdrawals".
+      fetchForCid: (cid) => requireAnswer(fetchFileRecords(
         this.relayResolveBases(), this.ledger.network, { cid, limit: PER_CID_RECORD_LIMIT },
         undefined, undefined, report,
-      )).records,
-      fetchRecent: async () => (await fetchFileRecords(
+      )),
+      fetchRecent: () => requireAnswer(fetchFileRecords(
         this.relayResolveBases(), this.ledger.network, { withdrawn: true, limit: RECENT_WITHDRAWALS_LIMIT },
         undefined, undefined, report,
-      )).records,
+      )),
       verify: (payload, pub, signature) => verifyStorageMsg(signature, payload, pub),
     });
     if (dropped > 0) {
@@ -694,22 +678,28 @@ export class NeuronNode extends EventEmitter {
    * (discoveryPollMs). Population is estimated from the providers we know of.
    */
   private scheduleProviderDiscovery(): void {
+    if (this.providerDiscoveryTimer) clearTimeout(this.providerDiscoveryTimer);
     const population = this.ledger.getStorageProviders().length;
+    const epoch = this.lifecycleEpoch;
     this.providerDiscoveryTimer = setTimeout(() => {
+      this.providerDiscoveryTimer = null;
       void this.refreshStorageProviders()
         // Piggybacked on this poll rather than adding another cadence.
         .then(() => this.sweepWithdrawnContent())
         .catch(() => 0)
-        .finally(() => { if (this.net.running) this.scheduleProviderDiscovery(); });
+        // Not after a stop() (even one followed by a start(), which armed its own poll).
+        .finally(() => { if (this.net.running && epoch === this.lifecycleEpoch) this.scheduleProviderDiscovery(); });
     }, discoveryPollMs(population));
   }
 
   /** Discover, retrying while nothing is found — the first attempt races relay setup. */
   private async discoverProvidersWithRetry(attempt = 0): Promise<void> {
+    const epoch = this.lifecycleEpoch;
     const found = await this.refreshStorageProviders();
+    if (epoch !== this.lifecycleEpoch) return;   // stopped meanwhile: a restart runs its own chain
     const delay = discoveryRetryDelay(found, attempt);
     if (delay === undefined) return;
-    setTimeout(() => { void this.discoverProvidersWithRetry(attempt + 1); }, delay);
+    this.later(() => { void this.discoverProvidersWithRetry(attempt + 1); }, delay);
   }
 
   /** Register as a storage provider. capacityGB = 0 deregisters. */

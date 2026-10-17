@@ -11,7 +11,7 @@ import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { Libp2pNetwork } from '../libp2p-network';
 import { CHALLENGE_WINDOW_MS } from '../../ledger/engine-ledger';
 import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
-import { fetchPendingSends, fetchHeadProof, fetchMintProof } from '../account-resolver';
+import { fetchPendingSends, fetchHeadProof, fetchMintProof, type PendingSendsResult } from '../account-resolver';
 import { claimViaProofWith, ownHeadIsCurrent } from './proof-claim';
 
 export interface ClaimHost {
@@ -102,17 +102,19 @@ export class Claims {
   async checkPendingInbound(pub: string): Promise<void> {
     const { ledger } = this.host;
     try {
-      const { headIndex, sends } = await fetchPendingSends(this.host.bases(), pub, ledger.network);
+      const pending = await fetchPendingSends(this.host.bases(), pub, ledger.network);
       // SAFETY GATE (see ownChainIsCurrent): behind the archive ⇒ resync and let
       // the 60 s backstop claim once current.
-      if (!ownHeadIsCurrent(headIndex, ledger.getAccountHead(pub)?.index)) {
+      if (!ownHeadIsCurrent(pending.headIndex, ledger.getAccountHead(pub)?.index)) {
         this.host.resync(pub);
         return;
       }
-      for (const h of sends) {
+      for (const h of pending.sends) {
         // Already holding the send ⇒ claimed or about to be.
         if (ledger.allBlocks.has(h.blockHash)) continue;
-        if (!await this.claimViaProof(pub, h.sender, h.blockHash)) this.host.resync(h.sender);
+        // The gate is re-checked against the answer we already hold, so a claim
+        // costs no extra archive round trip (one per send, before).
+        if (!await this.claimViaProof(pub, h.sender, h.blockHash, pending)) this.host.resync(h.sender);
       }
     } catch { /* best-effort — the 60s backstop retries */ }
   }
@@ -120,12 +122,15 @@ export class Claims {
   /**
    * G2 — claim a payment or NFT from a proof packet instead of pulling the
    * sender's chain (proof-claim.ts). False ⇒ the caller should fall back to
-   * the chain pull.
+   * the chain pull. `pending` is an archive answer for `recipientPub` the
+   * caller already fetched; the own-head gate then reuses it instead of asking again.
    */
-  claimViaProof(recipientPub: string, senderId: string, sendBlockHash: string): Promise<boolean> {
+  claimViaProof(
+    recipientPub: string, senderId: string, sendBlockHash: string, pending?: PendingSendsResult,
+  ): Promise<boolean> {
     const { ledger, net } = this.host;
     return claimViaProofWith({
-      ownChainIsCurrent: (pub) => this.ownChainIsCurrent(pub),
+      ownChainIsCurrent: (pub) => this.ownChainIsCurrent(pub, pub === recipientPub ? pending : undefined),
       fetchHeadProof: (sender, hash) => fetchHeadProof(this.host.bases(), sender, hash, ledger.network),
       fetchMintProof: (tokenId) => fetchMintProof(this.host.bases(), tokenId, ledger.network),
       hasNftInfo: (tokenId) => !!ledger.getNftInfo(tokenId),
@@ -142,11 +147,13 @@ export class Claims {
    * the archives' (`headIndex`). Claiming while behind forks OUR OWN chain,
    * which freezes the account as a double-spender (SUPERNODE.md → headIndex).
    * Behind ⇒ resync and refuse. No relay answering ⇒ permissive, or claims deadlock.
+   * `pending`: an answer for `pub` already in hand — checked against the CURRENT
+   * local head, so it is the same decision without the round trip.
    */
-  async ownChainIsCurrent(pub: string): Promise<boolean> {
+  async ownChainIsCurrent(pub: string, pending?: PendingSendsResult): Promise<boolean> {
     const { ledger } = this.host;
     try {
-      const { headIndex } = await fetchPendingSends(this.host.bases(), pub, ledger.network);
+      const { headIndex } = pending ?? await fetchPendingSends(this.host.bases(), pub, ledger.network);
       if (!ownHeadIsCurrent(headIndex, ledger.getAccountHead(pub)?.index)) {
         this.host.resync(pub);
         return false;

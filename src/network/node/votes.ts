@@ -1,7 +1,7 @@
 /**
- * The node's two voting paths: committee finality (live) and the legacy
- * conflict vote (inert — EngineLedger.votes reads every block 'confirmed', so
- * the conflict path is never reached; kept until its caller is migrated).
+ * The node's voting path: committee finality. (The legacy conflict vote is
+ * deleted — EngineLedger.votes reads every block 'confirmed', so it never ran
+ * past its first line.)
  */
 import type { KeyPair } from '../../core/crypto';
 import type { Block as EngineBlock } from '../../engine/core/block';
@@ -46,25 +46,4 @@ export function localCommitteeVotes(
     out.push(vote);
   }
   return out;
-}
-
-/**
- * Legacy conflict vote: locked accounts are always rejected; otherwise the
- * earliest timestamp wins, ties broken by the lower hash.
- */
-export function legacyConflictApproval(
-  block: { hash: string; timestamp: number },
-  isLocked: boolean,
-  siblings: Iterable<string>,
-  getBlock: (hash: string) => { timestamp: number } | undefined,
-): boolean {
-  if (isLocked) return false;
-  for (const sibHash of siblings) {
-    const sib = getBlock(sibHash);
-    if (!sib) continue;
-    if (sib.timestamp < block.timestamp || (sib.timestamp === block.timestamp && sibHash < block.hash)) {
-      return false;
-    }
-  }
-  return true;
 }

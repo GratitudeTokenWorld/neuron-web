@@ -298,6 +298,11 @@ export async function fetchProviders(
  * `archiveTotals` stays per-relay on purpose (live files only): summing relays
  * double-counts, and no node knows a network total — present each as what one
  * archive can see.
+ *
+ * Never throws: an unreachable relay is just absent from the union. `answered`
+ * counts the bases that DID answer, so a caller can tell "no records" from "no
+ * archive reachable" — an empty result alone cannot (a full withdrawal check
+ * once recorded itself complete with every relay down).
  */
 export async function fetchFileRecords(
   bases: readonly string[],
@@ -306,7 +311,7 @@ export async function fetchFileRecords(
   fetchFn: typeof fetch = (...args) => fetch(...args),
   timeoutMs = 5_000,
   onBaseResult?: BaseResultReporter,
-): Promise<{ records: FileRecord[]; archiveTotals: number[] }> {
+): Promise<{ records: FileRecord[]; archiveTotals: number[]; answered: number }> {
   const params = new URLSearchParams({ network });
   if (query.cid) params.set('cid', query.cid);
   if (query.owner) params.set('owner', query.owner);
@@ -323,21 +328,33 @@ export async function fetchFileRecords(
     }),
   );
 
-  // Union, newest-per-CID. A relay serving a stale announcement must not
-  // outrank another relay's newer withdrawal of the same file.
-  const byCid = new Map<string, FileRecord>();
+  // Union, deduplicated but NOT collapsed. These rows are unverified, and a
+  // timestamp orders only its own signer's records (SCREENING.md §15, S14):
+  // keeping the newest per CID across uploaders let anyone sign a later
+  // announcement for a CID and hide the owner's tombstone from every holder,
+  // and even keeping the newest per (CID, uploader) here — before the signature
+  // is checked — would let one relay's forged, future-dated row for the owner
+  // hide another relay's genuine withdrawal. So every distinct row survives and
+  // the verified fold (`newestPerUploader` in file-index.ts) picks the newest
+  // per (CID, uploader) after verifying. Bounded: bases × the per-query limit.
+  const seen = new Set<string>();
+  const records: FileRecord[] = [];
   const archiveTotals: number[] = [];
+  let answered = 0;
   for (const [i, r] of results.entries()) {
     onBaseResult?.(bases[i]!, r.status === 'fulfilled');
     if (r.status !== 'fulfilled') continue;
+    answered++;
     if (typeof r.value?.total === 'number') archiveTotals.push(r.value.total);
     for (const rec of r.value?.records ?? []) {
       if (!rec || typeof rec.cid !== 'string') continue;
-      const prev = byCid.get(rec.cid);
-      if (!prev || Number(rec.timestamp) > Number(prev.timestamp)) byCid.set(rec.cid, rec);
+      const key = `${rec.cid}\u0000${rec.uploaderPub}\u0000${rec.timestamp}\u0000${rec.removed ? 1 : 0}\u0000${rec.signature}`;
+      if (seen.has(key)) continue;   // the same row from several archives
+      seen.add(key);
+      records.push(rec);
     }
   }
-  return { records: [...byCid.values()], archiveTotals };
+  return { records, archiveTotals, answered };
 }
 
 /**

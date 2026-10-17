@@ -2,8 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import type { FileRecord } from '../../engine/content/file-index';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import {
-  sweepWithdrawn, isFullCheckDue, queryEachHeld, shouldDropWithdrawn, type WithdrawalSweepDeps,
+  sweepWithdrawn, isFullCheckDue, queryEachHeld, shouldDropWithdrawn, requireAnswer, type WithdrawalSweepDeps,
 } from './withdrawal-sweep';
+import { fetchFileRecords } from '../account-resolver';
 
 const OWNER = 'owner-pub';
 const STRANGER = 'stranger-pub';
@@ -145,5 +146,39 @@ describe('queryEachHeld / shouldDropWithdrawn', () => {
     expect(shouldDropWithdrawn('c1', by, held, undefined)).toBe(false);
     expect(shouldDropWithdrawn('c1', by, held, STRANGER)).toBe(false);
     expect(shouldDropWithdrawn('c2', by, held, OWNER)).toBe(false);
+  });
+});
+
+describe('sweepWithdrawn — every archive unreachable (the real fetchFileRecords, which never throws)', () => {
+  const down = (async () => { throw new Error('connection refused'); }) as unknown as typeof fetch;
+  const bases = ['http://r1:9092', 'http://r2:9092'];
+  const viaArchives = (h: ReturnType<typeof harness>) => {
+    h.deps.fetchForCid = (cid) => requireAnswer(fetchFileRecords(bases, 'testnet', { cid, limit: 50 }, down, 1_000));
+    h.deps.fetchRecent = () => requireAnswer(fetchFileRecords(bases, 'testnet', { withdrawn: true, limit: 200 }, down, 1_000));
+  };
+
+  it('a full check with all relays down is NOT recorded complete', async () => {
+    const h = harness({ held: ['c1', 'c2'], owners: { c1: OWNER }, lastFull: 0 });
+    viaArchives(h);
+    expect(await sweepWithdrawn(h.deps)).toBe(0);
+    expect(h.recorded).toEqual([]);
+  });
+
+  it('the recent page with all relays down reports "no archive", not "no withdrawals"', async () => {
+    await expect(requireAnswer(fetchFileRecords(bases, 'testnet', { withdrawn: true }, down, 1_000))).rejects.toThrow();
+    const h = harness({ held: ['c1'], owners: { c1: OWNER } });
+    viaArchives(h);
+    expect(await sweepWithdrawn(h.deps)).toBe(0);
+  });
+
+  it('one archive answering (even with nothing) is an answer, and completes the check', async () => {
+    const oneUp = (async (input: RequestInfo | URL) => {
+      if (!String(input).startsWith('http://r1:9092/')) throw new Error('down');
+      return new Response(JSON.stringify({ records: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const h = harness({ held: ['c1'], owners: { c1: OWNER }, lastFull: 0 });
+    h.deps.fetchForCid = (cid) => requireAnswer(fetchFileRecords(bases, 'testnet', { cid }, oneUp, 1_000));
+    await sweepWithdrawn(h.deps);
+    expect(h.recorded).toEqual([NOW]);
   });
 });

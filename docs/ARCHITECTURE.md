@@ -376,8 +376,8 @@ Nano's PoW anti-spam, delegated online representatives, or scarce/acquired
 voting weight. The weaknesses below were found in the legacy vote path; each is
 what §5.3 answers.
 
-- **Free-mint stake amplification.** Voting weight = balance on the legacy path
-  (`node.ts` → `voteIfConflict`); every account is minted 1,000,000 UNIT free on
+- **Free-mint stake amplification.** Voting weight was balance on the legacy path
+  (`voteIfConflict`, deleted 2026-10-17); every account is minted 1,000,000 UNIT free on
   open (`VERIFICATION_MINT_AMOUNT` in `dag-block.ts`, enforced by
   `EngineLedger`; the engine's own `MINT_AMOUNT` in `engine/core/block.ts` is
   `1_000_000n` milli = 1,000 UNIT and is not the mint the app checks). N Sybil
@@ -431,8 +431,8 @@ Voting weight per account:
    can't suddenly swing consensus.
 3. **Slashing for equivocation.** Signing two conflicting votes, or voting a fork
    later proven invalid, burns the bond. Replaces "weight = liquid balance" in
-   `castVote` / `voteIfConflict` (then in `DAGLedger`, now a no-op compatibility
-   stub on `EngineLedger`, and `node.ts`); the tally math is reused, only the
+   `castVote` / `voteIfConflict` (then in `DAGLedger`; `castVote` is now a no-op
+   compatibility stub on `EngineLedger`, `voteIfConflict` was deleted 2026-10-17); the tally math is reused, only the
    weight source + slashing hooks are new.
 4. **Stake-bonded rate limit (cost to fork).** Per-account write/fork budget ∝
    bonded stake + activity; generalizes the per-peer token bucket
