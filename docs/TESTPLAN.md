@@ -664,6 +664,14 @@ actioned — they need Lucian's call.
 | T10 | File index is no longer global | ☑ | **Re-passed 2026-09-26** local-only (one relay — the "every relay" halves unrun). **ALL STEPS PASS** (2026-09-21, `e2e/file-index.spec.ts`): archives answer with their own `total`, a client holds only its own files, the one-time migration drops a planted foreign record once and not again, the chip reads `—` rather than a bare 0, and a withdrawal lands as a `removed:true` tombstone. The earlier "archive never received it" failures were a **truncated CID in the harness**, not delivery — step 2b now passes in 1.2 s |
 | — | Mobile capture (part of T1) | ☑ | 2026-08-15: account created on a phone through the tunnel. Required three fixes — the capture guide was letterboxed on a portrait feed, close-eyes was unpassable below ~8 fps, and the attesters were unreachable over `https`. Face flows had never been run on a phone before |
 
+> **⚠ T1 needs a real-camera re-run** after `9ccd1ae` (liveness logic fixes the
+> synthetic face cannot exercise): close-eyes must still pass promptly on a
+> laptop and a slow phone (watch `[face] eyes … closure=…ms held=` for restarts
+> mid-hold); the close-eyes bar now stays empty until the eyes are about
+> half-closed, then fills over the 500 ms hold; a user who does not finish the
+> depth sweep in 60 s now fails with "Could not set up the camera…" instead of
+> passing — check that is rare.
+>
 > **2026-10-17, after the UI / storage-manager / relay splits:** the full suite
 > (23 tests) on the same local-only stack — 22 passed in 31.8 min; T9 steps 3+4
 > timed out in its `beforeAll` (account setup past 15 min, the known late-run
