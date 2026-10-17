@@ -1,0 +1,176 @@
+import { describe, it, expect } from 'vitest';
+import { generateKeyPair, sign } from '../../engine/core/keys';
+import { AccountAccumulator } from '../../engine/core/accumulator';
+import { createOpenBlock, encodeBlock } from '../../engine/core/block';
+import { createAttestation } from '../../engine/core/attestation';
+import { deriveCommitment } from '../../engine/core/identity';
+import { bytesToHex } from '../../engine/core/hash';
+import {
+  acceptReset, resetPayload, RESET_FRESH_MS, acceptRelayAnnouncement, relayAnnouncePayload,
+  parseEngineBlockMessage, parseDeltaRequest, parseConflictMessage, isCommitteeVoteMessage,
+  legacyVoteKey, isStorableAccountGossip, parsePeerAddrs, encode, decode,
+} from './gossip';
+
+const RELAY = '/dns4/relay.example/tcp/9090/ws/p2p/12D3KooWAbc';
+
+describe('acceptReset', () => {
+  const op = generateKeyPair();
+  const now = 1_000_000_000;
+  const signed = (generation: number, resetAt: number, priv = op.priv) =>
+    ({ generation, resetAt, operatorPub: op.pub, signature: sign(resetPayload(generation, resetAt), priv) });
+  const ctx = { network: 'testnet', generation: 4, operators: [op.pub], now };
+
+  it('adopts a fresh, operator-signed, newer testnet reset', () => {
+    expect(acceptReset(signed(5, now - 1000), ctx)).toBe(5);
+  });
+
+  it('rejects a reset signed by a key that is not an operator', () => {
+    const other = generateKeyPair();
+    const msg = { generation: 5, resetAt: now, operatorPub: other.pub, signature: sign(resetPayload(5, now), other.priv) };
+    expect(acceptReset(msg, ctx)).toBeNull();
+  });
+
+  it('rejects a forged signature under an operator pub', () => {
+    const forger = generateKeyPair();
+    expect(acceptReset(signed(5, now, forger.priv), ctx)).toBeNull();
+    expect(acceptReset({ ...signed(5, now), signature: undefined }, ctx)).toBeNull();
+  });
+
+  it('rejects a signature over a different generation or time (no splicing)', () => {
+    const msg = signed(5, now);
+    expect(acceptReset({ ...msg, generation: 6 }, ctx)).toBeNull();
+    expect(acceptReset({ ...msg, resetAt: now - 1 }, ctx)).toBeNull();
+  });
+
+  it('rejects a stale or undated reset', () => {
+    expect(acceptReset(signed(5, now - RESET_FRESH_MS), ctx)).toBeNull();
+    const { resetAt: _r, ...undated } = signed(5, now);
+    expect(acceptReset(undated, ctx)).toBeNull();
+  });
+
+  it('is testnet-only', () => {
+    expect(acceptReset(signed(5, now), { ...ctx, network: 'mainnet' })).toBeNull();
+  });
+
+  it('never moves the generation backwards or sideways', () => {
+    expect(acceptReset(signed(4, now), ctx)).toBeNull();
+    expect(acceptReset(signed(3, now), ctx)).toBeNull();
+    expect(acceptReset({ generation: '9' } as never, ctx)).toBeNull();
+  });
+
+  it('does not call the verifier unless every cheap check passed', () => {
+    let calls = 0;
+    const spy = () => { calls++; return true; };
+    acceptReset(signed(5, now), { ...ctx, network: 'mainnet' }, spy);
+    acceptReset(signed(5, now - RESET_FRESH_MS), ctx, spy);
+    acceptReset(signed(5, now), { ...ctx, operators: [] }, spy);
+    expect(calls).toBe(0);
+  });
+});
+
+describe('acceptRelayAnnouncement', () => {
+  const okVerify = async (signed: string) => signed;
+
+  it('never yields a signing key or face-verify URL, even when gossip carries them (SCREENING §15)', async () => {
+    const out = await acceptRelayAnnouncement({
+      addr: RELAY, peerId: 'x', timestamp: 0, pub: 'announcer', signature: '',
+      signingPub: 'ATTACKER-KEY', faceVerifyUrl: 'https://evil.example',
+    });
+    expect(out).toEqual({ addr: RELAY, announcerPub: 'announcer' });
+    expect(Object.keys(out!).sort()).toEqual(['addr', 'announcerPub']);
+  });
+
+  it('checks the signature when one is present', async () => {
+    const payload = relayAnnouncePayload(RELAY, 42);
+    expect(await acceptRelayAnnouncement({ addr: RELAY, timestamp: 42, pub: 'p', signature: payload }, okVerify))
+      .toEqual({ addr: RELAY, announcerPub: 'p' });
+    expect(await acceptRelayAnnouncement({ addr: RELAY, timestamp: 42, pub: 'p', signature: 'other' }, okVerify)).toBeNull();
+    expect(await acceptRelayAnnouncement({ addr: RELAY, timestamp: 42, pub: 'p', signature: 'x' }, async () => undefined)).toBeNull();
+  });
+
+  it('accepts an unsigned announcement (current behaviour) with an empty announcer', async () => {
+    expect(await acceptRelayAnnouncement({ addr: RELAY })).toEqual({ addr: RELAY, announcerPub: '' });
+  });
+
+  it('rejects addresses without a trailing /p2p/<id>, and non-strings', async () => {
+    expect(await acceptRelayAnnouncement({ addr: '/dns4/relay.example/tcp/9090/ws' })).toBeNull();
+    expect(await acceptRelayAnnouncement({ addr: `${RELAY}/extra` })).toBeNull();
+    expect(await acceptRelayAnnouncement({ addr: 7 as never })).toBeNull();
+    expect(await acceptRelayAnnouncement({})).toBeNull();
+  });
+});
+
+describe('engine gossip parsing', () => {
+  function openBlock() {
+    const account = generateKeyPair();
+    const attester = generateKeyPair();
+    const commitment = deriveCommitment(account.pub.slice(0, 16), account.pub);
+    return createOpenBlock(
+      { accountId: account.pub, identityCommitment: commitment, attestations: [createAttestation('personhood', commitment, attester)], timestamp: 1000 },
+      account.priv, new AccountAccumulator(),
+    );
+  }
+
+  it('accepts a verified block and drops older generations, garbage and tampering', () => {
+    const block = openBlock();
+    const blockHex = bytesToHex(encodeBlock(block));
+    expect(parseEngineBlockMessage({ blockHex, _gen: 2 }, 2)?.hash).toBe(block.hash);
+    expect(parseEngineBlockMessage({ blockHex }, 2)?.hash).toBe(block.hash); // unstamped = current
+    expect(parseEngineBlockMessage({ blockHex, _gen: 1 }, 2)).toBeNull();
+    expect(parseEngineBlockMessage({}, 0)).toBeNull();
+    expect(parseEngineBlockMessage({ blockHex: 'zz' }, 0)).toBeNull();
+    const tampered = bytesToHex(encodeBlock({ ...block, balance: block.balance + 1n }));
+    expect(parseEngineBlockMessage({ blockHex: tampered }, 0)).toBeNull();
+  });
+
+  it('delta requests need an account and a numeric shard; haveIndex defaults to -1', () => {
+    expect(parseDeltaRequest({ accountId: 'a', shard: 3 })).toEqual({ accountId: 'a', haveIndex: -1, shard: 3 });
+    expect(parseDeltaRequest({ accountId: 'a', shard: 3, haveIndex: 7 })?.haveIndex).toBe(7);
+    expect(parseDeltaRequest({ accountId: 'a' })).toBeNull();
+    expect(parseDeltaRequest({ shard: 1 })).toBeNull();
+  });
+
+  it('conflict evidence needs two decodable blocks', () => {
+    const hex = bytesToHex(encodeBlock(openBlock()));
+    expect(parseConflictMessage({ a: hex, b: hex })).not.toBeNull();
+    expect(parseConflictMessage({ a: hex })).toBeNull();
+    expect(parseConflictMessage({ a: hex, b: 'nothex' })).toBeNull();
+  });
+
+  it('committee votes need every field, with numeric seats', () => {
+    const v = { blockHash: 'h', accountId: 'a', pi: 'p', sig: 's', seats: 0 };
+    expect(isCommitteeVoteMessage(v)).toBe(true);
+    expect(isCommitteeVoteMessage({ ...v, seats: '1' as never })).toBe(false);
+    expect(isCommitteeVoteMessage({ ...v, pi: '' })).toBe(false);
+    expect(isCommitteeVoteMessage(null)).toBe(false);
+  });
+});
+
+describe('legacy and shape rules', () => {
+  it('legacy votes key on blockHash:voterPub and drop explicit nulls', () => {
+    expect(legacyVoteKey({ blockHash: 'b', voterPub: 'v' })).toBe('b:v');
+    expect(legacyVoteKey({ blockHash: 'b', voterPub: 'v', signature: null })).toBeNull();
+    expect(legacyVoteKey({ blockHash: 'b' })).toBeNull();
+  });
+
+  it('account gossip needs pub + username and a current generation', () => {
+    expect(isStorableAccountGossip({ pub: 'p', username: 'u' }, 3)).toBe(true);
+    expect(isStorableAccountGossip({ pub: 'p', username: 'u', _gen: 3 }, 3)).toBe(true);
+    expect(isStorableAccountGossip({ pub: 'p', username: 'u', _gen: 2 }, 3)).toBe(false);
+    expect(isStorableAccountGossip({ pub: 'p', username: null }, 0)).toBe(false);
+    expect(isStorableAccountGossip({ pub: 'p' }, 0)).toBe(false);
+  });
+
+  it('peer-addrs from ourselves or without addrs are dropped', () => {
+    expect(parsePeerAddrs({ peerId: 'me', addrs: ['/a'] }, 'me')).toBeNull();
+    expect(parsePeerAddrs({ peerId: 'them', addrs: [] }, 'me')).toBeNull();
+    expect(parsePeerAddrs({ peerId: 'them', addrs: 'x' as never }, 'me')).toBeNull();
+    expect(parsePeerAddrs({ peerId: 'them', addrs: ['/a'], smokeAddr: 's' }, 'me'))
+      .toEqual({ peerId: 'them', addrs: ['/a'], smokeAddr: 's' });
+  });
+
+  it('codec round-trips JSON and throws on garbage (the handler logs and drops)', () => {
+    expect(decode(encode({ a: 1, b: ['x'] }))).toEqual({ a: 1, b: ['x'] });
+    expect(() => decode(new TextEncoder().encode('{nope'))).toThrow();
+  });
+});

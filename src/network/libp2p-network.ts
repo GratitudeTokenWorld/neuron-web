@@ -3,6 +3,10 @@
  * persistence, WebRTC + circuit-relay-v2 between browsers, WebSockets to the
  * bootstrap relays. kadDHT runs client-mode only and is unused for content.
  * Relays forward gossip and archive what they verify (SUPERNODE.md).
+ *
+ * This class is the façade: it owns the libp2p node, timers and gossip state.
+ * The rules live in ./p2p/ — topics, gossip acceptance, lockouts, the known-relay
+ * table, the bounded caches, relay discovery and the IndexedDB store.
  */
 
 import { createLibp2p } from 'libp2p';
@@ -23,23 +27,49 @@ import { ping } from '@libp2p/ping';
 import { bootstrap } from '@libp2p/bootstrap';
 import { peerIdFromString } from '@libp2p/peer-id';
 import { multiaddr } from '@multiformats/multiaddr';
-import { openDB, IDBPDatabase } from 'idb';
 import { GossipSub } from '@chainsafe/libp2p-gossipsub';
 
 import { EventEmitter } from '../core/events';
 import { AccountBlock } from '../core/dag-block';
 import { Vote } from '../core/vote';
-import { writeReloadLog } from '../core/reload-monitor';
-import { verifySignature } from '../core/crypto';
-import { LockoutNotice, lockoutPayload } from '../core/pin-crypto';
+import { LockoutNotice } from '../core/pin-crypto';
 // Engine blocks carry bigints, so they CANNOT use the legacy serializeBlock/JSON
 // path: they travel as hex via the bigint-safe codec.
-import { encodeBlock, decodeBlock, verifyBlock, type Block as EngineBlock } from '../engine/core/block';
-import { bytesToHex, hexToBytes } from '../engine/core/hash';
-import { sign as engineSign, verify as engineVerify } from '../engine/core/keys';
+import { encodeBlock, type Block as EngineBlock } from '../engine/core/block';
+import { bytesToHex } from '../engine/core/hash';
+import { sign as engineSign } from '../engine/core/keys';
 import type { CommitteeVote } from '../engine/consensus/finality';
 
-export const NUM_SYNAPSES = 4;
+import {
+  NUM_SYNAPSES, getSynapseIndex, classifyTopic, startupTopics, engineShardTopics,
+  topicBlocks, topicVotes, topicAccounts, topicInbox, topicGeneration, topicStorageReceipts,
+  topicStorageCacheRequests, topicStorageDeleteRequests, topicStorageReplaceRequests, topicLockouts,
+  topicPeerAddrs, topicRelays, topicFileAnnouncements, topicEngineBlocks, topicEngineDeltaReq,
+  topicEngineConflict, topicEngineVote,
+} from './p2p/topics';
+import {
+  encode, decode, acceptReset, resetPayload, parseEngineBlockMessage, parseDeltaRequest,
+  parseConflictMessage, isCommitteeVoteMessage, legacyVoteKey, isStorableAccountGossip,
+  serializeLegacyBlock, isInboxSignal, isStorageReceipt, isCacheRequest, isDeleteRequest,
+  isReplaceRequest, isFileAnnouncement, parsePeerAddrs, relayAnnouncePayload, acceptRelayAnnouncement,
+  type ResetMessage, type RelayAnnouncement,
+} from './p2p/gossip';
+import { LockoutTable, isFreshLockoutNotice, isSignedLockoutNotice } from './p2p/lockouts';
+import {
+  KnownRelayTable, relayPeerIdFromAddr, reconnectCandidates,
+  lsLoadRelayAddrs, lsAddRelayAddr, lsRemoveRelayAddr, type KnownRelayRecord,
+} from './p2p/known-relays';
+import { capSet, upsertPeerAddrs, PeerRateLimiter, type PeerAddrEntry } from './p2p/bounded';
+import {
+  fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction,
+} from './p2p/relay-info';
+import { NeuronStore, type TrackedCidRecord, type FileIndexRecord } from './p2p/store';
+
+export { NUM_SYNAPSES, getSynapseIndex, PROTOCOL_VERSION } from './p2p/topics';
+export { lockoutToEvict } from './p2p/lockouts';
+export { bakedBootstrapAddrs, peerIdFromMultiaddr } from './p2p/relay-info';
+export type { KnownRelayRecord } from './p2p/known-relays';
+export type { TrackedCidRecord, FileIndexRecord } from './p2p/store';
 
 export interface NetworkStats {
   peerId: string;
@@ -47,318 +77,6 @@ export interface NetworkStats {
   isRunning: boolean;
   synapses: number;
   startedAt: number | null;
-}
-
-export function getSynapseIndex(accountPub: string): number {
-  let hash = 0;
-  for (let i = 0; i < accountPub.length; i++) {
-    hash = ((hash << 5) - hash + accountPub.charCodeAt(i)) | 0;
-  }
-  return Math.abs(hash) % NUM_SYNAPSES;
-}
-
-interface RelayInfo {
-  peerId: string;
-  bootstrapAddr: string;
-  signingPub?: string;
-  faceVerifyUrl?: string;
-  operators?: string[];   // accountIds allowed to reset the network
-  generation?: number;    // relay's current reset epoch
-}
-
-/**
- * Fetch the same-origin relay's peer ID and bootstrap address from /relay-info.
- * The peer ID is required (@libp2p/bootstrap silently skips addrs without
- * /p2p/<id>), and the addr becomes a gossipsub directPeer.
- *
- * Retries matter: after a testnet reset the page can reload before the relay
- * has started, and without them the node starts fully isolated. start() also
- * makes one background dial 3 s later if these are exhausted.
- */
-async function fetchRelayInfo(retries = 5, delayMs = 1500): Promise<RelayInfo | null> {
-  if (typeof window === 'undefined') return null;
-  for (let i = 0; i < retries; i++) {
-    try {
-      const res = await fetch('/relay-info', { signal: AbortSignal.timeout(4000) });
-      if (!res.ok) throw new Error(`status ${res.status}`);
-      const json = await res.json() as { peerId?: string; signingPub?: string; faceVerifyUrl?: string; ready?: boolean; operators?: string[]; generation?: number };
-      if (!json.peerId) throw new Error('no peerId');
-      // Not dialable until the relay reports ready=true; an absent `ready`
-      // (older relays) counts as ready.
-      if (json.ready === false && i < retries - 1) throw new Error('relay p2p not ready');
-
-      const host = window.location.hostname;
-      const isLocal = host === 'localhost' || host === '127.0.0.1';
-      const port = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
-      const wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const bootstrapAddr = isLocal
-        ? `/dns4/localhost/tcp/9090/ws/p2p/${json.peerId}`
-        : `/dns4/${host}/tcp/${port}/${wsProto}/http-path/relay-ws/p2p/${json.peerId}`;
-
-      return { peerId: json.peerId, bootstrapAddr, signingPub: json.signingPub, faceVerifyUrl: json.faceVerifyUrl, operators: json.operators, generation: json.generation };
-    } catch {
-      if (i < retries - 1) await new Promise(r => setTimeout(r, delayMs));
-    }
-  }
-  return null;
-}
-
-// Injected at build time via vite.config.ts define; empty array when not set.
-declare const __BOOTSTRAP_ADDRS__: string[] | undefined;
-
-/**
- * The relays baked into this build (vite.config.ts `__BOOTSTRAP_ADDRS__`). These
- * ARE the attesters, so identity flows reach them without waiting for gossip —
- * a fresh browser knows no relays yet.
- */
-export function bakedBootstrapAddrs(): string[] {
-  return (typeof __BOOTSTRAP_ADDRS__ !== 'undefined' && Array.isArray(__BOOTSTRAP_ADDRS__))
-    ? [...__BOOTSTRAP_ADDRS__] : [];
-}
-
-/** Extract `/p2p/<peerId>` from a multiaddr, or '' when absent. */
-export function peerIdFromMultiaddr(addr: string): string {
-  return addr.match(/\/p2p\/([A-Za-z0-9]+)/)?.[1] ?? '';
-}
-
-/**
- * The NETWORK's reset view, aggregated across the same-origin relay and the
- * baked relays — reading one relay split the brain twice (SUPERNODE.md → Resets).
- *  - `generation` is the MAX epoch; −1 when NO relay answered, so callers skip
- *    snap-down decisions on silence.
- *  - `operators` is the UNION — only a UX gate; every relay still verifies a
- *    reset signature against ITS OWN list.
- */
-async function fetchNetworkStatus(primary?: { generation?: number; operators?: string[] }): Promise<{ generation: number; operators: string[] }> {
-  let generation = typeof primary?.generation === 'number' ? primary.generation : -1;
-  const operators = new Set<string>(primary?.operators ?? []);
-  const results = await Promise.allSettled(
-    bakedBootstrapAddrs().map(async (addr) => {
-      const base = relayHttpBase(addr);
-      if (!base) throw new Error('same-origin (already covered by primary)');
-      const res = await fetch(`${base}/relay-info`, { signal: AbortSignal.timeout(4000) });
-      if (!res.ok) throw new Error(`status ${res.status}`);
-      return await res.json() as { generation?: number; operators?: string[] };
-    }),
-  );
-  for (const r of results) {
-    if (r.status !== 'fulfilled') continue;
-    if (typeof r.value.generation === 'number') generation = Math.max(generation, r.value.generation);
-    for (const op of r.value.operators ?? []) operators.add(op);
-  }
-  return { generation, operators: [...operators] };
-}
-
-/** Bootstrap relay multiaddresses - always includes /p2p/<peerId> suffix. */
-function buildBootstrapList(relayInfo: RelayInfo | null): string[] {
-  if (typeof window !== 'undefined') {
-    try {
-      const custom = localStorage.getItem('neuronchain_bootstrap');
-      if (custom) {
-        const parsed = JSON.parse(custom) as string[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch { /* ignore */ }
-  }
-  if (typeof __BOOTSTRAP_ADDRS__ !== 'undefined' && Array.isArray(__BOOTSTRAP_ADDRS__) && __BOOTSTRAP_ADDRS__.length > 0) {
-    return relayInfo ? [relayInfo.bootstrapAddr, ...__BOOTSTRAP_ADDRS__] : __BOOTSTRAP_ADDRS__;
-  }
-  // Community relays cached from previous sessions
-  const communityRelays = lsLoadRelayAddrs().filter(a => !relayInfo || a !== relayInfo.bootstrapAddr);
-  if (relayInfo) return [relayInfo.bootstrapAddr, ...communityRelays];
-  if (communityRelays.length > 0) return communityRelays;
-  if (typeof window === 'undefined') return [`/dns4/localhost/tcp/9090/ws`];
-  return [];
-}
-
-// Nodes on a different PROTOCOL_VERSION share no topics, so they cannot corrupt
-// each other's state even on the same relay and network name.
-export const PROTOCOL_VERSION = 'v1';
-
-function topicBlocks(network: string, synapse: number): string {
-  return `neuronchain/${PROTOCOL_VERSION}/${network}/blocks/${synapse}`;
-}
-function topicVotes(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/votes`; }
-function topicAccounts(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/accounts`; }
-function topicInbox(network: string, pubShort: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/inbox/${pubShort}`; }
-function topicGeneration(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/generation`; }
-function topicStorageReceipts(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/storage/receipts`; }
-function topicStorageCacheRequests(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/storage/cache-requests`; }
-function topicStorageDeleteRequests(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/storage/delete-requests`; }
-function topicStorageReplaceRequests(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/storage/replace-requests`; }
-/**
- * Which lockout to drop when the table is full: the one expiring first — it
- * protects least, and an expired one protects nothing. Not insertion order,
- * which dropped long lockouts to make room for short ones.
- */
-export function lockoutToEvict(notices: ReadonlyMap<string, LockoutNotice>): string | undefined {
-  let key: string | undefined;
-  let earliest = Infinity;
-  for (const [k, n] of notices) {
-    if (n.lockedUntil < earliest) { earliest = n.lockedUntil; key = k; }
-  }
-  return key;
-}
-
-function topicLockouts(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/lockouts`; }
-// No keyblobs topic (G3): broadcasting every encrypted-key blob was O(N) and a
-// harvesting surface. Blobs move over targeted HTTP only (recovery-share.ts).
-// Do not resurrect it for convenience.
-function topicPeerAddrs(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/peer-addrs`; }
-function topicRelays(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/relays`; }
-// Per-shard engine-block topics: a node subscribes only to own + followed shards,
-// so bandwidth is O(own + followed), never O(network).
-function engineBlocksPrefix(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/engine-blocks/`; }
-function topicEngineBlocks(network: string, shard: number): string { return `${engineBlocksPrefix(network)}${shard}`; }
-// Delta pull: a requester asks a shard's holders for an account's chain tail;
-// a holder re-broadcasts the missing blocks on that shard's engine-blocks topic.
-function engineDeltaReqPrefix(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/engine-delta-req/`; }
-function topicEngineDeltaReq(network: string, shard: number): string { return `${engineDeltaReqPrefix(network)}${shard}`; }
-// Per-shard equivocation evidence — gossiped only when an account actually
-// equivocates, so zero common-path cost.
-function engineConflictPrefix(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/engine-conflict/`; }
-function topicEngineConflict(network: string, shard: number): string { return `${engineConflictPrefix(network)}${shard}`; }
-// Committee finality votes, per-shard so traffic is O(committee). Each carries
-// its VRF sortition proof, so membership is verifiable without a coordinator.
-function engineVotePrefix(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/engine-vote/`; }
-function topicEngineVote(network: string, shard: number): string { return `${engineVotePrefix(network)}${shard}`; }
-function topicFileAnnouncements(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/files`; }
-
-// localStorage bootstrap cache — addresses only, for buildBootstrapList (pre-DB).
-const KNOWN_RELAYS_KEY = 'neuronchain_known_relays';
-function lsLoadRelayAddrs(): string[] {
-  try { return JSON.parse(localStorage.getItem(KNOWN_RELAYS_KEY) || '[]') as string[]; } catch { return []; }
-}
-function lsSaveRelayAddrs(addrs: string[]): void {
-  try { localStorage.setItem(KNOWN_RELAYS_KEY, JSON.stringify(addrs.slice(-30))); } catch {}
-}
-function lsAddRelayAddr(addr: string): void {
-  const existing = lsLoadRelayAddrs();
-  if (!existing.includes(addr)) { existing.push(addr); lsSaveRelayAddrs(existing); }
-}
-
-const RELAY_FAIL_EVICT = 3; // consecutive failures before eviction
-const RELAY_STALE_MS = 48 * 60 * 60 * 1000; // 48 h without contact → evict
-
-const enc = new TextEncoder();
-const dec = new TextDecoder();
-function encode(obj: unknown): Uint8Array { return enc.encode(JSON.stringify(obj)); }
-function decode<T>(data: Uint8Array): T { return JSON.parse(dec.decode(data)) as T; }
-
-export interface TrackedCidRecord {
-  cid: string;
-  ownerPub: string;
-  additionalCids: string[];
-  confirmedProviders: string[];
-  lastDistributed: number;
-}
-
-export interface KnownRelayRecord {
-  addr: string;          // full multiaddr — keyPath
-  peerId: string;        // extracted from /p2p/<id> suffix
-  lastSeen: number;      // Unix ms — last successful connection or fresh announcement
-  failCount: number;     // consecutive dial failures; evicted at RELAY_FAIL_EVICT
-  announcerPub: string;  // account pub that signed the announcement
-  signingPub?: string;   // base64(JSON(JWK)) of relay's ECDSA signing key for face verification
-  faceVerifyUrl?: string; // HTTP base URL for /face-verify endpoints on this relay
-}
-
-export interface FileIndexRecord {
-  cid: string;
-  sizeBytes: number;
-  mimeType?: string;
-  timestamp: number;
-  uploaderPub: string;
-}
-
-interface NeuronDB {
-  blocks: AccountBlock & { id?: string; _blockVersion?: number };
-  accounts: Record<string, unknown> & { pub: string };
-  keyblobs: Record<string, unknown> & { pub: string };
-  contracts: Record<string, unknown> & { id: string };
-  votes: Vote & { id?: string };
-  trackedCids: TrackedCidRecord;
-  knownRelays: KnownRelayRecord;
-  fileIndex: FileIndexRecord;
-  // Engine blocks (hex-encoded, bigint-safe) keyed by content hash.
-  engineblocks: { hash: string; accountId: string; index: number; blockHex: string; _engVersion?: number };
-}
-
-async function openNeuronDB(network: string): Promise<IDBPDatabase<NeuronDB>> {
-  return openDB<NeuronDB>(`neuronchain-${network}`, 9, {
-    // Another tab wants a newer DB version — reload so its upgrade can proceed.
-    blocking() { writeReloadLog('idb blocking (another tab has newer DB version)'); location.reload(); },
-    // Another tab holds an old version and blocks our upgrade — reload.
-    blocked()  { writeReloadLog('idb blocked (this tab has old DB version)');        location.reload(); },
-    upgrade(db, oldVersion, _newVersion, transaction) {
-      if (oldVersion < 2) {
-        const bs = db.createObjectStore('blocks', { keyPath: 'hash' });
-        bs.createIndex('byAccount', 'accountPub');       // P9: O(1) account chain lookup
-        bs.createIndex('byBlockVersion', '_blockVersion'); // A5: incremental block resync
-        const as = db.createObjectStore('accounts',  { keyPath: 'pub' });
-        as.createIndex('byVersion', '_version');      // P4: O(changed) incremental resync
-        if (!db.objectStoreNames.contains('keyblobs'))  db.createObjectStore('keyblobs',  { keyPath: 'pub' });
-        if (!db.objectStoreNames.contains('contracts')) db.createObjectStore('contracts', { keyPath: 'id' });
-        if (!db.objectStoreNames.contains('votes')) {
-          const vs = db.createObjectStore('votes', { autoIncrement: true });
-          vs.createIndex('byBlock', 'blockHash');
-        }
-      }
-      // v3: trackedCids
-      if (oldVersion < 3) {
-        if (!db.objectStoreNames.contains('trackedCids')) {
-          db.createObjectStore('trackedCids', { keyPath: 'cid' });
-        }
-      }
-      // v4: byAccount index on blocks
-      if (oldVersion >= 2 && oldVersion < 4) {
-        try {
-          const store = transaction.objectStore('blocks');
-          if (!store.indexNames.contains('byAccount')) {
-            store.createIndex('byAccount', 'accountPub');
-          }
-        } catch { /* store may not exist on very fresh databases */ }
-      }
-      // v5: byVersion index on accounts
-      if (oldVersion >= 2 && oldVersion < 5) {
-        try {
-          const store = transaction.objectStore('accounts');
-          if (!store.indexNames.contains('byVersion')) {
-            store.createIndex('byVersion', '_version');
-          }
-        } catch { /* store may not exist on very fresh databases */ }
-      }
-      // v6: byBlockVersion index on blocks
-      if (oldVersion >= 2 && oldVersion < 6) {
-        try {
-          const store = transaction.objectStore('blocks');
-          if (!store.indexNames.contains('byBlockVersion')) {
-            store.createIndex('byBlockVersion', '_blockVersion');
-          }
-        } catch { /* store may not exist on very fresh databases */ }
-      }
-      // v7: knownRelays
-      if (oldVersion < 7) {
-        if (!db.objectStoreNames.contains('knownRelays')) {
-          db.createObjectStore('knownRelays', { keyPath: 'addr' });
-        }
-      }
-      // v8: fileIndex (own files only since the file index left gossip)
-      if (oldVersion < 8) {
-        if (!db.objectStoreNames.contains('fileIndex')) {
-          db.createObjectStore('fileIndex', { keyPath: 'cid' });
-        }
-      }
-      // v9: engineblocks
-      if (oldVersion < 9) {
-        if (!db.objectStoreNames.contains('engineblocks')) {
-          const es = db.createObjectStore('engineblocks', { keyPath: 'hash' });
-          es.createIndex('byAccount', 'accountId');      // per-account chain lookup
-          es.createIndex('byEngVersion', '_engVersion'); // incremental engine-block resync
-        }
-      }
-    },
-  });
 }
 
 export const KNOWN_OPERATORS: string[] = [];
@@ -372,7 +90,7 @@ export type DialTarget = Parameters<Awaited<ReturnType<typeof createLibp2p>>['di
 
 export class Libp2pNetwork extends EventEmitter {
   libp2p!: Awaited<ReturnType<typeof createLibp2p>>;
-  private db!: IDBPDatabase<NeuronDB>;
+  private store: NeuronStore;
   private network: string;
   running = false;
   private startedAt: number | null = null;
@@ -388,17 +106,10 @@ export class Libp2pNetwork extends EventEmitter {
   private processedVotes: Set<string> = new Set();
   private generation = 0;
   private watchedInboxes: Set<string> = new Set();
-  private static readonly MAX_PROCESSED = 50_000;
-  /** Decentralised lockout notices: accountPub → latest LockoutNotice. */
-  private lockoutNotices: Map<string, LockoutNotice> = new Map();
-  private static readonly MAX_LOCKOUTS = 10_000;
+  private lockouts = new LockoutTable();
   /** Peer addrs, TTL-evicted on insert (PEER_ADDR_TTL_MS). */
-  knownPeerAddrs: Map<string, { addrs: string[]; updatedAt: number }> = new Map();
-  private static readonly PEER_ADDR_TTL_MS = 10 * 60 * 1000; // 10 minutes
-  /** Per-peer gossip rate limit: peerId → token bucket. */
-  private peerBuckets: Map<string, { tokens: number; lastRefill: number }> = new Map();
-  private static readonly BUCKET_CAPACITY = 50;
-  private static readonly BUCKET_REFILL_PER_SEC = 10;
+  knownPeerAddrs: Map<string, PeerAddrEntry> = new Map();
+  private rateLimiter = new PeerRateLimiter();
   private peerAddrTimer: ReturnType<typeof setInterval> | null = null;
   private relayPingTimer: ReturnType<typeof setInterval> | null = null;
   private relayInfoTimer: ReturnType<typeof setInterval> | null = null;
@@ -414,119 +125,71 @@ export class Libp2pNetwork extends EventEmitter {
   private relayReconnectBackoff = 2_000;
   /** Our smoke Hub address, included in peer-addrs broadcasts. */
   private smokeAddr = '';
-  /** Monotonic counters stamped on each IDB write, so resync is a range query over changes. */
-  private accountVersionCounter = 0;
-  private blockVersionCounter = 0;
-  private engineBlockVersionCounter = 0;
-  /** Community relay registry — addr → record (mirrors the IDB knownRelays store). */
-  private knownRelayMap: Map<string, KnownRelayRecord> = new Map();
+  /** Community relay registry (mirrors the IDB knownRelays store). */
+  private knownRelays = new KnownRelayTable();
 
   constructor(network: string) {
     super();
     this.network = network;
     this.loadGeneration();
-    this.loadAccountVersion();
-    this.loadBlockVersion();
-    this.loadEngineBlockVersion();
+    this.store = new NeuronStore(network);
   }
 
   private get genKey(): string { return `neuronchain_generation_${this.network}`; }
   private loadGeneration(): void { try { this.generation = parseInt(localStorage.getItem(this.genKey) || '0', 10) || 0; } catch { this.generation = 0; } }
   private saveGeneration(): void { try { localStorage.setItem(this.genKey, String(this.generation)); } catch {} }
 
-  private get accVerKey(): string { return `neuronchain_acc_ver_${this.network}`; }
-  private loadAccountVersion(): void { try { this.accountVersionCounter = parseInt(localStorage.getItem(this.accVerKey) || '0', 10) || 0; } catch { this.accountVersionCounter = 0; } }
-  private saveAccountVersion(): void { try { localStorage.setItem(this.accVerKey, String(this.accountVersionCounter)); } catch {} }
-  getAccountVersionCounter(): number { return this.accountVersionCounter; }
-
-  private get blkVerKey(): string { return `neuronchain_blk_ver_${this.network}`; }
-  private loadBlockVersion(): void { try { this.blockVersionCounter = parseInt(localStorage.getItem(this.blkVerKey) || '0', 10) || 0; } catch { this.blockVersionCounter = 0; } }
-  private saveBlockVersion(): void { try { localStorage.setItem(this.blkVerKey, String(this.blockVersionCounter)); } catch {} }
-  getBlockVersionCounter(): number { return this.blockVersionCounter; }
-
-  private get engBlkVerKey(): string { return `neuronchain_eng_blk_ver_${this.network}`; }
-  private loadEngineBlockVersion(): void { try { this.engineBlockVersionCounter = parseInt(localStorage.getItem(this.engBlkVerKey) || '0', 10) || 0; } catch { this.engineBlockVersionCounter = 0; } }
-  private saveEngineBlockVersion(): void { try { localStorage.setItem(this.engBlkVerKey, String(this.engineBlockVersionCounter)); } catch {} }
-  getEngineBlockVersionCounter(): number { return this.engineBlockVersionCounter; }
-
-  private static peerIdFromAddr(addr: string): string {
-    const m = addr.match(/\/p2p\/([^/]+)$/);
-    return m ? m[1] : '';
-  }
+  getAccountVersionCounter(): number { return this.store.getAccountVersionCounter(); }
+  getBlockVersionCounter(): number { return this.store.getBlockVersionCounter(); }
+  getEngineBlockVersionCounter(): number { return this.store.getEngineBlockVersionCounter(); }
 
   private async loadKnownRelaysFromDB(): Promise<void> {
     try {
-      const records = await (this.db as IDBPDatabase<any>).getAll('knownRelays') as KnownRelayRecord[];
-      const now = Date.now();
-      for (const r of records) {
-        if (r.failCount >= RELAY_FAIL_EVICT || now - r.lastSeen > RELAY_STALE_MS) {
-          await (this.db as IDBPDatabase<any>).delete('knownRelays', r.addr);
-        } else {
-          this.knownRelayMap.set(r.addr, r);
-          lsAddRelayAddr(r.addr);
-        }
-      }
+      const records = await this.store.loadKnownRelays();
+      const drop = this.knownRelays.load(records, Date.now());
+      for (const addr of drop) await this.store.deleteKnownRelay(addr);
+      for (const r of this.knownRelays.values()) lsAddRelayAddr(r.addr);
     } catch { /* fresh DB */ }
   }
 
   async upsertKnownRelay(addr: string, announcerPub: string, signingPub?: string, faceVerifyUrl?: string): Promise<void> {
-    const peerId = Libp2pNetwork.peerIdFromAddr(addr);
-    if (!peerId) return;
-    const existing = this.knownRelayMap.get(addr);
-    const record: KnownRelayRecord = {
-      addr, peerId,
-      lastSeen: Date.now(),
-      failCount: 0,
-      announcerPub: existing?.announcerPub || announcerPub,
-      signingPub: signingPub || existing?.signingPub,
-      faceVerifyUrl: faceVerifyUrl || existing?.faceVerifyUrl,
-    };
-    this.knownRelayMap.set(addr, record);
+    const record = this.knownRelays.upsert(addr, announcerPub, Date.now(), signingPub, faceVerifyUrl);
+    if (!record) return;
     lsAddRelayAddr(addr);
-    try { await (this.db as IDBPDatabase<any>).put('knownRelays', record); } catch { /* ignore */ }
+    try { await this.store.putKnownRelay(record); } catch { /* ignore */ }
     this.emit('relays:updated');
   }
 
-  /**
-   * A relay answered — clear its failure streak. `markRelayFailed` counts
-   * CONSECUTIVE failures, so without a reset an intermittently-failing but
-   * working relay would eventually be evicted.
-   */
+  /** A relay answered — clear its failure streak (see KnownRelayTable.markSeen). */
   recordRelaySeen(addr: string): void {
-    const record = this.knownRelayMap.get(addr);
-    if (!record || record.failCount === 0) return;
-    record.failCount = 0;
-    record.lastSeen = Date.now();
-    try { void (this.db as IDBPDatabase<any>).put('knownRelays', record); } catch { /* ignore */ }
+    const record = this.knownRelays.markSeen(addr, Date.now());
+    if (!record) return;
+    try { void this.store.putKnownRelay(record).catch(() => {}); } catch { /* ignore */ }
   }
 
   async markRelayFailed(addr: string): Promise<void> {
-    const record = this.knownRelayMap.get(addr);
-    if (!record) return;
-    record.failCount++;
-    if (record.failCount >= RELAY_FAIL_EVICT || Date.now() - record.lastSeen > RELAY_STALE_MS) {
-      this.knownRelayMap.delete(addr);
-      try { await (this.db as IDBPDatabase<any>).delete('knownRelays', addr); } catch { /* ignore */ }
-      const addrs = lsLoadRelayAddrs().filter(a => a !== addr);
-      lsSaveRelayAddrs(addrs);
+    const result = this.knownRelays.markFailed(addr, Date.now());
+    if (!result) return;
+    if (result.evicted) {
+      try { await this.store.deleteKnownRelay(addr); } catch { /* ignore */ }
+      lsRemoveRelayAddr(addr);
       this.emit('relays:updated');
     } else {
-      try { await (this.db as IDBPDatabase<any>).put('knownRelays', record); } catch { /* ignore */ }
+      try { await this.store.putKnownRelay(result.record); } catch { /* ignore */ }
     }
   }
 
   getKnownRelays(): KnownRelayRecord[] {
-    return [...this.knownRelayMap.values()];
+    return this.knownRelays.list();
   }
 
   async publishRelayAnnouncement(addr: string, keys: { pub: string; priv: string; epub: string; epriv: string }): Promise<void> {
     if (!this.running) return;
-    const peerId = Libp2pNetwork.peerIdFromAddr(addr);
+    const peerId = relayPeerIdFromAddr(addr);
     if (!peerId) throw new Error('Address must include /p2p/<peerId> suffix');
     const { signData } = await import('../core/crypto');
     const timestamp = Date.now();
-    const payload = `relay-announce:${addr}:${timestamp}`;
-    const signature = await signData(payload, keys);
+    const signature = await signData(relayAnnouncePayload(addr, timestamp), keys);
     this.publish(topicRelays(this.network), { addr, peerId, timestamp, pub: keys.pub, signature });
     await this.upsertKnownRelay(addr, keys.pub);
   }
@@ -534,25 +197,23 @@ export class Libp2pNetwork extends EventEmitter {
   async start(): Promise<void> {
     if (this.running) return;
 
-    this.db = await openNeuronDB(this.network);
+    await this.store.open();
     await this.loadKnownRelaysFromDB();
 
     const relayInfo = await fetchRelayInfo();
     if (!relayInfo) console.warn('[Libp2p] Could not fetch relay info - bootstrap will be skipped');
     // Catch up to the NETWORK's reset epoch (a device that missed a reset while
-    // offline): adopt + wipe if behind. Testnet-only. Aggregated across relays.
+    // offline). Aggregated across relays.
     const status = await fetchNetworkStatus(relayInfo ?? undefined);
     this.operators = status.operators;
     const networkGeneration = status.generation;
-    if (this.network === 'testnet' && networkGeneration > this.generation) {
+    const action = generationAction(this.network, this.generation, networkGeneration);
+    if (action === 'reset') {
       await this.applyReset(networkGeneration);
       // Emit, as the gossip and poll paths do: `applyReset` clears only IndexedDB;
       // cached content, the library and wallet keys are cleared by the app's handler.
       this.emit('generation:changed', true);
-    }
-    // Self-heal a device stranded ABOVE the network's generation: it drops all
-    // inbound gossip. Snap down without a wipe — it is mis-numbered, not behind.
-    if (this.network === 'testnet' && networkGeneration >= 0 && networkGeneration < this.generation) {
+    } else if (action === 'snap-down') {
       console.warn(`[Libp2p] Local generation ${this.generation} > network ${networkGeneration} — snapping down (was dropping all inbound gossip)`);
       this.generation = networkGeneration;
       this.saveGeneration();
@@ -637,26 +298,10 @@ export class Libp2pNetwork extends EventEmitter {
     await this.libp2p.start();
 
     const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
-    for (let i = 0; i < NUM_SYNAPSES; i++) pubsub.subscribe(topicBlocks(this.network, i));
-    pubsub.subscribe(topicVotes(this.network));
-    // G1: clients do NOT subscribe to the global accounts topic — only PUBLISH
-    // their own record for the relays to archive. Foreign accounts are resolved
-    // on demand (account-resolver.ts) and cached with cacheAccount().
-    pubsub.subscribe(topicGeneration(this.network));
-    pubsub.subscribe(topicStorageReceipts(this.network));
-    pubsub.subscribe(topicStorageCacheRequests(this.network));
-    pubsub.subscribe(topicStorageDeleteRequests(this.network));
-    pubsub.subscribe(topicStorageReplaceRequests(this.network));
-    pubsub.subscribe(topicLockouts(this.network));
-    pubsub.subscribe(topicPeerAddrs(this.network));
-    pubsub.subscribe(topicRelays(this.network));
-    pubsub.subscribe(topicFileAnnouncements(this.network));
+    for (const topic of startupTopics(this.network)) pubsub.subscribe(topic);
     // Per-shard topics: whatever subscribeEngineShard() accumulated before start.
     for (const shard of this.subscribedEngineShards) {
-      pubsub.subscribe(topicEngineBlocks(this.network, shard));
-      pubsub.subscribe(topicEngineDeltaReq(this.network, shard));
-      pubsub.subscribe(topicEngineConflict(this.network, shard));
-      pubsub.subscribe(topicEngineVote(this.network, shard));
+      for (const topic of engineShardTopics(this.network, shard)) pubsub.subscribe(topic);
     }
 
     pubsub.addEventListener('message', (evt) => {
@@ -698,7 +343,7 @@ export class Libp2pNetwork extends EventEmitter {
       const info = await fetchRelayInfo(1, 0);
       const status = await fetchNetworkStatus(info ?? undefined);
       this.operators = status.operators;
-      if (this.network === 'testnet' && status.generation > this.generation) {
+      if (generationAction(this.network, this.generation, status.generation) === 'reset') {
         await this.applyReset(status.generation);
         this.emit('generation:changed', true);
       }
@@ -738,7 +383,7 @@ export class Libp2pNetwork extends EventEmitter {
     setTimeout(async () => {
       if (!this.running) return;
       const primaryAddr = relayInfo?.bootstrapAddr;
-      for (const r of this.knownRelayMap.values()) {
+      for (const r of this.knownRelays.values()) {
         if (r.addr === primaryAddr) continue;
         try { await this.libp2p.dial(multiaddr(r.addr) as unknown as DialTarget); } catch { /* unreachable at startup */ }
       }
@@ -746,13 +391,10 @@ export class Libp2pNetwork extends EventEmitter {
         this.publish(topicRelays(this.network), { addr: relayInfo.bootstrapAddr, peerId: relayInfo.peerId, timestamp: Date.now(), pub: '', signature: '', signingPub: relayInfo.signingPub || '', faceVerifyUrl: relayInfo.faceVerifyUrl || '' });
         await this.upsertKnownRelay(relayInfo.bootstrapAddr, '', relayInfo.signingPub, relayInfo.faceVerifyUrl);
       }
-      if (typeof __BOOTSTRAP_ADDRS__ !== 'undefined' && Array.isArray(__BOOTSTRAP_ADDRS__)) {
-        for (const addr of __BOOTSTRAP_ADDRS__) {
-          const peerId = Libp2pNetwork.peerIdFromAddr(addr);
-          if (peerId) await this.upsertKnownRelay(addr, '');
-        }
+      for (const addr of bakedBootstrapAddrs()) {
+        if (relayPeerIdFromAddr(addr)) await this.upsertKnownRelay(addr, '');
       }
-      for (const r of this.knownRelayMap.values()) {
+      for (const r of this.knownRelays.values()) {
         this.publish(topicRelays(this.network), { addr: r.addr, peerId: r.peerId, timestamp: r.lastSeen, pub: r.announcerPub, signature: '', signingPub: r.signingPub || '', faceVerifyUrl: r.faceVerifyUrl || '' });
       }
     }, 5000);
@@ -760,7 +402,7 @@ export class Libp2pNetwork extends EventEmitter {
     // Re-gossip community relays every 20 min for late joiners.
     setInterval(() => {
       if (!this.running) return;
-      for (const r of this.knownRelayMap.values()) {
+      for (const r of this.knownRelays.values()) {
         this.publish(topicRelays(this.network), { addr: r.addr, peerId: r.peerId, timestamp: r.lastSeen, pub: r.announcerPub, signature: '' });
       }
     }, 20 * 60 * 1000);
@@ -801,8 +443,7 @@ export class Libp2pNetwork extends EventEmitter {
     const now = Date.now();
     if (now - this.lastRelayReconnectAttempt < 5_000) return;
     this.lastRelayReconnectAttempt = now;
-    const relayAddrs = [...new Set([...lsLoadRelayAddrs(), ...this.knownRelayMap.keys()])].slice(0, 5);
-    for (const addr of relayAddrs) {
+    for (const addr of reconnectCandidates(lsLoadRelayAddrs(), this.knownRelays.addrs())) {
       try { this.libp2p.dial(multiaddr(addr) as unknown as DialTarget).catch(() => {}); } catch { /* ignore */ }
     }
   }
@@ -814,7 +455,7 @@ export class Libp2pNetwork extends EventEmitter {
     this.relayReconnectTimer = setTimeout(async () => {
       this.relayReconnectTimer = null;
       if (!this.running) return;
-      const addrs = [...new Set([...lsLoadRelayAddrs(), ...this.knownRelayMap.keys()])].slice(0, 5);
+      const addrs = reconnectCandidates(lsLoadRelayAddrs(), this.knownRelays.addrs());
       let connected = false;
       for (const addr of addrs) {
         try { await this.libp2p.dial(multiaddr(addr) as unknown as DialTarget); connected = true; break; } catch { /* try next */ }
@@ -847,226 +488,154 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   private async handleMessage(topic: string, data: Uint8Array, fromPeer = ''): Promise<void> {
-    if (fromPeer && !this.consumePeerToken(fromPeer)) return;
-    if (topic === topicGeneration(this.network)) {
-      const msg = decode<{ generation?: number; signature?: string; operatorPub?: string; resetAt?: number }>(data);
-      if (typeof msg.generation !== 'number' || msg.generation <= this.generation) return;
-      // Honoured ONLY if fresh and signed by an operator — never a stray browser.
-      const fresh = typeof msg.resetAt === 'number' && (Date.now() - msg.resetAt < 10 * 60 * 1000);
-      const validReset = this.network === 'testnet' && fresh && !!msg.operatorPub && this.operators.includes(msg.operatorPub)
-        && !!msg.signature && engineVerify(msg.signature, `reset:${msg.generation}:${msg.resetAt}`, msg.operatorPub);
-      if (!validReset) return;
-      await this.applyReset(msg.generation);
-      this.emit('generation:changed', true);
-      return;
-    }
-
-    // Legacy block synapses are IGNORED: nothing honest publishes there and the
-    // engine rejects every legacy block, while persisting them let any peer grow
-    // the `blocks` store without bound (ARCHITECTURE §13 S24).
-    for (let i = 0; i < NUM_SYNAPSES; i++) {
-      if (topic === topicBlocks(this.network, i)) return;
-    }
-
-    // Engine blocks: { blockHex, _gen } on a per-shard topic. Verify (hash +
-    // signature) BEFORE persisting.
-    if (topic.startsWith(engineBlocksPrefix(this.network))) {
-      const raw = decode<{ blockHex?: string; _gen?: number }>(data);
-      if (typeof raw._gen === 'number' && raw._gen < this.generation) return;
-      if (!raw.blockHex) return;
-      let block: EngineBlock;
-      try { block = decodeBlock(hexToBytes(raw.blockHex)); } catch { return; }
-      if (!verifyBlock(block)) return;
-      if (this.processedEngineBlocks.has(block.hash)) return;
-      this.processedEngineBlocks.add(block.hash);
-      this.capSet(this.processedEngineBlocks);
-      await this.saveEngineBlock(block);
-      this.emit('engineblock:received', block);
-      return;
-    }
-
-    // A peer requests an account's chain tail; serve what we hold.
-    if (topic.startsWith(engineDeltaReqPrefix(this.network))) {
-      const req = decode<{ accountId?: string; haveIndex?: number; shard?: number }>(data);
-      if (req.accountId && typeof req.shard === 'number') {
-        await this.serveEngineDelta(req.accountId, typeof req.haveIndex === 'number' ? req.haveIndex : -1, req.shard);
+    if (fromPeer && !this.rateLimiter.consume(fromPeer, Date.now())) return;
+    switch (classifyTopic(this.network, topic)) {
+      case 'generation': {
+        const generation = acceptReset(decode<ResetMessage>(data), {
+          network: this.network, generation: this.generation, operators: this.operators, now: Date.now(),
+        });
+        if (generation === null) return;
+        await this.applyReset(generation);
+        this.emit('generation:changed', true);
+        return;
       }
-      return;
-    }
 
-    // Double-spend evidence: the ledger re-verifies before freezing anything.
-    if (topic.startsWith(engineConflictPrefix(this.network))) {
-      const raw = decode<{ a?: string; b?: string }>(data);
-      if (!raw.a || !raw.b) return;
-      try {
-        const a = decodeBlock(hexToBytes(raw.a));
-        const b = decodeBlock(hexToBytes(raw.b));
-        this.emit('engineconflict:received', { a, b });
-      } catch { /* malformed */ }
-      return;
-    }
+      // Legacy block synapses are IGNORED: nothing honest publishes there and the
+      // engine rejects every legacy block, while persisting them let any peer grow
+      // the `blocks` store without bound (ARCHITECTURE §13 S24).
+      case 'legacy-blocks':
+        return;
 
-    // Committee finality vote: the ledger re-verifies VRF proof + signature.
-    if (topic.startsWith(engineVotePrefix(this.network))) {
-      const vote = decode<Partial<CommitteeVote>>(data);
-      if (vote && vote.blockHash && vote.accountId && vote.pi && vote.sig && typeof vote.seats === 'number') {
-        this.emit('enginevote:received', vote as CommitteeVote);
+      case 'engine-blocks': {
+        const block = parseEngineBlockMessage(decode<{ blockHex?: string; _gen?: number }>(data), this.generation);
+        if (!block) return;
+        if (this.processedEngineBlocks.has(block.hash)) return;
+        this.processedEngineBlocks.add(block.hash);
+        capSet(this.processedEngineBlocks);
+        await this.saveEngineBlock(block);
+        this.emit('engineblock:received', block);
+        return;
       }
-      return;
-    }
 
-    if (topic === topicVotes(this.network)) {
-      const raw = decode<Record<string, unknown>>(data);
-      if (raw.blockHash === null || raw.voterPub === null || raw.signature === null) return;
-      const vote = raw as unknown as Vote;
-      const key = `${vote.blockHash}:${vote.voterPub}`;
-      if (vote.blockHash && vote.voterPub && !this.processedVotes.has(key)) {
-        this.processedVotes.add(key);
-        this.capSet(this.processedVotes);
-        this.emit('vote:received', vote);
+      // A peer requests an account's chain tail; serve what we hold.
+      case 'engine-delta-req': {
+        const req = parseDeltaRequest(decode<{ accountId?: string; haveIndex?: number; shard?: number }>(data));
+        if (req) await this.serveEngineDelta(req.accountId, req.haveIndex, req.shard);
+        return;
       }
-      return;
-    }
 
-    if (topic === topicAccounts(this.network)) {
-      const acc = decode<Record<string, unknown>>(data);
-      if (acc.pub === null || acc.username === null) return;
-      if (typeof acc._gen === 'number' && acc._gen < this.generation) return;
-      if (acc.pub && acc.username) {
+      case 'engine-conflict': {
+        const pair = parseConflictMessage(decode<{ a?: string; b?: string }>(data));
+        if (pair) this.emit('engineconflict:received', pair);
+        return;
+      }
+
+      case 'engine-vote': {
+        const vote = decode<Partial<CommitteeVote>>(data);
+        if (isCommitteeVoteMessage(vote)) this.emit('enginevote:received', vote);
+        return;
+      }
+
+      case 'votes': {
+        const raw = decode<Record<string, unknown>>(data);
+        const key = legacyVoteKey(raw);
+        if (key && !this.processedVotes.has(key)) {
+          this.processedVotes.add(key);
+          capSet(this.processedVotes);
+          this.emit('vote:received', raw as unknown as Vote);
+        }
+        return;
+      }
+
+      case 'accounts': {
+        const acc = decode<Record<string, unknown>>(data);
+        if (!isStorableAccountGossip(acc, this.generation)) return;
         // Unsigned gossip must not overwrite an existing account's signed record.
         if (!acc._sig) {
-          const existing = await this.db.get('accounts', String(acc.pub));
-          if (existing && (existing as Record<string, unknown>)._sig) return;
+          const existing = await this.store.getAccount(String(acc.pub));
+          if (existing && existing._sig) return;
         }
-        await this.db.put('accounts', acc as NeuronDB['accounts']);
+        await this.store.putAccount(acc);
         this.emit('account:synced', acc);
+        return;
       }
-      return;
-    }
 
-    // Dynamic inbox topics — the prefix must include the version segment to
-    // match topicInbox() (omitting it once silently dropped every signal).
-    if (topic.startsWith(`neuronchain/${PROTOCOL_VERSION}/${this.network}/inbox/`)) {
-      const sig = decode<{ sender?: string; blockHash?: string; amount?: number; timestamp?: number; signature?: string }>(data);
-      if (sig.sender && sig.blockHash) {
-        this.emit('inbox:signal', sig);
+      case 'inbox': {
+        const sig = decode<{ sender?: string; blockHash?: string; amount?: number; timestamp?: number; signature?: string }>(data);
+        if (isInboxSignal(sig)) this.emit('inbox:signal', sig);
+        return;
       }
-      return;
-    }
 
-    if (topic === topicStorageReceipts(this.network)) {
-      const receipt = decode<Record<string, unknown>>(data);
-      if (receipt.providerPub && receipt.requesterPub && receipt.cid) {
-        this.emit('storage:receipt', receipt);
+      case 'storage-receipts': {
+        const receipt = decode<Record<string, unknown>>(data);
+        if (isStorageReceipt(receipt)) this.emit('storage:receipt', receipt);
+        return;
       }
-      return;
-    }
 
-    if (topic === topicStorageCacheRequests(this.network)) {
-      const req = decode<Record<string, unknown>>(data);
-      if (req.cid && req.uploaderPub && Array.isArray(req.targetProviders)) {
-        this.emit('storage:cache-request', req);
+      case 'storage-cache-requests': {
+        const req = decode<Record<string, unknown>>(data);
+        if (isCacheRequest(req)) this.emit('storage:cache-request', req);
+        return;
       }
-      return;
-    }
 
-    if (topic === topicStorageDeleteRequests(this.network)) {
-      const req = decode<Record<string, unknown>>(data);
-      if (Array.isArray(req.cids) && req.ownerPub && req.signature) {
-        this.emit('storage:delete-request', req);
+      case 'storage-delete-requests': {
+        const req = decode<Record<string, unknown>>(data);
+        if (isDeleteRequest(req)) this.emit('storage:delete-request', req);
+        return;
       }
-      return;
-    }
 
-    if (topic === topicStorageReplaceRequests(this.network)) {
-      const req = decode<Record<string, unknown>>(data);
-      if (req.oldCid && req.newCid && req.ownerPub && req.signature) {
-        this.emit('storage:replace-request', req);
+      case 'storage-replace-requests': {
+        const req = decode<Record<string, unknown>>(data);
+        if (isReplaceRequest(req)) this.emit('storage:replace-request', req);
+        return;
       }
-      return;
-    }
 
-    if (topic === topicFileAnnouncements(this.network)) {
-      const ann = decode<Record<string, unknown>>(data);
-      if (ann.cid && typeof ann.sizeBytes === 'number' && ann.uploaderPub && typeof ann.timestamp === 'number') {
-        this.emit('file:announced', ann);
+      case 'files': {
+        const ann = decode<Record<string, unknown>>(data);
+        if (isFileAnnouncement(ann)) this.emit('file:announced', ann);
+        return;
       }
-      return;
-    }
 
-    if (topic === topicLockouts(this.network)) {
-      const notice = decode<LockoutNotice>(data);
-      if (
-        notice.accountPub &&
-        typeof notice.failedAttempts === 'number' &&
-        typeof notice.lockedUntil === 'number' &&
-        typeof notice.timestamp === 'number' &&
-        Date.now() - notice.timestamp < 5 * 60 * 1000 // reject notices >5 min old
-      ) {
-        // Must be signed by the account holder, or any peer could fake lockouts.
-        if (!notice.signature) return;
-        const verified = await verifySignature(notice.signature, notice.accountPub);
-        if (verified !== lockoutPayload(notice)) return;
-
-        const existing = this.lockoutNotices.get(notice.accountPub);
-        // Keep the notice with the higher-or-equal attempt count.
-        if (!existing || notice.failedAttempts >= existing.failedAttempts) {
-          if (!existing && this.lockoutNotices.size >= Libp2pNetwork.MAX_LOCKOUTS) {
-            const evict = lockoutToEvict(this.lockoutNotices);
-            if (evict) this.lockoutNotices.delete(evict);
-          }
-          this.lockoutNotices.set(notice.accountPub, notice);
-          this.emit('lockout:received', notice);
-        }
+      case 'lockouts': {
+        const notice = decode<LockoutNotice>(data);
+        if (!isFreshLockoutNotice(notice, Date.now())) return;
+        if (!(await isSignedLockoutNotice(notice))) return;
+        if (this.lockouts.offer(notice)) this.emit('lockout:received', notice);
+        return;
       }
-      return;
-    }
 
-    if (topic === topicPeerAddrs(this.network)) {
-      const msg = decode<{ peerId?: string; addrs?: string[]; smokeAddr?: string }>(data);
-      if (msg.peerId && msg.peerId !== this.peerId && Array.isArray(msg.addrs) && msg.addrs.length > 0) {
-        // Evict stale entries before inserting.
-        const now = Date.now();
-        for (const [pid, entry] of this.knownPeerAddrs) {
-          if (now - entry.updatedAt > Libp2pNetwork.PEER_ADDR_TTL_MS) this.knownPeerAddrs.delete(pid);
-        }
-        this.knownPeerAddrs.set(msg.peerId, { addrs: msg.addrs, updatedAt: now });
-        this.emit('peer:addrs', { peerId: msg.peerId, addrs: msg.addrs, smokeAddr: msg.smokeAddr });
+      case 'peer-addrs': {
+        const msg = parsePeerAddrs(decode<{ peerId?: string; addrs?: string[]; smokeAddr?: string }>(data), this.peerId);
+        if (!msg) return;
+        upsertPeerAddrs(this.knownPeerAddrs, msg.peerId, msg.addrs, Date.now());
+        this.emit('peer:addrs', msg);
+        return;
       }
-      return;
-    }
 
-    // Community relay announcements — verify signature when present, upsert, dial.
-    if (topic === topicRelays(this.network)) {
-      const msg = decode<{ addr?: string; peerId?: string; timestamp?: number; pub?: string; signature?: string; signingPub?: string; faceVerifyUrl?: string }>(data);
-      if (!msg.addr || typeof msg.addr !== 'string') return;
-      if (!Libp2pNetwork.peerIdFromAddr(msg.addr)) return;
-      if (msg.signature && msg.pub && msg.timestamp) {
-        const payload = `relay-announce:${msg.addr}:${msg.timestamp}`;
-        const result = await verifySignature(msg.signature, msg.pub);
-        if (result !== payload) return;
+      // Community relay announcements — verify signature when present, upsert, dial.
+      // Address only: see acceptRelayAnnouncement (SCREENING.md §15).
+      case 'relays': {
+        const ann = await acceptRelayAnnouncement(decode<RelayAnnouncement>(data));
+        if (!ann) return;
+        await this.upsertKnownRelay(ann.addr, ann.announcerPub);
+        this.emit('relay:discovered', ann.addr);
+        try { await this.libp2p.dial(multiaddr(ann.addr) as unknown as DialTarget); } catch { /* unreachable, skip */ }
+        return;
       }
-      // ⚠ Address only. A relay's signing key and face-verify URL decide where a
-      // RAW FACE DESCRIPTOR goes and whose attestation counts, so they come only
-      // from the relay's own `/relay-info` — never from gossip (SCREENING.md §15).
-      await this.upsertKnownRelay(msg.addr, msg.pub || '');
-      this.emit('relay:discovered', msg.addr);
-      try { await this.libp2p.dial(multiaddr(msg.addr) as unknown as DialTarget); } catch { /* unreachable, skip */ }
-      return;
-    }
 
+      default:
+        return;
+    }
   }
 
   publishBlock(block: AccountBlock): void {
     if (!this.running) return;
     this.processedBlocks.add(block.hash);
-    const data = this.serializeBlock(block);
+    const data = serializeLegacyBlock(block);
     data._gen = this.generation;
     const topic = topicBlocks(this.network, getSynapseIndex(block.accountPub));
     this.publish(topic, data);
-    this.blockVersionCounter++;
-    this.saveBlockVersion();
-    this.db.put('blocks', { ...block, _blockVersion: this.blockVersionCounter } as NeuronDB['blocks']).catch(() => {});
+    this.store.putBlock(block);
   }
 
   /**
@@ -1078,10 +647,7 @@ export class Libp2pNetwork extends EventEmitter {
     this.subscribedEngineShards.add(shard);
     if (!this.running) return; // start() subscribes the accumulated set
     const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
-    pubsub.subscribe(topicEngineBlocks(this.network, shard));
-    pubsub.subscribe(topicEngineDeltaReq(this.network, shard));
-    pubsub.subscribe(topicEngineConflict(this.network, shard));
-    pubsub.subscribe(topicEngineVote(this.network, shard));
+    for (const topic of engineShardTopics(this.network, shard)) pubsub.subscribe(topic);
   }
 
   /** Gossip an engine block (hex) on its shard topic and persist it. */
@@ -1118,14 +684,13 @@ export class Libp2pNetwork extends EventEmitter {
 
   publishLockout(notice: LockoutNotice): void {
     if (!this.running) return;
-    this.lockoutNotices.set(notice.accountPub, notice);
+    this.lockouts.set(notice);
     this.publish(topicLockouts(this.network), notice);
   }
 
   /** Is this account under an active decentralised lockout? */
   isLockedOut(accountPub: string): boolean {
-    const notice = this.lockoutNotices.get(accountPub);
-    return !!notice && notice.lockedUntil > Date.now();
+    return this.lockouts.isLockedOut(accountPub, Date.now());
   }
 
   publishInboxSignal(recipientPub: string, senderPub: string, blockHash: string, amount: number, signature?: string): void {
@@ -1152,10 +717,7 @@ export class Libp2pNetwork extends EventEmitter {
     if (!this.running) return;
     // Never persist or gossip the plaintext face descriptor.
     const { faceDescriptor: _fd, ...clean } = account as Record<string, unknown> & { faceDescriptor?: unknown };
-    this.accountVersionCounter++;
-    this.saveAccountVersion();
-    const data = { ...clean, _gen: this.generation, _version: this.accountVersionCounter };
-    this.db.put('accounts', data as unknown as NeuronDB['accounts']).catch(() => {});
+    const data = this.store.putOwnAccount(clean, this.generation);
     this.publish(topicAccounts(this.network), data);
   }
 
@@ -1166,12 +728,12 @@ export class Libp2pNetwork extends EventEmitter {
   async cacheAccount(record: Record<string, unknown>): Promise<void> {
     if (!this.running || !record.pub) return;
     const { faceDescriptor: _fd, ...clean } = record as Record<string, unknown> & { faceDescriptor?: unknown };
-    await this.db.put('accounts', { ...clean, _gen: this.generation } as unknown as NeuronDB['accounts']).catch(() => {});
+    await this.store.putAccount({ ...clean, _gen: this.generation }).catch(() => {});
   }
 
   saveContract(id: string, contract: Record<string, unknown>): void {
     if (!this.running) return;
-    this.db.put('contracts', { ...contract, id } as NeuronDB['contracts']).catch(() => {});
+    this.store.putContract(id, contract);
   }
 
   /**
@@ -1189,152 +751,52 @@ export class Libp2pNetwork extends EventEmitter {
 
   saveKeyBlob(pub: string, blob: Record<string, unknown>): Promise<void> {
     const entry = { ...blob, pub };
-    const stored = this.db.put('keyblobs', entry as NeuronDB['keyblobs']).then(() => {}).catch(() => {});
+    const stored = this.store.putKeyBlob(entry);
     // Targeted POST to the relays — NEVER gossip (G3). Best-effort; the next
     // update retries any relay that missed this one.
     void storeKeyBlobOnRelays(this.relayBases(), entry, this.network).catch(() => {});
     return stored;
   }
 
-  async loadKeyBlob(pub: string): Promise<Record<string, unknown> | null> {
-    try {
-      const result = await this.db.get('keyblobs', pub);
-      return result ? (result as Record<string, unknown>) : null;
-    } catch { return null; }
+  loadKeyBlob(pub: string): Promise<Record<string, unknown> | null> {
+    return this.store.loadKeyBlob(pub);
   }
 
   async findKeyBlobByUsername(username: string, timeoutMs = 6000): Promise<Record<string, unknown> | null> {
-    // Local IDB first. A recreated account leaves several blobs per username:
-    // return the NEWEST so a deleted account's blob never shadows the current one.
-    try {
-      const all = await this.db.getAll('keyblobs');
-      const matches = all.filter(b => (b as Record<string, unknown>).username === username);
-      if (matches.length) {
-        const ts = (b: Record<string, unknown>) => Number(b.updatedAt ?? b.createdAt ?? 0);
-        matches.sort((a, b) => ts(b as Record<string, unknown>) - ts(a as Record<string, unknown>));
-        return matches[0] as Record<string, unknown>;
-      }
-    } catch { /* fall through */ }
+    const local = await this.store.newestKeyBlobByUsername(username);
+    if (local) return local;
 
     // Then a targeted GET from the relays.
     const blob = await fetchKeyBlobFromRelays(this.relayBases(), { username }, this.network, timeoutMs);
     if (blob?.pub) {
       // Cache so the recovery flow's later loadKeyBlob(pub) stays local.
-      await this.db.put('keyblobs', blob as NeuronDB['keyblobs']).catch(() => {});
+      await this.store.putKeyBlob(blob);
     }
     return blob;
   }
 
-  /**
-   * A record from an EARLIER generation describes an account a reset destroyed;
-   * serving it once routed a transfer to a dead pub. Unstamped records count as current.
-   */
-  private isCurrentGeneration(acc: Record<string, unknown>): boolean {
-    return !(typeof acc._gen === 'number' && acc._gen < this.generation);
+  loadAccount(pub: string): Promise<Record<string, unknown> | null> {
+    return this.store.loadAccount(pub, this.generation);
   }
 
-  async loadAccount(pub: string): Promise<Record<string, unknown> | null> {
-    try {
-      const result = await this.db.get('accounts', pub);
-      if (!result) return null;
-      const acc = result as Record<string, unknown>;
-      return this.isCurrentGeneration(acc) ? acc : null;
-    } catch { return null; }
-  }
-
-  async loadAccounts(): Promise<Map<string, Record<string, unknown>>> {
-    const map = new Map<string, Record<string, unknown>>();
-    try {
-      const all = await this.db.getAll('accounts');
-      for (const acc of all) {
-        // Strip any plaintext face descriptor so old IDB records never re-gossip it.
-        const { faceDescriptor: _fd, ...a } = acc as Record<string, unknown> & { faceDescriptor?: unknown };
-        if (a.pub && a.username && this.isCurrentGeneration(a)) map.set(String(a.pub), a);
-      }
-    } catch { /* empty db is fine */ }
-    return map;
+  loadAccounts(): Promise<Map<string, Record<string, unknown>>> {
+    return this.store.loadAccounts(this.generation);
   }
 
   /** Accounts written after `sinceVersion` (exclusive), via the byVersion index — O(changed). */
-  async loadChangedAccounts(sinceVersion: number): Promise<Map<string, Record<string, unknown>>> {
-    const map = new Map<string, Record<string, unknown>>();
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const all = await (this.db as IDBPDatabase<any>).getAllFromIndex(
-        'accounts', 'byVersion', IDBKeyRange.lowerBound(sinceVersion, true),
-      );
-      for (const acc of all as Record<string, unknown>[]) {
-        const { faceDescriptor: _fd, ...a } = acc as Record<string, unknown> & { faceDescriptor?: unknown };
-        if (a.pub && a.username && this.isCurrentGeneration(a)) map.set(String(a.pub), a);
-      }
-    } catch { /* index may not exist on old databases - caller falls back to loadAccounts */ }
-    return map;
+  loadChangedAccounts(sinceVersion: number): Promise<Map<string, Record<string, unknown>>> {
+    return this.store.loadChangedAccounts(sinceVersion, this.generation);
   }
 
   /** Blocks written after `sinceVersion` (exclusive), via the byBlockVersion index — O(new). */
-  async loadBlocksSince(sinceVersion: number): Promise<AccountBlock[]> {
-    try {
-      const all = await (this.db as IDBPDatabase<any>).getAllFromIndex( // eslint-disable-line @typescript-eslint/no-explicit-any
-        'blocks', 'byBlockVersion', IDBKeyRange.lowerBound(sinceVersion, true),
-      );
-      return (all as AccountBlock[]);
-    } catch { return []; }
-  }
+  loadBlocksSince(sinceVersion: number): Promise<AccountBlock[]> { return this.store.loadBlocksSince(sinceVersion); }
+  loadAccountChains(): Promise<Map<string, AccountBlock[]>> { return this.store.loadAccountChains(); }
+  loadAccountChain(accountPub: string): Promise<AccountBlock[]> { return this.store.loadAccountChain(accountPub); }
+  loadContracts(): Promise<Map<string, Record<string, unknown>>> { return this.store.loadContracts(); }
 
-  async loadAccountChains(): Promise<Map<string, AccountBlock[]>> {
-    const chains = new Map<string, AccountBlock[]>();
-    try {
-      const all = await this.db.getAll('blocks');
-      for (const b of all) {
-        const block = b as AccountBlock;
-        const chain = chains.get(block.accountPub) ?? [];
-        chain.push(block);
-        chains.set(block.accountPub, chain);
-      }
-      for (const [pub, chain] of chains) {
-        chains.set(pub, chain.sort((a, b) => a.index - b.index));
-      }
-    } catch { /* empty */ }
-    return chains;
-  }
-
-  async loadAccountChain(accountPub: string): Promise<AccountBlock[]> {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const all = await (this.db as IDBPDatabase<any>).getAllFromIndex('blocks', 'byAccount', accountPub);
-      return (all as AccountBlock[]).sort((a, b) => a.index - b.index);
-    } catch {
-      // Full scan for databases without the v4 index.
-      try {
-        const all = await this.db.getAll('blocks');
-        return (all as AccountBlock[]).filter(b => b.accountPub === accountPub).sort((a, b) => a.index - b.index);
-      } catch { return []; }
-    }
-  }
-
-  async loadContracts(): Promise<Map<string, Record<string, unknown>>> {
-    const map = new Map<string, Record<string, unknown>>();
-    try {
-      const all = await this.db.getAll('contracts');
-      for (const c of all) {
-        const contract = c as Record<string, unknown>;
-        if (contract.id) map.set(String(contract.id), contract);
-      }
-    } catch { /* empty */ }
-    return map;
-  }
-
-  async saveTrackedCid(record: TrackedCidRecord): Promise<void> {
-    try { await this.db.put('trackedCids', record); } catch { /* ignore */ }
-  }
-
-  async loadTrackedCids(): Promise<TrackedCidRecord[]> {
-    try { return await this.db.getAll('trackedCids'); } catch { return []; }
-  }
-
-  async deleteTrackedCid(cid: string): Promise<void> {
-    try { await this.db.delete('trackedCids', cid); } catch { /* ignore */ }
-  }
+  saveTrackedCid(record: TrackedCidRecord): Promise<void> { return this.store.saveTrackedCid(record); }
+  loadTrackedCids(): Promise<TrackedCidRecord[]> { return this.store.loadTrackedCids(); }
+  deleteTrackedCid(cid: string): Promise<void> { return this.store.deleteTrackedCid(cid); }
 
   publishGeneration(): void {
     if (this.generation > 0) {
@@ -1365,7 +827,7 @@ export class Libp2pNetwork extends EventEmitter {
     const payload: Record<string, unknown> = { generation: this.generation, resetAt };
     if (engineOperator) {
       payload.operatorPub = engineOperator.pub;
-      payload.signature = engineSign(`reset:${this.generation}:${resetAt}`, engineOperator.priv);
+      payload.signature = engineSign(resetPayload(this.generation, resetAt), engineOperator.priv);
     }
     this.publish(topicGeneration(this.network), payload);
     await this.applyReset(this.generation);
@@ -1379,32 +841,10 @@ export class Libp2pNetwork extends EventEmitter {
   private async applyReset(generation: number): Promise<void> {
     this.generation = generation;
     this.saveGeneration();
-    try {
-      for (const store of ['blocks', 'accounts', 'votes', 'contracts', 'trackedCids', 'fileIndex', 'engineblocks', 'keyblobs']) {
-        await (this.db as IDBPDatabase<any>).clear(store as keyof NeuronDB).catch(() => {}); // eslint-disable-line @typescript-eslint/no-explicit-any
-      }
-    } catch { /* ignore */ }
-    this.engineBlockVersionCounter = 0;
-    this.saveEngineBlockVersion();
+    await this.store.clearForReset();
     this.processedEngineBlocks.clear();
     this.processedBlocks.clear();
     this.processedVotes.clear();
-  }
-
-  /** Consume one token from the peer's bucket; false when rate-limited. */
-  private consumePeerToken(peerId: string): boolean {
-    const now = Date.now();
-    let bucket = this.peerBuckets.get(peerId);
-    if (!bucket) {
-      bucket = { tokens: Libp2pNetwork.BUCKET_CAPACITY, lastRefill: now };
-      this.peerBuckets.set(peerId, bucket);
-    }
-    const elapsed = (now - bucket.lastRefill) / 1000;
-    bucket.tokens = Math.min(Libp2pNetwork.BUCKET_CAPACITY, bucket.tokens + elapsed * Libp2pNetwork.BUCKET_REFILL_PER_SEC);
-    bucket.lastRefill = now;
-    if (bucket.tokens < 1) return false;
-    bucket.tokens--;
-    return true;
   }
 
   private publish(topic: string, obj: unknown): void {
@@ -1419,56 +859,19 @@ export class Libp2pNetwork extends EventEmitter {
     });
   }
 
-  private capSet(set: Set<string>): void {
-    if (set.size > Libp2pNetwork.MAX_PROCESSED) {
-      const excess = set.size - Libp2pNetwork.MAX_PROCESSED;
-      let count = 0;
-      for (const v of set) { if (count++ < excess) set.delete(v); else break; }
-    }
-  }
-
   /** Re-allow an orphaned engine block to be reprocessed. */
   forgetEngineBlock(hash: string): void {
     this.processedEngineBlocks.delete(hash);
   }
 
-  /**
-   * Persist an engine block (hex-encoded) to IDB. SOLE writer of the
-   * _engVersion watermark — bump+save here only so loadEngineBlocksSince never
-   * skips a block (a second writer would create version gaps).
-   */
-  async saveEngineBlock(block: EngineBlock): Promise<void> {
-    try {
-      this.engineBlockVersionCounter++;
-      this.saveEngineBlockVersion();
-      await this.db.put('engineblocks', {
-        hash: block.hash, accountId: block.accountId, index: block.index,
-        blockHex: bytesToHex(encodeBlock(block)), _engVersion: this.engineBlockVersionCounter,
-      });
-    } catch { /* best-effort local persistence */ }
-  }
+  /** Persist an engine block (hex-encoded) to IDB; the store owns the _engVersion watermark. */
+  saveEngineBlock(block: EngineBlock): Promise<void> { return this.store.saveEngineBlock(block); }
 
   /** All persisted engine blocks, decoded, sorted by (accountId, index) so opens precede dependents. */
-  async loadAllEngineBlocks(): Promise<EngineBlock[]> {
-    try {
-      const rows = await this.db.getAll('engineblocks');
-      return this.sortEngineBlocks(rows.map(r => decodeBlock(hexToBytes(r.blockHex))));
-    } catch { return []; }
-  }
+  loadAllEngineBlocks(): Promise<EngineBlock[]> { return this.store.loadAllEngineBlocks(); }
 
   /** Engine blocks written after `sinceVersion` (exclusive) — O(new), via byEngVersion index. */
-  async loadEngineBlocksSince(sinceVersion: number): Promise<EngineBlock[]> {
-    try {
-      const rows = await (this.db as IDBPDatabase<any>).getAllFromIndex( // eslint-disable-line @typescript-eslint/no-explicit-any
-        'engineblocks', 'byEngVersion', IDBKeyRange.lowerBound(sinceVersion, true),
-      );
-      return this.sortEngineBlocks((rows as NeuronDB['engineblocks'][]).map(r => decodeBlock(hexToBytes(r.blockHex))));
-    } catch { return []; }
-  }
-
-  private sortEngineBlocks(blocks: EngineBlock[]): EngineBlock[] {
-    return blocks.sort((a, b) => a.accountId === b.accountId ? a.index - b.index : (a.accountId < b.accountId ? -1 : 1));
-  }
+  loadEngineBlocksSince(sinceVersion: number): Promise<EngineBlock[]> { return this.store.loadEngineBlocksSince(sinceVersion); }
 
   /** Ask the shard's holders for an account's blocks after `haveIndex`. */
   requestEngineDelta(accountId: string, haveIndex: number, shard: number): void {
@@ -1479,36 +882,9 @@ export class Libp2pNetwork extends EventEmitter {
   /** Serve a delta request: re-broadcast held blocks of `accountId` after `haveIndex`, in order. */
   async serveEngineDelta(accountId: string, haveIndex: number, shard: number): Promise<void> {
     if (!this.running) return;
-    try {
-      const rows = await (this.db as IDBPDatabase<any>).getAllFromIndex( // eslint-disable-line @typescript-eslint/no-explicit-any
-        'engineblocks', 'byAccount', accountId,
-      ) as NeuronDB['engineblocks'][];
-      rows
-        .filter(r => r.index > haveIndex)
-        .sort((a, b) => a.index - b.index)
-        .forEach(r => this.publish(topicEngineBlocks(this.network, shard), { blockHex: r.blockHex, _gen: this.generation }));
-    } catch { /* nothing to serve */ }
+    const hexes = await this.store.engineBlockHexAfter(accountId, haveIndex);
+    for (const blockHex of hexes) this.publish(topicEngineBlocks(this.network, shard), { blockHex, _gen: this.generation });
   }
-
-  private serializeBlock(block: AccountBlock): Record<string, unknown> {
-    return {
-      hash: block.hash, accountPub: block.accountPub, index: block.index,
-      type: block.type, previousHash: block.previousHash, balance: block.balance,
-      timestamp: block.timestamp, signature: block.signature,
-      recipient: block.recipient || '', amount: block.amount ?? 0,
-      sendBlockHash: block.sendBlockHash || '', sendFrom: block.sendFrom || '',
-      receiveAmount: block.receiveAmount ?? 0, faceMapHash: block.faceMapHash || '',
-      contractData: block.contractData || '', contentCid: block.contentCid || '',
-      updateData: block.updateData || '',
-      relayCredentials: block.relayCredentials ? JSON.stringify(block.relayCredentials) : '',
-    };
-  }
-
-  private static readonly VALID_BLOCK_TYPES = new Set([
-    'open', 'send', 'receive', 'deploy', 'call',
-    'storage-register', 'storage-deregister', 'storage-settle',
-    'update',
-  ]);
 
   publishStorageReceipt(receipt: Record<string, unknown>): void {
     if (!this.running) return;
@@ -1555,17 +931,9 @@ export class Libp2pNetwork extends EventEmitter {
     this.on('file:announced', callback as (data: unknown) => void);
   }
 
-  async saveFileIndexRecord(record: FileIndexRecord): Promise<void> {
-    try { await (this.db as IDBPDatabase<any>).put('fileIndex', record); } catch { /* ignore */ }
-  }
-
-  async loadFileIndex(): Promise<FileIndexRecord[]> {
-    try { return await (this.db as IDBPDatabase<any>).getAll('fileIndex'); } catch { return []; }
-  }
-
-  async deleteFileIndexRecord(cid: string): Promise<void> {
-    try { await (this.db as IDBPDatabase<any>).delete('fileIndex', cid); } catch { /* ignore */ }
-  }
+  saveFileIndexRecord(record: FileIndexRecord): Promise<void> { return this.store.saveFileIndexRecord(record); }
+  loadFileIndex(): Promise<FileIndexRecord[]> { return this.store.loadFileIndex(); }
+  deleteFileIndexRecord(cid: string): Promise<void> { return this.store.deleteFileIndexRecord(cid); }
 
   getStats(): NetworkStats {
     return { peerId: this.peerId, peerCount: this.trackedPeers.size, isRunning: this.running, synapses: NUM_SYNAPSES, startedAt: this.startedAt };
