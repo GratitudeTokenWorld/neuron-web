@@ -664,6 +664,13 @@ actioned — they need Lucian's call.
 | T10 | File index is no longer global | ☑ | **Re-passed 2026-09-26** local-only (one relay — the "every relay" halves unrun). **ALL STEPS PASS** (2026-09-21, `e2e/file-index.spec.ts`): archives answer with their own `total`, a client holds only its own files, the one-time migration drops a planted foreign record once and not again, the chip reads `—` rather than a bare 0, and a withdrawal lands as a `removed:true` tombstone. The earlier "archive never received it" failures were a **truncated CID in the harness**, not delivery — step 2b now passes in 1.2 s |
 | — | Mobile capture (part of T1) | ☑ | 2026-08-15: account created on a phone through the tunnel. Required three fixes — the capture guide was letterboxed on a portrait feed, close-eyes was unpassable below ~8 fps, and the attesters were unreachable over `https`. Face flows had never been run on a phone before |
 
+> **2026-10-17, after the UI / storage-manager / relay splits:** the full suite
+> (23 tests) on the same local-only stack — 22 passed in 31.8 min; T9 steps 3+4
+> timed out in its `beforeAll` (account setup past 15 min, the known late-run
+> creation stall) and **passed alone in 2.7 min** (`-g "steps 3"`). Live probes
+> against the three rebuilt cloud relays: `g1-resolve-smoke` 75/75,
+> `backfill-smoke` all pass. Cross-relay browser rows still unrun.
+>
 > **T8, T9, T10, `storage-ui` and `smoke` passed 2026-09-26** — the first run
 > after the heartbeat deletion and the 2026-09-23 changes — on a local-only
 > stack (`LOCAL_ONLY=1`, `TEST_FACE=1`, `STORAGE_TIMING=fast`, specs run with
