@@ -74,7 +74,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-10-17): **1,167 tests / 127 files** (incl. 114 relay tests), typecheck clean (all four configs), build clean.
+Baseline (2026-10-17): **1,649 tests / 167 files**, typecheck clean (all four configs), build clean.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -114,14 +114,16 @@ argues from a finding, check the finding is still live.
 src/main.ts       143-line entry: boots, then wires the UI modules in order
 src/ui/           the browser UI, one module per area; shared state has ONE owner (ui/state.ts)
 src/api/          neuronchain-api.ts — app-facing API
-src/core/         legacy app core + identity: face-verify (liveness), face-store,
+src/core/         legacy app core + identity: face-verify (I/O) + face/ (pure liveness and
+                  matching decisions, tested at frame rates), face-store,
                   pin-crypto, shamir, recovery-challenge, eye-hold, test-face (dev only)
-src/network/      node.ts (orchestrator), libp2p-network, storage-manager (façade) +
+src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-store + smoke/,
+                  storage-manager (façade) +
                   storage/ (selection, ownership, economy, spot checks, … — one owner per state),
                   storage-signing (signer + verifier together), account-resolver
                   (archive queries, every response verified), recovery-share,
                   smoke-store, dev-relay-proxy (dev only)
-src/ledger/       EngineLedger — app↔engine bridge + integration tests
+src/ledger/       EngineLedger — app↔engine bridge (+ engine/ pure rules) + integration tests
 src/engine/       pure, tested core (`@noble/*` only, no browser):
   core/           hashing, keys, blocks, accumulator, attestations, identity,
                   counterparty-proof, sub-accounts (UNWIRED)
