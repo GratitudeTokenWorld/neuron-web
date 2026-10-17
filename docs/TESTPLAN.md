@@ -672,6 +672,12 @@ actioned — they need Lucian's call.
 > depth sweep in 60 s now fails with "Could not set up the camera…" instead of
 > passing — check that is rare.
 >
+> **2026-10-17, final run after all eight splits and the follow-up fixes
+> (`8420c18`): 23/23 passed in one run (18 min)** on the local-only stack.
+> Two earlier failures that day were real: the E2E helper reused one synthetic
+> face per name (the 4th "alice" hit the 3-per-face cap), and an owner could
+> never confirm its own withdrawal (its archive probe dropped tombstones).
+>
 > **2026-10-17, after the UI / storage-manager / relay splits:** the full suite
 > (23 tests) on the same local-only stack — 22 passed in 31.8 min; T9 steps 3+4
 > timed out in its `beforeAll` (account setup past 15 min, the known late-run

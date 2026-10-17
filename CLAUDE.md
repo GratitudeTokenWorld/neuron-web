@@ -81,6 +81,14 @@ Baseline (2026-10-17): **1,649 tests / 167 files**, typecheck clean (all four co
 - **`npm run build`** before claiming anything about the bundle.
 - **Playwright** for anything a browser must answer — every display defect of
   2026-08-16 passed the unit suite. Prefer a logical assertion to a screenshot.
+  Scale it to the change (the full suite is ~20 min — T9/T10 wait out real
+  leases even on the fast clock):
+
+  | change | run |
+  |---|---|
+  | touches the UI at all | `npx playwright test e2e/smoke.spec.ts` (~5 s) |
+  | one area (storage tab, custody, file index, provider lifecycle) | that spec (2–3 min) |
+  | before a deploy, a release, or an app-wide refactor | `npm run e2e` (~20 min) |
 - A rule worth a comment is worth a test. A test can only catch a unit error if
   something in it is denominated independently (DECISIONS.md → D7). Check a
   "grep for absence" can actually match (SCREENING.md).
