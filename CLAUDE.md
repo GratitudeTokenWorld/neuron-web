@@ -275,4 +275,8 @@ test from `http://localhost:5173`, never the https tunnel.
   full story. History ("until <date> this did X") gets one clause at most; the
   narrative belongs in HISTORY.md or the commit message. Don't restate the
   code, and don't strip a security or measured-threshold rationale.
+- Before writing new code, check in order: does it need to exist; does the
+  codebase already have it (`git grep`); does the standard library or the
+  platform cover it; does an installed dependency. Write the minimum that
+  works — but never cut validation at a trust boundary, security, or a test.
 - Tests sit next to the code (`foo.ts` → `foo.test.ts`).
