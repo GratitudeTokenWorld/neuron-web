@@ -229,7 +229,8 @@ export class SmokeStore {
     console.log(`[SmokeStore] retrieve: ${shortCid}… not local — trying ${candidates.length} peer(s)`);
     if (candidates.length === 0) throw new Error(`Block not found locally and no peer fallbacks: ${shortCid}`);
 
-    // Who actually served, for crediting — only the winning branch reaches the assignment.
+    // Who actually served, for crediting: the FIRST verified response — the
+    // one Promise.any resolves with; a later responder must not overwrite it.
     let servedBy: string | undefined;
     const fetchFromPeer = async (peer: string): Promise<Uint8Array> => {
       const url = `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cidStr}`;
@@ -238,8 +239,11 @@ export class SmokeStore {
       const resp = await this.network.Http.fetch(url);
       if (!resp.ok) throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`);
       const data = new Uint8Array(await resp.arrayBuffer());
+      // Content addressing is the only integrity check a peer cannot fake: a
+      // block that does not hash to its CID is never stored, served or credited.
+      if (!await verifyCID(cidStr, data)) throw new Error(`peer ${peer.slice(0, 8)} sent bytes that do not match the CID`);
       this.peerFallbacks.touch(peer);
-      servedBy = peer;
+      servedBy ??= peer;
       const mb = (data.byteLength / 1_048_576).toFixed(2);
       console.log(`[SmokeStore] retrieve: received ${mb} MB from ${peer.slice(0, 12)} in ${(performance.now() - t0).toFixed(0)} ms`);
       if (data.byteLength >= OPFS_WRITE_THRESHOLD) {
@@ -658,6 +662,10 @@ export class SmokeStore {
           throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`);
         }
         const data = new Uint8Array(await resp.arrayBuffer());
+        if (!await verifyCID(cidStr, data)) {
+          console.warn(`[SmokeStore] cache: ${peer.slice(0, 12)} sent bytes that do not match ${cidStr.slice(0, 20)}…`);
+          throw new Error(`peer ${peer.slice(0, 8)} sent bytes that do not match the CID`);
+        }
         const mb = (data.byteLength / 1_048_576).toFixed(2);
         console.log(`[SmokeStore] cache: received ${mb} MB from ${peer.slice(0, 12)} in ${(performance.now() - t0).toFixed(0)} ms`);
         return data;

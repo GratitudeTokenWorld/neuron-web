@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { IceServerCache, iceCacheUntil, stunServersFromBootstrap, ICE_CACHE_DEFAULT_MS } from './ice';
+import { IceServerCache, iceCacheUntil, stunServersFromBootstrap, ICE_CACHE_DEFAULT_MS, ICE_RETRY_NO_TURN_MS } from './ice';
 
 const OUR_STUN = stunServersFromBootstrap(['/ip4/10.0.0.1/tcp/9090/ws/p2p/X', '/dns4/relay.example.org/tcp/443/wss/p2p/Y']);
 const TURN = { urls: ['turn:10.0.0.1:3478'], username: 'u', credential: 'c' };
@@ -76,5 +76,31 @@ describe('TURN credential cache', () => {
     cache.setBases(['http://b', '']);
     await cache.servers();
     expect(calls).toEqual(['http://a/turn-credentials', 'http://b/turn-credentials']);
+  });
+});
+
+describe('a TURN outage is not pinned', () => {
+  it('re-asks after ICE_RETRY_NO_TURN_MS when no relay minted credentials, then caches normally', async () => {
+    let t = 1_000_000;
+    let up = false;
+    const calls: string[] = [];
+    const fetchFn = async (url: string): Promise<Response> => {
+      calls.push(url);
+      if (!up) throw new Error('relay down');
+      return new Response(JSON.stringify({ ...TURN, ttl: 3600 }), { status: 200 });
+    };
+    const cache = new IceServerCache(OUR_STUN, fetchFn, () => t);
+    cache.setBases(['http://10.0.0.1:9092']);
+    expect((await cache.servers()).length).toBe(OUR_STUN.length);   // STUN only
+    up = true;
+    t += ICE_RETRY_NO_TURN_MS - 1;
+    await cache.servers();
+    expect(calls).toHaveLength(1);                                    // still inside the short retry
+    t += 2;
+    expect((await cache.servers()).length).toBe(OUR_STUN.length + 1); // TURN back
+    expect(calls).toHaveLength(2);
+    t += ICE_RETRY_NO_TURN_MS * 10;
+    await cache.servers();
+    expect(calls).toHaveLength(2);                                    // minted: the long cache holds
   });
 });

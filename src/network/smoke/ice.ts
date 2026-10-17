@@ -27,6 +27,9 @@ export function stunServersFromBootstrap(addrs: readonly string[]): RTCIceServer
   return urls.size > 0 ? [{ urls: [...urls] }] : [];
 }
 
+/** How soon to re-ask for TURN when no relay minted credentials. */
+export const ICE_RETRY_NO_TURN_MS = 30_000;
+
 /** When a cache built at `now` expires: the default, or 90% of the shortest ttl (seconds). */
 export function iceCacheUntil(now: number, ttlsSec: readonly number[]): number {
   let until = now + ICE_CACHE_DEFAULT_MS;
@@ -67,7 +70,10 @@ export class IceServerCache {
         if (c.ttl) ttls.push(c.ttl);
       } catch { /* this relay serves no TURN — another may */ }
     }));
-    this.#cache = { servers, until: iceCacheUntil(now, ttls) };
+    // No TURN minted (every relay down or TURN-less): retry soon rather than
+    // pinning a STUN-only list — symmetric-NAT peers have no path without TURN.
+    const minted = servers.length > this.stun.length;
+    this.#cache = { servers, until: minted || this.#bases.length === 0 ? iceCacheUntil(now, ttls) : now + ICE_RETRY_NO_TURN_MS };
     return servers;
   }
 }
