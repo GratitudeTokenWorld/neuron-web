@@ -2,15 +2,63 @@
  * Smoke Hub: the `/smoke-hub` WebSocket signalling relay for the smoke-store
  * CDN (src/network/smoke-store). Attached to the HTTP server's upgrade event;
  * every other upgrade path is refused.
+ *
+ * Registration is unauthenticated: the client's address is a fresh
+ * `crypto.randomUUID()` per hub connection (smoke-store.ts → RelayHub) and
+ * carries no key, so the hub cannot verify ownership. What it CAN enforce:
+ *   - FIRST HOLDER WINS. An address held by a live socket is refused to any
+ *     other socket (closed with REFUSED_ADDRESS_IN_USE). Before, a later
+ *     register silently took the address over and received the first peer's
+ *     signalling — and since an honest address is 122 random bits minted at
+ *     connect time, nobody else can claim it before its owner does; only a
+ *     takeover AFTER it is seen on the wire (`from`) was possible.
+ *   - A socket's close removes the entry ONLY if it still points at that
+ *     socket — otherwise the loser of a race deleted the winner's entry.
+ *   - The map is bounded by live sockets (each entry is removed on its own
+ *     socket's close), and an address is length-capped.
  */
 
 import type { Server } from 'http';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 
+/** An honest address is a 36-char UUID; anything far longer is refused. */
+export const MAX_SMOKE_ADDRESS_LEN = 128;
+/** Close code for a register refused because the address is held (4000–4999: application). */
+export const REFUSED_ADDRESS_IN_USE = 4409;
+
+/**
+ * address → socket. Pure bookkeeping, separated so the ownership rules are
+ * testable without a socket (smoke-hub.test.ts drives both).
+ */
+export class SmokeHubRegistry<S extends object = WebSocket> {
+  readonly #peers = new Map<string, S>();
+
+  constructor(private readonly isLive: (s: S) => boolean) {}
+
+  get size() { return this.#peers.size; }
+  get(address: string) { return this.#peers.get(address); }
+
+  /** true = `socket` now holds `address`. false = another live socket does. */
+  register(address: string, socket: S): boolean {
+    if (address.length === 0 || address.length > MAX_SMOKE_ADDRESS_LEN) return false;
+    const holder = this.#peers.get(address);
+    if (holder && holder !== socket && this.isLive(holder)) return false;
+    this.#peers.set(address, socket);
+    return true;
+  }
+
+  /** Remove `address` only if `socket` is still its holder. */
+  unregister(address: string, socket: S): boolean {
+    if (this.#peers.get(address) !== socket) return false;
+    this.#peers.delete(address);
+    return true;
+  }
+}
+
 export function attachSmokeHub(httpServer: Server) {
   const smokeHubWss = new WebSocketServer({ noServer: true });
-  const smokeHubPeers = new Map<string, WebSocket>();
+  const registry = new SmokeHubRegistry<WebSocket>(ws => ws.readyState === 1);
 
   smokeHubWss.on('connection', (ws) => {
     let address: string | null = null;
@@ -19,20 +67,29 @@ export function attachSmokeHub(httpServer: Server) {
       try {
         const msg = JSON.parse(raw.toString()) as { type?: unknown; address?: unknown; to?: unknown };
         if (!address && msg.type === 'register' && typeof msg.address === 'string') {
+          if (!registry.register(msg.address, ws)) {
+            // Closed rather than left unregistered: a socket that cannot
+            // register can only ever be a sink.
+            console.warn(`[SmokeHub] Refused register for ${msg.address.slice(0, 8)}... (address in use or invalid)`);
+            ws.close(REFUSED_ADDRESS_IN_USE, 'address in use');
+            return;
+          }
           address = msg.address;
-          smokeHubPeers.set(address, ws);
           console.log(`[SmokeHub] Peer registered: ${address.slice(0, 8)}...`);
           return;
         }
-        if (address && typeof msg.to === 'string' && smokeHubPeers.has(msg.to)) {
-          const target = smokeHubPeers.get(msg.to)!;
-          if (target.readyState === 1) target.send(JSON.stringify({ ...msg, from: address }));
+        if (address && typeof msg.to === 'string') {
+          const target = registry.get(msg.to);
+          if (target && target.readyState === 1) target.send(JSON.stringify({ ...msg, from: address }));
         }
       } catch { /* ignore malformed */ }
     });
     ws.on('close', () => {
       clearInterval(keepAlive);
-      if (address) { smokeHubPeers.delete(address); console.log(`[SmokeHub] Peer disconnected: ${address.slice(0, 8)}...`); address = null; }
+      if (address && registry.unregister(address, ws)) {
+        console.log(`[SmokeHub] Peer disconnected: ${address.slice(0, 8)}...`);
+      }
+      address = null;
     });
   });
 

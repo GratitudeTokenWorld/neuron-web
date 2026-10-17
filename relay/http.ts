@@ -6,7 +6,7 @@
  */
 
 import { createServer } from 'http';
-import type { IncomingMessage, ServerResponse } from 'http';
+import type { IncomingMessage, Server, ServerResponse } from 'http';
 import { promises as fs } from 'fs';
 import { PORT, PUBLIC_HOST, RELOAD_LOG_FILE, RELOAD_LOG_MAX_BYTES, RELOAD_LOG_MAX_LINE } from './config.js';
 import { getGeneration, getOperators } from './generation.js';
@@ -122,4 +122,43 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       if (!res.headersSent) { res.writeHead(500); res.end(); }
     }
   });
+}
+
+/**
+ * Bind the HTTP API, and make a bind failure FATAL and loud.
+ *
+ * The HTTP server starts before libp2p so that a libp2p failure leaves
+ * attestation, recovery and the archive queries up (p2p.ts → startP2P returns
+ * null and the process carries on). That intent protects HTTP; it does not
+ * extend to running WITHOUT it. A relay whose HTTP API cannot bind has lost
+ * the very service the ordering exists to protect, and keeping libp2p alone
+ * would be a half-relay that pm2 reports as "online" — the silent failure mode.
+ * Worse, EADDRINUSE on PORT+2 almost always means a second relay instance (or
+ * a stale one) holds the ports, in which case libp2p fails too and the process
+ * would idle on its timers forever, looking healthy.
+ *
+ * So: log one unmistakable line naming the port and the likely cause, and exit
+ * non-zero. Under relay/ecosystem.config.cjs pm2 restarts it (a stale holder
+ * may have gone by then); a persistent conflict shows as a climbing restart
+ * count in `pm2 jlist`, and after `max_restarts` starts that die inside
+ * `min_uptime`, as status `errored` in `pm2 list` — visible, not silent.
+ * Without the handler the 'error' event was unhandled and the process died
+ * with a bare stack trace.
+ */
+export function listenOrExit(
+  server: Server,
+  port: number,
+  onListening: () => void,
+  exit: (code: number) => void = (code) => process.exit(code),
+) {
+  server.once('error', (err: NodeJS.ErrnoException) => {
+    const cause = err.code === 'EADDRINUSE'
+      ? 'another process holds it — most likely another relay instance on the same PORT; stop it or pick another PORT'
+      : err.code === 'EACCES' ? 'permission denied (a port below 1024 needs privileges)' : err.message;
+    console.error(`[Relay] FATAL: HTTP API cannot listen on port ${port} (${err.code ?? 'error'}): ${cause}. `
+      + 'Exiting with code 1 — the HTTP API (attestation, recovery, archive queries) is the service this relay must provide; '
+      + 'a supervisor restart will retry, and a persistent conflict shows as a climbing pm2 restart count.');
+    exit(1);
+  });
+  server.listen(port, onListening);
 }

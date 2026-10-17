@@ -50,7 +50,7 @@ import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
 import { loadAccounts, saveAccounts } from './accounts.js';
 import { TOMBSTONE_SWEEP_MS, loadFiles, retireExpiredTombstones, saveFiles } from './files.js';
 import { IP_LOG_SWEEP_MS, sweepIpLogs } from './rate-limit.js';
-import { createRelayHttpServer } from './http.js';
+import { createRelayHttpServer, listenOrExit } from './http.js';
 import { attachSmokeHub } from './smoke-hub.js';
 import { startP2P } from './p2p.js';
 
@@ -98,7 +98,7 @@ async function main() {
   // relayAddrs is populated after libp2p starts; empty until then (relay-info returns [] multiaddrs)
   let relayAddrs: string[] = [];
 
-  // ── HTTP server (started BEFORE libp2p so face-verify works even if ports conflict) ──
+  // ── HTTP server (started BEFORE libp2p so face-verify works even if libp2p's ports conflict) ──
   const httpServer = createRelayHttpServer({
     peerId: peerId.toString(),
     signingPubKeyStr: signingKey.pubKeyStr,
@@ -106,7 +106,8 @@ async function main() {
     relayAddrs: () => relayAddrs,
   });
   attachSmokeHub(httpServer);
-  httpServer.listen(PORT + 2, () => console.log(`[Relay] HTTP/face-verify server listening on port ${PORT + 2}`));
+  // A bind failure here is fatal and logged (http.ts → listenOrExit explains why).
+  listenOrExit(httpServer, PORT + 2, () => console.log(`[Relay] HTTP/face-verify server listening on port ${PORT + 2}`));
 
   // ── Start libp2p node ────────────────────────────────────────────────────────
   // If libp2p fails (e.g. EADDRINUSE) the HTTP server stays up.

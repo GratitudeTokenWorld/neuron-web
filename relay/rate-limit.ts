@@ -1,7 +1,7 @@
 /**
  * Per-IP limiting: who the client is (getClientIp / isTrustedProxy), who is
- * exempt (isLoopbackIp), and the three in-memory windows — attestation,
- * recovery release, key-blob traffic. Owns the IP-keyed maps.
+ * exempt (isLoopbackIp), and the four in-memory windows — attestation,
+ * recovery release, recovery challenges, key-blob traffic. Owns the IP-keyed maps.
  *
  * In-memory: a relay restart resets every window.
  */
@@ -21,11 +21,19 @@ export const IP_MAX_PER_DAY = { testnet: 24, mainnet: 12 };
 // the endpoint an attacker must talk to.
 export const RELEASE_IP_MAX_PER_DAY = 30;
 export const BLOB_IP_MAX_PER_DAY = 60;
+// Recovery CHALLENGES (`POST /recovery-share/challenge`) are unauthenticated and
+// each one holds a session for up to CHALLENGE_TTL_MS, so they are counted in
+// their own bucket. 2 × the release cap: a client draws one per relay per
+// attempt (recovery-share.ts → fetchRecoveryChallenges) and may abandon a
+// capture before releasing, but an IP drawing far more than it can ever spend
+// is only filling the session map.
+export const RECOVERY_CHALLENGE_IP_MAX_PER_DAY = 2 * RELEASE_IP_MAX_PER_DAY;
 
 /** ip → { count, windowStart } */
 export const ipVerifyLog = new Map<string, WindowEntry>();
 export const ipReleaseLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
 export const ipBlobLog = new Map<string, WindowEntry>();      // ip → { count, windowStart }
+export const ipRecoveryChallengeLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
 
 /**
  * Sweep the IP-keyed limiter maps: their size is a number the abuser picks
@@ -37,10 +45,11 @@ export const IP_LOG_SWEEP_MS = 10 * 60 * 1000;
 export function sweepIpLogs() {
   const dropped = sweepExpiredWindows(ipVerifyLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipReleaseLog, IP_WINDOW_MS)
-    + sweepExpiredWindows(ipBlobLog, IP_WINDOW_MS);
+    + sweepExpiredWindows(ipBlobLog, IP_WINDOW_MS)
+    + sweepExpiredWindows(ipRecoveryChallengeLog, IP_WINDOW_MS);
   if (dropped > 0) {
     dlog(`[Limits] swept ${dropped} expired IP window(s) — `
-      + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size} live`);
+      + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipRecoveryChallengeLog.size} live`);
   }
 }
 

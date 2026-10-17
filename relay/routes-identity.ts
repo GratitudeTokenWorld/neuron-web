@@ -17,10 +17,12 @@ import {
   type ShareStoreRequest, type ShareReleaseRequest, type KeyBlobPostRequest, type FaceVerifyRequest,
 } from './http-util.js';
 import {
-  getClientIp, checkAndRecordIp, checkIpLimit, recordIpVerification, ipReleaseLog, ipBlobLog,
-  IP_MAX_PER_DAY, RELEASE_IP_MAX_PER_DAY, BLOB_IP_MAX_PER_DAY,
+  getClientIp, checkAndRecordIp, checkIpLimit, recordIpVerification, ipReleaseLog, ipBlobLog, ipRecoveryChallengeLog,
+  IP_MAX_PER_DAY, RELEASE_IP_MAX_PER_DAY, BLOB_IP_MAX_PER_DAY, RECOVERY_CHALLENGE_IP_MAX_PER_DAY,
 } from './rate-limit.js';
-import { CHALLENGE_TTL_MS, challengeSessions, issueChallenge, issueRecoveryChallenge } from './challenges.js';
+import {
+  CHALLENGE_TTL_MS, challengeSessions, consumeChallenge, issueChallenge, issueRecoveryChallenge,
+} from './challenges.js';
 import { computeFaceMapHash, faceDB, findMatchingFace, saveFaceDB, validateDescriptor } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry, markUsernamesDirty } from './usernames.js';
@@ -106,9 +108,24 @@ export function handleRecoveryShareStatus(req: IncomingMessage, res: ServerRespo
   res.end(JSON.stringify(rec ? { has: true, x: rec.x ?? null, ts: rec.ts } : { has: false }));
 }
 
+/** At MAX_CHALLENGE_SESSIONS: refuse new sessions rather than evict live ones (challenges.ts). */
+function challengeStoreFull(res: ServerResponse) {
+  res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '60' });
+  res.end(JSON.stringify({ error: 'too many open challenges on this relay - retry shortly' }));
+}
+
 export function handleRecoveryChallenge(req: IncomingMessage, res: ServerResponse) {
   // Draw THIS relay's single-use ordered action sequence (challenges.ts).
-  const challenge = issueRecoveryChallenge(getClientIp(req));
+  // Unauthenticated (the caller has nothing to sign with yet), so it is
+  // per-IP counted like the other identity endpoints: each draw holds a
+  // session for up to CHALLENGE_TTL_MS.
+  const ip = getClientIp(req);
+  if (!checkAndRecordIp(ipRecoveryChallengeLog, ip, RECOVERY_CHALLENGE_IP_MAX_PER_DAY)) {
+    res.writeHead(429, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: `Rate limit: max ${RECOVERY_CHALLENGE_IP_MAX_PER_DAY} recovery challenges per IP per 24h` })); return;
+  }
+  const challenge = issueRecoveryChallenge(ip);
+  if (!challenge) { challengeStoreFull(res); return; }
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(challenge));
 }
@@ -130,13 +147,16 @@ export async function handleRecoveryRelease(req: IncomingMessage, res: ServerRes
   }
   // A single-use RECOVERY challenge this relay drew. Not IP-bound; the per-IP
   // cap and per-account backoff are the enforced limits.
-  const session = challengeSessions.get(String(challengeId || ''));
-  if (!session || session.used || session.type !== 'recovery' || !Array.isArray(session.sequence)
+  const sessionKey = String(challengeId || '');
+  const session = challengeSessions.get(sessionKey);
+  if (!session || session.type !== 'recovery' || !Array.isArray(session.sequence)
     || Date.now() - session.createdAt > CHALLENGE_TTL_MS) {
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'invalid, used or expired recovery challengeId' })); return;
   }
-  session.used = true;
+  // Spent on presentation, before any check that can fail: one draw, one try.
+  // Deleted, not flagged — a used session must not hold memory until a prune.
+  consumeChallenge(sessionKey);
   if (!checkAndRecordIp(ipReleaseLog, ip, RELEASE_IP_MAX_PER_DAY)) {
     res.writeHead(429, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: `Rate limit: max ${RELEASE_IP_MAX_PER_DAY} release attempts per IP per 24h` })); return;
@@ -237,6 +257,7 @@ export function handleFaceVerifyChallenge(req: IncomingMessage, res: ServerRespo
     return;
   }
   const challenge = issueChallenge(ip);
+  if (!challenge) { challengeStoreFull(res); return; }
   console.log(`[FaceVerify] Challenge issued: type=${challenge.type} ip=${ip}`);
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(challenge));
@@ -261,17 +282,14 @@ export async function handleFaceVerify(req: IncomingMessage, res: ServerResponse
   const sessionKey = String(challengeId || '');
   const session = challengeSessions.get(sessionKey);
   if (!session) {
+    // Also the answer for a USED challenge: consumeChallenge deletes it.
     res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'Invalid or expired challengeId' })); return;
+    res.end(JSON.stringify({ error: 'Invalid, used or expired challengeId' })); return;
   }
   // Recovery sessions skip the attestation IP cap; here they would be an unmetered side door.
   if (session.type === 'recovery') {
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'recovery challenge cannot be used for attestation' })); return;
-  }
-  if (session.used) {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'challengeId already used' })); return;
   }
   if (Date.now() - session.createdAt > CHALLENGE_TTL_MS) {
     challengeSessions.delete(sessionKey);
@@ -322,7 +340,7 @@ export async function handleFaceVerify(req: IncomingMessage, res: ServerResponse
   }
 
   // All checks passed — now consume the session + commit the face.
-  session.used = true;
+  consumeChallenge(sessionKey);
   recordIpVerification(ip);
   if (matchedFace) {
     matchedFace.count++;

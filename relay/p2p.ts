@@ -23,6 +23,7 @@ import { archiveAccountRecord } from './accounts.js';
 import { archiveFileRecord } from './files.js';
 import { setPubsubRef } from './backfill.js';
 import { followPeerGenerations, handleResetMessage } from './generation.js';
+import { PeerAddrCache } from './peer-addr-cache.js';
 
 // gossipsub 14 is typed against @libp2p/interface 2.x, libp2p 3.x against 3.x;
 // applyGossipsubCompat bridges the runtime gap, this the type gap.
@@ -181,8 +182,10 @@ async function wireRelayNode(node: RelayNode) {
   // cache the latest per sender, replay to new subscribers, and re-publish shortly
   // after receipt.
 
-  // peerId → { topic, data, timestamp }; keyed by peer to filter on connection status.
-  const peerAddrCache = new Map<string, { topic: string; data: Uint8Array; timestamp: number }>();
+  // peerId → latest message; keyed by peer to filter on connection status.
+  // TTL-evicted on write and size-capped (peer-addr-cache.ts): the key is
+  // whatever peerId a gossip payload names.
+  const peerAddrCache = new PeerAddrCache();
   // topic → setTimeout handle (debounce)
   const rebroadcastTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -197,15 +200,9 @@ async function wireRelayNode(node: RelayNode) {
     rebroadcastTimers.set(topic, setTimeout(() => {
       rebroadcastTimers.delete(topic);
       const connected = connectedPeerIds();
-      const now = Date.now();
-      let sent = 0;
-      for (const [peerId, cached] of peerAddrCache) {
-        if (cached.topic === topic &&
-            now - cached.timestamp < 3 * 60 * 1000 && // 3-min TTL
-            connected.has(peerId)) {
-          pubsub.publish(topic, cached.data).catch(() => {});
-          sent++;
-        }
+      peerAddrCache.evictExpired();
+      for (const cached of peerAddrCache.fresh(topic, id => connected.has(id))) {
+        pubsub.publish(topic, cached.data).catch(() => {});
       }
     }, delayMs));
   }
@@ -270,12 +267,9 @@ async function wireRelayNode(node: RelayNode) {
     try {
       const decoded = JSON.parse(new TextDecoder().decode(msg.data));
       if (decoded.peerId && Array.isArray(decoded.addrs) && decoded.addrs.length > 0) {
-        peerAddrCache.set(decoded.peerId, {
-          topic: msg.topic,
-          data: msg.data,
-          timestamp: Date.now(),
-        });
-        scheduleRebroadcast(msg.topic, 1500);
+        if (typeof decoded.peerId === 'string' && peerAddrCache.set(decoded.peerId, msg.topic, msg.data)) {
+          scheduleRebroadcast(msg.topic, 1500);
+        }
       }
     } catch { /* malformed - ignore */ }
   });
@@ -291,15 +285,9 @@ async function wireRelayNode(node: RelayNode) {
         // Delayed so the stream and mesh can form; connected peers only.
         setTimeout(() => {
           const connected = connectedPeerIds();
-          const now = Date.now();
-          let replayed = 0;
-          for (const [peerId, cached] of peerAddrCache) {
-            if (cached.topic === topic &&
-                now - cached.timestamp < 3 * 60 * 1000 &&
-                connected.has(peerId)) {
-              pubsub.publish(topic, cached.data).catch(() => {});
-              replayed++;
-            }
+          peerAddrCache.evictExpired();
+          for (const cached of peerAddrCache.fresh(topic, id => connected.has(id))) {
+            pubsub.publish(topic, cached.data).catch(() => {});
           }
         }, 2000);
       }
