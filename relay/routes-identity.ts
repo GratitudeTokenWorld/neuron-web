@@ -17,8 +17,8 @@ import {
   type ShareStoreRequest, type ShareReleaseRequest, type KeyBlobPostRequest, type FaceVerifyRequest,
 } from './http-util.js';
 import {
-  getClientIp, checkAndRecordIp, checkIpLimit, recordIpVerification, ipReleaseLog, ipBlobLog, ipRecoveryChallengeLog,
-  IP_MAX_PER_DAY, RELEASE_IP_MAX_PER_DAY, BLOB_IP_MAX_PER_DAY, RECOVERY_CHALLENGE_IP_MAX_PER_DAY,
+  getClientIp, checkAndRecordIp, checkIpLimit, recordIpVerification, ipReleaseLog, ipBlobLog, ipRecoveryChallengeLog, ipFaceChallengeLog,
+  IP_MAX_PER_DAY, RELEASE_IP_MAX_PER_DAY, BLOB_IP_MAX_PER_DAY, RECOVERY_CHALLENGE_IP_MAX_PER_DAY, FACE_CHALLENGE_IP_MAX_PER_DAY,
 } from './rate-limit.js';
 import {
   CHALLENGE_TTL_MS, challengeSessions, consumeChallenge, issueChallenge, issueRecoveryChallenge,
@@ -254,6 +254,11 @@ export function handleFaceVerifyChallenge(req: IncomingMessage, res: ServerRespo
   if (!checkIpLimit(ip, network)) {
     res.writeHead(429, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: `Rate limit: max ${IP_MAX_PER_DAY[network]} verifications per IP per 24h` }));
+    return;
+  }
+  if (!checkAndRecordIp(ipFaceChallengeLog, ip, FACE_CHALLENGE_IP_MAX_PER_DAY)) {
+    res.writeHead(429, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: `Rate limit: max ${FACE_CHALLENGE_IP_MAX_PER_DAY} enrolment challenges per IP per 24h` }));
     return;
   }
   const challenge = issueChallenge(ip);

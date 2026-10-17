@@ -24,7 +24,7 @@ declare module 'ws' {
   }
 
   export class WebSocketServer {
-    constructor(options: { noServer: boolean });
+    constructor(options: { noServer: boolean; maxPayload?: number });
     on(event: 'connection', listener: (socket: WebSocket, request: IncomingMessage) => void): this;
     emit(event: 'connection', socket: WebSocket, request: IncomingMessage): boolean;
     handleUpgrade(

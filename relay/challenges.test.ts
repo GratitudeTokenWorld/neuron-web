@@ -6,8 +6,8 @@ import {
   CHALLENGE_TTL_MS, MAX_CHALLENGE_SESSIONS, challengeSessions, consumeChallenge,
   issueChallenge, issueRecoveryChallenge, pruneExpired,
 } from './challenges.js';
-import { ipRecoveryChallengeLog, RECOVERY_CHALLENGE_IP_MAX_PER_DAY, sweepIpLogs } from './rate-limit.js';
-import { handleRecoveryChallenge, handleRecoveryRelease } from './routes-identity.js';
+import { ipRecoveryChallengeLog, ipFaceChallengeLog, RECOVERY_CHALLENGE_IP_MAX_PER_DAY, FACE_CHALLENGE_IP_MAX_PER_DAY, sweepIpLogs } from './rate-limit.js';
+import { handleFaceVerifyChallenge, handleRecoveryChallenge, handleRecoveryRelease } from './routes-identity.js';
 
 /** A request from `ip` carrying an optional JSON body (readJsonBody reads it as a stream). */
 function req(ip: string, body?: unknown) {
@@ -126,5 +126,26 @@ describe('POST /recovery-share/release — the session is deleted the moment it 
     await replay.done;
     expect(replay.status).toBe(400);
     expect(JSON.parse(replay.body).error).toMatch(/invalid, used or expired/);
+  });
+});
+
+describe('POST /face-verify/challenge — issuance is counted, not only verifications', () => {
+  beforeEach(() => { challengeSessions.clear(); ipFaceChallengeLog.clear(); });
+
+  it(`answers 200 up to ${FACE_CHALLENGE_IP_MAX_PER_DAY} per IP per day, then 429 — and the 429 opens no session`, () => {
+    // The attestation cap counts only RECORDED verifications, so before this
+    // bucket one IP could draw challenges without limit and fill the store.
+    for (let i = 0; i < FACE_CHALLENGE_IP_MAX_PER_DAY; i++) {
+      const r = res();
+      handleFaceVerifyChallenge(req('198.51.100.7'), asRes(r));
+      expect(r.status).toBe(200);
+    }
+    const over = res();
+    handleFaceVerifyChallenge(req('198.51.100.7'), asRes(over));
+    expect(over.status).toBe(429);
+    expect(challengeSessions.size).toBe(FACE_CHALLENGE_IP_MAX_PER_DAY);
+    const other = res();
+    handleFaceVerifyChallenge(req('198.51.100.8'), asRes(other));
+    expect(other.status).toBe(200);
   });
 });

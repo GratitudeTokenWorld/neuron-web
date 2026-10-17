@@ -28,12 +28,18 @@ export const BLOB_IP_MAX_PER_DAY = 60;
 // capture before releasing, but an IP drawing far more than it can ever spend
 // is only filling the session map.
 export const RECOVERY_CHALLENGE_IP_MAX_PER_DAY = 2 * RELEASE_IP_MAX_PER_DAY;
+// Enrolment challenges (`POST /face-verify/challenge`) are counted the same way:
+// the attestation cap counts only *recorded* verifications, so issuance was
+// unbounded and one IP could hold the session store full. 10 draws per allowed
+// verification leaves room for abandoned captures.
+export const FACE_CHALLENGE_IP_MAX_PER_DAY = 10 * IP_MAX_PER_DAY.testnet;
 
 /** ip → { count, windowStart } */
 export const ipVerifyLog = new Map<string, WindowEntry>();
 export const ipReleaseLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
 export const ipBlobLog = new Map<string, WindowEntry>();      // ip → { count, windowStart }
 export const ipRecoveryChallengeLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
+export const ipFaceChallengeLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
 
 /**
  * Sweep the IP-keyed limiter maps: their size is a number the abuser picks
@@ -46,10 +52,11 @@ export function sweepIpLogs() {
   const dropped = sweepExpiredWindows(ipVerifyLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipReleaseLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipBlobLog, IP_WINDOW_MS)
-    + sweepExpiredWindows(ipRecoveryChallengeLog, IP_WINDOW_MS);
+    + sweepExpiredWindows(ipRecoveryChallengeLog, IP_WINDOW_MS)
+    + sweepExpiredWindows(ipFaceChallengeLog, IP_WINDOW_MS);
   if (dropped > 0) {
     dlog(`[Limits] swept ${dropped} expired IP window(s) — `
-      + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipRecoveryChallengeLog.size} live`);
+      + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipRecoveryChallengeLog.size + ipFaceChallengeLog.size} live`);
   }
 }
 

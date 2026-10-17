@@ -57,7 +57,8 @@ export class SmokeHubRegistry<S extends object = WebSocket> {
 }
 
 export function attachSmokeHub(httpServer: Server) {
-  const smokeHubWss = new WebSocketServer({ noServer: true });
+  // 16 MiB: above a JSON-wrapped 8 MiB stream chunk (~11 MiB), far below ws's 100 MiB default.
+  const smokeHubWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   const registry = new SmokeHubRegistry<WebSocket>(ws => ws.readyState === 1);
 
   smokeHubWss.on('connection', (ws) => {
