@@ -1,33 +1,10 @@
 /**
- * The "eyes held closed" decision, extracted so it can be tested against a
- * frame rate — which is the thing that broke it.
- *
- * The close-eyes challenge tests a WINDOW MEAN rather than a single frame: a
- * closure moves EAR only ~6% per frame, buried in noise, but averaging n frames
- * shrinks that noise by sqrt(n) and the same gap becomes decisive. So the check
- * needs two independent things to be true — the closure was SUSTAINED (time),
- * and it was MEASURED enough times (samples).
- *
- * Those two were collapsed into one window: the mean was taken over the frames
- * inside the last `holdMs`, and the pass required at least 4 of them. With a
- * 500 ms hold that silently means "at least 8 fps". A laptop clears it; a phone
- * running face-api at 3-5 fps puts 2 frames in that window and can NEVER put 4
- * there, however long the user holds. Everything else about the check —
- * including the progress bar, which is driven by depth and the buffer's own span
- * — reaches completion, so the bar sits at 100% while the pass can never fire.
- *
- * This is the third instance of the same family in this file (a rolling
- * reference that chased the closure, a span measured on a window that could not
- * reach its own length, and now a sample count that assumes a frame rate), and
- * the first two are already written up in CLAUDE.md. The rule: **never let a
- * time-boxed window carry a minimum sample count.** Time and evidence are
- * separate requirements and have to be satisfied separately.
- *
- * So: the closure must have been sustained for `holdMs` (judged on the whole
- * buffer, which is the only thing that can actually span that long), and the
- * mean is taken over at least `minSamples` frames, reaching further back in time
- * when the hardware is slow. On fast hardware this is exactly the old
- * behaviour — the last `holdMs` already holds more than `minSamples` frames.
+ * The "eyes held closed" decision, pure so it can be tested at a frame rate.
+ * A closure moves EAR only ~6% per frame, so the check tests a window MEAN
+ * (noise shrinks by sqrt(n)). SUSTAINED (time) and MEASURED (samples) are
+ * separate requirements: never let a time-boxed window carry a minimum sample
+ * count — "4 frames in 500 ms" meant >= 8 fps, and a 3-5 fps phone could never
+ * pass while the bar read 100%. ARCHITECTURE.md §10.6.
  */
 
 export interface EarSample {
@@ -37,11 +14,7 @@ export interface EarSample {
   ear: number;
 }
 
-/**
- * Frames the mean must cover. Four is what makes the sqrt(n) averaging worth
- * anything; it is a statistical floor, not a duration, which is exactly why it
- * must not be expressed as one.
- */
+/** Frames the mean must cover: a statistical floor for the sqrt(n) averaging, not a duration. */
 export const MIN_HOLD_SAMPLES = 4;
 
 export interface ClosureHold {
@@ -61,9 +34,7 @@ export interface ClosureHold {
 
 /**
  * Decide whether a closure has been held, and over which frames to average.
- *
- * `buffer` is the recent EAR history, oldest first (the caller prunes it to a
- * few seconds). `now` is the current time.
+ * `buffer` is recent EAR history, oldest first (the caller prunes it).
  */
 export function closureHold(
   buffer: readonly EarSample[],
@@ -71,17 +42,13 @@ export function closureHold(
   holdMs: number,
   minSamples: number = MIN_HOLD_SAMPLES,
 ): ClosureHold {
-  // SUSTAINED: judged on the full buffer. Deliberately not on the averaged
-  // frames — when those are "everything inside the last holdMs", their own span
-  // is under holdMs by construction, so requiring it to reach holdMs makes the
-  // test unsatisfiable. (That exact bug shipped once already.)
+  // SUSTAINED: judged on the full buffer, never the averaged frames — those sit
+  // inside the last holdMs, so their span reaching holdMs is unsatisfiable (shipped once).
   const bufferSpan = buffer.length ? now - buffer[0]!.t : 0;
 
   const inHold = buffer.filter(s => now - s.t <= holdMs);
-  // MEASURED: prefer the frames inside the hold, but when the device is too slow
-  // to put `minSamples` of them there, reach further back instead of failing
-  // forever. Averaging older frames is conservative — if any of them predate the
-  // closure the mean rises and the check simply does not pass yet.
+  // MEASURED: prefer frames inside the hold; on a slow device reach further back.
+  // Conservative: an older frame predating the closure raises the mean, so no pass yet.
   const samples = inHold.length >= minSamples ? inHold : buffer.slice(-minSamples);
 
   const mean = samples.length

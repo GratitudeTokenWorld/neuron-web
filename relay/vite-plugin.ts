@@ -1,9 +1,7 @@
 /**
- * Vite plugin: starts the libp2p relay server (relay/server.ts) as a
- * child process alongside the Vite dev server, then stops it on close.
- *
- * In production, run the relay separately: `npm run relay`
- * (pm2 config: relay/ecosystem.config.cjs).
+ * Vite plugin: runs relay/server.ts as a child of the dev server, restarting it
+ * on exit. A relay/ edit needs a dev-server restart to take effect. Production:
+ * `npm run relay` (pm2: relay/ecosystem.config.cjs).
  */
 
 import type { Plugin, ViteDevServer } from 'vite';
@@ -17,16 +15,15 @@ export function libp2pRelay(): Plugin {
 
   function startRelay(relayPath: string) {
     if (stopping) return;
-    // Run the (TypeScript) relay/attester through the tsx loader so it can import
-    // the engine's attestation code directly.
+    // Through tsx, so the relay can import the engine's TypeScript directly.
     relayProcess = spawn(process.execPath, ['--import', 'tsx', relayPath], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
         PORT: '9090',
-        // LOCAL_ONLY=1 → don't dial any peer relay (isolated local stack).
-        // Otherwise PEER_RELAYS env wins, falling back to the three cloudify dev
-        // super-nodes (keep in sync with __BOOTSTRAP_ADDRS__ in vite.config.ts).
+        // LOCAL_ONLY=1 → no peer relays. Else PEER_RELAYS, falling back to the
+        // cloudify relays (deleted 2026-09-23; a rebuild changes these IPs — CLOUD.md).
+        // Keep in sync with __BOOTSTRAP_ADDRS__ in vite.config.ts.
         PEER_RELAYS: process.env.LOCAL_ONLY ? '' : (process.env.PEER_RELAYS
           || '/ip4/80.97.27.224/tcp/9091/p2p/12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh,'
            + '/ip4/80.97.27.112/tcp/9091/p2p/12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU,'
@@ -58,7 +55,7 @@ export function libp2pRelay(): Plugin {
 
       // Proxy /relay-info to the relay's info HTTP endpoint (port 9092)
       server.middlewares.use('/relay-info', (_req, res) => {
-        const proxyReq = createServer().listen(); // dummy - use http.get instead
+        const proxyReq = createServer().listen(); // leftover no-op; the proxy is the get() below
         proxyReq.close();
         import('http').then(({ get }) => {
           get('http://localhost:9092/relay-info', (proxyRes) => {
@@ -71,10 +68,8 @@ export function libp2pRelay(): Plugin {
         });
       });
 
-      // Forward the /log-reload debug beacon to the relay best-effort. Handled
-      // here instead of via server.proxy so that a relay which hasn't bound port
-      // 9092 yet (startup race) doesn't spam the Vite console with ECONNREFUSED —
-      // we just swallow the error and 204. The client fetch is already fire-and-forget.
+      // Forward the /log-reload beacon best-effort; not server.proxy, so a relay
+      // that has not bound 9092 yet does not spam ECONNREFUSED — always 204.
       server.middlewares.use('/log-reload', (req, res) => {
         if (req.method !== 'POST') { res.writeHead(404); res.end(); return; }
         import('http').then(({ request }) => {

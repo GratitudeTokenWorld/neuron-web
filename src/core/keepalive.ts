@@ -1,10 +1,7 @@
 /**
- * Keep-alive system to prevent the browser tab from freezing/sleeping.
- *
- * Uses three strategies:
- * 1. Wake Lock API - prevents screen from turning off (mobile + desktop)
- * 2. Web Worker heartbeat - keeps JS execution alive even when tab is backgrounded
- * 3. Silent audio loop - prevents mobile browsers from suspending the tab
+ * Keeps the tab from freezing/sleeping: Wake Lock (screen on), a Web Worker
+ * tick (survives background timer throttling), and a silent audio loop (stops
+ * mobile browsers suspending the tab).
  */
 
 let wakeLock: WakeLockSentinel | null = null;
@@ -36,7 +33,7 @@ async function releaseWakeLock(): Promise<void> {
   }
 }
 
-// ── Web Worker heartbeat ──
+// ── Web Worker tick ──
 
 function startWorker(): void {
   const workerCode = `
@@ -72,7 +69,6 @@ function startSilentAudio(): void {
   try {
     audioCtx = new AudioContext();
     const buffer = audioCtx.createBuffer(1, audioCtx.sampleRate, audioCtx.sampleRate);
-    // Fill with silence
     const data = buffer.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = 0;
 
@@ -102,8 +98,7 @@ function stopSilentAudio(): void {
   }
 }
 
-// ── Visibility change handler ──
-// Re-acquire Wake Lock when tab becomes visible again
+// Wake Lock is released when the tab is hidden; re-acquire on return.
 
 function handleVisibilityChange(): void {
   if (document.visibilityState === 'visible') {

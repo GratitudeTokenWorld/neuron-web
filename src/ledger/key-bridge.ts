@@ -3,18 +3,10 @@ import { publicKeyFromPrivate } from '../engine/core/keys.js';
 import type { SignerKeys } from './engine-ledger.js';
 
 /**
- * Key bridge: app (WebCrypto ECDSA P-256, JWK) → engine (@noble P-256, hex).
- *
- * The app's account keys are exportable JWK and both sides are P-256 ECDSA over
- * SHA-256, so we don't need to make the engine async. We extract the private
- * scalar `d` from the JWK and derive the compressed public key; the engine then
- * signs/verifies with @noble using these. Signatures are interoperable in BOTH
- * directions (a WebCrypto-made signature verifies under @noble and vice versa) —
- * see key-bridge.test.ts. This preserves the app's face+PIN recovery (which
- * encrypts the JWK) untouched while letting blocks run on the engine.
- *
- * The engine `accountId` becomes the compressed-hex pubkey derived here; the app
- * keeps the JWK for recovery and maps to this id for on-chain identity.
+ * Key bridge: app (WebCrypto ECDSA P-256, exportable JWK) → engine (@noble
+ * P-256, hex), by extracting the private scalar `d`. Same curve and hash, so
+ * signatures interoperate both ways (key-bridge.test.ts) and face+PIN recovery
+ * keeps sealing the JWK. The engine `accountId` is the compressed-hex pubkey.
  */
 
 function base64UrlToBytes(b64url: string): Uint8Array {

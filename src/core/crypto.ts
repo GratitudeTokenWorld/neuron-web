@@ -119,12 +119,7 @@ export async function hashData(data: string): Promise<string> {
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-/**
- * Sign `data` and return a self-contained envelope string:
- *   `{"d":"<data>","s":"<base64-ecdsa-sig>"}`
- *
- * Callers treat this as an opaque string; verifySignature unwraps it.
- */
+/** Sign `data` into an opaque envelope `{"d":"<data>","s":"<base64-ecdsa-sig>"}`. */
 export async function signData(data: string, pair: KeyPair): Promise<string> {
   const key = await importSignPriv(pair.priv);
   const sig = await crypto.subtle.sign(
@@ -135,11 +130,7 @@ export async function signData(data: string, pair: KeyPair): Promise<string> {
   return JSON.stringify({ d: data, s: bufToB64(sig) });
 }
 
-/**
- * Verify a signed envelope produced by `signData`.
- * Returns the original data string if the signature is valid, undefined otherwise.
- * Returns the original data string if the signature is valid, undefined otherwise.
- */
+/** Verify a `signData` envelope: the original data if the signature is valid, else undefined. */
 export async function verifySignature(signed: string, pub: string): Promise<string | undefined> {
   try {
     const { d, s } = JSON.parse(signed) as { d: string; s: string };
@@ -187,10 +178,7 @@ export async function decryptData(encrypted: string, pair: KeyPair): Promise<str
   }
 }
 
-/**
- * Encrypt arbitrary bytes with a raw AES-256-GCM key.
- * Used by SmokeStore for content encryption.
- */
+/** Encrypt bytes with a raw AES-256-GCM key (output: 12-byte IV || ciphertext). Used by SmokeStore. */
 export async function encryptBytes(data: Uint8Array, aesKey: CryptoKey): Promise<Uint8Array> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, data as unknown as BufferSource);
@@ -212,10 +200,7 @@ export async function decryptBytes(data: Uint8Array, aesKey: CryptoKey): Promise
   }
 }
 
-/**
- * Derive a content-encryption AES key from a KeyPair.
- * Used to generate a stable per-account key for encrypting stored content.
- */
+/** A stable per-account AES key for encrypting stored content. */
 export async function deriveContentKey(pair: KeyPair): Promise<CryptoKey> {
   return deriveAESFromECDH(pair.epriv);
 }
@@ -226,10 +211,7 @@ function b64ToBytes(b64: string): Uint8Array {
   return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 }
 
-/**
- * Sign data with ML-DSA-65 (quantum-safe).
- * Returns base64-encoded signature.
- */
+/** Sign data with ML-DSA-65; returns a base64 signature. */
 export function pqSign(data: string, pqPrivB64: string): string {
   const msg = new TextEncoder().encode(data);
   const secretKey = b64ToBytes(pqPrivB64);
@@ -237,9 +219,7 @@ export function pqSign(data: string, pqPrivB64: string): string {
   return btoa(String.fromCharCode(...sig));
 }
 
-/**
- * Verify an ML-DSA-65 signature produced by pqSign.
- */
+/** Verify an ML-DSA-65 signature produced by pqSign. */
 export function pqVerify(data: string, sigB64: string, pqPubB64: string): boolean {
   try {
     const msg = new TextEncoder().encode(data);

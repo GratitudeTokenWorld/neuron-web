@@ -29,34 +29,13 @@ import {
 } from '../engine/content/provider-ledger.js';
 
 /**
- * Minimal signer shape the engine block builders need (compressed P-256 pub +
- * 32-byte priv, both hex). NOTE: the app's existing accounts use WebCrypto ECDSA
- * (CryptoKey / base64) for face+PIN recovery — those are NOT engine keys. Wiring
- * real accounts requires reconciling the key systems (give accounts an engine
- * keypair, or back the engine signer with the app's WebCrypto signData). Flagged
- * in the incompatibility report.
+ * Signer shape the engine block builders need (compressed P-256 pub + 32-byte
+ * priv, both hex). App accounts hold WebCrypto JWKs; key-bridge.ts converts.
  */
 export interface SignerKeys {
   pub: string;
   priv: string;
 }
-
-/**
- * EngineLedger — the app-facing ledger, implemented on the new scalable engine.
- *
- * This is the core-first vertical slice: account creation (identity-attested,
- * globally deduped) and payments (send/receive/balance) execute on the engine's
- * light-verifiable, shard-tagged account-chain blocks — the same block-lattice
- * semantics the old DAGLedger used, but on the new format and with the new
- * identity model (typed attestations + nullifier dedup).
- *
- * Deliberately NOT included (see incompatibility report / dApp phase): smart
- * contracts, the storage-provider economy, and sharded committee consensus
- * (optimistic confirmation is used here; fork-voting needs staking + transport).
- *
- * Balances are kept as bigint internally (exact) and exposed as `number` in the
- * same milli-UNIT scale the UI already uses.
- */
 
 export interface LedgerAccount {
   username: string;
@@ -76,18 +55,15 @@ interface Held {
 const MINT = BigInt(VERIFICATION_MINT_AMOUNT);
 
 /**
- * Recipient-witnessed finality (Phase 2.2): a block received from the network is
- * `pending` for this long after we apply it, then `confirmed` — unless its account
- * is frozen by a double-spend proof first (→ `rejected`). Auto-receive also waits
- * this window before finalizing. Tunable; latency only, no bandwidth cost.
+ * Recipient-witnessed finality: a foreign block is `pending` this long after we
+ * apply it, then `confirmed`, unless a double-spend proof freezes its account
+ * first (→ `rejected`). Latency only, no bandwidth cost.
  */
 export const CHALLENGE_WINDOW_MS = 5_000;
 
 /**
- * Target per-shard committee size for VRF self-sortition (Phase 2 step 2). A block
- * is `final` once votes covering ⌈2/3 × this⌉ committee seats back it. Tunable;
- * larger = stronger finality, more votes per shard (still O(committee), not
- * O(network)).
+ * Per-shard committee size for VRF self-sortition; a block is `final` at
+ * ⌈2/3 × this⌉ seats. Larger = stronger finality, more votes — O(committee), not O(network).
  */
 export const DEFAULT_COMMITTEE_SIZE = 64;
 
@@ -95,101 +71,78 @@ export const DEFAULT_COMMITTEE_SIZE = 64;
 export const EPOCH_WEIGHT_RETAIN = 4;
 
 /**
- * Independent personhood attesters required to OPEN an account (attester-#2 /
- * k-of-N Sybil resistance — removes the single-attester SPOF that consensus
- * security reduces to). Only gates NEW account creation; existing accounts replay
- * via addBlock (which doesn't re-check the quorum), so there's no migration break.
- *
- * Build-injected (vite.config.ts → `__REQUIRED_ATTESTERS__`): **1** for an isolated
- * LOCAL_ONLY dev stack (only one local relay exists), **2** for production (two
- * super-nodes). Defaults to 2 outside the bundler (tests/node). Override with the
- * REQUIRED_ATTESTERS env at build time.
+ * Independent personhood attesters required to OPEN an account (k-of-N Sybil
+ * resistance; ARCHITECTURE.md §10.2). Gates new accounts only — replayed chains
+ * go through addBlock. Build-injected (`__REQUIRED_ATTESTERS__`): 1 for a
+ * LOCAL_ONLY dev stack, else 2; 2 outside the bundler.
  */
 declare const __REQUIRED_ATTESTERS__: number | undefined;
 export const REQUIRED_ATTESTERS = typeof __REQUIRED_ATTESTERS__ !== 'undefined' ? __REQUIRED_ATTESTERS__ : 2;
 
+/**
+ * EngineLedger — the app-facing ledger on the engine: identity-attested,
+ * nullifier-deduped accounts, payments, native NFTs, the storage economy, fraud
+ * proofs and committee finality, over shard-tagged account-chain blocks.
+ * Balances are bigint internally, exposed as `number` milli-UNIT.
+ */
 export class EngineLedger extends EventEmitter {
   private readonly held = new Map<string, Held>();
   private readonly accountsByPub = new Map<string, LedgerAccount>();
   private readonly usernameToPub = new Map<string, string>();
   private readonly identity = new InMemoryIdentityRegistry();
-  /** sendBlockHash → unclaimed send, mirroring DAGLedger.unclaimedSends. */
+  /** sendBlockHash → unclaimed send. */
   readonly unclaimedSends = new Map<string, { fromPub: string; toPub: string; amount: number }>();
   /**
-   * sourceHashes that a receive has already claimed. Needed because blocks can
-   * replay in any cross-account order: if a receive applies BEFORE its source send,
-   * the send would otherwise re-add itself as unclaimed and get claimed a second
-   * time (double-spend). A send is only ever offered as unclaimed if NOT here.
+   * sourceHashes a receive has claimed. Replay order is not causal: a receive
+   * applied before its send would otherwise let the send re-offer itself and be
+   * claimed twice.
    */
   private readonly claimedSends = new Set<string>();
   private readonly claimedNftTransfers = new Set<string>();
   /**
-   * Native NFTs (Bucket B). An NFT is a small ownership key, transferred on the
-   * block-lattice exactly like a payment. `nftOwner` is the ownership index
-   * (tokenId → current owner pub); `nftInfo` holds immutable token data (minter +
-   * content CID + metadata); `unclaimedNftTransfers` mirrors `unclaimedSends` for
-   * in-flight transfers; `burnedNfts` are permanently destroyed.
+   * Native NFTs, transferred like payments. `nftOwner`: tokenId → owner (derived
+   * from `nftCustody`); `nftInfo`: immutable minter + CID + metadata;
+   * `unclaimedNftTransfers` mirrors `unclaimedSends`.
    */
   private readonly nftOwner = new Map<string, string>();
   /**
-   * Per-token custody: tokenId → accountId → the index of the LATEST block in
-   * *that account's own chain* touching the token, and whether it left the
-   * account holding it (mint/receive) or not (send/burn).
-   *
-   * Ownership is derived from this rather than written last-wins, because
-   * blocks replay in accountId-then-index order, which is not causal order
-   * across accounts. A round trip (alice → bob → alice) breaks the naive rule:
-   * bob's older receive replays *after* alice's newer one and silently steals
-   * the token back — the NFT then vanishes from the real owner's wallet and
-   * never returns (observed 2026-08-10). Per-account chains ARE totally
-   * ordered, so "the account whose latest own-chain event for this token is a
-   * mint or receive" is well-defined and order-independent.
+   * Per-token custody: tokenId → accountId → index of the LATEST own-chain block
+   * touching the token, and whether it left the account holding it. Ownership is
+   * derived from this, never last-write-wins: replay order is not causal, and a
+   * round trip let an older receive steal the token back (ARCHITECTURE.md §4.3).
    */
   private readonly nftCustody = new Map<string, Map<string, { index: number; holds: boolean }>>();
   private readonly nftInfo = new Map<string, { minter: string; contentRef: string; meta: Record<string, string> }>();
   private readonly unclaimedNftTransfers = new Map<string, { tokenId: string; fromPub: string; toPub: string }>();
   private readonly burnedNfts = new Set<string>();
   /**
-   * Phase 2 (fraud-proof safety): accounts proven to have equivocated
-   * (double-spent). Their chains are frozen — every block is `rejected` and the
-   * balance is void. Evidence is self-verifying (see fraud.ts), so it freezes the
-   * account on every node that sees it, with no committee/vote.
+   * Accounts proven to have double-spent: frozen, every block `rejected`, balance
+   * void. Evidence is self-verifying (fraud.ts), so no committee is needed.
    */
   private readonly equivocated = new Map<string, DoubleSpendEvidence>();
   /** hash → local apply time, for foreign blocks within the challenge window. Pruned once settled. */
   private readonly appliedAt = new Map<string, number>();
   /**
-   * Phase 2 step 2 (committee voting): validator set + epoch randomness. Bonding
-   * the free mint (opt-in, locked while bonded) makes an account a shard validator;
-   * its age-weighted weight feeds VRF self-sortition. The epoch seed accumulates
-   * from committee VRF betas — no beacon. Both are recreated on `reset()`.
+   * Validator set + epoch randomness. Bonding the free mint (opt-in, locked)
+   * makes an account a shard validator; the seed accumulates from committee VRF
+   * betas, no beacon. Bond capped at the mint, so every full-mint validator has
+   * equal stake weight and AGE differentiates: one human, one age-weighted vote.
    */
-  // Cap bonding at the ledger's actual mint (milli-UNIT scale). The engine's
-  // votingWeight still saturates its √-stake term at the engine-native STAKE_CAP,
-  // so every full-mint validator lands in the flat region with equal stake weight
-  // and AGE is the differentiator — exactly the intended "one human, one
-  // age-weighted vote" shape.
   private validatorRegistry = new ValidatorRegistry(MINT);
   private seeds = new EpochSeeds();
   private epoch = 0;
   /** Committee finality (V5): fast `final` status above optimistic `confirmed`. */
   private committee = this.makeCommittee();
   /**
-   * Per-epoch validator-weight snapshots (id→weight + total), captured at each
-   * epoch boundary so a vote verifies against the weights its sortition used —
-   * deterministic across nodes, and correct for late cross-epoch votes. Epoch 0
-   * (genesis/bootstrap, validators still bonding) falls back to live weights;
-   * snapshots older than the retention window are pruned.
+   * Per-epoch weight snapshots, so a vote (even a late one) verifies against the
+   * weights its sortition used. Epoch 0 uses live weights; pruned past EPOCH_WEIGHT_RETAIN.
    */
   private epochWeightSnapshots = new Map<number, { total: number; byId: Map<string, number> }>();
   /**
-   * Storage economy: provider registrations, lease liveness (observed service)
-   * and settlement validation. Pure engine module — the ledger only signs blocks
-   * and enforces balance conservation on top of it.
-   *
-   * Public so the network layer can feed it observations and reader-attested
-   * service volume, which since 2026-09-22 is the ONLY thing that makes a
-   * settlement payable (`content/read-receipts.ts` -> `content/storage-settlement.ts`).
+   * Storage economy: registrations, lease liveness (observed service) and
+   * settlement validation; the ledger adds signing and balance conservation.
+   * Public so the network layer can feed observations and reader-attested
+   * service — the only thing that makes a settlement payable.
    */
   readonly providerLedger = new ProviderLedger();
 
@@ -213,21 +166,11 @@ export class EngineLedger extends EventEmitter {
   }
 
   /**
-   * Merge rotated fields into the in-memory account record — **local key/PIN/face
-   * rotations only**, never gossip.
-   *
-   * registerAccount() ignores accounts it already knows, so without this the
-   * ledger keeps the ORIGINAL linkedAnchor/pinSalt/pinVerifier forever. Since
-   * publishLocalData() rebuilds every gossiped account record from this map every
-   * 20 s, a rotation was silently reverted — locally and on every peer — within
-   * seconds of being written. Face recovery then compared a *current* key-blob
-   * against a *stale* anchor and failed its integrity check (hit after a PIN
-   * change, 2026-08-09).
-   *
-   * Not a gossip entry point on purpose: the account `_sig` covers only
-   * pub/username/createdAt/faceMapHash, so a peer must never be able to rotate
-   * these fields on us. Verifiable multi-node rotation arrives with the on-chain
-   * account-update block.
+   * Merge rotated fields into the in-memory record — LOCAL key/PIN/face rotations
+   * only. registerAccount() ignores known accounts and publishLocalData() rebuilds
+   * records from this map, so without it a rotation reverted within seconds and
+   * recovery failed its anchor check. Never a gossip entry point: the account
+   * `_sig` covers only pub/username/createdAt/faceMapHash. `createUpdate` (on-chain) has no caller yet.
    */
   updateAccountFields(pub: string, fields: Record<string, unknown>): void {
     const acc = this.accountsByPub.get(pub) as (LedgerAccount & Record<string, unknown>) | undefined;
@@ -259,17 +202,9 @@ export class EngineLedger extends EventEmitter {
   }
 
   /**
-   * Do we actually KNOW this account's balance?
-   *
-   * `getAccountBalance` returns 0 for an account whose chain this node does not
-   * hold, which is indistinguishable from an account that really has nothing —
-   * and under the scale invariant NOT holding a stranger's chain is the normal
-   * case, not an edge case. Anything that renders a balance has to ask this
-   * first, or it reports a number it never measured (CLAUDE.md → "never render
-   * the unmeasured as fact").
-   *
-   * A frozen account is a different thing: its balance IS known, and it is
-   * void.
+   * Do we KNOW this balance? `getAccountBalance` returns 0 for chains we do not
+   * hold — the normal case under the scale invariant — so ask this before
+   * rendering one (SCREENING.md §5). A frozen account's balance is known: void.
    */
   knowsAccountBalance(pub: string): boolean {
     return this.equivocated.has(pub) || !!this.getAccountHead(pub);
@@ -400,9 +335,7 @@ export class EngineLedger extends EventEmitter {
 
   /**
    * Append a signed account-update block: a metadata patch (username, profile,
-   * linkedAnchor, pqPub, …) committed on the account's own chain. Balance is
-   * unchanged, so the update is verifiable + ordered like any other block — this is
-   * the on-chain replacement for the off-chain `account:synced` record write.
+   * linkedAnchor, pqPub, …) on the account's own chain, balance unchanged.
    */
   async createUpdate(pub: string, updates: Record<string, string>, keys: SignerKeys): Promise<{ block?: Block; error?: string }> {
     const head = this.getAccountHead(pub);
@@ -444,7 +377,7 @@ export class EngineLedger extends EventEmitter {
     this.emit('account:updated', { pub, updates });
   }
 
-  // ── Native NFTs (Bucket B) ───────────────────────────────────────────────────
+  // ── Native NFTs ──────────────────────────────────────────────────────────────
 
   /** Deterministic, collision-free token id: unique per (minter, chain index, content). */
   private nftTokenId(minter: string, index: number, contentRef: string): Hex {
@@ -615,15 +548,12 @@ export class EngineLedger extends EventEmitter {
     return out;
   }
 
-  // ── Storage economy (Phase 3) ────────────────────────────────────────────────
+  // ── Storage economy ──────────────────────────────────────────────────────────
   //
-  // Three owner-signed block types on the provider's own chain: register,
-  // deregister, settle. Nothing on-chain renews the custody lease any more — it
-  // is observed service (`CustodyLiveness`), because a renewal block per
-  // interval per provider was growth driven by the clock. Settle blocks mint, so
-  // every rule that bounds the mint lives in `ProviderLedger.validate` /
-  // `settlementOutcome` and is enforced identically here (issuing) and in
-  // `addBlock` (accepting someone else's).
+  // Owner-signed register / deregister / settle. The lease is observed service
+  // (`CustodyLiveness`), never an on-chain renewal (growth driven by the clock).
+  // Settle mints, so the rules bounding it live in `ProviderLedger.validate` /
+  // `settlementOutcome`, applied identically when issuing and in `addBlock`.
 
   /** Declare storage capacity — registering, or revising an existing declaration. */
   async createStorageRegister(
@@ -650,14 +580,10 @@ export class EngineLedger extends EventEmitter {
     });
   }
 
-    /**
-   * Settle reader-attested service into a minted payout.
-   *
-   * The receipts go IN the block, so every peer re-derives the same figure
-   * from the same bytes and none of them needs to have seen a receipt before
-   * (`content/provider-ledger.ts` → `settlementCredit`). The amount is not a
-   * claim — it is computed here from the same function validation will use, so
-   * issuing something a peer would reject is not possible by construction.
+  /**
+   * Settle reader-attested service into a minted payout. The receipts ride IN
+   * the block so every peer re-derives the same figure (`settlementCredit`), and
+   * the amount is computed with validation's own function, never claimed.
    */
   async createStorageSettle(
     pub: string, keys: SignerKeys, receipts: ReadonlyArray<{ receipt: unknown; signature: string }>,
@@ -675,22 +601,18 @@ export class EngineLedger extends EventEmitter {
       receipts: receipts as never,
       ...(roots?.publishRoot ? { publishRoot: roots.publishRoot } : {}),
       ...(roots?.serviceRoot ? { serviceRoot: roots.serviceRoot } : {}),
-      // What this account stores, and therefore what it BURNS. Carried in the
-      // block so every validator subtracts the same figure; omitting it would
-      // let a provider collect the mint and skip the burn.
+      // What this account stores, hence BURNS — in the block so every validator
+      // subtracts the same figure. ⚠ OPEN: self-reported (SCREENING.md §11, S2).
       storedBytes: Math.max(0, Math.floor(roots?.storedBytes ?? 0)),
     } as StoragePayload;
 
-    // Derive the amount with the validator's own function rather than trusting
-    // a caller's arithmetic: the two agreeing is the whole security argument.
+    // The validator's own function, never caller arithmetic: their agreeing is the security argument.
     const probe = { accountId: pub, storage } as unknown as Block;
     const credit = this.providerLedger.settlementCredit(probe);
     if (credit.payableBytes <= 0) return { error: `Nothing payable: ${credit.reason}` };
 
-    // Bytes are not currency. `settlementOutcome` converts at the fixed rate
-    // (1 UNIT per GB served) and subtracts what the stored bytes burn beyond
-    // the free tier, in whole milli-UNIT. Minting `payableBytes` directly, as
-    // this did until 2026-09-22, paid ~1,073,741 UNIT per GB served.
+    // Bytes are not currency: `settlementOutcome` converts at 1 UNIT per GB served
+    // minus the burn above the free tier, in milli-UNIT (minting bytes paid ~10⁶× too much).
     const outcome = settlementOutcome({
       claim: {
         creditedBytes: credit.payableBytes,
@@ -699,9 +621,7 @@ export class EngineLedger extends EventEmitter {
         periodIndex,
       },
     });
-    // A period whose burn exceeds its mint currently settles at zero rather
-    // than going negative: the ledger has no debt primitive, and inventing one
-    // silently would be worse than the documented floor. See docs/HANDOFF.md.
+    // Burn > mint settles at zero, not negative: there is no debt primitive (docs/HANDOFF.md).
     const payable = Math.max(0, outcome.net);
     if (payable <= 0) {
       return { error: `Nothing payable: storage burn ${outcome.burned} exceeds service credit ${outcome.minted}` };
@@ -735,7 +655,7 @@ export class EngineLedger extends EventEmitter {
     return { block };
   }
 
-  /** DAGLedger-compatible storage events — StorageManager listens for these. */
+  /** Storage events StorageManager listens for. */
   private emitStorageEvent(block: Block): void {
     switch (block.type) {
       case 'storage-register':
@@ -816,9 +736,8 @@ export class EngineLedger extends EventEmitter {
       }
       if (block.index !== head.index + 1) return { success: false, error: 'non-sequential' };
       if (block.previousHash !== head.hash) return { success: false, error: 'previousHash mismatch' };
-      // Balance conservation — without this, a self-signed block could mint money
-      // (the signature/hash/linkage all pass; only the arithmetic catches it). The
-      // fraud-proof + committee layers do NOT cover this (it's a single valid chain).
+      // Balance conservation: a self-signed block passes hash/signature/linkage, so
+      // only this arithmetic stops it minting (fraud proofs see a single valid chain).
       if (block.type === 'update' && block.balance !== head.balance) {
         return { success: false, error: 'update must preserve balance' };
       }
@@ -829,9 +748,8 @@ export class EngineLedger extends EventEmitter {
       if (block.type === 'receive') {
         if (block.amount === undefined || block.amount <= 0n) return { success: false, error: 'receive amount must be positive' };
         if (block.balance !== head.balance + block.amount) return { success: false, error: 'receive balance inconsistent' };
-        // When we hold the source send, the claimed amount must match it (catches an
-        // over-claimed receive). If we don't hold it yet, the self-consistent delta
-        // above still bounds the damage; full cross-account proof is the source send.
+        // If we hold the source send, the amount must match it; if not, the
+        // self-consistent delta above still bounds the damage.
         const src = block.sourceHash ? this.allBlocks.get(block.sourceHash) : undefined;
         if (src && (src.type !== 'send' || src.recipient !== block.accountId || src.amount !== block.amount)) {
           return { success: false, error: 'receive does not match source send' };
@@ -841,14 +759,9 @@ export class EngineLedger extends EventEmitter {
       if (block.type === 'nft-mint') {
         if (block.balance !== head.balance) return { success: false, error: 'nft-mint must preserve balance' };
         if (!block.tokenId || !block.contentRef) return { success: false, error: 'nft-mint missing token/content' };
-        // Uniqueness is `nftInfo`/`burnedNfts` — the records only a MINT or BURN
-        // writes. Deliberately NOT nftOwner: a receive that replayed first sets an
-        // owner for a token whose mint has not been applied yet (persisted blocks
-        // are ordered accountId-then-index, so the recipient's chain can land
-        // before the sender's), and treating that as "already exists" rejected the
-        // genuine mint. That truncated the minter's chain, so every later block was
-        // then 'non-sequential' — the NFT vanished on reload and the minter's
-        // balance fell back to the open block.
+        // Uniqueness from `nftInfo`/`burnedNfts` (written only by mint/burn), NOT
+        // nftOwner: a receive replayed first sets an owner before the mint, and
+        // rejecting the genuine mint truncated the minter's chain on reload.
         if (this.nftInfo.has(block.tokenId) || this.burnedNfts.has(block.tokenId)) {
           return { success: false, error: 'nft tokenId already exists' };
         }
@@ -865,10 +778,8 @@ export class EngineLedger extends EventEmitter {
       if (block.type === 'nft-receive') {
         if (block.balance !== head.balance) return { success: false, error: 'nft-receive must preserve balance' };
         if (!block.tokenId || !block.sourceHash) return { success: false, error: 'nft-receive missing token/source' };
-        // Validate against the source nft-send when we hold it (catches a forged
-        // claim). If absent (cross-account ordering), apply optimistically — the
-        // recipient's own node always holds the source; other nodes converge as it
-        // propagates, and a holder of the source rejects any forgery.
+        // Check the source nft-send when held; if absent (replay order), apply
+        // optimistically — any holder of the source rejects a forgery.
         const src = this.allBlocks.get(block.sourceHash);
         if (src && (src.type !== 'nft-send' || src.recipient !== block.accountId || src.tokenId !== block.tokenId)) {
           return { success: false, error: 'nft-receive does not match source' };
@@ -879,17 +790,14 @@ export class EngineLedger extends EventEmitter {
         if (!block.tokenId) return { success: false, error: 'nft-burn missing token' };
         if (this.nftOwner.get(block.tokenId) !== block.accountId) return { success: false, error: 'nft-burn: not the owner' };
       }
-      // Storage economy. Balance conservation FIRST and separately from the
-      // provider rules: a storage-settle is the one block type that mints, so
-      // without this arithmetic a validly-signed settle block could name any
-      // balance it liked. Nothing else in the stack catches it — the chain is
-      // single and valid, so neither fraud proofs nor committees ever look.
+      // Storage: balance conservation FIRST, separately from the provider rules —
+      // settle is the one minting type, and nothing else in the stack catches a
+      // validly-signed settle naming any balance it likes.
       if (block.type === 'storage-register' || block.type === 'storage-deregister') {
         if (block.balance !== head.balance) return { success: false, error: `${block.type} must preserve balance` };
       }
       if (block.type === 'storage-settle') {
-        // The minted amount must match the balance movement exactly, so the
-        // figure validated against the receipts is the figure actually paid.
+        // Amount must equal the balance movement, so what is validated is what is paid.
         if (block.amount === undefined || block.amount <= 0n) return { success: false, error: 'storage-settle amount must be positive' };
         if (block.balance !== head.balance + block.amount) return { success: false, error: 'storage-settle balance inconsistent' };
       }
@@ -933,10 +841,7 @@ export class EngineLedger extends EventEmitter {
 
   // ── G2: counterparty proof packets (claim without holding the chain) ─────────
 
-  /**
-   * Serve a proof packet for a transfer on a chain this node holds — what a
-   * super-node (or any peer still holding the chain) answers a recipient with.
-   */
+  /** Serve a proof packet for a transfer on a chain this node holds. */
   buildCounterpartyPacket(senderPub: string, sendHash: string): CounterpartyPacket | null {
     const h = this.held.get(senderPub);
     if (!h || h.chain.length === 0) return null;
@@ -974,19 +879,11 @@ export class EngineLedger extends EventEmitter {
   }
 
   /**
-   * Re-seat state from a FOREIGN block kept after an earlier proof-verified
-   * claim. A proof claim holds none of the counterparty's chain, so on reload
-   * `addBlock` rejects these ("missing prior chain") even though they are
-   * genuine, signed blocks we verified when we claimed. Two things break
-   * without this, both seen live on 2026-08-10:
-   *   - an `nft-mint` carries the token's content/metadata, so losing it makes
-   *     a claimed NFT render as nothing;
-   *   - an `nft-send` carries the sender's own-chain INDEX, which is the
-   *     evidence that they gave the token up. Lose it and the sender's older
-   *     `nft-receive` looks like their latest word on the token, so a
-   *     round-tripped NFT hops back to them on every refresh.
-   * Re-checks hash + signature (cheap); chain inclusion was proven at claim
-   * time. Never assigns ownership TO us — that follows from our own receive.
+   * Re-seat a persisted FOREIGN block from an earlier proof claim, which
+   * `addBlock` rejects for want of its chain. Lose the `nft-mint` and the token
+   * renders as nothing; lose the `nft-send` (the sender's give-up index) and a
+   * round-tripped NFT hops back. Re-checks hash + signature (inclusion was proven
+   * at claim time); never assigns ownership to us. ARCHITECTURE.md §4.3.
    */
   restoreVerifiedBlock(block: Block): boolean {
     if (computeContentHash(block) !== block.hash || !verifyBlockSignature(block)) return false;
@@ -1021,17 +918,11 @@ export class EngineLedger extends EventEmitter {
   }
 
   /**
-   * G2 receive path: register a transfer PROVEN by a counterparty packet so the
-   * normal claim path (`createReceive`) can run — without ever holding the
-   * sender's chain. Verifies the whole packet (verified-human genesis, signed
-   * head, inclusion of the send) and then registers exactly ONE block: the
-   * send. Per-counterparty cost is O(log sender-chain), not O(chain) — the
-   * scale fix `sim/counterparty.ts` measures (HISTORY.md → G2).
-   *
-   * Handles NFT transfers (`nft-send`) on the same footing. Their claim needs
-   * one extra input the transfer cannot carry — the token's MINT record, which
-   * lives on the MINTER's chain, a different account after the first hop — so
-   * the caller pairs this with {@link registerVerifiedMint}.
+   * G2 receive path: verify a counterparty packet (verified-human genesis,
+   * signed head, inclusion of the send) and register ONLY the send, so
+   * `createReceive` can run without the sender's chain — O(log chain).
+   * `nft-send` too; its claim also needs {@link registerVerifiedMint}, since the
+   * mint record lives on the minter's chain.
    */
   registerVerifiedSend(packet: CounterpartyPacket, recipientPub: string): { ok: boolean; error?: string } {
     const send = packet.sendBlock;
@@ -1057,8 +948,7 @@ export class EngineLedger extends EventEmitter {
 
     if (this.claimedSends.has(send.hash)) return { ok: false, error: 'already claimed' };
 
-    // Register JUST the send (O(1)) — never the chain. The head/open blocks are
-    // verification inputs only and are dropped with the packet.
+    // Register JUST the send (O(1)) — head/open blocks are verification inputs only.
     this.allBlocks.set(send.hash, send);
     if (!this.unclaimedSends.has(send.hash)) {
       this.unclaimedSends.set(send.hash, {
@@ -1070,7 +960,7 @@ export class EngineLedger extends EventEmitter {
     return { ok: true };
   }
 
-  // ── Fraud-proof conflict safety (Phase 2) ────────────────────────────────────
+  // ── Fraud-proof conflict safety ──────────────────────────────────────────────
 
   /** Locally-detected fork: build self-incriminating evidence and freeze the account. */
   private flagEquivocation(a: Block, b: Block): void {
@@ -1110,7 +1000,7 @@ export class EngineLedger extends EventEmitter {
   getEquivocationEvidence(pub: string): DoubleSpendEvidence | undefined { return this.equivocated.get(pub); }
   allEquivocationEvidence(): DoubleSpendEvidence[] { return [...this.equivocated.values()]; }
 
-  // ── Validator state + epochs (Phase 2 step 2: committee voting) ───────────────
+  // ── Validator state + epochs (committee voting) ──────────────────────────────
 
   /**
    * Bond stake to become / strengthen a shard validator. Bonded amount is locked
@@ -1251,7 +1141,7 @@ export class EngineLedger extends EventEmitter {
     // Accounts we have any state for: registered records ∪ held chains (a remote
     // account synced via its open block lives in `held` before its record arrives).
     const totalAccounts = new Set<string>([...this.accountsByPub.keys(), ...this.held.keys()]).size;
-    // Optimistic confirmation: every applied block is confirmed; no fork voting in this slice.
+    // ⚠ confirmedBlocks / pendingBlocks / tps are placeholders, not measurements.
     return {
       network: this.network,
       totalAccounts, totalBlocks: blocks, confirmedBlocks: blocks, pendingBlocks: 0, tps: 0,
@@ -1259,14 +1149,13 @@ export class EngineLedger extends EventEmitter {
     };
   }
 
-  // ── Drop-in surface for the app (DAGLedger compatibility) ─────────────────────
-  // These let node.ts / main.ts treat EngineLedger like the old ledger. Features
-  // not in this slice (contracts, storage-provider economy, fork voting) are
-  // stubbed empty/no-op and reshaped in the dApp phase.
+  // ── Legacy-ledger compatibility surface ──────────────────────────────────────
+  // Lets node.ts / main.ts treat this like the old ledger; contracts and fork
+  // voting are inert stubs. When migrating a caller, delete its use of this.
 
   /** All blocks by hash, maintained as blocks are added/applied. */
   readonly allBlocks = new Map<string, Block>();
-  /** Accounts by pub (DAGLedger-compatible view; iterated by publishLocalData/UI). */
+  /** Accounts by pub (iterated by publishLocalData and the UI). */
   get accounts(): Map<string, LedgerAccount> {
     return this.accountsByPub;
   }
@@ -1280,7 +1169,7 @@ export class EngineLedger extends EventEmitter {
   }
   /** Deferred: smart contracts. */
   readonly contracts = new Map<string, unknown>();
-  /** Deferred: fork voting (optimistic confirmation is used). */
+  /** Inert: no fork voting (fraud proofs + committee finality instead). */
   readonly votes = { registerBlock: () => 'confirmed' as const, getStatus: () => 'confirmed' as const };
 
   getAccountByPub(pub: string): LedgerAccount | undefined {
@@ -1302,14 +1191,9 @@ export class EngineLedger extends EventEmitter {
     return 'confirmed';
   }
   /**
-   * Registered providers, best score first — the selection pool.
-   *
-   * Deliberately NOT lease-filtered: callers such as `buildFallbackAddrs` want
-   * every address worth trying, and StorageManager applies its own warmup-aware
-   * staleness rule (right after start it hasn't observed a storage tick yet, so a
-   * live provider loaded from disk looks stale). Use `liveStorageProviders()` when
-   * the question is custody — anything that counts replicas toward a redundancy
-   * target must count only live leases.
+   * Registered providers, best score first — the selection pool. NOT
+   * lease-filtered (address fallback wants everything; StorageManager has a
+   * warmup-aware rule). Anything counting replicas must use `liveStorageProviders()`.
    */
   getStorageProviders(): StorageProviderState[] {
     return this.providerLedger.allProviders();
@@ -1323,22 +1207,13 @@ export class EngineLedger extends EventEmitter {
   estimateBlockchainSizeBytes(): number {
     return this.allBlocks.size * 600;
   }
-  /**
-   * Can the network actually take custody of a file of this size right now?
-   *
-   * Counts only providers with a LIVE lease and enough free space — declared
-   * capacity from a node nobody has seen serving since yesterday is not somewhere
-   * content can live. This is the check the publish handoff hangs off: a publish
-   * is not complete until minimum replicas confirm.
-   */
+  /** Can the network take custody of this size now? Counts only LIVE leases with free space. */
   checkPublishFeasibility(fileSizeBytes: number, minCopies = 2): {
     feasible: boolean;
     providersWithCapacity: number;
     activeProviders: number;
     warning?: string;
   } {
-    // "Active" is the LEASE, not a 24h activity window: a provider nobody has
-    // observed serving is not somewhere content can live, whatever it declared.
     const live = this.providerLedger.liveProviders(Date.now());
     const withSpace = live.filter(p => this.providerLedger.freeBytes(p.pub) >= fileSizeBytes);
     const feasible = withSpace.length >= minCopies;
@@ -1351,7 +1226,7 @@ export class EngineLedger extends EventEmitter {
     };
   }
   castVote(): void {
-    /* optimistic confirmation — no fork voting in this slice */
+    /* inert: fork safety is fraud proofs + committee finality */
   }
   processConflicts(): void {}
       purgeAccount(pub: string): void {

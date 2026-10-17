@@ -1,16 +1,10 @@
 import { signData, verifySignature, KeyPair } from './crypto';
 
 /**
- * Optimistic Confirmation + Conflict-Only Voting.
- *
- * OPTIMISTIC: Blocks are confirmed INSTANTLY if they pass local validation
- * (valid signature, sufficient balance, no fork). No voting needed.
- *
- * CONFLICT VOTING: Only triggered when two blocks share the same parent
- * (fork = double-spend attempt). Peers vote with stake weight to pick
- * the winner. Loser is rejected and rolled back.
- *
- * This gives 10-50x throughput vs. vote-on-every-block.
+ * LEGACY optimistic confirmation + conflict-only stake voting, carried from
+ * neuronchain. Only the static `createVote`/`verifyVote` are still called
+ * (node.ts); nothing instantiates `VoteManager`. Engine consensus is fraud
+ * proofs + ECVRF committees (ARCHITECTURE.md §5).
  */
 
 export interface Vote {
@@ -23,9 +17,8 @@ export interface Vote {
   /** Head block hash of voter's chain - allows receivers to verify balance */
   chainHeadHash?: string;
   /**
-   * G6: true when the voter lacks parent-chain context and cannot make an
-   * informed approve/reject decision. Abstain votes are signed and counted
-   * toward participation but excluded from the approve/reject threshold.
+   * G6: the voter lacks parent-chain context. Signed and counted for
+   * participation, excluded from the approve/reject threshold.
    */
   abstain?: boolean;
 }
@@ -59,11 +52,7 @@ export class VoteManager {
 
   private static readonly MAX_SEEN_SIGS = 50_000;
 
-  /**
-   * Register a block. If no conflict, it's confirmed optimistically.
-   * If conflict detected, both blocks enter voting.
-   * Returns 'confirmed' or 'conflict'.
-   */
+  /** Confirm optimistically unless a sibling shares the parent; then all siblings enter voting. */
   registerBlock(blockHash: string, previousHash: string, accountPub: string): 'confirmed' | 'conflict' {
     if (this.confirmedBlocks.has(blockHash)) return 'confirmed';
     if (this.rejectedBlocks.has(blockHash)) return 'conflict';
@@ -101,9 +90,7 @@ export class VoteManager {
     return 'conflict';
   }
 
-  /**
-   * Add a vote (only matters for conflicted blocks).
-   */
+  /** Add a vote (only matters for conflicted blocks). */
   addVote(vote: Vote): void {
     const tally = this.tallies.get(vote.blockHash);
     if (!tally) return; // Not in conflict - no vote needed
@@ -134,9 +121,6 @@ export class VoteManager {
     }
   }
 
-  /**
-   * Get block status.
-   */
   getStatus(blockHash: string): 'confirmed' | 'rejected' | 'pending' | 'conflict' {
     if (this.confirmedBlocks.has(blockHash)) return 'confirmed';
     if (this.rejectedBlocks.has(blockHash)) return 'rejected';
@@ -144,10 +128,7 @@ export class VoteManager {
     return 'pending';
   }
 
-  /**
-   * Process conflict resolution for all active conflicts.
-   * Call periodically.
-   */
+  /** Resolve active conflicts: 2/3 approve stake, or the most-approved on timeout. Call periodically. */
   resolveConflicts(): { confirmed: string[]; rejected: string[] } {
     const confirmed: string[] = [];
     const rejected: string[] = [];
@@ -159,7 +140,6 @@ export class VoteManager {
       const allHaveTallies = hashes.every((h) => this.tallies.has(h));
       if (!allHaveTallies) continue;
 
-      // Find the block with the most approve stake
       let bestHash = '';
       let bestStake = -1;
       let allVoted = true;
@@ -176,19 +156,16 @@ export class VoteManager {
         }
       }
 
-      // Resolve if: threshold met OR timeout expired
       const bestTally = this.tallies.get(bestHash);
       const thresholdMet = bestTally && bestTally.totalStake > 0 &&
         bestTally.approveStake / bestTally.totalStake >= CONFLICT_RESOLVE_THRESHOLD;
       const timedOut = Date.now() - oldestTally > CONFLICT_RESOLVE_TIMEOUT_MS;
 
       if (thresholdMet || (timedOut && bestStake > 0) || (timedOut && allVoted)) {
-        // Winner
         this.confirmedBlocks.add(bestHash);
         this.tallies.delete(bestHash);
         confirmed.push(bestHash);
 
-        // Losers
         for (const hash of hashes) {
           if (hash !== bestHash) {
             this.rejectedBlocks.add(hash);

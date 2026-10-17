@@ -1,21 +1,9 @@
 import { signData, verifySignature, pqSign, pqVerify, KeyPair } from './crypto';
 
 /**
- * Block types in the block-lattice:
- *
- * Core ledger:
- * - open:              First block - FaceID verified, mints 1,000,000 UNIT
- * - send:              Transfer UNIT to another account (deducts from sender)
- * - receive:           Accept UNIT from a confirmed send block (credits recipient)
- * - deploy:            Deploy a smart contract
- * - call:              Call a smart contract method
- *
- * Decentralised storage ledger:
- * - storage-register:    Register as a storage provider (capacityGB > 0) or adjust capacity
- * - storage-deregister:  Leave the storage ledger entirely
- *
- * (storage-heartbeat and storage-reward were deleted 2026-09-22/23; the engine's
- * storage-settle replaces payment and observed service replaces liveness.)
+ * LEGACY block shape (`AccountBlock`), still imported by the app layer for its
+ * types and the UNIT formatters. The engine's `Block` (src/engine/core/block.ts)
+ * is what the ledger validates; nothing here is consensus.
  */
 export type AccountBlockType =
   | 'open' | 'send' | 'receive' | 'deploy' | 'call'
@@ -87,10 +75,7 @@ export interface AccountBlock {
   // contract + storage fields (JSON-encoded payload)
   contractData?: string;
 
-  /**
-   * Content CID (SHA-256) of content referenced or produced by this block.
-   * Can be used by social app posts, NFT media, etc.
-   */
+  /** Content CID (SHA-256) of content referenced or produced by this block (posts, NFT media). */
   contentCid?: string;
 
   /** update block: JSON { newFaceMapHash?, newLinkedAnchor, newPQPub?, newPQKemPub? } */
@@ -100,9 +85,9 @@ export interface AccountBlock {
   pqSignature?: string;
 
   /**
-   * Relay endorsements for open blocks. Each entry is a relay node's ECDSA signature
-   * over faceMapHash, proving the relay independently verified the face descriptor.
-   * Mainnet requires ≥3 valid credentials; testnet accepts 0 (backward compatibility).
+   * Relay endorsements for open blocks: each relay's ECDSA signature over
+   * faceMapHash. Not checked here; the engine's attester quorum
+   * (`REQUIRED_ATTESTERS`, ARCHITECTURE.md §10.2) is the enforced rule.
    */
   relayCredentials?: RelayCredential[];
 }
@@ -119,7 +104,7 @@ export interface ConfirmedBlock extends AccountBlock {
 /** Payload for storage-register block */
 export interface StorageRegisterData {
   type: 'storage-register';
-  /** Offered capacity in gigabytes. Set to 0 to deregister. */
+  /** Offered capacity in gigabytes; must be > 0 (leaving is a storage-deregister block). */
   capacityGB: number;
   /** Stable device ID of the registering machine - storage is per-device, not per-account */
   deviceId?: string;
@@ -128,9 +113,8 @@ export interface StorageRegisterData {
 // ── Block hashing ─────────────────────────────────────────────────────────────
 
 export async function hashAccountBlock(block: Omit<AccountBlock, 'hash' | 'signature' | 'pqSignature'>): Promise<string> {
-  // JSON.stringify([...]) avoids collision between fields that contain ':'
-  // relayCredentials are NOT included in the hash — they are external attestations
-  // on the block, not block content. The hash commits to faceMapHash (what relays endorse).
+  // JSON array encoding avoids collisions between fields containing ':'.
+  // relayCredentials are excluded: they are attestations ON the block, over faceMapHash.
   const data = JSON.stringify([
     block.accountPub,
     block.index,
@@ -191,7 +175,7 @@ export async function createAccountBlock(
 
   const block: AccountBlock = { ...params, timestamp, hash, signature };
 
-  // Hybrid quantum-safe signature: add ML-DSA-65 signature alongside ECDSA
+  // Hybrid: ML-DSA-65 alongside ECDSA.
   if (keys.pqPriv) {
     block.pqSignature = pqSign(hash, keys.pqPriv);
   }
@@ -200,10 +184,8 @@ export async function createAccountBlock(
 }
 
 /**
- * Verify block signature(s).
- * Always checks ECDSA. If pqPub is provided AND pqSignature is present, the PQ signature
- * must be valid. A missing pqSignature is accepted (accounts recovered from a classic backup
- * key lack pqPriv and cannot produce a PQ signature).
+ * Always checks ECDSA; the PQ signature must verify when both pqPub and it are
+ * present. A missing pqSignature is accepted: classic-backup recoveries lack pqPriv.
  */
 export async function verifyBlockSignature(block: AccountBlock, pqPub?: string): Promise<boolean> {
   const result = await verifySignature(block.signature, block.accountPub);

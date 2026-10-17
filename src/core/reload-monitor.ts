@@ -40,7 +40,6 @@ export function initReloadMonitor(): void {
   }
 
   // ── Tab was discarded by the browser while backgrounded ─────────────────────
-  // document.wasDiscarded is true when the browser reloaded a frozen/discarded tab.
   if ((document as any).wasDiscarded) {
     sendDirect(entry('tab discarded by browser while backgrounded'));
   }
@@ -56,9 +55,8 @@ export function initReloadMonitor(): void {
   }
 
   // ── Unexpected unload ────────────────────────────────────────────────────────
-  // pagehide fires for reloads, closes, and navigations. If it fires without
-  // intentionalReload being set, something outside our code triggered it.
-  // e.persisted = true means the page went into bfcache (not a full unload).
+  // pagehide without intentionalReload means something outside our code unloaded
+  // the page; e.persisted = bfcache rather than a full unload.
   window.addEventListener('pagehide', (e) => {
     if (!intentionalReload) {
       const stopped = nodeWasStopped ? ', node was stopped recently' : '';
@@ -74,8 +72,7 @@ export function initReloadMonitor(): void {
   }
 
   // ── Service worker updated and claimed the tab mid-session ──────────────────
-  // Only log if there was already a controller when the page loaded — that means
-  // a NEW SW replaced the existing one while this tab was open.
+  // Only when a controller existed at load: then a NEW SW replaced it mid-session.
   if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       sendDirect(entry('service worker updated and claimed tab mid-session'));
@@ -83,8 +80,7 @@ export function initReloadMonitor(): void {
   }
 
   // ── Page Lifecycle: freeze ───────────────────────────────────────────────────
-  // Fires when the browser suspends the tab (background, low memory).
-  // Persisted to localStorage so we can report it even if the tab is discarded.
+  // Persisted so it can still be reported if the frozen tab is then discarded.
   window.addEventListener('freeze', () => {
     try {
       localStorage.setItem(FREEZE_KEY, JSON.stringify({
@@ -96,7 +92,6 @@ export function initReloadMonitor(): void {
   });
 
   // ── Page Lifecycle: resume ───────────────────────────────────────────────────
-  // Fires when the browser thaws a frozen tab. Report how long it was frozen.
   window.addEventListener('resume', () => {
     const raw = localStorage.getItem(FREEZE_KEY);
     if (!raw) return;
@@ -109,8 +104,7 @@ export function initReloadMonitor(): void {
   });
 
   // ── Memory pressure (Chromium only) ─────────────────────────────────────────
-  // Checked every minute. Logs when heap usage exceeds 80% of the JS heap limit —
-  // a likely precursor to a renderer crash/reload.
+  // Heap >= 80% of the limit is a likely precursor to a renderer crash/reload.
   if ('memory' in performance) {
     setInterval(() => {
       const mem = (performance as any).memory;

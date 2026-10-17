@@ -3,47 +3,15 @@
  * **REMOVE BEFORE PRODUCTION, INCLUDING TESTNET.** See CLAUDE.md → *Remove
  * before production*.
  *
- * ## What this bypasses, and what it deliberately does not
+ * Replaces only the camera: the descriptor comes from a seed, and everything
+ * downstream (FaceMap, attestation, nullifier, v3 seal, Shamir split) runs as
+ * shipped. No relay change was needed because liveness is client-side only
+ * (ARCHITECTURE.md §10.6).
  *
- * Account creation needs a live face through a depth sweep and a randomly
- * ordered action sequence. That cannot be automated — defeating it with a
- * recording is the exact attack it exists to stop — so every E2E account had to
- * be enrolled by hand, and a spec needing three accounts needed three humans.
- *
- * This replaces **only the camera**: the 128-float descriptor that a capture
- * would have produced is generated from a seed instead. Everything downstream
- * runs exactly as in production — `quantizeDescriptor` and `hashDescriptor`
- * build the FaceMap, the relay attests it, the nullifier is issued, the v3 blob
- * seals the keys under `XOR(face, PIN, share)`, and the Shamir share is split
- * across the attesters. That matters: a stubbed-out account would exercise a
- * path that does not ship, and the wiring is the half no unit test covers.
- *
- * ## Why this needs no relay change
- *
- * `/face-verify/verify` already takes a client-supplied descriptor over HTTP and
- * checks its shape, its `faceMapHash`, an unused challenge session, the per-IP
- * cap and the per-face account limit. It has never seen a camera. Liveness is
- * enforced entirely on the client, so a synthetic descriptor is attested by the
- * real relays — including the cloud ones — with nothing deployed and no
- * permissive flag on an internet-facing box. The relay's Sybil defence against
- * custom tooling is the IP cap and `FACE_MAX`, not the descriptor's provenance;
- * this module does not weaken it, it just stops pretending otherwise in tests.
- *
- * ## The gate
- *
- * Two independent conditions, both required:
- *
- *  1. `__TEST_FACE__`, baked by `vite.config.ts` and true only under
- *     `command === 'serve'` with `TEST_FACE=1`. A production `vite build` bakes
- *     `false`, so every branch below is dead-code eliminated — the same
- *     structural guarantee the dev relay proxy and the compressed storage
- *     timing rely on. Verify with: `grep -r "neuron_test_face" dist/`.
- *  2. A seed in `localStorage.neuron_test_face`, set per browser profile by the
- *     test harness. Without it the build flag alone changes nothing.
- *
- * Chosen over a `window` hook because localStorage survives the reload that
- * account creation performs, and because a test profile carries it in its saved
- * session the same way it carries the wallet.
+ * Gate, both required: `__TEST_FACE__` (true only for `vite serve` with
+ * `TEST_FACE=1`; a build bakes `false` and eliminates every branch — verify with
+ * `grep -r "neuron_test_face" dist/`), and a seed in
+ * `localStorage.neuron_test_face` (survives the reload account creation does).
  */
 
 declare const __TEST_FACE__: boolean | undefined;
@@ -54,12 +22,7 @@ export const TEST_FACE_BUILD: boolean =
 
 export const TEST_FACE_KEY = 'neuron_test_face';
 
-/**
- * The active synthetic identity, or `null` for the real camera path.
- *
- * Returns `null` whenever the build flag is off, so callers need no second
- * check and the whole feature collapses to a constant in a real build.
- */
+/** The active synthetic identity, or `null` (always, when the build flag is off) for the real camera. */
 export function testFaceSeed(): string | null {
   if (!TEST_FACE_BUILD) return null;
   try {
@@ -93,30 +56,17 @@ function prng(state: number): () => number {
 }
 
 /**
- * A synthetic 128-D face descriptor for `seed`.
- *
- * **Unit norm on purpose.** Real face-api descriptors are unit-length, and every
- * threshold in this codebase is calibrated against that scale — `MATCH_THRESHOLD`
- * 0.45, `ENROLL_SPREAD_LIMIT`, and `QUANT_BIN` 0.1 against a per-component RMS
- * of ~0.088. A vector of the wrong magnitude would pass or fail those gates for
- * reasons that have nothing to do with what a test is checking, and it would
- * quantize into bins the real path never produces.
- *
- * **Distinct by construction.** Two independent unit vectors in 128 dimensions
- * are very nearly orthogonal, so they sit ~1.41 apart — far above the 0.45 that
- * means "same person". Each seed is therefore a different human to the relay's
- * `findMatchingFace`, which is what lets one machine hold several test accounts
- * without tripping `FACE_MAX`. Pinned in `test-face.test.ts`.
- *
- * Deterministic, so the same seed recovers the same identity on a later run —
- * a seeded profile can be re-created rather than re-enrolled.
+ * A deterministic synthetic 128-D descriptor for `seed`. Unit norm, like real
+ * face-api output, because every threshold (`MATCH_THRESHOLD` 0.45, `QUANT_BIN`
+ * 0.1 vs per-component RMS ~0.088) is calibrated to that scale. Independent
+ * seeds sit ~1.41 apart, so each is a distinct human to `findMatchingFace`
+ * (pinned in `test-face.test.ts`).
  */
 export function syntheticDescriptor(seed: string): number[] {
   const rand = prng(seedState(seed));
   const v = new Array<number>(128);
-  // Box–Muller: a Gaussian per component, which is what makes the directions
-  // uniform on the sphere. Uniform components would cluster along the diagonal
-  // and two seeds could land closer than the match threshold.
+  // Box–Muller: Gaussian components make directions uniform on the sphere;
+  // uniform components would cluster and two seeds could land within the match threshold.
   for (let i = 0; i < 128; i++) {
     const u1 = Math.max(rand(), Number.EPSILON);
     const u2 = rand();

@@ -1,6 +1,5 @@
-// face-api bundles its own @tensorflow/tfjs; use it via `faceapi.tf` so there is a
-// SINGLE tfjs instance. Importing @tensorflow/tfjs separately created a second copy
-// that re-registered every kernel and spammed the console with "already registered".
+// Use face-api's bundled tfjs via `faceapi.tf`: a separate @tensorflow/tfjs import
+// made a second instance that re-registered every kernel.
 import * as faceapi from '@vladmandic/face-api';
 import { bytesToHex } from './dag-block';
 import { squareSide, squareOriginX } from './capture-guide';
@@ -9,54 +8,25 @@ import { closureHold, MIN_HOLD_SAMPLES } from './eye-hold';
 let modelsLoaded = false;
 
 const MODEL_URL = '/models';
-/**
- * Euclidean distance below which two descriptors are the same person.
- *
- * Applies to RAW descriptors only — see `compareFaces`, which is the one place
- * this is enforced. The same 0.45 is used by the relay's Sybil check
- * (`relay/server.ts` findMatchingFace), on raw descriptors. (A third gate,
- * `dag-ledger.countMatchingFaceAccounts`, went with the legacy DAGLedger class on
- * 2026-09-23.) The gates must agree: if recovery is stricter than the
- * Sybil gate, the network refuses a second account for a face it will not let
- * that same person recover with — which is the state this codebase was in.
- *
- * Measured against the real failure 2026-08-15 — the case reported as
- * unrecoverable, run in both directions:
- *
- *     enrol dim    → recover natural light   distance=0.295  margin=0.155  PASS
- *     enrol bright → recover dim             distance=0.285  margin=0.165  PASS
- *
- * A third of the budget still in hand, and the two agreeing to within 0.01 is
- * the useful part: a lighting change costs a stable ~0.29 whichever way it runs,
- * so this is a well-behaved signal and not a lucky sample. It is also the proof
- * the bug was the quantization and not the threshold — quantizing amplifies raw
- * 0.29 to ~0.51, so both scans failed by ~13% before the fix and pass by ~35%
- * after it. Do not lower 0.45 toward 0.29: the margin is the room every other
- * lighting, pose and camera combination has to fit inside, and the face is the
- * only factor left standing once a PIN leaks.
- */
 import { testFaceSeed, syntheticDescriptor, TEST_FACE_BUILD } from './test-face';
 
+/**
+ * Euclidean distance below which two RAW descriptors are the same person —
+ * enforced in `compareFaces` (recovery) and the relay's `findMatchingFace`
+ * (Sybil); the two gates must agree. Measured 2026-08-15, enrol dim → recover
+ * daylight 0.295 PASS, reverse 0.285 PASS: a lighting change costs a stable
+ * ~0.29. Do not lower toward 0.29 — the margin is room for every other
+ * lighting/pose/camera, and the face is the last factor once a PIN leaks.
+ * ARCHITECTURE.md §10.6.
+ */
 const MATCH_THRESHOLD = 0.45;
 const ENROLLMENT_SAMPLES = 3;
 /**
- * Quantization bin size — coarser = more stable across sessions, less unique.
- *
- * ⚠ For KEY DERIVATION ONLY (`deriveFaceKey` / `deriveFaceRawBits` / `hashDescriptor`),
- * and only ever applied to the *stored* canonical descriptor, which is recovered
- * verbatim from the PIN-encrypted blob — so the bins are reproduced exactly and
- * the coarseness costs nothing. NEVER quantize before a distance comparison:
- * rounding to 0.1 bins on a unit-norm 128-D descriptor is a large fraction of the
- * per-component RMS (~0.088), so it does not merely add noise, it AMPLIFIES
- * distance by roughly a square root. Measured over the quantizer's own arithmetic:
- *
- *     raw 0.20 → 0.42    raw 0.35 → 0.55    raw 0.45 → 0.65
- *
- * Comparing quantized vectors at MATCH_THRESHOLD is therefore a raw threshold of
- * ~0.21, less than half the intended gate. That is precisely what made an account
- * enrolled in one lighting condition unrecoverable in another: the same face
- * across a lighting change lands around 0.30–0.45 raw, comfortably inside the
- * intended 0.45 and hopelessly outside the ~0.21 that was actually enforced.
+ * Quantization bin size. ⚠ For KEY DERIVATION ONLY (`deriveFaceKey` /
+ * `deriveFaceRawBits` / `hashDescriptor`), applied to the stored canonical from
+ * the blob, so the bins reproduce exactly. NEVER quantize before a distance
+ * comparison: 0.1 bins vs per-component RMS ~0.088 amplify distance
+ * (raw 0.20 → 0.42, 0.35 → 0.55, 0.45 → 0.65), i.e. a ~0.21 raw gate.
  */
 const QUANT_BIN = 0.1;
 
@@ -77,8 +47,7 @@ export interface FaceMap {
 
 export async function loadModels(): Promise<void> {
   if (modelsLoaded) return;
-  // No camera means no detector: loading ~6 MB of weights would only slow the
-  // test down, and nothing below reads them on this path.
+  // Synthetic face: no detector runs, so skip the ~6 MB of weights.
   const seed = testFaceSeed();
   if (seed) { testFaceNotice(seed); modelsLoaded = true; return; }
   await faceapi.tf.ready();
@@ -95,24 +64,15 @@ export function areModelsLoaded(): boolean {
 // ──── Synthetic face (⚠ DEV/TEST ONLY) ────
 
 /**
- * Every camera entry point below short-circuits when a synthetic face is
- * active, so automated tests can create accounts without a human.
- *
- * The guards live HERE, beside the capture code they replace, rather than in
- * the callers: `challengeAndCapture` alone touches the camera through four
- * different functions, and a bypass spread across call sites is one missed
- * branch away from a test that silently exercises neither path. The same reason
- * the signer and verifier had to be moved into one file.
- *
- * `testFaceSeed()` is `null` in any real build — `__TEST_FACE__` is baked
- * `false` and every branch is eliminated. See `test-face.ts` for the full gate.
+ * Every camera entry point short-circuits on a synthetic face. The guards live
+ * here, beside the capture code, not in callers: a bypass spread across call
+ * sites is one missed branch from a test that exercises neither path.
+ * `testFaceSeed()` is `null` in any real build (see test-face.ts).
  */
 let announcedTestFace = false;
 function testFaceNotice(seed: string): void {
-  // Gated on the BAKED constant, not on the seed: a bundler can fold
-  // `TEST_FACE_BUILD` to false and drop the body, but it cannot prove anything
-  // about a function call, so the warning text would otherwise ship as dead
-  // code inside a release bundle. Checked by grepping dist/.
+  // Gated on the BAKED constant, not the seed, so the bundler can drop the body
+  // and the warning text never ships (checked by grepping dist/).
   if (!TEST_FACE_BUILD) return;
   if (announcedTestFace) return;
   announcedTestFace = true;
@@ -121,10 +81,8 @@ function testFaceNotice(seed: string): void {
 
 /** The FaceMap a capture would have produced, built by the real helpers. */
 async function syntheticFaceMap(seed: string): Promise<FaceMap> {
-  // Deliberately the same construction as the tail of `enrollFace`: the
-  // quantization and the hash are what key derivation and the relay's
-  // `faceMapHash` check read, so a parallel implementation here would be a
-  // second source of truth for the one value both sides must agree on.
+  // Same construction as the tail of `enrollFace` — one source of truth for the
+  // quantization and hash that key derivation and the relay's faceMapHash check read.
   const canonical = syntheticDescriptor(seed);
   const quantized = quantizeDescriptor(canonical);
   const hash = await hashDescriptor(quantized);
@@ -136,9 +94,7 @@ async function syntheticFaceMap(seed: string): Promise<FaceMap> {
 export async function startCamera(video: HTMLVideoElement): Promise<MediaStream> {
   const testSeed = testFaceSeed();
   if (testSeed) {
-    // An empty stream, not a fake one: callers only ever pass it back to
-    // `stopCamera`, and giving the <video> no source keeps the element visibly
-    // blank rather than pretending a capture is happening.
+    // Empty stream: callers only pass it to `stopCamera`, and the <video> stays visibly blank.
     testFaceNotice(testSeed);
     return new MediaStream();
   }
@@ -146,9 +102,8 @@ export async function startCamera(video: HTMLVideoElement): Promise<MediaStream>
     video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
   });
   video.srcObject = stream;
-  // Resolve only once playback has actually begun — onloadedmetadata fires when dimensions
-  // are known but before any frame is rendered, so awaiting play() here prevents callers
-  // from running face detection against an empty/not-yet-streaming video element.
+  // Resolve only once playback has begun: onloadedmetadata fires before any frame
+  // renders, and detection on a not-yet-streaming element sees nothing.
   await new Promise<void>((resolve) => {
     video.onloadedmetadata = () => { void video.play().catch(() => {}).finally(resolve); };
   });
@@ -168,38 +123,24 @@ export type CaptureGuide = 'search' | 'turn' | 'blink' | 'eyes' | 'smile' | 'mou
 export type ChallengeAction = 'blink' | 'close-eyes' | 'smile' | 'mouth-open' | 'raise-brows' | 'look-left' | 'look-right';
 
 /**
- * The expressions demanded per enrollment, drawn in a random order alongside a
- * head turn.
- *
- * `blink` is excluded and `close-eyes` is its replacement — the difference is
- * measurement, not eyelids. Measured on real hardware, EAR moves only ~6% when
- * this model's subject shuts their eyes (closed 0.296 vs open 0.314) with
- * per-frame noise of sd 0.009, so no single-frame threshold can separate them.
- * A blink is additionally a ~100ms transient that falls between frames. Holding
- * the eyes shut makes it a STATE, and averaging the hold window shrinks the
- * noise by sqrt(n): over ~6 frames the same 6% gap becomes ~4.8 sigma, which is
- * decisive. Hence close-eyes tests the WINDOW MEAN against a margin derived from
- * the user's own measured jitter, and blink stays out.
+ * The expressions demanded per enrollment, in random order alongside a head turn.
+ * `close-eyes` replaces `blink`: measured EAR moves only ~6% on closure (0.296 vs
+ * 0.314, per-frame sd 0.009) and a blink is a ~100 ms transient between frames;
+ * a held closure averaged over ~6 frames makes the gap ~4.8 sigma.
  */
 export const CHALLENGE_EXPRESSIONS: readonly ChallengeAction[] =
   ['smile', 'mouth-open', 'raise-brows', 'close-eyes'];
 
 /**
- * How many expressions are demanded per enrollment (plus the head turn).
- * All of them: five actions in an unpredictable order means a replayed video
- * must contain every one of them in the exact drawn sequence — 120 orderings.
+ * All of them: with the head turn, five actions in random order, so a replayed
+ * video must match one of 120 orderings.
  */
 export const EXPRESSIONS_PER_RUN = CHALLENGE_EXPRESSIONS.length;
 
 /**
- * One frame of capture feedback. Structured rather than a pre-baked sentence so
- * the UI can drive a progress bar and an animation from the same signal — a
- * string can only be printed, and printing it twice (header + overlay) is what
- * the old UI did.
- *
- * `left`/`right` are independent 0–100 fills for a centre-anchored bar: a
- * head-turn fills the side being turned toward, everything else fills both
- * evenly. Feedback therefore mirrors what the user is physically doing.
+ * One frame of capture feedback, structured so the UI drives a bar and an
+ * animation from one signal. `left`/`right` are independent 0–100 fills of a
+ * centre-anchored bar: a head turn fills the side turned toward, all else both.
  */
 export interface CaptureCue {
   /** Short imperative, already free of step/sample bookkeeping. */
@@ -209,45 +150,26 @@ export interface CaptureCue {
   right?: number;
   /** For a head turn: which way the user is being ASKED to turn. */
   dir?: 'left' | 'right';
-  /**
-   * For a depth-sweep leg: which way this leg goes. The guide draws the inner
-   * oval growing toward the target on an approach and shrinking on a retreat,
-   * so it has to know the direction — progress alone is a magnitude.
-   */
+  /** For a depth-sweep leg: approach or retreat (progress alone is a magnitude). */
   depth?: 'in' | 'out';
   state?: 'ok' | 'fail';
-  /**
-   * Sub-step progress for the phases built from several discrete parts — the
-   * three depth legs (step 0) and the three capture samples (step 6). The step
-   * tracker fills that phase's box a third at a time, so a box that stays
-   * un-ticked across three separate user actions still shows movement. Phases
-   * with nothing to subdivide simply omit it.
-   */
+  /** Sub-step progress for multi-part phases (the three depth legs, the three capture samples). */
   sub?: { done: number; total: number };
 }
 
 // ──── Presence continuity (anti-swap) ────
 
 /**
- * Longest gap with NO detected face before an enrollment is void.
- *
- * 1000 ms, not 2000: the detector samples every ~80–100 ms, so a second still
- * tolerates ~10 consecutive misses — ample for motion blur during a fast head
- * turn, a dropped frame, or a slow laptop — while being too short to physically
- * swap a phone/print in front of the lens. Two seconds is comfortably enough
- * time to make that swap, which is exactly the attack this closes.
+ * Longest gap with NO detected face before an enrollment is void. 1000 ms at
+ * ~80–100 ms per sample tolerates ~10 misses (blur, dropped frames) but is too
+ * short to swap a phone/print in front of the lens; 2000 ms was enough to swap.
  */
 export const FACE_ABSENCE_LIMIT_MS = 1000;
 
 /**
- * Continuity across a whole enrollment: the same face must stay in frame from
- * the first challenge through the last capture sample. Without it, an attacker
- * can satisfy the challenges with their own live face and then swap in a photo
- * of someone else for the capture that actually becomes the identity — the
- * challenges prove *a* human was present, not that they are the person enrolled.
- *
- * Shared by reference across every stage so absence is measured over the gaps
- * between stages too, which is where a swap would happen.
+ * Continuity across a whole enrollment, so the live face that passed the
+ * challenges cannot be swapped for a photo at capture. Shared by reference
+ * across stages so the gaps between them — where a swap happens — are measured too.
  */
 export interface PresenceGuard {
   lastSeenAt: number;
@@ -260,7 +182,6 @@ export function newPresenceGuard(maxAbsenceMs = FACE_ABSENCE_LIMIT_MS): Presence
   return { lastSeenAt: Date.now(), maxAbsenceMs, lost: false };
 }
 
-/** Record a sighting. */
 function markSeen(guard?: PresenceGuard): void {
   if (guard) guard.lastSeenAt = Date.now();
 }
@@ -274,10 +195,8 @@ function absenceBroken(guard?: PresenceGuard): boolean {
 }
 
 /**
- * Wait `ms` while keeping the presence guard fed — used for the pauses BETWEEN
- * challenge actions and between capture samples, which would otherwise be blind
- * windows. Returns false if continuity broke. Detection here skips landmarks
- * (presence only), so it is cheaper than the action detectors.
+ * Wait `ms` while keeping the presence guard fed, so the pauses between actions
+ * and samples are not blind windows. False if continuity broke or a second face appeared.
  */
 export async function holdPresence(
   video: HTMLVideoElement,
@@ -289,9 +208,7 @@ export async function holdPresence(
   const until = Date.now() + ms;
   if (!guard) { await sleep(ms); return true; }
   while (Date.now() < until) {
-    // The pauses between actions and between capture samples are the softest
-    // windows in the whole flow — nothing is being measured, so an unwatched
-    // second face here is free. Same one-face rule as everywhere else.
+    // Same one-face rule here: an unwatched pause would make a second face free.
     const solo = await detectSolo(video, 224);
     if (solo.count > 1) {
       debugMetrics(`hold ABORT: ${solo.count} faces in frame`);
@@ -311,11 +228,9 @@ export async function holdPresence(
 // ──── Face Descriptor Capture ────
 
 /**
- * Returns 'multi' rather than a descriptor when more than one face is in shot.
- * This is the stage that matters most: whatever descriptor comes back here is
- * what gets enrolled and becomes the identity. Picking the highest-scoring of
- * two faces would mean the liveness actions proved one person was present while
- * a different face was registered.
+ * Returns 'multi' when more than one face is in shot: this descriptor becomes
+ * the identity, and picking the highest-scoring face would enroll a different
+ * face than the one that passed the liveness actions.
  */
 export async function captureFaceDescriptor(
   video: HTMLVideoElement,
@@ -324,10 +239,8 @@ export async function captureFaceDescriptor(
   if (testSeed) return { data: syntheticDescriptor(testSeed), capturedAt: Date.now() };
   try {
     const dets = await faceapi
-      // 320, not 416: the larger input missed the face repeatedly during capture
-      // (observed 9 misses across 3 samples) while every other stage runs happily
-      // at 320. Detector input size sets the bounding box; the descriptor itself
-      // is computed from a fixed-size aligned crop, so quality is unaffected.
+      // 320, not 416: 416 missed 9 times across 3 samples. Input size only sets
+      // the box; the descriptor comes from a fixed-size aligned crop.
       .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: SOLO_SCORE }))
       .withFaceLandmarks()
       .withFaceDescriptors() as unknown as { descriptor: Float32Array }[];
@@ -345,14 +258,10 @@ export async function captureFaceDescriptor(
 }
 
 /**
- * Enroll a face: capture multiple samples, average into canonical descriptor,
- * then quantize for stable key derivation.
- *
- * Returns `'low-quality'` when the samples of this one sitting disagree so badly
- * that the resulting identity could never be matched again (see
- * ENROLL_SPREAD_LIMIT). Failing here is the whole point: the alternative is
- * minting an account whose owner is locked out the moment the light changes,
- * and by then the descriptor is sealed inside the key blob and on-chain.
+ * Enroll a face: average ENROLLMENT_SAMPLES into the canonical descriptor and
+ * quantize it for key derivation. `'low-quality'` when the samples disagree so
+ * badly the identity could never match again (ENROLL_SPREAD_LIMIT) — better than
+ * sealing an unrecoverable descriptor into the blob and on-chain.
  */
 export async function enrollFace(
   video: HTMLVideoElement,
@@ -373,8 +282,7 @@ export async function enrollFace(
       guide: 'hold', left: pct(i), right: pct(i),
       sub: { done: i, total: ENROLLMENT_SAMPLES },
     });
-    // Watched pause, not a blind sleep: the window between samples is the last
-    // place a swapped face could slip in unnoticed.
+    // Watched pause, not a blind sleep: the last place a swapped face could slip in.
     if (!await holdPresence(video, 800, guard, c => onProgress(i + 1, ENROLLMENT_SAMPLES, c))) return null;
 
     const desc = await captureFaceDescriptor(video);
@@ -410,11 +318,8 @@ export async function enrollFace(
   if (descriptors.length < ENROLLMENT_SAMPLES) return null;
 
   // ── Capture quality ───────────────────────────────────────────────────────
-  // Three samples of one face, seconds apart, should be nearly identical. How
-  // far apart they actually landed is the only honest estimate of how much of
-  // the match budget this enrollment has already spent before the user ever
-  // comes back in different light — so it is measured here, logged with the
-  // frame luma that produced it, and checked before the identity is sealed.
+  // How far apart three samples of one face landed — logged with luma, checked
+  // before the identity is sealed (see ENROLL_SPREAD_LIMIT).
   const spread = descriptorSpread(descriptors);
   const lumaTxt = lumas.map(l => (l < 0 ? 'n/a' : l.toFixed(0))).join('/');
   debugMetrics(
@@ -430,24 +335,18 @@ export async function enrollFace(
     return 'low-quality';
   }
   if (spread.max >= ENROLL_SPREAD_WARN) {
-    // Not a rejection — the band where the eventual tightened limit will be
-    // drawn, once traces show where good light and bad light actually separate.
+    // Logged only, until traces show where good and bad captures separate.
     debugMetrics('enroll MARGINAL: capture quality is in the warn band; recovery may be fragile');
   }
 
-  // Terminal cue: the bar reaches BOTH edges and turns confirmed-green (plus the
-  // chime, via state 'ok'). Without it the last thing drawn was the third
-  // "Hold still 3/3" at 2/3 fill — the bar advances only once a sample is
-  // banked, so it always trailed the label by one step and visibly stopped
-  // short of the feed edges on both sides. Emitted before the averaging /
-  // hashing below so it paints while that runs; the caller holds it on screen
-  // (see CAPTURE_DONE_DWELL_MS) long enough to be seen.
+  // Terminal cue (full bar + chime): otherwise the last frame drawn was
+  // "Hold still 3/3" at 2/3 fill. Emitted before the hashing so it paints
+  // meanwhile; the caller holds it (CAPTURE_DONE_DWELL_MS).
   onProgress(ENROLLMENT_SAMPLES, ENROLLMENT_SAMPLES, {
     label: 'Captured', guide: 'hold', state: 'ok', left: 100, right: 100,
     sub: { done: ENROLLMENT_SAMPLES, total: ENROLLMENT_SAMPLES },
   });
 
-  // Average descriptors
   const canonical = new Array(128).fill(0);
   for (const d of descriptors) {
     for (let i = 0; i < 128; i++) canonical[i] += d[i];
@@ -469,23 +368,15 @@ function dist(a: Point, b: Point): number {
 }
 
 /**
- * Score floor for the one-face gate. Lower than the 0.4 the setup screen used:
- * a face on a phone or tablet scores lower than a live one (screen glare, lower
- * effective resolution, moire), and the entire purpose of this gate is to SEE
- * that second face. A missed detection here is a spoof that walks through.
+ * Score floor for the one-face gate, below the usual 0.4: a face on a screen
+ * scores lower (glare, resolution, moire), and this gate exists to SEE it.
  */
 const SOLO_SCORE = 0.3;
 
 /**
- * Mean luminance of the current frame, 0-255, or -1 if it cannot be sampled.
- *
- * The detector has no concept of lighting. In a dim room the face score simply
- * drops under `scoreThreshold` and the detection disappears — a result byte-for
- * byte identical to an empty frame — so the user is told to show their face
- * while they are already showing it. Sampling the pixels is the only way to
- * separate "nobody there" from "cannot see anybody".
- *
- * 64x48 and only called on a MISS, so it never touches the common path.
+ * Mean frame luminance 0-255, or -1. A dim face just drops under the score
+ * threshold, identical to an empty frame; this tells "nobody there" from "too
+ * dark". 64x48, and only called on a miss or a banked sample.
  */
 let lumaCanvas: HTMLCanvasElement | null = null;
 function frameBrightness(video: HTMLVideoElement): number {
@@ -508,21 +399,15 @@ function frameBrightness(video: HTMLVideoElement): number {
 }
 
 /**
- * Starting value, not a measured one — unlike the detection thresholds, being
- * wrong here only changes the WORDING of a message, never whether a check
- * passes. Every miss logs its luma, so a `neuron_debug` trace from a real dim
- * room gives the number to replace it with.
+ * UNMEASURED starting value; it only changes a message's wording, never a pass.
+ * Every miss logs its luma, so a dim-room trace gives the real number.
  */
 const DARK_LUMA = 45;
 
 /**
- * Message for a frame with no usable face: name the darkness when that is the
- * likely cause, otherwise fall back to the caller's wording.
- *
- * Deliberately does NOT relax the presence budget. Covering the lens produces a
- * dark frame too, so treating darkness as forgivable would hand an attacker a
- * free unwatched window mid-sequence — exactly what the continuity guard exists
- * to close. Only the explanation improves; the timeout is unchanged.
+ * Message for a frame with no usable face, naming darkness when likely. Does NOT
+ * relax the presence budget: covering the lens is dark too, and forgiving it
+ * would hand an attacker an unwatched window.
  */
 function noFaceLabel(video: HTMLVideoElement, fallback: string): string {
   const luma = frameBrightness(video);
@@ -531,20 +416,9 @@ function noFaceLabel(video: HTMLVideoElement, fallback: string): string {
 }
 
 /**
- * Exactly one face, or nothing.
- *
- * Every stage except setup used detectSingleFace, which does not mean "fail if
- * there are two" — it silently returns the HIGHEST-SCORING face. So a second
- * face was invisible to the liveness actions and to capture, and worse, nothing
- * tied the face measured in one frame to the face measured in the next: a live
- * head could perform the actions while a photo held beside it scored higher at
- * capture time and supplied the descriptor that actually got enrolled.
- *
- * Reported by a user who passed setup and close-eyes while holding a still
- * photo on a phone with their real head also in shot.
- *
- * `count` is what the caller must branch on: >1 means abort the run, not pick a
- * winner.
+ * Exactly one face, or nothing. `detectSingleFace` returns the highest-scoring
+ * face, which let a photo held beside a live head supply the enrolled descriptor
+ * (reported). Callers branch on `count`: >1 aborts, never picks a winner.
  */
 async function detectSolo(
   video: HTMLVideoElement,
@@ -580,19 +454,9 @@ function faceScale(pts: Point[]): number {
 }
 
 /**
- * Smile geometry, normalised by face scale.
- *
- * The previous metric was mouthHeight/mouthWidth, which measures how far the
- * mouth is OPEN, not whether it is smiling: a closed-lip smile widens the mouth
- * and pushes that ratio DOWN, while merely parting the lips pushes it up past
- * the threshold — so it passed without a smile and failed with one.
- *
- * A smile has two robust signatures instead:
- *  - `lift`  — the corners rise relative to the mouth's vertical centre
- *              (y grows downward, so corners above centre ⇒ positive)
- *  - `width` — the mouth widens
- * Both are compared against the user's OWN neutral face (see calibration in
- * detectChallenge), because absolute values vary hugely between faces.
+ * Mouth geometry, normalised by face scale and compared to the user's own
+ * neutral. A smile is `lift` (corners rise above the mouth centre; y grows
+ * downward) plus `width`; height/width measured OPENNESS and failed real smiles.
  */
 function mouthMetrics(pts: Point[]): { lift: number; width: number; open: number } {
   const s = faceScale(pts) || 1;
@@ -602,55 +466,33 @@ function mouthMetrics(pts: Point[]): { lift: number; width: number; open: number
   return {
     lift: (centreY - cornerY) / s,
     width: w / s,
-    // Jaw drop: lip gap over mouth width. Huge, unambiguous signal (neutral
-    // ~0.1, open ~0.5+) — the one facial action this landmark model reports
-    // reliably on every face.
+    // Jaw drop: lip gap / mouth width (neutral ~0.1, open ~0.5+), the most reliable signal.
     open: w < 0.001 ? 0 : dist(pts[51], pts[57]) / w,
   };
 }
 
 /**
- * TWO independent head-yaw estimates, both translation- and scale-invariant.
- *
- * A single estimate is not enough: sliding the body sideways still shifts a face
- * that sits off-centre in the lens, because perspective genuinely rotates it a
- * little. Demanding that two estimators built from *different* landmark groups
- * agree — in magnitude and in sign — separates a deliberate head rotation from
- * that residual perspective drift.
- *
- *  - `skew`     nose tip's distance to the far vs near outer eye corner,
- *               normalised by eye span. Eye landmarks are the most stable in the
- *               68-point model, so this is the primary signal.
- *  - `jawRatio` nose tip's position between the jaw edges (0.5 facing forward).
- *               Silhouette points are noisier, so it acts as the corroborator.
- *
- * Both are 0-centred at rest (jawRatio at 0.5) and both grow in the SAME
- * direction as the head turns, so a sign check is meaningful.
- */
-/**
- * Where the face sits in the frame, 0–1 across the width.
- *
- * This is what separates "turned my head" from "slid my body sideways", and
- * nothing else can: translating in front of a lens genuinely rotates the face
- * relative to the camera axis (10cm at 60cm ≈ 10° of apparent yaw), so every
- * landmark-based yaw metric reports a real turn either way. The difference is
- * that a head rotation pivots at the neck and barely moves the face across the
- * frame, while a body shift moves it a long way — measured here so a turn can
- * require yaw *without* displacement.
+ * Where the face sits across the visible square, 0–1. Separates a head turn
+ * from a body slide, which also yields real apparent yaw (10 cm at 60 cm ≈ 10°):
+ * a turn pivots at the neck and barely moves the face, a slide carries it.
  */
 function frameCentreX(pts: Point[], video: FrameSize): number {
   const side = squareSide(video.videoWidth, video.videoHeight);
   const originX = squareOriginX(video.videoWidth, video.videoHeight);
-  // Relative to the VISIBLE square, not the full frame: 0 is its left edge and 1
-  // its right, so `CENTRE_MIN`/`CENTRE_MAX` bound where the user actually sees
-  // themselves. Against the full width, a face parked in a cropped-away band
-  // could read as centred while being off-screen.
+  // Against the visible square, not the full width, or a face in a cropped-away
+  // band could read as centred while off-screen.
   return (((pts[36].x + pts[45].x) / 2) - originX) / side;
 }
 
 /** Just the two fields the framing maths needs off a video element. */
 interface FrameSize { videoWidth: number; videoHeight: number }
 
+/**
+ * TWO yaw estimates from different landmark groups, which must agree in sign so
+ * a deliberate turn is told from perspective drift. `skew`: nose to far vs near
+ * outer eye corner over eye span (primary; eyes are the most stable landmarks).
+ * `jawRatio`: nose between the jaw edges, 0.5 forward (noisier corroborator).
+ */
 function yawSignals(pts: Point[]): { skew: number; jawRatio: number } {
   const nose = pts[30];
   const eyeR = pts[36];               // subject's right eye, outer corner
@@ -670,15 +512,9 @@ interface FaceMetrics {
   /** Eye span as a fraction of the SQUARE crop's side — how big the head is. */
   frac: number;
   /**
-   * PERSPECTIVE shape: eye span over jaw width.
-   *
-   * The eyes sit ~8-10cm nearer the lens than the jaw silhouette, so on a real
-   * 3D head this ratio RISES as the face approaches (near features magnify
-   * faster) and falls as it recedes. On a flat surface — a phone, a tablet, a
-   * printed photo — every point is the same distance away, so moving it only
-   * scales the image and this ratio does not change at all. That difference is
-   * what the depth challenge tests, and it is the one check a screen replay
-   * cannot fake no matter what it displays.
+   * PERSPECTIVE shape: eye span / jaw width. Eyes sit ~8-10 cm nearer the lens
+   * than the jaw, so on a real head it RISES on approach; on a flat screen or
+   * print it does not change. The depth sweep tests this.
    */
   shape: number;
 }
@@ -686,11 +522,7 @@ interface FaceMetrics {
 /** Neutral plus the measured jitter of the open-eye signal (see close-eyes). */
 export interface NeutralStats { earSd: number; }
 
-/**
- * Eyebrow raise: vertical gap between brow centres and the upper eyelids,
- * normalised by face scale. Large, deliberate, and — unlike a blink — held long
- * enough to be sampled at any frame rate.
- */
+/** Eyebrow raise: brow-centre to upper-eyelid gap, normalised by face scale. */
 function browLift(pts: Point[]): number {
   const s = faceScale(pts) || 1;
   const brow = (pts[19].y + pts[24].y) / 2;                       // mid of each eyebrow
@@ -720,44 +552,19 @@ function metricsOf(pts: Point[], video: FrameSize): FaceMetrics {
 /** The user's relaxed face, measured once per enrollment. */
 export type NeutralBaseline = FaceMetrics & NeutralStats;
 
-/**
- * Measure the neutral face ONCE, before any action is asked for.
- *
- * Per-action calibration was being poisoned by the previous action's tail: real
- * runs recorded "neutral" at width=0.70 (still smiling) and open=0.70 (mouth
- * still open) against true neutrals of 0.55 and 0.30 — half the baselines in a
- * single session. A poisoned baseline makes the next check either unpassable or
- * free, which is the "passed instantly without doing anything" symptom. Taken
- * here, before the first prompt, the face is by definition at rest.
- *
- * 10 frames, first 4 discarded (transition), median of the rest.
- */
 export type CalibrationFailure = 'presence' | 'flat' | 'multi-face' | 'timeout';
 export type CalibrationResult =
   | { ok: true; neutral: NeutralBaseline }
   | { ok: false; reason: CalibrationFailure };
 
 /**
- * SETUP: dial in the camera distance, prove the face is three-dimensional, and
- * screen the frame — all before a single expression is measured.
- *
- * Doing this first, rather than as one more randomly-drawn action, matters:
- *
- *  - Every other metric is a normalised ratio, so a face across the room passes
- *    them all — while its landmarks are a few pixels apart and every delta is
- *    noise. The baseline must be taken at a known-good distance or everything
- *    downstream is calibrated against mush.
- *  - The depth sweep is the one check a screen cannot pass. The eyes sit ~8-10cm
- *    nearer the lens than the jaw silhouette, so on a real head the eye-span /
- *    jaw-width ratio RISES on approach. A phone, tablet or print is flat: moving
- *    it scales the image and leaves that ratio untouched. Running it up front
- *    means a spoof is rejected before it can attempt anything else.
- *  - The whole frame is checked while the user is moving anyway: exactly one
- *    face (a second one means a bystander, or a screen held beside a real head)
- *    and a level, forward-facing pose.
- *
- * Stages: frame it → move closer (perspective must respond) → settle back →
- * baseline. Returns the neutral measurements taken at the settled distance.
+ * SETUP, before any expression: frame at a known-good distance (normalised
+ * ratios pass across the room while every delta is noise), run the depth sweep
+ * (the one check a flat screen cannot pass — see FaceMetrics.shape), and check
+ * one face and a level frontal pose. Then measure the neutral face ONCE: taken
+ * per action, baselines caught the previous action's tail (width 0.70 / open
+ * 0.70 vs true 0.55 / 0.30), making the next check unpassable or free.
+ * Stages: frame → closer → back → closer → baseline (median of FRAMES).
  */
 export async function calibrateNeutral(
   video: HTMLVideoElement,
@@ -765,10 +572,8 @@ export async function calibrateNeutral(
   guard?: PresenceGuard,
 ): Promise<CalibrationResult> {
   if (testFaceSeed()) {
-    // Resting values for a frontal face. Nothing reads them on this path —
-    // `detectChallenge` returns before comparing — but they are plausible
-    // rather than zeroed, so a baseline that DID get read would not silently
-    // make every action free.
+    // Plausible resting values, not zeros: unread on this path, but a zeroed
+    // baseline that did get read would make every action free.
     return {
       ok: true,
       neutral: {
@@ -783,34 +588,17 @@ export async function calibrateNeutral(
   const FRONTAL_SKEW = 0.15;
   const STABLE_YAW_RANGE = 0.04;
   const MAX_ROLL_DEG = 16;       // head tilt; beyond this the landmarks skew
-  // Framing starts mid-range so the sweep has room in BOTH directions without
-  // the face leaving the measurable band.
-  // Eye span as a fraction of the SQUARE crop's side (see capture-guide.ts).
-  //
-  // The measured values stay 0.15 / 0.32 — they came from traces and are left
-  // written as such. What changed is only the unit they are divided by: the
-  // traces were taken on a 640x480 feed against its 640px WIDTH, and the
-  // reference is now that same frame's 480px short side, so each is scaled by
-  // 640/480. Deliberately expressed as the ratio rather than pre-multiplied, so
-  // the traced numbers stay visible and nobody has to reverse-engineer whether
-  // 0.427 was measured or derived.
-  //
-  // Desktop framing is unchanged to the pixel. Portrait is what this fixes:
-  // width used to be the SHORT side there, so the same numbers demanded a
-  // 72-154px eye span where the laptop got 96-205px — a smaller face, held
-  // further away, for no reason but the orientation.
+  // Eye span as a fraction of the SQUARE crop's side (capture-guide.ts), mid-range
+  // so the sweep has room both ways. 0.15 / 0.32 are the TRACED values, measured
+  // against a 640x480 feed's 640 px width; × 640/480 converts them to the 480 px
+  // short side (kept as a ratio so measured and derived stay distinguishable).
   const SHORT_SIDE_RATIO = 4 / 3;
   const MIN_FACE_FRAC = 0.15 * SHORT_SIDE_RATIO;
   const MAX_FACE_FRAC = 0.32 * SHORT_SIDE_RATIO;
   const CENTRE_MIN = 0.25, CENTRE_MAX = 0.75;
-  // Depth sweep, THREE legs: closer → back → closer.
-  //
-  // One leg proves the face is 3D; three make it decisive. Each leg is measured
-  // against the end of the previous one, so the perspective has to reverse
-  // direction on demand — a flat surface fails all three identically, and a
-  // coincidental shape wobble cannot line up with three prescribed directions.
-  // Ending on "closer" also leaves the user at a good distance for the baseline
-  // and the capture that follows.
+  // Depth sweep, THREE legs, each measured from the end of the last: perspective
+  // must reverse on demand, which a coincidental wobble cannot. Ending "closer"
+  // leaves a good distance for the baseline and capture.
   const LEGS = [
     { in: true,  label: 'Move closer' },
     { in: false, label: 'Move back' },
@@ -818,13 +606,9 @@ export async function calibrateNeutral(
   ];
   const LEG_SIZE_RATIO = 1.25;   // per leg, inverted when receding
   const SHAPE_DELTA = 0.022;     // relative change in eye-span / jaw-width, per leg
-  // "Flat" must be egregious before we reject: the shape signal rides on the jaw
-  // silhouette, the least reliable landmarks in the model, so a real approach can
-  // legitimately register a weak response (measured: the SAME face gave 0.007 on
-  // one approach and 0.030 on the next). A false "flat image" locks a real person
-  // out of the network, which is far worse than a spoof needing another attempt —
-  // so this only fires when the face moved MUCH further than asked with virtually
-  // no perspective response at all.
+  // "Flat" must be egregious: the jaw silhouette is the least reliable landmark
+  // group (same face measured 0.007 on one approach, 0.030 the next), and a false
+  // "flat" locks a real person out — worse than a spoof getting another try.
   const FLAT_SIZE_MIN = 2.5;     // multiples of the required size change
   const FLAT_SHAPE_MAX = 0.12;   // fraction of SHAPE_DELTA that still reads as "flat"
   const deadline = Date.now() + 60000;
@@ -834,15 +618,9 @@ export async function calibrateNeutral(
   let leg = 0;
   let startFrac = 0, startShape = 0;
   /**
-   * Snapshot of the face BEFORE the sweep. The usable baseline has to come
-   * after — the actions happen at the settled distance, and calibrating at any
-   * other one reproduces the stale-baseline bug we already hit twice. But the
-   * pre-sweep face is still worth keeping as a consistency reference: the
-   * distance-INVARIANT ratios (mouth width, corner lift, brow gap — all
-   * normalised by eye span) belong to the face, not the distance, so they should
-   * survive the sweep unchanged. A large drift means something about the subject
-   * changed while it was moving. Measured and logged for now, not enforced:
-   * a rejection rule needs real numbers behind it, not a guessed tolerance.
+   * Pre-sweep snapshot. The baseline must come after (actions happen at the
+   * settled distance), but distance-invariant ratios should survive the sweep,
+   * so drift suggests the subject changed. Logged, not enforced, until measured.
    */
   let preNeutral: FaceMetrics | null = null;
   const samples: FaceMetrics[] = [];
@@ -853,12 +631,10 @@ export async function calibrateNeutral(
   };
 
   while (Date.now() < deadline) {
-    // detectAllFaces (not Single) so a second face in frame is visible to us.
     let dets: { landmarks?: { positions: Point[] } }[] = [];
     try {
       dets = await faceapi
-        // SOLO_SCORE (0.3), not 0.4: a face on a phone screen scores lower than
-        // a live one, and this screen only works if it SEES the second face.
+        // detectAllFaces at SOLO_SCORE, so a second (screen) face is seen.
         .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: SOLO_SCORE }))
         .withFaceLandmarks() as unknown as { landmarks?: { positions: Point[] } }[];
     } catch { await sleep(80); continue; }
@@ -928,9 +704,6 @@ export async function calibrateNeutral(
 
     if (phase === 'sweep') {
       const { in: goIn, label } = LEGS[leg];
-      // Approaching magnifies the eyes faster than the jaw (they are nearer the
-      // lens) so the shape ratio RISES; receding flattens it back. A flat
-      // surface scales without either.
       const sizeProgress = goIn
         ? (m.frac / startFrac - 1) / (LEG_SIZE_RATIO - 1)
         : (1 - m.frac / startFrac) / (1 - 1 / LEG_SIZE_RATIO);
@@ -947,10 +720,7 @@ export async function calibrateNeutral(
           samples.length = 0;
           debugMetrics('depth: all legs confirmed');
         }
-        // state:'ok' is what fires the completion chime — each sweep leg is a
-        // completed action from the user's side, so it gets the same audible
-        // confirmation as a challenge. Without it the setup stage was the one
-        // part of the flow that gave no feedback for doing the right thing.
+        // state:'ok' fires the completion chime, as for a challenge.
         onStatus?.({
           label: 'Good', guide: 'depth', depth: goIn ? 'in' : 'out', state: 'ok',
           left: 100, right: 100, sub: { done: leg, total: LEGS.length },
@@ -1016,18 +786,10 @@ export async function calibrateNeutral(
 }
 
 /**
- * Live tuning aid, two verbosity tiers:
- *   `localStorage.neuron_debug = '1'` → EVENT lines only (one per outcome:
- *     enroll quality, calibration result, aborts, timeouts, recovery match) —
- *     readable during normal use.
- *   `localStorage.neuron_debug = '2'` → adds the PER-FRAME measurement stream
- *     (~15 lines/s) that threshold tuning needs. The tuning method in CLAUDE.md
- *     relies on these traces; they were demoted, not deleted, when the
- *     always-on stream made the app log unusable.
- *
- * Exported so face-store can log the recovery match distance on the same
- * `[face]` channel — that number and the enrollment spread have to be read side
- * by side to mean anything, so they must not land in two different places.
+ * `[face]` trace. `localStorage.neuron_debug = '1'`: one EVENT line per outcome
+ * (quality, calibration, aborts, timeouts, recovery match); `'2'` adds the
+ * per-frame stream (~15 lines/s) threshold tuning needs (ARCHITECTURE.md §10.6).
+ * Exported so face-store logs the recovery distance on the same channel.
  */
 export function debugMetrics(msg: string): void {
   try {
@@ -1042,22 +804,10 @@ function debugFrames(msg: string): void {
 }
 
 /**
- * Detect a specific facial action before face capture.
- * Blocks until the action is confirmed or the timeout expires.
- *
- * Every action is measured against the USER'S OWN neutral face, learned in a
- * short calibration phase at the start (`CALIBRATION_MS`), because absolute
- * thresholds cannot hold across face shapes, glasses, camera angle and distance.
- *
- * Actions:
- *   blink      — eye-aspect-ratio drops to ≤BLINK_DROP of the user's open-eye
- *                baseline, after the eyes have been seen open
- *   look-left  — nose X shifts ≥8 % of video width from its resting position
- *   look-right — same, other direction
- *   smile      — mouth corners rise AND the mouth widens, both relative to the
- *                calibrated neutral mouth
- *
- * Returns true when the action is detected, false on timeout.
+ * Detect one facial action, measured against the user's OWN neutral face (the
+ * caller's `neutral`, else a per-action calibration of CALIBRATION_FRAMES) —
+ * absolute thresholds cannot hold across faces, glasses, angle and distance.
+ * Every action must be SUSTAINED. True on a pass, false on timeout or abort.
  */
 export async function detectChallenge(
   video: HTMLVideoElement,
@@ -1067,33 +817,19 @@ export async function detectChallenge(
   guard?: PresenceGuard,
   neutral?: NeutralBaseline,
   /**
-   * Recovery-proof hook: called once, at the pass moment, with the PEAK
-   * weakest-signal ratio (measured delta over this detector's own threshold —
-   * ≥ 1 by construction, since arming required the full threshold). The relay's
-   * release gate verifies these ratios (recovery-challenge.ts), so they must be
-   * the detector's real numbers, never recomputed elsewhere.
+   * Recovery-proof hook, called once at the pass with the PEAK weakest-signal
+   * ratio (delta / this detector's threshold, ≥ 1). The relay verifies these
+   * (recovery-challenge.ts), so they must be the detector's own numbers.
    */
   onPass?: (peakRatio: number) => void,
 ): Promise<boolean> {
-  // The action sequence is the liveness gate. A synthetic face cannot perform
-  // one, so it is reported as done — which is precisely the property that must
-  // never exist in a shipped bundle.
+  // ⚠ The liveness gate reported as passed — the reason a synthetic face must never ship.
   if (testFaceSeed()) return true;
   const deadline = Date.now() + timeoutMs;
-  // Calibrate by SAMPLE COUNT, not wall-clock. The first inference after a model
-  // or input-size change costs 1-3s (kernel compilation), which blew straight
-  // through an 800ms window and left the baseline at zero — the trigger then fell
-  // back to a fixed threshold no blink could reach. Counting frames cannot fail
-  // that way. The prompt here asks for a RELAXED face so the baseline can never
-  // capture the action itself.
-  // Collect 10, discard the first 4, take the MEDIAN of the rest.
-  //
-  // Measured baselines were being poisoned by the tail of the PREVIOUS action:
-  // real runs calibrated at yaw=0.198 (head still turned) and open=0.495 (mouth
-  // still open) where neutral is ~0.59 and ~0.33. A baseline captured mid-action
-  // makes the next check either unpassable or free — which is exactly the
-  // "passed instantly without doing anything" symptom. Dropping the leading
-  // frames skips the transition, and a median ignores any that slip through.
+  // Fallback calibration when no `neutral` is given: by SAMPLE COUNT, not
+  // wall-clock (first inference costs 1-3 s of kernel compilation, which emptied
+  // an 800 ms window). Collect 10, drop the first 4 (the previous action's tail:
+  // yaw 0.198 / open 0.495 vs neutral ~0.59 / ~0.33), take the median.
   const CALIBRATION_FRAMES = 10;
   const CALIBRATION_DROP = 4;
   const median = (a: number[]) => {
@@ -1101,81 +837,43 @@ export async function detectChallenge(
     return s.length ? s[Math.floor(s.length / 2)] : 0;
   };
   const settled = (a: number[]) => median(a.slice(CALIBRATION_DROP));
-  // Blink: EAR must fall to this fraction of the user's own open-eye value.
-  //
-  // 0.62 was far too deep and broke blink entirely: face-api's 68-point model is
-  // trained mostly on open eyes, so a real closure only pulls EAR down to
-  // ~0.70-0.80 of its open value — it never reaches 0.62, and every blink was
-  // rejected. (The old absolute 0.28 against a ~0.30 open EAR was effectively a
-  // 7% drop, which is why it fired at all.) 0.80 = a 20% drop: deeper than
-  // landmark jitter, shallower than a genuine blink.
+  // Blink: EAR must fall to this fraction of the user's open-eye value. A real
+  // closure only reaches ~0.70-0.80 of open on this model (0.62 rejected every
+  // blink); 0.80 is deeper than jitter, shallower than a blink.
   const BLINK_DROP = 0.80;
-  // A single sub-threshold frame counts. A blink's closed phase is ~100ms and
-  // detection costs ~60-150ms per frame, so demanding two consecutive frames
-  // (the old rule) missed most ordinary blinks. The open→closed transition
-  // requirement below is what defeats a photo; the 38% relative drop is what
-  // rejects noise — neither needs a second frame.
+  // One sub-threshold frame counts: the closed phase (~100 ms) is about one
+  // frame (60-150 ms). The open→closed transition defeats a photo; the 20% drop
+  // rejects noise.
   const BLINK_FRAMES = 1;
-  // Smile: corners must rise AND the mouth widen, vs. this user's neutral.
-  // Requiring both rejects "mouth open" (widens little, corners don't rise) and
-  // a jaw drop. Fractions of inter-eye distance; tightened 15% + 10% after real
-  // runs passed too easily.
+  // Smile: corners rise AND mouth widens (rejects mouth-open and jaw drop).
+  // Fractions of inter-eye distance; tightened 15% / 10% after real runs passed too easily.
   const SMILE_LIFT_DELTA = 0.0175;
   const SMILE_WIDTH_DELTA = 0.0550;
-  // Jaw drop: lip gap / mouth width, over the calibrated neutral. Neutral sits
-  // near 0.1, a deliberate open mouth clears 0.4 — enormous margin.
+  // Jaw drop over neutral: neutral ~0.1, a deliberate open mouth clears 0.4.
   const MOUTH_OPEN_DELTA = 0.22;
-  // Head turn. Measured on real runs: at rest the jaw-ratio jitters up to 0.028,
-  // a SLIGHT turn of the head reaches 0.045-0.084, and a deliberate turn reaches
-  // 0.105-0.33. 0.085 sat at the top of the "slight" band, which is why a small
-  // movement filled the bar immediately. 0.13 sits below every deliberate turn
-  // measured and above every slight one.
-  // Raised on request so the bar fills roughly half as fast per degree turned.
-  // 0.22, not a literal 2x: the last trace peaked at jaw 0.133 and stopped
-  // there because it passed, so the true ceiling is unknown from that run —
-  // 0.26 would sit above everything recorded. 0.22 makes the same turn read
-  // ~60%, demanding a visibly further rotation while staying inside the
-  // 0.105-0.33 band deliberate turns have historically produced. Skew tracks at
-  // ~1.4x jaw in practice, so it moves with it and stays the looser of the two.
+  // Head turn, jaw-ratio delta. Measured: rest jitter ≤ 0.028, slight turn
+  // 0.045-0.084, deliberate 0.105-0.33. Raised 0.13 → 0.22 on request (bar fills
+  // ~half as fast); still inside the deliberate band, though the last trace
+  // stopped at 0.133 on passing so its ceiling is unknown. Skew runs ~1.4x jaw.
   const YAW_DELTA = 0.22;
   const SKEW_DELTA = 0.15;
-  // Max allowed movement of the face across the frame while turning, as a
-  // fraction of frame width. A neck-pivoted turn shifts the face ~5-7%; a body
-  // slide big enough to fake that yaw moves it 15-20%.
-  //
-  // This was 0.035 — BELOW the 5-7% a genuine turn produces, so honest turns hit
-  // "keep your head in place" and the hold kept resetting. 0.08 clears a real
-  // neck pivot with margin and still sits far under a slide. The cap is not what
-  // stops a slide anyway: rotationDominates below is drift-RELATIVE, and for a
-  // slide to fake YAW_DELTA it would have to travel ~0.37 of the frame, which
-  // this cap rejects many times over.
+  // Max face drift across the frame while turning. A neck pivot moves it ~5-7%,
+  // a yaw-faking slide 15-20% (0.035 rejected honest turns). rotationDominates is
+  // the real slide defence: a pure slide reaching YAW_DELTA would travel ~0.6 of
+  // the frame (DERIVED: 0.22 / TRANSLATION_YAW_GAIN).
   const CENTRE_DRIFT_MAX = 0.08;
-  // Yaw that a pure sideways move explains on its own: apparent rotation grows
-  // ~0.35 of jaw-ratio per unit of frame-width drift (60-degree lens, arm's
-  // length). Demanding the observed yaw be several times that is what makes a
-  // slide fail even when it drifts less than the cap above.
+  // Yaw a pure slide explains: ~0.35 jaw-ratio per unit of frame-width drift
+  // (60° lens, arm's length); observed yaw must be ROTATION_MARGIN times that.
   const TRANSLATION_YAW_GAIN = 0.35;
   const ROTATION_MARGIN = 3.0;
-  // Eyebrow raise over the rolling relaxed reference, measured as a WINDOWED
-  // MEAN. Per frame the signal is hopeless: at rest it swings ±0.013 while a
-  // real raise averages only 0.028, so the bar lurched between 0 and 50% on a
-  // motionless face. Averaging ~400ms shrinks the resting noise to sd 0.003
-  // while leaving the raise at 0.028 — an 8-sigma separation instead of 2.
-  // 0.032, not 0.020. Once the reference became rolling, a real raise measured
-  // far larger than the fixed-baseline estimate this threshold was set from:
-  // logged at rest max +0.0081 (sd 0.0046) against a sustained raise of
-  // 0.032-0.066. 0.020 sat at only 2.5x the resting maximum and a third of a
-  // real raise, which is why it passed on almost nothing. 0.032 is 4x resting
-  // noise and still only half of the measured raise.
-  // 0.038 = 0.032 + 20%, on request. Note this is close to the top of what the
-  // last trace recorded: the raise ran 0.031 -> 0.042, so only the final frames
-  // clear it and they must still hold for SUSTAIN_MS. If a genuine raise starts
-  // timing out, this is the number to walk back first.
+  // Brow raise as a ~400 ms WINDOWED MEAN over a rolling relaxed reference: per
+  // frame, rest swings ±0.013 vs a 0.028 raise; windowed, rest sd 0.003 (8 sigma).
+  // Measured: rest max +0.0081 (sd 0.0046), sustained raise 0.032-0.066. 0.038 =
+  // 0.032 + 20% on request; the last raise ran 0.031 → 0.042, so if genuine
+  // raises time out, walk this back first.
   const BROW_DELTA = 0.038;
   const BROW_WINDOW_MS = 400;
-  // Eyes CLOSED AND HELD. A blink is a ~100ms transient that falls between
-  // frames; a held closure is a state, so it is sampled many times over and is
-  // detectable at any frame rate. Both the depth and the hold must be met.
+  // Eyes CLOSED AND HELD: a state, sampled many times at any frame rate (eye-hold.ts).
   const CLOSE_HOLD_MS = 500;
   /** How far back the rolling open-eye reference looks. */
   const OPEN_REF_MS = 3000;
@@ -1187,18 +885,13 @@ export async function detectChallenge(
   /** Relaxed-brow reference history, fed only by frames that are NOT a raise. */
   const browRefHist: { t: number; v: number }[] = [];
   const browWindow: { t: number; v: number }[] = [];
-  // Every action must be HELD, not merely touched. Jitter crosses a threshold
-  // for one frame; a deliberate expression stays there. This is what stops the
-  // checks feeling "too sensitive" without making them physically harder — the
-  // bar to clear is unchanged, it just has to be sustained.
+  // Every action must be HELD: jitter crosses a threshold for a frame, a
+  // deliberate expression stays.
   const SUSTAIN_MS = 320;
   let metSince = 0;
   /**
-   * Hysteresis: `met` ARMS the hold, `holding` (when given) KEEPS it. Landmark
-   * noise makes a signal sitting just over the line dip below it for the odd
-   * frame, and without this a single dip restarts the whole 320ms — which is
-   * what made holding a turn feel like balancing rather than posing. Arming
-   * still costs full threshold, so the bar to clear is unchanged.
+   * Hysteresis: `met` ARMS the hold, `holding` KEEPS it, so one noisy dip does
+   * not restart the 320 ms. Arming still costs the full threshold.
    */
   const HOLD_FRACTION = 0.75;
   const sustained = (met: boolean, holding?: boolean): boolean => {
@@ -1234,12 +927,9 @@ export async function detectChallenge(
     type === 'blink' ? 'blink' : type === 'smile' ? 'smile' :
     type === 'mouth-open' ? 'mouth' : type === 'raise-brows' ? 'brow' :
     type === 'close-eyes' ? 'eyes' : 'turn';
-  // Bar side for a head turn. Landmarks are in RAW video coordinates, so a user
-  // turning to their own left moves the nose toward higher x; the feed is
-  // mirrored for display, which puts that motion on the viewer's left. Hence
-  // "their left" == the bar's left half == the on-screen direction they see.
+  // Landmarks are in RAW video coordinates (their left = higher x) and the feed
+  // is mirrored, so "their left" is the bar's left half and what they see.
   const turnSide: 'left' | 'right' = type === 'look-right' ? 'right' : 'left';
-  // Opening prompt, in the same wording the in-progress cues use.
   const prompt =
     type === 'blink' ? 'Blink' : type === 'smile' ? 'Smile' :
     type === 'mouth-open' ? 'Open your mouth' :
@@ -1249,17 +939,14 @@ export async function detectChallenge(
 
   onStatus?.({ label: prompt, guide, dir: guide === 'turn' ? turnSide : undefined, left: 0, right: 0 });
 
-  // Frame time is dominated by the detector's input size. Blink needs the
-  // highest possible frame rate to catch a ~100ms closure, and eye landmarks
-  // survive the smaller input fine; the other actions keep 320 for stability.
+  // Blink needs maximum frame rate for a ~100 ms closure; eye landmarks survive
+  // the smaller input, the rest keep 320 for stability.
   const inputSize = type === 'blink' ? 224 : 320;
 
   while (Date.now() < deadline) {
     const solo = await detectSolo(video, inputSize);
     if (solo.count > 1) {
-      // Abort, never pick a winner: a second face mid-action is a photo or
-      // screen held beside the real head, which is exactly the swap this whole
-      // sequence exists to prevent.
+      // Abort, never pick a winner: a second face is a photo/screen beside the head.
       debugMetrics(`challenge ABORT: ${solo.count} faces in frame`);
       onStatus?.({ label: 'Only one face in frame', guide: 'search', state: 'fail', left: 0, right: 0 });
       return false;
@@ -1280,8 +967,7 @@ export async function detectChallenge(
 
     // ── Calibration: learn this user's neutral face ───────────────────────────
     if (neutral && !widthNeutral) {
-      // Baseline supplied by the caller (measured before ANY action) — no
-      // per-action calibration, so it cannot capture the previous movement.
+      // Caller's baseline, measured before ANY action.
       earOpen = neutral.ear; liftNeutral = neutral.lift; widthNeutral = neutral.width;
       openNeutral = neutral.open; yawNeutral = neutral.yaw; skewNeutral = neutral.skew;
       centreNeutral = neutral.centreX;
@@ -1306,10 +992,8 @@ export async function detectChallenge(
       await sleep(30);
       continue;
     }
-    // 70th percentile, not the mean: if the user happens to blink during the
-    // 800ms calibration those frames drag a mean down, lowering the trigger
-    // threshold and making the real blink undetectable. A high percentile
-    // represents a solidly-open eye.
+    // 70th percentile, not the mean: a blink during calibration would drag a mean
+    // down and make the real blink undetectable.
     if (!earOpen && earOpenSamples.length) {
       const sorted = [...earOpenSamples].sort((a, b) => a - b);
       earOpen = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.7))];
@@ -1332,8 +1016,7 @@ export async function detectChallenge(
       earMin = Math.min(earMin, ear);
       debugFrames(`blink ear=${ear.toFixed(3)} min=${earMin.toFixed(3)} threshold=${closedBelow.toFixed(3)} open=${earOpen.toFixed(3)}`);
       if (ear < closedBelow) {
-        // Only count a closure as a blink once we've confirmed the eyes were open —
-        // this requires a real open→closed transition, defeating a static photo.
+        // Requires a real open→closed transition, defeating a static photo.
         if (sawEyesOpen) {
           earBelowCount++;
           if (earBelowCount >= BLINK_FRAMES) {
@@ -1346,8 +1029,6 @@ export async function detectChallenge(
         sawEyesOpen = true;
         earBelowCount = 0;
       }
-      // Bar shows how far the lids have actually closed toward the trigger, so a
-      // half-blink reads as progress instead of nothing happening.
       const closure = earOpen > 0
         ? Math.max(0, Math.min(99, Math.round(((earOpen - ear) / (earOpen - closedBelow)) * 100)))
         : 0;
@@ -1357,21 +1038,13 @@ export async function detectChallenge(
       });
 
     } else if (type === 'look-left' || type === 'look-right') {
-      // Yaw, not displacement: sliding the body sideways no longer counts, because
-      // the nose keeps its position between the jaw edges. Acceptance stays
-      // direction-agnostic — the anti-replay value is "the head rotated on
-      // demand", and enforcing a sign would hard-block enrollment if the
-      // camera/mirror convention were inverted. The BAR uses the signed value,
-      // so it always mirrors the real movement.
+      // Acceptance is direction-agnostic (a sign rule would hard-block enrollment
+      // under an inverted mirror convention); the BAR uses the signed value.
       const y = yawSignals(pts);
       const signed = y.jawRatio - yawNeutral;
       const skewΔ = y.skew - skewNeutral;
       const delta = Math.abs(signed);
-      // Displacement is the ONLY thing that separates a head turn from a body
-      // shift: both produce identical yaw at the landmarks, because sliding
-      // sideways really does rotate the face relative to the lens. A rotation
-      // pivots at the neck and keeps the face roughly in place; a shift carries
-      // it across the frame. So yaw must arrive WITHOUT the face having moved.
+      // Yaw must arrive WITHOUT the face moving (see frameCentreX).
       const driftΔ = Math.abs(frameCentreX(pts, video) - centreNeutral);
       const stayedPut = driftΔ <= CENTRE_DRIFT_MAX;
       // ...and the yaw must be far more than the drift by itself could produce.
@@ -1379,9 +1052,8 @@ export async function detectChallenge(
       const rotationDominates = delta >= ROTATION_MARGIN * explained;
       const agree = Math.sign(signed) === Math.sign(skewΔ);
       debugFrames(`turn jawΔ=${signed.toFixed(4)}/±${YAW_DELTA} skewΔ=${skewΔ.toFixed(4)}/±${SKEW_DELTA} drift=${driftΔ.toFixed(4)}/${CENTRE_DRIFT_MAX} explains=${explained.toFixed(4)} agree=${agree}`);
-      // Safety terms (direction agreement, no slide, rotation dominates) are
-      // required throughout; only the magnitudes get the hysteresis, so a held
-      // turn survives landmark jitter but a slide never sneaks through the hold.
+      // Safety terms hold throughout; only the magnitudes get hysteresis, so a
+      // slide never sneaks through the hold.
       const safe = agree && stayedPut && rotationDominates;
       if (safe) peakRatio = Math.max(peakRatio, Math.min(delta / YAW_DELTA, Math.abs(skewΔ) / SKEW_DELTA));
       const armTurn = delta >= YAW_DELTA && Math.abs(skewΔ) >= SKEW_DELTA && safe;
@@ -1393,17 +1065,12 @@ export async function detectChallenge(
         return true;
       }
       if (!stayedPut) {
-        // Name the mistake instead of silently refusing to fill the bar.
         onStatus?.({ label: 'Keep your head in place — turn, don\'t move', guide: 'turn', left: 0, right: 0 });
         await sleep(60);
         continue;
       }
-      // Bar tracks the WEAKER signal, so it only fills on a genuine rotation —
-      // and it stays empty while the SAFETY terms are unmet, because those are
-      // part of the test too. Dividing the magnitudes alone let a body slide
-      // fill the bar to 99% while rotationDominates silently held the action
-      // shut: the bar promised a pass that could not arrive. (Same defect as the
-      // close-eyes bar reading a reference the test did not use.)
+      // Bar = the WEAKER signal, and empty while the safety terms fail: on
+      // magnitudes alone a slide filled it to 99% that could never pass.
       const pct = (agree && rotationDominates)
         ? Math.min(99, Math.round(Math.min(
           delta / YAW_DELTA, Math.abs(skewΔ) / SKEW_DELTA,
@@ -1422,16 +1089,13 @@ export async function detectChallenge(
       const liftΔ = m.lift - liftNeutral;
       const widthΔ = m.width - widthNeutral;
       debugFrames(`smile liftΔ=${liftΔ.toFixed(4)}/${SMILE_LIFT_DELTA} widthΔ=${widthΔ.toFixed(4)}/${SMILE_WIDTH_DELTA}`);
-      // BOTH must move: corners up AND mouth wider. Either alone is something
-      // else — a jaw drop widens nothing, and raised corners with no widening is
-      // usually the head tilting.
+      // BOTH must move: a jaw drop widens nothing; lift without widening is a head tilt.
       peakRatio = Math.max(peakRatio, Math.min(liftΔ / SMILE_LIFT_DELTA, widthΔ / SMILE_WIDTH_DELTA));
       if (sustained(liftΔ >= SMILE_LIFT_DELTA && widthΔ >= SMILE_WIDTH_DELTA)) {
         onStatus?.({ label: 'Smile detected', guide: 'smile', left: 100, right: 100, state: 'ok' });
         onPass?.(peakRatio);
         return true;
       }
-      // Progress = the weaker of the two, so the bar only fills on a real smile.
       const pct = Math.max(0, Math.min(99, Math.round(Math.min(
         (liftΔ / SMILE_LIFT_DELTA), (widthΔ / SMILE_WIDTH_DELTA),
       ) * 100)));
@@ -1450,12 +1114,9 @@ export async function detectChallenge(
       onStatus?.({ label: 'Open your mouth', guide: 'mouth', left: pct, right: pct });
 
     } else if (type === 'raise-brows') {
-      // Rolling RELAXED reference, not the enrollment baseline. Measured: the
-      // resting brow sat 0.030 above the calibrated neutral for a whole action
-      // (75% of the old 0.040 bar) while the actual raise added only 0.015 on
-      // top — brow-to-lid distance shifts with head pitch and distance, so a
-      // fixed baseline goes stale exactly like the eye reference did. Fed only
-      // by frames that are NOT a raise, so holding the raise cannot erase it.
+      // Rolling RELAXED reference, not the baseline: brow-to-lid shifts with
+      // pitch and distance (rest sat 0.030 above neutral while a raise added
+      // 0.015). Fed only by non-raise frames, so holding cannot erase it.
       const browNow = browLift(pts);
       const sortedBrow = browRefHist.map(e => e.v).sort((a, b) => a - b);
       const browRef = sortedBrow.length >= 6
@@ -1486,50 +1147,26 @@ export async function detectChallenge(
       const ear = (rightEAR + leftEAR) / 2;
       const now = Date.now();
       earWindow.push({ t: now, ear });
-      // Keep MORE than the hold. Pruning at exactly CLOSE_HOLD_MS meant the
-      // window's span was always just under it by construction, so the
-      // "held long enough" test could never fire — the check was unpassable
-      // however long the eyes stayed shut (observed: span stuck at ~330ms).
+      // Keep MORE than the hold: pruning at CLOSE_HOLD_MS kept the span just under
+      // it by construction (observed stuck at ~330 ms), so it never passed.
       while (earWindow.length && now - earWindow[0].t > OPEN_REF_MS) earWindow.shift();
 
-      // Threshold from the MEASURED jitter, not a guessed factor. Measured on
-      // real hardware: closed 0.296 vs open 0.314 is only 5.9% per frame — buried
-      // in noise — but averaging the hold window shrinks that noise by sqrt(n)
-      // and the same gap becomes ~4.8 sigma. So the test is on the WINDOW MEAN.
-      // Reference the RECENT open eye, not the enrollment baseline. Measured:
-      // EAR drifts ~0.05 across a session with head pose and distance, while a
-      // real closure moves it only ~0.017 — so a fixed baseline goes stale and
-      // ordinary drift crosses the line on its own. That is the "passes
-      // instantly with your eyes open" case, caught in a real trace at
-      // mean=0.311 vs a 0.314 threshold. The 80th percentile of the last few
-      // seconds tracks drift while ignoring the closure itself.
-      // MEDIAN, not the 80th percentile. The test compares a window MEAN against
-      // this reference, and comparing a mean to a high percentile builds in a
-      // systematic gap even when nothing happens — the reference sits above the
-      // middle of the same noise the mean sits in the middle of. Combined with
-      // slow drift that gap reached 0.015 with the eyes fully OPEN, which is the
-      // entire margin, so the check passed on an open-eyed face (caught in a real
-      // trace: mean 0.321 against a 0.321 threshold, openRef 0.336). The
-      // percentile was defensive against closure frames polluting the reference,
-      // but openRefHist is already filtered to exclude them below — so it bought
-      // nothing and cost a false pass. Median against mean is unbiased.
+      // WINDOW MEAN against the RECENT open eye: EAR drifts ~0.05 per session vs
+      // a ~0.017 closure, so a fixed baseline false-passed open eyes (mean 0.311
+      // vs 0.314). MEDIAN, not 80th percentile: mean-vs-high-percentile builds in
+      // a gap that false-passed open eyes (mean 0.321 vs 0.321, openRef 0.336).
       const sortedOpen = openRefHist.map(e => e.ear).sort((a, b) => a - b);
       const openRef = sortedOpen.length >= 6
         ? sortedOpen[Math.floor(sortedOpen.length * 0.5)]
         : (earOpen || 0.30);
-      // Floor raised 0.015 -> 0.018: a real closure measured 0.018-0.027 of EAR
-      // drop, while session drift alone covered 0.015. 3-sigma of per-frame noise
-      // (~0.010) does not bound drift, so the floor is what actually governs.
+      // Floor 0.018: a real closure drops 0.018-0.027, drift alone 0.015; 3-sigma
+      // of frame noise does not bound drift, so the floor governs.
       const margin = Math.max(3.0 * (earSdNeutral || 0.008), 0.018);
       const closedBelow = openRef - margin;
       if (ear >= closedBelow + margin * 0.5) sawEyesOpen = true;   // clearly open first
 
-      // Sustained-for and measured-enough are separate requirements, resolved
-      // separately — see eye-hold.ts. Collapsing them into one time-boxed window
-      // made the pass require ~8 fps, which a phone does not reach: the bar ran
-      // to 100% and the check could never fire, however long the eyes stayed
-      // shut. `fps` is logged so a slow device is visible in the trace instead
-      // of having to be inferred from it.
+      // Sustained-for and measured-enough resolved separately (eye-hold.ts);
+      // `fps` is logged so a slow device is visible in the trace.
       const hold = closureHold(earWindow, now, CLOSE_HOLD_MS);
       const { mean: windowMean, held } = hold;
       const span = hold.bufferSpan;
@@ -1540,45 +1177,17 @@ export async function detectChallenge(
         onPass?.(Math.max(peakRatio, margin > 0 ? (openRef - windowMean) / margin : 1));
         return true;
       }
-      // You cannot watch a progress bar with your eyes shut, so the bar is only
-      // for the approach; the confirmation is what matters and it is announced
-      // (with a tone) the moment it lands.
-      // Measured against openRef — the SAME reference the pass test uses — not
-      // the calibration baseline. earOpen is a single snapshot from setup, and
-      // EAR drifts downward across a session with pose and distance (measured
-      // 0.333 at calibration against 0.312 a few seconds later, eyes wide open).
-      // Dividing that drift by the margin put the bar at 99% on open eyes while
-      // the test, correctly using the rolling reference, refused to fire — a bar
-      // that says "nearly there" while nothing is happening. Bar and test must
-      // read the same number or one of them is lying.
+      // Bar (for the approach; the pass is announced by tone) reads openRef, the
+      // SAME reference as the test: against the setup snapshot, drift (0.333 →
+      // 0.312, eyes open) showed 99% while the test could not fire.
       const depth = openRef > 0 ? (openRef - windowMean) / margin : 0;
-      // The bar is scaled by EVERY term the pass depends on — depth, time, and
-      // the number of frames averaged. Leaving the sample term out is what let
-      // it read 100% while the check could not fire; a bar that completes on a
-      // subset of the conditions is a bar that lies, and this file has now been
-      // bitten by that three times.
+      // Scaled by EVERY term the pass depends on — depth, time and sample count.
       const coverage = Math.min(1, span / CLOSE_HOLD_MS)
         * Math.min(1, hold.samples.length / MIN_HOLD_SAMPLES);
       const pct = Math.max(0, Math.min(99, Math.round(depth * coverage * 100)));
-      // Feed the reference ONLY with frames that are not part of a closure —
-      // otherwise a long hold drags the reference down to meet the closure and
-      // the test can never fire (observed: openRef decaying 0.329 -> 0.304 while
-      // the eyes stayed shut).
-      // Feed only frames that are CLEARLY open, judged against the reference
-      // itself — not merely frames that have not passed yet.
-      //
-      // `windowMean > closedBelow` meant "not currently passing", which is true
-      // for the entire descent into a closure, so every frame on the way down
-      // fed the reference and dragged it after the eyes. Logged: the reference
-      // fell 0.318 -> 0.292 during one closure, the threshold followed to 0.274,
-      // and a mean of 0.286 — a perfectly good closure that would have passed
-      // against the pre-closure reference — never caught it. The check became
-      // unpassable by chasing its own target, which is the same failure the
-      // earlier fix was meant to stop; it just came back through a looser test.
-      //
-      // Requiring the frame to sit within 40% of a margin of the reference keeps
-      // slow drift tracked while a closure, which is a full margin away, stops
-      // contributing the moment it begins.
+      // Feed the reference only CLEARLY open frames (within 0.4 margin of it).
+      // "Not passing yet" includes the whole descent, which dragged the reference
+      // after the eyes (0.318 → 0.292) until a good closure could never pass.
       if (ear >= openRef - margin * 0.4) {
         openRefHist.push({ t: now, ear });
         while (openRefHist.length && now - openRefHist[0].t > OPEN_REF_MS) openRefHist.shift();
@@ -1589,13 +1198,11 @@ export async function detectChallenge(
       });
     }
 
-    // Fast cadence: a blink's closed phase is ~100ms, so polling must be as
-    // tight as detection allows or the closure falls between two frames.
+    // Blink polls as tight as detection allows, or a ~100 ms closure falls between frames.
     await sleep(type === 'blink' ? 20 : 60);
   }
 
-  // Always log the near-miss on timeout: without the deepest value reached there
-  // is no way to tell "the user did nothing" from "the threshold is too tight".
+  // Log the near-miss: tells "did nothing" from "threshold too tight".
   if (type === 'blink') {
     debugMetrics(`blink TIMEOUT deepest=${earMin === Infinity ? 'n/a' : earMin.toFixed(3)} needed<${((earOpen || 0.30) * BLINK_DROP).toFixed(3)} open=${earOpen.toFixed(3)}`);
   }
@@ -1605,23 +1212,14 @@ export async function detectChallenge(
 
 // ──── Quantization ────
 
-/**
- * Quantize a 128-D descriptor into stable bins.
- * Each value is rounded to the nearest QUANT_BIN.
- * This ensures the same face produces the same quantized vector
- * across sessions (within tolerance).
- */
+/** Round each component to QUANT_BIN — for key derivation only, never before a comparison. */
 export function quantizeDescriptor(descriptor: number[]): number[] {
   return descriptor.map((v) => Math.round(v / QUANT_BIN) * QUANT_BIN);
 }
 
 // ──── Face-Derived Key ────
 
-/**
- * Derive a stable AES encryption key from a quantized face descriptor.
- * Salt is per-account: "neuronchain-face-v2:<accountPub>" - prevents cross-account
- * rainbow tables even if two accounts share similar descriptors.
- */
+/** AES key from a quantized descriptor; the per-account salt stops cross-account precomputation. */
 export async function deriveFaceKey(quantized: number[], accountPub: string): Promise<CryptoKey> {
   const descriptorStr = quantized.map((v) => v.toFixed(4)).join(',');
   const encoded = new TextEncoder().encode(descriptorStr);
@@ -1640,10 +1238,7 @@ export async function deriveFaceKey(quantized: number[], accountPub: string): Pr
   );
 }
 
-/**
- * Derive 32 raw bytes from a quantized face descriptor using PBKDF2-SHA-256.
- * Uses the same per-account salt as deriveFaceKey.
- */
+/** 32 raw bytes from a quantized descriptor; same KDF and salt as deriveFaceKey. */
 export async function deriveFaceRawBits(quantized: number[], accountPub: string): Promise<Uint8Array> {
   const descriptorStr = quantized.map((v) => v.toFixed(4)).join(',');
   const encoded = new TextEncoder().encode(descriptorStr);
@@ -1661,9 +1256,7 @@ export async function deriveFaceRawBits(quantized: number[], accountPub: string)
   return new Uint8Array(bits);
 }
 
-/**
- * Encrypt data with a face-derived AES-GCM key.
- */
+/** Encrypt with a face-derived AES-GCM key; base64(IV || ciphertext). */
 export async function encryptWithFaceKey(data: string, faceKey: CryptoKey): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encoded = new TextEncoder().encode(data);
@@ -1672,17 +1265,13 @@ export async function encryptWithFaceKey(data: string, faceKey: CryptoKey): Prom
     faceKey,
     encoded,
   );
-  // Combine IV + ciphertext, encode as base64
   const combined = new Uint8Array(iv.length + new Uint8Array(ciphertext).length);
   combined.set(iv);
   combined.set(new Uint8Array(ciphertext), iv.length);
   return uint8ToBase64(combined);
 }
 
-/**
- * Decrypt data with a face-derived AES-GCM key.
- * Returns null if decryption fails (wrong face / corrupted data).
- */
+/** Decrypt with a face-derived AES-GCM key; null on wrong key / corrupted data. */
 export async function decryptWithFaceKey(encrypted: string, faceKey: CryptoKey): Promise<string | null> {
   try {
     const raw = atob(encrypted);
@@ -1704,13 +1293,8 @@ export async function decryptWithFaceKey(encrypted: string, faceKey: CryptoKey):
 // ──── Comparison ────
 
 /**
- * "Same person?" — Euclidean distance between two RAW (unquantized) descriptors.
- *
- * Pass canonical descriptors straight from `enrollFace`/the blob. Passing
- * `quantizeDescriptor(...)` output silently halves the effective threshold (see
- * QUANT_BIN) and is the bug that made cross-lighting recovery impossible; there
- * is no reason to quantize before a comparison, because the bins buy stability
- * that a distance metric already has.
+ * "Same person?" on RAW descriptors. Passing quantized ones roughly halves the
+ * effective threshold (see QUANT_BIN) — the cross-lighting recovery bug.
  */
 export function compareFaces(a: number[], b: number[]): { distance: number; match: boolean } {
   let sum = 0;
@@ -1720,17 +1304,9 @@ export function compareFaces(a: number[], b: number[]): { distance: number; matc
 }
 
 /**
- * How much the enrollment samples of one sitting disagree with each other.
- *
- * This is the capture-quality signal that actually predicts whether an account
- * will be recoverable, and — unlike frame luminance — it needs no per-camera
- * constant. Webcam auto-gain brightens a dark room until the *mean luma looks
- * fine* while the sensor noise it amplifies is exactly what corrupts the
- * descriptor, so a luma floor screens the wrong quantity. Descriptor spread
- * measures the damage directly, whatever caused it (darkness, motion blur,
- * backlight, a hand across the lens).
- *
- * `max` is the largest pairwise distance; `mean` is the average over all pairs.
+ * How much one sitting's enrollment samples disagree (pairwise `max`, `mean`).
+ * Measures capture STABILITY, not fidelity (see ENROLL_SPREAD_LIMIT). No luma
+ * floor is used: webcam auto-gain makes a dark room read bright.
  */
 export function descriptorSpread(descriptors: number[][]): { mean: number; max: number } {
   let sum = 0, max = 0, pairs = 0;
@@ -1745,45 +1321,15 @@ export function descriptorSpread(descriptors: number[][]): { mean: number; max: 
 }
 
 /**
- * Enrollment is rejected when its own samples are this far apart.
- *
- * Set to MATCH_THRESHOLD deliberately, and it is a floor on egregiousness rather
- * than a tuned value: at this spread, three captures of ONE face taken within a
- * couple of seconds are as far apart as two DIFFERENT people are permitted to
- * be. Whatever such a canonical descriptor encodes, it is not a face the owner
- * can reproduce later — no downstream threshold can rescue it, so banking it
- * would mint an account that is unrecoverable by construction.
- *
- * Deliberately NOT tightened, and the first real traces are why. Measured
- * 2026-08-15 on the same face and camera:
- *
- *     dim room + phone flashlight   spread mean=0.118 max=0.150   luma=147
- *     decent natural light          spread mean=0.142 max=0.154   luma=172
- *
- * Two things fall out, both against the intuition this constant was built on.
- * The BAD lighting scored the LOWER spread — a flashlight held on the face is
- * unvarying, so its three samples agree closely while diffuse daylight shifts
- * shading between them. Spread therefore measures capture *stability*, not
- * capture *fidelity*, and a consistently poor capture scores well on it. And
- * both readings sit around 0.15, a third of the way to the warn band — so any
- * tightening that could catch a bad enrollment would reject the good one first.
- *
- * Note also that luma read 147 in a room lit only by a phone: exactly the
- * auto-gain effect that rules out a luminance floor, now measured rather than
- * argued. Neither quantity separates the conditions.
- *
- * What actually decides recoverability is the CROSS-SESSION distance
- * (`matchOrLog` in face-store), which nothing recorded until now. Tighten this
- * only if those traces show a bad enrollment landing near 0.45 — and rejecting a
- * legitimate user is worse than accepting a marginal capture, so this stays a
- * backstop against captures that cannot work at all.
+ * Reject an enrollment whose own samples are as far apart as two different
+ * people may be — a backstop against captures that cannot work, not a lighting
+ * gate. Measured 2026-08-15, same face: dim + flashlight max 0.150 (luma 147),
+ * daylight max 0.154 (luma 172) — so tightening would reject the good capture
+ * first. Recoverability is decided by the cross-session distance (`matchOrLog`).
+ * ARCHITECTURE.md §10.6.
  */
 export const ENROLL_SPREAD_LIMIT = MATCH_THRESHOLD;
-/**
- * Logged, not enforced. Both measured enrollments came in at ~0.15 against this
- * 0.225, so nothing has yet been observed in the band — that gap is the evidence
- * the limit above is not the binding constraint.
- */
+/** Logged, not enforced; nothing measured so far (~0.15) has reached it. */
 export const ENROLL_SPREAD_WARN = MATCH_THRESHOLD / 2;
 
 // ──── Hashing ────
@@ -1801,7 +1347,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** Encode Uint8Array to base64 without spread operator (safe for large arrays). */
+/** Base64 without the spread operator (safe for large arrays). */
 function uint8ToBase64(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);

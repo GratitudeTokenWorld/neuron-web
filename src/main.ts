@@ -40,13 +40,9 @@ function shareToHex(share: Uint8Array): string {
 const shareRefreshChecked = new Set<string>();
 
 /**
- * Repair share redundancy for one account, at most once per session.
- *
- * `n` is fixed at creation, so an account created while a relay was down stays
- * at that width forever and a returning relay never receives a share — the
- * account is one custodian loss from unrecoverable. This heals it at the
- * moments the client provably holds the secret. Fire-and-forget: it must never
- * delay or fail a user action, and the next session simply retries.
+ * Repair share redundancy for one account, at most once per session: `n` is
+ * fixed at creation, so an account made while a relay was down stays one
+ * custodian loss from unrecoverable. Fire-and-forget; never delays a user action.
  */
 function repairShareRedundancy(accountId: string, secret: Uint8Array, enginePriv: string, descriptor?: number[]): void {
   if (shareRefreshChecked.has(accountId)) return;
@@ -60,10 +56,8 @@ function repairShareRedundancy(accountId: string, secret: Uint8Array, enginePriv
 }
 
 /**
- * Session sweep: heal every local account that still has its secret cached.
- * This is what actually repairs an account that is never recovered — the
- * creation/recovery hooks only fire on those events, and a degraded set would
- * otherwise sit at 2-of-2 indefinitely.
+ * Session sweep: heal every local account with its secret cached — the only
+ * repair for an account that is never recovered (the other hooks fire on events).
  */
 async function sweepShareRedundancy(): Promise<void> {
   for (const acc of localAccounts) {
@@ -101,8 +95,8 @@ function engineSigner(acc: { keys: KeyPair }) {
   return engineKeysFromAppPrivate(acc.keys.priv);
 }
 
-// ── Block field normalization (engine blocks use accountId/amount/sourceHash;
-//    the old AccountBlock renderers expect accountPub/receiveAmount/sendFrom) ──
+// ── Block field normalization: engine accountId/amount/sourceHash vs the legacy
+//    AccountBlock accountPub/receiveAmount/sendFrom the renderers still read ──
 type AnyBlock = Record<string, unknown>;
 /** The account that authored a block (engine accountId, falling back to legacy accountPub). */
 function blockAccount(b: AnyBlock): string {
@@ -126,10 +120,8 @@ function blockSender(b: AnyBlock): string {
 }
 
 /**
- * HTML-safe display for a receive's sender: the live username if we hold the
- * account record, else the point-in-time `senderName` snapshot carried on the
- * block (so it shows "from alice" even without holding the sender's chain), else
- * the pub. Fixes the "from –" gap from the interest-scoped (own+followed) model.
+ * HTML-safe sender for a receive: the live username if we hold the record, else
+ * the block's `senderName` snapshot (we rarely hold the sender's chain), else the pub.
  */
 function senderDisplay(b: AnyBlock): string {
   const pub = blockSender(b);
@@ -176,12 +168,9 @@ function clearPinCache(accountPub?: string): void {
 // ──── PIN Dialog ────
 
 /**
- * Show a modal PIN input dialog and resolve with the entered 4-digit PIN, or null if cancelled.
- *
- * When `validate` is provided the modal stays open on failure: it calls validate(pin),
- * and if the result is not 'ok' or 'cancel' it treats the result as an error message,
- * shakes the card, turns the dots red, and lets the user try again without reopening.
- * Return 'ok' to accept, 'cancel' to dismiss (resolve null), or any string for an error.
+ * Modal 4-digit PIN entry; resolves the PIN, or null if cancelled. With
+ * `validate`, the modal stays open: it returns 'ok' to accept, 'cancel' to
+ * dismiss, or an error message to show while the user retries.
  */
 function promptPin(
   title = 'Enter your PIN',
@@ -203,7 +192,6 @@ function promptPin(
     const card = document.createElement('div');
     card.style.cssText = 'background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:36px 32px 28px;width:320px;text-align:center;box-shadow:0 24px 48px rgba(0,0,0,0.5);';
 
-    // Lock icon
     const icon = document.createElement('div');
     icon.style.cssText = 'font-size:32px;margin-bottom:12px;line-height:1;';
     icon.textContent = '🔐';
@@ -216,7 +204,6 @@ function promptPin(
     subtitleEl.style.cssText = 'margin:0 0 20px;color:var(--text-muted);font-size:13px;min-height:18px;line-height:1.4;';
     subtitleEl.innerHTML = subtitle;
 
-    // PIN dot indicators
     const dotsRow = document.createElement('div');
     dotsRow.style.cssText = 'display:flex;justify-content:center;gap:14px;margin-bottom:16px;';
     const dots: HTMLElement[] = [];
@@ -336,7 +323,6 @@ function promptPin(
       if (e.key === 'Escape') finish(null);
     });
     input.addEventListener('input', () => {
-      // Strip non-digits
       input.value = input.value.replace(/\D/g, '').slice(0, 4);
       updateDots();
       if (input.value.length === 4) setTimeout(tryConfirm, 80);
@@ -345,13 +331,9 @@ function promptPin(
 }
 
 /**
- * Require PIN confirmation for a sensitive action.
- *
- * Checks lockout state, returns true if the user is authorised to proceed.
- * Returns false if the user cancels, is locked out, or fails the PIN check.
- * Legacy accounts (no PIN configured) return true immediately.
- *
- * The derived PIN key is cached in pinSessionCache for 5 minutes.
+ * PIN confirmation for a sensitive action, honouring the lockout. False on
+ * cancel, lockout or a wrong PIN; true at once for legacy no-PIN accounts. The
+ * derived key is cached in pinSessionCache for 5 minutes.
  */
 async function requirePin(account: AccountWithKeys): Promise<boolean> {
   const acc = account as AccountWithKeys & { pinSalt?: string; pinVerifier?: string };
@@ -359,8 +341,7 @@ async function requirePin(account: AccountWithKeys): Promise<boolean> {
   let pinSalt = acc.pinSalt;
   let pinVerifier = acc.pinVerifier;
 
-  // If missing from the in-memory account (wallet created before PIN propagation was
-  // fixed, or loaded without these fields), try to fetch them from the key blob in IDB.
+  // Older wallets may lack these fields: fetch them from the key blob in IDB.
   if (!pinSalt || !pinVerifier) {
     const blobData = await node.net.loadKeyBlob(pub)
       || await node.net.findKeyBlobByUsername(acc.username);
@@ -375,13 +356,11 @@ async function requirePin(account: AccountWithKeys): Promise<boolean> {
     }
   }
 
-  // No PIN configured on this account - allow without PIN
   if (!pinSalt || !pinVerifier) return true;
 
   // Check session cache - PIN already verified recently
   if (getCachedPinKey(pub)) return true;
 
-  // Check lockout
   const lockout = await checkPinLockout(pub);
   if (lockout.locked) {
     const remaining = Math.ceil(lockout.remainingMs / 1000);
@@ -408,7 +387,6 @@ async function requirePin(account: AccountWithKeys): Promise<boolean> {
       return 'ok';
     }
 
-    // Wrong PIN
     const state = await recordPinFailure(pub);
     const backoffMs = getBackoffMs(state.failedAttempts);
 
@@ -467,11 +445,8 @@ const fmtTime = (ts: number) => new Date(ts).toLocaleTimeString();
 const trunc = (s: string, n = 16) => s.length <= n ? s : s.slice(0, Math.ceil(n / 2)) + '…' + s.slice(-Math.floor(n / 2));
 
 // ──── Compact backup key encoding (Base58) ────
-// Keys are stored as base64(JWK JSON). Each P-256 JWK private key contains
-// three 32-byte fields: d (private scalar), x and y (public point).
-// We pack all 6 × 32 = 192 bytes and Base58-encode them → ~263 chars.
-// Public keys (pub, epub) are re-derived via Web Crypto on import.
-// PQ keys are recoverable from the face+PIN blob independently.
+// Both P-256 private JWKs' d, x, y (6 × 32 = 192 bytes) → Base58, ~263 chars.
+// pub/epub are re-derived on import; PQ keys come from the face+PIN blob.
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 
 function base58Encode(bytes: Uint8Array): string {
@@ -561,7 +536,6 @@ function addLog(msg: string, level: 'info' | 'success' | 'warn' | 'error' = 'inf
   const entry = makeLogEntry(msg, level);
   const html = entry.outerHTML;
 
-  // Keep buffer bounded
   logBuffer.push({ html, level });
   if (logBuffer.length > 500) logBuffer.shift();
 
@@ -615,7 +589,6 @@ document.addEventListener('DOMContentLoaded', () => {
     scroller.innerHTML = logBuffer.map(e => e.html).join('');
     panel.classList.add('open');
     scroller.scrollTop = scroller.scrollHeight;
-    // Reset badge
     unreadLogCount = 0;
     badge.style.display = 'none';
   };
@@ -673,10 +646,8 @@ function showAccountDetail(pub: string) {
   const detail = $('#explorerDetail');
   const acc = node.ledger.getAccountByPub ? node.ledger.getAccountByPub(pub) : undefined;
   const username = acc?.username ?? trunc(pub);
-  // "0 UNIT" and "we hold none of this account's chain" are different facts,
-  // and under the scale invariant the second is the NORMAL case for a stranger
-  // looked up in the directory. Rendering the first when we mean the second is
-  // the recurring defect on this screen's siblings, so it is asked explicitly.
+  // "0 UNIT" and "we hold none of this chain" differ, and the second is normal
+  // for a stranger (SCREENING.md §5).
   const balanceKnown = node.ledger.knowsAccountBalance(pub);
   const balance = node.ledger.getAccountBalance(pub);
   const chain = node.ledger.getAccountChain(pub);
@@ -913,24 +884,12 @@ function setCameraStatus(html: string) {
   $('#cameraStatus').innerHTML = html;
 }
 
-// The wireframe guide needs no per-stream fitting: the feed is cropped to a
-// square, so its viewBox is a constant in the markup (see core/capture-guide.ts).
-// Nothing to recompute on rotate, and no fitting step to get wrong.
+// The wireframe guide's viewBox is a constant in the markup: the feed is cropped
+// to a square (core/capture-guide.ts), so nothing is refitted on rotate.
 
-/**
- * Render one capture cue: header line + centre-out progress bar + the wireframe
- * animation over the feed. Single source of truth, so the three surfaces can
- * never disagree (and the same sentence is never printed twice).
- *
- * Just the instruction — no spinner, no step counter: while performing an action
- * the user needs one imperative, and the bar + guide already show where they
- * are. Labels stay sentence-case in source (translatable); CSS uppercases them.
- */
 // ──── Capture audio ────────────────────────────────────────────────────────
-// The progress bar is useless for the eyes-closed prompt and hard to watch while
-// performing any of the others, so progress is also audible: a quiet tone that
-// rises with the bar, then a short confirmation chime when the action lands.
-// All best-effort — everything still works silently if audio is unavailable.
+// A bar cannot be watched with eyes closed, so progress is also a rising tone,
+// then a confirmation chime. Best-effort: silent if audio is unavailable.
 
 let toneCtx: AudioContext | null = null;
 let toneOsc: OscillatorNode | null = null;
@@ -949,12 +908,7 @@ function audioCtx(): AudioContext | null {
   } catch { return null; }
 }
 
-/**
- * Peak gains for the two capture sounds, raised 50% from the original
- * 0.025 / 0.07. Named rather than inline so the ratio between them survives
- * future changes: the progress sweep has to sit under the confirmation chime,
- * or the chime stops reading as an event and just sounds like more sweep.
- */
+/** Peak gains (1.5× the original 0.025 / 0.07); the sweep must stay under the chime or the chime stops reading as an event. */
 const TONE_GAIN = 0.0375;
 const BEEP_GAIN = 0.105;
 
@@ -1005,6 +959,11 @@ function beepOk(): void {
   } catch { /* ignore */ }
 }
 
+/**
+ * Render one capture cue — header line, centre-out bar and wireframe guide —
+ * from a single source, so the surfaces never disagree. Labels stay
+ * sentence-case in source (translatable); CSS uppercases them.
+ */
 function renderCaptureCue(cue: import('./core/face-verify').CaptureCue): void {
   // Audio mirrors the bar: sweep up while approaching, chime on success, silence
   // on failure. Only the action guides get a tone — 'hold'/'search' are waits.
@@ -1035,15 +994,10 @@ function renderCaptureCue(cue: import('./core/face-verify').CaptureCue): void {
   const guide = document.getElementById('captureGuide');
   if (guide) {
     guide.setAttribute('data-guide', cue.guide);
-    // Point the chevrons the way the user is being ASKED to turn. This used to
-    // be inferred from which half of the bar was filling — a leftover from the
-    // two-sided liveness bar — so the arrows contradicted the words ("TURN
-    // RIGHT" with chevrons pointing left) whenever the fill said otherwise.
+    // Chevrons point the way the user is ASKED to turn, never inferred from the fill.
     if (cue.dir) guide.setAttribute('data-dir', cue.dir);
-    // Depth: size the inner oval from the SAME progress the bar uses. An
-    // approach grows it from 0.5 to 1.0, where it lands exactly on the dashed
-    // target oval; a retreat runs it back down. Driving it from progress rather
-    // than a looping animation means the ring only moves when the user does.
+    // Depth: the inner oval follows the bar's progress (0.5 → 1.0 lands on the
+    // target oval on approach), so it moves only when the user does.
     if (cue.guide === 'depth' && cue.depth) {
       // Which way to travel: the arrows point + drift outward on a "move back"
       // leg and inward on a "move closer" one (see .cg-depth-arrow).
@@ -1056,14 +1010,9 @@ function renderCaptureCue(cue: import('./core/face-verify').CaptureCue): void {
 }
 
 /**
- * Step tracker: `done` boxes go green with a checkmark, `active` is the one in
- * progress. Steps are 0 = setup, 1-5 = the five challenge actions, 6 = capture,
- * so `done` runs 0-7 and `active` is -1 once nothing is outstanding.
- *
- * Clearing `--fill` on every box each time matters: a box that is fully `done`
- * paints solid green from its own rule, and a box that becomes active again
- * (a retried phase) must start empty rather than inherit the previous run's
- * thirds.
+ * Step tracker: `done` boxes go green, `active` is in progress (-1 = none). In
+ * enrollment 0 = setup, 1-5 = the actions, 6 = capture. `--fill` is cleared on
+ * every box so a retried phase starts empty.
  */
 function setCaptureSteps(done: number, active = -1): void {
   document.querySelectorAll<HTMLElement>('#captureSteps > i').forEach((el, i) => {
@@ -1074,23 +1023,15 @@ function setCaptureSteps(done: number, active = -1): void {
 }
 
 /**
- * Render the tracker for a run of `n` phases.
- *
- * The count is NOT fixed: enrollment is 7 (setup + 5 actions + capture), but a
- * fresh-device v3 recovery performs one relay-drawn sequence per relay, so it
- * is 2 + the total demanded actions (8 for two relays × 3). The markup used to
- * hardcode seven boxes, which silently clamped the recovery tracker to 0-6 and
- * made the longer flow look identical to enrollment.
+ * Render the tracker for `n` phases: 7 for enrollment (setup + 5 actions +
+ * capture), 2 + the demanded actions for a fresh-device recovery (8 for two relays × 3).
  */
 function setCaptureStepCount(n: number): void {
   const host = document.getElementById('captureSteps');
   if (!host) return;
   const count = Math.max(1, n);
   host.innerHTML = Array.from({ length: count }, (_, i) => `<i>${i}</i>`).join('');
-  // Box height and font size are derived from `100cqw / --steps` — the width one
-  // section actually gets. CSS cannot count its own children, so the count has
-  // to come from here, or a 14-step recovery renders at 7-step proportions and
-  // the numerals overflow their boxes.
+  // CSS sizes boxes from `100cqw / --steps` and cannot count its own children.
   host.style.setProperty('--steps', String(count));
 }
 
@@ -1142,25 +1083,14 @@ function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
   return '<span style="color:var(--danger)">No face detected. Try again with better lighting.</span>';
 }
 
-/**
- * How long the completed capture bar stays on screen before the modal closes.
- * Long enough to read as "done" (and to hear the confirmation chime), short
- * enough not to feel like a stall.
- */
+/** How long the completed bar stays up: long enough to read "done" and hear the chime, short of a stall. */
 const CAPTURE_DONE_DWELL_MS = 450;
 
 /**
- * The anti-spoofing half of every face flow: all three challenge actions in a
- * per-run random order, then the capture samples, under ONE presence guard so
- * the face that passes the checks is provably the face that gets captured.
- *
- * Shared by account creation, recovery and change-face deliberately — a
- * recovery or a face-rebind that is easier to spoof than enrollment just moves
- * the attack rather than stopping it. Callers run liveness first (they own the
- * step wording) and handle their own modal/button cleanup.
- *
- * `turnHint` fixes the head-turn direction (creation passes the relay-issued
- * type, which is also the attestation nonce); otherwise it is drawn locally.
+ * The anti-spoofing half of every face flow: setup, every expression plus a head
+ * turn in random order, then capture, under ONE presence guard so the face that
+ * passes is the face captured. Shared by creation and change-face so neither is
+ * easier to spoof. `turnHint`: the relay-issued turn (also the attestation nonce).
  */
 async function challengeAndCapture(
   video: HTMLVideoElement,
@@ -1178,10 +1108,8 @@ async function challengeAndCapture(
   // setup + one box per action + capture
   setCaptureStepCount(sequence.length + 2);
 
-  // SETUP first: frame the head, prove it is 3D by moving it, check nothing else
-  // is in shot, and only then measure the relaxed face — once, at a known-good
-  // distance. (Calibrating inside each action captured the tail of the previous
-  // one — still smiling, mouth still open — and broke the check that followed.)
+  // SETUP first (see calibrateNeutral): framing, depth sweep, one face, then the
+  // neutral baseline once, at a known-good distance.
   setCaptureSteps(0, 0);
   const setup = await calibrateNeutral(video, cue => renderCaptureCue(cue), presence);
   if (!setup.ok) {
@@ -1222,29 +1150,18 @@ async function challengeAndCapture(
     addLog(`FaceID: ${presence.lost ? 'out of frame or too dark during capture' : 'capture failed'}`, 'error');
     return { failure: presence.lost ? { kind: 'presence' } : { kind: 'capture' } };
   }
-  // Tick the capture box, and let the completed bar be SEEN. enrollFace's
-  // terminal 100% cue used to paint in the same tick the caller tore the modal
-  // down, so the last state a user actually saw was 2/3 — the bar looked like
-  // it never reached the edges.
+  // Tick the capture box and let the completed bar be SEEN before teardown.
   setCaptureSteps(sequence.length + 2);   // derived, not 7: the box count is per-run now
   await new Promise(resolve => setTimeout(resolve, CAPTURE_DONE_DWELL_MS));
   return { faceMap };
 }
 
 /**
- * Recovery capture with per-relay trajectory proofs (v3 hardening).
- *
- * Differs from `challengeAndCapture` in one way that matters: the action
- * sequences are DICTATED BY THE RELAYS, not drawn locally, and each action's
- * detector numbers + a fresh descriptor are recorded so each relay can verify
- * its own ordered draw (src/core/recovery-challenge.ts). A still photo cannot
- * produce the expression deltas; a stolen packet cannot match a fresh draw.
- *
- * All relays' sequences run in ONE camera session under ONE presence guard —
- * two sessions would mean two independent liveness runs to splice, and the
- * shared guard is what ties every proof to the same continuously-present face.
- * Setup (framing, 3D depth sweep, one-face check, neutral baseline) runs first
- * exactly as in enrollment, and the neutral descriptor is captured there.
+ * Recovery capture with per-relay trajectory proofs: the sequences are DICTATED
+ * BY THE RELAYS, and each action's detector numbers + a descriptor are recorded
+ * for that relay to verify (recovery-challenge.ts). Every relay's sequence runs
+ * in ONE session under ONE presence guard, so there are no separate runs to
+ * splice. Setup runs first, as in enrollment, and yields the neutral descriptor.
  */
 async function recoveryProofCapture(
   video: HTMLVideoElement,
@@ -1294,22 +1211,11 @@ async function recoveryProofCapture(
         return { failure: { kind: 'presence' } };
       }
 
-      // RECOGNITION DESCRIPTOR IS CAPTURED AT REST, NOT AT THE ACTION PEAK.
-      //
-      // face-api's descriptor is only partly expression-invariant and barely
-      // pose-invariant: measured on a real run, a descriptor grabbed mid-action
-      // and another grabbed during a head turn — SAME person, same session,
-      // same lighting — came out 0.501 apart, past the 0.45 that separates two
-      // different people. Capturing at the peak therefore false-rejected the
-      // legitimate owner (and would have failed the relay's nid match too,
-      // which compares against the enrolled frontal/neutral descriptor at the
-      // same 0.45). The relax hold above is exactly the window where the face
-      // is back to neutral, so the identity evidence is taken there.
-      //
-      // This does not weaken the proof: the ratio still attests that the action
-      // was performed, the presence guard ties this frame to the same
-      // continuously-visible face, and the descriptor is now comparable to the
-      // enrolled one — which is the whole point of submitting it.
+      // DESCRIPTOR AT REST, NOT AT THE ACTION PEAK: one person measured 0.501
+      // apart mid-action vs mid-turn (> the 0.45 gate), false-rejecting the
+      // owner here and at the relay's nid match. The ratio still proves the
+      // action and the presence guard ties this frame to the same face
+      // (recovery-challenge.ts DESCRIPTOR_MAX_PAIRWISE).
       const shot = await captureFaceDescriptor(video);
       if (shot === 'multi') return { failure: { kind: 'setup', reason: 'multi-face' } };
       if (!shot) return { failure: { kind: 'capture' } };
@@ -1334,7 +1240,6 @@ async function recoveryProofCapture(
   return { proofs, faceMap };
 }
 
-// Close modal via X button
 $('#cameraModalClose').addEventListener('click', () => {
   hideCameraModal();
   restoreCreateBtn();
@@ -1360,9 +1265,8 @@ $$('.tab-btn').forEach((btn) => {
 });
 
 function setNodeDependentTabs(enabled: boolean) {
-  // Contracts stay deferred (no VM by design). Storage is live as of the Phase 3
-  // parity work — it needs a running node because registering checks the store
-  // is started and the register block has to reach peers.
+  // Contracts stay deferred (no VM by design). Storage needs a running node:
+  // registering checks the store is started and the block must reach peers.
   const tabs = ['account', 'transfer', 'storage'];
   tabs.forEach((t) => {
     const btn = document.querySelector(`.tab-btn[data-tab="${t}"]`) as HTMLButtonElement;
@@ -1480,13 +1384,9 @@ function refreshRelays() {
     list.innerHTML = '<p style="font-size:12px;color:var(--text-dim);margin:0;">No community relays known yet.</p>';
     return;
   }
-  // ONE ROW PER RELAY, not per address. The registry is keyed by multiaddr and a
-  // relay legitimately has several — a dev relay is reachable at
-  // /ip4/127.0.0.1/… from the laptop and at /dns4/<tunnel-host>/… from the
-  // phone — while "Live" is a property of the PEER. So the same relay appeared
-  // twice, both rows green, including for an address the device could not
-  // possibly reach: on the phone, a Live "localhost" relay. Reported by Lucian,
-  // 2026-08-16.
+  // ONE ROW PER RELAY (peer), not per multiaddr: a relay has several addresses
+  // and "Live" belongs to the peer, so per-address rows showed a phone a Live
+  // "localhost" relay.
   const grouped = new Map<string, typeof relays>();
   for (const r of relays) {
     const list = grouped.get(r.peerId);
@@ -1658,12 +1558,9 @@ function refreshNFTTransferList() {
     }
   }
 
-  // Inbound NFTs that have not been claimed yet. A block-lattice transfer is
-  // send + receive, so between the two the token is owned by NOBODY and shows on
-  // neither side — which looks exactly like it vanished. Auto-claim normally
-  // closes that gap in seconds, but if the recipient's browser was closed or
-  // still syncing when the send arrived, the token can sit here indefinitely
-  // with nothing on screen to say so and no way to complete it by hand.
+  // Unclaimed inbound NFTs: between send and receive the token is owned by
+  // NOBODY and looks vanished. Auto-claim usually closes the gap; this shows it
+  // and lets the user claim by hand when it did not.
   for (const acc of localAccounts) {
     for (const u of node.ledger.getUnclaimedNftsForAccount(acc.pub)) {
       rows.push(`<tr>
@@ -1932,12 +1829,9 @@ function refreshContracts() {
 $('#btnTestnet').addEventListener('click', () => switchNet('testnet'));
 $('#btnMainnet').addEventListener('click', () => switchNet('mainnet'));
 /**
- * Switch network by reloading into it. The node is built from
- * `neuronchain_network` at startup, and a running node's ledger, transport and
- * storage manager are wired to each other — swapping one in place is how
- * `node.switchNetwork` came to put a legacy DAGLedger into the EngineLedger
- * field while StorageManager kept the old one. A reload rebuilds all of them
- * together, which is the only switch that cannot leave them disagreeing.
+ * Switch network by saving it and reloading: the node is built from
+ * `neuronchain_network` at startup, and ledger, transport and storage manager
+ * are wired together. Never swap one in place.
  */
 async function switchNet(network: NetworkType) {
   if (network === savedNetwork) return;
@@ -1949,24 +1843,11 @@ async function switchNet(network: NetworkType) {
 // ──── Reset ────
 
 /**
- * Everything a network reset destroys on THIS device, beyond the IndexedDB
- * stores `Libp2pNetwork.applyReset` handles.
- *
- * Extracted because the three reset paths disagreed about how much of it to do.
- * The button did all of it; a device converging on a gossiped reset cleared only
- * IDB and its wallet keys; a device that had merely been OFFLINE during the
- * reset cleared only IDB and was not even told. So every device except the one
- * that pressed the button came back holding:
- *
- *   - **cached content blocks** (smoke FS + OPFS) for content whose chain no
- *     longer exists. Worse since the lease landed: `reclaimLapsedLeases` discards
- *     orphaned bytes by looking up the local PROVIDER record — which the reset
- *     just destroyed — so it finds nothing to reclaim and the bytes stay forever,
- *     eating the declared capacity and inflating `storedBytes`.
- *   - **the content library** (localStorage), listing files nobody holds.
- *   - **the enrolled face maps**, from a network where the account is gone.
- *
- * Found while answering "does a testnet reset wipe storage too?" — 2026-08-16.
+ * Everything a network reset destroys on THIS device beyond the IDB stores
+ * `Libp2pNetwork.applyReset` handles: cached content (smoke FS + OPFS), the
+ * content library, the enrolled face maps. Shared by ALL reset paths (button,
+ * gossiped reset, offline catch-up), which used to disagree and leave orphaned
+ * bytes no later sweep could find.
  */
 async function wipeLocalDeviceState(): Promise<void> {
   node.ledger.reset();
@@ -2007,21 +1888,14 @@ async function startNode() {
   if (nodeStarting || node.net.running) return;
   nodeStarting = true;
   try {
-    // Say which storage clock is in force, unconditionally and in the in-app log
-    // so it is readable on a phone without DevTools. A compressed profile is a
-    // CONSENSUS input — two devices on different profiles disagree about which
-    // settlement periods exist — and the failure is otherwise silent, so "did the
-    // env var take?" must never be a question you have to go hunting to answer.
+    // Log the storage clock unconditionally, in-app too (readable on a phone): a
+    // compressed profile is a CONSENSUS input and a mismatch is otherwise silent.
     {
       const t = storageTiming();
       const mins = (ms: number) => `${Math.round(ms / 60_000)}min`;
       const detail = `${mins(STORAGE_TICK_MS)} tick / ${mins(STORAGE_EPOCH_MS)} epoch / ${mins(MAX_OFFLINE_MS)} lease`;
-      // BOTH profiles go to the console, not just the dev one. The whole point
-      // of this line is that "which clock is running?" is never a hunt, and a
-      // marker that only appears in the abnormal case cannot answer it — the
-      // absence of a warning is indistinguishable from the absence of logging.
-      // Found by the E2E smoke spec, which could see the compressed profile and
-      // not the production one.
+      // BOTH profiles: a marker only in the abnormal case cannot be told from no
+      // logging at all (the E2E smoke spec reads this line).
       console.log(`[Storage] timing profile = ${t.name} — ${detail}`);
       if (t.name === 'normal') {
         addLog(`Storage timing: production (${detail})`, 'info');
@@ -2030,11 +1904,9 @@ async function startNode() {
         console.warn(`[Storage] timing profile = ${t.name} — DEV ONLY, must match on every device`);
       }
     }
-    // ⚠ DEV ONLY — a synthetic face bypasses the liveness gate entirely, so an
-    // account created here proves nothing about personhood. Announced on EVERY
-    // start, in the console and in the panel, and pinned to the page as a
-    // banner: an account made this way is indistinguishable from a real one
-    // afterwards, so the only place it can be flagged is while it is happening.
+    // ⚠ DEV ONLY — a synthetic face bypasses the liveness gate. Announced on every
+    // start and pinned as a banner: afterwards such an account is
+    // indistinguishable from a real one.
     if (TEST_FACE_BUILD) {
       const seed = testFaceSeed();
       if (seed) {
@@ -2043,11 +1915,8 @@ async function startNode() {
         const banner = document.createElement('div');
         banner.id = 'testFaceBanner';
         banner.textContent = `⚠ SYNTHETIC FACE MODE — seed "${seed}" — accounts created here are NOT liveness-checked`;
-        // `pointer-events:none` is load-bearing, not cosmetic: a fixed bar at the
-        // top of the viewport sits over the tab strip and swallows the clicks
-        // aimed at it, so the warning about automated accounts would break the
-        // automation it exists to flag. Bottom-anchored for the same reason —
-        // the header is the one region something always needs to click.
+        // `pointer-events:none` and bottom-anchored are load-bearing: a bar over
+        // the tab strip swallowed the clicks the E2E automation needs.
         banner.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:99999;pointer-events:none;'
           + 'background:var(--danger,#c0392b);color:#fff;font-size:12px;font-weight:600;text-align:center;'
           + 'padding:4px 8px;letter-spacing:0.3px;';
@@ -2056,8 +1925,7 @@ async function startNode() {
     }
     await node.start();
     registerLocalKeys();
-    // Backfill file index for any library entries never announced (e.g. private files uploaded
-    // before the encrypted-file announcement guard was removed).
+    // Announce any library entries never announced.
     setTimeout(async () => {
       const fileIndex = node.storage.getFileIndex();
       for (const rec of loadContentLibrary()) {
@@ -2071,14 +1939,11 @@ async function startNode() {
     // relay discovery has settled: probing too early would see a thin fleet,
     // and the expand-only rule would (correctly) decline the repair we want.
     setTimeout(() => { void sweepShareRedundancy(); }, 8_000);
-    // If our own custody lease lapsed while we were away, the network re-homed
-    // those bytes: discard them and refill from declared capacity rather than
-    // holding copies nobody is counting on (custody.ts → planRejoin).
+    // Report whether our lease lapsed while away. Nothing is deleted for being
+    // away: lapsed copies stop COUNTING, not existing (custody.ts → planRejoin).
     await node.storage.reclaimLapsedLeases();
-    // One-time migration off the global file index. An older build persisted a
-    // record for every file it ever saw announced, and `start()` loads that back
-    // from IDB — filtering the live gossip alone would leave the O(N) set on
-    // disk. Runs here because "ours" is only decidable once keys are registered.
+    // Drop foreign file records an older build persisted (the O(N) global index).
+    // Here because "ours" is only decidable once keys are registered.
     await node.storage.pruneForeignFileIndex();
     // And drop anything whose owner withdrew it while this device was away —
     // the delete gossip is not replayed, so without this the bytes stay forever.
@@ -2119,7 +1984,6 @@ async function startNode() {
   }
 }
 
-// Auto-start on page load
 startNode();
 
 // Watchdog: restart every minute if the node is not running
@@ -2197,14 +2061,11 @@ function faceVerifyEndpoint(base: string, endpoint: string): string {
   return base ? `${base}/face-verify/${endpoint}` : `/face-verify/${endpoint}`;
 }
 
-// relayHttpBase moved to network/account-resolver.ts (shared with the G1
-// on-demand resolution path in node.resolveAccount) — imported at the top.
+// relayHttpBase lives in network/account-resolver.ts (shared with node.resolveAccount).
 
 /**
- * Face-verify HTTP base for a relay (attester-#2): its announced `faceVerifyUrl`,
- * else derived from its multiaddr — so a SECONDARY relay is reachable
- * cross-origin for attestation (its `/face-verify` sets CORS `*`). The
- * origin relay (and dev) uses a relative path. Empty string ⇒ relative.
+ * Face-verify HTTP base for a relay: its `faceVerifyUrl`, else derived from its
+ * multiaddr, so a SECOND relay is reachable cross-origin. '' ⇒ relative (origin relay).
  */
 function relayFaceVerifyBase(relay: import('./network/libp2p-network').KnownRelayRecord): string {
   if (relay.faceVerifyUrl) return relay.faceVerifyUrl;
@@ -2212,11 +2073,8 @@ function relayFaceVerifyBase(relay: import('./network/libp2p-network').KnownRela
 }
 
 /**
- * Candidate attesters: everything gossip has taught us PLUS the relays baked
- * into the build. The baked ones are the attesters, so identity must not depend
- * on the gossiped relay table having populated — a fresh browser knows nothing
- * yet, and a momentarily-restarting local relay used to leave the list empty,
- * producing "0 attesters responded" while both cloud relays were healthy.
+ * Candidate attesters: gossip-learned relays PLUS the baked ones, so identity
+ * never depends on the gossiped table having populated (a fresh browser knows nothing).
  */
 function attesterCandidates(): import('./network/libp2p-network').KnownRelayRecord[] {
   const known = node.getKnownRelays();
@@ -2232,15 +2090,9 @@ function attesterCandidates(): import('./network/libp2p-network').KnownRelayReco
 
 /**
  * ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION (see network/dev-relay-proxy.ts).
- *
- * Point raw-IP attesters at the dev server's same-origin proxy, so an HTTPS
- * tunnel — the only way to reach a camera on a phone — is not cut down to a
- * single attester by mixed-content blocking. Applied by peerId so it catches a
- * relay however it was learned (baked or gossiped), and never overrides a
- * `faceVerifyUrl` a relay announced for itself.
- *
- * The archive queries need the same treatment; `node.relayResolveBases()` does
- * it there. Both are inert in a build.
+ * Point raw-IP attesters at the dev server's same-origin proxy so an HTTPS
+ * tunnel is not cut to one attester by mixed content. By peerId; never
+ * overrides an announced `faceVerifyUrl`. Inert in a build. ARCHITECTURE.md §10.6.
  */
 function withDevRelayBases(
   relays: import('./network/libp2p-network').KnownRelayRecord[],
@@ -2252,25 +2104,18 @@ function withDevRelayBases(
 }
 
 /**
- * Fill in missing `signingPub` on known-relay records by asking each relay's
- * `/relay-info` (CORS `*`) directly. Baked bootstrap relays are registered
- * addr-only ([libp2p-network] upsertKnownRelay(addr, '')). This is the ONLY
- * way a relay's signing key is learned: since 2026-09-26 `relays` gossip carries
- * addresses only, because a gossiped key or face-verify URL let anyone redirect
- * enrolment (and the raw face descriptor) to themselves. Without this, a fresh
- * client sees one eligible attester and k-of-N account creation is impossible
- * (the "account creation did not sync" failure mode).
+ * Fill missing `signingPub` by asking each relay's `/relay-info` directly — the
+ * ONLY way a signing key is learned: `relays` gossip carries addresses only,
+ * since a gossiped key or URL let anyone redirect enrolment (and the raw
+ * descriptor) to themselves (SCREENING.md §15).
  */
 async function withAttesterKeys(
   relays: import('./network/libp2p-network').KnownRelayRecord[],
 ): Promise<import('./network/libp2p-network').KnownRelayRecord[]> {
   return Promise.all(relays.map(async r => {
     if (r.signingPub) return r;
-    // The SAME base the attestation itself will use — `/relay-info` lives beside
-    // `/face-verify` on the relay's HTTP API. Using the raw multiaddr base here
-    // while attesting through another is what left the dev-proxy path
-    // half-connected: enrichment blocked as mixed content, so the relay never
-    // gained a signingPub and was filtered out before it was ever asked.
+    // The SAME base attestation will use, or a mixed-content block here filters
+    // the relay out before it is ever asked.
     const base = relayFaceVerifyBase(r);
     if (!base) return r; // same-origin relay is handled by the /relay-info fallback
     try {
@@ -2290,9 +2135,8 @@ function pickRandomRelays(relays: import('./network/libp2p-network').KnownRelayR
 }
 
 /**
- * Phase 1 — contact relays and get challenge IDs BEFORE face capture.
- * Falls back to the primary relay via the Vite-proxied /face-verify path if
- * no community relays with signing keys are known yet.
+ * Attestation step 1 — get challenge IDs BEFORE face capture; falls back to the
+ * same-origin /face-verify when no relay with a signing key is known yet.
  */
 async function getRelayChallenges(
   relays: import('./network/libp2p-network').KnownRelayRecord[],
@@ -2330,10 +2174,7 @@ async function getRelayChallenges(
   return results;
 }
 
-/**
- * Phase 2 — send the enrolled descriptor + engine accountId to the attester(s),
- * AFTER face capture, and collect engine personhood attestations + the nullifier.
- */
+/** Attestation step 2 — after capture, send descriptor + accountId; collect attestations + the nullifier. */
 async function collectAttestation(
   challenges: PendingChallenge[],
   descriptor: number[],
@@ -2472,7 +2313,6 @@ $('#btnCreateAccount').addEventListener('click', async () => {
     }
     addLog(`FaceID: ${attestations.length} attestation(s) collected`, 'success');
 
-    // PIN setup
     statusEl.innerHTML = '<span style="color:var(--accent)">Face enrolled. Now set your account PIN...</span>';
     const pin = await promptSetPin();
     if (!pin) {
@@ -2480,16 +2320,9 @@ $('#btnCreateAccount').addEventListener('click', async () => {
       restoreCreateBtn(); return;
     }
 
-    // v3 custody split: mint the third key factor and hand it to the attester
-    // relays BEFORE sealing the blob — if the share can't be stored on the
-    // required quorum, the account must not be created at all, because a v3
-    // blob without a releasable share is unrecoverable by construction. The
-    // attesters were just reached for the attestations, so the same bases and
-    // the same quorum requirement apply.
-    // Shamir-split across every attester we reached (2-of-n), so no single
-    // relay holds the third factor, then require ≥REQUIRED_ATTESTERS accepted —
-    // a v3 blob whose share can't be reconstructed later is unrecoverable by
-    // construction, and k=2 needs two releasable custodians.
+    // v3: mint the third factor and Shamir-split it (2-of-n) across the attesters
+    // just reached BEFORE sealing the blob. Fewer than REQUIRED_ATTESTERS stored
+    // ⇒ no account: a blob without a releasable share is unrecoverable.
     statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Storing recovery share with attesters...</span>';
     const recoveryShare = generateRecoveryShare();
     const shareBases = [...new Set(pendingChallenges.map(c => c.faceVerifyBase))];
@@ -2517,12 +2350,9 @@ $('#btnCreateAccount').addEventListener('click', async () => {
     const pinRawBits = await derivePinRawBits(pin, saltBytes);
     const pinKey = await crypto.subtle.importKey('raw', pinRawBits as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 
-    // Register account — identity is the engine accountId (username is the alias
-    // mapped to it). NOTE deliberately NO encryptedFaceDescriptor here: v2 put
-    // the biometric PIN-encrypted into the PUBLIC account record (resolvable by
-    // anyone via /resolve, with pinSalt and pinVerifier sitting beside it as an
-    // offline brute-force oracle) — a 4-digit wall around a face. The canonical
-    // now lives ONLY in the blob's encryptedCanonical, sealed under PIN+share.
+    // Identity is the engine accountId (username is an alias). Deliberately NO
+    // encryptedFaceDescriptor: in the PUBLIC record (with pinSalt + pinVerifier)
+    // it was a 4-digit wall around a face. The canonical lives only in the blob.
     statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Creating account on-chain...</span>';
     const account = buildAccount(username, accountId, faceMap.hash, {
       pinSalt,
@@ -2540,10 +2370,7 @@ $('#btnCreateAccount').addEventListener('click', async () => {
     // Submit through node (publishes to libp2p network)
     await node.submitBlock(openBlock);
     const accPayload = `account:${accountId}:${username}:${account.createdAt}:${faceMap.hash}`;
-    // Engine-signed from the start (G1): the record is served by relay /resolve
-    // and verified against the engine accountId — an app-JWK signature would
-    // fail that check and leave the account unresolvable until the first 20 s
-    // publish tick re-signed it.
+    // Engine-signed from the start (G1): /resolve verifies against the engine accountId.
     const accSig = engineSignRecord(accPayload, engineSigner({ keys }).priv);
     node.net.saveAccount(accountId, {
       username, pub: accountId, balance: 1000000, nonce: 0,
@@ -2693,25 +2520,12 @@ $('#btnRecoverFace').addEventListener('click', async () => {
     setCameraStatus('<span class="spinner"></span> Starting camera...');
     cameraStream = await startCamera(video);
 
-    // Recovery gets the SAME anti-spoofing as enrollment. It is the flow that
-    // hands over the keys, and the key-blob is public by design (gossiped for
-    // peer-independent recovery), so the attacker needs only a username, the PIN
-    // and a photo — without the challenges the face factor collapses in exactly
-    // the case it exists for: a leaked/shoulder-surfed PIN.
-    // Same multi-sample enrollment as account creation, but NOT because the
-    // derived key depends on it: for pinVersion≥1 the face key comes from the
-    // canonical descriptor decrypted out of the blob with the PIN, so the live
-    // scan never feeds key derivation and never has to reproduce a quantization
-    // bin. Averaging still matters because the live scan is the biometric GATE
-    // (compareFaces vs the stored canonical), and a single frame is far noisier
-    // than a 3-sample mean — it spends match budget for nothing.
-    // v3: the share is the factor deliberately NOT in the blob. A device that
-    // already proved itself has it cached; otherwise the relays release it —
-    // each after verifying ITS OWN server-drawn action sequence (which is why
-    // the challenges must be fetched BEFORE the camera runs) and matching every
-    // descriptor in the proof to the enrolled identity, under server-side
-    // backoff. With Shamir 2-of-n we must satisfy two relays, so both sequences
-    // run back-to-back in one presence-guarded session.
+    // Recovery gets the SAME anti-spoofing as enrollment: the blob is public
+    // (/keyblob), so without it a leaked PIN plus a photo would suffice. The
+    // live scan is only a GATE (never key input for pinVersion ≥ 1), and a
+    // 3-sample mean spends less match budget than one frame. v3: the share is
+    // cached on a proven device, else two relays release it after each verifies
+    // ITS OWN drawn sequence (fetched BEFORE the camera runs) in one session.
     let recoveryShare: Uint8Array | undefined;
     let challenges: RelayRecoveryChallenge[] = [];
     const needsRelease = blob.pinVersion === 3 && !(recoveryShare = (await getCachedRecoveryShare(blob.pub)) ?? undefined);
@@ -2834,7 +2648,6 @@ $('#btnRecoverFace').addEventListener('click', async () => {
       cachePinKey(accountId, pinKey, pinRawBits);
     }
 
-    // Recovery successful!
     const account = buildAccount(username, accountId, blob.faceMapHash, {
       pinSalt: blob.pinSalt,
       pinVerifier: blob.pinVerifier,
@@ -2860,11 +2673,9 @@ $('#btnRecoverFace').addEventListener('click', async () => {
         const newPin = await promptSetPin();
         if (newPin) {
           try {
-            // Try the full v3 upgrade: mint a share and store it on the relays
-            // (signed — we hold the keys). If the quorum can't take it (relay
-            // predates v3, or this account has no nid there), fall back to v2
-            // rather than failing the upgrade — v2 is still face+PIN, and the
-            // next face update retries the v3 upgrade.
+            // Try the v3 upgrade (mint + store a share). If the quorum cannot take
+            // it (no nid there), fall back to v2 rather than fail; the next face
+            // update retries.
             let upgradeShare: Uint8Array | undefined = generateRecoveryShare();
             const up = await storeRecoveryShare(
               node.relayHttpBases(), accountId, node.ledger.network, upgradeShare, engineKeysFromAppPrivate(keys.priv).priv,
@@ -2922,12 +2733,9 @@ $('#btnRecoverKeys').addEventListener('click', async () => {
     // On-chain identity = engine pubkey derived from the recovered keys.
     const accountId = engineAccountId(keys.priv);
 
-    // The entered username must provably belong to these keys. Both the on-chain
-    // account record and the network key-blob bind username -> account pub; require
-    // at least one and verify it equals accountId. Fail CLOSED when no binding is
-    // reachable, so a valid backup key can never be attached to a username it does
-    // not own (previously the check short-circuited when the username was unknown,
-    // letting any username through).
+    // The username must provably belong to these keys: the account record or the
+    // key-blob must bind it to accountId. Fail CLOSED when neither is reachable,
+    // so a backup key cannot be attached to a username it does not own.
     const existing = node.ledger.getAccountByUsername(username);
     // Fetch the key blob to reliably get pinSalt/pinVerifier - don't rely on sync timing
     const blobData = await node.net.findKeyBlobByUsername(username);
@@ -2965,14 +2773,10 @@ $('#btnRecoverKeys').addEventListener('click', async () => {
 });
 
 /**
- * Sync the on-chain (IDB) account record after a key/anchor rotation so the
- * recovery integrity check — which compares the served blob against the account
- * record's linkedAnchor (node.net.loadAccount) — stays consistent.
- *
- * The engine slice has no on-chain account-update *block* yet (EngineLedger
- * .createUpdate is deferred); for single-node testing we update the account
- * record directly. Multi-node verifiable rotation lands with the update block.
- * Re-signs when a signed field (faceMapHash) changes; otherwise keeps the _sig.
+ * Sync the local account record (IDB) after a key/anchor rotation, so the
+ * recovery integrity check (blob vs the record's linkedAnchor) stays consistent.
+ * Re-signs when a signed field (faceMapHash) changes. ⚠ Off-chain only — not
+ * yet written as an EngineLedger.createUpdate block.
  */
 async function syncAccountRecord(
   acc: AccountWithKeys & { createdAt: number },
@@ -3000,10 +2804,8 @@ $('#btnUpdatePin').addEventListener('click', async () => {
   if (!acc || !acc.pinSalt || !acc.pinVerifier) { toast('Account not found or no PIN set', 'error'); return; }
   const statusEl = $('#updateSecurityStatus');
 
-  // Verify current PIN first
   if (!await requirePin(acc)) { statusEl.innerHTML = '<span style="color:var(--danger)">PIN verification cancelled or failed.</span>'; return; }
 
-  // Prompt new PIN
   const newPin = await promptSetPin();
   if (!newPin) { statusEl.innerHTML = '<span style="color:var(--text-muted)">Cancelled.</span>'; return; }
 
@@ -3039,12 +2841,9 @@ $('#btnUpdatePin').addEventListener('click', async () => {
     let newEncryptedCanonicalV3: string | undefined;
 
     if (blob.pinVersion === 3) {
-      // Custody-split blob: everything the old PIN sealed was sealed together
-      // with the SHARE, so re-sealing needs it too. This device cached it at
-      // creation or at its last successful recovery — if the cache is gone
-      // (cleared site data), a full recovery is the flow that re-proves the
-      // face to a relay and re-earns the share; a PIN change must not become
-      // a share-release side channel.
+      // v3: re-sealing needs the SHARE, from this device's cache. If the cache is
+      // gone, a full recovery re-earns it — a PIN change must never become a
+      // share-release side channel.
       const share = await getCachedRecoveryShare(pub);
       const oldPinRawBits = getCachedPinRawBits(pub);
       if (!share || !oldPinRawBits) {
@@ -3114,24 +2913,19 @@ $('#btnUpdatePin').addEventListener('click', async () => {
       if (oldDesc) newEncryptedFaceDescriptor = await encryptWithPinKey(oldDesc, newPinKey);
     }
 
-    // Re-encrypt encryptedCanonical with new PIN key (v1/v2 only — the v3
-    // branch already re-sealed it under XOR(newPin, share); decrypting with the
-    // bare old pinKey would fail for v3 and silently keep a canonical sealed
-    // under the OLD pin, bricking the next recovery).
+    // Re-encrypt encryptedCanonical under the new PIN — v1/v2 only; v3 was
+    // re-sealed above under XOR(newPin, share), and the old-PIN path would brick it.
     let newEncryptedCanonical: string | undefined = newEncryptedCanonicalV3;
     if (blob.pinVersion !== 3 && blob.encryptedCanonical) {
       const oldCanonical = await decryptWithPinKey(blob.encryptedCanonical, oldPinKey);
       if (oldCanonical) newEncryptedCanonical = await encryptWithPinKey(oldCanonical, newPinKey);
     }
 
-    // Compute new linkedAnchor
     const newAnchorInput = `${newEncryptedKeys}:${blob.faceMapHash}:${acc.pub}`;
     const anchorBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(newAnchorInput));
     const newLinkedAnchor = Array.from(new Uint8Array(anchorBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
 
-    // Persist the rotated blob, then sync the account record's linkedAnchor so
-    // face recovery's integrity check stays consistent. (On-chain account-update
-    // block is deferred with multi-node sync — see syncAccountRecord.)
+    // Persist the rotated blob, then sync the record's linkedAnchor (syncAccountRecord).
     const updatedBlob: EncryptedKeyBlob = {
       ...blob,
       updatedAt: Date.now(),
@@ -3148,7 +2942,6 @@ $('#btnUpdatePin').addEventListener('click', async () => {
       encryptedFaceDescriptor: newEncryptedFaceDescriptor,
     });
 
-    // Update local account
     Object.assign(acc, { pinSalt: newPinSalt, pinVerifier: newPinVerifier, linkedAnchor: newLinkedAnchor, encryptedFaceDescriptor: newEncryptedFaceDescriptor, encryptedCanonical: newEncryptedCanonical });
     cachePinKey(pub, newPinKey, newPinRawBits);
     saveWallet();
@@ -3199,7 +2992,6 @@ $('#btnUpdateFace').addEventListener('click', async () => {
     return;
   }
 
-  // Re-enroll face
   statusEl.innerHTML = '<span class="spinner"></span> Starting camera for face re-enrollment...';
   const video = $<HTMLVideoElement>('#faceVideo');
   showCameraModal();
@@ -3244,10 +3036,8 @@ $('#btnUpdateFace').addEventListener('click', async () => {
     // Use the in-memory keys directly - identity was already proved by requirePin + liveness.
     const keysJson: string = JSON.stringify(acc.keys);
 
-    // Build new encryptedKeys. A v3 blob stays v3 (face+PIN+share); a v2 blob
-    // is UPGRADED to v3 here when the share is cached — the face rebind already
-    // re-seals everything, so it is the natural (and only safe) upgrade point.
-    // Without a cached share a v2 blob stays v2 rather than failing the rebind.
+    // v3 stays v3; v2 is UPGRADED to v3 when the share is cached (a rebind
+    // re-seals everything anyway), else stays v2 rather than failing.
     let newEncryptedKeys: string;
     let newPinVersion: number;
     let newEncryptedCanonical: string | undefined;
@@ -3285,11 +3075,9 @@ $('#btnUpdateFace').addEventListener('click', async () => {
       newPinVersion = 0;
     }
 
-    // Compute new faceMapHash
     const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(newQuantized)));
     const newFaceMapHash = Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
 
-    // Compute new linkedAnchor
     const anchorInput = `${newEncryptedKeys}:${newFaceMapHash}:${acc.pub}`;
     const anchorBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(anchorInput));
     const newLinkedAnchor = Array.from(new Uint8Array(anchorBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -3312,17 +3100,13 @@ $('#btnUpdateFace').addEventListener('click', async () => {
     };
     await node.net.saveKeyBlob(acc.pub, newBlob as unknown as Record<string, unknown>);
 
-    // Sync the account record (linkedAnchor + faceMapHash, re-signed) so face
-    // recovery's integrity check stays consistent. (On-chain account-update block
-    // is deferred with multi-node sync — see syncAccountRecord.)
-    // v3: no biometric in the public record — the canonical lives only in the
-    // blob, sealed under PIN+share (see account creation for the full rationale).
+    // Sync the record (linkedAnchor + faceMapHash, re-signed). v3: no biometric
+    // in the public record — the canonical lives only in the blob.
     await syncAccountRecord(acc, {
       linkedAnchor: newLinkedAnchor, faceMapHash: newFaceMapHash,
       ...(newPinVersion === 3 ? {} : { encryptedFaceDescriptor: newEncryptedCanonical }),
     });
 
-    // Update local account
     Object.assign(acc, {
       faceMapHash: newFaceMapHash, linkedAnchor: newLinkedAnchor,
       ...(newPinVersion === 3 ? { encryptedFaceDescriptor: undefined } : { encryptedFaceDescriptor: newEncryptedCanonical }),
@@ -3469,7 +3253,6 @@ $('#btnExplorerSearch').addEventListener('click', async () => {
   const acc = node.ledger.getAccountByUsername(query);
   if (acc) { showAccountDetail(acc.pub); return; }
 
-  // Try pub key directly
   if (node.ledger.getAccountChain(query).length > 0) { showAccountDetail(query); return; }
 
   if (node.ledger.contracts.has(query)) { showContractDetail(query); return; }
@@ -3658,14 +3441,9 @@ function wireNodeEvents() {
     }
   });
   node.on('generation:reset', () => {
-    // A reset reached us from the network (gossip, the 2-min poll, or the
-    // startup catch-up after being offline). Clear exactly what the button
-    // clears — the IDB half is already done, and the rest used to be skipped
-    // here, leaving orphaned cached bytes and a library of dead CIDs.
-    //
-    // If recovery is in progress, defer the reload until it finishes so the user
-    // doesn't lose their face scan mid-flow. The wipe still runs: the chain it
-    // describes is already gone either way.
+    // A network reset (gossip, the 2-min poll, or offline catch-up): clear exactly
+    // what the button clears. Mid-recovery, defer only the reload so the face
+    // scan is not lost; the wipe still runs.
     void wipeLocalDeviceState().catch(() => {}).finally(() => {
       if (isRecovering) {
         pendingGenerationReset = true;
@@ -3678,22 +3456,9 @@ function wireNodeEvents() {
     });
   });
   // ── Catch up after the tab was backgrounded ────────────────────────────────
-  //
-  // A mobile browser throttles a hidden tab's timers to a crawl and may suspend
-  // them entirely. That silently stops the 20 s re-publish, which is the ONLY
-  // backstop for a gossip message that raced the mesh and was dropped —
-  // GossipSub is fire-and-forget, so a block published when no peer was yet
-  // subscribed to its shard topic is simply lost.
-  //
-  // The visible failure: register as a storage provider on a phone, put the
-  // phone down, and the registration exists locally forever while no relay ever
-  // archives it. Every other device asks the archives, so the provider is
-  // invisible to the whole network. Found by Lucian, 2026-08-16 — bob's chain
-  // sat at headIndex 0 on all three relays while his register block was index 1.
-  //
-  // Coming back to the foreground therefore has to re-assert everything a
-  // stalled tab may have failed to send. Cheap: a full publish is bounded by the
-  // blocks this node owns, which is what the scale invariant bounds anyway.
+  // A hidden mobile tab's timers stall the 20 s re-publish — the only backstop
+  // for a gossip message that raced the mesh (a phone's register block never
+  // reached any archive). On return, re-assert everything; bounded by own blocks.
   let hiddenSince = 0;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') { hiddenSince = Date.now(); return; }
@@ -3904,7 +3669,6 @@ $('#btnReplaceConfirm')?.addEventListener('click', async () => {
     if (result.error) addLog(`Replace: ${result.error}`, 'warn');
     else addLog(`Content replaced, distributed to ${result.providers.length} provider(s)`, 'success');
 
-    // Update library record
     removeFromContentLibrary(cid);
     addToContentLibrary({ ...record, cid: newCid, contentCid: newContentCid, chunkCids: newChunkCids, isStream: newIsStream, sizeBytes: data.length, mimeType, timestamp: Date.now() });
 
@@ -3930,20 +3694,12 @@ function setStorageTypeFields(type: string): void {
 }
 
 /**
- * Files the ARCHIVES report holding. `null` = not measured yet.
- *
- * Not a network total and deliberately not presented as one: the global file
- * index is gone (it was O(total files) on every node), so the only figure
- * available is what each archive says it holds. Archives overlap, so the max is
- * the honest summary and a sum would be a number nobody could stand behind.
+ * Files the ARCHIVES report holding — the largest single archive's count (they
+ * overlap, so never a sum), not a network total. `null` = not measured yet.
  */
 let archiveFileCount: number | null = null;
 
-/**
- * Refresh that figure from the relays. Called when the Storage tab is opened
- * rather than on a timer — a stat nobody is looking at is not worth a query
- * against the archive tier.
- */
+/** Refresh that figure from the relays — when the Storage tab opens, never on a timer. */
 async function refreshArchiveFileCount(): Promise<void> {
   try {
     const { archiveTotals } = await node.lookupFiles({ limit: 1 });
@@ -3974,11 +3730,8 @@ function refreshStorage() {
   const statsDiv = $('#myStorageStats');
   const stopArea = $('#stopServingArea');
 
-  // Custody is per-DEVICE. An account recovered onto a second browser is still
-  // registered against the device that made the registration, so from here it
-  // will never announce, earn or accept a cache request. Say so, instead of
-  // rendering a serving row that is quietly inert — that cost an afternoon
-  // waiting for a transfer that could not happen.
+  // Custody is per-DEVICE: on another browser the registration is inert (no
+  // announce, earnings or cache requests), so say so rather than show a serving row.
   const otherDevice = servingAccount && node.storage.registeredOnAnotherDevice(servingAccount.pub);
   if (otherDevice) {
     serveForm.style.display = 'block';
@@ -4026,31 +3779,16 @@ function refreshStorage() {
   const providers = node.ledger.getStorageProviders();
   if (statBar) {
     const now = Date.now();
-    // "Active" is the LEASE, not an arbitrary 24h window — a provider that
-    // stopped renewing is not somewhere content can live, and the lease is the
-    // rule the rest of the storage path already counts by.
+    // "Active" is the LEASE (observed service), the rule the storage path counts by.
     const active = providers.filter(p => node.ledger.isProviderLive(p.pub, now));
     const totalCapGB = providers.reduce((s, p) => s + p.capacityGB, 0);
     const storedBytes = active.reduce((s, p) => s + p.lastActualStoredBytes, 0);
     const freeGB = Math.max(0, totalCapGB - storedBytes / 1_073_741_824);
-    // Files on the network is a figure no node can know: the global `files`
-    // index is gone (it was O(total files) per node), so this is what the
-    // ARCHIVES report holding — the largest single archive's count, never a sum,
-    // because archives overlap and summing them would invent a number. Refreshed
-    // asynchronously by `refreshArchiveFileCount`; "—" until an archive answers,
-    // rather than 0, which would read as "the network has no files".
+    // What the archives report (see archiveFileCount); "—" until one answers, never 0.
     const fileCount = archiveFileCount;
-    // These are averages over the providers whose CHAIN THIS NODE HOLDS, which
-    // in practice means its own accounts — history is not something a node can
-    // learn about a stranger (ARCHITECTURE.md → Fan-IN: network-wide history is
-    // deliberately abandoned), so a discovered provider contributes nothing to
-    // measure.
-    //
-    // They were labelled "Avg Uptime" / "Avg Score" as though they described the
-    // network. On a two-device network each device was averaging exactly one
-    // sample — its own — so the laptop showed 67%, the phone showed 17%, and
-    // neither number was an average of anything. Reported by Lucian 2026-08-16.
-    // The sample size now travels with the figure, and 0 samples reads "—".
+    // Averages over providers whose CHAIN THIS NODE HOLDS (in practice its own
+    // accounts; ARCHITECTURE.md §11), never the network. The sample size travels
+    // with the figure; 0 samples reads "—".
     const measured = active.filter(p => p.discovered !== true);
     const avg = (pick: (p: typeof measured[number]) => number) =>
       measured.length ? measured.reduce((sum, p) => sum + pick(p), 0) / measured.length : undefined;
@@ -4066,10 +3804,8 @@ function refreshStorage() {
         <div style="font-size:10px;color:var(--text-muted);margin-bottom:2px;letter-spacing:.5px;text-transform:uppercase;">${label}</div>
         <div style="font-size:15px;font-weight:700;color:${color};">${value}</div>
       </div>`;
-    // A compressed timing profile is a CONSENSUS input: a peer on a different
-    // epoch length disagrees about settlement periods. There is no way to detect
-    // that from a block, so the profile is shown on both devices and mismatches
-    // are read off the screen.
+    // The timing profile is a CONSENSUS input undetectable from a block, so it is
+    // shown and a two-device mismatch is read off the screen.
     const timing = storageTiming();
     const timingChip = timing.name === 'normal' ? '' : chip(
       '⚠ Timing',
@@ -4096,29 +3832,19 @@ function refreshStorage() {
     const myPubs = new Set(localAccounts.map(a => a.pub));
     providersList.innerHTML = providers.map(p => {
       const isMine = myPubs.has(p.pub);
-      // A DISCOVERED provider is one we only heard about from an archive: we
-      // hold none of its chain, so score/earnings are not measurements
-      // and must not be rendered as if they were. Showing the unknown as a
-      // number is how "0% uptime, score 1.000" ended up on screen, with every
-      // node ranking itself below every stranger.
+      // DISCOVERED = known only from an archive: we hold none of its chain, so
+      // score/earnings are unmeasured and rendered "—" (SCREENING.md §5).
       const unknown = p.discovered === true;
       const dash = (why: string) => `<span style="color:var(--text-muted)" title="${why}">&mdash;</span>`;
       const noChain = dash('not measured — we hold none of this provider’s chain');
-      // Latency and spot-check come from RECEIPTS, which only exist once this
-      // node has actually fetched a block from that provider. With no receipts
-      // they are unmeasured for everyone, self included — the 100% shown before
-      // was the default value, not a result.
+      // Latency/spot-check exist only once this node has fetched from the
+      // provider; until then they are unmeasured, self included.
       const measuredPerf = node.storage.getReceipts(p.pub).length > 0;
       const noProbe = dash('not measured — no content has been fetched from this provider yet');
-      // Uptime is gone with the heartbeat: it was counted from heartbeat
-      // blocks, and an announcement was never evidence of holding anything.
-      // What a reader actually needs to know is whether this provider is
-      // currently serving, which the lease answers from observed service.
+      // Whether it is serving now: the lease, from observed service.
       const status = node.ledger.isProviderLive(p.pub) ? 'serving' : noChain;
-      // Bytes held and country come out of the provider's OWN signed presence
-      // beacon — so they are knowable about a stranger. What stays "—" is what
-      // genuinely cannot be known without holding the chain (score, earnings)
-      // or without having fetched from them (latency, spot check).
+      // Bytes held and country come from the provider's own signed presence
+      // beacon, so they are knowable (self-reported) about a stranger.
       const usedBytes = p.lastActualStoredBytes;
       const used = usedBytes > 0
         ? `<div style="font-size:10px;color:var(--text-muted)" title="self-reported in the provider's latest signed presence beacon">${
@@ -4161,12 +3887,8 @@ function refreshStorage() {
       const visCell = r.encrypted
         ? `<span style="color:var(--warning);font-size:11px;font-weight:600;">Private</span>`
         : `<span style="color:var(--accent);font-size:11px;font-weight:600;">Public</span>`;
-      // LIVE holders, not "confirmed ever". The column used to show
-      // `confirmedProviders.size`, which counts holders whose lease lapsed long
-      // ago — the exact guess the custody rules forbid treating as replicas, and
-      // the number a user would read as "my file is safe on 3 machines" while
-      // all three were gone. The sample size rides along so the figure can be
-      // judged rather than trusted.
+      // LIVE holders, never "confirmed ever" (lapsed leases are not replicas);
+      // the sample size rides along so the figure can be judged.
       const holders = node.storage.holderCounts(r.cid);
       const providerCell = holders.ever === 0
         ? `<span style="color:var(--text-muted);font-size:11px;">Local only</span>`
@@ -4646,14 +4368,9 @@ $('#btnRetrieveContent')?.addEventListener('click', async () => {
     return;
   }
 
-  // A read that could not reach the content is the cheapest evidence there is
-  // that every holder we knew is unreachable, so it triggers repair rather than
-  // only reporting. Keyed on `available`, NOT on "nothing at all came back":
-  // the manifest is small and widely cached, so the usual shape of a lost file
-  // is a readable meta block pointing at content nobody can serve — and
-  // checking for both missing skipped exactly that case. Harmless for content
-  // we do not own: repairOnReadFailure drops the stale source hints and then
-  // returns, because only the owner can re-place a file.
+  // A failed read is the cheapest liveness evidence, so it triggers repair. Keyed
+  // on `available`: a lost file is usually a readable manifest pointing at
+  // content nobody serves. For non-owners repairOnReadFailure only drops stale hints.
   if (!avail.available) node.storage.reportReadFailure(cid);
 
   if (!avail.available && !avail.meta) {
@@ -4871,7 +4588,6 @@ $('#btnLoadNFTExample')?.addEventListener('click', () => {
 (async () => {
   await loadWallet();
 
-  // Restore saved network UI
   if (savedNetwork !== 'testnet') {
     $('#networkBadge').textContent = savedNetwork.toUpperCase();
     $('#networkBadge').className = `network-badge ${savedNetwork}`;

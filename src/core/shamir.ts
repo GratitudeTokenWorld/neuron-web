@@ -1,28 +1,15 @@
 /**
- * Shamir secret sharing over GF(256), fixed at threshold k=2.
+ * Shamir secret sharing over GF(256), fixed at k=2, splitting the v3 recovery
+ * share (face-store.ts) across the attesters: one share is
+ * information-theoretically independent of the secret, so a release needs TWO
+ * face-gated, backoff-limited relays. k=2 is the smallest threshold that denies
+ * a single custodian and keeps one-relay-down recovery (TESTPLAN T5); general k
+ * is more security-critical code for no present benefit.
  *
- * Used to split the pinVersion=3 recovery share (see face-store.ts) across the
- * attester relays so that NO single relay holds the third key factor: one share
- * is information-theoretically independent of the secret (for every candidate
- * secret there is exactly one polynomial producing the observed share), so a
- * rogue or compromised relay learns nothing, and an attacker must pass TWO
- * independent face-gated, backoff-limited release endpoints instead of one.
- *
- * k is fixed at 2 deliberately:
- *  - it is the smallest threshold that denies a single custodian, and
- *  - with the dev topology of three attesters (two cloud relays + the local
- *    dev relay) it keeps one-relay-down recovery working (any 2 of 3), which
- *    TESTPLAN T5 requires. A general-k implementation would be more code to
- *    review in a security-critical path for no present benefit.
- *
- * Per byte: pick random r, share for x-coordinate x is  y = s ⊕ mul(r, x).
- * Reconstruction from (x1,y1),(x2,y2) is Lagrange at 0:
+ * Per byte: random r, share y = s ⊕ mul(r, x); combine is Lagrange at 0:
  *   s = y1·x2/(x1⊕x2) ⊕ y2·x1/(x1⊕x2)
- * (in GF(256) addition IS xor, and x1⊕x2 ≠ 0 whenever x1 ≠ x2).
- *
- * x = 0 is reserved: it would make the share equal the secret. Callers use
- * x ≥ 1; the wire format's legacy "full secret" records are represented as
- * x = 0 upstream (recovery-share.ts) and never touch this module.
+ * x = 0 is reserved (the share would equal the secret); recovery-share.ts uses
+ * it upstream for legacy full-secret records, which never reach this module.
  */
 
 /** GF(256) log/exp tables, generator 3, reduction polynomial 0x11b (AES field). */
@@ -97,33 +84,11 @@ export function shamirCombine(a: ShamirShare, b: ShamirShare): Uint8Array {
 export const SHAMIR_K = 2;
 
 /**
- * Does distributing one share per attester actually deny the secret to a
- * single adversary?
- *
- * **Counting relays is the wrong question, and it took a measurement to see
- * it.** The module header above says the split means "no single relay — rogue,
- * compromised, or subpoenaed — holds the third key factor". That is true of a
- * *relay* and false of a *custodian*: `shamirCombine` needs any two shares, so
- * whoever can reach two shares holds the secret, and two relays in one rack
- * behind one hypervisor, one operator account and one court order are one
- * reachable thing.
- *
- * Measured 2026-09-22: the two cloudify boxes answer each other in ~1.1 ms,
- * which is one datacentre. So today's production topology is two shares in one
- * failure domain with k=2 — the split is arithmetically correct and buys
- * nothing against the exact adversary it was built for.
- *
- * The rule is therefore about domains, not counts: **no single failure domain
- * may hold k or more shares.** Note what this implies and what it does not —
- * adding a third attester in a new location does NOT fix a 2-in-one-domain
- * set, because the original domain still reaches k. The fix is to stop the
- * co-located pair holding two shares.
- *
- * `domains` maps each attester base to its failure domain: not its hostname,
- * but the thing whose loss or seizure takes it — the operator, the datacentre,
- * the jurisdiction. Two VPS from one provider are one domain even on different
- * IPs, which is the same reasoning `engine/content/failure-domain.ts` applies
- * to replicas, for the same reason.
+ * True when no single failure domain holds k or more shares — the real test of
+ * the split, since whoever reaches two shares has the secret. `domains[i]` is
+ * attester i's domain (operator / datacentre / jurisdiction, not hostname).
+ * ⚠ OPEN: the cloud attesters were one domain; nothing at runtime calls this.
+ * ARCHITECTURE.md §10.5.
  */
 export function custodyIsSplit(domains: readonly string[], k = SHAMIR_K): boolean {
   if (domains.length < k) return false;
@@ -134,11 +99,8 @@ export function custodyIsSplit(domains: readonly string[], k = SHAMIR_K): boolea
 }
 
 /**
- * How many domains must be compromised to reconstruct — the number to report,
- * because `custodyIsSplit` returning false does not say how badly.
- *
- * Greedy largest-first, which is what an attacker does: take the domain holding
- * the most shares, then the next.
+ * How many domains must be compromised to reconstruct (how badly
+ * `custodyIsSplit` fails). Greedy largest-first, as an attacker would.
  */
 export function domainsToCompromise(domains: readonly string[], k = SHAMIR_K): number {
   const counts = new Map<string, number>();

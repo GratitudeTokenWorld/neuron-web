@@ -1,23 +1,11 @@
 /**
- * NeuronChain libp2p relay server
+ * NeuronChain relay / super-node (`npm run relay`, run via tsx). Ports: PORT
+ * (9090) libp2p WebSocket, +1 TCP, +2 HTTP API. Roles: circuit relay v2 + DHT
+ * server + GossipSub router; personhood ATTESTER (/face-verify); recovery-share
+ * custodian; archive (engine blocks, account/file records, key blobs) behind the
+ * verified archive queries. docs/SUPERNODE.md.
  *
- * Run with:  npm run relay   (tsx relay/server.ts)
- *
- * This server provides three services:
- *   1. WebSocket listener at /p2p on port 9090 - browser entry point
- *   2. Circuit Relay v2 - lets browser peers reach each other through NAT
- *   3. Kademlia DHT server mode - peer routing for the network
- *
- * This relay is NOT on the data path:
- *   - Application messages (blocks, votes, accounts) pass peer-to-peer via GossipSub
- *   - Only circuit relay tunnels pass through here, only for NAT traversal
- *   - Once two browser peers discover each other, they upgrade to direct WebRTC
- *
- * Deploy multiple independent community relays to eliminate single-operator control.
- *
- * Environment variables:
- *   PORT         - WebSocket port (default: 9090)
- *   PEER_ID_FILE - path to persist peer ID across restarts (default: .relay-peer-id.json)
+ * ⚠ Covered by neither typecheck nor tests: keep logic in pure src/ modules.
  */
 
 import { createLibp2p } from 'libp2p';
@@ -39,42 +27,33 @@ import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import { applyGossipsubCompat } from '../src/network/gossipsub-compat.js';
 import { randomBytes, randomUUID } from 'crypto';
-// Engine identity: this server is the ATTESTER — it signs engine attestations
-// (imported directly, run via tsx) instead of old face-hash credentials.
+// Engine identity: this server signs engine personhood attestations.
 import { createAttestation } from '../src/engine/core/attestation.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
 import { publicKeyFromPrivate as enginePublicKeyFromPrivate, verify as engineVerify } from '../src/engine/core/keys.js';
 import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
-// Super-node archival (Slice 4a): the relay persists every engine block it sees
-// (via topic mirroring) and serves delta requests, so account chains are durably
-// held even when light clients holding a shard go offline.
+// Archival: persist every engine block seen (via topic mirroring) and serve delta
+// requests, so chains survive their shard's light clients going offline.
 import { decodeBlock, encodeBlock, verifyBlock } from '../src/engine/core/block.js';
 import { selectDiscoveryBlocks } from '../src/engine/content/provider-discovery.js';
 import {
   selectFileRecords, isWellFormedFileRecord, payloadFor, countLiveFiles, tombstoneExpired,
 } from '../src/engine/content/file-index.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
-// Archive backfill: the policy for asking peers to fill a gap lives in a PURE
-// module, because this file is covered by neither the typecheck nor any test.
 import { BackfillLimiter } from '../src/engine/net/archive-backfill.js';
 import { getShard } from '../src/engine/core/partition.js';
 import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { sweepExpiredWindows } from '../src/engine/net/window-limiter.js';
-// Recovery-share release gate: the acceptance rules live in a PURE module so
-// vitest can pin them (this file is covered by no typecheck and no test — keep
-// every releasable piece of its logic over there, not here).
+// Recovery-share release rules: pure and vitest-pinned.
 import { drawRecoverySequence, verifyTrajectory } from '../src/core/recovery-challenge.js';
 
-// gossipsub 14.x ↔ libp2p 3.x interop shims (fixes A/B/C) — now shared with the
-// BROWSER build, which needs them just as much (clients could send but never
-// receive without them). See src/network/gossipsub-compat.ts for the details.
+// gossipsub 14.x ↔ libp2p 3.x interop shims, shared with the browser build
+// (src/network/gossipsub-compat.ts).
 applyGossipsubCompat();
 
 const PORT = parseInt(process.env.PORT || '9090', 10);
 // All runtime state (identity keys, face DB, archives, logs) lives under one
-// gitignored directory instead of littering the repo root. Filenames are
-// unchanged so explicit *_FILE env overrides keep working, and migrateDataDir()
-// moves any pre-existing root-level files here on startup (identity preserved).
+// gitignored directory; each *_FILE env var overrides one path.
 const DATA_DIR = process.env.RELAY_DATA_DIR || '.relay-data';
 const inData = (name: string) => `${DATA_DIR}/${name}`;
 const PEER_ID_FILE = process.env.PEER_ID_FILE || inData('.relay-peer-id.json');
@@ -84,49 +63,36 @@ const PEER_RELAYS = (process.env.PEER_RELAYS || '').split(',').filter(Boolean);
 const SIGNING_KEY_FILE = process.env.SIGNING_KEY_FILE || inData('.relay-signing-key.json');
 const FACE_DB_FILE = process.env.FACE_DB_FILE || inData('.relay-face-db.json');
 const ATTESTER_KEY_FILE = process.env.ATTESTER_KEY_FILE || inData('.relay-attester-key.json');
-// Slice 4a: super-node archival store of engine blocks. ARCHIVE=0 disables it
-// (pure relay). NOTE: JSON file is fine for the first super-node / testing; swap
-// for LevelDB/SQLite when chains grow (see docs/SUPERNODE.md).
+// Engine-block archive; ARCHIVE=0 disables it (pure relay). A JSON file is a
+// testnet stopgap — swap for LevelDB/SQLite as chains grow (docs/SUPERNODE.md).
 const ENGINE_BLOCKS_FILE = process.env.ENGINE_BLOCKS_FILE || inData('.relay-engine-blocks.json');
-// Key-blob archive: lets a fully-wiped device recover without any peer online.
-// v3 blobs are safe to store and serve: the keys inside need face+PIN+the
-// recovery share, and the share never appears in the blob. Fetch is HTTP-only
-// and per-IP limited (GET /keyblob) — the global keyblobs gossip topic that used
-// to hand every blob to every node is gone (it was an O(N) broadcast AND a
-// harvesting surface; see face-store.ts module header).
+// Key-blob archive, so a wiped device can recover with no peer online. Safe to
+// serve: a v3 blob needs face+PIN+share, and the share is never in it. HTTP only,
+// per-IP limited (G3: the keyblobs gossip topic is gone).
 const KEYBLOBS_FILE = process.env.KEYBLOBS_FILE || inData('.relay-keyblobs.json');
-// Recovery shares (pinVersion=3): the third key factor, one 32-byte secret per
-// account, bound to the human's nid at store time. THE SECURITY-CRITICAL FILE
-// on this box after the identity keys — it is what stands between a leaked PIN
-// and an account, so it is written 0o600 and must never be logged or served
-// except through the face-gated release endpoint below.
+// Recovery shares (v3): the third key factor, nid-bound at store time. ⚠ The most
+// sensitive file here after the identity keys — 0o600, never logged, served only
+// through the face-gated release endpoint.
 const RECOVERY_SHARES_FILE = process.env.RECOVERY_SHARES_FILE || inData('.relay-recovery-shares.json');
-// Account-record archive (G1): the relay is the directory tier now that clients
-// no longer subscribe to the global `accounts` topic — they resolve a username/
-// pub on demand via HTTP `/resolve` and cache the result. Records here are
-// self-certifying (signed by the account's engine key), so serving them is
-// untrusted: the client re-verifies every record it accepts.
+// Account-record archive (G1 directory tier, `/resolve`). Records are
+// self-signed by the account's engine key and clients re-verify them.
 const ACCOUNTS_FILE = process.env.ACCOUNTS_FILE || inData('.relay-accounts.json');
-// Username uniqueness registry (attester-enforced, Phase 3): the first account
-// attested for a username owns it; a later different-account claim is rejected.
+// Username registry (attester-enforced): a name belongs to the first HUMAN (nid)
+// attested for it; a different human's claim is rejected.
 const USERNAMES_FILE = process.env.USERNAMES_FILE || inData('.relay-usernames.json');
-// File-record archive (the last O(N) in storage). Clients used to ingest a
-// global `files` topic and persist every record; now they keep only their own
-// and ASK here for anything else. See src/engine/content/file-index.ts.
+// File-record archive: clients keep only their own records and ask `/files`
+// for the rest (src/engine/content/file-index.ts).
 const FILES_FILE = process.env.FILES_FILE || inData('.relay-files.json');
-// TURN shared secret, generated on the box by the coturn setup and never
-// committed (`.relay-*` is gitignored). Absent = this relay offers no TURN, and
-// /turn-credentials 404s so clients fall back to STUN.
+// TURN shared secret, made on the box by the coturn setup (gitignored). Absent =
+// no TURN here; /turn-credentials 404s and clients fall back to STUN.
 const TURN_SECRET_FILE = process.env.TURN_SECRET_FILE || inData('.relay-turn-secret');
 const TURN_PORT = Number(process.env.TURN_PORT || 3478);
 const TURN_TTL_SECONDS = 3600;
-// Address clients should send TURN traffic to. Defaults to the Host header the
-// client already reached us on, which is correct for the raw-IP dev boxes; set
-// it explicitly if the relay ever sits behind a proxy with a different name.
+// TURN address for clients; defaults to the request's Host header (right for
+// raw-IP boxes). Set it behind a proxy with a different name.
 const PUBLIC_HOST = process.env.PUBLIC_HOST || '';
-// The first OPERATOR_COUNT accounts attested become "operators" — the only
-// accounts allowed to wipe this relay's archive (a signed network reset). All
-// other accounts' resets are ignored. Survives wipes (kept like identity keys).
+// The first OPERATOR_COUNT accounts attested become "operators", the only ones
+// whose signed reset wipes this relay. Re-elected after each wipe.
 const OPERATORS_FILE = process.env.OPERATORS_FILE || inData('.relay-operators.json');
 const RELOAD_LOG_FILE = process.env.RELOAD_LOG_FILE || inData('reload.log');
 /** `/log-reload` bounds — see the handler. */
@@ -134,8 +100,7 @@ const RELOAD_LOG_MAX_LINE = 1_024;
 const RELOAD_LOG_MAX_BYTES = 1_048_576;
 const OPERATOR_COUNT = 3;
 const ARCHIVE_ENABLED = process.env.ARCHIVE !== '0';
-// Per-block/per-request archive logs are verbose; gate them behind DEBUG_ARCHIVE=1.
-// Startup ("Loaded N") and reset lines stay unconditional.
+// Per-block/per-request logs only with DEBUG_ARCHIVE=1; startup and reset lines always.
 const DEBUG_ARCHIVE = process.env.DEBUG_ARCHIVE === '1';
 const dlog = (...args: unknown[]) => { if (DEBUG_ARCHIVE) console.log(...args); };
 
@@ -143,55 +108,36 @@ const dlog = (...args: unknown[]) => { if (DEBUG_ARCHIVE) console.log(...args); 
 const PROTOCOL_VERSION = 'v1';
 
 // ── Face-verify session store ─────────────────────────────────────────────────
-// The client performs ALL of blink + smile + a head turn, in a random order, per
-// enrollment; this list only decides which DIRECTION the turn is asked in (and
-// serves as the per-attestation nonce). 'blink' stays out so the draw is always
-// a turn direction — the client adds blink and smile itself.
+// The client performs every expression plus a head turn in random order; this
+// draw only picks the turn DIRECTION (and is the per-attestation session nonce).
 const CHALLENGE_TYPES = ['look-left', 'look-right'];
-// 15 minutes, not 5. The challenge is issued BEFORE the capture flow, which now
-// runs a framing gate, a three-leg depth sweep, five held actions and three
-// samples — a careful or retried run passes 5 minutes easily, and the attestation
-// then fails with an opaque HTTP 400 after the user has done all the work.
+// 15 min, not 5: the challenge precedes the whole capture flow (framing, depth
+// sweep, five actions, three samples), and a careful run passed 5 min → opaque 400.
 const CHALLENGE_TTL_MS = 15 * 60 * 1000;
 const IP_WINDOW_MS = 24 * 60 * 60 * 1000;
-// Per-IP verification cap per 24h, by network. Local/loopback IPs are exempt
-// entirely (see checkIpLimit), so local dev testing is never throttled.
-// NOTE: the counter is in-memory on the RELAY (per IP) — a browser reload does
-// NOT reset it; restarting the relay does.
+// Per-IP attestations per 24h — with FACE_MAX, the relay's Sybil defence.
+// In-memory: a relay restart resets it; local IPs are exempt (isLocalIp).
 const IP_MAX_PER_DAY = { testnet: 24, mainnet: 12 };
-// Max accounts per face. Mainnet = 1 (true one-human-one-account); testnet = 3
-// so one tester can hold a couple of accounts without weakening the model.
-//
-// This was briefly 25: abandoned attempts used to burn a slot forever, so real
-// testing hit the cap without ever creating that many accounts. Slots are now
-// provisional and released after FACE_USE_TTL_MS, so the inflated cap is no
-// longer needed. FACE_MAX_TESTNET still overrides it — set it to 2 to make the
-// limit testable in 3 enrollments instead of 4.
+// Max accounts per face: mainnet 1 (one-human-one-account), testnet 3. Slots are
+// provisional until the open block lands (FACE_USE_TTL_MS). FACE_MAX_TESTNET
+// overrides (2 makes the limit testable in 3 enrollments).
 const FACE_MAX = { testnet: Number(process.env.FACE_MAX_TESTNET) || 3, mainnet: 1 };
-/**
- * Euclidean distance threshold for "same face" — must match client MATCH_THRESHOLD.
- * Below this distance = same person; above = different person.
- */
+/** "Same face" on RAW descriptors — must equal the client's MATCH_THRESHOLD (ARCHITECTURE.md §10.6). */
 const FACE_MATCH_THRESHOLD = 0.45;
 /** challengeId → { type, createdAt, ip, used } */
 const challengeSessions = new Map();
 /** ip → { count, windowStart } */
 const ipVerifyLog = new Map();
 /**
- * Persistent face descriptor database.
- * Each entry: { descriptor: number[128], count: number, network: string }
- * Matching uses Euclidean distance < FACE_MATCH_THRESHOLD (same as client).
- * This is the only reliable Sybil check — hash-based counting fails because
- * face descriptors vary slightly between sessions and hash differently each time.
+ * Persistent face DB: { descriptor: number[128], count, network, nid }, matched
+ * by distance (findMatchingFace). Never by hash: descriptors shift between
+ * sessions, so the same face hashes differently.
  */
 let faceDescriptorDB = [];
 
 /**
- * Crash-safe atomic file write (data hardening, Tier 1). Writes to a temp file,
- * fsyncs it, snapshots the previous good copy to `.bak`, then `rename()`s over the
- * target — rename is atomic, so a reader (or a crash) never sees a half-written
- * file. `mode` defaults to 0o644; key material passes 0o600. Failures are logged
- * loudly instead of being silently swallowed, so a full disk can't lose data quietly.
+ * Crash-safe write: temp file + fsync, previous copy to `.bak`, atomic rename.
+ * Key material passes mode 0o600. Failures are logged loudly, never swallowed.
  */
 async function atomicWrite(file, data, mode = 0o644) {
   const tmp = `${file}.tmp`;
@@ -222,25 +168,19 @@ async function saveFaceDB() {
   await atomicWrite(FACE_DB_FILE, JSON.stringify(faceDescriptorDB));
 }
 
-// ── Engine-block archival (Slice 4a) ──────────────────────────────────────────
-// hash → { accountId, index, shard, network, blockHex }. The relay sees every
-// engine block via topic mirroring; persisting them makes it a durable shard
-// holder so accounts recover even if every light client holding a shard is gone.
+// ── Engine-block archival ─────────────────────────────────────────────────────
+// hash → { accountId, index, shard, network, blockHex, type?, recipient?, tokenId? }.
 const engineBlockStore = new Map();
 let engineStoreDirty = false;
-// `${network}:${accountId}:${index}` → hash. Two DIFFERENT hashes at one height
-// = a double-spend. With G2 proof-claims, recipients no longer hold sender
-// chains, so the archive tier (which does) is where forks get noticed — on
-// detection the relay gossips both blocks on the shard's conflict topic and
-// every client freezes the equivocator via its own verification (fraud.ts).
+// `${network}:${accountId}:${index}` → hash. Two hashes at one height = a
+// double-spend. Since G2 recipients hold no sender chains, so forks are noticed
+// HERE and both blocks gossiped on the shard's conflict topic (clients verify, fraud.ts).
 const engineHeightIndex = new Map();
 // Set in main() once pubsub exists: (network, shard, aHex, bHex) => void.
 let publishConflict = null;
 
-// Heights whose conflict was already announced — one evidence publish per
-// (network, account, index) fork, not one per sibling variant (a looping
-// client can mint dozens of siblings; the first pair freezes the account
-// everywhere, the rest is noise).
+// One evidence publish per forked height, not per sibling (the first pair
+// freezes the account everywhere). Cleared with the archive on a wipe.
 const conflictAnnounced = new Set();
 
 /** Height-index a stored row; publish conflict evidence if a sibling exists. */
@@ -263,8 +203,7 @@ async function loadEngineBlocks() {
     const rows = JSON.parse(await fs.readFile(ENGINE_BLOCKS_FILE, 'utf8'));
     let dropped = 0;
     for (const r of rows) {
-      // Verify on load (data hardening): re-derive + re-verify each block so a
-      // tampered or corrupted archive entry is dropped, never loaded or served.
+      // Re-verify on load: a tampered or corrupt entry is dropped, never served.
       try {
         const block = decodeBlock(hexToBytes(r.blockHex));
         if (block.hash !== r.hash || !verifyBlock(block)) { dropped++; continue; }
@@ -290,22 +229,16 @@ function networkFromTopic(topic) {
   return parts.length > 2 ? parts[2] : 'testnet';
 }
 
-/** Archive an engine block seen on gossip (verify before storing). */
 // ── Face-slot accounting (abandoned attempts must not burn a slot) ───────────
-// A verify issues an attestation and consumes one of the human's face slots AND
-// claims the username, but most attempts never become an account: the user
-// cancels, the quorum fails, the camera dies. Both used to be spent forever —
-// real testing hit "Face limit reached (25/25)" without ever creating 25
-// accounts, and "luk is already registered" for an account that never existed.
-// Both are now PROVISIONAL until the account's open block is actually archived;
-// unclaimed ones are released after FACE_USE_TTL_MS.
+// A verify spends a face slot AND claims the username, but most attempts never
+// become an account. Both stay PROVISIONAL until the open block is archived and
+// are released after FACE_USE_TTL_MS.
 const pendingFaceUses = new Map();   // accountId → { nid, username, at, network }
 const FACE_USE_TTL_MS = 5 * 60 * 1000;
 
 function releaseStaleFaceUses() {
   const now = Date.now();
-  // Local flag: unlike the engine/username stores there is no module-level
-  // faceDb dirty bit — saveFaceDB() writes unconditionally — so track it here.
+  // Local: saveFaceDB() has no module-level dirty bit.
   let faceDbDirty = false;
   for (const [accountId, use] of pendingFaceUses) {
     if (now - use.at < FACE_USE_TTL_MS) continue;
@@ -330,43 +263,24 @@ function releaseStaleFaceUses() {
 setInterval(releaseStaleFaceUses, 60_000);
 
 /**
- * Ask peer relays for an account's blocks, because we were asked for them and
- * did not have them.
- *
- * Demand-driven on a MISS, never a sync-on-rejoin: a relay that syncs its whole
- * archive on restart is `O(archive)` on the answering side, which is the scale
- * invariant violated at exactly the place this project keeps violating it. This
- * asks only for what somebody actually wanted: `O(actual queries)`.
- *
- * Fire-and-forget by design. The HTTP request that missed still answers as a
- * miss — the client asked several relays and takes the union — and the blocks
- * arrive on the engine-blocks topic a moment later, hash- and
- * signature-checked by `archiveEngineBlock` like anything else. So a lying peer
- * cannot inject anything, and the SECOND query for this account succeeds.
- *
- * The limiter is what keeps this from being an amplifier: the common miss is a
- * query for something that exists nowhere, and without a ceiling a stranger's
- * URL scan would become federation-wide gossip.
+ * Archive backfill: on a MISS, ask peers — never sync-on-rejoin, which is
+ * O(archive) (ARCHITECTURE.md §6.3). Fire-and-forget: the missed request still
+ * answers as a miss, and the blocks arrive via gossip, verified by
+ * `archiveEngineBlock`, so the NEXT query succeeds. The limiter stops a URL
+ * scan becoming federation-wide gossip.
  */
 const backfill = new BackfillLimiter();
 
 /**
- * Set once libp2p is up. Module scope because the backfill is triggered from an
- * HTTP handler, which runs outside the libp2p closure where `pubsub` lives —
- * reaching for it directly threw `pubsub is not defined` on the first miss.
- * Relay code is typechecked by nothing, so this is the shape that bites.
+ * Set once libp2p is up. Module scope because HTTP handlers run outside the
+ * libp2p closure (reaching for `pubsub` there threw on the first miss).
  */
 let pubsubRef = null;
 
 /**
- * Our peers' HTTP APIs, derived from the multiaddrs we dial them on.
- *
- * Chains are backfilled over gossip (`engine-delta-req`), but the RECORD stores
- * — the account directory, the file index — have no request message and do not
- * need one: they already expose verified GET endpoints, and every record is
- * self-signed. So the relay asks its peers the same way a client would, and
- * feeds the answer through the SAME archive functions, which verify before
- * storing. A lying peer can hand us nothing we would keep.
+ * Peers' HTTP APIs. Record stores (directory, file index) backfill over the
+ * same GET endpoints a client uses, fed through the same verifying archive
+ * functions, so a lying peer can hand us nothing we keep.
  */
 const PEER_HTTP_BASES = PEER_RELAYS.map(peerRelayHttpBase).filter(Boolean);
 
@@ -381,15 +295,7 @@ async function fetchFromPeers(path) {
   return null;
 }
 
-/**
- * Heal a missing ACCOUNT RECORD from a peer.
- *
- * Same demand-driven rule as the chain backfill, same limiter, and the same
- * fire-and-forget answer: the client asked every relay in parallel and takes
- * the union, so it already has its answer if anyone had one. What this fixes is
- * the NEXT query, and the case where this relay is the only one a client can
- * reach.
- */
+/** Heal a missing account or file record from a peer: same limiter, same fire-and-forget rule. */
 function requestRecordBackfill(kind, query, network) {
   if (!ARCHIVE_ENABLED || PEER_HTTP_BASES.length === 0) return;
   const key = `${network}:${kind}:${query}`;
@@ -401,8 +307,7 @@ function requestRecordBackfill(kind, query, network) {
   void (async () => {
     if (kind === 'account') {
       const rec = await fetchFromPeers(`/resolve?${query}&network=${network}`);
-      // archiveAccountRecord re-verifies the owner's signature, so this cannot
-      // be used to inject a record a peer invented.
+      // archiveAccountRecord re-verifies the owner's signature.
       if (rec && rec.pub) {
         archiveAccountRecord(rec, network);
         backfill.settle(key);
@@ -422,25 +327,10 @@ function requestRecordBackfill(kind, query, network) {
 }
 
 /**
- * Heal INBOUND-TRANSFER discovery for a recipient we know.
- *
- * `/pending-sends` looked unbackfillable at first: its answer is assembled from
- * arbitrary senders' blocks, so there seemed to be no key to ask a peer by.
- * That was wrong — the RECIPIENT is the key. A peer can answer "what is
- * addressed to X?" perfectly well, and its answer names the senders, which is
- * exactly what the chain backfill needs and could not otherwise know.
- *
- * So this asks the peer the same question, then backfills each named sender's
- * chain through the normal gossip path, where every block is hash- and
- * signature-checked on ingest. The peer's list is a HINT about where to look,
- * never data we store: it cannot make us archive anything the sender did not
- * sign.
- *
- * Guarded on the recipient being known to this relay. An empty pending-sends is
- * the correct and common answer for most accounts, so firing on every empty
- * result would ask peers about every stranger anyone ever probes. An account
- * whose record we already hold asking for its own inbound is a plausible gap;
- * an account we have never heard of is a scan.
+ * Heal inbound-transfer discovery, keyed by RECIPIENT: ask a peer's
+ * `/pending-sends`, then chain-backfill each named sender. The peer's list is
+ * only a HINT; every block is verified on ingest. Only for recipients whose
+ * record we hold — an empty answer is the common case, and a stranger is a scan.
  */
 function requestInboundBackfill(pub, network) {
   if (!ARCHIVE_ENABLED || PEER_HTTP_BASES.length === 0) return;
@@ -459,9 +349,7 @@ function requestInboundBackfill(pub, network) {
     const sends = body && Array.isArray(body.sends) ? body.sends : [];
     const senders = [...new Set(sends.map(x => x && x.sender).filter(Boolean))];
     if (senders.length === 0) {
-      // Not a failure: the peer agrees nothing is addressed there. Logged so
-      // "we asked and there is nothing" is distinguishable from "we never
-      // asked" — the ambiguity this file keeps paying for.
+      // Logged so "asked, nothing there" differs from "never asked".
       dlog(`[Backfill] peer agrees there is no inbound for ${pub.slice(0, 12)}…`);
       return;
     }
@@ -469,8 +357,7 @@ function requestInboundBackfill(pub, network) {
     console.log(`[Backfill] a peer knows ${senders.length} sender(s) with inbound for `
       + `${pub.slice(0, 12)}… — backfilling their chains`);
     for (const sender of senders) {
-      // Each sender goes through the ordinary chain backfill, limiter and all,
-      // so this cannot fan out without bound.
+      // Through the ordinary limiter, so this cannot fan out without bound.
       let haveIndex = -1;
       for (const r of engineBlockStore.values()) {
         if (r.network === network && r.accountId === sender && r.index > haveIndex) haveIndex = r.index;
@@ -493,18 +380,10 @@ function requestArchiveBackfill(accountId, network, haveIndex) {
   const topic = `neuronchain/${PROTOCOL_VERSION}/${network}/engine-delta-req/${shard}`;
   const payload = JSON.stringify({ accountId, shard, haveIndex });
 
-  // SUBSCRIBE FIRST, and let the subscription travel before publishing.
-  //
-  // Shard topics are dynamic: a relay only joins one when it sees a PEER
-  // subscribe to it (the subscription-change mirror below). Publishing to a
-  // topic nobody has joined sends the message precisely nowhere — the first
-  // version of this did exactly that, and the ask was logged while the peer
-  // relay never saw a thing. Subscribing makes our interest visible, the peer's
-  // mirror joins the same topic, and the request then has somewhere to land.
-  //
-  // The delay is one gossipsub heartbeat plus slack: subscription propagation
-  // and mesh formation take 1-3 heartbeats, and publishing inside that window
-  // is the same silent no-op by a different route.
+  // SUBSCRIBE FIRST, then publish after the subscription travels: peers join a
+  // shard topic only on seeing a subscriber (the mirror below), so publishing to
+  // an unjoined topic goes nowhere. 1.5 s ≈ a gossipsub heartbeat plus slack
+  // (mesh formation takes 1-3 heartbeats).
   try { pubsubRef.subscribe(topic); } catch { /* already subscribed */ }
   setTimeout(() => {
     pubsubRef?.publish(topic, new TextEncoder().encode(payload)).catch(() => {});
@@ -523,17 +402,14 @@ function archiveEngineBlock(blockHex, network) {
   const row = {
     hash: block.hash, accountId: block.accountId, index: block.index,
     shard: block.shard, network, blockHex,
-    // Denormalized so /pending-sends and /token can scan without decoding every
-    // row. Rows archived before this landed lack them — those scans decode on
-    // demand and backfill.
+    // Denormalized so /pending-sends, /token and /providers scan without decoding;
+    // older rows lacking them are decoded on demand and backfilled.
     type: block.type, recipient: block.recipient, tokenId: block.tokenId,
   };
   engineBlockStore.set(block.hash, row);
   indexEngineRow(row);
   engineStoreDirty = true;
-  // Whatever we were missing for this account, we have some of it now. Settling
-  // on the DATA rather than on a peer's acknowledgement is the point: a peer
-  // that replies with nothing has healed nothing.
+  // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);
   // The account exists — its face slot is now permanent.
   if (block.type === 'open') pendingFaceUses.delete(block.accountId);
@@ -541,8 +417,7 @@ function archiveEngineBlock(blockHex, network) {
 }
 
 // ── Key-blob archival ─────────────────────────────────────────────────────────
-// pub → { ...blob, network }. The blob is face+PIN-encrypted; persisting it makes
-// recovery peer-independent (a wiped device fetches it from the super-node).
+// pub → { ...blob, network }; a wiped device fetches its blob from here.
 const keyBlobStore = new Map();
 let keyBlobDirty = false;
 const blobTs = (b) => Number(b?.updatedAt ?? b?.createdAt ?? 0);
@@ -565,14 +440,9 @@ setInterval(() => { saveKeyBlobs().catch(() => {}); }, 5_000);
 // `${network}:${accountId}` → { accountId, nid, network, shareHex, ts,
 //                               fails, lockedUntil }
 //
-// The share is the third key factor (see src/core/face-store.ts): without it a
-// blob + a cracked PIN opens nothing. This store's one job is to release it
-// ONLY to a live face whose nid matches the one bound at store time, under an
-// exponential backoff that survives everything a client can reset — which is
-// exactly what the browser-side lockout could never guarantee (clearing site
-// data zeroed it, and a recovery on a wiped device cannot even sign its
-// LockoutNotice yet). Backoff state lives inside the record so it persists
-// with the same atomic write.
+// The third key factor (src/core/face-store.ts). Released ONLY to a live face
+// whose nid matches the store-time binding, under a backoff no client can reset
+// (the browser lockout is cleared with site data). Backoff state persists in the record.
 const recoveryShareStore = new Map();
 let recoverySharesDirty = false;
 
@@ -594,9 +464,8 @@ async function saveRecoveryShares() {
 setInterval(() => { saveRecoveryShares().catch(() => {}); }, 5_000);
 
 /**
- * Same schedule as the client's pin-crypto backoff (3 free, then 30s·4^(n-3),
- * capped at 24h) — but enforced HERE, where "try again later" cannot be undone
- * by clearing IndexedDB or replaying from a fresh IP.
+ * The client's pin-crypto schedule (3 free, then 30 s·4^(n-4) for failure n,
+ * capped at 24 h), enforced HERE where clearing IndexedDB cannot undo it.
  */
 function releaseBackoffMs(fails) {
   if (fails <= 3) return 0;
@@ -616,10 +485,9 @@ function nidForAccount(accountId) {
 }
 
 /**
- * ECDH-wrap the share to the client's ephemeral P-256 key so the secret never
- * crosses the wire in the clear — the dev relays speak plain HTTP, and a share
- * sniffed once is a factor lost forever. Fresh relay ephemeral per response;
- * AES key = SHA-256(ECDH x-coordinate).
+ * ECDH-wrap the share to the client's ephemeral P-256 key: the relays speak
+ * plain HTTP, and a share sniffed once is lost forever. Fresh relay ephemeral
+ * per response; AES key = SHA-256(ECDH x-coordinate).
  */
 async function wrapShareForClient(shareHex, clientEphPubHex) {
   const subtle = globalThis.crypto.subtle;
@@ -636,30 +504,19 @@ async function wrapShareForClient(shareHex, clientEphPubHex) {
   return { ephPub: bytesToHex(ephRaw), iv: bytesToHex(iv), ct: bytesToHex(new Uint8Array(ct)) };
 }
 
-// Per-IP caps for the recovery endpoints, separate from the enrollment counter
-// so a recovery cannot burn enrollment quota (and vice versa). In-memory like
-// ipVerifyLog, local IPs exempt. Release is the tighter one: it is the endpoint
-// an attacker must talk to.
+// Per-IP caps for recovery endpoints, separate from enrollment so neither burns
+// the other's quota. In-memory, local IPs exempt. Release is the tighter: it is
+// the endpoint an attacker must talk to.
 const ipReleaseLog = new Map();   // ip → { count, windowStart }
 const ipBlobLog = new Map();      // ip → { count, windowStart }
 const RELEASE_IP_MAX_PER_DAY = 30;
 const BLOB_IP_MAX_PER_DAY = 60;
 
 /**
- * Keep the rate-limit maps bounded.
- *
- * These three are keyed by CLIENT IP and were never pruned: one entry per
- * distinct source address, kept for the life of the process. That makes the
- * size of an anti-abuse control a number the abuser picks — with IPv6 a single
- * /64 is 2^64 addresses. The same shape had already bitten BackfillLimiter,
- * which kept the keys nothing ever answered: limiter bookkeeping is itself
- * state an attacker grows, and has to be swept like any other cache.
- *
- * Dropping an expired entry cannot change a decision — `checkAndRecordIp`
- * already treats an elapsed window exactly as it treats a missing one — so
- * this is pure memory reclaim (pinned in window-limiter.test.ts). On a timer,
- * never per request: per request it would be O(entries) on the hot path to
- * save memory that is not yet a problem.
+ * Sweep the IP-keyed limiter maps: their size is a number the abuser picks
+ * (an IPv6 /64 is 2^64 keys) — SCREENING.md §1. Dropping an expired window
+ * cannot change a decision (window-limiter.test.ts). On a timer, never per
+ * request (that would put O(entries) on the hot path).
  */
 const IP_LOG_SWEEP_MS = 10 * 60 * 1000;
 setInterval(() => {
@@ -686,13 +543,9 @@ function checkAndRecordIp(log, ip, max) {
 }
 
 // ── Account-record archive (G1 directory tier) ───────────────────────────────
-// `${network}:${pub}` → account record (username, pub, createdAt, pq keys, …).
-// Only ENGINE-VERIFIED records are stored: the record self-signs
-// `account:{pub}:{username}:{createdAt}:{faceMapHash}` with the account key, so
-// an attacker cannot evict a real record by gossiping a forged one — their fake
-// fails verification here and is dropped. (The freshly-created record is
-// app-JWK-signed for its first ≤20 s until the owner's publish tick re-signs it
-// with the engine key; clients reject those anyway, so storing them adds nothing.)
+// `${network}:${pub}` → record. Only ENGINE-VERIFIED records (self-signed
+// `account:{pub}:{username}:{createdAt}:{faceMapHash}`), so a forgery cannot
+// evict a real one.
 const accountStore = new Map();
 let accountsDirty = false;
 
@@ -727,21 +580,13 @@ function archiveAccountRecord(acc, network) {
   dlog(`[Archive] Stored account record user=${acc.username} acct=${String(acc.pub).slice(0, 12)}…`);
 }
 
-// ── File-record archive (the last O(N) in storage) ───────────────────────────
-// `${network}:${cid}` → file record (cid, sizeBytes, mimeType, uploaderPub, sig).
-//
-// Only records the uploader actually SIGNED are stored, for the same reason
-// account records are verified here: without it, anyone could gossip forged
-// records under someone else's pub and evict the real ones — a denial-of-service
-// on the archive rather than a forgery, but just as effective. The signature is
-// the app's WebCrypto ECDSA P-256 over a payload rebuilt from the record's own
-// fields (never the string in the envelope), so an inflated size cannot ride a
-// valid signature.
+// ── File-record archive ───────────────────────────────────────────────────────
+// fileKey() → record. Only uploader-SIGNED records (engine key, payload rebuilt
+// from the record's own fields, so an inflated size cannot ride a valid
+// signature) — else forgeries could evict real ones.
 const fileStore = new Map();
 let filesDirty = false;
-// The archive tier is allowed to be big, but not unbounded and not silent: past
-// this many records the oldest are dropped and the drop is logged. A cap nobody
-// mentions reads as "we have everything" when we do not.
+// Big but bounded, and never silent: past this the oldest are dropped AND logged.
 const MAX_FILE_RECORDS = 200_000;
 
 async function loadFiles() {
@@ -759,33 +604,21 @@ async function saveFiles() {
 }
 setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
 
-/**
- * Verify a file record's signature against the uploader's ENGINE id.
- *
- * These used to be app-layer (WebCrypto JWK) signatures, verified by importing
- * `uploaderPub` as a base64 JWK. Once accounts moved onto the engine every
- * `uploaderPub` on the wire became compressed hex, `atob(hex)` cannot yield a
- * JWK, and so every file announcement failed verification here and was dropped
- * — silently, which is why the index simply stayed empty. Same scalar, same
- * curve, wrong key format. Found 2026-08-16.
- */
+/** Verify a file record's signature against the uploader's ENGINE id (compressed hex, not a JWK). */
 function verifyFileSignature(signature, pub, payload) {
   try { return engineVerify(String(signature), payload, String(pub)); } catch { return false; }
 }
 
-/** Archive a file announcement seen on the files topic (verified, newest wins). */
 /**
- * One row per (network, CID, uploader). Until 2026-09-26 this keyed on the CID
- * alone with newest-wins, so anyone's future-dated tombstone replaced the real
- * owner's announcement here and the owner could never re-announce over it. A
- * timestamp may only order its own signer's records.
+ * One row per (network, CID, uploader): a timestamp may only order its own
+ * signer's records (keyed on CID alone, a future-dated tombstone from anyone
+ * replaced the owner's record — SCREENING.md §15).
  */
 function fileKey(network, rec) { return `${network}:${rec.cid}:${rec.uploaderPub}`; }
 /**
- * Admission bound on a record's claimed time (sim/liveness-evidence.ts → T2).
- * Applied when a record is first seen, never when the archive is reloaded, so a
- * record admitted once stays admissible. Without it a far-future row outranks
- * every honest record and never reaches its retention cut.
+ * Admission bound on a record's claimed time (sim/liveness-evidence.ts → T2),
+ * checked on first sight only, never on reload. A far-future row would outrank
+ * every honest one and never reach its retention cut.
  */
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 
@@ -798,15 +631,13 @@ async function archiveFileRecord(rec, network) {
   // revive that uploader's withdrawal.
   if (existing && Number(existing.timestamp) >= Number(rec.timestamp)) return;
   if (!verifyFileSignature(rec.signature, rec.uploaderPub, payloadFor(rec))) return;
-  // A tombstone is stored, not deleted: a client that already holds the file has
-  // to be able to LEARN it was withdrawn, and an absent row cannot say that.
+  // A tombstone is stored, not deleted: an absent row cannot tell a holder it was withdrawn.
   fileStore.set(key, { ...rec, network });
   filesDirty = true;
-  // Retire withdrawals nobody can still need. A tombstone exists so a node
-  // HOLDING the file learns it was withdrawn, and a node absent longer than its
-  // custody lease discards every foreign byte on rejoin regardless — so it only
-  // has to outlive the lease. Without this the archive grows by one permanent
-  // row per deletion, forever.
+  // Retire expired tombstones, or the archive grows one row per deletion forever.
+  // ⚠ The retention assumed a node absent past its lease discards foreign bytes
+  // on rejoin; planRejoin KEEPS them since 2026-09-21, so a node away longer than
+  // the retention may never learn of a withdrawal.
   const cutNow = Date.now();
   let expired = 0;
   for (const [k, v] of fileStore) {
@@ -825,8 +656,8 @@ async function archiveFileRecord(rec, network) {
   dlog(`[Archive] Stored file record cid=${String(rec.cid).slice(0, 16)}…${rec.removed ? ' (withdrawn)' : ''}`);
 }
 
-// ── Username uniqueness (Phase 3, attester-enforced) ──────────────────────────
-const usernameRegistry = new Map(); // username (lowercased) → accountId
+// ── Username uniqueness (attester-enforced) ───────────────────────────────────
+const usernameRegistry = new Map(); // username (lowercased) → { accountId, nid }
 let usernameDirty = false;
 
 async function loadUsernames() {
@@ -845,7 +676,7 @@ async function saveUsernames() {
 }
 setInterval(() => { saveUsernames().catch(() => {}); }, 5_000);
 
-// ── Operators (Phase 3): first OPERATOR_COUNT accounts attested ───────────────
+// ── Operators: first OPERATOR_COUNT accounts attested ─────────────────────────
 let operators = []; // ordered accountIds; only these can wipe the relay
 // Current reset epoch — bumped only by an operator-signed reset; served in
 // /relay-info so clients (incl. late/offline ones) converge + wipe when behind.
@@ -865,22 +696,17 @@ function recordOperator(accountId) {
 }
 
 /**
- * The full network wipe, shared by the operator-signed reset (gossip) and the
- * peer-relay generation follower (a peer relay ahead of us proves a reset we
- * missed). Clears every account-derived store, zeroes face SLOT counts while
- * KEEPING descriptor+nid (the same human must map to the same nullifier across
- * a reset, or one-human-one-account resets with the chain), and re-elects
- * operators (the wipe destroys every account chain AND key-blob, so the old
- * operator accounts are unrecoverable — keeping them would make the first
- * reset a one-way door).
+ * The full network wipe (operator-signed reset, or a peer relay at a higher
+ * generation). Clears every account-derived store; zeroes face slot counts but
+ * KEEPS descriptor+nid, so the same human keeps the same nullifier; re-elects
+ * operators, whose old accounts the wipe made unrecoverable.
  */
 function performNetworkWipe(newGeneration, source) {
   engineBlockStore.clear(); engineStoreDirty = true;
   backfill.clear();   // the generation changed; what we could not find no longer means anything
   engineHeightIndex.clear(); conflictAnnounced.clear(); // conflict index follows the archive
   keyBlobStore.clear(); keyBlobDirty = true;
-  // Shares go with the accounts they unlock: the wipe just destroyed every
-  // chain and blob, so an orphaned third factor is pure attack surface.
+  // Shares go with the accounts they unlock: an orphaned third factor is pure attack surface.
   recoveryShareStore.clear(); recoverySharesDirty = true;
   usernameRegistry.clear(); usernameDirty = true;       // free the names
   accountStore.clear(); accountsDirty = true;           // wipe the directory too
@@ -910,10 +736,7 @@ function euclideanDistance(a, b) {
   return Math.sqrt(sum);
 }
 
-/**
- * Find the closest stored face entry for the given descriptor and network.
- * Returns the entry if within FACE_MATCH_THRESHOLD, otherwise null (= new face).
- */
+/** The closest stored face within FACE_MATCH_THRESHOLD (raw descriptors), or null for a new face. */
 function findMatchingFace(descriptor, network) {
   let best = null;
   let bestDist = Infinity;
@@ -931,15 +754,10 @@ function findMatchingFace(descriptor, network) {
 // ── Face-verify helpers ───────────────────────────────────────────────────────
 
 /**
- * The client address every per-IP limit keys on — including the attestation
- * cap that is the relay's Sybil defence (CLAUDE.md → Synthetic face).
- *
- * `X-Forwarded-For` is honoured ONLY from a reverse proxy we trust: loopback
- * (nginx on the same box) or an address listed in TRUSTED_PROXIES. Until
- * 2026-09-23 it was read from ANY client, so sending `X-Forwarded-For:
- * 127.0.0.1` — or a fresh value per request — gave an unlimited supply of rate
- * limit buckets, which made every per-IP cap on this relay advisory. The relays
- * are bare-IP today, so in practice the socket address is what counts.
+ * The client address every per-IP limit keys on, including the attestation cap
+ * (the relay's Sybil defence). `X-Forwarded-For` is honoured ONLY from loopback
+ * or TRUSTED_PROXIES: from anyone, a fresh value per request was an unlimited
+ * supply of rate-limit buckets.
  */
 const TRUSTED_PROXIES = new Set((process.env.TRUSTED_PROXIES || '').split(',').map(s => s.trim()).filter(Boolean));
 function isTrustedProxy(addr) {
@@ -957,7 +775,6 @@ function issueChallenge(ip) {
   const type = CHALLENGE_TYPES[Math.floor(Math.random() * CHALLENGE_TYPES.length)];
   const now = Date.now();
   challengeSessions.set(challengeId, { type, createdAt: now, ip, used: false });
-  // Prune expired entries periodically
   if (challengeSessions.size % 200 === 0) {
     for (const [id, s] of challengeSessions) {
       if (now - s.createdAt > CHALLENGE_TTL_MS) challengeSessions.delete(id);
@@ -967,10 +784,9 @@ function issueChallenge(ip) {
 }
 
 /**
- * Loopback / private-range clients are local development (browser → Vite proxy →
- * relay, all on 127.0.0.1), not public abuse. Exempt them from the per-IP rate
- * limit so local multi-account testing isn't throttled. Public clients on a
- * deployed relay still get the limit (real anti-bot signal).
+ * Loopback / private-range clients are local dev (browser → Vite proxy →
+ * relay), exempt from per-IP limits. ⚠ Also exempts any LAN client of a relay
+ * on a private network.
  */
 function isLocalIp(ip) {
   const a = ip.replace(/^::ffff:/, '');
@@ -1005,7 +821,7 @@ function validateDescriptor(descriptor) {
 }
 
 async function computeFaceMapHash(descriptor) {
-  // Must match face-verify.ts: quantize (QUANT_BIN=0.1) then hash
+  // Must match face-verify.ts hashDescriptor(quantizeDescriptor()), QUANT_BIN 0.1.
   const quantized = descriptor.map(v => Math.round(v / 0.1) * 0.1);
   const str = quantized.map(v => v.toFixed(4)).join(',');
   const encoded = new TextEncoder().encode(str);
@@ -1064,8 +880,7 @@ async function readJsonBody(req) {
       if (body.length > 65536) return;   // already refused — stop buffering
       body += chunk;
       if (body.length > 65536) {
-        // Rejecting alone kept appending the rest of an oversized body in
-        // memory after the refusal; the guard above now drops it unread.
+        // The guard above drops the rest unread (rejecting alone kept buffering it).
         reject(new Error('Request too large'));
       }
     });
@@ -1103,8 +918,7 @@ async function main() {
   await loadUsernames();
   await loadOperators();
   await loadGeneration();
-  // Not gated on ARCHIVE_ENABLED: shares are identity infrastructure (the third
-  // key factor), not archival convenience — a pure relay must still serve them.
+  // Not gated on ARCHIVE_ENABLED: shares are identity infrastructure, not archival.
   await loadRecoveryShares();
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); }
 
@@ -1119,20 +933,17 @@ async function main() {
     if (req.url?.startsWith('/face-verify') || req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')) {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      // Must include x-network: the client sends it on /face-verify requests, so a
-      // cross-origin attestation (to a SECOND relay) preflights against this list.
-      // Omitting it silently blocks cross-relay face-verify → only 1 attester (B4).
+      // Must include x-network, or the cross-origin preflight to a SECOND relay
+      // fails and only one attester responds (B4).
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-network');
       if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
     }
 
     try {
       if (req.url === '/relay-info') {
-        // Always 200 so the HTTP face-verify fallback (which only needs signingPub) works
-        // even before — or without — libp2p. `ready` reports whether the p2p layer is
-        // dialable yet (relayAddrs populated after node.start()); p2p clients retry while
-        // it's false instead of caching an empty multiaddr list, and monitoring can use it
-        // to detect a relay whose p2p layer never came up.
+        // Always 200, so face-verify works before or without libp2p. `ready` = the
+        // p2p layer is dialable; clients retry while false rather than cache an
+        // empty multiaddr list.
         res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
         res.end(JSON.stringify({
           ready: relayAddrs.length > 0,
@@ -1146,36 +957,19 @@ async function main() {
         }));
 
       } else if (req.url?.startsWith('/providers')) {
-        // Storage-provider discovery: GET /providers?network=<n>&limit=<k>
-        //
-        // Storage blocks gossip on their account's SHARD topic and a node holds
-        // only the shards it cares about, so two providers on different shards
-        // never learn of each other. Broadcasting them all again is the O(N)
-        // firehose this project removed, so clients ASK instead — same shape as
-        // /resolve, and untrusted for the same reason: what is served is the
-        // PROVIDER's own signed blocks, which the client verifies itself. This
-        // relay cannot invent a provider, inflate a capacity, or forge a
-        // liveness claim; it can only choose which real records to show, and a
-        // client asking several relays sees the union.
-        //
-        // Bounded on purpose (`limit`, hard-capped): an unbounded answer would
-        // be the same firehose delivered over HTTP.
+        // Provider discovery: GET /providers?network=<n>&limit=<k> (ARCHITECTURE.md
+        // §8.4). Serves the PROVIDERS' own signed blocks, so a relay can choose
+        // what to show but not invent or inflate. Hard-capped: unbounded would be
+        // the O(N) firehose over HTTP.
         const q = new URL(req.url, 'http://localhost').searchParams;
         const network = q.get('network') === 'mainnet' ? 'mainnet' : 'testnet';
         const limit = Math.min(Math.max(Number(q.get('limit')) || 20, 1), 50);
         const blocks = [];
         for (const row of engineBlockStore.values()) {
           if (row.network !== network) continue;
-          // `type` is denormalized on archive. Rows predating that field lack it,
-          // but storage blocks postdate it entirely, so a missing type means
-          // "not a storage block" and skipping is correct — and avoids decoding
-          // the whole archive on every request.
-          // Only the two types discovery actually folds. Matching the whole
-          // `storage-` prefix used to be free; since 2026-09-22 it is not,
-          // because `storage-settle` blocks carry reader receipts and can run
-          // to tens of kilobytes — decoding every one of them on every
-          // /providers request turns a cheap question into expensive work,
-          // which is the amplification shape this file has to avoid.
+          // Missing `type` = predates denormalization = not a storage block. Only
+          // the two types discovery folds: settle blocks carry receipts (tens of
+          // KB), and decoding them per request would be amplification.
           const rowType = String(row.type || '');
           if (rowType !== 'storage-register' && rowType !== 'storage-deregister') continue;
           try { blocks.push(decodeBlock(hexToBytes(row.blockHex))); } catch { /* skip bad row */ }
@@ -1187,18 +981,11 @@ async function main() {
         }));
 
       } else if (req.url?.startsWith('/turn-credentials')) {
-        // Time-limited TURN credentials, coturn's REST-API scheme:
-        //   username   = <unix-expiry>:<name>
-        //   credential = base64(HMAC-SHA1(shared-secret, username))
-        //
-        // Minted per request so the shared secret never leaves the box. Baking a
-        // long-term credential into the client bundle would hand this relay's
-        // bandwidth to anyone who opened devtools, permanently and unrevocably.
-        //
-        // Unauthenticated on purpose: TURN here is a public good for the dev
-        // network, coturn caps concurrent allocations (`total-quota`), and the
-        // credential expires within the hour. If that ever stops being true, gate
-        // it on an account signature — the mechanism is the same.
+        // Time-limited TURN credentials (coturn REST scheme): username =
+        // <unix-expiry>:<name>, credential = base64(HMAC-SHA1(secret, username)).
+        // Minted per request so the secret never leaves the box. Unauthenticated
+        // on purpose: coturn caps allocations (`total-quota`) and it expires in
+        // an hour; gate it on an account signature if that stops sufficing.
         let secret = null;
         try { secret = (await fs.readFile(TURN_SECRET_FILE, 'utf8')).trim(); } catch { /* no TURN here */ }
         if (!secret) {
@@ -1217,25 +1004,10 @@ async function main() {
         }));
 
       } else if (req.url?.startsWith('/files')) {
-        // File index: GET /files?network=<n>[&cid=<c>][&owner=<p>][&limit=<k>]
-        //
-        // Replaces the global `files` gossip topic, which handed every file
-        // record on the network to every node — O(total files) per node, the
-        // same shape as G1's accounts topic and G3's keyblobs topic. Clients now
-        // keep only the records for files they OWN and ask here for the rest.
-        //
-        // Untrusted, like /resolve and /providers: what is served is the
-        // UPLOADER's own signed record, and the client rebuilds the payload from
-        // the record's fields before verifying, so this relay cannot invent a
-        // file, misreport a size, or attribute one to the wrong account. It can
-        // only choose which real records to show — and a client asking several
-        // relays sees the union.
-        //
-        // `total` is this archive's own record count, NOT a network total. No
-        // node knows a network total; reporting one would be exactly the
-        // "unmeasured default rendered as a fact" this codebase keeps tripping
-        // over. Clients that want a network figure aggregate across relays and
-        // must label it as what the archives can see.
+        // File index: GET /files?network=<n>[&cid=<c>][&owner=<p>][&withdrawn=1][&limit=<k>]
+        // (ARCHITECTURE.md §8.5). Serves UPLOADER-signed records the client
+        // re-verifies. `total` is THIS archive's live-file count, never a network
+        // total (no node knows one).
         const q = new URL(req.url, 'http://localhost').searchParams;
         const network = q.get('network') === 'mainnet' ? 'mainnet' : 'testnet';
         const scoped = [];
@@ -1245,34 +1017,24 @@ async function main() {
         const records = selectFileRecords(scoped, {
           cid: q.get('cid') || undefined,
           owner: q.get('owner') || undefined,
-          // `withdrawn=1` serves ONLY tombstones — how a provider learns that
-          // content it holds was deleted. Bounded by the retention window
-          // rather than by a cursor: tombstones expire, so this is recent
-          // withdrawals, never a history.
+          // `withdrawn=1`: ONLY tombstones (how a holder learns of a deletion),
+          // bounded by their retention, never a history.
           withdrawn: q.get('withdrawn') === '1' || undefined,
           limit: Number(q.get('limit')) || undefined,
         });
-        // Asked about ONE specific cid and holding nothing for it: that is a
-        // gap, not a question about an empty network. Only the cid form is
-        // backfilled — an unfiltered `/files` is a browse, and "heal everything
-        // a peer has" is the sync-on-rejoin this design exists to avoid.
+        // Only a specific-cid miss is a gap worth backfilling; an unfiltered
+        // browse would turn into sync-on-rejoin.
         const askedCid = q.get('cid');
         if (askedCid && records.length === 0) {
           requestRecordBackfill('file', `cid=${encodeURIComponent(askedCid)}`, network);
         }
         res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-        // LIVE files, not rows. A withdrawal is retained as a tombstone so a
-        // holder can learn about it, but a withdrawn file is not a file —
-        // counting rows reported "4 files archived" on a network with none,
-        // all four being probe withdrawals. Found by Lucian, 2026-08-16.
+        // LIVE files, not rows: tombstones are not files.
         res.end(JSON.stringify({ records, total: countLiveFiles(scoped) }));
 
       } else if (req.url?.startsWith('/resolve?')) {
-        // G1 on-demand directory lookup: GET /resolve?username=<u>|pub=<p>&network=<n>
-        // Plain GET + query params (no custom headers) so browsers need no CORS
-        // preflight against the bare-IP dev relays. The served record is
-        // self-certifying — the client verifies its signature, so this endpoint
-        // is untrusted and needs no auth.
+        // G1 directory lookup: GET /resolve?username=<u>|pub=<p>&network=<n>.
+        // Query params only (no preflight); self-certifying, the client verifies.
         const q = new URL(req.url, 'http://localhost').searchParams;
         const network = q.get('network') === 'mainnet' ? 'mainnet' : 'testnet';
         const pub = q.get('pub');
@@ -1281,9 +1043,7 @@ async function main() {
         if (pub) {
           record = accountStore.get(`${network}:${pub}`) || null;
         } else if (uname) {
-          // The attested username registry is the authoritative name→account map
-          // (first-attested wins); fall back to scanning the record archive for
-          // accounts this relay stored but did not itself attest.
+          // The attested registry first; then records this relay archived but did not attest.
           const claim = usernameRegistry.get(uname);
           if (claim && claim.accountId) record = accountStore.get(`${network}:${claim.accountId}`) || null;
           if (!record) {
@@ -1293,10 +1053,7 @@ async function main() {
           }
         }
         if (!record) {
-          // We were asked for a directory entry we do not have. Ask the peers
-          // for it now: the client already has its answer if any relay had one
-          // (it queries them all), so this heals the NEXT query and the case
-          // where we are the only relay a client can reach.
+          // Heals the NEXT query (the client asked every relay already).
           requestRecordBackfill('account', pub ? `pub=${encodeURIComponent(pub)}` : `username=${encodeURIComponent(uname || '')}`, network);
         }
         res.writeHead(record ? 200 : 404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
@@ -1308,11 +1065,8 @@ async function main() {
         }
 
       } else if (req.url?.startsWith('/block?')) {
-        // Explorer block lookup by hash from the archive. Post-G1/G2 a node's
-        // local view is interest-scoped, so a searched TX is often not held
-        // locally — the archive tier answers instead. The block is
-        // self-certifying (account-signed, content-hashed): the client
-        // re-verifies it, so this endpoint is untrusted display data.
+        // Explorer lookup by hash, for TXs outside a node's interest-scoped view.
+        // Self-certifying; the client re-verifies.
         const q = new URL(req.url, 'http://localhost').searchParams;
         const network = q.get('network') === 'mainnet' ? 'mainnet' : 'testnet';
         const row = engineBlockStore.get(String(q.get('hash') || ''));
@@ -1321,13 +1075,9 @@ async function main() {
         res.end(JSON.stringify(found ? { blockHex: row.blockHex } : { error: 'not found' }));
 
       } else if (req.url?.startsWith('/head-proof?')) {
-        // G2: serve a counterparty proof packet for one transfer, built from
-        // the archived chain — { open, head, send } blocks (hex) + RFC-6962
-        // audit paths tying open (leaf 0) and the send into the head's
-        // accumulator root. The recipient verifies everything against the
-        // sender's own signatures, claims, and holds NOTHING of the chain —
-        // O(log n) instead of the O(n) chain pull. Untrusted endpoint: a bad
-        // packet simply fails client verification.
+        // G2 proof packet for one transfer: { open, head, send } + RFC-6962 audit
+        // paths for open (leaf 0) and the send into the head's accumulator root.
+        // O(log n); the client verifies everything, so a bad packet just fails.
         const q = new URL(req.url, 'http://localhost').searchParams;
         const network = q.get('network') === 'mainnet' ? 'mainnet' : 'testnet';
         const pub = String(q.get('pub') || '');
@@ -1335,16 +1085,11 @@ async function main() {
         const rows = [...engineBlockStore.values()]
           .filter(r => r.accountId === pub && r.network === network)
           .sort((a, b) => a.index - b.index);
-        // The proof needs the FULL contiguous chain 0..head (the accumulator
-        // commits every leaf). Forked/gappy archives refuse — the client falls
-        // back to the chain-pull path, where conflicts surface as evidence.
+        // The accumulator commits every leaf, so a gappy/forked chain refuses.
         const contiguous = rows.length > 0 && rows.every((r, i) => r.index === i);
         const sendRow = rows.find(r => r.hash === send);
         if (!contiguous || !sendRow) {
-          // We were asked for a chain we cannot serve. That is the cheapest
-          // possible evidence this archive is behind — it was going to happen
-          // anyway — so ask the peers for it now rather than staying behind
-          // until the account's owner happens to republish.
+          // A chain we cannot serve is free evidence we are behind: backfill.
           const haveIndex = contiguous && rows.length > 0 ? rows[rows.length - 1].index : -1;
           requestArchiveBackfill(pub, network, haveIndex);
           res.writeHead(404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
@@ -1363,12 +1108,8 @@ async function main() {
         }
 
       } else if (req.url?.startsWith('/token?')) {
-        // G2 for NFTs: a transfer packet proves the SEND, but not what the
-        // token is — `contentRef` + metadata live in the nft-mint block on the
-        // MINTER's chain, a different account after the first hop. Locate the
-        // mint by tokenId, then prove it against the minter's chain exactly
-        // like /head-proof does. Same contiguity requirement, same untrusted
-        // stance: the client re-verifies and a bad proof is simply rejected.
+        // G2 for NFTs: prove the token's nft-mint against the MINTER's chain, as
+        // /head-proof does (the transfer packet proves only the send).
         const q = new URL(req.url, 'http://localhost').searchParams;
         const network = q.get('network') === 'mainnet' ? 'mainnet' : 'testnet';
         const tokenId = String(q.get('id') || '');
@@ -1408,25 +1149,15 @@ async function main() {
         }
 
       } else if (req.url?.startsWith('/pending-sends?')) {
-        // G1 follow-up — offline-transfer discovery. A recipient that was
-        // offline (or fully wiped + recovered) asks the archive which send /
-        // nft-send blocks are addressed to it, then pulls each sender's chain
-        // via the normal delta path. This replaces the accidental discovery the
-        // old O(N) accounts firehose provided ("every node knew every account,
-        // so the startup refresh pulled every chain"). Interest-scoped: the
-        // answer is O(that account's inbound), and it is only a HINT — the
-        // client fully verifies the pulled chains, so a lying relay can at
-        // worst waste a delta request. Claimed sends are filtered client-side
-        // (the recipient already holds those blocks).
+        // Offline-transfer discovery: which send / nft-send blocks address `pub`.
+        // O(that account's inbound), and only a HINT — the client verifies what
+        // it then claims. Claimed sends are filtered client-side.
         const q = new URL(req.url, 'http://localhost').searchParams;
         const network = q.get('network') === 'mainnet' ? 'mainnet' : 'testnet';
         const pub = q.get('pub');
         const sends = [];
-        // The archive's highest index for the ASKING account. The client must
-        // not claim (append to its own chain) while its local head is behind
-        // this — claiming on a stale head forks the claimant's own chain into
-        // self-signed equivocation evidence (bob's idx-5/6 fork, 2026-08-09:
-        // a wiped-recovery claimed before its own chain finished syncing).
+        // The asker's archived head: claiming on a local head behind it forks the
+        // claimant's own chain into self-signed equivocation evidence.
         let headIndex = -1;
         if (pub) {
           for (const r of engineBlockStore.values()) {
@@ -1456,18 +1187,15 @@ async function main() {
         res.end(JSON.stringify({ headIndex, sends }));
 
       } else if (req.method === 'POST' && req.url === '/log-reload') {
-        // Unauthenticated by design (a reloading page has nothing to sign with),
-        // so both the body and the file are bounded: until 2026-09-23 anyone could
-        // stream an unbounded body into memory and grow this file without limit.
-        // A reload reason is one short line; the rest is dropped, not buffered.
+        // Unauthenticated (a reloading page has nothing to sign with), so body and
+        // file are both bounded; excess is dropped, not buffered.
         let body = '';
         req.on('data', chunk => { if (body.length < RELOAD_LOG_MAX_LINE) body += chunk; });
         req.on('end', async () => {
           const text = body.slice(0, RELOAD_LOG_MAX_LINE).replace(/[\r\n]+/g, ' ').trim();
           const line = `[${new Date().toISOString()}] ${text}\n`;
           try {
-            // Rotate rather than grow: keep one previous file, so the log is
-            // bounded at ~2 × RELOAD_LOG_MAX_BYTES however much is posted.
+            // Rotate: bounded at ~2 × RELOAD_LOG_MAX_BYTES.
             const st = await fs.stat(RELOAD_LOG_FILE).catch(() => null);
             if (st && st.size > RELOAD_LOG_MAX_BYTES) await fs.rename(RELOAD_LOG_FILE, `${RELOAD_LOG_FILE}.1`);
             await fs.appendFile(RELOAD_LOG_FILE, line);
@@ -1477,16 +1205,10 @@ async function main() {
         });
 
       } else if (req.method === 'POST' && req.url === '/recovery-share') {
-        // Store the account's recovery share (pinVersion=3). Self-authenticating:
-        // signed by the accountId's engine key over the exact payload, so only
-        // the key owner can (re)bind a share — an unsigned overwrite would be an
-        // account-loss DoS. Newest signed ts wins; a replayed older store is
-        // rejected, so rotation cannot be undone from a capture.
-        //
-        // `x` (1..255, optional): this relay's Shamir 2-of-n x-coordinate. When
-        // present the stored bytes are one SHARE — informationally independent
-        // of the secret, so even this box's disk yields nothing alone. Absent =
-        // legacy full-secret record (pre-Shamir accounts keep recovering).
+        // Store a recovery share. Signed by the accountId's engine key (an
+        // unsigned overwrite would be account-loss DoS); newest ts wins, so a
+        // replay cannot undo a rotation. `x` (1..255): this relay's Shamir
+        // x-coordinate; absent = legacy full-secret record.
         let body;
         try { body = await readJsonBody(req); } catch (e) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -1501,8 +1223,7 @@ async function main() {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'accountId, share (32-byte hex), ts, sig (and optional x 1..255) required' })); return;
         }
-        // x is inside the signed payload: a MITM must not be able to strip or
-        // renumber it (renumbering would corrupt reconstruction silently).
+        // x is signed: renumbering it would corrupt reconstruction silently.
         const payload = x !== undefined
           ? `recovery-share:${accountId}:${network}:${x}:${share}:${ts}`
           : `recovery-share:${accountId}:${network}:${share}:${ts}`;
@@ -1518,25 +1239,12 @@ async function main() {
           res.writeHead(409, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'stale ts (replay?)' })); return;
         }
-        // Bind the human: the nid this relay's own attestation flow assigned to
-        // the live face that created this account. Without a nid there is no
-        // identity to gate the release against, so the store is refused —
-        // creation stores the share right after attestation, when the binding
-        // is guaranteed fresh (pendingFaceUses), with the persistent username
-        // registry as the fallback once the open block has consumed it.
-        // A relay can only custody for a human it can RECOGNISE — the release
-        // gate matches a live face against this binding, so without one the
-        // share could never be released. Three sources, in order of authority:
-        //   1. an existing binding (never overwritten — no rebinding attacks)
-        //   2. this relay's own attestation of the account (pendingFaceUses /
-        //      usernameRegistry), the normal path at creation
-        //   3. a live descriptor matched against this relay's own face DB
-        // (3) is what lets an account heal onto a relay that was DOWN when it
-        // was created: the relay already knows the human from other
-        // enrollments, it just never learned this accountId belongs to them.
-        // Safe because the store is signed by the account key, so a caller can
-        // only ever bind their OWN account, and (1) blocks re-pointing an
-        // existing one.
+        // Bind the human (nid) the release gate will match against; no nid, no
+        // store. Sources in order: (1) an existing binding, never overwritten;
+        // (2) this relay's own attestation (pendingFaceUses / usernameRegistry);
+        // (3) a live descriptor matched against this face DB — lets an account
+        // heal onto a relay that was down at creation. Safe: the store is
+        // account-signed, so a caller can only bind their OWN account.
         let nid = existing?.nid ?? nidForAccount(accountId);
         if (!nid && validateDescriptor(body.descriptor)) {
           const matched = findMatchingFace(body.descriptor, network);
@@ -1550,8 +1258,7 @@ async function main() {
           res.end(JSON.stringify({ error: 'no attested identity for this accountId on this relay' })); return;
         }
         recoveryShareStore.set(key, {
-          // Lowercased: @noble's hexToBytes (used by the release wrap) throws on
-          // uppercase, and a stored share that cannot be released is account loss.
+          // Lowercased: @noble hexToBytes throws on uppercase; an unreleasable share is account loss.
           accountId, nid, network, shareHex: share.toLowerCase(), ts,
           ...(x !== undefined ? { x } : {}),
           fails: existing?.fails ?? 0, lockedUntil: existing?.lockedUntil ?? 0,
@@ -1562,14 +1269,9 @@ async function main() {
         res.end(JSON.stringify({ ok: true }));
 
       } else if (req.method === 'GET' && req.url?.startsWith('/recovery-share/status?')) {
-        // Does this relay hold a share for the account, and from which split?
-        // Returns NO secret material — only the x-coordinate (a public index)
-        // and the split's ts, which is exactly what a client needs to decide
-        // whether redundancy has degraded and a refresh is warranted.
-        // Deliberately not rate-limited: it leaks strictly less than the
-        // key-blob endpoint already does (whose 404/200 reveals the same
-        // account existence), and gating it would make self-healing depend on
-        // a quota that a legitimate client spends on every session.
+        // Which split's share do we hold? No secret: only x and the split's ts, so
+        // a client can detect degraded redundancy. Not rate-limited: it leaks
+        // less than /keyblob's 404/200 already does.
         const q = new URL(req.url, 'http://localhost').searchParams;
         const network = q.get('network') === 'mainnet' ? 'mainnet' : 'testnet';
         const rec = recoveryShareStore.get(`${network}:${String(q.get('accountId') || '')}`);
@@ -1577,18 +1279,13 @@ async function main() {
         res.end(JSON.stringify(rec ? { has: true, x: rec.x ?? null, ts: rec.ts } : { has: false }));
 
       } else if (req.method === 'POST' && req.url === '/recovery-share/challenge') {
-        // Draw THIS relay's action sequence for a release attempt. Server-drawn
-        // and single-use: a sniffed legit performance satisfies one specific
-        // ordered draw (3 distinct of 5 ≈ 1-in-60), so replaying it against a
-        // fresh challenge fails on order — that, not the descriptor match, is
-        // what a still photo and a stolen packet both break on.
+        // Draw THIS relay's single-use ordered action sequence (3 of 5 ≈ 1-in-60):
+        // a still photo or a replayed packet fails on the order.
         const challengeId = globalThis.crypto.randomUUID();
         const sequence = drawRecoverySequence();
         const now = Date.now();
         challengeSessions.set(challengeId, { type: 'recovery', sequence, createdAt: now, ip: getClientIp(req), used: false });
-        // Logged: without this a recovery attempt is invisible here until the
-        // release is tried, so "did the client even reach the gate?" could not
-        // be answered from the relay side.
+        // Logged, so "did the client reach the gate?" is answerable here.
         console.log(`[Recovery] challenge drawn ${sequence.join('→')} ip=${getClientIp(req)}`);
         if (challengeSessions.size % 200 === 0) {
           for (const [id, s] of challengeSessions) {
@@ -1599,10 +1296,8 @@ async function main() {
         res.end(JSON.stringify({ challengeId, sequence, expiresAt: now + CHALLENGE_TTL_MS }));
 
       } else if (req.method === 'POST' && req.url === '/recovery-share/release') {
-        // THE gate. Releases the share only to a live face whose nid matches the
-        // one bound at store time — this is where recovery rate limiting became
-        // real: the backoff lives here, on the party the attacker must talk to,
-        // not in the attacker's own browser storage.
+        // THE gate: release only to a live face matching the bound nid, under a
+        // backoff that lives here, not in the attacker's browser storage.
         const ip = getClientIp(req);
         let body;
         try { body = await readJsonBody(req); } catch (e) {
@@ -1615,10 +1310,8 @@ async function main() {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'accountId and ephPub (uncompressed P-256 hex) required' })); return;
         }
-        // Session: must be a RECOVERY challenge this relay drew (it carries the
-        // demanded sequence), single-use. (Not IP-bound, matching
-        // /face-verify/verify; the per-IP cap below and the per-account backoff
-        // are the enforced limits.)
+        // A single-use RECOVERY challenge this relay drew. Not IP-bound; the per-IP
+        // cap and per-account backoff are the enforced limits.
         const session = challengeSessions.get(String(challengeId || ''));
         if (!session || session.used || session.type !== 'recovery' || !Array.isArray(session.sequence)
           || Date.now() - session.createdAt > CHALLENGE_TTL_MS) {
@@ -1635,7 +1328,6 @@ async function main() {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'no share for this account on this relay' })); return;
         }
-        // Server-side exponential backoff — the point of the whole endpoint.
         if (record.lockedUntil > Date.now()) {
           const retryAfterS = Math.ceil((record.lockedUntil - Date.now()) / 1000);
           res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterS) });
@@ -1649,19 +1341,13 @@ async function main() {
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: msg }));
         };
-        // 1. Trajectory: the client's detector numbers must satisfy THIS
-        //    challenge's ordered draw with human pacing and one-person
-        //    descriptor consistency. Pure verifier, pinned by vitest
-        //    (src/core/recovery-challenge.test.ts) — every rejection reason
-        //    below lands in the log because a refused legit user needs to know
-        //    which bar they missed.
+        // 1. Trajectory vs THIS challenge's draw (recovery-challenge.ts); every
+        //    rejection reason is logged for the refused owner.
         const verdict = verifyTrajectory(session.sequence, proof);
         if (!verdict.ok) { await fail(`trajectory rejected: ${verdict.reason}`); return; }
-        // 2. Identity: EVERY descriptor in the packet must land on the human
-        //    this share was bound to at store time. Read-only matches (no
-        //    count/centroid updates — this is not an enrollment). Checking all
-        //    of them (not just neutral) closes the obvious splice: victim photo
-        //    for the anchor, attacker's own face performing the actions.
+        // 2. EVERY descriptor must match the bound nid (read-only — not an
+        //    enrollment), closing the splice of a victim photo as neutral plus
+        //    the attacker's own face performing the actions.
         for (const d of [proof.neutralDescriptor, ...proof.actions.map((a) => a.descriptor)]) {
           const matched = findMatchingFace(d, network);
           if (!matched || !matched.nid || matched.nid !== record.nid) {
@@ -1675,13 +1361,11 @@ async function main() {
         const wrapped = await wrapShareForClient(record.shareHex, ephPub.toLowerCase());
         console.log(`[Recovery] share released acct=${accountId.slice(0, 12)}… ip=${ip}${record.x ? ` x=${record.x}` : ' (legacy full share)'}`);
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        // x + ts ride along: the client must combine only same-generation
-        // shares (mixing splits yields garbage — see shamir.test.ts).
+        // x + ts: the client combines only same-split shares (mixing yields garbage).
         res.end(JSON.stringify({ ...wrapped, ...(record.x ? { x: record.x } : {}), ts: record.ts }));
 
       } else if (req.method === 'POST' && req.url === '/keyblob') {
-        // Targeted replacement for the global keyblobs gossip topic: the owner
-        // POSTs the blob to the relays it knows; nobody else ever receives it.
+        // The owner POSTs its blob to the relays it knows; nobody else receives it (G3).
         const ip = getClientIp(req);
         if (!checkAndRecordIp(ipBlobLog, ip, BLOB_IP_MAX_PER_DAY)) {
           res.writeHead(429, { 'Content-Type': 'application/json' });
@@ -1703,10 +1387,8 @@ async function main() {
         res.end(JSON.stringify({ ok: true }));
 
       } else if (req.method === 'GET' && req.url?.startsWith('/keyblob?')) {
-        // Recovery blob fetch (query params only — no preflight). Per-IP limited:
-        // a legitimate user fetches a handful of blobs per device lifetime, so a
-        // crawler stands out immediately. This limit is FRICTION, not the
-        // security boundary — a v3 blob without PIN and share opens nothing.
+        // Recovery blob fetch (query params, no preflight). The per-IP limit is
+        // friction against crawlers, not the boundary: a v3 blob alone opens nothing.
         const ip = getClientIp(req);
         if (!checkAndRecordIp(ipBlobLog, ip, BLOB_IP_MAX_PER_DAY)) {
           res.writeHead(429, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
@@ -1755,22 +1437,17 @@ async function main() {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'accountId (engine pubkey) required' })); return;
         }
-        // Username uniqueness is checked BY HUMAN below (after the face match gives us
-        // the nid), not by throwaway accountId — so an abandoned attempt can't orphan
-        // the name. Just capture it here.
+        // Uniqueness is checked BY HUMAN below, once the face match yields the nid.
         const username = String(body.username || '').trim().toLowerCase();
 
-        // Derive the Map key once and use it for every lookup/delete so they can't diverge
-        // (set/get/delete must agree, else a used or expired session leaks and survives).
+        // One key for get/delete, so a used or expired session cannot survive.
         const sessionKey = String(challengeId || '');
         const session = challengeSessions.get(sessionKey);
         if (!session) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Invalid or expired challengeId' })); return;
         }
-        // Recovery sessions are issued WITHOUT the attestation IP cap (their
-        // limits live on the release endpoint), so spending one here would be
-        // an unmetered side door into the Sybil-critical attestation flow.
+        // Recovery sessions skip the attestation IP cap; here they would be an unmetered side door.
         if (session.type === 'recovery') {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'recovery challenge cannot be used for attestation' })); return;
@@ -1800,9 +1477,7 @@ async function main() {
         }
         const faceMax = FACE_MAX[network];
 
-        // Fuzzy face match: find the closest stored descriptor within FACE_MATCH_THRESHOLD.
-        // Hash-based counting is unreliable because face descriptors shift between sessions
-        // (lighting, angle) causing quantization bin flips and different hashes for the same face.
+        // Distance match, never hash (bins flip between sessions).
         const matchedFace = findMatchingFace(descriptor, network);
         const faceCount = matchedFace ? matchedFace.count : 0;
         if (faceCount >= faceMax) {
@@ -1810,8 +1485,7 @@ async function main() {
           res.end(JSON.stringify({ error: `Face limit reached (${faceCount}/${faceMax} on ${network})` })); return;
         }
 
-        // STABLE per-human id (nid) for this face — assigned once, before any state is
-        // consumed, so the username check below is by-human.
+        // STABLE per-human id, assigned before any state is consumed.
         let nid;
         if (matchedFace) {
           if (!matchedFace.nid) matchedFace.nid = randomUUID();
@@ -1820,11 +1494,8 @@ async function main() {
           nid = randomUUID();
         }
 
-        // Username uniqueness BY HUMAN: the name belongs to a face (nid), not a
-        // throwaway accountId. The SAME human may (re)claim it — a retry or a new
-        // account — but a DIFFERENT human is rejected. This stops an abandoned attempt
-        // (e.g. one that failed the 2-attester quorum client-side) from orphaning the
-        // name and permanently blocking the retry.
+        // BY HUMAN: the same nid may (re)claim the name (retry, new account); a
+        // different human may not, so an abandoned attempt cannot orphan it.
         if (username) {
           const existing = usernameRegistry.get(username);
           if (existing && existing.nid && existing.nid !== nid) {
@@ -1838,7 +1509,7 @@ async function main() {
         recordIpVerification(ip);
         if (matchedFace) {
           matchedFace.count++;
-          // Update centroid so future sessions compare against a current reference.
+          // Drift the centroid toward the current face.
           for (let i = 0; i < 128; i++) {
             matchedFace.descriptor[i] = (matchedFace.descriptor[i] + descriptor[i]) / 2;
           }
@@ -1847,19 +1518,13 @@ async function main() {
         }
         await saveFaceDB();
 
-        // Issue an ENGINE attestation: sign a personhood claim over the identity
-        // commitment that binds this human (nullifier) to this account (accountId).
-        // The per-account nullifier is `<nid>#<index>`, so up to faceMax accounts per
-        // face get distinct, globally-unique nullifiers (testnet=3; mainnet=1).
-        //
-        // Multi-attester (k-of-N): every attester has its OWN face DB, so its own nid —
-        // but the engine verifies all attestations against ONE commitment derived from
-        // the block's single nullifier. Attester #1's nullifier is therefore the
-        // ANCHOR: the client forwards it and subsequent attesters countersign THAT
-        // commitment (all face/limit/username checks above still ran against OUR db).
-        // Trust note: the anchor is client-supplied, so engine-side nullifier dedup is
-        // only as strong as each attester's own face limit — acceptable while the
-        // global commitment registry (ARCHITECTURE.md §10.4) is deferred.
+        // Engine personhood attestation over commitment(nullifier, accountId);
+        // nullifier = `<nid>#<index>`, one per allowed account (ARCHITECTURE.md §10.1).
+        // k-of-N: each attester has its own nid, but the engine checks ONE
+        // commitment, so later attesters countersign attester #1's ANCHOR
+        // nullifier (our own face/limit/username checks still ran). ⚠ The anchor is
+        // client-supplied, so dedup is only as strong as each attester's face
+        // limit until the global commitment registry (§10.4) exists.
         const anchor = typeof body.nullifier === 'string' && /^[0-9a-f-]{1,64}#\d{1,4}$/i.test(body.nullifier)
           ? body.nullifier : undefined;
         const nullifier = anchor ?? `${nid}#${faceCount}`;
@@ -1921,8 +1586,7 @@ async function main() {
   httpServer.listen(PORT + 2, () => console.log(`[Relay] HTTP/face-verify server listening on port ${PORT + 2}`));
 
   // ── Start libp2p node ────────────────────────────────────────────────────────
-  // Wrapped in try/catch: if libp2p fails (e.g. EADDRINUSE) the HTTP face-verify
-  // server stays alive so clients can still get relay credentials.
+  // If libp2p fails (e.g. EADDRINUSE) the HTTP server stays up.
 
   let node;
   try {
@@ -1935,11 +1599,9 @@ async function main() {
         ],
       },
       transports: [
-        // Patch dialFilter so the relay can DIAL another relay's nginx-fronted
-        // address (`/dns4/host/tcp/443/wss/http-path/relay-ws/...`). The default
-        // webSockets dialFilter uses exactMatch and rejects `http-path` multiaddrs,
-        // which breaks relay-to-relay federation across separate boxes (each peer is
-        // reached through nginx/TLS). Mirrors the browser transport patch.
+        // dialFilter patch so a relay can dial an nginx-fronted peer
+        // (`/dns4/host/tcp/443/wss/http-path/...`): the default exactMatch rejects
+        // `http-path`. Mirrors the browser transport patch.
         (() => {
           const factory = webSockets();
           return (components: Parameters<typeof factory>[0]) => {
@@ -1959,20 +1621,16 @@ async function main() {
         identify: identify(),
         ping: ping(),
         relay: circuitRelayServer({
-          // Allow browsers to use this node as a relay
           reservations: {
             maxReservations: 1024,
             reservationTtl: 2 * 60 * 60 * 1000, // 2h
-            // Default data limit is 128 KB per circuit - raise it so large content
-            // transfers (signaling, libp2p protocol messages) can complete freely.
+            // Default 128 KB per circuit is too small for content transfers.
             defaultDataLimit: BigInt(1 << 30), // 1 GB per circuit
-            // Default duration limit is 2 minutes - raise it for long-running sessions.
-            // Set to 1 hour so smoke WebRTC sessions don't get cut off mid-transfer.
+            // Default 2 min would cut smoke WebRTC sessions mid-transfer.
             defaultDurationLimit: 60 * 60 * 1000, // 1 hour in ms
           },
         }),
         dht: kadDHT({
-          // Server mode - participates in DHT routing
           clientMode: false,
           kBucketSize: 20,
         }),
@@ -1986,10 +1644,7 @@ async function main() {
   }
 
   // ── Server-side keepalive pings ───────────────────────────────────────────
-  // Ping all connected peers every 10s so the WebSocket TCP connections stay
-  // alive through NAT. Both sides must push bytes — the browser pings the relay
-  // and the relay pings the browser. Without server-side pings, an idle browser
-  // tab that sends no libp2p traffic loses its NAT mapping anyway.
+  // Ping every peer each 10 s: an idle tab's NAT mapping needs bytes from this side too.
   const pingService = node.services.ping;
   if (pingService) {
     setInterval(() => {
@@ -2000,16 +1655,13 @@ async function main() {
   }
 
   // ── Relay-to-relay mesh ───────────────────────────────────────────────────
-  // Dial each peer relay from PEER_RELAYS so their GossipSub meshes merge.
-  // Without this, browsers on relay-A and browsers on relay-B are in separate
-  // GossipSub islands and cannot see each other's messages.
+  // Dial PEER_RELAYS so GossipSub meshes merge instead of forming per-relay islands.
   if (PEER_RELAYS.length > 0) {
     const { multiaddr } = await import('@multiformats/multiaddr');
 
     async function dialPeerRelays() {
       const connected = new Set(node.getConnections().map(c => c.remotePeer.toString()));
       for (const addr of PEER_RELAYS) {
-        // Extract peer ID from the /p2p/<id> suffix to check active connections
         const peerIdMatch = addr.match(/\/p2p\/([^/]+)$/);
         const peerId = peerIdMatch?.[1];
         if (peerId && connected.has(peerId)) continue;
@@ -2023,36 +1675,27 @@ async function main() {
     }
 
     await dialPeerRelays();
-    // Reconnect loop: re-dial dropped peer relays every 60s
     setInterval(dialPeerRelays, 60_000);
   }
 
   // ── GossipSub routing ─────────────────────────────────────────────────────
-  // The relay participates in GossipSub so it can route messages between
-  // browser peers that are only connected to the relay (not directly to each
-  // other).  Without this, Browser A publishes → relay ignores it → Browser B
-  // never receives it.
+  // The relay routes GossipSub between browsers connected only to it.
 
   const pubsub = node.services.pubsub;
   pubsubRef = pubsub;   // see requestArchiveBackfill — HTTP handlers run outside this closure
   const NUM_SYNAPSES = 4;
 
-  // G2: the archive is where same-height forks are noticed once recipients stop
-  // holding sender chains — arm the conflict publisher (see indexEngineRow).
+  // Arm the conflict publisher (see indexEngineRow).
   publishConflict = (network, shard, aHex, bHex) => {
     const topic = `neuronchain/${PROTOCOL_VERSION}/${network}/engine-conflict/${shard}`;
     pubsub.publish(topic, new TextEncoder().encode(JSON.stringify({ a: aHex, b: bHex }))).catch(() => {});
   };
 
   // ── Generation follower: converge on peer relays' reset epoch ──────────────
-  // A relay that misses the operator-signed reset gossip (restarting, no
-  // operators elected yet, joined later) is left serving PRE-RESET state —
-  // stale usernames/records that misroute payments to destroyed accounts
-  // (2026-08-09, twice). PEER_RELAYS is the operator-configured federation, so
-  // a peer reporting a HIGHER generation is proof of a reset we missed: adopt
-  // it with the same full wipe. Stores refill from live gossip; all content is
-  // client-verified, so following a peer's epoch number trusts it only with
-  // cache lifetime, never with content.
+  // A relay that missed the signed reset would serve pre-reset records that
+  // misroute payments. A PEER_RELAYS peer at a higher generation proves a reset
+  // we missed: adopt it with the full wipe (trusting it with cache lifetime,
+  // never content). SUPERNODE.md → Resets.
   const peerRelayHttpBase = (addr) => {
     const dns = addr.match(/\/dns[46]\/([^/]+)\//);
     if (dns) return `https://${dns[1]}`;
@@ -2078,10 +1721,6 @@ async function main() {
     }, 60_000);
   }
 
-  // Prototype-level fix applied at module load (see top of file).
-  // AbstractMessageStream.prototype now has .source and .sink so it-pipe
-  // treats every stream as a duplex and gossipsub outbound streams form correctly.
-
   for (const network of ['testnet', 'mainnet']) {
     const pfx = `neuronchain/${PROTOCOL_VERSION}/${network}`;
     for (let i = 0; i < NUM_SYNAPSES; i++) pubsub.subscribe(`${pfx}/blocks/${i}`);
@@ -2091,11 +1730,8 @@ async function main() {
     pubsub.subscribe(`${pfx}/storage/cache-requests`);
     pubsub.subscribe(`${pfx}/storage/receipts`);
     pubsub.subscribe(`${pfx}/storage/delete-requests`);
-    // Archive file announcements so clients need not each hold the global index.
     pubsub.subscribe(`${pfx}/files`);
     pubsub.subscribe(`${pfx}/lockouts`);
-    // keyblobs / blob-requests topics: gone — blobs move over targeted HTTP
-    // (POST/GET /keyblob) so no node ever receives a stranger's blob.
     pubsub.subscribe(`${pfx}/peer-addrs`);
     pubsub.subscribe(`${pfx}/relays`);
     pubsub.subscribe(`${pfx}/snapshots`);
@@ -2105,14 +1741,11 @@ async function main() {
   // below — the relay subscribes to whatever its peers subscribe to.
 
   // ── Peer-addr cache and replay ────────────────────────────────────────────
-  // Problem: when Browser A publishes peer-addrs, Browser B may not be in the
-  // relay's GossipSub mesh yet (mesh formation takes 1–3 gossipsub heartbeats).
-  // Solution: the relay caches the latest peer-addrs per sender and replays
-  // them to new subscribers + re-publishes after a short delay when received
-  // so that peers who join the mesh slightly late still receive the addrs.
+  // Mesh formation takes 1–3 heartbeats, so a late joiner would miss peer-addrs:
+  // cache the latest per sender, replay to new subscribers, and re-publish shortly
+  // after receipt.
 
-  // peerId → { topic, data: Uint8Array, timestamp: number }
-  // Keyed by peerId (not topic:peerId) so we can filter by connection status.
+  // peerId → { topic, data, timestamp }; keyed by peer to filter on connection status.
   const peerAddrCache = new Map();
   // topic → setTimeout handle (debounce)
   const rebroadcastTimers = new Map();
@@ -2122,11 +1755,7 @@ async function main() {
     return new Set(node.getConnections().map(c => c.remotePeer.toString()));
   }
 
-  /**
-   * Re-broadcast all cached peer-addrs for `topic`, but ONLY for peers that are
-   * currently connected to this relay. Stale entries from previous browser sessions
-   * (which would cause NO_RESERVATION errors) are silently skipped.
-   */
+  /** Re-broadcast cached peer-addrs for `topic`, only for CONNECTED peers (stale ones cause NO_RESERVATION). */
   function scheduleRebroadcast(topic, delayMs) {
     if (rebroadcastTimers.has(topic)) return;
     rebroadcastTimers.set(topic, setTimeout(() => {
@@ -2145,7 +1774,7 @@ async function main() {
     }, delayMs));
   }
 
-  // Slice 4a: serve an archived account's chain tail on a delta request.
+  // Serve an archived account's chain tail on a delta request.
   function serveEngineDeltaFromArchive(accountId, haveIndex, shard, network) {
     if (!ARCHIVE_ENABLED) return;
     const topic = `neuronchain/${PROTOCOL_VERSION}/${network}/engine-blocks/${shard}`;
@@ -2155,14 +1784,8 @@ async function main() {
     for (const r of matches) {
       pubsub.publish(topic, new TextEncoder().encode(JSON.stringify({ blockHex: r.blockHex }))).catch(() => {});
     }
-    // Log every request (even 0) so we can tell "request never arrived" from
-    // "archive had nothing for this account" — the ambiguity that cost a full
-    // debugging round when backfill requests were silently landing nowhere.
-    //
-    // Serving something is NOT debug-only: it is one line per actual heal, and
-    // it is the only evidence from outside that the backfill loop closes rather
-    // than just asking. The empty case stays behind DEBUG_ARCHIVE because a
-    // relay answers "nothing for that account" constantly.
+    // A served heal is always logged (the evidence the backfill loop closes);
+    // the constant "nothing for that account" case only under DEBUG_ARCHIVE.
     const line = `[Archive] Delta req acct=${accountId.slice(0, 12)}… shard=${shard} `
       + `have=${haveIndex} → served ${matches.length}/${engineBlockStore.size}`;
     if (matches.length > 0) console.log(line); else dlog(line);
@@ -2172,30 +1795,24 @@ async function main() {
     const msg = evt.detail;
     const topic = msg.topic;
 
-    // Super-node archival: store every engine block we see (Slice 4a).
+    // Archive every engine block we see.
     if (topic.includes('/engine-blocks/')) {
       try { archiveEngineBlock(JSON.parse(new TextDecoder().decode(msg.data)).blockHex, networkFromTopic(topic)); } catch { /* malformed */ }
       return;
     }
-    // G1 directory tier: archive account records so clients can resolve
-    // usernames on demand (/resolve) instead of ingesting the global topic.
+    // G1 directory tier (/resolve).
     if (topic.endsWith('/accounts')) {
       try { archiveAccountRecord(JSON.parse(new TextDecoder().decode(msg.data)), networkFromTopic(topic)); } catch { /* malformed */ }
       return;
     }
-    // Same shape for files: the archive holds them so no client has to hold all
-    // of them. Verification is async (WebCrypto), and this listener is not — a
-    // failed verify simply drops the record, so nothing waits on the result.
+    // File index: archiveFileRecord is async and not awaited; a failed verify just drops the record.
     if (topic.endsWith('/files')) {
       try {
         void archiveFileRecord(JSON.parse(new TextDecoder().decode(msg.data)), networkFromTopic(topic));
       } catch { /* malformed */ }
       return;
     }
-    // NOTE key-blobs no longer ride gossip in either direction — the global
-    // topic was an O(N) broadcast that handed every account's blob to every
-    // node (a harvesting surface). Owners POST /keyblob; recovery GETs it.
-    // Serve delta requests from the archive (durable shard holder).
+    // Serve delta requests from the archive.
     if (topic.includes('/engine-delta-req/')) {
       try {
         const d = JSON.parse(new TextDecoder().decode(msg.data));
@@ -2205,9 +1822,7 @@ async function main() {
       } catch { /* malformed */ }
       return;
     }
-    // Wipe the relay's data ONLY on a reset signed by an operator (one of the
-    // first OPERATOR_COUNT accounts). Any other account's reset is ignored — a
-    // stray browser can't nuke the shared super-node.
+    // Wipe ONLY on an operator-signed reset; anyone else's is ignored.
     if (topic.endsWith('/generation')) {
       try {
         if (networkFromTopic(topic) !== 'testnet') return; // reset is testnet-only
@@ -2231,24 +1846,20 @@ async function main() {
           data: msg.data,
           timestamp: Date.now(),
         });
-        // Re-broadcast after 1.5s so peers that joined the mesh slightly late
-        // (GossipSub mesh formation takes up to ~2 heartbeats) still receive it.
         scheduleRebroadcast(msg.topic, 1500);
       }
     } catch { /* malformed - ignore */ }
   });
 
-  // Dynamically mirror any neuronchain topic a browser peer subscribes to
-  // (covers dynamic inbox topics like neuronchain/v1/{network}/inbox/{pubShort}).
-  // Also replays cached peer-addrs when a new peer subscribes to a peer-addrs topic.
+  // Mirror any neuronchain topic a peer subscribes to (dynamic shard and inbox
+  // topics), and replay cached peer-addrs to new peer-addrs subscribers.
   pubsub.addEventListener('subscription-change', (evt) => {
     for (const { topic, subscribe } of evt.detail.subscriptions) {
       if (subscribe && topic.startsWith(`neuronchain/${PROTOCOL_VERSION}/`)) {
         try { pubsub.subscribe(topic); } catch { /* already subscribed */ }
       }
       if (subscribe && topic.endsWith('/peer-addrs')) {
-        // New subscriber - replay cached peer-addrs (for currently-connected peers only)
-        // after a delay so the GossipSub stream and mesh have time to fully form.
+        // Delayed so the stream and mesh can form; connected peers only.
         setTimeout(() => {
           const connected = connectedPeerIds();
           const now = Date.now();
@@ -2266,7 +1877,6 @@ async function main() {
     }
   });
 
-  // Populate relay addresses now that node is up
   relayAddrs = node.getMultiaddrs().map(a => a.toString());
 
   // ── Graceful shutdown ─────────────────────────────────────────────────────
@@ -2283,5 +1893,5 @@ async function main() {
 
 main().catch(err => {
   console.error('[Relay] Unhandled error in main():', err);
-  // Do NOT process.exit — the HTTP face-verify server may still be alive and serving clients.
+  // Do NOT process.exit — the HTTP server may still be serving.
 });

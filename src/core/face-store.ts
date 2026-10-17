@@ -1,49 +1,21 @@
 /**
- * Face+PIN(+network share) encrypted key storage.
- *
- * Current scheme (pinVersion=3, "custody-split"):
+ * Face+PIN(+relay share) encrypted key storage. Current scheme, pinVersion=3:
  *   faceBytes  = PBKDF2-SHA256(quantizedDescriptor, per-account salt, 100k)   32 bytes
  *   pinBytes   = PBKDF2-SHA512(pin, pinSalt, 600k)                            32 bytes
- *   shareBytes = 32 random bytes, generated at creation, held by the RELAYS —
- *                NEVER stored in the blob, released only to a live face that
- *                matches the account's enrolled identity (nid), rate-limited
- *                server-side (relay/server.ts → /recovery-share/release)
+ *   shareBytes = 32 random bytes held ONLY by the relays, released to a live
+ *                nid-matched face under server-side backoff (/recovery-share/release)
  *   encryptedKeys      = AES-GCM(XOR(faceBytes, pinBytes, shareBytes), KeyPairJSON)
  *   encryptedCanonical = AES-GCM(XOR(pinBytes, shareBytes), canonical descriptor)
  *
- * Why v3 exists — the v2 lesson, learned by running the attack (2026-08-15):
- * v2 sealed `encryptedCanonical` under the PIN key ALONE. The PIN therefore
- * unlocked the face descriptor, and the descriptor was the other half of the
- * "combined" key — so the 4-digit PIN was the ONLY protection on the account
- * keys, ~50 min of offline PBKDF2 for anyone holding the public blob, and it
- * leaked the biometric as a bonus. The face check was client-side policy an
- * attacker simply deletes. Two factors sealed inside one public blob can never
- * be more than the weaker factor: the blob hands every input except the PIN to
- * the attacker by construction.
+ * Factors sealed inside one public blob are worth only the weakest: v2 sealed
+ * the canonical under the PIN alone, so the PIN (~50 min offline) opened keys
+ * AND biometric — proven by attack. With v3, blob + PIN gets nothing, and a
+ * rogue relay (blob + share) still needs the PIN. ARCHITECTURE.md §10.3.
  *
- * v3 fixes this by making the third input LIVE SOMEWHERE ELSE. What each party
- * gets:
- *   blob alone                     → nothing (AES under unknown 256-bit keys)
- *   blob + PIN                     → nothing: encryptedCanonical needs the share,
- *                                    and the share sits behind a relay-enforced
- *                                    live-face match with exponential backoff
- *                                    that clearing site data cannot reset
- *   blob + share (rogue relay)     → still needs the PIN: 600k-iteration PBKDF2
- *                                    per guess — i.e. a compromised relay only
- *                                    degrades to the OLD security level, and the
- *                                    biometric stays sealed under the PIN
- *   blob + PIN + live face (owner) → recovery
- * The pinVerifier still allows offline PIN CONFIRMATION for a blob holder
- * (kept for local UX); with v3 a confirmed PIN no longer opens anything.
- *
- * The blob also carries a face-key-encrypted attempt counter (see field doc):
- * it transfers local-backoff state between a user's own devices. The ENFORCED
- * limits are the relay-side ones on /recovery-share/release; the local IDB
- * counter (`checkPinLockout`) and signed `LockoutNotice` gossip remain as
- * device-local UX friction.
- *
- * pinVersion history: 0 = face-only, 1 = PIN-outer/face-inner layers,
- * 2 = XOR(face,pin) with PIN-sealed canonical (the flaw above), 3 = current.
+ * The pinVerifier and the in-blob attempt counter are UX only; the enforced
+ * limit is the relay-side release backoff.
+ * pinVersion: 0 = face-only, 1 = PIN-outer/face-inner layers, 2 = XOR(face,pin)
+ * with PIN-sealed canonical (the flaw), 3 = current.
  */
 
 import { KeyPair } from './crypto';
@@ -68,66 +40,44 @@ import {
 } from './pin-crypto';
 
 export interface EncryptedKeyBlob {
-  /** pinVersion=2: AES-GCM(XOR(faceBytes,pinBytes), KeyPairJSON); pinVersion=0/1: legacy layers */
+  /** v3: AES-GCM(XOR(face,pin,share), KeyPairJSON); v2: XOR(face,pin); v0/1: legacy layers */
   encryptedKeys: string;
   /** SHA-256 hash of quantized face descriptor (public reference) */
   faceMapHash: string;
-  /** Username */
   username: string;
   /** On-chain account identity (engine compressed-hex pubkey). Also the face-key salt. */
   pub: string;
-  /** Timestamp */
   createdAt: number;
   /** SHA-256(encryptedKeys:faceMapHash:pub) - ties blob to account on-chain */
   linkedAnchor?: string;
   /** base64 32-byte PBKDF2 salt for PIN key derivation */
   pinSalt?: string;
-  /**
-   * 0 = legacy face-only, 1 = face+PIN two-layer, 2 = face+PIN combined key
-   * (canonical sealed under PIN alone — the flaw), 3 = custody-split: a third
-   * random factor is held by the relays and never appears in this blob.
-   */
+  /** 0..3, see the module header; 3 = custody-split (third factor on the relays). */
   pinVersion?: number;
   /**
-   * JSON {failedAttempts, lockedUntil} encrypted with the ENROLLMENT face key
-   * (`deriveFaceKey(quantize(canonical), pub)`) — NOT the live scan, which
-   * cannot reproduce those quantization bins. Readable only once the canonical
-   * has been recovered with the PIN; see the module header for why that means
-   * it carries state rather than enforcing it.
+   * JSON {failedAttempts, lockedUntil} under the ENROLLMENT face key
+   * (`deriveFaceKey(quantize(canonical), pub)`), never a live-scan key, which
+   * cannot reproduce the bins. Readable only after recovery: carries state, enforces nothing.
    */
   pinAttemptState?: string;
   /** AES-GCM(pinKey, "PINOK") - allows verifying PIN without decrypting full key blob */
   pinVerifier?: string;
   /**
-   * The pre-quantization averaged face descriptor — the input the face key is
-   * deterministically derived from (a live scan cannot reproduce quantization
-   * bins, which is why this field exists at all).
-   *
-   * v3: AES-GCM(XOR(pinBytes, shareBytes), JSON(canonical)) — needs the PIN
-   * AND the relay-held share, so neither a PIN-cracker nor a rogue relay can
-   * read the biometric, and neither can reach the key material behind it.
-   * v2/v1: AES-GCM(pinKey, JSON(canonical)) — sealed under the PIN alone,
-   * which is what let a PIN-cracker walk the chain to the account keys.
+   * The averaged pre-quantization descriptor the face key derives from (a live
+   * scan cannot reproduce the bins). v3: under XOR(pin, share), so neither a
+   * PIN-cracker nor a rogue relay reads it; v1/v2: under the PIN alone.
    */
   encryptedCanonical?: string;
-  /**
-   * Unix ms timestamp of the last blob modification.
-   * Used to resolve conflicts when multiple nodes gossip the same blob -
-   * only the newest version is kept in local IDB.
-   */
+  /** Unix ms of the last modification; the newest copy wins (relay /keyblob and local IDB). */
   updatedAt?: number;
 }
 
 // ── Combined key derivation ───────────────────────────────────────────────────
 
 /**
- * XOR any number of 32-byte factors into one AES-256-GCM key.
- *
- * XOR is the right combiner here precisely because it is information-theoretic:
- * with `shareBytes` uniformly random and absent from the blob, the XOR of the
- * other factors reveals NOTHING about the key — an attacker missing any one
- * 32-byte input faces the full 2^256 keyspace, not a reduced one. (Contrast
- * layered encryption, where each layer can be attacked as its outermost shell.)
+ * XOR 32-byte factors into one AES-256-GCM key. Information-theoretic: missing
+ * any one uniformly random input leaves the full 2^256 keyspace (unlike layered
+ * encryption, attackable shell by shell).
  */
 async function xorKey(...parts: Uint8Array[]): Promise<CryptoKey> {
   const xored = new Uint8Array(32);
@@ -137,10 +87,7 @@ async function xorKey(...parts: Uint8Array[]): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', xored as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 
-/**
- * v2 pair key — XOR(faceBytes, pinBytes). Kept for reading v2 blobs and for
- * main.ts blob-update paths that still handle them.
- */
+/** v2 pair key — XOR(faceBytes, pinBytes); kept for reading/updating v2 blobs. */
 export async function deriveCombinedKey(faceBytes: Uint8Array, pinBytes: Uint8Array): Promise<CryptoKey> {
   return xorKey(faceBytes, pinBytes);
 }
@@ -151,10 +98,8 @@ export async function deriveTripleKey(faceBytes: Uint8Array, pinBytes: Uint8Arra
 }
 
 /**
- * The recovery share: 32 uniformly random bytes minted at account creation.
- * Its entire value is WHERE it lives — on the relays, bound to the account's
- * enrolled identity (nid), behind a live-face release gate — so it must never
- * be written into the blob, logged, or gossiped.
+ * The recovery share (32 random bytes). Its value is WHERE it lives — on the
+ * relays, nid-bound, behind the release gate — so never put it in the blob, a log or gossip.
  */
 export function generateRecoveryShare(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(32));
@@ -187,18 +132,10 @@ async function decryptAttemptState(encrypted: string, faceKey: CryptoKey): Promi
 const NO_ATTEMPTS: Pick<PinAttemptState, 'failedAttempts' | 'lockedUntil'> = { failedAttempts: 0, lockedUntil: 0 };
 
 /**
- * Read the embedded attempt counter with the face key it was WRITTEN under.
- *
- * That key is derived from the ENROLLMENT canonical descriptor — the one sealed
- * into the blob — never from the live scan. The two are not interchangeable:
- * `deriveFaceKey` quantizes into 0.1 bins, and reproducing a 128-D bin vector
- * from a fresh camera frame is effectively impossible (that is the whole reason
- * `encryptedCanonical` exists). Deriving the read key from the live scan, as
- * this did, meant the counter never once decrypted and every recovery silently
- * fell back to zero.
- *
- * Best-effort by design: a blob written before this field existed, or one whose
- * counter is corrupt, must not block a legitimate recovery.
+ * Read the attempt counter with the key it was WRITTEN under — the enrollment
+ * canonical's, never the live scan's (a fresh frame cannot reproduce 0.1 bins;
+ * a live-scan key never once decrypted it). Best-effort: a missing or corrupt
+ * counter must not block a legitimate recovery.
  */
 async function readAttemptState(
   blob: EncryptedKeyBlob,
@@ -211,18 +148,10 @@ async function readAttemptState(
 // ── Blob creation ─────────────────────────────────────────────────────────────
 
 /**
- * Create an encrypted key blob.
- *
- * With `pin` + `recoveryShare` (pinVersion=3, the only mode new accounts use):
- *   encryptedKeys      = AES-GCM(XOR(faceBytes, pinBytes, shareBytes), KeyPair JSON)
- *   encryptedCanonical = AES-GCM(XOR(pinBytes, shareBytes), canonical)
- *   — the share goes to the relays via storeRecoveryShare, NOT into this blob.
- *
- * With `pin` alone (pinVersion=2): the legacy combined-key layout. Kept ONLY so
- * old blobs remain readable and old tests meaningful — do not create new v2
- * blobs in app code; a v2 blob is PIN-strength only (see module header).
- *
- * With neither (pinVersion=0): legacy face-only.
+ * Create an encrypted key blob. `pin` + `recoveryShare` → pinVersion=3, the only
+ * mode new accounts use (the share goes to the relays, never into the blob).
+ * `pin` alone → v2, kept for legacy readers/tests only: never create one in app
+ * code, it is PIN-strength only. Neither → v0 face-only.
  */
 export async function createEncryptedKeyBlob(
   keys: KeyPair,
@@ -231,11 +160,9 @@ export async function createEncryptedKeyBlob(
   faceMapHash: string,
   pin?: string,
   /**
-   * On-chain account identity (engine compressed-hex pubkey). Stored as `blob.pub`
-   * and used as the salt for the face-key derivation and the linkedAnchor. Must be
-   * the SAME value the account is registered under, so loadAccount(blob.pub), the
-   * linkedAnchor integrity check, and PIN-change/face-update (which salt with
-   * acc.pub) all stay consistent. Defaults to keys.pub for legacy/test callers.
+   * On-chain account identity, stored as `blob.pub` and used as the face-key and
+   * linkedAnchor salt. Must equal the registered id, or loadAccount, the anchor
+   * check and PIN/face changes disagree. Defaults to keys.pub for legacy/test callers.
    */
   accountId: string = keys.pub,
   /** 32 random bytes from generateRecoveryShare(); presence selects pinVersion=3. */
@@ -247,9 +174,8 @@ export async function createEncryptedKeyBlob(
     throw new Error('recoveryShare requires a PIN and must be 32 bytes');
   }
   const quantized = quantizeDescriptor(canonicalDescriptor);
-  // Enrollment-canonical face key. Seals pinAttemptState (and, for pinVersion=0,
-  // the keys themselves). recoverKeysWithFace re-derives exactly this key from
-  // the PIN-decrypted canonical, which is the only way the counter reads back.
+  // Enrollment-canonical face key: seals pinAttemptState (and v0's keys);
+  // recoverKeysWithFace re-derives exactly this key from the stored canonical.
   const faceKey = await deriveFaceKey(quantized, accountId);
   const keysJson = JSON.stringify(keys);
 
@@ -271,9 +197,8 @@ export async function createEncryptedKeyBlob(
     const faceBytes = await deriveFaceRawBits(quantized, accountId);
 
     if (recoveryShare) {
-      // v3: keys under all three factors; canonical under PIN+share, so the
-      // biometric (and the face key derived from it) is out of reach of a
-      // PIN-cracker AND of a rogue relay — each holds one factor, not two.
+      // v3: keys under all three factors; canonical under PIN+share, out of reach
+      // of a PIN-cracker AND a rogue relay — each holds one factor, not two.
       const outerKey = await deriveTripleKey(faceBytes, pinBytes, recoveryShare);
       encryptedKeys = await encryptWithPinKey(keysJson, outerKey);
       encryptedCanonical = await encryptWithPinKey(
@@ -324,16 +249,10 @@ export async function verifyKeyBlobHash(blob: EncryptedKeyBlob, expectedAnchor: 
 // ── Attempt state update ──────────────────────────────────────────────────────
 
 /**
- * Re-encrypt the attempt state inside the blob with the face key.
- *
- * `faceKey` MUST be the enrollment-canonical key — pass the one
- * `recoverKeysWithFace` returns, which is derived from the stored canonical, or
- * (on a face change) the key derived from the new canonical being sealed in.
- * A live-scan key writes a counter nothing can ever read back.
- *
- * Necessarily only callable on a SUCCESSFUL recovery: producing that key needs
- * the canonical, and the canonical needs the PIN. A failed attempt cannot update
- * the blob — its counter lives in local IndexedDB (`recordPinFailure`).
+ * Re-encrypt the in-blob attempt state. `faceKey` MUST be the enrollment-canonical
+ * key (the one `recoverKeysWithFace` returns, or the new canonical's on a face
+ * change); a live-scan key writes a counter nothing can read. Only reachable
+ * after a successful recovery — failures count in IndexedDB (`recordPinFailure`).
  */
 export async function updateAttemptStateInBlob(
   blob: EncryptedKeyBlob,
@@ -350,19 +269,10 @@ export async function updateAttemptStateInBlob(
 // ── Key recovery ──────────────────────────────────────────────────────────────
 
 /**
- * The biometric gate, with the number it decided on written to the `[face]`
- * trace — on a pass as well as a fail.
- *
- * This is the measurement the whole threshold rests on and it was the one thing
- * never recorded. A failed recovery returned a bare `null`, so "a stranger tried"
- * (distance ~0.9) and "the owner missed by a hair" (distance 0.46) were
- * indistinguishable from the outside — including to us, which is why the
- * quantized-comparison bug survived as long as it did. Logging the passes
- * matters just as much: the threshold can only be judged against the spread of
- * distances real recoveries actually produce.
- *
- * Same reasoning as the blink timeout logging in face-verify: never discard the
- * near-miss, or you cannot tell a wrong answer from a tight threshold.
+ * The biometric gate, logging its distance to the `[face]` trace on PASS as well
+ * as FAIL: a stranger (~0.9) and an owner missing by a hair (0.46) are otherwise
+ * indistinguishable, and a threshold can only be judged against the distribution
+ * of real successes. ARCHITECTURE.md §10.6.
  */
 function matchOrLog(storedCanonical: number[], liveDescriptor: number[]): boolean {
   const { distance, match } = compareFaces(storedCanonical, liveDescriptor);
@@ -380,19 +290,9 @@ export interface RecoveryResult {
 }
 
 /**
- * Recover keys from a blob using a face scan, PIN, and (v3) the relay-released
- * recovery share.
- *
- * Supports:
- *   pinVersion=3 (custody-split): canonical under XOR(pin,share); keys under
- *                XOR(face,pin,share). `recoveryShare` is REQUIRED — obtained
- *                from a relay via the live-face release gate, or from the local
- *                cache on a device that already recovered once.
- *   pinVersion=2 (combined key): derives sharedKey = AES(XOR(faceBytes, pinBytes))
- *   pinVersion=1 (two-layer legacy): decrypts PIN outer then face inner
- *   pinVersion=0 (face-only legacy): decrypts with face key only
- *
- * Returns null if decryption fails (wrong face, wrong PIN, or wrong share).
+ * Recover keys from a blob with a face scan, PIN and (v3, REQUIRED) the recovery
+ * share — from the relay release gate or this device's cache. Reads pinVersion
+ * 0–3. Null on wrong face, PIN or share.
  */
 export async function recoverKeysWithFace(
   blob: EncryptedKeyBlob,
@@ -400,10 +300,8 @@ export async function recoverKeysWithFace(
   pin?: string,
   recoveryShare?: Uint8Array,
 ): Promise<RecoveryResult | null> {
-  // Live-scan face key. ONLY the legacy pinVersion=0 path may use this: there
-  // the payload really is sealed under a live-reproducible key, which is the
-  // fragility that pinVersion≥1 exists to remove. The attempt counter is read
-  // per-branch, under the key it was written with (see readAttemptState).
+  // Live-scan face key: ONLY the legacy v0 path (and a v1 blob lacking a
+  // canonical) may use it. The counter is read per-branch under its write key.
   const quantized = quantizeDescriptor(newDescriptor);
   const faceKey = await deriveFaceKey(quantized, blob.pub);
 
@@ -415,17 +313,13 @@ export async function recoverKeysWithFace(
     const pinBytes = await derivePinRawBits(pin, saltBytes);
     const pinKey = await crypto.subtle.importKey('raw', pinBytes as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 
-    // Fast PIN check — saves the user a wrong-share round trip when it is the
-    // PIN that's wrong. (An attacker can run this offline too; with v3 a
-    // confirmed PIN opens nothing, which is why the verifier is still safe.)
+    // Fast PIN check. Safe to keep: offline it confirms a PIN that opens nothing in v3.
     if (blob.pinVerifier) {
       const pv = await decryptWithPinKey(blob.pinVerifier, pinKey);
       if (pv !== 'PINOK') return null;
     }
 
-    // Canonical needs PIN AND share — this line is the whole point of v3:
-    // the step v2 let a PIN-cracker take alone now requires the factor the
-    // relay only releases to a live matching face.
+    // The point of v3: the canonical needs PIN AND the relay-released share.
     const canonicalJson = await decryptWithPinKey(
       blob.encryptedCanonical,
       await xorKey(pinBytes, recoveryShare),
@@ -435,9 +329,8 @@ export async function recoverKeysWithFace(
     let storedCanonical: number[];
     try { storedCanonical = JSON.parse(canonicalJson) as number[]; } catch { return null; }
 
-    // Biometric gate on RAW descriptors (see the v2 branch for why raw), logged
-    // via matchOrLog. Client-side policy here; the ENFORCED face check already
-    // happened at the relay before it released the share.
+    // RAW-descriptor gate (never quantized — ARCHITECTURE.md §10.6). Client-side
+    // policy; the enforced face check ran at the relay before it released the share.
     if (!matchOrLog(storedCanonical, newDescriptor)) return null;
 
     const storedQuantized = quantizeDescriptor(storedCanonical);
@@ -461,17 +354,15 @@ export async function recoverKeysWithFace(
     if (!pin || !blob.pinSalt || !blob.encryptedCanonical) return null;
 
     const saltBytes = Uint8Array.from(atob(blob.pinSalt), c => c.charCodeAt(0));
-    // Single PBKDF2 for PIN - reuse bits for both pinVerifier check and combined key
+    // One PBKDF2: the bits serve both the verifier and the combined key.
     const pinBytes = await derivePinRawBits(pin, saltBytes);
     const pinKey = await crypto.subtle.importKey('raw', pinBytes as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 
-    // Quick PIN check via pinVerifier
     if (blob.pinVerifier) {
       const pv = await decryptWithPinKey(blob.pinVerifier, pinKey);
       if (pv !== 'PINOK') return null;
     }
 
-    // Recover stored canonical descriptor (deterministic face key source)
     const canonicalJson = await decryptWithPinKey(blob.encryptedCanonical, pinKey);
     if (!canonicalJson) return null;
 
@@ -480,24 +371,12 @@ export async function recoverKeysWithFace(
 
     const storedQuantized = quantizeDescriptor(storedCanonical);
 
-    // Biometric verification: live scan must match stored canonical.
-    // (compareFaces returns { distance, match } — must check .match, not the object.)
-    //
-    // RAW descriptors on both sides. Comparing the QUANTIZED pair — as this did —
-    // is not the same test with a rounding error, it is a different and far
-    // stricter test: 0.1 bins on a unit-norm 128-D vector amplify distance by
-    // roughly a square root (raw 0.35 measures 0.55), so MATCH_THRESHOLD 0.45
-    // was enforcing ~0.21 raw. A face re-scanned under different lighting lands
-    // around 0.30–0.45 raw, which cleared the intended gate and failed the one
-    // actually running — an account enrolled in a dim room could not be
-    // recovered in daylight by its own owner. Quantization exists solely so the
-    // KEY derivation below reproduces its bins exactly; it has no business in a
-    // distance comparison. Raw @0.45 is also what the relay's Sybil check uses,
-    // so both "is this the same human?" decisions agree instead of
-    // contradicting each other.
+    // RAW descriptors on both sides: quantized 0.1 bins amplify distance (raw
+    // 0.35 → 0.55), enforcing ~0.21 raw — owners enrolled in dim light could not
+    // recover in daylight. Quantization is for key derivation only; raw @0.45 is
+    // also the relay's Sybil gate, so the two agree. ARCHITECTURE.md §10.6.
     if (!matchOrLog(storedCanonical, newDescriptor)) return null;
 
-    // Derive combined key and decrypt
     const faceBytes = await deriveFaceRawBits(storedQuantized, blob.pub);
     const sharedKey = await deriveCombinedKey(faceBytes, pinBytes);
     const decrypted = await decryptWithPinKey(blob.encryptedKeys, sharedKey);
@@ -509,8 +388,7 @@ export async function recoverKeysWithFace(
       if (!keys.pub || !keys.priv || !keys.epub || !keys.epriv) return null;
     } catch { return null; }
 
-    // The enrollment-canonical face key: what sealed the counter, and what
-    // `updateAttemptStateInBlob` will re-seal it with via the returned faceKey.
+    // Enrollment-canonical key: sealed the counter, and re-seals it via the returned faceKey.
     const resolvedFaceKey = await deriveFaceKey(storedQuantized, blob.pub);
     return { keys, faceKey: resolvedFaceKey, attemptState: await readAttemptState(blob, resolvedFaceKey) };
   }
@@ -522,7 +400,7 @@ export async function recoverKeysWithFace(
     const saltBytes = Uint8Array.from(atob(blob.pinSalt), c => c.charCodeAt(0));
     const pinKey = await derivePinKey(pin, saltBytes);
 
-    // Decrypt outer (PIN) layer → intermediate (face-encrypted) ciphertext
+    // Outer PIN layer → face-encrypted intermediate.
     const intermediate = await decryptWithPinKey(blob.encryptedKeys, pinKey);
     if (!intermediate) return null;
 
@@ -534,13 +412,12 @@ export async function recoverKeysWithFace(
           const storedCanonical = JSON.parse(canonicalJson) as number[];
           const storedQuantized = quantizeDescriptor(storedCanonical);
           resolvedFaceKey = await deriveFaceKey(storedQuantized, blob.pub);
-          // Raw on both sides — same reasoning as the pinVersion=2 path above.
+          // Raw on both sides, as in the v2 path.
           if (!matchOrLog(storedCanonical, newDescriptor)) return null;
         } catch { /* fall back to live-scan key */ }
       }
     }
 
-    // Decrypt inner (face) layer → KeyPair JSON
     const decrypted = await decryptWithFaceKey(intermediate, resolvedFaceKey);
     if (!decrypted) return null;
 
@@ -550,10 +427,8 @@ export async function recoverKeysWithFace(
       if (!keys.pub || !keys.priv || !keys.epub || !keys.epriv) return null;
     } catch { return null; }
 
-    // resolvedFaceKey is the enrollment-canonical key when the blob carries one,
-    // and falls back to the live-scan key only for a v1 blob written without it —
-    // which is also the key such a blob's counter was written under, so the two
-    // stay consistent either way.
+    // Enrollment-canonical key when the blob has one; otherwise the live-scan key,
+    // which is also what such a blob's counter was written under.
     return { keys, faceKey: resolvedFaceKey, attemptState: await readAttemptState(blob, resolvedFaceKey) };
   }
 
@@ -564,8 +439,7 @@ export async function recoverKeysWithFace(
   try {
     const keys = JSON.parse(decrypted) as KeyPair;
     if (!keys.pub || !keys.priv || !keys.epub || !keys.epriv) return null;
-    // v0 sealed everything under the live-reproducible face key, and the payload
-    // above just decrypted with it — so here it IS the write key.
+    // v0 sealed everything under the live-scan key, so here it IS the write key.
     return { keys, faceKey, attemptState: await readAttemptState(blob, faceKey) };
   } catch {
     return null;

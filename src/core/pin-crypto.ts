@@ -1,13 +1,7 @@
 /**
- * PIN-based second-factor cryptography.
- *
- * Provides:
- *  - PBKDF2-SHA-512 key derivation from a 4-digit PIN (600,000 iterations)
- *  - AES-256-GCM encrypt/decrypt with the derived key
- *  - Per-account exponential backoff attempt tracking via IndexedDB
- *  - LockoutNotice type for GossipSub broadcast
- *
- * Self-contained: no imports from the network layer.
+ * PIN factor: PBKDF2-SHA-512 derivation, AES-256-GCM with the derived key,
+ * per-account backoff in IndexedDB, the signed LockoutNotice, and the device
+ * cache of the recovery share. No network-layer imports.
  */
 
 import { openDB } from 'idb';
@@ -19,8 +13,7 @@ const STORE_NAME = 'pinAttempts';
 const SHARE_STORE = 'recoveryShares';
 const KDF_ITERATIONS = 600_000;
 
-// Backoff schedule: attempts > 3 get exponential delay (seconds)
-// delay_s = Math.min(86400, 30 * 4^(attempt-3))
+// Backoff after FREE_ATTEMPTS failures: 30 s · 4^(n-4) for failure n, capped at 24 h.
 const MAX_DELAY_MS = 86_400_000; // 24 hours
 const FREE_ATTEMPTS = 3;
 
@@ -65,20 +58,13 @@ async function getDB() {
 
 // ── Recovery-share device cache ───────────────────────────────────────────────
 //
-// The share is minted at creation and held by the relays behind a live-face
-// release gate; this cache is what keeps a device that ALREADY proved itself
-// (created the account, or completed one full recovery) working offline —
-// PIN change and face change need the share, and demanding a relay round trip
-// for those on the owner's own device would make the relay a required party
-// for daily operation rather than for recovery only.
-//
-// Threat note, considered and accepted: the cache is plaintext IDB, so a
-// stolen unlocked device holds blob + share and the PIN is the remaining
-// factor — exactly the pre-v3 bar, but now only for an attacker with physical
-// device access instead of anyone on the network. Sealing the cache under the
-// PIN would buy nothing (the same attacker brute-forces it offline) and would
-// break the PIN-change flow (which needs the share to re-seal the blob under
-// the NEW pin).
+// Lets a device that already proved itself (created the account or completed a
+// recovery) do PIN/face changes offline, so relays are required for
+// fresh-device recovery only, never daily use.
+// Accepted risk: plaintext IDB, so a stolen device is down to the PIN factor
+// (the pre-v3 bar, but physical access only). Sealing it under the PIN buys
+// nothing against an offline brute force and breaks PIN change (which needs
+// the share to re-seal under the new PIN).
 
 export async function cacheRecoveryShare(accountPub: string, shareHex: string): Promise<void> {
   const db = await getDB();
@@ -158,11 +144,7 @@ export function generatePinSalt(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(32));
 }
 
-/**
- * Derive 32 raw bytes from a PIN using PBKDF2-SHA-512 (600k iterations).
- * Used to construct combined face+PIN keys via XOR. Same KDF parameters as
- * derivePinKey so the two derivations are cryptographically equivalent.
- */
+/** 32 raw PIN bytes for the XOR-combined keys; same KDF parameters as derivePinKey. */
 export async function derivePinRawBits(pin: string, salt: Uint8Array): Promise<Uint8Array> {
   const encoded = new TextEncoder().encode(pin);
   const keyMaterial = await crypto.subtle.importKey('raw', encoded, 'PBKDF2', false, ['deriveBits']);
@@ -175,10 +157,9 @@ export async function derivePinRawBits(pin: string, salt: Uint8Array): Promise<U
 }
 
 /**
- * Derive an AES-256-GCM key from a PIN using PBKDF2-SHA-512.
- * 600,000 iterations per OWASP 2024 recommendation for PBKDF2-SHA-512.
- * Each guess takes ~300ms in browser, making offline brute force over 10,000 PINs
- * take ~50 minutes minimum without hardware acceleration.
+ * AES-256-GCM key from a PIN. 600k PBKDF2-SHA-512 iterations (OWASP 2024):
+ * ~300 ms per guess in a browser, so all 10,000 PINs is only ~50 min offline —
+ * hence the PIN is never the only factor sealing a public blob (v3).
  */
 export async function derivePinKey(pin: string, salt: Uint8Array): Promise<CryptoKey> {
   const encoded = new TextEncoder().encode(pin);
@@ -194,10 +175,7 @@ export async function derivePinKey(pin: string, salt: Uint8Array): Promise<Crypt
 
 // ── PIN AES-256-GCM encrypt / decrypt ─────────────────────────────────────────
 
-/**
- * Encrypt a UTF-8 string with the PIN-derived AES-256-GCM key.
- * Returns base64(IV || ciphertext).
- */
+/** Encrypt a UTF-8 string with the PIN key; returns base64(IV || ciphertext). */
 export async function encryptWithPinKey(data: string, key: CryptoKey): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encoded = new TextEncoder().encode(data);
@@ -210,10 +188,7 @@ export async function encryptWithPinKey(data: string, key: CryptoKey): Promise<s
   return btoa(binary);
 }
 
-/**
- * Decrypt a string produced by encryptWithPinKey.
- * Returns null if decryption fails (wrong PIN / corrupted data).
- */
+/** Decrypt an encryptWithPinKey string; null on wrong PIN / corrupted data. */
 export async function decryptWithPinKey(encrypted: string, key: CryptoKey): Promise<string | null> {
   try {
     const combined = Uint8Array.from(atob(encrypted), c => c.charCodeAt(0));

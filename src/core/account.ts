@@ -37,11 +37,7 @@ export function validateUsername(username: string): { valid: boolean; error?: st
   return { valid: true };
 }
 
-/**
- * Generate a new ECDSA key pair for account creation.
- * The key pair will be encrypted with the face-derived AES key
- * before storage - this function only generates the raw keys.
- */
+/** Raw ECDSA key pair for a new account; the caller seals it (face-store.ts). */
 export async function generateAccountKeys(): Promise<KeyPair> {
   return generateKeyPair();
 }
@@ -55,9 +51,7 @@ export interface AccountExtras {
   pqKemPub?: string;
 }
 
-/**
- * Build an Account object (without keys - keys are face+PIN locked).
- */
+/** Build an Account object (without keys - those are face+PIN+share sealed). */
 export function buildAccount(
   username: string,
   pub: string,

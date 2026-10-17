@@ -1,15 +1,8 @@
 /**
- * Epoch snapshots for blockchain bootstrapping (A8).
- *
- * When the local blockchain exceeds SNAPSHOT_TRIGGER_BYTES (1 GB), a node
- * creates a compressed snapshot of all confirmed accounts and blocks, stores
- * it as a content CID in the SmokeStore, and broadcasts the CID to peers.
- *
- * New nodes can download a snapshot CID and import it, skipping the replay
- * of the full block history and going straight to a confirmed ledger state.
- *
- * Snapshot format (gzip-compressed JSON):
- *   { version, createdAt, network, epochBlock, accounts: Account[], blocks: AccountBlock[] }
+ * Epoch snapshots for bootstrapping (A8): every SNAPSHOT_TRIGGER_BYTES of
+ * growth, `node.maybeCreateSnapshot` gzips the held accounts + blocks into a
+ * SmokeStore CID and broadcasts it; an empty node may import one instead of
+ * replaying history.
  */
 
 import { AccountBlock } from './dag-block';
