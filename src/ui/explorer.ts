@@ -255,7 +255,7 @@ export function refreshExplorer() {
   }
 
   if (blocks.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">No blocks yet.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">No blocks yet.</td></tr>';
     loadMoreEl.style.display = 'none';
     return;
   }
@@ -356,13 +356,13 @@ export function wireExplorer(): void {
       if (nb) {
         const eb = nb as unknown as AnyBlock;
         detail.innerHTML = `<div class="card"><div class="card-title">Block Detail <span class="badge badge-verify">network archive</span></div><div class="stats-grid">
-        <div class="stat-item"><div class="stat-label">Hash</div><div class="stat-value small">${cpBtn(String(nb.hash))}${nb.hash}</div></div>
-        <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">${nb.type}</div></div>
+        <div class="stat-item"><div class="stat-label">Hash</div><div class="stat-value small">${cpBtn(String(nb.hash))}${escHtml(String(nb.hash))}</div></div>
+        <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">${escHtml(String(nb.type))}</div></div>
         <div class="stat-item"><div class="stat-label">Account</div><div class="stat-value small">${cpBtn(blockAccount(eb))}${resolveName(blockAccount(eb))}</div></div>
         <div class="stat-item"><div class="stat-label">Balance</div><div class="stat-value">${formatUNIT(Number(nb.balance))} UNIT</div></div>
         <div class="stat-item"><div class="stat-label">Status</div><div class="stat-value small">archived</div></div>
-        <div class="stat-item"><div class="stat-label">Index</div><div class="stat-value">${nb.index}</div></div>
-        <div class="stat-item"><div class="stat-label">Shard</div><div class="stat-value">${nb.shard}</div></div>
+        <div class="stat-item"><div class="stat-label">Index</div><div class="stat-value">${Number(nb.index)}</div></div>
+        <div class="stat-item"><div class="stat-label">Shard</div><div class="stat-value">${Number(nb.shard)}</div></div>
         <div class="stat-item"><div class="stat-label">Time</div><div class="stat-value small">${fmtTime(nb.timestamp)}</div></div>
       </div></div>`;
         return;

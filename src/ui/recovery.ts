@@ -205,8 +205,6 @@ export function wireFaceRecovery(): void {
             if (keys) notice.signature = await signData(lockoutPayload(notice), keys);
             node.net.publishLockout(notice);
           }
-          // Update attempt state in blob and re-save
-          if (recoveryResult === null) { /* face key unknown, skip blob update */ }
         }
         statusEl.innerHTML = `<span style="color:var(--danger)">${msg}</span>`;
         toast('Recovery failed', 'error');

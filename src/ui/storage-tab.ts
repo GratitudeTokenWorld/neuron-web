@@ -196,7 +196,6 @@ export function refreshStorage() {
   // Render content library
   const libraryList = $('#contentLibraryList');
   const records = loadContentLibrary();
-  const trackedCids = node.storage.getTrackedCids();
   const typeIcons: Record<string, string> = {
     image: '🖼️', video: '🎬', audio: '🎵', html: '🌐', css: '🎨',
     js: '⚙️', json: '📋', other: '📁',

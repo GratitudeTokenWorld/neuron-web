@@ -67,7 +67,7 @@ export function wireRetrieve(): void {
       const isVideo = mime.startsWith('video/');
       const isAudio = mime.startsWith('audio/');
       const mediaEl = isVideo
-        ? `<video id="${mediaId}" controls muted style="display:none;max-width:100%;border-radius:var(--radius);margin: 0 automargin-bottom:8px;"></video>`
+        ? `<video id="${mediaId}" controls muted style="display:none;max-width:100%;border-radius:var(--radius);margin: 0 auto;margin-bottom:8px;"></video>`
         : isAudio
           ? `<audio id="${mediaId}" controls style="display:none;width:100%;margin-bottom:8px;"></audio>`
           : '';

@@ -179,5 +179,4 @@ export function wireNodeControls(): void {
     }
   });
 
-  node.net.on('relays:updated', () => { if (document.getElementById('tab-node')?.classList.contains('active')) refreshRelays(); });
 }

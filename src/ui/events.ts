@@ -12,7 +12,7 @@ import { toast, trunc } from './dom';
 import { refreshExplorer } from './explorer';
 import { addLog } from './log';
 import { resolveNamePlain } from './names';
-import { refreshNode } from './node-tab';
+import { refreshNode, refreshRelays } from './node-tab';
 import { wipeLocalDeviceState } from './reset';
 import { appState, node } from './state';
 import { refreshStorage } from './storage-tab';
@@ -20,6 +20,18 @@ import { activeTab, refreshTab } from './tabs';
 import { refreshTransfer } from './transfer-view';
 
 let nodeEventsWired = false;
+let visibilityWired = false;
+/**
+ * UI handlers on emitters that also carry the node's OWN listeners (storage,
+ * ledger): removed one by one on unwire — removeAllListeners there would strip
+ * the node's internals, and leaving them made every Stop/Start add another copy.
+ */
+const uiHandlers: Array<{ off: () => void }> = [];
+function uiOn(em: { on(e: string, h: (...a: unknown[]) => void): void; off(e: string, h: (...a: unknown[]) => void): void },
+  event: string, handler: (...a: unknown[]) => void): void {
+  em.on(event, handler);
+  uiHandlers.push({ off: () => em.off(event, handler) });
+}
 // Debounce for high-frequency events (block:received, account:synced) so they
 // don't cause continuous DOM mutations that interfere with native select pickers on mobile.
 let _refreshDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -68,12 +80,12 @@ export function wireNodeEvents() {
     addLog(`Replaced ${trunc(oldCid, 12)} → ${trunc(newCid, 12)} for ${resolveNamePlain(pub)}`, 'info');
     refreshStorage();
   });
-  node.storage.on('file:index-updated', () => { refreshStorage(); });
-  node.storage.on('storage:providers-updated', () => { refreshStorage(); });
+  uiOn(node.storage, 'file:index-updated', () => { refreshStorage(); });
+  uiOn(node.storage, 'storage:providers-updated', () => { refreshStorage(); });
   // Discovery emits on the NODE, not on StorageManager — listening only on the
   // latter meant the Storage tab never re-rendered when providers were found.
   node.on('storage:providers-updated', () => { refreshStorage(); });
-  node.ledger.on('storage:deregistered', () => { refreshStorage(); });
+  uiOn(node.ledger, 'storage:deregistered', () => { refreshStorage(); });
   node.on('peer:connected', () => { refreshNode(); });
   node.on('peer:disconnected', () => { refreshNode(); });
   node.on('auto:received', (data: unknown) => {
@@ -133,19 +145,22 @@ export function wireNodeEvents() {
   // for a gossip message that raced the mesh (a phone's register block never
   // reached any archive). On return, re-assert everything; bounded by own blocks.
   let hiddenSince = 0;
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') { hiddenSince = Date.now(); return; }
-    // Ignore a flick to another tab and back; only a real pause can have
-    // stalled a 20 s timer.
-    if (hiddenSince === 0 || Date.now() - hiddenSince < 10_000) { hiddenSince = 0; return; }
-    const awayMs = Date.now() - hiddenSince;
-    hiddenSince = 0;
-    addLog(`Foreground after ${Math.round(awayMs / 1000)}s — re-publishing local state`, 'info');
-    void node.broadcastLocalState().catch(() => {});
-    // A long pause may have let leases lapse; re-read the provider set rather
-    // than trusting whatever the throttled timers last saw.
-    void node.refreshStorageProviders();
-  });
+  if (!visibilityWired) {
+    visibilityWired = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') { hiddenSince = Date.now(); return; }
+      // Ignore a flick to another tab and back; only a real pause can have
+      // stalled a 20 s timer.
+      if (hiddenSince === 0 || Date.now() - hiddenSince < 10_000) { hiddenSince = 0; return; }
+      const awayMs = Date.now() - hiddenSince;
+      hiddenSince = 0;
+      addLog(`Foreground after ${Math.round(awayMs / 1000)}s — re-publishing local state`, 'info');
+      void node.broadcastLocalState().catch(() => {});
+      // A long pause may have let leases lapse; re-read the provider set rather
+      // than trusting whatever the throttled timers last saw.
+      void node.refreshStorageProviders();
+    });
+  }
 
   node.net.on('peer:connected', (url: unknown) => {
     addLog(`Relay connected: ${url}`, 'success');
@@ -153,6 +168,9 @@ export function wireNodeEvents() {
   node.net.on('peer:disconnected', (url: unknown) => {
     addLog(`Relay disconnected: ${url}`, 'warn');
   });
+  // Here, not in node-control: unwire clears node.net, so a one-time listener
+  // there died on the first Stop and the relay table stopped refreshing.
+  node.net.on('relays:updated', () => { if (document.getElementById('tab-node')?.classList.contains('active')) refreshRelays(); });
 }
 
 export function unwireNodeEvents() {
@@ -160,6 +178,7 @@ export function unwireNodeEvents() {
   nodeEventsWired = false;
   node.removeAllListeners();
   node.net.removeAllListeners();
+  for (const h of uiHandlers.splice(0)) h.off();
 }
 
 let refreshInterval: ReturnType<typeof setInterval> | null = null;
