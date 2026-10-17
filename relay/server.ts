@@ -321,9 +321,10 @@ function requestRecordBackfill(kind: 'account' | 'file', query: string, network:
   void (async () => {
     if (kind === 'account') {
       const rec = await fetchFromPeers(`/resolve?${query}&network=${network}`);
-      // archiveAccountRecord re-verifies the owner's signature.
-      if (rec && rec.pub) {
-        archiveAccountRecord(rec, network);
+      // Settle only on a record the archive accepted (it re-verifies the
+      // owner's signature): a peer answering with garbage must not switch
+      // backfill off for this key.
+      if (rec && rec.pub && archiveAccountRecord(rec, network)) {
         backfill.settle(key);
         console.log(`[Backfill] healed account ${String(rec.pub).slice(0, 12)}… from a peer`);
       }
@@ -331,7 +332,7 @@ function requestRecordBackfill(kind: 'account' | 'file', query: string, network:
       const body = await fetchFromPeers(`/files?${query}&network=${network}`);
       const rows = body && Array.isArray(body.records) ? body.records : [];
       let stored = 0;
-      for (const r of rows) { await archiveFileRecord(r, network); stored++; }
+      for (const r of rows) { if (await archiveFileRecord(r, network)) stored++; }
       if (stored > 0) {
         backfill.settle(key);
         console.log(`[Backfill] healed ${stored} file record(s) from a peer`);
@@ -578,20 +579,21 @@ async function saveAccounts() {
 }
 setInterval(() => { saveAccounts().catch(() => {}); }, 5_000);
 
-/** Archive an account record seen on the accounts topic (verified, newest wins). */
-function archiveAccountRecord(acc: Record<string, unknown> | null | undefined, network: string) {
-  if (!ARCHIVE_ENABLED || !acc || !acc.pub || !acc.username) return;
+/** Archive an account record (verified, newest wins); true iff it was stored. */
+function archiveAccountRecord(acc: Record<string, unknown> | null | undefined, network: string): boolean {
+  if (!ARCHIVE_ENABLED || !acc || !acc.pub || !acc.username) return false;
   const payload = `account:${acc.pub}:${acc.username}:${acc.createdAt}:${acc.faceMapHash}`;
   try {
-    if (!acc._sig || !engineVerify(String(acc._sig), payload, String(acc.pub))) return;
-  } catch { return; }
+    if (!acc._sig || !engineVerify(String(acc._sig), payload, String(acc.pub))) return false;
+  } catch { return false; }
   const key = `${network}:${acc.pub}`;
   const existing = accountStore.get(key);
   // Owner-only publishing + per-publisher monotonic _version ⇒ newest wins.
-  if (existing && Number(acc._version ?? 0) < Number(existing._version ?? 0)) return;
+  if (existing && Number(acc._version ?? 0) < Number(existing._version ?? 0)) return false;
   accountStore.set(key, { ...acc, network });
   accountsDirty = true;
   dlog(`[Archive] Stored account record user=${acc.username} acct=${String(acc.pub).slice(0, 12)}…`);
+  return true;
 }
 
 // ── File-record archive ───────────────────────────────────────────────────────
@@ -636,15 +638,16 @@ function fileKey(network: string, rec: Pick<FileRecord, 'cid' | 'uploaderPub'>) 
  */
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 
-async function archiveFileRecord(rec: unknown, network: string) {
-  if (!ARCHIVE_ENABLED || !isWellFormedFileRecord(rec)) return;
-  if (Number(rec.timestamp) > Date.now() + MAX_FUTURE_SKEW_MS) return;
+/** Archive a file record (verified, newest per uploader wins); true iff it was stored. */
+async function archiveFileRecord(rec: unknown, network: string): Promise<boolean> {
+  if (!ARCHIVE_ENABLED || !isWellFormedFileRecord(rec)) return false;
+  if (Number(rec.timestamp) > Date.now() + MAX_FUTURE_SKEW_MS) return false;
   const key = fileKey(network, rec);
   const existing = fileStore.get(key);
   // Newest wins within ONE uploader, and a stale re-announcement can never
   // revive that uploader's withdrawal.
-  if (existing && Number(existing.timestamp) >= Number(rec.timestamp)) return;
-  if (!verifyFileSignature(rec.signature, rec.uploaderPub, payloadFor(rec))) return;
+  if (existing && Number(existing.timestamp) >= Number(rec.timestamp)) return false;
+  if (!verifyFileSignature(rec.signature, rec.uploaderPub, payloadFor(rec))) return false;
   // A tombstone is stored, not deleted: an absent row cannot tell a holder it was withdrawn.
   fileStore.set(key, { ...rec, network });
   filesDirty = true;
@@ -668,6 +671,7 @@ async function archiveFileRecord(rec: unknown, network: string) {
     console.log(`[Archive] File store at cap — dropped ${excess} oldest record(s)`);
   }
   dlog(`[Archive] Stored file record cid=${String(rec.cid).slice(0, 16)}…${rec.removed ? ' (withdrawn)' : ''}`);
+  return true;
 }
 
 // ── Username uniqueness (attester-enforced) ───────────────────────────────────
@@ -1737,14 +1741,8 @@ async function main() {
   // A relay that missed the signed reset would serve pre-reset records that
   // misroute payments. A PEER_RELAYS peer at a higher generation proves a reset
   // we missed: adopt it with the full wipe (trusting it with cache lifetime,
-  // never content). SUPERNODE.md → Resets.
-  const peerRelayHttpBase = (addr: string) => {
-    const dns = addr.match(/\/dns[46]\/([^/]+)\//);
-    if (dns) return `https://${dns[1]}`;
-    const ip = addr.match(/\/ip4\/([^/]+)\//);
-    if (ip) return `http://${ip[1]}:9092`; // dev boxes: HTTP is always PORT+2 = 9092
-    return null;
-  };
+  // never content). SUPERNODE.md → Resets. Uses the shared peerRelayHttpBase:
+  // a local copy here hard-coded :9092 and drifted from it.
   if (PEER_RELAYS.length > 0) {
     setInterval(async () => {
       for (const addr of PEER_RELAYS) {

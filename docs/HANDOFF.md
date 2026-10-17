@@ -153,6 +153,9 @@ refresh; relay `X-Forwarded-For` honoured only from a trusted proxy.
 - **`publishLocalData` is not incremental**: it ignores `full` and republishes
   all of `ledger.allBlocks` every 20 s and on every peer connect;
   `lastPublishedAt` is written but never read (PROPOSALS Q6).
+- **Relay file archive is `O(archive)` per write**: `archiveFileRecord` scans
+  the whole `fileStore` to retire tombstones on every stored record, and sorts
+  it on overflow. Retire on a timer or keep an expiry index.
 - **`archiving-store` genesis idempotency** checks `hot[0]`, which is no longer
   the genesis after archiving — re-applying the open block reports a conflict.
 - **Unmeasured numbers rendered as fact:** `EngineLedger.getStats` returns
