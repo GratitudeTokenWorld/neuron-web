@@ -4,7 +4,7 @@ import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-ne
 import { resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { signStorageMsg, verifyStorageMsg } from './storage-signing';
-import { foldFileRecords, type FileRecord } from '../engine/content/file-index';
+import { foldFileRecords, newestVerifiedFor, type FileRecord } from '../engine/content/file-index';
 import { allDevRelayBases } from './dev-relay-proxy';
 import { SmokeStore, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
@@ -121,10 +121,16 @@ export class NeuronNode extends EventEmitter {
     this.storage = new StorageManager(this.ledger, this.net, this.store, this.localKeys);
     // Only the archives can CONFIRM a file announcement landed; StorageManager
     // owns no relay bases, so the query is injected.
-    this.storage.setArchiveProbe(async (cid: string) => {
-      const { records } = await this.lookupFiles({ cid, limit: 1 });
-      const hit = records.find((r) => r.cid === cid);
-      return { present: !!hit, removed: !!(hit as { removed?: boolean } | undefined)?.removed };
+    // The owner's OWN newest verified record, tombstones included: lookupFiles
+    // folds tombstones away, so a withdrawal could never be confirmed and was
+    // re-published (as identical bytes gossip dedups) until the attempts ran out.
+    this.storage.setArchiveProbe(async (cid: string, uploaderPub: string) => {
+      const { records, answered } = await fetchFileRecords(
+        this.relayResolveBases(), this.ledger.network, { cid, limit: 50 });
+      if (answered === 0) throw new Error('no archive answered');
+      const mine = await newestVerifiedFor(records, cid, uploaderPub,
+        (payload, pub, signature) => verifyStorageMsg(signature, payload, pub));
+      return { present: !!mine, removed: !!mine?.removed };
     });
   }
 

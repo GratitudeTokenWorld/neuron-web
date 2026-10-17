@@ -301,7 +301,7 @@ export class StorageManager extends EventEmitter {
   }
 
   /** Wire the archive query used to confirm announcements actually landed. */
-  setArchiveProbe(probe: (cid: string) => Promise<{ present: boolean; removed: boolean }>): void {
+  setArchiveProbe(probe: (cid: string, uploaderPub: string) => Promise<{ present: boolean; removed: boolean }>): void {
     this.files.setArchiveProbe(probe);
   }
 
@@ -1077,7 +1077,7 @@ export class StorageManager extends EventEmitter {
     this.emit('file:index-updated');
     // A withdrawal must be LEARNABLE from an archive, or a holder that missed
     // the tombstone keeps serving withdrawn content.
-    void this.files.confirm(cid, true, () => this.net.publishFileAnnouncement(tombstone));
+    void this.files.confirm(cid, ownerPub, true, () => this.net.publishFileAnnouncement(tombstone));
     this.broadcastStorageStats(ownerPub, keys).catch(() => {});
   }
 

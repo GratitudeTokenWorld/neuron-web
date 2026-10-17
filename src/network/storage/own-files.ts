@@ -10,7 +10,7 @@ import { signStorageMsg } from '../storage-signing';
 // One builder for signer and verifier (SCREENING.md §3).
 import { fileAnnouncePayload } from '../../engine/content/file-index';
 
-export type ArchiveProbe = (cid: string) => Promise<{ present: boolean; removed: boolean }>;
+export type ArchiveProbe = (cid: string, uploaderPub: string) => Promise<{ present: boolean; removed: boolean }>;
 
 export class OwnFiles {
   readonly index: Map<string, FileIndexRecord> = new Map();
@@ -99,7 +99,7 @@ export class OwnFiles {
     await net.saveFileIndexRecord(record);
     net.publishFileAnnouncement({ ...record, signature });
     this.deps.emit('file:index-updated');
-    void this.confirm(cid, false, () =>
+    void this.confirm(cid, uploaderPub, false, () =>
       net.publishFileAnnouncement({ ...record, signature }));
     this.deps.broadcastStorageStats(uploaderPub, keys).catch(() => {});
   }
@@ -109,13 +109,13 @@ export class OwnFiles {
    * announcement into an empty mesh is silently dropped (SCREENING.md §7).
    * Four attempts over ~3 min, then the 5-minute re-announce is the backstop.
    */
-  async confirm(cid: string, expectRemoved: boolean, republish: () => void): Promise<void> {
+  async confirm(cid: string, uploaderPub: string, expectRemoved: boolean, republish: () => void): Promise<void> {
     if (!this.archiveProbe) return;                 // no archives wired (tests)
     const what = expectRemoved ? 'withdrawal' : 'announcement';
     for (const delayMs of [5_000, 15_000, 45_000, 120_000]) {
       await new Promise((r) => setTimeout(r, delayMs));
       if (!this.deps.net.isRunning()) return;
-      const seen = await this.archiveProbe(cid).catch(() => null);
+      const seen = await this.archiveProbe(cid, uploaderPub).catch(() => null);
       if (seen?.present && seen.removed === expectRemoved) {
         console.log(`[StorageManager] ${what} confirmed by an archive for ${cid.slice(0, 16)}…`);
         return;

@@ -574,16 +574,24 @@ export const E2E_RUN = Date.now().toString(36).slice(-6);
  * roughly eight full runs a day from one address. Create accounts in
  * `beforeAll`, never per test.
  */
+/**
+ * Per-call counter: each created account is a distinct HUMAN (own face seed,
+ * own username). Seeding per name made every describe's "alice" one face, and
+ * the fourth in a run hit `Face limit reached (3/3)` — the Sybil cap working
+ * as designed, read as a creation stall (2026-10-17).
+ */
+let accountSeq = 0;
+
 export async function newAccountDevice(
   name: string, opts: OpenOptions & { pin?: string } = {},
 ): Promise<Device> {
-  const ident = `${name}${E2E_RUN}`;
+  const ident = `${name}${E2E_RUN}${accountSeq++}`;
   const d = await openDevice(name, {
     headless: true,
     ...opts,
     // A fresh profile every run: the account is new, so carrying an old
     // profile's IndexedDB would seat a chain belonging to nobody here.
-    userDataDir: opts.userDataDir ?? profileDir(`${name}-${E2E_RUN}`),
+    userDataDir: opts.userDataDir ?? profileDir(`${ident}`),
     fresh: opts.fresh ?? true,
     testFaceSeed: opts.testFaceSeed ?? `${ident}-face`,
   });

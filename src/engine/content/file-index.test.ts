@@ -9,6 +9,7 @@ import {
   foldFileRecords,
   countLiveFiles,
   verifiedWithdrawals,
+  newestVerifiedFor,
   tombstoneExpired,
   tombstoneRetainMs,
   type FileRecord,
@@ -414,5 +415,18 @@ describe('verifiedWithdrawals', () => {
       rec({ cid: 'a', timestamp: 5, removed: true }),
     ]);
     expect(out.size).toBe(0);
+  });
+});
+
+describe('newestVerifiedFor — what an owner checks to confirm its own record', () => {
+  it("returns the owner's tombstone (foldFileRecords would drop it), ignoring other uploaders and forgeries", async () => {
+    const live = rec({ cid: 'x', uploaderPub: 'alice', timestamp: 1 });
+    const gone = rec({ cid: 'x', uploaderPub: 'alice', timestamp: 2, removed: true });
+    const stranger = rec({ cid: 'x', uploaderPub: 'mallory', timestamp: 9 });
+    const forged = { ...rec({ cid: 'x', uploaderPub: 'alice', timestamp: 99 }), signature: 'bad' };
+    const got = await newestVerifiedFor([live, gone, stranger, forged], 'x', 'alice', verify);
+    expect(got?.removed).toBe(true);
+    expect(got?.timestamp).toBe(2);
+    expect(await newestVerifiedFor([stranger], 'x', 'alice', verify)).toBeUndefined();
   });
 });
