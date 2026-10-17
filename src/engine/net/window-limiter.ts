@@ -13,8 +13,9 @@ export interface WindowEntry {
 }
 
 /**
- * Has this entry's window fully elapsed? Must match the limiter's own test —
- * ⚠ `checkAndRecordIp` in relay/server.ts inlines it rather than calling this.
+ * Has this entry's window fully elapsed? The relay's limiters
+ * (`checkAndRecordIp`, `checkIpLimit`, `recordIpVerification`) call this, so the
+ * sweep and the decision cannot drift apart.
  */
 export function windowExpired(entry: WindowEntry | undefined, windowMs: number, now: number): boolean {
   if (!entry) return true;

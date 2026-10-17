@@ -43,14 +43,14 @@ import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { BackfillLimiter } from '../src/engine/net/archive-backfill.js';
 import { getShard } from '../src/engine/core/partition.js';
 import { peerRelayHttpBase } from '../src/network/account-resolver.js';
-import { sweepExpiredWindows } from '../src/engine/net/window-limiter.js';
+import { sweepExpiredWindows, windowExpired } from '../src/engine/net/window-limiter.js';
+import { trimOldest } from '../src/engine/net/bounded-store.js';
 // Recovery-share release rules: pure and vitest-pinned.
 import { drawRecoverySequence, verifyTrajectory } from '../src/core/recovery-challenge.js';
 import type { TrajectoryProof } from '../src/core/recovery-challenge.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import type { WindowEntry } from '../src/engine/net/window-limiter.js';
 import type { IncomingMessage } from 'http';
-import type { webcrypto } from 'crypto';
 
 // gossipsub 14.x ↔ libp2p 3.x interop shims, shared with the browser build
 // (src/network/gossipsub-compat.ts).
@@ -121,7 +121,7 @@ const CHALLENGE_TYPES = ['look-left', 'look-right'];
 const CHALLENGE_TTL_MS = 15 * 60 * 1000;
 const IP_WINDOW_MS = 24 * 60 * 60 * 1000;
 // Per-IP attestations per 24h — with FACE_MAX, the relay's Sybil defence.
-// In-memory: a relay restart resets it; local IPs are exempt (isLocalIp).
+// In-memory: a relay restart resets it; only loopback is exempt (isLoopbackIp).
 const IP_MAX_PER_DAY = { testnet: 24, mainnet: 12 };
 // Max accounts per face: mainnet 1 (one-human-one-account), testnet 3. Slots are
 // provisional until the open block lands (FACE_USE_TTL_MS). FACE_MAX_TESTNET
@@ -520,7 +520,7 @@ async function wrapShareForClient(shareHex: string, clientEphPubHex: string) {
 }
 
 // Per-IP caps for recovery endpoints, separate from enrollment so neither burns
-// the other's quota. In-memory, local IPs exempt. Release is the tighter: it is
+// the other's quota. In-memory, loopback exempt. Release is the tighter: it is
 // the endpoint an attacker must talk to.
 const ipReleaseLog = new Map();   // ip → { count, windowStart }
 const ipBlobLog = new Map();      // ip → { count, windowStart }
@@ -545,10 +545,10 @@ setInterval(() => {
 }, IP_LOG_SWEEP_MS).unref?.();
 
 function checkAndRecordIp(log: Map<string, WindowEntry>, ip: string, max: number) {
-  if (isLocalIp(ip)) return true;
+  if (isLoopbackIp(ip)) return true;
   const now = Date.now();
   const entry = log.get(ip);
-  if (!entry || now - entry.windowStart > IP_WINDOW_MS) {
+  if (!entry || windowExpired(entry, IP_WINDOW_MS, now)) {
     log.set(ip, { count: 1, windowStart: now });
     return true;
   }
@@ -604,6 +604,11 @@ const fileStore = new Map();
 let filesDirty = false;
 // Big but bounded, and never silent: past this the oldest are dropped AND logged.
 const MAX_FILE_RECORDS = 200_000;
+// Overflow trims to MAX - headroom, so the full-store sort runs once per 2,000
+// writes rather than on every gossiped record (bounded-store.ts).
+const FILE_TRIM_HEADROOM = 2_000;
+// Tombstone retirement is a full scan, so it runs on a timer, never per write.
+const TOMBSTONE_SWEEP_MS = 60_000;
 
 async function loadFiles() {
   try {
@@ -619,6 +624,25 @@ async function saveFiles() {
   await atomicWrite(FILES_FILE, JSON.stringify([...fileStore.values()]));
 }
 setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
+
+/**
+ * Retire expired tombstones, or the archive grows one row per deletion forever.
+ * ⚠ The retention assumed a node absent past its lease discards foreign bytes
+ * on rejoin; planRejoin KEEPS them since 2026-09-21, so a node away longer than
+ * the retention may never learn of a withdrawal. A tombstone outlives its cut
+ * by at most one sweep interval, which only ever errs toward telling a holder.
+ */
+function retireExpiredTombstones(now = Date.now()) {
+  let expired = 0;
+  for (const [k, v] of fileStore) {
+    if (tombstoneExpired(v, now)) { fileStore.delete(k); expired++; }
+  }
+  if (expired > 0) {
+    filesDirty = true;
+    console.log(`[Archive] Retired ${expired} expired tombstone(s)`);
+  }
+}
+setInterval(retireExpiredTombstones, TOMBSTONE_SWEEP_MS).unref?.();
 
 /** Verify a file record's signature against the uploader's ENGINE id (compressed hex, not a JWK). */
 function verifyFileSignature(signature: unknown, pub: unknown, payload: string) {
@@ -651,25 +675,10 @@ async function archiveFileRecord(rec: unknown, network: string): Promise<boolean
   // A tombstone is stored, not deleted: an absent row cannot tell a holder it was withdrawn.
   fileStore.set(key, { ...rec, network });
   filesDirty = true;
-  // Retire expired tombstones, or the archive grows one row per deletion forever.
-  // ⚠ The retention assumed a node absent past its lease discards foreign bytes
-  // on rejoin; planRejoin KEEPS them since 2026-09-21, so a node away longer than
-  // the retention may never learn of a withdrawal.
-  const cutNow = Date.now();
-  let expired = 0;
-  for (const [k, v] of fileStore) {
-    if (v.network === network && tombstoneExpired(v, cutNow)) { fileStore.delete(k); expired++; }
-  }
-  if (expired > 0) console.log(`[Archive] Retired ${expired} expired tombstone(s)`);
-
-  if (fileStore.size > MAX_FILE_RECORDS) {
-    const excess = fileStore.size - MAX_FILE_RECORDS;
-    const oldest = [...fileStore.entries()]
-      .sort((a, b) => Number(a[1].timestamp) - Number(b[1].timestamp))
-      .slice(0, excess);
-    for (const [k] of oldest) fileStore.delete(k);
-    console.log(`[Archive] File store at cap — dropped ${excess} oldest record(s)`);
-  }
+  // O(1) per write: expired tombstones go on TOMBSTONE_SWEEP_MS, and the cap
+  // sorts only when a write pushes the store past it (amortized by headroom).
+  const dropped = trimOldest(fileStore, MAX_FILE_RECORDS, FILE_TRIM_HEADROOM, (r) => Number(r.timestamp));
+  if (dropped > 0) console.log(`[Archive] File store at cap — dropped ${dropped} oldest record(s)`);
   dlog(`[Archive] Stored file record cid=${String(rec.cid).slice(0, 16)}…${rec.removed ? ' (withdrawn)' : ''}`);
   return true;
 }
@@ -802,30 +811,32 @@ function issueChallenge(ip: string) {
 }
 
 /**
- * Loopback / private-range clients are local dev (browser → Vite proxy →
- * relay), exempt from per-IP limits. ⚠ Also exempts any LAN client of a relay
- * on a private network.
+ * Only LOOPBACK is exempt from per-IP limits — the dev stack (browser → Vite
+ * proxy → relay on one machine) and E2E, which mint accounts back to back.
+ * Narrowed from every RFC1918 range plus 'unknown' (SCREENING.md → S21): that
+ * exempted every LAN client of a relay on a home or office network from the
+ * attestation cap, which with FACE_MAX is the relay's whole Sybil defence.
+ * 'unknown' (no socket address) is deliberately NOT here: it is LIMITED, as
+ * one bucket shared by every such request, never a free pass.
+ * (Who may set X-Forwarded-For is a different question — isTrustedProxy.)
  */
-function isLocalIp(ip: string) {
-  const a = ip.replace(/^::ffff:/, '');
-  return ip === 'unknown' || ip === '::1' || a === '127.0.0.1'
-    || a.startsWith('127.') || a.startsWith('10.') || a.startsWith('192.168.')
-    || /^172\.(1[6-9]|2\d|3[01])\./.test(a);
+function isLoopbackIp(ip: string) {
+  const a = ip.replace(/^::ffff:/i, '');
+  return a === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(a);
 }
 
 function checkIpLimit(ip: string, network: keyof typeof IP_MAX_PER_DAY) {
-  if (isLocalIp(ip)) return true; // local dev never limited
+  if (isLoopbackIp(ip)) return true; // local dev never limited
   const max = IP_MAX_PER_DAY[network] ?? IP_MAX_PER_DAY.testnet;
-  const now = Date.now();
   const entry = ipVerifyLog.get(ip);
-  if (!entry || now - entry.windowStart > IP_WINDOW_MS) return true;
+  if (windowExpired(entry, IP_WINDOW_MS, Date.now())) return true;
   return entry.count < max;
 }
 
 function recordIpVerification(ip: string) {
   const now = Date.now();
   const entry = ipVerifyLog.get(ip);
-  if (!entry || now - entry.windowStart > IP_WINDOW_MS) {
+  if (!entry || windowExpired(entry, IP_WINDOW_MS, now)) {
     ipVerifyLog.set(ip, { count: 1, windowStart: now });
   } else {
     entry.count++;
@@ -884,13 +895,6 @@ async function loadOrCreateSigningKey() {
   }
 }
 
-async function signFaceMapHash(faceMapHash: string, privKey: webcrypto.CryptoKey) {
-  const encoded = new TextEncoder().encode(faceMapHash);
-  const sigBytes = await globalThis.crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privKey, encoded);
-  const b64sig = Buffer.from(sigBytes).toString('base64');
-  return JSON.stringify({ d: faceMapHash, s: b64sig });
-}
-
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let body = '';
@@ -902,7 +906,16 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
         reject(new Error('Request too large'));
       }
     });
-    req.on('end', () => { try { resolve(JSON.parse(body)); } catch { reject(new Error('Invalid JSON')); } });
+    req.on('end', () => {
+      let parsed: unknown;
+      try { parsed = JSON.parse(body); } catch { reject(new Error('Invalid JSON')); return; }
+      // Every caller destructures the body: `null` (valid JSON) threw there and
+      // surfaced as a 500. A non-object is a client error, so refuse it here, once.
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        reject(new Error('JSON body must be an object')); return;
+      }
+      resolve(parsed);
+    });
     req.on('error', reject);
   });
 }
@@ -965,6 +978,9 @@ async function main() {
   // Not gated on ARCHIVE_ENABLED: shares are identity infrastructure, not archival.
   await loadRecoveryShares();
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); }
+  // Once at boot (tombstones that expired while we were down), then on its timer —
+  // running it here also means a fault in it shows at startup, not 60 s later.
+  if (ARCHIVE_ENABLED) retireExpiredTombstones();
 
   // relayAddrs is populated after node.start(); empty until then (relay-info returns [] multiaddrs)
   let relayAddrs: string[] = [];
@@ -1084,21 +1100,36 @@ async function main() {
         const pub = q.get('pub');
         const uname = q.get('username')?.trim().toLowerCase();
         let record = null;
+        // What to backfill on a miss: a registry claim names the account, so ask for THAT pub.
+        let missQuery = pub ? `pub=${encodeURIComponent(pub)}` : `username=${encodeURIComponent(uname || '')}`;
         if (pub) {
           record = accountStore.get(`${network}:${pub}`) || null;
         } else if (uname) {
-          // The attested registry first; then records this relay archived but did not attest.
+          // The attested registry is first-come and AUTHORITATIVE here: when it
+          // names an account, never fall through to another record for the name
+          // (SCREENING.md → S15 — a gossiped self-signed record for any name
+          // costs one keypair, and the scan below would serve it).
           const claim = usernameRegistry.get(uname);
-          if (claim && claim.accountId) record = accountStore.get(`${network}:${claim.accountId}`) || null;
-          if (!record) {
+          if (claim && claim.accountId) {
+            record = accountStore.get(`${network}:${claim.accountId}`) || null;
+            if (!record) missQuery = `pub=${encodeURIComponent(claim.accountId)}`;
+          } else {
+            // Not attested here: answer only if exactly ONE account claims the
+            // name. Two distinct claimants is a contest this relay cannot judge,
+            // so it says nothing rather than whichever row it happened to load first.
+            const claimants = new Map();
             for (const r of accountStore.values()) {
-              if (r.network === network && String(r.username).toLowerCase() === uname) { record = r; break; }
+              if (r.network === network && String(r.username).toLowerCase() === uname) claimants.set(r.pub, r);
+            }
+            if (claimants.size === 1) record = claimants.values().next().value;
+            else if (claimants.size > 1) {
+              dlog(`[Archive] /resolve "${uname}": ${claimants.size} unattested claimants — refusing to pick`);
             }
           }
         }
         if (!record) {
           // Heals the NEXT query (the client asked every relay already).
-          requestRecordBackfill('account', pub ? `pub=${encodeURIComponent(pub)}` : `username=${encodeURIComponent(uname || '')}`, network);
+          requestRecordBackfill('account', missQuery, network);
         }
         res.writeHead(record ? 200 : 404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
         if (record) {

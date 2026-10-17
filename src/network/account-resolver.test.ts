@@ -7,6 +7,7 @@ import {
   peerRelayHttpBase,
   looksLikeAccountPub,
   resolveAccountFromRelays,
+  resolveAccountDetailed,
   fetchPendingSends,
   fetchProviders,
   fetchFileRecords,
@@ -178,13 +179,58 @@ describe('G1 — on-demand account resolution', () => {
     expect(await fetchBlockByHash(['http://dead:9092'], target.hash, 'testnet', fakeFetch({}))).toBeNull();
   });
 
-  it('two ACCOUNTS claiming one username: the later registration wins, not _version', async () => {
+  it('S15 attack: one relay serving a later-dated record for a name cannot redirect it', async () => {
+    // Attacker's goal: make "alice" resolve to a key they hold, so payments to
+    // "alice" land with them. Cost of the forgery: one fresh keypair — a
+    // self-signed account record needs no attestation, and createdAt is a
+    // field the signer chooses. Relay A is honest (it attested alice, first
+    // come); relay B is the attacker's, or an honest non-attester that took the
+    // attacker's gossiped record.
+    const owner = signedRecord({ username: 'alice', createdAt: 1_000 });
+    const attacker = signedRecord({ username: 'alice', createdAt: 9_999_999_999_999 });
+    const bases = ['http://honest:9092', 'http://evil:9092'];
+    const fetchFn = fakeFetch({
+      'http://honest:9092': () => ({ status: 200, body: owner }),
+      'http://evil:9092': () => ({ status: 200, body: attacker }),
+    });
+    const got = await resolveAccountFromRelays(bases, { username: 'alice' }, 'testnet', fetchFn);
+    expect(got?.pub).not.toBe(attacker.pub);   // the redirect
+    // Disagreement on WHO owns the name is ambiguity, not a ranking problem.
+    expect(got).toBeNull();
+    const detailed = await resolveAccountDetailed(bases, { username: 'alice' }, 'testnet', fetchFn);
+    expect(detailed.record).toBeNull();
+    expect(new Set(detailed.conflict)).toEqual(new Set([owner.pub, attacker.pub]));
+    // Order of answers must not matter either.
+    const reversed = await resolveAccountFromRelays([...bases].reverse(), { username: 'alice' }, 'testnet', fetchFn);
+    expect(reversed).toBeNull();
+  });
+
+  it('S15: relays that AGREE on the owner still resolve, whatever extra copies say', async () => {
+    const owner = signedRecord({ username: 'alice', createdAt: 1_000 });
+    const got = await resolveAccountDetailed(
+      ['http://r1:9092', 'http://r2:9092', 'http://r3:9092'],
+      { username: 'alice' },
+      'testnet',
+      fakeFetch({
+        'http://r1:9092': () => ({ status: 200, body: owner }),
+        'http://r2:9092': () => ({ status: 200, body: owner }),
+        // a forged copy (bad signature) is not an answer, so it is not a dissent
+        'http://r3:9092': () => ({ status: 200, body: { ...owner, pub: signedRecord().pub } }),
+      }),
+    );
+    expect(got.record?.pub).toBe(owner.pub);
+    expect(got.conflict).toEqual([]);
+  });
+
+  it('two ACCOUNTS claiming one username: ambiguous, never ranked by self-reported createdAt or _version', async () => {
     // The 2026-08-09 misroute: a relay still serving the pre-reset "bob"
     // (huge per-browser _version) vs the re-registered bob (small _version).
-    // _version is meaningless across accounts — newest createdAt must win.
+    // _version is meaningless across accounts — and so is createdAt, which the
+    // signer chooses (S15: "newest createdAt wins" was the redirect). A stale
+    // archive and an attack look identical from here; neither may route value.
     const oldBob = signedRecord({ username: 'bob', createdAt: 1_000, _version: 31_000 });
     const newBob = signedRecord({ username: 'bob', createdAt: 2_000, _version: 5 });
-    const got = await resolveAccountFromRelays(
+    const got = await resolveAccountDetailed(
       ['http://stale:9092', 'http://fresh:9092'],
       { username: 'bob' },
       'testnet',
@@ -193,7 +239,8 @@ describe('G1 — on-demand account resolution', () => {
         'http://fresh:9092': () => ({ status: 200, body: newBob }),
       }),
     );
-    expect(got?.pub).toBe(newBob.pub);
+    expect(got.record).toBeNull();
+    expect(new Set(got.conflict)).toEqual(new Set([oldBob.pub, newBob.pub]));
   });
 
   it('prefers the freshest record when relays disagree (owner _version wins)', async () => {

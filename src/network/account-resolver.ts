@@ -98,10 +98,24 @@ export function looksLikeAccountPub(identifier: string): boolean {
 }
 
 /**
+ * A resolution with its evidence. `conflict` lists the distinct pubs the
+ * answering relays bound the name to when they DISAGREED (then `record` is
+ * null); empty when they agreed or nobody answered.
+ */
+export interface ResolveOutcome {
+  record: AccountRecord | null;
+  conflict: string[];
+}
+
+/**
  * Resolve one account record from a set of relay HTTP bases, in parallel.
- * Returns the best VERIFIED record (highest `_version` among valid responses),
- * or null if no relay returned a verifiable record. Unreachable relays and
- * 404s are skipped silently — any single healthy relay suffices.
+ * Returns the VERIFIED record, or null if no relay returned one OR the relays
+ * disagree about which account owns a username. Unreachable relays and 404s are
+ * skipped silently — any single healthy relay suffices.
+ *
+ * Use `resolveAccountDetailed` to tell "nobody knows" from "they disagree": a
+ * caller that falls back to a cached mapping on null should not do so on a
+ * conflict, since the cache may be the very binding being contested.
  */
 export async function resolveAccountFromRelays(
   bases: readonly string[],
@@ -110,6 +124,36 @@ export async function resolveAccountFromRelays(
   fetchFn: typeof fetch = (...args) => fetch(...args),
   timeoutMs = 5_000,
 ): Promise<AccountRecord | null> {
+  return (await resolveAccountDetailed(bases, query, network, fetchFn, timeoutMs)).record;
+}
+
+/**
+ * Who owns a username is decided by AGREEMENT, never by a field the signer
+ * chose (SCREENING.md → S15). A self-signed account record proves only that
+ * its key signed it: anyone can mint one for any name with a fresh keypair and
+ * any `createdAt`, so ranking DIFFERENT pubs by `createdAt` let one relay — or
+ * one honest relay that archived a gossiped forgery — redirect a name, and with
+ * it every payment addressed to that name. The relays' username registry is
+ * first-come and attested, so honest attesters agree; a disagreement is
+ * therefore either an attack or a stale archive, and in both cases routing value
+ * by the name would be a guess. Ambiguous ⇒ null.
+ *
+ * Ceiling, stated honestly: this turns a redirect into a denial whenever ANY
+ * answering relay disagrees, but if the attacker controls EVERY answer (a single
+ * reachable relay, or an eclipse) the forged record still resolves. Closing that
+ * needs the client to check the account's open-block personhood attestations
+ * against attester keys it trusts — the record alone cannot carry it.
+ *
+ * Same-pub records are still ranked by the owner's monotonic `_version`, which
+ * is meaningful only within one signer.
+ */
+export async function resolveAccountDetailed(
+  bases: readonly string[],
+  query: ResolveQuery,
+  network: string,
+  fetchFn: typeof fetch = (...args) => fetch(...args),
+  timeoutMs = 5_000,
+): Promise<ResolveOutcome> {
   const param = 'username' in query
     ? `username=${encodeURIComponent(query.username.trim().toLowerCase())}`
     : `pub=${encodeURIComponent(query.pub)}`;
@@ -125,28 +169,32 @@ export async function resolveAccountFromRelays(
     }),
   );
 
-  let best: AccountRecord | null = null;
+  // pub → that account's freshest verified record. More than one key = the
+  // relays disagree about who owns the name.
+  const byPub = new Map<string, AccountRecord>();
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
     const rec = r.value;
-    if (!rec || !rec.pub || !rec.username) continue;
-    if (!verifyAccountRecordSig(rec)) continue; // forged/unsigned → useless
+    if (!rec || typeof rec !== 'object' || !rec.pub || !rec.username) continue;
+    if (!verifyAccountRecordSig(rec)) continue; // forged/unsigned → not an answer, so not a dissent
     // The username asked for must be the one the record binds (a relay must not
     // answer "alice" with a valid record for "mallory").
     if ('username' in query && String(rec.username).toLowerCase() !== query.username.trim().toLowerCase()) continue;
     if ('pub' in query && rec.pub !== query.pub) continue;
-    if (!best) { best = rec; continue; }
-    if (rec.pub === best.pub) {
-      // Same account from two relays → the owner's monotonic counter ranks them.
-      if (Number(rec._version ?? 0) > Number(best._version ?? 0)) best = rec;
-    } else if (Number(rec.createdAt ?? 0) > Number(best.createdAt ?? 0)) {
-      // DIFFERENT accounts claiming one username (a pre-reset registration
-      // still served). `_version` is per-BROWSER and meaningless across
-      // accounts — comparing it once misrouted a payment. Newest `createdAt` wins.
-      best = rec;
-    }
+    const seen = byPub.get(rec.pub);
+    // Same account from two relays → the owner's monotonic counter ranks them.
+    if (!seen || Number(rec._version ?? 0) > Number(seen._version ?? 0)) byPub.set(rec.pub, rec);
   }
-  return best;
+  if (byPub.size > 1) {
+    // DIFFERENT accounts claiming one name. Never rank them: `createdAt` is
+    // signer-chosen (the S15 redirect) and `_version` is per-BROWSER (it once
+    // misrouted a payment). Logged, so a contested name is visible, not silent.
+    const conflict = [...byPub.keys()];
+    console.warn(`[resolve] relays disagree on the owner of ${'username' in query ? `"${query.username}"` : 'a pub'}: `
+      + `${conflict.map(p => `${p.slice(0, 12)}…`).join(', ')} — treating as unresolved`);
+    return { record: null, conflict };
+  }
+  return { record: byPub.values().next().value ?? null, conflict: [] };
 }
 
 /** One row of a relay's answer to "which sends are addressed to this account?" */

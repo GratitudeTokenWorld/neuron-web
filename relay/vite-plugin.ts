@@ -6,7 +6,6 @@
 
 import type { Plugin, ViteDevServer } from 'vite';
 import { spawn, ChildProcess } from 'child_process';
-import { createServer } from 'http';
 import { join } from 'path';
 
 export function libp2pRelay(): Plugin {
@@ -55,8 +54,6 @@ export function libp2pRelay(): Plugin {
 
       // Proxy /relay-info to the relay's info HTTP endpoint (port 9092)
       server.middlewares.use('/relay-info', (_req, res) => {
-        const proxyReq = createServer().listen(); // leftover no-op; the proxy is the get() below
-        proxyReq.close();
         import('http').then(({ get }) => {
           get('http://localhost:9092/relay-info', (proxyRes) => {
             res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
