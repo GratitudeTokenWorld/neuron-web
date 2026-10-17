@@ -153,7 +153,7 @@ the node's identity and breaks the baked bootstrap address).
 
 | File | Contents | If lost |
 |------|----------|---------|
-| `.relay-peer-id.json` | libp2p identity → this box's peerId (see the table in CLOUD.md) | baked bootstrap addrs (`vite.config.ts`, `relay/vite-plugin.ts`, the E2E harness, the smoke probes) stop resolving for clients. Backed up in `.relay-backups/<box>/` |
+| `.relay-peer-id.json` | libp2p identity → this box's peerId (see the table in CLOUD.md) | baked bootstrap addrs (`vite.config.ts`, `relay/vite-plugin.ts`, the E2E harness, the smoke probes) stop resolving for clients until updated (a rebuild means new addresses anyway) |
 | `.relay-attester-key.json` | attester signing key | existing attestations no longer verify against this attester |
 | `.relay-signing-key.json` | relay signing key | re-announce needed |
 | `.relay-face-db.json` | enrolled face descriptors + per-face account counts | face Sybil limit resets |
@@ -179,7 +179,7 @@ the node's identity and breaks the baked bootstrap address).
 | `ARCHIVE` | on | `ARCHIVE=0` → pure relay, no engine-block archival |
 | `DEBUG_ARCHIVE` | off | `1` → per-block / per-request `[Archive]` and `[Backfill]` lines |
 | `RELAY_DATA_DIR` | `.relay-data` | base directory for every file below |
-| `PEER_ID_FILE` / `SIGNING_KEY_FILE` / `ATTESTER_KEY_FILE` | `.relay-peer-id.json` / `.relay-signing-key.json` / `.relay-attester-key.json` | identity — the three files kept in `.relay-backups/` |
+| `PEER_ID_FILE` / `SIGNING_KEY_FILE` / `ATTESTER_KEY_FILE` | `.relay-peer-id.json` / `.relay-signing-key.json` / `.relay-attester-key.json` | identity (regenerated on a rebuild; not backed up) |
 | `FACE_DB_FILE` | `.relay-face-db.json` | |
 | `ENGINE_BLOCKS_FILE` | `.relay-engine-blocks.json` | the archive |
 | `KEYBLOBS_FILE` | `.relay-keyblobs.json` | |
@@ -352,25 +352,6 @@ The per-block `[Archive] Stored …` lines, empty `Delta req … served 0/…` l
 and the `[Backfill] not asking …` decisions are gated behind `DEBUG_ARCHIVE=1`.
 Startup, reset, `healed`, `[Backfill] asked peers …` and any `Delta req` that
 served at least one block always print.
-
----
-
-## Backups
-
-**Identity is the only thing that must survive.** The peer-id, signing-key and
-attester-key files are the ones you cannot regenerate without a find-and-replace
-across every file that bakes the addresses; in development mode everything else
-is disposable. The local repo keeps exactly those three per box in
-`.relay-backups/<box>/` (gitignored) — that is what the 2026-09-23 deletion
-preserved, and what CLOUD.md's restore procedure drops back in.
-
-Once a network holds data worth keeping, also cron a copy of the whole data
-directory off-box:
-```bash
-tar czf relay-backup-$(date +%F).tgz .relay-data/
-```
-`.relay-recovery-shares.json` and `.relay-turn-secret` inside it are secrets —
-store the tarball like a key.
 
 ---
 
@@ -549,7 +530,7 @@ Net effect: a reset landing on any one relay propagates to all of them within
 ~60 s, and browsers converge on their next start or 2-minute poll.
 
 - **Establishing operators:** the first 3 accounts created after the relay starts
-  (with an empty operators file) become the operators. Back up `.relay-operators.json`.
+  (with an empty operators file) become the operators.
 - **Authorized reset:** an operator clicks Reset Testnet from a browser whose
   *first* local account is that operator account; the client signs the reset and
   the relay wipes (`[Archive] WIPED by operator …`). The operators list is

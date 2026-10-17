@@ -259,8 +259,8 @@ The real fix for the proxy is TLS in front of the relays plus a real
 
 Dev mode lasts until Lucian explicitly ends it. **Wipe freely** — chain, relay
 data, client storage — whenever it makes a question decidable; never engineer
-around stale state or write migration shims. Keep only relay identity backups
-(optional) and never commit secrets. Old neuronweb.org / akashicrecords.dev
+around stale state or write migration shims. Nothing is backed up — relays
+are rebuilt from zero with fresh identities. Never commit secrets. Old neuronweb.org / akashicrecords.dev
 deployments are dead. Manual E2E matrix: [docs/TESTPLAN.md](docs/TESTPLAN.md);
 test from `http://localhost:5173`, never the https tunnel.
 

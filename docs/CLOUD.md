@@ -93,10 +93,9 @@ floating IP; booting on `public` via the API has not been exercised yet. If
 | `neuron-relay-2` | 80.97.27.220 | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` |
 | `neuron-relay-3` | 80.97.27.187 | `12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV` |
 
-Built on `public` with fresh identities and a fresh chain (Lucian: no history
-needed). The previous boxes were deleted 2026-09-23; their identities are
-retired in `.relay-backups/retired-2026-09-23/`. New identities are backed up
-in `.relay-backups/<box>/` (gitignored). relay-1's IP is the old relay-3's —
+Built on `public` with fresh identities and a fresh chain. **Nothing is backed
+up** (Lucian: dev chains are reset often) — a box is rebuilt from zero.
+relay-1's IP is the old relay-3's —
 cloudify reuses released addresses, so expect a changed SSH host key on a
 recycled IP and check it against the box's console log
 (`console log show <box>`, the `SSH HOST KEY FINGERPRINTS` block) before
@@ -216,20 +215,15 @@ ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "git clone -q -b main /tmp/neuron.bundle ~/
 (`-b main` matters: a bundle carries no HEAD. Later updates: a new bundle,
 then `git -C ~/neuron-web pull /tmp/neuron.bundle main`.)
 
-**2. Provision.** To reuse a backed-up peerId, drop the identity files in
-**before the relay runs for real** — the setup script starts it once under a
-throwaway identity, so stop it, replace the data directory, then start. Skip
-the second and third lines for a fresh identity.
+**2. Provision.**
 
 ```sh
 scp -i ~/.ssh/neuron-ops scripts/setup-relay-box.sh ubuntu@<IP>:/tmp/
-ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "sudo bash /tmp/setup-relay-box.sh && pm2 stop neuron-relay"
-scp -i ~/.ssh/neuron-ops .relay-backups/relay-1/.relay-*.json ubuntu@<IP>:/tmp/
-ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "cd ~/neuron-web && rm -rf .relay-data && mkdir .relay-data && cp /tmp/.relay-*.json .relay-data/ && chmod 600 .relay-data/.relay-*.json && pm2 start neuron-relay"
+ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "sudo bash /tmp/setup-relay-box.sh"
 ```
 
-For a fresh identity, **back up its three identity files into
-`.relay-backups/<box>/`** once it is up.
+The relay generates its identity on first start; read its peerId from
+`/relay-info`.
 
 **3. Federate.** Each box names the **other two**, comma-separated, in
 **`~/.relay-env`** — the file `setup-relay-box.sh` creates, sources from
@@ -256,8 +250,8 @@ file holds other settings such as `RELAY_MAX_MEMORY`, edit it instead.)
 
 **5. Verify, in this order:**
 
-1. `curl http://<IP>:9092/relay-info` — `ready: true`; if you reused a backup,
-   the peerId must **match the table** (if not, the identity drop did not take).
+1. `curl http://<IP>:9092/relay-info` — `ready: true`, and the peerId is the
+   one you baked.
 2. Restart counts **after 60 s**, not immediately (`pm2 jlist`; a crash-loop in
    a 60 s timer once went unnoticed for 47 restarts).
 3. `npx tsx scripts/g1-resolve-smoke.mts` — expect **ALL CHECKS PASSED**
@@ -274,8 +268,8 @@ clients fall back to STUN.
 ### Baked addresses
 
 A relay's address is `/ip4/<IP>/tcp/9090/ws/p2p/<peerId>` (and `…/tcp/9091/…`
-for federation), and it is baked into these files — replace the old IP (and the
-peerId, for a fresh identity) in each:
+for federation), and it is baked into these files — replace the old IP and
+peerId in each:
 
 - client bootstrap: `vite.config.ts` (`__BOOTSTRAP_ADDRS__`), `relay/vite-plugin.ts`
 - tests and probes: `e2e/device.ts`, `scripts/g1-resolve-smoke.mts`,
@@ -289,8 +283,6 @@ without any edit.
 
 ## Teardown
 
-**Back up the identity first** if you may want the peerId again (the three
-files into `.relay-backups/<box>/`), then:
 
 ```powershell
 .\scripts\os.ps1 server delete neuron-relay-1 --wait
