@@ -1,62 +1,41 @@
 import { NetworkType } from '../core/dag-ledger';
-import { EngineLedger, CHALLENGE_WINDOW_MS, REQUIRED_ATTESTERS, type LedgerAccount } from '../ledger/engine-ledger';
+import { EngineLedger, REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
-import { resolveAccountDetailed, relayHttpBase, looksLikeAccountPub, fetchPendingSends, fetchBlockByHash, fetchHeadProof, fetchMintProof, fetchProviders, fetchFileRecords } from './account-resolver';
+import { resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
-import { pollIntervalMs } from '../engine/content/custody';
-import { MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
 import { signStorageMsg, verifyStorageMsg } from './storage-signing';
-import { foldFileRecords, verifiedWithdrawals, type FileRecord } from '../engine/content/file-index';
+import { foldFileRecords, type FileRecord } from '../engine/content/file-index';
 import { allDevRelayBases } from './dev-relay-proxy';
-import { SmokeStore, GossipSubAdapter, setTurnCredentialBases } from './smoke-store';
+import { SmokeStore, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
 // One builder for signer and verifier (SCREENING.md §3) — holders check this exact string.
 import { deletePayload } from './storage/payloads';
 import { AccountBlock } from '../core/dag-block';
-import type { Account } from '../core/account';
-import { VoteManager, Vote } from '../core/vote';
-import { KeyPair, signData, verifySignature } from '../core/crypto';
+import { VoteManager, type Vote } from '../core/vote';
+import type { KeyPair } from '../core/crypto';
 import { EventEmitter } from '../core/events';
 import { multiaddr } from '@multiformats/multiaddr';
 import { type Block as EngineBlock } from '../engine/core/block';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { sign as engineSign, verify as engineVerify } from '../engine/core/keys';
-import { castCommitteeVote, type CommitteeVote } from '../engine/consensus/finality';
+import { type CommitteeVote } from '../engine/consensus/finality';
+import { getDeviceId } from './node/device';
+import { ledgerAccountFrom, ownAccountRecord, signAccountData, verifyAccountData } from './node/account-records';
+import { resolveAccountWith } from './node/account-resolution';
+import { publishBlocks, PublishScheduler } from './node/publish';
+import {
+  sweepWithdrawn, WITHDRAWAL_FULL_CHECK_KEY, PER_CID_RECORD_LIMIT, RECENT_WITHDRAWALS_LIMIT,
+} from './node/withdrawal-sweep';
+import { Claims } from './node/claims';
+import { dialOrder, gossipSubAdapter, type PubsubLike } from './node/peers';
+import { RelayBases, checkRelayLivenessWith, RELAY_LIVENESS_INTERVAL_MS } from './node/relays';
+import { PendingBlocks, BoundedSeen, inboxSignalKey, inboxSignalPayload, MAX_INBOX } from './node/ingest';
+import { localCommitteeVotes } from './node/votes';
+import { voteIfConflict, autoReceiveLegacy } from './node/legacy';
+import { discoveryRetryDelay, discoveryPollMs } from './node/discovery';
 
-/**
- * A stable per-device ID in localStorage (survives reloads, unlike the peerId).
- * ⚠ A HINT only — self-asserted, so it may merge failure domains, never split them.
- */
-export function getDeviceId(): string {
-  try {
-    let id = localStorage.getItem('neuronchain_device_id');
-    if (!id) { id = crypto.randomUUID(); localStorage.setItem('neuronchain_device_id', id); }
-    return id;
-  } catch { return ''; }
-}
-
-/**
- * Base interval for re-asking the archives which storage providers exist —
- * not the 4 h storage tick, so a newly registered provider is seen promptly.
- * Cheap: the answer is capped at 50 records. Scaled by `pollIntervalMs`.
- */
-const PROVIDER_DISCOVERY_BASE_MS = 10 * 60 * 1000;
-
-/** Early retry delays while the relay connections are still coming up. */
-const PROVIDER_DISCOVERY_RETRIES_MS = [15_000, 30_000, 60_000];
-
-/**
- * A self-reported region hint for replica diversity: the device's IANA time
- * zone (e.g. 'Europe/Bucharest'), read locally. It used to be a country code
- * from a third-party IP lookup, which sent every client's IP to that service at
- * startup. Rides the beacon's `countryCode` field; undefined when unavailable.
- */
-export function getRegionHint(): string | undefined {
-  try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return typeof tz === 'string' && tz.length > 0 && tz.length <= 64 ? tz : undefined;
-  } catch { return undefined; }
-}
+// Public API re-exported unchanged: callers import these from './node'.
+export { getDeviceId, getRegionHint } from './node/device';
 
 export interface NodeStats {
   status: 'stopped' | 'running' | 'validating';
@@ -73,6 +52,10 @@ export class NeuronNode extends EventEmitter {
   /** Smoke content store (IndexedDB/OPFS + HTTP-over-WebRTC). */
   store: SmokeStore;
   storage: StorageManager;
+  /** Archive query bases + the base → multiaddr map behind reportRelayBase (node/relays.ts). */
+  private readonly relays: RelayBases;
+  /** Every claim path behind the own-head safety gate (node/claims.ts). */
+  private readonly claims: Claims;
 
   private status: 'stopped' | 'running' | 'validating' = 'stopped';
   private startTime: number | null = null;
@@ -80,14 +63,10 @@ export class NeuronNode extends EventEmitter {
   private resyncInterval: ReturnType<typeof setInterval> | null = null;
   private publishInterval: ReturnType<typeof setInterval> | null = null;
   private resyncDebounce: ReturnType<typeof setTimeout> | null = null;
-  private publishDebounce: ReturnType<typeof setTimeout> | null = null;
   private pendingInboundTimer: ReturnType<typeof setInterval> | null = null;
   private providerDiscoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Engine blocks waiting for their parent (same TTL). */
-  private pendingEngineBlocks: Map<string, { blocks: EngineBlock[]; addedAt: number }> = new Map();
-  /** When this device last checked every held CID for a withdrawal (sweepWithdrawnContent). */
-  private static readonly WITHDRAWAL_FULL_CHECK_KEY = 'neuronchain_withdrawal_full_check';
-  private static readonly PENDING_BLOCK_TTL_MS = 5 * 60 * 1000;
+  /** Engine blocks waiting for their parent (PENDING_BLOCK_TTL_MS). */
+  private pendingEngineBlocks = new PendingBlocks<EngineBlock>();
   /** Accounts dirtied since the last resync — an empty set skips the pass. */
   private dirtyAccounts: Set<string> = new Set();
   /**
@@ -95,17 +74,16 @@ export class NeuronNode extends EventEmitter {
    * Weak: an entry goes when its block leaves the ledger — nothing to sweep.
    */
   private publishedBlocks = new WeakSet<EngineBlock>();
-  /** A debounced publish that any caller asked to be full stays full. */
-  private publishFullPending = false;
+  /** Debounced publish; a debounced publish that any caller asked to be full stays full. */
+  private publishScheduler = new PublishScheduler((full) => { void this.publishLocalData(full); });
   /** IDB version watermarks at the last resync, so resync reads only newer writes. */
   private lastSyncedAccountVersion = 0;
   private lastSyncedBlockVersion = 0;
   private lastSyncedEngineBlockVersion = 0;
 
   localKeys: Map<string, KeyPair> = new Map();
-  private processedInbox: Set<string> = new Set();
+  private processedInbox = new BoundedSeen(MAX_INBOX);
   private watchedInboxes: Set<string> = new Set();
-  private static readonly MAX_INBOX = 10_000;
   private dialingPeers: Set<string> = new Set();
   private relayLivenessInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -114,6 +92,21 @@ export class NeuronNode extends EventEmitter {
     this.ledger = new EngineLedger(network, undefined, { min: REQUIRED_ATTESTERS, requiredTypes: ['personhood'] });
     this.net = new Libp2pNetwork(network);
     this.store = new SmokeStore();
+    this.relays = new RelayBases({
+      knownRelayAddrs: () => this.net.getKnownRelays().map((r) => r.addr),
+      bootstrapAddrs: () => bakedBootstrapAddrs(),
+      httpBase: (a) => relayHttpBase(a),
+      devBases: () => allDevRelayBases(),
+    }, {
+      recordRelaySeen: (addr) => this.net.recordRelaySeen(addr),
+      markRelayFailed: (addr) => this.net.markRelayFailed(addr),
+    });
+    this.claims = new Claims({
+      ledger: this.ledger, net: this.net, localKeys: this.localKeys,
+      bases: () => this.relayResolveBases(),
+      resync: (accountId) => this.engineResyncAccount(accountId),
+      emit: (event, data) => this.emit(event, data),
+    });
     this.storage = new StorageManager(this.ledger, this.net, this.store, this.localKeys);
     // Only the archives can CONFIRM a file announcement landed; StorageManager
     // owns no relay bases, so the query is injected.
@@ -134,22 +127,13 @@ export class NeuronNode extends EventEmitter {
       const acc = data as Record<string, unknown>;
       const pub = String(acc.pub);
       if (acc._sig) {
-        const valid = await NeuronNode.verifyAccountData(acc);
+        const valid = verifyAccountData(acc);
         if (!valid) { console.warn(`[Node] Rejected account ${pub.slice(0, 12)}... - invalid signature`); return; }
       }
       const knownBefore = this.ledger.accounts.has(pub);
       // Always register (merge or create) — returning early for known accounts
       // once caused one-way sync.
-      this.ledger.registerAccount({
-        username: String(acc.username), pub,
-        balance: Number(acc.balance || 0), nonce: Number(acc.nonce || 0),
-        createdAt: Number(acc.createdAt || 0), faceMapHash: String(acc.faceMapHash || ''),
-        linkedAnchor: acc.linkedAnchor ? String(acc.linkedAnchor) : undefined,
-        pqPub: acc.pqPub ? String(acc.pqPub) : undefined,
-        pqKemPub: acc.pqKemPub ? String(acc.pqKemPub) : undefined,
-        pinSalt: acc.pinSalt ? String(acc.pinSalt) : undefined,
-        pinVerifier: acc.pinVerifier ? String(acc.pinVerifier) : undefined,
-      });
+      this.ledger.registerAccount(ledgerAccountFrom(acc, String(acc.username), pub));
       this.emit('account:synced', acc);
       // A NEW peer has data — reply with everything so the handshake completes
       // both ways. A known one is only re-announcing (every 20 s), and a full
@@ -252,18 +236,8 @@ export class NeuronNode extends EventEmitter {
     this.dialingPeers.add(peerId);
     try {
 
-    // Try simplified /p2p/{relay}/p2p-circuit/p2p/{peer} addrs over our open
-    // connections first: received addrs with wss/http-path components can fail
-    // the circuit transport's dialFilter ("Can't interpret protocol p2p-circuit").
-    const constructed: string[] = [];
-    for (const conn of this.net.libp2p.getConnections()) {
-      const relayId = conn.remotePeer.toString();
-      if (relayId !== peerId) {
-        constructed.push(`/p2p/${relayId}/p2p-circuit/p2p/${peerId}`);
-      }
-    }
-
-    const toTry = [...constructed, ...addrs];
+    // Circuit addrs over our open connections first (dialOrder).
+    const toTry = dialOrder(peerId, this.net.libp2p.getConnections().map(c => c.remotePeer.toString()), addrs);
     for (const addrStr of toTry) {
       try {
         await this.net.libp2p.dial(multiaddr(addrStr) as unknown as DialTarget);
@@ -284,61 +258,9 @@ export class NeuronNode extends EventEmitter {
     }
   }
 
-  /** Legacy conflict vote: approve the earliest block, reject locked accounts, abstain without parent context. */
-  private async voteIfConflict(block: AccountBlock): Promise<void> {
-    if (this.ledger.votes.getStatus(block.hash) !== 'conflict') return;
-
-    // No parent context ⇒ abstain, so an uninformed vote cannot bias the outcome.
-    const hasParentContext = block.index === 0 || this.ledger.allBlocks.has(block.previousHash);
-    if (!hasParentContext) {
-      for (const [pub, keys] of this.localKeys) {
-        const balance = this.ledger.getAccountBalance(pub);
-        if (balance <= 0) continue;
-        const head = this.ledger.getAccountHead(pub);
-        const vote = await VoteManager.createVote(block.hash, false, balance, keys, head?.hash, true);
-        this.ledger.castVote(vote);
-        this.net.publishVote(vote);
-      }
-      return;
-    }
-
-    // Locked accounts are always rejected; otherwise earliest timestamp wins, ties by hash.
-    const isLocked = this.net.isLockedOut(block.accountPub);
-    const siblings = this.ledger.votes.getSiblings!(block.hash);
-    let approve = !isLocked;
-    if (approve) {
-      for (const sibHash of siblings) {
-        const sib = this.ledger.allBlocks.get(sibHash);
-        if (!sib) continue;
-        if (sib.timestamp < block.timestamp || (sib.timestamp === block.timestamp && sibHash < block.hash)) {
-          approve = false;
-          break;
-        }
-      }
-    }
-    for (const [pub, keys] of this.localKeys) {
-      const balance = this.ledger.getAccountBalance(pub);
-      if (balance <= 0) continue;
-      const head = this.ledger.getAccountHead(pub);
-      const vote = await VoteManager.createVote(block.hash, approve, balance, keys, head?.hash);
-      this.ledger.castVote(vote);
-      this.net.publishVote(vote);
-    }
-  }
-
-  private async autoReceive(block: AccountBlock): Promise<void> {
-    if (block.type !== 'send' || !block.recipient) return;
-    const keys = this.localKeys.get(block.recipient);
-    if (!keys) return;
-    setTimeout(async () => {
-      const result = await this.ledger.createReceive(block.recipient!, block.hash, keys);
-      if (result.block) {
-        await this.ledger.addBlock(result.block);
-        this.net.publishBlock(result.block as unknown as AccountBlock);
-        this.emit('auto:received', { from: block.accountPub, amount: block.amount });
-      }
-    }, 500);
-  }
+  // Legacy AccountBlock path (node/legacy.ts) — the node is its host.
+  private voteIfConflict(block: AccountBlock): Promise<void> { return voteIfConflict(this, block); }
+  private autoReceive(block: AccountBlock): Promise<void> { return autoReceiveLegacy(this, block); }
 
   // ── Engine-block ingest ───────────────────────────────────────────────────
   // Parallel to the legacy AccountBlock path; never routes through
@@ -349,52 +271,19 @@ export class NeuronNode extends EventEmitter {
     if (result.success) {
       this.dirtyAccounts.add(block.accountId);
       this.emit('engineblock:received', block);
-      await this.autoReceiveEngine(block);
-      const entry = this.pendingEngineBlocks.get(block.hash);
-      if (entry) {
-        this.pendingEngineBlocks.delete(block.hash);
-        for (const child of entry.blocks) await this.handleIncomingEngineBlock(child);
+      await this.claims.autoReceiveEngine(block);
+      const children = this.pendingEngineBlocks.take(block.hash);
+      if (children) {
+        for (const child of children) await this.handleIncomingEngineBlock(child);
       }
     } else if (result.error === 'missing prior chain' || result.error === 'non-sequential') {
       // Parent (or an intermediate block) not yet applied: queue and clear dedup.
       this.net.forgetEngineBlock(block.hash);
-      const now = Date.now();
-      for (const [k, v] of this.pendingEngineBlocks) {
-        if (now - v.addedAt > NeuronNode.PENDING_BLOCK_TTL_MS) this.pendingEngineBlocks.delete(k);
-      }
-      const existing = this.pendingEngineBlocks.get(block.previousHash);
-      if (existing) existing.blocks.push(block);
-      else this.pendingEngineBlocks.set(block.previousHash, { blocks: [block], addedAt: now });
+      this.pendingEngineBlocks.add(block, Date.now());
     } else {
       // Bad hash/sig/genesis/conflict — drop, but let a re-broadcast retry.
       this.net.forgetEngineBlock(block.hash);
     }
-  }
-
-  private async autoReceiveEngine(block: EngineBlock): Promise<void> {
-    if (block.type !== 'send' && block.type !== 'nft-send') return;
-    if (!block.recipient) return;
-    const appKeys = this.localKeys.get(block.recipient); // localKeys is keyed by engine accountId
-    if (!appKeys) return; // not addressed to a local account
-    const signer = engineKeysFromAppPrivate(appKeys.priv);
-    const isNft = block.type === 'nft-send';
-    // Recipient-witnessed finality: wait the challenge window, then claim ONLY
-    // if the sender hasn't been proven to double-spend. NFTs claim the same way.
-    setTimeout(async () => {
-      if (this.ledger.isEquivocated(block.accountId)) return; // sender double-spent → don't honor
-      // Never claim on a stale own-head (see ownChainIsCurrent); the entry
-      // survives for the 20 s sweep.
-      if (!(await this.ownChainIsCurrent(block.recipient!))) return;
-      const result = isNft
-        ? await this.ledger.createReceiveNft(block.recipient!, block.hash, signer)
-        : await this.ledger.createReceive(block.recipient!, block.hash, signer);
-      if (result.block) {
-        this.ledger.addBlock(result.block);
-        this.net.publishEngineBlock(result.block);
-        if (isNft) this.emit('nft:received', { from: block.accountId, tokenId: block.tokenId });
-        else this.emit('auto:received', { from: block.accountId, amount: Number(block.amount ?? 0) });
-      }
-    }, CHALLENGE_WINDOW_MS);
   }
 
   /**
@@ -403,57 +292,9 @@ export class NeuronNode extends EventEmitter {
    * common case) do nothing — zero common-path cost.
    */
   private maybeCastCommitteeVotes(block: EngineBlock): void {
-    if (block.shard === undefined) return;
-    const seed = this.ledger.currentSeed();
-    if (!seed) return;
-    const epoch = this.ledger.currentEpoch;
-    const total = this.ledger.totalValidatorWeight();
-    const committeeSize = this.ledger.committeeSize;
-    for (const [pub, keys] of this.localKeys) {
-      if (!this.ledger.isValidator(pub)) continue;
-      let vote: CommitteeVote | null;
-      try {
-        const enginePriv = engineKeysFromAppPrivate(keys.priv).priv;
-        vote = castCommitteeVote(
-          enginePriv, pub, { hash: block.hash, shard: block.shard },
-          seed, epoch, this.ledger.validatorWeight(pub), total, committeeSize,
-        );
-      } catch { continue; }
-      if (!vote) continue; // not sorted onto this committee this epoch
+    for (const vote of localCommitteeVotes(block, this.localKeys, this.ledger)) {
       this.ledger.applyCommitteeVote(vote); // count our own vote
       try { this.net.publishEngineVote(vote); } catch { /* best-effort */ }
-    }
-  }
-
-  // Fallback claim path: the receive events fire once per block hash (gossip
-  // dedup), so a missed delivery is never re-emitted. This works off the
-  // ledger's unclaimed sends however they arrived. Runs 4 s after start, every
-  // 20 s, and 1 s after addLocalKey().
-  private async sweepUnclaimedReceives(): Promise<void> {
-    for (const [pub, keys] of this.localKeys) {
-      const signer = engineKeysFromAppPrivate(keys.priv); // localKeys holds app keys; the engine needs engine keys
-      // Safety gate (ownChainIsCurrent), checked only when there is work, so
-      // the common empty sweep costs nothing.
-      const hasWork = this.ledger.getUnclaimedForAccount(pub).length > 0
-        || this.ledger.getUnclaimedNftsForAccount(pub).length > 0;
-      if (hasWork && !(await this.ownChainIsCurrent(pub))) continue;
-      for (const { sendBlockHash, fromPub, amount } of this.ledger.getUnclaimedForAccount(pub)) {
-        const result = await this.ledger.createReceive(pub, sendBlockHash, signer);
-        if (result.block) {
-          this.ledger.addBlock(result.block);
-          this.net.publishEngineBlock(result.block);
-          this.emit('auto:received', { from: fromPub, amount });
-        }
-      }
-      // NFTs too — needed for same-node transfers, since a node gets none of its own gossip.
-      for (const { nftSendHash, fromPub, tokenId } of this.ledger.getUnclaimedNftsForAccount(pub)) {
-        const result = await this.ledger.createReceiveNft(pub, nftSendHash, signer);
-        if (result.block) {
-          this.ledger.addBlock(result.block);
-          this.net.publishEngineBlock(result.block);
-          this.emit('nft:received', { from: fromPub, tokenId });
-        }
-      }
     }
   }
 
@@ -461,23 +302,19 @@ export class NeuronNode extends EventEmitter {
     if (this.watchedInboxes.has(pub)) return;
     this.watchedInboxes.add(pub);
     this.net.watchInbox(pub, async (signal) => {
-      const key = `${signal.blockHash}:${signal.sender}`;
+      const key = inboxSignalKey(signal.blockHash, signal.sender);
       if (this.processedInbox.has(key)) return;
       if (signal.signature) {
         // Engine identity: the sender signs with its engine key over accountId.
-        const payload = `inbox:${signal.blockHash}:${signal.sender}:${pub}:${signal.amount}`;
+        const payload = inboxSignalPayload(signal.blockHash, signal.sender, pub, signal.amount);
         if (!engineVerify(signal.signature, payload, signal.sender)) { console.warn(`[Inbox] Rejected signal - invalid signature`); return; }
       }
       this.processedInbox.add(key);
-      if (this.processedInbox.size > NeuronNode.MAX_INBOX) {
-        const first = this.processedInbox.values().next().value!;
-        this.processedInbox.delete(first);
-      }
       this.emit('inbox:signal', signal);
       // G2: claim via a proof packet (no sender chain held); fall back to the
       // chain pull if no relay can serve one yet.
       if (!this.ledger.allBlocks.has(signal.blockHash)) {
-        const proven = await this.claimViaProof(pub, signal.sender, signal.blockHash);
+        const proven = await this.claims.claimViaProof(pub, signal.sender, signal.blockHash);
         if (!proven) this.engineResyncAccount(signal.sender);
       }
     });
@@ -489,19 +326,10 @@ export class NeuronNode extends EventEmitter {
         const accData = await this.net.loadAccount(accountPub);
         if (accData?.username) {
           if (accData._sig) {
-            const valid = await NeuronNode.verifyAccountData(accData);
+            const valid = verifyAccountData(accData);
             if (!valid) { console.warn(`[Resync] Rejected account - invalid signature`); return; }
           }
-          this.ledger.registerAccount({
-            username: String(accData.username), pub: String(accData.pub || accountPub),
-            balance: Number(accData.balance || 0), nonce: Number(accData.nonce || 0),
-            createdAt: Number(accData.createdAt || 0), faceMapHash: String(accData.faceMapHash || ''),
-            linkedAnchor: accData.linkedAnchor ? String(accData.linkedAnchor) : undefined,
-            pqPub: accData.pqPub ? String(accData.pqPub) : undefined,
-            pqKemPub: accData.pqKemPub ? String(accData.pqKemPub) : undefined,
-            pinSalt: accData.pinSalt ? String(accData.pinSalt) : undefined,
-            pinVerifier: accData.pinVerifier ? String(accData.pinVerifier) : undefined,
-          });
+          this.ledger.registerAccount(ledgerAccountFrom(accData, String(accData.username), String(accData.pub || accountPub)));
         }
       }
       const blocks = await this.net.loadAccountChain(accountPub);
@@ -540,10 +368,10 @@ export class NeuronNode extends EventEmitter {
     this.net.subscribeEngineShard(this.ledger.getShardOf(pub)); // queues if not running
     if (this.status !== 'stopped') {
       this.startInboxWatch(pub);
-      setTimeout(() => this.sweepUnclaimedReceives(), 1000);
+      setTimeout(() => this.claims.sweepUnclaimedReceives(), 1000);
       // An account added after start (recovery, new device) pulls its own chain
       // and asks the archive for sends made while it was offline.
-      setTimeout(() => { this.engineResyncAccount(pub); this.checkPendingInbound(pub); }, 1500);
+      setTimeout(() => { this.engineResyncAccount(pub); this.claims.checkPendingInbound(pub); }, 1500);
     }
   }
 
@@ -555,20 +383,10 @@ export class NeuronNode extends EventEmitter {
 
     // WebRTC signalling rides the GossipSub mesh rather than a relay WebSocket
     // hub, so the hub is not a single point of failure.
-    const pubsub = this.net.libp2p.services.pubsub as unknown as {
-      publish(topic: string, data: Uint8Array): Promise<void>;
-      subscribe(topic: string): void;
-      addEventListener(event: string, handler: EventListener): void;
-      removeEventListener(event: string, handler: EventListener): void;
-    };
-    const gsAdapter: GossipSubAdapter = {
-      peerId: this.net.libp2p.peerId.toString(),
-      networkId: this.ledger.network,
-      publish: (topic, data) => { pubsub.publish(topic, data).catch(() => {}); },
-      subscribe: (topic) => pubsub.subscribe(topic),
-      addEventListener: (evt, cb) => pubsub.addEventListener(evt, cb),
-      removeEventListener: (evt, cb) => pubsub.removeEventListener(evt, cb),
-    };
+    const gsAdapter = gossipSubAdapter(
+      this.net.libp2p.services.pubsub as unknown as PubsubLike,
+      this.net.libp2p.peerId.toString(), this.ledger.network,
+    );
 
     await this.store.start(gsAdapter);
     // Our smoke address (the libp2p peer ID) goes into peer-addrs broadcasts.
@@ -583,16 +401,7 @@ export class NeuronNode extends EventEmitter {
     ]);
 
     for (const [pub, accData] of accounts) {
-      this.ledger.registerAccount({
-        username: String(accData.username || ''), pub: String(accData.pub || pub),
-        balance: Number(accData.balance || 0), nonce: Number(accData.nonce || 0),
-        createdAt: Number(accData.createdAt || 0), faceMapHash: String(accData.faceMapHash || ''),
-        linkedAnchor: accData.linkedAnchor ? String(accData.linkedAnchor) : undefined,
-        pqPub: accData.pqPub ? String(accData.pqPub) : undefined,
-        pqKemPub: accData.pqKemPub ? String(accData.pqKemPub) : undefined,
-        pinSalt: accData.pinSalt ? String(accData.pinSalt) : undefined,
-        pinVerifier: accData.pinVerifier ? String(accData.pinVerifier) : undefined,
-      });
+      this.ledger.registerAccount(ledgerAccountFrom(accData, String(accData.username || ''), String(accData.pub || pub)));
     }
 
     // Replay persisted chains + engine blocks (sorted open→dependent) in ONE
@@ -627,15 +436,15 @@ export class NeuronNode extends EventEmitter {
 
     this.voteProcessInterval = setInterval(() => this.ledger.processConflicts(), 3000);
     this.resyncInterval = setInterval(() => this.resyncFromNet(), 60_000);
-    this.relayLivenessInterval = setInterval(() => this.checkRelayLiveness(), 5 * 60 * 1000);
+    this.relayLivenessInterval = setInterval(() => this.checkRelayLiveness(), RELAY_LIVENESS_INTERVAL_MS);
     // Every 20 s: publish what is new since the last publish, sweep.
     this.publishInterval = setInterval(() => {
       this.publishLocalData(false);
-      this.sweepUnclaimedReceives();
+      this.claims.sweepUnclaimedReceives();
     }, 20_000);
 
     setTimeout(() => this.publishLocalData(), 3000);
-    setTimeout(() => this.sweepUnclaimedReceives(), 4000);
+    setTimeout(() => this.claims.sweepUnclaimedReceives(), 4000);
     setTimeout(() => this.connectToKnownPeers(), 5000);
     // TURN credentials are minted per relay, so smoke needs the relay bases.
     // Provider discovery (storage blocks gossip per shard, so without it the
@@ -648,12 +457,12 @@ export class NeuronNode extends EventEmitter {
     setTimeout(() => {
       for (const pub of this.localKeys.keys()) {
         this.engineResyncAccount(pub);
-        this.checkPendingInbound(pub);
+        this.claims.checkPendingInbound(pub);
       }
     }, 6000);
     // Backstop: a missed inbox signal heals within a minute, without a reload.
     this.pendingInboundTimer = setInterval(() => {
-      for (const pub of this.localKeys.keys()) this.checkPendingInbound(pub);
+      for (const pub of this.localKeys.keys()) this.claims.checkPendingInbound(pub);
     }, 60_000);
 
     this.status = 'running';
@@ -670,20 +479,11 @@ export class NeuronNode extends EventEmitter {
       for (const [pub, accData] of accounts) {
         if (!accData.username) continue;
         if (accData._sig) {
-          const valid = await NeuronNode.verifyAccountData(accData);
+          const valid = verifyAccountData(accData);
           if (!valid) continue;
         }
         const existing = this.ledger.accounts.has(pub);
-        this.ledger.registerAccount({
-          username: String(accData.username), pub: String(accData.pub || pub),
-          balance: Number(accData.balance || 0), nonce: Number(accData.nonce || 0),
-          createdAt: Number(accData.createdAt || 0), faceMapHash: String(accData.faceMapHash || ''),
-          linkedAnchor: accData.linkedAnchor ? String(accData.linkedAnchor) : undefined,
-          pqPub: accData.pqPub ? String(accData.pqPub) : undefined,
-          pqKemPub: accData.pqKemPub ? String(accData.pqKemPub) : undefined,
-          pinSalt: accData.pinSalt ? String(accData.pinSalt) : undefined,
-          pinVerifier: accData.pinVerifier ? String(accData.pinVerifier) : undefined,
-        });
+        this.ledger.registerAccount(ledgerAccountFrom(accData, String(accData.username), String(accData.pub || pub)));
         if (!existing) newAccounts++;
       }
 
@@ -720,30 +520,8 @@ export class NeuronNode extends EventEmitter {
     this.resyncDebounce = setTimeout(() => { this.resyncDebounce = null; this.resyncFromNet(); }, 500);
   }
 
-  // Account records are keyed by the engine accountId, so they MUST be signed
-  // and verified with ENGINE keys — the app JWK path silently rejected every
-  // remote record. Payload must match account-resolver's accountRecordPayload.
-  private async signAccountData(acc: Record<string, unknown>, keys: KeyPair): Promise<Record<string, unknown>> {
-    const payload = `account:${acc.pub}:${acc.username}:${acc.createdAt}:${acc.faceMapHash}`;
-    const signer = engineKeysFromAppPrivate(keys.priv);
-    return { ...acc, _sig: engineSign(payload, signer.priv) };
-  }
-
-  private static verifyAccountData(acc: Record<string, unknown>): boolean {
-    if (!acc._sig || !acc.pub) return false;
-    const payload = `account:${acc.pub}:${acc.username}:${acc.createdAt}:${acc.faceMapHash}`;
-    return engineVerify(String(acc._sig), payload, String(acc.pub));
-  }
-
   private schedulePublish(delayMs: number, full: boolean): void {
-    this.publishFullPending ||= full;
-    if (this.publishDebounce) clearTimeout(this.publishDebounce);
-    this.publishDebounce = setTimeout(() => {
-      this.publishDebounce = null;
-      const f = this.publishFullPending;
-      this.publishFullPending = false;
-      void this.publishLocalData(f);
-    }, delayMs);
+    this.publishScheduler.schedule(delayMs, full);
   }
 
   /**
@@ -760,29 +538,13 @@ export class NeuronNode extends EventEmitter {
       // FOREIGN account: publish NOTHING (G1). Only the owner republishes; echoing
       // a frozen copy could also revert the owner's key/PIN rotations.
       if (!keys) continue;
-      // NO balance/nonce: a directory entry's `_sig` covers only pub/username/
-      // createdAt/faceMapHash, and a tick before chain replay once made
-      // `balance: 0` authoritative by version. Balance is chain state, never
-      // directory state.
-      const accData: Record<string, unknown> = {
-        username: acc.username, pub: acc.pub,
-        createdAt: acc.createdAt, faceMapHash: acc.faceMapHash,
-        linkedAnchor: acc.linkedAnchor ?? undefined,
-        pqPub: acc.pqPub ?? undefined,
-        pqKemPub: acc.pqKemPub ?? undefined,
-        pinSalt: acc.pinSalt ?? undefined,
-        pinVerifier: acc.pinVerifier ?? undefined,
-      };
-      this.net.saveAccount(pub, await this.signAccountData(accData, keys));
+      // NO balance/nonce — balance is chain state, never directory state (ownAccountRecord).
+      this.net.saveAccount(pub, signAccountData(ownAccountRecord(acc), keys));
     }
 
     // Each on its shard topic. Receivers dedup on hash; a full pass is bounded
     // by what this node holds (own + followed).
-    for (const block of this.ledger.allBlocks.values()) {
-      if (!full && this.publishedBlocks.has(block)) continue;
-      this.net.publishEngineBlock(block);
-      this.publishedBlocks.add(block);
-    }
+    publishBlocks(this.ledger.allBlocks.values(), this.publishedBlocks, full, (b) => this.net.publishEngineBlock(b));
   }
 
   async stop(): Promise<void> {
@@ -794,7 +556,7 @@ export class NeuronNode extends EventEmitter {
     if (this.pendingInboundTimer) { clearInterval(this.pendingInboundTimer); this.pendingInboundTimer = null; }
     if (this.providerDiscoveryTimer) { clearTimeout(this.providerDiscoveryTimer); this.providerDiscoveryTimer = null; }
     if (this.resyncDebounce) { clearTimeout(this.resyncDebounce); this.resyncDebounce = null; }
-    if (this.publishDebounce) { clearTimeout(this.publishDebounce); this.publishDebounce = null; }
+    this.publishScheduler.cancel();
     this.storage.stop();
     await this.store.stop();
     await this.net.stop();
@@ -840,7 +602,7 @@ export class NeuronNode extends EventEmitter {
     const appKeys = this.localKeys.get(block.accountId);
     if (!appKeys || !block.recipient) return;
     const amount = Number(block.amount ?? 0);
-    const payload = `inbox:${block.hash}:${block.accountId}:${block.recipient}:${amount}`;
+    const payload = inboxSignalPayload(block.hash, block.accountId, block.recipient, amount);
     const signature = engineSign(payload, engineKeysFromAppPrivate(appKeys.priv).priv);
     this.net.publishInboxSignal(block.recipient, block.accountId, block.hash, amount, signature);
   }
@@ -896,61 +658,29 @@ export class NeuronNode extends EventEmitter {
    * this drives destruction on a holder.
    */
   async sweepWithdrawnContent(): Promise<number> {
-    if (!this.store.isStarted()) return 0;
-    let held: Set<string>;
-    try { held = new Set(await this.store.listCached()); } catch { return 0; }
-    if (held.size === 0) return 0;
-
-    // The recent page holds only the 200 newest tombstones network-wide, so
-    // after a gap longer than a lease ours may have scrolled off it: then ask
-    // per held CID (own data only), and fall back to the page between gaps.
-    let lastFull = 0;
-    try { lastFull = Number(localStorage.getItem(NeuronNode.WITHDRAWAL_FULL_CHECK_KEY) || 0); } catch { /* none */ }
-    const full = Date.now() - lastFull > MAX_OFFLINE_MS;
     const report = (base: string, ok: boolean) => this.reportRelayBase(base, ok);
-    let records: FileRecord[] = [];
-    if (full) {
-      const queue = [...held];
-      let answered = 0;
-      const worker = async () => {
-        for (let cid = queue.pop(); cid; cid = queue.pop()) {
-          try {
-            const r = await fetchFileRecords(this.relayResolveBases(), this.ledger.network, { cid, limit: 50 },
-              undefined, undefined, report);
-            records.push(...r.records);
-            answered++;
-          } catch { /* that CID retries on the next full check */ }
-        }
-      };
-      await Promise.all(Array.from({ length: 4 }, worker));
-      if (answered === held.size) {
-        try { localStorage.setItem(NeuronNode.WITHDRAWAL_FULL_CHECK_KEY, String(Date.now())); } catch { /* best effort */ }
-      }
-    } else {
-      try {
-        ({ records } = await fetchFileRecords(
-          this.relayResolveBases(), this.ledger.network, { withdrawn: true, limit: 200 },
-          undefined, undefined, report,
-        ));
-      } catch { return 0; }                     // no archive reachable — try next poll
-    }
-    if (records.length === 0) return 0;
-
-    const withdrawn = await verifiedWithdrawals(records, (payload, pub, signature) =>
-      verifyStorageMsg(signature, payload, pub));
-
-    let dropped = 0;
-    for (const [cid, withdrewIt] of withdrawn) {
-      if (!held.has(cid)) continue;
-      // Only the uploader this node cached the content FOR may withdraw it —
-      // anyone can sign a tombstone for a CID. Unknown owner: keep the bytes
-      // (an uncounted spare; eviction reclaims space under real pressure).
-      const owner = (await this.store.getCachedMeta(cid).catch(() => null))?.uploaderPub;
-      if (!owner || !withdrewIt.has(owner)) continue;
-      // Cascades to the chunks through the cache-group index saved when caching.
-      await this.store.deleteBlock(cid).catch(() => {});
-      dropped++;
-    }
+    const dropped = await sweepWithdrawn({
+      isStarted: () => this.store.isStarted(),
+      listCached: () => this.store.listCached(),
+      ownerOf: async (cid) => (await this.store.getCachedMeta(cid).catch(() => null))?.uploaderPub,
+      deleteBlock: (cid) => this.store.deleteBlock(cid),
+      lastFullCheck: () => {
+        try { return Number(localStorage.getItem(WITHDRAWAL_FULL_CHECK_KEY) || 0); } catch { return 0; }
+      },
+      recordFullCheck: (at) => {
+        try { localStorage.setItem(WITHDRAWAL_FULL_CHECK_KEY, String(at)); } catch { /* best effort */ }
+      },
+      now: () => Date.now(),
+      fetchForCid: async (cid) => (await fetchFileRecords(
+        this.relayResolveBases(), this.ledger.network, { cid, limit: PER_CID_RECORD_LIMIT },
+        undefined, undefined, report,
+      )).records,
+      fetchRecent: async () => (await fetchFileRecords(
+        this.relayResolveBases(), this.ledger.network, { withdrawn: true, limit: RECENT_WITHDRAWALS_LIMIT },
+        undefined, undefined, report,
+      )).records,
+      verify: (payload, pub, signature) => verifyStorageMsg(signature, payload, pub),
+    });
     if (dropped > 0) {
       console.log(`[Node] Dropped ${dropped} withdrawn CID(s) the owner deleted while we were not listening`);
       this.storage.broadcastStorageStatsForLocalProviders().catch(() => {});
@@ -960,9 +690,8 @@ export class NeuronNode extends EventEmitter {
   }
 
   /**
-   * Re-arm the provider poll at a population-scaled, jittered cadence: `P`
-   * clients on a fixed timer hit the archives at `P/T` (ARCHITECTURE.md §11,
-   * principle 5). Population is estimated from the providers we know of.
+   * Re-arm the provider poll at a population-scaled, jittered cadence
+   * (discoveryPollMs). Population is estimated from the providers we know of.
    */
   private scheduleProviderDiscovery(): void {
     const population = this.ledger.getStorageProviders().length;
@@ -972,17 +701,15 @@ export class NeuronNode extends EventEmitter {
         .then(() => this.sweepWithdrawnContent())
         .catch(() => 0)
         .finally(() => { if (this.net.running) this.scheduleProviderDiscovery(); });
-    }, pollIntervalMs(PROVIDER_DISCOVERY_BASE_MS, population));
+    }, discoveryPollMs(population));
   }
 
   /** Discover, retrying while nothing is found — the first attempt races relay setup. */
   private async discoverProvidersWithRetry(attempt = 0): Promise<void> {
     const found = await this.refreshStorageProviders();
-    if (found > 0 || attempt >= PROVIDER_DISCOVERY_RETRIES_MS.length) return;
-    setTimeout(
-      () => { void this.discoverProvidersWithRetry(attempt + 1); },
-      PROVIDER_DISCOVERY_RETRIES_MS[attempt]!,
-    );
+    const delay = discoveryRetryDelay(found, attempt);
+    if (delay === undefined) return;
+    setTimeout(() => { void this.discoverProvidersWithRetry(attempt + 1); }, delay);
   }
 
   /** Register as a storage provider. capacityGB = 0 deregisters. */
@@ -1069,37 +796,10 @@ export class NeuronNode extends EventEmitter {
   /** Relay HTTP bases for archive queries: known relays + baked bootstraps + '' (same-origin). */
   relayHttpBases(): string[] { return this.relayResolveBases(); }
 
-  /** HTTP base → the multiaddr it came from (markRelayFailed keys on addr); rebuilt per call. */
-  private readonly resolveBaseAddr = new Map<string, string>();
+  /** A query's per-base outcome → the relay registry (RelayBases.report). */
+  private reportRelayBase(base: string, ok: boolean): void { this.relays.report(base, ok); }
 
-  /**
-   * Feed an archive query's per-base outcome into the relay registry, so a dead
-   * base is retired after RELAY_FAIL_EVICT consecutive failures instead of being
-   * queried forever. The same-origin base ('') has no addr and is never reported.
-   */
-  private reportRelayBase(base: string, ok: boolean): void {
-    const addr = this.resolveBaseAddr.get(base);
-    if (!addr) return;
-    if (ok) this.net.recordRelaySeen(addr);
-    else void this.net.markRelayFailed(addr);
-  }
-
-  private relayResolveBases(): string[] {
-    const addrs = new Set<string>();
-    for (const r of this.net.getKnownRelays()) if (r.addr) addrs.add(r.addr);
-    for (const a of bakedBootstrapAddrs()) addrs.add(a);
-    const bases = new Set<string>(['']);
-    this.resolveBaseAddr.clear();
-    for (const a of addrs) {
-      const base = relayHttpBase(a);
-      if (base) this.resolveBaseAddr.set(base, a);
-      bases.add(base);
-    }
-    // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION (dev-relay-proxy.ts): proxied bases
-    // for the HTTPS tunnel, where raw-IP `http://` is mixed content. Empty in builds.
-    for (const b of allDevRelayBases()) bases.add(b);
-    return [...bases];
-  }
+  private relayResolveBases(): string[] { return this.relays.bases(); }
 
   /**
    * Resolve a username or accountId to its pub, fetching and verifying the
@@ -1108,40 +808,17 @@ export class NeuronNode extends EventEmitter {
    * local cache (possibly null) when no relay produces a verifiable record.
    */
   async resolveAccount(identifier: string): Promise<string | null> {
-    const local = this.ledger.resolveToPublicKey(identifier);
-    // Trust the local answer only when AUTHORITATIVE: our own account, or the
-    // identifier already IS a pub. A cached foreign username must be re-confirmed
-    // before value routes by it (a stale one once misrouted a transfer). The
-    // cache stays the fallback when no relay answers.
-    if (local && (this.localKeys.has(local) || looksLikeAccountPub(identifier))) return local;
-
-    const query = looksLikeAccountPub(identifier)
-      ? { pub: identifier.toLowerCase() }
-      : { username: identifier };
-    const { record: rec, conflict } = await resolveAccountDetailed(this.relayResolveBases(), query, this.ledger.network);
-    // Relays disagree about who owns this name: the cached binding may be the
-    // very one in dispute, so value must not route by it (S15).
-    if (conflict.length > 0) return null;
-    if (!rec) return local;
-
-    const account: LedgerAccount & Record<string, unknown> = {
-      username: String(rec.username), pub: String(rec.pub),
-      // Zero because a directory record does not KNOW the balance (it is outside
-      // `_sig`). Real balances come from chain/proof (G2). registerAccount is
-      // insert-only, so this never overwrites a balance learned properly.
-      balance: 0, nonce: 0,
-      createdAt: Number(rec.createdAt || 0), faceMapHash: String(rec.faceMapHash || ''),
-      linkedAnchor: rec.linkedAnchor ? String(rec.linkedAnchor) : undefined,
-      pqPub: rec.pqPub ? String(rec.pqPub) : undefined,
-      pqKemPub: rec.pqKemPub ? String(rec.pqKemPub) : undefined,
-      pinSalt: rec.pinSalt ? String(rec.pinSalt) : undefined,
-      pinVerifier: rec.pinVerifier ? String(rec.pinVerifier) : undefined,
-    };
-    this.ledger.registerAccount(account);
-    // Cache locally — NO gossip re-publish: we are not the owner.
-    await this.net.cacheAccount(rec as unknown as Record<string, unknown>);
-    this.emit('account:synced', rec);
-    return String(rec.pub);
+    return resolveAccountWith(identifier, {
+      resolveLocal: (id) => this.ledger.resolveToPublicKey(id),
+      isOwnAccount: (pub) => this.localKeys.has(pub),
+      query: (q) => resolveAccountDetailed(this.relayResolveBases(), q, this.ledger.network),
+      adopt: async (account, rec) => {
+        this.ledger.registerAccount(account);
+        // Cache locally — NO gossip re-publish: we are not the owner.
+        await this.net.cacheAccount(rec as unknown as Record<string, unknown>);
+        this.emit('account:synced', rec);
+      },
+    });
   }
 
   /** Explorer: fetch one verified block by hash from the archives. Display-only — never applied to the ledger. */
@@ -1151,104 +828,15 @@ export class NeuronNode extends EventEmitter {
     } catch { return null; }
   }
 
-  /**
-   * Offline-transfer discovery: ask the archives which sends are addressed to
-   * `pub` and claim each unknown one via proof (chain pull as fallback) — how a
-   * recipient that was offline, or a recovered device, finds them. A hint only.
-   */
-  private async checkPendingInbound(pub: string): Promise<void> {
-    try {
-      const { headIndex, sends } = await fetchPendingSends(this.relayResolveBases(), pub, this.ledger.network);
-      // SAFETY GATE (see ownChainIsCurrent): behind the archive ⇒ resync and let
-      // the 60 s backstop claim once current.
-      const localHead = this.ledger.getAccountHead(pub)?.index ?? -1;
-      if (headIndex > localHead) {
-        this.engineResyncAccount(pub);
-        return;
-      }
-      for (const h of sends) {
-        // Already holding the send ⇒ claimed or about to be.
-        if (this.ledger.allBlocks.has(h.blockHash)) continue;
-        if (!await this.claimViaProof(pub, h.sender, h.blockHash)) this.engineResyncAccount(h.sender);
-      }
-    } catch { /* best-effort — the 60s backstop retries */ }
-  }
-
-  /**
-   * G2 — claim a payment or NFT from a proof packet instead of pulling the
-   * sender's chain (~3.4 KB flat; sim/counterparty.ts). The ledger verifies it
-   * and registers JUST the send; then the normal challenge-window claim runs,
-   * with the sender's shard subscribed so fraud evidence reaches us.
-   * False ⇒ the caller should fall back to the chain pull.
-   */
-  private async claimViaProof(recipientPub: string, senderId: string, sendBlockHash: string): Promise<boolean> {
-    try {
-      // Stale own-head: report "handled" so the caller does NOT chain-pull;
-      // the 60 s backstop retries once we have caught up.
-      if (!(await this.ownChainIsCurrent(recipientPub))) return true;
-      const packet = await fetchHeadProof(this.relayResolveBases(), senderId, sendBlockHash, this.ledger.network);
-      if (!packet || packet.sendBlock.hash !== sendBlockHash) return false;
-
-      // An NFT also needs its verified MINT record (on the minter's chain),
-      // fetched BEFORE registering the transfer or it claims as an empty tile.
-      const tokenId = packet.sendBlock.tokenId;
-      if (packet.sendBlock.type === 'nft-send') {
-        if (!tokenId) return false;
-        if (!this.ledger.getNftInfo(tokenId)) {
-          const mint = await fetchMintProof(this.relayResolveBases(), tokenId, this.ledger.network);
-          if (!mint) return false;                                  // fall back to the chain pull
-          if (!this.ledger.registerVerifiedMint(mint, tokenId).ok) return false;
-          // Persist: nothing else rebuilds it after a reload (restored in start()).
-          await this.net.saveEngineBlock(mint.mintBlock).catch(() => {});
-        }
-      }
-
-      const reg = this.ledger.registerVerifiedSend(packet, recipientPub);
-      if (!reg.ok) return reg.error === 'already claimed'; // claimed ⇒ nothing left to do
-      // Persist the proven send — the only evidence the sender gave it up; without
-      // it a reload hands an NFT back to them.
-      await this.net.saveEngineBlock(packet.sendBlock).catch(() => {});
-      this.net.subscribeEngineShard(this.ledger.getShardOf(senderId)); // fraud-evidence watch
-      await this.autoReceiveEngine(packet.sendBlock);
-      return true;
-    } catch { return false; }
-  }
-
-  /**
-   * SAFETY GATE for every claim path: true iff our head for `pub` is at least
-   * the archives' (`headIndex`). Claiming while behind forks OUR OWN chain,
-   * which freezes the account as a double-spender (SUPERNODE.md → headIndex).
-   * Behind ⇒ resync and refuse. No relay answering ⇒ permissive, or claims deadlock.
-   */
-  private async ownChainIsCurrent(pub: string): Promise<boolean> {
-    try {
-      const { headIndex } = await fetchPendingSends(this.relayResolveBases(), pub, this.ledger.network);
-      const localHead = this.ledger.getAccountHead(pub)?.index ?? -1;
-      if (headIndex > localHead) {
-        this.engineResyncAccount(pub);
-        return false;
-      }
-      return true;
-    } catch { return true; }
-  }
-
   private async checkRelayLiveness(): Promise<void> {
     if (this.status === 'stopped') return;
-    const connected = new Set(
-      (this.net.libp2p?.getConnections?.() ?? []).map(c => c.remotePeer.toString())
-    );
-    for (const r of this.net.getKnownRelays()) {
-      if (connected.has(r.peerId)) {
-        await this.net.upsertKnownRelay(r.addr, r.announcerPub);
-      } else {
-        try {
-          await this.net.libp2p.dial(multiaddr(r.addr) as unknown as DialTarget);
-          await this.net.upsertKnownRelay(r.addr, r.announcerPub);
-        } catch {
-          await this.net.markRelayFailed(r.addr);
-        }
-      }
-    }
+    await checkRelayLivenessWith({
+      relays: () => this.net.getKnownRelays(),
+      connectedPeerIds: () => (this.net.libp2p?.getConnections?.() ?? []).map(c => c.remotePeer.toString()),
+      dial: async (addr) => { await this.net.libp2p.dial(multiaddr(addr) as unknown as DialTarget); },
+      upsert: (addr, announcerPub) => this.net.upsertKnownRelay(addr, announcerPub),
+      markFailed: (addr) => this.net.markRelayFailed(addr),
+    });
   }
 
   getStats(): NodeStats {

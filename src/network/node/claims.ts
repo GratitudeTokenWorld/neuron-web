@@ -1,0 +1,157 @@
+/**
+ * Every path by which a local account claims what was sent to it — the live
+ * challenge-window claim, the 20 s fallback sweep, offline-transfer discovery
+ * from the archives, and the G2 proof claim — behind ONE safety gate
+ * (ownChainIsCurrent). Owns no state: it acts on the host's ledger, network
+ * and local keys, which the node owns.
+ */
+import type { KeyPair } from '../../core/crypto';
+import type { Block as EngineBlock } from '../../engine/core/block';
+import type { EngineLedger } from '../../ledger/engine-ledger';
+import type { Libp2pNetwork } from '../libp2p-network';
+import { CHALLENGE_WINDOW_MS } from '../../ledger/engine-ledger';
+import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
+import { fetchPendingSends, fetchHeadProof, fetchMintProof } from '../account-resolver';
+import { claimViaProofWith, ownHeadIsCurrent } from './proof-claim';
+
+export interface ClaimHost {
+  ledger: Pick<EngineLedger,
+    | 'isEquivocated' | 'createReceive' | 'createReceiveNft' | 'addBlock'
+    | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'allBlocks' | 'getAccountHead'
+    | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'getShardOf' | 'network'>;
+  net: Pick<Libp2pNetwork, 'publishEngineBlock' | 'saveEngineBlock' | 'subscribeEngineShard'>;
+  /** Keyed by engine accountId; app keys (the engine signer is derived). */
+  localKeys: ReadonlyMap<string, KeyPair>;
+  /** Archive query bases. */
+  bases(): string[];
+  /** Pull an account's chain tail from its shard's holders. */
+  resync(accountId: string): void;
+  emit(event: string, data: unknown): void;
+}
+
+export class Claims {
+  constructor(private readonly host: ClaimHost) {}
+
+  /**
+   * Recipient-witnessed finality: wait the challenge window, then claim ONLY
+   * if the sender hasn't been proven to double-spend. NFTs claim the same way.
+   */
+  async autoReceiveEngine(block: EngineBlock): Promise<void> {
+    const { ledger, net } = this.host;
+    if (block.type !== 'send' && block.type !== 'nft-send') return;
+    if (!block.recipient) return;
+    const appKeys = this.host.localKeys.get(block.recipient); // localKeys is keyed by engine accountId
+    if (!appKeys) return; // not addressed to a local account
+    const signer = engineKeysFromAppPrivate(appKeys.priv);
+    const isNft = block.type === 'nft-send';
+    setTimeout(async () => {
+      if (ledger.isEquivocated(block.accountId)) return; // sender double-spent → don't honor
+      // Never claim on a stale own-head (see ownChainIsCurrent); the entry
+      // survives for the 20 s sweep.
+      if (!(await this.ownChainIsCurrent(block.recipient!))) return;
+      const result = isNft
+        ? await ledger.createReceiveNft(block.recipient!, block.hash, signer)
+        : await ledger.createReceive(block.recipient!, block.hash, signer);
+      if (result.block) {
+        ledger.addBlock(result.block);
+        net.publishEngineBlock(result.block);
+        if (isNft) this.host.emit('nft:received', { from: block.accountId, tokenId: block.tokenId });
+        else this.host.emit('auto:received', { from: block.accountId, amount: Number(block.amount ?? 0) });
+      }
+    }, CHALLENGE_WINDOW_MS);
+  }
+
+  // Fallback claim path: the receive events fire once per block hash (gossip
+  // dedup), so a missed delivery is never re-emitted. This works off the
+  // ledger's unclaimed sends however they arrived. Runs 4 s after start, every
+  // 20 s, and 1 s after addLocalKey().
+  async sweepUnclaimedReceives(): Promise<void> {
+    const { ledger, net } = this.host;
+    for (const [pub, keys] of this.host.localKeys) {
+      const signer = engineKeysFromAppPrivate(keys.priv); // localKeys holds app keys; the engine needs engine keys
+      // Safety gate (ownChainIsCurrent), checked only when there is work, so
+      // the common empty sweep costs nothing.
+      const hasWork = ledger.getUnclaimedForAccount(pub).length > 0
+        || ledger.getUnclaimedNftsForAccount(pub).length > 0;
+      if (hasWork && !(await this.ownChainIsCurrent(pub))) continue;
+      for (const { sendBlockHash, fromPub, amount } of ledger.getUnclaimedForAccount(pub)) {
+        const result = await ledger.createReceive(pub, sendBlockHash, signer);
+        if (result.block) {
+          ledger.addBlock(result.block);
+          net.publishEngineBlock(result.block);
+          this.host.emit('auto:received', { from: fromPub, amount });
+        }
+      }
+      // NFTs too — needed for same-node transfers, since a node gets none of its own gossip.
+      for (const { nftSendHash, fromPub, tokenId } of ledger.getUnclaimedNftsForAccount(pub)) {
+        const result = await ledger.createReceiveNft(pub, nftSendHash, signer);
+        if (result.block) {
+          ledger.addBlock(result.block);
+          net.publishEngineBlock(result.block);
+          this.host.emit('nft:received', { from: fromPub, tokenId });
+        }
+      }
+    }
+  }
+
+  /**
+   * Offline-transfer discovery: ask the archives which sends are addressed to
+   * `pub` and claim each unknown one via proof (chain pull as fallback) — how a
+   * recipient that was offline, or a recovered device, finds them. A hint only.
+   */
+  async checkPendingInbound(pub: string): Promise<void> {
+    const { ledger } = this.host;
+    try {
+      const { headIndex, sends } = await fetchPendingSends(this.host.bases(), pub, ledger.network);
+      // SAFETY GATE (see ownChainIsCurrent): behind the archive ⇒ resync and let
+      // the 60 s backstop claim once current.
+      if (!ownHeadIsCurrent(headIndex, ledger.getAccountHead(pub)?.index)) {
+        this.host.resync(pub);
+        return;
+      }
+      for (const h of sends) {
+        // Already holding the send ⇒ claimed or about to be.
+        if (ledger.allBlocks.has(h.blockHash)) continue;
+        if (!await this.claimViaProof(pub, h.sender, h.blockHash)) this.host.resync(h.sender);
+      }
+    } catch { /* best-effort — the 60s backstop retries */ }
+  }
+
+  /**
+   * G2 — claim a payment or NFT from a proof packet instead of pulling the
+   * sender's chain (proof-claim.ts). False ⇒ the caller should fall back to
+   * the chain pull.
+   */
+  claimViaProof(recipientPub: string, senderId: string, sendBlockHash: string): Promise<boolean> {
+    const { ledger, net } = this.host;
+    return claimViaProofWith({
+      ownChainIsCurrent: (pub) => this.ownChainIsCurrent(pub),
+      fetchHeadProof: (sender, hash) => fetchHeadProof(this.host.bases(), sender, hash, ledger.network),
+      fetchMintProof: (tokenId) => fetchMintProof(this.host.bases(), tokenId, ledger.network),
+      hasNftInfo: (tokenId) => !!ledger.getNftInfo(tokenId),
+      registerVerifiedMint: (mint, tokenId) => ledger.registerVerifiedMint(mint, tokenId),
+      registerVerifiedSend: (packet, recipient) => ledger.registerVerifiedSend(packet, recipient),
+      saveEngineBlock: (block) => net.saveEngineBlock(block),
+      watchSender: (sender) => net.subscribeEngineShard(ledger.getShardOf(sender)),
+      autoReceive: (block) => this.autoReceiveEngine(block),
+    }, recipientPub, senderId, sendBlockHash);
+  }
+
+  /**
+   * SAFETY GATE for every claim path: true iff our head for `pub` is at least
+   * the archives' (`headIndex`). Claiming while behind forks OUR OWN chain,
+   * which freezes the account as a double-spender (SUPERNODE.md → headIndex).
+   * Behind ⇒ resync and refuse. No relay answering ⇒ permissive, or claims deadlock.
+   */
+  async ownChainIsCurrent(pub: string): Promise<boolean> {
+    const { ledger } = this.host;
+    try {
+      const { headIndex } = await fetchPendingSends(this.host.bases(), pub, ledger.network);
+      if (!ownHeadIsCurrent(headIndex, ledger.getAccountHead(pub)?.index)) {
+        this.host.resync(pub);
+        return false;
+      }
+      return true;
+    } catch { return true; }
+  }
+}

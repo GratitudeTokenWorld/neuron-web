@@ -1,0 +1,118 @@
+/**
+ * Drop content whose owner has withdrawn it. A delete is one fire-and-forget
+ * gossip message (SCREENING.md §7), so a holder that missed it would keep the
+ * bytes forever; instead archives keep signed tombstones (`tombstoneRetainMs()`)
+ * and holders converge. Cost is bounded by recent deletions, not CIDs held.
+ * ⚠ Every tombstone is verified and must come from the uploader we cached FOR —
+ * this drives destruction on a holder.
+ *
+ * The store, the archive queries and the full-check clock are injected so the
+ * decision is testable without a browser.
+ */
+import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
+import { verifiedWithdrawals, type FileRecord } from '../../engine/content/file-index';
+
+/** localStorage key: when this device last checked every held CID for a withdrawal. */
+export const WITHDRAWAL_FULL_CHECK_KEY = 'neuronchain_withdrawal_full_check';
+
+/** Concurrent per-CID queries during a full check. */
+export const FULL_CHECK_CONCURRENCY = 4;
+
+/** The recent page: the newest tombstones network-wide. */
+export const RECENT_WITHDRAWALS_LIMIT = 200;
+
+/** Per-CID record cap during a full check. */
+export const PER_CID_RECORD_LIMIT = 50;
+
+/**
+ * The recent page holds only the 200 newest tombstones network-wide, so after a
+ * gap longer than a lease ours may have scrolled off it: then ask per held CID
+ * (own data only), and fall back to the page between gaps.
+ */
+export function isFullCheckDue(lastFull: number, now: number, gapMs = MAX_OFFLINE_MS): boolean {
+  return now - lastFull > gapMs;
+}
+
+/**
+ * Ask about every CID in `held`, `concurrency` at a time. `answered` counts the
+ * CIDs whose query returned; a throwing query is skipped (that CID retries on
+ * the next full check), so `answered === held.size` is the completion test.
+ */
+export async function queryEachHeld(
+  held: ReadonlySet<string>,
+  fetchForCid: (cid: string) => Promise<FileRecord[]>,
+  concurrency = FULL_CHECK_CONCURRENCY,
+): Promise<{ records: FileRecord[]; answered: number }> {
+  const records: FileRecord[] = [];
+  const queue = [...held];
+  let answered = 0;
+  const worker = async () => {
+    for (let cid = queue.pop(); cid; cid = queue.pop()) {
+      try {
+        records.push(...await fetchForCid(cid));
+        answered++;
+      } catch { /* that CID retries on the next full check */ }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  return { records, answered };
+}
+
+/**
+ * Only the uploader this node cached the content FOR may withdraw it — anyone
+ * can sign a tombstone for a CID. Unknown owner: keep the bytes (an uncounted
+ * spare; eviction reclaims space under real pressure). Not held: nothing to do.
+ */
+export function shouldDropWithdrawn(
+  cid: string, withdrewIt: ReadonlySet<string>, held: ReadonlySet<string>, owner: string | undefined,
+): boolean {
+  if (!held.has(cid)) return false;
+  return !!owner && withdrewIt.has(owner);
+}
+
+export interface WithdrawalSweepDeps {
+  isStarted(): boolean;
+  listCached(): Promise<string[]>;
+  /** The uploader the content was cached FOR, or undefined when unknown/unreadable. */
+  ownerOf(cid: string): Promise<string | undefined>;
+  /** Cascades to the chunks through the cache-group index saved when caching. */
+  deleteBlock(cid: string): Promise<void>;
+  lastFullCheck(): number;
+  recordFullCheck(at: number): void;
+  now(): number;
+  /** Archive records for one CID; throws when no archive answered. */
+  fetchForCid(cid: string): Promise<FileRecord[]>;
+  /** The recent-withdrawals page; throws when no archive answered. */
+  fetchRecent(): Promise<FileRecord[]>;
+  verify(payload: string, pub: string, signature: string): Promise<boolean> | boolean;
+}
+
+/** One sweep; returns how many held CIDs were dropped. */
+export async function sweepWithdrawn(deps: WithdrawalSweepDeps): Promise<number> {
+  if (!deps.isStarted()) return 0;
+  let held: Set<string>;
+  try { held = new Set(await deps.listCached()); } catch { return 0; }
+  if (held.size === 0) return 0;
+
+  let records: FileRecord[] = [];
+  if (isFullCheckDue(deps.lastFullCheck(), deps.now())) {
+    const r = await queryEachHeld(held, deps.fetchForCid);
+    records = r.records;
+    if (r.answered === held.size) deps.recordFullCheck(deps.now());
+  } else {
+    try { records = await deps.fetchRecent(); } catch { return 0; } // no archive reachable — try next poll
+  }
+  if (records.length === 0) return 0;
+
+  const withdrawn = await verifiedWithdrawals(records, deps.verify);
+
+  let dropped = 0;
+  for (const [cid, withdrewIt] of withdrawn) {
+    if (!held.has(cid)) continue;
+    const owner = await deps.ownerOf(cid);
+    if (!shouldDropWithdrawn(cid, withdrewIt, held, owner)) continue;
+    await deps.deleteBlock(cid).catch(() => {});
+    dropped++;
+  }
+  return dropped;
+}
