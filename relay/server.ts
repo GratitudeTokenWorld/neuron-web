@@ -5,7 +5,7 @@
  * custodian; archive (engine blocks, account/file records, key blobs) behind the
  * verified archive queries. docs/SUPERNODE.md.
  *
- * ⚠ Covered by neither typecheck nor tests: keep logic in pure src/ modules.
+ * ⚠ Typechecked (tsconfig.relay.json) but covered by no tests: keep logic in pure src/ modules.
  */
 
 import { createLibp2p } from 'libp2p';
@@ -46,6 +46,11 @@ import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { sweepExpiredWindows } from '../src/engine/net/window-limiter.js';
 // Recovery-share release rules: pure and vitest-pinned.
 import { drawRecoverySequence, verifyTrajectory } from '../src/core/recovery-challenge.js';
+import type { TrajectoryProof } from '../src/core/recovery-challenge.js';
+import type { FileRecord } from '../src/engine/content/file-index.js';
+import type { WindowEntry } from '../src/engine/net/window-limiter.js';
+import type { IncomingMessage } from 'http';
+import type { webcrypto } from 'crypto';
 
 // gossipsub 14.x ↔ libp2p 3.x interop shims, shared with the browser build
 // (src/network/gossipsub-compat.ts).
@@ -133,13 +138,14 @@ const ipVerifyLog = new Map();
  * by distance (findMatchingFace). Never by hash: descriptors shift between
  * sessions, so the same face hashes differently.
  */
-let faceDescriptorDB = [];
+interface FaceEntry { descriptor: number[]; count: number; network: string; nid?: string }
+let faceDescriptorDB: FaceEntry[] = [];
 
 /**
  * Crash-safe write: temp file + fsync, previous copy to `.bak`, atomic rename.
  * Key material passes mode 0o600. Failures are logged loudly, never swallowed.
  */
-async function atomicWrite(file, data, mode = 0o644) {
+async function atomicWrite(file: string, data: string, mode = 0o644) {
   const tmp = `${file}.tmp`;
   try {
     const fh = await fs.open(tmp, 'w', mode);
@@ -153,7 +159,7 @@ async function atomicWrite(file, data, mode = 0o644) {
     await fs.copyFile(file, `${file}.bak`).catch(() => {}); // rollback point (best-effort; absent on first write)
     await fs.rename(tmp, file);
   } catch (e) {
-    console.error(`[Relay] FAILED to persist ${file}: ${e?.message ?? e}`);
+    console.error(`[Relay] FAILED to persist ${file}: ${(e as { message?: unknown } | null | undefined)?.message ?? e}`);
   }
 }
 
@@ -176,15 +182,20 @@ let engineStoreDirty = false;
 // double-spend. Since G2 recipients hold no sender chains, so forks are noticed
 // HERE and both blocks gossiped on the shard's conflict topic (clients verify, fraud.ts).
 const engineHeightIndex = new Map();
-// Set in main() once pubsub exists: (network, shard, aHex, bHex) => void.
-let publishConflict = null;
+// Set in main() once pubsub exists.
+let publishConflict: ((network: string, shard: number, aHex: string, bHex: string) => void) | null = null;
 
 // One evidence publish per forked height, not per sibling (the first pair
 // freezes the account everywhere). Cleared with the archive on a wipe.
 const conflictAnnounced = new Set();
 
+interface EngineRow {
+  hash: string; accountId: string; index: number; shard: number; network: string; blockHex: string;
+  type?: string; recipient?: string; tokenId?: string;
+}
+
 /** Height-index a stored row; publish conflict evidence if a sibling exists. */
-function indexEngineRow(row) {
+function indexEngineRow(row: EngineRow) {
   const hkey = `${row.network}:${row.accountId}:${row.index}`;
   const prior = engineHeightIndex.get(hkey);
   if (prior && prior !== row.hash) {
@@ -224,7 +235,7 @@ async function saveEngineBlocks() {
 setInterval(() => { saveEngineBlocks().catch(() => {}); }, 5_000);
 
 /** Parse the network segment from a topic: neuronchain/{version}/{network}/... */
-function networkFromTopic(topic) {
+function networkFromTopic(topic: string) {
   const parts = topic.split('/');
   return parts.length > 2 ? parts[2] : 'testnet';
 }
@@ -275,7 +286,7 @@ const backfill = new BackfillLimiter();
  * Set once libp2p is up. Module scope because HTTP handlers run outside the
  * libp2p closure (reaching for `pubsub` there threw on the first miss).
  */
-let pubsubRef = null;
+let pubsubRef: { subscribe(topic: string): void; publish(topic: string, data: Uint8Array): Promise<unknown> } | null = null;
 
 /**
  * Peers' HTTP APIs. Record stores (directory, file index) backfill over the
@@ -284,19 +295,22 @@ let pubsubRef = null;
  */
 const PEER_HTTP_BASES = PEER_RELAYS.map(peerRelayHttpBase).filter(Boolean);
 
-async function fetchFromPeers(path) {
+/** A peer's JSON answer, unverified: any JSON value, and property reads are safe on all but null. */
+type PeerJson = Record<string, unknown> | null;
+
+async function fetchFromPeers(path: string): Promise<PeerJson> {
   for (const base of PEER_HTTP_BASES) {
     try {
       const res = await fetch(`${base}${path}`, { signal: AbortSignal.timeout(5_000) });
       if (!res.ok) continue;
-      return await res.json();
+      return await res.json() as PeerJson;
     } catch { /* peer down or slow — try the next */ }
   }
   return null;
 }
 
 /** Heal a missing account or file record from a peer: same limiter, same fire-and-forget rule. */
-function requestRecordBackfill(kind, query, network) {
+function requestRecordBackfill(kind: 'account' | 'file', query: string, network: string) {
   if (!ARCHIVE_ENABLED || PEER_HTTP_BASES.length === 0) return;
   const key = `${network}:${kind}:${query}`;
   const decision = backfill.request(key);
@@ -332,7 +346,7 @@ function requestRecordBackfill(kind, query, network) {
  * only a HINT; every block is verified on ingest. Only for recipients whose
  * record we hold — an empty answer is the common case, and a stranger is a scan.
  */
-function requestInboundBackfill(pub, network) {
+function requestInboundBackfill(pub: string, network: string) {
   if (!ARCHIVE_ENABLED || PEER_HTTP_BASES.length === 0) return;
   if (!accountStore.has(`${network}:${pub}`)) {
     dlog(`[Backfill] not asking for inbound to ${pub.slice(0, 12)}…: account unknown here`);
@@ -367,7 +381,7 @@ function requestInboundBackfill(pub, network) {
   })();
 }
 
-function requestArchiveBackfill(accountId, network, haveIndex) {
+function requestArchiveBackfill(accountId: string, network: string, haveIndex: number) {
   if (!ARCHIVE_ENABLED || !accountId) return;
   if (!pubsubRef) { dlog('[Backfill] libp2p not up yet — skipping'); return; }
   const key = `${network}:${accountId}`;
@@ -393,7 +407,7 @@ function requestArchiveBackfill(accountId, network, haveIndex) {
     + `shard=${shard} have=${haveIndex} (${decision.reason})`);
 }
 
-function archiveEngineBlock(blockHex, network) {
+function archiveEngineBlock(blockHex: string, network: string) {
   if (!ARCHIVE_ENABLED || !blockHex) return;
   let block;
   try { block = decodeBlock(hexToBytes(blockHex)); } catch { return; }
@@ -420,7 +434,7 @@ function archiveEngineBlock(blockHex, network) {
 // pub → { ...blob, network }; a wiped device fetches its blob from here.
 const keyBlobStore = new Map();
 let keyBlobDirty = false;
-const blobTs = (b) => Number(b?.updatedAt ?? b?.createdAt ?? 0);
+const blobTs = (b: { updatedAt?: unknown; createdAt?: unknown } | null | undefined) => Number(b?.updatedAt ?? b?.createdAt ?? 0);
 
 async function loadKeyBlobs() {
   try {
@@ -467,13 +481,13 @@ setInterval(() => { saveRecoveryShares().catch(() => {}); }, 5_000);
  * The client's pin-crypto schedule (3 free, then 30 s·4^(n-4) for failure n,
  * capped at 24 h), enforced HERE where clearing IndexedDB cannot undo it.
  */
-function releaseBackoffMs(fails) {
+function releaseBackoffMs(fails: number) {
   if (fails <= 3) return 0;
   return Math.min(86_400_000, Math.round(30_000 * Math.pow(4, fails - 4)));
 }
 
 /** The accountId whose nid this relay bound at attestation time, if any. */
-function nidForAccount(accountId) {
+function nidForAccount(accountId: string) {
   const pending = pendingFaceUses.get(accountId);
   if (pending?.nid) return pending.nid;
   // Attestation consumed (open block landed) → the persistent username registry
@@ -489,7 +503,7 @@ function nidForAccount(accountId) {
  * plain HTTP, and a share sniffed once is lost forever. Fresh relay ephemeral
  * per response; AES key = SHA-256(ECDH x-coordinate).
  */
-async function wrapShareForClient(shareHex, clientEphPubHex) {
+async function wrapShareForClient(shareHex: string, clientEphPubHex: string) {
   const subtle = globalThis.crypto.subtle;
   const clientPub = await subtle.importKey(
     'raw', hexToBytes(clientEphPubHex), { name: 'ECDH', namedCurve: 'P-256' }, false, [],
@@ -529,7 +543,7 @@ setInterval(() => {
   }
 }, IP_LOG_SWEEP_MS).unref?.();
 
-function checkAndRecordIp(log, ip, max) {
+function checkAndRecordIp(log: Map<string, WindowEntry>, ip: string, max: number) {
   if (isLocalIp(ip)) return true;
   const now = Date.now();
   const entry = log.get(ip);
@@ -565,7 +579,7 @@ async function saveAccounts() {
 setInterval(() => { saveAccounts().catch(() => {}); }, 5_000);
 
 /** Archive an account record seen on the accounts topic (verified, newest wins). */
-function archiveAccountRecord(acc, network) {
+function archiveAccountRecord(acc: Record<string, unknown> | null | undefined, network: string) {
   if (!ARCHIVE_ENABLED || !acc || !acc.pub || !acc.username) return;
   const payload = `account:${acc.pub}:${acc.username}:${acc.createdAt}:${acc.faceMapHash}`;
   try {
@@ -605,7 +619,7 @@ async function saveFiles() {
 setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
 
 /** Verify a file record's signature against the uploader's ENGINE id (compressed hex, not a JWK). */
-function verifyFileSignature(signature, pub, payload) {
+function verifyFileSignature(signature: unknown, pub: unknown, payload: string) {
   try { return engineVerify(String(signature), payload, String(pub)); } catch { return false; }
 }
 
@@ -614,7 +628,7 @@ function verifyFileSignature(signature, pub, payload) {
  * signer's records (keyed on CID alone, a future-dated tombstone from anyone
  * replaced the owner's record — SCREENING.md §15).
  */
-function fileKey(network, rec) { return `${network}:${rec.cid}:${rec.uploaderPub}`; }
+function fileKey(network: string, rec: Pick<FileRecord, 'cid' | 'uploaderPub'>) { return `${network}:${rec.cid}:${rec.uploaderPub}`; }
 /**
  * Admission bound on a record's claimed time (sim/liveness-evidence.ts → T2),
  * checked on first sight only, never on reload. A far-future row would outrank
@@ -622,7 +636,7 @@ function fileKey(network, rec) { return `${network}:${rec.cid}:${rec.uploaderPub
  */
 const MAX_FUTURE_SKEW_MS = 5 * 60_000;
 
-async function archiveFileRecord(rec, network) {
+async function archiveFileRecord(rec: unknown, network: string) {
   if (!ARCHIVE_ENABLED || !isWellFormedFileRecord(rec)) return;
   if (Number(rec.timestamp) > Date.now() + MAX_FUTURE_SKEW_MS) return;
   const key = fileKey(network, rec);
@@ -677,7 +691,7 @@ async function saveUsernames() {
 setInterval(() => { saveUsernames().catch(() => {}); }, 5_000);
 
 // ── Operators: first OPERATOR_COUNT accounts attested ─────────────────────────
-let operators = []; // ordered accountIds; only these can wipe the relay
+let operators: string[] = []; // ordered accountIds; only these can wipe the relay
 // Current reset epoch — bumped only by an operator-signed reset; served in
 // /relay-info so clients (incl. late/offline ones) converge + wipe when behind.
 const GENERATION_FILE = process.env.GENERATION_FILE || inData('.relay-generation.json');
@@ -688,7 +702,7 @@ async function loadGeneration() {
 async function loadOperators() {
   try { operators = JSON.parse(await fs.readFile(OPERATORS_FILE, 'utf8')); console.log(`[Attester] Loaded ${operators.length} operator(s)`); } catch { operators = []; }
 }
-function recordOperator(accountId) {
+function recordOperator(accountId: string) {
   if (operators.length >= OPERATOR_COUNT || operators.includes(accountId)) return;
   operators.push(accountId);
   atomicWrite(OPERATORS_FILE, JSON.stringify(operators));
@@ -701,7 +715,7 @@ function recordOperator(accountId) {
  * KEEPS descriptor+nid, so the same human keeps the same nullifier; re-elects
  * operators, whose old accounts the wipe made unrecoverable.
  */
-function performNetworkWipe(newGeneration, source) {
+function performNetworkWipe(newGeneration: number, source: string) {
   engineBlockStore.clear(); engineStoreDirty = true;
   backfill.clear();   // the generation changed; what we could not find no longer means anything
   engineHeightIndex.clear(); conflictAnnounced.clear(); // conflict index follows the archive
@@ -721,7 +735,7 @@ function performNetworkWipe(newGeneration, source) {
 }
 
 /** Archive a key-blob from POST /keyblob (keep the newest per account). */
-function archiveKeyBlob(blob, network) {
+function archiveKeyBlob(blob: Record<string, unknown> | null | undefined, network: string) {
   if (!ARCHIVE_ENABLED || !blob || !blob.pub || !blob.username || !blob.encryptedKeys) return;
   const existing = keyBlobStore.get(blob.pub);
   if (existing && blobTs(existing) >= blobTs(blob)) return;
@@ -730,15 +744,15 @@ function archiveKeyBlob(blob, network) {
   dlog(`[Archive] Stored key-blob user=${blob.username} acct=${String(blob.pub).slice(0, 12)}…`);
 }
 
-function euclideanDistance(a, b) {
+function euclideanDistance(a: number[], b: number[]) {
   let sum = 0;
   for (let i = 0; i < 128; i++) sum += (a[i] - b[i]) ** 2;
   return Math.sqrt(sum);
 }
 
 /** The closest stored face within FACE_MATCH_THRESHOLD (raw descriptors), or null for a new face. */
-function findMatchingFace(descriptor, network) {
-  let best = null;
+function findMatchingFace(descriptor: number[], network: string) {
+  let best: FaceEntry | null = null;
   let bestDist = Infinity;
   for (const entry of faceDescriptorDB) {
     if (entry.network !== network) continue;
@@ -760,17 +774,17 @@ function findMatchingFace(descriptor, network) {
  * supply of rate-limit buckets.
  */
 const TRUSTED_PROXIES = new Set((process.env.TRUSTED_PROXIES || '').split(',').map(s => s.trim()).filter(Boolean));
-function isTrustedProxy(addr) {
+function isTrustedProxy(addr: string) {
   const a = (addr || '').replace(/^::ffff:/, '');
   return a === '127.0.0.1' || a === '::1' || TRUSTED_PROXIES.has(a);
 }
-function getClientIp(req) {
+function getClientIp(req: IncomingMessage) {
   const peer = req.socket?.remoteAddress || '';
   const fwd = isTrustedProxy(peer) ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
   return (fwd || peer).replace(/^::ffff:/, '') || 'unknown';
 }
 
-function issueChallenge(ip) {
+function issueChallenge(ip: string) {
   const challengeId = globalThis.crypto.randomUUID();
   const type = CHALLENGE_TYPES[Math.floor(Math.random() * CHALLENGE_TYPES.length)];
   const now = Date.now();
@@ -788,14 +802,14 @@ function issueChallenge(ip) {
  * relay), exempt from per-IP limits. ⚠ Also exempts any LAN client of a relay
  * on a private network.
  */
-function isLocalIp(ip) {
+function isLocalIp(ip: string) {
   const a = ip.replace(/^::ffff:/, '');
   return ip === 'unknown' || ip === '::1' || a === '127.0.0.1'
     || a.startsWith('127.') || a.startsWith('10.') || a.startsWith('192.168.')
     || /^172\.(1[6-9]|2\d|3[01])\./.test(a);
 }
 
-function checkIpLimit(ip, network) {
+function checkIpLimit(ip: string, network: keyof typeof IP_MAX_PER_DAY) {
   if (isLocalIp(ip)) return true; // local dev never limited
   const max = IP_MAX_PER_DAY[network] ?? IP_MAX_PER_DAY.testnet;
   const now = Date.now();
@@ -804,7 +818,7 @@ function checkIpLimit(ip, network) {
   return entry.count < max;
 }
 
-function recordIpVerification(ip) {
+function recordIpVerification(ip: string) {
   const now = Date.now();
   const entry = ipVerifyLog.get(ip);
   if (!entry || now - entry.windowStart > IP_WINDOW_MS) {
@@ -814,13 +828,13 @@ function recordIpVerification(ip) {
   }
 }
 
-function validateDescriptor(descriptor) {
+function validateDescriptor(descriptor: unknown): descriptor is number[] {
   return Array.isArray(descriptor) &&
     descriptor.length === 128 &&
     descriptor.every(v => typeof v === 'number' && Number.isFinite(v) && v > -2.0 && v < 2.0);
 }
 
-async function computeFaceMapHash(descriptor) {
+async function computeFaceMapHash(descriptor: number[]) {
   // Must match face-verify.ts hashDescriptor(quantizeDescriptor()), QUANT_BIN 0.1.
   const quantized = descriptor.map(v => Math.round(v / 0.1) * 0.1);
   const str = quantized.map(v => v.toFixed(4)).join(',');
@@ -866,14 +880,14 @@ async function loadOrCreateSigningKey() {
   }
 }
 
-async function signFaceMapHash(faceMapHash, privKey) {
+async function signFaceMapHash(faceMapHash: string, privKey: webcrypto.CryptoKey) {
   const encoded = new TextEncoder().encode(faceMapHash);
   const sigBytes = await globalThis.crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privKey, encoded);
   const b64sig = Buffer.from(sigBytes).toString('base64');
   return JSON.stringify({ d: faceMapHash, s: b64sig });
 }
 
-async function readJsonBody(req) {
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', chunk => {
@@ -887,6 +901,22 @@ async function readJsonBody(req) {
     req.on('end', () => { try { resolve(JSON.parse(body)); } catch { reject(new Error('Invalid JSON')); } });
     req.on('error', reject);
   });
+}
+
+// JSON request bodies. Untrusted: every field is validated before use, so most
+// are `unknown` and narrowed where the handler checks them.
+interface ShareStoreRequest {
+  accountId?: unknown; share?: unknown; ts?: unknown; sig?: unknown; descriptor?: unknown;
+  x?: number;   // integer-checked before it is compared
+}
+interface ShareReleaseRequest {
+  accountId?: unknown; challengeId?: unknown; ephPub?: unknown;
+  proof: TrajectoryProof;   // unchecked until verifyTrajectory passes (it handles absence too)
+}
+interface KeyBlobPostRequest { blob?: Record<string, unknown> | null }
+interface FaceVerifyRequest {
+  descriptor?: unknown; faceMapHash?: unknown; accountId?: unknown; challengeId?: unknown;
+  username?: unknown; nullifier?: unknown;
 }
 
 // ── Persistent peer ID ────────────────────────────────────────────────────────
@@ -904,6 +934,16 @@ async function loadOrCreatePrivKey() {
     return key;
   }
 }
+
+// gossipsub 14 is typed against @libp2p/interface 2.x, libp2p 3.x against 3.x;
+// applyGossipsubCompat bridges the runtime gap, this the type gap.
+type ServiceOf<F> = F extends (...args: never[]) => (...args: never[]) => infer S ? S : never;
+type GossipsubService = ServiceOf<typeof gossipsub>;
+type GossipsubFactory = (components: unknown) => GossipsubService;
+type RelayNode = Awaited<ReturnType<typeof createLibp2p<{
+  pubsub: GossipsubService; identify: ServiceOf<typeof identify>; ping: ServiceOf<typeof ping>;
+  relay: ServiceOf<typeof circuitRelayServer>; dht: ServiceOf<typeof kadDHT>;
+}>>>;
 
 // ── Start relay ───────────────────────────────────────────────────────────────
 
@@ -923,7 +963,7 @@ async function main() {
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); }
 
   // relayAddrs is populated after node.start(); empty until then (relay-info returns [] multiaddrs)
-  let relayAddrs = [];
+  let relayAddrs: string[] = [];
 
   // ── HTTP server (started BEFORE libp2p so face-verify works even if ports conflict) ──
 
@@ -1209,10 +1249,10 @@ async function main() {
         // unsigned overwrite would be account-loss DoS); newest ts wins, so a
         // replay cannot undo a rotation. `x` (1..255): this relay's Shamir
         // x-coordinate; absent = legacy full-secret record.
-        let body;
-        try { body = await readJsonBody(req); } catch (e) {
+        let body: ShareStoreRequest;
+        try { body = await readJsonBody(req) as ShareStoreRequest; } catch (e) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: e.message })); return;
+          res.end(JSON.stringify({ error: (e as Error).message })); return;
         }
         const { accountId, share, ts, sig, x } = body;
         const network = req.headers['x-network'] === 'mainnet' ? 'mainnet' : 'testnet';
@@ -1299,10 +1339,10 @@ async function main() {
         // THE gate: release only to a live face matching the bound nid, under a
         // backoff that lives here, not in the attacker's browser storage.
         const ip = getClientIp(req);
-        let body;
-        try { body = await readJsonBody(req); } catch (e) {
+        let body: ShareReleaseRequest;
+        try { body = await readJsonBody(req) as ShareReleaseRequest; } catch (e) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: e.message })); return;
+          res.end(JSON.stringify({ error: (e as Error).message })); return;
         }
         const { accountId, challengeId, proof, ephPub } = body;
         const network = req.headers['x-network'] === 'mainnet' ? 'mainnet' : 'testnet';
@@ -1333,7 +1373,7 @@ async function main() {
           res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(retryAfterS) });
           res.end(JSON.stringify({ error: `locked - try again in ${retryAfterS}s`, retryAfterS })); return;
         }
-        const fail = async (msg) => {
+        const fail = async (msg: string) => {
           record.fails = (record.fails || 0) + 1;
           record.lockedUntil = Date.now() + releaseBackoffMs(record.fails);
           recoverySharesDirty = true;
@@ -1371,10 +1411,10 @@ async function main() {
           res.writeHead(429, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: `Rate limit: max ${BLOB_IP_MAX_PER_DAY} blob writes per IP per 24h` })); return;
         }
-        let body;
-        try { body = await readJsonBody(req); } catch (e) {
+        let body: KeyBlobPostRequest;
+        try { body = await readJsonBody(req) as KeyBlobPostRequest; } catch (e) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: e.message })); return;
+          res.end(JSON.stringify({ error: (e as Error).message })); return;
         }
         const network = req.headers['x-network'] === 'mainnet' ? 'mainnet' : 'testnet';
         const blob = body?.blob;
@@ -1427,10 +1467,10 @@ async function main() {
 
       } else if (req.method === 'POST' && req.url === '/face-verify/verify') {
         const ip = getClientIp(req);
-        let body;
-        try { body = await readJsonBody(req); } catch (e) {
+        let body: FaceVerifyRequest;
+        try { body = await readJsonBody(req) as FaceVerifyRequest; } catch (e) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: e.message })); return;
+          res.end(JSON.stringify({ error: (e as Error).message })); return;
         }
         const { descriptor, faceMapHash, accountId, challengeId } = body;
         if (!accountId || typeof accountId !== 'string') {
@@ -1552,11 +1592,11 @@ async function main() {
   const smokeHubPeers = new Map();
 
   smokeHubWss.on('connection', (ws) => {
-    let address = null;
+    let address: string | null = null;
     const keepAlive = setInterval(() => { if (ws.readyState === 1) ws.ping(); }, 15_000);
     ws.on('message', (raw) => {
       try {
-        const msg = JSON.parse(raw.toString());
+        const msg = JSON.parse(raw.toString()) as { type?: unknown; address?: unknown; to?: unknown };
         if (!address && msg.type === 'register' && typeof msg.address === 'string') {
           address = msg.address;
           smokeHubPeers.set(address, ws);
@@ -1588,7 +1628,7 @@ async function main() {
   // ── Start libp2p node ────────────────────────────────────────────────────────
   // If libp2p fails (e.g. EADDRINUSE) the HTTP server stays up.
 
-  let node;
+  let node: RelayNode;
   try {
     node = await createLibp2p({
       privateKey: privKey,
@@ -1607,7 +1647,7 @@ async function main() {
           return (components: Parameters<typeof factory>[0]) => {
             const t = factory(components);
             (t as unknown as Record<string, unknown>).dialFilter =
-              (mas: import('@multiformats/multiaddr').Multiaddr[]) =>
+              (mas: Parameters<typeof WsMatcher.matches>[0][]) =>
                 mas.filter(ma => WsMatcher.matches(ma) || WssMatcher.matches(ma));
             return t;
           };
@@ -1617,7 +1657,7 @@ async function main() {
       connectionEncrypters: [noise()],
       streamMuxers: [yamux()],
       services: {
-        pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, runOnLimitedConnection: true }),
+        pubsub: gossipsub({ allowPublishToZeroTopicPeers: true, emitSelf: false, runOnLimitedConnection: true }) as GossipsubFactory,
         identify: identify(),
         ping: ping(),
         relay: circuitRelayServer({
@@ -1639,7 +1679,7 @@ async function main() {
 
     await node.start();
   } catch (e) {
-    console.error('[Relay] libp2p failed to start — HTTP/face-verify server remains available:', e.message);
+    console.error('[Relay] libp2p failed to start — HTTP/face-verify server remains available:', (e as Error).message);
     return; // main() resolves normally; httpServer keeps the process alive
   }
 
@@ -1666,10 +1706,12 @@ async function main() {
         const peerId = peerIdMatch?.[1];
         if (peerId && connected.has(peerId)) continue;
         try {
-          await node.dial(multiaddr(addr));
+          // Top-level multiaddr 12 vs libp2p's nested 13: same brand symbol and
+          // getComponents(), so libp2p accepts it; only the `bytes` buffer type differs.
+          await node.dial(multiaddr(addr) as unknown as Parameters<typeof node.dial>[0]);
           console.log(`[Relay] Connected to peer relay: ${addr}`);
         } catch (e) {
-          console.warn(`[Relay] Could not reach peer relay ${addr}: ${e.message}`);
+          console.warn(`[Relay] Could not reach peer relay ${addr}: ${(e as Error).message}`);
         }
       }
     }
@@ -1696,7 +1738,7 @@ async function main() {
   // misroute payments. A PEER_RELAYS peer at a higher generation proves a reset
   // we missed: adopt it with the full wipe (trusting it with cache lifetime,
   // never content). SUPERNODE.md → Resets.
-  const peerRelayHttpBase = (addr) => {
+  const peerRelayHttpBase = (addr: string) => {
     const dns = addr.match(/\/dns[46]\/([^/]+)\//);
     if (dns) return `https://${dns[1]}`;
     const ip = addr.match(/\/ip4\/([^/]+)\//);
@@ -1711,7 +1753,7 @@ async function main() {
         try {
           const res = await fetch(`${base}/relay-info`, { signal: AbortSignal.timeout(4000) });
           if (!res.ok) continue;
-          const info = await res.json();
+          const info = await res.json() as { generation?: unknown };
           if (typeof info.generation === 'number' && info.generation > currentGeneration) {
             performNetworkWipe(info.generation, `peer relay ${base} (generation follower)`);
             break; // one wipe is enough — the rest agree or will follow
@@ -1756,7 +1798,7 @@ async function main() {
   }
 
   /** Re-broadcast cached peer-addrs for `topic`, only for CONNECTED peers (stale ones cause NO_RESERVATION). */
-  function scheduleRebroadcast(topic, delayMs) {
+  function scheduleRebroadcast(topic: string, delayMs: number) {
     if (rebroadcastTimers.has(topic)) return;
     rebroadcastTimers.set(topic, setTimeout(() => {
       rebroadcastTimers.delete(topic);
@@ -1775,7 +1817,7 @@ async function main() {
   }
 
   // Serve an archived account's chain tail on a delta request.
-  function serveEngineDeltaFromArchive(accountId, haveIndex, shard, network) {
+  function serveEngineDeltaFromArchive(accountId: string, haveIndex: number, shard: number, network: string) {
     if (!ARCHIVE_ENABLED) return;
     const topic = `neuronchain/${PROTOCOL_VERSION}/${network}/engine-blocks/${shard}`;
     const matches = [...engineBlockStore.values()]

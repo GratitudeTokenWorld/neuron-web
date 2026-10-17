@@ -12,7 +12,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit -p tsconfig.engine.json && tsc --noEmit -p tsconfig.storage.json",
+    "typecheck": "tsc --noEmit -p tsconfig.engine.json && tsc --noEmit -p tsconfig.storage.json && tsc --noEmit -p tsconfig.relay.json",
     "postinstall": "patch-package",
     "e2e": "playwright test",
     "e2e:capture": "tsx e2e/capture-session.mts",

@@ -63,7 +63,7 @@ npm run dev          # Vite dev server + auto-spawned relay
 npm run relay        # standalone relay (tsx relay/server.ts)
 npm run build        # → dist/
 npm test             # vitest, src/**/*.test.ts
-npm run typecheck    # engine + src/storage only — NOT the app layer
+npm run typecheck    # engine + src/storage + relay — NOT the app layer (yet)
 npm run e2e          # Playwright (e2e/), see .claude/skills/e2e-browser-test
 ```
 
@@ -139,13 +139,13 @@ scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
 
 ## The migration seam — read before editing app code
 
-- `npm run typecheck` covers only `src/engine` + `src/storage`. The app layer
+- `npm run typecheck` covers `src/engine`, `src/storage` and `relay/`. The app layer
   (`tsc -p tsconfig.json`) has **118 errors** (2026-10-17): main.ts 56, node.ts
   34, neuronchain-api.ts 18, libp2p-network.ts 7, key-bridge.test.ts 2,
   face-verify.ts 1 — legacy `AccountBlock`/`Account` shapes vs engine
   `Block`/`LedgerAccount`. Vite doesn't typecheck, so it runs anyway. **Never add
   errors; compare per file, not the total.**
-- `relay/` is covered by neither typecheck nor tests. Re-read relay edits
+- `relay/` is typechecked (`tsconfig.relay.json`) but has no tests. Re-read relay edits
   carefully; `relay/` edits need a **relay restart**, not a Vite reload; after a
   deploy check `pm2 jlist` restart counts **after 60 s**.
 - `EngineLedger` carries a DAGLedger compatibility surface (`allBlocks`,
