@@ -180,33 +180,28 @@ test.describe('T9 — repair', () => {
     // STEP 4 — one failure is not an eviction. Two consecutive ones are: a
     // single flaky WebRTC dial is not evidence, and evicting on it made every
     // relay hiccup start a repair round against holders that were fine.
+    // ⚠ VACUOUS — this can never fail: eviction fires only at a streak of ≥ 2
+    // (FAILURES_BEFORE_EVICTION) and the real line says "failures"
+    // (`Evicting <pub>… from <cid>… after N consecutive failures`). Step 4 is
+    // not tested here yet — TESTPLAN T9 step 4.
     a.log.none(/Evicting .* after 1 consecutive failure/);
   });
 
-  // STEP 3+4 — repair on read failure — remain UNVERIFIED end to end, and the
-  // reason is now a different one from when this was written.
+  // What the test above verifies end to end (passed 2026-09-26, local-only):
+  // the publisher releases its own copy once LIVE holders have custody
+  // (`Released own copy of … N live holder(s) have custody`, never 0), and with
+  // both providers then closed a read by CID fails and logs `Read failed for
+  // <cid>… — repairing now`, i.e. repair starts on USE. Two earlier blockers
+  // are fixed: the publisher used to keep its copy forever (so the only node
+  // allowed to repair always had the bytes), and the availability check
+  // inherited a 10-minute deadline (the panel sat on "Checking…" and the
+  // failure branch was never reached in any sensible wait).
   //
-  // The original blocker is fixed: the publisher used to keep its copy forever,
-  // so the only node allowed to repair (`repairOnReadFailure` returns early
-  // unless the node owns the cid) always had the bytes and no read could fail.
-  // It now releases at handoff, asserted above.
-  //
-  // What blocks it now is the retrieve path. The UI checks availability FIRST
-  // and only renders "Content not found" afterwards; `reportReadFailure` is
-  // wired into that branch, but against a cid with zero reachable holders the
-  // availability check does not return in any reasonable time — the panel sits
-  // on "Checking…" and the branch is never reached, so nothing is logged at
-  // all. Two things to decide, both Lucian's call:
-  //
-  //   1. `checkAvailability` needs a bounded deadline. "Checking…" forever is
-  //      the worst of both worlds: the user learns nothing and repair, which is
-  //      triggered by exactly this failure, never starts.
-  //   2. Whether an owner's read should consult the archives for holders
-  //      (`GET /providers`) before concluding the content is gone.
-  //
-  // Until then the repair POLICY is covered where it is testable:
-  // engine/content/custody.test.ts (live-only counting, two-strike eviction,
-  // rejoin discard) and engine/sim/repair.ts (repair-vs-churn, measured).
+  // Not verified here: that the repair round actually restores the target (it
+  // cannot, with every holder closed), and step 4 (see the ⚠ above). The repair
+  // POLICY is covered where it is testable: engine/content/custody.test.ts
+  // (live-only counting, rejoin keeps spares), custody-sampling.test.ts
+  // (two-strike eviction) and engine/sim/repair.ts (repair-vs-churn, measured).
 });
 
 test.describe('T9 — the lease is what counts', () => {

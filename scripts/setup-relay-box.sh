@@ -6,11 +6,13 @@
 # or copy it over:
 #   scp -i ~/.ssh/neuron-ops scripts/setup-relay-box.sh ubuntu@<IP>:/tmp/ && ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "sudo bash /tmp/setup-relay-box.sh"
 #
-# After BOTH boxes run this, federate them (each must list the other):
-#   ssh box1:  echo 'export PEER_RELAYS=/ip4/<IP2>/tcp/9091/p2p/<peerId2>' >> ~/.relay-env
-#   ssh box2:  echo 'export PEER_RELAYS=/ip4/<IP1>/tcp/9091/p2p/<peerId1>' >> ~/.relay-env
-#   on each :  source ~/.relay-env && pm2 restart neuron-relay --update-env
-# (peerIds: curl http://<IP>:9092/relay-info)
+# After ALL boxes run this, federate them (each lists every OTHER box — three
+# boxes, so two entries each; docs/CLOUD.md → Building or rebuilding a relay):
+#   ssh box1:  echo 'export PEER_RELAYS=/ip4/<IP2>/tcp/9091/p2p/<peerId2>,/ip4/<IP3>/tcp/9091/p2p/<peerId3>' > ~/.relay-env
+#   ssh box2:  likewise naming box1 + box3;  ssh box3: naming box1 + box2
+#   on each :  cd ~/neuron-web && set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save
+# (peerIds: curl http://<IP>:9092/relay-info). `>` replaces the file, so put any
+# other setting (e.g. RELAY_MAX_MEMORY) on its own line after writing PEER_RELAYS.
 #
 # Idempotent: safe to re-run. The relay runs as the invoking non-root user
 # (default: ubuntu) under pm2; identity/state lives in ~/neuron-web/.relay-data/
@@ -54,14 +56,17 @@ fi
 cd "$REPO_DIR"
 sudo -u "$RELAY_USER" -H npm ci
 
-# relay env: PEER_RELAYS is added to ~/.relay-env AFTER both boxes exist
-# (needs the other box's peerId). Sourced by .profile so pm2 inherits it.
+# relay env: PEER_RELAYS is added to ~/.relay-env AFTER all boxes exist
+# (needs the other boxes' peerIds). Sourced by .profile for interactive logins,
+# and explicitly below before pm2 starts.
 sudo -u "$RELAY_USER" -H bash -c "touch $RELAY_HOME/.relay-env"
 sudo -u "$RELAY_USER" -H grep -q '.relay-env' "$RELAY_HOME/.profile" || \
   sudo -u "$RELAY_USER" -H bash -c "echo '[ -f ~/.relay-env ] && . ~/.relay-env' >> $RELAY_HOME/.profile"
 
-# start under pm2 + survive reboot (2 GB box → 1.5G leak backstop)
-sudo -u "$RELAY_USER" -H bash -c "cd $REPO_DIR && . $RELAY_HOME/.relay-env; RELAY_MAX_MEMORY=1500M pm2 start relay/ecosystem.config.cjs || pm2 restart neuron-relay --update-env; pm2 save"
+# start under pm2 + survive reboot (2 GB box → 1.5G leak backstop). 1500M is a
+# DEFAULT only: a RELAY_MAX_MEMORY set in ~/.relay-env wins. The `\$` keeps the
+# expansion for the inner shell, which is the one that has sourced the file.
+sudo -u "$RELAY_USER" -H bash -c "cd $REPO_DIR && . $RELAY_HOME/.relay-env; : \"\${RELAY_MAX_MEMORY:=1500M}\"; export RELAY_MAX_MEMORY; pm2 start relay/ecosystem.config.cjs || pm2 restart neuron-relay --update-env; pm2 save"
 env PATH="$PATH" pm2 startup systemd -u "$RELAY_USER" --hp "$RELAY_HOME" | tail -1 | bash || true
 
 # log rotation backstop (SUPERNODE.md → Operational hardening #1)
@@ -74,4 +79,4 @@ echo "── relay up ──"
 sleep 3
 curl -s http://localhost:9092/relay-info || true
 echo
-echo "peerId + multiaddrs above. Open ports 9090-9092/tcp (+22), and 3478/tcp+udp if TURN (coturn, not scripted here) runs, in the cloud firewall."
+echo "peerId + multiaddrs above. Open ports 9090-9092/tcp (+22) in the cloud firewall, and if TURN (coturn, not scripted here) runs, 3478/tcp+udp plus the relay range 49160-49200/udp (docs/CLOUD.md → TURN)."

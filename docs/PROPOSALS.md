@@ -36,12 +36,13 @@ security gate (PRINCIPLES.md → 4) they come first.
 | hole | effect before the fix | fix |
 |---|---|---|
 | **Replace request never checked ownership** | Any keypair could erase any file from **every** node holding it, with one gossip message | Replace and delete now act only for the uploader this node can prove (`provableOwnerOf`: its own tracked CIDs, or the uploader recorded when caching). Unknown owner → refuse |
-| **Delete skipped the check without metadata** | Same, for the uploader's staging copy and reader caches | same |
-| **Relay announcements could set a relay's signing key and face-verify URL** | An unsigned gossip message naming a real relay's address redirected enrolment, **and the raw face descriptor**, to the attacker | Gossip carries addresses only. Keys and URLs come only from the relay's own `/relay-info` |
-| **File withdrawals compared timestamps across signers** | Anyone's future-dated tombstone made every holder delete another person's file, permanently. The relay archive had the same flaw, keyed on the CID alone | Per (CID, uploader) everywhere: engine fold, holder sweep, relay archive. Holders delete only on the provable owner's withdrawal. Relay admission refuses records more than 5 min in the future |
+| **Delete skipped the check without metadata** | Same, for the uploader's staging copy and reader caches | same. Delete's bookkeeping (stop tracking, file index, repair signals, beacon re-broadcast) still ran on a stranger's request until 2026-10-17, when it was gated on the same proof (`711112e`) |
+| **Relay announcements could set a relay's signing key and face-verify URL** | An unsigned gossip message naming a real relay's address redirected enrolment, **and the raw face descriptor**, to the attacker | Receivers ignore keys and URLs from gossip (senders still include the fields, `libp2p-network.ts` ~907/918); keys and URLs come only from the relay's own `/relay-info`. **Residual, not fixed:** a self-announced attacker relay (its own address) is still accepted from unsigned gossip, its own `/relay-info` supplies a `signingPub`, and it can be drawn as an attester candidate (`pickRandomRelays` filters only on `signingPub`). Baked/operator-only attesters (research D) are not implemented — ties to D0 |
+| **File withdrawals compared timestamps across signers** | Anyone's future-dated tombstone made every holder delete another person's file, permanently. The relay archive had the same flaw, keyed on the CID alone | Per (CID, uploader) everywhere: engine fold, holder sweep, relay archive. Holders delete only on the provable owner's withdrawal. Relay admission refuses records more than 5 min in the future. Serving (`selectFileRecords` / `countLiveFiles`, so `/files`) still folded per CID across signers; completed per uploader 2026-10-17 (`711112e`) |
 | **Cross-shard providers never got an address** (regression from the 2026-09-22 heartbeat deletion) | Uploaders could not prove custody against holders on other shards, so **never released their own copy**. Reproduced live: T9 step 3 timed out on "Released own copy" (`0/2 claimed holders could actually serve it`) | A holder's address from its own signed receipt is kept per tracked CID and recorded before a release can fire; presence also applies to discovered providers and is re-applied after each discovery refresh. **T9 steps 3+4 pass again** |
 | **Four `sweep()`s had no production caller** | Presence, liveness, receipt ledgers and reader books grew for as long as a tab stayed open (breaks the scale invariant) | Wired into the storage manager's existing 30-min refresh |
 | Relay per-IP limits trusted `X-Forwarded-For` from anyone (2026-09-23) | Unlimited rate-limit buckets, including the per-IP attestation cap | Honoured only from loopback or `TRUSTED_PROXIES` |
+| `REQUIRED_ATTESTERS` / `LOCAL_ONLY` honoured in a build (fixed 2026-10-17, `711112e`) | Either env var lowered a built bundle's attester quorum to 1 — the `STORAGE_TIMING` shape again | `requiredAttesters()` in `vite.config.ts`: a build never requires fewer than 2; only the dev server may go lower |
 
 ### Not fixed: they need decisions (Part 4, decisions D0 and D1)
 
@@ -67,6 +68,11 @@ security gate (PRINCIPLES.md → 4) they come first.
   serving a later-dated record could redirect a name. It needs a black-hat check.
 - **Delete requests can be replayed** after identical bytes are re-uploaded
   (stream C). Low severity now that ownership is checked.
+- **A self-announced attacker relay can be an attester candidate** (residual of
+  the relay-announcement fix above). Gossip no longer sets a *real* relay's key,
+  but a relay announcing its *own* address is accepted, and its own
+  `/relay-info` makes it eligible. Baked/operator-only attesters would close it;
+  part of D0.
 
 ---
 

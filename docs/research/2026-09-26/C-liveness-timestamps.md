@@ -1,5 +1,18 @@
 # Stream C: liveness evidence (Q3) and timestamp trust (Q8)
 
+> **Status, 2026-10-17** (the report below is unchanged; check the code first).
+> Fixed since it was written: withdrawals are judged per (CID, uploader) in
+> `verifiedWithdrawals` and the relay archive (2026-09-26), and in serving —
+> `selectFileRecords` / `countLiveFiles`, so `/files` — on 2026-10-17
+> (`711112e`). The four `sweep()`s are wired (`sweepObservations`,
+> `storage-manager.ts` ~603–617). The relay has `MAX_FUTURE_SKEW_MS` (5 min)
+> on file-record admission, so presence's 60 s is no longer the only future
+> bound. Delete and replace fail closed via `provableOwnerOf`. **Correction to
+> "Two related gaps" below:** the owner's successful reads *do* feed liveness
+> (`retrieve` → `creditServingPeer` → `liveness.record`, `storage-manager.ts`
+> ~2633/~394, since 2026-09-22), so that sub-item of option A is already
+> present. Q3 itself (receipts from any key count) and Q8 (D9) remain open.
+
 The model is in `src/engine/sim/liveness-evidence.ts` and its tests are in `liveness-evidence.test.ts`. The tests show **25/25 passing**, and `npm run typecheck` is clean. Every "today" result in this report comes from running the shipping classes: `CustodyLiveness`, `CustodySignals`, `planRepair`, `ProviderLedger`, `selectDiscoveryBlocks` and `verifiedWithdrawals`. Anything marked "proposed" exists only in the sim file. I did not edit any existing file.
 
 ---
@@ -45,7 +58,7 @@ That attack can still move the score: 216 forged failures against 24 honest pass
 
 Two related gaps:
 
-- The owner's own successful reads (`retrieve`) never feed liveness, although CLAUDE.md says the lease is fed by spot checks and reads.
+- ~~The owner's own successful reads (`retrieve`) never feed liveness~~ — wrong: they do, via `creditServingPeer` (see the status note).
 - Demand (`signals.recordRead`) is own-reads-only, which is already correct.
 
 ### Hypotheses, inputs and results
@@ -104,7 +117,7 @@ Two proposed fixes change this:
 - Mechanism:
   - `liveness.record`, `signals.recordSuccess`, `failureCorrelation.record` and `confirmedProviders.add` are callable only from the owner's own probe, read or `proveCustody` success.
   - A receipt, including a provider's own "I cached it", only queues that provider for an immediate probe. The queue is bounded and entries are removed when probed.
-  - `retrieve` success also records liveness for the provider that served it.
+  - `retrieve` success also records liveness for the provider that served it. *(Already present — see the status note.)*
   - The third-party score list goes away. The score comes from own probes, and the UI shows "—" until one exists.
 - **Security:** closes laundering. The measured result is 0 lost, and a fake is uncounted within 2 checks (≤ 12 h even at 6 h cadence). It also closes score poisoning.
 - **Performance:** one extra root fetch per placement, which `proveCustody` already does at release. The cost is `O(own CIDs × holders)`.

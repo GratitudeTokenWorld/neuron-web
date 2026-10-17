@@ -21,7 +21,7 @@ bootstrap addrs, so a regenerated one makes the whole repo unable to find it.
 ```powershell
 # PowerShell is primary. `VAR=x cmd` is bash-only and silently sets NOTHING here.
 npm run dev
-$env:STORAGE_TIMING = 'fast'; npm run dev    # 2-min beat / 12-min epoch / 6-min lease
+$env:STORAGE_TIMING = 'fast'; npm run dev    # 2-min tick / 12-min epoch / 6-min lease
 ```
 
 Check before running specs — a 000 means nothing is listening:
@@ -71,8 +71,18 @@ $env:LOCAL_ONLY = '1'; $env:TEST_FACE = '1'; $env:STORAGE_TIMING = 'fast'; npm r
   `REQUIRED_ATTESTERS` to 1, so the local relay alone satisfies the quorum.
   Tests should not be spending the shared relays' Sybil quota anyway.
 - On a `LOCAL_ONLY` stack the only archive the client reaches is the local
-  relay. `RELAY_BASES` still lists the cloud boxes, and the archive assertions
-  accept ANY base holding the record, so they pass either way.
+  relay, but `RELAY_BASES` (`e2e/device.ts`) still defaults to the local relay
+  **plus the three cloud boxes**. Those are deleted, so every unreachable base
+  costs a connect timeout per poll round — enough to push the file-index specs
+  past their test timeout (2026-09-26). While the cloud relays are deleted, run
+  the specs with the archive list pointed at the local relay:
+
+  ```powershell
+  $env:E2E_RELAYS = 'http://localhost:9092'; npm run e2e
+  ```
+
+  `E2E_RELAYS` is a comma-separated list of relay HTTP bases and replaces the
+  default entirely.
 
 Two limits are **per human, and a seed is a human**: `FACE_MAX` allows 3
 accounts per face on testnet, and a username belongs to the nid that claimed it.
@@ -176,6 +186,9 @@ content and nothing would transfer.
 
 - `e2e/smoke.spec.ts` — harness self-check, no fixture needed
 - `e2e/storage-ui.spec.ts` — the display defects of 2026-08-16, as regressions
+- `e2e/provider-lifecycle.spec.ts` — TESTPLAN T8 steps 1–4 (register →
+  discovery via `GET /providers` → deregister → re-register); step 5 is
+  unit-pinned in `provider-ledger.test.ts`
 - `e2e/custody.spec.ts` — TESTPLAN T9 (handoff, repair, lease lapse)
 - `e2e/file-index.spec.ts` — TESTPLAN T10; its step 1 queries the relays from
   Node, not through the page, because reading the archive through the client
@@ -183,22 +196,25 @@ content and nothing would transfer.
 
 ## TESTPLAN rows
 
-`docs/TESTPLAN.md` T8/T9/T10 are written for two devices, and for T9 step 1
-that is **wrong**: `MIN_REPLICAS` is 2 and the uploader never counts itself, so
-`Handoff complete` needs the uploader plus TWO other live providers — three
-sessions. Steps 2–6 need two. T9 step 5 needs a >6-minute absence under `fast`
-timing (the spec skips itself on the production clock rather than asserting
-something unreachable). T1–T7 involve faces and stay manual.
+`docs/TESTPLAN.md` T8/T9/T10 map onto the specs above. T9 step 1 (and the
+repair steps 3+4) need three sessions: `MIN_REPLICAS` is 2 and the uploader
+never counts itself, so `Handoff complete` needs the uploader plus TWO other
+live providers. T9 step 5 needs a >6-minute absence under `fast` timing (the
+spec skips itself on the production clock rather than asserting something
+unreachable). T1–T7 involve faces and stay manual.
 
 **A restart needs a persistent profile.** `storageState` carries localStorage
 only, so re-opening a context gives a device with an empty IndexedDB — no
 cached CIDs, no chain. That is a wiped machine holding the same keys, not a
 restart, and a rejoin test against it discards nothing and passes vacuously.
-Pass `userDataDir` (and `fresh: true` to wipe deliberately):
+Pass `userDataDir` from `profileDir()` — never a path inside the repo (Vite
+watches the tree, a live Chrome locks its cookie file, and the EBUSY takes the
+dev server down mid-run). `newAccountDevice` wipes the profile first
+(`fresh: true` by default); the re-open must not:
 
 ```ts
-const b = await openDevice('bob', {
-  storageStatePath: 'e2e/.sessions/bob.json',
-  userDataDir: 'e2e/.profiles/bob',   // survives close(); seeded on first boot
-});
+const bobDir = profileDir(`bob-lease-${E2E_RUN}`);
+let b = await newAccountDevice('bob', { channel: 'msedge', userDataDir: bobDir });
+await b.close();
+b = await openDevice('bob', { userDataDir: bobDir, channel: 'msedge' });   // same disk = a restart
 ```

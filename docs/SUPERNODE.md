@@ -66,7 +66,7 @@ tier answer queries without becoming an authority.
 
 | Route | Answers | Verified by the client with |
 |---|---|---|
-| `GET /relay-info` | peerId, multiaddrs, `signingPub`, `operators`, `generation` | — (bootstrap/discovery; the reset epoch is cross-checked against the other relays, see *Resets*) |
+| `GET /relay-info` | `ready` (p2p layer dialable yet), peerId, multiaddrs, `wsPort`, `signingPub`, `faceVerifyUrl` (empty today — see *nginx*), `operators`, `generation` | — (bootstrap/discovery; the reset epoch is cross-checked against the other relays, see *Resets*) |
 | `GET /resolve?username=\|pub=&network=` | one account record (**G1** directory tier) | record self-signs `account:{pub}:{username}:{createdAt}:{faceMapHash}` with the account's engine key |
 | `GET /pending-sends?pub=&network=` | `{ headIndex, sends[] }` — transfers addressed to `pub`, plus the archive's head index for `pub`'s own chain | a hint only: each send is then pulled/proven; `headIndex` gates claiming (see below) |
 | `GET /head-proof?pub=&send=&network=` | counterparty proof packet (**G2**): sender's open + head + send blocks with two RFC-6962 audit paths | `verifyPacket` — verified-human genesis, signed head, send inclusion |
@@ -153,7 +153,7 @@ the node's identity and breaks the baked bootstrap address).
 | `.relay-operators.json` | the first 3 accountIds attested — the only accounts allowed to wipe this relay | anyone could re-claim an operator slot. Cleared by an operator reset (the next 3 accounts re-elect — see *Resets*) |
 | `.relay-generation.json` | the reset epoch (a bare number), served in `/relay-info` | reads as 0: this relay then follows any peer reporting higher within 60 s, but clients that already hold a higher generation will not be told to wipe by it |
 | `.relay-turn-secret` | coturn shared secret (hex), created by hand during TURN setup (CLOUD.md → TURN). `0600`, never committed | `/turn-credentials` 404s and clients fall back to STUN-only; regenerate and put the same value in `/etc/turnserver.conf` |
-| `reload.log` | dev telemetry appended by `POST /log-reload` | nothing — diagnostic only. ⚠ Unbounded and remotely appendable; rotate or delete it by hand |
+| `reload.log` | dev telemetry appended by `POST /log-reload` | nothing — diagnostic only. Remotely appendable but bounded: each line is cut to 1 KiB, and the file is rotated to `reload.log.1` once it passes 1 MiB (one old file kept), so it tops out near 2 MiB |
 
 ---
 
@@ -180,8 +180,9 @@ the node's identity and breaks the baked bootstrap address).
 | `TURN_SECRET_FILE` | `.relay-turn-secret` | absent → no TURN, `/turn-credentials` 404s |
 | `TURN_PORT` | `3478` | advertised in `/turn-credentials`; must match coturn's `listening-port` |
 | `PUBLIC_HOST` | empty (= the request's Host header) | address advertised for TURN; set it if the relay sits behind a proxy under a different name |
+| `TRUSTED_PROXIES` | empty | comma-separated IPs of reverse proxies whose `X-Forwarded-For` is honoured. Loopback is always trusted; from any other peer the header is ignored and the socket address counts (see *nginx* → per-IP limits) |
 | `FACE_MAX_TESTNET` | `3` | accounts per face on testnet (mainnet is fixed at 1); `2` makes the limit testable in 3 enrolments |
-| `RELAY_MAX_MEMORY` | `1G` | read by `relay/ecosystem.config.cjs` → pm2 `max_memory_restart` (leak backstop, not a throughput cap). `setup-relay-box.sh` starts with `1500M` on the 2 GB boxes |
+| `RELAY_MAX_MEMORY` | `1G` | read by `relay/ecosystem.config.cjs` → pm2 `max_memory_restart` (leak backstop, not a throughput cap). `setup-relay-box.sh` defaults it to `1500M` on the 2 GB boxes when `~/.relay-env` sets none |
 
 All `*_FILE` paths default to `$RELAY_DATA_DIR/<name>`; an explicit `*_FILE`
 override wins.
@@ -302,19 +303,19 @@ server {
 }
 ```
 
-**Per-IP limits need the real client address — and today they trust the
-client for it.** `getClientIp` takes the first `X-Forwarded-For` entry if
-present, else the socket address, and `isLocalIp` exempts loopback, the private
-ranges and `unknown` from the per-IP attestation cap. Two consequences, verified
-in `relay/server.ts` 2026-09-23:
+**Per-IP limits need the real client address.** `getClientIp` honours the first
+`X-Forwarded-For` entry **only** when the socket peer is loopback or listed in
+`TRUSTED_PROXIES`; from anyone else the header is ignored and the socket
+address counts. `isLocalIp` exempts loopback, the private ranges and `unknown`
+from the per-IP attestation cap. (Fixed 2026-09-23: before that the header was
+read from ANY client, so `X-Forwarded-For: 127.0.0.1` — or a fresh value per
+request — made every per-IP cap advisory.) What that leaves for an operator:
 
 - Behind nginx *without* `proxy_set_header X-Forwarded-For $remote_addr;`,
   every request arrives from `127.0.0.1` and is exempt — the proxy silently
   switches the per-IP limits off. Set that header (overwrite, don't append).
-- ⚠ **OPEN:** on the bare-IP dev boxes nothing strips the header, so any client
-  can send `X-Forwarded-For: 127.0.0.1` (exempt) or a fresh value per request
-  (a new bucket each time). The per-IP layer is therefore advisory until the
-  relay trusts `X-Forwarded-For` only from a configured proxy address.
+- A proxy on **another host** must be listed in `TRUSTED_PROXIES`, or every
+  request is keyed on the proxy's address — all clients share one bucket.
   The per-account recovery backoff is unaffected — it is keyed on the account.
 
 If the same host serves the **web app**, build it **without** `LOCAL_ONLY` so
@@ -334,8 +335,10 @@ the remove-before-production list in CLAUDE.md first.
 - `[Archive] WIPED by … → generation N` — an operator reset, or the follower
   catching up with a peer.
 
-The per-block / per-request `[Archive]` and `[Backfill]` lines are gated behind
-`DEBUG_ARCHIVE=1`; startup, reset and healed lines stay unconditional.
+The per-block `[Archive] Stored …` lines, empty `Delta req … served 0/…` lines
+and the `[Backfill] not asking …` decisions are gated behind `DEBUG_ARCHIVE=1`.
+Startup, reset, `healed`, `[Backfill] asked peers …` and any `Delta req` that
+served at least one block always print.
 
 ---
 
@@ -423,7 +426,8 @@ pm2 set pm2-logrotate:compress true
 **2. Memory backstop via the ecosystem file** (`relay/ecosystem.config.cjs`, committed).
 `max_memory_restart` is a runaway/leak backstop, **not** a throughput cap — it
 never throttles requests/connections. `setup-relay-box.sh` already starts the
-relay through it with `RELAY_MAX_MEMORY=1500M` (2 GB boxes). To change the
+relay through it with `RELAY_MAX_MEMORY=1500M` (2 GB boxes) unless
+`~/.relay-env` sets a value, which wins — re-running the script keeps it. To change the
 value, put it in `~/.relay-env` next to `PEER_RELAYS` and restart with the file
 sourced — never `pm2 delete` + `pm2 start` from a shell that lacks it (the ⚠
 under *Environment variables*):
@@ -612,13 +616,12 @@ holders** — they are deferred to the Bucket B networking refactor:
 ## Running several super-nodes: federation, backfill, validation
 
 The dev network ran **three** relays (`neuron-relay-1..3`, CLOUD.md), each an
-archive super-node + attester. ⚠ Only **relay-1 and relay-2** are baked into
-the client (`vite.config.ts` `__BOOTSTRAP_ADDRS__`) and into the local dev
-relay's federation default (`relay/vite-plugin.ts`); relay-3 (added
-2026-09-21) is federated through the boxes' own `PEER_RELAYS` and the smoke
-probe, and a browser reaches it only if runtime relay discovery
-(`getKnownRelays`) surfaces it. Bake it before relying on it as a third
-attester or archive from the client side. Several relays give **redundant
+archive super-node + attester. All three are baked into the client
+(`vite.config.ts` `__BOOTSTRAP_ADDRS__`; relay-3 since 2026-09-26) and into the
+local dev relay's federation default (`relay/vite-plugin.ts` `PEER_RELAYS`), so
+a browser dials and asks all three to attest. The boxes are deleted, and a
+rebuild gets new IPs — CLOUD.md → *Building or rebuilding a relay* lists every
+file that bakes them. Several relays give **redundant
 reachability** and **redundant durability**; to make them a true federation:
 
 **1. Reciprocal `PEER_RELAYS`.** Each relay lists **every other** relay, so

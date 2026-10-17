@@ -27,7 +27,7 @@ refused anything was the floor (2 keys → "only 2 distinct reader(s)").
 **Adjacent, outside my stream but it blocks every "count humans" defence** (for the
 identity owner):
 - `EngineLedger.addBlock` does **not** re-check the open block's attestation quorum
-  (engine-ledger.ts:~101, index-0 branch checks only `balance === MINT`). So a
+  (engine-ledger.ts `addBlock` ~786; its index-0 branch, ~793–797, checks only `balance === MINT`). So a
   self-made open block with no attestations is accepted, and it carries the
   **1,000,000 UNIT signup grant**. That is a larger mint hole than wash-reading.
 - `identityPolicy` has **no `trustedAttesters`**, so any key can act as a

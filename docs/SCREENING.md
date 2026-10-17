@@ -235,10 +235,13 @@ remnants 2026-09-23).
 **What replaced it, as shipped.** Service is metered on reader-signed
 cumulative receipts (`engine/content/read-receipts.ts`), so the payee never
 reports its own served volume: self-attestation is refused and
-`MIN_DISTINCT_READERS` (3) rejects a provider vouched for by one friend.
+`MIN_DISTINCT_READERS` (3) asks for three reader keys — **not** a security
+bound, since readers need not be accounts and three fresh keys pass.
 Settlement is wired end to end — `storage-manager` decides when a period is due
 (`settlementDue`) and `EngineLedger.createStorageSettle` writes a
-`storage-settle` block that `ProviderLedger.validate` re-derives. The lease is
+`storage-settle` block whose amount `ProviderLedger.validate` re-derives from
+the receipts it carries — which bounds the payee's arithmetic, not the receipts
+(S9 below). The lease is
 no longer a payment input at all: it is observed service
 (`custody-sampling.ts` → `CustodyLiveness`). The flat per-pair cap (8 GB, then
 128 MB, then 1 GB) is gone — `NO_FLAT_PER_PAIR_CAP` — and what bounds credit is
@@ -255,17 +258,23 @@ path** — `SubAccountRegistry.distinctHumans` (`engine/core/sub-accounts.ts`)
 has no production caller, and `rootOf` in `storage-settlement.ts` defaults to
 the identity, so the floor counts keys.
 
-**Open (2026-09-23), each a self-report or a one-sided check:**
+**Open (2026-09-23, S9 added 2026-09-26), each a self-report or a one-sided check:**
 
 - **S2 — the burn is taken as given.** A settle block's `storedBytes` is what
   the provider says it stores; `validate` cannot obtain the off-chain publish
   record that `validateSettlement` would check it against. Under-report and
-  the burn shrinks. Marked ⚠ OPEN in `core/block.ts` and `provider-ledger.ts`.
+  the burn shrinks. Marked ⚠ OPEN in `core/block.ts`; `provider-ledger.ts`
+  says "⚠ Taken as given".
 - **S4 — the credit window is applied reader-side only**, when the reader signs
   a receipt; validation does not re-apply it. `selectChallenges` is unwired, and
   so is `distinctHumans` (above).
 - **S5 — presence beacons ride the global storage/receipts topic**, which is an
   `O(N)` shape for a message every provider sends.
+- **S9 — the settle validator bounds nothing** (2026-09-26, measured in
+  `sim/mint-integrity.ts`). Readers need not be accounts, receipt counters are
+  unbounded, `periodIndex` is not tied to time and registration is not
+  required: 20 forged settles at one timestamp minted 12.6M UNIT with no byte
+  moved. R0 fixes proposed — PROPOSALS.md Part 1, D1.
 
 These are design decisions, not bugs to fix quietly — HANDOFF.md → *awaiting
 Lucian's decision*.
@@ -345,6 +354,48 @@ a claim. When you delete a field, `git grep` its readers, not only its writers.
 Every "structurally prevented" sentence in a doc needs the command that proves
 it written next to it. And any table built in two places (header, row) is two
 definitions of one shape — count them.
+
+### 15. Authority taken from whoever spoke (2026-09-26 / 2026-10-17)
+
+Found by the Q1–Q8 research and by auditing the docs against the code
+(PROPOSALS.md → Part 1; ARCHITECTURE.md §13 S12–S14, S16).
+
+- **A valid signature taken as authority.** Replace and delete requests checked
+  that `ownerPub` signed them — and `ownerPub` was self-asserted, so any keypair
+  could erase any file network-wide. Fixed 2026-09-26 (`provableOwnerOf`, fail
+  closed); delete's *bookkeeping* (stop tracking, forget signals, re-broadcast
+  the beacon) still ran on a stranger's request until 2026-10-17. A signature
+  says who spoke, not that they may.
+- **Security configuration from unsigned gossip.** A `relays` announcement
+  could overwrite a real relay's `signingPub` and `faceVerifyUrl`, sending the
+  raw face descriptor to the announcer. Fixed: keys and URLs only from the
+  relay's own `/relay-info`. Residual: a relay announcing its *own* address is
+  still an attester candidate (D0).
+- **Timestamps ordering records across signers.** File withdrawals were folded
+  newest-wins per CID, so anyone's future-dated tombstone deleted another
+  person's file on every holder. Fixed in the fold, holder sweep and relay
+  archive on 2026-09-26 — while `selectFileRecords` / `countLiveFiles`, which
+  serve `/files`, still folded per CID until 2026-10-17. **A partial fix was
+  described as complete.** Order only one signer's records by that signer's
+  clock.
+- **Tested `sweep()`s with no production caller.** Four stores had a remover
+  that passed its tests and was never called, so they grew for as long as a tab
+  stayed open. Wired 2026-09-26. A remover counts only if something calls it.
+- **An env var honoured in a build — again.** `REQUIRED_ATTESTERS` and
+  `LOCAL_ONLY` lowered a built bundle's attester quorum to 1: the
+  `STORAGE_TIMING` shape (§14) in a sibling the fix did not sweep. Fixed
+  2026-10-17 (`requiredAttesters()`, floor 2 outside `serve`).
+- **A grep-for-absence that cannot fail.** CLAUDE.md said to verify the dev
+  relay proxy by grepping `dist/` for `dev-attester`; the define is
+  `__DEV_RELAY_BASES__` and that string occurs nowhere in the tree, so the
+  check passed whatever the build contained (§4).
+
+**Screen for:** every handler that acts on a signed message — what proves the
+signer may ask *this*? Every field learned from gossip — would you accept it
+from an attacker? Every comparison of timestamps — are both from one signer?
+Every `sweep()` — `git grep` its caller. When fixing one env var, fix its
+siblings. And every grep-for-absence: first show it finds the string when the
+thing is present.
 
 ---
 

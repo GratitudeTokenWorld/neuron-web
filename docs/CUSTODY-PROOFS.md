@@ -9,22 +9,23 @@
 > decision overtook carry a dated *Superseded* note rather than being
 > rewritten, so the argument stays readable. **Where this file and DECISIONS.md
 > disagree, DECISIONS.md wins; where DECISIONS.md and the code disagree, check
-> the code.** Table below audited against both on 2026-09-23.
+> the code.** Table below audited against both on 2026-09-23, Open rows and sims
+> re-checked 2026-10-17.
 
 ## Where it landed (2026-09-23)
 
 | | What | Where / why |
 |---|---|---|
 | **Built** | reader-signed receipts, one monotone counter per (reader, provider) pair | `content/read-receipts.ts` — wired; gossip receipts are signature-verified before use since 2026-09-23 (`verifyReceipt`, `network/storage-signing.ts`) |
-| | automatic settlement: minted credit − storage burn, spread by `settlementSlot`, no manual claim (#31/#32) | `content/storage-settlement.ts` → `settlementOutcome`, wired into block creation and `ProviderLedger.validate` (D7 fix) |
+| | automatic settlement: minted credit − storage burn, spread by `settlementSlot`, no manual claim (#31/#32) | `content/storage-settlement.ts` → `settlementOutcome`, wired into block creation and `ProviderLedger.validate` (D7 fix) — which re-derives the amount from the carried receipts but does not bound the receipts themselves (S9, Open below) |
 | | custody from observed service — spot checks and reads feed the lease | `content/custody-sampling.ts` → `CustodyLiveness` (wired). `selectChallenges` (the VRF-seeded sampling of B2) is **built, tested, unwired** |
 | | the heartbeat's routing job, off-chain | `content/presence.ts` — signed presence beacon (#29/#40) |
 | | per-file diminishing returns, reader-side, one paid read per file per cache window (#38/#69) | `content/read-credit.ts` + mesh-first `retrieve` |
 | | measured capacity, mandatory at selection (#24) | `content/calibration.ts` |
 | | device class → concurrency → saturation replication (#23) | `content/device-capacity.ts` |
 | | failure domains from observed co-failure (#22) | `content/failure-domain.ts` |
-| | sub-accounts, `lucian.subaccount1`, weight 0 (#31/#32) | `engine/core/sub-accounts.ts` — **built, unwired** (zero callers; DECISIONS.md → *Implemented but NOT wired*) |
-| | sims | `sim/storage-accounting.ts`, `repair.ts`, `reciprocity.ts`, `reward-formula.ts`, `token-economy.ts`, `cache-gated-credit.ts`, `reader-concentration.ts` |
+| | sub-accounts, `lucian.subaccount1`, weight 0 (#31/#32) | `engine/core/sub-accounts.ts` — **built, unwired** (zero production callers — `sim/sustained-load.test.ts` imports it; DECISIONS.md → *Implemented but NOT wired*) |
+| | sims | `sim/storage-accounting.ts`, `repair.ts`, `reciprocity.ts`, `reward-formula.ts`, `token-economy.ts`, `cache-gated-credit.ts`, `reader-concentration.ts`; 2026-09-26 research: `storage-burn.ts`, `mint-integrity.ts`, `liveness-evidence.ts`, `presence-scope.ts` (PROPOSALS.md) |
 | **Rejected** | A1 uploader receipts as the meter | self-reporting with two signatures (screen below) |
 | | A5 sealing / PoRep | excludes phones, browsers, SBCs — Principle 1 |
 | | B2 bonded capacity | a wealth gate on participation |
@@ -34,13 +35,15 @@
 | | the pattern classifier | D5: `content/read-patterns.ts` built and measured, H-R1 falsified three ways, not wired into credit |
 | **Open** | H1 and H3 (read-frequency distribution; hot/cold proof cost) | unrun — no sim models them |
 | | H-P3 (reciprocity under one-sided demand) | unrun — moot while payment stands, but the finding is not made |
-| | `MIN_DISTINCT_READERS = 3` | D4: mine, never decided; a barrier to a new provider earning anything |
-| | settlement burn floored at zero | D7: a period whose burn exceeds its mint settles at 0 — no debt primitive |
-| | `storedBytes` (the burn) unchecked at consensus | taken as given by `ProviderLedger.validate`; `validateSettlement` exists but validation cannot obtain the off-chain publish record (⚠ OPEN comments in `core/block.ts`, `provider-ledger.ts`) |
+| | `MIN_DISTINCT_READERS = 3` | D4: mine, never decided; a barrier to a new provider earning anything — and **not a security bound**: readers need not be accounts, so three fresh keys pass |
+| | settlement burn when it exceeds the mint | D7: no block is written (`createStorageSettle` errors; `amount ≤ 0` is rejected), so that period's burn is never charged and its credit carries forward; non-providers never burn — no debt primitive |
+| | `storedBytes` (the burn) unchecked at consensus | taken as given by `ProviderLedger.validate`; `validateSettlement` exists but validation cannot obtain the off-chain publish record (⚠ OPEN in `core/block.ts`; "⚠ Taken as given" in `provider-ledger.ts`) |
 | | derived per-pair ceiling (from distinct files held, catalogue size committed in the service record) | designed in D1, not built; D6 removed the flat cap without it |
 | | whose testimony counts toward liveness | any validly-signed third-party receipt still marks a provider live — a fresh key suffices |
 | | `distinctHumans` unwired | the distinct-reader floor counts keys, not humans (matters once sub-accounts are wired) |
 | | presence beacons ride the global storage/receipts topic | an `O(N)` shape to revisit |
+| | the settle validator bounds nothing (S9) | readers need not be accounts, counters are unbounded, `periodIndex` is not tied to time, registration not required: 20 forged settles minted 12.6M UNIT (`sim/mint-integrity.ts`). R0 fixes proposed — PROPOSALS.md D1 |
+| | identity quorum not checked at consensus (S8) | `EngineLedger.addBlock`'s index-0 branch checks only `balance === MINT` (`engine-ledger.ts` ~793–797), not the open block's attestation quorum, so anyone can self-open and take the grant — PROPOSALS.md D0 |
 
 ## Reframe (Lucian, 2026-09-21) — read this before the option table
 

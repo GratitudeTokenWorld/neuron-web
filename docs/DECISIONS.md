@@ -1,4 +1,4 @@
-# Decision log — session of 2026-09-21/22
+# Decision log — session of 2026-09-21 to 2026-09-23
 
 Written because I got one wrong. Lucian asked (msg 67) for the corrections and
 decisions of this session in order, and then read backwards to find what drifted
@@ -53,7 +53,9 @@ evidence, and it was wrong about a decision Lucian had explicitly reversed.**
 | 38 | **The reading cap gets diminishing returns AND IS EXPANDED AT THE SAME TIME.** At least one paid read of *every* file a provider holds, per reader, per cache-expiry window, so people can read everything and cache it; beyond that, stop counting or taper, from the same reader, per file. Also: **reporting happens on the reader's machine and updates a chain object the provider can never alter**, even though it mints for him. |
 | 39 | Fix the self-reported bytes. Clean up the old code. |
 | 40 | Delete the obsolete machinery now — development, things can come back if needed. |
-| 48+ | **Free tier = 1 GB for now.** Denomination was already decided long ago (`UNIT_DECIMALS = 3`) — the open question was precision, and it was not open. |
+| 48+, 68 | **Free tier = 1 GB for now** (settled at 68 by the fleet-footprint measurement; 68 also raised the per-pair ceiling to 1 GB and proposed a pattern measure — D1, D5). Denomination was already decided long ago (`UNIT_DECIMALS = 3`) — the open question was precision, and it was not open. |
+| 69 | **One paid read per file per cache window, network-wide** (D6). |
+| 70 | **No flat per-pair cap** (D6). |
 
 ---
 
@@ -99,8 +101,10 @@ them. Every row was checked in the code, not recalled.
 
 | decision | state |
 |---|---|
-| 31, 32: sub-accounts, `lucian.subaccount1` | `sub-accounts.ts` is complete and tested with **zero callers** — no ledger or network integration |
+| 31, 32: sub-accounts, `lucian.subaccount1` | `sub-accounts.ts` is complete and tested with **zero production callers** (sims import it) — no ledger or network integration |
 | 25: compress manifests | `encodeManifest`/`decodeManifest` exist in `chunking.ts` and **nothing in `src/network` uses them** |
+| sampled custody (D6's second bound) | `selectChallenges` (`custody-sampling.ts`) has **no production caller**; settlement never consults custody |
+| distinct-reader floor counts humans | `distinctHumans` (`sub-accounts.ts`) has **no production caller**, and the `rootOf` hooks in `read-receipts.ts` (~423) and `storage-settlement.ts` (~105) are never passed, so they default to identity — the floor counts keys |
 
 ---
 
@@ -131,8 +135,12 @@ block creation and validation, and the tests re-expressed through an explicit
 `milli(bytes)` helper so the conversion is stated rather than assumed.
 
 **Known limitation, documented not hidden:** a period whose burn exceeds its
-mint settles at **zero** rather than going negative. The ledger has no debt
-primitive, and inventing one silently would be worse than a stated floor.
+mint writes **no block** — `createStorageSettle` returns an error and the
+validator rejects `amount ≤ 0`. The burn is charged per settle block, not per
+elapsed period, so the refused period's burn is never charged and its receipt
+credit carries forward; non-providers never settle and so never burn. The
+ledger has no debt primitive, and inventing one silently would be worse than a
+stated limitation.
 
 ---
 
@@ -155,7 +163,8 @@ merely retained, it was promoted to the rationale for a constant.
 
 **Measured** (`sim/cap-vs-breadth.test.ts` — deleted in `a4d87fb` with the cap
 it measured; its surviving findings live in `sim/reader-concentration.test.ts`,
-which pins the old cap as a literal): one reader making a single pass over
+which pins the later 1 GB cap as a literal, `FORMER_FLAT_CAP` — the 1.3% below
+was measured against the 128 MB cap): one reader making a single pass over
 a provider's 10,000-file catalogue — the exact behaviour 38 calls legitimate —
 is credited **1.3%** of what it read. Meanwhile the taper alone already reduces
 10,000 re-reads of one file to **2.0** credits. The flat cap is not doing the

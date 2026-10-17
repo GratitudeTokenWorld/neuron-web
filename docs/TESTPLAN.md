@@ -23,28 +23,31 @@ your local dev relay + 2–3 browser profiles.
 > run against the local dev relay alone with `LOCAL_ONLY=1` (which drops
 > `REQUIRED_ATTESTERS` to 1 and stops the client dialling the cloud boxes);
 > T8–T10 are specified that way already. Cross-relay rows (T2 step 4, T5's
-> one-relay-down checks, T7 propagation, T10 "on both relays") need the restore.
+> one-relay-down checks, T7 propagation, T10 "on every relay") need the restore.
 
 | Relay | Last IP | peerId | Baked into the client? |
 |---|---|---|---|
 | relay-1 | `80.97.27.224` | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` | yes |
 | relay-2 | `80.97.27.112` | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` | yes |
-| relay-3 | `81.181.166.215` | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` | **no** — federated box-side and probed by `g1-resolve-smoke.mts`, but not in `vite.config.ts` / `relay/vite-plugin.ts` |
+| relay-3 | `81.181.166.215` | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` | yes (since 2026-09-26) |
 
 ## Before you start
 
-relay-1 and relay-2 are the **baked defaults** (bootstrap list in `vite.config.ts`,
+All three relays are the **baked defaults** (bootstrap list in `vite.config.ts`,
 dev-relay federation in `relay/vite-plugin.ts`), so once they are restored plain
-`npm run dev` is enough. The env vars below exist to *override* the targets (e.g.
-adding relay-3, or pointing at replacement boxes — get peerIds from
-`curl http://<IP>:9092/relay-info`):
+`npm run dev` is enough. A rebuild gets new IPs, so the baked values must be
+updated then (CLOUD.md → *Baked addresses*). The env vars below exist to
+*override* the targets (e.g. pointing at replacement boxes before the baked
+addresses are edited — get peerIds from `curl http://<IP>:9092/relay-info`).
+`PEER_RELAYS` *replaces* the dev relay's default list; `BOOTSTRAP_ADDRS` is
+*appended* to the baked bootstrap list:
 
 ```powershell
-npm run dev    # defaults point at relay-1 and relay-2
+npm run dev    # defaults point at relay-1, relay-2 and relay-3
 
 # only to override:
-$env:PEER_RELAYS = '/ip4/<IP1>/tcp/9091/p2p/<PEERID1>,/ip4/<IP2>/tcp/9091/p2p/<PEERID2>'
-$env:BOOTSTRAP_ADDRS = '/ip4/<IP1>/tcp/9090/ws/p2p/<PEERID1>,/ip4/<IP2>/tcp/9090/ws/p2p/<PEERID2>'
+$env:PEER_RELAYS = '/ip4/<IP1>/tcp/9091/p2p/<PEERID1>,/ip4/<IP2>/tcp/9091/p2p/<PEERID2>,/ip4/<IP3>/tcp/9091/p2p/<PEERID3>'
+$env:BOOTSTRAP_ADDRS = '/ip4/<IP1>/tcp/9090/ws/p2p/<PEERID1>,/ip4/<IP2>/tcp/9090/ws/p2p/<PEERID2>,/ip4/<IP3>/tcp/9090/ws/p2p/<PEERID3>'
 ```
 
 Rules that will save you a debugging session:
@@ -78,17 +81,18 @@ Rules that will save you a debugging session:
 The build defaults to `REQUIRED_ATTESTERS=2` (non-LOCAL_ONLY), so account creation
 *must* reach two distinct attesters or fail with "Need 2 independent attesters".
 
-> **Expect `3 attestation(s) collected`, not 2** — that is correct, and it
+> **Expect `4 attestation(s) collected`, not 2** — that is correct, and it
 > confuses everyone once. The client attests against the relays it knows —
-> the two **baked** cloud relays *plus your auto-spawned local dev relay*,
-> which is a full attester with its own key and `signingPub` (relay-3 only if
-> runtime discovery surfaced it). `REQUIRED_ATTESTERS` is the
+> the three **baked** cloud relays *plus your auto-spawned local dev relay*,
+> which is a full attester with its own key and `signingPub`. `REQUIRED_ATTESTERS` is the
 > quorum *minimum*; the client collects from every attester it can reach.
 > Browsers never attest — a browser node has no signing key and no
 > `/face-verify` endpoint, so a second browser profile adds nothing here.
-> Production builds bake only the two cloud relays.
+> Production builds bake only the three cloud relays (no local dev relay), so
+> they collect 3, and a build never requires fewer than 2 (`vite.config.ts`
+> `requiredAttesters` floors it, whatever `REQUIRED_ATTESTERS` says).
 >
-> Since v3 the same three relays also each receive a **Shamir share** of the
+> Since v3 the same four relays also each receive a **Shamir share** of the
 > account's recovery secret (`[Recovery] share stored … nid=…` in each log).
 > Creation **aborts** if fewer than `REQUIRED_ATTESTERS` accept a share — an
 > account whose share can never be reconstructed is unrecoverable by
@@ -128,7 +132,7 @@ The build defaults to `REQUIRED_ATTESTERS=2` (non-LOCAL_ONLY), so account creati
    (Same message covers a dark room — the detector cannot tell the two apart,
    and a covered lens must stay a failure, so they share one wording.)
    **Anti-spoof checks worth trying:** sliding your body sideways must NOT satisfy
-   the head turn (expect "turn, not slide"); holding a photo up must fail every
+   the head turn (expect "Keep your head in place — turn, don't move"); holding a photo up must fail every
    action. The **setup depth sweep** is the strongest of them — a real head changes
    *shape* as it approaches (the eyes are nearer the lens than the jaw, so they
    magnify faster), while a phone, tablet or print is flat and merely scales.
@@ -151,9 +155,11 @@ The build defaults to `REQUIRED_ATTESTERS=2` (non-LOCAL_ONLY), so account creati
    > angled photo can still fall under that bar. The depth sweep, not this gate,
    > is what catches a screen presented *as* the face.
 2. During "Contacting relay nodes": expect challenges from ≥2 relays. The status
-   panel then shows `2/2` (or `3/3`) independent attestations.
+   log then reads `FaceID: 4 attestation(s) collected` (three cloud relays + the
+   local dev relay; fewer means a relay was unreachable — the count, not the
+   quorum, is what tells you).
 3. **Pass:** account opens; balance = 1,000,000 UNIT.
-4. **Cross-relay dedup:** watch both relays' logs — each should log the attestation.
+4. **Cross-relay dedup:** watch every relay's log — each should log the attestation.
    The nullifier from attester #1 is what the open block commits.
 5. **Fail signatures to watch for** (the old bugs):
    - `1/2 attestations` → the client couldn't reach attester #2. Check
@@ -182,7 +188,8 @@ The build defaults to `REQUIRED_ATTESTERS=2` (non-LOCAL_ONLY), so account creati
    from a relay archive, not from B).
 3. Reload Browser A (F5). **Pass:** alice persists, balance intact, no re-enrollment.
 4. `curl http://80.97.27.224:9092/relay-info` and RELAY2: same `generation`, and both
-   relays' logs show bob's open block archived (`[Archive] Stored open …`).
+   relays' logs show bob's open block archived (`[Archive] Stored open …` —
+   printed only when the relay runs with `DEBUG_ARCHIVE=1`).
 
 ## T3 — Transfer (the "transfers did not work" bug)
 
@@ -245,7 +252,7 @@ history here is `6ca3d64`, `97e1c9d`, `e99abc4` (claim ordering/replay).
 > sequence than enrollment** (setup + 3 actions per relay + 3 capture samples),
 > with the drawn sequences written to the app log. The old keyblobs gossip is
 > gone: the blob arrives via `GET /keyblob`. Watch the relay logs — expect
-> `[Recovery] share released acct=… x=N` on both, and
+> `[Recovery] share released acct=… x=N` on at least two relays, and
 > `[Recovery] release DENIED … (trajectory rejected: …)` on a refused attempt.
 
 1. Browser B: note bob's balance. Wipe site data completely (DevTools → Application
@@ -255,9 +262,9 @@ history here is `6ca3d64`, `97e1c9d`, `e99abc4` (claim ordering/replay).
    face match, chain from the delta archive. Do this once with relay #1 stopped
    (`pm2 stop neuron-relay`) to prove recovery survives losing a custodian;
    restart afterwards. Each relay holds a **Shamir fragment**, not the share
-   (`src/core/shamir.ts`, 2-of-n), so "relay #2 alone" is not enough — with #1
-   down, the two releases come from relay #2 and the local dev relay (or any
-   other surviving attester). A single reachable relay recovers only accounts
+   (`src/core/shamir.ts`, 2-of-n — 2-of-4 on the full dev stack), so "relay #2
+   alone" is not enough — with #1 down, the two releases come from any two of
+   relay #2, relay #3 and the local dev relay. A single reachable relay recovers only accounts
    whose split fell back to the legacy full-secret record.
    **New negative checks, run deliberately:**
    - Wrong-face release: have a second person attempt bob's recovery with the
@@ -270,9 +277,11 @@ history here is `6ca3d64`, `97e1c9d`, `e99abc4` (claim ordering/replay).
      fail at the capture stage (the depth sweep or an expression it cannot
      perform); if a photo ever gets past the client, the relay must still refuse
      with `trajectory rejected: …`. **Pass:** no share released, either way.
-   - **One relay down still recovers** (Shamir any-2-of-3): stop one cloud relay,
-     recover — the local dev relay + the remaining cloud relay supply the two
-     shares. **Pass:** recovery completes.
+   - **One relay down still recovers** (Shamir any-2-of-4: three cloud relays +
+     the local dev relay): stop one cloud relay, recover — any two of the three
+     survivors supply the shares. For a stricter check stop two cloud relays, so
+     the last cloud relay + the local dev relay must both release.
+     **Pass:** recovery completes.
    - PIN-only offline attack is dead by construction (pinned by the v2-control
      test in `src/core/face-match.test.ts`) — nothing to test manually.
 3. **PIN change / face change on a fresh device** (v3): both require the cached
@@ -393,7 +402,7 @@ no archive ever received the block. Returning to the foreground now re-publishes
 `fast` timing a 6-minute lease also lapses while you are away, so the tab being
 visible is part of the test setup, not a nicety.
 
-## T8 — Storage provider lifecycle (REWRITTEN 2026-09-23 — NOT YET RUN)
+## T8 — Storage provider lifecycle (REWRITTEN 2026-09-23 — automated steps passed 2026-09-26, local-only)
 
 > **Rewritten for the post-heartbeat code.** The old T8 tested a heartbeat
 > interval, `RATE/DAY` / `UPTIME` columns and a per-epoch reward — all deleted
@@ -404,13 +413,16 @@ visible is part of the test setup, not a nicety.
 > ride a signed off-chain **presence beacon**, and payment is reader-signed
 > receipts settled automatically (not covered here — see the gap at the end).
 >
-> ⚠ `e2e/provider-lifecycle.spec.ts` still asserts the deleted flow (an early
-> heartbeat refused, `Reward issued`) and **cannot pass** until it is rewritten
-> to the steps below.
+> **Automated:** `e2e/provider-lifecycle.spec.ts` (rewritten 2026-09-23 —
+> register → discovery → deregister → re-register) covers steps 1–4. Its step 4
+> checks only that the provider reappears in its **own** table, not on the
+> other device. Step 5 (the joining grace is not reset by a re-register) is not
+> in the spec — waiting out a lease there is too slow — and is pinned by
+> `src/engine/content/provider-ledger.test.ts` instead.
 
 Two devices, each with an account. Run under `STORAGE_TIMING=fast` so step 5
-fits in a sitting (`LOCAL_ONLY=1` + `TEST_FACE=1` if the cloud relays are not
-restored — T9 has the stack line).
+fits in a sitting (`LOCAL_ONLY=1` + `TEST_FACE=1` + `E2E_RELAYS` if the cloud
+relays are not restored — T9 has the stack line).
 
 1. **Register.** Storage tab → pick an account, capacity, Serve.
    **Pass:** toast `Registered as storage provider: N GB`, the status line
@@ -464,7 +476,7 @@ reader receipts → minted credit − storage burn, spread by `settlementSlot`,
 floored at zero). No manual claim path exists to press, and no TESTPLAN row or
 E2E spec exercises settlement end-to-end yet.
 
-## T9 — Publish handoff and repair (last run 2026-09-21, before the heartbeat deletion)
+## T9 — Publish handoff and repair (passed 2026-09-26, local-only — see the result log)
 
 Lease + repair and the publish handoff landed 2026-08-15. Everything below is
 observable in the console; the policy itself is unit-tested
@@ -477,7 +489,15 @@ accounts** — no face capture, no fixture — using the dev-only synthetic face
 
 ```powershell
 $env:LOCAL_ONLY = '1'; $env:TEST_FACE = '1'; $env:STORAGE_TIMING = 'fast'; npm run dev
+# second window, for the specs (T8–T10):
+$env:E2E_RELAYS = 'http://localhost:9092'; npm run e2e
 ```
+
+`E2E_RELAYS` is the list of archive bases the specs query (`e2e/device.ts`
+`RELAY_BASES`); its default still names the three deleted cloud boxes, and each
+unreachable base costs a connect timeout per poll round — enough to push the
+file-index specs past their test timeout. Set it to the local relay while the
+cloud relays are deleted.
 
 `LOCAL_ONLY` is not optional for repeated runs: the cloud relays cap attestation
 at 24 per IP per 24 h, and once that is spent every creation fails with
@@ -487,11 +507,12 @@ and test traffic stops spending the shared relays' Sybil quota. The spec skips
 itself on the production clock rather than asserting something unreachable.
 
 Devices: A (uploader) and B (registered storage provider, serving) — **plus C
-for step 1 only**. `MIN_REPLICAS` is 2 and the uploader is never one of them
+for steps 1 and 3** (step 3 needs a completed handoff before A releases its
+copy). `MIN_REPLICAS` is 2 and the uploader is never one of them
 (authorship is not custody), so on a two-account network `Handoff complete` can
 never be logged: the handoff needs the uploader plus TWO other live providers.
-That is the rule working, not a bug, but it makes step 1 unreachable with two
-devices — this header said two because it predates the decision.
+That is the rule working, not a bug, but it makes those steps unreachable with
+two devices — this header said two because it predates the decision.
 
 1. **Handoff completes.** On A, upload a small file to the Storage tab.
    **Pass:** `[StorageManager] Cache request published…`, then B logs
@@ -503,16 +524,24 @@ devices — this header said two because it predates the decision.
    **page reload** — the record is persisted, not in memory. Start B: the retry
    loop hands it over and the handoff-complete line appears without a re-upload.
    (Before this, closing the tab right after an upload destroyed the content.)
-3. **Repair on read failure.** With the file replicated, stop B, then open the
-   file on A. **Pass:** the read fails once and A logs
+3. **Repair on read failure.** With the file replicated (A + two providers, B
+   and C, as in step 1), wait for A to release its own copy — A logs
+   `Released own copy of <cid>… — N live holder(s) have custody (authorship is not custody)`
+   (N ≥ 1; a release against 0 live holders is a failure). Then stop **both** B
+   and C and open the file on A by CID. **Pass:** the read fails and A logs
    `Read failed for <cid>… — repairing now (N live holder(s))` and immediately
    re-replicates rather than waiting for a timer. Nothing should be polling B in
    the meantime — repair is triggered by USE, not by watching.
 4. **One flaky fetch is not data loss.** Watch a spot-check round while B is
    briefly unreachable (e.g. its relay reconnects). **Pass:** no eviction on the
    first failure; only a second consecutive failure logs
-   `Evicting <pub>… after 2 consecutive failures`. A single failure followed by a
-   success must leave the holder set unchanged.
+   `Evicting <pub>… from <cid>… after 2 consecutive failures`. A single failure
+   followed by a success must leave the holder set unchanged.
+   ⚠ **Not really tested yet.** The spec's only check for this step is
+   `none(/Evicting .* after 1 consecutive failure/)`, which can never fail:
+   eviction fires only at a streak of ≥ 2 (`FAILURES_BEFORE_EVICTION`), and the
+   line always says "failures". Run this step by hand until the spec drives a
+   real flaky-then-recovered holder.
 5. **Rejoin past the lease KEEPS (reversed 2026-09-21).** It used to discard;
    it now retains the bytes as uncounted spare redundancy and says so
    (`keeping N CID(s) as uncounted spare redundancy`). The lapse still stops
@@ -533,12 +562,15 @@ devices — this header said two because it predates the decision.
    and likewise deletes nothing. The lease is now measured from B's last
    **observed service** (or its registration if never read), not from a
    heartbeat — `ProviderLedger.leaseClock`.
-6. **Lapsed holders stop counting.** While B's lease is lapsed, watch A's
-   re-replication line. **Pass:** it reads `at 0/10 live (1 confirmed ever)` —
-   the count that drives repair is live leases, and a holder that once confirmed
-   is explicitly not one.
+6. **Lapsed holders stop counting.** While B's lease is lapsed (and before B
+   returns), open A's Storage tab and find the file's row in the content
+   library by **filename** (the CID cell is elided). **Pass:** the holders cell
+   reads `0 live (N ever)` — the count that drives repair is live leases, and a
+   holder that once confirmed is explicitly not one. (Do not wait for the
+   `Re-replication: … at 0/10 live` log line: the loop returns early when no
+   provider is live, so in this state it never prints.)
 
-## T10 — File index is no longer global (last run 2026-09-21)
+## T10 — File index is no longer global (passed 2026-09-26, local-only — cross-relay steps unrun)
 
 The last `O(N)` in storage closed 2026-08-15: clients used to ingest and persist
 a record for every file on the network. `GET /files` was deployed to the cloud
@@ -551,12 +583,15 @@ minutes**. A freshly uploaded file can therefore take a full interval to reach
 an archive — allow for it rather than treating the gap as a delivery bug.
 
 1. **Archives answer.** `curl "http://80.97.27.224:9092/files?network=testnet"`
-   **Pass:** `{"records":[…],"total":N}` on both relays; `total` is that
+   **Pass:** `{"records":[…],"total":N}` on every relay; `total` is that
    archive's own count, not a network figure. ☑ **Verified 2026-09-20** on both
    cloud boxes.
-2. **A client holds only its own.** On device B (which owns no files), open the
-   Storage tab and check `node.storage.getFileIndex().size` in the console.
-   **Pass:** 0, while device A's upload is visible in `/files` on the relays.
+2. **A client holds only its own.** On device B (which owns no files), note the
+   Storage tab's content library, have A upload a file with a distinctive
+   filename, wait ~20 s, and look again (`node` is not exposed on `window`, so
+   there is no console check). **Pass:** B's library gains no row and does not
+   contain A's filename, while A's library does and the upload is visible in
+   `/files` on the relays.
    Before this change B would have held A's record.
 3. **The migration runs once.** On a device that ran an older build, watch the
    startup log. **Pass:** `Dropped N foreign file record(s) — the index is
@@ -565,7 +600,7 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 4. **The stat is honest.** Storage tab → the chip reads **Files (archived)** and
    shows `—` until an archive answers, never `0`.
 5. **Withdrawal propagates.** Delete a file on A. **Pass:** `/files?cid=<cid>`
-   on both relays returns the record with `"removed":true` (a tombstone, not an
+   on every relay returns the record with `"removed":true` (a tombstone, not an
    absence — a holder has to be able to *learn* the file was withdrawn).
 
 ## Findings from the first automated T9/T10 run (2026-09-20)
@@ -628,22 +663,24 @@ actioned — they need Lucian's call.
 | T5.3 | Recovery across a lighting change | ☑ | Both directions verified 2026-08-15: dim→light `0.295`, bright→dim `0.285`, threshold `0.45` (~0.51 quantized — both would have failed before the fix). Pre-v3 run, but the biometric gate it measured is unchanged by v3 |
 | T6 | Username uniqueness + face limit | ☑ | Slot counts zero on an operator reset, `nid` preserved |
 | T7 | Operator-gated reset | ☑ | Exercised repeatedly in dev (epoch propagates relay→relay in ~60 s) |
-| T8 | Storage provider lifecycle | ☐ | **Rewritten 2026-09-23, not yet run.** The ☑ that stood here was for the **deleted heartbeat/reward flow** and says nothing about the current one; kept for the record: ALL STEPS PASS (2026-09-21, `e2e/provider-lifecycle.spec.ts`): register shows declared capacity and a **zero** rate (capacity earns nothing — you are paid for bytes held), the other device discovers it via `GET /providers` and renders `—` for everything it cannot know, an immediate second heartbeat is refused with `interval not reached (next in 2min)`, re-registering after a deregister is **still** refused (the clock does not reset), and the reward issues non-zero one epoch behind with a duplicate claim refused. Two things the run taught: steps 1/3/4 must be ONE ordered test (the interval is 2 min under `fast`, so split up the "early" heartbeat is no longer early), and the reward needs bytes worth paying for — `1000 × storedGB × counted/6` truncates to zero below ~1 MB held |
-| T9 | Publish handoff + repair | ☑ | **ALL STEPS PASS** (2026-09-21, `e2e/custody.spec.ts`). Step 1 needs **three** accounts (MIN_REPLICAS is 2 and the uploader never counts itself). Steps 3+4 were unreachable for three separate reasons, all now fixed — the publisher never dropped its copy, the availability check inherited a 10-minute deadline, and the repair trigger was keyed on "nothing came back" rather than "content unavailable". Step 6 is read off the RENDERED holder count (`0 live (1 ever)`) instead of a log line behind an early return and a backoff. Run steps 5+6 isolated (`-g "steps 5"`) if a full-file run stalls on account creation |
-| T10 | File index is no longer global | ☑ | **ALL STEPS PASS** (2026-09-21, `e2e/file-index.spec.ts`): archives answer with their own `total`, a client holds only its own files, the one-time migration drops a planted foreign record once and not again, the chip reads `—` rather than a bare 0, and a withdrawal lands as a `removed:true` tombstone. The earlier "archive never received it" failures were a **truncated CID in the harness**, not delivery — step 2b now passes in 1.2 s |
+| T8 | Storage provider lifecycle | ☑ (steps 1–4, local-only) | **Passed 2026-09-26** (`e2e/provider-lifecycle.spec.ts`, rewritten 2026-09-23) on `LOCAL_ONLY` + `TEST_FACE` + `STORAGE_TIMING=fast` with `E2E_RELAYS=http://localhost:9092`: register, discovery via `GET /providers` with `—` for what the observer cannot know, deregister removes it, re-register brings it back (own table only). Step 5 is unit-pinned (`provider-ledger.test.ts`), not run in the browser; cross-relay discovery unrun while the relays are deleted. The ☑ that stood here before was for the **deleted heartbeat/reward flow** and says nothing about the current one; kept for the record: ALL STEPS PASS (2026-09-21, `e2e/provider-lifecycle.spec.ts`): register shows declared capacity and a **zero** rate (capacity earns nothing — you are paid for bytes held), the other device discovers it via `GET /providers` and renders `—` for everything it cannot know, an immediate second heartbeat is refused with `interval not reached (next in 2min)`, re-registering after a deregister is **still** refused (the clock does not reset), and the reward issues non-zero one epoch behind with a duplicate claim refused. Two things the run taught: steps 1/3/4 must be ONE ordered test (the interval is 2 min under `fast`, so split up the "early" heartbeat is no longer early), and the reward needs bytes worth paying for — `1000 × storedGB × counted/6` truncates to zero below ~1 MB held |
+| T9 | Publish handoff + repair | ☑ | **Re-passed 2026-09-26** local-only (see the note below; step 4 vacuous). **ALL STEPS PASS** (2026-09-21, `e2e/custody.spec.ts`). Step 1 needs **three** accounts (MIN_REPLICAS is 2 and the uploader never counts itself). Steps 3+4 were unreachable for three separate reasons, all now fixed — the publisher never dropped its copy, the availability check inherited a 10-minute deadline, and the repair trigger was keyed on "nothing came back" rather than "content unavailable". Step 6 is read off the RENDERED holder count (`0 live (1 ever)`) instead of a log line behind an early return and a backoff. Run steps 5+6 isolated (`-g "steps 5"`) if a full-file run stalls on account creation |
+| T10 | File index is no longer global | ☑ | **Re-passed 2026-09-26** local-only (one relay — the "every relay" halves unrun). **ALL STEPS PASS** (2026-09-21, `e2e/file-index.spec.ts`): archives answer with their own `total`, a client holds only its own files, the one-time migration drops a planted foreign record once and not again, the chip reads `—` rather than a bare 0, and a withdrawal lands as a `removed:true` tombstone. The earlier "archive never received it" failures were a **truncated CID in the harness**, not delivery — step 2b now passes in 1.2 s |
 | — | Mobile capture (part of T1) | ☑ | 2026-08-15: account created on a phone through the tunnel. Required three fixes — the capture guide was letterboxed on a portrait feed, close-eyes was unpassable below ~8 fps, and the attesters were unreachable over `https`. Face flows had never been run on a phone before |
 
-> ⚠ **T8–T10 have NOT been re-run since the heartbeat deletion (2026-09-22)**
-> or the 2026-09-23 changes (gossip receipts signature-verified before use, the
-> lease clock unified in `leaseClock`, `DAGLedger` deleted, provider-table
-> Status column added). The T9/T10 ☑ above predate all of it. Re-run them —
-> and T8 for the first time — before relying on any storage row.
+> **T8, T9, T10, `storage-ui` and `smoke` passed 2026-09-26** — the first run
+> after the heartbeat deletion and the 2026-09-23 changes — on a local-only
+> stack (`LOCAL_ONLY=1`, `TEST_FACE=1`, `STORAGE_TIMING=fast`, specs run with
+> `E2E_RELAYS=http://localhost:9092`). One relay, so every **cross-relay**
+> sub-step is still unrun: cross-relay provider discovery, T10 steps 1 and 5
+> "on every relay", and propagation between archives. T9 step 4 passes only
+> vacuously (see the ⚠ under that step).
 
 **Automated pre-check.** Before the manual matrix, run the live probe — it
 covers everything about the archive API that does *not* need a face:
 
 ```sh
-npx tsx scripts/g1-resolve-smoke.mts    # 55 checks; expect ALL CHECKS PASSED
+npx tsx scripts/g1-resolve-smoke.mts    # 75 checks (20 per relay × 3 + 15); expect ALL CHECKS PASSED
 ```
 
 It publishes a signed account record and a real signed sender chain to relay-1
@@ -660,5 +697,5 @@ verifies. A failure here means the manual run will fail too — fix it first.
 > manual (non-operator) wipe, bump the generation and zero the face counts on
 > **one** relay per SUPERNODE.md → *Resets*; the follower carries it to the rest.
 
-File failures with: browser console log, `pm2 logs` from both relays, and which
+File failures with: browser console log, `pm2 logs` from every relay, and which
 browser/profile was which account.

@@ -1,6 +1,7 @@
 # HANDOFF — for the next Claude session
 
-Written 2026-09-23. Read this, then `CLAUDE.md`, then `docs/DECISIONS.md`.
+Written 2026-09-23; state updated 2026-10-17 at HEAD `711112e`. Read this, then
+`CLAUDE.md`, then `docs/DECISIONS.md`.
 
 ## First, orient yourself
 
@@ -63,22 +64,29 @@ finding: the 2-of-n custody split is one domain deep*.
 
 ## State as of HEAD (verified, not assumed)
 
-*Updated 2026-09-23, working tree on top of `04d4eb9`.*
+*Updated 2026-10-17, HEAD `711112e`, clean tree.*
 
-- **844 tests / 95 files passing**, `npm run typecheck` clean. App-layer
-  `tsc -p tsconfig.json` is **118 errors** (down from 122 today; no file gained
-  any), all pre-existing migration-seam noise — never add to it; count per
-  file, not in total.
+- **945 tests / 99 files passing**, `npm run typecheck` clean. App-layer
+  `tsc -p tsconfig.json` is **118 errors** — `main.ts` 56, `network/node.ts` 34,
+  `api/neuronchain-api.ts` 18, `network/libp2p-network.ts` 7,
+  `ledger/key-bridge.test.ts` 2, `core/face-verify.ts` 1, `storage-manager` 0 —
+  all pre-existing migration-seam noise. Never add to it; count per file, not
+  in total.
 - **The heartbeat is fully removed**, including the legacy side: the
   `DAGLedger` class is deleted (`core/dag-ledger.ts` now only exports
   `NetworkType` and `StorageProvider`), `node.switchNetwork` is deleted (the UI
   saves the choice and reloads), and the storage clock is `STORAGE_TICK_MS` /
   `STORAGE_EPOCH_MS`. The lease has one clock, `ProviderLedger.leaseClock`.
-- Relays were last deployed at `bf5dbce` before deletion. Nothing since then is
-  relay-side, so a restore at current HEAD is fine.
+- Relays were last deployed at `bf5dbce` before deletion. **`relay/server.ts`
+  has changed since** (`ecb33a9`): `X-Forwarded-For` honoured only from a
+  trusted proxy, the file archive keyed per (CID, uploader), `MAX_FUTURE_SKEW_MS`
+  admission of future-dated records, and `/log-reload` bounds. A rebuild must
+  deploy current HEAD, and check `pm2 jlist` restart counts **after** 60 s —
+  `relay/` is covered by neither typecheck nor tests.
 - The synthetic face, compressed storage timing and dev relay proxy are all
   still on the **remove-before-production** list in `CLAUDE.md`. Storage
-  timing is now genuinely build-guarded (it was not, until today).
+  timing is genuinely build-guarded (since 2026-09-23), and so is the attester
+  quorum floor (since 2026-10-17).
 
 ### Done 2026-09-23
 
@@ -98,6 +106,27 @@ Security fixes from a self-review of the heartbeat deletion (SCREENING.md §14):
   provider table's header/cell misalignment is fixed.
 
 S2, S4 and S5 were deliberately **not** touched — they are decisions (below).
+Already bounded since 2026-09-22: `MAX_RECEIPTS_PER_SETTLEMENT`
+(`provider-ledger.ts` ~399) caps receipts per settle block — block size, not the
+mint.
+
+### Done 2026-09-26 (committed in `ecb33a9`)
+
+The fail-closed fixes in [PROPOSALS.md → Part 1](PROPOSALS.md): replace/delete
+act only for a provable owner (`provableOwnerOf`); relay keys and face-verify
+URLs are no longer taken from gossip; file withdrawals per (CID, uploader) in
+the engine fold, holder sweep and relay archive; cross-shard providers get an
+address again (T9 steps 3+4 pass); four `sweep()`s wired into the 30-min
+refresh; relay `X-Forwarded-For` honoured only from a trusted proxy.
+
+### Done 2026-10-17 (`711112e`) — three fixes the docs already claimed
+
+- File records are **served** per (CID, uploader) too (`selectFileRecords`,
+  `countLiveFiles`), so `/files` no longer folds across signers.
+- A delete request's **bookkeeping** (tracking, file index, signals, beacon
+  re-broadcast) runs only when the primary CID's owner is proven.
+- `vite.config.ts` → `requiredAttesters()`: a build never requires fewer than 2
+  attesters; `LOCAL_ONLY` / `REQUIRED_ATTESTERS` lower it on the dev server only.
 
 ## What shipped most recently, and why it matters
 
@@ -120,23 +149,38 @@ audit found the two worst defects of the session, which is the point:
 
 ## Your next task, in this order
 
-### 1. Finish the economy cut-over — the top priority
+### 1. Await Lucian's D0–D9 decisions ([PROPOSALS.md](PROPOSALS.md))
+
+Most of what follows rests on them; do not action them unprompted. One security
+item also awaits a decision and belongs with **D0**: a self-announced attacker
+relay (gossiping its *own* address) is still accepted, its own `/relay-info`
+supplies a `signingPub`, and `pickRandomRelays` filters on nothing else — so it
+can be drawn as an attester candidate (`libp2p-network.ts` ~1248–1259;
+`attesterCandidates` / `withAttesterKeys` / `pickRandomRelays` in `main.ts`).
+Research D recommends baked/operator attesters only; not implemented.
+
+### 2. Finish the economy cut-over
 
 The mint and burn are now correct and wired, but two pieces are missing:
 
-- **Negative settlements floor at zero.** A period whose storage burn exceeds
-  its service credit currently settles at zero rather than going negative,
-  because the ledger has no debt primitive. This is documented in
-  `engine-ledger.ts` and is a real hole: storing more than you serve should cost
-  you, and right now it just stops paying you. Decide with Lucian whether the
-  balance goes negative, whether a debt accrues, or whether custody is withdrawn.
-- **`freeBytes` is per-account and never varies.** `settlementOutcome` defaults
-  to `FREE_TIER_BYTES`, which is right, but nothing tracks a per-human lifetime
-  allowance or the 1M UNIT signup grant against actual storage use.
+- **A burn larger than the mint writes no block.** `createStorageSettle`
+  returns an error (`engine-ledger.ts` ~704–707) and the validator rejects
+  `amount ≤ 0` (`provider-ledger.ts` ~421). The burn is charged per settle
+  block, not per elapsed period (`storage-settlement.ts` ~227–245), so the
+  refused period's burn is never charged and its receipt credit carries
+  forward; non-providers never settle, so never burn. Storing more than you
+  serve should cost you; today it costs nothing. Decide with Lucian (PROPOSALS)
+  whether the balance goes negative, a debt accrues, or custody is withdrawn.
+- **`settlementOutcome`'s `freeBytes` parameter is never passed** — no caller
+  sets it, so it is always `FREE_TIER_BYTES`. (Distinct from
+  `ProviderLedger.freeBytes(pub)`, which is a provider's spare capacity.)
+  Nothing tracks a per-human lifetime allowance or the 1M UNIT signup grant
+  against actual storage use.
 
-### 2. Wire the two finished-but-unused modules
+### 3. Wire the four finished-but-unused pieces
 
-Both are complete, tested, and called by nothing:
+All are complete, tested, and have no production caller (DECISIONS.md →
+*Implemented but NOT wired*):
 
 - **Sub-accounts** (`engine/core/sub-accounts.ts`) — `lucian.subaccount1`
   naming, depth exactly one, `consensusWeightFactor` 0. Lucian asked for this so
@@ -145,14 +189,17 @@ Both are complete, tested, and called by nothing:
   collusion.
 - **Manifest binary encoding** (`chunking.ts` → `encodeManifest`) — measured to
   beat gzip on both size and decode cost, used nowhere in `src/network`.
+- **Sampled custody** (`custody-sampling.ts` → `selectChallenges`) — settlement
+  never consults custody (S4).
+- **`distinctHumans`** (`sub-accounts.ts`) — and the `rootOf` hooks it would
+  feed (`read-receipts.ts` ~423, `storage-settlement.ts` ~105) are never passed,
+  so the reader floor counts keys.
 
-### 3. Re-run the E2E suite
+### 4. Re-run the cross-relay E2E rows once relays are rebuilt
 
-T8/T9/T10 exercise registration and custody, and **both changed shape** when the
-heartbeat was deleted. They have not been run since. `npm run e2e` needs a
-running stack and the relays back up.
+The local suite passes (below); only the cross-relay rows need the relays.
 
-### 4. The derived per-pair ceiling (optional, designed not built)
+### 5. The derived per-pair ceiling (optional, designed not built)
 
 `sim/reader-concentration.ts` → `derivedCeiling` prices it: a ceiling from the
 catalogue a provider demonstrably holds never clips a big honest provider and
@@ -182,8 +229,8 @@ Read that first; the bullets below are the original framing.
   taken as given by `ProviderLedger.validate`: `validateSettlement` exists, but
   validation cannot obtain the off-chain publish record it needs. A provider
   that under-reports shrinks its own burn. Needs a design (commit the publish
-  record? let validators fetch it?). Marked ⚠ OPEN in `block.ts` and
-  `provider-ledger.ts`.
+  record? let validators fetch it?). Marked ⚠ OPEN in `block.ts`;
+  `provider-ledger.ts` says "⚠ Taken as given".
 - **S1 follow-up — whose testimony counts.** Receipts are now verified, but any
   validly-signed third-party receipt from any fresh key still marks a provider
   live / counts toward confirmed holders.
@@ -215,8 +262,15 @@ Read that first; the bullets below are the original framing.
 - **A lifetime counter can never come down.** Fixed twice now: `custody.ts`
   demand, and `readsPerCid` in `storage-manager.ts`. If you add a counter that
   outlives a request, ask what resets it *and* what removes it.
-- **`git grep` for callers before believing a module is wired.** Four modules
-  this session were complete, tested, and connected to nothing.
+- **`git grep` for callers before believing a module is wired.** Four pieces
+  were complete, tested, and connected to nothing: sub-accounts,
+  `encodeManifest`, `selectChallenges`, `distinctHumans` (plus the never-passed
+  `rootOf` hooks).
+- **Some sources are "binary" to grep.** `custody.ts`, `read-receipts.ts`,
+  `file-index.ts` (`engine/content/`) and `engine/core/attestation.ts` contain
+  literal NUL bytes as key separators inside template strings, so GNU `grep`
+  prints "Binary file matches" and hides the lines. Use `git grep` or `grep -a`
+  when hunting callers.
 - **Measure the case that decides the question, not the case that is easy.**
   Three cap measurements looked at a single pair, which structurally cannot see
   reader concentration — the thing that actually decided it.

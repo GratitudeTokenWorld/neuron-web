@@ -1,5 +1,17 @@
 # Stream D — Presence scoping and the other gossip topics (Q6)
 
+> **Status, 2026-10-17** (the report below is unchanged; check the code first).
+> `acceptPresence` now applies beacons to discovered providers too, and
+> `PresenceStore.get` has a caller (`applyKnownPresence`, re-applied after each
+> discovery refresh); the store is swept (`sweepObservations`). Security
+> findings 1 and 2 are fixed (`provableOwnerOf`, fail closed — delete's
+> bookkeeping gated too on 2026-10-17; keys and URLs no longer taken from
+> gossip). **Residual of 2, not fixed:** a relay announcing its *own* address
+> is still accepted and can be drawn as an attester candidate — the
+> baked/operator-only attester rule recommended below is not implemented (ties
+> to PROPOSALS D0). The M2 prediction was overtaken: after the cross-shard
+> address fix, T9 steps 3+4 pass. The topology changes remain proposals.
+
 Sim: `src/engine/sim/presence-scope.ts` + `presence-scope.test.ts` (19 tests, pass; `npm run typecheck` clean). No existing file edited.
 
 ## 1. The problem in plain language

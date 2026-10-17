@@ -5,7 +5,8 @@
 #
 # Verify afterwards:
 #   .\.openstack-venv\Scripts\openstack.exe --version
-#   bash scripts/os.sh token issue
+#   .\scripts\os.ps1 token issue
+#   (not `bash scripts/os.sh` — from PowerShell that resolves to WSL's bash and runs nothing)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

@@ -3,13 +3,13 @@
  *
  *   npx tsx scripts/g1-resolve-smoke.mts
  *
- * Acts as a headless client: connects to both cloud relays over raw TCP
- * (port 9091), publishes an ENGINE-SIGNED account record on the global
- * `accounts` topic (exactly what a browser's publish tick does), then
- * exercises the full G1 resolution path:
+ * Acts as a headless client: dials the first relay in RELAYS (relay-1) over
+ * raw TCP (port 9091), publishes an ENGINE-SIGNED account record on the global
+ * `accounts` topic (exactly what a browser's publish tick does), then queries
+ * EVERY relay in RELAYS over HTTP to exercise the full G1 resolution path:
  *
- *   1. both relays archive the record (`[Archive] Stored account record …`)
- *   2. cross-relay federation carries it to the relay we did NOT publish to
+ *   1. every relay archives the record (`[Archive] Stored account record …`)
+ *   2. cross-relay federation carries it to the relays we did NOT publish to
  *   3. GET /resolve serves it, and the client-side verifier accepts it
  *   4. a FORGED record (bad signature, higher _version) must NOT evict it
  *
@@ -17,6 +17,9 @@
  * recovery-share gates, and (2026-08-16) /files — the file index that replaced
  * the global `files` topic, including the inflated-size and wrong-CID records
  * its client-side fold must reject.
+ *
+ * 75 checks with the three relays in RELAYS: 20 per relay + 15 network-wide
+ * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` record in the relays' account archive —
  * dev-mode data, wiped with the next reset.

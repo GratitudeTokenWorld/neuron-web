@@ -27,7 +27,8 @@ other documents carry what this one deliberately does not:
 > *Build status* below). The current test baseline lives in CLAUDE.md, not here —
 > a count quoted in this file goes stale. **All 7 verification invariants (§12.1)
 > are demonstrated by tests** (including #7, archival, and #4/#6 by dedicated
-> adversarial tests). What remains is mostly transport/integration that a
+> adversarial tests — #6 only for the engine registry under an assumed
+> human-derived nullifier, not the shipping attester path; §12.1, S6). What remains is mostly transport/integration that a
 > simulation cannot prove — live libp2p+Kademlia (the browser DHT is still
 > client-mode and unused for content), a randomness beacon + per-validator VRF
 > proofs, the biometric attestation provider, and a live load test
@@ -378,8 +379,10 @@ what §5.3 answers.
 
 - **Free-mint stake amplification.** Voting weight = balance on the legacy path
   (`node.ts` → `voteIfConflict`); every account is minted 1,000,000 UNIT free on
-  open (`VERIFICATION_MINT_AMOUNT` in `dag-block.ts`, `MINT_AMOUNT` in
-  `engine/core/block.ts`). N Sybil accounts = N×1M free
+  open (`VERIFICATION_MINT_AMOUNT` in `dag-block.ts`, enforced by
+  `EngineLedger`; the engine's own `MINT_AMOUNT` in `engine/core/block.ts` is
+  `1_000_000n` milli = 1,000 UNIT and is not the mint the app checks). N Sybil
+  accounts = N×1M free
   voting power, so the per-relay-face-DB Sybil weakness converts directly into
   unbounded consensus weight. **Consensus security ≤ Sybil resistance, and they
   multiply.**
@@ -407,7 +410,10 @@ identity layer (one human, one account) makes per-human weighting Sybil-safe.
 Voting weight per account:
 
 > **weight = saturating_activity_age × bonded(≤ CAP)**, with **CAP = 1M = the free
-> mint**. Because the cap equals the mint, the stake term is ≈ flat for committed
+> mint** by design. ⚠ As built the two disagree: `STAKE_CAP = MINT_AMOUNT`
+> (`weight.ts`) is 10⁶ milli (1,000 UNIT), while the bond cap
+> `ValidatorRegistry(MINT)` in `engine-ledger.ts` is 10⁹ milli (1M UNIT) — open,
+> PROPOSALS D5. Because the cap equals the mint, the stake term is ≈ flat for committed
 > validators (everyone bonds up to 1M), so **age is the real differentiator** and
 > the √-concave term is largely redundant (keep it only if CAP is ever raised
 > above the mint). Net effect: a capped, roughly-equal stake per human, scaled by
@@ -621,7 +627,7 @@ relay's HTTP port (PORT+2, SUPERNODE.md).
 | `GET /head-proof?pub=&send=` | `{open, head, send}` + two RFC-6962 audit paths | verified-human genesis, signed head, send inclusion (`engine/core/counterparty-proof.ts` → `EngineLedger.registerVerifiedSend`) | ~3.4 KB flat vs `O(chain)` | filters the whole archive for the account; miss → chain backfill |
 | `GET /token?id=` | NFT mint proof against the **minter's** chain | `verifyMintProof` (shares `verifyChainInclusion` with the send proof) | flat | linear scan for the mint |
 | `GET /block?hash=` | one block, display-only | content hash + signature; never applied to the ledger | one block | keyed |
-| `GET /providers?limit=` | providers' own signed register/deregister blocks | signatures (`engine/content/provider-discovery.ts`); held separately from chain state (`isAuthoritative`) — feeds selection, never reward validation | `limit` default 20, cap 50 | scans the archive for the two storage types |
+| `GET /providers?limit=` | providers' own signed register/deregister blocks | signatures (`engine/content/provider-discovery.ts`); held separately from chain state (`isAuthoritative`) — feeds selection, never settlement validation | `limit` default 20, cap 50 | scans the archive for the two storage types |
 | `GET /files?cid=\|owner=\|withdrawn=1` | uploaders' signed file records; `total` is **this archive's** count, never a network total | uploader signature over a payload **rebuilt from the record's fields** (`engine/content/file-index.ts`) | `limit` default 50, cap 200 | scans the file store; `cid` miss → backfill |
 | `POST`/`GET /keyblob` | an account's v3 encrypted-key blob | the blob opens nothing without PIN and relay-held share (§10.3) | per-IP limited — friction, not the boundary | linear scan |
 | `/recovery-share/*`, `/face-verify/*` | identity endpoints | see §10 and SUPERNODE.md | per-IP + server-side backoff | — |
@@ -742,7 +748,9 @@ repair round against holders that were fine.
 **Measured, not asserted** (`src/engine/sim/repair.ts`, which drives the shipping
 `planRepair`/`planRejoin` rather than a model of them). Holding churn, fleet and
 lease fixed and varying only the repair budget, at ~7.9 replica-assignments lost
-per hour:
+per hour. ⚠ The table dates from 2026-08-16: it predates the 2026-09-21
+`planRejoin` reversal (rejoiners keep spares), and no test asserts these values
+— re-run `sim/repair.ts` before relying on them.
 
 | repair budget | churn/h | repaired/h | min live | final mean | objects lost | durable |
 |---|---|---|---|---|---|---|
@@ -907,7 +915,7 @@ maximum) and `proberBound` (the knee was the prober's own ceiling).
   provider's own signed register/deregister blocks — the durable half,
   **identical for every asker** — and the caller merges presence over it for
   the address. Discovered records are held separately from chains we hold
-  (`isAuthoritative`): they feed selection, never reward validation.
+  (`isAuthoritative`): they feed selection, never settlement validation.
 - **Liveness vs quality.** Liveness (safety-critical) is the lease (§8.2).
   Quality is scored only from a node's **own** spot-checks and receipts:
   `ProviderLedger.updateScore` = latency × spot-check; providers it has not used
@@ -941,8 +949,10 @@ are), which is the half a bounded query answers well. History: HISTORY.md →
 ### 8.6 Storage backends are pluggable and OPERATOR-CONFIGURED
 
 A storage node's disk is an implementation detail behind one small CID-native
-interface (`BlockBackend` in `engine/content/backend.ts`: `has` / `getBlock` /
-`putBlock` / `used` / `available` + a possession proof). Content is immutable and
+interface (`BlockBackend` in `engine/content/backend.ts`: `has` / `get` /
+`put` (returns the bytes added) / `delete` / `bytesUsed` / `list`; there is no
+possession-proof method — `list()` is what sweeps and proofs enumerate — and
+`available()` lives on `ContentStore`, not the backend). Content is immutable and
 keyed by its own hash, so the interface is deliberately *narrower* than an
 object-store API — none of S3's mutable-key, versioning, ACL or multipart
 semantics apply, and adopting them would mean building a more complex API to do
@@ -1046,18 +1056,22 @@ reader applies it and a colluding one need not.
 | Only a registered provider serving is credited; mesh-first fetch | `SmokeStore.retrieve`, `lastServedBy` | **reader-side** |
 | Sampled custody | `custody-sampling.ts` (`selectChallenges`) | ⚠ **unwired** (S4) |
 
-**Known limitation.** A period whose burn exceeds its mint settles at **zero**
-rather than going negative; the ledger has no debt primitive. Documented rather
-than silently floored — DECISIONS → D7, HANDOFF.
+**Known limitation.** A period whose burn exceeds its mint writes **no block**:
+`createStorageSettle` returns an error and the validator rejects `amount ≤ 0`.
+The burn is charged per settle block, not per elapsed period, so the refused
+period's burn is never charged and its receipt credit carries forward to the
+next settlement; an account that never settles (any non-provider) never burns.
+The ledger has no debt primitive — DECISIONS → D7, HANDOFF.
 
-**Supply outside storage.** Primary issuance is the **1M free mint per verified
-human** (`MINT_AMOUNT`), plus a **small, capped inflation** (`engine/economy`)
-that funds bonded validators/representatives and super-nodes. Storage has left
-that capped model: it mints per GB served and burns per GB stored beyond the
-free tier, uncapped and tied to activity. Bonding is **capped at 1M/account and
-locked** while bonded, so securing the network has a real opportunity cost
-(locked mint) offset by reward inflation. The inflation rate is a security-budget
-parameter to tune (too high dilutes/gameable; too low under-incentivizes).
+**Supply outside storage.** Primary issuance is the **1M UNIT free mint per
+verified human** (`VERIFICATION_MINT_AMOUNT`, enforced by `EngineLedger`).
+The **capped reward inflation** in `engine/economy/rewards.ts` is a
+**superseded model with no production caller** (only sims and the engine index
+barrel import it). Storage mints per GB served and burns per GB stored beyond
+the free tier, uncapped and tied to activity. Bonding is **capped and locked**
+while bonded, so securing the network has a real opportunity cost (locked
+mint) — and today **nothing offsets it**: no reward reaches a bonded
+validator, and incentive payouts are listed as unbuilt in §14.5.
 
 ---
 
@@ -1166,7 +1180,7 @@ back in the same single domain, so the finding stands unchanged. And
 `custodyIsSplit` is test-only: no runtime path calls it, so nothing prevents
 the configuration it rejects.)*
 
-**Measured:** the two cloudify boxes answer each other in ~1.1 ms — one
+**Measured** (2026-09-22, when only two boxes existed): the two cloudify boxes answer each other in ~1.1 ms — one
 datacentre, one operator account, one jurisdiction. Both attesters and both
 Shamir shares therefore sit in **one failure domain**, so the split is
 arithmetically correct and buys nothing against the exact adversary it exists
@@ -1192,6 +1206,86 @@ an attester nobody can dial attests only for clients on its own machine (the
 laptop returned `000` from relay-1 on both ports).
 
 ---
+
+### 10.6 Face capture and matching — rules learned from shipped defects
+
+Moved from CLAUDE.md on 2026-10-17, which keeps the one-line rules.
+
+**Liveness thresholds** (`src/core/face-verify.ts`) are derived from measured
+`neuron_debug` traces, not geometry; the numbers sit beside each threshold. To
+retune: `localStorage.neuron_debug = '1'`, run an enrollment, read the `[face]`
+lines, compute rest-vs-action separation, set the threshold from the data.
+Three traps, each hit more than once:
+
+- *Bar and test measuring different things.* A progress bar that divides by a
+  different reference than the pass condition — or is scaled by only some of
+  its terms — reads "nearly there" while the check can never fire. Fixed three
+  times (close-eyes twice, head turn).
+- *A rolling reference fed by frames that are part of the action* chases the
+  action, so the threshold runs away and the check becomes unpassable. Feed a
+  reference only from frames clearly NOT the action.
+- *Time-based windows assume ~16 fps* (60 ms poll). On slow hardware a 400 ms
+  window holds one frame and √n averaging stops working; "4 frames inside
+  500 ms" is "at least 8 fps" written so it cannot be seen, and a 3–5 fps phone
+  could not pass close-eyes while the bar showed 100% (2026-08-15). Duration is
+  judged on the whole buffer, and the averaged window reaches further back when
+  frames are scarce — `src/core/eye-hold.ts`, tested at a frame rate.
+
+Detection uses `detectAllFaces` and aborts on more than one face:
+`detectSingleFace` returns the highest-scoring face, which let a photo held
+beside a real head supply the enrolled descriptor.
+
+**Matching is a separate subsystem from liveness.** "Same human?" is decided
+on RAW descriptors at `MATCH_THRESHOLD` 0.45 in two gates: `compareFaces`
+(recovery) and `findMatchingFace` in `relay/server.ts` (Sybil). A third,
+`dag-ledger.countMatchingFaceAccounts`, went with the `DAGLedger` class on
+2026-09-23. `quantizeDescriptor` (QUANT_BIN 0.1) exists only so key derivation
+reproduces the stored canonical's bins; on a unit-norm 128-D descriptor those
+bins are a large fraction of the per-component RMS (~0.088), so quantizing
+first amplifies distance roughly by a square root (raw 0.35 → 0.55). Recovery
+did this, enforcing ~0.21 raw — half the gate — and an account enrolled in dim
+light became unrecoverable in daylight by its own owner while the relay refused
+them a second account for being the same face. Pinned by
+`src/core/face-match.test.ts`, the only test of the realistic 0.25–0.45
+"same person, different session" band. For `pinVersion` ≥ 1 the live scan does
+not feed key derivation (the canonical comes from the blob), so it is purely a
+gate, and nothing else may key off a live scan: `pinAttemptState` did, and its
+counter never decrypted once (fixed 2026-08-15).
+
+**Lighting.** Measured 2026-08-15, same face and camera: a dim room lit by a
+phone flashlight gave spread max 0.150, luma 147; natural light gave 0.154,
+luma 172. Spread measures capture *stability*, not fidelity, and auto-gain rules
+out a luminance floor. `ENROLL_SPREAD_LIMIT` (= `MATCH_THRESHOLD`) is a backstop
+against captures that cannot work at all, not a lighting gate; tightening it
+toward `ENROLL_SPREAD_WARN` would reject the good enrollment first. `DARK_LUMA`
+is wording-only. Reason from `matchOrLog`'s
+`[face] recovery match distance=… margin=… PASS/FAIL`, logged on passes too.
+
+**Recovery release** (`recovery-challenge.ts`, pure and vitest-pinned because
+`relay/server.ts` has no tests): the relay draws an ordered 3-of-5 action
+sequence per attempt; the client submits its detector's peak ratios,
+timestamps and a per-action descriptor; the relay checks order, ratio floor,
+human pacing, and that every descriptor matches the account's nid. This kills
+the still-photo attack and stolen-session replay. Ceiling: the numbers are
+client-computed, so tooling around a photo-derived descriptor can fabricate
+them; closing that needs trusted sensor data.
+
+**Liveness is client-side only.** `/face-verify/verify` takes a client-supplied
+descriptor over HTTP and never sees a camera; the relay's Sybil defence is the
+per-IP cap and `FACE_MAX`, not the descriptor's provenance. That is why the dev
+synthetic face (`src/core/test-face.ts`) needed no relay change. It bypasses
+only the camera — quantization, FaceMap, attestation, nullifier, the v3 seal and
+the Shamir split all run as shipped — and cannot produce a trajectory proof, so
+recovery-share release stays manual.
+
+**Dev relay proxy** (`src/network/dev-relay-proxy.ts`): face capture needs a
+secure context, so a phone reaches the dev app over an HTTPS tunnel, and an
+HTTPS page may not fetch the relays' plain `http://` API (mixed content reduced
+account creation to "1 of 2 attesters responded" and silently cut every archive
+query to one relay). The Vite dev server proxies each bootstrap relay under
+`/dev-relay/<n>` (`node.relayResolveBases()`, `withDevRelayBases()`). It routes
+attestation through one origin, so 2-of-N collapses to trusting one server.
+The real fix is TLS on the relays plus a real `faceVerifyUrl` in `/relay-info`.
 
 ## 11. Fan-IN: the invariant read from the other direction
 
@@ -1246,8 +1340,8 @@ different costs:
    and repairing then (`repairOnReadFailure`), costs `O(actual use)` — and
    content nobody reads is exactly the content whose holder liveness matters
    least to a reader (its durability is still the repair loop's job, driven by
-   the lease, not by watchers). A successful read counts as demand; nothing polls
-   a holder to find out.
+   the lease, not by watchers). No watcher polls for liveness; demand comes from
+   reads; spot checks are sampled and jittered (principle 5).
 4. **Aggregate at the tier that is allowed to be big, and require none of it.**
    Archives absorb fan-in by design. Because their answers are verifiable, no
    particular archive is load-bearing: any of them, or a peer holding a cached
@@ -1348,7 +1442,11 @@ several orders of magnitude:
 
 Pass criteria: invariants 1–5 hold flat across the sweep; 6 verified by
 adversarial multi-attester test; 7 verified by archival-retrieval test. Any
-`O(N)` curve = not ready. All seven are demonstrated by tests. Without such a
+`O(N)` curve = not ready. All seven are demonstrated by tests — #6 for the
+engine registry under an *assumed* human-derived nullifier (`sybil.test.ts`),
+not for the shipping attester path, which issues a per-relay random nid, scans
+`findMatchingFace` linearly (`relay/server.ts`) and has no cross-relay dedup
+(S6). Without such a
 harness "scales to 10B" can't be confirmed — it exists as simulations in
 `src/engine/sim` (including `sustained-load.ts`); a live load test against real
 nodes is not built.
@@ -1363,7 +1461,8 @@ than silently overloading validators.
 
 ### 12.2 Sim index
 
-Every module lives in `src/engine/sim` and is asserted in the unit suite. Inputs
+Every module lives in `src/engine/sim` and is asserted in the unit suite
+(except where marked). Inputs
 are labelled MEASURED / ASSUMED / DERIVED in each file (PRINCIPLES.md → 5). The
 tables and the story behind each are in HISTORY.md (baseline: *Measured
 baseline*).
@@ -1387,21 +1486,26 @@ baseline*).
 | `sustained-load.ts` | drives the shipping structures over simulated hours to find monotonic growth (§1.1); found three real leaks when built | 2026-09-22 |
 | `read-patterns.ts` | pattern-based credit (H-R1) falsified three ways — not shipped (DECISIONS → D5) | 2026-09-22 |
 | `reader-concentration.ts` | a flat per-pair ceiling clips the most useful providers; 39–50% of honest service unpaid at 1 GB (DECISIONS → D6) | 2026-09-22 |
-| `cache-gated-credit.ts` | under "one paid read per file per cache window", the flat cap is unnecessary (DECISIONS → D6) | 2026-09-22 |
+| `cache-gated-credit.ts` | under "one paid read per file per cache window", the flat cap is unnecessary (DECISIONS → D6). ⚠ **No test file** — not asserted in the suite | 2026-09-22 |
+| `storage-burn.ts` | under the shipping rules the burn is collected almost never: only from a registered provider, only in a period it settles, only up to what it mints (S2; PROPOSALS, research A) | 2026-09-26 |
+| `mint-integrity.ts` | the shipping settle validator bounds nothing: 20 forged settles minted 12.6M UNIT (S9; PROPOSALS D1, research B) | 2026-09-26 |
+| `liveness-evidence.ts` | receipts from any key launder liveness — 0 honest repair placements, 13–40 of 40 objects lost in 90 days; self-reported clocks are unbounded (S10, S11; PROPOSALS D7, D9, research C) | 2026-09-26 |
+| `presence-scope.ts` | presence on the global topic is `O(providers)` per node, and every other gossip topic inventoried by scope and need (S5; research D) | 2026-09-26 |
 
 ---
 
 ## 13. Hard problems / honest open risks
 
 Every open security finding and open risk, in **one table**. The S-rows were
-audited against the code on 2026-09-23 (S1 and S3 were fixed that day and stay
-listed so the fix is not re-derived as a discovery); several need a decision
+audited against the code on 2026-09-23 (S1 and S3 were fixed that day, S12–S14
+on 2026-09-26 and the attester build floor on 2026-10-17; all stay listed so the
+fix is not re-derived as a discovery); several need a decision
 from Lucian rather than code. Principles-level open questions (PRINCIPLES.md →
 *Using this document*) are tracked here too.
 
 ### OPEN security findings and risks (audited 2026-09-23, extended 2026-09-26)
 
-Researched options for S2, S4, S5, S8, S9 and R10 — measured, screened and made
+Researched options for S2, S4, S5, S8, S9, S10 (D9), S11 (D7) and R10 — measured, screened and made
 mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 
 | # | Finding / risk | Status | Where |
@@ -1411,19 +1515,20 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S5 | **Global topics survive, including one regression.** Presence beacons ride the GLOBAL storage/receipts topic (`StorageManager.broadcastStorageStats` → `publishStorageReceipt`), where the heartbeats they replaced were shard-scoped — every node receives every provider's beacon. Clients also still subscribe to the legacy block synapses, `votes`, storage cache-/delete-/replace-requests, the file-announcement topic, lockouts and snapshots (`Libp2pNetwork.start`; table in §6.1). On the relay, `/pending-sends` is a linear, uncapped scan of the whole `engineBlockStore` per request (`relay/server.ts`), and the per-sender-share cap specified in §11.1 is not built. | **open** — decision (beacon scoping) + build | `src/network/libp2p-network.ts`, `src/network/storage-manager.ts`, `relay/server.ts` |
 | S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleGossipReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. **Still open:** *whose* testimony counts — any validly-signed receipt from any fresh key still marks a provider live and confirms a holder. | `src/network/storage-manager.ts` |
 | S3 | **`STORAGE_TIMING` was unguarded**: `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. | **FIXED 2026-09-23** — honoured only under `vite serve`, like `TEST_FACE` | `vite.config.ts` |
+| S16 | **`REQUIRED_ATTESTERS` / `LOCAL_ONLY` were honoured in a build** — either lowered a built bundle's attester quorum to 1. Same class as S3. | **FIXED 2026-10-17** — `requiredAttesters()`: a build never requires fewer than 2; only the dev server may go lower | `vite.config.ts` |
 | S6 | **Cross-relay face dedup does not exist.** Each relay keeps its own face DB, so a human who reaches disjoint sets of attesters can hold more than `FACE_MAX` accounts, all of which pass engine nullifier dedup. How many more is NOT derived: the nullifier is anchored to the first attester and forwarded to the rest (`main.ts`), which limits it, and the bound has not been measured. | **open** — the fix is the global commitment registry (§10.4) | `relay/server.ts` (`findMatchingFace`, `FACE_MAX`) |
 | S8 | **Identity is not enforced at consensus.** `EngineLedger.addBlock` does not re-check an `open` block's attestation quorum; no `trustedAttesters` set is configured, so any key's attestation counts; and a validator cannot check that an attestation binds the account key. Anyone can self-open an account and take the 1M UNIT grant — one-human-one-account, and so consensus weight, rests on client honesty. | **open** — decision (PROPOSALS D0), needs its own research on nullifier visibility | `src/ledger/engine-ledger.ts` (`addBlock`, `identityPolicy`), `engine/core/attestation.ts` |
 | S9 | **The settle validator bounds nothing.** Readers need not be accounts, receipt counters are unbounded, `periodIndex` is not tied to time and registration is not required: 20 forged settles at one timestamp minted 12.6M UNIT, and one `bytesTotal = 1e300` receipt 5.6×10²⁹¹ milli-UNIT (`sim/mint-integrity.ts`). | **open** — R0 fixes proposed, reopen no decision (PROPOSALS D1) | `ProviderLedger.validate` |
 | S10 | **Timestamps are unbounded.** Nothing enforces monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **open** — rule T1–T5 proposed (PROPOSALS D9) | `addBlock`, `foldProviderBlocks`, `selectDiscoveryBlocks` |
 | S11 | **Receipts from any key count as liveness evidence.** Measured: a laundering attack suppressed ALL repair (0 honest placements) and lost 13–40 of 40 objects in 90 days while the owner's screen read 10 live holders. | **open** — owner-only observation proposed (PROPOSALS D7) | `StorageManager.handleReceipt` |
-| S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnerOf`, fail closed | `src/network/storage-manager.ts` |
-| S13 | **Gossip could set a relay's signing key and face-verify URL**, redirecting enrolment and the raw face descriptor. | **FIXED 2026-09-26** — addresses only from gossip; keys and URLs only from the relay's own `/relay-info` | `src/network/libp2p-network.ts`, `withAttesterKeys` (`main.ts`) |
-| S14 | **File withdrawals compared timestamps across signers** — anyone's future-dated tombstone deleted another person's file on every holder, permanently; the relay archive keyed on the CID alone. | **FIXED 2026-09-26** — per (CID, uploader) in the engine fold, holder sweep and relay archive; relay admission defers records >5 min ahead | `engine/content/file-index.ts`, `NeuronNode.sweepWithdrawnContent`, `relay/server.ts` |
+| S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnerOf`, fail closed; delete's bookkeeping (tracking, file index, signals, beacon re-broadcast) gated on the same proof 2026-10-17 (`711112e`) | `src/network/storage-manager.ts` |
+| S13 | **Gossip could set a relay's signing key and face-verify URL**, redirecting enrolment and the raw face descriptor. | **FIXED 2026-09-26** — addresses only from gossip; keys and URLs only from the relay's own `/relay-info`. **Still open:** a self-announced attacker relay (its own address, from unsigned gossip) is accepted, its own `/relay-info` supplies a `signingPub`, and `pickRandomRelays` filters on nothing else, so it can be drawn as an attester candidate; baked/operator-only attesters (research D) are not implemented — ties to D0 | `src/network/libp2p-network.ts`, `attesterCandidates` / `withAttesterKeys` / `pickRandomRelays` (`main.ts`) |
+| S14 | **File withdrawals compared timestamps across signers** — anyone's future-dated tombstone deleted another person's file on every holder, permanently; the relay archive keyed on the CID alone. | **FIXED 2026-09-26** — per (CID, uploader) in the engine fold, holder sweep and relay archive; relay admission defers records >5 min ahead. Serving (`selectFileRecords` / `countLiveFiles`, so `/files`) still folded per CID until 2026-10-17 (`711112e`) | `engine/content/file-index.ts`, `NeuronNode.sweepWithdrawnContent`, `relay/server.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **open** — needs a black-hat check | `resolveAccountFromRelays` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). The relays are deleted now, and restoring them from backup reinstates the finding unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
 | R2 | **Biometric uniqueness at 10B** hits statistical false-match limits even with ZK dedup — pluggable attestations hedge this; don't rely on face alone. | **open** | §10.4 |
-| R3 | **Inflation tuning & activity-age gaming.** The reward-inflation rate is a live security-budget knob; and "activity-based age" must be defined so participation can't be cheaply simulated by idle/scripted accounts (else age farming returns). | **open** | `engine/economy`, `consensus/weight.ts` |
+| R3 | **Inflation tuning & activity-age gaming.** The capped reward-inflation model (`engine/economy/rewards.ts`) is superseded and has no production caller, so bonding currently has no reward offset at all (payouts unbuilt, §14.5); and "activity-based age" must be defined so participation can't be cheaply simulated by idle/scripted accounts (else age farming returns). | **open** | `engine/economy`, `consensus/weight.ts` |
 | R4 | **The identity-commitment registry is itself global state** — keep it tiny (nullifiers only) and shardable, or anchor it externally if it grows. | **open** — registry unbuilt | `engine/core/identity.ts` |
 | R5 | **Super-node incentives & shard security** (takeover/eclipse) are the make-or-break operational risks. The bonded-stake + slashing + randomized-committee design addresses the economics; the residual risks are **slashing/fraud-proof completeness** (a missed equivocation case = free attack), **randomness liveness/bias** (a stalled or grindable seed breaks committee assignment), and **bonding participation** (too few bonded validators per shard ⇒ small, bribable committees). Also: DHT eclipse resistance, minimum super-nodes per shard, attestation collusion bounds. Budget real design + adversarial-testing time for all of them. | **open** | `src/engine/consensus` |
 | R6 | **10B pure-P2P is unsolved**; the tiered-hybrid topology is what makes it tractable — accept the (open-membership, redundant) super-node/relay tiers. | accepted | §3 |
@@ -1520,8 +1625,8 @@ to appeal to.
 
 ### 14.5 Other specified-but-unbuilt items
 
-- **Provider-record backfill** between relays — the one store that does not heal
-  (§6.3).
+- **Provider-record backfill** between relays — the remaining discovery store
+  that does not heal (§6.3 lists the others not backfilled).
 - **Per-sender-share cap** on the archive's pending-send index (§11.1, S5).
 - **Adaptive rate limits and gossip compression** (§6.2); **relay federation at
   runtime** (`RelayDirectory` has no caller, §6.2).

@@ -12,7 +12,7 @@ exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Gl
 | Auth type | `v3applicationcredential` (application credential, not user/password) |
 | Credentials file | `lucian.openrc` — repo root, **gitignored**, never commit |
 | Project ID | `cd80da3ceccb474390e75dd5029155db` |
-| CLI | `python-openstackclient` 10.2.1 in `.openstack-venv/` (gitignored) |
+| CLI | `python-openstackclient` in `.openstack-venv/` (gitignored) — installed **unpinned** (latest at setup time; 10.2.1 when last set up), into a venv made with `py -3.13`, so the Python launcher and a 3.13 interpreter must be installed |
 
 The credential file holds a live `OS_APPLICATION_CREDENTIAL_SECRET`. Treat it like
 a private key: never paste it into a commit, an issue, a log, or a chat. If it
@@ -116,9 +116,10 @@ boxes and locally enforces `min-release-age=30` days (repo `.npmrc`) and the
 tree audits at **0 vulnerabilities** (react-native-webrtc peer tree stubbed out
 via package.json `overrides` — it's never executed).
 
-⚠ **Only relay-1 and relay-2 are baked into the client** (`vite.config.ts`
-`__BOOTSTRAP_ADDRS__`, `relay/vite-plugin.ts`); relay-3 appears only in
-`scripts/g1-resolve-smoke.mts` and in the other boxes' `PEER_RELAYS`.
+**All three are baked into the client** (`vite.config.ts`
+`__BOOTSTRAP_ADDRS__` — relay-3 since 2026-09-26 — and the dev relay's default
+`PEER_RELAYS` in `relay/vite-plugin.ts`), as well as the smoke probe and each
+other box's `PEER_RELAYS`; *Baked addresses* below lists every file.
 
 ⚠ **All three shared one failure domain.** cloudify exposes a single
 availability zone (`nova`) and relay-1/relay-2 answered each other in ~1.1 ms.
