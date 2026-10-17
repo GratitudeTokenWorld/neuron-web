@@ -1,9 +1,8 @@
 # Super-node / relay operations
 
-> **Current topology (2026-10-17): three bare-IP relays on cloudify.ro, live**,
-> rebuilt from zero; IPs and peerIds in [CLOUD.md → Relay boxes](CLOUD.md),
-> procedure in [CLOUD.md → Building or rebuilding a relay](CLOUD.md#building-or-rebuilding-a-relay).
-> A rebuild gets new IPs, so the IPs below are illustrative.
+> **Current topology (2026-10-17): no relays — the three cloudify boxes were
+> deleted when work paused.** Rebuild with [CLOUD.md → Resume checklist](CLOUD.md#resume-checklist--rebuild-all-three--30-min-most-of-it-waiting); a rebuild gets new IPs, so the
+> IPs below are illustrative. Until then only `npm run dev`'s local relay exists.
 >
 > **Two deployment shapes, one process.** The dev boxes run with no domain, no
 > nginx and no TLS: provisioning is [`scripts/setup-relay-box.sh`](../scripts/setup-relay-box.sh),

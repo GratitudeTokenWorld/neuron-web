@@ -16,13 +16,12 @@ not the whole matrix; run the whole matrix before a deploy or a phase boundary.
 **Topology under test:** 3 cloud relays (super-node archive + attester each) +
 your local dev relay + 2–3 browser profiles.
 
-> The three cloud relays are **live** (rebuilt from zero 2026-10-17). A rebuild
-> gets new IPs — update the table and the baked addresses then
-> ([CLOUD.md → Building or rebuilding a relay](CLOUD.md#building-or-rebuilding-a-relay)).
+> ⚠ The three cloud relays are **deleted** (paused 2026-10-17). Rebuild with
+> [CLOUD.md → Resume checklist](CLOUD.md#resume-checklist--rebuild-all-three--30-min-most-of-it-waiting) — new IPs, so update this table and the baked addresses then.
 > Rows that need no second relay can also run against the local dev relay alone
 > with `LOCAL_ONLY=1` (`REQUIRED_ATTESTERS` 1, no cloud dialling).
 
-| Relay | IP | peerId | Baked into the client? |
+| Relay | Last IP | peerId | Baked into the client? |
 |---|---|---|---|
 | relay-1 | `81.181.166.215` | `12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn` | yes |
 | relay-2 | `80.97.27.220` | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` | yes |

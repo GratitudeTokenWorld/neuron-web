@@ -85,21 +85,78 @@ boots straight onto it. ⚠ The earlier boxes were built on `neuron-net` + a
 floating IP; booting on `public` via the API has not been exercised yet. If
 `server create --network public` errors, create the same spec in the panel.
 
-## Relay boxes — LIVE (rebuilt from zero 2026-10-17)
+## Relay boxes — DELETED 2026-10-17 (paused; rebuild from zero on resume)
 
-| Box | Public IP | peerId |
+Lucian paused the work on 2026-10-17 evening: all three boxes were deleted.
+**Nothing billable remains** (0 servers, 0 floating IPs, 0 volumes, verified).
+Nothing is backed up — the next build gets fresh identities and new IPs.
+
+Last addresses, for reference only (they will NOT come back, and are still
+what the code bakes until the next rebuild updates them):
+
+| Box | Last IP | Last peerId |
 |---|---|---|
 | `neuron-relay-1` | 81.181.166.215 | `12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn` |
 | `neuron-relay-2` | 80.97.27.220 | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` |
 | `neuron-relay-3` | 80.97.27.187 | `12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV` |
 
-Built on `public` with fresh identities and a fresh chain. **Nothing is backed
-up** (Lucian: dev chains are reset often) — a box is rebuilt from zero.
-relay-1's IP is the old relay-3's —
-cloudify reuses released addresses, so expect a changed SSH host key on a
-recycled IP and check it against the box's console log
-(`console log show <box>`, the `SSH HOST KEY FINGERPRINTS` block) before
-trusting it.
+Until they are rebuilt, run the dev stack and E2E standalone:
+`$env:LOCAL_ONLY='1'; $env:TEST_FACE='1'; npm run dev` and
+`E2E_RELAYS=http://localhost:9092` — otherwise every client dials dead IPs.
+
+### Resume checklist — rebuild all three (≈ 30 min, most of it waiting)
+
+Lucian authorised cheapest-box rebuilds from zero. Run from the repo root in
+Git Bash unless marked PowerShell. Substitute the IPs/peerIds you get.
+
+1. **Create** (PowerShell) — boots straight onto `public`, no floating IP:
+   ```powershell
+   foreach ($n in 'neuron-relay-1','neuron-relay-2','neuron-relay-3') {
+     .\scripts\os.ps1 server create $n --flavor b2i.2c-2g --image e321df69-7b8f-4d0b-9375-88a10eb42527 `
+       --network public --security-group neuron-relay --key-name neuron-ops --wait -f value -c name -c addresses }
+   ```
+2. **SSH host keys.** cloudify recycles IPs, so an old `known_hosts` entry may
+   mismatch. Check the new key against the box's own console before trusting it:
+   `.\scripts\os.ps1 console log show <box>` → the `SSH HOST KEY FINGERPRINTS`
+   block; then `ssh-keygen -R <IP>` and connect with
+   `-o StrictHostKeyChecking=accept-new`. A box may refuse SSH for a minute while
+   it boots.
+3. **Ship the code and provision** (Git Bash; local `main` is ahead of GitHub,
+   so ship a bundle — `-b main` matters, a bundle has no HEAD). The setup script
+   installs Node 26, pm2, coturn (TURN/STUN on 3478) and starts the relay; it
+   waits up to 30 min for first-boot `unattended-upgrades` to free dpkg:
+   ```sh
+   git bundle create /tmp/neuron.bundle main
+   for ip in <IP1> <IP2> <IP3>; do
+     scp -i ~/.ssh/neuron-ops /tmp/neuron.bundle scripts/setup-relay-box.sh ubuntu@$ip:/tmp/
+     ssh -i ~/.ssh/neuron-ops ubuntu@$ip "git clone -q -b main /tmp/neuron.bundle ~/neuron-web && sudo bash /tmp/setup-relay-box.sh" &
+   done; wait
+   for ip in <IP1> <IP2> <IP3>; do curl -s http://$ip:9092/relay-info | grep -o '"peerId":"[^"]*"'; done
+   ```
+4. **Federate** — each box names the other two (`>` replaces the file):
+   ```sh
+   # per box: PEER_RELAYS=/ip4/<otherA>/tcp/9091/p2p/<peerIdA>,/ip4/<otherB>/tcp/9091/p2p/<peerIdB>
+   ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "echo 'export PEER_RELAYS=…' > ~/.relay-env && cd ~/neuron-web && set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save"
+   ```
+5. **Update the baked addresses** in every file listed under *Baked addresses*
+   below (old IP → new IP and old peerId → new peerId; an old IP may be reused
+   by a DIFFERENT box, so replace through placeholders, never in sequence), plus
+   the *Relay boxes* table here. `git grep` the old IPs/peerIds afterwards — it
+   must find nothing outside docs/HISTORY. Run the touched unit tests
+   (`src/network/dev-relay-proxy.test.ts`, `src/network/account-resolver.test.ts`,
+   `src/engine/sim/presence-scope.test.ts`) and commit.
+6. **Reboot if patched.** After first-boot upgrades finish
+   (`pgrep -f '^/usr/bin/python3 /usr/bin/unattended-upgrade$'` returns
+   nothing), any box with `/var/run/reboot-required` gets
+   `sudo systemctl reboot`, one at a time; pm2 and coturn come back on their own.
+7. **Verify, in order:**
+   - `curl http://<IP>:9092/relay-info` → `"ready":true` on all three;
+   - `pm2 jlist` restart counts after 60 s (only your own restarts);
+   - STUN/TURN from outside: a STUN Binding Request to `<IP>:3478` answers
+     Binding Success; an unauthenticated TURN Allocate answers 401 realm `neuron`;
+     `/turn-credentials` → 200;
+   - `npx tsx scripts/g1-resolve-smoke.mts` → 75/75, and
+     `npx tsx scripts/backfill-smoke.mts` → ALL CHECKS PASSED.
 
 What they ran: `b2i.2c-2g`, `base-ubuntu-26.04`, **Node 26**, pm2-managed, an
 archive super-node + attester each ([SUPERNODE.md](SUPERNODE.md), bare-IP
@@ -126,10 +183,9 @@ shares reconstructs it, and three co-located custodians are one seizure. See
 ARCHITECTURE.md → §10.5 *OPEN security finding: the 2-of-n custody split is one domain
 deep*, and `custodyIsSplit` / `domainsToCompromise` in `src/core/shamir.ts`.
 
-## Account state (2026-10-17)
+## Account state (2026-10-17, after the pause)
 
-- **3 servers** (the table above). Keypair: `neuron-ops`. **No floating IPs**
-  (the last three were released 2026-10-17).
+- **0 servers, 0 floating IPs, 0 volumes.** Keypair: `neuron-ops` (panel-made, kept).
 - Networks: **`public`** (`0a92fd7a-…`, `router:external` + `shared`; boxes boot
   on it directly) and **`neuron-net`** (`10.10.0.0/24`) + **`neuron-router`**,
   which existed only to carry floating IPs and are now unused.

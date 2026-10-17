@@ -47,7 +47,7 @@ other documents carry what this one deliberately does not:
 | Phase 4 — Scale hardening | **in progress** | archive backfill built (§6.3); still missing: provider-record backfill, adaptive limits/compression, security bounds, a live sustained load test |
 | G1 / G2 / G3 (`O(N)` violations) | **closed** 2026-08-10 / 2026-08-15 | verified archive queries (§7) |
 | Key custody | **v3 split since 2026-08-15** | §10.3 |
-| Infrastructure | three cloudify relays **live**, rebuilt from zero 2026-10-17 | CLOUD.md → *Relay boxes* |
+| Infrastructure | no relays — the three cloudify boxes were **deleted 2026-10-17** (paused); rebuild from zero | CLOUD.md → *Resume checklist* |
 
 History: HISTORY.md → *Where this stood* and *The migration plan*.
 

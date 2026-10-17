@@ -245,9 +245,11 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- Three relays are live (rebuilt 2026-10-17; table in CLOUD.md). No floating
-  IPs: a new box gets a free new IP, so a rebuild updates the baked addresses
-  (CLOUD.md → *Baked addresses*). Boxes are disposable — build from zero.
+- **The three relays are DELETED (paused 2026-10-17).** To resume, follow
+  CLOUD.md → *Resume checklist* (create on `public`, bundle + setup script,
+  federate, update the baked addresses, verify with both probes). Until then
+  run `LOCAL_ONLY=1` and `E2E_RELAYS=http://localhost:9092`. No floating IPs;
+  boxes are disposable — build from zero.
 - If `server create` errors, probe the platform with one boot before debugging.
 
 ## ⚠ Remove before production — including testnet
