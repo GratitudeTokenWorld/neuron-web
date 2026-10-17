@@ -2017,7 +2017,9 @@ export class StorageManager extends EventEmitter {
     }
 
     if (!this.store.isStarted()) return;
-    for (const cid of req.cids) {
+    let deleted = 0;
+    let primaryOwned = false;
+    for (const [i, cid] of req.cids.entries()) {
       // Only the uploader may delete, and only an uploader this node can prove.
       const owner = await this.provableOwnerOf(cid);
       if (owner !== req.ownerPub) {
@@ -2026,9 +2028,13 @@ export class StorageManager extends EventEmitter {
         continue;
       }
       await this.store.deleteBlock(cid);
+      deleted++;
+      if (i === 0) primaryOwned = true;
     }
-    // Remove from tracked CIDs and file index so we stop retrying distribution
-    if (req.cids.length > 0) {
+    // The bookkeeping below is gated on the same proof as the bytes: until
+    // 2026-10-17 it ran for any signed request, so a stranger's delete made the
+    // owner's own node stop tracking and repairing the file.
+    if (primaryOwned) {
       const primaryCid = req.cids[0];
       this.trackedCids.delete(primaryCid);
       this.net.deleteTrackedCid(primaryCid);
@@ -2038,7 +2044,7 @@ export class StorageManager extends EventEmitter {
       this.emit('file:index-updated');
     }
     // Gossip updated storage stats so free-space reflects the freed blocks on all nodes.
-    this.broadcastStorageStatsForLocalProviders().catch(() => {});
+    if (deleted > 0) this.broadcastStorageStatsForLocalProviders().catch(() => {});
   }
 
   // ── Replace request (owner initiates) ────────────────────────────────────

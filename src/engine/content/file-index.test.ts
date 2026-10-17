@@ -326,6 +326,31 @@ describe('foldFileRecords across uploaders', () => {
   });
 });
 
+describe('serving across uploaders', () => {
+  // Until 2026-10-17 the archive served the newest record per CID across ALL
+  // signers, though storage and the holder folds were already per uploader.
+  const owner = rec({ cid: 'x', uploaderPub: 'alice', timestamp: 1 });
+  const forgedTombstone = rec({ cid: 'x', uploaderPub: 'mallory', timestamp: 9e15, removed: true });
+
+  it("another key's future tombstone does not hide the owner's file", () => {
+    expect(selectFileRecords([owner, forgedTombstone]).map(r => r.uploaderPub)).toEqual(['alice']);
+    expect(countLiveFiles([owner, forgedTombstone])).toBe(1);
+  });
+
+  it("another key's later announcement does not hide the owner's withdrawal", () => {
+    const withdrawal = rec({ cid: 'x', uploaderPub: 'alice', timestamp: 2, removed: true });
+    const later = rec({ cid: 'x', uploaderPub: 'mallory', timestamp: 9e15 });
+    const gone = selectFileRecords([owner, withdrawal, later], { withdrawn: true });
+    expect(gone.map(r => r.uploaderPub)).toEqual(['alice']);
+    expect(selectFileRecords([owner, withdrawal, later], { cid: 'x' }).map(r => r.uploaderPub).sort())
+      .toEqual(['alice', 'mallory']);
+  });
+
+  it('counts a CID announced by two uploaders as one file', () => {
+    expect(countLiveFiles([owner, rec({ cid: 'x', uploaderPub: 'bob', timestamp: 5 })])).toBe(1);
+  });
+});
+
 describe('verifiedWithdrawals', () => {
   it('names the CIDs a holder must drop', async () => {
     const out = await foldWithdrawn([

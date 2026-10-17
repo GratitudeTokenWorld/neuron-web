@@ -15,6 +15,13 @@ const BOOTSTRAP_ADDRS = [
   ...(process.env.BOOTSTRAP_ADDRS || '').split(',').filter(Boolean),
 ];
 
+/** Attester quorum: env may lower it on the dev server only; a build floors at 2. */
+function requiredAttesters(isServe: boolean): number {
+  const asked = Number(process.env.REQUIRED_ATTESTERS);
+  const n = Number.isInteger(asked) && asked >= 1 ? asked : (process.env.LOCAL_ONLY ? 1 : 2);
+  return isServe ? n : Math.max(2, n);
+}
+
 export default defineConfig(({ command }) => {
   // ⚠ DEV SERVER ONLY — MUST NOT REACH ANY BUILD, TESTNET INCLUDED.
   // See src/network/dev-relay-proxy.ts for what this is and why it must go.
@@ -134,10 +141,10 @@ export default defineConfig(({ command }) => {
     __DEV_RELAY_BASES__: JSON.stringify(devRelayBases(devRelayProxies)),
     // Personhood attesters required to open an account. 1 for an isolated
     // LOCAL_ONLY dev stack (single local relay), 2 in production (two super-nodes).
-    // Override with REQUIRED_ATTESTERS=<n>.
-    __REQUIRED_ATTESTERS__: JSON.stringify(
-      process.env.REQUIRED_ATTESTERS ? Number(process.env.REQUIRED_ATTESTERS) : (process.env.LOCAL_ONLY ? 1 : 2),
-    ),
+    // Override with REQUIRED_ATTESTERS=<n>. A build never goes below 2 — until
+    // 2026-10-17 `LOCAL_ONLY=1 npm run build` shipped a single-attester client,
+    // the same unguarded-env shape as STORAGE_TIMING (SCREENING.md §14).
+    __REQUIRED_ATTESTERS__: JSON.stringify(requiredAttesters(command === 'serve')),
     // ⚠ DEV SERVER ONLY, REMOVE BEFORE PRODUCTION — `STORAGE_TIMING=fast`
     // compresses every storage duration by 120× (2-min tick, 12-min epoch,
     // 6-min lease) so the lease/repair/settlement cycle is testable in a sitting
