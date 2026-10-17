@@ -3,30 +3,11 @@ import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import type { KeyPair } from '../core/crypto';
 
 /**
- * One place to sign and verify storage gossip, because the signer and the
- * verifier drifted apart twice in one day.
- *
- * Storage messages — cache requests, delete and replace requests, receipts, file
- * announcements — are signed with the account's ENGINE key and verified against
- * its engine id, the `026…` compressed hex that identifies the account
- * everywhere else in the system.
- *
- * They used to use the app's `signData`/`verifySignature`, whose verifier
- * imports the pub as a base64 JWK. Once accounts moved onto the engine, every
- * pub on the wire became hex, `atob(hex)` cannot yield a JWK, and EVERY signed
- * storage message failed verification — silently, inside a catch. Content
- * distribution, the file index and receipt scoring were all dead and had been
- * since the migration.
- *
- * Fixing that in `storage-manager.ts` missed two call sites in `node.ts`
- * (`deleteContent` still signed the app way, and the file-record fold still
- * verified the app way), so deletes were silently ignored by every provider and
- * client-side file lookups returned nothing. The signature was never wrong in
- * either case — only the key FORMAT handed across the boundary, which is exactly
- * the kind of mismatch that produces no error anywhere.
- *
- * So: these two functions, and nothing in the storage path signs or verifies by
- * hand. A new call site that imports from here cannot pick the wrong scheme.
+ * The ONE place storage gossip (cache/delete/replace requests, receipts, file
+ * announcements) is signed and verified: with the account's ENGINE key, against
+ * its engine id. Signing with the app's JWK-based `signData` made every storage
+ * message fail verification silently — twice. Nothing in the storage path may
+ * sign or verify by hand (SCREENING.md §3).
  */
 
 /** Sign a storage-gossip payload with the engine key derived from an app keypair. */
@@ -67,16 +48,10 @@ export function receiptSigningPayload(r: ReceiptSigningFields): string {
 }
 
 /**
- * Is this receipt really signed by the key it names as requester?
- *
- * Receipts arrive over gossip, which anyone can publish into. Until 2026-09-23
- * the success path believed them unverified, so any peer could name any
- * provider as a confirmed holder of any CID — enough to complete a publish
- * handoff and make the uploader release its own copy.
- *
- * This proves WHO is speaking, not that they are telling the truth: a
- * self-receipt (`requesterPub === providerPub`) is the provider's own claim,
- * and a third-party receipt is that reader's testimony.
+ * Is this receipt really signed by the key it names as requester? Unverified
+ * gossip receipts let any peer complete a publish handoff (ARCHITECTURE.md §13
+ * S1). Proves WHO is speaking, not that they are truthful: a self-receipt is the
+ * provider's own claim, a third-party receipt is that reader's testimony.
  */
 export function verifyReceipt(r: Partial<ReceiptSigningFields> & { signature?: unknown }): boolean {
   if (typeof r?.cid !== 'string' || typeof r.providerPub !== 'string' || typeof r.requesterPub !== 'string'

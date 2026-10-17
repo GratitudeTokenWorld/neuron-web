@@ -3,30 +3,14 @@ import { shamirSplit, shamirCombine } from '../core/shamir';
 import type { TrajectoryProof, RecoveryAction } from '../core/recovery-challenge';
 
 /**
- * Client side of the pinVersion=3 custody split (see src/core/face-store.ts for
- * the scheme, relay/server.ts + src/core/recovery-challenge.ts for the gate).
+ * Client side of the pinVersion=3 custody split (ARCHITECTURE.md §10.3,
+ * SUPERNODE.md). With ≥2 attesters the secret is Shamir 2-of-n split, so no
+ * single relay holds the third key factor; with one (LOCAL_ONLY) it falls back
+ * to a legacy full-secret record. Release needs a per-relay trajectory proof
+ * (recovery-challenge.ts).
  *
- * Two hardenings beyond the original v3 landing, both 2026-08-15:
- *
- *  - **Shamir 2-of-n distribution.** With ≥2 reachable attester relays the
- *    secret is SPLIT (src/core/shamir.ts): each relay stores one share that is
- *    information-theoretically independent of the secret, so no single relay —
- *    rogue, compromised, or subpoenaed — holds the third key factor, and an
- *    attacker must pass TWO independent face-gated, backoff-limited releases.
- *    Any 2 of n reconstruct, which keeps one-relay-down recovery working in
- *    the 3-attester dev topology. With only one relay reachable (LOCAL_ONLY
- *    dev) the store falls back to a legacy full-secret record — custody-split
- *    against a single custodian is not a meaningful construction.
- *
- *  - **Challenge-trajectory release.** A release attempt must perform the
- *    relay's server-drawn, ordered action sequence and submit the detector's
- *    own numbers plus per-action descriptors (recovery-challenge.ts). This
- *    kills the still-photo attack and stolen-session replay; the ceiling
- *    (fabrication via custom tooling around a photo descriptor) is documented
- *    in that module's header, not hidden here.
- *
- * The share/secret is still treated as radioactive: never logged, never
- * persisted outside pin-crypto's device cache, ECDH-wrapped on the wire.
+ * The share/secret is radioactive: never logged, never persisted outside
+ * pin-crypto's device cache, ECDH-wrapped on the wire.
  */
 
 /** What a relay returns from /recovery-share/release. */
@@ -55,14 +39,11 @@ async function storeOnRelay(
   ts: number,
   timeoutMs: number,
   /**
-   * Optional live descriptor. A relay binds accountId→nid at store time and
-   * needs that binding to gate the release, so a relay that never attested
-   * this account has nothing to bind and refuses. Passing the descriptor from
-   * a just-completed capture lets it derive the nid from its OWN face DB and
-   * become a custodian — which is how an account heals onto a relay that was
-   * down at creation. Unsigned by design: tampering can only cause a wrong
-   * binding or a refusal on a relay that holds nothing yet, and an existing
-   * binding is never overwritten.
+   * Optional live descriptor, letting a relay that never attested this account
+   * derive the nid from its OWN face DB and become a custodian (how an account
+   * heals onto a relay that was down at creation). Unsigned by design: tampering
+   * can only mis-bind or be refused on a relay holding nothing yet, and an
+   * existing binding is never overwritten.
    */
   descriptor?: number[],
 ): Promise<boolean> {
@@ -92,15 +73,10 @@ export interface StoreShareResult {
 }
 
 /**
- * Distribute the recovery secret across the relay bases.
- *
- * ≥2 bases → Shamir split, one share per base, ONE ts for the whole fan-out
- * (relays keep newest-ts-wins; distinct timestamps would make a partial
- * re-store look like a rotation to some relays and a replay to others, and
- * shares from different splits combine into garbage — see shamir.test.ts).
- *
- * The CALLER judges `stored` sufficiency: creation demands ≥2 in shamir mode
- * (k=2 needs two releasable custodians) and aborts otherwise.
+ * Distribute the recovery secret across the relay bases. ≥2 bases → Shamir
+ * split with ONE ts for the whole fan-out: relays keep newest-ts-wins, and
+ * shares from different splits combine into garbage (shamir.test.ts).
+ * The CALLER judges `stored` sufficiency (creation demands ≥2 in shamir mode).
  */
 export async function storeRecoveryShare(
   bases: readonly string[],
@@ -124,15 +100,9 @@ export async function storeRecoveryShare(
 }
 
 // ── Share refresh (redundancy repair) ────────────────────────────────────────
-//
-// `n` is fixed when an account is created, so a set written while some relays
-// were unreachable stays that small forever: an account created with two
-// attesters up is 2-of-2 — lose either custodian and it is unrecoverable — and
-// a relay returning later never receives a share. Same failure Phase 3 exists
-// to prevent for content: durability is a FLOW, and a set fixed at creation
-// degrades monotonically. So whenever the client legitimately holds the secret
-// (right after creation or a successful recovery) it re-splits across every
-// reachable attester, riding the relays' newest-signed-ts-wins rule.
+// A share set fixed at creation degrades monotonically (2-of-2 if only two
+// attesters were up), so whenever the client legitimately holds the secret it
+// re-splits across every reachable attester (SUPERNODE.md → share sets self-heal).
 
 /** One relay's answer to "do you hold a share for this account?" */
 export interface ShareStatus {
@@ -152,16 +122,9 @@ export interface RefreshPlan {
 
 /**
  * Decide whether to re-split — pure, because getting this wrong DESTROYS
- * redundancy rather than merely failing to add it.
- *
- * Two rules, both load-bearing:
- *  - Only ever EXPAND. Re-splitting across fewer relays than currently hold
- *    shares would overwrite good custodians with a smaller set; a transient
- *    outage during a refresh would then quietly reduce durability, which is
- *    worse than the gap being repaired.
- *  - Count only CURRENT-generation holders. Shares from different splits
- *    combine into garbage, so a relay still holding an older split is not a
- *    usable custodian and must not be counted as one.
+ * redundancy. Only ever EXPAND (a smaller re-split during an outage overwrites
+ * good custodians), and count only CURRENT-generation holders (older splits
+ * cannot combine with the current one).
  */
 export function planShareRefresh(statuses: readonly ShareStatus[]): RefreshPlan {
   const reachable = statuses.map(s => s.base);
@@ -199,9 +162,8 @@ async function fetchShareStatuses(
       return { base, has: !!body.has, x: body.x ?? null, ts: Number(body.ts ?? 0) };
     }),
   );
-  // Unreachable relays are simply absent — never counted as non-holders, which
-  // would make a transient outage look like lost redundancy and trigger a
-  // pointless (and, per the expand-only rule, refused) re-split.
+  // Unreachable relays are absent, never counted as non-holders — a transient
+  // outage must not look like lost redundancy.
   return results.flatMap(r => (r.status === 'fulfilled' ? [r.value] : []));
 }
 
@@ -213,12 +175,9 @@ export interface RefreshResult {
 }
 
 /**
- * Split the targets into the two groups the write order depends on.
- *
- * Pure so the ORDER — the thing that makes a refresh safe or destructive — is
- * unit-testable. A relay holding a stale-generation share counts as a
- * non-holder: its share cannot combine with the current pair, so it has
- * nothing to lose and is safe to write first.
+ * Split the targets into the two groups the write order depends on — pure so
+ * the ORDER is unit-testable. A stale-generation holder counts as a non-holder:
+ * it has nothing usable to lose, so it is safe to write first.
  */
 export function orderRefreshTargets(
   statuses: readonly ShareStatus[],
@@ -234,31 +193,15 @@ export function orderRefreshTargets(
 /**
  * Repair redundancy: re-split the secret across every reachable attester.
  *
- * ⚠ WRITE ORDER IS THE SAFETY PROPERTY, not an optimisation. Writing a
- * new-generation share to a relay INVALIDATES the old-generation share it was
- * holding (they cannot combine), so a naive "write to everyone at once" that
- * partially fails can strand exactly one new share and leave the old holders
- * one short — turning a healthy account into an unrecoverable one. That is not
- * hypothetical: it happened in dev on 2026-08-15, breaking a live account.
- *
- * So the write runs in two phases with an invariant: **at every moment, either
- * the old generation still has ≥2 holders, or the new generation does.**
- *
- *  1. Non-holders first — they hold nothing usable, so a failure costs nothing.
- *     If NONE accepts, abort without touching the holders: there was nothing to
- *     gain, and touching them could only do harm. (This is the common case when
- *     a relay refuses because it never attested the account — see below.)
- *  2. Then convert the holders one at a time. A failed conversion leaves that
- *     relay's old share intact, so the old generation never drops below its
- *     starting count except by a conversion that already grew the new one.
- *     All holders are converted, not just enough to reach two, so the next
- *     session sees one consistent generation instead of re-triggering forever.
- *
- * Note a relay can only custody for a human it has ATTESTED (it binds
- * accountId→nid at store time and needs that binding to gate the release). A
- * relay that was down during account creation therefore refuses with 409 and
- * cannot be healed onto by a session sweep, which has no live descriptor to
- * offer. Creation and recovery pass one, so those paths can extend custody.
+ * ⚠ WRITE ORDER IS THE SAFETY PROPERTY. A new-generation share invalidates the
+ * old one on that relay, so a partial "write to everyone" can leave neither
+ * generation with 2 holders (broke a live account in dev, 2026-08-15).
+ * Invariant: at every moment the old OR the new generation has ≥2 holders.
+ *  1. Non-holders first (nothing to lose); if NONE accepts, abort untouched.
+ *  2. Then convert holders one at a time — all of them, so the next session
+ *     sees one consistent generation.
+ * A relay that never attested the account refuses (409) unless a live
+ * descriptor is passed, so only creation/recovery can extend custody onto it.
  */
 export async function refreshShareRedundancy(
   bases: readonly string[],
@@ -299,8 +242,7 @@ export async function refreshShareRedundancy(
   for (const base of holders) if (await write(base)) newGen++;
 
   if (newGen < 2) {
-    // Only reachable when the account was ALREADY below threshold before this
-    // call (a single current-generation holder), so nothing was made worse.
+    // Only reachable when the account was ALREADY below threshold.
     return { refreshed: false, custodians: newGen, reason: `only ${newGen} custodian(s) accepted — account was already below threshold` };
   }
   return { refreshed: true, custodians: newGen, reason: `re-split across ${newGen} of ${targets.length} relays` };
@@ -418,9 +360,8 @@ export async function releaseRecoveryShare(
 }
 
 /**
- * Store the blob on every relay base (targeted replacement for the old global
- * keyblobs gossip — see libp2p-network.ts). Best-effort: the local IDB copy is
- * the primary for same-device use; the relay copies exist for wiped-device
+ * Store the blob on every relay base (replaces the removed keyblobs gossip,
+ * G3). Best-effort: local IDB is primary; relay copies serve wiped-device
  * recovery, and the next blob update retries any relay that missed this one.
  */
 export async function storeKeyBlobOnRelays(

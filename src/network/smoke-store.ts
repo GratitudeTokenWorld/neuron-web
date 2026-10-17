@@ -50,40 +50,27 @@ export interface StreamChunk {
 }
 
 /**
- * Peer addresses retained as block-fetch fallbacks.
- *
- * An LRU bound, not a capacity estimate: what matters is that the set has a
- * remover at all. 256 is far more than a read needs and small enough that the
- * memory is irrelevant.
+ * Peer addresses retained as block-fetch fallbacks — an LRU bound, not a
+ * capacity estimate: what matters is that the set has a remover (SCREENING.md §1c).
  */
 const MAX_PEER_FALLBACKS = 256;
 
 /**
- * How long the cache mesh gets before the read falls back to custody.
- *
- * ASSUMED, and deliberately short. A cached copy on a nearby peer answers in
- * well under a second, so a mesh that has not replied by now probably does not
- * hold the block — and Lucian's constraint governs the trade: *people lose
- * patience waiting 3 seconds for an image*, so preferring the mesh must never
- * cost more than a fraction of that. This bounds the added latency of a mesh
- * MISS at this value; a mesh HIT is faster than the old behaviour, because the
- * fan-out is smaller.
- *
- * Replace with a measurement when there is real WebRTC latency data: the right
- * value is a high percentile of successful mesh fetches, not a round number.
+ * How long the cache mesh gets before the read falls back to custody. ASSUMED
+ * and deliberately short: it bounds the added latency of a mesh MISS, which
+ * must stay well under the ~3 s users will wait for an image. Replace with a
+ * high percentile of measured successful mesh fetches (HANDOFF.md).
  */
 const MESH_FIRST_DEADLINE_MS = 1_500;
 
 /**
- * Peers raced in parallel for one block.
- *
- * The amplification bound. A block lives on its assigned holders or on a reader
- * that cached it, and both are in the priority list or recently useful; asking
- * everyone was cost without a better hit rate.
+ * Peers raced in parallel for one block — the amplification bound. Holders and
+ * caching readers are in the priority list or recently useful; asking everyone
+ * cost more without a better hit rate.
  */
 const MAX_PARALLEL_FETCH = 8;
 
-/** Virtual HTTP port used by each SmokeStore node to serve blocks to peers */
+/** Virtual HTTP port each SmokeStore node serves blocks on. */
 const SMOKE_BLOCK_PORT = 5891;
 
 /** Files above this threshold use the OPFS streaming path (8 MB) */
@@ -94,8 +81,6 @@ export const STREAM_CHUNK_SIZE = 8 * 1024 * 1024;
  * Set to half a chunk so the last (possibly smaller) chunk still lands in OPFS.
  */
 const OPFS_WRITE_THRESHOLD = 4 * 1024 * 1024;
-
-// ── GossipSub adapter interface ───────────────────────────────────────────────
 
 export interface GossipSubAdapter {
   peerId: string;
@@ -116,25 +101,12 @@ const enc2 = new TextEncoder();
 const dec2 = new TextDecoder();
 
 /**
- * ICE servers for smoke's WebRTC transport.
- *
- * Smoke has its OWN WebRTC stack, separate from libp2p's — libp2p's circuit
- * relay does nothing for it — and it shipped with STUN alone. STUN only tells a
- * peer its own public address; it cannot relay. Two peers behind symmetric NAT,
- * which is every mobile carrier, therefore have no path at all and the
- * connection dies at smoke's ~4 s internal timeout. Measured 2026-08-16: a
- * 101 MB transfer to a phone failed in BOTH directions, including the
- * mobile→desktop one the design assumed always worked.
- *
- * TURN relays instead of merely observing. Credentials are TIME-LIMITED and
- * minted by a relay (`GET /turn-credentials`, coturn's REST-API scheme) so the
- * shared secret never reaches a client bundle — a long-term credential baked
- * into the app would hand anyone the relay's bandwidth, permanently.
- *
- * Cached until shortly before expiry, and STUN-only is the fallback: no relay
- * reachable must degrade to today's behaviour, never to no connectivity. A
- * plain `turn:` URL is fine from an HTTPS page — mixed-content rules cover
- * fetch and script loads, not ICE servers.
+ * ICE servers for smoke's own WebRTC stack (libp2p's circuit relay does nothing
+ * for it). STUN alone cannot cross symmetric NAT (every mobile carrier), so TURN
+ * credentials are minted, time-limited, by a relay (`GET /turn-credentials`) —
+ * the shared secret never reaches the bundle (CLOUD.md → TURN). Cached until
+ * shortly before expiry; STUN-only is the fallback, never no connectivity.
+ * A plain `turn:` URL is fine from HTTPS — mixed-content rules skip ICE servers.
  */
 const STUN_ONLY: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 let turnBases: string[] = [];
@@ -271,38 +243,26 @@ export class SmokeStore {
   private hubUrl: string;
   private started = false;
   /**
-   * Peers that might hold a block, most-recently-seen last.
-   *
-   * A `Set` with an `add` and no remover until 2026-09-22, seeded from every
-   * peer that ever connected — three defects in one field: unbounded state
-   * keyed by an outsider, a per-read fan-out that grew for the life of the
-   * process, and an amplification vector where one cheap read caused work at
-   * every peer we had ever seen. It is also what makes reader-caches findable
-   * without announcing, so it is BOUNDED rather than removed.
-   */
-  /**
    * The peer that served the most recent peer-fetched block, or undefined when
-   * the read was satisfied locally.
-   *
-   * Read immediately after `retrieve()` by the caller that credits it. Kept as
-   * a field rather than widening the return type because `retrieve` has many
-   * callers and only one of them cares.
+   * the read was satisfied locally. Read immediately after `retrieve()` by the
+   * one caller that credits it (a field, so `retrieve`'s many callers are untouched).
    */
   lastServedBy?: string;
 
   /** Set by StorageManager to receive read receipts delivered by readers. */
   onReadReceipt?: (envelope: unknown) => void;
 
+  /**
+   * Peers that might hold a block, most-recently-seen last. BOUNDED (LRU,
+   * `MAX_PEER_FALLBACKS`) rather than removed: it is how reader-caches are found
+   * without announcing (SCREENING.md §1c).
+   */
   private peerFallbacks = new Set<string>();
 
   /**
-   * Is this smoke address a REGISTERED PROVIDER, as opposed to another reader
-   * serving from its cache?
-   *
-   * Injected by `StorageManager`, which holds the provider registry; the store
-   * itself has no ledger and must not grow one. Undefined means "we cannot
-   * tell", and the fetch then behaves exactly as it did before — unknown must
-   * never become a reason to refuse a read (Principle 1).
+   * Is this smoke address a REGISTERED PROVIDER (vs a reader serving its cache)?
+   * Injected by `StorageManager` — the store has no ledger and must not grow
+   * one. Undefined ⇒ single-stage fetch; unknown never refuses a read.
    */
   private isProviderAddr?: (addr: string) => boolean;
 
@@ -311,10 +271,10 @@ export class SmokeStore {
     this.isProviderAddr = fn;
   }
 
-  /** OPFS directory handle for large blocks — null if OPFS unavailable */
+  /** OPFS directory handle for large blocks — null if OPFS unavailable. */
   private opfsBlocks: FileSystemDirectoryHandle | null = null;
 
-  /** Called when a block is successfully received via push (POST). StorageManager uses this to issue a receipt. */
+  /** Called when a block arrives via push (POST); StorageManager issues a receipt. */
   private blockPushHandler?: (cid: string, uploaderPub: string | undefined) => void;
 
   constructor(hubUrl?: string) {
@@ -339,7 +299,6 @@ export class SmokeStore {
     await this.fs.mkdir('/chunk-index');
     await this.fs.mkdir('/cache-groups');
 
-    // Initialise OPFS directory for large blocks
     try {
       const root = await navigator.storage.getDirectory();
       this.opfsBlocks = await root.getDirectoryHandle('neuronchain-large-blocks', { create: true });
@@ -353,17 +312,10 @@ export class SmokeStore {
     this.network.Http.listen({ port: SMOKE_BLOCK_PORT }, async (req: Request) => {
       const pathname = new URL(req.url).pathname;
 
-      // ── Read receipts, delivered POINT TO POINT ──────────────────────────
-      //
-      // Deliberately not gossiped. The existing `storage/receipts` topic is a
-      // single network-wide topic, and putting a message per read on it would
-      // reintroduce exactly the O(N) firehose this project has removed three
-      // times. A read receipt has exactly one interested party — the provider
-      // that served the bytes — and the reader is already connected to it,
-      // having just fetched from it.
-      //
-      // Nothing is trusted here: the envelope carries the reader's signature
-      // and every consumer re-verifies it. This endpoint only moves bytes.
+      // Read receipts, delivered POINT TO POINT — never on the network-wide
+      // `storage/receipts` topic (a message per read would be an O(N) firehose).
+      // The one interested party is the provider that just served us. Nothing
+      // is trusted here: consumers re-verify the reader's signature.
       if (pathname === '/receipt' && req.method === 'POST') {
         try {
           const body = await req.text();
@@ -371,8 +323,7 @@ export class SmokeStore {
           this.onReadReceipt?.(JSON.parse(body));
           return new Response('OK');
         } catch {
-          // Say why rather than returning a bare 400: a malformed receipt and
-          // one that never arrived must not look the same from either side.
+          // Logged so a malformed receipt never looks like one that never arrived.
           console.warn('[SmokeStore] rejected a malformed read receipt');
           return new Response('Bad Request', { status: 400 });
         }
@@ -381,7 +332,7 @@ export class SmokeStore {
       const cid = pathname.startsWith('/block/') ? pathname.slice('/block/'.length) : '';
       if (!cid) return new Response('Not Found', { status: 404 });
 
-      // ── POST: receive a block pushed by the uploader ──────────────────────
+      // POST: a block pushed by the uploader.
       if (req.method === 'POST') {
         try {
           const uploaderPub = new URL(req.url).searchParams.get('uploaderPub') ?? undefined;
@@ -397,7 +348,6 @@ export class SmokeStore {
             await this.fs.write(`/blocks/${cid}`, data);
           }
           console.log(`[SmokeStore] push-receive: stored ${(data.byteLength / 1_048_576).toFixed(2)} MB for ${cid.slice(0, 20)}…`);
-          // Notify StorageManager so it can write the cached marker and publish a receipt
           this.blockPushHandler?.(cid, uploaderPub);
           return new Response('OK', { status: 200 });
         } catch (e) {
@@ -407,7 +357,7 @@ export class SmokeStore {
       }
 
       try {
-        // ── smoke FS (small blocks / manifests) ──────────────────────────────
+        // smoke FS (small blocks / manifests)
         if (await this.fs.exists(`/blocks/${cid}`)) {
           const data = await this.fs.read(`/blocks/${cid}`);
           const rangeHeader = req.headers.get('range');
@@ -430,7 +380,7 @@ export class SmokeStore {
           return new Response(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
         }
 
-        // ── OPFS (large chunks) ───────────────────────────────────────────────
+        // OPFS (large chunks)
         const opfsFile = await this.readFromOPFS(cid);
         if (opfsFile) {
           const rangeHeader = req.headers.get('range');
@@ -447,12 +397,10 @@ export class SmokeStore {
                 { status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${opfsFile.size}` } });
             }
           }
-          // Stream directly from OPFS — no RAM copy needed
           return new Response(opfsFile.stream(),
             { headers: { 'Content-Length': String(opfsFile.size) } });
         }
 
-        // Log on the server side so the uploader can confirm whether the block is genuinely absent
         const blockCount = (await this.fs.readdir('/blocks').catch(() => [])).length;
         console.warn(`[SmokeStore] serve 404: ${cid.slice(0, 20)}… not in smoke FS or OPFS (smoke FS has ${blockCount} block(s))`);
         return new Response('Not Found', { status: 404 });
@@ -480,12 +428,9 @@ export class SmokeStore {
   }
 
   /**
-   * Hand a signed read receipt to the peer that served us.
-   *
-   * Best-effort and deliberately unawaited by callers: a lost receipt costs
-   * the provider a little credit it can recover from the reader's next one,
-   * since receipts are cumulative. Retrying here would put work on the read
-   * path, which is the one place this subsystem may not spend time.
+   * Hand a signed read receipt to the peer that served us. Best-effort, unawaited:
+   * receipts are cumulative, so the next one recovers a loss, and retrying would
+   * put work on the read path.
    */
   async sendReadReceipt(peer: string, envelope: unknown): Promise<void> {
     await this.network.Http.fetch(`http://${peer}:${SMOKE_BLOCK_PORT}/receipt`, {
@@ -495,8 +440,7 @@ export class SmokeStore {
 
   addPeerFallback(addr: string): void {
     if (!addr) return;
-    // Re-inserting moves it to the end: `Set` preserves insertion order, so
-    // deleting first makes this a plain LRU with no extra structure.
+    // Delete-then-add moves it to the end: `Set` insertion order makes this an LRU.
     this.peerFallbacks.delete(addr);
     this.peerFallbacks.add(addr);
     while (this.peerFallbacks.size > MAX_PEER_FALLBACKS) {
@@ -514,8 +458,6 @@ export class SmokeStore {
   getAllPeerFallbacks(): string[] {
     return Array.from(this.peerFallbacks);
   }
-
-  // ── OPFS helpers ───────────────────────────────────────────────────────────
 
   private async writeToOPFS(cid: string, data: Uint8Array): Promise<void> {
     if (!this.opfsBlocks) return;
@@ -577,14 +519,10 @@ export class SmokeStore {
     } catch { return null; }
   }
 
-  // ── CID generation ─────────────────────────────────────────────────────────
-
   private async computeCID(data: Uint8Array): Promise<string> {
     const hash = await sha256.digest(data);
     return CID.createV1(raw.code, hash).toString();
   }
-
-  // ── Core store / retrieve ──────────────────────────────────────────────────
 
   /** Store raw bytes in the smoke FS. Returns the CID. */
   async store(data: Uint8Array): Promise<string> {
@@ -605,16 +543,14 @@ export class SmokeStore {
   }
 
   /**
-   * Retrieve raw bytes by CID.
-   * Order: smoke FS → OPFS → peer fetch (first responder wins).
-   * Fetched blocks ≥ 4 MB go to OPFS; smaller blocks go to smoke FS.
+   * Retrieve raw bytes by CID: smoke FS → OPFS → peer fetch (cache mesh, then
+   * providers). Fetched blocks ≥ OPFS_WRITE_THRESHOLD go to OPFS.
    */
   async retrieve(cidStr: string, timeoutMs = 600_000, priorityPeers?: string[]): Promise<Uint8Array> {
     this.assertStarted();
     const path = `/blocks/${cidStr}`;
     const shortCid = cidStr.slice(0, 20);
 
-    // Local smoke FS
     if (await this.fs.exists(path)) {
       console.log(`[SmokeStore] retrieve: smoke FS hit for ${shortCid}…`);
       this.lastServedBy = undefined;   // served from our own disk — nobody to credit
@@ -624,7 +560,6 @@ export class SmokeStore {
       return data;
     }
 
-    // OPFS (large chunks)
     const opfsFile = await this.readFromOPFS(cidStr);
     if (opfsFile) {
       console.log(`[SmokeStore] retrieve: OPFS hit for ${shortCid}… (${(opfsFile.size / 1_048_576).toFixed(2)} MB)`);
@@ -632,12 +567,9 @@ export class SmokeStore {
       return new Uint8Array(await opfsFile.arrayBuffer());
     }
 
-    // Peer fetch
     const prioritySet = new Set(priorityPeers ?? []);
-    // Bounded fan-out. `Promise.any` over EVERY known peer turned one read into
-    // N parallel WebRTC fetches — amplification that grew as the node stayed
-    // up. Capped: a block is either on one of these or the repair path is the
-    // right answer, and asking a hundred peers was never going to find it.
+    // Bounded fan-out (SCREENING.md §1c): a block not on one of these is a job
+    // for repair, not for asking more peers.
     const candidates = [
       ...Array.from(prioritySet),
       ...Array.from(this.peerFallbacks).reverse().filter(p => !prioritySet.has(p)),
@@ -645,18 +577,9 @@ export class SmokeStore {
     console.log(`[SmokeStore] retrieve: ${shortCid}… not local — trying ${candidates.length} peer(s)`);
     if (candidates.length === 0) throw new Error(`Block not found locally and no peer fallbacks: ${shortCid}`);
 
-    // TWO STAGES: the cache mesh first, registered providers only on failure.
-    //
-    // Lucian's rule (2026-09-22) is that a read pays only when the network's
-    // cache could not have served it. Credit already enforces that by paying
-    // nobody unless a registered provider served the bytes — but a single
-    // `Promise.any` over everyone let a provider WIN a race the mesh would
-    // have satisfied, so custody was billed for work the mesh had done. Racing
-    // the mesh first makes the accounting rule true instead of nearly true.
-    //
-    // It is also the cheaper order at scale: popular content lives in many
-    // caches, so this moves the common read off the custody fleet entirely and
-    // onto capacity that popularity itself created (ARCHITECTURE.md → Fan-IN).
+    // TWO STAGES: cache mesh first, registered providers only on a miss, so a
+    // provider is never paid for a read the mesh would have served (DECISIONS.md
+    // #69) and popular reads come off the custody fleet (ARCHITECTURE.md §8.1, §11).
     const mesh = this.isProviderAddr
       ? candidates.filter(p => !this.isProviderAddr!(p))
       : [];
@@ -665,8 +588,7 @@ export class SmokeStore {
     const timeout = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error(`retrieve timeout after ${timeoutMs}ms`)), timeoutMs));
 
-    // Records who actually served, so the caller can credit them. Set by the
-    // winning branch of `Promise.any`; the losers never reach the assignment.
+    // Who actually served, for crediting — only the winning branch reaches the assignment.
     let servedBy: string | undefined;
     const fetchFromPeer = async (peer: string): Promise<Uint8Array> => {
       const url = `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cidStr}`;
@@ -679,7 +601,6 @@ export class SmokeStore {
       servedBy = peer;
       const mb = (data.byteLength / 1_048_576).toFixed(2);
       console.log(`[SmokeStore] retrieve: received ${mb} MB from ${peer.slice(0, 12)} in ${(performance.now() - t0).toFixed(0)} ms`);
-      // Route to OPFS if large, smoke FS if small
       if (data.byteLength >= OPFS_WRITE_THRESHOLD) {
         await this.writeToOPFS(cidStr, data);
       } else {
@@ -705,9 +626,8 @@ export class SmokeStore {
       try {
         data = await Promise.race([tryStage(mesh, MESH_FIRST_DEADLINE_MS), timeout]);
       } catch {
-        // The mesh did not have it, or was too slow to be worth waiting for.
-        // Say so: a silent fall-through is indistinguishable from the mesh
-        // never being tried (SCREENING.md → 2).
+        // Mesh miss or too slow. Logged: a silent fall-through is
+        // indistinguishable from the mesh never being tried (SCREENING.md §2).
         console.log(`[SmokeStore] retrieve: ${shortCid}… mesh miss — falling back to ${custody.length} provider(s)`);
         data = await Promise.race([tryStage(custody, timeoutMs), timeout]);
       }
@@ -724,8 +644,6 @@ export class SmokeStore {
       return expected === cidStr;
     } catch { return false; }
   }
-
-  // ── Encrypted variants ─────────────────────────────────────────────────────
 
   async storeEncrypted(data: Uint8Array, keys: KeyPair): Promise<string> {
     const mb = (data.byteLength / 1_048_576).toFixed(2);
@@ -764,8 +682,6 @@ export class SmokeStore {
     try { return JSON.parse(text) as T; } catch { return undefined; }
   }
 
-  // ── Large-file chunked OPFS helpers ───────────────────────────────────────
-
   /**
    * Split data into STREAM_CHUNK_SIZE chunks, optionally encrypt each, store to OPFS.
    * Returns the StreamChunk list for inclusion in the manifest.
@@ -790,8 +706,6 @@ export class SmokeStore {
     return chunks;
   }
 
-  // ── Meta envelope variants ─────────────────────────────────────────────────
-
   async storeWithMeta(
     data: Uint8Array,
     meta: Omit<ContentMeta, 'size' | 'encrypted' | 'timestamp'>,
@@ -802,22 +716,19 @@ export class SmokeStore {
     const t0 = performance.now();
 
     if (data.byteLength > STREAM_CHUNK_SIZE) {
-      // ── Large file: chunked OPFS path ──────────────────────────────────────
       console.log(`[SmokeStore] storeWithMeta: large file — using OPFS chunked path`);
       const aesKey = await deriveContentKey(keys);
       const chunks = await this.storeChunks(data, aesKey);
       const fullMeta: ContentMeta & { streamChunks: StreamChunk[] } = {
         ...meta, size: data.byteLength, encrypted: true, timestamp: Date.now(), streamChunks: chunks,
       };
-      // Encrypt the manifest so only the key-holder can see chunk CIDs
+      // Manifest encrypted; the chunk index for deleteBlock is not (CIDs aren't sensitive).
       const metaCid = await this.storeJSON(fullMeta, keys);
-      // Store an unencrypted chunk index for deleteBlock (CIDs aren't sensitive)
       await this.saveChunkIndex(metaCid, chunks.map(c => c.cid));
       console.log(`[SmokeStore] storeWithMeta: done in ${(performance.now() - t0).toFixed(0)} ms — ${chunks.length} chunks, metaCid=${metaCid.slice(0, 20)}…`);
       return { cid: metaCid, meta: fullMeta };
     }
 
-    // ── Small file: existing IDB path ──────────────────────────────────────
     const contentCid = await this.storeEncrypted(data, keys);
     const fullMeta: ContentMeta & { contentCid: string } = {
       ...meta, size: data.byteLength, encrypted: true, timestamp: Date.now(), contentCid,
@@ -835,7 +746,7 @@ export class SmokeStore {
     if (!meta) return undefined;
 
     if (meta.streamChunks?.length) {
-      // Assemble from OPFS chunks (use retrieveStream for true streaming)
+      // Assembles in RAM — use retrieveStream for true streaming.
       const aesKey = await deriveContentKey(keys);
       const parts: Uint8Array[] = [];
       for (const chunk of meta.streamChunks) {
@@ -866,7 +777,6 @@ export class SmokeStore {
     const t0 = performance.now();
 
     if (data.byteLength > STREAM_CHUNK_SIZE) {
-      // ── Large file: chunked OPFS path (unencrypted) ─────────────────────
       console.log(`[SmokeStore] storeWithMetaPublic: large file — using OPFS chunked path`);
       const chunks = await this.storeChunks(data);
       const fullMeta: ContentMeta & { streamChunks: StreamChunk[] } = {
@@ -878,7 +788,6 @@ export class SmokeStore {
       return { cid: metaCid, meta: fullMeta };
     }
 
-    // ── Small file: existing IDB path ──────────────────────────────────────
     const contentCid = await this.store(data);
     const fullMeta: ContentMeta & { contentCid: string } = {
       ...meta, size: data.byteLength, encrypted: false, timestamp: Date.now(), contentCid,
@@ -927,29 +836,13 @@ export class SmokeStore {
     return undefined;
   }
 
-  // ── Stream API — large file check + streaming retrieval ───────────────────
-
   /**
-   * Check whether content is locally available without fully loading it.
-   * For large files, only the first chunk is probed.
-   * For small files, only the content block presence is checked.
+   * Fetch the manifest, then report whether the content (first chunk, for a
+   * stream) is held LOCALLY. `isStream` ⇔ the OPFS chunked path.
    *
-   * Returns:
-   *   available  — true if the content can be retrieved right now
-   *   isStream   — true if the file uses the OPFS streaming path (> 8 MB)
-   *   meta       — ContentMeta if the manifest was readable; undefined if not found
-   */
-  /**
-   * Is this content reachable, and what is its manifest?
-   *
-   * `timeoutMs` defaults to 20 s, NOT to `retrieve`'s 10-minute default. This
-   * is the "fast availability check" the UI runs before a download, and it
-   * inherited a deadline meant for pulling an 8 MB chunk over a slow relay: a
-   * read against content with no reachable holder sat on "Checking…" for ten
-   * minutes and told the user nothing. Worse, repair is triggered by exactly
-   * that failure — the not-found branch reports the read failure — so the
-   * unbounded wait also stopped the network from re-placing content that had
-   * gone missing. A bounded answer is what makes the failure actionable.
+   * `timeoutMs` is 20 s, not `retrieve`'s 10 min: this is the UI's pre-download
+   * check, and repair is triggered by its failure, so an unbounded wait also
+   * stalled re-placement of missing content.
    */
   async checkAvailability(
     metaCid: string,
@@ -964,11 +857,10 @@ export class SmokeStore {
     type FullMeta = ContentMeta & { contentCid?: string; streamChunks?: StreamChunk[] };
     let meta: FullMeta | undefined;
 
-    // Try encrypted manifest first (if keys provided)
+    // Encrypted manifest first, then plain JSON.
     if (keys) {
       meta = await this.retrieveJSON<FullMeta>(metaCid, keys, timeoutMs);
     }
-    // Fall back to unencrypted JSON
     if (!meta) {
       try {
         const bytes = await this.retrieve(metaCid, timeoutMs);
@@ -995,12 +887,9 @@ export class SmokeStore {
   }
 
   /**
-   * Return a pull-based ReadableStream that yields decrypted (or raw) chunks one at a time.
-   * Each chunk is read from OPFS or fetched from a peer on demand — the file is never
-   * fully loaded into RAM simultaneously.
-   *
-   * Also returns the ContentMeta so the caller knows mimeType, size, name, etc.
-   * Returns undefined if the manifest cannot be read.
+   * A pull-based stream of decrypted (or raw) chunks, each read from OPFS or a
+   * peer on demand so the file is never fully in RAM, plus its manifest.
+   * Undefined if the manifest cannot be read.
    */
   async retrieveStream(
     metaCid: string,
@@ -1025,7 +914,7 @@ export class SmokeStore {
     if (!meta) return undefined;
 
     if (!meta.streamChunks?.length) {
-      // Small file — wrap in a single-chunk stream for uniform API
+      // Small file — a single-chunk stream, for a uniform API.
       const smallMeta = meta;
       const store = this;
       const stream = new ReadableStream<Uint8Array>({
@@ -1045,7 +934,6 @@ export class SmokeStore {
       return { stream, meta };
     }
 
-    // Large file — pull-based stream, one OPFS chunk at a time
     const chunks = meta.streamChunks;
     const aesKey = keys && meta.encrypted ? await deriveContentKey(keys) : undefined;
     let chunkIdx = 0;
@@ -1062,7 +950,6 @@ export class SmokeStore {
             raw = new Uint8Array(await opfsFile.arrayBuffer());
           } else {
             raw = await store.retrieve(chunk.cid);
-            // Cache fetched chunk in OPFS for next access
             await store.writeToOPFS(chunk.cid, raw);
           }
           if (aesKey) {
@@ -1080,9 +967,8 @@ export class SmokeStore {
   }
 
   /**
-   * Return exactly the bytes [start, end] (inclusive, 0-indexed plaintext offsets) for a large
-   * file. Used by the streaming Service Worker to serve HTTP Range requests without loading the
-   * full file into RAM — only the overlapping 8 MB OPFS chunk(s) are read and decrypted.
+   * Plaintext bytes [start, end] (inclusive) of a large file, for the streaming
+   * Service Worker's Range requests — only the overlapping chunk(s) are read.
    */
   async getChunkBytes(
     metaCid: string,
@@ -1133,8 +1019,6 @@ export class SmokeStore {
     return parts.length === 1 ? parts[0] : concatBytes(parts);
   }
 
-  // ── Provider caching ───────────────────────────────────────────────────────
-
   async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, uploaderPub?: string, extraFallbacks?: string[]): Promise<void> {
     this.assertStarted();
     const blockPath = `/blocks/${cidStr}`;
@@ -1143,9 +1027,8 @@ export class SmokeStore {
     const alreadyInOPFS = !alreadyInSmokeFs && await this.existsInOPFS(cidStr);
 
     if (!alreadyInSmokeFs && !alreadyInOPFS) {
-      // Use only the explicit uploader address and confirmed-provider fallbacks.
-      // Avoid the blind peerFallbacks set (contains all ever-seen smoke addresses) because
-      // most will 404 or time out for any given CID, wasting several seconds per attempt.
+      // Only the uploader address and confirmed-provider fallbacks — the untargeted
+      // peerFallbacks set mostly 404s or times out for any given CID.
       const extra = (extraFallbacks ?? []).filter(p => p !== peerHostname);
       const candidates = peerHostname
         ? [peerHostname, ...extra]
@@ -1181,7 +1064,6 @@ export class SmokeStore {
 
       const data = await Promise.race([Promise.any(candidates.map(fetchFromPeer)), timeout]);
 
-      // Route to OPFS if large, smoke FS if small
       if (data.byteLength >= OPFS_WRITE_THRESHOLD) {
         await this.writeToOPFS(cidStr, data);
       } else {
@@ -1210,10 +1092,7 @@ export class SmokeStore {
     this.blockPushHandler = fn;
   }
 
-  /**
-   * Write the /cached/ marker (and optional meta) without fetching the block.
-   * Used after a push-receive — the block is already stored; only the marker is missing.
-   */
+  /** Write the /cached/ marker (and optional meta) after a push-receive, without fetching. */
   async markCached(cid: string, uploaderPub?: string): Promise<void> {
     this.assertStarted();
     await this.fs.write(`/cached/${cid}`, new Uint8Array(0));
@@ -1223,10 +1102,7 @@ export class SmokeStore {
     }
   }
 
-  /**
-   * Read a block from local storage only (smoke FS + OPFS). Returns null if not present.
-   * Used by StorageManager.pushBlocksToProviders to read blocks before pushing.
-   */
+  /** Read a block from local storage only (smoke FS + OPFS); null if absent. */
   async getBlock(cid: string): Promise<Uint8Array | null> {
     this.assertStarted();
     if (await this.fs.exists(`/blocks/${cid}`)) {
@@ -1237,11 +1113,7 @@ export class SmokeStore {
     return null;
   }
 
-  /**
-   * Push a block to a peer's smoke HTTP server via outbound WebRTC.
-   * Outbound WebRTC succeeds even from mobile behind strict NAT (mobile→desktop),
-   * whereas inbound connections (desktop→mobile pull) fail.
-   */
+  /** Push a block to a peer's smoke HTTP server over outbound WebRTC. */
   async pushBlock(peerSmokeAddr: string, cid: string, data: Uint8Array, uploaderPub?: string, timeoutMs = 60_000): Promise<void> {
     this.assertStarted();
     const qs = uploaderPub ? `?uploaderPub=${encodeURIComponent(uploaderPub)}` : '';
@@ -1286,13 +1158,13 @@ export class SmokeStore {
   /** Delete a block from all local storage (smoke FS + OPFS + cache markers + chunk index). */
   async deleteBlock(cidStr: string): Promise<void> {
     this.assertStarted();
-    // Uploader's node: cascade to OPFS chunks via chunk-index
+    // Uploader's node: cascade to OPFS chunks via chunk-index.
     const chunkCids = await this.loadChunkIndex(cidStr);
     if (chunkCids) {
       for (const cid of chunkCids) await this.deleteFromOPFS(cid);
       try { await this.fs.delete(`/chunk-index/${cidStr}`); } catch { /* already gone */ }
     }
-    // Caching node: cascade to sub-CIDs via cache-group index
+    // Caching node: cascade to sub-CIDs via cache-group index.
     const groupCids = await this.loadCacheGroup(cidStr);
     if (groupCids) {
       for (const cid of groupCids) {
@@ -1324,9 +1196,8 @@ export class SmokeStore {
     this.assertStarted();
     const cids = await this.listCached();
 
-    // Build the set of sub-CIDs using the most reliable source available per root CID.
-    // Priority: (1) /cache-groups/ saved at cache time, (2) /chunk-index/ (uploader's node),
-    // (3) meta JSON parsing (public files, fallback for old caches without a group entry).
+    // Sub-CIDs per root, most reliable source first: /cache-groups/, then
+    // /chunk-index/, then parsing a public meta JSON.
     const knownSubCids = new Set<string>();
     for (const cid of cids) {
       const group = await this.loadCacheGroup(cid);
@@ -1359,8 +1230,7 @@ export class SmokeStore {
         await this.deleteBlock(cid).catch(() => {});
         fileCount++;
       } else {
-        // Sub-CID: delete its block/OPFS data and markers; root deleteBlock won't reach it
-        // on caching nodes (no chunk-index to cascade from).
+        // Sub-CID: a root's deleteBlock won't reach it on a caching node (no chunk-index).
         await this.deleteFromOPFS(cid).catch(() => {});
         await this.fs.delete(`/blocks/${cid}`).catch(() => {});
         await this.fs.delete(`/cached/${cid}`).catch(() => {});
@@ -1379,7 +1249,6 @@ export class SmokeStore {
         for (const name of names) await this.fs.delete(`${dir}/${name}`).catch(() => {});
       } catch { /* dir may not exist */ }
     }
-    // Clear OPFS large-file chunks
     if (this.opfsBlocks) {
       try {
         for await (const [name] of (this.opfsBlocks as unknown as AsyncIterable<[string, FileSystemHandle]>)) {
@@ -1393,7 +1262,6 @@ export class SmokeStore {
   async storageUsedBytes(): Promise<number> {
     this.assertStarted();
     let total = 0;
-    // Smoke FS
     try {
       const names = await this.fs.readdir('/blocks');
       for (const name of names) {
@@ -1403,7 +1271,6 @@ export class SmokeStore {
         } catch { /* skip */ }
       }
     } catch { /* skip */ }
-    // OPFS
     if (this.opfsBlocks) {
       try {
         for await (const [, handle] of (this.opfsBlocks as unknown as AsyncIterable<[string, FileSystemHandle]>)) {
@@ -1421,8 +1288,6 @@ export class SmokeStore {
     if (!this.started) throw new Error('SmokeStore not started - call start() first');
   }
 }
-
-// ── Utility ───────────────────────────────────────────────────────────────────
 
 function concatBytes(parts: Uint8Array[]): Uint8Array {
   const total = parts.reduce((s, p) => s + p.byteLength, 0);

@@ -1,15 +1,8 @@
 /**
- * libp2p P2P network layer.
- *
- * Architecture:
- *  - GossipSub for real-time block/vote/account/inbox propagation
- *  - IndexedDB (via idb) for local persistence so nodes resume from local state
- *  - Kademlia DHT (client mode in browser) for decentralised peer discovery
- *  - WebRTC + circuit-relay-v2 for browser-to-browser connections (no central relay on data path)
- *  - WebSocket transport to connect to bootstrap relay node(s)
- *
- * The relay server (relay/server.ts) only assists with NAT traversal and
- * initial peer discovery - no application data passes through it.
+ * libp2p P2P network layer: GossipSub topics (ARCHITECTURE.md §6.1), IndexedDB
+ * persistence, WebRTC + circuit-relay-v2 between browsers, WebSockets to the
+ * bootstrap relays. kadDHT runs client-mode only and is unused for content.
+ * Relays forward gossip and archive what they verify (SUPERNODE.md).
  */
 
 import { createLibp2p } from 'libp2p';
@@ -33,12 +26,9 @@ import { openDB, IDBPDatabase } from 'idb';
 import { AbstractMessageStream } from '@libp2p/utils';
 import { GossipSub } from '@chainsafe/libp2p-gossipsub';
 
-// ── Fix A: libp2p stream API mismatch with it-pipe ────────────────────────────
-// New libp2p streams (AbstractMessageStream) have Symbol.asyncIterator + send()
-// but NOT the .sink / .source duplex interface that it-pipe expects.
-// gossipsub's OutboundStream calls pipe(pushable, rawStream) - it-pipe checks
-// isDuplex(rawStream) which needs .sink and .source; without them it throws TypeError
-// that is silently swallowed, leaving streamsOutbound empty and no messages flowing.
+// Module-load copies of the gossipsub ↔ libp2p 3.x shims A/B/C — see
+// gossipsub-compat.ts for what each fixes (start() also calls applyGossipsubCompat).
+// Fix A: give AbstractMessageStream the .sink/.source duplex it-pipe expects.
 if (!('source' in AbstractMessageStream.prototype)) {
   Object.defineProperty(AbstractMessageStream.prototype, 'source', {
     get() { return this; },
@@ -60,10 +50,7 @@ if (!('source' in AbstractMessageStream.prototype)) {
   });
 }
 
-// ── Fix B: multiaddr.tuples() API mismatch in GossipSub.addPeer ──────────────
-// gossipsub 14.x calls multiaddr.tuples() for IP scoring but libp2p's internal
-// multiaddr objects (different class instance) don't have this method, causing
-// addPeer() to throw before pushing to outboundInflightQueue - so no streams form.
+// Fix B: addPeer throws on libp2p 3.x multiaddrs (no .tuples()); add the peer manually.
 const _gsOrigAddPeer = (GossipSub.prototype as unknown as Record<string, unknown>)['addPeer'] as (p: unknown, d: unknown, a: unknown) => void;
 (GossipSub.prototype as unknown as Record<string, unknown>)['addPeer'] = function(
   this: Record<string, unknown>,
@@ -87,11 +74,7 @@ const _gsOrigAddPeer = (GossipSub.prototype as unknown as Record<string, unknown
   }
 };
 
-// ── Fix C: onIncomingStream handler signature mismatch ───────────────────────
-// libp2p (this version) calls registered protocol handlers as handler(stream, connection)
-// with two positional args, but gossipsub 14.x expects handler({ stream, connection })
-// as a single destructured object. Without this fix, connection.remotePeer is undefined,
-// createInboundStream is never called, and no inbound streams or mesh form.
+// Fix C: adapt handler(stream, connection) to gossipsub's handler({ stream, connection }).
 const _gsOrigOIS = (GossipSub.prototype as unknown as Record<string, unknown>)['onIncomingStream'] as (arg: unknown) => void;
 (GossipSub.prototype as unknown as Record<string, unknown>)['onIncomingStream'] = function(
   this: unknown,
@@ -110,9 +93,8 @@ import { Vote } from '../core/vote';
 import { writeReloadLog } from '../core/reload-monitor';
 import { verifySignature } from '../core/crypto';
 import { LockoutNotice, lockoutPayload } from '../core/pin-crypto';
-// Engine-block transport (Phase 1 multi-node sync). Engine blocks carry bigint
-// fields + accountId, so they CANNOT use the legacy serializeBlock/JSON path;
-// they round-trip via the bigint-safe codec below and travel as hex on gossip.
+// Engine blocks carry bigints, so they CANNOT use the legacy serializeBlock/JSON
+// path: they travel as hex via the bigint-safe codec.
 import { encodeBlock, decodeBlock, verifyBlock, type Block as EngineBlock } from '../engine/core/block';
 import { bytesToHex, hexToBytes } from '../engine/core/hash';
 import { sign as engineSign, verify as engineVerify } from '../engine/core/keys';
@@ -146,23 +128,13 @@ interface RelayInfo {
 }
 
 /**
- * Fetch the relay's peer ID and bootstrap address from /relay-info.
- * The peer ID is required for @libp2p/bootstrap to actually dial (it silently
- * skips multiaddrs without /p2p/<id>).  The bootstrap addr is also used as
- * a gossipsub directPeer so gossipsub always opens a stream to the relay.
- */
-/**
- * Fetch relay peer ID and bootstrap address from the Vite-proxied /relay-info endpoint.
+ * Fetch the same-origin relay's peer ID and bootstrap address from /relay-info.
+ * The peer ID is required (@libp2p/bootstrap silently skips addrs without
+ * /p2p/<id>), and the addr becomes a gossipsub directPeer.
  *
- * Retries are essential: when the page reloads immediately after a testnet reset,
- * the relay process (spawned by the Vite plugin) may not have finished starting yet.
- * Without retries, fetchRelayInfo returns null, bootstrapList is empty, gsDirectPeers
- * is empty, and the node starts completely isolated - no relay connection, no gossipsub
- * streams, no sync. The retry loop (5× at 1.5s) covers the typical relay startup window.
- *
- * If retries are exhausted a background dial is attempted 3s after node.start()
- * (see the fallback block below createLibp2p). That covers the edge case where the
- * relay was still initialising when the retry window closed.
+ * Retries matter: after a testnet reset the page can reload before the relay
+ * has started, and without them the node starts fully isolated. start() also
+ * makes one background dial 3 s later if these are exhausted.
  */
 async function fetchRelayInfo(retries = 5, delayMs = 1500): Promise<RelayInfo | null> {
   if (typeof window === 'undefined') return null;
@@ -172,10 +144,8 @@ async function fetchRelayInfo(retries = 5, delayMs = 1500): Promise<RelayInfo | 
       if (!res.ok) throw new Error(`status ${res.status}`);
       const json = await res.json() as { peerId?: string; signingPub?: string; faceVerifyUrl?: string; ready?: boolean; operators?: string[]; generation?: number };
       if (!json.peerId) throw new Error('no peerId');
-      // The relay's p2p layer isn't dialable until node.start() finishes (ready=true).
-      // Keep retrying so the first dial targets a listening relay instead of failing and
-      // relying on the slower background-dial fallback. `ready` is absent on older relays
-      // (undefined !== false) so they are treated as ready and behaviour is unchanged.
+      // Not dialable until the relay reports ready=true; an absent `ready`
+      // (older relays) counts as ready.
       if (json.ready === false && i < retries - 1) throw new Error('relay p2p not ready');
 
       const host = window.location.hostname;
@@ -198,12 +168,9 @@ async function fetchRelayInfo(retries = 5, delayMs = 1500): Promise<RelayInfo | 
 declare const __BOOTSTRAP_ADDRS__: string[] | undefined;
 
 /**
- * The relays baked into this build (vite.config.ts `__BOOTSTRAP_ADDRS__`).
- *
- * These ARE the attesters, so identity flows must be able to reach them without
- * waiting for gossip: a fresh browser knows no relays yet, and attester
- * discovery that depends on the gossiped relay table fails with "0 attesters
- * responded" while the relays sit there perfectly healthy.
+ * The relays baked into this build (vite.config.ts `__BOOTSTRAP_ADDRS__`). These
+ * ARE the attesters, so identity flows reach them without waiting for gossip —
+ * a fresh browser knows no relays yet.
  */
 export function bakedBootstrapAddrs(): string[] {
   return (typeof __BOOTSTRAP_ADDRS__ !== 'undefined' && Array.isArray(__BOOTSTRAP_ADDRS__))
@@ -216,18 +183,12 @@ export function peerIdFromMultiaddr(addr: string): string {
 }
 
 /**
- * The NETWORK's view, aggregated across the same-origin dev relay and the
- * baked cloud relays — because relying on the local relay alone splits the
- * brain (2026-08-09, twice):
- *  - `generation` is the MAX epoch: a reset applied on the cloud boxes while
- *    the dev relay lagged left every client on the old epoch, holding (and
- *    resolving from) records of accounts the reset had destroyed. −1 when NO
- *    relay answered, so callers can skip snap-down decisions on silence.
- *  - `operators` is the UNION: each relay elects its own first-N list, and the
- *    client-side reset gate checked only the same-origin relay's — right after
- *    that relay's list re-elected, the gate said "not an operator" and quietly
- *    downgraded a network reset to a device-only wipe. The union is only a UX
- *    gate; every relay still verifies the signature against ITS OWN list.
+ * The NETWORK's reset view, aggregated across the same-origin relay and the
+ * baked relays — reading one relay split the brain twice (SUPERNODE.md → Resets).
+ *  - `generation` is the MAX epoch; −1 when NO relay answered, so callers skip
+ *    snap-down decisions on silence.
+ *  - `operators` is the UNION — only a UX gate; every relay still verifies a
+ *    reset signature against ITS OWN list.
  */
 async function fetchNetworkStatus(primary?: { generation?: number; operators?: string[] }): Promise<{ generation: number; operators: string[] }> {
   let generation = typeof primary?.generation === 'number' ? primary.generation : -1;
@@ -260,7 +221,6 @@ function buildBootstrapList(relayInfo: RelayInfo | null): string[] {
       }
     } catch { /* ignore */ }
   }
-  // Build-time baked list (set via __BOOTSTRAP_ADDRS__ in vite.config.ts define)
   if (typeof __BOOTSTRAP_ADDRS__ !== 'undefined' && Array.isArray(__BOOTSTRAP_ADDRS__) && __BOOTSTRAP_ADDRS__.length > 0) {
     return relayInfo ? [relayInfo.bootstrapAddr, ...__BOOTSTRAP_ADDRS__] : __BOOTSTRAP_ADDRS__;
   }
@@ -272,13 +232,9 @@ function buildBootstrapList(relayInfo: RelayInfo | null): string[] {
   return [];
 }
 
-// ── Protocol version ─────────────────────────────────────────────────────────
-// Nodes on a different PROTOCOL_VERSION will not share GossipSub topics and
-// will therefore never corrupt each other's ledger state, even if they connect
-// to the same relay and use the same network name.
+// Nodes on a different PROTOCOL_VERSION share no topics, so they cannot corrupt
+// each other's state even on the same relay and network name.
 export const PROTOCOL_VERSION = 'v1';
-
-// ── GossipSub topic helpers ───────────────────────────────────────────────────
 
 function topicBlocks(network: string, synapse: number): string {
   return `neuronchain/${PROTOCOL_VERSION}/${network}/blocks/${synapse}`;
@@ -292,41 +248,31 @@ function topicStorageCacheRequests(network: string): string { return `neuronchai
 function topicStorageDeleteRequests(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/storage/delete-requests`; }
 function topicStorageReplaceRequests(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/storage/replace-requests`; }
 function topicLockouts(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/lockouts`; }
-// topicKeyBlobs / topicBlobRequests: REMOVED (2026-08-15). The keyblobs topic
-// broadcast every account's encrypted-key blob to every node — an O(N) scale
-// violation with the same shape as G1, and worse: a passive harvesting surface
-// for the one object whose confidentiality the identity model rests on (see
-// face-store.ts). Blobs now move over targeted HTTP only: owners POST /keyblob
-// to the relays; recovery GETs it (recovery-share.ts). Do not resurrect these
-// topics for convenience — that is exactly how the accounts topic came back
-// from the dead twice.
+// No keyblobs topic (G3): broadcasting every encrypted-key blob was O(N) and a
+// harvesting surface. Blobs move over targeted HTTP only (recovery-share.ts).
+// Do not resurrect it for convenience.
 function topicPeerAddrs(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/peer-addrs`; }
 function topicRelays(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/relays`; }
 function topicSnapshots(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/snapshots`; }
-// Phase 1 Slice 3: per-shard engine-block topics. A node subscribes only to the
-// shards it cares about (own accounts + followed), so it never ingests the global
-// write firehose — per-node bandwidth becomes O(own + followed), not O(network).
+// Per-shard engine-block topics: a node subscribes only to own + followed shards,
+// so bandwidth is O(own + followed), never O(network).
 function engineBlocksPrefix(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/engine-blocks/`; }
 function topicEngineBlocks(network: string, shard: number): string { return `${engineBlocksPrefix(network)}${shard}`; }
-// Per-account delta pull (Slice 2), now sharded (Slice 3): a requester asks
-// holders of a shard for an account's chain tail; a holder re-broadcasts the
-// missing blocks on that shard's engine-blocks topic. Subscribing to a shard
-// means subscribing to BOTH its blocks and its delta-req topic.
+// Delta pull: a requester asks a shard's holders for an account's chain tail;
+// a holder re-broadcasts the missing blocks on that shard's engine-blocks topic.
 function engineDeltaReqPrefix(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/engine-delta-req/`; }
 function topicEngineDeltaReq(network: string, shard: number): string { return `${engineDeltaReqPrefix(network)}${shard}`; }
-// Phase 2: per-shard double-spend (equivocation) evidence. Gossiped ONLY when an
-// account actually equivocates (rare/malicious) — zero common-path cost. Reaches
-// recipients because they follow the sender's shard (Slice 3 follow-on-demand).
+// Per-shard equivocation evidence — gossiped only when an account actually
+// equivocates, so zero common-path cost.
 function engineConflictPrefix(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/engine-conflict/`; }
 function topicEngineConflict(network: string, shard: number): string { return `${engineConflictPrefix(network)}${shard}`; }
-// Phase 2 step 2: committee finality votes, per-shard so traffic is O(committee),
-// never O(network). A vote is a small JSON object (no bigint) carrying its VRF
-// sortition proof — anyone on the shard verifies membership without a coordinator.
+// Committee finality votes, per-shard so traffic is O(committee). Each carries
+// its VRF sortition proof, so membership is verifiable without a coordinator.
 function engineVotePrefix(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/engine-vote/`; }
 function topicEngineVote(network: string, shard: number): string { return `${engineVotePrefix(network)}${shard}`; }
 function topicFileAnnouncements(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/files`; }
 
-// localStorage bootstrap cache — addresses only, for buildBootstrapList (pre-DB)
+// localStorage bootstrap cache — addresses only, for buildBootstrapList (pre-DB).
 const KNOWN_RELAYS_KEY = 'neuronchain_known_relays';
 function lsLoadRelayAddrs(): string[] {
   try { return JSON.parse(localStorage.getItem(KNOWN_RELAYS_KEY) || '[]') as string[]; } catch { return []; }
@@ -346,8 +292,6 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 function encode(obj: unknown): Uint8Array { return enc.encode(JSON.stringify(obj)); }
 function decode<T>(data: Uint8Array): T { return JSON.parse(dec.decode(data)) as T; }
-
-// ── IndexedDB schema ──────────────────────────────────────────────────────────
 
 export interface TrackedCidRecord {
   cid: string;
@@ -384,17 +328,15 @@ interface NeuronDB {
   trackedCids: TrackedCidRecord;
   knownRelays: KnownRelayRecord;
   fileIndex: FileIndexRecord;
-  // Phase 1: engine blocks (hex-encoded, bigint-safe) keyed by content hash.
+  // Engine blocks (hex-encoded, bigint-safe) keyed by content hash.
   engineblocks: { hash: string; accountId: string; index: number; blockHex: string; _engVersion?: number };
 }
 
 async function openNeuronDB(network: string): Promise<IDBPDatabase<NeuronDB>> {
   return openDB<NeuronDB>(`neuronchain-${network}`, 9, {
-    // Another tab has a newer DB version open — close this connection so the
-    // upgrade can proceed instead of blocking indefinitely.
+    // Another tab wants a newer DB version — reload so its upgrade can proceed.
     blocking() { writeReloadLog('idb blocking (another tab has newer DB version)'); location.reload(); },
-    // This tab holds an old version while another tab tries to upgrade — close
-    // our connection immediately so the upgrade isn't blocked.
+    // Another tab holds an old version and blocks our upgrade — reload.
     blocked()  { writeReloadLog('idb blocked (this tab has old DB version)');        location.reload(); },
     upgrade(db, oldVersion, _newVersion, transaction) {
       if (oldVersion < 2) {
@@ -410,13 +352,13 @@ async function openNeuronDB(network: string): Promise<IDBPDatabase<NeuronDB>> {
           vs.createIndex('byBlock', 'blockHash');
         }
       }
-      // v3: trackedCids for persistent storage redundancy tracking
+      // v3: trackedCids
       if (oldVersion < 3) {
         if (!db.objectStoreNames.contains('trackedCids')) {
           db.createObjectStore('trackedCids', { keyPath: 'cid' });
         }
       }
-      // v4: byAccount index on blocks store for O(1) per-account chain queries
+      // v4: byAccount index on blocks
       if (oldVersion >= 2 && oldVersion < 4) {
         try {
           const store = transaction.objectStore('blocks');
@@ -425,7 +367,7 @@ async function openNeuronDB(network: string): Promise<IDBPDatabase<NeuronDB>> {
           }
         } catch { /* store may not exist on very fresh databases */ }
       }
-      // v5: byVersion index on accounts store for O(changed) incremental resync
+      // v5: byVersion index on accounts
       if (oldVersion >= 2 && oldVersion < 5) {
         try {
           const store = transaction.objectStore('accounts');
@@ -434,7 +376,7 @@ async function openNeuronDB(network: string): Promise<IDBPDatabase<NeuronDB>> {
           }
         } catch { /* store may not exist on very fresh databases */ }
       }
-      // v6: byBlockVersion index on blocks store for A5 incremental block resync
+      // v6: byBlockVersion index on blocks
       if (oldVersion >= 2 && oldVersion < 6) {
         try {
           const store = transaction.objectStore('blocks');
@@ -443,19 +385,19 @@ async function openNeuronDB(network: string): Promise<IDBPDatabase<NeuronDB>> {
           }
         } catch { /* store may not exist on very fresh databases */ }
       }
-      // v7: knownRelays store — community relay registry with liveness tracking
+      // v7: knownRelays
       if (oldVersion < 7) {
         if (!db.objectStoreNames.contains('knownRelays')) {
           db.createObjectStore('knownRelays', { keyPath: 'addr' });
         }
       }
-      // v8: fileIndex — network-wide file announcement index
+      // v8: fileIndex (own files only since the file index left gossip)
       if (oldVersion < 8) {
         if (!db.objectStoreNames.contains('fileIndex')) {
           db.createObjectStore('fileIndex', { keyPath: 'cid' });
         }
       }
-      // v9: engineblocks — engine account-chain blocks (Phase 1 multi-node sync)
+      // v9: engineblocks
       if (oldVersion < 9) {
         if (!db.objectStoreNames.contains('engineblocks')) {
           const es = db.createObjectStore('engineblocks', { keyPath: 'hash' });
@@ -467,14 +409,9 @@ async function openNeuronDB(network: string): Promise<IDBPDatabase<NeuronDB>> {
   });
 }
 
-// ── Known operators (mainnet governance) ─────────────────────────────────────
-
 export const KNOWN_OPERATORS: string[] = [];
 
-// ── Main class ────────────────────────────────────────────────────────────────
-
 export class Libp2pNetwork extends EventEmitter {
-  /** The underlying libp2p node */
   libp2p!: Awaited<ReturnType<typeof createLibp2p>>;
   private db!: IDBPDatabase<NeuronDB>;
   private network: string;
@@ -485,21 +422,21 @@ export class Libp2pNetwork extends EventEmitter {
   private processedBlocks: Set<string> = new Set();
   /** Separate from processedBlocks — engine blocks use a different hash space + format. */
   private processedEngineBlocks: Set<string> = new Set();
-  /** Slice 3: shards this node subscribes to (own accounts + followed). */
+  /** Shards this node subscribes to (own accounts + followed). */
   private subscribedEngineShards: Set<number> = new Set();
-  /** Phase 3: accountIds allowed to reset the network (from the relay's /relay-info). */
+  /** accountIds allowed to reset the network (union across relays' /relay-info). */
   private operators: string[] = [];
   private processedVotes: Set<string> = new Set();
   private generation = 0;
   private watchedInboxes: Set<string> = new Set();
   private static readonly MAX_PROCESSED = 50_000;
-  /** Decentralised lockout notices: accountPub → latest LockoutNotice */
+  /** Decentralised lockout notices: accountPub → latest LockoutNotice. */
   private lockoutNotices: Map<string, LockoutNotice> = new Map();
   private static readonly MAX_LOCKOUTS = 10_000;
-  /** L2: peer addrs with timestamp for TTL eviction */
+  /** Peer addrs, TTL-evicted on insert (PEER_ADDR_TTL_MS). */
   knownPeerAddrs: Map<string, { addrs: string[]; updatedAt: number }> = new Map();
   private static readonly PEER_ADDR_TTL_MS = 10 * 60 * 1000; // 10 minutes
-  /** H4: per-peer token bucket - peerId → { tokens, lastRefill } */
+  /** Per-peer gossip rate limit: peerId → token bucket. */
   private peerBuckets: Map<string, { tokens: number; lastRefill: number }> = new Map();
   private static readonly BUCKET_CAPACITY = 50;
   private static readonly BUCKET_REFILL_PER_SEC = 10;
@@ -508,23 +445,21 @@ export class Libp2pNetwork extends EventEmitter {
   private relayInfoTimer: ReturnType<typeof setInterval> | null = null;
   private peerAddrBroadcastDebounce: ReturnType<typeof setTimeout> | null = null;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Tracks whether circuit-relay addresses have been successfully obtained at least once */
+  /** Whether circuit-relay addresses are currently held (re-armed when lost). */
   private relayAddrsAvailable = false;
-  /** Timestamp of last proactive relay reconnect attempt — rate-limited to once per 5s */
+  /** Last proactive relay reconnect attempt — rate-limited to once per 5 s. */
   private lastRelayReconnectAttempt = 0;
-  /** Known relay peer ID — used to detect relay-specific disconnects */
+  /** The same-origin relay's peer ID — to detect its disconnects. */
   private relayPeerId: string | null = null;
-  /** Exponential backoff delay for relay reconnect, resets on success */
+  /** Relay reconnect backoff; resets on success. */
   private relayReconnectBackoff = 2_000;
-  /** Our own smoke Hub address - included in peer-addrs broadcasts for peer discovery */
+  /** Our smoke Hub address, included in peer-addrs broadcasts. */
   private smokeAddr = '';
-  /** P4: monotonic counter stamped on every IDB account write; enables range-query incremental resync */
+  /** Monotonic counters stamped on each IDB write, so resync is a range query over changes. */
   private accountVersionCounter = 0;
-  /** A5: monotonic counter stamped on every IDB block write; enables range-query incremental block resync */
   private blockVersionCounter = 0;
-  /** Phase 1: monotonic counter stamped on every IDB engine-block write; enables incremental engine-block resync */
   private engineBlockVersionCounter = 0;
-  /** Community relay registry — addr → record (mirrors IDB knownRelays store) */
+  /** Community relay registry — addr → record (mirrors the IDB knownRelays store). */
   private knownRelayMap: Map<string, KnownRelayRecord> = new Map();
 
   constructor(network: string) {
@@ -543,22 +478,17 @@ export class Libp2pNetwork extends EventEmitter {
   private get accVerKey(): string { return `neuronchain_acc_ver_${this.network}`; }
   private loadAccountVersion(): void { try { this.accountVersionCounter = parseInt(localStorage.getItem(this.accVerKey) || '0', 10) || 0; } catch { this.accountVersionCounter = 0; } }
   private saveAccountVersion(): void { try { localStorage.setItem(this.accVerKey, String(this.accountVersionCounter)); } catch {} }
-  /** Returns the current monotonic account version (highest version written to IDB this session). */
   getAccountVersionCounter(): number { return this.accountVersionCounter; }
 
   private get blkVerKey(): string { return `neuronchain_blk_ver_${this.network}`; }
   private loadBlockVersion(): void { try { this.blockVersionCounter = parseInt(localStorage.getItem(this.blkVerKey) || '0', 10) || 0; } catch { this.blockVersionCounter = 0; } }
   private saveBlockVersion(): void { try { localStorage.setItem(this.blkVerKey, String(this.blockVersionCounter)); } catch {} }
-  /** Returns the current monotonic block version (highest version written to IDB this session). */
   getBlockVersionCounter(): number { return this.blockVersionCounter; }
 
   private get engBlkVerKey(): string { return `neuronchain_eng_blk_ver_${this.network}`; }
   private loadEngineBlockVersion(): void { try { this.engineBlockVersionCounter = parseInt(localStorage.getItem(this.engBlkVerKey) || '0', 10) || 0; } catch { this.engineBlockVersionCounter = 0; } }
   private saveEngineBlockVersion(): void { try { localStorage.setItem(this.engBlkVerKey, String(this.engineBlockVersionCounter)); } catch {} }
-  /** Returns the current monotonic engine-block version (highest written to IDB this session). */
   getEngineBlockVersionCounter(): number { return this.engineBlockVersionCounter; }
-
-  // ── Community relay registry ──────────────────────────────────────────────
 
   private static peerIdFromAddr(addr: string): string {
     const m = addr.match(/\/p2p\/([^/]+)$/);
@@ -599,12 +529,9 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   /**
-   * A relay answered — clear its failure streak.
-   *
-   * The counter `markRelayFailed` increments is CONSECUTIVE failures, so
-   * something has to reset it or a relay that fails twice over a week and works
-   * in between is eventually evicted for being reliable. `upsertKnownRelay` did
-   * that for the announcement path; the archive-query path had no equivalent.
+   * A relay answered — clear its failure streak. `markRelayFailed` counts
+   * CONSECUTIVE failures, so without a reset an intermittently-failing but
+   * working relay would eventually be evicted.
    */
   recordRelaySeen(addr: string): void {
     const record = this.knownRelayMap.get(addr);
@@ -645,8 +572,6 @@ export class Libp2pNetwork extends EventEmitter {
     await this.upsertKnownRelay(addr, keys.pub);
   }
 
-  // ── Lifecycle ─────────────────────────────────────────────────────────────
-
   async start(): Promise<void> {
     if (this.running) return;
 
@@ -655,31 +580,19 @@ export class Libp2pNetwork extends EventEmitter {
 
     const relayInfo = await fetchRelayInfo();
     if (!relayInfo) console.warn('[Libp2p] Could not fetch relay info - bootstrap will be skipped');
-    // Catch up to the NETWORK's reset epoch (covers a device that missed a reset
-    // while offline): adopt + wipe if we're behind. Testnet-only. Epoch +
-    // operator set are aggregated across the same-origin dev relay AND the
-    // baked cloud relays — the local relay alone lags/loses state
-    // (2026-08-09: cloud at gen 8, local at 7 ⇒ no browser ever wiped; then an
-    // empty local operator list silently downgraded a network reset).
+    // Catch up to the NETWORK's reset epoch (a device that missed a reset while
+    // offline): adopt + wipe if behind. Testnet-only. Aggregated across relays.
     const status = await fetchNetworkStatus(relayInfo ?? undefined);
     this.operators = status.operators;
     const networkGeneration = status.generation;
     if (this.network === 'testnet' && networkGeneration > this.generation) {
       await this.applyReset(networkGeneration);
-      // Announce it, exactly as the gossip and poll paths do. `applyReset` only
-      // clears IndexedDB; the cached content blocks, the content library and the
-      // wallet keys live outside it and are cleared by the app's handler. Without
-      // this emit a device that was merely OFFLINE during a reset came back with
-      // its chain gone but its keys, its library and its cached bytes intact —
-      // the one reset path of the three that silently did half a job.
+      // Emit, as the gossip and poll paths do: `applyReset` clears only IndexedDB;
+      // cached content, the library and wallet keys are cleared by the app's handler.
       this.emit('generation:changed', true);
     }
-    // Self-heal a device stranded ABOVE the network's generation (an unauthorized
-    // reset used to bump it locally — see clearAll). Such a device drops all
-    // inbound gossip and is invisibly deaf; snap back down to the network's epoch.
-    // No wipe: we are not behind, just mis-numbered. Testnet-only, like all reset
-    // logic, and no worse than trusting the relay to RAISE the generation (which
-    // already triggers a full local wipe on the same signal).
+    // Self-heal a device stranded ABOVE the network's generation: it drops all
+    // inbound gossip. Snap down without a wipe — it is mis-numbered, not behind.
     if (this.network === 'testnet' && networkGeneration >= 0 && networkGeneration < this.generation) {
       console.warn(`[Libp2p] Local generation ${this.generation} > network ${networkGeneration} — snapping down (was dropping all inbound gossip)`);
       this.generation = networkGeneration;
@@ -687,38 +600,29 @@ export class Libp2pNetwork extends EventEmitter {
     }
     const bootstrapList = buildBootstrapList(relayInfo);
 
-    // Build directPeers for gossipsub - forces a gossipsub stream to the relay
-    // regardless of mesh formation heuristics. Without this, gossipsub streams
-    // never form and no messages flow between browser peers.
+    // directPeers forces a gossipsub stream to the relay regardless of mesh
+    // heuristics; without it no messages flow between browser peers.
     const gsDirectPeers = relayInfo ? [{
       id: peerIdFromString(relayInfo.peerId),
       addrs: [multiaddr(relayInfo.bootstrapAddr.replace(`/p2p/${relayInfo.peerId}`, ''))],
     }] : [];
 
-    // gossipsub 14.x cannot form streams against libp2p 3.x without these shims —
-    // without them a client can sometimes SEND via a patched relay but never
-    // RECEIVES (silent; see src/network/gossipsub-compat.ts).
+    // Without these shims a client can SEND via a patched relay but never RECEIVE.
     applyGossipsubCompat();
 
     this.libp2p = await createLibp2p({
-      // libp2p ≥3.3 ships a default BROWSER connection gater that denies every
-      // insecure-websocket (/ws) and private multiaddr (connection-gater.browser.js).
-      // Our dev topology is exactly that: plain /ws to localhost + raw-IP cloud
-      // relays (docs/TESTPLAN.md) — with the default gater every dial fails with
-      // DialDeniedError and the node sits at 0 connections. The browser itself
-      // already blocks genuinely-forbidden mixed content, so gate nothing here.
+      // libp2p ≥3.3's default browser gater denies /ws and private addrs — i.e.
+      // the whole dev topology (0 connections). The browser already blocks
+      // forbidden mixed content, so gate nothing here.
       connectionGater: { denyDialMultiaddr: () => false },
       addresses: {
-        // '/p2p-circuit' triggers the circuit-relay transport's listen() path,
-        // which calls reservationStore.reserveRelay(). Without this entry the
-        // pendingReservations array stays empty, the store considers "enough relays
-        // found" (zero needed = zero required), and never makes a relay reservation -
-        // leaving getMultiaddrs() empty and the node with no reachable address.
+        // '/p2p-circuit' makes the circuit-relay transport reserve a relay;
+        // without it the node never gets a reachable address.
         listen: ['/p2p-circuit'],
       },
       transports: [
-        // Patch dialFilter: the default uses exactMatch which rejects http-path
-        // multiaddrs (used to proxy the relay through Vite). Use matches() instead.
+        // dialFilter uses matches(), not the default exactMatch, which rejects
+        // the http-path multiaddrs used to proxy the relay.
         (() => {
           const factory = webSockets({ allowInsecureConnections: true } as Parameters<typeof webSockets>[0]);
           return (components: Parameters<typeof factory>[0]) => {
@@ -748,14 +652,12 @@ export class Libp2pNetwork extends EventEmitter {
     this.peerId = this.libp2p.peerId.toString();
     this.relayPeerId = relayInfo?.peerId ?? null;
 
-    // Peer events
     this.libp2p.addEventListener('peer:connect', (evt) => {
       const id = evt.detail.toString();
       if (!this.trackedPeers.has(id)) {
         this.trackedPeers.add(id);
         this.emit('peer:connected', id);
       }
-      // Relay reconnected — cancel pending reconnect and reset backoff
       if (id === this.relayPeerId) {
         this.relayReconnectBackoff = 2_000;
         if (this.relayReconnectTimer) { clearTimeout(this.relayReconnectTimer); this.relayReconnectTimer = null; }
@@ -765,7 +667,6 @@ export class Libp2pNetwork extends EventEmitter {
       const id = evt.detail.toString();
       this.trackedPeers.delete(id);
       this.emit('peer:disconnected', id);
-      // Relay disconnected — schedule fast reconnect with backoff
       if (id === this.relayPeerId) {
         console.warn('[Libp2p] Relay peer disconnected — reconnecting');
         this.scheduleRelayReconnect();
@@ -774,30 +675,23 @@ export class Libp2pNetwork extends EventEmitter {
 
     await this.libp2p.start();
 
-    // Subscribe to GossipSub topics
     const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
     for (let i = 0; i < NUM_SYNAPSES; i++) pubsub.subscribe(topicBlocks(this.network, i));
     pubsub.subscribe(topicVotes(this.network));
-    // G1 fix: clients do NOT subscribe to the global accounts topic any more —
-    // ingesting every account record ever created is O(total users) per node,
-    // the first-failing scale-invariant violation. We still PUBLISH our own
-    // records on it (the relays' directory tier stays subscribed and archives
-    // them); foreign accounts are resolved on demand via /resolve + verified
-    // locally (account-resolver.ts) and cached with cacheAccount().
+    // G1: clients do NOT subscribe to the global accounts topic — only PUBLISH
+    // their own record for the relays to archive. Foreign accounts are resolved
+    // on demand (account-resolver.ts) and cached with cacheAccount().
     pubsub.subscribe(topicGeneration(this.network));
     pubsub.subscribe(topicStorageReceipts(this.network));
     pubsub.subscribe(topicStorageCacheRequests(this.network));
     pubsub.subscribe(topicStorageDeleteRequests(this.network));
     pubsub.subscribe(topicStorageReplaceRequests(this.network));
     pubsub.subscribe(topicLockouts(this.network));
-    // keyblobs / blob-requests topics deliberately absent — see the note at the
-    // (removed) topic definitions. Blobs are targeted HTTP now.
     pubsub.subscribe(topicPeerAddrs(this.network));
     pubsub.subscribe(topicRelays(this.network));
     pubsub.subscribe(topicSnapshots(this.network));
     pubsub.subscribe(topicFileAnnouncements(this.network));
-    // Engine-block + delta-req topics are per-shard (Slice 3) — the node
-    // subscribes to its interest shards via subscribeEngineShard() after start.
+    // Per-shard topics: whatever subscribeEngineShard() accumulated before start.
     for (const shard of this.subscribedEngineShards) {
       pubsub.subscribe(topicEngineBlocks(this.network, shard));
       pubsub.subscribe(topicEngineDeltaReq(this.network, shard));
@@ -811,12 +705,8 @@ export class Libp2pNetwork extends EventEmitter {
       this.handleMessage(msg.topic, msg.data, fromPeer).catch(console.error);
     });
 
-    // When a remote peer subscribes to the peer-addrs topic it means a new node
-    // is joining and wants to discover peer addresses. Re-broadcast immediately so
-    // they don't have to wait for the next periodic broadcast. This is the most reliable
-    // trigger because it fires on the publisher's side exactly when a new subscriber
-    // appears in the GossipSub mesh - regardless of whether there's a direct libp2p
-    // connection between the two browser peers.
+    // A new subscriber to peer-addrs is a joining node: re-broadcast now rather
+    // than at the next tick. Fires even without a direct connection to it.
     pubsub.addEventListener('subscription-change', (evt: Event) => {
       const detail = (evt as CustomEvent<{ subscriptions: Array<{ topic: string; subscribe: boolean }> }>).detail;
       const interested = detail?.subscriptions?.some(
@@ -831,28 +721,21 @@ export class Libp2pNetwork extends EventEmitter {
     this.startedAt = Date.now();
     this.emit('network:started', this.peerId);
 
-    // Broadcast peer-addrs as soon as our own circuit-relay address appears.
     this.libp2p.addEventListener('self:peer:update', () => this.scheduleBroadcastPeerAddrs(500));
 
-    // Re-broadcast at staggered delays when a peer connects.
-    // GossipSub streams take 2-8s to form; retrying at 6s and 16s ensures at
-    // least one broadcast lands after the stream is established.
+    // Staggered re-broadcasts: GossipSub streams take 2-8 s to form.
     this.libp2p.addEventListener('peer:connect', () => {
       setTimeout(() => this.broadcastPeerAddrs(), 2_000);
       setTimeout(() => this.broadcastPeerAddrs(), 6_000);
       setTimeout(() => this.broadcastPeerAddrs(), 16_000);
     });
 
-    // Re-broadcast every 15s as a fallback for any missed events.
     this.peerAddrTimer = setInterval(() => this.broadcastPeerAddrs(), 15_000);
 
-    // Refresh operators + reset epoch from the relay every 2 min: picks up
-    // operators elected after we joined, and converges if we missed a reset
-    // gossip. Cheap (one tiny GET); could move to gossip at scale.
+    // Refresh operators + reset epoch every 2 min: picks up newly elected
+    // operators and converges if we missed a reset gossip.
     this.relayInfoTimer = setInterval(async () => {
       const info = await fetchRelayInfo(1, 0);
-      // Same aggregated epoch + operator union as start() — a cloud-side reset
-      // must reach clients even when the same-origin dev relay lags behind it.
       const status = await fetchNetworkStatus(info ?? undefined);
       this.operators = status.operators;
       if (this.network === 'testnet' && status.generation > this.generation) {
@@ -861,9 +744,8 @@ export class Libp2pNetwork extends EventEmitter {
       }
     }, 120_000);
 
-    // Ping relay (WebSocket) peers every 10s so the TCP connection stays alive through
-    // NAT devices that drop idle connections after 20-30s. 10s gives a comfortable
-    // margin. Direct browser↔browser WebRTC connections are excluded (/ws/ filter).
+    // Ping WebSocket (relay) peers every 10 s: NATs drop idle connections after
+    // 20-30 s. WebRTC peers are excluded by the /ws filter.
     const pingService = (this.libp2p.services as Record<string, unknown>).ping as
       { ping: (peer: unknown) => Promise<number> } | undefined;
     this.relayPingTimer = setInterval(() => {
@@ -875,10 +757,8 @@ export class Libp2pNetwork extends EventEmitter {
       }
     }, 10_000);
 
-    // Fallback: if the relay wasn't up during fetchRelayInfo (all retries exhausted),
-    // try one more time after the node has been running for 3s. This covers the edge
-    // case where the relay process was still initialising when start() was called -
-    // common when the page reloads immediately after a testnet reset.
+    // fetchRelayInfo exhausted its retries (relay still starting, e.g. right
+    // after a reset): one more attempt 3 s in.
     if (!relayInfo) {
       setTimeout(async () => {
         if (!this.running) return;
@@ -894,7 +774,7 @@ export class Libp2pNetwork extends EventEmitter {
       lsAddRelayAddr(relayInfo.bootstrapAddr);
     }
 
-    // Dial all community relays from IDB and gossip known relays to new peers
+    // Dial known community relays and gossip them to new peers.
     setTimeout(async () => {
       if (!this.running) return;
       const primaryAddr = relayInfo?.bootstrapAddr;
@@ -902,12 +782,10 @@ export class Libp2pNetwork extends EventEmitter {
         if (r.addr === primaryAddr) continue;
         try { await this.libp2p.dial(multiaddr(r.addr)); } catch { /* unreachable at startup */ }
       }
-      // Announce own relay + all known community relays so new peers can learn them
       if (relayInfo) {
         this.publish(topicRelays(this.network), { addr: relayInfo.bootstrapAddr, peerId: relayInfo.peerId, timestamp: Date.now(), pub: '', signature: '', signingPub: relayInfo.signingPub || '', faceVerifyUrl: relayInfo.faceVerifyUrl || '' });
         await this.upsertKnownRelay(relayInfo.bootstrapAddr, '', relayInfo.signingPub, relayInfo.faceVerifyUrl);
       }
-      // Register baked-in bootstrap relays so they appear in the relay table
       if (typeof __BOOTSTRAP_ADDRS__ !== 'undefined' && Array.isArray(__BOOTSTRAP_ADDRS__)) {
         for (const addr of __BOOTSTRAP_ADDRS__) {
           const peerId = Libp2pNetwork.peerIdFromAddr(addr);
@@ -919,7 +797,7 @@ export class Libp2pNetwork extends EventEmitter {
       }
     }, 5000);
 
-    // Re-gossip community relays every 20 min so new nodes that join later learn about them
+    // Re-gossip community relays every 20 min for late joiners.
     setInterval(() => {
       if (!this.running) return;
       for (const r of this.knownRelayMap.values()) {
@@ -969,10 +847,7 @@ export class Libp2pNetwork extends EventEmitter {
     }
   }
 
-  /**
-   * Relay-specific reconnect with exponential backoff. Triggered immediately when
-   * the relay peer disconnects. Resets backoff when the relay reconnects.
-   */
+  /** Reconnect to a relay with exponential backoff after the relay peer disconnects. */
   private scheduleRelayReconnect(): void {
     if (!this.running) return;
     if (this.relayReconnectTimer) return; // already scheduled
@@ -997,7 +872,7 @@ export class Libp2pNetwork extends EventEmitter {
     const addrs = all.filter(a => a.includes('p2p-circuit'));
     if (addrs.length === 0) {
       console.warn('[Libp2p] No circuit-relay addrs yet - relay reservation may not have completed');
-      // Mark relay as lost so relay:addresses-ready fires again when it reconnects.
+      // Re-arm relay:addresses-ready for when the relay comes back.
       this.relayAddrsAvailable = false;
       this.tryRelayReconnect();
       return;
@@ -1011,17 +886,12 @@ export class Libp2pNetwork extends EventEmitter {
     }
   }
 
-  // ── Message handler ───────────────────────────────────────────────────────
-
   private async handleMessage(topic: string, data: Uint8Array, fromPeer = ''): Promise<void> {
-    // H4: per-peer token bucket rate limiting - drop if peer exceeds burst capacity
     if (fromPeer && !this.consumePeerToken(fromPeer)) return;
     if (topic === topicGeneration(this.network)) {
       const msg = decode<{ generation?: number; signature?: string; operatorPub?: string; resetAt?: number }>(data);
       if (typeof msg.generation !== 'number' || msg.generation <= this.generation) return;
-      // A reset is honored ONLY if signed by an operator (one of the relay's
-      // first-N accounts). Non-operator / unsigned generation messages are ignored
-      // — so only an operator can reset everyone's data, never a stray browser.
+      // Honoured ONLY if fresh and signed by an operator — never a stray browser.
       const fresh = typeof msg.resetAt === 'number' && (Date.now() - msg.resetAt < 10 * 60 * 1000);
       const validReset = this.network === 'testnet' && fresh && !!msg.operatorPub && this.operators.includes(msg.operatorPub)
         && !!msg.signature && engineVerify(msg.signature, `reset:${msg.generation}:${msg.resetAt}`, msg.operatorPub);
@@ -1037,18 +907,13 @@ export class Libp2pNetwork extends EventEmitter {
         if (raw.hash === null || raw.accountPub === null || raw.signature === null) return;
         if (typeof raw._gen === 'number' && raw._gen < this.generation) return;
         const block = this.deserializeBlock(raw);
-        // processedBlocks dedup is intentional: it prevents gossipsub relay loops
-        // (a block we published coming back to us from a peer). The side effect is
-        // that block:received only fires ONCE per hash - autoReceive in node.ts
-        // therefore also only fires once. If the recipient's node missed that window
-        // (e.g. gossipsub mesh wasn't formed yet), it will never auto-receive from
-        // re-broadcasts. That's why sweepUnclaimedReceives() in node.ts periodically
-        // scans ledger.unclaimedSends directly instead of relying on this event.
+        // Dedup stops gossip loops, so block:received fires once per hash; a
+        // recipient that missed it relies on node.ts sweepUnclaimedReceives().
         if (block && !this.processedBlocks.has(block.hash)) {
-          // Enforce decentralised lockout: drop blocks from accounts under active lockout
+          // Drop blocks from accounts under an active lockout.
           const lockout = this.lockoutNotices.get(block.accountPub);
           if (lockout && lockout.lockedUntil > Date.now()) {
-            return; // Silently drop - account is locked out by peer consensus
+            return;
           }
           this.processedBlocks.add(block.hash);
           this.capSet(this.processedBlocks);
@@ -1061,9 +926,8 @@ export class Libp2pNetwork extends EventEmitter {
       }
     }
 
-    // Phase 1: engine blocks travel as { blockHex, _gen } on a per-shard topic.
-    // Verify (content hash + signature) BEFORE trust/persist, dedup on the engine
-    // hash space, then emit.
+    // Engine blocks: { blockHex, _gen } on a per-shard topic. Verify (hash +
+    // signature) BEFORE persisting.
     if (topic.startsWith(engineBlocksPrefix(this.network))) {
       const raw = decode<{ blockHex?: string; _gen?: number }>(data);
       if (typeof raw._gen === 'number' && raw._gen < this.generation) return;
@@ -1079,9 +943,7 @@ export class Libp2pNetwork extends EventEmitter {
       return;
     }
 
-    // Phase 1 Slice 2/3: a peer is requesting an account's chain tail. If we hold
-    // those blocks, re-broadcast them on the shard's engine-blocks topic so they
-    // reach the requester (who has subscribed to that shard) via the receive path.
+    // A peer requests an account's chain tail; serve what we hold.
     if (topic.startsWith(engineDeltaReqPrefix(this.network))) {
       const req = decode<{ accountId?: string; haveIndex?: number; shard?: number }>(data);
       if (req.accountId && typeof req.shard === 'number') {
@@ -1090,8 +952,7 @@ export class Libp2pNetwork extends EventEmitter {
       return;
     }
 
-    // Phase 2: double-spend evidence. Decode both blocks; the ledger re-verifies
-    // (verifyDoubleSpend) before trusting — never freeze on an unverified claim.
+    // Double-spend evidence: the ledger re-verifies before freezing anything.
     if (topic.startsWith(engineConflictPrefix(this.network))) {
       const raw = decode<{ a?: string; b?: string }>(data);
       if (!raw.a || !raw.b) return;
@@ -1103,8 +964,7 @@ export class Libp2pNetwork extends EventEmitter {
       return;
     }
 
-    // Phase 2 step 2: a committee finality vote. Plain JSON (no bigint); the ledger
-    // re-verifies the VRF sortition proof + signature before counting it.
+    // Committee finality vote: the ledger re-verifies VRF proof + signature.
     if (topic.startsWith(engineVotePrefix(this.network))) {
       const vote = decode<Partial<CommitteeVote>>(data);
       if (vote && vote.blockHash && vote.accountId && vote.pi && vote.sig && typeof vote.seats === 'number') {
@@ -1131,7 +991,7 @@ export class Libp2pNetwork extends EventEmitter {
       if (acc.pub === null || acc.username === null) return;
       if (typeof acc._gen === 'number' && acc._gen < this.generation) return;
       if (acc.pub && acc.username) {
-        // S5: unsigned gossip must not overwrite an existing account's verified data
+        // Unsigned gossip must not overwrite an existing account's signed record.
         if (!acc._sig) {
           const existing = await this.db.get('accounts', String(acc.pub));
           if (existing && (existing as Record<string, unknown>)._sig) return;
@@ -1142,10 +1002,8 @@ export class Libp2pNetwork extends EventEmitter {
       return;
     }
 
-    // Inbox topics are dynamic: neuronchain/{PROTOCOL_VERSION}/{network}/inbox/{pubShort}
-    // (must include the version segment to match topicInbox(); the old prefix
-    // omitted it, so inbox signals were silently dropped — this path went unused
-    // until engine cross-shard delivery started relying on it).
+    // Dynamic inbox topics — the prefix must include the version segment to
+    // match topicInbox() (omitting it once silently dropped every signal).
     if (topic.startsWith(`neuronchain/${PROTOCOL_VERSION}/${this.network}/inbox/`)) {
       const sig = decode<{ sender?: string; blockHash?: string; amount?: number; timestamp?: number; signature?: string }>(data);
       if (sig.sender && sig.blockHash) {
@@ -1201,18 +1059,18 @@ export class Libp2pNetwork extends EventEmitter {
         typeof notice.failedAttempts === 'number' &&
         typeof notice.lockedUntil === 'number' &&
         typeof notice.timestamp === 'number' &&
-        Date.now() - notice.timestamp < 5 * 60 * 1000 // reject stale notices >5min old
+        Date.now() - notice.timestamp < 5 * 60 * 1000 // reject notices >5 min old
       ) {
-        // Require valid ECDSA signature from the account holder - prevents peers faking lockouts
+        // Must be signed by the account holder, or any peer could fake lockouts.
         if (!notice.signature) return;
         const verified = await verifySignature(notice.signature, notice.accountPub);
         if (verified !== lockoutPayload(notice)) return;
 
         const existing = this.lockoutNotices.get(notice.accountPub);
-        // Only update if this notice has a higher attempt count or later lockout
+        // Keep the notice with the higher-or-equal attempt count.
         if (!existing || notice.failedAttempts >= existing.failedAttempts) {
           if (this.lockoutNotices.size >= Libp2pNetwork.MAX_LOCKOUTS) {
-            // Evict the oldest/least-locked entry
+            // Evict the oldest-inserted entry.
             const oldestKey = this.lockoutNotices.keys().next().value;
             if (oldestKey) this.lockoutNotices.delete(oldestKey);
           }
@@ -1223,12 +1081,10 @@ export class Libp2pNetwork extends EventEmitter {
       return;
     }
 
-    // (keyblobs / blob-requests topic handlers removed — blobs are HTTP-only.)
-
     if (topic === topicPeerAddrs(this.network)) {
       const msg = decode<{ peerId?: string; addrs?: string[]; smokeAddr?: string }>(data);
       if (msg.peerId && msg.peerId !== this.peerId && Array.isArray(msg.addrs) && msg.addrs.length > 0) {
-        // L2: evict stale entries before inserting
+        // Evict stale entries before inserting.
         const now = Date.now();
         for (const [pid, entry] of this.knownPeerAddrs) {
           if (now - entry.updatedAt > Libp2pNetwork.PEER_ADDR_TTL_MS) this.knownPeerAddrs.delete(pid);
@@ -1239,30 +1095,26 @@ export class Libp2pNetwork extends EventEmitter {
       return;
     }
 
-    // Community relay announcements — verify signature when present, upsert and dial
+    // Community relay announcements — verify signature when present, upsert, dial.
     if (topic === topicRelays(this.network)) {
       const msg = decode<{ addr?: string; peerId?: string; timestamp?: number; pub?: string; signature?: string; signingPub?: string; faceVerifyUrl?: string }>(data);
       if (!msg.addr || typeof msg.addr !== 'string') return;
       if (!Libp2pNetwork.peerIdFromAddr(msg.addr)) return;
-      // Verify signature when the message was explicitly signed by an account holder
       if (msg.signature && msg.pub && msg.timestamp) {
         const payload = `relay-announce:${msg.addr}:${msg.timestamp}`;
         const result = await verifySignature(msg.signature, msg.pub);
         if (result !== payload) return;
       }
-      // Address only. A relay's signing key and face-verify URL decide where a
-      // RAW FACE DESCRIPTOR is sent and whose attestation counts, so they are
-      // learned only from the relay itself (`/relay-info`, fetched from its own
-      // address) — never from gossip, which anyone can publish into. Until
-      // 2026-09-26 an unsigned announcement naming a real relay's address could
-      // overwrite both and redirect enrolment to the announcer.
+      // ⚠ Address only. A relay's signing key and face-verify URL decide where a
+      // RAW FACE DESCRIPTOR goes and whose attestation counts, so they come only
+      // from the relay's own `/relay-info` — never from gossip (SCREENING.md §15).
       await this.upsertKnownRelay(msg.addr, msg.pub || '');
       this.emit('relay:discovered', msg.addr);
       try { await this.libp2p.dial(multiaddr(msg.addr)); } catch { /* unreachable, skip */ }
       return;
     }
 
-    // A8: snapshot announcements - emit so node.ts can decide whether to fetch and apply
+    // Snapshot announcements — node.ts decides whether to fetch and apply.
     if (topic === topicSnapshots(this.network)) {
       const msg = decode<{ cid?: string; sizeBytes?: number; epochBlock?: string; timestamp?: number }>(data);
       if (msg.cid && typeof msg.cid === 'string' && msg.epochBlock) {
@@ -1271,8 +1123,6 @@ export class Libp2pNetwork extends EventEmitter {
       return;
     }
   }
-
-  // ── Publishing ────────────────────────────────────────────────────────────
 
   publishBlock(block: AccountBlock): void {
     if (!this.running) return;
@@ -1287,8 +1137,8 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   /**
-   * Slice 3: subscribe to a shard's engine-block + delta-req topics (idempotent).
-   * Called for own accounts' shards and, on demand, for accounts we pull/follow.
+   * Subscribe to a shard's engine-block, delta-req, conflict and vote topics
+   * (idempotent). Own accounts' shards, plus on demand for accounts we follow.
    */
   subscribeEngineShard(shard: number): void {
     if (this.subscribedEngineShards.has(shard)) return;
@@ -1301,7 +1151,7 @@ export class Libp2pNetwork extends EventEmitter {
     pubsub.subscribe(topicEngineVote(this.network, shard));
   }
 
-  /** Phase 1: gossip an engine block (hex-encoded, bigint-safe) on its shard topic + persist it. */
+  /** Gossip an engine block (hex) on its shard topic and persist it. */
   publishEngineBlock(block: EngineBlock): void {
     if (!this.running) return;
     this.processedEngineBlocks.add(block.hash);
@@ -1309,13 +1159,13 @@ export class Libp2pNetwork extends EventEmitter {
     this.saveEngineBlock(block).catch(() => {});
   }
 
-  /** Phase 2: gossip double-spend evidence (two conflicting blocks, hex) on the equivocator's shard. */
+  /** Gossip double-spend evidence (two conflicting blocks) on the equivocator's shard. */
   publishEngineConflict(shard: number, a: EngineBlock, b: EngineBlock): void {
     if (!this.running) return;
     this.publish(topicEngineConflict(this.network, shard), { a: bytesToHex(encodeBlock(a)), b: bytesToHex(encodeBlock(b)) });
   }
 
-  /** Phase 2 step 2: gossip a committee finality vote on its block's shard (O(committee)). */
+  /** Gossip a committee finality vote on its block's shard. */
   publishEngineVote(vote: CommitteeVote): void {
     if (!this.running) return;
     this.publish(topicEngineVote(this.network, vote.shard), vote as unknown as Record<string, unknown>);
@@ -1335,18 +1185,17 @@ export class Libp2pNetwork extends EventEmitter {
 
   publishLockout(notice: LockoutNotice): void {
     if (!this.running) return;
-    // Store locally so our own blocks aren't affected during this session
     this.lockoutNotices.set(notice.accountPub, notice);
     this.publish(topicLockouts(this.network), notice);
   }
 
-  /** Check if an account is currently under a decentralised lockout (held by any peer) */
+  /** Is this account under an active decentralised lockout? */
   isLockedOut(accountPub: string): boolean {
     const notice = this.lockoutNotices.get(accountPub);
     return !!notice && notice.lockedUntil > Date.now();
   }
 
-  /** A8: broadcast a snapshot announcement - peers can fetch the CID from SmokeStore. */
+  /** Announce a snapshot; peers fetch the CID from SmokeStore. */
   publishSnapshot(cid: string, sizeBytes: number, epochBlock: string): void {
     if (!this.running) return;
     this.publish(topicSnapshots(this.network), { cid, sizeBytes, epochBlock, timestamp: Date.now() });
@@ -1372,13 +1221,10 @@ export class Libp2pNetwork extends EventEmitter {
     });
   }
 
-  // ── Persistence (accounts, keyblobs, contracts) ───────────────────────────
-
   saveAccount(pub: string, account: Record<string, unknown>): void {
     if (!this.running) return;
-    // P8: never persist or gossip the plaintext face descriptor
+    // Never persist or gossip the plaintext face descriptor.
     const { faceDescriptor: _fd, ...clean } = account as Record<string, unknown> & { faceDescriptor?: unknown };
-    // P4: stamp monotonic version so loadChangedAccounts can do a bounded range query
     this.accountVersionCounter++;
     this.saveAccountVersion();
     const data = { ...clean, _gen: this.generation, _version: this.accountVersionCounter };
@@ -1387,10 +1233,8 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   /**
-   * G1: cache a foreign account record obtained via on-demand resolution.
-   * Pure local persistence — no gossip publish (we are not the record's owner)
-   * and no version stamp (the counter tracks our OWN publishes; the record
-   * keeps the owner's `_version` so a later resolve can compare freshness).
+   * Cache a foreign account record obtained by on-demand resolution. Local only:
+   * no publish (not ours) and no version stamp (the record keeps its owner's `_version`).
    */
   async cacheAccount(record: Record<string, unknown>): Promise<void> {
     if (!this.running || !record.pub) return;
@@ -1404,10 +1248,8 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   /**
-   * Relay HTTP bases for the targeted blob path: known relays + the baked
-   * bootstraps (they are the archives) + '' (same-origin dev relay via the
-   * Vite/nginx proxy). Same recipe as node.relayResolveBases — duplicated here
-   * because the network layer owns the blob calls and cannot reach the node.
+   * Relay HTTP bases for the blob path: known relays + baked bootstraps + ''
+   * (same-origin). Mirrors node.relayResolveBases, which this layer cannot reach.
    */
   private relayBases(): string[] {
     const addrs = new Set<string>();
@@ -1421,11 +1263,8 @@ export class Libp2pNetwork extends EventEmitter {
   saveKeyBlob(pub: string, blob: Record<string, unknown>): Promise<void> {
     const entry = { ...blob, pub };
     const stored = this.db.put('keyblobs', entry as NeuronDB['keyblobs']).then(() => {}).catch(() => {});
-    // Targeted POST to the relay archives — NOT gossip. The old keyblobs topic
-    // handed every blob to every node: an O(N) broadcast and, worse, a passive
-    // harvesting surface. Only the relays need the blob (wiped-device recovery),
-    // so only the relays receive it. Best-effort: the next update retries any
-    // relay that missed this one.
+    // Targeted POST to the relays — NEVER gossip (G3). Best-effort; the next
+    // update retries any relay that missed this one.
     void storeKeyBlobOnRelays(this.relayBases(), entry, this.network).catch(() => {});
     return stored;
   }
@@ -1438,10 +1277,8 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   async findKeyBlobByUsername(username: string, timeoutMs = 6000): Promise<Record<string, unknown> | null> {
-    // Fast path: local IDB. A username can have several blobs if an account was
-    // deleted and recreated (each keypair → a different accountId key), so return
-    // the NEWEST match — never let a stale blob from a deleted account shadow the
-    // current one.
+    // Local IDB first. A recreated account leaves several blobs per username:
+    // return the NEWEST so a deleted account's blob never shadows the current one.
     try {
       const all = await this.db.getAll('keyblobs');
       const matches = all.filter(b => (b as Record<string, unknown>).username === username);
@@ -1452,23 +1289,18 @@ export class Libp2pNetwork extends EventEmitter {
       }
     } catch { /* fall through */ }
 
-    // Slow path: targeted GET from the relay archives (replaces the old
-    // gossip broadcast request — nobody else's blob ever transits this client).
+    // Then a targeted GET from the relays.
     const blob = await fetchKeyBlobFromRelays(this.relayBases(), { username }, this.network, timeoutMs);
     if (blob?.pub) {
-      // Cache locally so the recovery flow's later loadKeyBlob(pub) calls and a
-      // re-entry into this function stay offline-fast.
+      // Cache so the recovery flow's later loadKeyBlob(pub) stays local.
       await this.db.put('keyblobs', blob as NeuronDB['keyblobs']).catch(() => {});
     }
     return blob;
   }
 
   /**
-   * A cached account record from an EARLIER network generation describes an
-   * account that a reset destroyed. Serving it is how alice's transfer got
-   * signed to generation-7 bob's pub after the generation-8 reset (2026-08-09)
-   * — the username looked valid, the account no longer existed, the funds were
-   * unroutable. Records without a `_gen` stamp are treated as current (legacy).
+   * A record from an EARLIER generation describes an account a reset destroyed;
+   * serving it once routed a transfer to a dead pub. Unstamped records count as current.
    */
   private isCurrentGeneration(acc: Record<string, unknown>): boolean {
     return !(typeof acc._gen === 'number' && acc._gen < this.generation);
@@ -1488,7 +1320,7 @@ export class Libp2pNetwork extends EventEmitter {
     try {
       const all = await this.db.getAll('accounts');
       for (const acc of all) {
-        // P8: strip plaintext face descriptor on load so old IDB records don't re-gossip it
+        // Strip any plaintext face descriptor so old IDB records never re-gossip it.
         const { faceDescriptor: _fd, ...a } = acc as Record<string, unknown> & { faceDescriptor?: unknown };
         if (a.pub && a.username && this.isCurrentGeneration(a)) map.set(String(a.pub), a);
       }
@@ -1496,10 +1328,7 @@ export class Libp2pNetwork extends EventEmitter {
     return map;
   }
 
-  /**
-   * P4: Return only accounts written to IDB after `sinceVersion` (exclusive).
-   * Uses the byVersion index so the IDB read is O(changed) instead of O(total accounts).
-   */
+  /** Accounts written after `sinceVersion` (exclusive), via the byVersion index — O(changed). */
   async loadChangedAccounts(sinceVersion: number): Promise<Map<string, Record<string, unknown>>> {
     const map = new Map<string, Record<string, unknown>>();
     try {
@@ -1515,10 +1344,7 @@ export class Libp2pNetwork extends EventEmitter {
     return map;
   }
 
-  /**
-   * A5: Return only blocks written to IDB after `sinceVersion` (exclusive).
-   * Uses the byBlockVersion index - O(new blocks) instead of O(all blocks).
-   */
+  /** Blocks written after `sinceVersion` (exclusive), via the byBlockVersion index — O(new). */
   async loadBlocksSince(sinceVersion: number): Promise<AccountBlock[]> {
     try {
       const all = await (this.db as IDBPDatabase<any>).getAllFromIndex( // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -1547,12 +1373,11 @@ export class Libp2pNetwork extends EventEmitter {
 
   async loadAccountChain(accountPub: string): Promise<AccountBlock[]> {
     try {
-      // P9: use byAccount index for O(account-chain-length) instead of O(total-blocks) full scan
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const all = await (this.db as IDBPDatabase<any>).getAllFromIndex('blocks', 'byAccount', accountPub);
       return (all as AccountBlock[]).sort((a, b) => a.index - b.index);
     } catch {
-      // Fall back to full scan for databases that haven't completed the v4 upgrade yet
+      // Full scan for databases without the v4 index.
       try {
         const all = await this.db.getAll('blocks');
         return (all as AccountBlock[]).filter(b => b.accountPub === accountPub).sort((a, b) => a.index - b.index);
@@ -1572,8 +1397,6 @@ export class Libp2pNetwork extends EventEmitter {
     return map;
   }
 
-  // ── P5: trackedCids persistence ───────────────────────────────────────────
-
   async saveTrackedCid(record: TrackedCidRecord): Promise<void> {
     try { await this.db.put('trackedCids', record); } catch { /* ignore */ }
   }
@@ -1586,8 +1409,6 @@ export class Libp2pNetwork extends EventEmitter {
     try { await this.db.delete('trackedCids', cid); } catch { /* ignore */ }
   }
 
-  // ── Reset ─────────────────────────────────────────────────────────────────
-
   publishGeneration(): void {
     if (this.generation > 0) {
       this.publish(topicGeneration(this.network), { generation: this.generation });
@@ -1595,18 +1416,12 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   /**
-   * Reset: always wipes THIS device's local state, and — only for an operator —
-   * publishes a network-wide reset (new generation) that relays and other clients
-   * honor. Returns true if the reset was network-wide.
+   * Reset: always wipes THIS device; only an operator also publishes a
+   * network-wide reset (new generation). Returns true if network-wide.
    *
-   * CRITICAL: the generation is bumped ONLY when this device is an operator, i.e.
-   * when the rest of the network will actually follow. A non-operator that bumps
-   * its own generation lands strictly above everyone else and then silently drops
-   * every inbound message (`_gen < this.generation`) — a self-inflicted, one-way,
-   * permanent partition whose only symptom is "Recipient not found" (hit during
-   * TESTPLAN T3, 2026-08-09). A non-operator reset is therefore a purely local
-   * wipe at the CURRENT generation, after which the device re-syncs — which is
-   * what the reset dialog and docs/SUPERNODE.md have always promised.
+   * CRITICAL: bump the generation ONLY for an operator. A non-operator above
+   * everyone else silently drops every inbound message — a permanent one-way
+   * partition. A non-operator reset is a local wipe at the CURRENT generation.
    */
   async clearAll(engineOperator?: { pub: string; priv: string }): Promise<boolean> {
     if (this.network !== 'testnet') { console.warn('[Libp2p] Reset is testnet-only — ignored'); return false; }
@@ -1631,10 +1446,8 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   /**
-   * Wipe ALL local state and adopt `generation` — the single reset path used by
-   * clearAll (this device), an operator-signed reset received over gossip, and the
-   * startup catch-up when the relay is ahead. A full reset, so key-blobs go too
-   * (recover via backup key / re-fetch after a fresh start).
+   * Wipe ALL IndexedDB state (key-blobs too) and adopt `generation` — the one
+   * reset path for clearAll, a gossiped operator reset, and the startup/poll catch-up.
    */
   private async applyReset(generation: number): Promise<void> {
     this.generation = generation;
@@ -1651,9 +1464,7 @@ export class Libp2pNetwork extends EventEmitter {
     this.processedVotes.clear();
   }
 
-  // ── Internal helpers ──────────────────────────────────────────────────────
-
-  /** H4: consume one token from the peer's bucket; returns false if bucket is empty (rate-limited). */
+  /** Consume one token from the peer's bucket; false when rate-limited. */
   private consumePeerToken(peerId: string): boolean {
     const now = Date.now();
     let bucket = this.peerBuckets.get(peerId);
@@ -1673,7 +1484,7 @@ export class Libp2pNetwork extends EventEmitter {
     if (!this.running) return;
     const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
     pubsub.publish(topic, encode(obj)).then(() => { /* ok */ }).catch((e: unknown) => {
-      // "not enough peers" is expected when offline - suppress
+      // "not enough peers" is expected when offline.
       const msg = e instanceof Error ? e.message : String(e);
       if (!msg.includes('not enough peers') && !msg.includes('no peers')) {
         console.warn('[Libp2p] publish error:', msg);
@@ -1689,8 +1500,7 @@ export class Libp2pNetwork extends EventEmitter {
     }
   }
 
-  /** Allow a block hash to be processed again on next re-broadcast.
-   *  Called by node.ts when addBlock fails so re-broadcast cycles can retry. */
+  /** Let a block hash be processed again — node.ts calls this when addBlock fails, so a re-broadcast can retry. */
   forgetBlock(hash: string): void {
     this.processedBlocks.delete(hash);
   }
@@ -1699,8 +1509,6 @@ export class Libp2pNetwork extends EventEmitter {
   forgetEngineBlock(hash: string): void {
     this.processedEngineBlocks.delete(hash);
   }
-
-  // ── Engine-block persistence (Phase 1) ────────────────────────────────────
 
   /**
    * Persist an engine block (hex-encoded) to IDB. SOLE writer of the
@@ -1740,14 +1548,13 @@ export class Libp2pNetwork extends EventEmitter {
     return blocks.sort((a, b) => a.accountId === b.accountId ? a.index - b.index : (a.accountId < b.accountId ? -1 : 1));
   }
 
-  /** Slice 2/3: ask the shard's holders for an account's blocks after `haveIndex`. */
+  /** Ask the shard's holders for an account's blocks after `haveIndex`. */
   requestEngineDelta(accountId: string, haveIndex: number, shard: number): void {
     if (!this.running) return;
     this.publish(topicEngineDeltaReq(this.network, shard), { accountId, haveIndex, shard });
   }
 
-  /** Slice 2/3: serve a delta request — re-broadcast our held blocks for `accountId`
-   *  with index > haveIndex, in order, on the shard's engine-blocks topic. */
+  /** Serve a delta request: re-broadcast held blocks of `accountId` after `haveIndex`, in order. */
   async serveEngineDelta(accountId: string, haveIndex: number, shard: number): Promise<void> {
     if (!this.running) return;
     try {
@@ -1804,8 +1611,6 @@ export class Libp2pNetwork extends EventEmitter {
       };
     } catch { return null; }
   }
-
-  // ── Storage ledger messaging ──────────────────────────────────────────────
 
   publishStorageReceipt(receipt: Record<string, unknown>): void {
     if (!this.running) return;

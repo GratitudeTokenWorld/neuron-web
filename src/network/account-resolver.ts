@@ -5,27 +5,11 @@ import type { CounterpartyPacket, MintProof } from '../engine/core/counterparty-
 import type { FileRecord } from '../engine/content/file-index';
 
 /**
- * G1 fix — on-demand account/username resolution (client side).
- *
- * Before: every client subscribed to the global `accounts` gossip topic and
- * ingested every account record ever created — O(total users) memory, bandwidth
- * and storage per node, re-amplified by the 20 s re-publish tick. That was the
- * first-failing scale-invariant violation (HISTORY.md → G1; measured in
- * `src/engine/sim/directory.ts`).
- *
- * After: nobody ingests the directory. A client that needs a counterparty
- * (send/NFT-transfer/search) RESOLVES it at that moment from a relay's account
- * archive over HTTP (`/resolve`), verifies the record's signature locally, and
- * caches only what it resolved. Per-client directory cost drops from O(N) to
- * O(contacts). At dev scale the two relays are the directory servers; at scale
- * this same lookup goes to the DHT (`findProviders`) — the call site is the
- * seam, the record format is unchanged.
- *
- * Trust model: the record is self-certifying — signed by the account's own key
- * over `account:{pub}:{username}:{createdAt}:{faceMapHash}` — so a relay can
- * serve it but cannot forge it. Unsigned records are REJECTED here (the gossip
- * path historically tolerated them; an on-demand result authorizes a transfer
- * target, so the bar is strict).
+ * Verified archive queries (client side) — the G1/G2/G3/file-index replacement
+ * for global gossip: ask the relays on demand, verify every answer locally,
+ * take the union (ARCHITECTURE.md §7). Account records are self-signed, so a
+ * relay can serve but not forge one; unsigned records are REJECTED because a
+ * resolved record authorizes a transfer target.
  */
 
 /** The gossiped/served account record shape (app-layer, legacy field names). */
@@ -100,18 +84,9 @@ export function peerRelayHttpBase(addr: string | undefined): string {
 
 /**
  * Told whether each base answered, so a caller can retire one that never does.
- *
- * Every archive query fans out to EVERY base a node has ever heard of, and the
- * known-relay set is persisted and expand-only — so a base that has gone away
- * costs a full timeout on every `/resolve`, `/providers` and `/files` for the
- * life of the profile, and the client's per-query cost grows with the number of
- * relays it has ever met rather than with the number that work. Fan-in read from
- * the asking side.
- *
- * `Libp2pNetwork.markRelayFailed` already evicts after `RELAY_FAIL_EVICT`
- * consecutive failures; it was fed only by libp2p DIAL failures, so a relay that
- * was undialable-but-archived-over-HTTP — or, in dev, another device's dead
- * tunnel hostname — was never retired.
+ * The known-relay set is persisted and expand-only, so without this a dead base
+ * costs a full timeout on every archive query forever (SCREENING.md §1c). Feeds
+ * `Libp2pNetwork.markRelayFailed`, which otherwise sees only dial failures.
  */
 export type BaseResultReporter = (base: string, ok: boolean) => void;
 
@@ -165,11 +140,9 @@ export async function resolveAccountFromRelays(
       // Same account from two relays → the owner's monotonic counter ranks them.
       if (Number(rec._version ?? 0) > Number(best._version ?? 0)) best = rec;
     } else if (Number(rec.createdAt ?? 0) > Number(best.createdAt ?? 0)) {
-      // DIFFERENT accounts claiming one username — a relay still serving a
-      // pre-reset registration vs the account that re-registered the name.
-      // `_version` is a per-BROWSER counter and meaningless across accounts
-      // (comparing them once routed a payment to generation-7 bob). The later
-      // registration is the live one: newest `createdAt` wins.
+      // DIFFERENT accounts claiming one username (a pre-reset registration
+      // still served). `_version` is per-BROWSER and meaningless across
+      // accounts — comparing it once misrouted a payment. Newest `createdAt` wins.
       best = rec;
     }
   }
@@ -197,16 +170,10 @@ export interface PendingSendsResult {
 }
 
 /**
- * G1 follow-up — offline-transfer discovery. Ask the relays' block archives
- * which send/nft-send blocks are addressed to `pub` (GET /pending-sends), so a
- * recipient that was offline — or wiped and freshly recovered — learns WHICH
- * sender chains to pull. The old behavior free-rode on the O(N) accounts
- * firehose: a recovered device learned every account that existed and the
- * startup refresh pulled every chain, so inbound sends were found by accident.
- * This is the interest-scoped replacement: O(own inbound), union across relays,
- * dead relays skipped. The result is a HINT only — the caller pulls the
- * sender's chain through the normal fully-verified delta path, so a lying
- * relay can at worst waste one delta request.
+ * Offline-transfer discovery (GET /pending-sends): which send/nft-send blocks
+ * are addressed to `pub`, so an offline or freshly recovered recipient learns
+ * what to claim. O(own inbound), union across relays. A HINT only — each send
+ * is then proven via `/head-proof`, so a lying relay wastes a request at worst.
  */
 export async function fetchPendingSends(
   bases: readonly string[],
@@ -240,18 +207,10 @@ export async function fetchPendingSends(
 }
 
 /**
- * Storage-provider discovery (GET /providers) — the union across relays.
- *
- * Storage blocks gossip on their account's SHARD topic, so a node only ever
- * sees providers whose shard it holds; on a 4096-shard network that is
- * effectively only its own. Re-broadcasting them globally is the `O(N)`
- * firehose this project removed, so providers are ASKED for instead, exactly
- * like accounts under G1.
- *
- * The relays serve the PROVIDER's own signed blocks, never their own opinion —
- * decoding happens here and verification in `foldProviderBlocks`, so a lying
- * relay wastes a fetch and nothing more. Asking every relay and taking the union
- * means one relay cannot hide a provider either.
+ * Storage-provider discovery (GET /providers) — the union across relays
+ * (ARCHITECTURE.md §8.4). Relays serve the providers' own signed blocks; decoded
+ * here, verified in `foldProviderBlocks`, so a lying relay wastes a fetch and
+ * the union means one relay cannot hide a provider.
  */
 export async function fetchProviders(
   bases: readonly string[],
@@ -286,24 +245,11 @@ export async function fetchProviders(
 }
 
 /**
- * File-record lookup (GET /files) — the union across relays, plus what each
- * archive says it holds.
- *
- * The last `O(N)` in storage: every node used to ingest a global `files` topic
- * and persist a record for every file on the network. Now a node keeps only its
- * OWN files and asks here for anything else — the shape G1 and G3 settled on.
- *
- * Records are returned unverified; `foldFileRecords` (engine/content/file-index)
- * does that, rebuilding each payload from the record's own fields so a relay
- * cannot serve an inflated size under a valid signature. Asking every relay and
- * taking the union means one relay cannot hide a file either.
- *
- * `archiveTotals` is per-relay ON PURPOSE, and counts LIVE files — a withdrawn
- * file is retained as a tombstone so a holder can learn about it, but it is not
- * a file. No node knows how many files exist on the network, and summing the
- * relays would double-count everything they both hold while still missing
- * whatever neither does. The caller gets the raw per-archive figures and must
- * present them as what an archive can see.
+ * File-record lookup (GET /files) — the union across relays (ARCHITECTURE.md
+ * §8.5). Records are returned UNVERIFIED; `foldFileRecords` verifies them.
+ * `archiveTotals` stays per-relay on purpose (live files only): summing relays
+ * double-counts, and no node knows a network total — present each as what one
+ * archive can see.
  */
 export async function fetchFileRecords(
   bases: readonly string[],
@@ -347,12 +293,10 @@ export async function fetchFileRecords(
 }
 
 /**
- * G2 — fetch a counterparty proof packet (GET /head-proof) from the relays'
- * archives: the sender's open + head + the send (hex) with the two RFC-6962
- * audit paths. Decoded here; VERIFICATION happens in the ledger
- * (registerVerifiedSend → verifyPacket), so a lying relay only wastes a fetch.
- * Returns the first packet that decodes; null if no relay can serve one (the
- * caller falls back to the chain-pull path).
+ * G2 — fetch a counterparty proof packet (GET /head-proof): sender's open + head
+ * + send with two RFC-6962 audit paths. Verified in the ledger
+ * (registerVerifiedSend → verifyPacket). First packet that decodes, else null
+ * (the caller falls back to the chain pull).
  */
 export async function fetchHeadProof(
   bases: readonly string[],
@@ -392,11 +336,8 @@ export async function fetchHeadProof(
 }
 
 /**
- * G2 for NFTs — fetch a token's mint proof (GET /token) from the relays'
- * archives: the MINTER's open + head + the nft-mint block, with audit paths.
- * A transfer packet proves the send; this proves what the token IS
- * (`contentRef` + metadata), which lives on the minter's chain — a different
- * account once the token has moved at least once. Verification happens in the
+ * G2 for NFTs — fetch a token's mint proof (GET /token) against the MINTER's
+ * chain, which proves what the token IS once it has moved. Verified in the
  * ledger (registerVerifiedMint → verifyMintProof).
  */
 export async function fetchMintProof(
@@ -436,10 +377,8 @@ export async function fetchMintProof(
 }
 
 /**
- * Explorer block lookup by hash from the relays' archive (GET /block) — for
- * blocks the local interest-scoped view does not hold. The returned block is
- * verified here (content hash + account signature), so a relay can serve it
- * but cannot forge it; a hash mismatch with what was asked for is rejected too.
+ * Explorer block lookup (GET /block) for blocks outside the local view. Verified
+ * here (content hash + signature, and the hash must be the one asked for).
  */
 export async function fetchBlockByHash(
   bases: readonly string[],

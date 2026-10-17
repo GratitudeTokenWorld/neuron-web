@@ -1,33 +1,12 @@
 /**
  * ⚠ DEV-SERVER ONLY — MUST BE REMOVED BEFORE ANY SHIPPED BUILD, TESTNET INCLUDED.
- * (Lucian, 2026-08-15. Tracked in CLAUDE.md → *Remove before production*.)
  *
- * The problem it works around. Face capture needs a secure context, so testing
- * on a phone means the HTTPS dev tunnel (`npm run tunnel`) — there is no other
- * way in: `localhost` is not the phone, and `http://<LAN-IP>` gets no camera.
- * But the dev super-nodes are announced as raw-IP `http://…:9092`, and an HTTPS
- * page may not fetch `http://`. The browser blocks it as mixed content, the
- * attester's `/relay-info` fetch fails, the relay is dropped for want of a
- * `signingPub`, and account creation ends at "1 of 2 attesters responded" —
- * with nothing logged, because the relay is discarded before it is ever asked
- * for a challenge.
- *
- * The workaround: the Vite dev server proxies each bootstrap relay under a
- * same-origin path, so the page talks HTTPS to the tunnel and the tunnel talks
- * plain HTTP to the relay, server-side, where mixed content does not apply.
- *
- * Why it must not ship, in any build. It hard-codes dev topology into the
- * client, and it makes the app's trust in an attester depend on whatever the
- * page's own origin chooses to proxy — an attester is supposed to be an
- * INDEPENDENT party, and this routes every attestation through one server that
- * could rewrite it. That is precisely the property k-of-N attestation exists to
- * provide, so shipping this would quietly reduce 2-of-N to 1. The real fix is
- * TLS in front of the relays plus a real `faceVerifyUrl` — which production
- * needs regardless.
- *
- * Structurally dev-only: `vite.config.ts` derives these only when
- * `command === 'serve'`, so `npm run build` bakes an empty map and the client
- * lookup is inert. `dev-relay-proxy.test.ts` pins that contract.
+ * Proxies each raw-IP relay under a same-origin path so a phone on the HTTPS
+ * tunnel can reach `http://` relays without mixed-content blocking. It must not
+ * ship: routing every attestation through the page's own origin collapses
+ * 2-of-N attestation to trusting one server. Real fix: TLS on the relays plus a
+ * real `faceVerifyUrl`. Dev-only via `vite.config.ts` (`command === 'serve'`),
+ * pinned by `dev-relay-proxy.test.ts`. CLAUDE.md → *Remove before production*.
  */
 
 export interface DevRelayProxy {
@@ -82,15 +61,9 @@ export function devRelayBaseFor(peerId: string | undefined): string | undefined 
 }
 
 /**
- * Every proxied relay base.
- *
- * Used for the ARCHIVE queries (`/resolve`, `/pending-sends`, `/head-proof`,
- * `/token`, `/block`, `/providers`), not just attestation — which is why this
- * is no longer called the attester proxy. Over the HTTPS tunnel the raw-IP
- * `http://` bases those queries normally use are blocked as mixed content, so
- * without this a phone falls back to the single same-origin dev relay and
- * silently loses every other archive: no cross-shard provider discovery, no
- * counterparty proofs, no directory lookups beyond one node's view.
+ * Every proxied relay base — used for the archive queries too, not just
+ * attestation: without it a phone on the tunnel silently sees only the
+ * same-origin dev relay's archive.
  */
 export function allDevRelayBases(): string[] {
   return Object.values(bakedBases());

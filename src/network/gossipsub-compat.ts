@@ -1,20 +1,13 @@
 /**
- * gossipsub 14.x ↔ js-libp2p 3.x interop shims — REQUIRED ON EVERY NODE TYPE.
+ * gossipsub 14.x ↔ js-libp2p 3.x interop shims — REQUIRED ON EVERY NODE TYPE
+ * (the relay carries the same fixes in relay/server.ts).
  *
- * gossipsub 14.1.2 (latest; declares no peerDependencies) predates libp2p 3.x's
- * stream API and multiaddr internals. Without these three prototype patches its
- * streams silently never form (errors are swallowed): publishes report
- * 0 recipients, `getSubscribers()` stays empty, and a node can neither forward
- * nor receive gossip. The relay has carried these fixes since federation
- * (relay/server.ts); the BROWSER build ran unpatched, which made clients able to
- * *send* through a patched relay but never *receive* from it (found 2026-08-09:
- * profile B saw no accounts; a headless observer measured `recipients: 0` /
- * `mesh: []` against both patched and bare relays, on libp2p 3.3.3 AND 3.1.7).
+ * gossipsub 14.1.2 predates libp2p 3.x's stream API and multiaddr internals.
+ * Unpatched, streams silently never form: publishes reach 0 recipients and the
+ * node cannot receive (measured 2026-08-09 on libp2p 3.3.3 and 3.1.7).
  *
- * Call applyGossipsubCompat() ONCE, before createLibp2p(). Safe to call twice
- * (idempotent). Remove only when gossipsub ships genuine libp2p-3.x support —
- * re-verify with a two-node publish/subscribe smoke test, not by reading
- * changelogs.
+ * Call applyGossipsubCompat() once, before createLibp2p() (idempotent). Remove
+ * only when a two-node publish/subscribe smoke test passes without it.
  */
 import { AbstractMessageStream } from '@libp2p/utils';
 import { GossipSub } from '@chainsafe/libp2p-gossipsub';
@@ -25,11 +18,8 @@ export function applyGossipsubCompat(): void {
   if (applied) return;
   applied = true;
 
-  // ── Fix A: libp2p stream API mismatch with it-pipe ──────────────────────────
-  // AbstractMessageStream has Symbol.asyncIterator + send() but NOT the
-  // .sink/.source duplex interface it-pipe expects. gossipsub's OutboundStream
-  // calls pipe(pushable, rawStream); it-pipe's isDuplex(rawStream) check fails,
-  // the TypeError is swallowed, and streamsOutbound stays empty (no messages flow).
+  // Fix A: AbstractMessageStream lacks the .sink/.source duplex it-pipe expects,
+  // so gossipsub's outbound pipe() throws (swallowed) and no messages flow.
   Object.defineProperty(AbstractMessageStream.prototype, 'source', {
     get() { return this; },
     configurable: true,
@@ -48,11 +38,9 @@ export function applyGossipsubCompat(): void {
     enumerable: false,
   });
 
-  // ── Fix B: multiaddr.tuples() API mismatch in GossipSub.addPeer ─────────────
-  // gossipsub calls multiaddr.tuples() for IP scoring but libp2p's internal
-  // multiaddr objects (different class instance) don't have this method, so
-  // addPeer() throws before pushing to outboundInflightQueue — no streams form.
-  // Catch and add the peer manually without IP scoring.
+  // Fix B: addPeer calls multiaddr.tuples() (for IP scoring), which libp2p 3.x
+  // multiaddrs lack, so it throws before any stream forms. Add the peer
+  // manually, without IP scoring.
   /* eslint-disable @typescript-eslint/no-explicit-any */
   const proto = GossipSub.prototype as any;
   const origAddPeer = proto.addPeer;
@@ -71,11 +59,9 @@ export function applyGossipsubCompat(): void {
     }
   };
 
-  // ── Fix C: onIncomingStream handler signature mismatch ──────────────────────
-  // libp2p 3.x calls protocol handlers as handler(stream, connection) with two
-  // positional args; gossipsub expects handler({ stream, connection }). Without
-  // this, connection.remotePeer is undefined, createInboundStream is never
-  // called, and no inbound streams or mesh form — the node cannot RECEIVE.
+  // Fix C: libp2p 3.x calls handler(stream, connection); gossipsub expects
+  // handler({ stream, connection }). Without this no inbound streams form and
+  // the node cannot RECEIVE.
   const origOnIncomingStream = proto.onIncomingStream;
   proto.onIncomingStream = function (streamOrObj: any, connection: any) {
     if (connection !== undefined && streamOrObj?.connection === undefined) {
