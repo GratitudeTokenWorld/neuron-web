@@ -36,18 +36,15 @@ export type BlockType =
   | 'nft-send'
   | 'nft-receive'
   | 'nft-burn'
-  // Storage economy (Phase 3): a provider declares capacity, proves liveness on a
-  // ~4h cadence (the heartbeat IS the custody lease renewal), and self-issues a
-  // daily reward metered by that evidence. See engine/content/provider-ledger.
+  // Storage economy: a provider declares capacity (register), leaves
+  // (deregister), and claims payment for bytes served (settle), priced from the
+  // reader-signed receipts the block carries. Liveness is observed service, not
+  // a block — the heartbeat was deleted 2026-09-22. See
+  // engine/content/provider-ledger.
   | 'storage-register'
   | 'storage-deregister'
   | 'storage-settle';
 
-/**
- * Payload for the four `storage-*` block types. One optional object rather than
- * six flat fields, so the storage economy stays legible next to the payment and
- * NFT fields — `canonicalJson` sorts nested keys, so hashing stays deterministic.
- */
 /** The receipt shape as it appears on the wire (mirrors `content/read-receipts.ts`). */
 export interface ReadReceiptWire {
   reader: string;
@@ -59,6 +56,11 @@ export interface ReadReceiptWire {
   ts: number;
 }
 
+/**
+ * Payload for the three `storage-*` block types. One optional object rather than
+ * many flat fields, so the storage economy stays legible next to the payment and
+ * NFT fields — `canonicalJson` sorts nested keys, so hashing stays deterministic.
+ */
 export interface StoragePayload {
   /** register: declared capacity in GB — an upper bound offered, not usage. */
   capacityGB?: number;
@@ -94,8 +96,13 @@ export interface StoragePayload {
   /**
    * Logical bytes this account stores on the network, from its own publish
    * record. **This is what gets BURNED**, so under-reporting it is the
-   * profitable lie — which is why `validateSettlement` checks it against the
-   * publish record rather than accepting it (`storage-settlement.ts`).
+   * profitable lie.
+   *
+   * ⚠ OPEN (2026-09-23): NOT yet checked at consensus. `validateSettlement`
+   * (`storage-settlement.ts`) can check it against the publish record, but the
+   * record is off-chain and validation has no way to obtain it, so
+   * `ProviderLedger.validate` takes this figure as given. A settle block
+   * claiming 0 burns nothing. See ARCHITECTURE.md → open security findings.
    */
   storedBytes?: number;
 }
@@ -137,7 +144,7 @@ export interface BlockContent {
   senderPub?: Hex;
   senderName?: string;
   // storage-*: the provider payload. `amount` (above) carries the minted
-  // milli-UNIT on a storage-reward, exactly as it carries value on a send.
+  // milli-UNIT on a storage-settle, exactly as it carries value on a send.
   storage?: StoragePayload;
 }
 

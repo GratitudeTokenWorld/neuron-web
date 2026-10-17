@@ -29,7 +29,7 @@ import { join } from 'node:path';
  *   - `console.*` — every `[StorageManager]` / `[SmokeStore]` / `[Node]` line.
  *     This is where the storage path narrates itself, so it is what specs
  *     assert on, and it is the only stream Playwright sees live.
- *   - `addLog()` — the in-app panel ("Node started", "Heartbeat sent for alice").
+ *   - `addLog()` — the in-app panel ("Node started", "Presence announced for alice").
  *     It writes to a DOM buffer and NEVER reaches console, so `page.on('console')`
  *     cannot see it. Use `appLog(device)` for those; it opens the panel, which
  *     replays the whole buffer, and reads it back.
@@ -280,7 +280,9 @@ export async function providerRow(d: Device, pubPrefix: string): Promise<string 
 
 /**
  * A provider's row as CELLS, in column order:
- * Provider | Capacity | Uptime | Latency | Spot Check | Score | Rate/day | Earned
+ * Provider | Capacity | Status | Latency | Spot Check | Score
+ * (`storageProvidersList`'s header in index.html — storage-ui.spec checks the
+ * two agree, because they silently did not until 2026-09-23.)
  *
  * `providerRow` returns the whole row as one string, which makes it easy to
  * write an assertion that passes for the wrong reason — "the rate is 0" is
@@ -366,12 +368,13 @@ export async function uploadFile(
 /**
  * Register this device as a storage provider and wait until it is discoverable.
  *
- * The app sends the FIRST heartbeat 8 s after the register block, deliberately,
- * so the registration has time to propagate before the smoke address is
- * announced. Returning before that heartbeat lands hands the spec a provider
- * with no lease — and a lease, not a registration, is what custody counts. The
- * status element is the only place that completion is reported: it is written
- * by `addLog`/DOM, never to console, so it cannot be waited on via `d.log`.
+ * The app announces its presence (an off-chain beacon carrying the smoke
+ * address) 8 s after the register block, deliberately, so the registration has
+ * time to propagate first. Returning before the announcement hands the spec a
+ * provider nobody can reach. It does NOT prove a lease: the lease is observed
+ * service, and a fresh registration is live only for its joining window. The
+ * status element is the only place completion is reported: it is written by
+ * `addLog`/DOM, never to console, so it cannot be waited on via `d.log`.
  */
 export async function serveStorage(d: Device, capacityGB = 5): Promise<string> {
   await openStorageTab(d);
@@ -385,14 +388,14 @@ export async function serveStorage(d: Device, capacityGB = 5): Promise<string> {
 
   await d.page.fill('#storageCapacityGB', String(capacityGB));
   await d.page.click('#btnServeStorage');
-  // "you are now discoverable to peers" — the first heartbeat, i.e. the lease.
+  // "you are now discoverable to peers", or the failure the same element reports.
   await d.page.waitForFunction(
-    () => /discoverable|Heartbeat skipped/i.test(
+    () => /discoverable|Announcement failed/i.test(
       document.getElementById('serveStorageStatus')?.textContent ?? ''),
     undefined, { timeout: 90_000 },
   );
   const status = await d.page.textContent('#serveStorageStatus');
-  if (/skipped/i.test(status ?? '')) throw new Error(`[${d.name}] first heartbeat skipped: ${status}`);
+  if (/failed/i.test(status ?? '')) throw new Error(`[${d.name}] presence announcement failed: ${status}`);
   return pub;
 }
 
@@ -421,17 +424,22 @@ export async function relayFiles(
 }
 
 /**
- * The archive relays under test — the two cloud boxes AND the local dev relay.
+ * The archive relays under test — the three cloud boxes AND the local dev relay.
  *
- * The local one is an archive in its own right (the dev topology is 2 cloud +
- * 1 local, which is also why account creation logs three attestations), and it
+ * On a LOCAL_ONLY stack (or while the cloud boxes are deleted) set
+ * `E2E_RELAYS=http://localhost:9092`: every unreachable base costs a connect
+ * timeout per poll round, which is enough to push the file-index specs past
+ * their test timeout (2026-09-26).
+ *
+ * The local one is an archive in its own right (the dev topology is 3 cloud +
+ * 1 local, which is also why account creation logs four attestations), and it
  * receives an announcement first. Querying only the cloud pair made a
  * propagation delay look like a missing record: federation to the cloud boxes
  * took longer than a 60 s poll, while the record had been available locally the
  * whole time.
  */
 export const RELAY_BASES = (process.env.E2E_RELAYS
-  ?? 'http://localhost:9092,http://80.97.27.224:9092,http://80.97.27.112:9092').split(',');
+  ?? 'http://localhost:9092,http://80.97.27.224:9092,http://80.97.27.112:9092,http://81.181.166.215:9092').split(',');
 
 
 /** Seed the synthetic face before the app boots, and on every later load. */
@@ -681,10 +689,9 @@ export async function waitForGossipMesh(d: Device, timeoutMs = 120_000): Promise
 /**
  * Click something and return the TOAST it produced.
  *
- * Several storage actions report only through a toast — the manual heartbeat
- * among them — and a toast removes itself after 4 s. Reading
- * `#serveStorageStatus` instead returns whatever the LAST action left there,
- * which is how "the early heartbeat was refused" was tested against the
+ * Several actions report only through a toast, and a toast removes itself
+ * after 4 s. Reading `#serveStorageStatus` instead returns whatever the LAST
+ * action left there, which is how a refusal was once tested against the
  * registration's own success message and failed for the wrong reason.
  */
 export async function clickForToast(d: Device, selector: string, timeoutMs = 30_000): Promise<string> {

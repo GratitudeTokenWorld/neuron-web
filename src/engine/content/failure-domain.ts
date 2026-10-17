@@ -48,7 +48,7 @@
  * call it has no tests of its own.
  */
 
-import { HEARTBEAT_INTERVAL_MS } from './provider-ledger.js';
+import { STORAGE_TICK_MS } from './provider-ledger.js';
 
 /**
  * Joint failures a pair needs before any correlation is reported.
@@ -87,16 +87,16 @@ export const DOMAIN_PHI_THRESHOLD = 0.8;
 export const MAX_PAIRWISE_HOLDERS = 256;
 
 /**
- * Observation bucket. Derived from the heartbeat so it compresses with
+ * Observation bucket: one storage tick. Derived so it compresses with
  * `STORAGE_TIMING` like every other storage duration — a fixed bucket would
  * make this untestable under the fast profile.
  *
- * A function, not a constant: `HEARTBEAT_INTERVAL_MS` is an `export let`
+ * A function, not a constant: `STORAGE_TICK_MS` is an `export let`
  * reassigned by `applyStorageTiming`, and capturing it at module load is the
  * mismatch this codebase keeps paying for.
  */
 export function observationBucketMs(): number {
-  return HEARTBEAT_INTERVAL_MS;
+  return STORAGE_TICK_MS;
 }
 
 export interface PairEvidence {
@@ -120,7 +120,7 @@ export interface PairEvidence {
  * How long co-failure history is kept, as a DURATION rather than a count.
  *
  * It was `168` buckets, which reads as "hours in a week" and is not: a bucket
- * is `observationBucketMs()` — one heartbeat interval, four hours at
+ * is `observationBucketMs()` — one storage tick, four hours at
  * production timing — so the real retention was 28 days, four times the
  * evident intent. A fixed count against a configurable clock, which is
  * SCREENING.md → 8, and it surfaced only when the sustained-load harness ran

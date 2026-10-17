@@ -5,7 +5,7 @@ import { MINT_AMOUNT } from '../core/block.js';
  *
  *   weight = ageMultiplier(activity) × stakeWeight(bonded, capped)
  *
- * Design (see docs/ARCHITECTURE.md, Subsystem 2):
+ * Design (see docs/ARCHITECTURE.md, §5.3):
  *   - Stake is CAPPED at the free-mint amount, so no whale can out-bond anyone.
  *     With cap = mint, the stake term is ≈ flat for committed validators and AGE
  *     is the real differentiator → "one verified human, one age-weighted vote".

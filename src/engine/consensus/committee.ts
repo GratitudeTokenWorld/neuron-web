@@ -10,7 +10,7 @@ import type { ValidatorRegistry } from './validators.js';
  * tickets form the committee. The `seed` comes from an unbiasable epoch randomness
  * beacon.
  *
- * Why this shape (see docs/ARCHITECTURE.md, Subsystem 2 / Defense-in-depth):
+ * Why this shape (see docs/ARCHITECTURE.md, §5.5 Defense-in-depth):
  *   - UNBIASABLE: membership depends on the external seed, so it is unpredictable
  *     until the seed is revealed and cannot be ground out in advance.
  *   - NON-GRINDABLE PLACEMENT: a validator can't choose which shard it lands in —

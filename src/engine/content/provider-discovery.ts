@@ -15,10 +15,12 @@ import { MAX_OFFLINE_MS, type StorageProviderState } from './provider-ledger.js'
  *
  * What a relay returns is the provider's own signed blocks, not the relay's
  * opinion: the latest `storage-register` (what capacity it declared) and the
- * latest `storage-heartbeat` (when it last claimed to be alive, and where to
- * reach it). Both are verifiable in isolation — `verifyBlock` re-derives the
- * content hash and checks the signature under `accountId` — so a relay cannot
- * invent a provider, inflate a capacity, or forge a liveness claim. It can only
+ * latest `storage-deregister` (whether it has since left). Both are verifiable
+ * in isolation — `verifyBlock` re-derives the content hash and checks the
+ * signature under `accountId` — so a relay cannot invent a provider or inflate
+ * a capacity. Where to reach a provider is not on-chain at all: it arrives as a
+ * signed off-chain presence beacon (`content/presence.ts`), and liveness is
+ * observed service, never a claim. It can only
  * choose which real records to show, and a client asking several relays sees the
  * union.
  *
@@ -28,7 +30,7 @@ import { MAX_OFFLINE_MS, type StorageProviderState } from './provider-ledger.js'
  * only feeds *selection*, and every claim here is one the provider could already
  * make about itself. Declared capacity is self-asserted by design; a provider
  * that lies fails its spot-checks and loses the assignment. Nothing here feeds
- * reward validation, which runs against the provider's own full chain on nodes
+ * settlement validation, which runs against the provider's own full chain on nodes
  * that hold it.
  */
 
@@ -36,11 +38,11 @@ import { MAX_OFFLINE_MS, type StorageProviderState } from './provider-ledger.js'
  * Blocks an archive should serve for provider discovery, bounded.
  *
  * Given every storage block an archive holds, pick the ones a client needs: per
- * account, the newest `storage-register` and the newest `storage-heartbeat`.
+ * account, the newest `storage-register` and the newest `storage-deregister`.
  * `limit` caps how many PROVIDERS are described, not how many blocks are
  * scanned — an unbounded answer would just be the global firehose again, served
- * over HTTP. Freshest heartbeat first, so a bounded page is the useful half of
- * the set rather than an arbitrary one.
+ * over HTTP. Newest registration first, so a bounded page is a deterministic
+ * slice of the set rather than an arbitrary one.
  *
  * Lives here rather than in `relay/` because `relay/` is typechecked by nothing
  * and tested by nothing.
@@ -113,7 +115,7 @@ export interface DiscoveredProvider extends StorageProviderState {
  * made every node rank every stranger above the providers it had real evidence
  * about — including itself — and would have routed content preferentially to
  * the least-verified nodes on the network. It also produced the visibly absurd
- * row of "0% uptime, score 1.000".
+ * row of "0% uptime, score 1.000" (when uptime was still a score factor).
  *
  * A neutral prior instead: unknown providers are neither favoured nor punished,
  * and a provider we HAVE watched overtakes it by actually being reliable. The
@@ -127,7 +129,7 @@ export const UNKNOWN_SCORE = 0.5;
  *
  * Input is whatever a relay served; everything unverifiable is dropped
  * silently, because a bad row in an archive must not deny service for the good
- * ones. Per account the NEWEST register and the NEWEST heartbeat win, decided by
+ * ones. Per account the NEWEST register and the NEWEST deregister win, decided by
  * chain index — timestamps are self-reported and a provider could backdate them,
  * but index is monotonic within a signed chain.
  */
@@ -169,8 +171,6 @@ export function foldProviderBlocks(blocks: readonly Block[]): DiscoveredProvider
       registeredAt: reg.timestamp,
       capacityGB,
       lastActualStoredBytes: 0,
-      lastHeartbeat: 0,
-      heartbeatsLast24h: 0,        // no history without the chain — shown as "—"
       smokeAddr: undefined,
       countryCode: undefined,
       avgLatencyMs: 0,

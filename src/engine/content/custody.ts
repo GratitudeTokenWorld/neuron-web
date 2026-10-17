@@ -1,4 +1,5 @@
-import { MAX_OFFLINE_MS, HEARTBEAT_INTERVAL_MS } from './provider-ledger.js';
+import { MAX_OFFLINE_MS, STORAGE_TICK_MS } from './provider-ledger.js';
+import { FAILURES_BEFORE_EVICTION } from './custody-sampling.js';
 
 /**
  * Custody policy: what counts as a replica, when to repair, and what a returning
@@ -72,18 +73,18 @@ export const POPULARITY_FLOOR = 10;
 /**
  * The window demand is measured over: one hour at production timing.
  *
- * Derived from the heartbeat rather than hardcoded, so it compresses with
+ * Derived from the storage tick rather than hardcoded, so it compresses with
  * `STORAGE_TIMING=fast` (30 s) exactly like every other storage duration. A
  * fixed hour here would make demand-scaling untestable in a sitting, which is
  * the trap `fmtSpan` was written for — a fixed unit against a clock that moves.
  *
- * A function, not a constant, because `HEARTBEAT_INTERVAL_MS` is an `export
+ * A function, not a constant, because `STORAGE_TICK_MS` is an `export
  * let` reassigned by `applyStorageTiming`; capturing it at module load is the
  * "two things measuring different things" failure this codebase keeps paying
  * for.
  */
 export function demandWindowMs(): number {
-  return HEARTBEAT_INTERVAL_MS / 4;
+  return STORAGE_TICK_MS / 4;
 }
 
 /**
@@ -103,16 +104,10 @@ export const DEMAND_BUCKETS = 6;
  */
 export const RELEASE_HYSTERESIS = 1;
 
-/**
- * Consecutive failed reads from one holder before its assignment is dropped.
- *
- * One is not evidence: a WebRTC dial through a flaky relay fails for reasons
- * that have nothing to do with whether the bytes are there, and evicting on it
- * would make every relay hiccup look like data loss and start a repair storm
- * against holders that were fine. Two consecutive failures, with a real fetch
- * attempt between them, is the cheapest thing that is actually evidence.
- */
-export const FAILURES_BEFORE_EVICTION = 2;
+// Consecutive failed reads from one holder before its assignment is dropped.
+// Defined once, beside the liveness it also gates — two copies of this number
+// would let "evicted" and "not live" disagree about the same provider.
+export { FAILURES_BEFORE_EVICTION };
 
 // ── Counting replicas ────────────────────────────────────────────────────────
 
@@ -295,7 +290,7 @@ function fmtSpan(ms: number): string {
  * **Authorship is not custody.** Published content is handed to the network;
  * the publisher is not automatically a replica and keeps no copy by default —
  * only for as long as the network has not finished taking custody
- * (ARCHITECTURE.md → Subsystem 4). Until this returns true the publisher's copy
+ * (ARCHITECTURE.md → §8.2). Until this returns true the publisher's copy
  * is the only one in existence and the content is *staging*.
  *
  * The threshold is `MIN_REPLICAS`, not `REDUNDANCY_TARGET`, because that is
@@ -328,19 +323,17 @@ export interface RejoinPlan {
 /**
  * What a node that has been away keeps, and what it throws out.
  *
- * Past `MAX_OFFLINE_MS` the lease is gone and, with it, every assignment: those
- * bytes were re-homed while the node was absent. Keeping them would (a) consume
- * the capacity the node is about to re-advertise for *current* assignments,
- * (b) inflate apparent redundancy with copies nobody is counting on, and
- * (c) grow without bound as a node accumulates everything it ever touched —
- * which is the storage tier's version of the `O(N)` violation this whole
- * architecture exists to remove. So: discard, re-declare capacity, refill from
- * whatever the network assigns next.
+ * Past `MAX_OFFLINE_MS` the lease is gone and, with it, every assignment: the
+ * network re-homed those bytes while the node was absent, so its copies stop
+ * COUNTING toward redundancy. They do not stop existing — since 2026-09-21 a
+ * returning node keeps them as uncounted spare redundancy and goes on serving
+ * them (see the reversal note in the body). Space is reclaimed under real
+ * pressure by `planEviction`, never on a clock, so the disk still cannot grow
+ * without bound.
  *
- * Inside the lease, a restart costs nothing: the node is still assigned
- * everything it was assigned, so it keeps the lot. `released` carries the only
- * exception a provider can actually know about — CIDs an owner has since deleted
- * or replaced. A provider cannot otherwise self-determine that it was
+ * Inside the lease, a restart costs nothing either way. `released` carries the
+ * only thing that is dropped — CIDs an owner has since deleted or replaced,
+ * which a provider can actually know about. A provider cannot otherwise self-determine that it was
  * unassigned; that judgement belongs to the owner's spot-check, which will
  * simply stop counting it.
  *
@@ -351,7 +344,7 @@ export interface RejoinPlan {
  * is not automatically one of its holders.
  */
 export function planRejoin(args: {
-  /** Time since the last lease renewal (heartbeat), or since registration if none. */
+  /** Time since last observed service (`ProviderLedger.leaseClock`), or since registration if none. */
   offlineMs: number;
   /** Foreign CIDs currently on disk. */
   held: readonly string[];
@@ -464,8 +457,7 @@ export function planEviction(args: {
  * **The jitter is not decoration.** A million clients that computed the same
  * interval from the same population estimate fire together, and the tier sees
  * the entire population inside one round-trip no matter how large the average
- * interval was. This is the same reasoning as the heartbeat's ±5 min jitter,
- * applied to queries.
+ * interval was. Same reasoning as any fleet-wide timer, applied to queries.
  *
  * Below `refPopulation` this returns `base` — a two-relay dev network should not
  * pay for a scale it does not have.

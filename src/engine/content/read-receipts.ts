@@ -7,13 +7,13 @@
  * the way a coin balance is kept, and make each update **replace** the value
  * rather than append another block.
  *
- * ## What is wrong with the system this replaces
+ * ## What was wrong with the system this replaced
  *
- * Today a reward is `BASE_RATE × min(storedGB, capacityAtStart) × uptime`, and
- * **both volume terms come from the provider being paid**: `storedBytes` rides
- * in its own heartbeat, `capacityGB` is whatever it declared. `validate` checks
- * the claim against terms computed from that same self-report, so the
- * verification is circular. The on-chain evidence bounds UPTIME — cheap to
+ * The deleted storage reward was `BASE_RATE × min(storedGB, capacityAtStart) ×
+ * uptime`, and **both volume terms came from the provider being paid**:
+ * `storedBytes` rode in its own heartbeat, `capacityGB` was whatever it
+ * declared. `validate` checked the claim against terms computed from that same
+ * self-report, so the verification was circular. The on-chain evidence bounds UPTIME — cheap to
  * produce honestly — and bounds nothing about volume (SCREENING.md → 11).
  *
  * The fix is the rule the rest of this subsystem already runs on:
@@ -45,13 +45,15 @@
  *   becomes self-dealing: you pay yourself and lose the fee. Readers still read
  *   for free, so Principle 1's access commitment is untouched.
  *
- * This module therefore meters what is OWED by a funded budget; it never mints.
- * Two further defences, because self-dealing is discouraged rather than
- * impossible:
+ * **What was decided (DECISIONS.md #34–36):** service is paid by an
+ * activity-tied MINT, settled in bulk (`storage-settlement.ts`), with storage
+ * beyond the free tier BURNED at `STORE_SERVE_RATIO`. So the collusion case
+ * above is live, and what bounds it is not this module alone:
  *
- * - **A per-reader cap.** One counterparty can only ever attest so much per
- *   epoch, so collusion earnings scale with the number of IDENTITIES an
- *   attacker controls, and an identity costs a nullifier — a human.
+ * - **The credit window** (`read-credit.ts`) prices self-dealing out: served
+ *   bytes are credited against what the attacker must also store and burn.
+ *   ⚠ Applied reader-side today, so it binds honest readers only.
+ * - **Sampled custody** on held bytes (`custody-sampling.ts`).
  * - **A distinct-reader floor.** A provider whose entire income comes from one
  *   reader has not been observed by the network, it has been vouched for by a
  *   friend. Same rule as `MIN_DISTINCT_PROBERS` in calibration, for the same
@@ -64,17 +66,6 @@
  * payout. Carrying it in the receipt while excluding it from `owed` is the
  * whole distinction.
  */
-
-/**
- * The heartbeat does NOT go away — it stops being the payment meter.
- *
- * Two jobs were conflated. The heartbeat answers "is this provider still
- * holding the bytes?", which is custody and still gates the lease. Receipts
- * answer "did it actually serve anyone?", which is service and is what gets
- * paid. Keeping the first and moving the second is the minimum change that
- * removes the circular verification.
- */
-export const HEARTBEAT_IS_LEASE_NOT_PAYMENT = true;
 
 /**
  * **There is no flat per-pair byte cap.** Removed 2026-09-22 (Lucian's call),

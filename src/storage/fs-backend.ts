@@ -7,7 +7,7 @@ import type { Cid } from '../engine/content/cid.js';
  * Filesystem block backend — the default for any server-side storage node, and
  * the honest bottom layer of the storage tier: plain files, no service, no
  * account, no dependency. The protocol must run with every node on local disk
- * (ARCHITECTURE.md → Subsystem 4), and this is that node.
+ * (ARCHITECTURE.md → §8.6), and this is that node.
  *
  * Lives outside `src/engine` on purpose: the engine is deliberately DOM- and
  * Node-free so it stays browser/worker-portable, and this file imports

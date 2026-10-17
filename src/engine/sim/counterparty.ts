@@ -17,7 +17,7 @@ export { verifyPacket, buildPacketFromChain, type CounterpartyPacket, type Packe
  * Today (the G2 violation) a recipient pulls the sender's ENTIRE chain to verify
  * one payment and keeps it — O(chain length) bytes per counterparty, unbounded
  * for a high-counterparty account (a merchant paid by 100k people holds 100k
- * chains). The designed fix (ARCHITECTURE.md Subsystem 1, "verify without
+ * chains). The designed fix (ARCHITECTURE.md §1.2, "verify without
  * holding") is a compact packet a super-node can serve:
  *
  *   { openBlock, headBlock, openInclusionProof,   ← verifyAccountHead: the head

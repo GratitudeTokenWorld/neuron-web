@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ProviderLedger, GB_BYTES, MAX_HEARTBEATS_PER_EPOCH, HEARTBEAT_INTERVAL_MS, REWARD_EPOCH_MS } from './provider-ledger.js';
+import { ProviderLedger, STORAGE_EPOCH_MS } from './provider-ledger.js';
 import { receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, MIN_DISTINCT_READERS, type ReadReceipt } from './read-receipts.js';
 
 /** The flat cap removed 2026-09-22; kept here only to size the fixture. */
@@ -34,7 +34,7 @@ import { AccountAccumulator } from '../core/accumulator.js';
  */
 
 const PROVIDER = generateKeyPair();
-const DAY = 100 * REWARD_EPOCH_MS;
+const DAY = 100 * STORAGE_EPOCH_MS;
 
 function signedReceipt(reader: ReturnType<typeof generateKeyPair>, bytesTotal: number, counter = 1) {
   const receipt: ReadReceipt = {
@@ -44,31 +44,27 @@ function signedReceipt(reader: ReturnType<typeof generateKeyPair>, bytesTotal: n
   return { receipt, signature: sign(receiptPayload(receipt), reader.priv) };
 }
 
-/** A registered, live provider. */
+/** A registered provider. Settlement needs nothing else on-chain. */
 function ledgerWithProvider(): ProviderLedger {
   const pl = new ProviderLedger();
-  const at = DAY - REWARD_EPOCH_MS;
+  const at = DAY - STORAGE_EPOCH_MS;
   pl.apply(block('storage-register', at, { capacityGB: 100, deviceId: 'dev-1' }), at);
-  for (let i = 0; i < MAX_HEARTBEATS_PER_EPOCH; i++) {
-    const ts = DAY + i * HEARTBEAT_INTERVAL_MS;
-    pl.apply(block('storage-heartbeat', ts, { storedBytes: 10 * GB_BYTES }), ts);
-  }
   return pl;
 }
 
 let index = 0;
-function block(type: string, ts: number, storage: Record<string, unknown>, amount?: bigint): Block {
+function block(type: Block['type'], ts: number, storage: Record<string, unknown>, amount?: bigint): Block {
   // A throwaway accumulator per candidate: these tests exercise the SETTLEMENT
   // rules, not chain linkage, so each block is judged on its own content.
   return createBlock({
-    accountId: PROVIDER.pub, index: index++, type: type as never,
+    accountId: PROVIDER.pub, index: index++, type,
     previousHash: '0'.repeat(64), shard: 0, timestamp: ts, balance: 0n,
     storage: storage as never, ...(amount !== undefined ? { amount } : {}),
   }, PROVIDER.priv, new AccountAccumulator());
 }
 
 function settleBlock(receipts: ReturnType<typeof signedReceipt>[], amount: bigint, periodIndex = 0): Block {
-  return block('storage-settle', DAY + REWARD_EPOCH_MS, { periodIndex, receipts }, amount);
+  return block('storage-settle', DAY + STORAGE_EPOCH_MS, { periodIndex, receipts }, amount);
 }
 
 describe('H-P10: two nodes with different history agree exactly', () => {
@@ -82,8 +78,8 @@ describe('H-P10: two nodes with different history agree exactly', () => {
     // A peer that holds nothing but the chain.
     const peer = ledgerWithProvider();
 
-    expect(issuer.validate(blk, DAY + REWARD_EPOCH_MS)).toBeNull();
-    expect(peer.validate(blk, DAY + REWARD_EPOCH_MS)).toBeNull();
+    expect(issuer.validate(blk, DAY + STORAGE_EPOCH_MS)).toBeNull();
+    expect(peer.validate(blk, DAY + STORAGE_EPOCH_MS)).toBeNull();
     expect(peer.settlementCredit(blk)).toEqual(issuer.settlementCredit(blk));
   });
 
@@ -94,7 +90,7 @@ describe('H-P10: two nodes with different history agree exactly', () => {
     // the number.
     const inflated = settleBlock(receipts, 99_000_000n);
     for (const node of [ledgerWithProvider(), ledgerWithProvider()]) {
-      expect(node.validate(inflated, DAY + REWARD_EPOCH_MS)).toMatch(/exceeds .* supported by receipts/);
+      expect(node.validate(inflated, DAY + STORAGE_EPOCH_MS)).toMatch(/exceeds .* supported by receipts/);
     }
   });
 });
@@ -108,7 +104,7 @@ describe('what the receipts must survive', () => {
     const pl = ledgerWithProvider();
     // The forged one contributes nothing, so the honest total still stands.
     expect(pl.settlementCredit(blk).payableBytes).toBe(3 * GB);
-    expect(pl.validate(blk, DAY + REWARD_EPOCH_MS)).toBeNull();
+    expect(pl.validate(blk, DAY + STORAGE_EPOCH_MS)).toBeNull();
   });
 
   it('refuses a provider vouching for itself', () => {
@@ -118,7 +114,7 @@ describe('what the receipts must survive', () => {
     const pl = ledgerWithProvider();
     // Only the two real readers count — below the floor, so nothing is payable.
     expect(pl.settlementCredit(blk).distinctReaders).toBe(2);
-    expect(pl.validate(blk, DAY + REWARD_EPOCH_MS)).toMatch(/distinct reader/);
+    expect(pl.validate(blk, DAY + STORAGE_EPOCH_MS)).toMatch(/distinct reader/);
   });
 
   it('counts a duplicated reader once', () => {
@@ -148,7 +144,7 @@ describe('what the receipts must survive', () => {
     const two = [generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, GB));
     expect(MIN_DISTINCT_READERS).toBe(3);
     const pl = ledgerWithProvider();
-    expect(pl.validate(settleBlock(two, 2_000_000n), DAY + REWARD_EPOCH_MS)).toMatch(/distinct reader/);
+    expect(pl.validate(settleBlock(two, 2_000_000n), DAY + STORAGE_EPOCH_MS)).toMatch(/distinct reader/);
   });
 });
 
@@ -158,20 +154,20 @@ describe('the same bytes cannot settle twice', () => {
     const receipts = readers.map(r => signedReceipt(r, GB));
     const pl = ledgerWithProvider();
     const first = settleBlock(receipts, BigInt(milli(3 * GB)), 0);
-    expect(pl.validate(first, DAY + REWARD_EPOCH_MS)).toBeNull();
-    pl.apply(first, DAY + REWARD_EPOCH_MS);
+    expect(pl.validate(first, DAY + STORAGE_EPOCH_MS)).toBeNull();
+    pl.apply(first, DAY + STORAGE_EPOCH_MS);
 
     // Same receipts, next period: the deltas are now zero.
     const repeat = settleBlock(receipts, BigInt(milli(3 * GB)), 1);
     expect(pl.settlementCredit(repeat).payableBytes).toBe(0);
-    expect(pl.validate(repeat, DAY + REWARD_EPOCH_MS)).toMatch(/distinct reader|exceeds/);
+    expect(pl.validate(repeat, DAY + STORAGE_EPOCH_MS)).toMatch(/distinct reader|exceeds/);
   });
 
   it('pays only the DELTA when readers come back with more', () => {
     const readers = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const pl = ledgerWithProvider();
     const first = settleBlock(readers.map(r => signedReceipt(r, GB)), BigInt(milli(3 * GB)), 0);
-    pl.apply(first, DAY + REWARD_EPOCH_MS);
+    pl.apply(first, DAY + STORAGE_EPOCH_MS);
 
     const grown = settleBlock(readers.map(r => signedReceipt(r, 2.5 * GB, 2)), 1n, 1);
     expect(pl.settlementCredit(grown).payableBytes).toBe(3 * 1.5 * GB);
@@ -181,9 +177,9 @@ describe('the same bytes cannot settle twice', () => {
     const readers = [generateKeyPair(), generateKeyPair(), generateKeyPair()];
     const pl = ledgerWithProvider();
     const first = settleBlock(readers.map(r => signedReceipt(r, GB)), BigInt(milli(3 * GB)), 5);
-    pl.apply(first, DAY + REWARD_EPOCH_MS);
+    pl.apply(first, DAY + STORAGE_EPOCH_MS);
     const replay = settleBlock(readers.map(r => signedReceipt(r, 9 * GB, 2)), 1n, 5);
-    expect(pl.validate(replay, DAY + REWARD_EPOCH_MS)).toMatch(/is not after/);
+    expect(pl.validate(replay, DAY + STORAGE_EPOCH_MS)).toMatch(/is not after/);
   });
 });
 
@@ -192,13 +188,13 @@ describe('block size is bounded', () => {
     const many = Array.from({ length: MAX_RECEIPTS_PER_SETTLEMENT + 1 },
       () => signedReceipt(generateKeyPair(), 8 * 1024 * 1024));
     const pl = ledgerWithProvider();
-    expect(pl.validate(settleBlock(many, 1n), DAY + REWARD_EPOCH_MS)).toMatch(/exceeds 256/);
+    expect(pl.validate(settleBlock(many, 1n), DAY + STORAGE_EPOCH_MS)).toMatch(/exceeds 256/);
   });
 
   it('accepts exactly the cap, so the bound is not off by one', () => {
     const exact = Array.from({ length: MAX_RECEIPTS_PER_SETTLEMENT },
       () => signedReceipt(generateKeyPair(), 8 * 1024 * 1024));
     const pl = ledgerWithProvider();
-    expect(pl.validate(settleBlock(exact, 1n), DAY + REWARD_EPOCH_MS)).toBeNull();
+    expect(pl.validate(settleBlock(exact, 1n), DAY + STORAGE_EPOCH_MS)).toBeNull();
   });
 });

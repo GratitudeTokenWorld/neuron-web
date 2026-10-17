@@ -37,7 +37,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5173/relay-info
 npm run e2e                     # headless
 npm run e2e:headed              # watch it
 npx playwright test e2e/smoke.spec.ts          # harness self-check, needs no account
-npx playwright test -g "uptime"                # one test by name
+npx playwright test -g "one cell per column"   # one test by name
 npx playwright show-trace test-results\<dir>\trace.zip   # after a failure
 ```
 
@@ -88,7 +88,7 @@ broken code rather than exhausted quota.
 | stream | carries | how to read |
 |---|---|---|
 | `console.*` | `[StorageManager]` / `[SmokeStore]` / `[Node]` — where storage narrates itself | `device.log.waitFor(/…/)` |
-| `addLog()` | the in-app panel: `Node started`, `Heartbeat sent for alice` | `appLog(device)` |
+| `addLog()` | the in-app panel: `Node started`, `Presence announced for alice` | `appLog(device)` |
 
 **They do not overlap.** `addLog` writes to a DOM buffer and never reaches
 console, so waiting on one of its strings via `device.log` hangs forever — which
@@ -108,8 +108,8 @@ const b = await newAccountDevice('bob', { channel: 'msedge' });
 ```
 
 ⚠ **Custody is per-device.** A seeded session carries an account that is
-registered as a provider on whichever device registered it. Heartbeats, rewards
-and cache requests all fail *closed* elsewhere, so a second context holding the
+registered as a provider on whichever device registered it. Presence,
+settlements and cache requests all fail *closed* elsewhere, so a second context holding the
 same account serves nothing and the row explains why. **Never drive the same
 account from two contexts at once** — two writers on one chain fork it, and a
 forked account is frozen permanently, not flaky.
@@ -131,8 +131,11 @@ Run serial, one worker. The config enforces it; do not raise it.
   never delivered; the archive gets it minutes later, which reads as "the
   archive never got it"
 - `uploadFile(d, name, bytes, seed)` — uploads and returns the CID
-- `serveStorage(d, capacityGB)` — registers and waits for the FIRST heartbeat,
-  i.e. the lease; a registration without one is not custody
+- `serveStorage(d, capacityGB)` — registers and waits for the presence
+  announcement ("discoverable"). The lease is observed service: a fresh
+  registration is live for one joining window only
+- `providerCells(d, 'prefix')` — a provider's row as cells:
+  Provider | Capacity | Status | Latency | Spot Check | Score
 - `contentLibrary(d)` — the device's own-files rows, as rendered
 - `relayFiles(base, params)` / `RELAY_BASES` — the archives' `/files` answer
 - `appLog(d)` — the in-app panel's lines
@@ -158,7 +161,7 @@ content and nothing would transfer.
   alone. Match a filename, and assert the positive case too, so the negative
   cannot pass by rendering nothing.
 - **Assert the impossible cannot appear** — a numerator above its denominator, a
-  negative duration, a score above its uptime. Those catch a whole class, not one
+  negative duration, a row with more cells than the header has columns. Those catch a whole class, not one
   field, and each one here is a real bug that shipped.
 - **Use `d.log.none()`** for rejections that must not happen. A silent `return`
   and a message that never arrived look identical from outside; that ambiguity

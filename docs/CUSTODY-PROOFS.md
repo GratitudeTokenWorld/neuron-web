@@ -1,8 +1,46 @@
 # Paying for custody that was actually proven
 
-Design options for the open finding in ARCHITECTURE.md → *Open security
-finding: storage rewards are self-metered*. Nothing here is decided; this is
-the option space, screened and then attacked.
+> **Superseded by [docs/DECISIONS.md](DECISIONS.md), which is the authority;
+> this is the reasoning trail.** It began (2026-09-21) as the option space for
+> ARCHITECTURE.md's *Open security finding: storage rewards are self-metered*
+> (now HISTORY.md → *Storage rewards were self-metered*),
+> screened and then attacked, and it records the reasoning in the order it
+> happened — including recommendations Lucian then overruled. Passages that a
+> decision overtook carry a dated *Superseded* note rather than being
+> rewritten, so the argument stays readable. **Where this file and DECISIONS.md
+> disagree, DECISIONS.md wins; where DECISIONS.md and the code disagree, check
+> the code.** Table below audited against both on 2026-09-23.
+
+## Where it landed (2026-09-23)
+
+| | What | Where / why |
+|---|---|---|
+| **Built** | reader-signed receipts, one monotone counter per (reader, provider) pair | `content/read-receipts.ts` — wired; gossip receipts are signature-verified before use since 2026-09-23 (`verifyReceipt`, `network/storage-signing.ts`) |
+| | automatic settlement: minted credit − storage burn, spread by `settlementSlot`, no manual claim (#31/#32) | `content/storage-settlement.ts` → `settlementOutcome`, wired into block creation and `ProviderLedger.validate` (D7 fix) |
+| | custody from observed service — spot checks and reads feed the lease | `content/custody-sampling.ts` → `CustodyLiveness` (wired). `selectChallenges` (the VRF-seeded sampling of B2) is **built, tested, unwired** |
+| | the heartbeat's routing job, off-chain | `content/presence.ts` — signed presence beacon (#29/#40) |
+| | per-file diminishing returns, reader-side, one paid read per file per cache window (#38/#69) | `content/read-credit.ts` + mesh-first `retrieve` |
+| | measured capacity, mandatory at selection (#24) | `content/calibration.ts` |
+| | device class → concurrency → saturation replication (#23) | `content/device-capacity.ts` |
+| | failure domains from observed co-failure (#22) | `content/failure-domain.ts` |
+| | sub-accounts, `lucian.subaccount1`, weight 0 (#31/#32) | `engine/core/sub-accounts.ts` — **built, unwired** (zero callers; DECISIONS.md → *Implemented but NOT wired*) |
+| | sims | `sim/storage-accounting.ts`, `repair.ts`, `reciprocity.ts`, `reward-formula.ts`, `token-economy.ts`, `cache-gated-credit.ts`, `reader-concentration.ts` |
+| **Rejected** | A1 uploader receipts as the meter | self-reporting with two signatures (screen below) |
+| | A5 sealing / PoRep | excludes phones, browsers, SBCs — Principle 1 |
+| | B2 bonded capacity | a wealth gate on participation |
+| | C1 slashing, and failure penalties generally | #30/B4: no failure penalty anywhere; a false failure is a free weapon. Penalty is non-payment |
+| | reciprocity instead of payment (§3 below) | #27 "don't remove payment yet", then #29–#35 built the payment |
+| | the flat per-pair cap (`PER_READER_EPOCH_CAP_BYTES`, 8 GB → 128 MB → 1 GB) | D1/D6, #70: `NO_FLAT_PER_PAIR_CAP`; bounded by the credit window + sampled custody instead |
+| | the pattern classifier | D5: `content/read-patterns.ts` built and measured, H-R1 falsified three ways, not wired into credit |
+| **Open** | H1 and H3 (read-frequency distribution; hot/cold proof cost) | unrun — no sim models them |
+| | H-P3 (reciprocity under one-sided demand) | unrun — moot while payment stands, but the finding is not made |
+| | `MIN_DISTINCT_READERS = 3` | D4: mine, never decided; a barrier to a new provider earning anything |
+| | settlement burn floored at zero | D7: a period whose burn exceeds its mint settles at 0 — no debt primitive |
+| | `storedBytes` (the burn) unchecked at consensus | taken as given by `ProviderLedger.validate`; `validateSettlement` exists but validation cannot obtain the off-chain publish record (⚠ OPEN comments in `core/block.ts`, `provider-ledger.ts`) |
+| | derived per-pair ceiling (from distinct files held, catalogue size committed in the service record) | designed in D1, not built; D6 removed the flat cap without it |
+| | whose testimony counts toward liveness | any validly-signed third-party receipt still marks a provider live — a fresh key suffices |
+| | `distinctHumans` unwired | the distinct-reader floor counts keys, not humans (matters once sub-accounts are wired) |
+| | presence beacons ride the global storage/receipts topic | an `O(N)` shape to revisit |
 
 ## Reframe (Lucian, 2026-09-21) — read this before the option table
 
@@ -69,6 +107,11 @@ rule should keep the bytes and let them serve, discarding only under real space
 pressure. **Open decision** — it reverses a rule that shipped, so it is
 Lucian's call, but the current behaviour contradicts the stated priority.
 
+> *Superseded 2026-09-21 — decided, #18:* `planRejoin` reversed. A returning
+> node keeps foreign bytes as uncounted spare redundancy and keeps serving
+> them; only content its owner released is dropped, and space is reclaimed
+> under real pressure by `planEviction`.
+
 ### The design this points at: let the DATA PATH be the proof
 
 Combining the three corrections gives something the option table below never
@@ -118,6 +161,10 @@ Two things that falls out of it:
 H1 and H3 are measurable in `sim/` today with a read-distribution model; H4 is
 a variant of the existing `sim/repair.ts` churn harness. **None have been run.**
 Stating them unrun is the point — the design is a hypothesis, not a result.
+
+> *Corrected 2026-09-23:* written before the H4 run recorded above. **H4 has
+> been run; H1 and H3 have not** (still true today — no sim models the
+> read-frequency distribution).
 
 ---
 
@@ -171,6 +218,11 @@ Black-hat pass on the receipt design:
 Lucian's decision: **do not remove payment; improve it.** So the receipt design
 above is now implemented, and the heartbeat keeps its other job.
 
+> *Superseded 2026-09-22 (#29/#40):* the heartbeat did not keep its other job —
+> it was **deleted** outright (block type, scheduling, uptime, UI). The lease
+> moved to observed service (`CustodyLiveness`), routing to the off-chain
+> presence beacon. Read "the heartbeat still answers it" below as history.
+
 **The change in one line: the heartbeat stops being the payment meter and stays
 the lease.** Two jobs were conflated. "Is this provider still holding the
 bytes?" is custody, and the heartbeat still answers it. "Did it actually serve
@@ -198,6 +250,9 @@ Four defences, and the fourth is the honest one:
    before anything else.
 2. **A per-reader cap.** One counterparty is worth at most `PER_READER_EPOCH_CAP_BYTES`
    however much it claims, so a friendly reader cannot mint a fortune.
+   *(Superseded — D6/#70: the flat cap is gone, `NO_FLAT_PER_PAIR_CAP`. What
+   bounds one pair now is the credit window plus sampled custody on held
+   bytes.)*
 3. **A distinct-reader floor** (3, matching `MIN_DISTINCT_PROBERS`). A provider
    whose whole income comes from one reader has a testimonial, not an
    observation, and is paid nothing.
@@ -225,6 +280,15 @@ receipt scheme can fix it, because every receipt in that fraud is honestly
 signed. If the **publisher pays** for distribution of their own content,
 collusion becomes self-dealing. This module meters what is OWED and never mints,
 so the funding decision is still Lucian's to make.
+
+> *Settled 2026-09-22 (#34–#36):* the network **mints**, tied to activity —
+> UNIT is inflationary with no max supply, credit is minted on **served** bytes
+> (never declared capacity), and **storing burns** at a fixed store/serve
+> ratio (serve 10× what you store and it zeroes out), with a 1 GB free tier per
+> human. Self-dealing is bounded not by who pays but by the credit window
+> (`period / STORE_SERVE_RATIO`), which makes publish-and-fake-read burn more
+> than it mints (D6). Code: `content/storage-settlement.ts` (`settlementOutcome`,
+> `STORE_SERVE_RATIO` = 10, `FREE_TIER_BYTES`); measured in `sim/token-economy.ts`.
 
 ### 2c. Black-hat pass on "remove the heartbeat, pay per read" (2026-09-22)
 
@@ -318,6 +382,12 @@ makes proving custody *more* expensive, not less.
 
 #### B3 - The fix: un-chain the heartbeat, do not delete it.
 
+> *Superseded 2026-09-22 (#29/#40):* Lucian chose deletion. What survives of
+> B3 is the part that was right — the routing information moved off-chain as a
+> signed presence beacon (`content/presence.ts`) — while liveness moved to
+> observed service, not a beacon. The cold-content concern is answered by
+> assigned custody plus sampled reads (C4), not by a lease beacon.
+
 The measured objection was never liveness. It was that a heartbeat is a
 **BLOCK** - 2,555 per provider per year, accruing with the clock and nothing
 else. That is a property of putting it on the chain. **An off-chain gossiped
@@ -345,6 +415,12 @@ automatically, because fewer successes get attested. That is self-limiting,
 needs no failure attestation, and cannot be aimed at anyone.
 
 #### B5 - Minting is the hole, and the fix already exists in the tree.
+
+> *Superseded 2026-09-22 (#34–#36):* capped, supply-proportional emission was
+> rejected — "a deflationary currency is a ponzi scheme." Emission is tied to
+> activity with **no supply term** at all, and `rewardTerms` /
+> `BASE_STORAGE_RATE_MILLI` are deleted. The jittered-claim point below
+> survives as `settlementSlot`.
 
 `economy/rewards.ts` already caps emission at `inflationPpm` of supply and
 **splits it proportionally by contribution weight**. The storage path ignores
@@ -497,6 +573,11 @@ which is exactly the behaviour being limited.
 
 #### Revised defences, replacing the four in 2b
 
+> *Partly superseded 2026-09-22:* (2) the flat per-reader cap is gone (D6/#70);
+> (4) capped proportional emission became activity-tied minting with no supply
+> term (#34–#36); (7) the off-chain beacon carries routing only — liveness is
+> observed service, not a beacon (#29/#40). (1), (3), (5) and (6) stand.
+
 1. Self-attestation refused (`reader === provider`).
 2. Per-reader cap on attested bytes.
 3. Distinct-reader floor before anything is payable.
@@ -516,6 +597,9 @@ it is the thing to strengthen next if UNITS are to mean anything.
 Everything above, screened as one system rather than as separate ideas.
 
 #### C1 - Claim cadence: Lucian is right, and the cost is hidden elsewhere
+
+> *(This C1 is the claim-cadence finding, not the C1 "optimistic + slash"
+> option in the table further down.)*
 
 | Policy | Claims/yr/account | Blocks/yr at 100M accounts | Chain growth | Evidence retention |
 |---|---|---|---|---|
@@ -628,6 +712,11 @@ earns little, which is correct rather than unfair.
 
 #### C5 - "1000 units per 30 days" is a DENOMINATION choice, not an economic one
 
+> *Superseded 2026-09-22 (#34–#36):* this analysis assumes a capped pool shared
+> by weight. There is no pool now — credit is minted per served byte at a
+> fixed rate — so the absolute payout IS set by the rate, and the denomination
+> was already fixed (`UNIT_DECIMALS = 3`, #48+).
+
 Lucian's calibration request, with the answer the formula cannot give.
 
 Reference node: 100 GB declared and full, 5 MB average file, 3 reads per file
@@ -659,6 +748,11 @@ that is true at every supply.
 
 #### Where this leaves the design
 
+> *Superseded 2026-09-22 (#31, #34–#36):* "capped proportional emission" and the
+> supply/denomination question (C5) are gone — emission is activity-tied with no
+> supply term, so no pool is shared. Manual claims are gone entirely (#31,
+> auto-only, spread by `settlementSlot`). Current state: the table at the top.
+
 Settled: reader-attested service, sampled custody, no failure attestation,
 capped proportional emission, bytes-held rather than replica count, auto-only
 claims spread by account id, sub-accounts collapsed to humans.
@@ -673,6 +767,13 @@ Unchanged and still load-bearing: **the identity gate prices every defence
 here**. Sub-accounts make that more true, not less.
 
 ### 3. The stronger move is to remove the payment as well — measured
+
+> *Rejected — #27 ("don't remove payment yet"), then #29–#35 built it.* The
+> recommendation at the end of this section was not taken: payment stands,
+> rebuilt on reader-signed receipts and automatic settlement. The reciprocity
+> reasoning is kept because its failure modes (sticky partners, per-server
+> floors) are real results; `sim/reciprocity.ts` stays as a feasibility model,
+> and H-P3 is still unrun.
 
 Applying "what can be REMOVED" one step further: delete the money, and throttle
 reads and writes against a **pairwise, locally-metered reciprocity budget** that
@@ -926,6 +1027,17 @@ epoch, and punishment proportional to a *pattern*, never one miss.
 ---
 
 ## Where that leaves it
+
+> *Superseded (#29–#36, #30/B4):* what shipped is **B3 — pay for bandwidth
+> served, reader-signed — plus sampled reads as the custody signal, with no
+> slashing and no failure penalty, and the publisher does not pay** (the
+> network mints on served bytes and storage burns). B3's rejection in the
+> screen below assumed providers choose what to hold; C4 answered it with
+> assigned, sampling-enforced custody. A4's beacon self-proofs and C1's slashing
+> were not built. The three questions at the end: (1) minting, tied to
+> activity — #34–#36; (2) a missed proof costs non-payment only — #30/B4;
+> (3) "retrievability, not storage" was accepted in practice — sampled reads
+> prove retrievability and A5 stays rejected.
 
 A defensible design is **A4 + C1 under B1**:
 

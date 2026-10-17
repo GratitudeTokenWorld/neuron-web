@@ -813,7 +813,7 @@ export class Libp2pNetwork extends EventEmitter {
 
     // When a remote peer subscribes to the peer-addrs topic it means a new node
     // is joining and wants to discover peer addresses. Re-broadcast immediately so
-    // they don't have to wait for the next heartbeat. This is the most reliable
+    // they don't have to wait for the next periodic broadcast. This is the most reliable
     // trigger because it fires on the publisher's side exactly when a new subscriber
     // appears in the GossipSub mesh - regardless of whether there's a direct libp2p
     // connection between the two browser peers.
@@ -843,7 +843,7 @@ export class Libp2pNetwork extends EventEmitter {
       setTimeout(() => this.broadcastPeerAddrs(), 16_000);
     });
 
-    // Heartbeat every 15s as a fallback for any missed events.
+    // Re-broadcast every 15s as a fallback for any missed events.
     this.peerAddrTimer = setInterval(() => this.broadcastPeerAddrs(), 15_000);
 
     // Refresh operators + reset epoch from the relay every 2 min: picks up
@@ -1250,7 +1250,13 @@ export class Libp2pNetwork extends EventEmitter {
         const result = await verifySignature(msg.signature, msg.pub);
         if (result !== payload) return;
       }
-      await this.upsertKnownRelay(msg.addr, msg.pub || '', msg.signingPub, msg.faceVerifyUrl);
+      // Address only. A relay's signing key and face-verify URL decide where a
+      // RAW FACE DESCRIPTOR is sent and whose attestation counts, so they are
+      // learned only from the relay itself (`/relay-info`, fetched from its own
+      // address) — never from gossip, which anyone can publish into. Until
+      // 2026-09-26 an unsigned announcement naming a real relay's address could
+      // overwrite both and redirect enrolment to the announcer.
+      await this.upsertKnownRelay(msg.addr, msg.pub || '');
       this.emit('relay:discovered', msg.addr);
       try { await this.libp2p.dial(multiaddr(msg.addr)); } catch { /* unreachable, skip */ }
       return;

@@ -129,6 +129,9 @@ const PUBLIC_HOST = process.env.PUBLIC_HOST || '';
 // other accounts' resets are ignored. Survives wipes (kept like identity keys).
 const OPERATORS_FILE = process.env.OPERATORS_FILE || inData('.relay-operators.json');
 const RELOAD_LOG_FILE = process.env.RELOAD_LOG_FILE || inData('reload.log');
+/** `/log-reload` bounds — see the handler. */
+const RELOAD_LOG_MAX_LINE = 1_024;
+const RELOAD_LOG_MAX_BYTES = 1_048_576;
 const OPERATOR_COUNT = 3;
 const ARCHIVE_ENABLED = process.env.ARCHIVE !== '0';
 // Per-block/per-request archive logs are verbose; gate them behind DEBUG_ARCHIVE=1.
@@ -744,7 +747,7 @@ const MAX_FILE_RECORDS = 200_000;
 async function loadFiles() {
   try {
     for (const r of JSON.parse(await fs.readFile(FILES_FILE, 'utf8'))) {
-      if (r && r.cid && r.network) fileStore.set(`${r.network}:${r.cid}`, r);
+      if (r && r.cid && r.network) fileStore.set(fileKey(r.network, r), r);
     }
     console.log(`[Archive] Loaded ${fileStore.size} file record(s)`);
   } catch { /* none yet */ }
@@ -771,11 +774,28 @@ function verifyFileSignature(signature, pub, payload) {
 }
 
 /** Archive a file announcement seen on the files topic (verified, newest wins). */
+/**
+ * One row per (network, CID, uploader). Until 2026-09-26 this keyed on the CID
+ * alone with newest-wins, so anyone's future-dated tombstone replaced the real
+ * owner's announcement here and the owner could never re-announce over it. A
+ * timestamp may only order its own signer's records.
+ */
+function fileKey(network, rec) { return `${network}:${rec.cid}:${rec.uploaderPub}`; }
+/**
+ * Admission bound on a record's claimed time (sim/liveness-evidence.ts → T2).
+ * Applied when a record is first seen, never when the archive is reloaded, so a
+ * record admitted once stays admissible. Without it a far-future row outranks
+ * every honest record and never reaches its retention cut.
+ */
+const MAX_FUTURE_SKEW_MS = 5 * 60_000;
+
 async function archiveFileRecord(rec, network) {
   if (!ARCHIVE_ENABLED || !isWellFormedFileRecord(rec)) return;
-  const key = `${network}:${rec.cid}`;
+  if (Number(rec.timestamp) > Date.now() + MAX_FUTURE_SKEW_MS) return;
+  const key = fileKey(network, rec);
   const existing = fileStore.get(key);
-  // Newest wins, and a stale re-announcement can never revive a withdrawal.
+  // Newest wins within ONE uploader, and a stale re-announcement can never
+  // revive that uploader's withdrawal.
   if (existing && Number(existing.timestamp) >= Number(rec.timestamp)) return;
   if (!verifyFileSignature(rec.signature, rec.uploaderPub, payloadFor(rec))) return;
   // A tombstone is stored, not deleted: a client that already holds the file has
@@ -910,8 +930,26 @@ function findMatchingFace(descriptor, network) {
 
 // ── Face-verify helpers ───────────────────────────────────────────────────────
 
+/**
+ * The client address every per-IP limit keys on — including the attestation
+ * cap that is the relay's Sybil defence (CLAUDE.md → Synthetic face).
+ *
+ * `X-Forwarded-For` is honoured ONLY from a reverse proxy we trust: loopback
+ * (nginx on the same box) or an address listed in TRUSTED_PROXIES. Until
+ * 2026-09-23 it was read from ANY client, so sending `X-Forwarded-For:
+ * 127.0.0.1` — or a fresh value per request — gave an unlimited supply of rate
+ * limit buckets, which made every per-IP cap on this relay advisory. The relays
+ * are bare-IP today, so in practice the socket address is what counts.
+ */
+const TRUSTED_PROXIES = new Set((process.env.TRUSTED_PROXIES || '').split(',').map(s => s.trim()).filter(Boolean));
+function isTrustedProxy(addr) {
+  const a = (addr || '').replace(/^::ffff:/, '');
+  return a === '127.0.0.1' || a === '::1' || TRUSTED_PROXIES.has(a);
+}
 function getClientIp(req) {
-  return ((req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0]).trim() || 'unknown';
+  const peer = req.socket?.remoteAddress || '';
+  const fwd = isTrustedProxy(peer) ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
+  return (fwd || peer).replace(/^::ffff:/, '') || 'unknown';
 }
 
 function issueChallenge(ip) {
@@ -1023,8 +1061,13 @@ async function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', chunk => {
+      if (body.length > 65536) return;   // already refused — stop buffering
       body += chunk;
-      if (body.length > 65536) reject(new Error('Request too large'));
+      if (body.length > 65536) {
+        // Rejecting alone kept appending the rest of an oversized body in
+        // memory after the refusal; the guard above now drops it unread.
+        reject(new Error('Request too large'));
+      }
     });
     req.on('end', () => { try { resolve(JSON.parse(body)); } catch { reject(new Error('Invalid JSON')); } });
     req.on('error', reject);
@@ -1413,11 +1456,22 @@ async function main() {
         res.end(JSON.stringify({ headIndex, sends }));
 
       } else if (req.method === 'POST' && req.url === '/log-reload') {
+        // Unauthenticated by design (a reloading page has nothing to sign with),
+        // so both the body and the file are bounded: until 2026-09-23 anyone could
+        // stream an unbounded body into memory and grow this file without limit.
+        // A reload reason is one short line; the rest is dropped, not buffered.
         let body = '';
-        req.on('data', chunk => body += chunk);
+        req.on('data', chunk => { if (body.length < RELOAD_LOG_MAX_LINE) body += chunk; });
         req.on('end', async () => {
-          const line = `[${new Date().toISOString()}] ${body.trim()}\n`;
-          await fs.appendFile(RELOAD_LOG_FILE, line).catch(() => {});
+          const text = body.slice(0, RELOAD_LOG_MAX_LINE).replace(/[\r\n]+/g, ' ').trim();
+          const line = `[${new Date().toISOString()}] ${text}\n`;
+          try {
+            // Rotate rather than grow: keep one previous file, so the log is
+            // bounded at ~2 × RELOAD_LOG_MAX_BYTES however much is posted.
+            const st = await fs.stat(RELOAD_LOG_FILE).catch(() => null);
+            if (st && st.size > RELOAD_LOG_MAX_BYTES) await fs.rename(RELOAD_LOG_FILE, `${RELOAD_LOG_FILE}.1`);
+            await fs.appendFile(RELOAD_LOG_FILE, line);
+          } catch { /* a diagnostic log must never fail the request */ }
           res.writeHead(204);
           res.end();
         });
@@ -1805,7 +1859,7 @@ async function main() {
         // commitment (all face/limit/username checks above still ran against OUR db).
         // Trust note: the anchor is client-supplied, so engine-side nullifier dedup is
         // only as strong as each attester's own face limit — acceptable while the
-        // global commitment registry (ARCHITECTURE.md Subsystem 5) is deferred.
+        // global commitment registry (ARCHITECTURE.md §10.4) is deferred.
         const anchor = typeof body.nullifier === 'string' && /^[0-9a-f-]{1,64}#\d{1,4}$/i.test(body.nullifier)
           ? body.nullifier : undefined;
         const nullifier = anchor ?? `${nid}#${faceCount}`;

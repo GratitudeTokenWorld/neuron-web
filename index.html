@@ -1602,17 +1602,17 @@ function getCount() { return state.counter; }"></textarea>
       <div class="card">
         <div class="card-title">Serve Storage - Earn UNIT</div>
         <p style="color:var(--text-dim);font-size:13px;margin-bottom:16px;">
-          Allocate local disk space to the NeuronChain network. The blockchain automatically mints UNIT directly into your account every day based on your contribution.
+          Allocate local disk space to the NeuronChain network. You are paid for bytes you actually serve to readers, attested by the readers themselves and settled automatically about once every 30 days. Declared capacity and storing alone earn nothing.
         </p>
 
         <!-- Earning formula -->
         <div style="background:var(--surface2);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px;font-size:13px;line-height:1.9;">
-          <strong>Daily earning rate</strong><br>
-          <code style="font-size:12px;">rate = 1 UNIT &times; GB &times; uptime_factor &times; latency_factor &times; spot_check_factor</code><br>
+          <strong>Settlement (per 30-day period)</strong><br>
+          <code style="font-size:12px;">net = 1 UNIT &times; GB served &minus; 10 UNIT &times; GB you have published beyond 1 GB free</code><br>
           <span style="color:var(--text-muted);font-size:12px;">
-            uptime_factor = heartbeat blocks today &divide; 6 &nbsp;&bull;&nbsp;
-            latency_factor = 1000ms &divide; avg_latency (capped 0.1&ndash;1) &nbsp;&bull;&nbsp;
-            spot_check_factor = checks_passed &divide; checks_received
+            GB served = reader-signed receipts, from at least 3 distinct readers &nbsp;&bull;&nbsp;
+            a period that nets below zero settles at zero &nbsp;&bull;&nbsp;
+            score (placement only, never pay) = latency_factor &times; spot_check_factor
           </span>
         </div>
 
@@ -1668,7 +1668,7 @@ function getCount() { return state.counter; }"></textarea>
 
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Provider</th><th>Capacity</th><th>Latency</th><th>Spot Check</th><th>Score</th></tr></thead>
+            <thead><tr><th>Provider</th><th>Capacity</th><th>Status</th><th>Latency</th><th>Spot Check</th><th>Score</th></tr></thead>
             <tbody id="storageProvidersList"></tbody>
           </table>
         </div>
@@ -1951,12 +1951,12 @@ function getCount() { return state.counter; }"></textarea>
             <ul>
               <li><strong>1,000,000 UNIT</strong> minted per new account at creation (FaceID mandatory)</li>
               <li><strong>3 decimal precision</strong> - smallest unit is 0.001 UNIT (1 milli-UNIT)</li>
-              <li><strong>Zero fees</strong> - transfers, contracts, storage, everything</li>
+              <li><strong>Zero fees</strong> - transfers and contracts; storage is free up to 1 GB per human, and publishing beyond that is charged against what you earn by serving (see below)</li>
               <li><strong>Inflationary</strong> - supply grows with each new account, capped by the number of living humans</li>
               <li><strong>Mainnet:</strong> 1 account per face &nbsp;|&nbsp; <strong>Testnet:</strong> up to 3 per face</li>
               <li>Usernames are always lowercase (auto-converted)</li>
             </ul>
-            <p style="margin-top:12px;">Storage providers also earn UNIT via daily <code>storage-reward</code> blocks - new UNIT minted proportional to stored GB &#215; uptime factor.</p>
+            <p style="margin-top:12px;">Storage providers also earn UNIT via <code>storage-settle</code> blocks, settled automatically about once every 30 days: 1 UNIT is minted per GB served to readers (attested by reader-signed receipts), and content you have published beyond the 1 GB free tier burns 10 UNIT per GB. Supply is therefore inflationary and tied to activity, with no maximum.</p>
           </div>
 
           <!-- BLOCK TYPES -->
@@ -1980,9 +1980,8 @@ function getCount() { return state.counter; }"></textarea>
               <thead><tr><th>Type</th><th>Description</th></tr></thead>
               <tbody>
                 <tr><td class="mono">storage-register</td><td>Announces capacity in GB. Starts the provider's on-chain profile. Send again to update capacity.</td></tr>
-                <tr><td class="mono">storage-heartbeat</td><td>Proof-of-uptime issued every ~4 hours. Carries the provider's smoke Hub address in <code>contractData</code> so peers can reach it over WebRTC after a restart.</td></tr>
-                <tr><td class="mono">storage-reward</td><td>Self-issued once per 24 h. Mints new UNIT into the provider's balance. Amount = <code>1 UNIT &#215; GB &#215; uptime &#215; latency &#215; spotcheck</code>. Other nodes verify against on-chain heartbeat count - over-claiming rejected.</td></tr>
                 <tr><td class="mono">storage-deregister</td><td>Removes the provider from the storage ledger entirely.</td></tr>
+                <tr><td class="mono">storage-settle</td><td>Issued automatically once per 30-day period, in a slot derived from the account id so the network does not settle all at once. Carries the reader-signed receipts it is paid for; every node recomputes the amount from them (1 UNIT per GB served, minus 10 UNIT per GB published beyond the 1 GB free tier) and rejects a block that claims more. A period cannot be settled twice.</td></tr>
               </tbody>
             </table>
             <br>
@@ -2230,20 +2229,28 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
             <p>Built-in automated storage incentives - no marketplace, no manual deals.</p>
             <h3>Provider lifecycle</h3>
             <ol>
-              <li><strong>Register</strong> - publish a <code>storage-register</code> block with a declared capacity limit in GB. The node immediately starts accepting content from uploaders. Heartbeat and reward blocks are issued automatically while the node is running — they are driven by the node process, not by registration itself. Use <strong>Send Heartbeat Now</strong> after registering to advertise your smoke address to peers straight away rather than waiting up to 4 hours for the first automatic heartbeat.</li>
-              <li><strong>Heartbeat</strong> - a <code>storage-heartbeat</code> block is issued every ~4 hours (±5 min jitter). Each heartbeat records the provider's current smoke Hub address and <strong>actual bytes stored</strong> on-chain. Both fields are optional for forward-compatibility — nodes that cannot report them send zero. Peers use the smoke address to reconnect after restarts; the stored-bytes figure feeds directly into reward calculation.</li>
-              <li><strong>Reward</strong> - a self-issued <code>storage-reward</code> block mints UNIT once per 24 h. The reward is based on <code>min(actualStoredGB, registeredCapacityGB)</code> - you earn for bytes you actually serve, not just declared space. Over-claiming or falsifying the stored amount is rejected by all peers.</li>
+              <li><strong>Register</strong> - publish a <code>storage-register</code> block with a declared capacity limit in GB (and a device class). The node immediately starts accepting content from uploaders. Declared capacity is a starting point only: peers calibrate what the node can really serve by fetching from it at increasing concurrency, and until that has happened it is credited the smallest rung.</li>
+              <li><strong>Presence</strong> - the node announces where it can be reached with a signed <strong>off-chain presence beacon</strong> (smoke Hub address, country code, and capacity / bytes held for display). It is sent on start, on relay reconnect and when held content changes. It writes nothing to the chain, and it is routing information only: it is never evidence of custody and never a payment input.</li>
+              <li><strong>Lease</strong> - a provider counts toward a file's redundancy only while it is <strong>observed serving</strong>: successful reads and spot checks renew it. After 12 hours with no observed service (<code>MAX_OFFLINE_MS</code>) the lease lapses and the network re-homes those replicas. A newly registered provider is live for one window so it can join. A returning node keeps the bytes it held as uncounted spare copies and goes on serving them; space is reclaimed only when the disk is actually full.</li>
+              <li><strong>Settlement</strong> - once per 30-day period, in a slot derived from the account id, the node issues a <code>storage-settle</code> block carrying the reader-signed receipts for what it served. There is no manual claim, and a period whose credit is too small to be worth a block simply carries over.</li>
             </ol>
             <h3>Earning rate</h3>
-            <pre class="help-pre">daily_reward = 1 UNIT &#215; effectiveGB &#215; uptime_factor &#215; latency_factor &#215; spotcheck_factor
+            <pre class="help-pre">net_per_period = minted &#8722; burned        (floored at 0 &#8212; there is no debt)
 
-effectiveGB      = min(actualStoredGB, registeredCapacityGB)   (declared capacity is an upper bound only)
-uptime_factor    = heartbeat_blocks_today / 6        (max 1.0 &#8212; one every ~4 h)
-latency_factor   = 1000ms / avg_retrieval_latency    (max 1.0; response rank weighted)
+minted = 1 UNIT &#215; GB_served             (rounded down)
+burned = 10 UNIT &#215; max(0, GB_published &#8722; 1 GB free tier)   (rounded up)
+
+GB_served    = bytes readers signed receipts for, from at least 3 distinct readers
+               (a provider's receipts for itself are ignored)
+GB_published = what this account has published to the network</pre>
+            <p>Every node recomputes the amount from the receipts inside the block and rejects a settlement that claims more. Only reads the cache mesh could not serve reach a registered provider, so only those are paid. Declared capacity, device class and uptime never enter the amount.</p>
+            <h3>Score</h3>
+            <pre class="help-pre">score            = latency_factor &#215; spotcheck_factor     (each floored at 0.1)
+latency_factor   = 1000ms / avg_retrieval_latency           (max 1.0)
 spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
-            <p>Response <em>rank</em> (arrival order among all providers for a CID) is factored into the latency score - providers who respond first earn more.</p>
+            <p>The score steers provider selection only; it never changes what a provider is paid. It is measured from this node's own reads and spot checks, so a provider this node has never used has no measured score.</p>
             <h3>Network stats</h3>
-            <p>The Storage tab shows a real-time summary of the whole network: active/total provider count, total files indexed across the network, total declared capacity, estimated free space, average uptime, average score, and total UNIT minted to storage providers. These are computed from on-chain heartbeat data and the gossip file announcement index.</p>
+            <p>The Storage tab shows active/total provider count, the file count reported by the archives (<code>&#8212;</code> until one answers), total declared capacity, estimated free space, and the average score of the providers this node has actually measured, with the sample size beside it. A node cannot know a stranger's history, so none of these is a network-wide average of anything it has not observed.</p>
             <h3>Redundancy check</h3>
             <p>Before any upload the UI checks that at least <strong>2 active providers</strong> have enough free space to hold the file. If fewer than 2 qualify, a warning is shown and the upload proceeds with reduced redundancy.</p>
             <h3>Content distribution</h3>
@@ -2251,36 +2258,37 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
               <li>Uploaders select up to 10 providers using a <strong>geographic diversity-first</strong> algorithm: providers are grouped by country, then one is picked per country per round (weighted by capacityGB &#215; score within each group). Once every represented country has a slot, remaining slots are filled with additional providers from any country. Providers whose country is unknown are pooled together as a fallback group.</li>
               <li>A signed <code>CacheRequest</code> is broadcast via GossipSub with the uploader's smoke address</li>
               <li>Providers fetch each block via smoke Http (HTTP-over-WebRTC) — small blocks (≤ 4 MB) are stored in IndexedDB; large blocks (&gt; 4 MB) are stored in OPFS</li>
-              <li>StorageManager continuously retries distribution until confirmed providers reaches the redundancy target (10). Retries use exponential backoff capped at 5 minutes, reset whenever the relay reconnects or a new heartbeat arrives</li>
+              <li>StorageManager continuously retries distribution until confirmed providers reaches the redundancy target (10). Retries use exponential backoff capped at 5 minutes, reset whenever the relay reconnects or a provider's presence beacon arrives with a changed address</li>
             </ul>
             <h3>Geographic distribution</h3>
-            <p>Each provider self-reports its ISO 3166-1 alpha-2 country code (e.g. <code>US</code>, <code>DE</code>) via a one-time geolocation lookup at startup. Only the 2-letter code is shared — the IP address is never stored or gossiped. The country code is included in each <code>storage-heartbeat</code> block and propagates to all peers through the chain.</p>
+            <p>Each provider self-reports its ISO 3166-1 alpha-2 country code (e.g. <code>US</code>, <code>DE</code>) via a one-time geolocation lookup at startup. Only the 2-letter code is shared — the IP address is never stored or gossiped. The country code travels in the provider's off-chain presence beacon; it is self-reported and used only to spread placement.</p>
             <p>When selecting providers for a new upload, the algorithm maximises geographic spread: it groups candidates by country and picks one per country per round (weighted random within each group by capacityGB &#215; score). After every distinct country is represented it loops back to fill remaining slots. Providers with an unknown country are pooled as a single fallback group and treated equivalently.</p>
             <h3>Spot checks &amp; integrity</h3>
-            <p>Nodes periodically fetch blocks directly from each provider's smoke address and verify <code>SHA-256(bytes) === CID</code>. Providers serving wrong bytes are removed from the confirmed-provider set and excluded from future selection.</p>
+            <p>Nodes periodically fetch blocks directly from each provider's smoke address and verify <code>SHA-256(bytes) === CID</code>. A provider that fails two consecutive checks (one failed dial through a flaky relay is not evidence) stops counting toward redundancy and the content is repaired onto live holders. A failed ordinary read triggers the same repair, so a read doubles as a liveness check.</p>
             <h3>StorageProvider fields</h3>
             <table class="help-table">
               <thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
               <tbody>
                 <tr><td class="mono">pub</td><td>string</td><td>Provider's ECDSA public key</td></tr>
                 <tr><td class="mono">deviceId</td><td>string</td><td>Stable device ID — prevents double-serving from the same key on two machines</td></tr>
-                <tr><td class="mono">capacityGB</td><td>number</td><td>Declared storage limit in GB (upper bound; rewards use actualStoredGB)</td></tr>
-                <tr><td class="mono">lastActualStoredBytes</td><td>number</td><td>Actual bytes stored as reported in the last heartbeat</td></tr>
-                <tr><td class="mono">lastHeartbeat</td><td>number</td><td>Unix ms timestamp of the most recent storage-heartbeat block</td></tr>
-                <tr><td class="mono">heartbeatsLast24h</td><td>number</td><td>Heartbeat blocks received in the last 24 h window (max 6)</td></tr>
-                <tr><td class="mono">lastRewardEpoch</td><td>number</td><td>epochDay index of the last storage-reward block (0 = never rewarded)</td></tr>
-                <tr><td class="mono">totalEarned</td><td>number</td><td>Cumulative milli-UNIT minted via storage-reward blocks</td></tr>
-                <tr><td class="mono">smokeAddr</td><td>string?</td><td>Current smoke Hub address for WebRTC retrieval (set from latest heartbeat)</td></tr>
-                <tr><td class="mono">avgLatencyMs</td><td>number</td><td>Rolling average retrieval latency from peer-signed receipts</td></tr>
+                <tr><td class="mono">registeredAt</td><td>number</td><td>Unix ms timestamp of registration</td></tr>
+                <tr><td class="mono">capacityGB</td><td>number</td><td>Declared storage limit in GB from the latest register block (an upper bound, never a payment input)</td></tr>
+                <tr><td class="mono">deviceClass</td><td>string?</td><td>Declared device class &#8212; a starting point for calibration, never an answer</td></tr>
+                <tr><td class="mono">declaredConcurrency</td><td>number?</td><td>Declared concurrent-read offer; superseded by measured capacity once calibrated</td></tr>
+                <tr><td class="mono">lastActualStoredBytes</td><td>number</td><td>Bytes held, as self-reported in the latest signed presence beacon (display only)</td></tr>
+                <tr><td class="mono">smokeAddr</td><td>string?</td><td>Current smoke Hub address for WebRTC retrieval (from the latest presence beacon)</td></tr>
+                <tr><td class="mono">countryCode</td><td>string?</td><td>ISO 3166-1 alpha-2, self-reported; feeds geographic spread in selection</td></tr>
+                <tr><td class="mono">avgLatencyMs</td><td>number</td><td>Rolling average retrieval latency observed by this node</td></tr>
                 <tr><td class="mono">spotCheckPassRate</td><td>number</td><td>Fraction of spot-check requests answered correctly (0–1, default 1)</td></tr>
-                <tr><td class="mono">score</td><td>number</td><td>Composite score: uptime × latency × spot-check factors (0–1)</td></tr>
-                <tr><td class="mono">earningRate</td><td>number</td><td>Projected milli-UNIT earned per day at current score</td></tr>
+                <tr><td class="mono">score</td><td>number</td><td>Composite score: latency × spot-check factors (0–1); selection only, never pay</td></tr>
+                <tr><td class="mono">lastSettledPeriod</td><td>number?</td><td>Highest settlement period applied for this provider (absent = never settled)</td></tr>
+                <tr><td class="mono">discovered</td><td>boolean?</td><td>True when learned from an archive query rather than from a chain this node holds; its score is then not a measurement</td></tr>
               </tbody>
             </table>
             <h3>Content deletion</h3>
             <p>The owner broadcasts a signed <code>DeleteRequest</code> via GossipSub. Any node that holds a copy verifies the ECDSA signature and immediately drops the block from IndexedDB. Ownership is enforced per-CID - only the original uploader's public key can delete.</p>
             <h3>Content replacement</h3>
-            <p>The owner stores new content locally (obtaining a new CID), then calls <code>replaceContent(oldCids, newCids, ownerPub, keys)</code>. This broadcasts a signed <code>ReplaceRequest</code> via GossipSub (<code>storage/replace-requests</code> topic). Every provider that holds the old CID verifies the signature, drops the old blocks, and fetches the new blocks from the owner via smoke Http. A <code>CacheRequest</code> is simultaneously sent to ensure the new content reaches the full redundancy target. Storage rewards auto-adjust: each provider's next <code>storage-heartbeat</code> block reports updated <code>actualStoredBytes</code>, so reward calculation reflects the new data size automatically.</p>
+            <p>The owner stores new content locally (obtaining a new CID), then calls <code>replaceContent(oldCids, newCids, ownerPub, keys)</code>. This broadcasts a signed <code>ReplaceRequest</code> via GossipSub (<code>storage/replace-requests</code> topic). Every provider that holds the old CID verifies the signature, drops the old blocks, and fetches the new blocks from the owner via smoke Http. A <code>CacheRequest</code> is simultaneously sent to ensure the new content reaches the full redundancy target. Nothing about payment needs adjusting: providers are paid for bytes readers actually fetch, so the new version earns as it is read.</p>
           </div>
 
           <!-- SMART CONTRACTS -->
@@ -2509,7 +2517,7 @@ videoEl.<span class="hp-fn">play</span>();
                 <li>Store the new version locally to get a new CID</li>
                 <li>Call <code>replaceContent</code> with the old and new CID arrays</li>
                 <li>Providers that hold the old blocks drop them and cache the new ones</li>
-                <li>Storage rewards auto-adjust via the next heartbeat block</li>
+                <li>No payment adjustment is needed: providers are paid per byte readers actually fetch</li>
               </ol>
 <pre class="help-pre"><span class="hp-cmt">// Store updated image</span>
 <span class="hp-kw">const</span> newHandle = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContent</span>(newImageBytes, <span class="hp-str">'image/jpeg'</span>, myKeys);
@@ -2587,12 +2595,11 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>
               <table class="help-table">
                 <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
                 <tbody>
-                  <tr><td class="mono">registerStorage(pub, capacityGB, keys)</td><td class="mono">{ success, error? }</td><td>Register as a provider. The node accepts uploads immediately. Heartbeats and rewards are issued automatically by the running node process — call <code>broadcastHeartbeat</code> once after registering to advertise your smoke address without waiting for the first 4 h cycle.</td></tr>
+                  <tr><td class="mono">registerStorage(pub, capacityGB, keys)</td><td class="mono">{ success, error? }</td><td>Register as a provider (publishes a <code>storage-register</code> block). The node accepts uploads immediately; presence beacons, custody sampling and settlement then run automatically while the node is running.</td></tr>
                   <tr><td class="mono">deregisterStorage(pub, keys)</td><td class="mono">{ success, error? }</td><td>Remove yourself from the storage ledger (sets capacityGB = 0)</td></tr>
                   <tr><td class="mono">getStorageProviders()</td><td class="mono">StorageProvider[]</td><td>All active providers sorted by score descending</td></tr>
                   <tr><td class="mono">getStorageProvider(pub)</td><td class="mono">StorageProvider | undefined</td><td>Single provider's live profile</td></tr>
-                  <tr><td class="mono">broadcastHeartbeat(pub, keys)</td><td class="mono">{ success, error? }</td><td>Manually fire a heartbeat block (normally automatic every ~4 h)</td></tr>
-                  <tr><td class="mono">issueStorageReward()</td><td class="mono">void</td><td>Manually claim today's storage reward if eligible (normally automatic once/day)</td></tr>
+                  <tr><td class="mono">distributeContent(cids, uploaderPub, keys)</td><td class="mono">{ providers, error? }</td><td>Hand stored CIDs to up to 10 providers; pass both the meta CID and the inner contentCid</td></tr>
                 </tbody>
               </table>
               <h4>Block Explorer</h4>
@@ -2622,8 +2629,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'contract:error'</span>, 
 <span class="hp-cmt">// Storage ledger</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:registered'</span>,     ({ pub, capacityGB }) =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:deregistered'</span>,   ({ pub }) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:heartbeat-sent'</span>, ({ pub }) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:reward-issued'</span>,  ({ pub, amount, epochDay }) =&gt; { });
+api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:settled'</span>,        (settlement) =&gt; { });  <span class="hp-cmt">// a storage-settle block was applied</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:cached'</span>,         ({ pub, cid }) =&gt; { });  <span class="hp-cmt">// a provider cached a block</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:deleted'</span>,        ({ cid }) =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>,       ({ oldCid, newCid, pub }) =&gt; { });
@@ -2704,7 +2710,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                 <tr><td>Content integrity</td><td>SHA-256(fetched bytes) verified against CID on every retrieve and spot-check</td></tr>
                 <tr><td>Delete ownership</td><td>Uploader public key stored per-CID - only original uploader can broadcast a valid delete</td></tr>
                 <tr><td>Receipt gaming</td><td>Self-signed receipts (provider = requester) are discarded - providers cannot inflate their own score</td></tr>
-                <tr><td>Reward double-issue</td><td>Chain scan before reward block creation prevents dual-device double-issue</td></tr>
+                <tr><td>Settlement double-issue</td><td>A <code>storage-settle</code> block must name a period after the last one settled; every node recomputes the amount from the reader-signed receipts inside it and rejects any over-claim</td></tr>
                 <tr><td>Balance overflow</td><td><code>Number.isSafeInteger</code> validation on all amounts</td></tr>
                 <tr><td>XSS</td><td>All peer-supplied data HTML-escaped before rendering</td></tr>
                 <tr><td>Quantum-safe</td><td>ML-DSA-65 signatures + ML-KEM-768 key encapsulation alongside classical crypto</td></tr>
@@ -2745,12 +2751,13 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                 <tr><td>P2P</td><td>libp2p - WebRTC, WebSocket, circuit relay v2, GossipSub, Kademlia DHT</td></tr>
                 <tr><td>Content storage</td><td>@sinclair/smoke - SHA-256 CIDs, AES-256-GCM, HTTP-over-WebRTC</td></tr>
                 <tr><td>Smoke signaling</td><td>GossipSub topics (primary); relay /smoke-hub WebSocket (fallback)</td></tr>
-                <tr><td>Storage scoring</td><td>Uptime &#215; latency rank &#215; spot-check pass rate, updated per receipt</td></tr>
+                <tr><td>Storage scoring</td><td>Latency &#215; spot-check pass rate, from this node's own observations (selection only, never pay)</td></tr>
                 <tr><td>Local persistence</td><td>IndexedDB - blocks, accounts, keyblobs, contracts, content</td></tr>
                 <tr><td>Contract sandbox</td><td>Web Worker, 3 s execution timeout, no DOM/network/storage</td></tr>
                 <tr><td>Max safe balance</td><td>Number.MAX_SAFE_INTEGER milli-UNIT</td></tr>
-                <tr><td>Storage reward interval</td><td>24 hours (1 reward block per epoch per device)</td></tr>
-                <tr><td>Heartbeat interval</td><td>~4 hours (max 6 per day)</td></tr>
+                <tr><td>Storage settlement period</td><td>30 days (one <code>storage-settle</code> block per period, slot spread by account id)</td></tr>
+                <tr><td>Storage payment</td><td>1 UNIT minted per GB served; 10 UNIT burned per GB published beyond the 1 GB free tier</td></tr>
+                <tr><td>Storage lease</td><td>12 hours without observed service before a replica stops counting</td></tr>
               </tbody>
             </table>
           </div>

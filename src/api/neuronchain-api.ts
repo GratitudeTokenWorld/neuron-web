@@ -73,7 +73,7 @@ export class NeuronChainAPI extends EventEmitter {
       'account:synced', 'vote:received', 'peer:connected', 'peer:disconnected',
       'contract:deployed', 'contract:executed', 'contract:error',
       'inbox:signal', 'auto:received', 'resync',
-      'storage:registered', 'storage:deregistered', 'storage:heartbeat-sent',
+      'storage:registered', 'storage:deregistered',
       'storage:settled', 'storage:cached', 'storage:deleted', 'storage:replaced',
       'node:started', 'node:stopped',
     ];
@@ -274,8 +274,9 @@ export class NeuronChainAPI extends EventEmitter {
    * old content drops it and caches the new version. The new content is also distributed
    * to up to 10 providers via the normal CacheRequest path.
    *
-   * Storage rewards automatically reflect the change: the next heartbeat block each
-   * provider sends includes updated `actualStoredBytes`, which feeds into reward calculation.
+   * Providers' free-space figures reflect the change on their next presence
+   * beacon, which carries their updated stored bytes (display and selection only —
+   * payment is metered on reader-signed receipts, never on stored bytes).
    *
    * Typical usage:
    *   const newHandle = await api.storeContent(newData, mimeType, keys);
@@ -401,8 +402,9 @@ export class NeuronChainAPI extends EventEmitter {
 
   /**
    * Register as a storage provider.
-   * Publishes a storage-register block on-chain. Heartbeats and daily rewards
-   * are then managed automatically by StorageManager while the node is running.
+   * Publishes a storage-register block on-chain. Presence, custody sampling and
+   * settlement are then managed automatically by StorageManager while the node
+   * is running.
    */
   async registerStorage(pub: string, capacityGB: number, keys: KeyPair): Promise<{ success: boolean; error?: string }> {
     return this.node.registerStorage(pub, capacityGB, keys);

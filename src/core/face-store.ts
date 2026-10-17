@@ -492,9 +492,9 @@ export async function recoverKeysWithFace(
     // actually running — an account enrolled in a dim room could not be
     // recovered in daylight by its own owner. Quantization exists solely so the
     // KEY derivation below reproduces its bins exactly; it has no business in a
-    // distance comparison. Raw @0.45 is also what the relay's Sybil check and
-    // dag-ledger.countMatchingFaceAccounts already use, so all three "is this
-    // the same human?" decisions now agree instead of contradicting each other.
+    // distance comparison. Raw @0.45 is also what the relay's Sybil check uses,
+    // so both "is this the same human?" decisions agree instead of
+    // contradicting each other.
     if (!matchOrLog(storedCanonical, newDescriptor)) return null;
 
     // Derive combined key and decrypt

@@ -22,7 +22,7 @@
  * challenge: 3 ordered draws from 5 ≈ 1-in-60 per attempt, under the release
  * backoff), (c) fabrication requires per-victim tooling — cost, not
  * impossibility. Certainty would need the verifier to see trusted sensor data;
- * that is the documented heavier road (ARCHITECTURE, Subsystem 5), not this.
+ * that is the documented heavier road (ARCHITECTURE.md §10.3), not this.
  */
 
 /**

@@ -1,15 +1,14 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 
 import {
-  ProviderLedger, claimableEpochDay, MAX_OFFLINE_MS, HEARTBEAT_INTERVAL_MS, HEARTBEAT_GRACE_MS,
-  REWARD_EPOCH_MS, MAX_HEARTBEATS_PER_EPOCH, MAX_HEARTBEATS_PER_EPOCH_HARD, GB_BYTES, applyStorageTiming, storageTiming,
+  ProviderLedger, MAX_OFFLINE_MS, STORAGE_TICK_MS, STORAGE_EPOCH_MS, GB_BYTES,
 } from './provider-ledger.js';
 import type { Block, StoragePayload } from '../core/block.js';
 
 /**
  * The storage custody rules, tested at the layer that owns them.
  *
- * Every rule here is one the reward arithmetic or the lease model depends on, and
+ * Every rule here is one the settlement arithmetic or the lease model depends on, and
  * each is stated in a comment somewhere in provider-ledger.ts — which is exactly
  * why it also needs a test. (The share-refresh ordering rule was described
  * correctly in a comment, shipped without a guard, and destroyed a live account's
@@ -26,17 +25,17 @@ function blk(type: Block['type'], timestamp: number, storage?: StoragePayload, a
   return { accountId: PUB, type, timestamp, storage, amount } as unknown as Block;
 }
 
-/** Day 100 at 00:00 — epoch boundaries are `floor(ts / REWARD_EPOCH_MS)`. */
-const DAY = 100 * REWARD_EPOCH_MS;
+/** Day 100 at 00:00 — epoch boundaries are `floor(ts / STORAGE_EPOCH_MS)`. */
+const DAY = 100 * STORAGE_EPOCH_MS;
 
-function registered(capacityGB = 10, at = DAY - REWARD_EPOCH_MS): ProviderLedger {
+function registered(capacityGB = 10, at = DAY - STORAGE_EPOCH_MS): ProviderLedger {
   const pl = new ProviderLedger();
   pl.apply(blk('storage-register', at, { capacityGB, deviceId: 'dev-1' }), at);
   return pl;
 }
 
 describe('lease liveness', () => {
-  it('treats registration as the start of the lease before any heartbeat', () => {
+  it('treats registration as the start of the lease before any observation', () => {
     const pl = registered(10, DAY);
     expect(pl.isLive(PUB, DAY + MAX_OFFLINE_MS - 1)).toBe(true);
     expect(pl.isLive(PUB, DAY + MAX_OFFLINE_MS)).toBe(false);
@@ -47,7 +46,7 @@ describe('lease liveness', () => {
     // there. It now renews when the network watched it serve bytes that hashed
     // correctly — evidence it cannot produce without holding them.
     const pl = registered(10, DAY);
-    const served = DAY + HEARTBEAT_INTERVAL_MS;
+    const served = DAY + STORAGE_TICK_MS;
     pl.liveness.record(PUB, true, served);
     expect(pl.isLive(PUB, DAY + MAX_OFFLINE_MS + 1)).toBe(true);
     expect(pl.isLive(PUB, served + MAX_OFFLINE_MS + 1)).toBe(false);
@@ -64,7 +63,7 @@ describe('lease liveness', () => {
 
   it('expires the lease when service stops — declared capacity does not keep content alive', () => {
     const pl = registered(10, DAY);
-    const hb = DAY + HEARTBEAT_INTERVAL_MS;
+    const hb = DAY + STORAGE_TICK_MS;
     pl.liveness.record(PUB, true, hb);
     const gone = hb + MAX_OFFLINE_MS + 1;
     expect(pl.isLive(PUB, gone)).toBe(false);
@@ -72,6 +71,49 @@ describe('lease liveness', () => {
     // ...but the provider is still *registered*: the lease lapsed, the declaration
     // did not. Only custody decisions may use the lease.
     expect(pl.allProviders()).toHaveLength(1);
+  });
+
+  it('reports the same lease clock isLive decides on', () => {
+    // `leaseExpiresAt` kept reading the deleted heartbeat field after the lease
+    // moved to observed service, so it said "expires at registration + window"
+    // for a provider isLive knew had served an hour ago. One clock, one answer.
+    const pl = registered(10, DAY);
+    const served = DAY + STORAGE_TICK_MS;
+    pl.liveness.record(PUB, true, served);
+    expect(pl.leaseClock(PUB)).toBe(served);
+    expect(pl.leaseExpiresAt(PUB)).toBe(served + MAX_OFFLINE_MS);
+    expect(pl.isLive(PUB, pl.leaseExpiresAt(PUB) - 1)).toBe(true);
+    expect(pl.isLive(PUB, pl.leaseExpiresAt(PUB))).toBe(false);
+  });
+
+  it('falls back to registration as the lease clock before any observation', () => {
+    const pl = registered(10, DAY);
+    expect(pl.leaseClock(PUB)).toBe(DAY);
+    expect(pl.leaseExpiresAt(PUB)).toBe(DAY + MAX_OFFLINE_MS);
+  });
+
+  it('does not refresh the joining grace on a deregister/re-register cycle', () => {
+    // Leaving releases the lease; it does not launder the account's history.
+    // Otherwise re-registering every few hours keeps a never-observed provider
+    // "live" forever.
+    const pl = registered(10, DAY);
+    const later = DAY + MAX_OFFLINE_MS + 1_000;
+    pl.apply(blk('storage-deregister', later, {}), later);
+    pl.apply(blk('storage-register', later + 1, { capacityGB: 10, deviceId: 'dev-1' }), later + 1);
+    expect(pl.isLive(PUB, later + 2)).toBe(false);
+  });
+
+  it('forgets settlement baselines and liveness on clear', () => {
+    // A reset that kept baselines would judge the next chain's settle blocks
+    // against the previous chain's history.
+    const pl = registered(10, DAY);
+    pl.liveness.record(PUB, true, DAY + 1);
+    (pl as unknown as { settledBytes: Map<string, Map<string, number>> }).settledBytes
+      .set(PUB, new Map([['reader', 5]]));
+    pl.clear();
+    expect(pl.settledFor(PUB).size).toBe(0);
+    expect(pl.liveness.size()).toBe(0);
+    expect(pl.allProviders()).toHaveLength(0);
   });
 
   it('holds no lease at all once deregistered', () => {
@@ -85,7 +127,7 @@ describe('lease liveness', () => {
 
 describe('score and free space', () => {
   it('counts free space against bytes HELD, not capacity declared', () => {
-    const pl = registered(100, DAY - REWARD_EPOCH_MS);
+    const pl = registered(100, DAY - STORAGE_EPOCH_MS);
     // Bytes held now arrive in an off-chain presence beacon rather than a
     // heartbeat block (`content/presence.ts`), so the ledger record is set
     // directly here — the chain no longer carries this at all.

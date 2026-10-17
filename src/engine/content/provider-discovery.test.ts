@@ -133,7 +133,6 @@ describe('discovery after the heartbeat was removed (2026-09-22)', () => {
     expect(found!.smokeAddr).toBeUndefined();
     expect(found!.countryCode).toBeUndefined();
     expect(found!.lastActualStoredBytes).toBe(0);
-    expect(found!.lastHeartbeat).toBe(0);
   });
 
   it('scores a discovered provider as UNKNOWN, never as good', () => {
@@ -143,7 +142,6 @@ describe('discovery after the heartbeat was removed (2026-09-22)', () => {
     const [found] = foldProviderBlocks(
       [signed(p, 'storage-register', 1, DAY, { capacityGB: 10, deviceId: 'd' })]);
     expect(found!.score).toBe(UNKNOWN_SCORE);
-    expect(found!.heartbeatsLast24h).toBe(0);
   });
 
   it('refuses a forged register block', () => {

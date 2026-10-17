@@ -25,7 +25,7 @@ import { signRequest, payloadHash, amzDate, uriEncode } from './sigv4.js';
  *
  * What it is NOT: an S3 *server*. Implementing one is commodity work with mature
  * free implementations, and it would compete for attention with the lease/repair
- * logic that is the actual novelty here (ARCHITECTURE.md → Subsystem 4).
+ * logic that is the actual novelty here (ARCHITECTURE.md → §8.6).
  *
  * The interface stays deliberately narrower than S3's. Content is immutable and
  * keyed by its own hash, so there is no versioning, no ACL, no multipart, no

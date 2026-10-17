@@ -1,29 +1,67 @@
-# Scaling NeuronChain to 10B Users — Reference Architecture Roadmap
+# Scaling NeuronWeb to 10B Users — Reference Architecture
 
 > **Target raised 1B → 10B (decided 2026-08-09).** The design was written
-> against 1B; the *Measured baseline* below projects it at 10B and it holds,
-> because nothing in the architecture depends on N — every role's cost is
-> bounded by its declared capacity, and demand growth is met by fleet growth.
-> The keyword is **decentralized**: no role — archival super-nodes included —
-> is *required* to hold everything (full mirrors stay allowed as an opt-in
-> durability bonus). Where "1B" appears in historical prose below, read it as
-> the era the text was written in, not the ceiling.
+> against 1B; the measured baseline projects it at 10B and it holds, because
+> nothing in the architecture depends on N — every role's cost is bounded by its
+> declared capacity, and demand growth is met by fleet growth. The keyword is
+> **decentralized**: no role — archival super-nodes included — is *required* to
+> hold everything (full mirrors stay allowed as an opt-in durability bonus).
 
-## Context
+**How to read this document.** It describes the system **as it is now**, and
+why: the design, its invariants, the threat model and the open risks. Three
+other documents carry what this one deliberately does not:
 
-NeuronChain today is a **full-replication, browser-as-full-node** P2P blockchain:
-every node stores all blocks/accounts/file-index in RAM + IndexedDB and receives
-every write via gossip. A code-grounded audit (this session) put its realistic
-ceiling in the **low thousands of concurrent users** — ~5–6 orders of magnitude
-short of 1B. The current feature set is otherwise strong: an optimistic
-conflict-only DAG ledger with payments, libp2p networking, a content-addressed
-distributed media store, and a cryptographically sound face+PIN+post-quantum
-identity/recovery layer.
+- [PRINCIPLES.md](PRINCIPLES.md) — what the project is *for*. **Where this
+  document and PRINCIPLES.md conflict, PRINCIPLES.md wins.**
+- [DECISIONS.md](DECISIONS.md) — the authority on what Lucian decided, in order,
+  with supersessions marked.
+- [HISTORY.md](HISTORY.md) — the dated trail: superseded designs, bug
+  post-mortems, test-run tables, status logs, the original neuronchain survey,
+  the G1/G2/G3 narratives and the screening write-ups that ended in a verdict.
+  Where a section here lost its backstory in the move, it carries a one-line
+  *History:* pointer.
 
-**Goal of this document:** a *reference architecture* showing how the **current
-features** can be re-expressed so the core scales to 10B users. Success = a
-credible, benchmarkable architecture where **per-node cost is bounded by the data
-a node actually cares about, not by total network size.**
+> **Implementation status (this repo IS the reference implementation).** This
+> document is the design; `neuron-web/src` is its realization. Phases 0–3 plus the
+> end-to-end capstone are built and tested, and Phase 4 is in progress (see
+> *Build status* below). The current test baseline lives in CLAUDE.md, not here —
+> a count quoted in this file goes stale. **All 7 verification invariants (§12.1)
+> are demonstrated by tests** (including #7, archival, and #4/#6 by dedicated
+> adversarial tests). What remains is mostly transport/integration that a
+> simulation cannot prove — live libp2p+Kademlia (the browser DHT is still
+> client-mode and unused for content), a randomness beacon + per-validator VRF
+> proofs, the biometric attestation provider, and a live load test
+> (`sim/sustained-load.ts` exists, but it is a simulation, not a load test) — plus
+> the *OPEN security findings* in §13, which are not integration work. See
+> [`../README.md`](../README.md) for the per-module map and measured results.
+
+### Build status
+
+| Area | State | Where |
+|---|---|---|
+| Phase 0 — Foundations | **done** | `src/engine/core` — accumulator, light-verify, identity/nullifier, attestations, partition |
+| Phase 1 — Partial replication + discovery | **done** | `src/engine/node` — delta sync, archival tiering, snapshots |
+| Phase 2 — Sharded consensus + identity | **done** | `src/engine/consensus`; 2-of-2 attester quorum exercised in TESTPLAN T1 |
+| Phase 3 — Storage CDN + tiered nodes | **build list done 2026-08-15**; T9/T10 pass, T8's heartbeat-era rows are superseded | `src/engine/content`, `src/storage`, `src/network/storage-manager.ts` |
+| Phase 4 — Scale hardening | **in progress** | archive backfill built (§6.3); still missing: provider-record backfill, adaptive limits/compression, security bounds, a live sustained load test |
+| G1 / G2 / G3 (`O(N)` violations) | **closed** 2026-08-10 / 2026-08-15 | verified archive queries (§7) |
+| Key custody | **v3 split since 2026-08-15** | §10.3 |
+| Infrastructure | the three cloudify relays were **deleted 2026-09-23**; identities backed up | HANDOFF.md → *Infrastructure* |
+
+History: HISTORY.md → *Where this stood* and *The migration plan*.
+
+---
+
+## 1. Purpose and the scale invariant
+
+**Goal:** a *reference architecture* showing how the app's features — an
+optimistic conflict-only block-lattice ledger with payments, libp2p networking,
+a content-addressed distributed media store, and a face+PIN+post-quantum
+identity/recovery layer — are expressed so the core scales to 10B users.
+Success = a credible, benchmarkable architecture where **per-node cost is
+bounded by the data a node actually cares about, not by total network size.**
+(History: HISTORY.md → *The neuronchain survey*, for the full-replication design
+this replaced.)
 
 The single acceptance criterion everything below serves:
 
@@ -31,221 +69,17 @@ The single acceptance criterion everything below serves:
 > `O(own data + followed/subscribed data)` — never `O(total network)`. If any
 > subsystem is `O(N)` in users, posts, files, or votes, it fails at 10B.
 
-> **Implementation status (this repo IS the reference implementation).** This
-> document is the design; `neuron-web/src` is its realization. Phases 0–4 plus the
-> end-to-end capstone are built and tested (`npm test` — 458 passing, typechecked),
-> and **all 7 verification invariants below are demonstrated by tests** (including
-> #7, archival, and #4/#6 by dedicated adversarial tests). What remains is purely
-> transport/integration that a simulation cannot prove — live libp2p+Kademlia, a
-> randomness beacon + per-validator VRF proofs, the smoke-HTTP CDN, the biometric
-> attestation provider, and load tests — each behind an interface already built
-> here. See [`../README.md`](../README.md) for the per-module map and measured
-> results. (This doc was originally written as a roadmap for a separate build; the
-> design holds verbatim, but it is now implemented in this very repo.)
+### 1.1 The invariant has two dimensions
 
----
-
-## Target topology: tiered hybrid
-
-Pure browser-P2P at 10B is an unsolved problem; the realistic, benchmarkable path
-is three cooperating tiers. The current code already implies this split (browser
-clients + relay servers) — we formalize and scale it.
-
-| Tier | Who | Holds | Role |
-|------|-----|-------|------|
-| **Light clients** | Browsers / mobile | Own account chain + followed accounts + subscribed shards | Create blocks, verify via proofs, serve own media |
-| **Super / indexer nodes** | Volunteer/incentivized servers | One or more full shards, DHT server-mode, snapshots, archival history | Sharded consensus, state-sync source, content index, history durability |
-| **Federated relay / attestation tier** | Community operators | No global state; NAT-traversal circuits + identity attestation | Connectivity + pluggable Sybil attestations |
-
-Decentralization is preserved by making every tier **open-membership and
-redundant** (anyone can run a super-node for a shard; many relays per region),
-not by forcing every participant to hold everything.
-
----
-
-## Participation model & lifecycle (DECIDED — 2026-06)
-
-This supersedes the earlier "runs entirely in the browser" framing. That goal is
-**explicitly dropped**: a browser physically cannot accept inbound connections
-(NAT), stay online past tab-close, or escape its storage quota, so a durable,
-reachable network *always* needs some always-on component (the relay was already
-that). The real goal is **decentralization, achieved through diversity of
-hardware/software**, not browser-purity.
-
-> **Decision:** Decentralization = **open membership + redundancy + no required
-> party in any single role** — *not* the absence of servers. A dedicated VPS, a
-> Raspberry Pi, and a browser tab are all first-class as long as (a) anyone may
-> run that role, (b) several do, and (c) none is load-bearing alone.
-
-### Security keystone — trust the math, not the machine
-
-The invariant that makes arbitrary hardware safe to mix: **clients verify
-everything cryptographically** (signatures, Merkle proofs, fraud-proof safety +
-VRF committee finality). A fast server may *serve* data and a Pi may *store* it,
-but neither is an *authority*: a node can be slow or withhold, it can **never
-forge or override**. "Fast/reliable server tier" therefore buys *performance and
-durability only* — never trust. Every new node type must preserve this.
-
-### Capability-based roles (one machine may wear several hats)
-
-| Role | Typical host | Holds / does | Bound by |
-|------|--------------|--------------|----------|
-| **Light client** | browser / mobile | own + followed data; signs/verifies; serves + caches its own content | nothing (every user) |
-| **Relay** | VPS / home w/ public addr | NAT traversal + connectivity brokering; **no global state** | reachability |
-| **Validator / shard node** | mini-PC / VPS / Pi | ledger shard(s); bonded; runs committee finality | RAM working-set, reliability |
-| **Storage node** | Pi+SSD / server | CID blob replicas + serving, held under a liveness **lease** (not owned — see Subsystem 4); earns rewards for *proven current* custody | **declared** disk capacity, I/O |
-| **Archival / super-node** | VPS / server + on-disk DB | many shards' history + snapshots + state-sync | DB, bandwidth |
-| **Gateway** | VPS / serverless | HTTP rendering of content for plain-URL/open-web access | bandwidth, cache |
-
-Capacity is **heterogeneous and self-advertised**: a node declares how many
-shards/replicas it can serve *hot* (RAM-bound) vs. *archive cold* (disk-bound).
-The 2 TB-SD Pi reality means **storage capacity is cheap and abundant; the binding
-constraints are RAM working-set and SD random-I/O** — which forces an **on-disk
-LSM store (LevelDB/RocksDB), never in-RAM JSON**, a small hot index, and
-append-structured writes (USB-SSD for write-heavy roles).
-
-### NFTs = native ownership keys (no general VM)
-
-An NFT is a **small native object** on the block-lattice: `{ tokenId, owner,
-contentRef (CID), metadata }`. Mint / transfer / burn are signed block types,
-verified exactly like a payment; the actual content (a post, a page, media) is
-**loaded/rendered from the storage network on demand**, not stored on-chain.
-"Content-as-NFT" and "page-as-NFT" need only these native operations + an
-ownership index — **not** a Turing-complete contract VM (every node executing
-untrusted code is the scaling enemy and a security minefield). A constrained,
-sandboxed rules layer (royalties/allowlists/editions) MAY be added later if a
-concrete need forces it; a general VM is explicitly out of scope until then.
-
-### Shareability — the gateway tier uses open web standards
-
-Social content reachable *only* inside the P2P dApp can't be shared as a normal
-link, previewed, or indexed. The **open, redundant gateway tier** renders content
-(profiles, posts, page-NFTs) as standard HTML so any plain URL works on the open
-web, via established standards — **not** a bespoke format:
-
-- **Open Graph (OG)** meta tags → rich link previews on every platform.
-- **oEmbed** → inline embeds in other sites/apps.
-- **Schema.org / JSON-LD** → SEO + structured data.
-- standard **HTTP caching** + content-addressing → CDN-friendly, immutable URLs.
-- (optional, later) **ActivityPub / RSS** for fediverse + feed interop.
-
-Gateways are accelerators, not authorities (same keystone: they serve verifiable,
-content-addressed data anyone else can re-serve). Plural + open-membership so no
-gateway is a chokepoint.
-
-### Lifecycle — the "right mix" from early adoption to maturity
-
-Every chain bootstraps centralized and decentralizes; state it honestly:
-
-1. **Genesis:** the team runs a few super-nodes + relays (neuronweb.org today) to
-   guarantee reachability + durability while load is tiny. Centralized *by
-   necessity*, openly so.
-2. **Growth:** per-role incentives pull in volunteer storage/relay/validator nodes;
-   the team's share shrinks; redundancy targets rise.
-3. **Maturity:** thousands of heterogeneous nodes; the team's are non-special and
-   can vanish without impact.
-
-To keep this honest rather than aspirational: publish **decentralization metrics**
-(replicas per CID, distinct reachable relays, committee size + operator diversity
-per shard) and run a **per-role incentive ramp** — an under-incentivized role is
-where redundancy silently fails first.
-
----
-
-## CLOSED: storage rewards were self-metered (2026-09-21 → fixed 2026-09-22)
-
-The payout was `BASE_RATE × min(storedGB, capacityAtStart) × uptime`, and both
-volume terms came from the provider being paid — `storedBytes` rode in its own
-heartbeat, `capacityGB` was whatever it declared — while `validate` checked the
-claim against terms computed from that same self-report. The verification was
-circular: a provider storing nothing out-earned an honest 4 GB one by 2500×, so
-the rational strategy was to store nothing.
-
-**Fixed by inverting who reports.** Volume is now attested by the readers who
-were served (`content/read-receipts.ts`), the receipts travel inside the
-settlement block so every node re-derives the payout from the same bytes
-(`content/storage-settlement.ts`), and custody is proven by sampled reads
-rather than announced (`content/custody-sampling.ts`). The heartbeat and reward
-block types are deleted. The adversarial control in `provider-ledger.test.ts`
-was rewritten as the guarantee, exactly as its own comment predicted.
-
-What replaced it is priced rather than proven, and that is stated where it
-lives: collusion is bounded by a per-reader cap, a distinct-reader floor and
-the identity gate, not made impossible (CUSTODY-PROOFS.md → 2b–2d).
-
-## The storage economy, as decided and as built (2026-09-23)
-
-Lucian's rules, and where each one lives. `docs/DECISIONS.md` has the full
-decision→implementation map with supersessions.
-
-**The rate.** Denomination was fixed long ago (`UNIT_DECIMALS = 3`, so every
-on-chain amount is an integer number of milli-UNIT). Serving pays **1 UNIT per
-GB**; storing beyond the free tier costs **10×** what serving earns, because
-`STORE_SERVE_RATIO` equals `REDUNDANCY_TARGET` — the economics and the physics
-agree by construction, since a stored byte really does occupy ten bytes of
-fleet. Emission is **inflationary and tied to activity**: supply appears nowhere
-on the right-hand side, so there is no feedback term and no ponzi dynamic
-(Principle 6).
-
-**Amounts are integers, and rounding goes against the claimant.** Mint rounds
-down, burn rounds up. At 10B accounts a quantum of dust per account per period
-would be 10M UNITS a period out of nothing. Settlement amounts are also a
-consensus quantity recomputed by every node, so a float would let two correct
-nodes disagree in the last bit and reject each other's block mid-chain.
-
-**The free tier is 1 GB per human for life.** Decided by fleet footprint: at 10B
-humans that is ~1.1% of world storage, against ~11.4% for 10 GB. It is *not*
-justified by wash-reading — that finding was muted, and tying the tier to a read
-cap re-imports a rebutted argument as a constraint.
-
-**There is no flat per-pair read cap.** Three values were tried and all were
-wrong in *shape*: a flat ceiling of C silently asserts that every reader-month
-spreads over at least `monthlyBytes / C` providers, which is a topology claim
-hiding inside a constant. Measured, a 1 GB ceiling left 39–50% of honest service
-unpaid under Zipf provider selection, and it was regressive. What bounds credit
-instead:
-
-| bound | stops | measured |
-|---|---|---|
-| credit window = `period / STORE_SERVE_RATIO` | self-dealing (publish + fake reads) | −590 GB/period for a 100 GB attacker |
-| sampled custody on held bytes | replica farming | `identities × heldBytes × windows`, zero at zero held |
-
-Both are derived from something an attacker must actually pay for — burn, or
-stored bytes that answer challenges drawn from a seed it does not control. The
-window is therefore a **security parameter** and may not be shortened for the
-comfort of re-readers: at a 1-day window self-dealing mints 3× what it burns.
-
-**A read pays only when the cache could not have served it** (Lucian, msg 69).
-This needs no global cache index, because credit is gated on *who served the
-bytes*: a local hit sets `lastServedBy = undefined`, and a peer that is not a
-registered provider is never credited. `SmokeStore.retrieve` is a two-stage
-fetch — cache mesh first under a short deadline, registered providers only on a
-miss — so custody is not billed for work the mesh had already done. That is the
-fan-IN doctrine expressed in the payment layer: popularity adds capacity and
-stops costing custody bandwidth.
-
-**Known limitation.** A period whose burn exceeds its mint settles at **zero**
-rather than going negative; the ledger has no debt primitive. Documented rather
-than silently floored — see HANDOFF.
-
-## The invariant has two dimensions (2026-09-21)
-
-A technical refinement of the scale invariant, not a new principle — the goal
-is unchanged, the maths was incomplete.
+A technical refinement of the scale invariant (2026-09-21), not a new principle
+— the goal is unchanged, the maths was incomplete.
 
 `O(own data + followed data)` is a statement about **an instant**: how much a
 node holds and answers at a point in time. Two leaks found on the same day
 satisfied it perfectly at every instant and still exhausted the box, because
-they grew **over time** and never shrank:
-
-- `BackfillLimiter` deleted keys that HEALED and kept forever the ones nothing
-  ever answered — `O(distinct keys ever asked)`.
-- The relay's three per-IP rate-limit maps (`ipVerifyLog`, `ipReleaseLog`,
-  `ipBlobLog`) were never pruned at all. One entry per distinct source address,
-  for the life of the process. With IPv6 a single /64 is 2^64 keys.
-
-So the invariant is properly stated in two parts, and a design must satisfy
-both:
+they grew **over time** and never shrank (HISTORY.md → *The sustained dimension,
+found*). So the invariant is properly stated in two parts, and a design must
+satisfy both:
 
 > **Instantaneous:** for any node, memory/storage/bandwidth/CPU is
 > `O(own data + followed data)` — never `O(total network)`.
@@ -257,8 +91,8 @@ both:
 The second has a security corollary that the first does not: **state whose size
 is chosen by an outsider is an attack surface, not a capacity question.** Rate
 limiters are the sharpest case, because their bookkeeping is keyed by exactly
-the thing an attacker varies — the control becomes the vector. Both leaks above
-were in limiters.
+the thing an attacker varies — the control becomes the vector. Both leaks that
+exposed this were in limiters.
 
 Sweeping is usually free, and that is the test of a correct fix: the relay's IP
 entries are already treated as absent once their window elapses, so deleting
@@ -266,11 +100,10 @@ them cannot change a decision (`window-limiter.test.ts` pins that as a
 property). A sweep that would change behaviour is not a sweep, it is a policy
 change wearing one.
 
-The screening checklist this produces is [SCREENING.md](SCREENING.md).
+The screening checklist this produces is [SCREENING.md](SCREENING.md); the
+harness that measures the sustained dimension directly is `sim/sustained-load.ts`.
 
----
-
-## Design principles (apply everywhere)
+### 1.2 Engineering principles (apply everywhere)
 
 > These are the *engineering* principles — how the system is built. They serve
 > the project's core principles (what it is **for**), which are canonical and
@@ -278,12 +111,13 @@ The screening checklist this produces is [SCREENING.md](SCREENING.md).
 > free and open source forever; absolute decentralisation reached progressively,
 > across as many kinds of device as possible, at tens of billions of human and
 > machine users; every change filtered through those and tested proportionately;
-> and the principles themselves revised with Lucian as the work teaches us more.
-> **Where this document and PRINCIPLES.md conflict, PRINCIPLES.md wins** — and
-> the conflict is a bug worth reporting. Two of its commitments are not yet
-> built and must not be assumed away: the cross-node **code-sync/upgrade path**
-> and the **node-operator vote** that ratifies it.
-
+> the scientific method for every estimate; abundance and regeneration rather
+> than scarcity; and the principles themselves revised with Lucian as the work
+> teaches us more. **Where this document and PRINCIPLES.md conflict,
+> PRINCIPLES.md wins** — and the conflict is a bug worth reporting. Two of its
+> commitments are not yet built and must not be assumed away: the cross-node
+> **code-sync/upgrade path** and the **node-operator vote** that ratifies it
+> (§14.1).
 
 1. **Partition, don't replicate.** Shard global state by a partition key; a node
    holds only the shards it subscribes to.
@@ -292,12 +126,13 @@ The screening checklist this produces is [SCREENING.md](SCREENING.md).
 3. **Verify without holding.** Light clients verify others' state via Merkle
    commitments / proofs instead of replicating it.
 4. **DHT for discovery, gossip for your neighborhood.** Find content/peers via
-   the (already-present) Kademlia DHT; gossip only inside a shard.
-5. **Bounded, archival history.** Never silently destroy data (today's prune
-   does); move cold history to content-addressed archival held by super-nodes,
+   the Kademlia DHT; gossip only inside a shard. *(As built, discovery is by
+   verified archive query instead — §7 — and the DHT is unbuilt, §14.2.)*
+5. **Bounded, archival history.** Never silently destroy data (the legacy prune
+   did); move cold history to content-addressed archival held by super-nodes,
    committed by Merkle root.
 
-### What the core principles rule OUT, concretely
+### 1.3 What the core principles rule OUT, concretely
 
 PRINCIPLES.md states intent; these are the constraints that intent imposes on
 this design, and they are the form the principles actually take in review.
@@ -328,107 +163,241 @@ this design, and they are the form the principles actually take in review.
 
 ---
 
-## Subsystem 1 — State & replication (the ledger)
+## 2. Security keystone and trust model
 
-**Current limits** *(as surveyed at the start of this work; counterparty
-replication is now fixed — see G2 under* Scale-invariant gaps *below)***:**
-`allBlocks`/`accountChains`/`accounts` are global in-RAM Maps
-([dag-ledger.ts:75-77](src/core/dag-ledger.ts#L75)); `MAX_CHAIN_MEMORY=5000`
-**destructively deletes** old blocks ([dag-ledger.ts:662-666](src/core/dag-ledger.ts#L662));
-startup replays the whole chain.
+> **Decision (2026-06):** Decentralization = **open membership + redundancy + no
+> required party in any single role** — *not* the absence of servers. A
+> dedicated VPS, a Raspberry Pi, and a browser tab are all first-class as long as
+> (a) anyone may run that role, (b) several do, and (c) none is load-bearing
+> alone.
 
-**Target design**
-- **Partition key = synapse**, generalized from 4 → a large fixed space (e.g.
-  4096) via the existing `getSynapseIndex(accountPub)`
-  ([libp2p-network.ts:111-126](src/network/libp2p-network.ts#L111)). A node holds
-  only: its own accounts' shards + shards of accounts it follows + (super-nodes)
-  assigned shards.
-- **Per-account chains are the unit of sharding.** They're already independent
-  append-only chains with a `byAccount` IDB index and `loadAccountChain()`
-  ([libp2p-network.ts:1270](src/network/libp2p-network.ts#L1270)) — sync one
-  account without touching others.
-- **Light-client verification:** add a per-account **Merkle accumulator** (root
-  in each block header, or a running root) so a client can verify a followed
-  account's head with an `O(log n)` proof from a super-node instead of replaying
-  the chain. Reuse existing block hash-chaining
-  ([dag-block.ts:167-191](src/core/dag-block.ts#L167)) as the leaf basis.
-- **History without data loss:** replace destructive `pruneAccountChain` with
-  **archival tiering** — cold blocks move to content-addressed storage
-  (Subsystem 4) held by super-nodes; the account header retains the Merkle root
-  so history stays provable. Hot RAM stays bounded.
-- **Bootstrap via sharded snapshots:** reuse the snapshot pipeline
-  ([core/snapshot.ts](src/core/snapshot.ts) `createSnapshot/parseSnapshot`,
-  `topicSnapshots`, `applySnapshot` in node.ts) but make snapshots **per-shard**,
-  so a node fetches only the shards it needs.
-- **Incremental, account-scoped sync:** reuse `byBlockVersion`/`byVersion`
-  indexes, `loadBlocksSince`/`loadChangedAccounts`, and the version watermarks in
-  `resyncFromNet` ([node.ts:568-617]); add `loadAccountChainSince(pub, ver)`
-  (combine `byAccount` + version filter) so a client pulls only deltas for
-  accounts it follows.
+A durable, reachable network *always* needs some always-on component — a
+browser cannot accept inbound connections (NAT), stay online past tab-close, or
+escape its storage quota — so the goal is **decentralization achieved through
+diversity of hardware/software**, not browser-purity. (History: HISTORY.md →
+*The browser-only goal, dropped*.)
 
-**Reused:** synapse routing, per-account chains, snapshot pipeline, incremental
-sync indexes, version counters. **New:** large synapse space + selective hold,
-Merkle accumulators, archival tiering, account-scoped delta sync.
+**The keystone — trust the math, not the machine.** The invariant that makes
+arbitrary hardware safe to mix: **clients verify everything cryptographically**
+(signatures, Merkle proofs, fraud-proof safety + VRF committee finality). A fast
+server may *serve* data and a Pi may *store* it, but neither is an *authority*: a
+node can be slow or withhold, it can **never forge or override**. "Fast/reliable
+server tier" therefore buys *performance and durability only* — never trust.
+Every new node type must preserve this.
+
+Its concrete form on the wire: every archive answer carries the **subject's own
+signature** rather than the responder's opinion (§7), so a relay can choose what
+to show but cannot invent, inflate or forge; clients take the union across
+relays; and identical signed answers are safe to cache and re-serve, which is
+what lets them absorb fan-in (§11).
 
 ---
 
-## Subsystem 2 — Consensus & finality
+## 3. Topology and capability roles
 
-**Current model (keep it — it's good):** optimistic confirmation + **conflict-only**
-stake-weighted voting; voting fires only on a same-parent fork
-([vote.ts:4-13,67-101](src/core/vote.ts#L4)). This is already high-throughput.
+### 3.1 Tiered hybrid
 
-**Current limit:** conflict votes go to a **global** `topicVotes`
-([libp2p-network.ts:222,1088](src/network/libp2p-network.ts#L222)) and weighing
-them needs global balances. Forks, however, are strictly per-account.
+Pure browser-P2P at 10B is an unsolved problem; the realistic, benchmarkable path
+is three cooperating tiers (browser clients + relay servers, formalized).
 
-**Target design**
-- **Shard-local conflict resolution.** A fork on `accountPub:previousHash` only
-  concerns nodes holding that account's shard. Move votes from one global topic
-  to **per-shard vote topics** (`votes/{synapse}`). Only shard members vote and
-  tally. This is a localization of the existing `VoteManager`, not a rewrite.
-- **Shard-scoped stake.** Verify voter stake from the shard's replicated state
-  (`chainHeadHash` already lets a receiver check balance —
-  [vote.ts:23,220-234](src/core/vote.ts#L23)); super-nodes assigned to a shard
-  form its quorum, with light clients able to submit/observe.
-- **Fraud proofs for cross-shard trust.** A light client trusts a followed
-  account's head because a super-node's Merkle proof + the shard quorum's
-  signatures attest it; mismatches are challengeable.
-- **Finality stays local & fast:** the 2/3 threshold / 10s timeout
-  ([vote.ts:45-46](src/core/vote.ts#L45)) now resolves within a small shard
-  committee instead of waiting on a 10B-node broadcast.
+| Tier | Who | Holds | Role |
+|------|-----|-------|------|
+| **Light clients** | Browsers / mobile | Own account chain + followed accounts + subscribed shards | Create blocks, verify via proofs, serve own media |
+| **Super / indexer nodes** | Volunteer/incentivized servers | One or more full shards, DHT server-mode, snapshots, archival history | Sharded consensus, state-sync source, content index, history durability |
+| **Federated relay / attestation tier** | Community operators | No global state; NAT-traversal circuits + identity attestation | Connectivity + pluggable Sybil attestations |
 
-**Reused:** entire `VoteManager`, optimistic path, abstain logic, `chainHeadHash`
-balance proof. **New:** per-shard vote topics, shard committee membership, Merkle
-fraud proofs for cross-shard reads.
+Decentralization is preserved by making every tier **open-membership and
+redundant** (anyone can run a super-node for a shard; many relays per region),
+not by forcing every participant to hold everything.
 
-### Threat model (must be addressed before this is safe)
+### 3.2 Capability-based roles (one machine may wear several hats)
 
-This is Nano-style block-lattice Open Representative Voting, but **without** Nano's
-PoW anti-spam, delegated online representatives, or scarce/acquired voting weight.
-Concrete weaknesses found in the current code:
+| Role | Typical host | Holds / does | Bound by |
+|------|--------------|--------------|----------|
+| **Light client** | browser / mobile | own + followed data; signs/verifies; serves + caches its own content | nothing (every user) |
+| **Relay** | VPS / home w/ public addr | NAT traversal + connectivity brokering; **no global state** | reachability |
+| **Validator / shard node** | mini-PC / VPS / Pi | ledger shard(s); bonded; runs committee finality | RAM working-set, reliability |
+| **Storage node** | Pi+SSD / server | CID blob replicas + serving, held under a liveness **lease** (not owned — see §8.2); paid per byte **served**, on reader-signed receipts settled on-chain (`content/storage-settlement.ts`) | **declared** disk capacity, I/O |
+| **Archival / super-node** | VPS / server + on-disk DB | many shards' history + snapshots + state-sync | DB, bandwidth |
+| **Gateway** | VPS / serverless | HTTP rendering of content for plain-URL/open-web access | bandwidth, cache |
 
-- **Free-mint stake amplification.** Voting weight = balance
-  ([node.ts:354,357](src/network/node.ts#L354)); every account is minted 1,000,000
-  UNIT free on open ([dag-block.ts:26](src/core/dag-block.ts#L26)). N Sybil accounts
-  = N×1M free voting power, so the per-relay-face-DB Sybil weakness converts directly
-  into unbounded consensus weight. **Consensus security ≤ Sybil resistance, and they
+Capacity is **heterogeneous and self-advertised**: a node declares how many
+shards/replicas it can serve *hot* (RAM-bound) vs. *archive cold* (disk-bound).
+The 2 TB-SD Pi reality means **storage capacity is cheap and abundant; the binding
+constraints are RAM working-set and SD random-I/O** — which forces an **on-disk
+LSM store (LevelDB/RocksDB), never in-RAM JSON**, a small hot index, and
+append-structured writes (USB-SSD for write-heavy roles). For storage, declared
+capacity is only a starting point: it is **measured** by calibration (§8.3).
+
+### 3.3 Shareability — the gateway tier uses open web standards
+
+Social content reachable *only* inside the P2P dApp can't be shared as a normal
+link, previewed, or indexed. The **open, redundant gateway tier** renders content
+(profiles, posts, page-NFTs) as standard HTML so any plain URL works on the open
+web, via established standards — **not** a bespoke format:
+
+- **Open Graph (OG)** meta tags → rich link previews on every platform.
+- **oEmbed** → inline embeds in other sites/apps.
+- **Schema.org / JSON-LD** → SEO + structured data.
+- standard **HTTP caching** + content-addressing → CDN-friendly, immutable URLs.
+- (optional, later) **ActivityPub / RSS** for fediverse + feed interop.
+
+Gateways are accelerators, not authorities (same keystone: they serve verifiable,
+content-addressed data anyone else can re-serve). Plural + open-membership so no
+gateway is a chokepoint.
+
+### 3.4 Lifecycle — the "right mix" from early adoption to maturity
+
+Every chain bootstraps centralized and decentralizes; state it honestly:
+
+1. **Genesis:** the team runs a few super-nodes + relays to guarantee
+   reachability + durability while load is tiny. (That was three cloudify relays
+   until 2026-09-23, when they were deleted to stop them billing; their
+   identities are backed up for a restore — HANDOFF.md → *Infrastructure*.) Centralized *by
+   necessity*, openly so.
+2. **Growth:** per-role incentives pull in volunteer storage/relay/validator nodes;
+   the team's share shrinks; redundancy targets rise.
+3. **Maturity:** thousands of heterogeneous nodes; the team's are non-special and
+   can vanish without impact.
+
+To keep this honest rather than aspirational: publish **decentralization metrics**
+(replicas per CID, distinct reachable relays, committee size + operator diversity
+per shard) and run a **per-role incentive ramp** — an under-incentivized role is
+where redundancy silently fails first.
+
+---
+
+## 4. Ledger — engine blocks, shards, accumulators, archival
+
+The ledger is the engine's block-lattice (`src/engine`), bridged into the app by
+`EngineLedger` (`src/ledger/engine-ledger.ts`). The legacy `DAGLedger` class was
+deleted on 2026-09-23; `src/core/dag-ledger.ts` now only exports `NetworkType`
+and the `StorageProvider` alias. (History: HISTORY.md → *Ledger: the legacy
+survey*.)
+
+### 4.1 Per-account chains and shards
+
+- **Per-account chains are the unit of sharding.** Each account is an
+  independent append-only chain of engine blocks (`engine/core/block.ts`):
+  `open`, `send`, `receive`, `update`, the native NFT types (`nft-mint`,
+  `nft-send`, `nft-receive`, `nft-burn`) and the storage types
+  (`storage-register`, `storage-deregister`, `storage-settle`). A chain has ONE
+  writer; two writers appending at the same index is equivocation (§5).
+- **Partition key.** Accounts map to a large fixed shard space
+  (`DEFAULT_NUM_SHARDS` = 4096, `engine/core/partition.ts`). A node holds only
+  its own accounts' shards + shards of accounts it follows + (super-nodes)
+  assigned shards. The legacy 4-synapse block topics still exist alongside
+  (§6.1, S5).
+- **Light-client verification:** a per-account **Merkle accumulator**
+  (`engine/core/accumulator.ts`, RFC-6962 audit paths; `engine/core/light-verify.ts`)
+  lets a client verify a followed account's head with an `O(log n)` proof from
+  a super-node instead of replaying the chain. The same accumulator backs the
+  counterparty and mint proofs (§7).
+- **History without data loss:** archival tiering (`engine/node/archive.ts`,
+  `archiving-store.ts`) moves cold blocks to content-addressed storage held by
+  super-nodes; the account header retains the Merkle root so history stays
+  provable. Hot RAM stays bounded.
+- **Bootstrap via sharded snapshots** (`engine/node/snapshot.ts`), so a node
+  fetches only the shards it needs.
+- **Incremental, account-scoped sync:** engine-side delta sync
+  (`engine/node/delta-sync.ts`) over the per-shard `engine-delta-req` topic.
+  *(Not built as of 2026-09-23: the app-layer `loadAccountChainSince(pub, ver)`
+  helper once specified here.)*
+
+### 4.2 Native NFTs (no general VM)
+
+An NFT is a **small native object** on the block-lattice: `{ tokenId, owner,
+contentRef (CID), metadata }`. Mint / transfer / burn are signed block types,
+verified exactly like a payment; the actual content (a post, a page, media) is
+**loaded/rendered from the storage network on demand**, not stored on-chain.
+"Content-as-NFT" and "page-as-NFT" need only these native operations + an
+ownership index — **not** a Turing-complete contract VM (every node executing
+untrusted code is the scaling enemy and a security minefield). A constrained,
+sandboxed rules layer (royalties/allowlists/editions) MAY be added later if a
+concrete need forces it; a general VM is explicitly out of scope until then.
+
+### 4.3 Cross-account state and replay order
+
+Persisted blocks are replayed sorted accountId-then-index, so a recipient's
+chain may load before the sender's. Two rules follow (the incidents behind them
+are in HISTORY.md → *G2*):
+
+- **Never derive cross-account state last-write-wins.** NFT ownership is derived
+  from per-token **custody** (per account: the index of the latest block in its
+  OWN chain touching the token, and whether that left it holding), which is
+  order-independent because per-account chains are totally ordered.
+- **Anything a proof claim registers must be persisted.** Proof-registered
+  foreign blocks (a proven send, an NFT's mint record) are saved and re-seated
+  on start by `restoreVerifiedBlock`, which re-checks hash + signature.
+
+### 4.4 Node views are partial by design
+
+A recipient keeps only its own chain plus the few foreign blocks a claim
+actually needed (the proven send, and an NFT's mint record) — everything else
+was verification input and is dropped with the proof. So each node holds a
+different, much smaller slice, and the explorer is labelled "Transactions on
+this node" for exactly that reason; a searched block outside the slice is
+fetched from an archive (`GET /block`) and shown as such. A sender still cannot
+see whether the recipient claimed a send without following the recipient's
+shard; a "claimed ✓" indicator needs an inbox ack (§14.5).
+
+---
+
+## 5. Consensus — fraud-proof safety, VRF committees, weight, slashing
+
+> **Status (2026-09-23): built.** Implemented in `src/engine/consensus` —
+> ECVRF (RFC 9381), seed, sortition, committees, finality, weight, validators,
+> slashing, fraud proofs, rate limit and per-shard votes, each with tests. The
+> legacy `src/core/vote.ts` still exists and is still driven from `node.ts`.
+> (History: HISTORY.md → *Consensus: the legacy vote path and the roadmap*.)
+
+### 5.1 Design
+
+**Model:** optimistic confirmation + **conflict-only** voting — a block confirms
+on local validation, and voting fires only when two blocks share the same
+`(accountId, previousHash)` (`engine/consensus/vote.ts`). Forks are strictly
+per-account, so:
+
+- **Shard-local conflict resolution.** Votes travel on **per-shard** topics
+  (`engine-vote/{shard}`); only that shard's committee votes and tallies.
+- **Fraud proofs for cross-shard trust.** Two blocks signed by one account at
+  one height are self-incriminating (`engine/consensus/fraud.ts`); any node —
+  crucially a recipient in another shard — can present the pair to reject the
+  transfer and trigger slashing. Equivocation evidence is gossiped only when it
+  happens (`engine-conflict/{shard}`), so the common path pays nothing.
+- **Finality stays local and fast:** committee finality
+  (`engine/consensus/finality.ts`) needs an absolute quorum of the expected
+  committee's seats, not a fraction of whoever showed up.
+
+### 5.2 Threat model
+
+This is Nano-style block-lattice Open Representative Voting, but **without**
+Nano's PoW anti-spam, delegated online representatives, or scarce/acquired
+voting weight. The weaknesses below were found in the legacy vote path; each is
+what §5.3 answers.
+
+- **Free-mint stake amplification.** Voting weight = balance on the legacy path
+  (`node.ts` → `voteIfConflict`); every account is minted 1,000,000 UNIT free on
+  open (`VERIFICATION_MINT_AMOUNT` in `dag-block.ts`, `MINT_AMOUNT` in
+  `engine/core/block.ts`). N Sybil accounts = N×1M free
+  voting power, so the per-relay-face-DB Sybil weakness converts directly into
+  unbounded consensus weight. **Consensus security ≤ Sybil resistance, and they
   multiply.**
-- **Participating-stake threshold + apathy.** 2/3 is over stake *cast in the tally*
-  ([vote.ts:181-182](src/core/vote.ts#L181)), not online/total. Honest nodes have no
-  reward and nothing at stake; attacker is motivated ⇒ low turnout is cheaply captured.
-- **Timeout single-voter win.** On 10s timeout the highest approve-stake wins below
-  2/3 ([vote.ts:185](src/core/vote.ts#L185)); suppressing honest votes for 10s
-  (eclipse/partition) finalizes a fork with one vote.
-- **Nothing-at-stake.** Stake is liquid, never bonded, no slashing; the same balance
-  votes on many conflicts then gets spent.
+- **Participating-stake threshold + apathy.** 2/3 is over stake *cast in the
+  tally* (`vote.ts`), not online/total. Honest nodes have no reward and nothing
+  at stake; attacker is motivated ⇒ low turnout is cheaply captured.
+- **Timeout single-voter win.** On 10s timeout the highest approve-stake wins
+  below 2/3 (`vote.ts`); suppressing honest votes for 10s (eclipse/partition)
+  finalizes a fork with one vote.
+- **Nothing-at-stake.** Stake is liquid, never bonded, no slashing; the same
+  balance votes on many conflicts then gets spent.
 - **Single-shard takeover** — sharding lets you attack one shard, not the network.
-- **Grindable shard placement** — `hash(accountPub) % N` is attacker-chosen; placement
-  must come from an unbiasable beacon/VRF.
-- **Cross-shard accountability gap** — sender-shard resolution lets a captured shard
-  defraud recipients in other shards who get no vote.
+- **Grindable shard placement** — `hash(accountPub) % N` is attacker-chosen;
+  placement must come from an unbiasable beacon/VRF.
+- **Cross-shard accountability gap** — sender-shard resolution lets a captured
+  shard defraud recipients in other shards who get no vote.
 
-### Hardening — committed design (age-weighted personhood)
+### 5.3 Hardening — age-weighted personhood
 
 **Model: one verified human ↔ one age-weighted vote.** Capital cannot buy
 dominance; consensus weight comes from *being a unique, long-committed, active
@@ -444,46 +413,57 @@ Voting weight per account:
 > above the mint). Net effect: a capped, roughly-equal stake per human, scaled by
 > seniority.
 
-1. **Bondable free mint, capped, locked.** The 1M open mint
-   ([dag-block.ts:26](src/core/dag-block.ts#L26)) **is** bondable for voting, but
-   bonding is **capped at 1M/account** and **locked** while bonded — a human secures
-   the network *or* spends their mint in the app economy, not both (skin in the game).
-   Bonding is opt-in: non-bonders are zero-overhead light clients; bonders become the
-   shard validator/rep set.
+1. **Bondable free mint, capped, locked.** The 1M open mint **is** bondable for
+   voting, but bonding is **capped at 1M/account** and **locked** while bonded — a
+   human secures the network *or* spends their mint in the app economy, not both
+   (skin in the game). Bonding is opt-in: non-bonders are zero-overhead light
+   clients; bonders become the shard validator/rep set.
 2. **Saturating, activity-based age.** The age multiplier accrues from *sustained
    participation* (validated blocks, uptime, contribution) — not wall-clock — and
    **saturates** after a bounded period. This rewards commitment, defeats sleeper /
-   aged-account farming, and prevents permanent early-cohort oligarchy. Newly created
-   accounts carry little weight, so onboarding bursts (honest or hostile) can't
-   suddenly swing consensus.
-3. **Slashing for equivocation.** Signing two conflicting votes, or voting a
-   fork later proven invalid, burns the bond. Replaces "weight = liquid balance" in
-   `castVote` / `voteIfConflict` ([dag-ledger.ts:784-800](src/core/dag-ledger.ts#L784),
-   [node.ts:318-360](src/network/node.ts#L318)); `VoteManager` tally math is reused,
-   only the weight source + slashing hooks are new.
-4. **Stake-bonded rate limit (cost to fork).** Per-account write/fork budget ∝ bonded
-   stake + activity; generalizes the per-peer token bucket
-   ([libp2p-network.ts:395-398](src/network/libp2p-network.ts#L395)). No PoW, no
-   per-post fees.
+   aged-account farming, and prevents permanent early-cohort oligarchy. Newly
+   created accounts carry little weight, so onboarding bursts (honest or hostile)
+   can't suddenly swing consensus.
+3. **Slashing for equivocation.** Signing two conflicting votes, or voting a fork
+   later proven invalid, burns the bond. Replaces "weight = liquid balance" in
+   `castVote` / `voteIfConflict` (then in `DAGLedger`, now a no-op compatibility
+   stub on `EngineLedger`, and `node.ts`); the tally math is reused, only the
+   weight source + slashing hooks are new.
+4. **Stake-bonded rate limit (cost to fork).** Per-account write/fork budget ∝
+   bonded stake + activity; generalizes the per-peer token bucket
+   (`Libp2pNetwork` `peerBuckets`). No PoW, no per-post fees.
 5. **Unbiasable committees + per-shard seniority floor.** Account→shard and
-   shard→committee come from an epoch randomness beacon / VRF — not the grindable
-   `hash(accountPub) % N` ([libp2p-network.ts:121-126](src/network/libp2p-network.ts#L121)).
-   Minimum committee size **and** a minimum aggregate-seniority floor per shard so a
-   shard can't be filled with only young (low-weight) validators.
-6. **Recipient-witnessed cross-shard finality.** Value-transfer finality anchors on the
-   recipient's receive block + recipient-shard witnessing, with an optimistic challenge
-   window + fraud proofs so a victim in any shard can contest. Fits the open/send/receive
-   model and closes the cross-shard accountability gap.
+   shard→committee come from epoch randomness / VRF — not the grindable
+   `hash(accountPub) % N` (`getSynapseIndex`). Minimum committee size **and** a
+   minimum aggregate-seniority floor per shard so a shard can't be filled with
+   only young (low-weight) validators.
+6. **Recipient-witnessed cross-shard finality.** Value-transfer finality anchors on
+   the recipient's receive block + recipient-shard witnessing, with an optimistic
+   challenge window + fraud proofs so a victim in any shard can contest. Fits the
+   open/send/receive model and closes the cross-shard accountability gap.
 
-**Attack bar:** control a majority of age-weighted, verified-human validators *within a
-shard* — i.e. many real, aged, continuously-active humans (Sybil-blocked,
+**Attack bar:** control a majority of age-weighted, verified-human validators
+*within a shard* — i.e. many real, aged, continuously-active humans (Sybil-blocked,
 farming-resistant). Capital cannot substitute (1M cap). **Corollary / critical
 dependency:** consensus security now reduces *entirely* to the integrity of the
 proof-of-personhood + global-dedup layer — break that and you break consensus. The
-identity layer is therefore consensus-critical, not just account-gating (see Subsystem 5).
-This dependency is mitigated, not just accepted — see *Defense-in-depth* below.
+identity layer is therefore consensus-critical, not just account-gating (§10).
+This dependency is mitigated, not just accepted — see §5.5.
 
-### Defense-in-depth: surviving the honest-human-majority dependency
+### 5.4 Built vs roadmap
+
+| Item | Module | State |
+|---|---|---|
+| 1. Capped, locked bonding | `consensus/validators.ts` | built |
+| 2. Activity age × capped stake | `consensus/weight.ts` | built |
+| 3. Slashing | `consensus/slashing.ts` | built |
+| 4. Stake-bonded rate limit | `consensus/rate-limit.ts` | built |
+| 5. Unbiasable committees | `consensus/vrf.ts`, `seed.ts` (accumulated-VRF seed, no beacon node), `sortition.ts`, `committee.ts` | built as modules; a randomness beacon + per-validator VRF proofs in live operation are still integration work |
+| 6. Recipient-witnessed finality | `consensus/fraud.ts`, `finality.ts`; archive-side fork detection in `relay/server.ts` | built |
+| Weak-subjectivity checkpoints (§5.5) | — | **not built** (no code) |
+| Honest-minority fork (§5.5) | — | a social-layer backstop, not code |
+
+### 5.5 Defense-in-depth: surviving the honest-human-majority dependency
 
 Every consensus rests on an honest-majority-of-the-Sybil-resource assumption (PoW:
 hashpower; PoS: stake; here: humans). The assumption cannot be *removed* — only made
@@ -508,7 +488,7 @@ local one.
   above the mint and weight the surplus by √ — reintroduces a small, sub-linear wealth
   advantage.)*
 - **Multi-provider attestations.** Personhood requires k-of-N **independent**
-  attestation types (Subsystem 5); defeating global dedup then means defeating several
+  attestation types (§10); defeating global dedup then means defeating several
   independent systems, not one.
 
 **Layer 3 — Containment + recoverability (a breach is bounded, not terminal).**
@@ -532,182 +512,232 @@ fake at scale), so the assumption is strong, not weak. Its only real liability i
 
 ---
 
-## Subsystem 3 — Networking & relays
+## 6. Networking — topics, relays, federation, backfill
 
-**Current limits** *(as surveyed at the start of this work — the `accounts`
-topic is now fixed, see G1 under* Scale-invariant gaps *below; the rest still stand)*
-**:** every node subscribes to all block synapses + global
-`votes`/`accounts`/`files` topics ([libp2p-network.ts:604-618](src/network/libp2p-network.ts#L604));
-relay `maxReservations=1024` ([relay-server.js:487]); per-peer rate cap 10 msg/s
-([libp2p-network.ts:397]); kadDHT present but **client-mode only and unused for
-content** ([libp2p-network.ts:567]).
+### 6.1 Topics by scope
 
-**Target design**
-- **Interest-based subscription.** Subscribe only to: your synapses, the inbox
-  topics of accounts you follow (`inbox/{pubShort}` already exists and is
-  pub-sharded — [libp2p-network.ts:224]), and your assigned shards (super-nodes).
-  No node ingests the global write stream.
-- **Turn on the DHT.** Run super-nodes in **DHT server mode** and use
-  `contentRouting.provide/findProviders` for peer, shard, and content discovery
-  (currently unused) — replaces global gossip indexes with `O(log N)` lookups.
-- **Relay tier that scales past 1024.** Deterministic relay assignment
-  (hash(peer) → relay set) + DHT-published relay directory + many regional
-  relays; the existing `PEER_RELAYS` mesh ([relay-server.js:529-550]) becomes a
-  registered, discoverable federation rather than an env-var list. Reservation
-  cap becomes per-relay horizontal scaling, not a global ceiling.
+Every GossipSub topic a client touches, from `Libp2pNetwork.start` and the
+topic helpers in `src/network/libp2p-network.ts` (names are
+`neuronchain/{PROTOCOL_VERSION}/{network}/…`). Interest-scoped topics are the
+target; the global ones still subscribed are open finding **S5** (§13).
+
+| Topic | Scope | Carries | State |
+|---|---|---|---|
+| `engine-blocks/{shard}` | per-shard (interest) | engine blocks | ✓ interest-scoped |
+| `engine-delta-req/{shard}` | per-shard | chain-tail requests; holders re-broadcast on `engine-blocks` | ✓ |
+| `engine-conflict/{shard}` | per-shard | equivocation evidence, only when it happens | ✓ zero common-path cost |
+| `engine-vote/{shard}` | per-shard | committee finality votes with VRF proofs | ✓ `O(committee)` |
+| `inbox/{pubShort}` | per-recipient | payment / `nft-send` wake-ups | ✓ |
+| `accounts` | global | owners PUBLISH their own records; **clients do not subscribe** — relays archive them (G1) | ✓ `O(own)` for clients |
+| `files` | global | file announcements (how archives learn them); clients keep own-file records only | ⚠ clients still subscribe (S5) |
+| `storage/receipts` | global | signed receipts **and presence beacons** | ⚠ S5 — heartbeats it replaced were shard-scoped |
+| `storage/cache-requests`, `delete-requests`, `replace-requests` | global | replica placement / withdrawal | ⚠ S5 |
+| `blocks/{0..3}` | all 4 legacy synapses | legacy block gossip | ⚠ S5 |
+| `votes` | global | legacy conflict votes (`src/core/vote.ts`) | ⚠ S5 |
+| `lockouts`, `snapshots` | global | legacy | ⚠ S5 |
+| `generation` | global | testnet reset epoch (SUPERNODE.md → *Resets*) | operational |
+| `peer-addrs`, `relays` | global | connectivity | operational |
+| `keyblobs`, `blob-requests` | — | **removed** (G3) — blobs are targeted HTTP (§7) | ✓ |
+
+### 6.2 Relays and federation
+
+Current limits: relay `maxReservations=1024` (`relay/server.ts`); per-peer rate
+cap 10 msg/s (`BUCKET_REFILL_PER_SEC`, `libp2p-network.ts`); kadDHT present but
+**client-mode only and unused for content** in the browser (`kadDHT({
+clientMode: true })`; relays run it in server mode, still unused for content).
+
+Design:
+- **Interest-based subscription.** Subscribe only to: your shards, the inbox
+  topics of accounts you follow (`inbox/{pubShort}` is pub-sharded), and your
+  assigned shards (super-nodes). No node
+  ingests the global write stream. *(Partly built — see the table above.)*
+- **Relay tier that scales past 1024.** Deterministic relay assignment by
+  rendezvous hashing (`engine/net/relay-directory.ts`: each relay serves ≈
+  peers · replication / relays, and adding one reassigns only ≈ 1/relays of
+  peers), so the reservation cap becomes per-relay horizontal scaling, not a
+  global ceiling. *(The module is built and tested but has no runtime caller;
+  relays still mesh through the `PEER_RELAYS` env list.)*
 - **Adaptive rate limits & compression.** Raise/adapt the token bucket
-  ([libp2p-network.ts:397]) by peer reputation; add gossip payload compression.
+  (`peerBuckets`) by peer reputation; add gossip payload compression. *(Not
+  built — Phase 4.)*
 - **Bandwidth becomes follow-bounded:** a user receives `O(following)` writes,
   not `O(network)` — the core fix that makes social-scale feeds viable.
 
-**Reused:** synapse topics, inbox sharding, peer-addr gossip, circuit relay v2,
-token-bucket limiter, `PEER_RELAYS` mesh. **New:** selective subscription, DHT
-server-mode + content routing, deterministic relay federation/directory.
+Any epoch/authority state (reset generation, operator list) must be read as an
+aggregate **across relays**, never from the same-origin relay (SUPERNODE.md →
+*Resets*).
+
+### 6.3 Archive backfill between relays
+
+A relay that was down when a block was gossiped would otherwise never learn it.
+Every archive answer is client-verified and clients take the UNION across
+relays, so this is a durability gap rather than a safety one — but it is closed
+(`engine/net/archive-backfill.ts`, wired in `relay/server.ts`; runbook in
+SUPERNODE.md).
+
+**Demand-driven, never a sync-on-rejoin.** A relay that syncs its whole archive
+on restart is `O(archive)` — the invariant violated on the answering side. A
+relay asked for something it does not hold asks its PEERS at that moment:
+`O(actual queries)`. Same "verify and repair on use, not by watching" shape as
+the storage repair loop (§11, principle 3).
+
+- **Per store, not universal.** Chains ride `engine-delta-req` (on a
+  `/head-proof` miss), because relays already served it; the record stores (the
+  account directory, the file index) use plain HTTP GET against a peer, because
+  they already expose verified endpoints and every record is self-signed. Every
+  block is hash+signature checked on ingest, so a lying peer cannot inject
+  anything.
+- **Inbound discovery is keyed on the recipient.** On an empty `/pending-sends`
+  a relay asks a peer "what is addressed to X?", and the answer NAMES the
+  senders — a hint about which chains to backfill, never data that is stored.
+  Guarded on the recipient being an account this relay already knows.
+- **Bounded.** Capped at 60 asks/min per relay — `O(1)` traffic per relay
+  regardless of network size — with per-key backoff and abandonment, and the
+  limiter forgets abandoned keys (the sustained invariant, §1.1).
+- **Relays have their own HTTP-base helper** (`peerRelayHttpBase`); the client's
+  `relayHttpBase` deliberately ignores tcp multiaddrs because each base is
+  another request per lookup (§11).
+
+Not backfilled: provider records (the remaining gap), key-blobs, recovery shares
+and the username registry (SUPERNODE.md). History: HISTORY.md → *Archive
+backfill: principle self-review*.
 
 ---
 
-## Subsystem 4 — Content & media storage
+## 7. Archive query API — bounds and verification
 
-**Current limits:** 100MB uploads crash on IDB quota ([smoke-store.ts
-store/cache paths]); DHT unused for content. The provider **economy**, the
-**custody/repair** loop and the **file index** are no longer limits — see *What
-of this is implemented* below and *The file index* further down. (The global
-gossiped file index that used to head this list was replicated to every node —
-`O(total files)`; it was closed 2026-08-15 the way G1 and G3 were, by holding
-your own and asking about everyone else's.)
+Global state that no client may hold (the directory, other accounts' chains,
+providers, other people's files) is answered **on demand, by verified archive
+query** — the shape G1, G2, G3 and the file index all settled on (HISTORY.md →
+*Scale-invariant gaps*). Every answer is the subject's own signed data, verified
+client-side (`src/network/account-resolver.ts` and the modules below), so the
+relay is untrusted; clients ask several relays and take the union. Served on the
+relay's HTTP port (PORT+2, SUPERNODE.md).
 
-**Target design**
-- **Nobody holds the global file index.** *(Shipped 2026-08-15, by verified
-  archive query rather than by DHT — see the note below.)* A node keeps records
-  for the files it OWNS, which is bounded by its own behaviour; anything else is
-  asked for on demand (`GET /files`, `src/engine/content/file-index.ts`) and
-  verified against the UPLOADER's own signature, with the payload rebuilt from
-  the record's fields so an inflated size cannot ride a valid one. Announcements
-  still gossip — that is how archives learn them — but no client keeps another
-  account's.
+| Endpoint | Answers | Client verifies | Bound (client) | Relay-side cost (as built) |
+|---|---|---|---|---|
+| `GET /resolve?username=\|pub=` | one account record | record self-signature `account:{pub}:{username}:{createdAt}:{faceMapHash}` (`account-resolver.ts`) | `O(contacts resolved)` | keyed by pub; by username via the registry, else a linear scan; miss → backfill |
+| `GET /pending-sends?pub=` | which senders have sends/`nft-send`s for `pub`, plus `headIndex` of `pub`'s own chain | nothing — a **hint**; each send is then proven via `/head-proof` | `O(own inbound)` | ⚠ linear, uncapped scan of the whole block archive (S5); per-sender-share cap unbuilt (§11.1) |
+| `GET /head-proof?pub=&send=` | `{open, head, send}` + two RFC-6962 audit paths | verified-human genesis, signed head, send inclusion (`engine/core/counterparty-proof.ts` → `EngineLedger.registerVerifiedSend`) | ~3.4 KB flat vs `O(chain)` | filters the whole archive for the account; miss → chain backfill |
+| `GET /token?id=` | NFT mint proof against the **minter's** chain | `verifyMintProof` (shares `verifyChainInclusion` with the send proof) | flat | linear scan for the mint |
+| `GET /block?hash=` | one block, display-only | content hash + signature; never applied to the ledger | one block | keyed |
+| `GET /providers?limit=` | providers' own signed register/deregister blocks | signatures (`engine/content/provider-discovery.ts`); held separately from chain state (`isAuthoritative`) — feeds selection, never reward validation | `limit` default 20, cap 50 | scans the archive for the two storage types |
+| `GET /files?cid=\|owner=\|withdrawn=1` | uploaders' signed file records; `total` is **this archive's** count, never a network total | uploader signature over a payload **rebuilt from the record's fields** (`engine/content/file-index.ts`) | `limit` default 50, cap 200 | scans the file store; `cid` miss → backfill |
+| `POST`/`GET /keyblob` | an account's v3 encrypted-key blob | the blob opens nothing without PIN and relay-held share (§10.3) | per-IP limited — friction, not the boundary | linear scan |
+| `/recovery-share/*`, `/face-verify/*` | identity endpoints | see §10 and SUPERNODE.md | per-IP + server-side backoff | — |
 
-  **Why not the DHT, which this document originally specified.** `kadDHT` in
-  this build is client-mode only and unused for content, so "use the DHT" is a
-  transport project before it is an index one; meanwhile the
-  verified-archive-query path is built, deployed and probe-tested, and is what
-  G1 and G3 both settled on for the same shape of problem. The DHT remains the
-  better long-term answer for *provider* records (who holds these bytes) —
-  `contentRouting.provide` / `findProviders`, with `engine/content/dht.ts`
-  already modelling it. This item was about *file* records (what these bytes
-  are), which is the half a bounded query answers well.
-- **Keep the content-addressed CDN.** CIDs, 8MB chunking, OPFS/IDB tiering,
+Two rules for anything added here: **an unbounded answer is the firehose over
+HTTP** (every list endpoint takes a capped `limit`), and **a response must be
+identical for every asker** wherever possible, so fan-in can be absorbed by
+caching (§11). At scale the relay `/resolve` call is replaced by DHT lookups —
+`account-resolver.ts` is the seam and the record format does not change (§14.2).
+
+---
+
+## 8. Content storage
+
+Current limits: 100MB uploads crash on IDB quota (smoke-store store/cache
+paths); DHT unused for content. (History: HISTORY.md → *Content storage: the
+original survey and target list*.)
+
+### 8.1 CIDs, chunking and manifests
+
+- **The content-addressed CDN.** CIDs, 8MB chunking, OPFS/IDB tiering,
   manifests, Range requests, and HTTP-over-WebRTC
-  ([smoke-store.ts](src/network/smoke-store.ts)) are a solid decentralized CDN —
-  reuse wholesale; add cache headers + latency-ranked provider selection
-  (provider `avgLatencyMs` already tracked).
-- **Quota-aware, crash-proof large files.** Pre-check `navigator.storage.estimate()`
-  before writes; force chunked OPFS path for large media; never write a monolithic
-  >quota block to IDB (the current 100MB failure path).
-- **Durable replication via super-nodes.** Keep `REDUNDANCY_TARGET`, spot-checks,
-  receipts, and exponential-backoff repair
-  ([storage-manager.ts:1198-1290,676-732](src/network/storage-manager.ts#L1198));
-  pin durable copies on storage super-nodes, with light clients caching
-  opportunistically — a cache is never counted toward `REDUNDANCY_TARGET`
-  unless that node is assigned and proving possession.
-- **Lifecycle/GC.** TTL + reference-count GC so per-node storage stays bounded.
-- **Leased foreign replicas + rejoin cleanup (DECIDED — 2026-08-10).** See the
-  next block; this is the rule that makes the storage tier *dynamic* rather
-  than an ever-growing pile of stale copies.
+  ([smoke-store.ts](../src/network/smoke-store.ts)) are a solid decentralized
+  CDN; add cache headers + latency-ranked provider selection (provider
+  `avgLatencyMs` already tracked).
+- **Quota-aware, crash-proof large files** (target). Pre-check
+  `navigator.storage.estimate()` before writes; force chunked OPFS path for
+  large media; never write a monolithic >quota block to IDB (the current 100MB
+  failure path).
+- **Two-stage fetch.** `SmokeStore.retrieve` tries the cache mesh first under a
+  short deadline and registered providers only on a miss, so popularity is
+  served by caches and custody is not billed for work the mesh already did
+  (§9).
+- **Manifests** are hex-JSON today (`{size, chunkSize, chunks}`, CID =
+  `hashJson` of it, recomputed by `verifyManifest`). A manifest is a fixed
+  ~0.001% of its file; it only matters for a node holding manifests without
+  chunks. Compression was screened and rejected — the CID would come to depend
+  on the compressor — in favour of a binary encoding (raw hashes, sizes
+  derived), which exists as `encodeManifest`/`decodeManifest` in
+  `content/chunking.ts`, tested but **unwired** (DECISIONS → *Implemented but
+  NOT wired*). Changing the format is consensus-visible, so do it once. History:
+  HISTORY.md → *Compressing manifests, screened*.
+- **Lifecycle/GC** (target). TTL + reference-count GC so per-node storage stays
+  bounded; today space is reclaimed by `planEviction` (§8.2).
 
-### Durability is a FLOW property, not a stock (decided 2026-08-10)
+### 8.2 Custody — leases, failure domains, repair, rejoin, eviction
 
-The thing that keeps content alive is **not** a high number of copies sitting
-somewhere. It is the network's ability to re-distribute the minimum replica
-count, in real time, as holders disappear. Stated as the invariant to design
-against:
+**Durability is a FLOW property, not a stock** (decided 2026-08-10). The thing
+that keeps content alive is **not** a high number of copies sitting somewhere.
+It is the network's ability to re-distribute the minimum replica count, in real
+time, as holders disappear:
 
 > Content survives iff the network can restore `REDUNDANCY_TARGET` live
 > replicas of any CID **faster than holders are lost**. Repair throughput ≥
 > churn rate × object size. A replica count that includes offline or unproven
 > holders is not a durability measurement — it is a guess.
 
-Three consequences that the sync logic must implement, none of which fall out
-of the existing push-replication code:
+The on-chain half is three engine block types on the provider's own chain
+(`storage-register`, `-deregister`, `-settle`; payload in `block.storage`), with
+the registry, lease clock and settlement validation in the pure
+`src/engine/content/provider-ledger.ts`. The repair half is
+`src/engine/content/custody.ts` — pure policy, called by
+`src/network/storage-manager.ts`, which is covered by no test at all (hence the
+split).
 
 1. **A node holds foreign content under a LEASE, not a deed.** The lease is
-   tied to liveness: miss heartbeats / spot-checks for longer than
-   `MAX_OFFLINE`, and the network treats those replicas as gone and repairs
-   them onto live nodes. `MAX_OFFLINE` is chosen relative to repair time — long
-   enough that a brief restart is not punished, short enough that the repair
-   completes before durability is actually at risk.
-2. **On rejoin past `MAX_OFFLINE`, discard the held content and start fresh
-   from declared capacity.** Those bytes were re-homed while the node was away;
-   keeping them means holding copies of things the node is no longer assigned,
-   which (a) consumes the capacity it just advertised for *current*
-   assignments, (b) inflates apparent redundancy with copies nobody is counting
-   on, and (c) grows without bound as a node accumulates everything it ever
-   touched — the storage-tier version of the `O(N)` violation this whole
-   document exists to remove. Below `MAX_OFFLINE`, a returning node keeps
-   whatever it is *still assigned* (re-verified by CID) and drops the rest, so
-   a quick restart costs no re-transfer.
+   renewed by **observed service** — successful reads and spot checks recorded by
+   `CustodyLiveness` (`content/custody-sampling.ts`); `ProviderLedger.leaseClock(pub)`
+   is the one lease clock. Go unobserved for longer than `MAX_OFFLINE_MS` (12 h =
+   `3 × STORAGE_TICK_MS`) and those replicas stop counting and are repaired onto
+   live nodes. `MAX_OFFLINE` is chosen relative to repair time — long enough that
+   a brief restart is not punished, short enough that the repair completes before
+   durability is actually at risk. A newly registered provider is live for one
+   window so joining works (Principle 1). First registration is held durably per
+   account: *an anti-abuse clock an account can reset by destroying its own
+   record is not a clock* (HISTORY.md → *The heartbeat and storage-reward era*).
+2. **A lapsed lease stops a copy COUNTING, not existing.** `planRejoin`: past
+   `MAX_OFFLINE_MS` a returning node keeps its foreign bytes as uncounted spare
+   redundancy and goes on serving them; only CIDs their owner released are
+   dropped. Inside the lease it keeps everything, so a reboot costs no
+   re-transfer. Over-replication is cheap; under-replication is the risk.
+   (Reversed 2026-09-21 from discard-on-lapse — HISTORY.md → *Rejoin discard,
+   and its reversal*.)
+3. **Only verified-live replicas count toward the target.** `liveHolders` +
+   `planRepair` are the only count that may satisfy a target anywhere in the
+   storage path. Lapsed holders are *dropped*, not merely uncounted, or the holder
+   set grows without bound as the fleet churns. Otherwise a stale or parked copy
+   silently substitutes for a real one, and the first honest failure takes the
+   object below the threshold.
+4. **Eviction is under real pressure, never on a clock** (`planEviction` in
+   `content/custody.ts`): only when the disk is over its declared capacity,
+   owner-released CIDs first, then uncounted spares, then leased copies.
 
-   **Authorship is not custody, and buys no exemption.** Content a node
-   publishes is *handed to the network* to distribute; the publisher does not
-   retain it locally by default and is not automatically one of its replicas.
-   So the lease rule applies uniformly to every byte of network content on a
-   node, including bytes it authored. What a node keeps unconditionally is its
-   own *ledger* state (account chain, keys, the ownership record naming the
-   CID) — ownership lives on-chain, custody is a network assignment, and the
-   two are deliberately decoupled. A user may still *pin* something for offline
-   use, but a pin is a local convenience: it counts as a replica only while the
-   node is assigned and proving possession like any other holder.
+**Authorship is not custody, and buys no exemption.** Content a node publishes
+is *handed to the network* to distribute; the publisher does not retain it
+locally by default and is not automatically one of its replicas. The lease rule
+applies uniformly to every byte of network content on a node, including bytes it
+authored. What a node keeps unconditionally is its own *ledger* state (account
+chain, keys, the ownership record naming the CID) — ownership lives on-chain,
+custody is a network assignment, and the two are deliberately decoupled. A user
+may still *pin* something for offline use, but a pin counts as a replica only
+while the node is assigned and proving possession like any other holder.
 
-   The correctness consequence to design for: **a publish is not complete until
-   the network confirms the minimum replicas.** Until then the uploader's copy
-   is the only one, so it must be retained as staging and retried — otherwise
-   closing the tab right after upload destroys the content. After that
-   handoff the author's device may vanish permanently with no loss, which is
-   the entire point of the arrangement.
-3. **Only verified-live replicas count toward the target.** Repair triggers on
-   the number of holders that have recently *proven* possession (the existing
-   spot-check / receipt machinery), never on the number that once announced it.
-   Otherwise a stale or parked copy silently substitutes for a real one, and
-   the first honest failure takes the object below the threshold.
+**Publish handoff.** A publish is not complete until the network confirms the
+minimum replicas: `MIN_REPLICAS` (2) live leases, via `awaitHandoff` /
+`isHandedOff`. Until then the CID is *staging* (`stagingCids`) and is
+**persisted**, so closing the tab right after upload does not destroy it. After
+the handoff the author's device may vanish permanently with no loss, which is
+the entire point of the arrangement.
 
-The rewards layer must follow the same rule: pay for *proven, current*
-custody, so an offline node earns nothing for bytes the network has already
-re-homed, and cannot park stale copies to farm storage rewards.
-
-#### What of this is implemented (2026-08-15)
-
-**Both halves, as of 2026-08-15.**
-
-The **on-chain half** — the lease and the evidence that prices it. Four engine
-block types on the provider's own account chain (`storage-register`,
-`-deregister`, `-heartbeat`, `-reward`; payload in `block.storage`), with the
-registry, lease liveness and reward arithmetic in the pure
-`src/engine/content/provider-ledger.ts`.
-
-The **repair half** is `src/engine/content/custody.ts` — pure policy, called by
-`src/network/storage-manager.ts`, which is covered by no test at all (hence the
-split). Each of the three consequences above, in order:
-
-1. **Rejoin discard** is `planRejoin`. Past `MAX_OFFLINE_MS` a returning node
-   discards every foreign byte and refills from declared capacity; inside the
-   lease it keeps everything, so a reboot costs no re-transfer. It replaced an
-   auto-deregister on a private 24 h rule, which was the wrong verb twice over:
-   the lease already stops a silent node counting, and deregistering left the
-   actual problem — a disk full of content the network re-homed hours ago —
-   entirely in place.
-2. **Publish handoff** is `MIN_REPLICAS` + `awaitHandoff`/`isHandedOff`/
-   `stagingCids`. A publish is incomplete until two LIVE leases confirm; until
-   then the CID is *staging* and is persisted, so closing the tab no longer
-   destroys it. (The pre-existing in-memory `pendingCids` note did not survive a
-   reload, which is precisely the failure the handoff exists to prevent.)
-3. **Verified-live counting** is `liveHolders` + `planRepair`, and it is now the
-   only count that may satisfy a target anywhere in the storage path. Lapsed
-   holders are *dropped*, not merely uncounted, or the holder set grows without
-   bound as the fleet churns.
-
-Repair is triggered by USE (a failed read calls `repairOnReadFailure`) and by
-consecutive spot-check failures — `FAILURES_BEFORE_EVICTION` = 2, because one
-failed WebRTC dial through a flaky relay is not evidence of loss and evicting on
-it made every relay hiccup start a repair round against holders that were fine.
+**Repair triggers.** Repair fires on USE (a failed read calls
+`repairOnReadFailure` — a read is the cheapest liveness check there is, because
+it was going to happen anyway) and on consecutive spot-check failures —
+`FAILURES_BEFORE_EVICTION` = 2, because one failed WebRTC dial through a flaky
+relay is not evidence of loss and evicting on it made every relay hiccup start a
+repair round against holders that were fine.
 
 **Measured, not asserted** (`src/engine/sim/repair.ts`, which drives the shipping
 `planRepair`/`planRejoin` rather than a model of them). Holding churn, fleet and
@@ -729,404 +759,7 @@ tick** — there is nothing left to lose — so the rate ratio reads healthy at 
 bottom of the death spiral. Only the stock says which steady state you are in,
 which is why `durable` is defined on final replica count and not on the ratio.
 
-- **The heartbeat IS the lease renewal.** `MAX_OFFLINE_MS` = 3 heartbeat
-  intervals = 12h: two missed renewals of slack, so a reboot or a flaky hour
-  costs nothing, while a departed node stops counting within half a day. Before
-  the first heartbeat the lease runs from registration. `isLive()` /
-  `liveProviders()` answer every custody question; the unfiltered
-  `getStorageProviders()` answers routing ones (an address worth trying is not
-  the same claim as a holder worth counting).
-- **Reward = f(on-chain evidence), one function.** `rewardTerms()` is used both
-  to issue a reward and to validate someone else's, so the two cannot drift —
-  the legacy code kept two copies in sync by comment. Capacity is priced as
-  declared at **epoch start** (a bump minutes before claiming pays nothing),
-  metered on bytes actually reported held, capped by that declaration, scaled by
-  counted heartbeats / 6. **Holding nothing earns nothing** — declared capacity
-  is self-asserted, so paying for it pays for a claim rather than for custody.
-  (This originally fell back to declared capacity when no bytes were reported, a
-  backward-compatibility rule inherited from the legacy ledger whose premise —
-  heartbeats predating the `storedBytes` field — does not exist for a block type
-  that has always carried it. Since the field is optional, the fallback paid a
-  full-capacity reward to anyone who simply omitted it. Reported by Lucian,
-  2026-08-15.) The projected `earningRate` shown in the UI is computed by the
-  same rule, so the displayed rate cannot promise what the reward will refuse.
-- **A reward bills the day before its own block, and only that day**
-  (`claimableEpochDay`, enforced in `validate`). Two problems collapse into one
-  rule. Pricing the *running* day paid whatever fraction had elapsed, and since
-  a claim closes the epoch permanently, a provider polling every 30 min locked
-  in 1/6 of what it earned. And a claim for an *old* day would find its
-  heartbeat evidence pruned past `RETAIN_EPOCHS` — so the same block was valid
-  on a node still holding the history and rejected by one that had pruned it,
-  mid-chain, stranding everything after it. Pinning the claim to the block's own
-  timestamp keeps the evidence exactly one day old, so the retention window can
-  never be reached and no second constant has to be kept below it. The rule is
-  decidable from the block alone: a violating block is *malformed*, not merely
-  unverifiable, so every node agrees without holding any state. (Issuance must
-  therefore read the clock **once** for both the claim and the timestamp — twice
-  across midnight builds a block that fails its own validation.)
-- **An early heartbeat is accepted and not counted; only a flood is rejected.**
-  Rejecting a validly-signed, correctly-linked block mid-chain truncates it, and
-  every later block then fails as non-sequential (the failure that made NFTs
-  vanish on reload) — so honest jitter must never be refused. But
-  accept-and-ignore alone left chain growth unbounded, free to the spammer and
-  paid for by every peer holding that shard. `MAX_HEARTBEATS_PER_EPOCH_HARD`
-  (24/epoch, 4× the honest rate) is the one mid-chain rejection in the storage
-  path, set far enough above any real provider that only a padding chain reaches
-  it. Uptime credit still comes only from counted renewals.
-- **Two independent guards on the mint.** A `storage-reward` is the only block
-  type that creates UNIT, and its chain stays single and valid — so neither
-  fraud proofs nor committees ever look at it. `addBlock` enforces balance
-  conservation (`balance == head.balance + amount`) *and* the evidence ceiling;
-  either alone is bypassable, and both are tested adversarially.
-- **Leaving releases the LEASE; it does not launder the account's history.**
-  The heartbeat interval is the whole reason 6 heartbeats prove 24 hours, and it
-  was held on the live provider profile — which `storage-deregister` deletes. So
-  `register → heartbeat → deregister → register → …` reset the clock every
-  cycle, and a provider could bank a full day's uptime in **under a minute** and
-  claim the entire reward for capacity it never held (measured before the fix:
-  6/6 counted heartbeats in 60 s, paying exactly what an honest day pays). Found
-  by Lucian, 2026-08-15. The interval clock and the first-registration time are
-  now durable per account, so deregistering costs the lease and gains nothing.
-  The general shape to watch for: **any anti-abuse clock an account can reset by
-  destroying its own record is not a clock.**
-
-#### One uptime number (fixed 2026-08-16)
-
-"How much of the time is this provider up?" was computed in three places with
-two different denominators. `updateScore` divided counted heartbeats by the
-heartbeats due *since registration*; `StorageManager.getUptimePct` and both UI
-call sites divided by a flat six. So the UPTIME column and the SCORE column
-beside it described the same provider differently, and a freshly-rejoined
-device read 17% next to a score that had priced it far higher. Reported by
-Lucian, 2026-08-16. `ProviderLedger.uptimeFraction` is now the only definition,
-and it returns `undefined` — rendered `—` — for a provider whose chain we do not
-hold, because that is unknown rather than zero.
-
-The same report exposed a second, larger problem: the Storage tab's **"Avg
-Uptime"** and **"Avg Score"** were averages over providers whose chain the node
-holds, which is its own accounts. On a two-device network each device averaged
-exactly one sample — its own — so one showed 67%, the other 17%, and neither was
-an average of anything. The sample size now travels with the figure, and none
-reads `—`. This is not incidental: a node *cannot* know a stranger's uptime
-history, by the Fan-IN decision immediately below. What it can honestly show
-about a discovered provider is the freshness of its latest signed heartbeat, and
-now does.
-
-A second round of the same fault, found the next day by watching the number
-move: a provider that never missed a renewal **oscillated between 100% and 83%**.
-Both halves of the fraction were right and dividing one by the other was not.
-The numerator counted renewals in a trailing window exactly one epoch wide; the
-denominator was `epoch ÷ interval`. But a real timer fires at
-`interval + jitter` — one-sided LATE, deliberately, because an early renewal
-risks being refused as too-early and burning a chain block for nothing — so six
-intervals span slightly MORE than one epoch. The oldest renewal aged out of the
-window a few seconds before its replacement landed. Measured on the compressed
-dev profile: 83% for 6.3% of samples.
-
-The counting window now carries **half a heartbeat interval** of slack. Half,
-not a whole one: a whole interval would also absorb a genuinely MISSED renewal
-(a gap of two intervals) and hide the thing the metric exists to show. Pinned by
-a test driven at an actual cadence rather than from hand-placed timestamps —
-the variable no earlier test varied, and the one the bug lived in, exactly as
-`eye-hold.ts` had to be tested at a frame RATE. Sustained lateness beyond the
-slack still degrades the reading, which is signal: a provider renewing 20%
-slower than the protocol asks is closer to losing its lease.
-
-### Fan-IN: the invariant read from the other direction (decided 2026-08-15)
-
-The scale invariant is usually stated as a bound on what one node must *hold*.
-Lucian's point is that it is equally a bound on what one node must *answer*: a
-popular provider — or a CID with ten million subscribers — must not do work
-proportional to its audience. Everything below follows from that, and one of
-the recommendations above did not survive it.
-
-**The failed recommendation, kept as the worked example.** The natural way to
-learn a provider's uptime is to subscribe to its shard and watch its heartbeats
-arrive. It looks interest-scoped: you follow only the `k` providers holding your
-content, and gossip fans out over a mesh, so the provider still publishes once.
-But a **shard is a partition of accounts, not a unit of interest.** Subscribing
-to one to watch a single account means ingesting every message for every account
-in it — `O(N / numShards)`, which is ~2.4M accounts at the 10B target. Following
-`k` providers is bounded; following `k` *shards* is not. Interest must be
-addressed per-object, never per-partition.
-
-**What replaces it.** Split the question in two, because the halves have very
-different costs:
-
-- **Liveness** (safety-critical: is this holder still there?) is already
-  answered by the lease. `GET /providers` carries each provider's latest signed
-  heartbeat, so freshness is directly checkable, and the answer is **identical
-  for every asker** — see the caching rule below.
-- **Uptime history** (a quality signal: how reliable has it been?) is the
-  expensive half, and it is the one to give up on network-wide. A node scores
-  the providers it actually uses from its **own** spot-checks and receipts —
-  measurements that are naturally bounded by its own usage, and the only ones a
-  relay cannot bias. Providers it has not used are scored on a neutral prior
-  (`UNKNOWN_SCORE`), not on a number fetched from someone else.
-
-**Principles, in the order they bite:**
-
-1. **Identical answers absorb fan-in; per-asker work does not.** A signed,
-   self-verifying response to a popular query can be cached and re-served by any
-   archive, any relay, or any peer that already has it — the origin serves it
-   once. This is why every archive query returns the *subject's own signature*
-   rather than the responder's opinion: it makes the answer safe to copy, which
-   is what makes it safe to be popular.
-2. **Popularity must add serving capacity, not just load.** Anyone who fetched a
-   CID can serve it. Assigned holders guarantee *durability* (they are leased and
-   spot-checked); opportunistic caches provide *bandwidth* and are never counted
-   toward `REDUNDANCY_TARGET`. The two roles are already separated above — this
-   is the reason the separation matters. The replica target for hot content
-   should rise with demand, sub-linearly.
-3. **Verify lazily, on use, rather than continuously.** Continuous monitoring
-   costs `O(watchers × watched)`. Discovering a dead holder when a fetch fails,
-   and repairing then, costs `O(actual use)` — and content nobody reads is
-   exactly the content whose holder liveness matters least to a reader (its
-   durability is still the repair loop's job, driven by the lease, not by
-   watchers).
-4. **Aggregate at the tier that is allowed to be big, and require none of it.**
-   Archives absorb fan-in by design. Because their answers are verifiable, no
-   particular archive is load-bearing: any of them, or a peer holding a cached
-   copy, is an equally good source. "No role is required to hold everything"
-   applies to answering as much as to storing.
-5. **Poll intervals must scale with population, and jitter.** A million clients
-   on a fixed 10-minute timer synchronise into a thundering herd. Cadence should
-   fall as observed population rises, with jitter — the same reasoning as the
-   heartbeat's `±5 min` jitter, applied to queries.
-
-**Implemented 2026-08-15**, in the repair loop and the publish handoff as
-predicted:
-
-- *Point 2* — `replicaTarget(reads)` raises a CID's ASSIGNED holders
-  logarithmically with observed demand (a hundred reads buys one more holder, a
-  thousand buys three), capped at `MAX_REPLICA_TARGET`. The target travels in the
-  `CacheRequest` rather than being read from a local constant, because demand is
-  observed by the OWNER and every other node sees a different slice of it —
-  receivers clamp it, since it is a number an attacker writes. Opportunistic
-  caches still absorb most of a spike for free and are still never counted.
-- *Point 3* — `repairOnReadFailure`: a read is the cheapest liveness check there
-  is, because it was going to happen anyway. A successful one counts as demand; a
-  failed one says every source we knew is unreachable, and re-places the content
-  immediately. Nothing polls a holder to find this out.
-- *Point 5* — `pollIntervalMs(base, population)`: `T = base × √(P/ref)`, clamped,
-  ±20 % jitter. Aggregate load on the answering tier grows as `√P` instead of `P`,
-  and freshness degrades as `√P` instead of the interval growing linearly. It
-  returns `base` below `refPopulation`, so a two-relay dev network pays nothing
-  for a scale it does not have. Applied to the provider poll and the spot-check
-  sweep — the two fixed cadences this section warned about.
-
-### Demand-scaled replication: up AND down (2026-09-22)
-
-**The rule** (Lucian): every file keeps a minimum of `REDUNDANCY_TARGET` = 10
-copies; files read by many get more; and when reads fall the surplus is given
-back. Optimising for performance, since people abandon an image at three
-seconds.
-
-The first half already shipped. **The second half did not, and could not**: the
-input to `replicaTarget` was a lifetime read counter, so it only ever rose. A
-CID that went viral once held conscripted capacity for the rest of its
-existence. It was also the sustained half of the invariant failing inside a
-cache — a value growing with history that nothing ever reduced.
-
-**What changed.** `CustodySignals` now measures reads over a **sliding window**
-(six buckets, one hour at production timing, scaling with `STORAGE_TIMING` like
-every other storage duration). The sum is a real rate, so the target falls on
-its own when reading stops, and `planRepair` returns a `release` list for the
-surplus. Released holders **keep the bytes as uncounted spares** — the lease
-obligation ends, the data does not — so if demand returns the copy is usually
-still there and costs no transfer to re-lease. Same rule as a lapsed rejoin, and
-the same reason: over-replication is cheap, under-replication is the risk.
-Release never goes below `REDUNDANCY_TARGET`, and a one-holder hysteresis band
-stops the target oscillating around a bucket boundary and paying bandwidth to
-hold the same count.
-
-**How fast should the copy count rise?** Lucian proposed one more copy per 10
-reads an hour — linear, which is the textbook control law because it holds
-reads-per-holder constant. Measured over a Zipf workload
-(`sim/demand-replication.ts`), the comparison is not what either of us expected:
-
-| Policy | Fleet storage | Copies for the hottest object | Cache hit rate it needs |
-|---|---|---|---|
-| Fixed 10 | 1.00× | 10 | 94.6% |
-| **Log (ships)** | 1.17× | 27 | **85.3%** |
-| **Linear, capped at 30** | 1.30× | 30 | **83.7%** |
-| Linear, uncapped | 1.95× | **82,721** | 0% |
-
-Three findings, in order of how much they changed the picture:
-
-1. **"Linear would consume the fleet" is wrong about aggregate cost.** The Zipf
-   tail is enormous and sits at the floor, so uncapped linear costs ~2× total,
-   not 100×. The real objection is **concentration**: one viral object demanding
-   82,721 copies, more than most networks have providers. That is also the
-   attack, since demand is observed and reported by the owner.
-2. **The cap does the work, not the curve.** Once both are capped at 30, log and
-   linear need almost the same help from caches — 85.3% versus 83.7% — and
-   differ by ~11% in fleet storage. The curve is nearly irrelevant; what matters
-   is the cap and the opportunistic cache layer.
-3. **The difference that is real: linear reaches the cap far sooner** (200
-   reads/window versus ~5M for log), so it gives hot content its copies faster,
-   which is the entire point of demand-scaling. The cap is what keeps that safe.
-
-**What we do NOT know, and it is the number that decides this:** the
-opportunistic cache hit rate. Every policy above, including the one that ships,
-depends on caches absorbing 84–95% of reads on hot content, and we have never
-measured it. Holder serving capacity is assumed too, and Principle 1 guarantees
-a long low tail of small devices. **Both must be measured before the curve is
-tuned further** — tuning it now would be fitting a constant to an assumption.
-
-### Compressing manifests, screened (proposed by Lucian 2026-09-22)
-
-**Verdict: do not compress. Fix the encoding instead** — it is smaller than the
-compressed form *and* free to read, so compression is a worse version of a
-change worth making anyway. Measured in `sim/manifest-encoding.ts`.
-
-Measured, for a 4 GB file at the 8 MB chunk size (512 chunks):
-
-| Encoding | Bytes | Share of file | Cost to read |
-|---|---|---|---|
-| Hex-JSON (ships today) | 46,130 | 0.00107% | `JSON.parse` 0.12 ms |
-| gzip -9 of that JSON | 18,895 | 0.00044% | gunzip 0.16 ms |
-| brotli | 17,020 | 0.00040% | 0.25 ms |
-| **Raw 32-byte hashes, sizes derived** | **16,400** | **0.00038%** | **decode 0.06 ms** |
-| Information-theoretic floor | 16,384 | — | — |
-
-**Lucian's question — does decompression cost more than downloading what it
-saves?** Against today's JSON, no: gunzip is 0.16 ms and the 27 KB saved takes
-21.8 ms at 10 Mbit/s, 2.2 ms at 100 Mbit/s. Break-even is around **1.4 Gbit/s**,
-so compressing *would* win on every consumer link.
-
-That comparison is the wrong one, and this is the finding: **the binary encoding
-is smaller than the gzip and costs nothing to decompress**, so it dominates on
-both axes at every link speed and there is no crossover to reason about.
-
-**Why compression gains so little.** A SHA-256 is incompressible by
-construction — gzipping raw digests makes them *larger*. Everything gzip
-recovers is the hex expansion (64 characters to carry 32 bytes) and the repeated
-JSON scaffolding. Both are encoding defects with a direct fix, and the second
-one is pure redundancy: every chunk's `size` is derivable from `size` and
-`chunkSize`, so the field never needed to be sent at all.
-
-#### The trinity, on compression specifically
-
-- **Security — the decisive objection.** The manifest CID is
-  `hashJson({size, chunkSize, chunks})` and `verifyManifest` recomputes it. If
-  the compressed bytes were what got hashed, **the CID would depend on the
-  compressor's version, level and implementation**, so the same file would
-  address differently on different clients and content addressing would break.
-  Any compression must therefore sit strictly below the canonical form, at
-  transport only. A compressor also adds a decoder to a path that parses
-  untrusted input, and with it decompression bombs — bounded here by the fact
-  that `size` and `chunkSize` predict the chunk count before decoding, so the
-  output length can be checked first. All of that is real work for 0.0004% of a file.
-- **Performance.** ~27 KB saved on a 4 GB transfer. The binary encoding saves
-  more, for less.
-- **Decentralisation.** A compression format is a compatibility surface every
-  node must agree on — effectively consensus-visible, needing the operator vote
-  that does not exist yet. The binary encoding has the same property, which is
-  why it is worth doing **once**, deliberately, rather than adding a format now
-  and a second one later.
-
-#### Scaling: where manifests actually matter
-
-A manifest is one hash per chunk, so it is a **fixed share of the content it
-describes** — flat within 2× from 100 MB to 1 TB. No file size makes a manifest
-significant relative to its own file.
-
-It bites in exactly one place: a node that holds **manifests without chunks** —
-an index, a browser, a search tier. At a million 4 GB files that is 43 GB as
-JSON against 15 GB binary, and there the 2.8× is the whole cost rather than a
-rounding error on a transfer. That is the case to encode for, and it is also the
-case to check the invariant against: `file-index.ts` keeps own-file records only,
-so a heavy user with 10,000 large files pays ~160 MB of manifest against ~39 TB
-of content — `O(own)`, as required.
-
-**Not scheduled.** Nothing here is urgent at 0.001%; it is recorded so that when
-the file-record format is next opened, it is opened once and with the numbers
-already known.
-
-### Saturation-driven replication, screened (proposed by Lucian 2026-09-22)
-
-**The proposal.** Give each node a concurrent-read limit set by what kind of
-device it is — a phone cannot take what a server can, detected or declared.
-When a CID's holders reach that limit, place another permanent copy; when demand
-falls, shed back to `REDUNDANCY_TARGET`. "This will ensure the network is never
-over capacity and makes it performant."
-
-**Verdict: adopt, with two changes.** It replaces an open loop with a closed
-one, which is the right move — `replicaTarget` maps a read rate to a holder
-count through a curve calibrated on nothing, unable to know the object's size,
-the holders' speed, or whether caches already absorbed the spike. Saturation is
-the quantity we actually care about, measured instead of inferred. It also
-retires the largest unmeasured input in `sim/demand-replication.ts`: holder
-serving capacity stops being an assumption and becomes an observation.
-Implemented in `engine/content/device-capacity.ts`.
-
-#### SECURITY — the gate, and it is where the design changes
-
-1. **The saturation signal must be observed by READERS, never self-reported by
-   holders.** A holder that can say "I am full" and thereby cause a new copy
-   has turned one cheap message into real storage on someone else's disk. That
-   is capacity conscription, and it is the self-metered reward finding
-   (SCREENING.md → 11) pointed at storage instead of money. `planBySaturation`
-   therefore takes reader-observed concurrency; a holder's declaration is used
-   only to *interpret* it.
-2. **Under-declaring is the attack, not over-declaring** — the direction that is
-   easy to miss. Claiming to be a phone wins a smaller share of the work while
-   still counting toward the replica floor: a lazy holder, paid in redundancy
-   credit for doing less. Over-declaring is self-punishing, since failing to
-   serve is exactly what readers measure. The answer is the one the reciprocity
-   work already reached: credit follows *observed service*, so declaring little
-   earns little.
-3. **The cap stays, and this is why the loop cannot be fully closed.** Demand is
-   ultimately a number an attacker can generate, so an uncapped loop converts
-   fake reads into real storage on strangers' disks. `MAX_REPLICA_TARGET` is
-   what bounds that.
-4. **New minor surface:** a device class is a fingerprinting signal. The ladder
-   is coarse (six values) partly for that reason.
-
-#### PERFORMANCE — clearly better, with a control-theory caveat
-
-Closed-loop on measured utilisation beats open-loop on a guessed rate, and it
-handles heterogeneity that a read count cannot express at all: ten phones and
-ten servers holding the same CID under the same demand now produce opposite
-decisions, correctly.
-
-The caveat is **lag**: placing a copy takes a transfer, so the loop always reacts
-one replication delay late. Two mitigations, both tested:
-
-- `HIGH_WATER` is 0.75, not 1.0 — react before saturation, not at it.
-- A saturated CID closes the **whole** capacity gap at once rather than adding
-  one holder per cycle, which would cost a replication delay per increment.
-
-And **oscillation**, which is the failure mode a naive version would ship with:
-releasing a holder RAISES the utilisation ratio, so a narrow band would release,
-re-saturate, re-place, forever — paying a transfer per cycle to hold the same
-number of copies. Hence a wide hysteresis band (0.35–0.75) and an explicit rule
-that nothing is released if releasing it would push the ratio back above
-`HIGH_WATER`. `device-capacity.test.ts` drives the loop to a fixed point in both
-directions rather than asserting that it should reach one.
-
-#### DECENTRALISATION — a direct gain, and it is the Principle 1 argument
-
-A uniform read limit is a **resource floor in disguise**: it either excludes
-small devices or assigns them work they cannot do. Declaring capacity lets a
-phone participate honestly at a phone's scale, which is what "runs on as many
-kinds of device as possible" has to mean operationally. No required party, no
-coordination, all local observation.
-
-#### What the proposal does NOT do, stated against its own claim
-
-"Never over capacity" holds **per CID, for honest demand**. Three limits:
-
-- The loop allocates shares of capacity; it cannot create capacity. When the
-  whole fleet is saturated, every CID asking for more holders finds none, and
-  the answer there is admission control and throttling, not more copies.
-- Saturation is only measurable where there is traffic, so cold content is still
-  governed by the durability floor alone — which is correct, and is why
-  `REDUNDANCY_TARGET` is untouched by any of this.
-- The default per-class concurrency numbers are **ASSUMED** (PRINCIPLES.md → 5).
-  They are starting points for `calibratedCapacity` to correct, not findings,
-  and they are labelled that way in the source.
+#### A copy means a distinct failure domain
 
 **A copy means a new NODE** (Lucian, 2026-09-22): "two accounts on one machine
 must not count as separate replicas". Distinctness is by **failure domain**, not
@@ -1166,137 +799,160 @@ Four properties that make it safe rather than merely clever:
 - **It costs nothing extra.** The observations are the spot checks and reads
   that already happen, and history is bounded by a retention window.
 
-**Residual risks, recorded rather than solved:** correlated downtime is evidence
-and not proof — it is equally consistent with one datacentre, one ISP, or one
-bad afternoon. It needs time to accumulate, so a fleet of fresh identities is
-indistinguishable from a fleet of fresh honest nodes until they have failed a
-few times. And an attacker able to DoS two honest holders simultaneously can
-make them *look* correlated and steer placement away from both: a sustained
-attack on two nodes that degrades placement without stealing anything, which is
-a poor trade for them but a real capability.
+Residual risks are in §13 (R8).
 
-### Fan-IN at a billion followers (measured 2026-09-21)
+### 8.3 Replication targets — floor, demand window, saturation, calibration
 
-Lucian's question: what happens to an account with 1B followers? The Fan-IN
-doctrine above covers popular *answers*; it does not cover a popular
-*recipient*. Measured in `sim/fan-in.ts`, run in the unit suite.
+**The rule** (Lucian, DECISIONS #21): every file keeps a minimum of
+`REDUNDANCY_TARGET` = 10 copies; files read by many get more; and when reads
+fall the surplus is given back. Optimising for performance, since people abandon
+an image at three seconds. Growth is capped at `MAX_REPLICA_TARGET` = 30 because
+the target rides in an attacker-written `CacheRequest`.
 
-**Following is free, and that is structural rather than lucky.** A follow is
-local state — `Subscription.follow` writes to an in-memory Set and publishes
-nothing. No follow block, no follower list, no counter. A famous account stores
-zero bytes per follower and its chain does not grow when someone follows it. The
-scale invariant holds exactly where the pressure is greatest.
+**Demand is a sliding-window read rate, never a lifetime counter.**
+`CustodySignals` measures reads over six buckets (one hour at production timing,
+scaling with `STORAGE_TIMING` like every other storage duration). The sum is a
+real rate, so the target falls on its own when reading stops, and `planRepair`
+returns a `release` list for the surplus. Released holders **keep the bytes as
+uncounted spares** — the lease obligation ends, the data does not — so if demand
+returns the copy is usually still there and costs no transfer to re-lease.
+Release never goes below `REDUNDANCY_TARGET`, and a one-holder hysteresis band
+stops the target oscillating around a bucket boundary. (History: HISTORY.md →
+*Demand-scaled replication: the lifetime counter*.)
 
-Three things are NOT free, and they are separate problems:
+**The curve: linear, capped at 30** — `replicaTarget` in `content/custody.ts`,
+one more holder per `POPULARITY_FLOOR` (10) reads in the window. The target
+travels in the `CacheRequest` because demand is observed by the OWNER and every
+other node sees a different slice of it; receivers clamp it. Measured over a
+Zipf workload (`sim/demand-replication.ts`):
 
-**1. Inbound messages — the real fan-in.** Replies, mentions and transfers each
-differ, so "identical answers absorb fan-in" does not apply: no cache serves a
-million distinct messages as one. The bound is that **inbound is a queue the
-receiver samples, never a list it must drain**:
+| Policy | Fleet storage | Copies for the hottest object | Cache hit rate it needs |
+|---|---|---|---|
+| Fixed 10 | 1.00× | 10 | 94.6% |
+| Log (shipped until 2026-09-22) | 1.17× | 27 | **85.3%** |
+| **Linear, capped at 30 (ships)** | 1.30× | 30 | **83.7%** |
+| Linear, uncapped | 1.95× | **82,721** | 0% |
 
-- An unclaimed send stays on the SENDER's chain, where it was already written
-  and already paid for. It costs the receiver nothing until the receiver
-  chooses to claim it. (This is already how `GET /pending-sends` works — the
-  design was right before the reason for it was written down.)
-- The receiver applies its own **admission rate**, and that rate is a ceiling,
-  not a charge: a quiet account pays for what it actually received.
+1. **"Linear would consume the fleet" is wrong about aggregate cost.** The Zipf
+   tail is enormous and sits at the floor, so uncapped linear costs ~2× total,
+   not 100×. The real objection is **concentration**: one viral object demanding
+   82,721 copies, more than most networks have providers. That is also the
+   attack, since demand is observed and reported by the owner.
+2. **The cap does the work, not the curve.** Once both are capped at 30, log and
+   linear need almost the same help from caches — 85.3% versus 83.7% — and
+   differ by ~11% in fleet storage.
+3. **The difference that is real: linear reaches the cap far sooner** (200
+   reads/window versus ~5M for log), so it gives hot content its copies faster,
+   which is the entire point of demand-scaling. The cap is what keeps that safe.
 
-| Senders over 30 days | Receiver blocks if it claims everything | Under a 200/day admission rate |
-|---|---|---|
-| 1,000 | 1,000 | 1,000 |
-| 1,000,000,000 | 1,000,000,000 | **6,000** |
+**What we do NOT know, and it is the number that decides this:** the
+opportunistic cache hit rate. Every policy above depends on caches absorbing
+84–95% of reads on hot content, and it has never been measured (§13, R9).
 
-The measured property is the asymmetry: doubling the admission rate doubles the
-cost, multiplying the audience by 10⁶ changes it by zero.
+**Saturation drives replication above the floor** (DECISIONS #23,
+`engine/content/device-capacity.ts` → `planBySaturation`, wired). Each node
+declares a device class with a concurrent-read limit, so ten phones and ten
+servers holding the same CID under the same demand produce opposite decisions,
+correctly. The rules that make it safe:
 
-**2. The archive's pending-send index is the O(senders) structure.** The client
-is fine; the relay is not, and this is where the cost actually lands. It needs
-a per-recipient cap — but **a bare cap is itself the attack**: with 1,000 slots,
-1,000 dust sends from one account evict every real pending payment. The cap must
-therefore carry a **per-sender share**, which prices eviction in *identities*
-rather than in messages: at 1,000 slots and 4 per sender, flooding costs 250
-identities, and an identity costs a nullifier — i.e. a human. That is the one
-Sybil price this system charges, and here it is doing real work.
+- **The saturation signal is observed by READERS, never self-reported by
+  holders.** A holder that could say "I am full" and thereby cause a new copy
+  would turn one cheap message into real storage on someone else's disk —
+  capacity conscription (SCREENING.md → 11). A holder's declaration is used only
+  to *interpret* reader-observed concurrency.
+- **Under-declaring is the attack, not over-declaring.** Claiming to be a phone
+  wins a smaller share of the work while still counting toward the floor; the
+  answer is that credit follows *observed service*. Over-declaring is
+  self-punishing, since failing to serve is exactly what readers measure.
+- **The cap stays.** Demand is ultimately a number an attacker can generate, so
+  an uncapped loop converts fake reads into real storage on strangers' disks.
+- **Lag and oscillation.** `HIGH_WATER` is 0.75, not 1.0 — react before
+  saturation; a saturated CID closes the **whole** capacity gap at once; the
+  band is wide (`LOW_WATER` 0.35 – 0.75) and nothing is released if releasing
+  it would push the ratio back above `HIGH_WATER`, because releasing raises the
+  ratio. `device-capacity.test.ts` drives the loop to a fixed point in both
+  directions.
+- **What it does NOT do.** "Never over capacity" holds **per CID, for honest
+  demand**. The loop allocates capacity, it cannot create it (a saturated fleet
+  needs admission control and throttling); cold content has no traffic and is
+  governed by the durability floor alone; and the per-class concurrency defaults
+  are **ASSUMED** (PRINCIPLES.md → 5), labelled so in the source.
+- A device class is a fingerprinting signal; the ladder is coarse (six values)
+  partly for that reason. It touches capacity and replication, **never
+  earnings** (DECISIONS #33).
 
-Eviction is also **recoverable rather than destructive**: the sender still holds
-the block and can re-present it through `GET /head-proof`. The index is a
-convenience for discovery, never a delivery guarantee, and nothing may be built
-that assumes otherwise.
+History: HISTORY.md → *Saturation-driven replication, screened*.
 
-**3. Aggregate stats: a follower count is undefined, not merely expensive.**
-Because follows are local and never published, **no party anywhere holds the
-input** to the sum. The only observable trace is shard subscription, and a shard
-covers ~2.4M accounts at the 10B target — that is not a follower count, and its
-coarseness is a privacy property as much as a measurement limit.
+**Calibration is mandatory** (DECISIONS #24, `content/calibration.ts`): probers
+walk a concurrency ladder against content a provider already holds, and the
+knee is its capacity. Enforced at SELECTION, not in `validate()` — an
+uncalibrated provider is credited the smallest rung whatever it declared, so it
+can still register, hold replicas and count toward the floor (Principle 1) while
+the network refuses to plan bandwidth against an unverified number. Putting it in
+consensus would reject existing register blocks mid-chain. Results carry
+`confident`, `lowerBoundOnly` (the ladder ran out — a lower bound, never a
+maximum) and `proberBound` (the knee was the prober's own ceiling).
 
-Publishing follows would make the number computable, and it is exactly the
-`O(N)` design this project has already removed three times (G1, G3, the file
-index). So: **display `—`**, per *never render the unmeasured as fact*. What can
-honestly replace it is a **windowed interaction count** — "N accounts interacted
-with this one in the last 30 days" — computed from what archives already hold
-and bounded by the admission rate times the window, with the audience absent
-from the formula entirely.
+### 8.4 Presence and provider discovery
 
-### Multi-device custody: per-device chains (DECIDED 2026-08-16)
+- **Presence** (`content/presence.ts`): a signed, **off-chain** beacon carrying
+  the smoke address and display-only stats. Routing only — never custody
+  evidence, never a payout input. An address is ephemeral, so it does not
+  belong on a chain. ⚠ It currently rides the GLOBAL `storage/receipts` topic
+  (S5).
+- **Discovery is by asking, not by broadcast** (`GET /providers`,
+  `engine/content/provider-discovery.ts`). Storage blocks gossip on their
+  account's shard topic, so on a 4096-shard network a node only sees its own
+  providers; re-broadcasting globally is the `O(N)` firehose. Relays serve the
+  provider's own signed register/deregister blocks — the durable half,
+  **identical for every asker** — and the caller merges presence over it for
+  the address. Discovered records are held separately from chains we hold
+  (`isAuthoritative`): they feed selection, never reward validation.
+- **Liveness vs quality.** Liveness (safety-critical) is the lease (§8.2).
+  Quality is scored only from a node's **own** spot-checks and receipts:
+  `ProviderLedger.updateScore` = latency × spot-check; providers it has not used
+  get the neutral prior `UNKNOWN_SCORE`, never a number fetched from someone
+  else (§11). The Storage tab shows a score average over providers this node
+  has measured, **with the sample size**, and `—` for what it cannot know.
+  History: HISTORY.md → *One uptime number*.
 
-**Decision (Lucian):** an account may serve storage from MANY devices. Declared
-capacity, stored bytes, uptime, score and rewards are all per-DEVICE. **Each
-device gets its own chain**, with the account signing a delegation.
+### 8.5 File index — own files only, `GET /files` for the rest
 
-Two reasons, and the second is the one that rules out the obvious alternative:
+**Nobody holds the global file index** (shipped 2026-08-15). A node keeps records
+for the files it OWNS, which is bounded by its own behaviour; anything else is
+asked for on demand (`GET /files`, `src/engine/content/file-index.ts`,
+`node.lookupFiles`) and verified against the UPLOADER's own signature, with the
+payload rebuilt from the record's fields so an inflated size cannot ride a valid
+one. Announcements still gossip — that is how archives learn them — but no
+client keeps another account's. `pruneForeignFileIndex()` is the one-time IDB
+migration. A withdrawal lands as a tombstone, served by `withdrawn=1` for a
+retention window.
 
-1. An account is one chain and a chain has ONE writer. The heartbeat is an
-   *unattended periodic* writer, so two devices on one chain eventually append at
-   the same index — equivocation, which voids the balance and freezes the account
-   network-wide. Today's per-device lock exists for exactly this, and it locked
-   the user out rather than solving it.
-2. **Devices must not be doxxed by sharing a chain.** One chain per person would
-   publish how many devices they run, their uptime patterns, their country codes
-   and their online hours, all correlated.
+**Why an archive query, not the DHT.** `kadDHT` in this build is client-mode
+only and unused for content, so "use the DHT" is a transport project before it
+is an index one; the verified-archive-query path is built and is what G1 and G3
+both settled on for the same shape of problem. The DHT remains the better
+long-term answer for *provider* records (who holds these bytes) —
+`contentRouting.provide` / `findProviders`, with `engine/content/dht.ts` already
+modelling it (§14.2). The file index is about *file* records (what these bytes
+are), which is the half a bounded query answers well. History: HISTORY.md →
+*The global file index*.
 
-**Also decided: devices of one account NEVER count as two replicas.** They share
-a failure domain — one owner, one home, one power cut — so counting them
-separately overstates durability exactly where it matters.
-
-#### The open question these two decisions create
-
-They pull against each other, and against the mint:
-
-- A **public** delegation ("device D belongs to account A") re-links precisely
-  what separate chains separated, defeating reason 2.
-- **No** delegation makes a device identity an unlinked keypair with no
-  personhood — and personhood is what currently gates minting
-  (attestation → account → registration → `storage-reward`). Rewards meter on
-  `storedBytes`, which is self-reported; spot-checks move *score*, not the
-  on-chain ceiling. So unlimited unlinked provider identities could mint.
-- And perfect unlinkability makes the replica rule unenforceable: the network
-  cannot decline to double-count devices it cannot tell are related.
-
-**The shape that resolves all three is already in the system: the nullifier.**
-An attester issues `nid#index` per human and the engine dedups it globally
-without ever seeing the biometric (Subsystem 5). A device would take
-`nid#device-N` — capped per human, verifiable by every node, with the chain never
-naming the account. Replica dedup then keys on the shared `nid`.
-
-The cost is a *pseudonymous device-group tag*: an observer can see that several
-providers are one person, but not which person. **Awaiting Lucian's call on
-whether that is acceptable** — if not, rule 2 cannot be network-enforced and
-becomes an honour-system hint.
-
-### Storage backends are pluggable and OPERATOR-CONFIGURED (decided 2026-08-10)
+### 8.6 Storage backends are pluggable and OPERATOR-CONFIGURED
 
 A storage node's disk is an implementation detail behind one small CID-native
-interface (`has` / `getBlock` / `putBlock` / `used` / `available` + a possession
-proof). Content is immutable and keyed by its own hash, so the interface is
-deliberately *narrower* than an object-store API — none of S3's mutable-key,
-versioning, ACL or multipart semantics apply, and adopting them would mean
-building a more complex API to do a simpler job.
+interface (`BlockBackend` in `engine/content/backend.ts`: `has` / `getBlock` /
+`putBlock` / `used` / `available` + a possession proof). Content is immutable and
+keyed by its own hash, so the interface is deliberately *narrower* than an
+object-store API — none of S3's mutable-key, versioning, ACL or multipart
+semantics apply, and adopting them would mean building a more complex API to do
+a simpler job.
 
 | Adapter | Who uses it | Status |
 |---|---|---|
-| **Filesystem** | default for any server node; the CI target | zero dependencies — the honest bottom layer |
+| **Filesystem** | default for any server node; the CI target | zero dependencies — the honest bottom layer (`src/storage/fs-backend.ts`) |
 | **OPFS / IndexedDB** | browsers | exists (`smoke-store.ts`) |
-| **S3-compatible client** | an operator who wants elastic capacity (Ceph RGW, MinIO, Garage, …) | **opt-in** |
+| **S3-compatible client** | an operator who wants elastic capacity (Ceph RGW, MinIO, Garage, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors) |
 | **Read-only S3 gateway** | existing tooling reading network content by CID | later, interop only (fits the gateway tier) |
 
 > **Constraint (Lucian, 2026-08-10): any S3 adapter or gateway is MANUALLY
@@ -1313,65 +969,202 @@ building a more complex API to do a simpler job.
 > an S3 server — that is commodity work with mature free implementations, and
 > it competes with the lease/repair logic that is the actual novelty here.
 
-**Reused:** content addressing, chunking, smoke HTTP CDN, provider selection,
-spot-check/receipt/repair machinery, storage-reward economics. **New:** DHT
-content routing, interest-scoped announcements, quota guard, archival pinning,
-GC, replica leases + rejoin cleanup, pluggable operator-configured backends.
+---
+
+## 9. Storage economy — receipts, settlement, rates, free tier, credit bounds
+
+Lucian's rules and where each one lives. [DECISIONS.md](DECISIONS.md) has the
+full decision→implementation map with supersessions; the reasoning trail is
+CUSTODY-PROOFS.md. History: HISTORY.md → *Storage rewards were self-metered*.
+
+**Payment is for service, attested by the reader.** A reader signs a receipt for
+bytes it was served (`content/read-receipts.ts`); the provider's automatic
+`storage-settle` block carries those receipts, so every node re-derives the
+payout from the same bytes (`content/storage-settlement.ts`). Custody is proven
+by sampled reads rather than announced (`content/custody-sampling.ts`). There is
+no manual claim; settlement is spread across the period per account
+(`settlementSlot` / `settlementDue`, DECISIONS #31/#32).
+
+**The rate.** Denomination was fixed long ago (`UNIT_DECIMALS = 3`, so every
+on-chain amount is an integer number of milli-UNIT). Serving pays **1 UNIT per
+GB**; storing beyond the free tier costs **10×** what serving earns, because
+`STORE_SERVE_RATIO` equals `REDUNDANCY_TARGET` — the economics and the physics
+agree by construction, since a stored byte really does occupy ten bytes of
+fleet. Emission is **inflationary and tied to activity**: supply appears nowhere
+on the right-hand side, so there is no feedback term and no ponzi dynamic
+(Principle 6).
+
+**Amounts are integers, and rounding goes against the claimant.** Mint rounds
+down, burn rounds up. At 10B accounts a quantum of dust per account per period
+would be 10M UNITS a period out of nothing. Settlement amounts are also a
+consensus quantity recomputed by every node, so a float would let two correct
+nodes disagree in the last bit and reject each other's block mid-chain.
+
+**The free tier is 1 GB per human for life.** Decided by fleet footprint: at 10B
+humans that is ~1.1% of world storage, against ~11.4% for 10 GB. It is *not*
+justified by wash-reading — that finding was muted, and tying the tier to a read
+cap re-imports a rebutted argument as a constraint.
+
+**There is no flat per-pair read cap.** Three values were tried and all were
+wrong in *shape*: a flat ceiling of C silently asserts that every reader-month
+spreads over at least `monthlyBytes / C` providers, which is a topology claim
+hiding inside a constant. Measured, a 1 GB ceiling left 39–50% of honest service
+unpaid under Zipf provider selection, and it was regressive (DECISIONS → D6).
+What bounds credit instead:
+
+| bound | stops | measured |
+|---|---|---|
+| credit window = `period / STORE_SERVE_RATIO` | self-dealing (publish + fake reads) | −590 GB/period for a 100 GB attacker |
+| sampled custody on held bytes | replica farming | `identities × heldBytes × windows`, zero at zero held |
+
+Both are derived from something an attacker must actually pay for — burn, or
+stored bytes that answer challenges drawn from a seed it does not control. The
+window is therefore a **security parameter** and may not be shortened for the
+comfort of re-readers: at a 1-day window self-dealing mints 3× what it burns.
+
+**A read pays only when the cache could not have served it** (Lucian, msg 69).
+This needs no global cache index, because credit is gated on *who served the
+bytes*: a local hit sets `lastServedBy = undefined`, and a peer that is not a
+registered provider is never credited. `SmokeStore.retrieve` is a two-stage
+fetch — cache mesh first under a short deadline, registered providers only on a
+miss — so custody is not billed for work the mesh had already done. That is the
+fan-IN doctrine expressed in the payment layer: popularity adds capacity and
+stops costing custody bandwidth.
+
+**Where each rule is enforced.** Consensus-enforced means every node rejects a
+violating block in `ProviderLedger.validate`; reader-side means an honest
+reader applies it and a colluding one need not.
+
+| Rule | Where | Enforced |
+|---|---|---|
+| Amount ≤ mint − burn at the fixed rate, free tier deducted | `settlementOutcome` (`storage-settlement.ts`), called by `ProviderLedger.validate` and by `EngineLedger` when issuing | **consensus** |
+| Receipts reader-signed; self-attestation excluded; one per reader per settlement; at most `MAX_RECEIPTS_PER_SETTLEMENT` | `creditFromSignedReceipts` (`read-receipts.ts`) via `ProviderLedger.settlementCredit` | **consensus** |
+| Period strictly after the last settled one | `ProviderLedger.validate` | **consensus** |
+| Distinct-reader floor (`MIN_DISTINCT_READERS` = 3; DECISIONS → D4) | `creditFromSignedReceipts` | **consensus, by key** — `distinctHumans` is unwired, so three fresh keys pass (S4) |
+| `storedBytes`, the burn input | `StoragePayload.storedBytes` | ⚠ **taken as given** (S2) |
+| Credit window / per-file taper | `read-credit.ts` (`TAPER_IS_APPLIED_READER_SIDE`) | **reader-side** (S4) |
+| Only a registered provider serving is credited; mesh-first fetch | `SmokeStore.retrieve`, `lastServedBy` | **reader-side** |
+| Sampled custody | `custody-sampling.ts` (`selectChallenges`) | ⚠ **unwired** (S4) |
+
+**Known limitation.** A period whose burn exceeds its mint settles at **zero**
+rather than going negative; the ledger has no debt primitive. Documented rather
+than silently floored — DECISIONS → D7, HANDOFF.
+
+**Supply outside storage.** Primary issuance is the **1M free mint per verified
+human** (`MINT_AMOUNT`), plus a **small, capped inflation** (`engine/economy`)
+that funds bonded validators/representatives and super-nodes. Storage has left
+that capped model: it mints per GB served and burns per GB stored beyond the
+free tier, uncapped and tied to activity. Bonding is **capped at 1M/account and
+locked** while bonded, so securing the network has a real opportunity cost
+(locked mint) offset by reward inflation. The inflation rate is a security-budget
+parameter to tune (too high dilutes/gameable; too low under-incentivizes).
 
 ---
 
-## Subsystem 5 — Identity & Sybil resistance (pluggable attestations)
+## 10. Identity and key custody
 
-**Current limits:** per-relay plaintext face DB with **no global dedup**
-([relay-server.js:134,157-169]) — more relays = weaker Sybil resistance; O(n)
-linear face matching; ledger Sybil check is hash-only & effectively dead
-([dag-ledger.ts:181-210]); biometric uniqueness is statistically + legally
-untenable at 10B.
+Current limits: per-relay plaintext face DB with **no global dedup**
+(`relay/server.ts`, `FACE_DB_FILE` / `findMatchingFace`) — more relays = weaker
+Sybil resistance; O(n) linear face matching; biometric uniqueness is
+statistically + legally untenable at 10B. (The legacy ledger's hash-only Sybil
+check went with `DAGLedger`, deleted 2026-09-23.) This layer warrants the most
+adversarial testing of any component in the system.
 
-**Target design**
-- **Key custody is the v3 split (2026-08-15), not the old combined key.** The
-  v2 "face+PIN combined key" this section once called sound was NOT: the blob
-  sealed the face descriptor under the PIN alone, so the public blob + a
-  ~50-minute offline brute-force of 4 digits yielded the account keys and the
-  biometric (proven by running the attack; kept as the v2-control test in
-  `src/core/face-match.test.ts`). v3 seals keys under
-  `XOR(faceBytes, pinBytes, shareBytes)` with the 32-byte share held ONLY by
-  the attester relays, nid-bound, released to a live relay-matched face under
-  server-side exponential backoff (`/recovery-share/release` —
-  docs/SUPERNODE.md). Design rule that must survive any future rework: **no
-  combination of factors stored inside one public object can exceed the
-  strength of its weakest factor** — at least one factor must live with a
-  party that can refuse to release it.
-- **Generalize `RelayCredential` → typed attestations.** It already signs only a
-  `claimHash` ([dag-block.ts:61-68], verified at
-  [dag-ledger.ts:477-494](src/core/dag-ledger.ts#L477)). Extend to
-  `{ attesterPub, sig, type, claimHash }` so an open block can require a **quorum
-  of heterogeneous attestations** (e.g. ≥1 personhood + ≥1 stake) — block format
-  and quorum logic stay.
+### 10.1 Nullifiers
+
+A nullifier is a per-human tag — the same human always maps to the same
+nullifier — so the engine can enforce one-human-one-account *without* storing
+the biometric. The attester assigns a random `nid` to a face the first time it
+sees it; the per-account nullifier is `nid#index` (`FACE_MAX`=1 on mainnet →
+only `nid#0`, =3 on testnet for dev). The engine derives
+`commitment = hash("identity {nullifier} {accountPub}")` and keeps an append-only
+**used-nullifier registry** that rejects any reuse
+([`src/engine/core/identity.ts`](../src/engine/core/identity.ts), wired in
+[`src/ledger/engine-ledger.ts`](../src/ledger/engine-ledger.ts) `openAccount`).
+So "1 face → 1 account" = attester issues one nullifier per face **and** the
+engine dedups it globally and permanently.
+
+`.relay-face-db.json` is a **per-relay, local** artifact (face → count), with
+**no cross-relay dedup**: run N independent relays and the same human gets N
+distinct `nid`s ⇒ N nullifiers ⇒ N accounts that all pass engine dedup. The
+engine only dedups a *given* nullifier. (Open finding S6, §13.)
+
+### 10.2 Attester quorum
+
+Opening an account requires `REQUIRED_ATTESTERS` independent personhood
+attestations — 2 by default, 1 only for an isolated `LOCAL_ONLY` dev stack —
+enforced by the quorum policy `node.ts` passes to `EngineLedger`
+(`TypedAttestation` + `checkQuorum`, `engine/core/attestation.ts`;
+`src/ledger/multi-attester.test.ts`). What remains is that the attesters are
+few, run by one operator, and do not share a face DB, so two failure modes are
+reduced rather than removed:
+
+1. *Availability* — attesters down ⇒ no new accounts can be created (existing
+   accounts and payments are unaffected; only onboarding stalls).
+2. *Trust* — the attester decides who is a unique human. A compromised/malicious
+   attester can sign attestations for fake humans ⇒ mint unlimited nullifiers ⇒
+   break one-human-one-account. Because consensus is age-weighted **personhood**,
+   breaking identity breaks consensus (§5.3).
+
+Acceptable for testnet; **must** become quorum across genuinely independent
+operators + federation + global dedup before production. History: HISTORY.md →
+*The single-attester SPOF*.
+
+### 10.3 Key custody — the v3 split and the recovery gate
+
+**Keys are sealed under `XOR(faceBytes, pinBytes, shareBytes)`** (`pinVersion=3`,
+2026-08-15), with the 32-byte recovery share held ONLY by the attester relays,
+nid-bound, released to a live relay-matched face under server-side exponential
+backoff (`/recovery-share/release` — SUPERNODE.md). The share is Shamir 2-of-n
+across the attesters (`src/core/shamir.ts`); release requires a relay-verified
+action-sequence trajectory (`recovery-challenge.ts`), which raises cost but does
+not prove personhood — the numbers are client-computed. Devices cache the share
+after proving themselves, so relays are needed for fresh-device recovery only.
+Key blobs move over targeted `POST`/`GET /keyblob` only (§7). CLAUDE.md →
+*Key custody* has the operational detail.
+
+Design rule that must survive any future rework: **no combination of factors
+stored inside one public object can exceed the strength of its weakest factor**
+— at least one factor must live with a party that can refuse to release it.
+(History: HISTORY.md → *The v2 combined key*, which was PIN-strength only.)
+
+### 10.4 Target design
+
+- **Typed attestations** — *built*: `TypedAttestation` in
+  `engine/core/attestation.ts` is `{ attesterPub, sig, type, claimHash }`, so an
+  open block can require a **quorum of heterogeneous attestations** (e.g. ≥1
+  personhood + ≥1 stake), verified by `checkQuorum` in `EngineLedger.openAccount`.
 - **Global dedup via an on-chain identity-commitment registry.** Replace per-relay
   face DBs with a single **commitment/nullifier set** (one identity → one
   nullifier), optionally zero-knowledge so the raw biometric never leaves the
   device. Uniqueness becomes global and privacy-preserving, killing both the
-  cross-relay Sybil bypass and the plaintext-biometric legal exposure.
+  cross-relay Sybil bypass and the plaintext-biometric legal exposure; ideally a
+  ZK-derived nullifier so no attester is trusted to assign `nid`. *(Not built.)*
 - **Biometric becomes one optional provider** behind the attestation interface,
   alongside proof-of-personhood services, stake, and social vouching. Liveness
-  challenges (blink/smile/head-move) and IP limits
-  ([face-verify.ts:155-310], [relay-server.js IP limits]) remain as reusable
-  anti-bot signals for the biometric provider.
-- **Relay tier → attestation-provider tier:** discoverable, redundant, no global
-  state, sharded by commitment range if a shared ANN index is used.
+  challenges (blink/smile/head-move) and IP limits (`face-verify.ts`; the per-IP
+  limiters in `relay/server.ts`) remain as reusable anti-bot signals for the
+  biometric provider.
+- **Relay tier → attestation-provider tier:** federated, discoverable, redundant
+  (no single attester required for liveness), no global state, sharded by
+  commitment range if a shared ANN index is used.
+- **Containment if breached anyway** (§5.5 Layer 3): sharding +
+  recipient-witnessed finality + slashing + fraud proofs + weak-subjectivity
+  checkpoints bound the blast radius.
 
-**Reused:** account/key model, face+PIN+PQ recovery, liveness, IP limiting,
-credential-quorum verification. **Replace:** per-relay face DB + hash-only ledger
-count → global commitment registry + pluggable attestation quorum.
+### 10.5 OPEN security finding: the 2-of-n custody split is one domain deep
 
-### OPEN security finding: the 2-of-n custody split is one domain deep (2026-09-22)
+**Counting relays is the wrong question** (found 2026-09-22). `src/core/shamir.ts`
+splits the v3 recovery share — the third key factor — across the attesters at
+k=2, and its header says no single relay holds the factor. True of a *relay*,
+false of a *custodian*: `shamirCombine` needs any two shares, so whoever reaches
+two shares has the secret.
 
-**Counting relays is the wrong question.** `src/core/shamir.ts` splits the v3
-recovery share — the third key factor — across the attesters at k=2, and its
-header says no single relay holds the factor. True of a *relay*, false of a
-*custodian*: `shamirCombine` needs any two shares, so whoever reaches two shares
-has the secret.
+*(The relays this was measured on — three cloudify boxes by then — were
+deleted on 2026-09-23. Restoring them from `.relay-backups` puts the shares
+back in the same single domain, so the finding stands unchanged. And
+`custodyIsSplit` is test-only: no runtime path calls it, so nothing prevents
+the configuration it rejects.)*
 
 **Measured:** the two cloudify boxes answer each other in ~1.1 ms — one
 datacentre, one operator account, one jurisdiction. Both attesters and both
@@ -1398,274 +1191,149 @@ compromises. A custodian must also be **reachable inbound** on 9090–9092 —
 an attester nobody can dial attests only for clients on its own machine (the
 laptop returned `000` from relay-1 on both ports).
 
-### Implementation status & the single-attester SPOF (current build)
-
-**What "nullifier" means here.** A nullifier is a per-human tag — the same human
-always maps to the same nullifier — so the engine can enforce one-human-one-account
-*without* storing the biometric. The attester assigns a random `nid` to a face the
-first time it sees it; the per-account nullifier is `nid#index` (`FACE_MAX`=1 on
-mainnet → only `nid#0`, =3 on testnet for dev). The engine derives
-`commitment = hash("identity {nullifier} {accountPub}")` and keeps an append-only
-**used-nullifier registry** that rejects any reuse
-([`src/engine/core/identity.ts`](../src/engine/core/identity.ts),
-wired in [`src/ledger/engine-ledger.ts`](../src/ledger/engine-ledger.ts) `openAccount`).
-So "1 face → 1 account" = attester issues one nullifier per face **and** the engine
-dedups it globally and permanently.
-
-**This is currently a single point of failure — by design, deferred, not solved.**
-The testnet runs a **single attester** (the relay). Two failure modes:
-1. *Availability* — attester down ⇒ no new accounts can be created (existing accounts
-   and payments are unaffected; only onboarding stalls).
-2. *Trust* — the attester decides who is a unique human. A compromised/malicious
-   attester can sign attestations for fake humans ⇒ mint unlimited nullifiers ⇒ break
-   one-human-one-account. Because consensus is age-weighted **personhood**, breaking
-   identity breaks consensus. This is the "identity is consensus-critical" risk above.
-
-Also note `.relay-face-db.json` is a **per-relay, local** dev/operational artifact
-(face → count), with **no cross-relay dedup**: run N independent relays and the same
-human gets N distinct `nid`s ⇒ N nullifiers ⇒ N accounts that all pass engine dedup.
-The engine only dedups a *given* nullifier.
-
-**Planned remediation (Subsystem 5 + Subsystem 2 defense-in-depth):**
-- **k-of-N quorum of independent attesters/methods.** The engine already verifies an
-  attestation *quorum* (`checkQuorum` against an `identityPolicy`); raising the policy
-  from 1 to k-of-N is a policy change, not a redesign — one compromised attester then
-  isn't enough.
-- **Federated, redundant attester tier** (discoverable, many relays) ⇒ no single
-  attester required for liveness.
-- **Global commitment/nullifier registry** replacing per-relay face DBs ⇒ closes the
-  cross-attester gap; ideally a ZK-derived nullifier so no attester is trusted to
-  assign `nid`.
-- **Containment if breached anyway** (Layer 3): sharding + recipient-witnessed finality
-  + slashing + fraud proofs + weak-subjectivity checkpoints bound the blast radius.
-
-Acceptable for current single-attester testnet testing; **must** become quorum +
-federation before production. This layer warrants the most adversarial testing of any
-component in the system.
-
 ---
 
-## Cross-cutting
+## 11. Fan-IN: the invariant read from the other direction
 
-- **Economic incentives & supply:** primary issuance is the **1M free mint per
-  verified human**, plus a **small, capped inflation** that funds bonded
-  validators/representatives, super-nodes, and storage providers — the existing
-  storage-reward/heartbeat minting ([dag-ledger.ts storage-reward], REWARD_EPOCH)
-  becomes one such reward stream rather than a contradiction. Supply ≈
-  `1M × humans + bounded reward inflation`. Bonding is **capped at 1M/account and
-  locked** while bonded, so securing the network has a real opportunity cost
-  (locked mint) offset by reward inflation. Inflation rate is a security-budget
-  parameter to tune (too high dilutes/gameable; too low under-incentivizes).
-- **Observability & load-testing harness:** simulation able to spin up N virtual
-  nodes and measure the scale invariant — without it, "scales to 10B" can't be
-  confirmed.
-- **Security:** shard takeover resistance (min super-nodes/shard), DHT eclipse
-  resistance, attestation collusion bounds.
+*(Decided 2026-08-15.)* The scale invariant is usually stated as a bound on what
+one node must *hold*. Lucian's point is that it is equally a bound on what one
+node must *answer*: a popular provider — or a CID with ten million subscribers —
+must not do work proportional to its audience.
 
----
+**The worked example: a shard is not a unit of interest.** The natural way to
+learn a provider's uptime was to subscribe to its shard and watch its signed
+renewals arrive. It looks interest-scoped: you follow only the `k` providers
+holding your content, and gossip fans out over a mesh, so the provider still
+publishes once. But a **shard is a partition of accounts, not a unit of
+interest.** Subscribing to one to watch a single account means ingesting every
+message for every account in it — `O(N / numShards)`, which is ~2.4M accounts at
+the 10B target. Following `k` providers is bounded; following `k` *shards* is
+not. Interest must be addressed per-object, never per-partition.
 
-## Where this stands (updated 2026-08-15)
+**What replaces it.** Split the question in two, because the halves have very
+different costs:
 
-Phase status against the plan below, and what a new session should pick up.
+- **Liveness** (safety-critical: is this holder still there?) is answered by the
+  lease. `GET /providers` serves each provider's own signed register/deregister
+  blocks — the durable half, **identical for every asker** — and the caller
+  merges the off-chain presence beacon over it for the address (§8.4).
+- **Uptime history** (a quality signal: how reliable has it been?) is the
+  expensive half, and it is the one to give up on network-wide. A node scores
+  the providers it actually uses from its **own** spot-checks and receipts —
+  measurements that are naturally bounded by its own usage, and the only ones a
+  relay cannot bias. Providers it has not used are scored on a neutral prior
+  (`UNKNOWN_SCORE`), not on a number fetched from someone else.
 
-| Phase | State | Evidence |
+**Principles, in the order they bite:**
+
+1. **Identical answers absorb fan-in; per-asker work does not.** A signed,
+   self-verifying response to a popular query can be cached and re-served by any
+   archive, any relay, or any peer that already has it — the origin serves it
+   once. This is why every archive query returns the *subject's own signature*
+   rather than the responder's opinion: it makes the answer safe to copy, which
+   is what makes it safe to be popular.
+2. **Popularity must add serving capacity, not just load.** Anyone who fetched a
+   CID can serve it. Assigned holders guarantee *durability* (they are leased and
+   spot-checked); opportunistic caches provide *bandwidth* and are never counted
+   toward `REDUNDANCY_TARGET`. That separation (§8.2) matters for exactly this
+   reason. The replica target for hot content rises with demand
+   (`replicaTarget`, §8.3), and the target travels in the `CacheRequest` because
+   demand is observed by the owner; receivers clamp it, since it is a number an
+   attacker writes. Opportunistic caches still absorb most of a spike for free
+   and are still never counted.
+3. **Verify lazily, on use, rather than continuously.** Continuous monitoring
+   costs `O(watchers × watched)`. Discovering a dead holder when a fetch fails,
+   and repairing then (`repairOnReadFailure`), costs `O(actual use)` — and
+   content nobody reads is exactly the content whose holder liveness matters
+   least to a reader (its durability is still the repair loop's job, driven by
+   the lease, not by watchers). A successful read counts as demand; nothing polls
+   a holder to find out.
+4. **Aggregate at the tier that is allowed to be big, and require none of it.**
+   Archives absorb fan-in by design. Because their answers are verifiable, no
+   particular archive is load-bearing: any of them, or a peer holding a cached
+   copy, is an equally good source. "No role is required to hold everything"
+   applies to answering as much as to storing.
+5. **Poll intervals must scale with population, and jitter.** A million clients
+   on a fixed 10-minute timer synchronise into a thundering herd.
+   `pollIntervalMs(base, population)`: `T = base × √(P/ref)`, clamped, ±20 %
+   jitter. Aggregate load on the answering tier grows as `√P` instead of `P`,
+   and freshness degrades as `√P` instead of the interval growing linearly. It
+   returns `base` below `refPopulation`, so a small dev network pays nothing for
+   a scale it does not have. Applied to the provider poll and the spot-check
+   sweep.
+
+### 11.1 Fan-IN at a billion followers
+
+*(Measured 2026-09-21.)* Lucian's question: what happens to an account with 1B
+followers? The doctrine above covers popular *answers*; it does not cover a
+popular *recipient*. Measured in `sim/fan-in.ts`, run in the unit suite.
+
+**Following is free, and that is structural rather than lucky.** A follow is
+local state — `Subscription.follow` writes to an in-memory Set and publishes
+nothing. No follow block, no follower list, no counter. A famous account stores
+zero bytes per follower and its chain does not grow when someone follows it. The
+scale invariant holds exactly where the pressure is greatest.
+
+Three things are NOT free, and they are separate problems:
+
+**1. Inbound messages — the real fan-in.** Replies, mentions and transfers each
+differ, so "identical answers absorb fan-in" does not apply: no cache serves a
+million distinct messages as one. The bound is that **inbound is a queue the
+receiver samples, never a list it must drain**:
+
+- An unclaimed send stays on the SENDER's chain, where it was already written
+  and already paid for. It costs the receiver nothing until the receiver
+  chooses to claim it. (This is already how `GET /pending-sends` works.)
+- The receiver applies its own **admission rate**, and that rate is a ceiling,
+  not a charge: a quiet account pays for what it actually received.
+
+| Senders over 30 days | Receiver blocks if it claims everything | Under a 200/day admission rate |
 |---|---|---|
-| 0 — Foundations | **done** | `src/engine/core` — accumulator, light-verify, identity/nullifier, attestations, partition |
-| 1 — Partial replication + discovery | **done** | `src/engine/node` — delta sync, archival tiering, snapshots; live on both cloud relays |
-| 2 — Sharded consensus + identity | **done** | `src/engine/consensus` (11 modules / 12 test files); 2-of-2 attester quorum exercised in TESTPLAN T1 |
-| 3 — Storage CDN + tiered nodes | **STARTED 2026-08-10; parity 2026-08-15; repair, handoff, file index and S3 2026-08-15** | backend seam: `BlockBackend` + `MemoryBackend` (engine), a filesystem adapter and an **opt-in S3-compatible** one (`src/storage`, zero-dependency SigV4 pinned to AWS's published vectors). Provider economy on-chain: four `storage-*` engine block types, `provider-ledger.ts` (registry + **lease liveness** + reward evidence), reward minting guarded by balance conservation *and* an on-chain evidence ceiling, provider **discovery** by verified archive query (`GET /providers`). Custody policy in `content/custody.ts` — live-only replica counting, lapsed-holder repair, rejoin discard, population-scaled jittered cadences, demand-scaled serving capacity. Publish **handoff** (`awaitHandoff`/`stagingCids`, staging persisted). File index off the global topic → `GET /files` + `file-index.ts`. Repair-vs-churn **measured** in `sim/repair.ts`. Remaining: none of the Phase-3 list — see *Where this stands* |
-| 4 — Scale hardening | **in progress 2026-09-21** | relay federation (`engine/net`), capped inflation (`engine/economy`), and **archive backfill for every store** — demand-driven, rate-limited, never a sync-on-rejoin, verified healing in production. Chains heal over gossip (`engine-delta-req` on a `/head-proof` miss); the account directory and file index heal over HTTP from peers (both already expose verified, self-signed records); inbound-transfer discovery heals by asking a peer WHICH SENDERS have sends for a recipient, then backfilling those chains. Still missing: **provider records**, **custody-proven incentive payouts — now known to be exploitable, not merely unbuilt** (see below), adaptive limits/compression, security bounds, and the sustained load test |
-| Verification (below) | **RUN 2026-08-09** | full measured baseline + 10B projection — see *Measured baseline* under Verification |
-| G1 / G2 (the two live `O(N)` violations) | **CLOSED 2026-08-10** | on-demand `/resolve` + `/pending-sends` + `/block`; proof-packet claims via `/head-proof` + `/token` (payments **and** NFTs); archive-side fork detection. Deployed on both cloud relays, manual matrix green, live probe 55/55 |
-| G3 (a third `O(N)` violation, found later) | **CLOSED 2026-08-15** | the global `keyblobs` topic broadcast every account's encrypted-key blob to every node — G1's shape, hidden behind a security rationale. Replaced by targeted `POST`/`GET /keyblob`. See *Scale-invariant gaps* below |
-| Key custody (identity, not a numbered phase) | **REWORKED 2026-08-15** | `pinVersion=3`: keys under `XOR(face, PIN, relay-held share)`, share Shamir 2-of-n across attesters, release gated by a relay-verified action sequence under server-side backoff, custody self-heals. Replaced a scheme that was PIN-strength only. Subsystem 5 + SUPERNODE.md |
+| 1,000 | 1,000 | 1,000 |
+| 1,000,000,000 | 1,000,000,000 | **6,000** |
 
-The simulation baseline has been run and extended (see *Measured baseline*
-below): the engine's block layer holds the invariant exactly, and the harness
-also measures the **fix designs** for G1 (DHT directory), G2 (counterparty
-proof packets) and decentralized archival, plus a 10B projection from the
-measured constants — so each fix shipped against a before/after number.
+The measured property is the asymmetry: doubling the admission rate doubles the
+cost, multiplying the audience by 10⁶ changes it by zero.
 
-**Both gaps are now implemented, deployed and manually re-tested** (see
-*Scale-invariant gaps* below for the per-gap change lists). The manual E2E matrix
-(TESTPLAN T1–T6) passed again on 2026-08-10 through the new paths; T7 (operator
-reset) is exercised routinely in dev rather than as a matrix row.
+**2. The archive's pending-send index is the O(senders) structure.** The client
+is fine; the relay is not, and this is where the cost actually lands. *(Not
+built as of 2026-09-23: `/pending-sends` is still a linear, uncapped scan of the
+whole block archive per request — S5.)* It needs a per-recipient cap — but **a
+bare cap is itself the attack**: with 1,000 slots, 1,000 dust sends from one
+account evict every real pending payment. The cap must therefore carry a
+**per-sender share**, which prices eviction in *identities* rather than in
+messages: at 1,000 slots and 4 per sender, flooding costs 250 identities, and an
+identity costs a nullifier — i.e. a human. That is the one Sybil price this
+system charges, and here it is doing real work.
 
-What the manual runs surfaced — all fixed, and all instructive, because each
-was a *consequence* of removing an O(N) crutch rather than a bug in the new
-mechanism:
+Eviction is also **recoverable rather than destructive**: the sender still holds
+the block and can re-present it through `GET /head-proof`. The index is a
+convenience for discovery, never a delivery guarantee, and nothing may be built
+that assumes otherwise.
 
-| Symptom | Cause | Fix |
-|---|---|---|
-| Offline transfer never claimed | offline discovery had been free-riding on the O(N) accounts firehose (a recovered device learned every account, so the startup refresh pulled every chain) | `GET /pending-sends` — interest-scoped inbound discovery |
-| Search returned nothing | interest-scoped views rarely hold a searched block | `GET /block` archive fallback, verified client-side |
-| Recovered account froze itself | claimed before its own chain finished syncing → self-fork = double-spend evidence | `ownChainIsCurrent` interlock on every claim path |
-| Transfer routed to a destroyed account | stale pre-reset record survived locally and outranked the live one | generation filter at the cache boundary + relay-first username resolution + newest-registration ranking |
-| "Reset testnet" did nothing to the network | operator gate read only the same-origin relay | epoch/operator aggregation across relays + relay generation follower |
+**3. Aggregate stats: a follower count is undefined, not merely expensive.**
+Because follows are local and never published, **no party anywhere holds the
+input** to the sum. The only observable trace is shard subscription, and a shard
+covers ~2.4M accounts at the 10B target — that is not a follower count, and its
+coarseness is a privacy property as much as a measurement limit.
 
-Next — **Phase 3's build list has been complete since 2026-08-15**, and as of
-2026-09-21 it is **partly verified on the live network**. T9 and T10 now run
-unattended (the specs create their own accounts via the dev-only synthetic
-face), which is what turned three latent defects into findings:
-
-| Row | State |
-|---|---|
-| T8 steps 1–4 — provider lifecycle | **pass**. Capacity earns nothing until bytes are held; discovery is by archive query and renders `—` for what the observer cannot know; an immediate second heartbeat is refused; and a deregister does **not** reset the heartbeat clock |
-| T8 step 5 — the reward | **pass**. Two conditions the test had to respect: the provider must be registered at the epoch's START (registering mid-epoch costs a full epoch before it is even eligible), and it must hold bytes worth paying for — `1000 × storedGB × counted/6` milli-UNIT truncates to **zero** below ~1 MB held |
-| T9 — all steps | **pass**: handoff on two live leases, durable staging, release-then-repair, rejoin discard, and lapsed holders not counting |
-| T10 — all steps | **pass**: archives answer with their own `total`, clients hold only their own files, the migration runs once, the chip reads `—`, and a withdrawal lands as a tombstone |
-
-Three defects and three false greens came out of running them. The defects:
-the publisher never released its copy, an account record could regress to a
-stale unsigned balance, and a file's first announcement could be lost with only
-a 5-minute re-announce behind it. The false greens are the more instructive
-half, because every one of them was a test that could not fail:
-
-- the harness scraped CIDs from a log line that **truncates to 20 characters**,
-  so every lookup keyed on one silently missed — which is what made T9 step 3
-  look like broken repair and two T10 rows look like lost announcements;
-- a provider lookup ran with an **empty prefix**, and `includes('')` matches
-  every row, so a discovery test went green against someone else's provider;
-- "the rate is 0" was asserted against the whole row, where it is satisfied by
-  the 0 in "5.0 GB".
-
-And two silent rejections were made to speak, both found the same way — by a
-test waiting on a log line no code path could emit: `repairOnReadFailure` now
-says why it declined, and `issueRewardsIfEligible` says why a provider was not
-paid (its comment said "log and continue" and it logged nothing, while polling
-every 15 s under the compressed clock).
-
-`GET /files` was never blocked on a relay deploy — it shipped in `2f66a4c`, an
-ancestor of the deployed `e51cae0`. T8 step 5's day-boundary question is closed
-by `STORAGE_TIMING=fast`.
-
-Then **Phase 4**, which is where the remaining engineering is. The migration
-seam (~121 app-layer type errors; see CLAUDE.md) can be paid down alongside, per
-caller, as each is moved off the `DAGLedger` compatibility surface —
-`storage-manager.ts` was moved this way and took the count from 182 to 123.
+Publishing follows would make the number computable, and it is exactly the
+`O(N)` design this project has already removed three times (G1, G3, the file
+index). So: **display `—`**, per *never render the unmeasured as fact*. What can
+honestly replace it is a **windowed interaction count** — "N accounts interacted
+with this one in the last 30 days" — computed from what archives already hold
+and bounded by the admission rate times the window, with the audience absent
+from the formula entirely.
 
 ---
 
-### Principle self-review — 2026-09-21 (archive backfill)
+## 12. Measured results
 
-*Updated after the record stores landed.* Two things the second half changed:
+### 12.1 Verification — how to confirm "scales to 10B without issues"
 
-- **The mechanism is per-STORE, not universal.** Chains ride
-  `engine-delta-req` because relays already served it; the record stores use
-  plain HTTP GET against a peer, because they already expose verified
-  endpoints and every record is self-signed. Adding a gossip request type for
-  them would have been new trust surface for no gain.
-- **`pending-sends` was written off too early, and that was wrong.** The first
-  pass recorded it as unbackfillable because its answer is assembled from
-  arbitrary senders' blocks, so "there is no key to ask a peer by". The
-  RECIPIENT is the key: a peer answers "what is addressed to X?" perfectly
-  well, and its answer NAMES the senders — which is exactly what the chain
-  backfill needs and could not otherwise discover. The peer's list is a hint
-  about where to look, never data that is stored, so it cannot make this relay
-  archive anything a sender did not sign. Guarded on the recipient being an
-  account this relay already knows, because an empty `pending-sends` is the
-  correct and common answer and firing on every one would ask peers about
-  every stranger anyone probes.
-- **A shared helper was NOT widened to fit.** `relayHttpBase` ignores tcp
-  multiaddrs deliberately — it feeds the client's archive fan-out, where each
-  base is another request per lookup (Fan-IN). Relays need the opposite, so
-  they got their own `peerRelayHttpBase`. Making one function serve both would
-  have quietly grown every client's query set to satisfy a relay's need.
-
-Run per PRINCIPLES.md → 4 (trigger list in SCREENING.md → Using this), because a subsystem's behaviour changed in a way
-other nodes can observe: relays now PUT something on the wire that they never
-did before.
-
-- **Scale invariant (3d) — the one that mattered.** The request is made only
-  for what a client actually asked for and the archive could not serve:
-  `O(actual queries)`, never `O(archive)`. The real hazard was not the healing,
-  it was amplification — the common miss is a query for something that exists
-  nowhere, so an unbounded version turns any stranger's URL scan into
-  federation-wide gossip. Capped at 60/min per relay, which is `O(1)` traffic
-  per relay regardless of network size, with per-key backoff and abandonment.
-- **No required party (3a) — improved.** A relay no longer permanently lacks
-  what a peer holds, so no single relay is the required one for a given
-  account's proof.
-- **Free and open (2).** Pure module, no new dependency.
-- **Access (1).** Slightly positive: a client on a poor link gets an answer
-  from whichever relay it can reach rather than needing the one that happens to
-  hold the data.
-- **Operator vote (3e).** Not consensus-visible — no block validity changes —
-  but it IS federation-visible, and under the eventual upgrade/vote machinery
-  a change to what relays broadcast is exactly the kind of thing operators
-  would ratify. Recorded here so it is not forgotten when that exists.
-
-**Remaining gap:** provider records. Everything else now heals. Also worth
-stating plainly, because it was found by applying this section's own lens: the
-limiter kept ABANDONED keys forever while deleting healed ones, so the module
-whose job is to bound `O(queries)` cost was itself growing `O(distinct keys
-ever asked)` — with a remote trigger. Bounded state over TIME is a different
-property from bounded state at an instant, and the invariant as usually stated
-only covers the second.
-
----
-
-## Migration phases (for the new build)
-
-Each phase is independently benchmarkable; do not advance until its invariant holds.
-
-- **Phase 0 — Foundations.** Large synapse space + partition keys; per-account
-  Merkle accumulator in block header; light-client verification protocol;
-  identity-commitment registry schema; typed-attestation credential format.
-  *Validate:* a light client verifies a followed account's head from a proof
-  alone.
-- **Phase 1 — Partial replication + discovery.** Selective shard/follow
-  subscription; DHT server-mode + content routing; account-scoped delta sync;
-  per-shard snapshots. *Validate:* per-node memory/bandwidth flat as simulated N
-  grows 10×→100×→1000×.
-- **Phase 2 — Sharded consensus + identity.** Per-shard vote topics + shard
-  committees; pluggable attestation quorum; global dedup via commitments.
-  *Validate:* fork resolution stays shard-local; same identity cannot mint a 2nd
-  account across many attesters.
-- **Phase 3 — Storage CDN + tiered nodes.** Provider + file discovery that no
-  node holds globally (shipped as verified archive queries, `GET /providers` and
-  `GET /files`; DHT provider records remain the long-term form — see Subsystem 4);
-  interest-scoped file announcements; quota-guarded chunked media; super-node archival pinning +
-  GC; **replica leases + rejoin cleanup**. *Validate:* 100MB+ media works; file
-  discovery `O(log N)`; index size independent of total files; and the flow
-  property — under continuous churn, every CID keeps `REDUNDANCY_TARGET`
-  *verified-live* replicas, a node returning after `MAX_OFFLINE` drops its
-  foreign bytes and refills to declared capacity, and per-node storage stays
-  bounded by that declared capacity rather than by everything it ever held.
-- **Phase 4 — Scale hardening.** Relay federation/directory — including
-  **archive backfill between relays**, which does not exist today: the
-  peer-relay poll syncs only the reset *generation*, so a relay that was down
-  when a block was gossiped never learns it. That is general (sends, mints,
-  account records, storage departures — anything from the outage window), not a
-  storage problem, and it is bounded rather than dangerous: every archive answer
-  is client-verified, clients take the UNION across relays, and a client's next
-  full publish re-seeds whatever a relay missed.
-
-  **Build it demand-driven, never as a rejoin sync.** A relay that syncs its
-  whole archive on restart is `O(archive)` — the invariant violated on the
-  answering side, which is the mistake this document exists to stop. Instead, a
-  relay asked for something it does not hold (`/resolve` miss, `/head-proof`
-  miss) asks its PEERS at that moment: `O(actual queries)`. It reuses
-  `engine-delta-req`, which relays already serve but never make, and every block
-  is hash+signature checked on ingest so a lying peer cannot inject anything.
-  Same "verify and repair on use, not by watching" shape as Subsystem 4's repair
-  loop (ARCHITECTURE.md → Fan-IN, principle 3).
-
-  Also: incentive payouts to
-  super-nodes/relays — paid for **proven, current custody only**, so an offline
-  node earns nothing for bytes the network has re-homed and stale parked copies
-  cannot farm rewards (Subsystem 4); adaptive limits/compression; security
-  bounds. *Validate:* sustained load test at target write rates with the
-  invariant intact, and a storage node that goes offline stops earning within
-  `MAX_OFFLINE`.
-
----
-
-## Verification — how to confirm "scales to 10B without issues"
-
-Build a **discrete-event / multi-process simulation** (virtual nodes against the
-real protocol code) and assert these **scale invariants** as simulated user count
-sweeps several orders of magnitude:
+A **discrete-event / multi-process simulation** (virtual nodes against the real
+protocol code) asserts these **scale invariants** as simulated user count sweeps
+several orders of magnitude:
 
 1. **Per-node memory** bounded by `own + followed`, flat as N grows (not `O(N)`).
 2. **Per-node bandwidth** = `O(following + own write rate)`, independent of N.
@@ -1678,275 +1346,195 @@ sweeps several orders of magnitude:
 7. **No destructive history loss**: pruned/archived blocks remain provable via
    Merkle root.
 
-Pass criteria: invariants 1–5 hold flat across the sweep; 6 verified by adversarial
-multi-attester test; 7 verified by archival-retrieval test. Any `O(N)` curve =
-not ready.
+Pass criteria: invariants 1–5 hold flat across the sweep; 6 verified by
+adversarial multi-attester test; 7 verified by archival-retrieval test. Any
+`O(N)` curve = not ready. All seven are demonstrated by tests. Without such a
+harness "scales to 10B" can't be confirmed — it exists as simulations in
+`src/engine/sim` (including `sustained-load.ts`); a live load test against real
+nodes is not built.
 
-### Measured baseline (run 2026-08-09, `src/engine/sim`)
+**The decentralization law** all the measurements encode: **a node's cost is set
+by its declared capacity, never by network size; demand growth is met by fleet
+growth, so every node's share of any global dataset → 0.** The one honest
+O(N/shards) residual is committee validation traffic — at 10B and 4,096 shards
+still only ~57 blocks/s per shard (one modest machine), but the projection
+asserts the ceiling so growth past it forces the shard-count parameter up rather
+than silently overloading validators.
 
-The harness was run and then **extended to cover what the original scenario was
-structurally blind to**: the original `scenario.ts` routes only engine *blocks*
-(no account directory → G1 invisible; no receive/counterparty path → G2
-invisible). Four modules now measure each mechanism with real crypto at feasible
-N, plus a projection to target scale. All are asserted in tests (`npm test`).
+### 12.2 Sim index
 
-**1. Interest-routed blocks (`scenario.ts`) — invariants 1, 2, 4.** Per-node
-cost is *exactly* the follow bound, flat across a 256× sweep
-(follow=25, blocks/account=5):
+Every module lives in `src/engine/sim` and is asserted in the unit suite. Inputs
+are labelled MEASURED / ASSUMED / DERIVED in each file (PRINCIPLES.md → 5). The
+tables and the story behind each are in HISTORY.md (baseline: *Measured
+baseline*).
 
-| N | recv/node | store/node | KB/node | broadcast baseline | saving |
-|---|---|---|---|---|---|
-| 50 | 130 | 130 | 82.3 | 250 | 1.9× |
-| 800 | 130 | 130 | 82.3 | 4,000 | 30.8× |
-| 12,800 | 130 | 130 | 82.3 | 64,000 | 492.3× |
-
-**2. G1 fix measured (`directory.ts`) — username directory as DHT records.**
-One signed record = **328 B**; a client pays only for names it resolves (flat
-16 KB for 50 names at any N), a server holds ≈ k/M of the directory, lookups
-are O(log M) hops. Control: today's global `accounts` topic costs every node
-the whole directory — and the *live* record is **4,889 B** (dominated by
-`pqPub`/`pqKemPub`, which don't belong in a directory), re-published by every
-node for every account it holds on a 20 s tick with an unconditional IDB write
-per receipt. G1 is worse than "O(N) once"; it is O(N) per tick.
-
-| N / servers | client KB | gossip baseline KB | server share | hops avg/max |
-|---|---|---|---|---|
-| 4,000 / 32 | 16.0 | 1,281 | 34.2% | 2.4 / 4 |
-| 16,000 / 128 | 16.0 | 5,125 | 12.0% | 3.2 / 6 |
-| 64,000 / 512 | 16.0 | 20,500 | 3.6% | 4.3 / 7 |
-
-**3. G2 fix measured (`counterparty.ts`) — verify by proof, drop the chain.**
-Real signed chains, real RFC-6962 proofs: the compact packet
-`{open, head, open-proof, send, send-proof}` verifies a payment **and** the
-sender's verified-human genesis in O(log n); tampering (wrong recipient, altered
-amount, foreign block, truncated proof) is rejected.
-
-| sender chain | full-chain pull (today) | proof packet (fix) | saving |
-|---|---|---|---|
-| 16 | 9.3 KB | 2.66 KB | 3.5× |
-| 256 | 143.0 KB | 3.19 KB | 44.8× |
-| 1,024 | 571.3 KB | 3.45 KB | 165.5× |
-
-**4. Decentralized archival (`archival.ts`) — no required full replica.**
-Each account's history gets exactly **K rendezvous-assigned holders** (HRW, same
-math as the relay federation) out of an open fleet S — per-account granularity,
-so there is no O(N/4096) per-shard floor. Sweeping N and S together 16×
-(K=4): per-node load stays flat (≈ K·N·bytes/S), losing any node costs at most
-that one holder, a joiner takes ≈ K/S of slots, and the largest node's share of
-the archive shrinks 52% → 14% → 3.6%. **Full replicas remain opt-in** — an
-operator may mirror everything (today's two dev relays do exactly that) as a
-durability bonus, but the required redundancy is met without them, so they are
-never load-bearing.
-
-**5. Projection to 1B/10B (`projection.ts`) — from measured constants.**
-Constants measured from real objects (block 569 B canonical, packet 2,993 B,
-directory record 328 B), assumptions: chain length 200, follows 200, 2
-posts/day, K=4, k=8, 2 TB archive nodes, 50M-record directory servers, 5,000-peer
-relays, 5% concurrent:
-
-| | 1B users | 10B users |
+| Module | Finding | Date |
 |---|---|---|
-| Light client | 0.8 MB stored, 0.23 MB/day | **identical** (N-independent) |
-| Archive total | 0.11 PB | 1.14 PB |
-| Archive fleet (2 TB nodes) | 228 · share 0.44% | 2,276 · share 0.04% |
-| Directory fleet | 160 · 16.4 GB each | 1,600 · share 0.06% |
-| Relay fleet | 20,000 | 200,000 |
-| Committee residual | 5.7 blk/s/shard | 56.5 blk/s/shard |
-
-The decentralization law all of this encodes: **a node's cost is set by its
-declared capacity, never by network size; demand growth is met by fleet growth,
-so every node's share of any global dataset → 0.** The one honest O(N/shards)
-residual is committee validation traffic — at 10B and 4,096 shards still only
-~57 blocks/s per shard (one modest machine), but the projection asserts the
-ceiling so growth past it forces the shard-count parameter up rather than
-silently overloading validators.
+| `scenario.ts` (+ `network.ts`) | interest-routed blocks: per-node cost is *exactly* the follow bound, flat across a 256× sweep (invariants 1, 2, 4) | 2026-08-09 |
+| `directory.ts` | G1 fix: a 328 B signed record; a client pays only for names it resolves (flat 16 KB for 50 names at any N); the live gossiped record was 4,889 B, re-published every 20 s | 2026-08-09 |
+| `counterparty.ts` | G2 fix: proof packet verifies a payment + verified-human genesis in O(log n); 165.5× smaller than the full chain at 1,024 blocks | 2026-08-09 |
+| `archival.ts` | K rendezvous-assigned holders per account; per-node load flat; the largest node's share shrinks 52% → 14% → 3.6%; full replicas stay opt-in | 2026-08-09 |
+| `projection.ts` | 1B/10B from measured constants: a light client is N-independent (0.8 MB stored, 0.23 MB/day); the residual is committee traffic | 2026-08-09 |
+| `repair.ts` | durability is a flow; judge the stock, never the churn/repair ratio (§8.2) | 2026-08-16 |
+| `storage-accounting.ts` | on-ledger storage accounting (heartbeat + reward blocks) cost 2,555 blocks per provider per year, accruing with the clock — the baseline the deletion was measured against | 2026-09-21 |
+| `reciprocity.ts` | storage with no payment at all, on pairwise reciprocal budgets with an unconditional new-peer floor (CUSTODY-PROOFS.md) | 2026-09-21 |
+| `fan-in.ts` | inbound cost follows the receiver's admission rate, not the audience; a follower count is not computable (§11.1) | 2026-09-21 |
+| `demand-replication.ts` | the cap and the cache hit rate decide performance, not the curve (§8.3) | 2026-09-22 |
+| `manifest-encoding.ts` | binary encoding beats gzip on size and cost; compression rejected (§8.1) | 2026-09-22 |
+| `incentive-coverage.ts` | paid purely for serving, rational providers hold `replicas ∝ read rate`, which hands the Zipf tail a fraction of one replica | 2026-09-22 |
+| `reward-formula.ts` | the custody-vs-service weighting, measured with its assumptions explicit (the shipped rule is service-only, DECISIONS #33) | 2026-09-22 |
+| `token-economy.ts` | mint-for-service / burn-for-storage; the 10× is conservation (`REDUNDANCY_TARGET`), and the health metric is the mint:burn ratio, not supply | 2026-09-22 |
+| `sustained-load.ts` | drives the shipping structures over simulated hours to find monotonic growth (§1.1); found three real leaks when built | 2026-09-22 |
+| `read-patterns.ts` | pattern-based credit (H-R1) falsified three ways — not shipped (DECISIONS → D5) | 2026-09-22 |
+| `reader-concentration.ts` | a flat per-pair ceiling clips the most useful providers; 39–50% of honest service unpaid at 1 GB (DECISIONS → D6) | 2026-09-22 |
+| `cache-gated-credit.ts` | under "one paid read per file per cache window", the flat cap is unnecessary (DECISIONS → D6) | 2026-09-22 |
 
 ---
 
-## What is already sound
+## 13. Hard problems / honest open risks
 
-- Optimistic + conflict-only DAG voting model ([vote.ts](src/core/vote.ts))
-- Independent per-account chains + IDB `byAccount`/version indexes + incremental sync
-- Snapshot bootstrap pipeline ([core/snapshot.ts](src/core/snapshot.ts))
-- Content-addressed chunked media store + HTTP-over-WebRTC CDN ([smoke-store.ts](src/network/smoke-store.ts))
-- Face+PIN combined-key recovery, attempt-state, post-quantum keys ([face-store.ts](src/core/face-store.ts), [account.ts](src/core/account.ts))
-- Generalizable signed-credential quorum ([dag-block.ts](src/core/dag-block.ts), [dag-ledger.ts:477-494](src/core/dag-ledger.ts#L477))
-- Storage-reward economics + spot-check/receipt repair ([storage-manager.ts](src/network/storage-manager.ts))
+Every open security finding and open risk, in **one table**. The S-rows were
+audited against the code on 2026-09-23 (S1 and S3 were fixed that day and stay
+listed so the fix is not re-derived as a discovery); several need a decision
+from Lucian rather than code. Principles-level open questions (PRINCIPLES.md →
+*Using this document*) are tracked here too.
 
-## Scale-invariant gaps G1 + G2 — both CLOSED (and G3, found + closed later)
+### OPEN security findings and risks (audited 2026-09-23, extended 2026-09-26)
 
-> **Status (2026-08-10): BOTH gaps are fully implemented, deployed and
-> manually re-tested green** (TESTPLAN T1–T7 on the two-relay dev network,
-> including the NFT round trip through the proof path).
-> Payments **and NFTs** now claim via proof packets — no counterparty chain is
-> held at all. Automated live probe: `scripts/g1-resolve-smoke.mts` (55 checks
-> — run it after every relay deploy).
+Researched options for S2, S4, S5, S8, S9 and R10 — measured, screened and made
+mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 
-**G3 — the global `keyblobs` topic (found and closed 2026-08-15, with the v3
-custody rework).** Same shape as G1 and missed by the G1 sweep because it hid
-behind a security rationale ("gossiped for peer-independent recovery"): every
-client subscribed to every account's encrypted-key blob — O(total users) per
-node, re-broadcast on every create/recovery/PIN-change/face-change — and, once
-the v2 crypto flaw made blobs PIN-strength, it doubled as a passive harvesting
-surface for the most sensitive object in the system. Closed exactly like G1:
-the topic is gone in both directions (`libp2p-network.ts`, `relay/server.ts`);
-owners `POST /keyblob` to the relays they know, recovery `GET`s it on demand,
-per-IP limited. Peer-held blob redundancy was not lost — it never really
-existed (browsers evict IDB; the relay archive was already the tested recovery
-path in T5). The recurring lesson, third time now: **"everyone should hold
-this so nobody depends on anyone" always decays into "everyone holds
-everything" — redundancy must be a bounded assignment (k named holders), never
-a broadcast.** Phase 3's leased replication is the general mechanism; when it
-lands, key blobs should become ordinary leased content with a replication
-target instead of a relay-only special case.
+| # | Finding / risk | Status | Where |
+|---|---|---|---|
+| S2 | **The settlement burn is taken as given.** A settle block's `storedBytes` — the figure the storage burn is computed from — is accepted as the provider states it. `validateSettlement` exists and would check it against the publish record, but it has no consensus caller, because that record is off-chain and validation cannot obtain it. So the burn is only as honest as the provider. | **open** — needs a design decision (commit the publish record where validation can see it) | `ProviderLedger.validate` (`content/provider-ledger.ts`), `StoragePayload.storedBytes` (`engine/core/block.ts`, marked ⚠ OPEN), `validateSettlement` (`content/storage-settlement.ts`) |
+| S4 | **The credit bounds hold for honest readers only.** The credit window / per-file taper is applied reader-side (`TAPER_IS_APPLIED_READER_SIDE`), so a colluding reader simply does not apply it. The second bound, sampled custody, is unwired: `selectChallenges` has no runtime caller and settlement never consults custody. And the distinct-reader floor (`MIN_DISTINCT_READERS` = 3) counts reader KEYS, because `distinctHumans` (`engine/core/sub-accounts.ts`) has no caller — three fresh keys pass it. | **open** — decision | `content/read-credit.ts`, `content/custody-sampling.ts`, `content/read-receipts.ts` |
+| S5 | **Global topics survive, including one regression.** Presence beacons ride the GLOBAL storage/receipts topic (`StorageManager.broadcastStorageStats` → `publishStorageReceipt`), where the heartbeats they replaced were shard-scoped — every node receives every provider's beacon. Clients also still subscribe to the legacy block synapses, `votes`, storage cache-/delete-/replace-requests, the file-announcement topic, lockouts and snapshots (`Libp2pNetwork.start`; table in §6.1). On the relay, `/pending-sends` is a linear, uncapped scan of the whole `engineBlockStore` per request (`relay/server.ts`), and the per-sender-share cap specified in §11.1 is not built. | **open** — decision (beacon scoping) + build | `src/network/libp2p-network.ts`, `src/network/storage-manager.ts`, `relay/server.ts` |
+| S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleGossipReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. **Still open:** *whose* testimony counts — any validly-signed receipt from any fresh key still marks a provider live and confirms a holder. | `src/network/storage-manager.ts` |
+| S3 | **`STORAGE_TIMING` was unguarded**: `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. | **FIXED 2026-09-23** — honoured only under `vite serve`, like `TEST_FACE` | `vite.config.ts` |
+| S6 | **Cross-relay face dedup does not exist.** Each relay keeps its own face DB, so a human who reaches disjoint sets of attesters can hold more than `FACE_MAX` accounts, all of which pass engine nullifier dedup. How many more is NOT derived: the nullifier is anchored to the first attester and forwarded to the rest (`main.ts`), which limits it, and the bound has not been measured. | **open** — the fix is the global commitment registry (§10.4) | `relay/server.ts` (`findMatchingFace`, `FACE_MAX`) |
+| S8 | **Identity is not enforced at consensus.** `EngineLedger.addBlock` does not re-check an `open` block's attestation quorum; no `trustedAttesters` set is configured, so any key's attestation counts; and a validator cannot check that an attestation binds the account key. Anyone can self-open an account and take the 1M UNIT grant — one-human-one-account, and so consensus weight, rests on client honesty. | **open** — decision (PROPOSALS D0), needs its own research on nullifier visibility | `src/ledger/engine-ledger.ts` (`addBlock`, `identityPolicy`), `engine/core/attestation.ts` |
+| S9 | **The settle validator bounds nothing.** Readers need not be accounts, receipt counters are unbounded, `periodIndex` is not tied to time and registration is not required: 20 forged settles at one timestamp minted 12.6M UNIT, and one `bytesTotal = 1e300` receipt 5.6×10²⁹¹ milli-UNIT (`sim/mint-integrity.ts`). | **open** — R0 fixes proposed, reopen no decision (PROPOSALS D1) | `ProviderLedger.validate` |
+| S10 | **Timestamps are unbounded.** Nothing enforces monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **open** — rule T1–T5 proposed (PROPOSALS D9) | `addBlock`, `foldProviderBlocks`, `selectDiscoveryBlocks` |
+| S11 | **Receipts from any key count as liveness evidence.** Measured: a laundering attack suppressed ALL repair (0 honest placements) and lost 13–40 of 40 objects in 90 days while the owner's screen read 10 live holders. | **open** — owner-only observation proposed (PROPOSALS D7) | `StorageManager.handleReceipt` |
+| S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnerOf`, fail closed | `src/network/storage-manager.ts` |
+| S13 | **Gossip could set a relay's signing key and face-verify URL**, redirecting enrolment and the raw face descriptor. | **FIXED 2026-09-26** — addresses only from gossip; keys and URLs only from the relay's own `/relay-info` | `src/network/libp2p-network.ts`, `withAttesterKeys` (`main.ts`) |
+| S14 | **File withdrawals compared timestamps across signers** — anyone's future-dated tombstone deleted another person's file on every holder, permanently; the relay archive keyed on the CID alone. | **FIXED 2026-09-26** — per (CID, uploader) in the engine fold, holder sweep and relay archive; relay admission defers records >5 min ahead | `engine/content/file-index.ts`, `NeuronNode.sweepWithdrawnContent`, `relay/server.ts` |
+| S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **open** — needs a black-hat check | `resolveAccountFromRelays` |
+| S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). The relays are deleted now, and restoring them from backup reinstates the finding unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
+| R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
+| R2 | **Biometric uniqueness at 10B** hits statistical false-match limits even with ZK dedup — pluggable attestations hedge this; don't rely on face alone. | **open** | §10.4 |
+| R3 | **Inflation tuning & activity-age gaming.** The reward-inflation rate is a live security-budget knob; and "activity-based age" must be defined so participation can't be cheaply simulated by idle/scripted accounts (else age farming returns). | **open** | `engine/economy`, `consensus/weight.ts` |
+| R4 | **The identity-commitment registry is itself global state** — keep it tiny (nullifiers only) and shardable, or anchor it externally if it grows. | **open** — registry unbuilt | `engine/core/identity.ts` |
+| R5 | **Super-node incentives & shard security** (takeover/eclipse) are the make-or-break operational risks. The bonded-stake + slashing + randomized-committee design addresses the economics; the residual risks are **slashing/fraud-proof completeness** (a missed equivocation case = free attack), **randomness liveness/bias** (a stalled or grindable seed breaks committee assignment), and **bonding participation** (too few bonded validators per shard ⇒ small, bribable committees). Also: DHT eclipse resistance, minimum super-nodes per shard, attestation collusion bounds. Budget real design + adversarial-testing time for all of them. | **open** | `src/engine/consensus` |
+| R6 | **10B pure-P2P is unsolved**; the tiered-hybrid topology is what makes it tractable — accept the (open-membership, redundant) super-node/relay tiers. | accepted | §3 |
+| R7 | **Governance is unbuilt, and must not be assumed away** — neither the code-sync/upgrade path nor the operator vote exists. | **open** — unbuilt | §14.1 |
+| R8 | **Failure-domain inference has residual gaps.** Correlated downtime is evidence and not proof — equally consistent with one datacentre, one ISP, or one bad afternoon. It needs time to accumulate, so a fleet of fresh identities is indistinguishable from a fleet of fresh honest nodes until they have failed a few times. And an attacker able to DoS two honest holders simultaneously can make them *look* correlated and steer placement away from both: a sustained attack that degrades placement without stealing anything — a poor trade for them, but a real capability. | recorded, not solved | `engine/content/failure-domain.ts` |
+| R9 | **The opportunistic cache hit rate has never been measured**, and every replication policy depends on caches absorbing 84–95% of reads on hot content. Holder serving capacity is assumed too, and Principle 1 guarantees a long low tail of small devices. **Both must be measured before the curve is tuned further.** | **open** — unmeasured | §8.3, `sim/demand-replication.ts` |
+| R10 | **A settlement whose burn exceeds its mint settles at zero** — the ledger has no debt primitive; in practice the burn has no payer at all (a non-provider never settles; 10 years of a 50 GB uploader collect 0% of the burn, `sim/storage-burn.ts`). | **open** — lazy-accrual design proposed (PROPOSALS D2) | DECISIONS → D7 |
+| R11 | **Moderation is undecided** (§14.4). | **open** — undecided | §14.4 |
+| R12 | **Multi-device custody's open question** — a pseudonymous device-group tag — awaits Lucian's call (§14.3). | **open** — decision | §14.3 |
 
-**G1 — The global `accounts` topic is `O(N)`. CLOSED** (shipped 2026-08-09,
-manually verified 2026-08-10). What shipped:
-- **Clients no longer subscribe** to the global `accounts` topic
-  ([`libp2p-network.ts`](../src/network/libp2p-network.ts) `start()`), and
-  `publishLocalData` no longer echoes foreign records (which also kills the
-  stale-anchor reversion risk outright). Owners still publish their OWN records
-  on the topic (create/update/20 s tick) — O(own), invariant-clean.
-- **Relays are the directory tier**: they archive engine-verified records from
-  the topic (`.relay-accounts.json`) and serve them via **GET `/resolve`**
-  (`?username=` or `?pub=`, plain CORS, no preflight). Forged records are
-  dropped at the relay (signature check) and again at the client.
-- **On-demand resolution**: `node.resolveAccount(identifier)` → local ledger →
-  relay `/resolve` → signature-verify (`network/account-resolver.ts`, records
-  self-sign `account:{pub}:{username}:{createdAt}:{faceMapHash}` with the
-  engine key) → register + cache. Wired into the send flow, NFT transfer, token
-  transfer, explorer search, the API surface (`api.send`, `api.resolveAccount`)
-  and the recovery integrity check (which on a wiped device previously skipped
-  silently). Create-path records are now engine-signed from the start
-  (previously app-JWK-signed until the first 20 s tick re-signed them).
-- Per-client directory cost is now O(contacts resolved), measured shape in
-  `sim/directory.ts` (328 B record, flat per client). *At scale* the relay
-  `/resolve` call is replaced by DHT `findProviders` — the call site
-  (`account-resolver.ts`) is the seam; the record format doesn't change.
-- **Explorer search follows the same rule.** A node's view is interest-scoped,
-  so a searched TX is routinely not held locally and search returned "no
-  results". `GET /block?hash=` serves it from the archive; the client verifies
-  content hash + signature and renders it display-only (never applied to the
-  ledger, which has no chain context for it).
-- **Follow-up fix (same day): offline-transfer discovery.** The offline-claim
-  path had been free-riding on the removed firehose — a recovered device
-  learned every account that existed, and the startup refresh then pulled
-  every chain, which is how sends made while the recipient was offline (or
-  wiped) were found *by accident*. Interest-scoped replacement: relays answer
-  **`GET /pending-sends?pub=`** from the engine-block archive (rows carry
-  denormalized `type`+`recipient`); the client asks on startup, on recovery,
-  and on a 60 s backstop, then pulls each unknown sender's chain through the
-  existing verified delta path. O(own inbound); the relay's answer is a hint,
-  never trusted state.
+---
 
-**G2 — Counterparty verification replicates whole chains. CLOSED** (payments
-shipped 2026-08-09, NFTs 2026-08-10, both manually verified). What shipped:
-- **Proof packets replace chain pulls for payments.** On an inbox signal or a
-  `/pending-sends` hint, the recipient fetches **`GET /head-proof`** from a
-  relay archive — `{open, head, send}` blocks + two RFC-6962 audit paths —
-  verifies everything against the sender's own signatures
-  (`engine/core/counterparty-proof.ts`, promoted from the sim harness:
-  verified-human genesis, signed head, send inclusion), registers **exactly
-  one block** (the send) via `EngineLedger.registerVerifiedSend`, and claims
-  through the unchanged receive path. ~3.4 KB flat vs the O(chain) pull —
-  the measured `sim/counterparty.ts` curve, now live. Falls back to the old
-  chain pull if no relay can serve a packet.
-- **The startup foreign-chain refresh burst is gone** — offline sends are
-  found by `/pending-sends` (O(own inbound)), so per-node cost no longer
-  grows with how many accounts ever paid this node (the merchant case).
-- **Fraud safety moved with it, not weakened:** recipients no longer hold
-  sender chains, so the ARCHIVE tier now notices same-height forks (height
-  index in `relay/server.ts`) and gossips both blocks on the shard's conflict
-  topic; every client freezes the equivocator through the existing
-  self-verifying evidence path (`fraud.ts`), and the recipient subscribes to
-  the sender's shard for the challenge window. Adversarial tests cover
-  tampered amounts, mis-addressed claims, foreign-chain sends, truncated
-  proofs, double-claims and frozen senders
-  (`src/ledger/counterparty-claim.test.ts`).
-- **Claim safety interlock (`ownChainIsCurrent`).** Every claim path — the
-  pending-inbound check, the unclaimed sweep, the challenge-window claim, and
-  the proof path — first confirms our local head is at least as fresh as the
-  archive's view of *our own* chain (`headIndex` from `/pending-sends`). A
-  receive built on a stale head forks the claimant's own chain, which is
-  indistinguishable from a deliberate double-spend: on 2026-08-09 a
-  wiped-device recovery claimed at +1.5 s, before its own chain had synced,
-  and the new fork detector (correctly) froze it network-wide. When behind, the
-  node resyncs and lets the 20 s/60 s backstops claim once current. If no relay
-  answers at all it stays permissive — there is no archive view to be behind of,
-  and blocking claims forever would deadlock an isolated dev network.
-- **NFTs claim from proofs too** (2026-08-10). A transfer packet proves the
-  *send* but cannot say what the token **is**: `contentRef` + metadata live in
-  the `nft-mint` block on the **minter's** chain — a different account once the
-  token has moved — and without it a claimed NFT renders as nothing. So an NFT
-  claim verifies **two** independent proofs: the transfer packet, plus a
-  **mint proof** (`GET /token?id=`) checked against the minter's own chain
-  (`verifyMintProof`). The mint is fetched *before* the transfer is registered,
-  so a token the node cannot describe never enters the unclaimed set. Both
-  proofs share one `verifyChainInclusion` core, so neither shape can skip the
-  head/inclusion check. No sender chain and no minter chain is held.
-- **Two follow-ups the first live NFT round trip exposed** (both fixed the same
-  day, both consequences of no longer holding counterparty chains):
-  *(a)* ownership could not stay last-write-wins — replay is
-  accountId-then-index, so on an A→B→A round trip B's older receive replayed
-  after A's newer one and took the token back, permanently. Ownership is now
-  derived from per-token **custody** (per account: the index of the latest
-  block in its OWN chain touching the token, and whether that left it
-  holding), which is order-independent because per-account chains are totally
-  ordered. *(b)* proof-registered foreign blocks were memory-only, so a reload
-  lost both the mint (token renders as nothing) and the sender's `nft-send`
-  (the sender looks like the holder again). They are persisted and re-seated
-  by `restoreVerifiedBlock`. Also: `nft-send` now signals the recipient's
-  inbox like a payment — without it an NFT had no direct wake-up and appeared
-  only on the 60 s poll or the next startup.
+## 14. Unbuilt commitments
 
-**Consequence to keep in mind (correct, not a bug):** node views are
-*partial by design*. Before G2 a recipient kept the sender's whole chain; now it
-keeps only its own chain plus the few foreign blocks a claim actually needed
-(the proven send, and an NFT's mint record) — everything else was verification
-input and is dropped with the proof. So each node holds a different, much
-smaller slice, and the explorer is labelled "Transactions on this node" for
-exactly that reason; a searched block outside the slice is fetched from an
-archive (`GET /block`) and shown as such. A sender still cannot see whether the
-recipient claimed a send without following the recipient's shard; a "claimed ✓"
-indicator needs an inbox ack.
+### 14.1 Governance — the upgrade path and the operator vote
 
-## Hard problems / honest open risks
+PRINCIPLES.md → 3 says changes will be ratified by a majority of node operators.
+Neither half exists: (a) the **cross-node code-sync / upgrade path**, which is
+itself a place a required party could enter unnoticed, since whoever publishes
+the upgrade is trusted by everyone who applies it; and (b) the **operator vote**
+— who counts as an operator, how a vote is weighted without recreating
+one-machine-one-vote Sybil exposure, and how a node refuses an upgrade it did not
+ratify. Until then, keep consensus-visible changes small, reversible and
+documented (§1.3); federation-visible changes (what relays broadcast) are also
+the kind of thing operators would ratify.
 
-- **10B pure-P2P is unsolved;** the tiered-hybrid topology is what makes it
-  tractable — accept the (open-membership, redundant) super-node/relay tiers.
-- **Identity is now consensus-critical (mitigated by defense-in-depth).** The capped
-  age-weighted model removes the capital dimension, so consensus security reduces to
-  honest human-majority — making the proof-of-personhood + global-dedup layer the most
-  security-critical component. This is **addressed, not just accepted**, by the
-  three-layer defense-in-depth in Subsystem 2 (humans×time resource strengthening; a
-  second capital/multi-attestation moat; containment + reversibility + checkpoints +
-  honest-minority fork). Residual: the personhood/dedup layer still warrants the most
-  adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints
-  reintroduce a small, bounded dose of social trust.
-- **Biometric uniqueness at 10B** hits statistical false-match limits even with
-  ZK dedup — pluggable attestations hedge this; don't rely on face alone.
-- **Inflation tuning & activity-age gaming.** The reward-inflation rate is a live
-  security-budget knob; and "activity-based age" must be defined so participation
-  can't be cheaply simulated by idle/scripted accounts (else age farming returns).
-- **Identity-commitment registry** is itself global state — keep it tiny
-  (nullifiers only) and shardable, or anchor it externally if it grows.
-- **Governance is unbuilt, and must not be assumed away.** Principle 3 commits
-  to changes being ratified by a majority of node operators. Neither half
-  exists: (a) the **cross-node code-sync / upgrade path**, which is itself a
-  place a required party could enter unnoticed, since whoever publishes the
-  upgrade is trusted by everyone who applies it; and (b) the **operator vote** —
-  who counts as an operator, how a vote is weighted without recreating
-  one-machine-one-vote Sybil exposure, and how a node refuses an upgrade it did
-  not ratify.
-- **Moderation is undecided, and is a protocol question as much as a policy
-  one.** Principle 1 is about access to the technology, so it does not by itself
-  settle what the network does about abusive *content*. Nothing here has been
-  chosen, and choosing badly is irreversible in a system with no required party
-  to appeal to.
-- **Super-node incentives & shard security** (takeover/eclipse) are the make-or-break
-  operational risks; the bonded-stake + slashing + beacon-randomized-committee design
-  addresses the economics, but the residual risks now move to: **slashing/fraud-proof
-  completeness** (a missed equivocation case = free attack), **randomness-beacon
-  liveness/bias** (a stalled or grindable beacon breaks committee assignment), and
-  **bonding participation** (too few bonded validators per shard ⇒ small, bribable
-  committees). Budget real design + adversarial-testing time for all three.
+### 14.2 DHT content and provider routing
+
+Run super-nodes in **DHT server mode** and use `contentRouting.provide` /
+`findProviders` for peer, shard, and content discovery — `O(log N)` lookups in
+place of archive queries. **Not built**: the browser `kadDHT` is client-mode and
+unused for content; `engine/content/dht.ts` models provider records. The DHT is
+the long-term form for *provider* records and for the relay directory; the
+directory's `/resolve` call site (`account-resolver.ts`) is the seam.
+
+### 14.3 Multi-device custody: per-device chains (DECIDED 2026-08-16)
+
+**Decision (Lucian):** an account may serve storage from MANY devices. Declared
+capacity, stored bytes, uptime, score and rewards are all per-DEVICE. **Each
+device gets its own chain**, with the account signing a delegation.
+
+Two reasons, and the second is the one that rules out the obvious alternative:
+
+1. An account is one chain and a chain has ONE writer. The heartbeat was an
+   *unattended periodic* writer *(premise changed 2026-09-22: the heartbeat is
+   deleted, but the automatic `storage-settle` block is the same kind of
+   unattended writer, once per 30-day period, so the equivocation argument
+   stands)*, so two devices on one chain eventually append at
+   the same index — equivocation, which voids the balance and freezes the account
+   network-wide. Today's per-device lock exists for exactly this, and it locked
+   the user out rather than solving it.
+2. **Devices must not be doxxed by sharing a chain.** One chain per person would
+   publish how many devices they run, their uptime patterns, their country codes
+   and their online hours, all correlated.
+
+**Also decided: devices of one account NEVER count as two replicas.** They share
+a failure domain — one owner, one home, one power cut — so counting them
+separately overstates durability exactly where it matters.
+
+#### The open question these two decisions create
+
+They pull against each other, and against the mint:
+
+- A **public** delegation ("device D belongs to account A") re-links precisely
+  what separate chains separated, defeating reason 2.
+- **No** delegation makes a device identity an unlinked keypair with no
+  personhood — and personhood is what gates minting. *(Premise changed
+  2026-09-22: `storage-reward` is deleted and the mint is now `storage-settle`,
+  metered on reader-signed receipts rather than self-reported bytes. The
+  conclusion survives in a new form: the distinct-reader floor counts keys, not
+  humans, so unlinked identities can still act as each other's readers — S4.)*
+- And perfect unlinkability makes the replica rule unenforceable: the network
+  cannot decline to double-count devices it cannot tell are related.
+
+**The shape that resolves all three is already in the system: the nullifier.**
+An attester issues `nid#index` per human and the engine dedups it globally
+without ever seeing the biometric (§10.1). A device would take
+`nid#device-N` — capped per human, verifiable by every node, with the chain never
+naming the account. Replica dedup then keys on the shared `nid`.
+
+The cost is a *pseudonymous device-group tag*: an observer can see that several
+providers are one person, but not which person. **Awaiting Lucian's call on
+whether that is acceptable** — if not, rule 2 cannot be network-enforced and
+becomes an honour-system hint. (Related: `engine/core/sub-accounts.ts` is complete
+and tested with zero callers — DECISIONS → *Implemented but NOT wired*.)
+
+### 14.4 Moderation
+
+**Moderation is undecided, and is a protocol question as much as a policy
+one.** Principle 1 is about access to the technology, so it does not by itself
+settle what the network does about abusive *content*. Nothing here has been
+chosen, and choosing badly is irreversible in a system with no required party
+to appeal to.
+
+### 14.5 Other specified-but-unbuilt items
+
+- **Provider-record backfill** between relays — the one store that does not heal
+  (§6.3).
+- **Per-sender-share cap** on the archive's pending-send index (§11.1, S5).
+- **Adaptive rate limits and gossip compression** (§6.2); **relay federation at
+  runtime** (`RelayDirectory` has no caller, §6.2).
+- **A live sustained load test** at target write rates with the invariant intact
+  (`sim/sustained-load.ts` is the simulation).
+- **Weak-subjectivity checkpoints** (§5.5).
+- **Global commitment/nullifier registry** (§10.4).
+- **Quota guard, archival pinning and GC** for media (§8.1).
+- **The binary manifest codec, wired** (§8.1) and **sub-accounts, wired** (§14.3).
+- **Key blobs as ordinary leased content** with a replication target, instead of
+  a relay-only special case (HISTORY.md → *G3*).
+- **An inbox ack** so a sender can see "claimed ✓" (§4.4), and a **windowed
+  interaction count** in place of a follower count (§11.1).
+- **Incentive payouts to super-nodes/relays**, paid for proven, current service
+  only.
+- App-layer `loadAccountChainSince(pub, ver)` (§4.1).

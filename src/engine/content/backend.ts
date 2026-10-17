@@ -7,7 +7,7 @@ import { type Cid } from './cid.js';
  * hash, so a backend needs no mutable-key semantics, no versioning, no ACLs and
  * no multipart — the things that make an object-store API large. Adopting one
  * would mean building a more complex interface to do a simpler job
- * (ARCHITECTURE.md → Subsystem 4 → *Storage backends are pluggable*).
+ * (ARCHITECTURE.md → §8.6 *Storage backends are pluggable*).
  *
  * Async by definition: every real backing store is (OPFS, IndexedDB, a
  * filesystem, an object store). The in-memory implementation below is the only

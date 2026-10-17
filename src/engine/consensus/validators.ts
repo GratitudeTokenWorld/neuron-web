@@ -6,7 +6,7 @@ import { votingWeight, STAKE_CAP } from './weight.js';
  * and slashing. This is the on-chain state that consensus weight, committee
  * sortition, slashing, and the rate limiter all read from.
  *
- * Bonding rules (see docs/ARCHITECTURE.md, Subsystem 2):
+ * Bonding rules (see docs/ARCHITECTURE.md, §5.3):
  *   - bonding is opt-in and LOCKED while bonded (a human secures the network OR
  *     spends their mint, not both);
  *   - bonded stake is CAPPED per account (= the free mint);

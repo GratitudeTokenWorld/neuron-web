@@ -3,11 +3,12 @@
  *
  * Manages the lifecycle of NeuronChain's built-in storage ledger:
  *
- *   Providers register with a capacity (GB) via a storage-register block.
- *   Active providers announce a signed, OFF-CHAIN presence beacon
- *   (proof of uptime). Once per reward epoch, providers self-issue a storage-reward
- *   block that mints new UNIT:
- *     reward = BASE_RATE × storedGB × (heartbeatCount / MAX_HEARTBEATS_PER_EPOCH)
+ *   Providers register with a capacity (GB) via a storage-register block and
+ *   announce where they can be reached with a signed, OFF-CHAIN presence beacon
+ *   (routing only — it proves nothing about custody). Liveness is observed
+ *   service: spot checks and reads feed `CustodyLiveness`. Payment is claimed
+ *   in bulk by a `storage-settle` block carrying the reader-signed receipts it
+ *   is priced from (content/read-receipts.ts, content/storage-settlement.ts).
  *
  *   When a user stores content, StorageManager selects up to 10 providers from
  *   the ledger (weighted random by capacityGB × score), publishes a cache request,
@@ -15,7 +16,7 @@
  *
  *   Off-chain retrieval receipts (signed by the requesting peer) are collected
  *   and used to update latency and spot-check metrics in the provider's ledger
- *   profile. These affect the displayed score but not on-chain reward validation.
+ *   profile. These affect the displayed score but never settlement validation.
  */
 
 import { EventEmitter } from '../core/events';
@@ -25,17 +26,15 @@ import { Libp2pNetwork, FileIndexRecord } from './libp2p-network';
 import { SmokeStore } from './smoke-store';
 import { AccountBlock } from '../core/dag-block';
 import { KeyPair } from '../core/crypto';
-import { signStorageMsg, verifyStorageMsg } from './storage-signing';
+import { signStorageMsg, verifyStorageMsg, receiptSigningPayload, verifyReceipt } from './storage-signing';
 import { getDeviceId, getCountryCode } from './node';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 // Timing comes from the engine, never from `core/dag-block`'s legacy copies of
 // the same numbers: those are fixed at production values, so under the `fast`
-// dev profile the heartbeat TIMER would still fire every 4h while the ledger
-// counted renewals every 2 min. Two clocks measuring the same thing is the bug
-// this file has now hit in three different guises.
-import {
-  claimableEpochDay, HEARTBEAT_INTERVAL_MS, REWARD_EPOCH_MS,
-} from '../engine/content/provider-ledger';
+// dev profile a timer here would run at production speed while the ledger ran
+// compressed. Two clocks measuring the same thing is the bug this file has now
+// hit in three different guises.
+import { STORAGE_TICK_MS, STORAGE_EPOCH_MS, MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
 import {
   REDUNDANCY_TARGET, MAX_REPLICA_TARGET, MIN_REPLICAS, mayReleasePublisherCopy,
   CustodySignals, planRepair, planRejoin, pollIntervalMs, liveHolders,
@@ -50,27 +49,19 @@ import {
 import { readCredit, DEFAULT_TAPER, readCreditWindowMs } from '../engine/content/read-credit';
 import {
   settlementDue, settlementPeriodMs, publishRecordRoot, serviceRecordRoot, STORE_SERVE_RATIO,
-  storedBytesOf,
+  storedBytesOf, MIN_SETTLE_BYTES,
 } from '../engine/content/storage-settlement';
 import { PresenceStore, presencePayload, type SignedPresence } from '../engine/content/presence';
 import type { Block as EngineBlock } from '../engine/core/block';
 
 // Every cadence here is a FRACTION of the timing profile, not a wall-clock
-// constant. Under the `fast` dev profile a reward epoch is 12 minutes, and a
-// 30-minute reward poll would simply never fire inside one — the compressed
-// profile would look broken while behaving correctly.
-// Jitter is one-sided LATE on purpose — never early. An early renewal risks
-// being refused by `countsAsRenewal` and burning a chain block for nothing, so
-// the timer overshoots rather than undershoots. The cost is that six intervals
-// span slightly more than one epoch, which is why the uptime counting window
-// carries a half-interval of slack (see countHeartbeatsLast24h). The old
-// comment here claimed "±" while the code was `Math.random() * J`; the code was
-// right and the comment was not.
-/** How often uptime/score are recomputed so the rolling window stays live. */
-const statsRefreshMs = () => Math.max(5_000, REWARD_EPOCH_MS / 48);   // 30 min at production timing
-const jitterMs = () => HEARTBEAT_INTERVAL_MS / 48;            // up to +5 min at production timing
-const spotCheckBaseMs = () => Math.max(10_000, REWARD_EPOCH_MS / 24); // 1 h at production timing
-const receiptWindowMs = () => REWARD_EPOCH_MS;                // one epoch of rolling receipts
+// constant. Under the `fast` dev profile an epoch is 12 minutes, and a
+// 30-minute poll would simply never fire inside one — the compressed profile
+// would look broken while behaving correctly.
+/** How often scores are re-emitted to the UI so time-based figures stay current. */
+const statsRefreshMs = () => Math.max(5_000, STORAGE_EPOCH_MS / 48);   // 30 min at production timing
+const spotCheckBaseMs = () => Math.max(10_000, STORAGE_EPOCH_MS / 24); // 1 h at production timing
+const receiptWindowMs = () => STORAGE_EPOCH_MS;                // one epoch of rolling receipts
 
 // REDUNDANCY_TARGET, MIN_REPLICAS and the repair rules live in
 // engine/content/custody.ts — pure, and covered by tests, which this file is not.
@@ -190,6 +181,15 @@ export class StorageManager extends EventEmitter {
   /** Known providers for each CID (from receipts) - used for targeted retrieval */
   private cidToSmokeAddrs: Map<string, Set<string>> = new Map();
 
+  /**
+   * Own CID → holder → the address that holder gave in its OWN signed receipt
+   * for that CID. How the owner reaches a holder it has not discovered yet
+   * (another shard, discovery not refreshed) to prove custody before releasing
+   * its copy. Bounded by own CIDs × their holders; entries for a CID this node
+   * no longer tracks are dropped in `sweepObservations`.
+   */
+  private readonly holderAddrs = new Map<string, Map<string, string>>();
+
   /** CIDs that failed distribution (no providers at upload time): primaryCid → { ownerPub, additionalCids } */
   private pendingCids: Map<string, { ownerPub: string; additionalCids: string[] }> = new Map();
 
@@ -269,10 +269,10 @@ export class StorageManager extends EventEmitter {
   private readonly calibratedAt = new Map<string, number>();
   /**
    * How long a calibration stands before it is an assumption again. Derived
-   * from the heartbeat so it compresses with `STORAGE_TIMING`; a laptop that
+   * from the storage tick so it compresses with `STORAGE_TIMING`; a laptop that
    * moves from ethernet to a train has a different capacity within the hour.
    */
-  private calibrationTtlMs(): number { return HEARTBEAT_INTERVAL_MS * 6; }
+  private calibrationTtlMs(): number { return STORAGE_TICK_MS * 6; }
 
   /**
    * Concurrent reads a provider can serve, measured where possible.
@@ -349,7 +349,7 @@ export class StorageManager extends EventEmitter {
    * the remover SCREENING.md → 1 asks every keyed structure to name.
    */
   private rollReadWindow(now: number = Date.now()): void {
-    const windowMs = readCreditWindowMs(settlementPeriodMs(REWARD_EPOCH_MS), STORE_SERVE_RATIO);
+    const windowMs = readCreditWindowMs(settlementPeriodMs(STORAGE_EPOCH_MS), STORE_SERVE_RATIO);
     if (now - this.readWindowStartedAt < windowMs) return;
     if (this.readsPerCid.size > 0) {
       console.log(`[StorageManager] read-credit window rolled; cleared ${this.readsPerCid.size} CID counter(s)`);
@@ -430,7 +430,7 @@ export class StorageManager extends EventEmitter {
   private async settleIfDue(): Promise<void> {
     if (!this.started) return;
     const now = Date.now();
-    const periodMs = settlementPeriodMs(REWARD_EPOCH_MS);
+    const periodMs = settlementPeriodMs(STORAGE_EPOCH_MS);
 
     for (const [pub, keys] of this.localKeys) {
       const provider = this.ledger.storageProviders.get(pub);
@@ -571,14 +571,60 @@ export class StorageManager extends EventEmitter {
       console.warn(`[StorageManager] ${err}`);
       return true;   // handled, just refused
     }
-    const p = this.ledger.storageProviders.get(env.beacon.pub);
+    // Any provider we know of — including one only DISCOVERED via GET /providers,
+    // i.e. on another shard, which is almost every provider. Until 2026-09-26
+    // this looked only at chains this node holds, so a cross-shard holder never
+    // got an address: the uploader could not spot-check it or prove custody,
+    // and never released its own copy (T9 step 3, a regression from the
+    // heartbeat deletion, when discovery stopped carrying the address).
+    const p = this.ledger.providerLedger.get(env.beacon.pub);
     if (p) {
-      if (env.beacon.smokeAddr) p.smokeAddr = env.beacon.smokeAddr;
+      // A changed address is the signal that a provider is reachable again
+      // after a relay reconnect — the job the heartbeat block's
+      // `storage:heartbeat` event used to do. Retry what was stuck on it now,
+      // rather than after the backoff, because the retry finally has a chance.
+      if (env.beacon.smokeAddr && env.beacon.smokeAddr !== p.smokeAddr) {
+        p.smokeAddr = env.beacon.smokeAddr;
+        this.onProviderReachable();
+      }
       if (env.beacon.countryCode) p.countryCode = env.beacon.countryCode;
       // Self-reported, kept for display only — it meters nothing.
       if (typeof env.beacon.storedBytes === 'number') p.lastActualStoredBytes = env.beacon.storedBytes;
     }
     return true;
+  }
+
+  /**
+   * Retire per-counterparty state nobody can still need. Every structure here
+   * is keyed by a party an outsider chooses, so each needs a remover
+   * (SCREENING.md → 1). All four had a tested `sweep()` and no production caller
+   * until 2026-09-26, so each grew for as long as the tab stayed open.
+   */
+  private sweepObservations(now: number): void {
+    // A beacon older than one lease cannot be dialled with any confidence.
+    this.presence.sweep(now, MAX_OFFLINE_MS);
+    // Two leases of silence: the provider is long past counting, and forgetting
+    // it cannot revive it — a re-noted registration starts from its chain time.
+    this.ledger.providerLedger.liveness.sweep(now, 2 * MAX_OFFLINE_MS);
+    // Receipts: quiet for a whole settlement period AND owing less than a
+    // settlement is worth. Anything still payable is kept.
+    const period = settlementPeriodMs(STORAGE_EPOCH_MS);
+    this.inboundReceipts.sweep(now, period, MIN_SETTLE_BYTES);
+    for (const book of this.readerBooks.values()) book.sweep(now, period);
+    for (const cid of [...this.holderAddrs.keys()]) {
+      if (!this.trackedCids.has(cid)) this.holderAddrs.delete(cid);
+    }
+  }
+
+  /** Debounced: a burst of beacons after a relay flap triggers one retry, not N. */
+  private reachableRetry: ReturnType<typeof setTimeout> | null = null;
+  private onProviderReachable(): void {
+    if (this.reachableRetry) return;
+    this.reachableRetry = setTimeout(() => {
+      this.reachableRetry = null;
+      this.cidStuckCount.clear();
+      this.retryUnconfirmedDistributions();
+    }, 2_000);
   }
 
   /** Record one probe of a provider — the prober side of calibration. */
@@ -661,8 +707,8 @@ export class StorageManager extends EventEmitter {
   private fileIndex: Map<string, FileIndexRecord> = new Map();
 
   private started = false;
-  /** Wall-clock time this manager started, used to grace-skip the heartbeat-staleness
-   *  filter until at least one heartbeat cycle has had time to refresh our view of peers. */
+  /** Wall-clock time this manager started, used to grace-skip the lease filter
+   *  until at least one storage tick has had time to refresh our view of peers. */
   private startedAt = 0;
 
   constructor(
@@ -718,12 +764,13 @@ export class StorageManager extends EventEmitter {
           if (provider) provider.lastActualStoredBytes = updatedStoredBytes;
 
           const providerSmokeAddr = await this.store.getSmokeHostname();
-          const ts = Date.now();
-          const receiptPayload = `receipt:${cid}:${myProviderPub}:${myProviderPub}:0:true:${ts}`;
-          const sig = this.signMsg(receiptPayload, keys);
-          const receipt: StorageReceipt = {
+          const unsigned = {
             providerPub: myProviderPub, requesterPub: myProviderPub,
-            cid, latencyMs: 0, success: true, timestamp: ts, signature: sig,
+            cid, latencyMs: 0, success: true, timestamp: Date.now(),
+          };
+          const receipt: StorageReceipt = {
+            ...unsigned,
+            signature: this.signMsg(receiptSigningPayload(unsigned), keys),
             providerSmokeAddr, actualStoredBytes: updatedStoredBytes,
           };
           this.net.publishStorageReceipt(receipt);
@@ -763,7 +810,7 @@ export class StorageManager extends EventEmitter {
       // Presence beacons and cache receipts share this channel. Presence is
       // tried first and claims the message if it is one.
       if (this.acceptPresence(msg)) return;
-      this.handleReceipt(msg as unknown as StorageReceipt).catch(() => {});
+      this.handleGossipReceipt(msg as unknown as StorageReceipt);
     });
 
     // Watch for content delete requests - any node that holds the blocks drops them
@@ -799,14 +846,14 @@ export class StorageManager extends EventEmitter {
       this.emit('file:index-updated');
     });
 
-    // Kick off country-code lookup early so it's ready before the first heartbeat fires.
+    // Kick off country-code lookup early so it's ready before the first presence beacon.
     getCountryCode().catch(() => {});
 
     // Re-announce own tracked files after mesh forms so late joiners get the index
     setTimeout(() => this.reannounceTrackedFiles(), 5_000);
 
-    // On restart, gossip live storage stats to all peers so free-space is accurate
-    // immediately without waiting for the next 4h heartbeat block.
+    // On restart, announce presence (address + live storage stats) at once, so
+    // peers can route to us and price free space without waiting for a trigger.
     setTimeout(async () => {
       for (const [pub, keys] of this.localKeys) {
         const provider = this.ledger.storageProviders.get(pub);
@@ -838,32 +885,22 @@ export class StorageManager extends EventEmitter {
       setTimeout(() => this.retryPendingDistributions(), 2_000);
     });
 
-    // Re-trigger distribution whenever a provider heartbeat arrives — heartbeat blocks
-    // carry the provider's current smoke address, so they are the signal that a provider
-    // is reachable again after a relay reconnect. Reset stuck counts so the backoff
-    // doesn't delay the retry that now has a chance of working.
-    this.ledger.on('storage:heartbeat', () => {
-      this.cidStuckCount.clear();
-      setTimeout(() => this.retryUnconfirmedDistributions(), 2_000);
-    });
+    // "A provider is reachable again" now arrives as a presence beacon with a
+    // new address — see acceptPresence → onProviderReachable.
 
     // Retry all unconfirmed distributions every 30s. Covers the case where the
     // GossipSub mesh wasn't fully formed when the cache request was first published
     // (fire-and-forget messages are lost if no peers were in the mesh at that moment).
     this.retryInterval = setInterval(() => this.retryUnconfirmedDistributions(), 30_000);
 
-    // Schedule the first heartbeat with jitter, then repeat
-
-    // Check daily reward eligibility every 30 min
-    // Also check immediately on start (catches missed day-boundary events)
-
     // Spot checks reschedule themselves at a population-scaled, jittered cadence
     // rather than on a fixed timer — see scheduleNextSpotCheck.
     this.scheduleNextSpotCheck();
 
-    // Refresh heartbeat counts and scores every 30 min so uptime % stays live as the
-    // 24h rolling window moves, without waiting for a new heartbeat block to arrive.
+    // Re-emit every 30 min so time-based figures (lease state, "seen … ago")
+    // stay current without waiting for an event to arrive.
     this.statsRefreshInterval = setInterval(() => {
+      this.sweepObservations(Date.now());
       this.emit('storage:providers-updated');
     }, statsRefreshMs());
 
@@ -954,7 +991,7 @@ export class StorageManager extends EventEmitter {
    * The independent-failure domain a provider belongs to.
    *
    * `deviceId` is what we can observe today: it already distinguishes machines
-   * for heartbeat and reward purposes, so two accounts registered from one
+   * for custody and settlement purposes, so two accounts registered from one
    * browser share it. Falls back to the pub when a provider registered without
    * one — old registrations carry no deviceId, and treating an absent id as a
    * shared domain would collapse every legacy provider into a single slot and
@@ -975,7 +1012,28 @@ export class StorageManager extends EventEmitter {
    * what SCREENING.md → 9 is about.
    */
   private providerOf(pub: string): StorageProvider | undefined {
-    return this.ledger.storageProviders.get(pub);
+    // Held chain first, else what discovery taught us — the same record every
+    // selection and liveness question already reads (ProviderLedger.get).
+    return this.ledger.providerLedger.get(pub);
+  }
+
+  /**
+   * Re-apply the freshest beacon we hold to every known provider.
+   *
+   * Discovery replaces its records wholesale on each refresh
+   * (`ProviderLedger.setDiscovered`), and a discovered record starts with no
+   * address, since addresses are off-chain. Without this, every refresh erased
+   * the addresses presence had supplied. Routing only: nothing here renews a
+   * lease or counts a holder.
+   */
+  applyKnownPresence(now: number = Date.now()): void {
+    for (const p of this.ledger.providerLedger.allProviders()) {
+      const b = this.presence.get(p.pub, now, MAX_OFFLINE_MS);
+      if (!b) continue;
+      if (b.smokeAddr) p.smokeAddr = b.smokeAddr;
+      if (b.countryCode) p.countryCode = b.countryCode;
+      if (typeof b.storedBytes === 'number') p.lastActualStoredBytes = b.storedBytes;
+    }
   }
 
   private providerDomain(pub: string): string {
@@ -1010,7 +1068,7 @@ export class StorageManager extends EventEmitter {
    */
   private domainOf(pubs: Iterable<string>): (pub: string) => string {
     const now = Date.now();
-    const ttl = HEARTBEAT_INTERVAL_MS / 4;
+    const ttl = STORAGE_TICK_MS / 4;
     if (!this.domainCache || now - this.domainCache.at > ttl) {
       // Inferred over everyone we know about, once, rather than over each CID's
       // holders separately — the union is what the cache is for.
@@ -1087,17 +1145,15 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * Reclaim a local provider whose lease lapsed while it was away.
+   * Report, on return, whether this provider's lease lapsed while it was away.
    *
-   * Replaces an auto-deregister on a private 24h rule. Deregistering was the
-   * wrong verb twice over: the lease already stops a silent node from counting
-   * (nothing has to notice it left), and it left the actual problem in place —
-   * a disk full of content the network re-homed hours ago, which consumes the
-   * capacity being re-advertised for CURRENT assignments and inflates apparent
-   * redundancy with copies nobody is counting on. So the node keeps its
-   * registration and throws out the bytes, then refills from declared capacity
-   * as the network assigns to it. Inside the lease a restart costs no
-   * re-transfer at all. Policy + tests: custody.ts → planRejoin.
+   * Replaced an auto-deregister on a private 24h rule, and since 2026-09-21 it
+   * deletes nothing for having been away: a lapsed lease stops the copies
+   * COUNTING, not existing, so they stay as uncounted spare redundancy and keep
+   * serving (custody.ts → planRejoin). Space is reclaimed under real pressure by
+   * `planEviction`. Content its owner released is swept separately, against the
+   * archives' withdrawal tombstones (`NeuronNode.sweepWithdrawnContent`, on the
+   * discovery poll) — which is why no `released` set is passed here.
    */
   async reclaimLapsedLeases(): Promise<void> {
     if (!this.store.isStarted()) return;
@@ -1108,9 +1164,11 @@ export class StorageManager extends EventEmitter {
       if (!provider || provider.capacityGB === 0) continue;
       if (!this.servesFromThisDevice(pub)) continue;   // fails closed — see servesFromThisDevice
 
-      // The lease runs from the last renewal, or from registration if it has
-      // never renewed — the same clock `ProviderLedger.isLive` reads.
-      const since = provider.lastHeartbeat > 0 ? provider.lastHeartbeat : provider.registeredAt;
+      // The lease runs from the last observed service, or from registration if
+      // there has been none — the same clock `ProviderLedger.isLive` reads,
+      // taken from it rather than re-derived (a private copy of this line kept
+      // reading the deleted heartbeat and measured time since registration).
+      const since = this.ledger.providerLedger.leaseClock(pub) || provider.registeredAt;
       const plan = planRejoin({ offlineMs: now - since, held: await this.store.listCached() });
       // Say what happened even when nothing is deleted. Since the reversal
       // (2026-09-21) a lapsed lease KEEPS its bytes as uncounted spare
@@ -1128,7 +1186,7 @@ export class StorageManager extends EventEmitter {
         this.signals.forget(cid);
       }
       // Free space changed; peers price selection on it, so say so now rather
-      // than at the next 4h heartbeat.
+      // than at the next announcement.
       await this.broadcastStorageStats(pub, keys).catch(() => {});
       this.emit('storage:providers-updated');
     }
@@ -1300,14 +1358,14 @@ export class StorageManager extends EventEmitter {
     const now = Date.now();
     // Selection is a CUSTODY question — these providers are being asked to take
     // responsibility for a replica — so the filter is the LEASE, not a private
-    // 24h staleness rule. A node that stopped renewing is not somewhere content
-    // can live, whatever capacity it once declared.
+    // 24h staleness rule. A node nobody has seen serving is not somewhere
+    // content can live, whatever capacity it once declared.
     //
-    // Right after start we haven't received a full heartbeat cycle of gossip yet,
+    // Right after start we haven't observed a full tick of service yet,
     // so a provider loaded from IDB can look lapsed while actually being online.
     // Skip the filter during a one-interval warmup rather than wrongly excluding
     // live providers; discovery (GET /providers) usually refreshes this sooner.
-    const inWarmup = this.startedAt > 0 && now - this.startedAt < HEARTBEAT_INTERVAL_MS;
+    const inWarmup = this.startedAt > 0 && now - this.startedAt < STORAGE_TICK_MS;
     const candidates = allProviders.filter(p => {
       if (p.deviceId && p.deviceId === localDeviceId) return false;
       if (!inWarmup && !this.ledger.isProviderLive(p.pub, now)) return false;
@@ -1608,7 +1666,7 @@ export class StorageManager extends EventEmitter {
   // recorded durably and retried, or closing the tab right after an upload
   // destroys it. After the handoff the author's device may vanish permanently
   // with no loss — which is the entire point of the arrangement, and the reason
-  // authorship grants no custody exemption (ARCHITECTURE.md → Subsystem 4).
+  // authorship grants no custody exemption (ARCHITECTURE.md → §8.2).
 
   /** Record a CID as staging: owned, held only here, and needing retry across restarts. */
   private stage(cid: string, ownerPub: string, additionalCids: string[]): void {
@@ -1667,16 +1725,21 @@ export class StorageManager extends EventEmitter {
    * data, so the safe failure is to count fewer and keep the bytes.
    */
   private async proveCustody(cid: string, confirmed: ReadonlySet<string>): Promise<number> {
-    const providers = this.ledger.getStorageProviders();
-    const checks = [...confirmed]
-      .filter(pub => this.ledger.isProviderLive(pub))
-      .map(pub => providers.find(p => p.pub === pub)?.smokeAddr)
-      .filter((addr): addr is string => !!addr)
-      .map(addr => this.store.fetchBlockFromProvider(addr, cid, 8_000)
-        .then(bytes => bytes.length > 0)
-        .catch(() => false));
-    if (checks.length === 0) return 0;
-    return (await Promise.all(checks)).filter(Boolean).length;
+    const live = [...confirmed].filter(pub => this.ledger.isProviderLive(pub));
+    const addrs = live
+      .map(pub => this.providerOf(pub)?.smokeAddr ?? this.holderAddrs.get(cid)?.get(pub))
+      .filter((addr): addr is string => !!addr);
+    const results = await Promise.all(addrs.map(addr => this.store.fetchBlockFromProvider(addr, cid, 8_000)
+      .then(bytes => bytes.length > 0)
+      .catch(() => false)));
+    const proven = results.filter(Boolean).length;
+    // Say which half failed: "no address" and "asked and got nothing" have
+    // different causes, and an unexplained 0 cost a debugging cycle.
+    if (proven < live.length) {
+      console.log(`[StorageManager] proveCustody ${cid.slice(0, 16)}…: ${live.length} live, `
+        + `${live.length - addrs.length} with no address, ${addrs.length - proven} fetch(es) failed, ${proven} proven`);
+    }
+    return proven;
   }
 
   private async releasePublisherCopy(cid: string): Promise<void> {
@@ -1895,16 +1958,17 @@ export class StorageManager extends EventEmitter {
         const keys = this.localKeys.get(myProviderPub);
         if (keys) {
           const providerSmokeAddr = await this.store.getSmokeHostname();
-          const receiptPayload = `receipt:${req.cid}:${myProviderPub}:${myProviderPub}:${latencyMs}:true:${Date.now()}`;
-          const sig = this.signMsg(receiptPayload, keys);
-          const receipt: StorageReceipt = {
+          const unsigned = {
             providerPub: myProviderPub,
             requesterPub: myProviderPub,
             cid: req.cid,
             latencyMs,
             success: true,
-            timestamp: Date.now(),
-            signature: sig,
+            timestamp: Date.now(),   // once: the signed payload and the field must agree
+          };
+          const receipt: StorageReceipt = {
+            ...unsigned,
+            signature: this.signMsg(receiptSigningPayload(unsigned), keys),
             providerSmokeAddr,
             actualStoredBytes: updatedStoredBytes,
           };
@@ -1922,6 +1986,27 @@ export class StorageManager extends EventEmitter {
 
   // ── Delete request handling ───────────────────────────────────────────────
 
+  /**
+   * Who uploaded this CID, as far as THIS node can prove: the uploader recorded
+   * when it cached the block (from a cache request the uploader signed), or the
+   * owner of a CID this node itself tracks. `undefined` means unknown — and an
+   * unknown owner may not delete or replace anything (fail closed).
+   *
+   * Until 2026-09-26 both handlers trusted a request whose only signature was by
+   * the key it named: a replace never checked ownership at all, and a delete
+   * skipped the check whenever metadata was missing — so any keypair could erase
+   * any file from every node holding it. The archive withdrawal sweep
+   * (`NeuronNode.sweepWithdrawnContent`) follows the same rule: it deletes only
+   * on the withdrawal of the uploader this node can prove, and content whose
+   * owner it cannot prove stays as an uncounted spare until eviction.
+   */
+  private async provableOwnerOf(cid: string): Promise<string | undefined> {
+    const tracked = this.trackedCids.get(cid)?.ownerPub;
+    if (tracked) return tracked;
+    const meta = await this.store.getCachedMeta(cid).catch(() => null);
+    return meta?.uploaderPub || undefined;
+  }
+
   private async handleDeleteRequest(req: DeleteRequest): Promise<void> {
     if (!Array.isArray(req.cids) || !req.ownerPub || !req.signature) return;
 
@@ -1933,11 +2018,11 @@ export class StorageManager extends EventEmitter {
 
     if (!this.store.isStarted()) return;
     for (const cid of req.cids) {
-      // Verify the requester is the account that originally uploaded this block.
-      // Skip the check if we have no metadata (block wasn't cached by us, or pre-dates this fix).
-      const meta = await this.store.getCachedMeta(cid);
-      if (meta?.uploaderPub && meta.uploaderPub !== req.ownerPub) {
-        console.warn(`[StorageManager] Rejected delete for ${cid.slice(0, 16)}: ownerPub mismatch`);
+      // Only the uploader may delete, and only an uploader this node can prove.
+      const owner = await this.provableOwnerOf(cid);
+      if (owner !== req.ownerPub) {
+        console.warn(`[StorageManager] Rejected delete for ${cid.slice(0, 16)}: `
+          + (owner ? 'ownerPub mismatch' : 'owner unknown here — left for the archive withdrawal sweep'));
         continue;
       }
       await this.store.deleteBlock(cid);
@@ -2021,6 +2106,16 @@ export class StorageManager extends EventEmitter {
 
     if (!this.store.isStarted()) return;
 
+    // A valid signature proves who is asking, not that they may. Replace deletes
+    // the old content everywhere, so it needs the same ownership proof as delete
+    // (see provableOwnerOf) — it had none at all until 2026-09-26.
+    const owner = await this.provableOwnerOf(req.oldCid);
+    if (owner !== req.ownerPub) {
+      console.warn(`[StorageManager] Rejected replace of ${req.oldCid.slice(0, 16)}: `
+        + (owner ? 'ownerPub mismatch' : 'owner unknown here'));
+      return;
+    }
+
     const oldCids = [req.oldCid, ...(Array.isArray(req.oldAdditionalCids) ? req.oldAdditionalCids : [])];
     const newCids = [req.newCid, ...(Array.isArray(req.newAdditionalCids) ? req.newAdditionalCids : [])];
 
@@ -2053,13 +2148,14 @@ export class StorageManager extends EventEmitter {
         const keys = this.localKeys.get(myProviderPub);
         if (keys && this.net.running) {
           const providerSmokeAddr = await this.store.getSmokeHostname();
-          const ts = Date.now();
-          const receiptPayload = `receipt:${req.newCid}:${myProviderPub}:${myProviderPub}:0:true:${ts}`;
-          const sig = this.signMsg(receiptPayload, keys);
-          const receipt: StorageReceipt = {
+          const unsigned = {
             providerPub: myProviderPub, requesterPub: myProviderPub,
-            cid: req.newCid, latencyMs: 0, success: true,
-            timestamp: ts, signature: sig, providerSmokeAddr,
+            cid: req.newCid, latencyMs: 0, success: true, timestamp: Date.now(),
+          };
+          const receipt: StorageReceipt = {
+            ...unsigned,
+            signature: this.signMsg(receiptSigningPayload(unsigned), keys),
+            providerSmokeAddr,
           };
           this.net.publishStorageReceipt(receipt);
         }
@@ -2086,11 +2182,49 @@ export class StorageManager extends EventEmitter {
 
   // ── Receipt handling ──────────────────────────────────────────────────────
 
+  /**
+   * A receipt arriving over gossip, which anyone can publish into.
+   *
+   * Until 2026-09-23 the success path believed the message as sent: a forged
+   * `{providerPub: X, cid: Y, success: true}` from any peer added X to Y's
+   * confirmed holders, marked X live, and could complete the publish handoff —
+   * after which the publisher releases its own copy. So a stranger could talk
+   * an uploader into deleting the only real copy of its content. Now the
+   * receipt must carry a valid signature by the key it names as requester, or
+   * it is dropped before it touches anything.
+   */
+  private handleGossipReceipt(receipt: StorageReceipt): void {
+    if (!verifyReceipt(receipt)) {
+      console.warn(`[StorageManager] Dropped receipt for ${String(receipt?.cid).slice(0, 16)}… — invalid or unsigned`);
+      return;
+    }
+    this.handleReceipt(receipt).catch(() => {});
+  }
+
+  /** Apply a receipt whose signature has already been checked (or that we signed). */
   async handleReceipt(receipt: StorageReceipt): Promise<void> {
     console.log(`[StorageManager] handleReceipt: cid=${receipt.cid.slice(0, 20)}… provider=${receipt.providerPub.slice(0, 12)}… success=${receipt.success} latency=${receipt.latencyMs}ms`);
     // Mark provider as confirmed for this CID so we stop retrying
     if (receipt.success) {
       const tracked = this.trackedCids.get(receipt.cid);
+      // Record the address BEFORE anything below can trigger a release:
+      // `proveCustody` reads addresses synchronously when it is called, so a
+      // holder whose receipt completes the handoff must already be reachable.
+      // A SELF-receipt is the provider speaking for its own address (its signature
+      // was checked on arrival), so it may route us to it — the address rides the
+      // receipt, point to point in spirit (docs/research/2026-09-26 → D). Without
+      // this a holder on another shard had no address until a presence beacon
+      // happened to land after discovery, so `proveCustody` found nobody to ask
+      // and the publisher never released its copy (T9 step 3).
+      if (receipt.providerSmokeAddr && receipt.requesterPub === receipt.providerPub) {
+        const holder = this.providerOf(receipt.providerPub);
+        if (holder) holder.smokeAddr = receipt.providerSmokeAddr;
+        if (tracked) {
+          let byHolder = this.holderAddrs.get(receipt.cid);
+          if (!byHolder) this.holderAddrs.set(receipt.cid, (byHolder = new Map()));
+          byHolder.set(receipt.providerPub, receipt.providerSmokeAddr);
+        }
+      }
       if (tracked) {
         const prevSize = tracked.confirmedProviders.size;
         const wasHandedOff = this.isHandedOff(receipt.cid);
@@ -2133,20 +2267,14 @@ export class StorageManager extends EventEmitter {
       }
     }
 
-    // If the receipt carries an updated storage byte count, verify the provider signed
-    // it themselves before applying — prevents any peer from spoofing another node's stats.
-    if (typeof receipt.actualStoredBytes === 'number') {
+    // A receipt can carry the provider's updated byte count. Only the provider
+    // may speak for its own disk, so it applies only when the provider is the
+    // signer (a self-receipt) — the signature itself was checked on arrival.
+    // This used to verify every receipt against `providerPub`, which is the
+    // wrong key for a spot-check receipt and so silently refused them all.
+    if (typeof receipt.actualStoredBytes === 'number' && receipt.requesterPub === receipt.providerPub) {
       const p = this.ledger.storageProviders.get(receipt.providerPub);
-      if (p) {
-        // Stats-only receipts use cid === providerPub; cache receipts use their own payload.
-        const isStatsReceipt = receipt.cid === receipt.providerPub;
-        const payload = isStatsReceipt
-          ? `stats:${receipt.providerPub}:${receipt.actualStoredBytes}:${receipt.timestamp}`
-          : `receipt:${receipt.cid}:${receipt.providerPub}:${receipt.requesterPub}:${receipt.latencyMs}:${receipt.success}:${receipt.timestamp}`;
-        const valid = this.verifyMsg(receipt.signature, payload, receipt.providerPub);
-        if (valid) p.lastActualStoredBytes = receipt.actualStoredBytes;
-        else console.warn(`[StorageManager] Rejected storage stats update from ${receipt.providerPub.slice(0, 12)}… — invalid signature`);
-      }
+      if (p) p.lastActualStoredBytes = receipt.actualStoredBytes;
     }
 
     // Self-signed receipts (provider confirming their own cache) only serve as
@@ -2293,17 +2421,10 @@ export class StorageManager extends EventEmitter {
 
         if (!success && !wasConfirmed(pub)) return; // unconfirmed probe failed — skip receipt
 
-        const ts = Date.now();
-        const payload = `receipt:${cid}:${pub}:${myPub}:${latencyMs}:${success}:${ts}`;
-        const sig = this.signMsg(payload, myKeys!);
+        const unsigned = { providerPub: pub, requesterPub: myPub, cid, latencyMs, success, timestamp: Date.now() };
         const receipt: StorageReceipt = {
-          providerPub: pub,
-          requesterPub: myPub,
-          cid,
-          latencyMs,
-          success,
-          timestamp: ts,
-          signature: sig,
+          ...unsigned,
+          signature: this.signMsg(receiptSigningPayload(unsigned), myKeys!),
           providerSmokeAddr: provider.smokeAddr,
           responseRank,
           totalProviders,
@@ -2521,12 +2642,12 @@ export class StorageManager extends EventEmitter {
    * Registered as a provider, but on a DIFFERENT device than this one.
    *
    * Custody is per-device, not per-account: the registration records the
-   * `deviceId` that made it, and heartbeats, rewards and cache requests all skip
+   * `deviceId` that made it, and settlements, presence and cache requests all skip
    * an account whose registration belongs elsewhere. That is deliberate — two
    * browsers holding the same account must not both claim to hold the same
    * bytes — but it was entirely silent. Recover an account onto a second
    * browser and its Storage tab shows a full serving row that will never
-   * heartbeat, never earn and never accept a cache request, with nothing on
+   * announce, never earn and never accept a cache request, with nothing on
    * screen saying why. Reported by Lucian, 2026-08-16, after recovering bob into
    * Edge and waiting for a transfer that could not happen.
    *
@@ -2543,7 +2664,7 @@ export class StorageManager extends EventEmitter {
    *
    * The guard used to be "skip if the ids differ", which is false when the
    * registration carries no deviceId at all — so an empty id meant EVERY device
-   * holding the account heartbeated, and two unattended writers on one chain
+   * holding the account wrote storage blocks (then: heartbeats), and two unattended writers on one chain
    * fork it. Bob's chain forked at indexes 17 and 18 exactly this way on
    * 2026-08-16; the relays published the evidence and the account froze
    * permanently, which is what fraud proofs are supposed to do and is not

@@ -26,22 +26,29 @@ powershell -File scripts/os-setup.ps1     # creates .openstack-venv + installs t
 
 ### Running commands
 
+Two wrappers with the same contract — read `lucian.openrc`, run the venv's
+`openstack` with your arguments. **Use the one that matches your shell; the
+wrong one fails SILENTLY.** PowerShell has no handler for a `.sh` file, so
+`./scripts/os.sh …` from PowerShell runs nothing and prints nothing, and
+`bash scripts/os.sh …` resolves to WSL's bash, which has no distro here. Three
+security-group rules were silently not created that way (2026-08-16). **If an
+openstack command prints no table, it did not run.**
+
+```powershell
+# PowerShell (the primary shell in this repo)
+.\scripts\os.ps1 flavor list
+.\scripts\os.ps1 server list
+```
+
 ```sh
-./scripts/os.sh flavor list               # wrapper: sources lucian.openrc, runs the venv CLI
+# Git Bash
+./scripts/os.sh flavor list
 ./scripts/os.sh server list
 ```
 
-PowerShell equivalent (no wrapper — set the vars from `lucian.openrc` yourself):
-
-```powershell
-$env:OS_AUTH_TYPE='v3applicationcredential'
-$env:OS_AUTH_URL='https://identity.eu-east-1.acvile.cloud/v3'
-$env:OS_IDENTITY_API_VERSION='3'; $env:OS_REGION_NAME='eu-east-1'; $env:OS_INTERFACE='public'
-$env:OS_APPLICATION_CREDENTIAL_ID='...'; $env:OS_APPLICATION_CREDENTIAL_SECRET='...'
-.\.openstack-venv\Scripts\openstack.exe server list
-```
-
-Verify access at any time with `./scripts/os.sh token issue`.
+Verify access at any time with `token issue`. The commands below are written
+for PowerShell (`os.ps1`, backtick line continuations); in Git Bash substitute
+`./scripts/os.sh` and `\`.
 
 ## Platform notes (outage of 2026-08-08 — RESOLVED 2026-08-09)
 
@@ -61,39 +68,82 @@ Verified state of the API surface:
 | Networks, subnets, routers, sec-groups, volumes | ✅ (these persisted) |
 | Keypairs (API-created) | ❌ was silently deleted (~40 min) — create keys in the panel |
 | Keypairs (panel-created) | ✅ sync into Nova and persist (`neuron-ops`) |
-| `server create` | ✅ works (post-outage); boots on `neuron-net`, public IP via floating IP |
+| `server create` | ✅ works (post-outage) |
 
 Standing rules: **Ubuntu 26 images only** (`base-ubuntu-26.04`
 `e321df69-7b8f-4d0b-9375-88a10eb42527`). SSH key: panel-registered `neuron-ops`
-(local private key `~/.ssh/neuron-ops`). **Do not rebuild the relay boxes** —
-their public IPs must stay stable (baked into the app's bootstrap list).
+(local private key `~/.ssh/neuron-ops`).
 
-## Live relay boxes (created 2026-08-09)
+**Public IPs are free and per box — no floating IPs** (Lucian, 2026-10-17).
+Every new box gets a new, unique public IP at no charge. So a box is disposable
+*including its address*: a replacement comes back on a **new IP**, and the baked
+addresses are updated (*Baked addresses* below). That edit is the normal cost of
+a rebuild, not an exceptional one. The `public` network is `shared` +
+`router:external` with its own public subnets (`80.97.27.0/24`,
+`81.181.166.0/24`, `217.156.93.0/24`, `185.104.181/183.0/24`, IPv6), so a box
+boots straight onto it. ⚠ The earlier boxes were built on `neuron-net` + a
+floating IP; booting on `public` via the API has not been exercised yet. If
+`server create --network public` errors, create the same spec in the panel.
 
-| Box | Public IP | Private | peerId |
-|---|---|---|---|
-| `neuron-relay-1` | **80.97.27.224** | 10.10.0.214 | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` |
-| `neuron-relay-2` | **80.97.27.112** | 10.10.0.55 | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` |
+## Relay boxes — DELETED 2026-09-23
 
-Both: `b2i.2c-2g`, Ubuntu 26.04, **Node 26**, pm2-managed, archive super-node +
-attester each ([SUPERNODE.md](SUPERNODE.md) dev-relay variant), reciprocally
-federated via `PEER_RELAYS` in `~/.relay-env`. SSH:
-`ssh -i ~/.ssh/neuron-ops ubuntu@<IP>`; software: `scripts/setup-relay-box.sh`.
-npm on the boxes and locally enforces `min-release-age=30` days (repo `.npmrc`)
-and the tree audits at **0 vulnerabilities** (react-native-webrtc peer tree
-stubbed out via package.json `overrides` — it's never executed).
-**peerId identity lives in `~/neuron-web/.relay-data/.relay-peer-id.json` — back
-it up; the baked bootstrap list in `vite.config.ts` embeds these peerIds.**
+Last known state, kept so the peerIds can be reused. **The IPs are gone with the
+boxes** and a rebuild will get new ones.
 
-## Account state (2026-08-08, after the attempt)
+| Box | Last public IP | peerId |
+|---|---|---|
+| `neuron-relay-1` | 80.97.27.224 | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` |
+| `neuron-relay-2` | 80.97.27.112 | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` |
+| `neuron-relay-3` | 81.181.166.215 | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` |
 
-- **0 servers, 0 keypairs, 0 floating IPs.**
-- Networks: **`public`** (`0a92fd7a-…`, `router:external` + `shared`) and
-  **`neuron-net`** (`10.10.0.0/24`, created for the relay boxes) routed outward via
-  **`neuron-router`**.
-- Security groups: `default`, and **`neuron-relay`** (TCP 22, 9090, 9091, 9092 open).
-- Availability zone: `nova`. Volume types: `gp-nvme`, `NVMe`, `HDD`,
-  `NVMe_Multiattach`, `HDD_Multiattach`, `__DEFAULT__`.
+relay-1/-2 were created 2026-08-09, relay-3 on 2026-09-21. Lucian had all three
+deleted on 2026-09-23 to stop them billing overnight. Each box's identity
+(`.relay-peer-id.json`, `.relay-signing-key.json`, `.relay-attester-key.json`)
+is in `.relay-backups/<box>/` (gitignored). Reusing it is **optional**: it keeps
+the peerId, so the baked-address edit is IP-only. Fresh identities are equally
+fine. The chain, face DB and archives were not kept and should not have been —
+the settlement block format changed after the last deploy, so any rebuild starts
+from a fresh chain. Procedure: *Rebuilding a relay* below.
+
+What they ran: `b2i.2c-2g`, `base-ubuntu-26.04`, **Node 26**, pm2-managed, an
+archive super-node + attester each ([SUPERNODE.md](SUPERNODE.md), bare-IP
+shape), security group `neuron-relay`, reciprocally federated — each box's
+`PEER_RELAYS` names the other two as `/ip4/<ip>/tcp/9091/p2p/<peerId>`, kept in
+**`~/.relay-env`** (created by `setup-relay-box.sh` and sourced from
+`~/.profile`; *Building or rebuilding a relay* says why the value belongs in that file and
+not in `~/.profile`). SSH: `ssh -i ~/.ssh/neuron-ops ubuntu@<IP>`. npm on the
+boxes and locally enforces `min-release-age=30` days (repo `.npmrc`) and the
+tree audits at **0 vulnerabilities** (react-native-webrtc peer tree stubbed out
+via package.json `overrides` — it's never executed).
+
+⚠ **Only relay-1 and relay-2 are baked into the client** (`vite.config.ts`
+`__BOOTSTRAP_ADDRS__`, `relay/vite-plugin.ts`); relay-3 appears only in
+`scripts/g1-resolve-smoke.mts` and in the other boxes' `PEER_RELAYS`.
+
+⚠ **All three shared one failure domain.** cloudify exposes a single
+availability zone (`nova`) and relay-1/relay-2 answered each other in ~1.1 ms.
+That is fine for everything being tested — different IPs is all the software
+looks at, and nothing gates on domains. It matters for **mainnet key custody**:
+the Shamir recovery share is 2-of-n at k=2, so an adversary reaching any two
+shares reconstructs it, and three co-located custodians are one seizure. See
+ARCHITECTURE.md → §10.5 *OPEN security finding: the 2-of-n custody split is one domain
+deep*, and `custodyIsSplit` / `domainsToCompromise` in `src/core/shamir.ts`.
+
+## Account state (verified 2026-10-17, read-only)
+
+- **0 servers.** Keypair: `neuron-ops`.
+- ⚠ **3 floating IPs still allocated**, unassociated (the three above). They are
+  no longer needed; releasing them is a deletion, so it waits on Lucian's OK
+  (`floating ip delete <id>`, see *Teardown*).
+- Networks: **`public`** (`0a92fd7a-…`, `router:external` + `shared`; boxes boot
+  on it directly) and **`neuron-net`** (`10.10.0.0/24`) + **`neuron-router`**,
+  which existed only to carry floating IPs and are now unused.
+- Security groups: `default`, and **`neuron-relay`** — ingress TCP 22, 9090,
+  9091, 9092 (SSH, libp2p WS, libp2p TCP federation, HTTP API) plus the TURN
+  rules TCP+UDP 3478 and UDP 49160–49200. It persists independently of the
+  servers.
+- Availability zone: `nova` (the only one). Volume types: `gp-nvme`, `NVMe`,
+  `HDD`, `NVMe_Multiattach`, `HDD_Multiattach`, `__DEFAULT__`.
 
 ### Quota
 
@@ -102,7 +152,6 @@ it up; the baked bootstrap list in `vite.config.ts` embeds these peerIds.**
 | Instances | 20 |
 | vCPUs | 128 |
 | RAM | 160 GB |
-| Floating IPs | unlimited (`-1`) |
 | Volumes / volume GB | 50 / 2000 |
 | Keypairs | 100 |
 
@@ -131,84 +180,125 @@ Curated `base-*` images are the ones to use (`base-debian-13`, `base-almalinux-1
 
 Watch out: several names are **duplicated across different IDs** (`base-almalinux-8`
 appears 3×, `base-centos-stream-9` 2×). Always resolve to an ID first —
-`./scripts/os.sh image list --name base-debian-13 -f value -c ID` — and pass the ID,
+`.\scripts\os.ps1 image list --name base-debian-13 -f value -c ID` — and pass the ID,
 or `server create` may pick a different build than you expect.
 
-```sh
-./scripts/os.sh image list --status active
-./scripts/os.sh image show <id>
+```powershell
+.\scripts\os.ps1 image list --status active
+.\scripts\os.ps1 image show <id>
 ```
 
-## Spinning up an instance (once cloudify fixes provisioning)
+## Building or rebuilding a relay
 
-Relay-box spec: 2× **`b2i.2c-2g`** (cheapest: 2 vCPU / 2 GB / 40 GB), **Ubuntu 26**,
-each with its own public IP, TCP 22 + 9090–9092 open.
+One procedure for a new relay and for bringing back one of the three above —
+both get a new IP. **Ask Lucian first: boxes are billable and outward-facing.**
 
-```sh
-./scripts/os.sh server create neuron-relay-1 \
-  --flavor b2i.2c-2g \
-  --image e321df69-7b8f-4d0b-9375-88a10eb42527 \
-  --network neuron-net --security-group neuron-relay \
-  --key-name neuron-ops --wait
-./scripts/os.sh floating ip create public
-./scripts/os.sh server add floating ip neuron-relay-1 <FIP>
-# (repeat for neuron-relay-2; GPU flavors have disk 0 → add:
-#  --boot-from-volume 100 --volume-type gp-nvme)
+Relay-box spec: **`b2i.2c-2g`** (cheapest: 2 vCPU / 2 GB / 40 GB), **Ubuntu 26**,
+on the `public` network, security group `neuron-relay`.
+
+**1. Create the server and note its IP.**
+
+```powershell
+.\scripts\os.ps1 server create neuron-relay-1 `
+  --flavor b2i.2c-2g --image e321df69-7b8f-4d0b-9375-88a10eb42527 `
+  --network public --security-group neuron-relay --key-name neuron-ops --wait
+.\scripts\os.ps1 server show neuron-relay-1 -c addresses
+# GPU flavors have disk 0 → add: --boot-from-volume 100 --volume-type gp-nvme
 ```
 
-Then provision the relay software over SSH:
+If API creation errors while the panel works, create the same spec in the panel.
+
+**2. Provision.** To reuse a backed-up peerId, drop the identity files in
+**before the relay runs for real** — the setup script starts it once under a
+throwaway identity, so stop it, replace the data directory, then start. Skip
+the second and third lines for a fresh identity.
 
 ```sh
 scp -i ~/.ssh/neuron-ops scripts/setup-relay-box.sh ubuntu@<IP>:/tmp/
-ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "sudo bash /tmp/setup-relay-box.sh"
-curl http://<IP>:9092/relay-info     # → ready: true, note the peerId
+ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "sudo bash /tmp/setup-relay-box.sh && pm2 stop neuron-relay"
+scp -i ~/.ssh/neuron-ops .relay-backups/relay-1/.relay-*.json ubuntu@<IP>:/tmp/
+ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "cd ~/neuron-web && rm -rf .relay-data && mkdir .relay-data && cp /tmp/.relay-*.json .relay-data/ && chmod 600 .relay-data/.relay-*.json && pm2 start neuron-relay"
 ```
 
-Federate the two boxes (each lists the other in `PEER_RELAYS`) — commands in the
-header of [`setup-relay-box.sh`](../scripts/setup-relay-box.sh). If API creation
-still errors while the panel works, fall back to creating the same spec in the
-panel and continue from the `scp` step.
+For a fresh identity, **back up its three identity files into
+`.relay-backups/<box>/`** once it is up.
 
-## Floating IPs
-
-Floating IPs give a **stable address that survives rebuilding the instance** (the
-relay's bootstrap multiaddr / DNS must not change). A FIP associates with a port on
-an *internal* network routed to the external one — the topology for that
-(`neuron-net` 10.10.0.0/24 + `neuron-router` gatewayed to `public`) **already
-exists** (created 2026-08-08):
+**3. Federate.** Each box names the **other two**, comma-separated, in
+**`~/.relay-env`** — the file `setup-relay-box.sh` creates, sources from
+`~/.profile`, and sources explicitly itself before starting pm2. Not
+`~/.profile`: a non-interactive `ssh host "…"` reads neither, and re-running the
+setup script sources only `~/.relay-env` before `pm2 restart --update-env`, so a
+value kept only in `~/.profile` is silently dropped and the box de-federates
+while looking healthy (SUPERNODE.md → *Environment variables*). Source it in the
+same command as the restart, because pm2 keeps the old environment unless you
+pass `--update-env`. Because every rebuilt box has a new IP, **every other box's
+`PEER_RELAYS` must be updated too.**
 
 ```sh
-# allocate + associate (once the instance exists on neuron-net)
-./scripts/os.sh floating ip create public
-./scripts/os.sh server add floating ip neuron-relay-1 <FIP>
-
-# move it to a replacement instance later (the whole point)
-./scripts/os.sh server remove floating ip neuron-relay-1 <FIP>
-./scripts/os.sh server add floating ip neuron-relay-2 <FIP>
+ssh … "echo 'export PEER_RELAYS=/ip4/<otherA>/tcp/9091/p2p/<peerIdA>,/ip4/<otherB>/tcp/9091/p2p/<peerIdB>' > ~/.relay-env"
+ssh … "cd ~/neuron-web && set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save"
+ssh … "pm2 jlist" | grep -o '"PEER_RELAYS":"[^"]*"'    # must be non-empty
 ```
 
-If the panel instead puts panel-created instances straight on `public` (or its own
-network) with a fixed IP, that's fine for the dev boxes — note whether the panel IP
-survives rebuilds; if not, prefer the FIP model. Whether Neutron FIP writes survive
-the panel reconciler is untested — if a FIP vanishes like the keypair did, manage
-IPs from the panel instead.
+(`>` rather than `>>` on purpose: re-running must not stack stale lines. If the
+file holds other settings such as `RELAY_MAX_MEMORY`, edit it instead.)
+
+**4. Update the baked addresses** (*Baked addresses* below), then update the
+*Relay boxes* table.
+
+**5. Verify, in this order:**
+
+1. `curl http://<IP>:9092/relay-info` — `ready: true`; if you reused a backup,
+   the peerId must **match the table** (if not, the identity drop did not take).
+2. Restart counts **after 60 s**, not immediately (`pm2 jlist`; a crash-loop in
+   a 60 s timer once went unnoticed for 47 restarts).
+3. `npx tsx scripts/g1-resolve-smoke.mts` — expect **ALL CHECKS PASSED**
+   (`scripts/backfill-smoke.mts` probes the archive backfill).
+4. Generation converges across all three `/relay-info`. It starts at 0 on a
+   fresh chain, which is correct and not a fault.
+
+**6. TURN (optional).** coturn is **not** scripted and `.relay-turn-secret` is
+not in the backups — redo *TURN* below per box with a fresh secret and the new
+`external-ip` (clients get credentials minted per request, so nothing depends
+on the old one). Without it the relay answers `/turn-credentials` with 404 and
+clients fall back to STUN.
+
+### Baked addresses
+
+A relay's address is `/ip4/<IP>/tcp/9090/ws/p2p/<peerId>` (and `…/tcp/9091/…`
+for federation), and it is baked into these files — replace the old IP (and the
+peerId, for a fresh identity) in each:
+
+- client bootstrap: `vite.config.ts` (`__BOOTSTRAP_ADDRS__`), `relay/vite-plugin.ts`
+- tests and probes: `e2e/device.ts`, `scripts/g1-resolve-smoke.mts`,
+  `scripts/backfill-smoke.mts`, `src/network/dev-relay-proxy.test.ts`,
+  `src/network/account-resolver.test.ts`, `src/engine/sim/presence-scope.ts`
+- docs: this file, `docs/TESTPLAN.md`, `docs/HANDOFF.md`, `docs/SUPERNODE.md`
+
+`git grep -n '<old IP>'` after the edit must find nothing. The env vars
+`PEER_RELAYS` + `BOOTSTRAP_ADDRS` override the baked values for a dev stack
+without any edit.
 
 ## Teardown
 
-Unused floating IPs and volumes usually keep billing after the server is gone. Delete
-in this order:
+**Back up the identity first** if you may want the peerId again (the three
+files into `.relay-backups/<box>/`), then:
 
-```sh
-./scripts/os.sh server delete neuron-relay-1 --wait
-./scripts/os.sh floating ip delete <FIP>
-./scripts/os.sh volume list && ./scripts/os.sh volume delete <id>
+```powershell
+.\scripts\os.ps1 server delete neuron-relay-1 --wait
+.\scripts\os.ps1 volume list; .\scripts\os.ps1 volume delete <id>
 ```
+
+The box's IP goes with it. Leftover floating IPs from the old `neuron-net`
+setup can bill while idle: `floating ip list`, then `floating ip delete <id>`.
 
 ## After the instance is up
 
-Provisioning the box itself (Node, pm2, relay, TLS, `PEER_RELAYS` federation, bootstrap
-peer IDs) is covered by [SUPERNODE.md](SUPERNODE.md) — this document stops at "you have
-a reachable VM".
+Provisioning is `scripts/setup-relay-box.sh` (Node 26, pm2 + logrotate, fd
+limits, `npm ci`, starts the relay); federation and identity are *Building or rebuilding a relay*
+above; the relay's own ports, env and files are
+[SUPERNODE.md](SUPERNODE.md). What the script does **not** do: coturn (below),
+open cloud-firewall ports (the security group does that), or TLS.
 
 ## TURN (coturn) — content transfer across NAT
 
@@ -231,8 +321,10 @@ sudo sed -i 's/^#*TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/cotu
 sudo systemctl enable --now coturn
 ```
 
-Security group (`neuron-relay`) — **run from PowerShell with `os.ps1`, not
-`os.sh`; the bash script silently does nothing there**:
+Security group (`neuron-relay`) — these rules already exist (verified
+2026-09-23), so a rebuild needs none of this; for a new group, **run from
+PowerShell with `os.ps1`, not `os.sh`; the bash script silently does nothing
+there**:
 
 ```powershell
 .\scripts\os.ps1 security group rule create --ingress --protocol udp --dst-port 3478:3478   --remote-ip 0.0.0.0/0 neuron-relay
@@ -248,25 +340,4 @@ this way; `systemctl is-active` proves neither.
 
 Clients never see the secret: the relay mints time-limited credentials at
 `GET /turn-credentials` (coturn REST scheme, 1 h ttl) and the client caches to
-90% of that, falling back to STUN-only when no relay answers.## Relay boxes (current)
-
-| name | private | public | peerId |
-|---|---|---|---|
-| `neuron-relay-1` | 10.10.0.214 | 80.97.27.224 | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` |
-| `neuron-relay-2` | 10.10.0.55 | 80.97.27.112 | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` |
-| `neuron-relay-3` | 10.10.0.154 | 81.181.166.215 | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` |
-
-All three are `b2i.2c-2g` on `base-ubuntu-26.04`, in security group `neuron-relay`.
-`PEER_RELAYS` on each names the OTHER two (comma-separated `/ip4/<ip>/tcp/9091/p2p/<peerId>`),
-exported from `~/.profile` and captured into pm2 via `pm2 restart --update-env && pm2 save`.
-
-⚠ **All three share one failure domain.** cloudify exposes a single availability
-zone (`nova`) and relay-1/relay-2 answer each other in ~1.1 ms. That is fine for
-everything being tested — different IPs is all the software looks at, and nothing
-gates on domains. It matters for **mainnet key custody only**: the Shamir recovery
-share is 2-of-n at k=2, so an adversary reaching any two shares reconstructs it,
-and three co-located custodians are one seizure. See ARCHITECTURE.md → *OPEN
-security finding: the 2-of-n custody split is one domain deep*, and
-`custodyIsSplit` / `domainsToCompromise` in `src/core/shamir.ts`.
-
-
+90% of that, falling back to STUN-only when no relay answers.

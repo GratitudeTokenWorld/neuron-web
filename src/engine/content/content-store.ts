@@ -21,7 +21,7 @@ import { MemoryBackend, type BlockBackend } from './backend.js';
  *
  * `quotaBytes` is the node's DECLARED CAPACITY in the storage model: what it
  * advertises it will hold for the network, and the ceiling it refills to after
- * a lease expiry (ARCHITECTURE.md → Subsystem 4).
+ * a lease expiry (ARCHITECTURE.md → §8.2).
  */
 
 export interface StoreResult {
@@ -108,7 +108,7 @@ export class ContentStore {
    * Drop blocks this node no longer holds on the network's behalf. Returns the
    * bytes freed. This is the mechanism behind lease expiry and rejoin cleanup:
    * a node past `MAX_OFFLINE` discards what was re-homed while it was away and
-   * refills to its declared capacity (ARCHITECTURE.md → Subsystem 4).
+   * refills to its declared capacity (ARCHITECTURE.md → §8.2).
    */
   async release(cids: Iterable<Cid>): Promise<number> {
     let freed = 0;

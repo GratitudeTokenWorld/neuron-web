@@ -46,3 +46,42 @@ export function verifyStorageMsg(signature: unknown, payload: string, enginePub:
     return false;
   }
 }
+
+/** The fields a cache or spot-check receipt signs over. */
+export interface ReceiptSigningFields {
+  cid: string;
+  providerPub: string;
+  requesterPub: string;
+  latencyMs: number;
+  success: boolean;
+  timestamp: number;
+}
+
+/**
+ * The payload a cache/spot-check receipt is signed over, by `requesterPub`.
+ * One definition for signer and verifier — they drifted once already (the
+ * cache path signed one `Date.now()` and stamped another into `timestamp`).
+ */
+export function receiptSigningPayload(r: ReceiptSigningFields): string {
+  return `receipt:${r.cid}:${r.providerPub}:${r.requesterPub}:${r.latencyMs}:${r.success}:${r.timestamp}`;
+}
+
+/**
+ * Is this receipt really signed by the key it names as requester?
+ *
+ * Receipts arrive over gossip, which anyone can publish into. Until 2026-09-23
+ * the success path believed them unverified, so any peer could name any
+ * provider as a confirmed holder of any CID — enough to complete a publish
+ * handoff and make the uploader release its own copy.
+ *
+ * This proves WHO is speaking, not that they are telling the truth: a
+ * self-receipt (`requesterPub === providerPub`) is the provider's own claim,
+ * and a third-party receipt is that reader's testimony.
+ */
+export function verifyReceipt(r: Partial<ReceiptSigningFields> & { signature?: unknown }): boolean {
+  if (typeof r?.cid !== 'string' || typeof r.providerPub !== 'string' || typeof r.requesterPub !== 'string'
+    || typeof r.latencyMs !== 'number' || typeof r.success !== 'boolean' || typeof r.timestamp !== 'number') {
+    return false;
+  }
+  return verifyStorageMsg(r.signature, receiptSigningPayload(r as ReceiptSigningFields), r.requesterPub);
+}

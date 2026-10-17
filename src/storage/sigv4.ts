@@ -9,7 +9,7 @@ import { webcrypto } from 'node:crypto';
  * HEAD/GET/PUT/DELETE on one key plus a listing. Pulling in an SDK for that
  * would add megabytes and a vendor to a subsystem whose whole design constraint
  * is that **no node may require an object store to exist** (ARCHITECTURE.md →
- * Subsystem 4). A signer we can read is the proportionate answer.
+ * §8.6). A signer we can read is the proportionate answer.
  *
  * SigV4 is also what the alternatives speak — MinIO, Garage, Ceph RGW,
  * Backblaze B2, Wasabi — so "S3-compatible" here means the protocol, not the

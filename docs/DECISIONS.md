@@ -153,7 +153,9 @@ Worse, the comment justifying the reduction argues from wash-reading — the
 finding Lucian had muted ten minutes earlier (37). So a muted argument was not
 merely retained, it was promoted to the rationale for a constant.
 
-**Measured** (`sim/cap-vs-breadth.test.ts`): one reader making a single pass over
+**Measured** (`sim/cap-vs-breadth.test.ts` — deleted in `a4d87fb` with the cap
+it measured; its surviving findings live in `sim/reader-concentration.test.ts`,
+which pins the old cap as a literal): one reader making a single pass over
 a provider's 10,000-file catalogue — the exact behaviour 38 calls legitimate —
 is credited **1.3%** of what it read. Meanwhile the taper alone already reduces
 10,000 re-reads of one file to **2.0** credits. The flat cap is not doing the
@@ -255,7 +257,8 @@ Each checked in the code, not from memory:
 - Inflationary, no max supply, and **no supply term on the right-hand side** of
   emission at all (34, 35, 36)
 - No failure penalty anywhere (30/B4)
-- Heartbeat, `storage-reward`, uptime scoring: deleted (29, 40)
+- Heartbeat, `storage-reward`, uptime scoring: deleted (29, 40) (remnants finished
+  2026-09-23)
 - Calibration mandatory at the selection layer, never in `validate()` (24)
 - Saturation-driven replication, releasing down to the floor of 10 (21, 23)
 - Sub-accounts named `lucian.subaccount1`, consensus weight 0 (31, 32)

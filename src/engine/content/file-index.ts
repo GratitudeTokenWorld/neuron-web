@@ -20,7 +20,7 @@
  *     no particular archive is load-bearing.
  *
  * Why an archive query rather than the DHT provider records ARCHITECTURE.md's
- * Subsystem 4 sketches: the same reason G1 and G3 chose it. `kadDHT` in this
+ * §8.5 / §14.2 sketch: the same reason G1 and G3 chose it. `kadDHT` in this
  * build is client-mode only and unused for content, so "use the DHT" is a
  * transport project, not an index one — while the verified-archive-query path is
  * already built, deployed and probe-tested. The DHT remains the better long-term
@@ -203,27 +203,53 @@ export function selectFileRecords(records: Iterable<FileRecord>, query: FileQuer
 }
 
 /**
- * CIDs whose newest VERIFIED record is a withdrawal.
+ * Newest verified record per (CID, uploader) — the only ordering by timestamp
+ * that is safe.
  *
- * Separate from `foldFileRecords`, which drops tombstones on its way to "what
- * exists" — a provider needs the opposite question, "what did the owner take
- * back". Verification is not optional here: this set drives DELETION on the
- * holder, so an unverified tombstone would let anyone with a relay make
- * providers destroy content they were paid to keep.
+ * A timestamp is whatever its signer wrote, so it can only order ONE signer's
+ * own records. Until 2026-09-26 both folds below compared timestamps ACROSS
+ * uploaders per CID: any key could sign a withdrawal for someone else's CID,
+ * date it in the future, and win — every holder then deleted the real owner's
+ * file, the owner could not re-announce over it, and the far-future row never
+ * retired (sim/liveness-evidence.ts, Q8).
  */
-export async function verifiedWithdrawals(
+async function newestPerUploader(
   records: Iterable<FileRecord>,
   verify: (payload: string, pub: string, signature: string) => Promise<boolean> | boolean,
-): Promise<Set<string>> {
+): Promise<Map<string, FileRecord>> {
   const newest = new Map<string, FileRecord>();
   for (const r of records) {
     if (!isWellFormedFileRecord(r)) continue;
     if (!(await verify(payloadFor(r), r.uploaderPub, r.signature))) continue;
-    const prev = newest.get(r.cid);
-    if (!prev || r.timestamp > prev.timestamp) newest.set(r.cid, r);
+    const key = `${r.cid}\u0000${r.uploaderPub}`;
+    const prev = newest.get(key);
+    if (!prev || r.timestamp > prev.timestamp) newest.set(key, r);
   }
-  const out = new Set<string>();
-  for (const [cid, r] of newest) if (r.removed) out.add(cid);
+  return newest;
+}
+
+/**
+ * Who withdrew what: CID → the uploaders whose own newest record for it is a
+ * withdrawal.
+ *
+ * Separate from `foldFileRecords`, which drops tombstones on its way to "what
+ * exists" — a provider needs the opposite question, "what did the owner take
+ * back". It answers per uploader because only the OWNER's withdrawal may drive
+ * deletion, and only the holder knows who the owner is (the uploader it cached
+ * the content for): delete iff `withdrawals.get(cid)?.has(owner)`. Verification
+ * is not optional either — this drives DELETION on the holder.
+ */
+export async function verifiedWithdrawals(
+  records: Iterable<FileRecord>,
+  verify: (payload: string, pub: string, signature: string) => Promise<boolean> | boolean,
+): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  for (const r of (await newestPerUploader(records, verify)).values()) {
+    if (!r.removed) continue;
+    let by = out.get(r.cid);
+    if (!by) out.set(r.cid, (by = new Set()));
+    by.add(r.uploaderPub);
+  }
   return out;
 }
 
@@ -247,13 +273,16 @@ export async function foldFileRecords(
   records: Iterable<FileRecord>,
   verify: (payload: string, pub: string, signature: string) => Promise<boolean> | boolean,
 ): Promise<Map<string, FileRecord>> {
-  const newest = new Map<string, FileRecord>();
-  for (const r of records) {
-    if (!isWellFormedFileRecord(r)) continue;
-    if (!(await verify(payloadFor(r), r.uploaderPub, r.signature))) continue;
-    const prev = newest.get(r.cid);
-    if (!prev || r.timestamp > prev.timestamp) newest.set(r.cid, r);
+  // Withdrawals apply per uploader (see newestPerUploader): one uploader
+  // withdrawing hides only ITS announcement, never another's of the same CID.
+  const out = new Map<string, FileRecord>();
+  for (const r of (await newestPerUploader(records, verify)).values()) {
+    if (r.removed) continue;
+    // Several uploaders may announce one CID (content addressing makes that
+    // legitimate). Keep one, deterministically, so every client shows the same.
+    const prev = out.get(r.cid);
+    if (!prev || r.timestamp > prev.timestamp
+      || (r.timestamp === prev.timestamp && r.uploaderPub < prev.uploaderPub)) out.set(r.cid, r);
   }
-  for (const [cid, r] of newest) if (r.removed) newest.delete(cid);
-  return newest;
+  return out;
 }

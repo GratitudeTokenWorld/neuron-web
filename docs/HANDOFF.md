@@ -11,7 +11,8 @@ Written 2026-09-23. Read this, then `CLAUDE.md`, then `docs/DECISIONS.md`.
    — see D1 and D5 there. **When your memory of a decision disagrees with that
    file, the file wins; when the file disagrees with the code, check the code.**
 2. `CLAUDE.md` for the invariants and the remove-before-production list.
-3. `docs/ARCHITECTURE.md` for the design and the open security findings.
+3. `docs/ARCHITECTURE.md` for the design and the open security findings (§13);
+   `docs/HISTORY.md` for how it got there.
 
 ## Infrastructure — THE BOXES ARE DELETED
 
@@ -24,90 +25,79 @@ Nothing of the chain, accounts, face DB or archives was kept, and none of it
 should have been. **The block format has changed since the relays were last
 deployed** (`bf5dbce`): `storedBytes` was added to the settlement payload and
 settlement amounts went from bytes to milli-UNIT (DECISIONS.md → D7). An old
-settle block would now be rejected by its own validator, so a restore has to
+settle block would now be rejected by its own validator, so a rebuild has to
 start from a fresh chain whatever we did. Lucian's standing rule applies and was
 restated here: wipe freely, it is cheap and expected.
 
-### What was kept, and why it is only 33 KB
+### What was kept
 
-`.relay-backups/<box>/` (gitignored) holds exactly three files per box:
+`.relay-backups/<box>/` (gitignored) holds the three identity files per box:
 `.relay-peer-id.json`, `.relay-signing-key.json`, `.relay-attester-key.json`.
+Reusing them is **optional** — it keeps the peerId, so the address edit on
+rebuild is IP-only. Fresh identities are equally fine.
 
-These are kept for **one narrow reason**: the peerId is baked into seven files
-in this repo, so reusing it makes a restore a zero-code-change operation. That
-is a convenience, not a dependency — regenerating identities is perfectly fine,
-it just means a find-and-replace.
+**No floating IPs** (Lucian, 2026-10-17): every new box gets a new, unique
+public IP for free, so a rebuilt box always comes back on a new address and the
+baked addresses are updated as a normal step. The three old floating IPs are
+still allocated and unused; releasing them waits on Lucian's OK.
 
-The floating IPs were **not** released, for the same reason: baked addresses
-embed the IP as well as the peerId.
-
-| box | IP (held) | peerId |
+| box | last IP (gone) | peerId |
 |---|---|---|
 | `neuron-relay-1` | 80.97.27.224 | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` |
 | `neuron-relay-2` | 80.97.27.112 | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` |
 | `neuron-relay-3` | 81.181.166.215 | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` |
 
-### To restore (ask Lucian first — billable)
+### To rebuild (ask Lucian first — billable)
 
-Per box, substituting name and IP from the table:
-
-```powershell
-.\scripts\os.ps1 server create neuron-relay-1 `
-  --flavor b2i.2c-2g --image e321df69-7b8f-4d0b-9375-88a10eb42527 `
-  --network neuron-net --security-group neuron-relay --key-name neuron-ops --wait
-.\scripts\os.ps1 server add floating ip neuron-relay-1 80.97.27.224
-```
-
-Provision, then drop the identity files in **before first start** — a relay that
-starts without them generates a new peerId:
-
-```sh
-scp -i ~/.ssh/neuron-ops scripts/setup-relay-box.sh ubuntu@<IP>:/tmp/
-ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "sudo bash /tmp/setup-relay-box.sh && pm2 stop neuron-relay"
-scp -i ~/.ssh/neuron-ops .relay-backups/relay-1/.relay-*.json ubuntu@<IP>:/tmp/
-ssh -i ~/.ssh/neuron-ops ubuntu@<IP>   "cd ~/neuron-web && rm -rf .relay-data && mkdir .relay-data && cp /tmp/.relay-*.json .relay-data/ && pm2 start neuron-relay"
-```
-
-Federate — each box names the **other two**, comma-separated, and pm2 keeps the
-old environment unless you pass `--update-env`:
-
-```sh
-ssh … "echo 'export PEER_RELAYS=\"/ip4/<otherA>/tcp/9091/p2p/<peerIdA>,/ip4/<otherB>/tcp/9091/p2p/<peerIdB>\"' >> ~/.profile"
-ssh … "source ~/.profile && pm2 restart neuron-relay --update-env && pm2 save"
-```
-
-Verify, in this order:
-
-1. `curl http://<IP>:9092/relay-info` — peerId must **match the table**. If it
-   does not, the identity drop did not take; fix that rather than editing the
-   baked addresses.
-2. Restart counts **after 60 s**, not immediately (a crash-loop in a 60 s timer
-   once went unnoticed for 47 restarts).
-3. `npx tsx scripts/g1-resolve-smoke.mts` — expect **ALL CHECKS PASSED**.
-4. Generation converges across all three. It will start at 0 on a fresh chain,
-   which is correct and not a fault.
-
-**If you would rather start from scratch entirely** — no backups, fresh
-identities — that is fully supported and costs one find-and-replace. These seven
-files bake the addresses: `vite.config.ts`, `relay/vite-plugin.ts`,
-`e2e/device.ts`, `scripts/g1-resolve-smoke.mts`, `scripts/backfill-smoke.mts`,
-`docs/CLOUD.md`, `docs/TESTPLAN.md`.
+One runbook: [CLOUD.md → *Building or rebuilding a
+relay*](CLOUD.md#building-or-rebuilding-a-relay) — create on `public`,
+provision, optionally drop in the backed-up identity **before first start**,
+federate (every other box's `PEER_RELAYS` changes too), update the baked
+addresses (the file list is there), verify.
 
 ⚠ **All three share one failure domain** (cloudify, single AZ `nova`, relay-1
 and relay-2 ~1.1 ms apart). Irrelevant to anything under test — nothing in the
 code gates on domains — but it means the Shamir 2-of-n recovery split currently
-protects the third key factor from nobody. ARCHITECTURE.md → *OPEN security
+protects the third key factor from nobody. ARCHITECTURE.md → §10.5 *OPEN security
 finding: the 2-of-n custody split is one domain deep*.
 
 ## State as of HEAD (verified, not assumed)
 
-- **837 tests / 95 files passing**, `npm run typecheck` clean, `npm run build`
-  clean. App-layer `tsc -p tsconfig.json` is **124 errors**, all pre-existing
-  migration-seam noise — never add to it; count per file, not in total.
+*Updated 2026-09-23, working tree on top of `04d4eb9`.*
+
+- **844 tests / 95 files passing**, `npm run typecheck` clean. App-layer
+  `tsc -p tsconfig.json` is **118 errors** (down from 122 today; no file gained
+  any), all pre-existing migration-seam noise — never add to it; count per
+  file, not in total.
+- **The heartbeat is fully removed**, including the legacy side: the
+  `DAGLedger` class is deleted (`core/dag-ledger.ts` now only exports
+  `NetworkType` and `StorageProvider`), `node.switchNetwork` is deleted (the UI
+  saves the choice and reloads), and the storage clock is `STORAGE_TICK_MS` /
+  `STORAGE_EPOCH_MS`. The lease has one clock, `ProviderLedger.leaseClock`.
 - Relays were last deployed at `bf5dbce` before deletion. Nothing since then is
   relay-side, so a restore at current HEAD is fine.
 - The synthetic face, compressed storage timing and dev relay proxy are all
-  still on the **remove-before-production** list in `CLAUDE.md`.
+  still on the **remove-before-production** list in `CLAUDE.md`. Storage
+  timing is now genuinely build-guarded (it was not, until today).
+
+### Done 2026-09-23
+
+Security fixes from a self-review of the heartbeat deletion (SCREENING.md §14):
+
+- **S1 — gossip receipts are signature-verified** before use
+  (`storage-signing.ts` → `verifyReceipt`). Previously any peer could forge
+  "provider X holds CID Y" and make an uploader release its own copy. Also
+  fixed: the cache path's mismatched timestamp, and `actualStoredBytes` being
+  verified against the wrong key (only a self-receipt may update it now).
+- **S3 — `STORAGE_TIMING` guarded** by `command === 'serve'`; a build could
+  previously ship a 6-minute lease.
+- **The lease clock** — `leaseExpiresAt` and `reclaimLapsedLeases` read the
+  deleted `lastHeartbeat` (always 0) and disagreed with `isLive`. Now one clock.
+- The "provider reachable again" retry fires on a presence beacon with a
+  changed address (it was bound to a heartbeat event that never fired), and the
+  provider table's header/cell misalignment is fixed.
+
+S2, S4 and S5 were deliberately **not** touched — they are decisions (below).
 
 ## What shipped most recently, and why it matters
 
@@ -171,7 +161,37 @@ surviving custody challenges. It needs a **held-set root committed in the
 block** so every validator derives the same number. Not urgent — the credit
 window and custody sampling already bound things.
 
+## E2E status (2026-09-26, LOCAL_ONLY + TEST_FACE + fast timing)
+
+T8 (rewritten), T9 and T10, storage-ui and smoke: **all pass** on the local
+stack, run with `E2E_RELAYS=http://localhost:9092` because the cloud relays are
+deleted. Without that override the file-index specs time out on connect
+attempts to the dead boxes. The run found and fixed the cross-shard release
+regression (PROPOSALS.md → Part 1).
+
 ## Open items awaiting Lucian's decision (do not action unprompted)
+
+**2026-09-26: researched.** Q1–Q8 below (S1 follow-up, S2, S4, S5,
+`MIN_DISTINCT_READERS`, the negative-settlement floor) plus the critical
+findings the research turned up (identity not enforced at consensus, an
+unbounded settle validator, unbounded timestamps) are measured, screened and
+reconciled into one design in [PROPOSALS.md](PROPOSALS.md), decisions D0–D9.
+Read that first; the bullets below are the original framing.
+
+- **S2 — the settlement burn is unchecked.** A settle block's `storedBytes` is
+  taken as given by `ProviderLedger.validate`: `validateSettlement` exists, but
+  validation cannot obtain the off-chain publish record it needs. A provider
+  that under-reports shrinks its own burn. Needs a design (commit the publish
+  record? let validators fetch it?). Marked ⚠ OPEN in `block.ts` and
+  `provider-ledger.ts`.
+- **S1 follow-up — whose testimony counts.** Receipts are now verified, but any
+  validly-signed third-party receipt from any fresh key still marks a provider
+  live / counts toward confirmed holders.
+- **S4 — one-sided checks.** The credit window is applied reader-side only
+  (validation does not re-apply it); `selectChallenges` and `distinctHumans`
+  are unwired, so the distinct-reader floor counts keys, not humans.
+- **S5 — presence beacons ride the global `storage/receipts` topic**, an
+  `O(N)` shape.
 
 - **`MIN_DISTINCT_READERS = 3`** is mine, never decided. Defensible, but it is a
   barrier to a brand-new provider earning anything, which brushes Principle 1.

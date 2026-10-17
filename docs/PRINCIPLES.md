@@ -61,8 +61,8 @@ thing that works.
   What a node spends must follow what that node chose — its own data and what it
   follows — never the size of the network, and never merely the passage of time.
 - **Adaptable.** Easy to change, easy to sync across nodes, and open to
-  absorbing better technology as it appears. Changes are ratified by a majority
-  of node operators.
+  absorbing better technology as it appears. Changes will be ratified by a
+  majority of node operators.
 
 What decentralisation buys here, above all, is **flexibility and the speed with
 which the network adapts** to a substrate that is always growing and always

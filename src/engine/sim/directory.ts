@@ -7,7 +7,7 @@ import { canonicalJson, utf8ToBytes } from '../core/hash.js';
  * Today (the G1 violation) every node subscribes to one network-wide `accounts`
  * topic and ingests every account record ever created — O(N) memory, bandwidth
  * and storage per node, re-amplified by the 20s re-publish tick. The designed fix
- * (ARCHITECTURE.md Subsystem 3): a username→accountId record lives on the k DHT
+ * (ARCHITECTURE.md §14.2): a username→accountId record lives on the k DHT
  * nodes closest to hash(username); a client RESOLVES a name on demand (O(log M)
  * hops) and caches only what it resolved. Nobody holds the whole directory:
  *

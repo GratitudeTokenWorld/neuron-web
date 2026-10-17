@@ -210,6 +210,16 @@ export class CustodyLiveness {
     return now - since < maxSilenceMs;
   }
 
+  /**
+   * The instant `isLive` measures silence from: the latest observation, or the
+   * joining grace's start if there has been none. `undefined` for a provider
+   * this instance has never heard of. Exposed so nothing re-derives the lease
+   * clock from other state and drifts from the one that decides.
+   */
+  lastEvidenceAt(provider: string): number | undefined {
+    return this.last.get(provider)?.at ?? this.firstSeen.get(provider);
+  }
+
   forget(provider: string): void {
     this.last.delete(provider);
     this.failStreak.delete(provider);
@@ -228,7 +238,22 @@ export class CustodyLiveness {
   }
 
   size(): number { return this.firstSeen.size; }
+
+  clear(): void {
+    this.last.clear();
+    this.failStreak.clear();
+    this.firstSeen.clear();
+  }
 }
 
-/** Consecutive failures before a provider stops counting. Mirrors custody.ts. */
+/**
+ * Consecutive failed reads from one holder before it stops counting — the one
+ * definition; custody.ts re-exports it.
+ *
+ * One is not evidence: a WebRTC dial through a flaky relay fails for reasons
+ * that have nothing to do with whether the bytes are there, and evicting on it
+ * would make every relay hiccup look like data loss and start a repair storm
+ * against holders that were fine. Two consecutive failures, with a real fetch
+ * attempt between them, is the cheapest thing that is actually evidence.
+ */
 export const FAILURES_BEFORE_EVICTION = 2;

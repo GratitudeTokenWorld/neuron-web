@@ -52,8 +52,9 @@ test.describe('T9 — publish handoff', () => {
     a = await newAccountDevice('alice');
     b = await newAccountDevice('bob', { channel: 'msedge' });
     c = await newAccountDevice('carol');
-    // Both providers must hold a LIVE lease before the upload: a registration
-    // without a heartbeat is not custody, and the handoff counts leases.
+    // Both providers must hold a LIVE lease before the upload: the handoff
+    // counts leases. A fresh registration is live for one joining window, and
+    // after that only observed service keeps it so.
     await serveStorage(b);
     await serveStorage(c);
   });
@@ -223,7 +224,7 @@ test.describe('T9 — the lease is what counts', () => {
 
   test.afterAll(async () => { await Promise.all([a?.close(), b?.close()]); });
 
-  test('steps 5+6 — a rejoin past the lease discards, and a lapsed holder stops counting', async () => {
+  test('steps 5+6 — a rejoin past the lease keeps its bytes uncounted, and a lapsed holder stops counting', async () => {
     // A 6-minute lease under `fast`, 12 HOURS under `normal`. Skipped rather
     // than failed on the production clock: the assertion would be correct and
     // simply unreachable, and a red suite meaning "wrong profile" trains people
@@ -238,7 +239,7 @@ test.describe('T9 — the lease is what counts', () => {
     const cid = await uploadFile(a, leaseName, 64 * 1024);
     await b.log.waitFor(/\[StorageManager\] Cached /, 180_000);
 
-    // Away for longer than one lease: MAX_OFFLINE_MS is 3 heartbeat intervals,
+    // Away for longer than one lease: MAX_OFFLINE_MS is 3 storage ticks,
     // which under `fast` is 6 minutes.
     await b.close();
     await a.page.waitForTimeout(7 * 60_000);
@@ -249,10 +250,10 @@ test.describe('T9 — the lease is what counts', () => {
     // guess, and the first honest failure takes the object below the threshold
     // the guess said was met.
     //
-    // Read here, not after the rejoin: bob heartbeats on restart, so his lease
-    // goes live again and he is counted once more (correctly — the repair round
-    // then re-sends him the content he discarded). Sampling after that reports
-    // the healed state and says nothing about the lapse.
+    // Read here, not after the rejoin: once bob is back and observed serving,
+    // his lease goes live again and he is counted once more (correctly).
+    // Sampling after that reports the healed state and says nothing about the
+    // lapse.
     // STEP 6 — a lapsed holder stops counting, read off the screen.
     //
     // This used to chase a LOG LINE, which turned out to be unobservable: the

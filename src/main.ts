@@ -18,7 +18,7 @@ import { relayHttpBase } from './network/account-resolver';
 import { REQUIRED_ATTESTERS } from './ledger/engine-ledger';
 import { testFaceSeed, TEST_FACE_BUILD } from './core/test-face';
 import {
-  storageTiming, HEARTBEAT_INTERVAL_MS, REWARD_EPOCH_MS, MAX_OFFLINE_MS,
+  storageTiming, STORAGE_TICK_MS, STORAGE_EPOCH_MS, MAX_OFFLINE_MS,
 } from './engine/content/provider-ledger';
 import type { TypedAttestation } from './engine/core/attestation';
 import { encodeBlock, decodeBlock } from './engine/core/block';
@@ -732,7 +732,7 @@ function showAccountDetail(pub: string) {
     else if (b.type === 'open') detail2 = `+${formatUNIT(VERIFICATION_MINT_AMOUNT)} UNIT (genesis)`;
     else if (b.type === 'deploy' && b.contractData) { try { const d = JSON.parse(b.contractData) as { name?: string }; detail2 = escHtml(d.name || 'contract'); } catch { /**/ } }
     else if (b.type === 'call' && b.contractData) { try { const d = JSON.parse(b.contractData) as { contractId: string; method: string }; const c = node.ledger.contracts.get(d.contractId); detail2 = `${escHtml(c?.name ?? trunc(d.contractId))}.${escHtml(d.method)}()`; } catch { /**/ } }
-    else if (b.type === 'storage-reward' && b.contractData) { try { const d = JSON.parse(b.contractData) as { amount: number }; detail2 = `+${formatUNIT(d.amount)} UNIT`; } catch { /**/ } }
+    else if ((b.type as string) === 'storage-settle') detail2 = `+${formatUNIT(blockAmount(eb))} UNIT (storage settlement)`;
     else if (b.type === 'storage-register' && b.contractData) { try { const d = JSON.parse(b.contractData) as { capacityGB: number }; detail2 = `${d.capacityGB} GB`; } catch { /**/ } }
     return `<tr>
       <td>${copyBtn(b.hash)}</td>
@@ -1834,12 +1834,9 @@ function renderExplorerRow(b: AccountBlock): string {
         amount = `init`;
       }
     } catch { /* skip */ }
-  } else if (b.type === 'storage-reward' && b.contractData) {
-    try {
-      const d = JSON.parse(b.contractData) as { amount: number };
-      amount = formatUNIT(d.amount);
-      name = 'storage reward';
-    } catch { /* skip */ }
+  } else if ((b.type as string) === 'storage-settle') {
+    amount = formatUNIT(blockAmount(eb));
+    name = 'storage settlement';
   } else if (b.type === 'storage-register' && b.contractData) {
     try {
       const d = JSON.parse(b.contractData) as { capacityGB: number };
@@ -1934,15 +1931,19 @@ function refreshContracts() {
 // ──── Network ────
 $('#btnTestnet').addEventListener('click', () => switchNet('testnet'));
 $('#btnMainnet').addEventListener('click', () => switchNet('mainnet'));
+/**
+ * Switch network by reloading into it. The node is built from
+ * `neuronchain_network` at startup, and a running node's ledger, transport and
+ * storage manager are wired to each other — swapping one in place is how
+ * `node.switchNetwork` came to put a legacy DAGLedger into the EngineLedger
+ * field while StorageManager kept the old one. A reload rebuilds all of them
+ * together, which is the only switch that cannot leave them disagreeing.
+ */
 async function switchNet(network: NetworkType) {
-  await node.switchNetwork(network);
-  $('#networkBadge').textContent = network.toUpperCase();
-  $('#networkBadge').className = `network-badge ${network}`;
-  $('#btnTestnet').className = `btn ${network === 'testnet' ? 'btn-primary' : 'btn-outline'}`;
-  $('#btnMainnet').className = `btn ${network === 'mainnet' ? 'btn-primary' : 'btn-outline'}`;
+  if (network === savedNetwork) return;
   localStorage.setItem('neuronchain_network', network);
-  toast(`Switched to ${network}`, 'info');
-  refreshTab();
+  if (node.net.running) await node.stop().catch(() => {});
+  location.reload();
 }
 
 // ──── Reset ────
@@ -2008,13 +2009,13 @@ async function startNode() {
   try {
     // Say which storage clock is in force, unconditionally and in the in-app log
     // so it is readable on a phone without DevTools. A compressed profile is a
-    // CONSENSUS input — two devices on different profiles reject each other's
-    // reward blocks mid-chain — and the failure is otherwise silent, so "did the
+    // CONSENSUS input — two devices on different profiles disagree about which
+    // settlement periods exist — and the failure is otherwise silent, so "did the
     // env var take?" must never be a question you have to go hunting to answer.
     {
       const t = storageTiming();
       const mins = (ms: number) => `${Math.round(ms / 60_000)}min`;
-      const detail = `${mins(HEARTBEAT_INTERVAL_MS)} beat / ${mins(REWARD_EPOCH_MS)} epoch / ${mins(MAX_OFFLINE_MS)} lease`;
+      const detail = `${mins(STORAGE_TICK_MS)} tick / ${mins(STORAGE_EPOCH_MS)} epoch / ${mins(MAX_OFFLINE_MS)} lease`;
       // BOTH profiles go to the console, not just the dev one. The whole point
       // of this line is that "which clock is running?" is never a hunt, and a
       // marker that only appears in the abnormal case cannot answer it — the
@@ -2066,7 +2067,6 @@ async function startNode() {
         await node.storage.announceFile(rec.cid, rec.sizeBytes, rec.mimeType, rec.ownerPub, acc.keys).catch(() => {});
       }
     }, 6_000);
-    // Keys are now loaded — reschedule the heartbeat timer with accurate lastHeartbeat timing.
     // Heal share custody once the relay set is actually reachable. Delayed so
     // relay discovery has settled: probing too early would see a thin fleet,
     // and the expand-only rule would (correctly) decline the repair we want.
@@ -2254,12 +2254,12 @@ function withDevRelayBases(
 /**
  * Fill in missing `signingPub` on known-relay records by asking each relay's
  * `/relay-info` (CORS `*`) directly. Baked bootstrap relays are registered
- * addr-only ([libp2p-network] upsertKnownRelay(addr, '')), and their signingPub
- * normally arrives via `relays` gossip from OTHER clients — which never happens
- * for the first/only browser on the network. Without this, a fresh client sees
- * one eligible attester and k-of-N account creation is impossible (the
- * "account creation did not sync" failure mode). Transient enrichment only —
- * gossip remains the durable path.
+ * addr-only ([libp2p-network] upsertKnownRelay(addr, '')). This is the ONLY
+ * way a relay's signing key is learned: since 2026-09-26 `relays` gossip carries
+ * addresses only, because a gossiped key or face-verify URL let anyone redirect
+ * enrolment (and the raw face descriptor) to themselves. Without this, a fresh
+ * client sees one eligible attester and k-of-N account creation is impossible
+ * (the "account creation did not sync" failure mode).
  */
 async function withAttesterKeys(
   relays: import('./network/libp2p-network').KnownRelayRecord[],
@@ -3704,8 +3704,8 @@ function wireNodeEvents() {
     hiddenSince = 0;
     addLog(`Foreground after ${Math.round(awayMs / 1000)}s — re-publishing local state`, 'info');
     void node.broadcastLocalState().catch(() => {});
-    // A missed heartbeat window is a lapsed lease; re-arm against the real
-    // on-chain timing rather than whatever the throttled timer thinks.
+    // A long pause may have let leases lapse; re-read the provider set rather
+    // than trusting whatever the throttled timers last saw.
     void node.refreshStorageProviders();
   });
 
@@ -3953,15 +3953,6 @@ async function refreshArchiveFileCount(): Promise<void> {
   } catch { /* offline — leave the last measurement, or "—" */ }
 }
 
-/** Compact "how long ago", for freshness readouts. Sub-minute reads "just now". */
-function fmtAgo(ms: number): string {
-  if (ms < 60_000) return 'just now';
-  const m = Math.round(ms / 60_000);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.round(m / 60);
-  return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
-}
-
 function refreshStorage() {
   const options = localAccounts.map(a => `<option value="${escHtml(a.pub)}">${escHtml(a.username)}</option>`).join('');
   const noAcct = '<option value="">No accounts</option>';
@@ -3985,7 +3976,7 @@ function refreshStorage() {
 
   // Custody is per-DEVICE. An account recovered onto a second browser is still
   // registered against the device that made the registration, so from here it
-  // will never heartbeat, earn or accept a cache request. Say so, instead of
+  // will never announce, earn or accept a cache request. Say so, instead of
   // rendering a serving row that is quietly inert — that cost an afternoon
   // waiting for a transfer that could not happen.
   const otherDevice = servingAccount && node.storage.registeredOnAnotherDevice(servingAccount.pub);
@@ -3999,7 +3990,7 @@ function refreshStorage() {
       div.setAttribute('data-other-device', '1');
       div.style.cssText = 'background:rgba(245,158,11,.1);border:1px solid var(--warning);border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:13px;';
       div.innerHTML = '⚠ <strong>Not serving from this device.</strong> Storage custody is per-device, '
-        + 'so this browser will not heartbeat, earn or cache for this account — '
+        + 'so this browser will not announce, earn or cache for this account — '
         + 'recovering an account does not make it serve here. '
         + '<strong>Stop serving on the other device first</strong>, then set a capacity and Serve '
         + 'to take over: two devices writing to one chain forks it, and a forked account is '
@@ -4015,14 +4006,6 @@ function refreshStorage() {
     const p = node.ledger.storageProviders.get(servingAccount.pub);
     if (p) {
       const latency = p.avgLatencyMs > 0 ? `${p.avgLatencyMs.toFixed(0)}ms` : '-';
-      // An epoch index times a HARDCODED 24h — which stopped being the epoch
-      // length the moment a timing profile existed, so under `fast` this
-      // produced a timestamp far in the future and read "-59066340h ago".
-      // Reported by Lucian, 2026-08-16.
-      //
-      // Measured from the END of the billed epoch, which is when the reward
-      // became claimable and, within one poll, when it was issued. `lastReward`
-      // itself only records WHICH epoch was paid, not when the block landed.
       const myUsed = p.lastActualStoredBytes > 0
         ? `<div style="font-size:10px;color:var(--text-muted)">${fmtBytes(p.lastActualStoredBytes)} used</div>`
         : '<div style="font-size:10px;color:var(--text-muted)">empty — declared capacity earns nothing</div>';
@@ -4058,10 +4041,10 @@ function refreshStorage() {
     // rather than 0, which would read as "the network has no files".
     const fileCount = archiveFileCount;
     // These are averages over the providers whose CHAIN THIS NODE HOLDS, which
-    // in practice means its own accounts — uptime history is not something a
-    // node can learn about a stranger (ARCHITECTURE.md → Fan-IN: network-wide
-    // uptime history is deliberately abandoned), so a discovered provider
-    // contributes nothing to measure.
+    // in practice means its own accounts — history is not something a node can
+    // learn about a stranger (ARCHITECTURE.md → Fan-IN: network-wide history is
+    // deliberately abandoned), so a discovered provider contributes nothing to
+    // measure.
     //
     // They were labelled "Avg Uptime" / "Avg Score" as though they described the
     // network. On a two-device network each device was averaging exactly one
@@ -4084,13 +4067,13 @@ function refreshStorage() {
         <div style="font-size:15px;font-weight:700;color:${color};">${value}</div>
       </div>`;
     // A compressed timing profile is a CONSENSUS input: a peer on a different
-    // epoch length rejects a correctly-signed reward block mid-chain and strands
-    // everything after it. There is no way to detect that from a block, so the
-    // profile is shown on both devices and mismatches are read off the screen.
+    // epoch length disagrees about settlement periods. There is no way to detect
+    // that from a block, so the profile is shown on both devices and mismatches
+    // are read off the screen.
     const timing = storageTiming();
     const timingChip = timing.name === 'normal' ? '' : chip(
       '⚠ Timing',
-      `${timing.name} (${Math.round(timing.heartbeatIntervalMs / 60_000)}m beat)`,
+      `${timing.name} (${Math.round(timing.tickMs / 60_000)}m tick)`,
       'var(--warning)',
     );
     statBar.innerHTML = [
@@ -4108,13 +4091,13 @@ function refreshStorage() {
   // Render storage network table
   const providersList = $('#storageProvidersList');
   if (providers.length === 0) {
-    providersList.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted)">No storage providers registered yet</td></tr>';
+    providersList.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">No storage providers registered yet</td></tr>';
   } else {
     const myPubs = new Set(localAccounts.map(a => a.pub));
     providersList.innerHTML = providers.map(p => {
       const isMine = myPubs.has(p.pub);
       // A DISCOVERED provider is one we only heard about from an archive: we
-      // hold none of its chain, so uptime/score/earnings are not measurements
+      // hold none of its chain, so score/earnings are not measurements
       // and must not be rendered as if they were. Showing the unknown as a
       // number is how "0% uptime, score 1.000" ended up on screen, with every
       // node ranking itself below every stranger.
@@ -4131,39 +4114,26 @@ function refreshStorage() {
       // blocks, and an announcement was never evidence of holding anything.
       // What a reader actually needs to know is whether this provider is
       // currently serving, which the lease answers from observed service.
-      const uptime = node.ledger.isProviderLive(p.pub) ? 'serving' : noChain;
-      // We cannot know a discovered provider's uptime HISTORY — that is the
-      // deliberately-abandoned network-wide record (ARCHITECTURE.md → Fan-IN).
-      // But its latest signed heartbeat came with the discovery record, and
-      // freshness IS directly checkable, so show that instead of nothing: it is
-      // the safety-critical half, and it answers "why can't I see the other
-      // device's stats?" honestly rather than with a dash.
-      const lastSeen = p.lastHeartbeat > 0
-        ? `<div style="font-size:10px;color:var(--text-muted)">seen ${fmtAgo(Date.now() - p.lastHeartbeat)}</div>`
-        : '';
-      // Bytes held and country come out of the provider's OWN signed heartbeat,
-      // exactly like the declared capacity beside them — so they are knowable
-      // about a stranger and were simply not being shown. What stays "—" is what
-      // genuinely cannot be known without holding the chain (uptime history,
-      // score, earnings) or without having fetched from them (latency, spot
-      // check). The row looked emptier than the evidence warranted.
+      const status = node.ledger.isProviderLive(p.pub) ? 'serving' : noChain;
+      // Bytes held and country come out of the provider's OWN signed presence
+      // beacon — so they are knowable about a stranger. What stays "—" is what
+      // genuinely cannot be known without holding the chain (score, earnings)
+      // or without having fetched from them (latency, spot check).
       const usedBytes = p.lastActualStoredBytes;
       const used = usedBytes > 0
-        ? `<div style="font-size:10px;color:var(--text-muted)" title="reported by the provider in its latest signed heartbeat">${
+        ? `<div style="font-size:10px;color:var(--text-muted)" title="self-reported in the provider's latest signed presence beacon">${
             fmtBytes(usedBytes)} used</div>`
-        : (p.lastHeartbeat > 0
-          ? '<div style="font-size:10px;color:var(--text-muted)">empty</div>'
-          : '');
+        : '';
       const leaseLive = node.ledger.isProviderLive(p.pub);
       const latency = measuredPerf && p.avgLatencyMs > 0 ? `${p.avgLatencyMs.toFixed(0)}ms` : noProbe;
       const spotCheck = measuredPerf ? `${Math.round(p.spotCheckPassRate * 100)}%` : noProbe;
       const scoreColor = p.score >= 0.8 ? 'var(--success)' : p.score >= 0.4 ? 'var(--warning)' : 'var(--danger)';
       return `<tr${isMine ? ' style="background:rgba(34,211,238,0.04);"' : ''}>
         <td>${copyBtn(p.pub)}${isMine ? ' <span style="color:var(--accent);font-size:11px;">(you)</span>' : ''}${
-          p.countryCode ? ` <span style="color:var(--text-muted);font-size:11px;" title="self-reported in the provider's signed heartbeat">${escHtml(p.countryCode)}</span>` : ''}${
-          leaseLive ? '' : ' <span style="color:var(--warning);font-size:11px;" title="lease lapsed — not counted toward redundancy until it heartbeats again">(lapsed)</span>'}</td>
+          p.countryCode ? ` <span style="color:var(--text-muted);font-size:11px;" title="self-reported in the provider's signed presence beacon">${escHtml(p.countryCode)}</span>` : ''}${
+          leaseLive ? '' : ' <span style="color:var(--warning);font-size:11px;" title="lease lapsed — not counted toward redundancy until it is observed serving again">(lapsed)</span>'}</td>
         <td>${p.capacityGB.toLocaleString()} GB${used}</td>
-        <td>${uptime}${lastSeen}</td>
+        <td>${status}</td>
         <td>${latency}</td>
         <td>${spotCheck}</td>
         <td>${unknown ? noChain : `<strong style="color:${scoreColor}">${p.score.toFixed(3)}</strong>`}</td>
@@ -4320,8 +4290,8 @@ $('#btnServeStorage')?.addEventListener('click', async () => {
     addLog(`Storage registered: ${capacityGB} GB for ${acc.username}`, 'success');
     refreshStorage();
 
-    // Send the first heartbeat after a short delay so the register block has time
-    // to propagate to peers before the smoke address is announced.
+    // Announce presence after a short delay so the register block has time to
+    // propagate to peers before the smoke address is announced.
     const statusEl = document.getElementById('serveStorageStatus');
     const DELAY = 8;
     let remaining = DELAY;
@@ -4329,7 +4299,7 @@ $('#btnServeStorage')?.addEventListener('click', async () => {
     const ticker = setInterval(() => {
       remaining--;
       if (remaining > 0) {
-        if (statusEl) statusEl.innerHTML = `<span class="spinner"></span> Sending first heartbeat in ${remaining}s…`;
+        if (statusEl) statusEl.innerHTML = `<span class="spinner"></span> Announcing presence in ${remaining}s…`;
       } else {
         clearInterval(ticker);
         node.storage.broadcastStorageStats(pub, acc.keys).then(() => {

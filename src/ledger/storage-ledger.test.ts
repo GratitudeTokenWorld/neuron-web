@@ -7,21 +7,21 @@ import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block, type StoragePayload } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import {
-  REWARD_EPOCH_MS, HEARTBEAT_INTERVAL_MS, MAX_HEARTBEATS_PER_EPOCH, MAX_OFFLINE_MS, GB_BYTES,
+  STORAGE_EPOCH_MS, STORAGE_TICK_MS, MAX_OFFLINE_MS, GB_BYTES,
 } from '../engine/content/provider-ledger.js';
 
 /**
- * The storage economy on the engine (Phase 3 parity): register / deregister /
- * heartbeat / reward as signed account-chain blocks.
+ * The storage economy on the engine: register / deregister / settle as signed
+ * account-chain blocks.
  *
  * Two things are load-bearing here and neither is covered by the layers above:
  *
- *   1. **The reward block mints.** Hash, signature, index linkage and accumulator
+ *   1. **The settle block mints.** Hash, signature, index linkage and accumulator
  *      root all pass for a self-signed block, and the chain stays single and
  *      valid — so fraud proofs and committees never look at it. The only thing
  *      between a provider and infinite UNIT is the arithmetic in `addBlock` plus
- *      the on-chain evidence ceiling. Tested adversarially below.
- *   2. **The heartbeat is the custody lease renewal.** Content survives because
+ *      the receipts the block carries. Tested adversarially below.
+ *   2. **The custody lease is observed service.** Content survives because
  *      repair outruns churn, and "is this holder still live?" is answered by the
  *      lease, not by whether it once registered.
  */
@@ -83,9 +83,9 @@ class Chain {
 }
 
 /** Three whole days in the past, so every crafted timestamp is historical. */
-const TODAY = Math.floor(Date.now() / REWARD_EPOCH_MS);
-const DAY0 = (TODAY - 3) * REWARD_EPOCH_MS;
-const DAY1 = (TODAY - 2) * REWARD_EPOCH_MS;
+const TODAY = Math.floor(Date.now() / STORAGE_EPOCH_MS);
+const DAY0 = (TODAY - 3) * STORAGE_EPOCH_MS;
+const DAY1 = (TODAY - 2) * STORAGE_EPOCH_MS;
 
 async function provider(capacityGB = 10) {
   const ledger = new EngineLedger('testnet');
@@ -158,9 +158,9 @@ describe('publish feasibility follows the lease, not the declaration', () => {
 
     // Only one keeps renewing. The other's lease lapses and it stops counting —
     // its 10GB declaration is still on-chain and still worthless for custody.
-    vi.setSystemTime(DAY0 + HEARTBEAT_INTERVAL_MS);
+    vi.setSystemTime(DAY0 + STORAGE_TICK_MS);
     // The lease is renewed by SERVICE now, not by the announcement above.
-    ledger.providerLedger.liveness.record(chain.keys.pub, true, DAY0 + HEARTBEAT_INTERVAL_MS);
+    ledger.providerLedger.liveness.record(chain.keys.pub, true, DAY0 + STORAGE_TICK_MS);
     vi.setSystemTime(DAY0 + MAX_OFFLINE_MS + 1);
     const verdict = ledger.checkPublishFeasibility(GB_BYTES, 2);
     expect(verdict.feasible).toBe(false);

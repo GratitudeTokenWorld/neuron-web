@@ -1,4 +1,4 @@
-import { DAGLedger, NetworkType } from '../core/dag-ledger';
+import { NetworkType } from '../core/dag-ledger';
 import { EngineLedger, CHALLENGE_WINDOW_MS, REQUIRED_ATTESTERS, type LedgerAccount } from '../ledger/engine-ledger';
 import { Libp2pNetwork, bakedBootstrapAddrs } from './libp2p-network';
 import { resolveAccountFromRelays, relayHttpBase, looksLikeAccountPub, fetchPendingSends, fetchBlockByHash, fetchHeadProof, fetchMintProof, fetchProviders, fetchFileRecords } from './account-resolver';
@@ -39,8 +39,8 @@ const COUNTRY_CODE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // re-check weekly
 /**
  * How often to re-ask the archives which storage providers exist.
  *
- * Not matched to the 4h heartbeat interval, which was the first instinct: that
- * is how fast a provider's LIVENESS changes, but a newly REGISTERED provider is
+ * Not matched to the 4h storage tick, which was the first instinct: that is
+ * roughly how fast a provider's LIVENESS changes, but a newly REGISTERED provider is
  * an event peers want promptly, and a 4h poll meant a device that registered a
  * minute after the last poll stayed invisible for hours. The answer is bounded
  * (≤50 records, a few KB), so polling this often is cheap; relays can add
@@ -290,7 +290,6 @@ export class NeuronNode extends EventEmitter {
       }
     });
 
-    this.storage.on('storage:heartbeat-sent', (d: unknown) => this.emit('storage:heartbeat-sent', d));
     this.ledger.on('storage:settled', (d: unknown) => this.emit('storage:settled', d));
     this.storage.on('storage:cached',          (d: unknown) => this.emit('storage:cached', d));
 
@@ -745,10 +744,10 @@ export class NeuronNode extends EventEmitter {
       if (!applied.success) this.ledger.restoreVerifiedBlock(block);
     }
     // A7: faceAccountCount is maintained incrementally by addBlock - no rebuild needed
-    // Sync heartbeat counts to the current rolling window (uses Date.now() as reference).
 
-    // Seed peer fallbacks from heartbeat-recorded smoke addresses. Providers that have
-    // been online recently will have their current (or last known) smoke address on-chain.
+    // Seed peer fallbacks from any smoke addresses already known. Addresses come
+    // from presence beacons and are off-chain, so on a cold start this is usually
+    // empty and the first beacons fill it.
     for (const provider of this.ledger.getStorageProviders()) {
       if (provider.smokeAddr) this.store.addPeerFallback(provider.smokeAddr);
     }
@@ -1095,6 +1094,7 @@ export class NeuronNode extends EventEmitter {
       );
       const records = foldProviderBlocks(blocks);
       this.ledger.setDiscoveredProviders(records);
+      this.storage.applyKnownPresence();
       this.emit('storage:providers-updated');
       return records.length;
     } catch {
@@ -1172,8 +1172,13 @@ export class NeuronNode extends EventEmitter {
       verifyStorageMsg(signature, payload, pub));
 
     let dropped = 0;
-    for (const cid of withdrawn) {
+    for (const [cid, withdrewIt] of withdrawn) {
       if (!held.has(cid)) continue;
+      // Only the uploader this node cached the content FOR may withdraw it —
+      // anyone can sign a tombstone for a CID. Unknown owner: keep the bytes
+      // (an uncounted spare; eviction reclaims space under real pressure).
+      const owner = (await this.store.getCachedMeta(cid).catch(() => null))?.uploaderPub;
+      if (!owner || !withdrewIt.has(owner)) continue;
       // Cascades to the chunks through the cache-group index saved when caching.
       await this.store.deleteBlock(cid).catch(() => {});
       dropped++;
@@ -1569,11 +1574,4 @@ export class NeuronNode extends EventEmitter {
     };
   }
 
-  async switchNetwork(network: NetworkType): Promise<void> {
-    const wasRunning = this.status !== 'stopped';
-    if (wasRunning) await this.stop();
-    this.ledger = new DAGLedger(network);
-    this.net = new Libp2pNetwork(network);
-    this.emit('network:switched', network);
-  }
 }

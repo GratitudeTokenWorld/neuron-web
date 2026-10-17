@@ -10,7 +10,7 @@ import type { FileRecord } from '../engine/content/file-index';
  * Before: every client subscribed to the global `accounts` gossip topic and
  * ingested every account record ever created — O(total users) memory, bandwidth
  * and storage per node, re-amplified by the 20 s re-publish tick. That was the
- * first-failing scale-invariant violation (ARCHITECTURE.md → G1; measured in
+ * first-failing scale-invariant violation (HISTORY.md → G1; measured in
  * `src/engine/sim/directory.ts`).
  *
  * After: nobody ingests the directory. A client that needs a counterparty

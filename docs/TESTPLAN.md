@@ -1,4 +1,4 @@
-# Manual E2E test plan — two-relay dev network
+# Manual E2E test plan — multi-relay dev network
 
 This matrix exercises what the unit suite cannot: live libp2p transport,
 cross-relay federation, the camera/liveness pipeline, and multi-browser sync.
@@ -13,24 +13,34 @@ design), and any judgement about how the capture UI actually looks and feels.
 **Test proportionately** (PRINCIPLES.md → 4): run the rows a change touches,
 not the whole matrix; run the whole matrix before a deploy or a phase boundary.
 
-**Topology under test:** 2 cloud relays (super-node archive + attester each) +
-your local dev relay + 2 browser profiles.
-Provisioning: [CLOUD.md](CLOUD.md); box setup: `scripts/setup-relay-box.sh`.
+**Topology under test:** 3 cloud relays (super-node archive + attester each) +
+your local dev relay + 2–3 browser profiles.
 
-| Relay | IP | peerId |
-|---|---|---|
-| relay-1 | `80.97.27.224` | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` |
-| relay-2 | `80.97.27.112` | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` |
+> ⚠ **The cloud relays are DELETED (2026-09-23)** — identities backed up. A
+> rebuilt box gets a **new IP**, so every IP and `curl` below is the last known
+> one and must be updated on rebuild: [CLOUD.md → Building or rebuilding a relay](CLOUD.md#building-or-rebuilding-a-relay)
+> (ask Lucian first — billable). Until then, the rows that need no second relay
+> run against the local dev relay alone with `LOCAL_ONLY=1` (which drops
+> `REQUIRED_ATTESTERS` to 1 and stops the client dialling the cloud boxes);
+> T8–T10 are specified that way already. Cross-relay rows (T2 step 4, T5's
+> one-relay-down checks, T7 propagation, T10 "on both relays") need the restore.
+
+| Relay | Last IP | peerId | Baked into the client? |
+|---|---|---|---|
+| relay-1 | `80.97.27.224` | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` | yes |
+| relay-2 | `80.97.27.112` | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` | yes |
+| relay-3 | `81.181.166.215` | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` | **no** — federated box-side and probed by `g1-resolve-smoke.mts`, but not in `vite.config.ts` / `relay/vite-plugin.ts` |
 
 ## Before you start
 
-Both relays are already the **baked defaults** (bootstrap list in `vite.config.ts`,
-dev-relay federation in `relay/vite-plugin.ts`), so plain `npm run dev` is enough.
-The env vars below exist to *override* the targets (e.g. pointing at replacement
-boxes — get peerIds from `curl http://<IP>:9092/relay-info`):
+relay-1 and relay-2 are the **baked defaults** (bootstrap list in `vite.config.ts`,
+dev-relay federation in `relay/vite-plugin.ts`), so once they are restored plain
+`npm run dev` is enough. The env vars below exist to *override* the targets (e.g.
+adding relay-3, or pointing at replacement boxes — get peerIds from
+`curl http://<IP>:9092/relay-info`):
 
 ```powershell
-npm run dev    # defaults already point at both relays above
+npm run dev    # defaults point at relay-1 and relay-2
 
 # only to override:
 $env:PEER_RELAYS = '/ip4/<IP1>/tcp/9091/p2p/<PEERID1>,/ip4/<IP2>/tcp/9091/p2p/<PEERID2>'
@@ -69,9 +79,10 @@ The build defaults to `REQUIRED_ATTESTERS=2` (non-LOCAL_ONLY), so account creati
 *must* reach two distinct attesters or fail with "Need 2 independent attesters".
 
 > **Expect `3 attestation(s) collected`, not 2** — that is correct, and it
-> confuses everyone once. The dev topology has **three** attesters: the two
-> cloud relays *plus your auto-spawned local dev relay*, which is a full
-> attester with its own key and `signingPub`. `REQUIRED_ATTESTERS` is the
+> confuses everyone once. The client attests against the relays it knows —
+> the two **baked** cloud relays *plus your auto-spawned local dev relay*,
+> which is a full attester with its own key and `signingPub` (relay-3 only if
+> runtime discovery surfaced it). `REQUIRED_ATTESTERS` is the
 > quorum *minimum*; the client collects from every attester it can reach.
 > Browsers never attest — a browser node has no signing key and no
 > `/face-verify` endpoint, so a second browser profile adds nothing here.
@@ -242,8 +253,12 @@ history here is `6ca3d64`, `97e1c9d`, `e99abc4` (claim ordering/replay).
 2. Recover bob: username + face + PIN. **Pass:** account restores with full balance
    and history — key-blob via `GET /keyblob`, share released after the relay-side
    face match, chain from the delta archive. Do this once with relay #1 stopped
-   (`pm2 stop neuron-relay`) to prove relay #2 alone suffices (every relay holds
-   the full share, not a fragment); restart afterwards.
+   (`pm2 stop neuron-relay`) to prove recovery survives losing a custodian;
+   restart afterwards. Each relay holds a **Shamir fragment**, not the share
+   (`src/core/shamir.ts`, 2-of-n), so "relay #2 alone" is not enough — with #1
+   down, the two releases come from relay #2 and the local dev relay (or any
+   other surviving attester). A single reachable relay recovers only accounts
+   whose split fell back to the legacy full-secret record.
    **New negative checks, run deliberately:**
    - Wrong-face release: have a second person attempt bob's recovery with the
      right username + PIN. **Pass:** "No relay released the recovery share:
@@ -321,20 +336,26 @@ The first 3 accounts attested by a fresh relay become its operators (`.relay-ope
 1. `curl http://80.97.27.224:9092/relay-info` → `operators` contains alice (first 3).
 2. From a *non*-operator profile: Reset Testnet. **Pass:** relays ignore it (only
    that browser clears + resyncs).
-3. From alice (first account in that browser): Reset Testnet. **Pass:** both relays
-   wipe (`[Archive] WIPED by operator`), `generation` increments on both
-   `/relay-info`, and every open browser clears on next refresh.
+3. From alice (first account in that browser): Reset Testnet. **Pass:** every relay
+   wipes (`[Archive] WIPED by operator` on the ones that received it,
+   `WIPED by` the peer follower on the rest within ~60 s), `generation`
+   increments on every `/relay-info`, and every open browser clears on next
+   refresh.
 
-## Running T8–T9 in a sitting: compressed timing
+## Running T8–T10 in a sitting: compressed timing
 
-At production timing one storage cycle is a day, so T8 step 5 and T9 step 5 are
-untestable in one session. `STORAGE_TIMING=fast` divides every storage duration
-by 120 — 2-minute heartbeat, 12-minute reward epoch, 6-minute lease — leaving
-every ratio identical, so the rules exercised are the rules that ship.
+At production timing the lease is 12 hours and a settlement period 30 days, so
+T8's grace step and T9 step 5 are untestable in one session.
+`STORAGE_TIMING=fast` divides every storage duration by 120 — 2-minute tick,
+12-minute epoch, 6-minute lease — leaving every ratio identical, so the rules
+exercised are the rules that ship. (The tick was the heartbeat interval; the
+heartbeat is gone since 2026-09-22 and the unit was renamed `STORAGE_TICK_MS`.
+Since 2026-09-23 the profile is honoured only under `vite serve`, so a build can
+no longer ship it.)
 
 ```powershell
-# 1. WIPE FIRST. epochDay = floor(ts / REWARD_EPOCH_MS), so an existing chain's
-#    epoch numbering is meaningless under the other profile.
+# 1. WIPE FIRST. Settlement periods are floor(ts / period), so an existing
+#    chain's period numbering is meaningless under the other profile.
 #    (Relay side: docs/SUPERNODE.md → Resets. Client side: clear site data.)
 # 2. Restart the dev server. BOTH devices load from it, so both get the profile.
 $env:STORAGE_TIMING = 'fast'; npm run dev
@@ -349,14 +370,18 @@ npm run tunnel
 ```
 
 **Confirm before testing, two ways:** the app log shows
-`⚠ Storage timing: FAST (2min beat / 12min epoch / 6min lease)` at startup — on
-the phone too, so no DevTools needed — and the Storage tab shows a ⚠
-`Timing fast (2m beat)` chip. Both must appear on *both* devices. If one is missing it, that device is on production
-timing and will reject the other's reward blocks mid-chain — the two will look
-like they are on different networks, because in the way that matters they are.
+`⚠ Storage timing: FAST (2min tick / 12min epoch / 6min lease) — dev only, must
+match on every device` at startup (production logs `Storage timing: production
+(…)`, so the absence of a line is never the signal) — on the phone too, so no
+DevTools needed — and the Storage tab shows a `⚠ Timing  fast (2m tick)` chip.
+Both must appear on *both* devices. If one is missing it, that device is on
+production timing and disagrees with the other about which settlement periods
+exist, so it rejects the other's `storage-settle` blocks mid-chain, and its
+leases run 120× longer — the two will look like they are on different
+networks, because in the way that matters they are.
 
 Timings below are written at production values; divide by 120 under `fast`
-(4h → 2min, 24h → 12min, 12h lease → 6min).
+(4h tick → 2min, 24h epoch → 12min, 12h lease → 6min).
 
 ⚠ **Keep the phone tab foregrounded and the screen awake.** A mobile browser
 throttles a hidden tab's timers to a crawl, which stops the 20 s re-publish —
@@ -368,39 +393,78 @@ no archive ever received the block. Returning to the foreground now re-publishes
 `fast` timing a 6-minute lease also lapses while you are away, so the tab being
 visible is part of the test setup, not a nicety.
 
-## T8 — Storage provider lifecycle (NOT YET RUN)
+## T8 — Storage provider lifecycle (REWRITTEN 2026-09-23 — NOT YET RUN)
 
-Storage runs on the engine as of 2026-08-15. Two devices, each with an account.
+> **Rewritten for the post-heartbeat code.** The old T8 tested a heartbeat
+> interval, `RATE/DAY` / `UPTIME` columns and a per-epoch reward — all deleted
+> 2026-09-22 (DECISIONS.md #29/#40). Its ☑ in the result log is for that
+> deleted flow. What replaced them: the lease is **observed service**
+> (`CustodyLiveness`), a new provider is live for one **joining grace** window
+> (`MAX_OFFLINE_MS`, 12 h / 6 min fast) so joining is possible, routing details
+> ride a signed off-chain **presence beacon**, and payment is reader-signed
+> receipts settled automatically (not covered here — see the gap at the end).
+>
+> ⚠ `e2e/provider-lifecycle.spec.ts` still asserts the deleted flow (an early
+> heartbeat refused, `Reward issued`) and **cannot pass** until it is rewritten
+> to the steps below.
+
+Two devices, each with an account. Run under `STORAGE_TIMING=fast` so step 5
+fits in a sitting (`LOCAL_ONLY=1` + `TEST_FACE=1` if the cloud relays are not
+restored — T9 has the stack line).
 
 1. **Register.** Storage tab → pick an account, capacity, Serve.
-   **Pass:** your row appears with the declared GB, `RATE/DAY` **0** (you hold no
-   bytes — declared capacity earns nothing), and `UPTIME` 100% / `SCORE` 1.000
-   (one heartbeat was due, one was sent).
-2. **Discovery.** On the *other* device, open the Storage tab.
-   **Pass:** the first device appears within ~15 s, with its capacity, and with
-   `—` in UPTIME / SPOT CHECK / SCORE / RATE / EARNED. Those dashes are correct:
-   that node holds none of the other's chain and has fetched nothing from it yet.
-   (Discovery is `GET /providers` — it does **not** arrive by gossip; the two
-   accounts are almost certainly in different shards.)
-3. **Heartbeat interval.** Immediately hit Serve again on the same account.
-   **Pass:** refused with `Heartbeat interval not reached (next in ~239min)`.
-4. **Deregister.** Stop Serving. **Pass:** the row disappears on both devices
-   (the other within one discovery poll). Re-register and heartbeat: **Pass:** it
-   is still refused until the 4h interval elapses — deregistering must not reset
-   the clock (that bug paid a full day's reward for 60 s of work).
-5. **Reward.** Needs a provider registered before an epoch boundary, heartbeats
-   through that epoch, and a claim in the next one (rewards settle one epoch
-   behind and pay only for bytes actually held). **Run this under
-   `STORAGE_TIMING=fast`**, where an epoch is 12 minutes: register, upload
-   something so the provider actually holds bytes, wait out an epoch boundary,
-   and watch for `[StorageManager] Reward issued: <n> milli-UNIT`.
-   **Pass:** the amount equals `1000 × storedGB × countedHeartbeats/6`, and a
-   second claim for the same epoch is refused (`epoch N already rewarded`).
-   **Also check:** the claim names the epoch *before* the block, never the
-   running one — a claim for the running epoch would pay a fraction of what was
-   earned and close the epoch permanently.
+   **Pass:** toast `Registered as storage provider: N GB`, the status line
+   counts down `Announcing presence in Ns…` and ends
+   `✓ Announced — you are now discoverable to peers`, and the app log shows
+   `Presence announced for <username>`. The own-provider panel shows the
+   declared GB with `empty — declared capacity earns nothing`, and latency `-`
+   (nothing has been fetched from you yet).
+2. **Discovery.** On the *other* device, open the Storage tab (opening it
+   re-asks the archives). **Pass:** within ~15 s the first device appears in
+   the provider table — columns **Provider / Capacity / Status / Latency /
+   Spot Check / Score** — with its capacity, **Status `serving`** (a fresh
+   registration is inside its joining grace, so the lease is live), and `—` in
+   Latency, Spot Check and Score. Those dashes are correct: this node holds none
+   of the other's chain and has fetched nothing from it; hovering says which.
+   Bytes held / country, if shown, come from the signed presence beacon.
+   Discovery is `GET /providers` — it does **not** arrive by gossip; the two
+   accounts are almost certainly in different shards.
+3. **Deregister.** Stop Serving on the first device. **Pass:** its row
+   disappears on both devices — the other within one discovery poll (or at
+   once on reopening the Storage tab). It must **stay** gone: `/providers`
+   serves the `storage-deregister` as a tombstone, because clients take the
+   union across relays and one relay still serving the stale register would
+   otherwise resurrect it (found in the old T8 step 4, 2026-08-16).
+4. **Re-register.** Serve again on the same account. **Pass:** it reappears on
+   the other device within a poll, Status `serving` while the ORIGINAL grace
+   window is still running.
+5. **Re-registering does NOT reset the joining grace.** Register, keep the
+   provider unread (upload nothing to it, so no spot check or read ever
+   succeeds), and wait past one lease window from the **first** registration
+   (6 min under `fast`), deregistering and re-registering along the way.
+   **Pass:** on the registering device the provider reads **`(lapsed)`** once
+   the window from the first registration has passed, however recently it
+   re-registered — `firstRegisteredAt` is durable across a deregister
+   (`ProviderLedger.durable`), so a deregister/re-register cycle cannot keep an
+   unobserved provider live forever (the same reset once banked a day's
+   heartbeat uptime in a minute). Then have the other device fetch something
+   from it (T9 step 1 does this): a successful read is evidence, and Status
+   returns to `serving`.
 
-## T9 — Publish handoff and repair (NOT YET RUN)
+   > ⚠ **Known gap, check it rather than assume it:** an observer only learns a
+   > provider's registration time from the **latest** register block
+   > (`provider-discovery.ts` sets `registeredAt: reg.timestamp`). A device that
+   > first discovers the provider *after* the re-register — a fresh profile, or
+   > one reloaded since — therefore starts a fresh grace for it and shows
+   > `serving`. Record what each device shows; a mismatch is this gap, not a
+   > test failure.
+
+**Not covered — separate row needed:** automatic settlement (`storage-settle`:
+reader receipts → minted credit − storage burn, spread by `settlementSlot`,
+floored at zero). No manual claim path exists to press, and no TESTPLAN row or
+E2E spec exercises settlement end-to-end yet.
+
+## T9 — Publish handoff and repair (last run 2026-09-21, before the heartbeat deletion)
 
 Lease + repair and the publish handoff landed 2026-08-15. Everything below is
 observable in the console; the policy itself is unit-tested
@@ -461,20 +525,24 @@ devices — this header said two because it predates the decision.
    a persistent `userDataDir` for this reason.) Stop B for more than one lease —
    **12 h at production timing, 6 minutes under `STORAGE_TIMING=fast`** — then
    start it. **Pass:** B logs
-   `Rejoin <pub>…: lease lapsed …h ago … discarding N CID(s)`, its stored bytes
-   drop to ~0, and its free space on both devices' Storage tabs rises to the
-   full declared capacity. Restarting B inside 12 h instead must log
-   `lease live — keeping all N CID(s), no re-transfer needed` and delete nothing.
+   `Rejoin <pub>…: lease lapsed … ago (max …) — keeping N CID(s) as uncounted spare redundancy`,
+   its stored bytes are **unchanged** (nothing is deleted — N matches what it
+   held before stopping), and it goes on serving them. Restarting B inside the
+   lease instead logs nothing for the rejoin (`lease live — keeping all N
+   CID(s), no re-transfer needed` is the plan's reason, printed only on a lapse)
+   and likewise deletes nothing. The lease is now measured from B's last
+   **observed service** (or its registration if never read), not from a
+   heartbeat — `ProviderLedger.leaseClock`.
 6. **Lapsed holders stop counting.** While B's lease is lapsed, watch A's
    re-replication line. **Pass:** it reads `at 0/10 live (1 confirmed ever)` —
    the count that drives repair is live leases, and a holder that once confirmed
    is explicitly not one.
 
-## T10 — File index is no longer global (PARTLY RUN)
+## T10 — File index is no longer global (last run 2026-09-21)
 
 The last `O(N)` in storage closed 2026-08-15: clients used to ingest and persist
-a record for every file on the network. **Needs a relay deploy** — `GET /files`
-is new.
+a record for every file on the network. `GET /files` was deployed to the cloud
+relays before they were deleted, and any restore at current HEAD includes it.
 
 **Automated:** `e2e/file-index.spec.ts`. Note the timing this row depends on:
 the first file announcement is fire-and-forget, and the recovery is a
@@ -560,10 +628,16 @@ actioned — they need Lucian's call.
 | T5.3 | Recovery across a lighting change | ☑ | Both directions verified 2026-08-15: dim→light `0.295`, bright→dim `0.285`, threshold `0.45` (~0.51 quantized — both would have failed before the fix). Pre-v3 run, but the biometric gate it measured is unchanged by v3 |
 | T6 | Username uniqueness + face limit | ☑ | Slot counts zero on an operator reset, `nid` preserved |
 | T7 | Operator-gated reset | ☑ | Exercised repeatedly in dev (epoch propagates relay→relay in ~60 s) |
-| T8 | Storage provider lifecycle | ☑ | **ALL STEPS PASS** (2026-09-21, `e2e/provider-lifecycle.spec.ts`): register shows declared capacity and a **zero** rate (capacity earns nothing — you are paid for bytes held), the other device discovers it via `GET /providers` and renders `—` for everything it cannot know, an immediate second heartbeat is refused with `interval not reached (next in 2min)`, re-registering after a deregister is **still** refused (the clock does not reset), and the reward issues non-zero one epoch behind with a duplicate claim refused. Two things the run taught: steps 1/3/4 must be ONE ordered test (the interval is 2 min under `fast`, so split up the "early" heartbeat is no longer early), and the reward needs bytes worth paying for — `1000 × storedGB × counted/6` truncates to zero below ~1 MB held |
+| T8 | Storage provider lifecycle | ☐ | **Rewritten 2026-09-23, not yet run.** The ☑ that stood here was for the **deleted heartbeat/reward flow** and says nothing about the current one; kept for the record: ALL STEPS PASS (2026-09-21, `e2e/provider-lifecycle.spec.ts`): register shows declared capacity and a **zero** rate (capacity earns nothing — you are paid for bytes held), the other device discovers it via `GET /providers` and renders `—` for everything it cannot know, an immediate second heartbeat is refused with `interval not reached (next in 2min)`, re-registering after a deregister is **still** refused (the clock does not reset), and the reward issues non-zero one epoch behind with a duplicate claim refused. Two things the run taught: steps 1/3/4 must be ONE ordered test (the interval is 2 min under `fast`, so split up the "early" heartbeat is no longer early), and the reward needs bytes worth paying for — `1000 × storedGB × counted/6` truncates to zero below ~1 MB held |
 | T9 | Publish handoff + repair | ☑ | **ALL STEPS PASS** (2026-09-21, `e2e/custody.spec.ts`). Step 1 needs **three** accounts (MIN_REPLICAS is 2 and the uploader never counts itself). Steps 3+4 were unreachable for three separate reasons, all now fixed — the publisher never dropped its copy, the availability check inherited a 10-minute deadline, and the repair trigger was keyed on "nothing came back" rather than "content unavailable". Step 6 is read off the RENDERED holder count (`0 live (1 ever)`) instead of a log line behind an early return and a backoff. Run steps 5+6 isolated (`-g "steps 5"`) if a full-file run stalls on account creation |
 | T10 | File index is no longer global | ☑ | **ALL STEPS PASS** (2026-09-21, `e2e/file-index.spec.ts`): archives answer with their own `total`, a client holds only its own files, the one-time migration drops a planted foreign record once and not again, the chip reads `—` rather than a bare 0, and a withdrawal lands as a `removed:true` tombstone. The earlier "archive never received it" failures were a **truncated CID in the harness**, not delivery — step 2b now passes in 1.2 s |
 | — | Mobile capture (part of T1) | ☑ | 2026-08-15: account created on a phone through the tunnel. Required three fixes — the capture guide was letterboxed on a portrait feed, close-eyes was unpassable below ~8 fps, and the attesters were unreachable over `https`. Face flows had never been run on a phone before |
+
+> ⚠ **T8–T10 have NOT been re-run since the heartbeat deletion (2026-09-22)**
+> or the 2026-09-23 changes (gossip receipts signature-verified before use, the
+> lease clock unified in `leaseClock`, `DAGLedger` deleted, provider-table
+> Status column added). The T9/T10 ☑ above predate all of it. Re-run them —
+> and T8 for the first time — before relying on any storage row.
 
 **Automated pre-check.** Before the manual matrix, run the live probe — it
 covers everything about the archive API that does *not* need a face:
@@ -573,14 +647,16 @@ npx tsx scripts/g1-resolve-smoke.mts    # 55 checks; expect ALL CHECKS PASSED
 ```
 
 It publishes a signed account record and a real signed sender chain to relay-1
-only, then asserts both relays (via federation) resolve the record, reject a
+only, then asserts every relay in its list (relay-1..3, via federation) resolve the record, reject a
 forged higher-`_version` one, report the pending send addressed to an offline
 recipient with the right `headIndex`, and serve a `/head-proof` packet that
 verifies. A failure here means the manual run will fail too — fix it first.
 
-> Re-runs require deploying the updated relay to both cloud boxes first
-> (`git pull && npm install && pm2 restart neuron-relay`, then check `pm2 jlist`
-> restart counts again after >60 s — see CLAUDE.md relay caution). If you ran a
+> Re-runs require the cloud boxes to exist (restore per CLOUD.md) and to run
+> current code: per box `git pull && npm ci && pm2 restart neuron-relay`
+> (`npm ci`, not `npm install`, so the lockfile is never rewritten on the box),
+> then check `pm2 jlist` restart counts again after >60 s — see CLAUDE.md relay
+> caution. If you ran a
 > manual (non-operator) wipe, bump the generation and zero the face counts on
 > **one** relay per SUPERNODE.md → *Resets*; the follower carries it to the rest.
 

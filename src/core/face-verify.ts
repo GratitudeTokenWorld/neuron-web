@@ -14,8 +14,9 @@ const MODEL_URL = '/models';
  *
  * Applies to RAW descriptors only — see `compareFaces`, which is the one place
  * this is enforced. The same 0.45 is used by the relay's Sybil check
- * (`relay/server.ts` findMatchingFace) and by `dag-ledger.countMatchingFaceAccounts`,
- * both on raw descriptors. All three must agree: if recovery is stricter than the
+ * (`relay/server.ts` findMatchingFace), on raw descriptors. (A third gate,
+ * `dag-ledger.countMatchingFaceAccounts`, went with the legacy DAGLedger class on
+ * 2026-09-23.) The gates must agree: if recovery is stricter than the
  * Sybil gate, the network refuses a second account for a face it will not let
  * that same person recover with — which is the state this codebase was in.
  *

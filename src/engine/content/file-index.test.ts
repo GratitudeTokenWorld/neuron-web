@@ -308,13 +308,45 @@ describe('withdrawn queries', () => {
   });
 });
 
+describe('foldFileRecords across uploaders', () => {
+  it('another uploader’s withdrawal does not hide the owner’s file', async () => {
+    const out = await foldFileRecords([
+      rec({ cid: 'victim', timestamp: 1, uploaderPub: 'alice' }),
+      rec({ cid: 'victim', timestamp: 1e15, removed: true, uploaderPub: 'mallory' }),
+    ], verify);
+    expect(out.get('victim')?.uploaderPub).toBe('alice');
+  });
+
+  it('the owner’s own withdrawal still hides it', async () => {
+    const out = await foldFileRecords([
+      rec({ cid: 'mine', timestamp: 1, uploaderPub: 'alice' }),
+      rec({ cid: 'mine', timestamp: 2, removed: true, uploaderPub: 'alice' }),
+    ], verify);
+    expect(out.has('mine')).toBe(false);
+  });
+});
+
 describe('verifiedWithdrawals', () => {
   it('names the CIDs a holder must drop', async () => {
     const out = await foldWithdrawn([
       rec({ cid: 'live', timestamp: 1 }),
       rec({ cid: 'gone', timestamp: 2, removed: true }),
     ]);
-    expect([...out]).toEqual(['gone']);
+    expect([...out.keys()]).toEqual(['gone']);
+    expect(out.get('gone')?.has('alice')).toBe(true);
+  });
+
+  it('a withdrawal by ANOTHER uploader never names the owner, however far in the future', async () => {
+    // Mallory signs a tombstone for Alice's CID with her OWN key and dates it
+    // a year ahead. It verifies (it is Mallory's signature over Mallory's
+    // record) — until 2026-09-26 it also won, and every holder deleted Alice's
+    // file. A timestamp only orders its own signer's records.
+    const out = await foldWithdrawn([
+      rec({ cid: 'victim', timestamp: 1, uploaderPub: 'alice' }),
+      rec({ cid: 'victim', timestamp: 1e15, removed: true, uploaderPub: 'mallory' }),
+    ]);
+    expect(out.get('victim')?.has('alice')).toBe(false);
+    expect(out.get('victim')?.has('mallory')).toBe(true);
   });
 
   it('REFUSES an unverified tombstone — this drives deletion on a holder', async () => {

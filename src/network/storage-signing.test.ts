@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { signStorageMsg, verifyStorageMsg } from './storage-signing';
+import { signStorageMsg, verifyStorageMsg, receiptSigningPayload, verifyReceipt } from './storage-signing';
 import { generateKeyPair as appKeyPair } from '../core/crypto';
 import { engineAccountId } from '../ledger/key-bridge';
 import { generateKeyPair as engineKeyPair } from '../engine/core/keys';
@@ -70,5 +70,50 @@ describe('storage message signing', () => {
     ]) {
       expect(verifyStorageMsg(signStorageMsg(payload, keys), payload, pub)).toBe(true);
     }
+  });
+});
+
+/**
+ * Receipts arrive over gossip. Until 2026-09-23 the success path believed them
+ * as sent, so a stranger could name any provider as a confirmed holder of any
+ * CID — enough to complete a publish handoff, after which the uploader releases
+ * its own copy.
+ */
+describe('storage receipt verification', () => {
+  async function receipt(signer: Awaited<ReturnType<typeof appKeyPair>>, fields: Partial<{ requesterPub: string; providerPub: string }> = {}) {
+    const me = engineAccountId(signer.priv);
+    const unsigned = {
+      cid: 'bafy-cid', providerPub: fields.providerPub ?? me, requesterPub: fields.requesterPub ?? me,
+      latencyMs: 42, success: true, timestamp: 1_700_000_000_000,
+    };
+    return { ...unsigned, signature: signStorageMsg(receiptSigningPayload(unsigned), signer) };
+  }
+
+  it('accepts a receipt signed by the requester it names', async () => {
+    const provider = await appKeyPair();
+    expect(verifyReceipt(await receipt(provider))).toBe(true);
+  });
+
+  it('refuses a receipt forged in another account’s name', async () => {
+    // Mallory claims the provider confirmed custody of a CID it never took.
+    const provider = await appKeyPair();
+    const mallory = await appKeyPair();
+    const victim = engineAccountId(provider.priv);
+    const forged = await receipt(mallory, { providerPub: victim, requesterPub: victim });
+    expect(verifyReceipt(forged)).toBe(false);
+  });
+
+  it('refuses any field edited after signing', async () => {
+    const provider = await appKeyPair();
+    const r = await receipt(provider);
+    expect(verifyReceipt({ ...r, cid: 'bafy-other' })).toBe(false);
+    expect(verifyReceipt({ ...r, success: false })).toBe(false);
+    expect(verifyReceipt({ ...r, timestamp: r.timestamp + 1 })).toBe(false);
+  });
+
+  it('refuses an unsigned or malformed receipt without throwing', () => {
+    expect(verifyReceipt({})).toBe(false);
+    expect(verifyReceipt({ cid: 'x', providerPub: 'p', requesterPub: 'r', latencyMs: 1, success: true, timestamp: 1 })).toBe(false);
+    expect(verifyReceipt(undefined as never)).toBe(false);
   });
 });

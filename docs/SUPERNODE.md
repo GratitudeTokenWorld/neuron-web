@@ -1,16 +1,30 @@
-# Super-node / relay operations (neuronweb.org)
+# Super-node / relay operations
 
-> **Dev-relay variant (2026-08):** for the two bare-IP dev boxes on cloudify.ro
-> (no domain / no nginx / no TLS), provisioning is scripted —
-> [`scripts/setup-relay-box.sh`](../scripts/setup-relay-box.sh) — with ports
-> 9090–9092 exposed directly and clients connecting via `/ip4/<ip>/tcp/9090/ws`
-> multiaddrs + `http://<ip>:9092` for `/relay-info` + `/face-verify`. That works
-> only from `http://localhost` dev pages (mixed content blocks it from https).
-> Everything below (nginx/TLS/domain) is the *production* deployment shape.
-> Manual test matrix for the dev pair: [TESTPLAN.md](TESTPLAN.md).
+> **Current topology (2026-09-23): three bare-IP relays on cloudify.ro, all
+> DELETED to stop billing — identities backed up.** Their last IPs
+> (80.97.27.224, 80.97.27.112, 81.181.166.215) went with them: a rebuilt box gets
+> a new IP, so every IP below is illustrative. peerIds and the procedure live in
+> [CLOUD.md → Building or rebuilding a relay](CLOUD.md#building-or-rebuilding-a-relay).
+> Until they are rebuilt, the only relay that exists is the one `npm run dev`
+> spawns locally (run `LOCAL_ONLY=1` so it alone satisfies the attester quorum).
+>
+> **Two deployment shapes, one process.** The dev boxes run with no domain, no
+> nginx and no TLS: provisioning is [`scripts/setup-relay-box.sh`](../scripts/setup-relay-box.sh),
+> ports are exposed directly, browsers dial `/ip4/<ip>/tcp/9090/ws` and call
+> `http://<ip>:9092`, relays federate over `/ip4/<ip>/tcp/9091`. That works only
+> from `http://localhost` pages (mixed content blocks it from https; the tunnel
+> goes through the dev relay proxy — CLAUDE.md → *Remove before production*).
+> The nginx/TLS/domain sections below are the **production** shape, which no
+> box currently runs. Test matrix: [TESTPLAN.md](TESTPLAN.md).
+>
+> *History, condensed:* the first deployments were `neuronweb.org` (super-node
+> #1) and `akashicrecords.dev` (#2), both behind nginx. Both are **dead** — never
+> account for them. What they taught is kept below where it still applies: the
+> nginx route list, federation needing reciprocal `PEER_RELAYS`, and that a
+> fresh relay does not learn history by itself.
 
-The same process (`relay/server.ts`) plays three roles. From Phase 1 it is also the
-network's first **archival super-node**.
+The same process (`relay/server.ts`) plays three roles. From Phase 1 it is also an
+**archival super-node**.
 
 | Role | What it does |
 |------|--------------|
@@ -18,19 +32,27 @@ network's first **archival super-node**.
 | **Attester** | Signs engine personhood attestations over `deriveCommitment(nullifier, accountId)` (face-verify HTTP endpoints). One-human-one-account via nullifier dedup. |
 | **Archival super-node** | Persists every engine block it sees (`ARCHIVE`), and serves account-chain **delta requests** from that archive — the durable shard holder that makes recovery-after-wipe work. |
 
-> **This is the canonical archival super-node.** As the network grows, add more
-> (sharded, K-redundant, DHT-discovered — see *Scaling* below). This is node #1.
+> **No relay is canonical.** Every relay is an opt-in archive; the three dev
+> boxes happen to be full mirrors, which is a durability bonus, never
+> load-bearing. As the network grows, add more (sharded, K-redundant — see
+> *Scaling* below).
 
 ---
 
 ## Ports
 
-| Port | Purpose | Exposure |
-|------|---------|----------|
-| `9090` (`PORT`) | libp2p WebSocket relay | behind nginx (`wss .../relay-ws` → `:9090`) |
-| `9092` (`PORT+2`) | HTTP API (below) + the `/smoke-hub` WS | behind nginx |
+| Port | Purpose | Dev boxes (bare IP) | Production shape |
+|------|---------|---------------------|------------------|
+| `9090/tcp` (`PORT`) | libp2p **WebSocket** listener — what browsers dial | public | behind nginx (`wss …/relay-ws` → `:9090`) |
+| `9091/tcp` (`PORT+1`) | libp2p **plain TCP** listener — relay-to-relay federation; every `PEER_RELAYS` multiaddr on the dev boxes is `/ip4/<ip>/tcp/9091/p2p/<peerId>` | public (the other relays must reach it) | open to peer relays only, or federate over the nginx `wss` path instead |
+| `9092/tcp` (`PORT+2`) | HTTP API (below) + the `/smoke-hub` WS | public | behind nginx |
+| `3478/udp+tcp` | **TURN** (coturn, a separate daemon — not this process) | public | public |
+| `49160–49200/udp` | TURN relay ports | public | public |
 
-Keep 9090/9092 **localhost-only** (firewalled); only nginx (443) is public.
+Security group `neuron-relay` opens all of the above (CLOUD.md). TURN is
+optional: without `.relay-turn-secret` the relay offers none and clients fall
+back to STUN. In the production shape keep 9090/9092 **localhost-only** and let
+only nginx (443) face the public.
 
 ---
 
@@ -50,7 +72,7 @@ tier answer queries without becoming an authority.
 | `GET /head-proof?pub=&send=&network=` | counterparty proof packet (**G2**): sender's open + head + send blocks with two RFC-6962 audit paths | `verifyPacket` — verified-human genesis, signed head, send inclusion |
 | `GET /token?id=&network=` | an NFT's mint proof (**G2**): the MINTER's open + head + `nft-mint` blocks with audit paths | `verifyMintProof` — token id match, mint inclusion on a verified-human chain |
 | `GET /block?hash=&network=` | one archived block, for explorer search | content hash + account signature; display-only, never applied to the ledger |
-| `GET /providers?network=&limit=` | storage providers this archive knows: each one's latest `storage-register` + `storage-heartbeat`, hex-encoded, plus recent `storage-deregister` TOMBSTONES so a departure actually reaches every node (omitting the provider is not enough — clients take the union across relays, so one relay still serving the stale register would resurrect it). Bounded (default 20, cap 50); departures do not consume a slot and stop being served after 2 x MAX_OFFLINE | each block verified client-side (`foldProviderBlocks`) — the relay serves the PROVIDER's own signatures, so it can choose what to show but cannot invent, inflate or forge. Ask several relays for the union |
+| `GET /providers?network=&limit=` | storage providers this archive knows: each one's latest `storage-register`, hex-encoded, plus recent `storage-deregister` TOMBSTONES so a departure actually reaches every node (omitting the provider is not enough — clients take the union across relays, so one relay still serving the stale register would resurrect it). Bounded (default 20, cap 50); departures do not consume a slot and stop being served after 2 x MAX_OFFLINE. Only these two types are decoded — `storage-settle` blocks carry reader receipts and can run to tens of KB, so matching the whole `storage-` prefix would turn a cheap question into an amplifier. There is no heartbeat any more (deleted 2026-09-22): addresses and bytes held travel in the provider's signed off-chain **presence beacon** (`content/presence.ts`), which the client merges over this durable half | each block verified client-side (`foldProviderBlocks`) — the relay serves the PROVIDER's own signatures, so it can choose what to show but cannot invent, inflate or forge. Ask several relays for the union |
 | `GET /files?network=[&cid=][&owner=][&withdrawn=1][&limit=]` | file records this archive holds, plus `total` (**this archive's** count, never a network total). Bounded (default 50, cap 200). Closed the last `O(N)` in storage: clients used to ingest a global `files` topic and persist a record for every file on the network | each record verified client-side (`foldFileRecords`), which REBUILDS the signed payload from the record's own fields — so a relay cannot invent a file, inflate a size, or attribute one to the wrong account. Withdrawals are served as tombstones (`removed: true`), because absence cannot tell a holder a file was withdrawn. `withdrawn=1` returns ONLY those — how a provider learns to drop content the owner deleted while it was not listening, bounded by the retention window rather than by how much it holds |
 | `POST /face-verify/challenge` \| `/verify` | personhood attestation (attester role) | attestation signature + quorum on the open block |
 | `POST /keyblob` \| `GET /keyblob?username=\|pub=&network=` | targeted key-blob store/fetch (replaced the global `keyblobs` gossip topic 2026-08-15 — an O(N) broadcast and harvesting surface) | blob opens only with face+PIN+share (v3); `linkedAnchor` re-checked against the on-chain record at recovery. Per-IP limited |
@@ -58,7 +80,8 @@ tier answer queries without becoming an authority.
 | `POST /recovery-share/challenge` | draw this relay's ordered action sequence (3 distinct of 5) for one release attempt | single-use session; a stolen performance matches a fresh draw ~1-in-60, under the release backoff |
 | `POST /recovery-share/release` | **the recovery gate**: release this relay's share after verifying the trajectory proof + `nid` match | `verifyTrajectory` (ordered actions, ratio floor, human pacing, one-person descriptors — pure module, vitest-pinned) then every descriptor matched to the account's `nid`; per-account exponential backoff (3 free, then 30s·4ⁿ up to 24h) + per-IP cap; response ECDH-wrapped to the client's ephemeral key |
 | `GET /recovery-share/status?accountId=&network=` | `{has, x, ts}` — whether this relay holds a share and from which split. **No secret material** | client-side only: feeds `planShareRefresh`, which decides whether custody redundancy has degraded |
-| `POST /log-reload` | dev telemetry sink | — |
+| `GET /turn-credentials` | time-limited TURN credentials, coturn REST scheme: `username = <unix-expiry>:neuron`, `credential = base64(HMAC-SHA1(secret, username))`, 1 h ttl, `urls` for udp + tcp on `TURN_PORT` at `PUBLIC_HOST` (default: the Host header the client used). **404** when this relay has no `.relay-turn-secret` | — the secret never leaves the box (a long-term credential baked into the bundle would hand the relay's bandwidth to anyone with devtools). Unauthenticated on purpose: coturn's `total-quota` caps allocations and the credential expires within the hour; gate it on an account signature if that stops being enough |
+| `POST /log-reload` | dev telemetry sink, appended to `reload.log` | — |
 
 **Two relays must release before an account recovers.** The secret is Shamir
 2-of-n across the attesters, so this box's `.relay-recovery-shares.json` is
@@ -117,17 +140,20 @@ the node's identity and breaks the baked bootstrap address).
 
 | File | Contents | If lost |
 |------|----------|---------|
-| `.relay-peer-id.json` | libp2p identity → peerId `12D3KooWDqCw…` | bootstrap addr in `vite.config.ts` stops resolving for clients |
+| `.relay-peer-id.json` | libp2p identity → this box's peerId (see the table in CLOUD.md) | baked bootstrap addrs (`vite.config.ts`, `relay/vite-plugin.ts`, the E2E harness, the smoke probes) stop resolving for clients. Backed up in `.relay-backups/<box>/` |
 | `.relay-attester-key.json` | attester signing key | existing attestations no longer verify against this attester |
 | `.relay-signing-key.json` | relay signing key | re-announce needed |
 | `.relay-face-db.json` | enrolled face descriptors + per-face account counts | face Sybil limit resets |
 | `.relay-engine-blocks.json` | archived engine blocks (the archive) | re-fills from gossip, but recovery durability is degraded until it does |
-| `.relay-keyblobs.json` | archived encrypted key-blobs (for peer-independent recovery; arrive via `POST /keyblob`) | recovery impossible until the owner's next blob update re-stores it (no gossip re-fill any more) — the OTHER relay's copy is the redundancy |
+| `.relay-keyblobs.json` | archived encrypted key-blobs (for peer-independent recovery; arrive via `POST /keyblob`) | recovery impossible until the owner's next blob update re-stores it (no gossip re-fill any more) — the other relays' copies are the redundancy |
 | `.relay-recovery-shares.json` | **v3 recovery shares** — this relay's Shamir 2-of-n share of each account's third key factor, nid-bound, with server-side backoff state. Written `0600`; **never** logged or served except via the face-gated release. One share alone reveals nothing about the secret | affected accounts can never complete a fresh-device recovery again once fewer than 2 relays hold a share (devices with the secret cached still work). Check the OTHER relays' copies before wiping this file |
 | `.relay-usernames.json` | username→accountId registry (uniqueness; first-attested wins) | username uniqueness resets — duplicates could be attested |
 | `.relay-accounts.json` | account-record archive (G1 directory tier): engine-verified records served via `/resolve` | re-fills from owners' 20 s publish ticks; until then clients can't resolve usernames this relay alone knew |
 | `.relay-files.json` | file-record archive: uploader-signed records served via `/files`. Verified on ingest (WebCrypto ECDSA over a payload rebuilt from the record's fields), so a forged record cannot evict a real one. Capped at 200k records, oldest dropped **with a log line** | re-fills from owners' periodic re-announcements; until then the Storage tab's file count reads low on this relay |
-| `.relay-operators.json` | the first 3 accountIds attested — the only accounts allowed to wipe this relay | anyone could re-claim an operator slot; **kept across wipes** |
+| `.relay-operators.json` | the first 3 accountIds attested — the only accounts allowed to wipe this relay | anyone could re-claim an operator slot. Cleared by an operator reset (the next 3 accounts re-elect — see *Resets*) |
+| `.relay-generation.json` | the reset epoch (a bare number), served in `/relay-info` | reads as 0: this relay then follows any peer reporting higher within 60 s, but clients that already hold a higher generation will not be told to wipe by it |
+| `.relay-turn-secret` | coturn shared secret (hex), created by hand during TURN setup (CLOUD.md → TURN). `0600`, never committed | `/turn-credentials` 404s and clients fall back to STUN-only; regenerate and put the same value in `/etc/turnserver.conf` |
+| `reload.log` | dev telemetry appended by `POST /log-reload` | nothing — diagnostic only. ⚠ Unbounded and remotely appendable; rotate or delete it by hand |
 
 ---
 
@@ -135,76 +161,107 @@ the node's identity and breaks the baked bootstrap address).
 
 | Var | Default | Notes |
 |-----|---------|-------|
-| `PORT` | `9090` | WS relay; HTTP is `PORT+2` |
+| `PORT` | `9090` | WS listener; plain TCP (federation) is `PORT+1`, HTTP is `PORT+2` |
+| `PEER_RELAYS` | empty | comma-separated multiaddrs of the *other* relays, each ending `/p2p/<peerId>`. Dev boxes: `/ip4/<ip>/tcp/9091/p2p/<peerId>`, one per other box. Drives federation **and** the 60 s generation follower **and** backfill — an unset value fails silently (see ⚠ below) |
 | `ARCHIVE` | on | `ARCHIVE=0` → pure relay, no engine-block archival |
-| `ENGINE_BLOCKS_FILE` | `.relay-engine-blocks.json` | archive path |
-| `PEER_RELAYS` | empty | comma-separated multiaddrs of *other* super-nodes/relays to federate with |
+| `DEBUG_ARCHIVE` | off | `1` → per-block / per-request `[Archive]` and `[Backfill]` lines |
+| `RELAY_DATA_DIR` | `.relay-data` | base directory for every file below |
+| `PEER_ID_FILE` / `SIGNING_KEY_FILE` / `ATTESTER_KEY_FILE` | `.relay-peer-id.json` / `.relay-signing-key.json` / `.relay-attester-key.json` | identity — the three files kept in `.relay-backups/` |
+| `FACE_DB_FILE` | `.relay-face-db.json` | |
+| `ENGINE_BLOCKS_FILE` | `.relay-engine-blocks.json` | the archive |
+| `KEYBLOBS_FILE` | `.relay-keyblobs.json` | |
+| `RECOVERY_SHARES_FILE` | `.relay-recovery-shares.json` | secret — see *Runtime files* |
+| `ACCOUNTS_FILE` | `.relay-accounts.json` | G1 directory |
+| `USERNAMES_FILE` | `.relay-usernames.json` | |
+| `FILES_FILE` | `.relay-files.json` | file-record archive |
+| `OPERATORS_FILE` | `.relay-operators.json` | |
+| `GENERATION_FILE` | `.relay-generation.json` | reset epoch |
+| `RELOAD_LOG_FILE` | `reload.log` | `/log-reload` sink |
+| `TURN_SECRET_FILE` | `.relay-turn-secret` | absent → no TURN, `/turn-credentials` 404s |
+| `TURN_PORT` | `3478` | advertised in `/turn-credentials`; must match coturn's `listening-port` |
+| `PUBLIC_HOST` | empty (= the request's Host header) | address advertised for TURN; set it if the relay sits behind a proxy under a different name |
+| `FACE_MAX_TESTNET` | `3` | accounts per face on testnet (mainnet is fixed at 1); `2` makes the limit testable in 3 enrolments |
+| `RELAY_MAX_MEMORY` | `1G` | read by `relay/ecosystem.config.cjs` → pm2 `max_memory_restart` (leak backstop, not a throughput cap). `setup-relay-box.sh` starts with `1500M` on the 2 GB boxes |
 
-> ⚠ **`pm2 delete` + `pm2 start` silently DE-FEDERATES a relay.**
+All `*_FILE` paths default to `$RELAY_DATA_DIR/<name>`; an explicit `*_FILE`
+override wins.
+
+> ⚠ **Starting the relay without `PEER_RELAYS` silently DE-FEDERATES it.**
 > `ecosystem.config.cjs` has no `env` block on purpose — it inherits
-> `PEER_RELAYS` from the shell — and a non-interactive `ssh host "pm2 start …"`
-> has no such shell. The relay then comes up perfectly healthy: `/relay-info`
-> answers 200, the archive loads, clients connect. It simply never talks to the
-> other relay again, so nothing federates and every cross-relay behaviour fails
-> for a reason nothing logs. Done accidentally on 2026-09-21 while clearing a
-> debug flag; found because the backfill probe stopped healing.
+> `PEER_RELAYS` from the shell that runs `pm2 start` / `pm2 restart --update-env`
+> — and a non-interactive `ssh host "pm2 …"` has no login shell, so it reads
+> neither `~/.profile` nor anything it sources. The relay then comes up
+> perfectly healthy: `/relay-info` answers 200, the archive loads, clients
+> connect. It simply never talks to the other relays again, so nothing
+> federates, the generation follower and backfill go quiet, and every
+> cross-relay behaviour fails for a reason nothing logs. Done accidentally on
+> 2026-09-21 while clearing a debug flag; found because the backfill probe
+> stopped healing.
 >
-> **Use `pm2 restart neuron-relay`** (which preserves the existing env), or if
-> you must recreate the process, source the env first:
+> **Where the value lives: `~/.relay-env`.** `setup-relay-box.sh` creates it,
+> appends a line to `~/.profile` that sources it (so interactive logins get
+> it), and sources it **explicitly** itself before `pm2 start`. Put
+> `PEER_RELAYS` there, not in `~/.profile` directly: re-running the setup script
+> sources only `~/.relay-env`, then does `pm2 restart --update-env`, so a value
+> that lives only in `~/.profile` is dropped by the very script meant to repair
+> the box.
+>
+> **Use `pm2 restart neuron-relay`** (which keeps the env the process already
+> has). Whenever you pass `--update-env` or recreate the process, source the
+> file in the same command:
 >
 > ```sh
 > cd ~/neuron-web && set -a && . ~/.relay-env && set +a
-> pm2 start relay/ecosystem.config.cjs && pm2 save
+> pm2 restart neuron-relay --update-env && pm2 save   # or: pm2 start relay/ecosystem.config.cjs
 > ```
 >
 > Check it took: `pm2 jlist` → the app's `pm2_env.PEER_RELAYS` must be set.
 > `pm2 save` persists the process list so a reboot restores it.
-| `FACE_DB_FILE` / `SIGNING_KEY_FILE` / `ATTESTER_KEY_FILE` / `PEER_ID_FILE` | `.relay-*.json` | identity/state paths |
 
 `LOCAL_ONLY` is a **dev-only** flag (it gates the Vite dev plugin + client build); the
 standalone `npm run relay` ignores it. **Do not set it on the server.**
 
 ---
 
-## First-time setup / cutover (replacing an old relay)
+## Setup, restore and updates
 
-The pre-engine deployment ran a self-contained `node relay-server.js` (often as root).
-The current relay is **`relay/server.ts`, run via `tsx`** (`npm run relay`), and needs
-`src/engine/` + `node_modules`.
+The relay is **`relay/server.ts`, run via `tsx`** (`npm run relay`) under pm2 as
+`neuron-relay`, and needs `src/engine/` + `node_modules` — it is the repo, not a
+standalone file. (The pre-engine deployments ran a self-contained
+`relay-server.js`, often as root; that shape is gone.)
 
-```bash
+- **A new or restored box:** [CLOUD.md → Building or rebuilding a relay](CLOUD.md#building-or-rebuilding-a-relay)
+  owns the procedure — create, provision with `setup-relay-box.sh`, drop the
+  identity files in **before** first start, federate, verify in order.
+- **Updates:** `git pull && npm ci && pm2 restart neuron-relay` per box
+  (`npm ci`, not `npm install`: a lockfile rewritten on the box silently aborts
+  the next `git pull` — bit us 2026-08-09; re-running `setup-relay-box.sh` does
+  the same thing idempotently). Then check `pm2 jlist` restart counts **after**
+  60 s — `relay/` is covered by no typecheck and no test, and an undefined
+  variable in a 60 s timer once crash-looped two boxes 47 times unnoticed — and
+  run `npx tsx scripts/g1-resolve-smoke.mts` (expect ALL CHECKS PASSED).
+- `pm2 logs neuron-relay` on boot should show `Loaded N engine block(s)` and
+  `HTTP/face-verify server listening on port 9092`.
 
-# 1. (server) make the domain folder track the repo, preserving identity/state
-cd /home/admin/domains/neuronweb.org
-git init
-git remote add origin https://github.com/GratitudeTokenWorld/neuron-web.git
-git fetch origin
-git checkout -b main origin/main      # .relay-*.json are gitignored → untouched
-npm install                           # tsx + engine deps
-
-
-# 2. start the new relay as a NON-ROOT user under pm2
-pm2 start npm --name neuron-relay -- run relay
-pm2 save
-pm2 logs neuron-relay                 # expect: "Loaded N engine block(s)", "listening on port 9092"
-```
-
-Updates thereafter: `git pull && npm install && pm2 restart neuron-relay`.
-
-> **Security:** run as a normal user (not root). Ports 9090/9092 are >1024 so no root is
-> needed; nginx (root) owns 443.
+> **Security:** run as a normal user (not root; the dev boxes use `ubuntu`).
+> Ports 9090–9092 are >1024 so no root is needed; in the production shape nginx
+> (root) owns 443.
 
 ---
 
-## nginx (TLS termination + reverse proxy)
+## nginx (TLS termination + reverse proxy) — production shape
 
-You likely already have the `/relay-ws` block (the old relay served over wss). Ensure all
-four routes exist:
+No current box runs this (the dev boxes are bare-IP); it is what the dead
+domain deployments ran, kept current with the route list. **This is also the
+real fix for the dev relay proxy**: TLS in front of the relays plus a real
+`faceVerifyUrl` in `/relay-info` lets an HTTPS page reach them directly.
+Every HTTP route in the API table must be proxied — a missing `location` is a
+silent 404 that clients read as "this relay does not have it":
 
 ```nginx
 server {
   listen 443 ssl;
-  server_name neuronweb.org;
+  server_name relay.example.org;
   # ... ssl_certificate / ssl_certificate_key ...
 
   # libp2p WebSocket relay  (matches /tcp/443/wss/http-path/relay-ws in the bootstrap addr)
@@ -234,15 +291,35 @@ server {
   location /token         { proxy_pass http://127.0.0.1:9092; }
   location /block         { proxy_pass http://127.0.0.1:9092; }
   location /providers     { proxy_pass http://127.0.0.1:9092; }
+  location /files         { proxy_pass http://127.0.0.1:9092; }
+  location /keyblob       { proxy_pass http://127.0.0.1:9092; }
+  location /recovery-share { proxy_pass http://127.0.0.1:9092; }   # + /challenge /release /status
+  location /turn-credentials { proxy_pass http://127.0.0.1:9092; }
+  location /log-reload    { proxy_pass http://127.0.0.1:9092; }   # dev telemetry; omit in production
 
   # the web app (static dist) — if served from here
-  location / { root /home/admin/domains/neuronweb.org/dist; try_files $uri /index.html; }
+  location / { root /srv/neuron-web/dist; try_files $uri /index.html; }
 }
 ```
 
-If neuronweb.org also serves the **web app**, rebuild it from the new code so users get
-Phase 1 — and build **without** `LOCAL_ONLY` so the bootstrap addr stays baked:
-`npm run build` (output in `dist/`).
+**Per-IP limits need the real client address — and today they trust the
+client for it.** `getClientIp` takes the first `X-Forwarded-For` entry if
+present, else the socket address, and `isLocalIp` exempts loopback, the private
+ranges and `unknown` from the per-IP attestation cap. Two consequences, verified
+in `relay/server.ts` 2026-09-23:
+
+- Behind nginx *without* `proxy_set_header X-Forwarded-For $remote_addr;`,
+  every request arrives from `127.0.0.1` and is exempt — the proxy silently
+  switches the per-IP limits off. Set that header (overwrite, don't append).
+- ⚠ **OPEN:** on the bare-IP dev boxes nothing strips the header, so any client
+  can send `X-Forwarded-For: 127.0.0.1` (exempt) or a fresh value per request
+  (a new bucket each time). The per-IP layer is therefore advisory until the
+  relay trusts `X-Forwarded-For` only from a configured proxy address.
+  The per-account recovery backoff is unaffected — it is keyed on the account.
+
+If the same host serves the **web app**, build it **without** `LOCAL_ONLY` so
+the bootstrap addrs stay baked: `npm run build` (output in `dist/`), and check
+the remove-before-production list in CLAUDE.md first.
 
 ---
 
@@ -253,19 +330,31 @@ Phase 1 — and build **without** `LOCAL_ONLY` so the bootstrap addr stays baked
 - `[Archive] Stored <type> acct=… idx=… shard=…` — a block was archived.
 - `[Archive] Delta req acct=… shard=… have=… → served N/total` — a peer pulled a chain.
 - `[Attester] personhood attestation acct=… face=k/MAX` — an account was attested.
+- `[Backfill] healed …` / `asked peers for …` — a miss was repaired from a peer.
+- `[Archive] WIPED by … → generation N` — an operator reset, or the follower
+  catching up with a peer.
 
-These are verbose (one line per block/request); fine for the first node, quiet them
-behind a `DEBUG`-style flag once traffic grows.
+The per-block / per-request `[Archive]` and `[Backfill]` lines are gated behind
+`DEBUG_ARCHIVE=1`; startup, reset and healed lines stay unconditional.
 
 ---
 
 ## Backups
 
-Cron a copy of the identity + archive off-box:
+**Identity is the only thing that must survive.** The peer-id, signing-key and
+attester-key files are the ones you cannot regenerate without a find-and-replace
+across every file that bakes the addresses; in development mode everything else
+is disposable. The local repo keeps exactly those three per box in
+`.relay-backups/<box>/` (gitignored) — that is what the 2026-09-23 deletion
+preserved, and what CLOUD.md's restore procedure drops back in.
+
+Once a network holds data worth keeping, also cron a copy of the whole data
+directory off-box:
 ```bash
 tar czf relay-backup-$(date +%F).tgz .relay-data/
 ```
-The peer-id and attester-key files are the ones you cannot regenerate.
+`.relay-recovery-shares.json` and `.relay-turn-secret` inside it are secrets —
+store the tarball like a key.
 
 ---
 
@@ -273,7 +362,7 @@ The peer-id and attester-key files are the ones you cannot regenerate.
 
 The relay is a **cache, not the source of truth** — engine blocks are
 account-signed + accumulator-committed, key-blobs open only with face+PIN+share
-(v3), and any loss re-derives from clients + gossip + the other super-node. So
+(v3), and any loss re-derives from clients + gossip + the other super-nodes. So
 tampering with a store file is mostly *detectable denial*, not theft. The one
 exception is `.relay-recovery-shares.json`: it is custody, not cache — a secret
 per account, replicated only on the attester relays, and reading it is the
@@ -294,7 +383,8 @@ hardens its own persistence (Tier 1):
   chmod 600 .relay-attester-key.json .relay-signing-key.json .relay-peer-id.json
   ```
   The attester key is consensus-critical (it signs personhood) — guard it, and let
-  **attester #2 / 2-of-2** be the structural defense so one stolen key isn't enough.
+  the **2-attester quorum** (`REQUIRED_ATTESTERS` = 2 in production builds) be
+  the structural defense so one stolen key isn't enough.
 
 **Recommended (optional, not required):** run the relay as a **dedicated non-root
 user**. It contains the blast radius if the process is ever remotely exploited
@@ -332,12 +422,16 @@ pm2 set pm2-logrotate:compress true
 
 **2. Memory backstop via the ecosystem file** (`relay/ecosystem.config.cjs`, committed).
 `max_memory_restart` is a runaway/leak backstop, **not** a throughput cap — it
-never throttles requests/connections. Migrate from the bare `pm2 start npm …` to it:
+never throttles requests/connections. `setup-relay-box.sh` already starts the
+relay through it with `RELAY_MAX_MEMORY=1500M` (2 GB boxes). To change the
+value, put it in `~/.relay-env` next to `PEER_RELAYS` and restart with the file
+sourced — never `pm2 delete` + `pm2 start` from a shell that lacks it (the ⚠
+under *Environment variables*):
 ```bash
-export PEER_RELAYS="/dns4/<other-relay>/tcp/443/wss/http-path/relay-ws/p2p/<id>"
-export RELAY_MAX_MEMORY=1G        # tune to ≈70–80% of box RAM
-pm2 delete neuron-relay
-pm2 start relay/ecosystem.config.cjs && pm2 save
+echo 'export RELAY_MAX_MEMORY=1500M' >> ~/.relay-env   # ≈70–80% of box RAM
+cd ~/neuron-web && set -a && . ~/.relay-env && set +a
+pm2 delete neuron-relay && pm2 start relay/ecosystem.config.cjs && pm2 save
+pm2 jlist    # confirm pm2_env.PEER_RELAYS survived
 ```
 The real fix for memory-at-scale is the on-disk LSM store (Tier 3 / *Scaling*), not
 a tighter cap.
@@ -392,16 +486,17 @@ did the whole job):
 
 | Layer | Cleared | Holds |
 |---|---|---|
-| IndexedDB | `applyReset` | engine blocks (incl. `storage-register`/`-heartbeat`/`-reward`), accounts, tracked CIDs, the own-file index, key-blobs |
-| Engine ledger | `EngineLedger.reset()` | the provider registry, and the **durable** first-registration/heartbeat clocks — those survive a `storage-deregister` by design, but not a network reset |
+| IndexedDB | `applyReset` | engine blocks (incl. `storage-register`/`-deregister`/`-settle`), accounts, tracked CIDs, the own-file index, key-blobs |
+| Engine ledger | `EngineLedger.reset()` | the provider registry (own and discovered), and the **durable** first-registration time that seeds the joining grace — it survives a `storage-deregister` by design (so re-registering cannot refresh the grace), but not a network reset |
 | Content store | `SmokeStore.clearAllContent()` | the actual cached bytes: smoke FS `/blocks`, `/cached`, `/cached-meta`, `/chunk-index`, `/cache-groups`, plus OPFS chunks |
 | localStorage | `wipeLocalDeviceState()` | wallet keys, the content library, enrolled face maps |
 
 The content-store row is the one that used to be skipped on every device but the
-operator's. It matters more since the custody lease landed: `reclaimLapsedLeases`
-discards orphaned bytes by looking up the local **provider record**, which the
-reset has just destroyed — so it finds nothing to reclaim, and the bytes sit
-there consuming declared capacity and inflating reported `storedBytes` forever.
+operator's. Nothing else will ever clear those bytes: `reclaimLapsedLeases`
+walks the local **provider record**, which the reset has just destroyed, and
+since the rejoin reversal (2026-09-21) it keeps lapsed bytes as spare
+redundancy anyway — so without this row they sit there consuming declared
+capacity and inflating reported `storedBytes` forever.
 Face **slot counts** are zeroed too — they count accounts, and the wipe just
 destroyed every account — while each face's descriptor + `nid` are **kept**, so
 one human still maps to one nullifier across a reset (otherwise
@@ -480,8 +575,8 @@ The principle: **shard so nothing is whole, index by accountId so nothing is sca
 verify so nothing is trusted.**
 
 - **Shard the archive across many super-nodes.** No node is *required* to hold all
-  4096 shards (opt-in full mirrors stay welcome as a durability bonus — the two dev
-  relays are exactly that). At 10B accounts one shard ≈ 2.44M accounts, so whole-shard
+  4096 shards (opt-in full mirrors stay welcome as a durability bonus — the three
+  cloud dev relays were exactly that). At 10B accounts one shard ≈ 2.44M accounts, so whole-shard
   assignment puts an O(N/4096) floor under every holder; the measured target shape
   (`src/engine/sim/archival.ts`) assigns **per-account** via rendezvous (HRW) instead —
   K holders per account out of an open fleet, each node bounded by its declared
@@ -500,74 +595,104 @@ verify so nothing is trusted.**
   holder can only *withhold* (covered by K-redundancy), never forge.
 
 ### Deferred to the sharded-storage phase (Bucket B)
-Super-node #2 (akashicrecords.dev) is live, but both relays are still **full
-replicas**, so these two only pay off once storage is actually **partitioned across
-many holders** — they are deferred to the Bucket B networking refactor:
+Every relay so far has been a **full replica** (the three cloud boxes included),
+so these two only pay off once storage is actually **partitioned across many
+holders** — they are deferred to the Bucket B networking refactor:
 - **DHT discovery (Slice 4b):** `kadDHT` server-mode + `contentRouting.provide/findProviders`
   to map `shard → holders` in O(log N). With full-replica relays, `findProviders` just
   returns the relays already in the baked bootstrap list — no new information yet.
 - **Per-shard snapshot bootstrap (Slice 4c):** `createShardSnapshot`/`applyShardSnapshot`
   over the content CDN. Needs an `EngineLedger → AccountStore` head-proof bridge
   (accumulator inclusion proofs) — itself B-shaped. A browser only holds own+followed
-  (tiny), so account-scoped **delta pull** already bootstraps it instantly; snapshots
-  matter for *super-node* backfill (see below), not light clients.
+  (tiny), so account-scoped **delta pull** already bootstraps it instantly. Relay
+  backfill no longer waits on this — see *Archive backfill* below.
 
 ---
 
-## Running two super-nodes: redundancy + the two-node test
+## Running several super-nodes: federation, backfill, validation
 
-Two relays give **redundant reachability** (the app bootstraps to both — baked into
-`vite.config.ts` `__BOOTSTRAP_ADDRS__`) and **redundant durability** (each archives
-the network). To make them a true federation:
+The dev network ran **three** relays (`neuron-relay-1..3`, CLOUD.md), each an
+archive super-node + attester. ⚠ Only **relay-1 and relay-2** are baked into
+the client (`vite.config.ts` `__BOOTSTRAP_ADDRS__`) and into the local dev
+relay's federation default (`relay/vite-plugin.ts`); relay-3 (added
+2026-09-21) is federated through the boxes' own `PEER_RELAYS` and the smoke
+probe, and a browser reaches it only if runtime relay discovery
+(`getKnownRelays`) surfaces it. Bake it before relying on it as a third
+attester or archive from the client side. Several relays give **redundant
+reachability** and **redundant durability**; to make them a true federation:
 
-**1. Reciprocal `PEER_RELAYS`.** Each relay must list the *other* so their GossipSub
-meshes merge (otherwise browsers on relay A can't see relay B's traffic):
-
-```bash
-# on neuronweb.org
-PEER_RELAYS=/dns4/akashicrecords.dev/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWAgfdTJ9v9eJbQXYZ5Uo6wxPWodZJxzFn3vqiCWAhyXJi
-# on akashicrecords.dev
-PEER_RELAYS=/dns4/neuronweb.org/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWDqCwT9M8VFAZJ2qGDPuxYqdFpa5nAXJcyp7eXAQJYsf7
-```
-
-Set in the pm2 env and restart (`pm2 restart neuron-relay --update-env`). After this,
-both relays archive **new** gossip from each other.
-
-**2. One-time history backfill (only if the new relay missed past data).** A fresh
-relay (akashicrecords.dev reports `generation: 0`) only archives gossip seen *after* it
-joined — it does not pull pre-existing history. Until automated relay-to-relay backfill
-lands (Bucket B), copy the archive once:
+**1. Reciprocal `PEER_RELAYS`.** Each relay lists **every other** relay, so
+their GossipSub meshes merge (otherwise browsers on relay A can't see relay B's
+traffic) and the 60 s generation follower and backfill have someone to ask. On
+the bare-IP boxes, over plain TCP on `PORT+1`:
 
 ```bash
-# from neuronweb.org → akashicrecords.dev (relay stopped on the target)
-pm2 stop neuron-relay   # on akashicrecords.dev
-scp <source-relay>:<repo>/.relay-data/.relay-engine-blocks.json  .relay-data/
-scp <source-relay>:<repo>/.relay-data/.relay-keyblobs.json       .relay-data/
-scp <source-relay>:<repo>/.relay-data/.relay-usernames.json      .relay-data/
-# recovery shares (0600, secret!) — without them fresh-device recovery is dead
-# for every account whose share only this box held:
-scp <source-relay>:<repo>/.relay-data/.relay-recovery-shares.json .relay-data/
-pm2 start neuron-relay  # archives merge on load
+# ~/.relay-env on neuron-relay-1 (one line; relay-2 and relay-3 name the other two likewise)
+export PEER_RELAYS=/ip4/80.97.27.112/tcp/9091/p2p/12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU,/ip4/81.181.166.215/tcp/9091/p2p/12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh
 ```
-(If the network is still early/empty, skip this — there's nothing to backfill.)
 
-**3. Two-node browser validation.** Confirms cross-relay sync end-to-end:
-- Build + deploy the app with both relays in the bootstrap list (already baked).
-- **Browser A** (e.g. via neuronweb.org): create account *alice*, note balance.
-- **Browser B**, different profile/incognito (e.g. via akashicrecords.dev): create *bob*.
+then `set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save`
+(see the ⚠ under *Environment variables* for why the file and the explicit
+source both matter). Behind nginx the multiaddr is the `wss` path instead —
+`/dns4/<host>/tcp/443/wss/http-path/relay-ws/p2p/<id>` — which the relay can
+dial because `server.ts` patches the WebSockets `dialFilter` to accept
+`http-path`.
+
+**2. Archive backfill — automatic, demand-driven on a MISS (landed 2026-09-21).**
+A relay that was down (or new) when something was gossiped never hears it
+again. It now heals on use: when a query misses, it asks its peers for exactly
+that thing, through `BackfillLimiter` (`src/engine/net/archive-backfill.ts`,
+pure and vitest-pinned — per-key cooldown with backoff, an in-flight cap, a
+per-minute ceiling, abandonment after repeated empty answers, and a TTL so the
+limiter's own map cannot grow without bound). What it heals:
+
+| Miss on | Asks peers for |
+|---|---|
+| `/head-proof` (chain absent, gappy or behind) | the account's chain, via `engine-delta-req` over gossip |
+| `/resolve` | the account record |
+| `/files?cid=` (not an unfiltered browse) | that file record |
+| `/pending-sends` returning nothing | who holds inbound for `pub`, then each named sender's chain |
+
+It is **never a sync-on-rejoin**: that would be `O(archive)` on the answering
+side, the fan-in violation (ARCHITECTURE.md → Fan-IN). A miss is the cheapest
+evidence that this archive is behind, and it was going to happen anyway; the
+limiter stops a stranger's typo from becoming federation-wide gossip. Healed
+items log `[Backfill] healed …` unconditionally; refusals are `DEBUG_ARCHIVE`
+lines. The live probe is `npx tsx scripts/backfill-smoke.mts`.
+
+**Not backfilled, by design or not yet:** key-blobs (re-stored on the owner's
+next blob update), recovery shares (the client re-splits across every reachable
+attester once per session — *Share sets self-heal*, above), and the username
+registry (a relay that missed a claim can attest a duplicate name until it
+learns of it). A generation bump is carried by the follower, not by backfill,
+and clears the limiter.
+
+**3. Browser validation.** Confirms cross-relay sync end-to-end — TESTPLAN T2/T3
+are the full rows:
+- **Browser A**: create account *alice*, note balance.
+- **Browser B**, different profile/incognito: create *bob*.
 - A sends UNIT → bob. **Expect:** bob's balance updates in Browser B (cross-relay
-  delivery), and on reload both persist. Recover bob on a third wiped browser → balance
-  restored from either relay (redundant durability).
+  delivery), and on reload both persist. Recover bob on a third wiped browser →
+  balance restored with any one relay stopped (redundant durability).
 - *Committee finality* shows `final` only with a real per-shard validator population; a
   1–2 account testnet stays optimistic `confirmed` (the fraud-proof challenge window is
   the backstop) — that's expected, not a bug.
 
-### Attester #2 (multi-attester personhood)
+### Multi-attester personhood — built
+
 The engine enforces a **k-of-N distinct-attester** quorum on account open
-(`checkQuorum`; tested in `src/ledger/multi-attester.test.ts`). akashicrecords.dev
-already issues personhood attestations (it has a `signingPub`). To require **2-of-2**,
-the *client* must collect an attestation from **both** relays during account creation
-and include both in the open block, and the ledger's `identityPolicy` is set to
-`{ min: 2, requiredTypes: ['personhood'] }`. The client-side collection lands with the
-UI/API refactor (Bucket B); until then the policy stays `min: 1` and a single attester
-is the (known) SPOF.
+(`checkQuorum`; `src/ledger/multi-attester.test.ts`). The client collects an
+attestation from every attester it can reach and the open block must carry at
+least `REQUIRED_ATTESTERS`: **2 in production builds, 1 under `LOCAL_ONLY`**
+(`vite.config.ts`, overridable with `REQUIRED_ATTESTERS=<n>`). So the
+single-attester SPOF of Phase 1 is closed; federation of attesters (an open,
+growing set rather than a baked list) is the long-term fix
+(ARCHITECTURE.md → §10 *Identity and key custody*).
+
+⚠ **OPEN: every relay so far shared one failure domain.** The three cloud boxes
+sat in one cloudify availability zone (`nova`, relay-1↔relay-2 ~1.1 ms). Nothing
+in the code gates on domains, so nothing under test was affected — but the
+attester quorum and the Shamir 2-of-n recovery split are only as independent as
+their operators and datacentres, and three co-located custodians are one
+seizure. ARCHITECTURE.md → §10.5 *OPEN security finding: the 2-of-n custody split is
+one domain deep*; `custodyIsSplit` / `domainsToCompromise` in `src/core/shamir.ts`.

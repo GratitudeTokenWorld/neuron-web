@@ -7,6 +7,10 @@ const BOOTSTRAP_ADDRS = [
   ...(process.env.LOCAL_ONLY ? [] : [
     '/ip4/80.97.27.224/tcp/9090/ws/p2p/12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh',
     '/ip4/80.97.27.112/tcp/9090/ws/p2p/12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU',
+    // relay-3 went live 2026-09-21 (5cea649) but was only ever listed in the
+    // smoke probe and the boxes' own PEER_RELAYS, so no client dialled it or
+    // asked it to attest. Added 2026-09-26 (Lucian).
+    '/ip4/81.181.166.215/tcp/9090/ws/p2p/12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh',
   ]),
   ...(process.env.BOOTSTRAP_ADDRS || '').split(',').filter(Boolean),
 ];
@@ -134,17 +138,21 @@ export default defineConfig(({ command }) => {
     __REQUIRED_ATTESTERS__: JSON.stringify(
       process.env.REQUIRED_ATTESTERS ? Number(process.env.REQUIRED_ATTESTERS) : (process.env.LOCAL_ONLY ? 1 : 2),
     ),
-    // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION — `STORAGE_TIMING=fast` compresses
-    // every storage duration by 120× (2-min heartbeat, 12-min reward epoch,
-    // 6-min lease) so the lease/repair/reward cycle is testable in a sitting
+    // ⚠ DEV SERVER ONLY, REMOVE BEFORE PRODUCTION — `STORAGE_TIMING=fast`
+    // compresses every storage duration by 120× (2-min tick, 12-min epoch,
+    // 6-min lease) so the lease/repair/settlement cycle is testable in a sitting
     // instead of a day. Ratios are unchanged, so the rules under test are the
     // rules that ship. See provider-ledger.ts → StorageTimingProfile.
     //
-    // A build with no env var bakes 'normal'. It is a CONSENSUS input, so every
-    // client must agree — restart the dev server for BOTH devices after changing
-    // it, wipe first (epoch numbering changes), and check the badge on the
-    // Storage tab.
-    __STORAGE_TIMING__: JSON.stringify(process.env.STORAGE_TIMING || 'normal'),
+    // `command === 'serve'` is the structural guard, the same one TEST_FACE and
+    // the dev relay proxy use: any build bakes 'normal' whatever the env says.
+    // Until 2026-09-23 this read the env var unguarded, so
+    // `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease.
+    //
+    // It is a CONSENSUS input (settlement periods), so every client must agree —
+    // restart the dev server for BOTH devices after changing it, wipe first
+    // (period numbering changes), and check the badge on the Storage tab.
+    __STORAGE_TIMING__: JSON.stringify(command === 'serve' ? (process.env.STORAGE_TIMING || 'normal') : 'normal'),
     // ⚠ DEV SERVER ONLY, REMOVE BEFORE PRODUCTION — `TEST_FACE=1` lets a
     // browser profile set `localStorage.neuron_test_face` and create accounts
     // from a SYNTHETIC face descriptor, with no camera and no liveness check.

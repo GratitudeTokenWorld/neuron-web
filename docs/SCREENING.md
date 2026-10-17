@@ -74,7 +74,9 @@ a per-read fan-out that grows for the life of the process, and an amplification
 vector where one cheap read causes work at every peer. Found 2026-09-22 while
 confirming that reader-caches scale popular content for free — they do, and this
 is the path that finds them, so it must be **bounded rather than removed**.
-**Open.**
+**Fixed:** `smoke-store.ts` caps the set at `MAX_PEER_FALLBACKS` (256, evicting
+the oldest) and a read fans out to at most `MAX_PARALLEL_FETCH` (8) peers — and
+the fetch is now mesh-first (`a4d87fb`), so providers are asked only on a miss.
 
 ### 1d. Independence assumed from topology that was never measured
 
@@ -84,7 +86,8 @@ Same-host VM-to-VM sits near loopback, so at 1.1 ms the two relays are probably
 different physical hosts — and they are unambiguously the same rack, datacentre,
 power feed, network and hosting provider.
 
-That matters past storage. The identity design leans on **2-of-2 attesters** and
+That matters past storage. The identity design leans on **k-of-n attesters**
+(2-of-2 when this was measured) and
 a **Shamir 2-of-n** recovery share held across relays, and both are described as
 removing a single point of failure. Against an attacker who compromises,
 subpoenas or simply outlasts *cloudify.ro*, they do not: two shares in one
@@ -96,7 +99,8 @@ a deployment diagram.** Any k-of-n claim should name what it is independent
 *of*.
 
 **Attempted fix, 2026-09-22: the laptop as a third node.** Measured what it can
-actually do. All three relays agree (generation 19), so the laptop's relay
+actually do. At the time all three relays agreed (generation 19 — observed on
+the cloud relays since deleted, 2026-09-23), so the laptop's relay
 federates fine — libp2p dials *outbound* and the gossip meshes merge. But
 inbound is blocked: from relay-1, `http://<laptop>:9090` and `:9092` both
 return `000`, connection refused. So:
@@ -217,45 +221,54 @@ that arrives from the environment needs an explicit check that it arrived.
 
 Ask of every payout term: **who computes this, and what does a lie buy them?**
 
-Storage rewards are `BASE_RATE × min(storedGB, capacityAtStart) × uptime`, and
-both volume terms come from the provider: `storedBytes` rides in its own
-heartbeat, `capacityAtStart` is whatever it declared. `validate` checks the
-claim against `rewardTerms`, which is computed from the same self-report — the
-verification is circular. The on-chain evidence ceiling bounds UPTIME, which is
-cheap to produce honestly, and bounds nothing about volume.
+**History (2026-09-21 → 09-22).** The old storage reward was
+`BASE_RATE × min(storedGB, capacityAtStart) × uptime`, and both volume terms
+came from the provider: `storedBytes` rode in its own heartbeat,
+`capacityAtStart` was whatever it declared, and `validate` checked the claim
+against `rewardTerms`, computed from the same self-report — the verification
+was circular. The on-chain evidence ceiling bounded UPTIME, which is cheap to
+produce honestly, and nothing about volume. Found by the first black-hat pass
+and kept as an adversarial control in `provider-ledger.test.ts`. The reward,
+`rewardTerms` and the heartbeat are all deleted now (DECISIONS.md, 2026-09-22;
+remnants 2026-09-23).
 
-Found by the first black-hat pass (2026-09-21) and kept as an adversarial
-control in `provider-ledger.test.ts`.
+**What replaced it, as shipped.** Service is metered on reader-signed
+cumulative receipts (`engine/content/read-receipts.ts`), so the payee never
+reports its own served volume: self-attestation is refused and
+`MIN_DISTINCT_READERS` (3) rejects a provider vouched for by one friend.
+Settlement is wired end to end — `storage-manager` decides when a period is due
+(`settlementDue`) and `EngineLedger.createStorageSettle` writes a
+`storage-settle` block that `ProviderLedger.validate` re-derives. The lease is
+no longer a payment input at all: it is observed service
+(`custody-sampling.ts` → `CustodyLiveness`). The flat per-pair cap (8 GB, then
+128 MB, then 1 GB) is gone — `NO_FLAT_PER_PAIR_CAP` — and what bounds credit is
+the credit window (`read-credit.ts`, prices self-dealing out) plus sampled
+custody on held bytes. The free tier is `FREE_TIER_BYTES` = 1 GB.
 
-**Mechanism built 2026-09-22** — `engine/content/read-receipts.ts` meters
-payment on reader-signed cumulative receipts, so the payee never reports its own
-volume: self-attestation is refused, a per-reader cap bounds any one
-counterparty, and a distinct-reader floor rejects a provider vouched for by a
-single friend. The heartbeat keeps its real job as the custody lease and stops
-being the payment meter.
+The 2026-09-22 re-screen MUTED wash-reading on the grounds that a year of it
+earns less than the free allowance, "pinned by tests" in
+`sim/token-economy.test.ts`. **Both of that argument's conditions have moved,
+so treat the mute as unverified until re-measured:** the per-pair cap it relied
+on no longer exists (the test still pins the historical 128 MB literal), and
+"the distinct-reader floor must count HUMANS" is **not true in the running
+path** — `SubAccountRegistry.distinctHumans` (`engine/core/sub-accounts.ts`)
+has no production caller, and `rootOf` in `storage-settlement.ts` defaults to
+the identity, so the floor counts keys.
 
-**Re-screened 2026-09-22 and largely MUTED.** The funding question resolved to
-fixed-rate minting, which does let fake reads create units — but measured under
-the shipped caps the attack is **dominated by the honest path**:
+**Open (2026-09-23), each a self-report or a one-sided check:**
 
-- A recruited human wash-reading at the 128 MB per-pair cap mints ~156 MB/yr of
-  storage. The same human signing up honestly is handed 1-10 GB immediately, for
-  no effort. Attacking earns less than not attacking.
-- A *million* colluding humans move network served bytes by 0.05%. Under
-  one-human-one-account that is a million real people organised to gain less
-  each than they were already given.
-- What it buys is storage, which this design assumes is in surplus
-  (PRINCIPLES.md → 6). Stealing a surplus good is poor economics even when it
-  works.
+- **S2 — the burn is taken as given.** A settle block's `storedBytes` is what
+  the provider says it stores; `validate` cannot obtain the off-chain publish
+  record that `validateSettlement` would check it against. Under-report and
+  the burn shrinks. Marked ⚠ OPEN in `core/block.ts` and `provider-ledger.ts`.
+- **S4 — the credit window is applied reader-side only**, when the reader signs
+  a receipt; validation does not re-apply it. `selectChallenges` is unwired, and
+  so is `distinctHumans` (above).
+- **S5 — presence beacons ride the global storage/receipts topic**, which is an
+  `O(N)` shape for a message every provider sends.
 
-**Two conditions keep it muted, and both are pinned by tests** in
-`sim/token-economy.test.ts`: the per-pair cap must keep a year of wash-reading
-below the free allowance (the 8 GB value shipped before this was measured broke
-it), and the distinct-reader floor must count HUMANS, not keys
-(`core/sub-accounts.ts` → `distinctHumans`).
-
-**What remains open is not the attack but the cut-over:** `rewardTerms` still
-pays on self-reported bytes today, and nothing is wired to the receipt ledger.
+These are design decisions, not bugs to fix quietly — HANDOFF.md → *awaiting
+Lucian's decision*.
 
 ### 12. Numbers without provenance
 
@@ -288,6 +301,50 @@ the very file written to expose that failure.
 
 A receipt says a provider *cached* something. Deleting the last local copy on
 that basis trusts a message. Ask the holder to produce the bytes.
+
+### 14. A claim no code checks — four of them in one day (2026-09-23)
+
+A self-review of the heartbeat deletion found four shipped defects of one
+family: each was a statement — a signature, a clock, a guard, a table — that
+something else relied on and nothing verified.
+
+- **A signature nobody verified (S1).** Gossip receipts — "provider X holds CID
+  Y" — were used without checking the signature, so any peer could forge one,
+  complete the publish handoff and make the uploader release its own copy.
+  Two more defects rode with it: the cache path signed one `Date.now()` and
+  stamped a different one into `timestamp` (so an honest receipt could never
+  have verified), and the `actualStoredBytes` update verified against the
+  provider's key instead of the requester's, silently refusing every update.
+  It shipped because the happy path works without verification — the receipts
+  were honest in every test. **Fixed:** `verifyReceipt` + `receiptSigningPayload`
+  in `storage-signing.ts` (signer and verifier in one module, §3), and only a
+  self-receipt may update a provider's bytes. **Still open:** *whose* testimony
+  counts — any validly-signed third-party receipt from any fresh key still marks
+  a provider live.
+- **Two definitions of one clock.** `leaseExpiresAt` and `reclaimLapsedLeases`
+  read `lastHeartbeat` after the heartbeat was deleted. The field was always 0,
+  so both measured the lease from registration and disagreed with `isLive`,
+  which read observed service. It shipped because deleting a writer does not
+  break its readers — they get a default. **Fixed:** one clock,
+  `ProviderLedger.leaseClock` over `CustodyLiveness.lastEvidenceAt`.
+  `FAILURES_BEFORE_EVICTION` had the same shape (two definitions) and is now
+  defined once.
+- **A doc claim nobody checked.** CLAUDE.md said `STORAGE_TIMING` was
+  structurally dev-only; `vite.config.ts` honoured it in any build, so
+  `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. The sibling
+  entries (TEST_FACE, the dev relay proxy) were guarded and *verified by
+  grepping `dist/`*; this one was asserted by analogy. **Fixed:** the same
+  `command === 'serve'` guard.
+- **A header and its cells counted differently.** The provider table had five
+  headers and six cells, so every column after the fourth sat under the wrong
+  label — every unit test passed, because each half was individually right.
+  **Fixed:** a "Status" header.
+
+**Screen for:** every signature you *consume* — find the verify call, or it is
+a claim. When you delete a field, `git grep` its readers, not only its writers.
+Every "structurally prevented" sentence in a doc needs the command that proves
+it written next to it. And any table built in two places (header, row) is two
+definitions of one shape — count them.
 
 ---
 
@@ -330,7 +387,7 @@ Ordered by what would hurt most, not by ease.
    `g1-resolve-smoke.mts` (inflated size, wrong-CID signature, higher
    `_version` forgery). Extend it whenever an endpoint is added.
 8. **A long soak with no traffic.** Timers, not requests: re-announce loops,
-   reward polls, spot checks and sweeps all run on their own and each is a
+   settlement checks, spot checks and sweeps all run on their own and each is a
    chance to leak or to log a hundred times an epoch.
 
 ---
@@ -349,9 +406,10 @@ when). Any one of these is a trigger:
 
 Re-read the work against the principles rather than against the tests: the
 question is not "does it pass?" but "does this still build the thing the
-principles describe?". Write the result where the decision lives — usually
-ARCHITECTURE.md or the relevant section of CLAUDE.md — and raise anything that
-fails the filter with Lucian instead of fixing it silently.
+principles describe?". Write the result where the decision lives — current
+design in ARCHITECTURE.md or the relevant section of CLAUDE.md, the dated trail
+in HISTORY.md, options awaiting a decision in PROPOSALS.md — and raise anything
+that fails the filter with Lucian instead of fixing it silently.
 
 - A finding that fails **security** stops the change. One that fails
   performance or decentralisation gets written down and weighed.

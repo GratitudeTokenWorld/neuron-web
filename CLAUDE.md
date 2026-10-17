@@ -35,7 +35,13 @@ Read it before anything else here; the short form:
    ASSUMED or DERIVED; never present a projection as a measurement; show the
    sensitivity; make it reproducible (put it in `src/engine/sim/`, not in a
    message). "We do not know yet" is a finding.
-6. **The principles evolve with Lucian.** Ask for his input, propose changes,
+6. **Abundance and regeneration, not scarcity.** Value comes from work done,
+   never from hoarding: a unit is earned by serving and destroyed by consuming.
+   An unbounded supply is not a defect — design for circulation, and watch the
+   ratio of created to consumed rather than the total that exists. A currency
+   that must be hoarded makes late joiners pay more than early ones, which is
+   Principle 1 failing in the economics.
+7. **The principles evolve with Lucian.** Ask for his input, propose changes,
    and treat a principle that keeps needing an exception as the thing that is
    wrong.
 
@@ -79,22 +85,28 @@ propagation, no global indexes.
 
 The two known `O(N)` violations — **G1** (global `accounts` gossip topic) and
 **G2** (counterparty verification pulling whole chains) — are **closed as of
-2026-08-10**; ARCHITECTURE.md → *Scale-invariant gaps G1 + G2* records what
+2026-08-10**; HISTORY.md → *Scale-invariant gaps* (G1, G2, G3) records what
 shipped for each. Don't re-derive them as new discoveries, and don't
 reintroduce a global topic or a whole-chain pull to make something easier: the
-replacements are on-demand, verified archive queries (see *Where to pick up*).
+replacements are on-demand, verified archive queries (see *Already closed*).
 
 The full design, threat model, and consensus rationale live in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — read it before touching the engine,
-consensus, or identity code. Relay/super-node operations: [docs/SUPERNODE.md](docs/SUPERNODE.md).
+consensus, or identity code. It describes the system as it is now; the dated
+trail (superseded designs, post-mortems, test-run tables, status logs, the
+G1/G2/G3 narratives) is [docs/HISTORY.md](docs/HISTORY.md). Researched options
+awaiting Lucian's decision are in [docs/PROPOSALS.md](docs/PROPOSALS.md), with
+the evidence in `docs/research/<date>/`. Relay/super-node
+operations: [docs/SUPERNODE.md](docs/SUPERNODE.md).
 Cloud provisioning: [docs/CLOUD.md](docs/CLOUD.md).
 
 ## Commands
 
 ```sh
 npm run dev          # Vite dev server + auto-spawned relay
-# ⚠ dev only: 2-min heartbeat / 12-min epoch / 6-min lease, so the storage
-# lease/repair/reward cycle is testable in a sitting. Wipe first (epoch
+# ⚠ dev only: 2-min tick / 12-min epoch / 6-min lease / 6-hour settlement
+# period, so the storage lease/repair/settlement cycle is testable in a
+# sitting. Honoured by `npm run dev` only; a build ignores it. Wipe first (epoch
 # numbering changes); restart for BOTH devices. PowerShell is the primary shell
 # here, and `VAR=x cmd` is bash-only — it silently sets nothing in PowerShell:
 #   PowerShell:  $env:STORAGE_TIMING = 'fast'; npm run dev
@@ -107,7 +119,7 @@ npm test             # vitest, all of src/**/*.test.ts
 npm run typecheck    # engine + src/storage; NOT the app layer — see below
 ```
 
-Current baseline: **837 tests / 95 files passing**, `npm run build` clean.
+Current baseline: **844 tests / 95 files passing** (2026-09-23), `npm run build` clean.
 E2E lives in `e2e/` (Playwright, `npm run e2e`) and has its own skill —
 `.claude/skills/e2e-browser-test/SKILL.md`. Reach for it when a change needs
 verifying in the app rather than in a unit test: every display defect of
@@ -115,96 +127,91 @@ verifying in the app rather than in a unit test: every display defect of
 only the rendered combination was wrong.
 Keep both green; add tests next to the code (`foo.ts` → `foo.test.ts`).
 
-## Where to pick up (as of 2026-08-15)
+## Where to pick up
 
-**Phase 3 has STARTED — do not rebuild the seam.** `ede2dd8` landed the
-storage backend split: `BlockBackend` + `MemoryBackend`
-(`src/engine/content/backend.ts`), `ContentStore` now composes a backend and is
-**async** (with `release()` for lease cleanup and `open()` to adopt an existing
-disk), and `src/storage/fs-backend.ts` is the filesystem adapter (own
-`tsconfig.storage.json`, inside `npm run typecheck`).
+**Current state and the next tasks live in [docs/HANDOFF.md](docs/HANDOFF.md)**,
+rewritten each session — infrastructure status, what is verified at HEAD, the
+ordered task list and the items awaiting Lucian. This file holds what outlasts a
+session: the invariants, the decided rules, and the lessons. If the two
+disagree about *state*, HANDOFF wins; about a *decision*, DECISIONS.md wins;
+about either, the code wins.
 
-**Step 1 (parity) is DONE — 2026-08-15.** The four `createStorage*` methods are
-real: storage blocks are engine block types (`storage-register` /
-`-deregister` / `-heartbeat` / `-reward`, payload in `block.storage`), and the
-provider registry, lease liveness and reward evidence live in the pure
-`src/engine/content/provider-ledger.ts`. `storage-manager.ts` is **off the
-legacy `DAGLedger`** — it takes an `EngineLedger` and gossips storage blocks on
-the engine topic. Three things there are load-bearing and were decided, not
-inherited:
+*History, one line each:* Phase 3 started with `ede2dd8` (the `BlockBackend`
+seam — `content/backend.ts`, async `ContentStore`, `storage/fs-backend.ts`) and
+reached storage parity on 2026-08-15, when storage moved off the legacy
+`DAGLedger` onto engine block types. Those types are now `storage-register` |
+`storage-deregister` | `storage-settle` (payload in `block.storage`); the
+original `-heartbeat` and `-reward` types are deleted (below).
 
-- **The heartbeat is GONE (deleted 2026-09-22)** — block type, scheduling,
-  epoch counters, uptime scoring and UI. It did three jobs and all three moved:
-  payment to reader-signed receipts (`content/read-receipts.ts`), the lease to
-  observed service (`content/custody-sampling.ts` → `CustodyLiveness`, fed by
-  spot checks and reads), and routing to a signed **off-chain presence beacon**
+### Storage subsystem — what is built, and why it is shaped that way
+
+`storage-manager.ts` (~2,575 lines) has more callers than the ledger did —
+enumerate them before changing what it broadcasts (see the free-rider trap
+below).
+
+- **The heartbeat is GONE** — deleted 2026-09-22, remnants finished
+  2026-09-23: block type, scheduling, epoch counters, uptime scoring, UI, and the
+  legacy `DAGLedger` class that still carried it. It did three jobs and all
+  three moved: payment to reader-signed receipts (`content/read-receipts.ts`,
+  settled by `storage-settle` blocks through `content/storage-settlement.ts`),
+  the lease to **observed service** (`content/custody-sampling.ts` →
+  `CustodyLiveness`, fed by spot checks and reads; `ProviderLedger.leaseClock`
+  is the one lease clock), and routing to a signed **off-chain presence beacon**
   (`content/presence.ts`). The beacon carries what an address needs and never
   touches the chain, because an address is ephemeral and was costing 2,555
   blocks per provider per year to distribute a string that changes. A newly
   registered provider is live for one window so joining works (Principle 1),
-  and not after. Provider discovery now serves the durable half — who
-  registered, with how much capacity — and a caller merges presence over it.
-  ⚠ Consensus-visible: wipe before running against an old chain.
-- **An early heartbeat is accepted and not counted; only a flood is rejected.**
-  Rejecting a validly-signed block mid-chain truncates it and strands every later
-  block as non-sequential — the failure that made NFTs vanish on reload — so
-  honest jitter must never be refused. `MAX_HEARTBEATS_PER_EPOCH_HARD` (24/epoch,
-  4× honest) is the sole mid-chain rejection, set where only a padding chain
-  reaches it. Uptime credit comes only from counted renewals.
+  and not after. The old storage reward went with it: it minted from numbers
+  the payee supplied (`rewardTerms`, `BASE_STORAGE_RATE_MILLI`, the issuance
+  timer — all removed). What replaced it is **not** "no payment" (an earlier
+  direction, reversed): it is a mint tied to reader-attested service plus a
+  burn on bytes stored above the free tier, settled per period (DECISIONS.md
+  #27, #34–36). The storage clock is now `STORAGE_TICK_MS` (4 h) and
+  `STORAGE_EPOCH_MS` (24 h), with `MAX_OFFLINE_MS = 3 × tick`.
+  ⚠ Deleting a block type is consensus-visible: wipe before running against an
+  old chain. *History worth keeping:* while the heartbeat existed, an early one
+  was accepted-not-counted and only a flood was rejected, because rejecting a
+  validly-signed block mid-chain truncates the chain and strands every later
+  block — the failure that made NFTs vanish on reload. That rule still holds
+  for any block type: **never refuse honest jitter mid-chain.**
 - **Providers are DISCOVERED by asking, not by broadcast** (`GET /providers`,
   `engine/content/provider-discovery.ts`). Storage blocks gossip on their
   account's shard topic, so on a 4096-shard network a node only ever sees its
   own providers — two devices could not see each other at all. Re-broadcasting
   globally is the `O(N)` firehose the legacy path used, so clients ask the
   archives and verify the answer: relays serve the PROVIDER's own signed
-  register + heartbeat blocks, so a relay can choose what to show but cannot
-  invent, inflate or forge, and asking several relays takes the union. Bounded
-  by `limit` (default 20, cap 50) — an unbounded answer is the firehose over
-  HTTP. Discovered records are held **separately** from chains we hold: they are
-  verified signatures, not verified chain state, so they feed selection and
-  never reward validation (`isAuthoritative`).
-- **Storage rewards are GONE (deleted 2026-09-22).** The `storage-reward`
-  block type, `rewardTerms`, `BASE_STORAGE_RATE_MILLI`, `createStorageReward`,
-  the issuance timer, `lastRewardEpoch`/`totalEarned`/`earningRate` and their UI
-  are all removed, from both the engine and the legacy `dag-ledger`. Storage
-  minted from numbers the payee supplied; the replacement meters service on
-  reader-signed receipts (`content/read-receipts.ts`), settles through
-  `content/storage-settlement.ts`, and proves custody by sampled reads
-  (`content/custody-sampling.ts`). **The heartbeat remains, as the LEASE only** —
-  it renews custody and no longer touches money. ⚠ Deleting a block type is
-  consensus-visible: wipe before running against an old chain.
-
-**Phase 3's build list is DONE as of 2026-08-15** — all six remaining items
-shipped this session. What is NOT done is verifying them on the live network.
-
-- **Lease + repair** → `src/engine/content/custody.ts` (pure, 30 tests), called
-  by `storage-manager.ts`. `liveHolders`/`planRepair` make live leases the only
-  count that may satisfy a target; lapsed holders are *dropped*, not merely
-  uncounted, or the set grows without bound as the fleet churns. `planRejoin`
-  discards everything foreign past `MAX_OFFLINE_MS` and keeps everything inside
-  it (a reboot costs no re-transfer). Repair fires on USE
-  (`repairOnReadFailure` — a read is the cheapest liveness check there is,
-  because it was going to happen anyway) and on **two consecutive** spot-check
-  failures: one flaky WebRTC dial is not evidence, and evicting on it made every
-  relay hiccup start a repair round against holders that were fine.
-  `deregisterStaleLocalProviders` is GONE — `reclaimLapsedLeases` replaces it,
-  because the lease already stops a silent node counting and deregistering left
-  the real problem (a disk of re-homed bytes) entirely in place.
+  register + deregister blocks, so a relay can choose what to show but cannot
+  invent, inflate or forge, and asking several relays takes the union. Where
+  the provider can be reached comes from presence, off-chain, merged over it by
+  the caller. Bounded by `limit` (default 20, cap 50) — an unbounded answer is
+  the firehose over HTTP. Discovered records are held **separately** from chains
+  we hold: they are verified signatures, not verified chain state, so they feed
+  selection and never settlement validation (`isAuthoritative`).
+- **Lease + repair** → `src/engine/content/custody.ts` (pure), called by
+  `storage-manager.ts`. `liveHolders`/`planRepair` make live leases the only
+  count that may satisfy a target; lapsed holders are *dropped from the count*,
+  or the set grows without bound as the fleet churns. `planRejoin` **keeps**
+  foreign bytes past `MAX_OFFLINE_MS` as uncounted spares (reversed 2026-09-21 —
+  it used to discard them) and drops only CIDs their owner released. Repair
+  fires on USE (`repairOnReadFailure` — a read is the cheapest liveness check
+  there is, because it was going to happen anyway) and on **two consecutive**
+  spot-check failures (`FAILURES_BEFORE_EVICTION`, defined once in
+  `custody-sampling.ts`): one flaky WebRTC dial is not evidence, and evicting on
+  it made every relay hiccup start a repair round against holders that were
+  fine. `reclaimLapsedLeases` replaced `deregisterStaleLocalProviders`, because
+  the lease already stops a silent node counting.
 - **Publish handoff** → `MIN_REPLICAS` + `awaitHandoff`/`isHandedOff`/
-  `stagingCids`. Staging is **persisted**, so closing the tab no longer destroys
-  content the network has not taken custody of yet. (The old in-memory
-  `pendingCids` note did not survive a reload — precisely the failure the
-  handoff exists to prevent.)
+  `stagingCids`. Staging is **persisted**, so closing the tab does not destroy
+  content the network has not taken custody of yet. The handoff completes on
+  **signature-verified** receipts only (2026-09-23 — see SCREENING.md §14).
 - **File index** → off the global topic. Clients keep own-file records only and
-  ask `GET /files` (`engine/content/file-index.ts`, `node.lookupFiles`);
-  `pruneForeignFileIndex()` is the one-time IDB migration, and it has to run
-  after keys are registered because "ours" is undecidable before that. **Done by
-  verified archive query, not DHT** — same call G1 and G3 made; rationale in
-  ARCHITECTURE.md → Subsystem 4. DHT stays the long-term form for *provider*
+  ask `GET /files` (`engine/content/file-index.ts`, `node.lookupFiles`). **Done
+  by verified archive query, not DHT** — same call G1 and G3 made; rationale in
+  ARCHITECTURE.md → §8.5 *File index*. DHT stays the long-term form for *provider*
   records.
 - **Repair vs churn** → `src/engine/sim/repair.ts` + tests, driving the SHIPPING
   `planRepair`/`planRejoin` rather than a model of them. Break-even table in
-  ARCHITECTURE.md. Read its first row: `churn=1.48` vs `repair=0.98` looks like a
+  ARCHITECTURE.md → §8.2. Read its first row: `churn=1.48` vs `repair=0.98` looks like a
   near-miss and 39/40 objects were destroyed — **a collapsed network loses very
   little per tick**, so the rate ratio reads healthy at the bottom of the death
   spiral. Judge the stock, never the ratio.
@@ -213,31 +220,11 @@ shipped this session. What is NOT done is verifying them on the live network.
   against itself passes while signing garbage. `s3BackendFromEnv` returns
   `undefined` with no config and there is no default endpoint, bucket or
   discovery anywhere in the tree — that is the load-bearing test in the file.
-- **TESTPLAN**: T8 unchanged (step 5 still blocked on the day-boundary
-  decision); **T9** (handoff + repair) and **T10** (file index) are new and unrun.
-
-**Pick up here** (full handoff in [docs/HANDOFF.md](docs/HANDOFF.md)):
-
-0. **Relays are deployed at `890e047`** (2026-09-21) with the archive backfill
-   live and the smoke probe 55/55. Anything relay-side after that commit needs
-   a deploy before it does anything: `git pull && pm2 restart neuron-relay` per
-   box, then check restart counts **after** 60 s, then run the probe.
-1. **Phase 4 — scale hardening.** This is where the remaining engineering is:
-   archive backfill between relays (**demand-driven on a miss, never a
-   sync-on-rejoin**, which would be `O(archive)`), the storage incentive
-   decision (current direction: **remove payment**, throttle on locally-metered
-   reciprocity — CUSTODY-PROOFS.md, measured in `sim/reciprocity.ts`), adaptive
-   limits, security bounds, and the sustained load test.
-2. **Multi-device custody** (decided, unbuilt): per-device chains with an
-   account-signed delegation. Settle the pseudonymous device-group tag first.
-3. **T8–T10 all run unattended now** (`npm run e2e`). T9 and T10 pass in full;
-   T8 steps 1–4 pass. Keep them green — they found three product defects and
-   three assertions that could not fail.
-4. **The migration seam**, per caller — 121 app-layer type errors.
-
-`storage-manager.ts` (~1500 lines) has more callers than the ledger did —
-enumerate them before changing what it broadcasts (see the free-rider trap
-below).
+- **Archive backfill between relays is demand-driven on a miss, never a
+  sync-on-rejoin** (`engine/net/archive-backfill.ts`), which would be
+  `O(archive)`.
+- **Multi-device custody** (decided, unbuilt): per-device chains with an
+  account-signed delegation. Settle the pseudonymous device-group tag first.
 
 ### Storage custody rules (decided; they constrain Phase 3)
 
@@ -324,7 +311,7 @@ shape rather than rediscovering it.
 ### Already closed — don't re-derive these
 
 **Both scale gaps are closed, deployed and manually re-tested.** The
-`src/engine/sim` baseline ran first (incl. a 10B projection — ARCHITECTURE.md →
+`src/engine/sim` baseline ran first (incl. a 10B projection — HISTORY.md →
 *Measured baseline*), then:
 
 - **G1** — no client ingests the global `accounts` topic. Relays archive
@@ -388,31 +375,50 @@ not load the libp2p plugin (which spawns a relay).
 src/
   main.ts          app entry + UI logic (large; still on legacy ledger types)
   api/             neuronchain-api.ts — the app-facing API surface
-  core/            legacy app core carried from neuronchain (dag-ledger, vote,
-                   face-store, face-verify, pin-crypto, snapshot, tab-lock, …)
+  core/            legacy app core carried from neuronchain (dag-ledger — now
+                   only the NetworkType + StorageProvider types, the class is
+                   deleted — vote, face-store, face-verify, pin-crypto, snapshot,
+                   tab-lock, …) plus the identity pieces: shamir (2-of-n share
+                   split), recovery-challenge (release trajectory check),
+                   eye-hold (frame-rate-aware close-eyes), test-face (⚠ dev only)
   network/         libp2p-network, node.ts (the node orchestrator), smoke-store CDN,
-                   storage-manager, account-resolver (archive queries: /resolve,
-                   /pending-sends, /head-proof, /token, /block, /providers,
-                   /files — every response verified client-side)
+                   storage-manager, storage-signing (every storage gossip
+                   payload, signer AND verifier in one module), account-resolver
+                   (archive queries: /resolve, /pending-sends, /head-proof,
+                   /token, /block, /providers, /files — every response verified
+                   client-side), recovery-share, gossipsub-compat, stream-sw,
+                   dev-relay-proxy (⚠ dev only)
   ledger/          EngineLedger — the app↔engine bridge, and where the integration
                    tests live (fraud-safety, committee-finality, multi-attester,
-                   nft, counterparty-claim, …)
+                   nft, counterparty-claim, storage-ledger, …)
   engine/          the scalable core, a self-contained tested library:
     core/          hash, P-256 keys, partition, Merkle accumulator, attestations,
                    identity/nullifier dedup, blocks, light-verify,
-                   counterparty-proof (G2 transfer + mint proofs)
+                   counterparty-proof (G2 transfer + mint proofs),
+                   sub-accounts (built, tested, UNWIRED — see HANDOFF)
     node/          partial replication, delta sync, archival tiering, snapshots
     consensus/     VRF (RFC 9381), sortition, committees, weight, slashing, fraud
     content/       CIDs, chunking, provider DHT, replication, block backends,
-                   provider-ledger (storage registry + custody LEASE + rewards),
-                   custody (repair policy: live-only counting, rejoin discard,
-                   demand-scaled targets, jittered cadences), file-index (the
-                   own-files-only index + `GET /files` folding)
-    economy/       capped reward inflation
-    net/           relay federation (rendezvous hashing)
-    sim/           scale-invariant harness: scenario (interest routing),
-                   directory (G1), counterparty (G2), archival, repair
-                   (durability-as-a-flow, measured), projection (10B)
+                   provider-ledger (storage registry, register/deregister/settle
+                   validation, the lease clock), custody (repair policy:
+                   live-only counting, rejoin KEEPS spares, demand-scaled
+                   targets, jittered cadences), custody-sampling (spot checks →
+                   CustodyLiveness), presence (off-chain beacons), read-receipts
+                   + read-credit + storage-settlement (the storage economy),
+                   calibration, device-capacity, failure-domain, file-index,
+                   read-patterns (a measured NEGATIVE result — deliberately
+                   unwired)
+    economy/       rewards.ts — capped reward inflation, a SUPERSEDED model:
+                   no production caller, used only by sims as a comparison
+    net/           relay-directory (federation by rendezvous hashing),
+                   archive-backfill (demand-driven, on a miss), window-limiter
+    sim/           scale-invariant harness, each a reproducible measurement:
+                   scenario, directory (G1), counterparty (G2), archival, repair
+                   (durability-as-a-flow), projection (10B), fan-in,
+                   sustained-load, reciprocity, token-economy, reward-formula,
+                   reader-concentration, cache-gated-credit, demand-replication,
+                   incentive-coverage, manifest-encoding, read-patterns,
+                   storage-accounting
   storage/         Node-side block backends behind the engine's `BlockBackend`:
                    filesystem (the default and the CI target) plus an
                    S3-compatible client that is opt-in and OPERATOR-CONFIGURED —
@@ -420,38 +426,45 @@ src/
                    zero deps, pinned to AWS vectors). Own tsconfig, in
                    `npm run typecheck`.
 relay/             relay / super-node: server.ts (PORT 9090 ws, +1 tcp, +2 HTTP
-                   API — see docs/SUPERNODE.md), vite-plugin.ts (dev auto-spawn),
+                   API — see docs/SUPERNODE.md; TURN on 3478 via coturn,
+                   `/turn-credentials`), vite-plugin.ts (dev auto-spawn),
                    ecosystem.config.cjs (pm2). Runtime state (identity keys,
                    face DB, archives) lives in gitignored .relay-data/
-scripts/           os.sh / os-setup.ps1 (OpenStack), setup-relay-box.sh,
-                   g1-resolve-smoke.mts (live archive-API probe, run per deploy)
+scripts/           os.ps1 / os.sh / os-setup.ps1 (OpenStack), setup-relay-box.sh,
+                   g1-resolve-smoke.mts (live archive-API probe, run per deploy),
+                   backfill-smoke.mts (relay outage + rejoin heal)
 ```
 
 ## The migration seam — read before editing app code
 
 The engine **is** wired into the app: `node.ts` constructs an `EngineLedger`
-([node.ts:121](src/network/node.ts#L121)). But the migration is unfinished, and this is
+([node.ts:143](src/network/node.ts#L143)). But the migration is unfinished, and this is
 the single most important thing to know about the codebase:
 
 - `npm run typecheck` covers **`src/engine` + `src/storage`** (two configs;
   `src/storage` is the one place `node:*` imports are legitimate, so it has its
   own `tsconfig.storage.json` with node types). It does NOT cover the app layer:
-  running `tsc -p tsconfig.json`
-  surfaces ~123 errors in `main.ts`, `node.ts`, `neuronchain-api.ts` — the app layer
+  running `tsc -p tsconfig.json` surfaces **118 errors** (2026-09-23) in
+  `main.ts`, `node.ts`, `neuronchain-api.ts` and friends — the app layer
   still speaks the legacy `AccountBlock`/`Account` shapes while the engine speaks
   `Block`/`LedgerAccount` (`accountPub` vs `accountId` + `shard` + `accumulatorRoot`).
   Vite does not typecheck, so this builds and runs anyway. **Type errors in app files
-  are not proof your change is wrong — but never add new ones.** (Take a per-file
-  count before and after: the total dropping does not prove your file didn't gain
-  errors. Storage parity cut it 182 → 123 while adding four in `storage-manager`.)
+  are not proof your change is wrong — but never add new ones.** **The per-file
+  count is what matters, not the total**: take it before and after, because the
+  total dropping does not prove your file didn't gain errors (storage parity cut
+  the total by 59 while adding four in `storage-manager`).
 - Contracts remain deliberate `deferred()` stubs and are **out of scope by
-  design** (no general VM — see ARCHITECTURE.md). Storage no longer is:
+  design** (no general VM — see ARCHITECTURE.md → §4.2). Storage no longer is:
   `storage-manager.ts` runs on `EngineLedger` as of 2026-08-15.
 - `EngineLedger` carries a "DAGLedger compatibility surface" (`allBlocks`, `accounts`,
   `votes`, no-op `castVote`, …) so app code can treat it like the old ledger. When you
   migrate a caller, prefer deleting its use of that surface over extending it.
-- Known bug, do not replicate: `switchNetwork()` reassigns `this.ledger = new DAGLedger(...)`
-  onto an `EngineLedger`-typed field ([node.ts:1082](src/network/node.ts#L1082)).
+- *Fixed 2026-09-23:* `switchNetwork()` used to reassign `this.ledger = new
+  DAGLedger(...)` onto an `EngineLedger`-typed field — a live network switch
+  swapped the engine out for the legacy ledger. Both `switchNetwork` and the
+  `DAGLedger` class are deleted; the UI now saves the chosen network and
+  reloads the page, which constructs everything fresh. Do not reintroduce an
+  in-place ledger swap.
 
 ## Security-critical areas
 
@@ -462,7 +475,7 @@ Changes here need adversarial tests, not just happy-path ones.
   per human by an attester; `src/engine/core/identity.ts` dedups it permanently.
   `REQUIRED_ATTESTERS` is build-aware (1 for `LOCAL_ONLY` dev, 2 for production).
   The single-attester SPOF is a **known, deferred** risk — quorum + federation is the
-  fix (ARCHITECTURE.md → Subsystem 5).
+  fix (ARCHITECTURE.md → §10 *Identity and key custody*).
 - **Face capture / liveness** (`src/core/face-verify.ts`). Every threshold there is
   derived from measured `neuron_debug` traces, not geometry — the numbers and the
   reasoning are in the comments beside each one. **Do not retune from intuition:**
@@ -490,11 +503,13 @@ Changes here need adversarial tests, not just happy-path ones.
   Detection uses `detectAllFaces` everywhere and aborts on >1 face:
   `detectSingleFace` does **not** fail on two faces, it returns the highest-scoring
   one — which let a photo held beside a real head supply the enrolled descriptor.
-- **Face MATCHING is a separate subsystem from liveness — keep its three gates
-  in agreement.** "Is this the same human?" is decided in three places, all on
-  **RAW** descriptors at `MATCH_THRESHOLD` 0.45: `compareFaces` (recovery),
-  `findMatchingFace` in `relay/server.ts` (Sybil), and
-  `dag-ledger.countMatchingFaceAccounts`. **Never quantize before comparing.**
+- **Face MATCHING is a separate subsystem from liveness — keep its two gates
+  in agreement.** "Is this the same human?" is decided in two places, both on
+  **RAW** descriptors at `MATCH_THRESHOLD` 0.45: `compareFaces` (recovery) and
+  `findMatchingFace` in `relay/server.ts` (Sybil). (There were three until
+  2026-09-23; the third, `dag-ledger.countMatchingFaceAccounts`, went with the
+  `DAGLedger` class. A new gate must join this list and the raw-descriptor
+  rule, or the gates drift apart again.) **Never quantize before comparing.**
   `quantizeDescriptor` (QUANT_BIN 0.1) exists only so *key derivation* from the
   stored canonical reproduces its bins; on a unit-norm 128-D descriptor those
   bins are a large fraction of the per-component RMS (~0.088), so quantizing
@@ -535,8 +550,9 @@ Changes here need adversarial tests, not just happy-path ones.
   no single relay holds the third factor at all — a rogue/compromised/subpoenaed
   relay learns nothing from its own disk, and an attacker must pass TWO
   face-gated, backoff-limited releases. Any 2 of n reconstruct, so one-relay-down
-  recovery still works (dev has 3 attesters: 2 cloud + the auto-spawned local
-  dev relay — which is also why account creation logs 3 attestations). The
+  recovery still works (with the relays up, dev has 4 attesters: 3 cloud + the
+  auto-spawned local dev relay — which is why account creation logs one
+  attestation per reachable relay). The
   x-coordinate is inside the signed store payload; shares from different splits
   combine into silent garbage, hence the same-`ts` guard client-side. A single
   reachable relay falls back to a legacy full-secret record.
@@ -609,18 +625,23 @@ runs nothing and prints nothing; `bash scripts/os.sh …` resolves to WSL's bash
 which has no distro here. Three security-group rules were silently not created
 that way (2026-08-16). If an openstack command prints no table, it did not run.
 
-**Status 2026-08-08: cloudify compute provisioning is DOWN platform-wide** —
-server builds fail from their own panel too (user-reproduced), so don't debug our
-API usage when `server create` errors; check whether the platform is healthy first
-(one probe boot, then stop). Two standing rules: **Ubuntu 26 images only**
+If `server create` errors, check the platform is healthy (one probe boot, then
+stop) before debugging our API usage — cloudify's provisioning was down
+platform-wide once (2026-08-08). Two standing rules: **Ubuntu 26 images only**
 (`base-ubuntu-26.04` = `e321df69-…`), and **create SSH keys in the panel, never
 via the API** (API-created keypairs get silently deleted; the panel-created
 `neuron-ops` persists — local private key `~/.ssh/neuron-ops`). Relay boxes:
-2× `b2i.2c-2g`, ports 22/9090–9092; software via `scripts/setup-relay-box.sh`.
-Full runbook: [docs/CLOUD.md](docs/CLOUD.md).
+3× `b2i.2c-2g` (`neuron-relay-1/-2/-3`), ports 22/9090–9092 plus TURN on 3478
+(coturn, credentials from the relay's `/turn-credentials`); software via
+`scripts/setup-relay-box.sh`. **All three were DELETED 2026-09-23** (Lucian, to
+stop the billing); identities are backed up. **No floating IPs:** every new
+box gets a new, unique public IP for free (Lucian, 2026-10-17), so a rebuild
+means updating the baked addresses — CLOUD.md → *Building or rebuilding a
+relay* lists the files.
 
-Existing (persisted) resources: `neuron-net` (10.10.0.0/24) + `neuron-router` →
-`public`, and security group `neuron-relay` (TCP 22/9090/9091/9092). Quota: 20
+Persisted resources: security group `neuron-relay` (TCP 22/9090/9091/9092; TURN
+per CLOUD.md → *TURN (coturn)*). `neuron-net` + `neuron-router` and three
+floating IPs are left over from the old setup and unused. Quota: 20
 instances / 128 vCPU / 160 GB RAM. Cheapest flavor: `b2i.2c-2g`.
 
 **Confirm with the user before creating, resizing, or deleting any cloud resource** —
@@ -633,26 +654,33 @@ Deliberate, temporary workarounds that **must not ship in any built bundle**.
 Check this list before any deploy that is not a dev server.
 
 - **Compressed storage timing** (`STORAGE_TIMING=fast`, added 2026-08-16,
-  Lucian's call). Divides every storage duration by 120: a 2-minute heartbeat, a
-  12-minute reward epoch, a 6-minute lease. Every ratio is unchanged, so the
-  rules under test are the rules that ship — only the clock moves.
+  Lucian's call). Divides every storage duration by 120: a 2-minute tick
+  (`STORAGE_TICK_MS`), a 12-minute epoch (`STORAGE_EPOCH_MS`), a 6-minute lease,
+  and a 6-hour settlement period (`settlementPeriodMs` = 30 epochs). Every ratio
+  is unchanged, so the rules under test are the rules that ship — only the
+  clock moves.
 
   **Why it exists:** at production timing one storage cycle is a DAY, so
-  lease/repair/reward behaviour was being verified by reading the code. That is
-  how "deregistering resets the heartbeat clock" survived until someone ran it.
+  lease/repair/settlement behaviour was being verified by reading the code.
+  That is how "deregistering resets the lease clock" survived until someone
+  ran it.
 
   **Why it cannot ship:** a 6-minute lease would re-home every replica of every
-  provider that closed a laptop lid. It is also a CONSENSUS input — `validate()`
-  reads `REWARD_EPOCH_MS` — so a node on a different profile rejects a
-  correctly-signed reward block mid-chain and strands everything after it.
-  Relays do not validate storage blocks, so agreement is client-side only.
+  provider that closed a laptop lid. It is also CONSENSUS-visible — settlement
+  periods are `settlementPeriodMs(STORAGE_EPOCH_MS)`, and a `storage-settle`
+  block claims a `periodIndex`, so nodes on different profiles disagree about
+  which periods exist. Relays do not validate storage blocks, so agreement is
+  client-side only.
 
-  Structurally dev-only: `vite.config.ts` bakes `__STORAGE_TIMING__` as
-  `'normal'` with no env var, and the guarded call is then dead-code eliminated
-  (verified: the `fast` bundle is 440 bytes larger). The active profile is shown
-  as a ⚠ chip on the Storage tab so a two-device mismatch is visible rather than
-  silent. **Switching profiles requires a wipe** — `epochDay` is
-  `floor(ts / REWARD_EPOCH_MS)`, so existing epoch numbering becomes meaningless.
+  Structurally dev-only **as of 2026-09-23**: `vite.config.ts` bakes
+  `__STORAGE_TIMING__` from the env var only when `command === 'serve'`, and as
+  `'normal'` for any build — the same guard TEST_FACE and the dev relay proxy
+  use. ⚠ Before that date this entry *claimed* the guard while the code honoured
+  `STORAGE_TIMING=fast npm run build` and would have shipped a 6-minute lease
+  (SCREENING.md §14). The active profile is shown as a ⚠ chip on the Storage
+  tab so a two-device mismatch is visible rather than silent. **Switching
+  profiles requires a wipe** — period numbering is `floor(ts / period)`, so an
+  existing chain's periods become meaningless.
 
 - **Synthetic face** (`src/core/test-face.ts`, added 2026-09-20, Lucian's call).
   `TEST_FACE=1` on the dev server lets a browser profile set
@@ -663,7 +691,9 @@ Check this list before any deploy that is not a dev server.
 
   **Why it exists:** account creation needed a human per account, so a spec
   needing three accounts needed three enrolments. E2E accounts now cost ~4
-  seconds each and the captured-session fixture is gone.
+  seconds each, and no spec depends on a captured session any more (the
+  capture tool, `npm run e2e:capture` → `e2e/capture-session.mts`, is still in
+  the tree for a real-camera session if one is ever wanted).
 
   **What it does NOT bypass:** only the camera. `quantizeDescriptor` and
   `hashDescriptor` build the FaceMap, the relay attests it, the nullifier is
@@ -725,9 +755,8 @@ Check this list before any deploy that is not a dev server.
 
 **The network is in development mode until Lucian explicitly says otherwise.**
 The three cloud relays are **DELETED as of 2026-09-23** (Lucian, to stop them
-billing overnight) — their identities are backed up in `.relay-backups/*.tgz`
-and their floating IPs are still held, so a restore needs no code change. See
-docs/HANDOFF.md → *Infrastructure*. They are the only relays that exist
+billing overnight) — their identities are backed up in `.relay-backups/relay-N/`;
+a rebuild gets new IPs (CLOUD.md → *Building or rebuilding a relay*). They are the only relays that exist
 (old neuronweb.org /
 akashicrecords.dev deployments are dead — never account for them), and all
 blockchain/relay data is disposable: don't preserve chain state, write migration
@@ -744,11 +773,16 @@ question decidable, wipe. The only things to carry across are the relay peer-id
 and attester keys, and any captured E2E sessions (which the synthetic face has
 now made disposable too — accounts are created on demand).
 
-## Two-relay dev network & manual testing
+## Dev network & manual testing
 
 The dev/test topology is 3 cloud relays (each = archive super-node + attester) +
-the local dev relay. The manual E2E matrix (face flows can't be automated —
-account creation with 2-of-2 attesters, cross-relay sync, transfers, NFTs,
+the local dev relay. **The cloud relays are deleted as of 2026-09-23**, so until
+they are restored (HANDOFF.md → *Infrastructure*) run the stack standalone:
+`LOCAL_ONLY=1` (no cloud bootstrap, `REQUIRED_ATTESTERS` 1) with `TEST_FACE=1`
+for headless accounts — in PowerShell, `$env:LOCAL_ONLY='1'; $env:TEST_FACE='1';
+npm run dev`. Anything cross-relay (backfill, multi-attester, the smoke probe)
+needs the relays back. The manual E2E matrix (face flows can't be automated —
+account creation with k-of-n attesters, cross-relay sync, transfers, NFTs,
 recovery-after-wipe, operator reset) lives in [docs/TESTPLAN.md](docs/TESTPLAN.md).
 Point the dev stack at the relays with `PEER_RELAYS` + `BOOTSTRAP_ADDRS` env vars
 (no code edit needed); test from `http://localhost:5173`, never the https tunnel

@@ -13,28 +13,21 @@ import { signData, verifySignature, pqSign, pqVerify, KeyPair } from './crypto';
  * Decentralised storage ledger:
  * - storage-register:    Register as a storage provider (capacityGB > 0) or adjust capacity
  * - storage-deregister:  Leave the storage ledger entirely
- * - storage-heartbeat:   Periodic proof-of-uptime block (every ~4h) - used to validate reward amounts
- * - storage-reward:      Daily self-issued block - mints new UNIT proportional to stored GB × uptime factor
+ *
+ * (storage-heartbeat and storage-reward were deleted 2026-09-22/23; the engine's
+ * storage-settle replaces payment and observed service replaces liveness.)
  */
 export type AccountBlockType =
   | 'open' | 'send' | 'receive' | 'deploy' | 'call'
-  | 'storage-register' | 'storage-deregister' | 'storage-heartbeat' | 'storage-reward'
+  | 'storage-register' | 'storage-deregister'
   | 'update';
 
 export const UNIT_DECIMALS = 3;
 export const UNIT_FACTOR = 1000;
 export const VERIFICATION_MINT_AMOUNT = 1_000_000 * UNIT_FACTOR;
 
-/** Base earning rate: 1 UNIT per GB per day (in milli-UNIT) */
-export const BASE_STORAGE_RATE_MILLI = 1_000;
 /** Bytes in one gigabyte */
 export const GB_BYTES = 1_073_741_824;
-/** Maximum on-chain heartbeat blocks expected per day (one every ~4 hours) */
-export const MAX_HEARTBEATS_PER_DAY = 6;
-/** Minimum interval between consecutive heartbeat blocks in ms (4 hours) */
-export const HEARTBEAT_INTERVAL_MS = 4 * 60 * 60 * 1000;
-/** Reward epoch duration in ms (24 hours) */
-export const REWARD_EPOCH_MS = 24 * 60 * 60 * 1000;
 
 export function formatUNIT(milliUnits: number | bigint): string {
   // Engine blocks carry bigint amounts; coerce so the same formatter works for both.
@@ -130,38 +123,6 @@ export interface StorageRegisterData {
   capacityGB: number;
   /** Stable device ID of the registering machine - storage is per-device, not per-account */
   deviceId?: string;
-}
-
-/** Payload for storage-heartbeat block. contractData is optional JSON. */
-export interface StorageHeartbeatData {
-  type: 'storage-heartbeat';
-  /** Current smoke Hub address of the provider - peers use this for WebRTC block transfer. */
-  smokeAddr?: string;
-  /** Actual bytes currently stored by this device (from SmokeStore.storageUsedBytes()). */
-  actualStoredBytes?: number;
-  /** ISO 3166-1 alpha-2 country code of the provider (e.g. "US", "DE"). Self-reported via IP geolocation; used for geographic diversity in provider selection. */
-  countryCode?: string;
-}
-
-/**
- * Payload for storage-reward block.
- * The provider self-issues this once per day. Other nodes verify the amount
- * against on-chain heartbeat count and actual bytes reported in heartbeats.
- */
-export interface StorageRewardData {
-  type: 'storage-reward';
-  /** Day index = Math.floor(Date.now() / REWARD_EPOCH_MS) */
-  epochDay: number;
-  /**
-   * Effective stored GB used for reward calculation:
-   * min(actualStoredGB reported in epoch heartbeats, registeredCapacityGB).
-   * Falls back to registeredCapacityGB when no heartbeat reports actualStoredBytes.
-   */
-  storedGB: number;
-  /** On-chain heartbeat blocks counted in this epoch's 24h window */
-  heartbeatCount: number;
-  /** milli-UNIT being minted into the provider's balance */
-  amount: number;
 }
 
 // ── Block hashing ─────────────────────────────────────────────────────────────
@@ -319,37 +280,6 @@ export function validateBlockStructure(
     }
     case 'storage-deregister': {
       if (block.balance !== parent.balance) return { valid: false, error: 'Balance unchanged for storage-deregister' };
-      return { valid: true };
-    }
-    case 'storage-heartbeat': {
-      if (block.balance !== parent.balance) return { valid: false, error: 'Balance unchanged for storage-heartbeat' };
-      // Minimum interval enforcement: timestamp must be >= parent's timestamp + some buffer
-      // (Full interval check against the last heartbeat block is done in DAGLedger.addBlock)
-      return { valid: true };
-    }
-    case 'storage-reward': {
-      if (!block.contractData) return { valid: false, error: 'storage-reward block needs contractData' };
-      try {
-        const data = JSON.parse(block.contractData) as StorageRewardData;
-        if (!Number.isSafeInteger(data.amount) || data.amount <= 0) {
-          return { valid: false, error: 'Reward amount must be a positive integer' };
-        }
-        if (typeof data.epochDay !== 'number' || data.epochDay <= 0) {
-          return { valid: false, error: 'Invalid epochDay' };
-        }
-        if (typeof data.storedGB !== 'number' || data.storedGB <= 0) {
-          return { valid: false, error: 'storedGB must be positive' };
-        }
-        const newBalance = parent.balance + data.amount;
-        if (!Number.isSafeInteger(newBalance)) {
-          return { valid: false, error: 'Reward would overflow safe integer balance' };
-        }
-        if (block.balance !== newBalance) {
-          return { valid: false, error: 'Balance mismatch: expected parent.balance + amount' };
-        }
-      } catch {
-        return { valid: false, error: 'storage-reward contractData is not valid JSON' };
-      }
       return { valid: true };
     }
     case 'update': {

@@ -146,7 +146,7 @@ export function coverage(p: CoverageParams): CoverageResult {
  * This compares the per-window cost of the three ways to know a provider still
  * holds cold bytes, in messages rather than in blocks:
  *
- * - `onChainHeartbeat` — what ships: one block per interval per provider.
+ * - `onChainHeartbeat` — what shipped until 2026-09-22: one block per interval per provider.
  * - `offChainBeacon` — the same signal, gossiped and never chained. Same
  *   liveness, zero chain growth.
  * - `spotCheckEverything` — what "custody is proven by reads" implies for

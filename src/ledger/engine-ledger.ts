@@ -24,7 +24,7 @@ import { EpochSeeds } from '../engine/consensus/seed.js';
 import { CommitteeFinality, type CommitteeVote, type WeightSource } from '../engine/consensus/finality.js';
 import { hashHex, utf8ToBytes, type Hex } from '../engine/core/hash.js';
 import {
-  ProviderLedger, claimableEpochDay, HEARTBEAT_INTERVAL_MS, HEARTBEAT_GRACE_MS,
+  ProviderLedger,
   type StorageProviderState,
 } from '../engine/content/provider-ledger.js';
 
@@ -183,14 +183,13 @@ export class EngineLedger extends EventEmitter {
    */
   private epochWeightSnapshots = new Map<number, { total: number; byId: Map<string, number> }>();
   /**
-   * Phase 3 (storage economy): provider registrations, lease liveness, and the
-   * reward evidence. Pure engine module — the ledger only signs blocks and enforces
-   * balance conservation on top of it.
-   */
-  /**
-   * Public so the network layer can feed it reader-attested service volume,
-   * which since 2026-09-22 is the ONLY thing that makes a reward payable
-   * (`content/read-receipts.ts` -> `content/storage-settlement.ts`).
+   * Storage economy: provider registrations, lease liveness (observed service)
+   * and settlement validation. Pure engine module — the ledger only signs blocks
+   * and enforces balance conservation on top of it.
+   *
+   * Public so the network layer can feed it observations and reader-attested
+   * service volume, which since 2026-09-22 is the ONLY thing that makes a
+   * settlement payable (`content/read-receipts.ts` -> `content/storage-settlement.ts`).
    */
   readonly providerLedger = new ProviderLedger();
 
@@ -618,12 +617,13 @@ export class EngineLedger extends EventEmitter {
 
   // ── Storage economy (Phase 3) ────────────────────────────────────────────────
   //
-  // Four owner-signed block types on the provider's own chain. The heartbeat is
-  // the load-bearing one: it is the **lease renewal**, the on-chain liveness proof
-  // the whole custody model rests on ("durability is a flow" — a replica is held
-  // under a lease that expires, never owned). Reward blocks mint, so every rule
-  // that bounds the mint lives in `ProviderLedger.rewardTerms` and is enforced
-  // identically here (issuing) and in `addBlock` (accepting someone else's).
+  // Three owner-signed block types on the provider's own chain: register,
+  // deregister, settle. Nothing on-chain renews the custody lease any more — it
+  // is observed service (`CustodyLiveness`), because a renewal block per
+  // interval per provider was growth driven by the clock. Settle blocks mint, so
+  // every rule that bounds the mint lives in `ProviderLedger.validate` /
+  // `settlementOutcome` and is enforced identically here (issuing) and in
+  // `addBlock` (accepting someone else's).
 
   /** Declare storage capacity — registering, or revising an existing declaration. */
   async createStorageRegister(
@@ -761,7 +761,7 @@ export class EngineLedger extends EventEmitter {
    * Install the provider set learned from the archives (see
    * engine/content/provider-discovery). Kept apart from the providers whose
    * chains we hold: discovered records are verified SIGNATURES, not verified
-   * chain state, so they feed selection and never reward validation.
+   * chain state, so they feed selection and never settlement validation.
    */
   setDiscoveredProviders(records: readonly StorageProviderState[]): void {
     this.providerLedger.setDiscovered(records);
@@ -880,8 +880,8 @@ export class EngineLedger extends EventEmitter {
         if (this.nftOwner.get(block.tokenId) !== block.accountId) return { success: false, error: 'nft-burn: not the owner' };
       }
       // Storage economy. Balance conservation FIRST and separately from the
-      // provider rules: a storage-reward is the one block type that mints, so
-      // without this arithmetic a validly-signed reward block could name any
+      // provider rules: a storage-settle is the one block type that mints, so
+      // without this arithmetic a validly-signed settle block could name any
       // balance it liked. Nothing else in the stack catches it — the chain is
       // single and valid, so neither fraud proofs nor committees ever look.
       if (block.type === 'storage-register' || block.type === 'storage-deregister') {
@@ -1026,7 +1026,7 @@ export class EngineLedger extends EventEmitter {
    * sender's chain. Verifies the whole packet (verified-human genesis, signed
    * head, inclusion of the send) and then registers exactly ONE block: the
    * send. Per-counterparty cost is O(log sender-chain), not O(chain) — the
-   * scale fix `sim/counterparty.ts` measures (ARCHITECTURE.md → G2).
+   * scale fix `sim/counterparty.ts` measures (HISTORY.md → G2).
    *
    * Handles NFT transfers (`nft-send`) on the same footing. Their claim needs
    * one extra input the transfer cannot carry — the token's MINT record, which
@@ -1306,7 +1306,7 @@ export class EngineLedger extends EventEmitter {
    *
    * Deliberately NOT lease-filtered: callers such as `buildFallbackAddrs` want
    * every address worth trying, and StorageManager applies its own warmup-aware
-   * staleness rule (right after start it hasn't heard a heartbeat cycle yet, so a
+   * staleness rule (right after start it hasn't observed a storage tick yet, so a
    * live provider loaded from disk looks stale). Use `liveStorageProviders()` when
    * the question is custody — anything that counts replicas toward a redundancy
    * target must count only live leases.
@@ -1327,7 +1327,7 @@ export class EngineLedger extends EventEmitter {
    * Can the network actually take custody of a file of this size right now?
    *
    * Counts only providers with a LIVE lease and enough free space — declared
-   * capacity from a node that stopped heartbeating yesterday is not somewhere
+   * capacity from a node nobody has seen serving since yesterday is not somewhere
    * content can live. This is the check the publish handoff hangs off: a publish
    * is not complete until minimum replicas confirm.
    */
@@ -1337,8 +1337,8 @@ export class EngineLedger extends EventEmitter {
     activeProviders: number;
     warning?: string;
   } {
-    // "Active" is the LEASE, not a 24h heartbeat window: a provider that stopped
-    // renewing is not somewhere content can live, whatever it once declared.
+    // "Active" is the LEASE, not a 24h activity window: a provider nobody has
+    // observed serving is not somewhere content can live, whatever it declared.
     const live = this.providerLedger.liveProviders(Date.now());
     const withSpace = live.filter(p => this.providerLedger.freeBytes(p.pub) >= fileSizeBytes);
     const feasible = withSpace.length >= minCopies;

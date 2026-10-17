@@ -5,8 +5,9 @@
  * measures what a design decision costs: putting provider liveness and payment
  * on the ledger as blocks.
  *
- * Today a provider writes `storage-heartbeat` blocks on its own chain at a
- * fixed cadence and one `storage-reward` per epoch. Those blocks are not
+ * Until 2026-09-22 a provider wrote `storage-heartbeat` blocks on its own chain
+ * at a fixed cadence and one `storage-reward` per epoch (both since deleted;
+ * this sim keeps them as the baseline the replacement was measured against). Those blocks are not
  * driven by anything a user did — they accrue with **time**. A provider that
  * serves nobody, stores nothing new and is read by no one still writes them,
  * forever.
@@ -26,7 +27,7 @@
  */
 
 export interface AccountingAssumptions {
-  /** Liveness proofs a provider writes per epoch (`MAX_HEARTBEATS_PER_EPOCH`). */
+  /** Liveness proofs a provider writes per epoch (the deleted heartbeat design wrote 6). */
   heartbeatsPerEpoch: number;
   /** Reward claims per epoch — one, by the claimable-epoch rule. */
   rewardsPerEpoch: number;

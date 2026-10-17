@@ -13,7 +13,8 @@
 # (peerIds: curl http://<IP>:9092/relay-info)
 #
 # Idempotent: safe to re-run. The relay runs as the invoking non-root user
-# (default: ubuntu) under pm2; identity/state lives in ~/neuron-web/.relay-*.json.
+# (default: ubuntu) under pm2; identity/state lives in ~/neuron-web/.relay-data/
+# (restore identity files there BEFORE first start — docs/CLOUD.md).
 set -euo pipefail
 
 RELAY_USER="${RELAY_USER:-ubuntu}"
@@ -73,4 +74,4 @@ echo "── relay up ──"
 sleep 3
 curl -s http://localhost:9092/relay-info || true
 echo
-echo "peerId + multiaddrs above. Open ports 9090-9092/tcp (+22) in the cloud firewall."
+echo "peerId + multiaddrs above. Open ports 9090-9092/tcp (+22), and 3478/tcp+udp if TURN (coturn, not scripted here) runs, in the cloud firewall."
