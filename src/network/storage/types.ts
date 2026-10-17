@@ -1,0 +1,97 @@
+/**
+ * Wire shapes and shared state types for the storage subsystem. Re-exported by
+ * `storage-manager.ts`, which stays the public import path.
+ */
+
+import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
+
+// Every cadence is a FRACTION of the timing profile, never wall-clock, or the
+// compressed `fast` profile would look broken (SCREENING.md §8).
+/** How often scores are re-emitted to the UI so time-based figures stay current. */
+export const statsRefreshMs = () => Math.max(5_000, STORAGE_EPOCH_MS / 48);   // 30 min at production timing
+export const spotCheckBaseMs = () => Math.max(10_000, STORAGE_EPOCH_MS / 24); // 1 h at production timing
+export const receiptWindowMs = () => STORAGE_EPOCH_MS;                // one epoch of rolling receipts
+
+export interface StorageReceipt {
+  [key: string]: unknown;
+  /** Provider that served the content */
+  providerPub: string;
+  /** Peer that retrieved and signed the receipt */
+  requesterPub: string;
+  cid: string;
+  latencyMs: number;
+  success: boolean;
+  timestamp: number;
+  /** Engine signature by requesterPub over `receiptSigningPayload`. */
+  signature: string;
+  /** Provider's smoke address — trusted for routing only on a self-receipt. */
+  providerSmokeAddr?: string;
+  /** 1-indexed response rank among all providers checked in this spot-check round (1 = fastest) */
+  responseRank?: number;
+  /** Total number of providers checked in this spot-check round */
+  totalProviders?: number;
+  /** Actual bytes stored by this provider after caching — lets other nodes update free-space stats immediately */
+  actualStoredBytes?: number;
+}
+
+export interface CacheRequest {
+  [key: string]: unknown;
+  cid: string;
+  /** Additional CIDs that must also be cached (e.g. contentCid inside a meta envelope) */
+  additionalCids?: string[];
+  /**
+   * Holders with a LIVE lease this CID already has (not merely confirmed —
+   * SCREENING.md §6). Providers ignore the request once it reaches `redundancyTarget`.
+   */
+  confirmedProviderCount?: number;
+  /**
+   * The owner's target holder count (demand is observed by the OWNER, so it
+   * travels with the request). ⚠ Attacker-written: receivers clamp it to
+   * MAX_REPLICA_TARGET.
+   */
+  redundancyTarget?: number;
+  /** Fallback fetch sources for new holders if the uploader is unreachable. */
+  confirmedProviderSmokeAddrs?: string[];
+  /** Public keys of providers selected to cache this CID */
+  targetProviders: string[];
+  uploaderPub: string;
+  /** Uploader's smoke address to pull from; omitted once its copy is released. */
+  uploaderSmokeAddr?: string;
+  timestamp: number;
+  signature: string;
+}
+
+export interface DeleteRequest {
+  /** All CIDs to delete (meta + content) */
+  cids: string[];
+  ownerPub: string;
+  timestamp: number;
+  /** ECDSA signature by ownerPub over `delete:<cids.join(',')>:<ownerPub>:<timestamp>` */
+  signature: string;
+}
+
+export interface ReplaceRequest {
+  [key: string]: unknown;
+  /** Primary old CID being replaced */
+  oldCid: string;
+  /** Additional old CIDs to drop (e.g. old inner contentCid) */
+  oldAdditionalCids?: string[];
+  /** New primary CID to cache */
+  newCid: string;
+  /** Additional new CIDs to cache (e.g. new inner contentCid) */
+  newAdditionalCids?: string[];
+  ownerPub: string;
+  /** Smoke Hub address of the owner - providers use this to fetch new blocks via WebRTC */
+  uploaderSmokeAddr?: string;
+  timestamp: number;
+  /** ECDSA signature by ownerPub over `replace:<oldCid>:<newCid>:<ownerPub>:<timestamp>` */
+  signature: string;
+}
+
+/** An own CID tracked for redundancy. `confirmedProviders` is "ever confirmed" — count live via liveHolderCount. */
+export interface TrackedCid {
+  ownerPub: string;
+  confirmedProviders: Set<string>;
+  additionalCids: string[];
+  lastDistributed: number;
+}
