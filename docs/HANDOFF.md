@@ -160,8 +160,6 @@ refresh; relay `X-Forwarded-For` honoured only from a trusted proxy.
   blocks, explorer): they read `b.contractData`, engine blocks carry
   `b.storage`. Fix with `Number(b.storage?.capacityGB)` — coerce, because a
   deregister block's `capacityGB` is unvalidated and these rows are unescaped HTML.
-- **Snapshots can never be created** (bigint `JSON.stringify`); see S23 for
-  why the apply side should go too.
 - **Relay file archive is `O(archive)` per write**: `archiveFileRecord` scans
   the whole `fileStore` to retire tombstones on every stored record, and sorts
   it on overflow. Retire on a timer or keep an expiry index.

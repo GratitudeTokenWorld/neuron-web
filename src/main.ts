@@ -3433,9 +3433,6 @@ function wireNodeEvents() {
   node.on('account:synced', () => {
     debouncedRefreshTab();
   });
-  node.on('block:received', () => {
-    debouncedRefreshTab();
-  });
   node.on('resync', (data: unknown) => {
     const d = data as { newAccounts: number; newBlocks: number };
     if (d.newAccounts > 0 || d.newBlocks > 0) {

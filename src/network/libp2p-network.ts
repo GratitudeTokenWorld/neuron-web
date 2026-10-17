@@ -253,7 +253,6 @@ function topicLockouts(network: string): string { return `neuronchain/${PROTOCOL
 // Do not resurrect it for convenience.
 function topicPeerAddrs(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/peer-addrs`; }
 function topicRelays(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/relays`; }
-function topicSnapshots(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/snapshots`; }
 // Per-shard engine-block topics: a node subscribes only to own + followed shards,
 // so bandwidth is O(own + followed), never O(network).
 function engineBlocksPrefix(network: string): string { return `neuronchain/${PROTOCOL_VERSION}/${network}/engine-blocks/`; }
@@ -696,7 +695,6 @@ export class Libp2pNetwork extends EventEmitter {
     pubsub.subscribe(topicLockouts(this.network));
     pubsub.subscribe(topicPeerAddrs(this.network));
     pubsub.subscribe(topicRelays(this.network));
-    pubsub.subscribe(topicSnapshots(this.network));
     pubsub.subscribe(topicFileAnnouncements(this.network));
     // Per-shard topics: whatever subscribeEngineShard() accumulated before start.
     for (const shard of this.subscribedEngineShards) {
@@ -908,29 +906,11 @@ export class Libp2pNetwork extends EventEmitter {
       return;
     }
 
+    // Legacy block synapses are IGNORED: nothing honest publishes there and the
+    // engine rejects every legacy block, while persisting them let any peer grow
+    // the `blocks` store without bound (ARCHITECTURE §13 S24).
     for (let i = 0; i < NUM_SYNAPSES; i++) {
-      if (topic === topicBlocks(this.network, i)) {
-        const raw = decode<Record<string, unknown>>(data);
-        if (raw.hash === null || raw.accountPub === null || raw.signature === null) return;
-        if (typeof raw._gen === 'number' && raw._gen < this.generation) return;
-        const block = this.deserializeBlock(raw);
-        // Dedup stops gossip loops, so block:received fires once per hash; a
-        // recipient that missed it relies on node.ts sweepUnclaimedReceives().
-        if (block && !this.processedBlocks.has(block.hash)) {
-          // Drop blocks from accounts under an active lockout.
-          const lockout = this.lockoutNotices.get(block.accountPub);
-          if (lockout && lockout.lockedUntil > Date.now()) {
-            return;
-          }
-          this.processedBlocks.add(block.hash);
-          this.capSet(this.processedBlocks);
-          this.blockVersionCounter++;
-          this.saveBlockVersion();
-          await this.db.put('blocks', { ...block, _blockVersion: this.blockVersionCounter } as NeuronDB['blocks']);
-          this.emit('block:received', block);
-        }
-        return;
-      }
+      if (topic === topicBlocks(this.network, i)) return;
     }
 
     // Engine blocks: { blockHex, _gen } on a per-shard topic. Verify (hash +
@@ -1121,14 +1101,6 @@ export class Libp2pNetwork extends EventEmitter {
       return;
     }
 
-    // Snapshot announcements — node.ts decides whether to fetch and apply.
-    if (topic === topicSnapshots(this.network)) {
-      const msg = decode<{ cid?: string; sizeBytes?: number; epochBlock?: string; timestamp?: number }>(data);
-      if (msg.cid && typeof msg.cid === 'string' && msg.epochBlock) {
-        this.emit('snapshot:announced', { cid: msg.cid, sizeBytes: msg.sizeBytes ?? 0, epochBlock: msg.epochBlock });
-      }
-      return;
-    }
   }
 
   publishBlock(block: AccountBlock): void {
@@ -1200,12 +1172,6 @@ export class Libp2pNetwork extends EventEmitter {
   isLockedOut(accountPub: string): boolean {
     const notice = this.lockoutNotices.get(accountPub);
     return !!notice && notice.lockedUntil > Date.now();
-  }
-
-  /** Announce a snapshot; peers fetch the CID from SmokeStore. */
-  publishSnapshot(cid: string, sizeBytes: number, epochBlock: string): void {
-    if (!this.running) return;
-    this.publish(topicSnapshots(this.network), { cid, sizeBytes, epochBlock, timestamp: Date.now() });
   }
 
   publishInboxSignal(recipientPub: string, senderPub: string, blockHash: string, amount: number, signature?: string): void {
@@ -1507,12 +1473,7 @@ export class Libp2pNetwork extends EventEmitter {
     }
   }
 
-  /** Let a block hash be processed again — node.ts calls this when addBlock fails, so a re-broadcast can retry. */
-  forgetBlock(hash: string): void {
-    this.processedBlocks.delete(hash);
-  }
-
-  /** Engine-block equivalent of forgetBlock — re-allow an orphaned block to be reprocessed. */
+  /** Re-allow an orphaned engine block to be reprocessed. */
   forgetEngineBlock(hash: string): void {
     this.processedEngineBlocks.delete(hash);
   }
@@ -1594,30 +1555,6 @@ export class Libp2pNetwork extends EventEmitter {
     'storage-register', 'storage-deregister', 'storage-settle',
     'update',
   ]);
-
-  private deserializeBlock(data: Record<string, unknown>): AccountBlock | null {
-    try {
-      if (!data.hash || !data.accountPub) return null;
-      const type = String(data.type);
-      if (!Libp2pNetwork.VALID_BLOCK_TYPES.has(type)) return null;
-      return {
-        hash: String(data.hash), accountPub: String(data.accountPub),
-        index: Number(data.index), type: type as AccountBlock['type'],
-        previousHash: String(data.previousHash), balance: Number(data.balance),
-        timestamp: Number(data.timestamp), signature: String(data.signature),
-        recipient: data.recipient ? String(data.recipient) : undefined,
-        amount: data.amount ? Number(data.amount) : undefined,
-        sendBlockHash: data.sendBlockHash ? String(data.sendBlockHash) : undefined,
-        sendFrom: data.sendFrom ? String(data.sendFrom) : undefined,
-        receiveAmount: data.receiveAmount ? Number(data.receiveAmount) : undefined,
-        faceMapHash: data.faceMapHash ? String(data.faceMapHash) : undefined,
-        contractData: data.contractData ? String(data.contractData) : undefined,
-        contentCid: data.contentCid ? String(data.contentCid) : undefined,
-        updateData: data.updateData ? String(data.updateData) : undefined,
-        relayCredentials: data.relayCredentials ? (() => { try { return JSON.parse(String(data.relayCredentials)); } catch { return undefined; } })() : undefined,
-      };
-    } catch { return null; }
-  }
 
   publishStorageReceipt(receipt: Record<string, unknown>): void {
     if (!this.running) return;

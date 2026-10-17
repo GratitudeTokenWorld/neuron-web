@@ -15,7 +15,6 @@ import { VoteManager, Vote } from '../core/vote';
 import { KeyPair, signData, verifySignature } from '../core/crypto';
 import { EventEmitter } from '../core/events';
 import { multiaddr } from '@multiformats/multiaddr';
-import { createSnapshot, parseSnapshot, SNAPSHOT_TRIGGER_BYTES } from '../core/snapshot';
 import { type Block as EngineBlock } from '../engine/core/block';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { sign as engineSign, verify as engineVerify } from '../engine/core/keys';
@@ -104,8 +103,6 @@ export class NeuronNode extends EventEmitter {
   private publishDebounce: ReturnType<typeof setTimeout> | null = null;
   private pendingInboundTimer: ReturnType<typeof setInterval> | null = null;
   private providerDiscoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Blocks waiting for their parent, keyed by previousHash; evicted after PENDING_BLOCK_TTL_MS. */
-  private pendingBlocks: Map<string, { blocks: AccountBlock[]; addedAt: number }> = new Map();
   /** Engine blocks waiting for their parent (same TTL). */
   private pendingEngineBlocks: Map<string, { blocks: EngineBlock[]; addedAt: number }> = new Map();
   private static readonly PENDING_BLOCK_TTL_MS = 5 * 60 * 1000;
@@ -120,8 +117,6 @@ export class NeuronNode extends EventEmitter {
 
   localKeys: Map<string, KeyPair> = new Map();
   private processedInbox: Set<string> = new Set();
-  private lastSnapshotBytes = 0;
-  private snapshotPending = false;
   private watchedInboxes: Set<string> = new Set();
   private static readonly MAX_INBOX = 10_000;
   private dialingPeers: Set<string> = new Set();
@@ -174,10 +169,6 @@ export class NeuronNode extends EventEmitter {
         this.publishDebounce = null;
         this.publishLocalData();
       }, 500);
-    });
-
-    this.net.on('block:received', async (block: unknown) => {
-      await this.handleIncomingBlock(block as AccountBlock);
     });
 
     this.net.on('engineblock:received', async (block: unknown) => {
@@ -248,16 +239,6 @@ export class NeuronNode extends EventEmitter {
     });
     this.net.on('peer:disconnected', (id: unknown) => this.emit('peer:disconnected', id));
 
-    // Apply a gossiped snapshot only when the ledger is empty (bootstrap).
-    this.net.on('snapshot:announced', async (info: unknown) => {
-      const { cid } = info as { cid: string; sizeBytes: number; epochBlock: string };
-      if (this.ledger.allBlocks.size > 0) return;
-      try {
-        const data = await this.store.retrieve(cid, 60_000);
-        if (data) await this.applySnapshot(data);
-      } catch { /* snapshot unavailable - normal sync will follow */ }
-    });
-
     this.net.on('generation:changed', (isReset: unknown) => {
       if (isReset) {
         // A testnet reset — wipe in-memory state; main.ts reloads.
@@ -318,46 +299,6 @@ export class NeuronNode extends EventEmitter {
     const conns = (this.net.libp2p?.getConnections?.() ?? []).map(c => c.remotePeer.toString());
     for (const [peerId, entry] of known) {
       await this.dialPeer(peerId, entry.addrs);
-    }
-  }
-
-  /**
-   * Add a block; on success, retry any children queued for it. Legacy path: the
-   * engine rejects every AccountBlock (content-hash mismatch), so the casts to
-   * EngineBlock in this path never apply one.
-   */
-  private async handleIncomingBlock(b: AccountBlock): Promise<void> {
-    if (b.type === 'open' && !this.ledger.accounts.has(b.accountPub)) {
-      this.ledger.registerAccount({ username: b.accountPub, pub: b.accountPub, balance: 0, nonce: 0, createdAt: b.timestamp, faceMapHash: b.faceMapHash || '' });
-    }
-    const result = await this.ledger.addBlock(b as unknown as EngineBlock);
-    if (result.success) {
-      this.emit('block:received', b);
-      this.voteIfConflict(b);
-      this.autoReceive(b);
-      const entry = this.pendingBlocks.get(b.hash);
-      if (entry) {
-        this.pendingBlocks.delete(b.hash);
-        for (const child of entry.blocks) await this.handleIncomingBlock(child);
-      }
-      this.dirtyAccounts.add(b.accountPub);
-    } else if (result.error === 'previousHash mismatch') {
-      // Parent not yet here: queue it, and clear gossip dedup so a re-broadcast
-      // can also retry it. Stale entries are evicted first.
-      this.net.forgetBlock(b.hash);
-      const now = Date.now();
-      for (const [k, v] of this.pendingBlocks) {
-        if (now - v.addedAt > NeuronNode.PENDING_BLOCK_TTL_MS) this.pendingBlocks.delete(k);
-      }
-      const existing = this.pendingBlocks.get(b.previousHash);
-      if (existing) {
-        existing.blocks.push(b);
-      } else {
-        this.pendingBlocks.set(b.previousHash, { blocks: [b], addedAt: now });
-      }
-    } else {
-      // Allow the re-broadcast cycle to retry other transient failures.
-      this.net.forgetBlock(b.hash);
     }
   }
 
@@ -707,11 +648,10 @@ export class NeuronNode extends EventEmitter {
     this.voteProcessInterval = setInterval(() => this.ledger.processConflicts(), 3000);
     this.resyncInterval = setInterval(() => this.resyncFromNet(), 60_000);
     this.relayLivenessInterval = setInterval(() => this.checkRelayLiveness(), 5 * 60 * 1000);
-    // Every 20 s: re-publish (NOT incremental — see publishLocalData), sweep, snapshot.
+    // Every 20 s: re-publish (NOT incremental — see publishLocalData), sweep.
     this.publishInterval = setInterval(() => {
       this.publishLocalData(false);
       this.sweepUnclaimedReceives();
-      this.maybeCreateSnapshot().catch(console.error);
     }, 20_000);
 
     setTimeout(() => this.publishLocalData(), 3000);
@@ -883,54 +823,6 @@ export class NeuronNode extends EventEmitter {
 
   stopValidating(): void {
     if (this.status === 'validating') { this.status = 'running'; this.emit('validating:stopped'); }
-  }
-
-  // ── Epoch snapshots ───────────────────────────────────────────────────────
-
-  /**
-   * Once the estimated chain size has grown by SNAPSHOT_TRIGGER_BYTES since the
-   * last snapshot, store a compressed snapshot and announce its CID for bootstrapping.
-   */
-  async maybeCreateSnapshot(): Promise<void> {
-    if (this.snapshotPending) return;
-    const currentBytes = this.ledger.estimateBlockchainSizeBytes();
-    if (currentBytes - this.lastSnapshotBytes < SNAPSHOT_TRIGGER_BYTES) return;
-
-    this.snapshotPending = true;
-    try {
-      const accounts = Array.from(this.ledger.accounts.values());
-      const blocks = Array.from(this.ledger.allBlocks.values());
-      const head = blocks.reduce((best, b) => (!best || b.timestamp > best.timestamp) ? b : best, blocks[0] as EngineBlock | undefined);
-      const epochBlock = head?.hash ?? '0'.repeat(64);
-
-      // ⚠ snapshot.ts still takes the legacy shapes, and an engine block's bigint
-      // balance makes its JSON.stringify throw — this path cannot succeed yet.
-      const data = await createSnapshot(this.ledger.network, accounts as Account[], blocks as unknown as AccountBlock[], epochBlock);
-      const cid = await this.store.store(data);
-
-      this.net.publishSnapshot(cid, data.byteLength, epochBlock);
-      this.lastSnapshotBytes = currentBytes;
-      this.emit('snapshot:created', { cid, bytes: data.byteLength });
-    } catch (err) {
-      console.error('[Snapshot] creation failed:', err);
-    } finally {
-      this.snapshotPending = false;
-    }
-  }
-
-  /** Apply a snapshot — only to an empty ledger (bootstrap), never over existing state. */
-  async applySnapshot(data: Uint8Array): Promise<boolean> {
-    if (this.ledger.allBlocks.size > 0) return false;
-
-    const snap = await parseSnapshot(data);
-    if (!snap || snap.network !== this.ledger.network) return false;
-
-    for (const acc of snap.accounts) this.ledger.registerAccount(acc);
-    for (const block of snap.blocks) await this.ledger.addBlock(block as unknown as EngineBlock);
-
-    this.lastSnapshotBytes = this.ledger.estimateBlockchainSizeBytes();
-    this.emit('snapshot:applied', { epochBlock: snap.epochBlock, blocks: snap.blocks.length });
-    return true;
   }
 
   // ── Public API ────────────────────────────────────────────────────────────

@@ -280,7 +280,7 @@ and the shard topic re-publishing every held block every 20 s.
 - Beacons also ride the cache receipt, point to point.
 - `GET /holders?cid=` gives readers a route. Only owner-assigned holders are listed.
 - Cache requests, receipts, deletes and replaces go point to point.
-- Dead or wasteful topics are deleted: `peer-addrs`, `generation`'s 20 s publish, `votes`, `blocks/0..3`, `lockouts`, `snapshots`.
+- Dead or wasteful topics are deleted: `peer-addrs`, `generation`'s 20 s publish, `votes`, `blocks/0..3`, `lockouts`, `snapshots` (deleted 2026-10-17).
 - The shard publish becomes incremental.
 - The DHT is the named long-term replacement.
 
