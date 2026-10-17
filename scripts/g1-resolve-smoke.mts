@@ -317,9 +317,13 @@ check(
   // An INFLATED record: the signature is honest, the size is not. A verifier
   // that trusted the signed envelope's own string, instead of rebuilding the
   // payload from the record's fields, would accept this.
-  const inflated = { ...announce, cid: cid.slice(0, -1) + '0', sizeBytes: 1_073_741_824 };
+  // Each derived CID must DIFFER from the real one — the real CID is random per
+  // run, and when it already ended in the substituted digits the "bad" record
+  // was the good one and the check failed 1 run in 16 (2026-10-17).
+  const otherTail = (c: string, tail: string, alt: string) => c.slice(0, -tail.length) + (c.endsWith(tail) ? alt : tail);
+  const inflated = { ...announce, cid: otherTail(cid, '0', '1'), sizeBytes: 1_073_741_824 };
   // And one whose signature belongs to a different CID entirely.
-  const forgedFile = { ...meta, cid: cid.slice(0, -2) + 'ab', signature: announce.signature };
+  const forgedFile = { ...meta, cid: otherTail(cid, 'ab', 'cd'), signature: announce.signature };
 
   const pubFile = (r: unknown) => pubsub.publish(filesTopic, new TextEncoder().encode(JSON.stringify(r)));
   await pubFile(announce); await pubFile(inflated); await pubFile(forgedFile);
