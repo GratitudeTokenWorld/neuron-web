@@ -1,7 +1,7 @@
 import { NetworkType } from '../core/dag-ledger';
 import { EngineLedger, CHALLENGE_WINDOW_MS, REQUIRED_ATTESTERS, type LedgerAccount } from '../ledger/engine-ledger';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
-import { resolveAccountFromRelays, relayHttpBase, looksLikeAccountPub, fetchPendingSends, fetchBlockByHash, fetchHeadProof, fetchMintProof, fetchProviders, fetchFileRecords } from './account-resolver';
+import { resolveAccountDetailed, relayHttpBase, looksLikeAccountPub, fetchPendingSends, fetchBlockByHash, fetchHeadProof, fetchMintProof, fetchProviders, fetchFileRecords } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { pollIntervalMs } from '../engine/content/custody';
 import { signStorageMsg, verifyStorageMsg } from './storage-signing';
@@ -1090,7 +1090,10 @@ export class NeuronNode extends EventEmitter {
     const query = looksLikeAccountPub(identifier)
       ? { pub: identifier.toLowerCase() }
       : { username: identifier };
-    const rec = await resolveAccountFromRelays(this.relayResolveBases(), query, this.ledger.network);
+    const { record: rec, conflict } = await resolveAccountDetailed(this.relayResolveBases(), query, this.ledger.network);
+    // Relays disagree about who owns this name: the cached binding may be the
+    // very one in dispute, so value must not route by it (S15).
+    if (conflict.length > 0) return null;
     if (!rec) return local;
 
     const account: LedgerAccount & Record<string, unknown> = {
