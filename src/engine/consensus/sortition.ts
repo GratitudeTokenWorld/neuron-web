@@ -40,11 +40,12 @@ function selectedSeats(ratio: number, units: number, p: number): number {
 }
 
 /**
- * Float weight → integer lottery tickets, floored at 1. ⚠ So a weight-0 key still
- * holds one ticket; `CommitteeFinality.applyVote` does not reject weight 0.
+ * Float weight → integer lottery tickets: any positive weight holds at least one,
+ * zero holds none. Until 2026-10-17 zero was floored to one too, so every
+ * unbonded or slashed key — free to mint — held a ticket (SCREENING.md §15).
  */
 function weightToUnits(weight: number): number {
-  return Math.max(1, Math.round(weight));
+  return weight > 0 ? Math.max(1, Math.round(weight)) : 0;
 }
 
 /** Committee seats `beta` wins at `weight` of `totalWeight`. */

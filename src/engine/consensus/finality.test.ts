@@ -84,6 +84,21 @@ describe('committee finality', () => {
     expect(f.applyVote({ ...v, blockHash: '00'.repeat(32) }).reason).toBe('unknown block');
   });
 
+  it('rejects a vote from a key that weighs 0 (unbonded or slashed)', () => {
+    const real = committeeVotesFor(block)[0]!;
+    const zeroFor = (id: string) => (id === real.accountId ? 0 : W);
+    const f = new CommitteeFinality(
+      { committeeSize: COMMITTEE }, { weightOf: zeroFor, totalWeight: () => TOTAL }, seedFor);
+    f.registerBlock(block);
+    expect(f.applyVote(real)).toMatchObject({ accepted: false, reason: 'not a validator' });
+
+    // And no weight-0 key can even draw a seat to vote with.
+    for (let i = 0; i < N; i++) {
+      const { priv, pub } = keyFromScalar(i);
+      expect(castCommitteeVote(priv, pub, block, SEED, EPOCH, 0, TOTAL, COMMITTEE)).toBeNull();
+    }
+  });
+
   it('rejects a sortition proof from the wrong epoch seed', () => {
     const f = newFinality();
     f.registerBlock(block);

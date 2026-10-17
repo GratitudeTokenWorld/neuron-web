@@ -65,6 +65,15 @@ describe('VRF self-sortition', () => {
     expect(seatsFromBeta(beta, 500, 100, 1000)).toBe(500); // units = round(weight)
   });
 
+  it('weight 0 holds no ticket, even when everyone is selected', () => {
+    // Unbonded and slashed keys weigh 0; flooring them to one ticket let any
+    // number of free keys into the committee.
+    const beta = vrfProve(keyFromScalar(1).priv, sortitionAlpha(SEED, 0, 0)).beta;
+    expect(seatsFromBeta(beta, 0, 100, 1000)).toBe(0);
+    expect(seatsFromBeta(beta, -5, 100, 1000)).toBe(0);
+    expect(seatsFromBeta(beta, 0.2, 100, 1000)).toBe(1); // positive weight keeps its floor
+  });
+
   it('expected committee size ≈ target across many equal-weight validators', () => {
     const N = 600;
     const weight = 100;

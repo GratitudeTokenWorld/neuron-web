@@ -127,8 +127,9 @@ export class CommitteeFinality {
     }
     const seed = this.seedFor(v.epoch);
     if (seed === undefined) return { accepted: false, reason: 'unknown epoch seed' };
-    // ⚠ weight 0 is not rejected here, and sortition floors it to one ticket.
     const weight = this.weights.weightOf(v.accountId, v.epoch);
+    // Unbonded and slashed keys weigh 0 and hold no seat, whatever the proof says.
+    if (!(weight > 0)) return { accepted: false, reason: 'not a validator' };
     const total = this.weights.totalWeight(v.epoch);
     const seats = verifySortition(v.accountId, seed, v.epoch, v.shard, weight, total, this.params.committeeSize, v.pi);
     if (seats === null) return { accepted: false, reason: 'invalid sortition proof' };

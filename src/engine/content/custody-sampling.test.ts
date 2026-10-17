@@ -140,6 +140,16 @@ describe('liveness from observation, not from announcement', () => {
     expect(l.isLive('P', T + 200, WINDOW)).toBe(true);
   });
 
+  it('a failure does not renew the lease', () => {
+    // Served once, then a single failed check just before the window closes:
+    // the lease still runs from the success, not from the failure.
+    const l = new CustodyLiveness();
+    l.record('P', true, T);
+    l.record('P', false, T + WINDOW - 10);
+    expect(l.isLive('P', T + WINDOW + 1, WINDOW)).toBe(false);
+    expect(l.lastEvidenceAt('P')).toBe(T);
+  });
+
   it('evicts on consecutive failures', () => {
     const l = new CustodyLiveness();
     l.record('P', false, T);

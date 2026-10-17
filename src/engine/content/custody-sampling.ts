@@ -84,8 +84,9 @@ export function cheatingExpectedValue(args: {
 /**
  * The lease from OBSERVED service (spot checks and reads), not announcements
  * (ARCHITECTURE.md §8.2):
- * 1. Live while the latest observation is within `maxSilenceMs` — ⚠ any
- *    observation, success OR failure, restarts that window.
+ * 1. Live while the latest SUCCESSFUL observation is within `maxSilenceMs`. A
+ *    failure never renews the lease (until 2026-10-17 it did, so each failed
+ *    spot check bought a provider another window).
  * 2. `FAILURES_BEFORE_EVICTION` consecutive failures mean gone.
  * 3. Never observed means live for one window from first sight, so joining
  *    works (Principle 1), and not after.
@@ -97,6 +98,7 @@ export interface LivenessObservation {
 
 export class CustodyLiveness {
   private readonly last = new Map<string, LivenessObservation>();
+  private readonly lastOk = new Map<string, number>();
   private readonly failStreak = new Map<string, number>();
   private readonly firstSeen = new Map<string, number>();
 
@@ -104,6 +106,7 @@ export class CustodyLiveness {
   record(provider: string, ok: boolean, now: number = Date.now()): void {
     if (!this.firstSeen.has(provider)) this.firstSeen.set(provider, now);
     this.last.set(provider, { ok, at: now });
+    if (ok) this.lastOk.set(provider, now);
     this.failStreak.set(provider, ok ? 0 : (this.failStreak.get(provider) ?? 0) + 1);
   }
 
@@ -119,25 +122,23 @@ export class CustodyLiveness {
   /** Is this provider still holding, on the evidence? `maxSilenceMs` is the lease window. */
   isLive(provider: string, now: number, maxSilenceMs: number): boolean {
     if (this.consecutiveFailures(provider) >= FAILURES_BEFORE_EVICTION) return false;
-    // Strictly less than: at exactly one window the lease is gone.
-    const obs = this.last.get(provider);
-    if (obs) return now - obs.at < maxSilenceMs;
-    // Never probed: live while inside the joining grace, and not after.
-    const since = this.firstSeen.get(provider);
-    if (since === undefined) return false;
-    return now - since < maxSilenceMs;
+    // Strictly less than: at exactly one window the lease is gone. Never served:
+    // live inside the joining grace from first sight, and not after.
+    const since = this.lastEvidenceAt(provider);
+    return since !== undefined && now - since < maxSilenceMs;
   }
 
   /**
-   * The instant `isLive` measures silence from (latest observation, else first
+   * The instant `isLive` measures silence from (latest success, else first
    * sight); exposed so nothing re-derives the lease clock and drifts from it.
    */
   lastEvidenceAt(provider: string): number | undefined {
-    return this.last.get(provider)?.at ?? this.firstSeen.get(provider);
+    return this.lastOk.get(provider) ?? this.firstSeen.get(provider);
   }
 
   forget(provider: string): void {
     this.last.delete(provider);
+    this.lastOk.delete(provider);
     this.failStreak.delete(provider);
     this.firstSeen.delete(provider);
   }
@@ -157,6 +158,7 @@ export class CustodyLiveness {
 
   clear(): void {
     this.last.clear();
+    this.lastOk.clear();
     this.failStreak.clear();
     this.firstSeen.clear();
   }
