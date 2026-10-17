@@ -85,25 +85,22 @@ boots straight onto it. ⚠ The earlier boxes were built on `neuron-net` + a
 floating IP; booting on `public` via the API has not been exercised yet. If
 `server create --network public` errors, create the same spec in the panel.
 
-## Relay boxes — DELETED 2026-09-23
+## Relay boxes — LIVE (rebuilt from zero 2026-10-17)
 
-Last known state, kept so the peerIds can be reused. **The IPs are gone with the
-boxes** and a rebuild will get new ones.
-
-| Box | Last public IP | peerId |
+| Box | Public IP | peerId |
 |---|---|---|
-| `neuron-relay-1` | 80.97.27.224 | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` |
-| `neuron-relay-2` | 80.97.27.112 | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` |
-| `neuron-relay-3` | 81.181.166.215 | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` |
+| `neuron-relay-1` | 81.181.166.215 | `12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn` |
+| `neuron-relay-2` | 80.97.27.220 | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` |
+| `neuron-relay-3` | 80.97.27.187 | `12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV` |
 
-relay-1/-2 were created 2026-08-09, relay-3 on 2026-09-21. Lucian had all three
-deleted on 2026-09-23 to stop them billing overnight. Each box's identity
-(`.relay-peer-id.json`, `.relay-signing-key.json`, `.relay-attester-key.json`)
-is in `.relay-backups/<box>/` (gitignored). Reusing it is **optional**: it keeps
-the peerId, so the baked-address edit is IP-only. Fresh identities are equally
-fine. The chain, face DB and archives were not kept and should not have been —
-the settlement block format changed after the last deploy, so any rebuild starts
-from a fresh chain. Procedure: *Rebuilding a relay* below.
+Built on `public` with fresh identities and a fresh chain (Lucian: no history
+needed). The previous boxes were deleted 2026-09-23; their identities are
+retired in `.relay-backups/retired-2026-09-23/`. New identities are backed up
+in `.relay-backups/<box>/` (gitignored). relay-1's IP is the old relay-3's —
+cloudify reuses released addresses, so expect a changed SSH host key on a
+recycled IP and check it against the box's console log
+(`console log show <box>`, the `SSH HOST KEY FINGERPRINTS` block) before
+trusting it.
 
 What they ran: `b2i.2c-2g`, `base-ubuntu-26.04`, **Node 26**, pm2-managed, an
 archive super-node + attester each ([SUPERNODE.md](SUPERNODE.md), bare-IP
@@ -130,12 +127,10 @@ shares reconstructs it, and three co-located custodians are one seizure. See
 ARCHITECTURE.md → §10.5 *OPEN security finding: the 2-of-n custody split is one domain
 deep*, and `custodyIsSplit` / `domainsToCompromise` in `src/core/shamir.ts`.
 
-## Account state (verified 2026-10-17, read-only)
+## Account state (2026-10-17)
 
-- **0 servers.** Keypair: `neuron-ops`.
-- ⚠ **3 floating IPs still allocated**, unassociated (the three above). They are
-  no longer needed; releasing them is a deletion, so it waits on Lucian's OK
-  (`floating ip delete <id>`, see *Teardown*).
+- **3 servers** (the table above). Keypair: `neuron-ops`. **No floating IPs**
+  (the last three were released 2026-10-17).
 - Networks: **`public`** (`0a92fd7a-…`, `router:external` + `shared`; boxes boot
   on it directly) and **`neuron-net`** (`10.10.0.0/24`) + **`neuron-router`**,
   which existed only to carry floating IPs and are now unused.
@@ -208,6 +203,18 @@ on the `public` network, security group `neuron-relay`.
 ```
 
 If API creation errors while the panel works, create the same spec in the panel.
+
+The setup script clones `origin` (GitHub). When local `main` is ahead of it,
+ship the exact commit instead — this is how the 2026-10-17 boxes were built:
+
+```sh
+git bundle create /tmp/neuron.bundle main
+scp -i ~/.ssh/neuron-ops /tmp/neuron.bundle scripts/setup-relay-box.sh ubuntu@<IP>:/tmp/
+ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "git clone -q -b main /tmp/neuron.bundle ~/neuron-web && sudo bash /tmp/setup-relay-box.sh"
+```
+
+(`-b main` matters: a bundle carries no HEAD. Later updates: a new bundle,
+then `git -C ~/neuron-web pull /tmp/neuron.bundle main`.)
 
 **2. Provision.** To reuse a backed-up peerId, drop the identity files in
 **before the relay runs for real** — the setup script starts it once under a

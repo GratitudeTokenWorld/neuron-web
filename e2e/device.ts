@@ -439,7 +439,7 @@ export async function relayFiles(
  * whole time.
  */
 export const RELAY_BASES = (process.env.E2E_RELAYS
-  ?? 'http://localhost:9092,http://80.97.27.224:9092,http://80.97.27.112:9092,http://81.181.166.215:9092').split(',');
+  ?? 'http://localhost:9092,http://81.181.166.215:9092,http://80.97.27.220:9092,http://80.97.27.187:9092').split(',');
 
 
 /** Seed the synthetic face before the app boots, and on every later load. */

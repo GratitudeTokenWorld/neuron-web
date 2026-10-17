@@ -15,46 +15,19 @@ Written 2026-09-23; state updated 2026-10-17 at HEAD `711112e`. Read this, then
 3. `docs/ARCHITECTURE.md` for the design and the open security findings (§13);
    `docs/HISTORY.md` for how it got there.
 
-## Infrastructure — THE BOXES ARE DELETED
+## Infrastructure — three relays LIVE (rebuilt from zero 2026-10-17)
 
-Lucian had all three relays deleted on 2026-09-23 to stop them billing
-overnight. **This is expected, reversible, and nothing is lost.**
-
-### The testnet chain is GONE, and that is correct
-
-Nothing of the chain, accounts, face DB or archives was kept, and none of it
-should have been. **The block format has changed since the relays were last
-deployed** (`bf5dbce`): `storedBytes` was added to the settlement payload and
-settlement amounts went from bytes to milli-UNIT (DECISIONS.md → D7). An old
-settle block would now be rejected by its own validator, so a rebuild has to
-start from a fresh chain whatever we did. Lucian's standing rule applies and was
-restated here: wipe freely, it is cheap and expected.
-
-### What was kept
-
-`.relay-backups/<box>/` (gitignored) holds the three identity files per box:
-`.relay-peer-id.json`, `.relay-signing-key.json`, `.relay-attester-key.json`.
-Reusing them is **optional** — it keeps the peerId, so the address edit on
-rebuild is IP-only. Fresh identities are equally fine.
-
-**No floating IPs** (Lucian, 2026-10-17): every new box gets a new, unique
-public IP for free, so a rebuilt box always comes back on a new address and the
-baked addresses are updated as a normal step. The three old floating IPs are
-still allocated and unused; releasing them waits on Lucian's OK.
-
-| box | last IP (gone) | peerId |
+| box | IP | peerId |
 |---|---|---|
-| `neuron-relay-1` | 80.97.27.224 | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` |
-| `neuron-relay-2` | 80.97.27.112 | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` |
-| `neuron-relay-3` | 81.181.166.215 | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` |
+| `neuron-relay-1` | 81.181.166.215 | `12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn` |
+| `neuron-relay-2` | 80.97.27.220 | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` |
+| `neuron-relay-3` | 80.97.27.187 | `12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV` |
 
-### To rebuild (ask Lucian first — billable)
-
-One runbook: [CLOUD.md → *Building or rebuilding a
-relay*](CLOUD.md#building-or-rebuilding-a-relay) — create on `public`,
-provision, optionally drop in the backed-up identity **before first start**,
-federate (every other box's `PEER_RELAYS` changes too), update the baked
-addresses (the file list is there), verify.
+`b2i.2c-2g` on the `public` network, fresh identities, fresh chain (Lucian:
+"no history of the chain needed"), federated, baked into the client. No
+floating IPs any more. Provisioned from a git bundle of local `main` because
+`origin` was behind (CLOUD.md → *Building or rebuilding a relay*). Runbook and
+the baked-address file list: CLOUD.md.
 
 ⚠ **All three share one failure domain** (cloudify, single AZ `nova`, relay-1
 and relay-2 ~1.1 ms apart). Irrelevant to anything under test — nothing in the

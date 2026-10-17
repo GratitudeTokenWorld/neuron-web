@@ -50,16 +50,16 @@ import { fetchHeadProof } from '../src/network/account-resolver.js';
 const RELAYS = {
   keep: {
     name: 'relay-1',
-    ip: '80.97.27.224',
-    dial: '/ip4/80.97.27.224/tcp/9091/p2p/12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh',
-    http: 'http://80.97.27.224:9092',
+    ip: '81.181.166.215',
+    dial: '/ip4/81.181.166.215/tcp/9091/p2p/12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn',
+    http: 'http://81.181.166.215:9092',
   },
   // The one we take down, so it is the one with the hole.
   target: {
     name: 'relay-2',
-    ip: '80.97.27.112',
-    dial: '/ip4/80.97.27.112/tcp/9091/p2p/12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU',
-    http: 'http://80.97.27.112:9092',
+    ip: '80.97.27.220',
+    dial: '/ip4/80.97.27.220/tcp/9091/p2p/12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC',
+    http: 'http://80.97.27.220:9092',
   },
 };
 

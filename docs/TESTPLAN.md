@@ -27,9 +27,9 @@ your local dev relay + 2–3 browser profiles.
 
 | Relay | Last IP | peerId | Baked into the client? |
 |---|---|---|---|
-| relay-1 | `80.97.27.224` | `12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh` | yes |
-| relay-2 | `80.97.27.112` | `12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU` | yes |
-| relay-3 | `81.181.166.215` | `12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh` | yes (since 2026-09-26) |
+| relay-1 | `81.181.166.215` | `12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn` | yes |
+| relay-2 | `80.97.27.220` | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` | yes |
+| relay-3 | `80.97.27.187` | `12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV` | yes (since 2026-09-26) |
 
 ## Before you start
 
@@ -163,7 +163,7 @@ The build defaults to `REQUIRED_ATTESTERS=2` (non-LOCAL_ONLY), so account creati
    The nullifier from attester #1 is what the open block commits.
 5. **Fail signatures to watch for** (the old bugs):
    - `1/2 attestations` → the client couldn't reach attester #2. Check
-     `http://80.97.27.112:9092/relay-info` returns `signingPub`, and that the browser
+     `http://80.97.27.220:9092/relay-info` returns `signingPub`, and that the browser
      console shows no CORS error on `/face-verify/challenge` (needs `x-network` in
      `Access-Control-Allow-Headers` — fixed in `624d0d8`).
    - Attestation succeeds but account invisible in Browser B → see T2.
@@ -175,7 +175,7 @@ The build defaults to `REQUIRED_ATTESTERS=2` (non-LOCAL_ONLY), so account creati
 > flow calls the relays' `GET /resolve?username=bob` and verifies the record's
 > signature locally. So bob will NOT appear in A spontaneously; he appears when
 > A first searches for or sends to him. Sanity-check the endpoint directly:
-> `curl "http://80.97.27.224:9092/resolve?username=bob&network=testnet"` (expect
+> `curl "http://81.181.166.215:9092/resolve?username=bob&network=testnet"` (expect
 > the JSON record within ~20 s of bob's creation — the owner's publish tick).
 > Also expect `[Archive] Stored account record user=…` in relay logs with
 > `DEBUG_ARCHIVE=1`.
@@ -187,7 +187,7 @@ The build defaults to `REQUIRED_ATTESTERS=2` (non-LOCAL_ONLY), so account creati
    stricter test: A must get bob's record from a relay `/resolve` and his chain
    from a relay archive, not from B).
 3. Reload Browser A (F5). **Pass:** alice persists, balance intact, no re-enrollment.
-4. `curl http://80.97.27.224:9092/relay-info` and RELAY2: same `generation`, and both
+4. `curl http://81.181.166.215:9092/relay-info` and RELAY2: same `generation`, and both
    relays' logs show bob's open block archived (`[Archive] Stored open …` —
    printed only when the relay runs with `DEBUG_ARCHIVE=1`).
 
@@ -342,7 +342,7 @@ history here is `6ca3d64`, `97e1c9d`, `e99abc4` (claim ordering/replay).
 
 The first 3 accounts attested by a fresh relay become its operators (`.relay-operators.json`).
 
-1. `curl http://80.97.27.224:9092/relay-info` → `operators` contains alice (first 3).
+1. `curl http://81.181.166.215:9092/relay-info` → `operators` contains alice (first 3).
 2. From a *non*-operator profile: Reset Testnet. **Pass:** relays ignore it (only
    that browser clears + resyncs).
 3. From alice (first account in that browser): Reset Testnet. **Pass:** every relay
@@ -582,7 +582,7 @@ re-announce 5 s after start, 3 s after a peer connects, and then **every 5
 minutes**. A freshly uploaded file can therefore take a full interval to reach
 an archive — allow for it rather than treating the gap as a delivery bug.
 
-1. **Archives answer.** `curl "http://80.97.27.224:9092/files?network=testnet"`
+1. **Archives answer.** `curl "http://81.181.166.215:9092/files?network=testnet"`
    **Pass:** `{"records":[…],"total":N}` on every relay; `total` is that
    archive's own count, not a network figure. ☑ **Verified 2026-09-20** on both
    cloud boxes.

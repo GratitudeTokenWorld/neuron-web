@@ -12,15 +12,15 @@ import { deriveDevRelayProxies, devRelayBases } from './dev-relay-proxy.js';
  * produces an empty everything — so the build path stays inert.
  */
 
-const RELAY_A = '/ip4/80.97.27.224/tcp/9090/ws/p2p/12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh';
-const RELAY_B = '/ip4/80.97.27.112/tcp/9090/ws/p2p/12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU';
+const RELAY_A = '/ip4/81.181.166.215/tcp/9090/ws/p2p/12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn';
+const RELAY_B = '/ip4/80.97.27.220/tcp/9090/ws/p2p/12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC';
 
 describe('deriveDevRelayProxies', () => {
   it('routes each raw-IP relay to its own same-origin path', () => {
     const proxies = deriveDevRelayProxies([RELAY_A, RELAY_B]);
     expect(proxies).toEqual([
-      { peerId: '12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh', path: '/dev-relay/0', target: 'http://80.97.27.224:9092' },
-      { peerId: '12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU', path: '/dev-relay/1', target: 'http://80.97.27.112:9092' },
+      { peerId: '12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn', path: '/dev-relay/0', target: 'http://81.181.166.215:9092' },
+      { peerId: '12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC', path: '/dev-relay/1', target: 'http://80.97.27.220:9092' },
     ]);
   });
 
@@ -57,7 +57,7 @@ describe('devRelayBases', () => {
     // Baked bootstrap and gossiped relay records carry the same peerId but can
     // carry different addr strings, so peerId is the only stable join key.
     expect(devRelayBases(deriveDevRelayProxies([RELAY_A]))).toEqual({
-      '12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh': '/dev-relay/0',
+      '12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn': '/dev-relay/0',
     });
   });
 });

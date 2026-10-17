@@ -42,9 +42,9 @@ import { createBlock } from '../src/engine/core/block.js';
 import { hashHex, utf8ToBytes } from '../src/engine/core/hash.js';
 
 const RELAYS = [
-  { name: 'relay-1', dial: '/ip4/80.97.27.224/tcp/9091/p2p/12D3KooWQdg5zSBAJrUmxVReJ4WkhRjCw7LQudL3PosBH7R21dUh', http: 'http://80.97.27.224:9092' },
-  { name: 'relay-2', dial: '/ip4/80.97.27.112/tcp/9091/p2p/12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU', http: 'http://80.97.27.112:9092' },
-  { name: 'relay-3', dial: '/ip4/81.181.166.215/tcp/9091/p2p/12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh', http: 'http://81.181.166.215:9092' },
+  { name: 'relay-1', dial: '/ip4/81.181.166.215/tcp/9091/p2p/12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn', http: 'http://81.181.166.215:9092' },
+  { name: 'relay-2', dial: '/ip4/80.97.27.220/tcp/9091/p2p/12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC', http: 'http://80.97.27.220:9092' },
+  { name: 'relay-3', dial: '/ip4/80.97.27.187/tcp/9091/p2p/12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV', http: 'http://80.97.27.187:9092' },
 ];
 const TOPIC = 'neuronchain/v1/testnet/accounts';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

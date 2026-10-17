@@ -2,7 +2,7 @@
 
 > **Current topology (2026-09-23): three bare-IP relays on cloudify.ro, all
 > DELETED to stop billing — identities backed up.** Their last IPs
-> (80.97.27.224, 80.97.27.112, 81.181.166.215) went with them: a rebuilt box gets
+> (81.181.166.215, 80.97.27.220, 80.97.27.187) went with them: a rebuilt box gets
 > a new IP, so every IP below is illustrative. peerIds and the procedure live in
 > [CLOUD.md → Building or rebuilding a relay](CLOUD.md#building-or-rebuilding-a-relay).
 > Until they are rebuilt, the only relay that exists is the one `npm run dev`
@@ -647,7 +647,7 @@ the bare-IP boxes, over plain TCP on `PORT+1`:
 
 ```bash
 # ~/.relay-env on neuron-relay-1 (one line; relay-2 and relay-3 name the other two likewise)
-export PEER_RELAYS=/ip4/80.97.27.112/tcp/9091/p2p/12D3KooWBmGKkfC9C9fGLhdCn7uSVGMcfD2urSpnULbWe7vuVymU,/ip4/81.181.166.215/tcp/9091/p2p/12D3KooWSibFRXUPy3nGmisaBsPhz21enj572wcR5bguLs8ceRzh
+export PEER_RELAYS=/ip4/80.97.27.220/tcp/9091/p2p/12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC,/ip4/80.97.27.187/tcp/9091/p2p/12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV
 ```
 
 then `set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save`

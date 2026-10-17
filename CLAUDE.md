@@ -69,9 +69,9 @@ npm run e2e          # Playwright (e2e/), see .claude/skills/e2e-browser-test
 
 PowerShell is the primary shell: `VAR=x cmd` is bash-only and silently sets
 nothing there — use `$env:VAR='x'; npm run dev` (and `Remove-Item Env:VAR` to
-undo). Standalone stack while the cloud relays are deleted:
-`$env:LOCAL_ONLY='1'; $env:TEST_FACE='1'; npm run dev`, and E2E with
-`E2E_RELAYS=http://localhost:9092`. Fast storage clock for lease/repair tests:
+undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
+`$env:LOCAL_ONLY='1'` for a standalone stack, and E2E with
+`E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
 Baseline (2026-10-17): **945 tests / 99 files**, typecheck clean, build clean.
@@ -230,9 +230,9 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- The three relays are **deleted** (2026-09-23). No floating IPs: a new box
-  gets a free new IP, so a rebuild updates the baked addresses
-  (CLOUD.md → *Baked addresses*).
+- Three relays are live (rebuilt 2026-10-17; table in CLOUD.md). No floating
+  IPs: a new box gets a free new IP, so a rebuild updates the baked addresses
+  (CLOUD.md → *Baked addresses*). Boxes are disposable — build from zero.
 - If `server create` errors, probe the platform with one boot before debugging.
 
 ## ⚠ Remove before production — including testnet
