@@ -1,110 +1,51 @@
 import { EventEmitter } from '../core/events.js';
-import { VERIFICATION_MINT_AMOUNT } from '../core/dag-block.js';
 import type { Vote } from '../core/vote.js';
 import {
   createOpenBlock,
   createBlock,
   computeContentHash,
   verifyBlockSignature,
-  GENESIS_PREV,
   type Block,
   type StoragePayload,
 } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
-import { settlementOutcome } from '../engine/content/storage-settlement.js';
 import {
   buildPacketFromChain, verifyPacket, buildMintProofFromChain, verifyMintProof,
   type CounterpartyPacket, type MintProof,
 } from '../engine/core/counterparty-proof.js';
-import { checkQuorum, type TypedAttestation, type QuorumPolicy } from '../engine/core/attestation.js';
-import { InMemoryIdentityRegistry, deriveCommitment, type Nullifier } from '../engine/core/identity.js';
+import { checkQuorum, type QuorumPolicy } from '../engine/core/attestation.js';
+import { InMemoryIdentityRegistry, deriveCommitment } from '../engine/core/identity.js';
 import { getShard, DEFAULT_NUM_SHARDS } from '../engine/core/partition.js';
 import { proveDoubleSpend, verifyDoubleSpend, type DoubleSpendEvidence } from '../engine/consensus/fraud.js';
 import { ValidatorRegistry } from '../engine/consensus/validators.js';
 import { EpochSeeds } from '../engine/consensus/seed.js';
-import { CommitteeFinality, type CommitteeVote, type WeightSource } from '../engine/consensus/finality.js';
-import { hashHex, utf8ToBytes, type Hex } from '../engine/core/hash.js';
+import { CommitteeFinality, type CommitteeVote } from '../engine/consensus/finality.js';
+import type { Hex } from '../engine/core/hash.js';
 import {
   ProviderLedger,
   type StorageProviderState,
 } from '../engine/content/provider-ledger.js';
+import {
+  MINT, DEFAULT_COMMITTEE_SIZE, EPOCH_WEIGHT_RETAIN,
+  type Held, type LedgerAccount, type LegacyContract, type OpenIdentity, type SignerKeys, type BlockStatus,
+} from './engine/types.js';
+import { NftState, nftTokenId } from './engine/nft-state.js';
+import { checkGenesis, checkLinkedBlock, type RuleContext } from './engine/block-rules.js';
+import { buildSettlePayload, settlePayable, storageEventFor, publishFeasibility, type SettleRoots } from './engine/storage-blocks.js';
+import { EpochWeights, snapshotWeights } from './engine/epoch-weights.js';
+import { classifyBlockStatus, countBlockStatuses } from './engine/status.js';
 
-/**
- * Signer shape the engine block builders need (compressed P-256 pub + 32-byte
- * priv, both hex). App accounts hold WebCrypto JWKs; key-bridge.ts converts.
- */
-export interface SignerKeys {
-  pub: string;
-  priv: string;
-}
-
-export interface LedgerAccount {
-  username: string;
-  pub: string;
-  // Directory-record fields the app's Account carries through registerAccount.
-  // Not engine state: `balance` here is a stale record value, never chain state.
-  balance?: number;
-  nonce?: number;
-  createdAt?: number;
-  faceMapHash?: string;
-  linkedAnchor?: string;
-  pqPub?: string;
-  pqKemPub?: string;
-  pinSalt?: string;
-  pinVerifier?: string;
-}
-
-/** A legacy contract record (loaded from IDB by node.ts); there is no VM to create one. */
-export interface LegacyContract {
-  name: string;
-  owner: string;
-  code: string;
-  deployedAt: number;
-  state: Record<string, unknown>;
-}
-
-export interface OpenIdentity {
-  nullifier: Nullifier;
-  attestations: TypedAttestation[];
-}
-
-interface Held {
-  chain: Block[];
-  acc: AccountAccumulator;
-}
-
-const MINT = BigInt(VERIFICATION_MINT_AMOUNT);
-
-/**
- * Recipient-witnessed finality: a foreign block is `pending` this long after we
- * apply it, then `confirmed`, unless a double-spend proof freezes its account
- * first (→ `rejected`). Latency only, no bandwidth cost.
- */
-export const CHALLENGE_WINDOW_MS = 5_000;
-
-/**
- * Per-shard committee size for VRF self-sortition; a block is `final` at
- * ⌈2/3 × this⌉ seats. Larger = stronger finality, more votes — O(committee), not O(network).
- */
-export const DEFAULT_COMMITTEE_SIZE = 64;
-
-/** How many past epochs of validator-weight snapshots to retain (bounds late-vote verification). */
-export const EPOCH_WEIGHT_RETAIN = 4;
-
-/**
- * Independent personhood attesters required to OPEN an account (k-of-N Sybil
- * resistance; ARCHITECTURE.md §10.2). Gates new accounts only — replayed chains
- * go through addBlock. Build-injected (`__REQUIRED_ATTESTERS__`): 1 for a
- * LOCAL_ONLY dev stack, else 2; 2 outside the bundler.
- */
-declare const __REQUIRED_ATTESTERS__: number | undefined;
-export const REQUIRED_ATTESTERS = typeof __REQUIRED_ATTESTERS__ !== 'undefined' ? __REQUIRED_ATTESTERS__ : 2;
+export {
+  MINT, CHALLENGE_WINDOW_MS, DEFAULT_COMMITTEE_SIZE, EPOCH_WEIGHT_RETAIN, REQUIRED_ATTESTERS,
+  type SignerKeys, type LedgerAccount, type LegacyContract, type OpenIdentity,
+} from './engine/types.js';
 
 /**
  * EngineLedger — the app-facing ledger on the engine: identity-attested,
  * nullifier-deduped accounts, payments, native NFTs, the storage economy, fraud
  * proofs and committee finality, over shard-tagged account-chain blocks.
  * Balances are bigint internally, exposed as `number` milli-UNIT.
+ * Pure rules live in ./engine/ (block-rules, nft-state, storage-blocks, …).
  */
 export class EngineLedger extends EventEmitter {
   private readonly held = new Map<string, Held>();
@@ -119,23 +60,8 @@ export class EngineLedger extends EventEmitter {
    * claimed twice.
    */
   private readonly claimedSends = new Set<string>();
-  private readonly claimedNftTransfers = new Set<string>();
-  /**
-   * Native NFTs, transferred like payments. `nftOwner`: tokenId → owner (derived
-   * from `nftCustody`); `nftInfo`: immutable minter + CID + metadata;
-   * `unclaimedNftTransfers` mirrors `unclaimedSends`.
-   */
-  private readonly nftOwner = new Map<string, string>();
-  /**
-   * Per-token custody: tokenId → accountId → index of the LATEST own-chain block
-   * touching the token, and whether it left the account holding it. Ownership is
-   * derived from this, never last-write-wins: replay order is not causal, and a
-   * round trip let an older receive steal the token back (ARCHITECTURE.md §4.3).
-   */
-  private readonly nftCustody = new Map<string, Map<string, { index: number; holds: boolean }>>();
-  private readonly nftInfo = new Map<string, { minter: string; contentRef: string; meta: Record<string, string> }>();
-  private readonly unclaimedNftTransfers = new Map<string, { tokenId: string; fromPub: string; toPub: string }>();
-  private readonly burnedNfts = new Set<string>();
+  /** Native NFTs: per-token custody, mint records, transfers (engine/nft-state.ts). */
+  private readonly nfts = new NftState();
   /**
    * Accounts proven to have double-spent: frozen, every block `rejected`, balance
    * void. Evidence is self-verifying (fraud.ts), so no committee is needed.
@@ -152,13 +78,10 @@ export class EngineLedger extends EventEmitter {
   private validatorRegistry = new ValidatorRegistry(MINT);
   private seeds = new EpochSeeds();
   private epoch = 0;
+  /** Per-epoch weight snapshots; epoch 0 uses live weights; pruned past EPOCH_WEIGHT_RETAIN. */
+  private readonly epochWeights = new EpochWeights(EPOCH_WEIGHT_RETAIN);
   /** Committee finality (V5): fast `final` status above optimistic `confirmed`. */
   private committee = this.makeCommittee();
-  /**
-   * Per-epoch weight snapshots, so a vote (even a late one) verifies against the
-   * weights its sortition used. Epoch 0 uses live weights; pruned past EPOCH_WEIGHT_RETAIN.
-   */
-  private epochWeightSnapshots = new Map<number, { total: number; byId: Map<string, number> }>();
   /**
    * Storage economy: registrations, lease liveness (observed service) and
    * settlement validation; the ledger adds signing and balance conservation.
@@ -166,6 +89,14 @@ export class EngineLedger extends EventEmitter {
    * service — the only thing that makes a settlement payable.
    */
   readonly providerLedger = new ProviderLedger();
+
+  private readonly ruleCtx: RuleContext = {
+    getBlock: (hash) => this.allBlocks.get(hash),
+    nftExists: (tokenId) => this.nfts.info.has(tokenId) || this.nfts.burned.has(tokenId),
+    nftOwner: (tokenId) => this.nfts.owner.get(tokenId),
+    nftTransferClaimed: (hash) => this.nfts.claimed.has(hash),
+    validateStorage: (block) => this.providerLedger.validate(block, Date.now()),
+  };
 
   constructor(
     readonly network: 'mainnet' | 'testnet' = 'testnet',
@@ -284,6 +215,15 @@ export class EngineLedger extends EventEmitter {
     return block;
   }
 
+  /** Append an owner-signed block to a held chain: index it, apply its effect, emit. */
+  private commitLocal(h: Held, block: Block, apply?: () => void): void {
+    h.chain.push(block);
+    this.allBlocks.set(block.hash, block);
+    apply?.();
+    this.emit('block:added', block);
+    this.emit('block:confirmed', block);
+  }
+
   async createSend(senderPub: string, recipientIdentifier: string, amount: number, keys: SignerKeys): Promise<{ block?: Block; error?: string }> {
     const recipientPub = this.resolveToPublicKey(recipientIdentifier);
     if (!recipientPub) return { error: 'Recipient not found' };
@@ -312,11 +252,9 @@ export class EngineLedger extends EventEmitter {
       keys.priv,
       h.acc,
     );
-    h.chain.push(block);
-    this.unclaimedSends.set(block.hash, { fromPub: senderPub, toPub: recipientPub, amount });
-    this.allBlocks.set(block.hash, block);
-    this.emit('block:added', block);
-    this.emit('block:confirmed', block);
+    this.commitLocal(h, block, () => {
+      this.unclaimedSends.set(block.hash, { fromPub: senderPub, toPub: recipientPub, amount });
+    });
     return { block };
   }
 
@@ -345,12 +283,10 @@ export class EngineLedger extends EventEmitter {
       keys.priv,
       h.acc,
     );
-    h.chain.push(block);
-    this.claimedSends.add(sendBlockHash);
-    this.unclaimedSends.delete(sendBlockHash);
-    this.allBlocks.set(block.hash, block);
-    this.emit('block:added', block);
-    this.emit('block:confirmed', block);
+    this.commitLocal(h, block, () => {
+      this.claimedSends.add(sendBlockHash);
+      this.unclaimedSends.delete(sendBlockHash);
+    });
     return { block };
   }
 
@@ -379,11 +315,7 @@ export class EngineLedger extends EventEmitter {
       keys.priv,
       h.acc,
     );
-    h.chain.push(block);
-    this.allBlocks.set(block.hash, block);
-    this.applyAccountUpdate(pub, updates);
-    this.emit('block:added', block);
-    this.emit('block:confirmed', block);
+    this.commitLocal(h, block, () => this.applyAccountUpdate(pub, updates));
     return { block };
   }
 
@@ -400,11 +332,6 @@ export class EngineLedger extends EventEmitter {
 
   // ── Native NFTs ──────────────────────────────────────────────────────────────
 
-  /** Deterministic, collision-free token id: unique per (minter, chain index, content). */
-  private nftTokenId(minter: string, index: number, contentRef: string): Hex {
-    return hashHex(utf8ToBytes(`nft:${minter}:${index}:${contentRef}`));
-  }
-
   /** Mint a new NFT bound to `contentRef` (a content CID) + metadata; owner = minter. */
   async createMintNft(pub: string, contentRef: string, meta: Record<string, string>, keys: SignerKeys): Promise<{ block?: Block; tokenId?: string; error?: string }> {
     const head = this.getAccountHead(pub);
@@ -413,17 +340,13 @@ export class EngineLedger extends EventEmitter {
     if (!contentRef) return { error: 'contentRef required' };
     const h = this.held.get(pub)!;
     const index = head.index + 1;
-    const tokenId = this.nftTokenId(pub, index, contentRef);
+    const tokenId = nftTokenId(pub, index, contentRef);
     const block = createBlock(
       { accountId: pub, index, type: 'nft-mint', previousHash: head.hash, shard: head.shard,
         timestamp: Date.now(), balance: head.balance, tokenId, contentRef, nftMeta: meta },
       keys.priv, h.acc,
     );
-    h.chain.push(block);
-    this.allBlocks.set(block.hash, block);
-    this.applyNftMint(block);
-    this.emit('block:added', block);
-    this.emit('block:confirmed', block);
+    this.commitLocal(h, block, () => this.applyNftMint(block));
     return { block, tokenId };
   }
 
@@ -432,7 +355,7 @@ export class EngineLedger extends EventEmitter {
     const recipientPub = this.resolveToPublicKey(recipientIdentifier);
     if (!recipientPub) return { error: 'Recipient not found' };
     if (this.equivocated.has(pub)) return { error: 'Account frozen' };
-    if (this.nftOwner.get(tokenId) !== pub) return { error: 'You do not own this NFT' };
+    if (this.nfts.owner.get(tokenId) !== pub) return { error: 'You do not own this NFT' };
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
     const block = createBlock(
@@ -441,11 +364,7 @@ export class EngineLedger extends EventEmitter {
         recipientName: this.accountsByPub.get(recipientPub)?.username },
       keys.priv, h.acc,
     );
-    h.chain.push(block);
-    this.allBlocks.set(block.hash, block);
-    this.applyNftSend(block);
-    this.emit('block:added', block);
-    this.emit('block:confirmed', block);
+    this.commitLocal(h, block, () => this.nfts.applySend(block));
     return { block };
   }
 
@@ -454,7 +373,7 @@ export class EngineLedger extends EventEmitter {
     // Every other mutating entry point refuses on a frozen account; this one did
     // not, so a claim could still append to an equivocated chain.
     if (this.equivocated.has(recipientPub)) return { error: 'Account frozen' };
-    const unclaimed = this.unclaimedNftTransfers.get(nftSendHash);
+    const unclaimed = this.nfts.unclaimed.get(nftSendHash);
     if (!unclaimed) return { error: 'NFT transfer not found or already claimed' };
     if (unclaimed.toPub !== recipientPub) return { error: 'This NFT is not addressed to you' };
     const head = this.getAccountHead(recipientPub);
@@ -466,18 +385,14 @@ export class EngineLedger extends EventEmitter {
         senderPub: unclaimed.fromPub, senderName: this.accountsByPub.get(unclaimed.fromPub)?.username },
       keys.priv, h.acc,
     );
-    h.chain.push(block);
-    this.allBlocks.set(block.hash, block);
-    this.applyNftReceive(block);
-    this.emit('block:added', block);
-    this.emit('block:confirmed', block);
+    this.commitLocal(h, block, () => this.applyNftReceive(block));
     return { block };
   }
 
   /** Permanently destroy an owned NFT. */
   async createBurnNft(pub: string, tokenId: string, keys: SignerKeys): Promise<{ block?: Block; error?: string }> {
     if (this.equivocated.has(pub)) return { error: 'Account frozen' };
-    if (this.nftOwner.get(tokenId) !== pub) return { error: 'You do not own this NFT' };
+    if (this.nfts.owner.get(tokenId) !== pub) return { error: 'You do not own this NFT' };
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
     const block = createBlock(
@@ -485,88 +400,33 @@ export class EngineLedger extends EventEmitter {
         timestamp: Date.now(), balance: head.balance, tokenId },
       keys.priv, h.acc,
     );
-    h.chain.push(block);
-    this.allBlocks.set(block.hash, block);
-    this.applyNftBurn(block);
-    this.emit('block:added', block);
-    this.emit('block:confirmed', block);
+    this.commitLocal(h, block, () => this.applyNftBurn(block));
     return { block };
   }
 
   // Apply helpers — shared by local create + foreign addBlock so both paths agree.
-  /**
-   * Record this account's latest own-chain position for a token and re-derive
-   * the owner. Ignores anything at or below an index already seen for the same
-   * account, so a re-delivered or out-of-order block can never rewind custody.
-   */
-  private recordNftCustody(tokenId: string, accountId: string, index: number, holds: boolean): void {
-    let perAccount = this.nftCustody.get(tokenId);
-    if (!perAccount) this.nftCustody.set(tokenId, (perAccount = new Map()));
-    const prev = perAccount.get(accountId);
-    if (prev && prev.index >= index) return;
-    perAccount.set(accountId, { index, holds });
-    this.recomputeNftOwner(tokenId);
-  }
-
-  private recomputeNftOwner(tokenId: string): void {
-    if (this.burnedNfts.has(tokenId)) { this.nftOwner.delete(tokenId); return; }
-    const perAccount = this.nftCustody.get(tokenId);
-    if (!perAccount) return;
-    const holders = [...perAccount.entries()].filter(([, v]) => v.holds).map(([id]) => id);
-    if (holders.length === 1) { this.nftOwner.set(tokenId, holders[0]!); return; }
-    if (holders.length === 0) { this.nftOwner.delete(tokenId); return; }
-    // Two holders is only reachable MID-replay — a chain whose later send has
-    // not been applied yet. Keep the incumbent if it is still among them so the
-    // view doesn't flicker; the extra holder resolves as its own chain finishes.
-    const current = this.nftOwner.get(tokenId);
-    if (!current || !holders.includes(current)) this.nftOwner.set(tokenId, holders[holders.length - 1]!);
-  }
-
   private applyNftMint(b: Block): void {
-    if (!b.tokenId || !b.contentRef) return;
-    this.nftInfo.set(b.tokenId, { minter: b.accountId, contentRef: b.contentRef, meta: b.nftMeta ?? {} });
-    this.recordNftCustody(b.tokenId, b.accountId, b.index, true);
-    this.emit('nft:minted', { tokenId: b.tokenId, owner: b.accountId });
-  }
-  private applyNftSend(b: Block): void {
-    if (!b.tokenId || !b.recipient) return;
-    this.recordNftCustody(b.tokenId, b.accountId, b.index, false);
-    if (!this.claimedNftTransfers.has(b.hash)) {
-      this.unclaimedNftTransfers.set(b.hash, { tokenId: b.tokenId, fromPub: b.accountId, toPub: b.recipient });
-    }
+    if (this.nfts.applyMint(b)) this.emit('nft:minted', { tokenId: b.tokenId, owner: b.accountId });
   }
   private applyNftReceive(b: Block): void {
-    if (!b.tokenId) return;
-    if (b.sourceHash) { this.claimedNftTransfers.add(b.sourceHash); this.unclaimedNftTransfers.delete(b.sourceHash); }
-    this.recordNftCustody(b.tokenId, b.accountId, b.index, true);
-    this.emit('nft:transferred', { tokenId: b.tokenId, owner: this.nftOwner.get(b.tokenId) ?? b.accountId });
+    if (this.nfts.applyReceive(b)) {
+      this.emit('nft:transferred', { tokenId: b.tokenId, owner: this.nfts.owner.get(b.tokenId!) ?? b.accountId });
+    }
   }
   private applyNftBurn(b: Block): void {
-    if (!b.tokenId) return;
-    this.burnedNfts.add(b.tokenId);
-    this.recordNftCustody(b.tokenId, b.accountId, b.index, false);
-    this.nftOwner.delete(b.tokenId);
-    this.emit('nft:burned', { tokenId: b.tokenId });
+    if (this.nfts.applyBurn(b)) this.emit('nft:burned', { tokenId: b.tokenId });
   }
 
-  getNftOwner(tokenId: string): string | undefined { return this.nftOwner.get(tokenId); }
-  getNftInfo(tokenId: string): { minter: string; contentRef: string; meta: Record<string, string> } | undefined { return this.nftInfo.get(tokenId); }
-  isNftBurned(tokenId: string): boolean { return this.burnedNfts.has(tokenId); }
+  getNftOwner(tokenId: string): string | undefined { return this.nfts.owner.get(tokenId); }
+  getNftInfo(tokenId: string): { minter: string; contentRef: string; meta: Record<string, string> } | undefined { return this.nfts.info.get(tokenId); }
+  isNftBurned(tokenId: string): boolean { return this.nfts.burned.has(tokenId); }
   /** All NFTs currently owned by `pub` (with their content + metadata). */
   getNftsOwnedBy(pub: string): { tokenId: string; contentRef: string; meta: Record<string, string>; minter: string }[] {
-    const out: { tokenId: string; contentRef: string; meta: Record<string, string>; minter: string }[] = [];
-    for (const [tokenId, owner] of this.nftOwner) {
-      if (owner !== pub) continue;
-      const info = this.nftInfo.get(tokenId);
-      if (info) out.push({ tokenId, contentRef: info.contentRef, meta: info.meta, minter: info.minter });
-    }
-    return out;
+    return this.nfts.ownedBy(pub);
   }
   /** Incoming NFT transfers addressed to `pub` that haven't been claimed yet. */
   getUnclaimedNftsForAccount(pub: string): { nftSendHash: string; tokenId: string; fromPub: string }[] {
-    const out: { nftSendHash: string; tokenId: string; fromPub: string }[] = [];
-    for (const [hash, t] of this.unclaimedNftTransfers) if (t.toPub === pub) out.push({ nftSendHash: hash, tokenId: t.tokenId, fromPub: t.fromPub });
-    return out;
+    return this.nfts.unclaimedFor(pub);
   }
 
   // ── Storage economy ──────────────────────────────────────────────────────────
@@ -609,7 +469,7 @@ export class EngineLedger extends EventEmitter {
   async createStorageSettle(
     pub: string, keys: SignerKeys, receipts: ReadonlyArray<{ receipt: unknown; signature: string }>,
     periodIndex: number,
-    roots?: { publishRoot?: string; serviceRoot?: string; storedBytes?: number },
+    roots?: SettleRoots,
   ): Promise<{ block?: Block; error?: string }> {
     const head = this.getAccountHead(pub);
     if (!head) return { error: 'Account not opened' };
@@ -617,44 +477,16 @@ export class EngineLedger extends EventEmitter {
     if (!provider || provider.capacityGB <= 0) return { error: 'Not a registered storage provider' };
     if (receipts.length === 0) return { error: 'No receipts to settle' };
 
-    const storage = {
-      periodIndex,
-      receipts: receipts as never,
-      ...(roots?.publishRoot ? { publishRoot: roots.publishRoot } : {}),
-      ...(roots?.serviceRoot ? { serviceRoot: roots.serviceRoot } : {}),
-      // What this account stores, hence BURNS — in the block so every validator
-      // subtracts the same figure. ⚠ OPEN: self-reported (SCREENING.md §11, S2).
-      storedBytes: Math.max(0, Math.floor(roots?.storedBytes ?? 0)),
-    } as StoragePayload;
-
-    // The validator's own function, never caller arithmetic: their agreeing is the security argument.
+    const storage = buildSettlePayload(receipts, periodIndex, roots);
     const probe = { accountId: pub, storage } as unknown as Block;
-    const credit = this.providerLedger.settlementCredit(probe);
-    if (credit.payableBytes <= 0) return { error: `Nothing payable: ${credit.reason}` };
-
-    // Bytes are not currency: `settlementOutcome` converts at 1 UNIT per GB served
-    // minus the burn above the free tier, in milli-UNIT (minting bytes paid ~10⁶× too much).
-    const outcome = settlementOutcome({
-      claim: {
-        creditedBytes: credit.payableBytes,
-        distinctReaders: credit.distinctReaders,
-        storedBytes: storage.storedBytes ?? 0,
-        periodIndex,
-      },
-    });
-    // Burn > mint: no block is written and that period's burn is never charged —
-    // there is no debt primitive (ARCHITECTURE.md §13 R10, PROPOSALS D2).
-    const payable = Math.max(0, outcome.net);
-    if (payable <= 0) {
-      return { error: `Nothing payable: storage burn ${outcome.burned} exceeds service credit ${outcome.minted}` };
-    }
-    const amount = BigInt(payable);
+    const r = settlePayable(this.providerLedger.settlementCredit(probe), storage, periodIndex);
+    if ('error' in r) return { error: r.error };
     return this.appendStorageBlock(
-      pub, keys, 'storage-settle', head.balance + amount, storage, amount,
+      pub, keys, 'storage-settle', head.balance + r.amount, storage, r.amount,
     );
   }
 
-    private appendStorageBlock(
+  private appendStorageBlock(
     pub: string, keys: SignerKeys, type: Block['type'], balance: bigint,
     storage: StoragePayload, amount?: bigint, timestamp = Date.now(),
   ): { block?: Block; error?: string } {
@@ -668,35 +500,17 @@ export class EngineLedger extends EventEmitter {
       keys.priv,
       h.acc,
     );
-    h.chain.push(block);
-    this.allBlocks.set(block.hash, block);
-    this.providerLedger.apply(block, timestamp);
-    this.emitStorageEvent(block);
-    this.emit('block:added', block);
-    this.emit('block:confirmed', block);
+    this.commitLocal(h, block, () => {
+      this.providerLedger.apply(block, timestamp);
+      this.emitStorageEvent(block);
+    });
     return { block };
   }
 
   /** Storage events StorageManager listens for. */
   private emitStorageEvent(block: Block): void {
-    switch (block.type) {
-      case 'storage-register':
-        this.emit('storage:registered', { pub: block.accountId, capacityGB: block.storage?.capacityGB ?? 0 });
-        break;
-      case 'storage-deregister':
-        this.emit('storage:deregistered', { pub: block.accountId });
-        break;
-      case 'storage-settle':
-        this.emit('storage:settled', {
-          pub: block.accountId,
-          amount: Number(block.amount ?? 0n),
-          periodIndex: block.storage?.periodIndex ?? 0,
-          readers: block.storage?.receipts?.length ?? 0,
-        });
-        break;
-      default:
-        break;
-    }
+    const ev = storageEventFor(block);
+    if (ev) this.emit(ev[0], ev[1]);
   }
 
   /**
@@ -724,6 +538,7 @@ export class EngineLedger extends EventEmitter {
   /**
    * Apply a block received from a peer: full validation (content hash, signature,
    * index/previousHash linkage, accumulator root) then optimistic confirmation.
+   * Per-type rules: engine/block-rules.ts.
    */
   addBlock(block: Block): { success: boolean; error?: string } {
     if (computeContentHash(block) !== block.hash) return { success: false, error: 'content hash mismatch' };
@@ -733,12 +548,11 @@ export class EngineLedger extends EventEmitter {
 
     let h = this.held.get(block.accountId);
     if (block.index === 0) {
-      if (block.type !== 'open' || block.previousHash !== GENESIS_PREV) return { success: false, error: 'bad genesis' };
-      // Balance conservation: an open mints EXACTLY the genesis amount, no more.
-      if (block.balance !== MINT) return { success: false, error: 'open must mint exactly the genesis amount' };
+      const err = checkGenesis(block);
+      if (err) return { success: false, error: err };
       if (h) {
         if (h.chain[0]?.hash === block.hash) return { success: true };
-        this.flagEquivocation(h.chain[0], block);   // two different opens, same account
+        this.flagEquivocation(h.chain[0]!, block);   // two different opens, same account
         this.allBlocks.set(block.hash, block);       // retain the sibling so committees can tally the fork
         return { success: false, error: 'conflicting open' };
       }
@@ -758,75 +572,8 @@ export class EngineLedger extends EventEmitter {
       }
       if (block.index !== head.index + 1) return { success: false, error: 'non-sequential' };
       if (block.previousHash !== head.hash) return { success: false, error: 'previousHash mismatch' };
-      // Balance conservation: a self-signed block passes hash/signature/linkage, so
-      // only this arithmetic stops it minting (fraud proofs see a single valid chain).
-      if (block.type === 'update' && block.balance !== head.balance) {
-        return { success: false, error: 'update must preserve balance' };
-      }
-      if (block.type === 'send') {
-        if (block.amount === undefined || block.amount <= 0n) return { success: false, error: 'send amount must be positive' };
-        if (block.balance < 0n || block.balance !== head.balance - block.amount) return { success: false, error: 'send balance inconsistent' };
-      }
-      if (block.type === 'receive') {
-        if (block.amount === undefined || block.amount <= 0n) return { success: false, error: 'receive amount must be positive' };
-        if (block.balance !== head.balance + block.amount) return { success: false, error: 'receive balance inconsistent' };
-        // If we hold the source send, the amount must match it; if not, the
-        // self-consistent delta above still bounds the damage.
-        const src = block.sourceHash ? this.allBlocks.get(block.sourceHash) : undefined;
-        if (src && (src.type !== 'send' || src.recipient !== block.accountId || src.amount !== block.amount)) {
-          return { success: false, error: 'receive does not match source send' };
-        }
-      }
-      // NFT blocks never move balance, and each has its own ownership invariant.
-      if (block.type === 'nft-mint') {
-        if (block.balance !== head.balance) return { success: false, error: 'nft-mint must preserve balance' };
-        if (!block.tokenId || !block.contentRef) return { success: false, error: 'nft-mint missing token/content' };
-        // Uniqueness from `nftInfo`/`burnedNfts` (written only by mint/burn), NOT
-        // nftOwner: a receive replayed first sets an owner before the mint, and
-        // rejecting the genuine mint truncated the minter's chain on reload.
-        if (this.nftInfo.has(block.tokenId) || this.burnedNfts.has(block.tokenId)) {
-          return { success: false, error: 'nft tokenId already exists' };
-        }
-      }
-      if (block.type === 'nft-send') {
-        if (block.balance !== head.balance) return { success: false, error: 'nft-send must preserve balance' };
-        if (!block.tokenId || !block.recipient) return { success: false, error: 'nft-send missing token/recipient' };
-        // Owner — OR already claimed by a receive that replayed first (cross-account
-        // order). A genuine non-owner forgery is neither, so it's still rejected.
-        if (this.nftOwner.get(block.tokenId) !== block.accountId && !this.claimedNftTransfers.has(block.hash)) {
-          return { success: false, error: 'nft-send: not the owner' };
-        }
-      }
-      if (block.type === 'nft-receive') {
-        if (block.balance !== head.balance) return { success: false, error: 'nft-receive must preserve balance' };
-        if (!block.tokenId || !block.sourceHash) return { success: false, error: 'nft-receive missing token/source' };
-        // Check the source nft-send when held; if absent (replay order), apply
-        // optimistically — any holder of the source rejects a forgery.
-        const src = this.allBlocks.get(block.sourceHash);
-        if (src && (src.type !== 'nft-send' || src.recipient !== block.accountId || src.tokenId !== block.tokenId)) {
-          return { success: false, error: 'nft-receive does not match source' };
-        }
-      }
-      if (block.type === 'nft-burn') {
-        if (block.balance !== head.balance) return { success: false, error: 'nft-burn must preserve balance' };
-        if (!block.tokenId) return { success: false, error: 'nft-burn missing token' };
-        if (this.nftOwner.get(block.tokenId) !== block.accountId) return { success: false, error: 'nft-burn: not the owner' };
-      }
-      // Storage: balance conservation FIRST, separately from the provider rules —
-      // settle is the one minting type, and nothing else in the stack catches a
-      // validly-signed settle naming any balance it likes.
-      if (block.type === 'storage-register' || block.type === 'storage-deregister') {
-        if (block.balance !== head.balance) return { success: false, error: `${block.type} must preserve balance` };
-      }
-      if (block.type === 'storage-settle') {
-        // Amount must equal the balance movement, so what is validated is what is paid.
-        if (block.amount === undefined || block.amount <= 0n) return { success: false, error: 'storage-settle amount must be positive' };
-        if (block.balance !== head.balance + block.amount) return { success: false, error: 'storage-settle balance inconsistent' };
-      }
-      if (block.type.startsWith('storage-')) {
-        const err = this.providerLedger.validate(block, Date.now());
-        if (err) return { success: false, error: err };
-      }
+      const err = checkLinkedBlock(block, head, this.ruleCtx);
+      if (err) return { success: false, error: err };
     }
     if (h.acc.rootWithHex(block.hash) !== block.accumulatorRoot) return { success: false, error: 'accumulator root mismatch' };
     h.acc.append(block.hash);
@@ -845,7 +592,7 @@ export class EngineLedger extends EventEmitter {
     } else if (block.type === 'nft-mint') {
       this.applyNftMint(block);
     } else if (block.type === 'nft-send') {
-      this.applyNftSend(block);
+      this.nfts.applySend(block);
     } else if (block.type === 'nft-receive') {
       this.applyNftReceive(block);
     } else if (block.type === 'nft-burn') {
@@ -881,18 +628,18 @@ export class EngineLedger extends EventEmitter {
    * Register a token's verified mint record without holding the minter's chain
    * — the second half of an NFT claim (the transfer packet proves the send;
    * this proves what the token IS). Idempotent, and deliberately does NOT touch
-   * `nftOwner`: ownership follows from the receive block, and the minter has
+   * ownership: that follows from the receive block, and the minter has
    * usually long since transferred the token away.
    */
   registerVerifiedMint(proof: MintProof, tokenId: string): { ok: boolean; error?: string } {
-    if (this.nftInfo.has(tokenId)) return { ok: true };
+    if (this.nfts.info.has(tokenId)) return { ok: true };
     const mint = proof.mintBlock;
     if (this.equivocated.has(mint.accountId)) return { ok: false, error: 'minter equivocated' };
-    if (this.burnedNfts.has(tokenId)) return { ok: false, error: 'token burned' };
+    if (this.nfts.burned.has(tokenId)) return { ok: false, error: 'token burned' };
     const v = verifyMintProof(proof, tokenId, this.identityPolicy);
     if (!v.ok) return { ok: false, error: v.reason };
     this.allBlocks.set(mint.hash, mint);
-    this.nftInfo.set(tokenId, {
+    this.nfts.info.set(tokenId, {
       minter: mint.accountId,
       contentRef: mint.contentRef!,
       meta: mint.nftMeta ?? {},
@@ -911,19 +658,17 @@ export class EngineLedger extends EventEmitter {
     if (computeContentHash(block) !== block.hash || !verifyBlockSignature(block)) return false;
     if (block.type === 'nft-mint') {
       if (!block.tokenId || !block.contentRef) return false;
-      if (this.burnedNfts.has(block.tokenId)) return false;
+      if (this.nfts.burned.has(block.tokenId)) return false;
       this.allBlocks.set(block.hash, block);
-      if (!this.nftInfo.has(block.tokenId)) {
-        this.nftInfo.set(block.tokenId, {
-          minter: block.accountId, contentRef: block.contentRef, meta: block.nftMeta ?? {},
-        });
-      }
+      this.nfts.setInfoIfAbsent(block.tokenId, {
+        minter: block.accountId, contentRef: block.contentRef, meta: block.nftMeta ?? {},
+      });
       return true;
     }
     if (block.type === 'nft-send') {
       if (!block.tokenId || !block.recipient) return false;
       this.allBlocks.set(block.hash, block);
-      this.applyNftSend(block);   // records "sender gave it up at index N"
+      this.nfts.applySend(block);   // records "sender gave it up at index N"
       return true;
     }
     if (block.type === 'send') {
@@ -954,12 +699,12 @@ export class EngineLedger extends EventEmitter {
 
     if (send.type === 'nft-send') {
       if (!send.tokenId) return { ok: false, error: 'nft-send missing token' };
-      if (this.claimedNftTransfers.has(send.hash)) return { ok: false, error: 'already claimed' };
-      if (this.burnedNfts.has(send.tokenId)) return { ok: false, error: 'token burned' };
+      if (this.nfts.claimed.has(send.hash)) return { ok: false, error: 'already claimed' };
+      if (this.nfts.burned.has(send.tokenId)) return { ok: false, error: 'token burned' };
       // Register JUST the send (O(1)) — never the chain.
       this.allBlocks.set(send.hash, send);
-      if (!this.unclaimedNftTransfers.has(send.hash)) {
-        this.unclaimedNftTransfers.set(send.hash, {
+      if (!this.nfts.unclaimed.has(send.hash)) {
+        this.nfts.unclaimed.set(send.hash, {
           tokenId: send.tokenId,
           fromPub: send.accountId,
           toPub: recipientPub,
@@ -1010,7 +755,7 @@ export class EngineLedger extends EventEmitter {
     this.equivocated.set(ev.accountId, ev);
     // Void the account's unclaimed sends + NFT transfers so nothing can still be claimed.
     for (const [hash, s] of this.unclaimedSends) if (s.fromPub === ev.accountId) this.unclaimedSends.delete(hash);
-    for (const [hash, t] of this.unclaimedNftTransfers) if (t.fromPub === ev.accountId) this.unclaimedNftTransfers.delete(hash);
+    this.nfts.voidFrom(ev.accountId);
     // Slashing: a double-spending validator forfeits its bond (skin in the game).
     const burned = this.validatorRegistry.slash(ev.accountId);
     if (burned > 0n) this.emit('validator:slashed', { id: ev.accountId, burned, reason: 'double-spend' });
@@ -1062,32 +807,11 @@ export class EngineLedger extends EventEmitter {
     // Weight + seed are read live (closures) so the committee tracks the current
     // validator set even after reset() swaps the registry. Past epochs resolve
     // against the frozen snapshot; the current/genesis epoch falls back to live.
-    const weights: WeightSource = {
-      weightOf: (id, epoch) => {
-        const snap = this.epochWeightSnapshots.get(epoch);
-        return snap ? (snap.byId.get(id) ?? 0) : this.validatorRegistry.weightOf(id);
-      },
-      totalWeight: (epoch) => {
-        const snap = this.epochWeightSnapshots.get(epoch);
-        return snap ? snap.total : this.validatorRegistry.totalWeight();
-      },
-    };
     return new CommitteeFinality(
       { committeeSize: DEFAULT_COMMITTEE_SIZE },
-      weights,
+      this.epochWeights.source(() => this.validatorRegistry),
       (epoch) => this.seeds.seedFor(epoch),
     );
-  }
-
-  private snapshotWeights(): { total: number; byId: Map<string, number> } {
-    const byId = new Map<string, number>();
-    let total = 0;
-    for (const id of this.validatorRegistry.validators()) {
-      const w = this.validatorRegistry.weightOf(id);
-      byId.set(id, w);
-      total += w;
-    }
-    return { total, byId };
   }
 
   /**
@@ -1131,10 +855,7 @@ export class EngineLedger extends EventEmitter {
     for (const id of activeValidators) this.validatorRegistry.creditActivity(id, 1);
     // Freeze the new epoch's weights so its committee is fixed (votes verify against
     // these, not later drift); prune snapshots beyond the retention window.
-    this.epochWeightSnapshots.set(this.epoch, this.snapshotWeights());
-    for (const e of this.epochWeightSnapshots.keys()) {
-      if (e < this.epoch - EPOCH_WEIGHT_RETAIN) this.epochWeightSnapshots.delete(e);
-    }
+    this.epochWeights.record(this.epoch, snapshotWeights(this.validatorRegistry));
     this.committee.pruneStale(this.epoch); // bound finality memory: drop stalled fork tallies
     this.emit('epoch:advanced', { epoch: this.epoch, seed: this.seeds.seedFor(this.epoch)! });
     return this.epoch;
@@ -1163,24 +884,15 @@ export class EngineLedger extends EventEmitter {
     finalBlocks: number; confirmedBlocks: number; pendingBlocks: number; rejectedBlocks: number;
     accounts: number; blocks: number;
   } {
-    let blocks = 0, finalBlocks = 0, confirmedBlocks = 0, pendingBlocks = 0, rejectedBlocks = 0;
-    for (const h of this.held.values()) {
-      for (const b of h.chain) {
-        blocks++;
-        const st = this.getBlockStatus(b.hash);
-        if (st === 'final') finalBlocks++;
-        else if (st === 'confirmed') confirmedBlocks++;
-        else if (st === 'pending') pendingBlocks++;
-        else if (st === 'rejected') rejectedBlocks++;
-      }
-    }
+    const c = countBlockStatuses([...this.held.values()].map(h => h.chain), hash => this.getBlockStatus(hash));
     // Accounts we have any state for: registered records ∪ held chains (a remote
     // account synced via its open block lives in `held` before its record arrives).
     const totalAccounts = new Set<string>([...this.accountsByPub.keys(), ...this.held.keys()]).size;
     return {
       network: this.network,
-      totalAccounts, totalBlocks: blocks, finalBlocks, confirmedBlocks, pendingBlocks, rejectedBlocks,
-      accounts: totalAccounts, blocks,
+      totalAccounts, totalBlocks: c.blocks, finalBlocks: c.finalBlocks, confirmedBlocks: c.confirmedBlocks,
+      pendingBlocks: c.pendingBlocks, rejectedBlocks: c.rejectedBlocks,
+      accounts: totalAccounts, blocks: c.blocks,
     };
   }
 
@@ -1221,17 +933,17 @@ export class EngineLedger extends EventEmitter {
   getBlock(hash: string): Block | undefined {
     return this.allBlocks.get(hash);
   }
-  getBlockStatus(hash: string): 'final' | 'confirmed' | 'rejected' | 'pending' | 'unknown' {
+  getBlockStatus(hash: string): BlockStatus {
     const b = this.allBlocks.get(hash);
     if (!b) return 'unknown';
-    if (this.equivocated.has(b.accountId)) return 'rejected';  // frozen by fraud proof
-    if (this.committee.isFinal(hash)) return 'final';          // committee-finalized (V5)
-    const at = this.appliedAt.get(hash);
-    if (at !== undefined) {
-      if (Date.now() - at < CHALLENGE_WINDOW_MS) return 'pending';  // recipient-witnessed window
-      this.appliedAt.delete(hash);  // settled — free the entry (keeps the map bounded to in-window blocks)
-    }
-    return 'confirmed';
+    const { status, settled } = classifyBlockStatus({
+      frozen: this.equivocated.has(b.accountId),
+      final: this.committee.isFinal(hash),
+      appliedAt: this.appliedAt.get(hash),
+      now: Date.now(),
+    });
+    if (settled) this.appliedAt.delete(hash);
+    return status;
   }
   /**
    * Registered providers, best score first — the selection pool. NOT
@@ -1257,22 +969,15 @@ export class EngineLedger extends EventEmitter {
     activeProviders: number;
     warning?: string;
   } {
-    const live = this.providerLedger.liveProviders(Date.now());
-    const withSpace = live.filter(p => this.providerLedger.freeBytes(p.pub) >= fileSizeBytes);
-    const feasible = withSpace.length >= minCopies;
-    return {
-      feasible,
-      providersWithCapacity: withSpace.length,
-      activeProviders: live.length,
-      warning: feasible ? undefined
-        : `Only ${withSpace.length} live provider(s) have enough free space (need ≥ ${minCopies} for redundancy). Upload may not be fully replicated.`,
-    };
+    return publishFeasibility(
+      this.providerLedger.liveProviders(Date.now()), pub => this.providerLedger.freeBytes(pub), fileSizeBytes, minCopies,
+    );
   }
   castVote(_vote?: Vote): void {
     /* inert: fork safety is fraud proofs + committee finality */
   }
   processConflicts(): void {}
-      purgeAccount(pub: string): void {
+  purgeAccount(pub: string): void {
     this.held.delete(pub);
     this.providerLedger.providers.delete(pub);
     const acc = this.accountsByPub.get(pub);
@@ -1285,12 +990,7 @@ export class EngineLedger extends EventEmitter {
     this.usernameToPub.clear();
     this.unclaimedSends.clear();
     this.claimedSends.clear();
-    this.claimedNftTransfers.clear();
-    this.nftOwner.clear();
-    this.nftCustody.clear();
-    this.nftInfo.clear();
-    this.unclaimedNftTransfers.clear();
-    this.burnedNfts.clear();
+    this.nfts.clear();
     this.allBlocks.clear();
     this.equivocated.clear();
     this.appliedAt.clear();
@@ -1298,11 +998,11 @@ export class EngineLedger extends EventEmitter {
     this.validatorRegistry = new ValidatorRegistry(MINT);
     this.seeds = new EpochSeeds();
     this.epoch = 0;
-    this.epochWeightSnapshots.clear();
+    this.epochWeights.clear();
     this.committee = this.makeCommittee();
   }
 
-    private deferred(feature: string): { error: string } {
+  private deferred(feature: string): { error: string } {
     return { error: `${feature} is not available in the engine slice (dApp phase)` };
   }
   // Legacy signatures; `block` is never set — the stub always returns `error`.

@@ -1,0 +1,101 @@
+import { describe, it, expect, vi } from 'vitest';
+import { GENESIS_PREV, type Block } from '../../engine/core/block.js';
+import { checkGenesis, checkLinkedBlock, type RuleContext } from './block-rules.js';
+import { MINT } from './types.js';
+
+const blk = (b: Partial<Block>): Block =>
+  ({ accountId: 'bob', index: 1, type: 'update', hash: 'h', previousHash: 'p', shard: 0, timestamp: 0,
+    balance: 100n, accumulatorRoot: '', signature: '', ...b }) as Block;
+const head = blk({ index: 0, type: 'open', hash: 'head', balance: 100n });
+
+function ctx(over: Partial<RuleContext> = {}): RuleContext {
+  return {
+    getBlock: () => undefined,
+    nftExists: () => false,
+    nftOwner: () => undefined,
+    nftTransferClaimed: () => false,
+    validateStorage: () => null,
+    ...over,
+  };
+}
+
+describe('checkGenesis', () => {
+  it('accepts an open at the exact mint only', () => {
+    expect(checkGenesis(blk({ index: 0, type: 'open', previousHash: GENESIS_PREV, balance: MINT }))).toBeUndefined();
+    expect(checkGenesis(blk({ index: 0, type: 'open', previousHash: GENESIS_PREV, balance: MINT + 1n })))
+      .toBe('open must mint exactly the genesis amount');
+    expect(checkGenesis(blk({ index: 0, type: 'send', previousHash: GENESIS_PREV, balance: MINT }))).toBe('bad genesis');
+    expect(checkGenesis(blk({ index: 0, type: 'open', previousHash: 'x', balance: MINT }))).toBe('bad genesis');
+  });
+});
+
+describe('checkLinkedBlock — balance conservation', () => {
+  it('send / receive / update arithmetic', () => {
+    expect(checkLinkedBlock(blk({ type: 'send', amount: 10n, balance: 90n }), head, ctx())).toBeUndefined();
+    expect(checkLinkedBlock(blk({ type: 'send', amount: 10n, balance: 95n }), head, ctx())).toBe('send balance inconsistent');
+    expect(checkLinkedBlock(blk({ type: 'send', amount: 0n, balance: 100n }), head, ctx())).toBe('send amount must be positive');
+    expect(checkLinkedBlock(blk({ type: 'send', amount: 200n, balance: -100n }), head, ctx())).toBe('send balance inconsistent');
+    expect(checkLinkedBlock(blk({ type: 'receive', amount: 5n, balance: 110n }), head, ctx())).toBe('receive balance inconsistent');
+    expect(checkLinkedBlock(blk({ type: 'update', balance: 101n }), head, ctx())).toBe('update must preserve balance');
+  });
+
+  it('storage-settle must move balance by exactly its amount; register/deregister by none', () => {
+    expect(checkLinkedBlock(blk({ type: 'storage-settle', amount: 5n, balance: 105n }), head, ctx())).toBeUndefined();
+    expect(checkLinkedBlock(blk({ type: 'storage-settle', amount: 5n, balance: 999n }), head, ctx())).toBe('storage-settle balance inconsistent');
+    expect(checkLinkedBlock(blk({ type: 'storage-settle', balance: 100n }), head, ctx())).toBe('storage-settle amount must be positive');
+    expect(checkLinkedBlock(blk({ type: 'storage-register', balance: 1n }), head, ctx())).toBe('storage-register must preserve balance');
+  });
+
+  it('balance is checked BEFORE provider rules, which run only for storage blocks', () => {
+    const validateStorage = vi.fn(() => 'provider says no');
+    expect(checkLinkedBlock(blk({ type: 'storage-settle', amount: 5n, balance: 1n }), head, ctx({ validateStorage })))
+      .toBe('storage-settle balance inconsistent');
+    expect(validateStorage).not.toHaveBeenCalled();
+    expect(checkLinkedBlock(blk({ type: 'storage-register', balance: 100n }), head, ctx({ validateStorage })))
+      .toBe('provider says no');
+    checkLinkedBlock(blk({ type: 'update', balance: 100n }), head, ctx({ validateStorage }));
+    expect(validateStorage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('checkLinkedBlock — cross-account rules tolerate arriving first', () => {
+  it('a receive whose source send is not held is accepted on its own delta', () => {
+    expect(checkLinkedBlock(blk({ type: 'receive', amount: 5n, balance: 105n, sourceHash: 's' }), head, ctx())).toBeUndefined();
+  });
+
+  it('a held source send must match recipient and amount', () => {
+    const src = blk({ accountId: 'alice', type: 'send', hash: 's', recipient: 'bob', amount: 5n });
+    const c = ctx({ getBlock: h => (h === 's' ? src : undefined) });
+    expect(checkLinkedBlock(blk({ type: 'receive', amount: 5n, balance: 105n, sourceHash: 's' }), head, c)).toBeUndefined();
+    expect(checkLinkedBlock(blk({ type: 'receive', amount: 6n, balance: 106n, sourceHash: 's' }), head, c))
+      .toBe('receive does not match source send');
+    expect(checkLinkedBlock(blk({ accountId: 'carol', type: 'receive', amount: 5n, balance: 105n, sourceHash: 's' }), head, c))
+      .toBe('receive does not match source send');
+  });
+
+  it('nft-mint uniqueness reads mint/burn records, not an owner set by an earlier receive', () => {
+    const mint = blk({ accountId: 'alice', type: 'nft-mint', tokenId: 't', contentRef: 'c' });
+    expect(checkLinkedBlock(mint, head, ctx({ nftOwner: () => 'bob' }))).toBeUndefined();
+    expect(checkLinkedBlock(mint, head, ctx({ nftExists: () => true }))).toBe('nft tokenId already exists');
+  });
+
+  it('nft-send by a non-owner passes only if a receive already claimed it', () => {
+    const send = blk({ accountId: 'alice', type: 'nft-send', hash: 'ns', tokenId: 't', recipient: 'bob' });
+    const ownedByBob = ctx({ nftOwner: () => 'bob' });
+    expect(checkLinkedBlock(send, head, ownedByBob)).toBe('nft-send: not the owner');
+    expect(checkLinkedBlock(send, head, { ...ownedByBob, nftTransferClaimed: h => h === 'ns' })).toBeUndefined();
+  });
+
+  it('nft-receive checks the source only when held', () => {
+    const recv = blk({ type: 'nft-receive', tokenId: 't', sourceHash: 'ns' });
+    expect(checkLinkedBlock(recv, head, ctx())).toBeUndefined();
+    const wrong = blk({ accountId: 'alice', type: 'nft-send', hash: 'ns', tokenId: 'other', recipient: 'bob' });
+    expect(checkLinkedBlock(recv, head, ctx({ getBlock: () => wrong }))).toBe('nft-receive does not match source');
+  });
+
+  it('nft-burn requires current ownership (no replay tolerance)', () => {
+    const burn = blk({ type: 'nft-burn', tokenId: 't' });
+    expect(checkLinkedBlock(burn, head, ctx({ nftOwner: () => 'bob' }))).toBeUndefined();
+    expect(checkLinkedBlock(burn, head, ctx())).toBe('nft-burn: not the owner');
+  });
+});
