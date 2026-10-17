@@ -1,0 +1,113 @@
+/**
+ * Per-IP limiting: who the client is (getClientIp / isTrustedProxy), who is
+ * exempt (isLoopbackIp), and the three in-memory windows — attestation,
+ * recovery release, key-blob traffic. Owns the IP-keyed maps.
+ *
+ * In-memory: a relay restart resets every window.
+ */
+
+import type { IncomingMessage } from 'http';
+import { sweepExpiredWindows, windowExpired } from '../src/engine/net/window-limiter.js';
+import type { WindowEntry } from '../src/engine/net/window-limiter.js';
+import { TRUSTED_PROXIES, dlog } from './config.js';
+
+export const IP_WINDOW_MS = 24 * 60 * 60 * 1000;
+// Per-IP attestations per 24h — with FACE_MAX, the relay's Sybil defence.
+// In-memory: a relay restart resets it; only loopback is exempt (isLoopbackIp).
+export const IP_MAX_PER_DAY = { testnet: 24, mainnet: 12 };
+
+// Per-IP caps for recovery endpoints, separate from enrollment so neither burns
+// the other's quota. In-memory, loopback exempt. Release is the tighter: it is
+// the endpoint an attacker must talk to.
+export const RELEASE_IP_MAX_PER_DAY = 30;
+export const BLOB_IP_MAX_PER_DAY = 60;
+
+/** ip → { count, windowStart } */
+export const ipVerifyLog = new Map<string, WindowEntry>();
+export const ipReleaseLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
+export const ipBlobLog = new Map<string, WindowEntry>();      // ip → { count, windowStart }
+
+/**
+ * Sweep the IP-keyed limiter maps: their size is a number the abuser picks
+ * (an IPv6 /64 is 2^64 keys) — SCREENING.md §1. Dropping an expired window
+ * cannot change a decision (window-limiter.test.ts). On a timer, never per
+ * request (that would put O(entries) on the hot path).
+ */
+export const IP_LOG_SWEEP_MS = 10 * 60 * 1000;
+export function sweepIpLogs() {
+  const dropped = sweepExpiredWindows(ipVerifyLog, IP_WINDOW_MS)
+    + sweepExpiredWindows(ipReleaseLog, IP_WINDOW_MS)
+    + sweepExpiredWindows(ipBlobLog, IP_WINDOW_MS);
+  if (dropped > 0) {
+    dlog(`[Limits] swept ${dropped} expired IP window(s) — `
+      + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size} live`);
+  }
+}
+
+/**
+ * The client address every per-IP limit keys on, including the attestation cap
+ * (the relay's Sybil defence). `X-Forwarded-For` is honoured ONLY from loopback
+ * or TRUSTED_PROXIES: from anyone, a fresh value per request was an unlimited
+ * supply of rate-limit buckets.
+ */
+export function isTrustedProxy(addr: string, trusted: ReadonlySet<string> = TRUSTED_PROXIES) {
+  const a = (addr || '').replace(/^::ffff:/, '');
+  return a === '127.0.0.1' || a === '::1' || trusted.has(a);
+}
+export function getClientIp(
+  req: Pick<IncomingMessage, 'socket' | 'headers'>,
+  trusted: ReadonlySet<string> = TRUSTED_PROXIES,
+) {
+  const peer = req.socket?.remoteAddress || '';
+  const fwd = isTrustedProxy(peer, trusted) ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
+  return (fwd || peer).replace(/^::ffff:/, '') || 'unknown';
+}
+
+/**
+ * Only LOOPBACK is exempt from per-IP limits — the dev stack (browser → Vite
+ * proxy → relay on one machine) and E2E, which mint accounts back to back.
+ * Narrowed from every RFC1918 range plus 'unknown' (SCREENING.md → S21): that
+ * exempted every LAN client of a relay on a home or office network from the
+ * attestation cap, which with FACE_MAX is the relay's whole Sybil defence.
+ * 'unknown' (no socket address) is deliberately NOT here: it is LIMITED, as
+ * one bucket shared by every such request, never a free pass.
+ * (Who may set X-Forwarded-For is a different question — isTrustedProxy.)
+ */
+export function isLoopbackIp(ip: string) {
+  const a = ip.replace(/^::ffff:/i, '');
+  return a === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(a);
+}
+
+/** Check-and-count in one step (recovery release, key blobs); false = over the cap. */
+export function checkAndRecordIp(log: Map<string, WindowEntry>, ip: string, max: number, now = Date.now()) {
+  if (isLoopbackIp(ip)) return true;
+  const entry = log.get(ip);
+  if (!entry || windowExpired(entry, IP_WINDOW_MS, now)) {
+    log.set(ip, { count: 1, windowStart: now });
+    return true;
+  }
+  if (entry.count >= max) return false;
+  entry.count++;
+  return true;
+}
+
+/**
+ * The attestation cap, CHECKED only: an attempt is counted by
+ * recordIpVerification once every other check has passed.
+ */
+export function checkIpLimit(ip: string, network: keyof typeof IP_MAX_PER_DAY, now = Date.now()) {
+  if (isLoopbackIp(ip)) return true; // local dev never limited
+  const max = IP_MAX_PER_DAY[network] ?? IP_MAX_PER_DAY.testnet;
+  const entry = ipVerifyLog.get(ip);
+  if (windowExpired(entry, IP_WINDOW_MS, now)) return true;
+  return entry!.count < max;
+}
+
+export function recordIpVerification(ip: string, now = Date.now()) {
+  const entry = ipVerifyLog.get(ip);
+  if (!entry || windowExpired(entry, IP_WINDOW_MS, now)) {
+    ipVerifyLog.set(ip, { count: 1, windowStart: now });
+  } else {
+    entry.count++;
+  }
+}

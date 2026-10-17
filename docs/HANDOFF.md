@@ -123,6 +123,18 @@ dead code. Security ones are in ARCHITECTURE §13 (S13, S15, S17–S24).
 
 ### Still open (no clean fix yet)
 
+- **⚠ App reads never reach the read economy (decision for Lucian).** The UI
+  reads through `node.store.retrieveAuto` / `retrieveStream`, and
+  `StorageManager.retrieve` — which credits the serving peer, signs the read
+  receipt, feeds the demand signal and repairs on a failed read — has no app
+  caller in the repo's history. So pay-for-reads (DECISIONS #18/#29) and
+  demand-driven replication are built but not connected; repair on use fires
+  only through `reportReadFailure`. Wiring it starts real minting while the
+  settle validator is still unbounded (S9, PROPOSALS D1), so it waits on D1/D3.
+- **Third-party receipts from any key move a provider's score**
+  (`spotCheckPassRate`, `avgLatencyMs` → selection weight at its next
+  register block). Same root as S11; the fix is D7 (owner-only observations).
+
 - **Calibration can never become confident.** `recordProbe` tags every sample
   with the local key, so `distinctProbers` is always 1 < `MIN_DISTINCT_PROBERS`
   (3): with `requireMeasured` every provider is credited the smallest rung, and

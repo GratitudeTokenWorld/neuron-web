@@ -1,0 +1,115 @@
+import './test-data-dir.js';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { generateKeyPair, sign } from '../src/engine/core/keys.js';
+import {
+  getGeneration, getOperators, handleResetMessage, performNetworkWipe, recordOperator,
+} from './generation.js';
+import { OPERATOR_COUNT } from './config.js';
+import { faceDB, setFaceDB } from './face.js';
+import { FACE_USE_TTL_MS, pendingFaceUses, releaseStaleFaceUses } from './face-slots.js';
+import { usernameRegistry } from './usernames.js';
+import { accountStore } from './accounts.js';
+import { fileStore } from './files.js';
+import { keyBlobStore } from './keyblobs.js';
+import { recoveryShareStore } from './recovery.js';
+import { engineBlockStore } from './engine-blocks.js';
+
+function seedEverything() {
+  accountStore.set('testnet:a', { pub: 'a' });
+  fileStore.set('testnet:c:a', { cid: 'c', sizeBytes: 1, timestamp: 1, uploaderPub: 'a', signature: 's', network: 'testnet' });
+  keyBlobStore.set('a', { pub: 'a' });
+  recoveryShareStore.set('testnet:a', { accountId: 'a', nid: 'n', network: 'testnet', shareHex: '00', ts: 1, fails: 0, lockedUntil: 0 });
+  engineBlockStore.set('h', { hash: 'h', accountId: 'a', index: 0, shard: 0, network: 'testnet', blockHex: '' });
+  usernameRegistry.set('alice', { accountId: 'a', nid: 'n' });
+  pendingFaceUses.set('a', { nid: 'n', username: 'alice', at: 0, network: 'testnet' });
+  setFaceDB([{ descriptor: new Array(128).fill(0.1), count: 2, network: 'testnet', nid: 'n' }]);
+}
+
+describe('performNetworkWipe', () => {
+  it('clears every account-derived store, zeroes face slots but KEEPS descriptor + nid', () => {
+    seedEverything();
+    recordOperator('op-1');
+    performNetworkWipe(getGeneration() + 5, 'test');
+    for (const store of [accountStore, fileStore, keyBlobStore, recoveryShareStore, engineBlockStore, usernameRegistry, pendingFaceUses]) {
+      expect(store.size).toBe(0);
+    }
+    expect(faceDB()).toEqual([{ descriptor: new Array(128).fill(0.1), count: 0, network: 'testnet', nid: 'n' }]);
+    expect(getOperators()).toEqual([]);
+  });
+
+  it('adopts the new generation', () => {
+    const g = getGeneration() + 3;
+    performNetworkWipe(g, 'test');
+    expect(getGeneration()).toBe(g);
+  });
+});
+
+describe('recordOperator', () => {
+  beforeEach(() => { performNetworkWipe(getGeneration() + 1, 'test'); });
+
+  it('elects the first OPERATOR_COUNT distinct accounts, in order, and no more', () => {
+    for (let i = 0; i < OPERATOR_COUNT + 2; i++) { recordOperator(`acct-${i}`); recordOperator(`acct-${i}`); }
+    expect(getOperators()).toEqual(Array.from({ length: OPERATOR_COUNT }, (_, i) => `acct-${i}`));
+  });
+});
+
+describe('handleResetMessage — wipe ONLY on an operator-signed testnet reset', () => {
+  const op = generateKeyPair();
+  beforeEach(() => {
+    performNetworkWipe(getGeneration() + 1, 'test');
+    recordOperator(op.pub);
+  });
+  const reset = (signer: { priv: string }, operatorPub: string, generation: number, resetAt = 42) =>
+    ({ operatorPub, generation, resetAt, signature: sign(`reset:${generation}:${resetAt}`, signer.priv) });
+
+  it('wipes on a valid operator signature', () => {
+    seedEverything();
+    const g = getGeneration() + 1;
+    handleResetMessage('testnet', reset(op, op.pub, g));
+    expect(getGeneration()).toBe(g);
+    expect(accountStore.size).toBe(0);
+  });
+
+  it('ignores a non-operator, a forged signature, a tampered generation, mainnet, and a missing resetAt', () => {
+    seedEverything();
+    const g0 = getGeneration();
+    const stranger = generateKeyPair();
+    handleResetMessage('testnet', reset(stranger, stranger.pub, g0 + 1));          // signs as itself
+    handleResetMessage('testnet', reset(stranger, op.pub, g0 + 1));                // claims to be the operator
+    handleResetMessage('testnet', { ...reset(op, op.pub, g0 + 1), generation: g0 + 9 }); // replayed with a new generation
+    handleResetMessage('mainnet', reset(op, op.pub, g0 + 1));                      // reset is testnet-only
+    handleResetMessage('testnet', { ...reset(op, op.pub, g0 + 1), resetAt: '42' });
+    expect(getGeneration()).toBe(g0);
+    expect(accountStore.size).toBe(1);
+  });
+});
+
+describe('releaseStaleFaceUses — abandoned attempts must not burn a slot', () => {
+  beforeEach(() => { performNetworkWipe(getGeneration() + 1, 'test'); });
+
+  it('after the TTL, gives back the face slot and the name — but only a name THIS attempt still holds', () => {
+    setFaceDB([
+      { descriptor: new Array(128).fill(0), count: 2, network: 'testnet', nid: 'n1' },
+      { descriptor: new Array(128).fill(0), count: 1, network: 'testnet', nid: 'n2' },
+    ]);
+    pendingFaceUses.set('acct-1', { nid: 'n1', username: 'alice', at: 0, network: 'testnet' });
+    pendingFaceUses.set('acct-2', { nid: 'n2', username: 'bob', at: 0, network: 'testnet' });
+    pendingFaceUses.set('acct-3', { nid: 'n2', username: '', at: FACE_USE_TTL_MS, network: 'testnet' }); // still fresh
+    usernameRegistry.set('alice', { accountId: 'acct-1', nid: 'n1' });
+    usernameRegistry.set('bob', { accountId: 'acct-other', nid: 'n2' });   // re-claimed by another account since
+
+    releaseStaleFaceUses(FACE_USE_TTL_MS);
+
+    expect([...pendingFaceUses.keys()]).toEqual(['acct-3']);
+    expect(faceDB().map(e => e.count)).toEqual([1, 0]);
+    expect(usernameRegistry.has('alice')).toBe(false);
+    expect(usernameRegistry.get('bob')).toEqual({ accountId: 'acct-other', nid: 'n2' });
+  });
+
+  it('never drives a face count below zero', () => {
+    setFaceDB([{ descriptor: new Array(128).fill(0), count: 0, network: 'testnet', nid: 'n1' }]);
+    pendingFaceUses.set('acct-1', { nid: 'n1', username: '', at: 0, network: 'testnet' });
+    releaseStaleFaceUses(FACE_USE_TTL_MS);
+    expect(faceDB()[0].count).toBe(0);
+  });
+});

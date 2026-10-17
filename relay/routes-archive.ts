@@ -1,0 +1,151 @@
+/**
+ * The verified archive queries (GET, query params only, so no preflight):
+ * `/providers`, `/files`, `/resolve`, `/block`, `/head-proof`, `/token`,
+ * `/pending-sends`. Every answer is self-certifying — the client re-verifies.
+ * A miss that is evidence we are behind triggers a (limited) backfill.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'http';
+import { selectFileRecords, countLiveFiles } from '../src/engine/content/file-index.js';
+import type { FileRecord } from '../src/engine/content/file-index.js';
+import { networkParam } from './http-util.js';
+import { engineBlockStore, engineRows, markEngineStoreDirty } from './engine-blocks.js';
+import {
+  selectProviderBlockHexes, buildHeadProof, buildTokenProof, findPendingSends,
+} from './block-queries.js';
+import { fileStore } from './files.js';
+import { accountStore, resolveAccount } from './accounts.js';
+import { usernameRegistry } from './usernames.js';
+import { requestArchiveBackfill, requestInboundBackfill, requestRecordBackfill } from './backfill.js';
+
+const query = (req: IncomingMessage) => new URL(req.url!, 'http://localhost').searchParams;
+
+export function handleProviders(req: IncomingMessage, res: ServerResponse) {
+  // Provider discovery: GET /providers?network=<n>&limit=<k> (ARCHITECTURE.md
+  // §8.4). Serves the PROVIDERS' own signed blocks, so a relay can choose
+  // what to show but not invent or inflate. Hard-capped: unbounded would be
+  // the O(N) firehose over HTTP.
+  const q = query(req);
+  const network = networkParam(q);
+  const limit = Math.min(Math.max(Number(q.get('limit')) || 20, 1), 50);
+  const blocks = selectProviderBlockHexes(engineBlockStore.values(), network, limit, Date.now());
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  res.end(JSON.stringify({ blocks }));
+}
+
+export function handleFiles(req: IncomingMessage, res: ServerResponse) {
+  // File index: GET /files?network=<n>[&cid=<c>][&owner=<p>][&withdrawn=1][&limit=<k>]
+  // (ARCHITECTURE.md §8.5). Serves UPLOADER-signed records the client
+  // re-verifies. `total` is THIS archive's live-file count, never a network
+  // total (no node knows one).
+  const q = query(req);
+  const network = networkParam(q);
+  const scoped: FileRecord[] = [];
+  for (const rec of fileStore.values()) {
+    if (rec.network === network) scoped.push(rec);
+  }
+  const records = selectFileRecords(scoped, {
+    cid: q.get('cid') || undefined,
+    owner: q.get('owner') || undefined,
+    // `withdrawn=1`: ONLY tombstones (how a holder learns of a deletion),
+    // bounded by their retention, never a history.
+    withdrawn: q.get('withdrawn') === '1' || undefined,
+    limit: Number(q.get('limit')) || undefined,
+  });
+  // Only a specific-cid miss is a gap worth backfilling; an unfiltered
+  // browse would turn into sync-on-rejoin.
+  const askedCid = q.get('cid');
+  if (askedCid && records.length === 0) {
+    requestRecordBackfill('file', `cid=${encodeURIComponent(askedCid)}`, network);
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  // LIVE files, not rows: tombstones are not files.
+  res.end(JSON.stringify({ records, total: countLiveFiles(scoped) }));
+}
+
+export function handleResolve(req: IncomingMessage, res: ServerResponse) {
+  // G1 directory lookup: GET /resolve?username=<u>|pub=<p>&network=<n>.
+  // Query params only (no preflight); self-certifying, the client verifies.
+  // Selection rules (registry authoritative, single unattested claimant) live
+  // in accounts.ts → resolveAccount.
+  const q = query(req);
+  const network = networkParam(q);
+  const pub = q.get('pub');
+  const uname = q.get('username')?.trim().toLowerCase();
+  const { record, missQuery } = resolveAccount(network, pub, uname, accountStore, usernameRegistry);
+  if (!record) {
+    // Heals the NEXT query (the client asked every relay already).
+    requestRecordBackfill('account', missQuery, network);
+  }
+  res.writeHead(record ? 200 : 404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  if (record) {
+    const { network: _n, ...clean } = record;
+    res.end(JSON.stringify(clean));
+  } else {
+    res.end(JSON.stringify({ error: 'not found' }));
+  }
+}
+
+export function handleBlock(req: IncomingMessage, res: ServerResponse) {
+  // Explorer lookup by hash, for TXs outside a node's interest-scoped view.
+  // Self-certifying; the client re-verifies.
+  const q = query(req);
+  const network = networkParam(q);
+  const row = engineBlockStore.get(String(q.get('hash') || ''));
+  const found = row && row.network === network;
+  res.writeHead(found ? 200 : 404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  res.end(JSON.stringify(found ? { blockHex: row.blockHex } : { error: 'not found' }));
+}
+
+export function handleHeadProof(req: IncomingMessage, res: ServerResponse) {
+  // G2 proof packet for one transfer (block-queries.ts → buildHeadProof).
+  // O(log n) proofs; the client verifies everything, so a bad packet just fails.
+  const q = query(req);
+  const network = networkParam(q);
+  const pub = String(q.get('pub') || '');
+  const send = String(q.get('send') || '');
+  const proof = buildHeadProof(engineBlockStore.values(), network, pub, send);
+  if (!proof.ok) {
+    // A chain we cannot serve is free evidence we are behind: backfill.
+    requestArchiveBackfill(pub, network, proof.haveIndex);
+    res.writeHead(404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({ error: 'chain incomplete or send unknown' }));
+  } else {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify(proof.body));
+  }
+}
+
+export function handleToken(req: IncomingMessage, res: ServerResponse) {
+  // G2 for NFTs: prove the token's nft-mint against the MINTER's chain, as
+  // /head-proof does (the transfer packet proves only the send).
+  const q = query(req);
+  const network = networkParam(q);
+  const tokenId = String(q.get('id') || '');
+  // engineRows, not .values(): the proof scans the store twice.
+  const proof = buildTokenProof(engineRows, network, tokenId, markEngineStoreDirty);
+  if (!proof) {
+    res.writeHead(404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({ error: 'token unknown or minter chain incomplete' }));
+  } else {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify(proof));
+  }
+}
+
+export function handlePendingSends(req: IncomingMessage, res: ServerResponse) {
+  // Offline-transfer discovery: which send / nft-send blocks address `pub`.
+  // O(that account's inbound), and only a HINT — the client verifies what
+  // it then claims. Claimed sends are filtered client-side.
+  const q = query(req);
+  const network = networkParam(q);
+  const pub = q.get('pub');
+  const { headIndex, sends } = pub
+    ? findPendingSends(engineBlockStore.values(), network, pub, markEngineStoreDirty)
+    : { headIndex: -1, sends: [] };
+  // Nothing addressed to an account we DO know about may mean nothing was
+  // sent, or may mean we slept through it. Ask a peer which it is.
+  if (pub && sends.length === 0) requestInboundBackfill(pub, network);
+  res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+  res.end(JSON.stringify({ headIndex, sends }));
+}

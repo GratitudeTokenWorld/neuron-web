@@ -1,0 +1,105 @@
+import './test-data-dir.js';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { generateKeyPair, sign } from '../src/engine/core/keys.js';
+import { payloadFor, tombstoneRetainMs } from '../src/engine/content/file-index.js';
+import type { FileRecord } from '../src/engine/content/file-index.js';
+import {
+  archiveFileRecord, fileKey, fileStore, retireExpiredTombstones, MAX_FUTURE_SKEW_MS,
+} from './files.js';
+
+const NOW = 1_800_000_000_000;
+const CID = 'bafy-test-cid';
+
+/** An uploader-signed announcement (or tombstone), exactly as gossiped. */
+function fileRec(kp: { pub: string; priv: string }, timestamp: number, extra: Partial<FileRecord> = {}): FileRecord {
+  const unsigned: FileRecord = { cid: CID, sizeBytes: 1234, timestamp, uploaderPub: kp.pub, signature: '', ...extra };
+  return { ...unsigned, signature: sign(payloadFor(unsigned), kp.priv) };
+}
+
+beforeEach(() => { fileStore.clear(); });
+
+describe('archiveFileRecord — accept/reject', () => {
+  it('stores a validly signed record under (network, CID, uploader), and says so', async () => {
+    const kp = generateKeyPair();
+    const r = fileRec(kp, NOW);
+    expect(await archiveFileRecord(r, 'testnet', NOW)).toBe(true);
+    expect(fileStore.get(fileKey('testnet', r))).toEqual({ ...r, network: 'testnet' });
+  });
+
+  it('refuses a bad or foreign signature', async () => {
+    const kp = generateKeyPair();
+    expect(await archiveFileRecord({ ...fileRec(kp, NOW), signature: '00'.repeat(64) }, 'testnet', NOW)).toBe(false);
+    // Signed by someone else on the uploader's behalf.
+    const other = generateKeyPair();
+    const forged = { ...fileRec(kp, NOW), signature: fileRec(other, NOW, { uploaderPub: kp.pub }).signature };
+    expect(await archiveFileRecord(forged, 'testnet', NOW)).toBe(false);
+    expect(fileStore.size).toBe(0);
+  });
+
+  it('refuses an inflated size riding a valid signature (payload is rebuilt from the record)', async () => {
+    const kp = generateKeyPair();
+    expect(await archiveFileRecord({ ...fileRec(kp, NOW), sizeBytes: 10 ** 12 }, 'testnet', NOW)).toBe(false);
+  });
+
+  it('refuses malformed records before any crypto', async () => {
+    const kp = generateKeyPair();
+    expect(await archiveFileRecord(null, 'testnet', NOW)).toBe(false);
+    expect(await archiveFileRecord({ ...fileRec(kp, NOW), cid: '' }, 'testnet', NOW)).toBe(false);
+    expect(await archiveFileRecord({ ...fileRec(kp, NOW), timestamp: -1 }, 'testnet', NOW)).toBe(false);
+  });
+
+  it('refuses a claimed time more than 5 min in the future, accepts one at the bound', async () => {
+    const kp = generateKeyPair();
+    expect(await archiveFileRecord(fileRec(kp, NOW + MAX_FUTURE_SKEW_MS + 1), 'testnet', NOW)).toBe(false);
+    expect(await archiveFileRecord(fileRec(kp, NOW + MAX_FUTURE_SKEW_MS), 'testnet', NOW)).toBe(true);
+    expect(MAX_FUTURE_SKEW_MS).toBe(5 * 60_000);
+  });
+
+  it('newest wins per uploader: older or EQUAL timestamps are refused, newer replaces', async () => {
+    const kp = generateKeyPair();
+    expect(await archiveFileRecord(fileRec(kp, NOW), 'testnet', NOW)).toBe(true);
+    expect(await archiveFileRecord(fileRec(kp, NOW - 1), 'testnet', NOW)).toBe(false);
+    expect(await archiveFileRecord(fileRec(kp, NOW, { sizeBytes: 99 }), 'testnet', NOW)).toBe(false);
+    expect(await archiveFileRecord(fileRec(kp, NOW + 1, { sizeBytes: 99 }), 'testnet', NOW)).toBe(true);
+    expect(fileStore.size).toBe(1);
+    expect([...fileStore.values()][0].sizeBytes).toBe(99);
+  });
+
+  it('a stale re-announcement can never revive its uploader\'s withdrawal', async () => {
+    const kp = generateKeyPair();
+    expect(await archiveFileRecord(fileRec(kp, NOW), 'testnet', NOW)).toBe(true);
+    expect(await archiveFileRecord(fileRec(kp, NOW + 10, { removed: true }), 'testnet', NOW)).toBe(true);
+    expect(await archiveFileRecord(fileRec(kp, NOW + 5), 'testnet', NOW)).toBe(false);
+    expect([...fileStore.values()][0].removed).toBe(true);   // stored, not deleted
+  });
+
+  it("a stranger's future-dated tombstone cannot replace the owner's record (SCREENING.md §15)", async () => {
+    const owner = generateKeyPair();
+    const stranger = generateKeyPair();
+    expect(await archiveFileRecord(fileRec(owner, NOW), 'testnet', NOW)).toBe(true);
+    // A stranger can only ever sign as themselves; it lands in its OWN row.
+    expect(await archiveFileRecord(fileRec(stranger, NOW + 60_000, { removed: true }), 'testnet', NOW)).toBe(true);
+    expect(fileStore.size).toBe(2);
+    const ownerRow = fileStore.get(fileKey('testnet', { cid: CID, uploaderPub: owner.pub }))!;
+    expect(ownerRow.removed).toBeUndefined();
+  });
+});
+
+describe('retireExpiredTombstones', () => {
+  it('retires tombstones past retention and keeps younger ones and every live record', async () => {
+    const a = generateKeyPair();
+    const b = generateKeyPair();
+    const c = generateKeyPair();
+    const retain = tombstoneRetainMs();
+    const oldT = NOW - retain - 1;
+    await archiveFileRecord(fileRec(a, oldT, { removed: true }), 'testnet', NOW);   // expired tombstone
+    await archiveFileRecord(fileRec(b, NOW - retain, { removed: true }), 'testnet', NOW); // exactly at the cut: kept
+    await archiveFileRecord(fileRec(c, oldT), 'testnet', NOW);                       // ancient but LIVE: kept
+    expect(fileStore.size).toBe(3);
+    retireExpiredTombstones(NOW);
+    expect(fileStore.size).toBe(2);
+    expect(fileStore.has(fileKey('testnet', { cid: CID, uploaderPub: a.pub }))).toBe(false);
+    expect(fileStore.has(fileKey('testnet', { cid: CID, uploaderPub: b.pub }))).toBe(true);
+    expect(fileStore.has(fileKey('testnet', { cid: CID, uploaderPub: c.pub }))).toBe(true);
+  });
+});
