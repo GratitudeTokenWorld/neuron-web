@@ -1,4 +1,17 @@
-# Decision log — session of 2026-09-21 to 2026-09-23
+# Decision log — 2026-09-21 onward
+
+The first session (2026-09-21 to 09-23) is logged in full below; later sessions
+(2026-09-23, 09-26, 10-17) have one table each. What is **not** decided yet is in
+[PROPOSALS.md](PROPOSALS.md) (D0–D14) — none of those appears here, and partial
+code for them is not a decision.
+
+Two notes on reading it:
+- **`#` is the message number in the full session transcript** (both speakers'
+  turns interleave). It is not the index in an extract of Lucian's messages
+  alone, which runs 2–7 lower. Match by content and date. Rows added on
+  2026-12-15 from his verbatim messages carry a letter (`5a`) or a timestamp.
+- **"D1–D7" in this file** are the drift findings of the reverse pass below.
+  PROPOSALS.md's D0–D14 are a different series.
 
 Written because I got one wrong. Lucian asked (msg 67) for the corrections and
 decisions of this session in order, and then read backwards to find what drifted
@@ -18,12 +31,15 @@ evidence, and it was wrong about a decision Lucian had explicitly reversed.**
 | # | Decision |
 |---|---|
 | 5 | The core principles go into `docs/` and `CLAUDE.md`. |
-| 6 | Development mode: data is disposable, clean up at the end, don't engineer around stale state. |
+| 5a | **Test proportionately**: "do not run a full test suite after every change, run only tests relevant to the change done and full suite more rarely." And: "Always use playwright or something similar for tests that do require UX and usability testing or additional confirmation … we need to not run full test suites on every small change." |
+| 5b | "Yes commit and push changes." (That session's work — not a standing instruction to commit unasked.) |
+| 6 | Development mode: data is disposable — "you can wipe data in the testnet as much and as often as you need to make things easier." Risky test scaffolding stays until launch: "we can rebase at the end and clean every test that is a risk then, when I decide the blockchain is mature and ready to launch." |
+| 6a | "No discrimination was more about **access** to the technology, to the license and versatility of deployment/running the software cross-os and cross-platforms, expanding into Web 3 IoT." (→ Principle 1) |
 | 13 | **The trinity: SECURITY → PERFORMANCE → DECENTRALISATION, in that order.** Also: the scale-invariant improvement is *not* a principle change — it is a core technical improvement. Also: keep a running list of what to screen for and what to stress-test (→ `SCREENING.md`). |
 | 14 | **Principle: when testing security, think like a black hat** — find it before the real ones do on mainnet. |
 | 16 | When stuck, ask *what can we remove that is problematic* and replace it. Decentralisation's priority is **flexibility and adaptation speed**; cleaning up cache or content is **secondary**. Performance is king for storage — nobody waits 3 seconds for an image. **Minting or issuing blocks for storage may itself be the problem.** |
 | 18 | **Stop paying for heartbeats; pay for successful reads and writes, especially reads.** The reader signals the read, the size, and the time it took. Keep these as *balances* — **replace the value, don't append blocks**. Also: reverse `planRejoin`. Also: what happens to an account with a billion followers? (→ fan-in) |
-| 19 | `PRINCIPLES.md` must be concise and abstract; detail belongs in the other docs. |
+| 19 | `PRINCIPLES.md` must be concise and abstract; detail belongs in the other docs. Two *ideas* in the same message, neither a decision: "throttle the retrieves and uploads and increase these limits on a reputation/trust basis" (never built — PROPOSALS Part 8), and "consider removing the payment part completely for now" (answered by 27: don't). |
 
 ### 2026-09-22 — storage and replication
 
@@ -34,7 +50,7 @@ evidence, and it was wrong about a decision Lucian had explicitly reversed.**
 | 23 | **Device TYPE sets a concurrent-read limit** (a phone is not a server). Saturation of that limit creates a new permanent copy; release back down to 10 when demand falls. |
 | 24 | **Calibration is mandatory**: a node hosts a small and a big file, real peers fetch at increasing concurrency, and the knee is the measured capacity. |
 | 25 | Consider compressing manifests. |
-| 27 | Don't remove payment yet. Deploy the laptop and use it. |
+| 27 | "Do not remove payment yet." "calibrateProvider, deploy my laptop, use it." |
 | 28 | "This is a really bad system that can be fooled." |
 
 ### 2026-09-22 — the payment rework (the main debate)
@@ -45,21 +61,71 @@ evidence, and it was wrong about a decision Lucian had explicitly reversed.**
 | 30 | **B1** — a fake read is impossible: the hash will not match, so a successful read *is* the proof. **B2/B3** — track it per provider. **B4** — **the failure penalty is not required**; self-limiting successful reads are enough. **B5** — no minting per file; **one updateable object per user, and two of them: one for uploading, one for providing service.** **B6** — the synthetic face is temporary and must never be screened against; the real software is **one human = one account**, and sub-accounts are a *future* feature for IoT. |
 | 31 | **Auto-claim only, every 30 days — no manual claim at all** (365 claims/user/year is too many). Implement sub-accounts now. Work the reward formula scientifically. |
 | 32 | Sub-accounts are named `lucian.subaccount1`, domain-style. **Do not fix the auto-claim day** — spread it out or it overwhelms the chain. |
-| 33 | **Correction.** Storing alone pays nothing, so a datacentre hoarding unread content is a non-problem — **no compensation for small devices, no device-type weighting.** Reward is **total file size + their reads, consistent across device types.** Forget device running costs. |
+| 33 | **Correction.** Storing alone pays nothing, so a datacentre hoarding unread content is a non-problem — **no compensation for small devices, no device-type weighting.** Reward is **total file size + their reads, consistent across device types.** Forget device running costs. A calibration target for the formula, stated once and never checked against the shipped rate: "one account with a small device can earn let's say max 1000 units per 30 days with 100GB space declared and fully filled" (PROPOSALS Part 8). |
 | 34 | **UNIT is inflationary — no max supply.** Storing content **burns** UNITS. Provide 10× your data and it pays for itself. Free **1 GB** (or 10) per human for life. **1M UNITS at signup.** |
-| 35 | **Correction.** Emission as a % of supply and burn as a quantity of bytes were *my* assumptions, not the design. Inflation is fine. **Tie emission to activity**: storing 1 GB extra requires providing **10 GB served — not declared capacity** — and it zeroes out. |
+| 35 | **Correction.** Emission as a % of supply and burn as a quantity of bytes were *my* assumptions, not the design. Inflation is fine. **Tie emission to activity**: storing 1 GB extra requires providing **10 GB served — not declared capacity** — and it zeroes out. "I am ok with inflation. We will find other ways to burn UNITS as well." |
 | 36 | **Correction, and the one that reframed everything.** Decentralisation does not require a deflationary currency. *"The universe is abundant, everything regenerates and recycles and so must our system... a deflationary currency is a ponzi scheme."* (→ Principle 6) |
-| 37 | Update the principles, and **the wash-reading finding is MUTED** by the session's reasoning. |
+| 37 | Update the principles, and **the wash-reading finding is MUTED** by the session's reasoning. His words: "screen your finding with the wash-reading, I think you can find enough reasoning on my side from this session that mutes it" — an instruction to screen, with his expectation of the result. The 2026-09-26 research re-screened it with a model (PROPOSALS Q4, D3 — open). |
 | 38 | **The reading cap gets diminishing returns AND IS EXPANDED AT THE SAME TIME.** At least one paid read of *every* file a provider holds, per reader, per cache-expiry window, so people can read everything and cache it; beyond that, stop counting or taper, from the same reader, per file. Also: **reporting happens on the reader's machine and updates a chain object the provider can never alter**, even though it mints for him. |
 | 39 | Fix the self-reported bytes. Clean up the old code. |
 | 40 | Delete the obsolete machinery now — development, things can come back if needed. |
-| 48+, 68 | **Free tier = 1 GB for now** (settled at 68 by the fleet-footprint measurement; 68 also raised the per-pair ceiling to 1 GB and proposed a pattern measure — D1, D5). Denomination was already decided long ago (`UNIT_DECIMALS = 3`) — the open question was precision, and it was not open. |
-| 69 | **One paid read per file per cache window, network-wide** (D6). |
-| 70 | **No flat per-pair cap** (D6). |
+| 48+, 68 | **Free tier = 1 GB for now** — ⚠ Lucian's own words were "a free 1GB or even 10GB per life per human" (34); 1 GB was picked by the fleet-footprint measurement and he did not object. His 68 was about the per-pair cap: "let's say 1GB not 128MB?", and the pattern idea. (settled at 68 by the fleet-footprint measurement; 68 also raised the per-pair ceiling to 1 GB and proposed a pattern measure — D1, D5). Denomination was already decided long ago (`UNIT_DECIMALS = 3`) — the open question was precision, and it was not open. |
+| 69 | **One paid read per file per cache window, network-wide** (D6). His words: "I would still explore the 'no flat-cap limit' due to my original argument that we limit the reward at 1 paid read per file until the cache of that file expires … in the whole network"; confirmed next message: "Yes on the two things and continue." |
+| 70 | **No flat per-pair cap** (D6). "Why would I limit all reads for each account? if a user decides to watch videos most of the day, that could amount to even more than 10GB." |
+| 09-22 19:27 | "Ok setup a third box. Cheapest available." (relay-3; cheapest flavour is the standing rule for boxes.) Same message asked for this log: "review the whole session and correctly write down the corrections and decisions we took together in the right order, then again looking at it in reverse." |
+
+### 2026-09-23 — the audit
+
+| when | Decision |
+|---|---|
+| 09-23 11:08 | Audit "everything in /docs + CLAUDE.md" vs "actual code base"; "some of the /docs files might be obsolete or need reframing." On the heartbeat: "the goal is to get rid of heartbeat" (finish the removal). |
+| 09-23 11:15 | **How to split fixing from asking**: "Fix everything obvious that does not change important aspects, for things where I might choose a different option or path ask me at the end." (This is why PROPOSALS.md exists.) |
+
+### 2026-09-26 — eleven answers
+
+Lucian answered a list of eleven. **1–8 were sent to research, not decided**:
+"Use the scientific method and principles from PRINCIPLES.md here to research,
+test and present options" (2: "Detail it"; 7: "explain to me in detail"). They
+became PROPOSALS Q1–Q8 and are still open. Three were decisions:
+
+| item | Decision | Lucian |
+|---|---|---|
+| 9 | Add relay-3 to the client's bootstrap list | "Yes of course add it." |
+| 10 | Move ARCHITECTURE.md's history into a new `docs/HISTORY.md`; keep docs proper and relevant | "Yes make sure to keep proper and relevant documentation." |
+| 11 | PRINCIPLES.md: code changes "will be ratified" by operators, not "are ratified" — the vote is unbuilt | "Yes will be. Change it." |
+| — | Research constraint | "Make sure that all these options and solutions don't contradic/conflict with each other." (→ PROPOSALS Part 2, the consistency table) |
+| — | Boxes for testing | "You can re-create the 3 boxes if needed for your tests. I will tell you when to stop them." |
+
+### 2026-10-17 — cleanup, the lightweight pass, pause
+
+Lucian's calls in that session. Quoted where his words were recorded; the rest
+are from the commit messages written at the time and are marked so.
+
+| Decision | Lucian | commit |
+|---|---|---|
+| **Delete the snapshot feature** (S23: a fresh node applied any announced snapshot unverified) **and ignore the legacy block synapses** (S24: every `blocks/0..3` message persisted before validation). Option A of the choices offered | "1. A" | `de6546e` |
+| **No third-party network services**: fix the ipapi.co lookup and the Google STUN fallback (S22), with the rest of the audit findings | "Fix the rest and continue" | `72346ee` (and `b2188a1`, `301da89`, `2de8266`, `c463830`) |
+| **No floating IPs.** Relays rebuilt from zero: cheapest boxes, fresh identities, fresh chain | "we don't need floating IPs"; "no history of the chain needed" | `c650d7f` |
+| **No backups of the relay boxes**; identities are regenerated on a rebuild | "no long term backup needed for the boxes" | `b6282d1` |
+| **Delete HANDOFF.md**; never recreate a status doc — PROPOSALS.md holds what awaits him | "delete the handoff" | `494acd9` |
+| **Comments are concise**; outdated ones removed, narrative moved to the docs | (commit record) | `898721d`, `5173e89`, `07289b6`, `ef2e7d2` |
+| **A lighter codebase, structured for AI maintenance** — the large files split one module per area; CLAUDE.md cut to the rules | "make the entire code base more lightweight and structure it in a way that is easier for an AI to develop and maintain" | `4055477`, `f2db515`, `6dcac85`, `b7d40b1`, `59d8bc3`, `d131d48`, `d92c54c`, `e548e0d` |
+| **The full Playwright suite is not run on every change** (5a again); the cadence table is in CLAUDE.md | (commit record) | `5e301e7` |
+| **Ponytail plugin evaluated, not installed**; its one useful rule ("check for existing code before writing new") went into CLAUDE.md → Conventions | (commit record) | `99878f9` |
+| **Work paused; the three relay boxes deleted.** Resume: CLOUD.md → *Resume checklist* | (commit record: "Lucian paused the work") | `faf53d5` |
+
+**Not decided on 2026-10-17, despite code landing:** anything in PROPOSALS
+D0–D12. The fixes of that day closed bugs that overlap D0, D7, D8 and D9 (baked
+attester candidates, bounded gossip observations, incremental publish,
+per-signer ordering); PROPOSALS.md marks each *partly built, not ratified*.
 
 ---
 
-## Decision → implementation map (audited 2026-09-23)
+## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
+
+Paths are under `src/engine/content/` unless given. After the 2026-10-17
+splits, what this file calls "the storage manager" is
+`src/network/storage-manager.ts` (façade) plus `src/network/storage/*`.
 
 Newest decision wins; superseded ones are struck through with what replaced
 them. Every row was checked in the code, not recalled.
@@ -83,19 +149,27 @@ them. Every row was checked in the code, not recalled.
 | 36 | abundance / regeneration | `PRINCIPLES.md` → Principle 6 |
 | 21 | ≥ 10 copies, demand-scaled, released back down | `custody.ts` → `replicaTarget`, sliding window |
 | 22 | `deviceId` is unsafe | `failure-domain.ts` — observed co-failure |
-| 23 | device type → concurrency → saturation replication | `device-capacity.ts` → `planBySaturation`, wired |
-| 24 | calibration is mandatory | `calibration.ts`, enforced at SELECTION not `validate()` |
+| 23 | device type → concurrency → saturation replication | `device-capacity.ts` → `planBySaturation`, called from `network/storage-manager.ts` |
+| 24 | calibration is mandatory | `calibration.ts` + `network/storage/calibration-book.ts`, enforced at SELECTION not `validate()`. ⚠ Can never become confident with one local prober — PROPOSALS D11 |
 | 18 | reverse `planRejoin` | `custody.ts` — returning nodes keep foreign bytes |
 | 29, 40 | delete the heartbeat | gone: block type, scheduling, uptime, UI |
 | 30/B1 | a successful read IS the custody proof | `custody-sampling.ts` |
 | 30/B5 | two updateable objects | `publishRoot` (uploads) / `serviceRoot` (service) |
 | 31, 32 | auto-settle only, spread out | `settlementSlot`, minute granularity |
 | 33 | reward = size + reads, device-neutral | device class touches capacity only, never earnings |
-| 34, 35 | inflationary, activity-tied, **served** not declared | `token-economy.ts`, `settlementOutcome` |
-| 38 | per-file diminishing returns, reader-side | `read-credit.ts`; reporting is reader-signed |
+| 34, 35 | inflationary, activity-tied, **served** not declared | `storage-settlement.ts` → `settlementOutcome` (model: `sim/token-economy.ts`). ⚠ 34's 1M grant: the ledger mints 1M (`ledger/engine/types.ts` `MINT`) but `core/block.ts` `MINT_AMOUNT` says 1,000 — PROPOSALS D5. ⚠ The burn has no payer but a settling provider — PROPOSALS D2 |
+| 38 | per-file diminishing returns, reader-side | `read-credit.ts`, applied in `network/storage/economy.ts`; reporting is reader-signed. ("A chain object the provider can never alter" is not built: receipts are reader-signed but carried in the provider's settle block — PROPOSALS D3) |
 | 68 | free tier 1 GB | `FREE_TIER_BYTES` |
-| 69 | one paid read per file per cache window, network-wide | cache-gated credit + mesh-first `retrieve` |
-| 70 | no flat cap | `NO_FLAT_PER_PAIR_CAP` |
+| 69 | one paid read per file per cache window, network-wide | cache-gated credit (`network/storage/economy.ts` → `creditServingPeer`) + mesh-first fetch (`network/smoke/peer-fetch.ts`). ⚠ Found 2026-10-17: `StorageManager.retrieve`, the only path that credits, has **no app caller** — the UI reads through `store.retrieveAuto`. So 18/29/69 are built and tested but not exercised by the app (PROPOSALS D10) |
+| 70 | no flat cap | `NO_FLAT_PER_PAIR_CAP` (`read-receipts.ts`) |
+| 09-26 / 9 | relay-3 in the bootstrap list | `vite.config.ts` → `BOOTSTRAP_ADDRS` (the three addresses are of boxes deleted 2026-10-17; CLOUD.md → *Resume checklist*) |
+| 09-26 / 10 | history out of ARCHITECTURE | `docs/HISTORY.md` |
+| 09-26 / 11 | "will be ratified" | `docs/PRINCIPLES.md` → Principle 3 |
+| 10-17 | snapshots deleted; legacy synapses ignored | `core/snapshot.ts` and the `snapshots` topic are gone; `blocks/0..3` still subscribed (`network/p2p/topics.ts` → `startupTopics`), messages ignored. The subscriptions go with PROPOSALS D8 |
+| 10-17 | no third-party network services | `network/node/device.ts` → `getRegionHint` (time zone, no lookup); `network/smoke/ice.ts` → `stunServersFromBootstrap` (`stun:<relay>:3478`) |
+| 10-17 | no floating IPs, no backups, no HANDOFF | `docs/CLOUD.md`; `.relay-backups/` deleted; `docs/HANDOFF.md` deleted |
+| 10-17 | lighter, split codebase | `src/ui/`, `src/network/{storage,p2p,smoke,node}/`, `src/ledger/engine/`, `src/core/face/`, `relay/*.ts` |
+| 5a, 10-17 | proportionate testing | `CLAUDE.md` → *Commands and testing* |
 
 ### Implemented but NOT wired — real gaps
 
@@ -104,7 +178,7 @@ them. Every row was checked in the code, not recalled.
 | 31, 32: sub-accounts, `lucian.subaccount1` | `sub-accounts.ts` is complete and tested with **zero production callers** (sims import it) — no ledger or network integration |
 | 25: compress manifests | `encodeManifest`/`decodeManifest` exist in `chunking.ts` and **nothing in `src/network` uses them** |
 | sampled custody (D6's second bound) | `selectChallenges` (`custody-sampling.ts`) has **no production caller**; settlement never consults custody |
-| distinct-reader floor counts humans | `distinctHumans` (`sub-accounts.ts`) has **no production caller**, and the `rootOf` hooks in `read-receipts.ts` (~423) and `storage-settlement.ts` (~105) are never passed, so they default to identity — the floor counts keys |
+| distinct-reader floor counts humans | `distinctHumans` (`sub-accounts.ts`) has **no production caller**, and the `rootOf` hooks in `read-receipts.ts` (~262, `creditFromSignedReceipts`) and `storage-settlement.ts` (~67) are never passed, so they default to identity — the floor counts keys |
 
 ---
 
@@ -245,7 +319,7 @@ custody for work the mesh had done.
 And two defects found on the way, both pattern repeats: `readsPerCid` was a
 **lifetime counter** (a CID paid zero forever after ~11 reads — the same bug
 `custody.ts` fixed when demand became a sliding window) and had **no remover**
-(the sustained-load harness would have caught it; this map was never a subject).
+(the sustained-load harness would have caught it; this map was never a subject). It now lives in `network/storage/economy.ts`.
 
 ### D4 — `MIN_DISTINCT_READERS = 3` is mine, not a decision ⚠
 

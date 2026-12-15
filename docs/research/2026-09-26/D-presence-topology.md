@@ -1,5 +1,18 @@
 # Stream D — Presence scoping and the other gossip topics (Q6)
 
+> **Status, 2026-12-15** (supersedes parts of the notes below). **The
+> "residual of 2" is fixed**: attester candidates are the baked relays plus the
+> same-origin relay only (`src/core/attester-candidates.ts`, `301da89`), and
+> gossip can no longer grow or displace the relay table (`4145144`). Finding 3
+> (no `trustedAttesters` at consensus) is still open — PROPOSALS D0. File
+> references moved: topics and subscriptions are `src/network/p2p/topics.ts`
+> (`startupTopics`), the relay side is `relay/p2p.ts` and
+> `relay/peer-addr-cache.ts` (not `relay/server.ts ~2068`), the ledger is built
+> in `src/network/node.ts`. `publishVote` is deleted (the `votes` topic is
+> still subscribed). The traffic table predates the incremental publish and was
+> not re-projected. Third-party lookups it may mention (ipapi.co, public STUN)
+> are gone (`72346ee`). D8 is undecided.
+
 > **Status 2026-10-17:** the shard publish is now incremental (`publishLocalData`, a WeakSet of published blocks), the `snapshots` topic is deleted and the legacy `blocks/0..3` messages are ignored. The other topics are unchanged pending D8.
 
 > **Status, 2026-10-17** (the report below is unchanged; check the code first).

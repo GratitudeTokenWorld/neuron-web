@@ -1,5 +1,15 @@
 # Stream A — the storage burn (Q1, Q2, Q7)
 
+> **Status, 2026-12-15** (the report below is unchanged; check the code first).
+> Nothing in it has been built or decided (PROPOSALS D2, D5): the burn is still
+> charged only inside a provider's settle block, `storedBytes` is still taken
+> as given, and the two grant constants still disagree. File references moved
+> in the 2026-10-17 splits: `MINT` is now `src/ledger/engine/types.ts` (not
+> engine-ledger.ts:76), the genesis rule is `ledger/engine/block-rules.ts`
+> `checkGenesis`, and `settleIfDue` lives in `src/network/storage/economy.ts`.
+> "Relays don't validate" timestamps is now true only of engine blocks: file
+> records are refused more than 5 min ahead (`relay/files.ts`).
+
 Sim: `src/engine/sim/storage-burn.ts` and `storage-burn.test.ts` (29 tests, all passing; engine typecheck clean). The sim drives the SHIPPING `settlementOutcome`, `settlementDue`, `verifyManifest` and `chunkContent`. Every number below comes from those files unless it is marked ASSUMED.
 
 **The finding in one line:** the burn has no payer (Q2), no check (Q1) and no floor that means anything (Q7). The reason is the same for all three: the charge for *storing* sits inside the block for *serving*. The fix is to separate them. Storage becomes on-chain account state that every block the account writes pays for, and custody depends on that state.

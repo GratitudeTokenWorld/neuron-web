@@ -1,17 +1,46 @@
-# Proposals awaiting Lucian's decision (2026-09-26)
+# Proposals awaiting Lucian's decision
 
-Eight questions from 2026-09-23 (Q1–Q8), researched as Lucian asked: with the
-scientific method and the principles in [PRINCIPLES.md](PRINCIPLES.md), and so
-that **no option contradicts another**. Nothing here is decided. When Lucian
-decides, the decision goes into [DECISIONS.md](DECISIONS.md) and this file keeps
-only what is still open.
+Written 2026-09-26 (D0–D9, from research Q1–Q8), extended 2026-10-17 (D10–D12)
+and 2026-10-19 (D13–D14). **Re-verified against the code 2026-12-15 at HEAD
+`faf53d5`.** This is the single list of what awaits Lucian. When he decides, the
+decision moves to [DECISIONS.md](DECISIONS.md) and this file keeps only what is
+still open.
 
-**How this was done.** Four research streams, each owning linked questions so the
-answers could not pull against each other. Each wrote a reproducible model under
-`src/engine/sim/`, driving the **shipping** functions rather than copies of them,
-with a test file that can fail. The full reports, with every input labelled
-MEASURED, ASSUMED or DERIVED, and the sensitivity of each conclusion, are in
-[research/2026-09-26/](research/2026-09-26/).
+**Nothing in D0–D14 is decided.** Some of it was partly built on 2026-10-17 as a
+side effect of bug fixes; that is marked *partly built, not ratified* — code
+that exists is not a decision. Two inputs *are* already decided and are marked
+where they matter: one human = one account (DECISIONS #30/B6) and the 1M UNIT
+signup grant (#34).
+
+Naming: D0–D14 here are *open questions*. DECISIONS.md's own "D1–D7" are the
+drift findings of the 2026-09-22 reverse pass — a different series.
+
+## Status at a glance
+
+| # | decision | recommendation | state in code (2026-12-15) |
+|---|---|---|---|
+| **D0** | Identity at consensus: who is a trusted attester | Attester keys of baked + operator-listed relays, as a written-down progressive centralisation; own research stream first | **Partly built, not ratified** — client half only: descriptors and shares go only to baked + same-origin relays (`src/core/attester-candidates.ts`, `301da89`); a build floors the quorum at 2 (`711112e`). Consensus half untouched: `addBlock` → `checkGenesis` (`src/ledger/engine/block-rules.ts:18`) checks only the balance; no `trustedAttesters` (`new EngineLedger(…)` in `src/network/node.ts`); no key binding, no issue time |
+| **D1** | Apply R0 (settle bounds) + T1/T2 now | Yes; wipe | R0 **untouched** (`ProviderLedger.validate`, `storage-settle` case; `sim/mint-integrity.test.ts` still forges 12.6M UNIT). T1 untouched. T2 **partly built**: relay file-record admission only (`relay/files.ts:81–86`) |
+| **D2** | Storage burn (Q1/Q2/Q7) | Storage as account state + lazy accrual + custody follows coverage | Untouched |
+| **D3** | Mint defence (Q4/Q5) | Per-human read-credit budget on the reader's chain; reader floor → 1 | Untouched (`rootOf` is never passed; the floor of 3 counts keys) |
+| **D4** | Value of B | 30 GB/month to start, re-set from measured reading | Untouched; no data can exist until D10 |
+| **D5** | Signup grant in code: 1M or 1,000 UNIT; should the burn bind sooner | Align the code on 1M (already decided, #34); decide the burn separately | Untouched: `block.ts:20` `MINT_AMOUNT` = 1,000 UNIT (and `STAKE_CAP`); `ledger/engine/types.ts:52` `MINT` = 1M UNIT |
+| **D6** | `RELEASE_AT` = 5 proven assigned domains | Yes | Untouched: `MIN_REPLICAS = 2` (`custody.ts:24`) |
+| **D7** | Liveness evidence (Q3) | Owner's own observations only; receipts become nominations | Untouched in substance (`StorageManager.handleReceipt`). **Bounded, not ratified**: observations kept only for known providers and tracked CIDs, capped and swept (`92b8a68`); a failure no longer renews a lease (`934cdca`) |
+| **D8** | Topology (Q6) | "Ask, carry, tell only the parties" | **Partly built**: `snapshots` deleted and legacy `blocks/0..3` ignored (both decided, DECISIONS 2026-10-17); shard publish incremental (`72346ee`, not ratified). Everything else untouched |
+| **D9** | Timestamp rule T1–T5, skew 5 min | As written | T3 **built as bug fixes, not ratified as a rule**; T2 relay file records only; T1, T4, T5 untouched |
+| **D10** | Connect app reads to the read economy | After D1 (and D3) | Untouched: `StorageManager.retrieve` (`src/network/storage-manager.ts`) has no app caller |
+| **D11** | Calibration needs shared probe results | Decide: signed shared results, or one local prober suffices | Untouched (`storage/calibration-book.ts:60`: prober = local key) |
+| **D12** | Close-eyes vs alternate-frame flicker | Keep the 2-frame debounce; revisit with real traces | **Built as recommended, awaiting ratification** (`core/face/challenges.ts:77`, `OPEN_FRAMES_TO_END_CLOSURE = 2`) |
+| **D13** | Show the 68 landmarks live during capture | UI only, any time | Untouched (nothing in `src/`) |
+| **D14** | Judge liveness on the relay from streamed frames | Decide whether attesters judge frames | Untouched (`/face-verify/verify` still takes a client-supplied descriptor) |
+
+**Method (D0–D9).** Four research streams, each owning linked questions so the
+answers could not pull against each other (Lucian, 2026-09-26: "Make sure that
+all these options and solutions don't contradic/conflict with each other").
+Each wrote a reproducible model under `src/engine/sim/`, driving the
+**shipping** functions, with a test file that can fail. Reports, with every
+input labelled MEASURED, ASSUMED or DERIVED: [research/2026-09-26/](research/2026-09-26/).
 
 | stream | questions | sim (tests) | report |
 |---|---|---|---|
@@ -21,64 +50,67 @@ MEASURED, ASSUMED or DERIVED, and the sensitivity of each conclusion, are in
 | D: presence and topology | Q6 | `sim/presence-scope.ts` (19) | [D-presence-topology.md](research/2026-09-26/D-presence-topology.md) |
 
 Every number below is from those sims unless marked otherwise. **A projection is
-never a measurement here.** Where a number rests on an assumption, the
-assumption is named.
+never a measurement here.** The sims were not re-run for this revision (test
+counts are from the files); the code claims were re-read.
 
 ---
 
 ## Part 1. Security holes found on the way
 
-The research found holes more serious than the questions it was asked. Under the
-security gate (PRINCIPLES.md → 4) they come first.
+Under the security gate (PRINCIPLES.md → 4) these come first.
 
-### Fixed on 2026-09-26: fail-closed, and consistent with every option below
+### Fixed — fail-closed, consistent with every option below
 
-| hole | effect before the fix | fix |
+Details and commits: ARCHITECTURE.md §13 and HISTORY.md. One line each:
+
+| hole | fixed | where it lives now |
 |---|---|---|
-| **Replace request never checked ownership** | Any keypair could erase any file from **every** node holding it, with one gossip message | Replace and delete now act only for the uploader this node can prove (`provableOwnerOf`: its own tracked CIDs, or the uploader recorded when caching). Unknown owner → refuse |
-| **Delete skipped the check without metadata** | Same, for the uploader's staging copy and reader caches | same. Delete's bookkeeping (stop tracking, file index, repair signals, beacon re-broadcast) still ran on a stranger's request until 2026-10-17, when it was gated on the same proof (`711112e`) |
-| **Relay announcements could set a relay's signing key and face-verify URL** | An unsigned gossip message naming a real relay's address redirected enrolment, **and the raw face descriptor**, to the attacker | Receivers ignore keys and URLs from gossip (senders still include the fields, `libp2p-network.ts` ~907/918); keys and URLs come only from the relay's own `/relay-info`. **Residual, not fixed:** a self-announced attacker relay (its own address) is still accepted from unsigned gossip, its own `/relay-info` supplies a `signingPub`, and it can be drawn as an attester candidate (`pickRandomRelays` filters only on `signingPub`). Baked/operator-only attesters (research D) are not implemented — ties to D0 |
-| **File withdrawals compared timestamps across signers** | Anyone's future-dated tombstone made every holder delete another person's file, permanently. The relay archive had the same flaw, keyed on the CID alone | Per (CID, uploader) everywhere: engine fold, holder sweep, relay archive. Holders delete only on the provable owner's withdrawal. Relay admission refuses records more than 5 min in the future. Serving (`selectFileRecords` / `countLiveFiles`, so `/files`) still folded per CID across signers; completed per uploader 2026-10-17 (`711112e`) |
-| **Cross-shard providers never got an address** (regression from the 2026-09-22 heartbeat deletion) | Uploaders could not prove custody against holders on other shards, so **never released their own copy**. Reproduced live: T9 step 3 timed out on "Released own copy" (`0/2 claimed holders could actually serve it`) | A holder's address from its own signed receipt is kept per tracked CID and recorded before a release can fire; presence also applies to discovered providers and is re-applied after each discovery refresh. **T9 steps 3+4 pass again** |
-| **Four `sweep()`s had no production caller** | Presence, liveness, receipt ledgers and reader books grew for as long as a tab stayed open (breaks the scale invariant) | Wired into the storage manager's existing 30-min refresh |
-| Relay per-IP limits trusted `X-Forwarded-For` from anyone (2026-09-23) | Unlimited rate-limit buckets, including the per-IP attestation cap | Honoured only from loopback or `TRUSTED_PROXIES` |
-| `REQUIRED_ATTESTERS` / `LOCAL_ONLY` honoured in a build (fixed 2026-10-17, `711112e`) | Either env var lowered a built bundle's attester quorum to 1 — the `STORAGE_TIMING` shape again | `requiredAttesters()` in `vite.config.ts`: a build never requires fewer than 2; only the dev server may go lower |
+| Replace/delete never checked ownership (any key could erase any file everywhere) | 2026-09-26; delete's bookkeeping too on 2026-10-17 (`711112e`) | `provableOwnerOf`, `src/network/storage/ownership.ts`, `delete-replace.ts` |
+| Relay gossip could set a real relay's signing key and face-verify URL | 2026-09-26 | keys/URLs only from the relay's own `/relay-info` (`src/network/p2p/relay-info.ts`) |
+| **A self-announced relay could become an attester candidate** and receive the raw descriptor — and two of them a Shamir quorum of recovery shares (S13) | **2026-10-17** (`301da89`) | `src/core/attester-candidates.ts`: baked + same-origin only. Gossip can no longer grow or displace the relay table either (`4145144`, `p2p/known-relays.ts`) |
+| File withdrawals ranked timestamps across signers | 2026-09-26 (engine fold, holder sweep, relay archive); serving 2026-10-17 (`711112e`); client merge (`7dec577`) | per (CID, uploader) everywhere: `engine/content/file-index.ts`, `relay/files.ts`, `account-resolver.ts` `fetchFileRecords` |
+| **Username resolution ranked different accounts by self-reported `createdAt`** (S15) | **2026-10-17** — attacked, reproduced, fixed (`b2188a1`, `2de8266`) | two pubs for one name resolve to nothing (`resolveAccountDetailed`, `account-resolver.ts`; relay `relay/accounts.ts` `resolveAccount`) |
+| Cross-shard providers never got an address (T9 "Released own copy" timed out) | 2026-09-26 | holder address from its own signed receipt, `storage-manager.ts` `handleReceipt` |
+| Four `sweep()`s had no production caller | 2026-09-26 | `StorageManager.sweepObservations` (30-min refresh) |
+| Relay per-IP limits trusted `X-Forwarded-For`; later: exempted every LAN address (S21) | 2026-09-23; 2026-10-17 (`b2188a1`) | `relay/rate-limit.ts` (loopback-only exemption, `TRUSTED_PROXIES`) |
+| `REQUIRED_ATTESTERS` / `LOCAL_ONLY` honoured in a build | 2026-10-17 (`711112e`) | `requiredAttesters()`, `vite.config.ts` |
+| Settlement could be starved by 256 throwaway reader keys | 2026-10-17 (`92b8a68`) | pending receipts per (provider, reader), capped, selected by credit — `storage/receipts.ts`, `economy.ts`. This bounds the *provider's own queue*, not the validator (R0 below) |
+| Weight-0 keys could hold committee seats | 2026-10-17 (`934cdca`) | sortition, `CommitteeFinality.applyVote` |
 
-### Not fixed: they need decisions (Part 4, decisions D0 and D1)
+### Not fixed — each needs a decision
 
-- **The identity layer does not enforce one-human-one-account at consensus.**
-  Verified in code: `EngineLedger.addBlock` does not re-check an `open` block's
-  attestation quorum, and no `trustedAttesters` set is configured, so any key's
-  attestation counts. Anyone can self-open an account and take the **1,000,000
-  UNIT signup grant**. Consensus weight is personhood, so this reaches consensus,
-  not just the economy. Stream B also found that an attestation does not bind the
-  account key in a way a validator can check, so a real person's attestation can
-  be copied onto another key.
-- **The settle validator bounds nothing** (stream B, measured). The shipping
+- **One-human-one-account is not enforced at consensus** (D0). Verified
+  2026-12-15: `EngineLedger.addBlock` (`src/ledger/engine-ledger.ts`) runs
+  `checkGenesis`, which checks only `type`, `previousHash` and
+  `balance === MINT`. The quorum is checked only in `openAccount`, on the
+  creator's own device. The ledger is built with
+  `{ min: REQUIRED_ATTESTERS, requiredTypes: ['personhood'] }` and no
+  `trustedAttesters`. So anyone can self-open an account over gossip and take
+  the **1,000,000 UNIT grant**; consensus weight is personhood, so this reaches
+  consensus. An attestation also does not bind the account key in a way a
+  validator can check (stream B). What 2026-10-17 closed is *who the client
+  sends the biometric to* — not what a validator accepts.
+- **The settle validator bounds nothing** (R0, D1; stream B, measured).
   `ProviderLedger.validate` accepted 20 forged settle blocks at one timestamp,
-  minting **12.6M UNIT**. The provider was not registered, the "readers" were three
-  keys generated on the spot, and no byte moved. One block claiming
-  `bytesTotal = 1e300` minted 5.6×10²⁹¹ milli-UNIT. Causes:
-  - readers need not be accounts;
-  - counters are unbounded;
-  - `periodIndex` is not tied to time;
-  - registration is not required.
-- **Username resolution** picks the newest self-reported `createdAt` across
-  *different* accounts (stream C, read from code, not yet attacked). Any relay
-  serving a later-dated record could redirect a name. It needs a black-hat check.
+  minting **12.6M UNIT**; one block with `bytesTotal = 1e300` minted 5.6×10²⁹¹
+  milli-UNIT. Still true: readers need not be accounts; counters are unbounded
+  (no safe-integer check); `periodIndex` is not tied to time; registration is
+  not required. The only bound is `MAX_RECEIPTS_PER_SETTLEMENT` = 256 per
+  block (since 2026-09-22) — block size, not the mint.
 - **Delete requests can be replayed** after identical bytes are re-uploaded
   (stream C). Low severity now that ownership is checked.
-- **A self-announced attacker relay can be an attester candidate** (residual of
-  the relay-announcement fix above). Gossip no longer sets a *real* relay's key,
-  but a relay announcing its *own* address is accepted, and its own
-  `/relay-info` makes it eligible. Baked/operator-only attesters would close it;
-  part of D0.
+- **Discovery pages are ranked by self-reported registration time** (T4;
+  `provider-discovery.ts` `selectDiscoveryBlocks`), and a registration's
+  joining grace starts at its claimed time (`custody-sampling.ts`
+  `noteRegistered`) — the eclipse and the year-long "live" registration of Q8
+  are both still reproducible.
 
 ---
 
 ## Part 2. The design, as one mechanism
 
 The eight answers fit together as one design. Each part rests on the ones above it.
+It is the *proposed* design; what exists of it is in the status table at the top.
 
 ```
 D0  Identity at consensus    open-block quorum checked in addBlock, a trusted-attester
@@ -142,6 +174,8 @@ on it**. Under-declaring must mean your files are not held.
 **Unknown:** the cost of refreshing proofs when an owner re-commits often (not
 measured; it may need an append-friendly tree).
 
+**In code now:** untouched. `storedBytes` is still "taken as given" (`ProviderLedger.validate`).
+
 ### Q2. Who pays the burn (A). The problem, in detail
 
 The rule says: storing 1 GB beyond your free gigabyte costs 10 UNIT a month. The
@@ -171,6 +205,8 @@ which is a policy question for Lucian (decision D5).
 **Recommendation:** storage becomes account state, paid on every write (Part 2).
 A non-provider pays; a skipped month is still charged, because the charge counts
 *time*, not blocks; and no block is ever written just because time passed.
+
+**In code now:** untouched. `settlementOutcome`'s `freeBytes` parameter is still never passed, so nothing tracks a per-human allowance.
 
 ### Q7. What a negative settlement means for users (A)
 
@@ -221,6 +257,17 @@ lost **0**, the same as the no-attack control.
 - Measured loss per publish falls from 4–100% (on unmeasured latencies) to 0.14% when the attacker holds 10% of selection slots, but it is still 15% at 30%.
 - **Cost:** a phone keeps its staging copy longer (decision D6).
 
+**In code now (D6, D7):** untouched in substance. `handleReceipt`
+(`src/network/storage-manager.ts`) still adds the named provider to
+`confirmedProviders` and records liveness for **any** validly signed receipt on
+a tracked CID, whoever the requester is; `MIN_REPLICAS` is still 2. What exists:
+the publisher's copy is released only after the owner's own custody proof
+(`releasePublisherCopy` → `proveCustody`); the owner's own reads feed liveness;
+gossip observations are kept only for known providers and tracked CIDs, capped
+and swept (`storage/gossip-observations.ts`, `92b8a68`); a failed spot check no
+longer renews a lease (`934cdca`). Third-party receipts also still move a
+provider's score (`spotCheckPassRate`, `avgLatencyMs`).
+
 ### Q4. Wash reading: the mute is falsified, not merely unverified (B)
 
 **Problem.** A provider and colluding readers fabricate reads so that the provider mints.
@@ -243,6 +290,11 @@ sign any total they like. Findings (each a falsified hypothesis in the sim):
 **Unknown:** the real distribution of reading per human, which sets B. To find
 out, log credited bytes per reader for one period on the testnet.
 
+**What Lucian said about the mute** (2026-09-22, DECISIONS #37): "screen your
+finding with the wash-reading, I think you can find enough reasoning on my side
+from this session that mutes it." This section is that screening, redone with a
+model: the reasoning bounds wash-reading only once a per-human budget exists.
+
 ### Q5. Credit window and custody sampling are not enforced at consensus (B)
 
 What that means in practice:
@@ -259,8 +311,8 @@ An honest newcomer's first payable settlement moves from ~6–17 days on average
 
 ### Q6. Presence and the other global topics (D)
 
-**Problem.** Every provider's beacon goes to every client, and so do eight other
-global topics. **Projected** from measured message sizes and cadences, labelled as
+**Problem.** Every provider's beacon goes to every client, and so do the other
+global topics (`startupTopics`, `src/network/p2p/topics.ts`). **Projected** from measured message sizes and cadences, labelled as
 a projection:
 
 | users | received per day, per phone |
@@ -271,17 +323,19 @@ a projection:
 
 The 1 GB/day phone budget is exceeded at about 1,000 users (at most 10⁴ under
 every input swept). That is a P1 failure, not only a scale problem. Every delete
-makes every provider re-broadcast its beacon, which is an N² path. Presence
+makes every provider re-broadcast its beacon, which is an N² path (since
+`711112e` only a delete from the file's provable owner does). Presence
 itself ranks 4th. The largest costs are `peer-addrs` (every client every 15 s)
-and the shard topic re-publishing every held block every 20 s.
+and the shard topic re-publishing every held block every 20 s (**fixed
+2026-10-17**, below — the table above predates it and was not re-projected).
 
 **Recommendation: "ask, carry, tell only the parties".**
 - Relays hold each provider's signed beacon and serve it in `/providers` and `GET /presence`. A relay can withhold a beacon but not forge one; clients ask ≥2 relays.
 - Beacons also ride the cache receipt, point to point.
 - `GET /holders?cid=` gives readers a route. Only owner-assigned holders are listed.
 - Cache requests, receipts, deletes and replaces go point to point.
-- Dead or wasteful topics are deleted: `peer-addrs`, `generation`'s 20 s publish, `votes`, `blocks/0..3`, `lockouts`, `snapshots` (deleted 2026-10-17).
-- The shard publish becomes incremental.
+- Dead or wasteful topics are deleted: `peer-addrs`, `generation`'s 20 s publish, `votes`, `blocks/0..3`, `lockouts`. (`snapshots` is already gone: DECISIONS.md 2026-10-17.)
+- The shard publish becomes incremental (**done**, `72346ee`: the 20 s tick publishes only blocks not yet published; peer-connect and explicit re-broadcast are still full).
 - The DHT is the named long-term replacement.
 
 **Projected result:** everything except the shard topic stays flat at ~0.8 MB/day
@@ -290,13 +344,28 @@ at 10¹⁰ even when incremental. Flagged for Phase 4.
 
 Not consensus-visible, so no wipe is needed. The migration order is in D's report.
 
+**In code now (D8), topic by topic:**
+
+| topic | state |
+|---|---|
+| `snapshots` | **gone** (`de6546e`, decided) |
+| `blocks/0..3` | still subscribed; every message ignored (`de6546e`, decided — the subscriptions go with D8) |
+| shard `engine-blocks` | incremental on the 20 s tick (`72346ee`); full on peer-connect |
+| `peer-addrs` | unchanged: every client every 15 s (`broadcastPeerAddrs` timer, `libp2p-network.ts`), relay cache and replay (`relay/p2p.ts`, `relay/peer-addr-cache.ts`); now capped at 1,000 peers × 16 addrs (`4145144`) |
+| `generation` | unchanged: published on every 20 s tick when > 0 (`publishLocalData` → `publishGeneration`, `node.ts`) |
+| `votes` | still subscribed (`startupTopics`); nothing publishes to it |
+| `lockouts` | unchanged (published from `ui/pin.ts`, `ui/recovery.ts`) |
+| presence beacons | unchanged: still on the global `storage/receipts` topic (`storage/presence-routing.ts`, S5) |
+| `storage/receipts`, `cache-requests`, `delete-requests`, `replace-requests` | unchanged, global |
+| relay `GET /presence`, `GET /holders` | not built (`/providers` exists) |
+
 ### Q8. How far block timestamps can be trusted (C)
 
 **Problem.** Timestamps are whatever the author typed, and nothing bounds them.
 Found:
 - A provider's registration dated a year ahead is treated as live for a year by strangers.
 - Twenty future-dated registrations take **all 20 slots** of a relay's discovery page, an eclipse.
-- The file-withdrawal hijack (fixed today; Part 1).
+- The file-withdrawal hijack (fixed 2026-09-26; Part 1).
 
 **One rule** (T1–T4 from C, T5 from the consistency check):
 1. **T1 (consensus):** `timestamp ≥ parent.timestamp`. Honest authors write `max(now, head)`.
@@ -310,18 +379,30 @@ ASSUMED: ~1% of honest devices would be deferred at 5 min (single-board computer
 without a battery clock are the P1 case). To measure it, relays log
 `received − timestamp` by device class for a week.
 
+**In code now (D9):**
+
+| rule | state |
+|---|---|
+| T1 | untouched: no timestamp rule in `ledger/engine/block-rules.ts`; authors write `Date.now()` |
+| T2 | **relay file records only** (`relay/files.ts:81–86`, 5 min) — and it *refuses* rather than defers, which is safe there because an owner re-announces. Nothing bounds an engine block's timestamp on a relay or a client; clients apply no T2 at all (presence beacons have their own 60 s bound, relay announcements ±10 min) |
+| T3 | **built as bug fixes**: file records per (CID, uploader) in the engine fold, holder sweep, relay archive and serving, and the client's `fetchFileRecords` merge (`7dec577`); usernames never ranked across accounts (`b2188a1`, `2de8266`). Not ratified as a standing rule, though CLAUDE.md already states it. **Still violating it:** discovery ranking (T4) |
+| T4 | untouched: `selectDiscoveryBlocks` sorts by registration timestamp; joining grace starts at the claimed `registeredAt` |
+| T5 | untouched (needs D0) |
+
 ---
 
-## Part 4. What Lucian decides
+## Part 4. What Lucian decides (D0–D9)
+
+State in code for each row: the table at the top.
 
 | # | decision | recommendation | alternatives |
 |---|---|---|---|
-| **D0** | Identity at consensus: who is a trusted attester? | Attester keys of the baked and operator-listed relays, as a *progressive centralisation* (written down, structurally bounded, named replacement: attester federation / the global commitment registry, ARCHITECTURE.md §10) | Keep accepting any attester (fails the gate); an on-chain attester set (needs the unbuilt operator vote). **Needs its own research stream** on nullifier visibility and privacy before the design is final |
-| **D1** | Apply R0 (settle validator bounds) and T1/T2 now | Yes. They reopen no decision and every stream relies on them. Consensus-visible → wipe | — |
+| **D0** | Identity at consensus: who is a trusted attester? (That one human = one account is the rule is already decided, #30/B6; this is the mechanism.) | Attester keys of the baked and operator-listed relays, as a *progressive centralisation* (written down, structurally bounded, named replacement: attester federation / the global commitment registry, ARCHITECTURE.md §10). The client already sends biometrics only to that set; D0 makes validators accept only that set, binds the attestation to the account key, and gives it an issue time (T5) | Keep accepting any attester (fails the gate); an on-chain attester set (needs the unbuilt operator vote). **Needs its own research stream** on nullifier visibility and privacy before the design is final. Decide together with **D14** — both define what an attestation proves |
+| **D1** | Apply R0 (settle validator bounds: registered provider, safe-integer counters, `periodIndex` = period of the block's timestamp) and T1/T2 now | Yes. They reopen no decision and every stream relies on them. Consensus-visible → wipe | — |
 | **D2** | Storage burn design (Q1/Q2/Q7) | Storage as account state + lazy accrual + custody follows coverage | a per-period charge block (clock-driven); debt (locks people out) |
-| **D3** | Mint defence (Q4/Q5) | Per-human read-credit budget on the reader's chain; floor → 1 | reader- or publisher-funded mint (full mute, **reopens #34–35**); supply cap (**reopens #34/#36**) |
+| **D3** | Mint defence (Q4/Q5) | Per-human read-credit budget on the reader's chain; floor → 1 (which also settles the never-decided `MIN_DISTINCT_READERS = 3`, DECISIONS → reverse pass D4) | reader- or publisher-funded mint (full mute, **reopens #34–35**); supply cap (**reopens #34/#36**) |
 | **D4** | The value of B | 30 GB/month to start, re-set from measured reading | 842 MB (the old mute; heavy readers barely paid); 300 GB (30% dilution at 1% colluders) |
-| **D5** | Is the signup grant 1,000,000 UNIT (what the ledger enforces, and decision #34) or 1,000 (`block.ts MINT_AMOUNT`, from which `STAKE_CAP` derives)? And should the grant be the storage allowance it effectively is (100 GB for 83 years)? | Align the code on 1M. Decide separately whether the burn should bind sooner | — |
+| **D5** | The grant is 1,000,000 UNIT by decision #34 and in the ledger (`MINT`); `block.ts` `MINT_AMOUNT` says 1,000, and `STAKE_CAP` derives from it. Should the grant be the storage allowance it effectively is (100 GB for 83 years)? | Align the code on 1M — that half is a fix, not a choice, but it changes `STAKE_CAP` 1,000×, so it is listed. Decide separately whether the burn should bind sooner | — |
 | **D6** | `RELEASE_AT` = 5 proven assigned domains before the publisher deletes its copy | Yes. Phones hold staging a little longer | keep 2 (measured 4–100% loss per publish under attack) |
 | **D7** | Liveness evidence (Q3) | Own observations only; receipts become nominations | — |
 | **D8** | Topology (Q6) | "Ask, carry, tell only the parties", in D's migration order | shard-scoped beacons (2.5 GB/day per client at 10¹⁰) |
@@ -331,7 +412,7 @@ without a battery clock are the P1 case). To measure it, relays log
 
 | unknown | what it decides | how to find out |
 |---|---|---|
-| Reading per human per month | B, and the real dilution | log credited bytes per reader on the testnet for one period |
+| Reading per human per month | B, and the real dilution | log credited bytes per reader on the testnet for one period (needs D10: today no app read reaches the economy) |
 | Distinct readers per provider per period | settle block size under B | same logs |
 | Clock drift across real devices | the 5 min skew | relays log `received − timestamp` by device class for a week |
 | Handoff latencies | the real (not swept) loss per publish | time cache receipts during T9 |
@@ -339,21 +420,49 @@ without a battery clock are the P1 case). To measure it, relays log
 | Honest departure rate | how fast an unrepaired object is lost | churn telemetry |
 | Shard-topic subscription at 10¹⁰ | Phase 4 | open design problem |
 | Whether any browser-to-browser libp2p link exists in dev | whether `peer-addrs` can simply go | D's measurement M1 |
+| Real mesh-fetch latency | `MESH_FIRST_DEADLINE_MS` = 1,500 ms is ASSUMED (`src/network/smoke/peer-fetch.ts:18`) | a high percentile of successful WebRTC mesh fetches |
+| Genuine closed-eyes traces after `9ccd1ae` | D12's debounce | real-camera `[face] eyes … closure=` lines (T1 re-run) |
+| Relay CPU and uplink per judged check at population scale | D14 | one laptop core is MEASURED; a relay box under concurrent checks is not |
 
 ## Part 6. Suggested order once decided
 
-1. **D1 now:** R0 + T1/T2. Wipe.
-2. **D0:** identity at consensus, after its own research stream. Wipe.
+1. **D1:** R0 + T1/T2. Wipe.
+2. **D0 + D14:** identity at consensus and relay-judged liveness, after one
+   research stream — both define what an attestation proves. Wipe.
 3. **D7 + D6:** liveness and handoff. Client-only, no wipe.
-4. **D8:** topology, in D's migration order. Client and relay, no wipe; restart all nodes per step.
-5. **D2 + D3 (+ D4, D5):** the economy. Consensus-visible, after D0, because both rest on identity. Wipe.
+4. **D8** (with **D11**, which is the same "who is told what" question for
+   probe results): topology, in D's migration order. Client and relay, no
+   wipe; restart all nodes per step.
+5. **D2 + D3 (+ D4, D5):** the economy. Consensus-visible, after D0, because
+   both rest on identity. Wipe.
+6. **D10:** wire app reads, only after D1 and D3 — it starts real minting.
+7. **Any time:** **D13** (UI only); **D12** (ratify, or revisit when real
+   traces exist).
 
-## Part 7. Surfaced since (2026-10-17)
+## Part 7. Surfaced since (2026-10-17, 2026-10-19)
 
-Found while auditing the docs and code; not researched like Q1–Q8.
+Found while auditing the docs and code, or brought from WOTLK.FUN; not
+researched like Q1–Q8.
 
 | # | decision | recommendation |
 |---|---|---|
-| **D10** | **Connect app reads to the read economy.** The UI reads through `node.store.retrieveAuto` / `retrieveStream`; `StorageManager.retrieve` — credit, read receipt, demand signal, repair on a failed read — has no app caller in the repo's history. Pay-for-reads (DECISIONS #18/#29) and demand-driven replication are built but not connected. | Wire it after D1 (and D3): connecting it starts real minting while the settle validator bounds nothing (S9). |
-| **D11** | **Calibration needs shared probe results.** Every sample carries the local key, so `distinctProbers` is always 1 < `MIN_DISTINCT_PROBERS` (3) and mandatory calibration credits every provider the smallest rung. | Decide whether probers publish signed results (and to whom), or whether one local prober is enough for selection. |
-| **D12** | **Close-eyes vs eyes flickering on alternate frames.** Since `9ccd1ae` a blink no longer passes close-eyes, but eyes alternating closed/open on every other frame still do (a 2-open-frame debounce absorbs one noisy frame mid-hold). It needs live eyes, not a photo. | Keep the debounce: resetting the hold on any single open frame would restart ~4–7% of genuine holds at measured noise (earSd 0.009). Revisit with real `[face] eyes … closure=` traces. |
+| **D10** | **Connect app reads to the read economy.** The UI reads through `node.store.retrieveAuto` / `retrieveStream` (`src/ui/retrieve.ts`, `src/ui/streams.ts`, `src/api/neuronchain-api.ts`); `StorageManager.retrieve` — credit, read receipt, demand signal, repair on a failed read — has no app caller in the repo's history. Pay-for-reads (DECISIONS #18/#29) and demand-driven replication are built but not connected; repair on use fires only through `reportReadFailure`. | Wire it after D1 (and D3): connecting it starts real minting while the settle validator bounds nothing (S9). |
+| **D11** | **Calibration needs shared probe results.** Every sample carries the local key (`storage/calibration-book.ts` `recordProbe`), so `distinctProbers` is always 1 < `MIN_DISTINCT_PROBERS` (3) and mandatory calibration credits every provider the smallest rung; the large-file half and `proberBound` are unwired. | Decide whether probers publish signed results (and to whom), or whether one local prober is enough for selection. |
+| **D12** | **Close-eyes vs eyes flickering on alternate frames.** Since `9ccd1ae` a blink no longer passes close-eyes, but eyes alternating closed/open on every other frame still do (a 2-open-frame debounce, `OPEN_FRAMES_TO_END_CLOSURE`, absorbs one noisy frame mid-hold). It needs live eyes, not a photo. | Keep the debounce: resetting the hold on any single open frame would restart ~4–7% of genuine holds at measured noise (earSd 0.009). Revisit with real `[face] eyes … closure=` traces. |
+| **D13** | **Show the 68 landmarks live during capture.** Every poll already computes face-api's 68 points (`detectSolo`, `calibrateNeutral`, `detectChallenge`, `captureFaceDescriptor`) and throws them away after `metricsOf`. Drawn as a wireframe over `#faceVideo`, they show the user that tracking works and where their face sits in the square crop, which should help framing and the depth sweep. Built and running in WOTLK.FUN's face check (2026-10-19): `web/src/components/face/mesh.ts` (fixed topology), `FaceCheck.tsx` (`drawMesh`). | UI only, no consensus or relay change, nothing stored. Add an `onLandmarks(pts, frameSize)` callback to the detect loops; draw on a canvas between `#faceVideo` and `#captureGuide`, mirrored like the video, mapped through the same centred square (`squareSide` / `squareOriginX`, so it registers with the guide). Use ONE triangulation (Delaunay of a mean face: the eight frontal faces in face-api's demo photos, eye-aligned and averaged, so it is nobody's face), not a fresh one per frame, or the mesh flickers as expressions change; skip edges inside the eyes and inner lips. Fade out 300 ms after the last face (400 ms ramp). Gold-on-video at 1 px edges, brighter contours, 1.6 px dots stays readable without covering the cue guide. |
+| **D14** | **Judge liveness on the relay, from frames the browser streams.** ARCHITECTURE.md → *Liveness is client-side only*: `/face-verify/verify` takes a client-supplied descriptor, so a modified client skips the camera, and recovery's trajectory proof is client-computed. WOTLK.FUN runs this repo's pure modules (`landmarks`, `calibration`, `challenges`, `presence`, `cues`, `capture-guide`, `eye-hold`) unchanged on a server (2026-10-19), with the capture drivers ported to read frames from a WebSocket: the server picks the action order, keeps the clock, computes the descriptors itself and signs the result; the browser only films and shows the cues it is sent. Measured per 640 px JPEG frame on one laptop core (i7-11800H, face-api WebAssembly with SIMD): decode ~20 ms, detect + 68 landmarks 40–80 ms (+~140 ms for the descriptor at capture); at 10 frames/s one check keeps a core about two-thirds busy, ~130 MB of models per detection thread. | Decide whether attesters judge frames. Cost: ~4 Mbit/s upload per check at 10 fps, so streaming to every attester of a 2-of-N quorum multiplies it; one judging attester per check (the others verify its signed verdict, or judge a sampled subset of frames) keeps it to one stream. What worked there: detection on worker threads (one check per thread, the main thread only routes bytes and runs the decisions); a first-come waiting line with the player's place instead of a refusal when slots are full, with no frames sent until it is their turn; the browser keeping ONE frame in flight (a 256 KB send buffer let a slow uplink deliver frames seconds old); one-time tickets bound to account, wallet, purpose and claim nonce; enrollments serialised so two simultaneous checks of one face can't both pass the 1:N gate. If adopted, keep the D13 overlay drawn from a local (display-only) detection: points sent back by the server trail the face by the round trip (~0.2–0.45 s at 100–300 ms). |
+
+## Part 8. Carried over from the deleted HANDOFF.md
+
+Reconciled 2026-12-15 against both archived versions (`04d4eb9`, `494acd9^`).
+Everything else they listed is either done, in D0–D14 above, or in
+ARCHITECTURE.md §13. These were in no current doc and need a word from Lucian:
+
+| item | state | question |
+|---|---|---|
+| **Sub-accounts** (`lucian.subaccount1`) — Lucian, 2026-09-22: "implement this feature now so we can test it later with stress testing" | `engine/core/sub-accounts.ts` is complete and tested; **no ledger or network integration, so it cannot be stress-tested** | Integrate now, or with D0/D3 (which define the human a sub-account belongs to)? Recommended: with D3 — `distinctHumans` must feed the reader count or sub-accounts reopen collusion |
+| **Manifest binary encoding** — "Consider compressing manifests" (2026-09-22) | `encodeManifest` measured better than gzip on size and decode cost; used nowhere in `src/network` | Wire it? Changes the stored format → wipe |
+| **Derived per-pair ceiling** (`sim/reader-concentration.ts` `derivedCeiling`) | Designed, not built; needs a held-set root in the settle block | Moot if D3's budget is adopted; otherwise decide |
+| **Throttle by reputation** — "throttle the retrieves and uploads and increase these limits on a reputation/trust basis" (2026-09-21) | An idea Lucian raised; never researched or built. Per-IP relay limits exist; nothing is reputation-based | Research it, or drop it? |
+| **Other burns** — "We will find other ways to burn UNITS as well" (2026-09-22) | Storage is the only burn, and it does not bind (Q2) | Belongs with D2/D5 |
+| **Earnings calibration target** — "one account with a small device can earn let's say max 1000 units per 30 days with 100GB space declared and fully filled" (2026-09-22) | Never checked against the shipped rate (1 UNIT per GB served ⇒ that target means ~1,000 GB served a month from 100 GB held) | Still the target once D3 caps credit per reader? |

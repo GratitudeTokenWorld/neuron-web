@@ -1,5 +1,18 @@
 # Stream B — Mint integrity (Q4 wash-reading, Q5 credit window + custody)
 
+> **Status, 2026-12-15** (the report below is unchanged; check the code first).
+> Still open, undecided (PROPOSALS D0, D1, D3): `ProviderLedger.validate`
+> bounds nothing but receipts per block, and `addBlock` still does not check
+> an open block's attestation quorum — that check is now
+> `ledger/engine/block-rules.ts` `checkGenesis` (balance only), not
+> "engine-ledger.ts ~786–797". Changed since: the *provider's own* pending
+> receipts are keyed per (provider, reader), capped and selected by credit
+> (`92b8a68`), which stops settlement starvation and does nothing for the
+> forged-settle result below; weight-0 keys hold no committee seat
+> (`934cdca`); clients send biometrics only to baked relays (`301da89`),
+> which is not a validator rule. `creditServingPeer` is now in
+> `src/network/storage/economy.ts`, and no app read reaches it (PROPOSALS D10).
+
 Model and assertions: `src/engine/sim/mint-integrity.ts` + `mint-integrity.test.ts`
 (21 tests, green; `npm run typecheck` clean). Forged blocks in the sim are real
 P-256-signed objects run through the **shipping** `ProviderLedger.validate`/`apply`.

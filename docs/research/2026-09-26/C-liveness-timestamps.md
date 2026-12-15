@@ -1,5 +1,18 @@
 # Stream C: liveness evidence (Q3) and timestamp trust (Q8)
 
+> **Status, 2026-12-15** (supersedes the file references in the note below).
+> After the 2026-10-17 splits: `sweepObservations` and `handleReceipt` are in
+> `src/network/storage-manager.ts`, `creditServingPeer` in
+> `src/network/storage/economy.ts`, gossip observations in
+> `storage/gossip-observations.ts`. Fixed since: **username resolution**
+> (S15, attacked and fixed — two accounts claiming one name resolve to
+> nothing, `b2188a1`/`2de8266`); the client's `fetchFileRecords` merge is per
+> (CID, uploader) too (`7dec577`); a failed spot check no longer renews a lease
+> (`934cdca`); gossip observations are bounded to known providers and tracked
+> CIDs (`92b8a68`). Still as described: any validly signed receipt confirms a
+> holder (Q3 / D7), `MIN_REPLICAS` = 2 (D6), no T1, T2 only on relay file
+> records, discovery ranked by registration timestamp (T4). Undecided.
+
 > **Status, 2026-10-17** (the report below is unchanged; check the code first).
 > Fixed since it was written: withdrawals are judged per (CID, uploader) in
 > `verifiedWithdrawals` and the relay archive (2026-09-26), and in serving —
