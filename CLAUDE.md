@@ -2,7 +2,8 @@
 
 Rules for working in this repository. This file holds what outlasts a session;
 the reasons behind each rule live in the linked docs. What awaits Lucian:
-[docs/PROPOSALS.md](docs/PROPOSALS.md). Open findings: ARCHITECTURE.md §13. If
+[docs/PROPOSALS.md](docs/PROPOSALS.md) (status table at its top; nothing in it
+is decided until it is in DECISIONS.md — partial code is not a decision). Open findings: ARCHITECTURE.md §13. If
 a doc and [docs/DECISIONS.md](docs/DECISIONS.md) disagree about a *decision*,
 DECISIONS wins; if either disagrees with the code, the code wins — fix the doc.
 
@@ -74,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-10-17): **1,649 tests / 167 files**, typecheck clean (all four configs), build clean.
+Baseline (2026-12-15): **1,685 tests / 171 files**, typecheck clean (all four configs), build clean.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -134,7 +135,7 @@ src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-s
 src/ledger/       EngineLedger — app↔engine bridge (+ engine/ pure rules) + integration tests
 src/engine/       pure, tested core (`@noble/*` only, no browser):
   core/           hashing, keys, blocks, accumulator, attestations, identity,
-                  counterparty-proof, sub-accounts (UNWIRED)
+                  counterparty-proof, key-blob-sig, sub-accounts (UNWIRED)
   node/           partial replication, delta sync, archival, snapshots
   consensus/      VRF, sortition, committees, weight, slashing, fraud
   content/        CIDs, chunking, provider-ledger (+ lease clock), custody,
@@ -145,7 +146,7 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   net/            relay-directory, archive-backfill, window-limiter
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)
 src/storage/      Node block backends: filesystem (default, CI) + opt-in S3 client
-relay/            server.ts (134-line entry; 9090 ws, 9091 tcp, 9092 HTTP; TURN 3478) + one module
+relay/            server.ts (135-line entry; 9090 ws, 9091 tcp, 9092 HTTP; TURN 3478) + one module
                   per area (rate-limit, face, recovery, accounts, files, p2p, …) with tests
 scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
 ```
@@ -153,11 +154,11 @@ scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
 ## The migration seam — read before editing app code
 
 - `npm run typecheck` covers everything — engine, storage, relay and the app
-  layer — and all four are at **0 errors** (2026-10-17). Vite doesn't
+  layer — and all four are at **0 errors** (2026-12-15). Vite doesn't
   typecheck, so run it; never add an error, `@ts-ignore` or blanket `any`.
-- The app layer still carries legacy `AccountBlock`/`Account` shapes beside
-  engine `Block`/`LedgerAccount`; the legacy block-ingest pipeline in node.ts
-  is dead (the engine rejects every legacy block; its topics go with PROPOSALS D8).
+- The legacy block and vote path is deleted (types, topics, IndexedDB readers);
+  the app speaks engine `Block`/`LedgerAccount`. `core/dag-block.ts` now holds
+  only UNIT constants and formatters.
 - `relay/` is typechecked (`tsconfig.relay.json`) and unit-tested (`relay/*.test.ts`),
   but nothing tests it end to end except the live probes — run
   `scripts/g1-resolve-smoke.mts` and `scripts/backfill-smoke.mts` after a
@@ -231,8 +232,8 @@ most often broken:
   never self-declared. Calibration is enforced at selection, never in `validate()`.
 - Backends are operator-configured: nothing in core may require an object
   store, and no default may point at one.
-- `storage-manager.ts` (~2,690 lines) has many callers — enumerate them before
-  changing what it broadcasts.
+- `storage-manager.ts` is the façade over `network/storage/`; it has many
+  callers through `node.storage` — enumerate them before changing what it broadcasts.
 
 **Secrets** — `.relay-*` files and `*.openrc` hold live keys and biometrics.
 Never commit, print, or copy them into docs or logs.

@@ -43,7 +43,7 @@ other documents carry what this one deliberately does not:
 | Phase 0 — Foundations | **done** | `src/engine/core` — accumulator, light-verify, identity/nullifier, attestations, partition |
 | Phase 1 — Partial replication + discovery | **done** | `src/engine/node` — delta sync, archival tiering, snapshots |
 | Phase 2 — Sharded consensus + identity | **done** | `src/engine/consensus`; 2-of-2 attester quorum exercised in TESTPLAN T1 |
-| Phase 3 — Storage CDN + tiered nodes | **build list done 2026-08-15**; T9/T10 pass, T8's heartbeat-era rows are superseded | `src/engine/content`, `src/storage`, `src/network/storage-manager.ts` |
+| Phase 3 — Storage CDN + tiered nodes | **build list done 2026-08-15**; T9/T10 pass, T8's heartbeat-era rows are superseded | `src/engine/content`, `src/storage`, `src/network/storage-manager.ts` (façade) + `src/network/storage/` |
 | Phase 4 — Scale hardening | **in progress** | archive backfill built (§6.3); still missing: provider-record backfill, adaptive limits/compression, security bounds, a live sustained load test |
 | G1 / G2 / G3 (`O(N)` violations) | **closed** 2026-08-10 / 2026-08-15 | verified archive queries (§7) |
 | Key custody | **v3 split since 2026-08-15** | §10.3 |
@@ -146,7 +146,7 @@ this design, and they are the form the principles actually take in review.
   `O(total network)` can never be a sensor.
   Its accessibility corollary: the biometric gate establishes **personhood, not
   worthiness**. A face that captures poorly on a cheap camera in bad light is an
-  accessibility bug, not an invalid user — see CLAUDE.md → *Face matching*, and
+  accessibility bug, not an invalid user — see §10.6, and
   the measured finding that cross-session distance, not luminance, is what
   decides recoverability.
 - **From Principle 2 (free and open).** The storage layer may never *require* an
@@ -252,9 +252,9 @@ gateway is a chokepoint.
 Every chain bootstraps centralized and decentralizes; state it honestly:
 
 1. **Genesis:** the team runs a few super-nodes + relays to guarantee
-   reachability + durability while load is tiny. (Today: three cloudify relays,
-   rebuilt from zero 2026-10-17 — CLOUD.md → *Relay boxes*.) Centralized *by
-   necessity*, openly so.
+   reachability + durability while load is tiny. (Today: none — the three
+   cloudify relays were deleted 2026-10-17 while work is paused; CLOUD.md →
+   *Resume checklist*.) Centralized *by necessity*, openly so.
 2. **Growth:** per-role incentives pull in volunteer storage/relay/validator nodes;
    the team's share shrinks; redundancy targets rise.
 3. **Maturity:** thousands of heterogeneous nodes; the team's are non-special and
@@ -270,7 +270,8 @@ where redundancy silently fails first.
 ## 4. Ledger — engine blocks, shards, accumulators, archival
 
 The ledger is the engine's block-lattice (`src/engine`), bridged into the app by
-`EngineLedger` (`src/ledger/engine-ledger.ts`). The legacy `DAGLedger` class was
+`EngineLedger` (`src/ledger/engine-ledger.ts`, its pure rules in
+`src/ledger/engine/`). The legacy `DAGLedger` class was
 deleted on 2026-09-23; `src/core/dag-ledger.ts` now only exports `NetworkType`
 and the `StorageProvider` alias. (History: HISTORY.md → *Ledger: the legacy
 survey*.)
@@ -286,8 +287,8 @@ survey*.)
 - **Partition key.** Accounts map to a large fixed shard space
   (`DEFAULT_NUM_SHARDS` = 4096, `engine/core/partition.ts`). A node holds only
   its own accounts' shards + shards of accounts it follows + (super-nodes)
-  assigned shards. The legacy 4-synapse block topics still exist alongside
-  (§6.1, S5).
+  assigned shards. The legacy 4-synapse block topics are gone — neither
+  subscribed nor routed (§6.1, S24).
 - **Light-client verification:** a per-account **Merkle accumulator**
   (`engine/core/accumulator.ts`, RFC-6962 audit paths; `engine/core/light-verify.ts`)
   lets a client verify a followed account's head with an `O(log n)` proof from
@@ -301,8 +302,8 @@ survey*.)
   fetches only the shards it needs.
 - **Incremental, account-scoped sync:** engine-side delta sync
   (`engine/node/delta-sync.ts`) over the per-shard `engine-delta-req` topic.
-  *(Not built as of 2026-09-23: the app-layer `loadAccountChainSince(pub, ver)`
-  helper once specified here.)*
+  *(Not built: the app-layer `loadAccountChainSince(pub, ver)` helper once
+  specified here.)*
 
 ### 4.2 Native NFTs (no general VM)
 
@@ -328,7 +329,11 @@ are in HISTORY.md → *G2*):
   order-independent because per-account chains are totally ordered.
 - **Anything a proof claim registers must be persisted.** Proof-registered
   foreign blocks (a proven send, an NFT's mint record) are saved and re-seated
-  on start by `restoreVerifiedBlock`, which re-checks hash + signature.
+  on start by `restoreVerifiedBlock`, which re-checks hash + signature. Start-up
+  replay (`EngineLedger.replayPersisted`) interleaves chains and re-seated
+  blocks **to a fixpoint**: a single pass truncated an honest chain whose next
+  block depended on a proof-claimed block of another account (an NFT round
+  trip).
 
 ### 4.4 Node views are partial by design
 
@@ -348,7 +353,8 @@ shard; a "claimed ✓" indicator needs an inbox ack (§14.5).
 > **Status (2026-09-23): built.** Implemented in `src/engine/consensus` —
 > ECVRF (RFC 9381), seed, sortition, committees, finality, weight, validators,
 > slashing, fraud proofs, rate limit and per-shard votes, each with tests. The
-> legacy `src/core/vote.ts` still exists and is still driven from `node.ts`.
+> legacy conflict-vote path is deleted; clients still subscribe to its global
+> `votes` topic and ignore it (§6.1).
 > (History: HISTORY.md → *Consensus: the legacy vote path and the roadmap*.)
 
 ### 5.1 Design
@@ -373,11 +379,11 @@ per-account, so:
 
 This is Nano-style block-lattice Open Representative Voting, but **without**
 Nano's PoW anti-spam, delegated online representatives, or scarce/acquired
-voting weight. The weaknesses below were found in the legacy vote path; each is
-what §5.3 answers.
+voting weight. The weaknesses below were found in the legacy vote path (deleted
+2026-10-17) and are kept as the threat model; each is what §5.3 answers.
 
-- **Free-mint stake amplification.** Voting weight was balance on the legacy path
-  (`voteIfConflict`, deleted 2026-10-17); every account is minted 1,000,000 UNIT free on
+- **Free-mint stake amplification.** Voting weight was balance on the legacy
+  path; every account is minted 1,000,000 UNIT free on
   open (`VERIFICATION_MINT_AMOUNT` in `dag-block.ts`, enforced by
   `EngineLedger`; the engine's own `MINT_AMOUNT` in `engine/core/block.ts` is
   `1_000_000n` milli = 1,000 UNIT and is not the mint the app checks). N Sybil
@@ -385,14 +391,14 @@ what §5.3 answers.
   voting power, so the per-relay-face-DB Sybil weakness converts directly into
   unbounded consensus weight. **Consensus security ≤ Sybil resistance, and they
   multiply.**
-- **Participating-stake threshold + apathy.** 2/3 is over stake *cast in the
-  tally* (`vote.ts`), not online/total. Honest nodes have no reward and nothing
-  at stake; attacker is motivated ⇒ low turnout is cheaply captured.
-- **Timeout single-voter win.** On 10s timeout the highest approve-stake wins
-  below 2/3 (`vote.ts`); suppressing honest votes for 10s (eclipse/partition)
-  finalizes a fork with one vote.
-- **Nothing-at-stake.** Stake is liquid, never bonded, no slashing; the same
-  balance votes on many conflicts then gets spent.
+- **Participating-stake threshold + apathy.** 2/3 was over stake *cast in the
+  tally*, not online/total. Honest nodes have no reward and nothing at stake;
+  attacker is motivated ⇒ low turnout is cheaply captured.
+- **Timeout single-voter win.** On a 10 s timeout the highest approve-stake won
+  below 2/3; suppressing honest votes for 10 s (eclipse/partition) finalized a
+  fork with one vote.
+- **Nothing-at-stake.** Stake was liquid, never bonded, no slashing; the same
+  balance voted on many conflicts and was then spent.
 - **Single-shard takeover** — sharding lets you attack one shard, not the network.
 - **Grindable shard placement** — `hash(accountPub) % N` is attacker-chosen;
   placement must come from an unbiasable beacon/VRF.
@@ -430,16 +436,14 @@ Voting weight per account:
    created accounts carry little weight, so onboarding bursts (honest or hostile)
    can't suddenly swing consensus.
 3. **Slashing for equivocation.** Signing two conflicting votes, or voting a fork
-   later proven invalid, burns the bond. Replaces "weight = liquid balance" in
-   `castVote` / `voteIfConflict` (then in `DAGLedger`; `castVote` is now a no-op
-   compatibility stub on `EngineLedger`, `voteIfConflict` was deleted 2026-10-17); the tally math is reused, only the
-   weight source + slashing hooks are new.
+   later proven invalid, burns the bond. Replaces the legacy "weight = liquid
+   balance" (`consensus/slashing.ts`, `weight.ts`).
 4. **Stake-bonded rate limit (cost to fork).** Per-account write/fork budget ∝
    bonded stake + activity; generalizes the per-peer token bucket
-   (`Libp2pNetwork` `peerBuckets`). No PoW, no per-post fees.
+   (`PeerRateLimiter`, `src/network/p2p/bounded.ts`). No PoW, no per-post fees.
 5. **Unbiasable committees + per-shard seniority floor.** Account→shard and
    shard→committee come from epoch randomness / VRF — not the grindable
-   `hash(accountPub) % N` (`getSynapseIndex`). Minimum committee size **and** a
+   `hash(accountPub) % N` (the legacy 4-synapse rule, deleted with those topics). Minimum committee size **and** a
    minimum aggregate-seniority floor per shard so a shard can't be filled with
    only young (low-weight) validators.
 6. **Recipient-witnessed cross-shard finality.** Value-transfer finality anchors on
@@ -464,7 +468,7 @@ This dependency is mitigated, not just accepted — see §5.5.
 | 3. Slashing | `consensus/slashing.ts` | built |
 | 4. Stake-bonded rate limit | `consensus/rate-limit.ts` | built |
 | 5. Unbiasable committees | `consensus/vrf.ts`, `seed.ts` (accumulated-VRF seed, no beacon node), `sortition.ts`, `committee.ts` | built as modules; a randomness beacon + per-validator VRF proofs in live operation are still integration work |
-| 6. Recipient-witnessed finality | `consensus/fraud.ts`, `finality.ts`; archive-side fork detection in `relay/server.ts` | built |
+| 6. Recipient-witnessed finality | `consensus/fraud.ts`, `finality.ts`; archive-side fork detection in `relay/engine-blocks.ts` | built |
 | Weak-subjectivity checkpoints (§5.5) | — | **not built** (no code) |
 | Honest-minority fork (§5.5) | — | a social-layer backstop, not code |
 
@@ -531,8 +535,9 @@ fake at scale), so the assumption is strong, not weak. Its only real liability i
 
 ### 6.1 Topics by scope
 
-Every GossipSub topic a client touches, from `Libp2pNetwork.start` and the
-topic helpers in `src/network/libp2p-network.ts` (names are
+Every GossipSub topic a client touches: `startupTopics` (subscribed in
+`Libp2pNetwork.start`), `engineShardTopics` (per own/followed shard) and
+`classifyTopic` (routing), all in `src/network/p2p/topics.ts` (names are
 `neuronchain/{PROTOCOL_VERSION}/{network}/…`). Interest-scoped topics are the
 target; the global ones still subscribed are open finding **S5** (§13).
 
@@ -546,18 +551,29 @@ target; the global ones still subscribed are open finding **S5** (§13).
 | `accounts` | global | owners PUBLISH their own records; **clients do not subscribe** — relays archive them (G1) | ✓ `O(own)` for clients |
 | `files` | global | file announcements (how archives learn them); clients keep own-file records only | ⚠ clients still subscribe (S5) |
 | `storage/receipts` | global | signed receipts **and presence beacons** | ⚠ S5 — heartbeats it replaced were shard-scoped |
-| `storage/cache-requests`, `delete-requests`, `replace-requests` | global | replica placement / withdrawal | ⚠ S5 |
-| `blocks/{0..3}` | all 4 legacy synapses | legacy block gossip | ⚠ S5 |
-| `votes` | global | legacy conflict votes (`src/core/vote.ts`) | ⚠ S5 |
-| `lockouts` | global | legacy | ⚠ S5 (`snapshots` deleted 2026-10-17, S23) |
+| `storage/cache-requests`, `delete-requests`, `replace-requests` | global | replica placement / withdrawal (owner-signed; delete/replace prove ownership, S12) | ⚠ S5 |
+| `lockouts` | global | signed PIN-lockout notices, fresh ≤ 5 min, held in a table capped at `MAX_LOCKOUTS` (`p2p/lockouts.ts`). Stored only: `Libp2pNetwork.isLockedOut` has no caller, so nothing acts on a notice | ⚠ S5 — dead weight, goes with PROPOSALS D8 |
 | `generation` | global | testnet reset epoch (SUPERNODE.md → *Resets*) | operational |
 | `peer-addrs`, `relays` | global | connectivity | operational |
-| `keyblobs`, `blob-requests` | — | **removed** (G3) — blobs are targeted HTTP (§7) | ✓ |
+| `keyblobs`, `blob-requests`, `snapshots`, `blocks/{0..3}`, `votes` | — | **removed** (G3; S23; S24) — neither subscribed nor routed by clients or relays; blobs are targeted HTTP (§7) | ✓ |
+
+**What a relay subscribes to** (`relay/p2p.ts`), for both networks: statically
+`accounts`, `generation`, `storage/cache-requests`, `storage/receipts`,
+`storage/delete-requests`, `files`, `lockouts`, `peer-addrs`, `relays` — plus a
+**mirror** of every `neuronchain/{PROTOCOL_VERSION}/…` topic a
+connected peer subscribes to, which is how the per-shard, `inbox` and
+`replace-requests` topics reach it. It *acts* on only six: `engine-blocks`,
+`accounts` and `files` are archived (each record verified), `engine-delta-req`
+is served from the archive, `generation` applies an operator-signed reset, and
+`peer-addrs` is cached and replayed to late joiners. Everything else it merely
+forwards — so a relay carries `O(network)` gossip by design, the tier that is
+allowed to be big (§11, principle 4).
 
 ### 6.2 Relays and federation
 
-Current limits: relay `maxReservations=1024` (`relay/server.ts`); per-peer rate
-cap 10 msg/s (`BUCKET_REFILL_PER_SEC`, `libp2p-network.ts`); kadDHT present but
+Current limits: relay `maxReservations=1024` (`relay/p2p.ts`); per-peer rate
+cap 10 msg/s after a 50-message burst (`BUCKET_REFILL_PER_SEC` /
+`BUCKET_CAPACITY`, `src/network/p2p/bounded.ts`); kadDHT present but
 **client-mode only and unused for content** in the browser (`kadDHT({
 clientMode: true })`; relays run it in server mode, still unused for content).
 
@@ -573,7 +589,7 @@ Design:
   global ceiling. *(The module is built and tested but has no runtime caller;
   relays still mesh through the `PEER_RELAYS` env list.)*
 - **Adaptive rate limits & compression.** Raise/adapt the token bucket
-  (`peerBuckets`) by peer reputation; add gossip payload compression. *(Not
+  (`PeerRateLimiter`) by peer reputation; add gossip payload compression. *(Not
   built — Phase 4.)*
 - **Bandwidth becomes follow-bounded:** a user receives `O(following)` writes,
   not `O(network)` — the core fix that makes social-scale feeds viable.
@@ -587,7 +603,7 @@ aggregate **across relays**, never from the same-origin relay (SUPERNODE.md →
 A relay that was down when a block was gossiped would otherwise never learn it.
 Every archive answer is client-verified and clients take the UNION across
 relays, so this is a durability gap rather than a safety one — but it is closed
-(`engine/net/archive-backfill.ts`, wired in `relay/server.ts`; runbook in
+(`engine/net/archive-backfill.ts`, wired in `relay/backfill.ts`; runbook in
 SUPERNODE.md).
 
 **Demand-driven, never a sync-on-rejoin.** A relay that syncs its whole archive
@@ -608,7 +624,9 @@ the storage repair loop (§11, principle 3).
   Guarded on the recipient being an account this relay already knows.
 - **Bounded.** Capped at 60 asks/min per relay — `O(1)` traffic per relay
   regardless of network size — with per-key backoff and abandonment, and the
-  limiter forgets abandoned keys (the sustained invariant, §1.1).
+  limiter forgets abandoned keys (the sustained invariant, §1.1). One
+  `BackfillLimiter` serves every store (`relay/backfill-limiter.ts`), and a key
+  settles only on a record the archive actually accepted.
 - **Relays have their own HTTP-base helper** (`peerRelayHttpBase`); the client's
   `relayHttpBase` deliberately ignores tcp multiaddrs because each base is
   another request per lookup (§11).
@@ -662,18 +680,20 @@ query** — the shape G1, G2, G3 and the file index all settled on (HISTORY.md �
 *Scale-invariant gaps*). Every answer is the subject's own signed data, verified
 client-side (`src/network/account-resolver.ts` and the modules below), so the
 relay is untrusted; clients ask several relays and take the union. Served on the
-relay's HTTP port (PORT+2, SUPERNODE.md).
+relay's HTTP port (PORT+2, SUPERNODE.md); routing is `relay/http.ts`, the
+handlers `relay/routes-archive.ts` and `relay/routes-identity.ts`, and the
+block-store scans `relay/block-queries.ts`.
 
 | Endpoint | Answers | Client verifies | Bound (client) | Relay-side cost (as built) |
 |---|---|---|---|---|
-| `GET /resolve?username=\|pub=` | one account record | record self-signature `account:{pub}:{username}:{createdAt}:{faceMapHash}` (`account-resolver.ts`) | `O(contacts resolved)` | keyed by pub; by username via the registry, else a linear scan; miss → backfill |
+| `GET /resolve?username=\|pub=` | one account record | record self-signature `account:{pub}:{username}:{createdAt}:{faceMapHash}` (`account-resolver.ts`) | `O(contacts resolved)` | keyed by pub; by username via the attested registry, else a linear scan that answers only when exactly one account claims the name (`relay/accounts.ts`, S15); miss → backfill |
 | `GET /pending-sends?pub=` | which senders have sends/`nft-send`s for `pub`, plus `headIndex` of `pub`'s own chain | nothing — a **hint**; each send is then proven via `/head-proof` | `O(own inbound)` | ⚠ linear, uncapped scan of the whole block archive (S5); per-sender-share cap unbuilt (§11.1) |
 | `GET /head-proof?pub=&send=` | `{open, head, send}` + two RFC-6962 audit paths | verified-human genesis, signed head, send inclusion (`engine/core/counterparty-proof.ts` → `EngineLedger.registerVerifiedSend`) | ~3.4 KB flat vs `O(chain)` | filters the whole archive for the account; miss → chain backfill |
 | `GET /token?id=` | NFT mint proof against the **minter's** chain | `verifyMintProof` (shares `verifyChainInclusion` with the send proof) | flat | linear scan for the mint |
 | `GET /block?hash=` | one block, display-only | content hash + signature; never applied to the ledger | one block | keyed |
 | `GET /providers?limit=` | providers' own signed register/deregister blocks | signatures (`engine/content/provider-discovery.ts`); held separately from chain state (`isAuthoritative`) — feeds selection, never settlement validation | `limit` default 20, cap 50 | scans the archive for the two storage types |
 | `GET /files?cid=\|owner=\|withdrawn=1` | uploaders' signed file records; `total` is **this archive's** count, never a network total | uploader signature over a payload **rebuilt from the record's fields** (`engine/content/file-index.ts`) | `limit` default 50, cap 200 | scans the file store; `cid` miss → backfill |
-| `POST`/`GET /keyblob` | an account's v3 encrypted-key blob | the blob opens nothing without PIN and relay-held share (§10.3) | per-IP limited — friction, not the boundary | linear scan |
+| `POST`/`GET /keyblob` | an account's v3 encrypted-key blob — owner-signed; it opens nothing without PIN and relay-held share (§10.3) | owner signature over the blob (`engine/core/key-blob-sig.ts`), and the pub against the one `/resolve` names (S25) | per-IP limited — friction, not the boundary | keyed by `network:pub`; by username through a name index; store capped at 100,000 |
 | `/recovery-share/*`, `/face-verify/*` | identity endpoints | see §10 and SUPERNODE.md | per-IP + server-side backoff | — |
 
 Two rules for anything added here: **an unbounded answer is the firehose over
@@ -686,21 +706,23 @@ caching (§11). At scale the relay `/resolve` call is replaced by DHT lookups �
 
 ## 8. Content storage
 
-Current limits: 100MB uploads crash on IDB quota (smoke-store store/cache
-paths); DHT unused for content. (History: HISTORY.md → *Content storage: the
+Current limits: large blocks (≥ 4 MB, `OPFS_WRITE_THRESHOLD`) go to OPFS, and
+where OPFS is unavailable they fall back to IndexedDB with no quota pre-check,
+so a large upload can still fail there; DHT unused for content. (History: HISTORY.md → *Content storage: the
 original survey and target list*.)
 
 ### 8.1 CIDs, chunking and manifests
 
 - **The content-addressed CDN.** CIDs, 8MB chunking, OPFS/IDB tiering,
   manifests, Range requests, and HTTP-over-WebRTC
-  ([smoke-store.ts](../src/network/smoke-store.ts)) are a solid decentralized
+  ([smoke-store.ts](../src/network/smoke-store.ts) + `src/network/smoke/`; a
+  peer-fetched block must hash to its CID before it is kept) are a solid decentralized
   CDN; add cache headers + latency-ranked provider selection (provider
   `avgLatencyMs` already tracked).
 - **Quota-aware, crash-proof large files** (target). Pre-check
   `navigator.storage.estimate()` before writes; force chunked OPFS path for
-  large media; never write a monolithic >quota block to IDB (the current 100MB
-  failure path).
+  large media; never write a monolithic >quota block to IDB (today's failure
+  path when OPFS is unavailable).
 - **Two-stage fetch.** `SmokeStore.retrieve` tries the cache mesh first under a
   short deadline and registered providers only on a miss, so popularity is
   served by caches and custody is not billed for work the mesh already did
@@ -734,8 +756,9 @@ The on-chain half is three engine block types on the provider's own chain
 the registry, lease clock and settlement validation in the pure
 `src/engine/content/provider-ledger.ts`. The repair half is
 `src/engine/content/custody.ts` — pure policy, called by
-`src/network/storage-manager.ts`, which is covered by no test at all (hence the
-split).
+`src/network/storage-manager.ts`, now a façade over `src/network/storage/`
+(selection, ownership, handoff, cache intake, spot checks, economy, … — one
+owner per piece of state, each with its own tests).
 
 1. **A node holds foreign content under a LEASE, not a deed.** The lease is
    renewed by **observed service** — successful reads and spot checks recorded by
@@ -777,12 +800,13 @@ while the node is assigned and proving possession like any other holder.
 
 **Publish handoff.** A publish is not complete until the network confirms the
 minimum replicas: `MIN_REPLICAS` (2) live leases, via `awaitHandoff` /
-`isHandedOff`. Until then the CID is *staging* (`stagingCids`) and is
+`isHandedOff`. Until then the CID is *staging* and is
 **persisted**, so closing the tab right after upload does not destroy it. After
 the handoff the author's device may vanish permanently with no loss, which is
 the entire point of the arrangement.
 
-Placement and handoff mechanics (`src/network/storage-manager.ts`):
+Placement and handoff mechanics (`src/network/storage-manager.ts` and
+`src/network/storage/`):
 
 - **Releasing the publisher's copy** (`releasePublisherCopy`) is
   **local-only — never the withdrawal path.** A delete request is a signed
@@ -790,21 +814,21 @@ Placement and handoff mechanics (`src/network/storage-manager.ts`):
   the file network-wide at the moment the network took custody. Liveness is
   re-checked at deletion rather than trusted from the caller (a lease can lapse
   between the triggering receipt and the delete), and custody is **proven, not
-  claimed**: `proveCustody` fetches the root CID from the live claimed holders
+  claimed**: `proveCustody` (`storage/handoff.ts`) fetches the root CID from the live claimed holders
   and enough must serve it to satisfy `MIN_REPLICAS`, or our copy is kept. The
   root suffices because a holder's receipt is all-or-nothing (next bullet).
   Residual: a fake holder that fetched the bytes passes
   (docs/research/2026-09-26/C-liveness-timestamps.md → consumers of a
   `StorageReceipt`; S1/S11 in §13).
 - **A cache request fetches each CID independently, and custody is
-  all-or-nothing** (`handleCacheRequest`). One failed chunk used to throw out of
+  all-or-nothing** (`CacheIntake.handleCacheRequest`, `storage/cache-intake.ts`). One failed chunk used to throw out of
   the loop, so every retry restarted at the manifest: a 101 MB video sat at
   1.2 KB across unlimited retries (Lucian, 2026-08-16). Now held chunks are
   skipped and a flaky link costs one chunk per round — and no receipt is sent
   until every chunk is held, because 12 of 14 chunks is not the file and a
   receipt would make the uploader count us and stop retrying.
 - **The push path exists for phones behind strict NAT**
-  (`pushBlocksToProviders`). Outbound WebRTC from the phone to a
+  (`pushBlocksToProviders`, `storage/handoff.ts`). Outbound WebRTC from the phone to a
   STUN-reachable provider succeeds where the provider's inbound pull fails.
   `MAX_PUSH_BYTES` = 1 MB because smoke's HTTP POST times out at ~4 s; larger
   blocks (8 MB chunks) are left for the provider to pull.
@@ -852,13 +876,14 @@ which is why `durable` is defined on final replica count and not on the ratio.
 must not count as separate replicas". Distinctness is by **failure domain**, not
 by public key. `planRepair` takes a `domainOf` mapper, counts live holders by
 distinct domain, and refuses to place a second copy in a domain already
-represented; `selectProviders` will not offer two keys from one `deviceId`; and
-`liveHolderCount` counts domains too, so the placement rule and the health
+represented; `selectProviders` will not offer two keys from one `deviceId`
+(`selectionCandidates`, `storage/selection.ts`); and
+`liveHolderCount` (`storage/domains.ts`) counts domains too, so the placement rule and the health
 number cannot disagree.
 
 **How a domain is decided, and why `deviceId` alone was not good enough.** The
 first cut grouped by `deviceId`, and that is **not a security control**:
-`getDeviceId()` is `crypto.randomUUID()` in localStorage, so it is self-asserted
+`getDeviceId()` (`src/network/node/device.ts`) is `crypto.randomUUID()` in localStorage, so it is self-asserted
 and an attacker changes it by typing. It catches an honest user running two
 accounts in one browser, and nothing else.
 
@@ -1001,14 +1026,16 @@ consensus would reject existing register blocks mid-chain. Results carry
 maximum) and `proberBound` (the knee was the prober's own ceiling).
 
 The probe's cost *is* the thing measured, so the prober side
-(`StorageManager.calibrateProvider` / `runDueCalibration`) is shaped so it
-cannot become a denial of service:
+(`CalibrationBook`, `storage/calibration-book.ts`, driven by
+`StorageManager.runDueCalibration`) is shaped so it cannot become a denial of
+service:
 
 - **Only holders of content we track are probed**, using a CID they already
   hold — no new message type, and it cannot be aimed at a third party
   ("everybody fetch from that address" would be a reflected DoS with the network
   as amplifier).
-- **It stops at the first degraded rung** (>10% of a rung's fetches failing);
+- **It stops at the first degraded rung** (>10% of a rung's fetches failing,
+  `MAX_FAILURE_RATE`, or p95 latency a multiple of the lowest rung's median);
   climbing on would measure how hard we can push a node that already said no.
 - **One provider per sweep**, the stalest first, riding the spot-check timer
   (which already scales with population and jitters) rather than its own fixed
@@ -1060,7 +1087,7 @@ retention window.
   announcement was dropped and the index stayed empty (2026-08-16; the general
   rule is SCREENING.md → 3).
 - **An announcement is confirmed, not fired and forgotten**
-  (`StorageManager.confirmAnnouncement`). A gossip message into a mesh with no
+  (`OwnFiles.confirm`, `storage/own-files.ts`). A gossip message into a mesh with no
   subscriber is silently dropped, and the 5-minute re-announce made "the archive
   never got it" indistinguishable from "not yet". So the node publishes, asks an
   archive, and republishes — up to 4 attempts over ~3 min (5 s, 15 s, 45 s,
@@ -1096,7 +1123,7 @@ a simpler job.
 | Adapter | Who uses it | Status |
 |---|---|---|
 | **Filesystem** | default for any server node; the CI target | zero dependencies — the honest bottom layer (`src/storage/fs-backend.ts`) |
-| **OPFS / IndexedDB** | browsers | exists (`smoke-store.ts`) |
+| **OPFS / IndexedDB** | browsers | exists (`smoke-store.ts`, `smoke/opfs.ts`) |
 | **S3-compatible client** | an operator who wants elastic capacity (Ceph RGW, MinIO, Garage, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors) |
 | **Read-only S3 gateway** | existing tooling reading network content by CID | later, interop only (fits the gateway tier) |
 
@@ -1152,7 +1179,12 @@ sustained-load harness (`sim/sustained-load.ts`, §1.1) showed a provider
 serving 3,794 distinct readers over a month holding 3,794 records and releasing
 none — `O(readers ever served)`, unbounded in the fan-in direction, and
 settlement cannot drain it because a block carries at most
-`MAX_RECEIPTS_PER_SETTLEMENT` and a period settles once.
+`MAX_RECEIPTS_PER_SETTLEMENT` and a period settles once. The app side
+(`ReadEconomy`, `src/network/storage/economy.ts`) accepts receipts only for a
+LOCAL provider and caps the pending envelopes per provider at
+`MAX_PENDING_RECEIPTS_PER_PROVIDER` with **value-ordered** eviction: a fresh
+key is free, so arrival order let throwaway readers fill every settlement slot
+and starve honest receipts.
 
 **The rate.** Denomination was fixed long ago (`UNIT_DECIMALS = 3`, so every
 on-chain amount is an integer number of milli-UNIT). Serving pays **1 UNIT per
@@ -1196,8 +1228,11 @@ comfort of re-readers: at a 1-day window self-dealing mints 3× what it burns.
 
 **A read pays only when the cache could not have served it** (Lucian, msg 69).
 This needs no global cache index, because credit is gated on *who served the
-bytes*: a local hit sets `lastServedBy = undefined`, and a peer that is not a
-registered provider is never credited. `SmokeStore.retrieve` is a two-stage
+bytes*: `SmokeStore.retrieveWithSource` returns the serving peer with the read
+(`undefined` for a local hit — a per-read value, because the shared
+`lastServedBy` field could be swapped by a concurrent read), and
+`ReadEconomy.creditServingPeer` never credits a peer that is not a registered
+provider. `SmokeStore.retrieve` is a two-stage
 fetch — cache mesh first under a short deadline, registered providers only on a
 miss — so custody is not billed for work the mesh had already done. That is the
 fan-IN doctrine expressed in the payment layer: popularity adds capacity and
@@ -1215,7 +1250,7 @@ reader applies it and a colluding one need not.
 | Distinct-reader floor (`MIN_DISTINCT_READERS` = 3; DECISIONS → D4) | `creditFromSignedReceipts` | **consensus, by key** — `distinctHumans` is unwired, so three fresh keys pass (S4) |
 | `storedBytes`, the burn input | `StoragePayload.storedBytes` | ⚠ **taken as given** (S2) |
 | Credit window / per-file taper | `read-credit.ts` (`TAPER_IS_APPLIED_READER_SIDE`) | **reader-side** (S4) |
-| Only a registered provider serving is credited; mesh-first fetch | `SmokeStore.retrieve`, `lastServedBy` | **reader-side** |
+| Only a registered provider serving is credited; mesh-first fetch | `SmokeStore.retrieveWithSource`, `ReadEconomy.creditServingPeer` (`storage/economy.ts`) | **reader-side** |
 | Sampled custody | `custody-sampling.ts` (`selectChallenges`) | ⚠ **unwired** (S4) |
 
 **Known limitation.** A period whose burn exceeds its mint writes **no block**:
@@ -1240,7 +1275,7 @@ validator, and incentive payouts are listed as unbuilt in §14.5.
 ## 10. Identity and key custody
 
 Current limits: per-relay plaintext face DB with **no global dedup**
-(`relay/server.ts`, `FACE_DB_FILE` / `findMatchingFace`) — more relays = weaker
+(`relay/face.ts`, `FACE_DB_FILE` / `findMatchingFace`) — more relays = weaker
 Sybil resistance; O(n) linear face matching; biometric uniqueness is
 statistically + legally untenable at 10B. (The legacy ledger's hash-only Sybil
 check went with `DAGLedger`, deleted 2026-09-23.) This layer warrants the most
@@ -1296,8 +1331,11 @@ across the attesters (`src/core/shamir.ts`); release requires a relay-verified
 action-sequence trajectory (`recovery-challenge.ts`), which raises cost but does
 not prove personhood — the numbers are client-computed. Devices cache the share
 after proving themselves, so relays are needed for fresh-device recovery only.
-Key blobs move over targeted `POST`/`GET /keyblob` only (§7). CLAUDE.md →
-*Key custody* has the operational detail.
+Key blobs move over targeted `POST`/`GET /keyblob` only (§7) and are signed by
+the account's engine key, so only the owner can replace one (S25). The relay side
+is `relay/recovery.ts`, `relay/challenges.ts`, `relay/keyblobs.ts` and
+`relay/routes-identity.ts`;
+CLAUDE.md → *Identity* keeps the one-line rules.
 
 **Accepted risk: the device's share cache is plain IndexedDB**
 (`pin-crypto.ts`, `recoveryShares` store). The cache exists so PIN and face
@@ -1328,8 +1366,8 @@ stored inside one public object can exceed the strength of its weakest factor**
   ZK-derived nullifier so no attester is trusted to assign `nid`. *(Not built.)*
 - **Biometric becomes one optional provider** behind the attestation interface,
   alongside proof-of-personhood services, stake, and social vouching. Liveness
-  challenges (blink/smile/head-move) and IP limits (`face-verify.ts`; the per-IP
-  limiters in `relay/server.ts`) remain as reusable anti-bot signals for the
+  challenges (blink/smile/head-move) and IP limits (`src/core/face/`; the per-IP
+  limiters in `relay/rate-limit.ts`) remain as reusable anti-bot signals for the
   biometric provider.
 - **Relay tier → attestation-provider tier:** federated, discoverable, redundant
   (no single attester required for liveness), no global state, sharded by
@@ -1346,8 +1384,9 @@ k=2, and its header says no single relay holds the factor. True of a *relay*,
 false of a *custodian*: `shamirCombine` needs any two shares, so whoever reaches
 two shares has the secret.
 
-*(The relays rebuilt on 2026-10-17 are again one cloudify zone, so the
-finding stands unchanged. And
+*(No relays exist at present — deleted 2026-10-17, paused. Every set built so
+far, the last three included, was one cloudify zone, and CLOUD.md's resume
+checklist rebuilds the same, so the finding stands unchanged. And
 `custodyIsSplit` is test-only: no runtime path calls it, so nothing prevents
 the configuration it rejects.)*
 
@@ -1382,9 +1421,15 @@ laptop returned `000` from relay-1 on both ports).
 
 Moved from CLAUDE.md on 2026-10-17, which keeps the one-line rules.
 
-**Liveness thresholds** (`src/core/face-verify.ts`) are derived from measured
-`neuron_debug` traces, not geometry; the numbers sit beside each threshold. To
-retune: `localStorage.neuron_debug = '1'`, run an enrollment, read the `[face]`
+**Liveness thresholds** are derived from measured `neuron_debug` traces, not
+geometry; the numbers sit beside each threshold. Every decision is a pure
+module under `src/core/face/` — `calibration.ts` (framing gate, depth sweep,
+neutral baseline), `challenges.ts` (per-action pass/progress), `presence.ts`
+(continuity, one-face rule), `matching.ts`, `landmarks.ts` — taking plain
+numbers and a timestamp, so each is tested at any frame rate;
+`src/core/face-verify.ts` is only the I/O layer (models, camera, detector,
+clock). To retune: `localStorage.neuron_debug = '2'` (`'1'` logs one line per
+outcome, `'2'` adds the per-frame stream), run an enrollment, read the `[face]`
 lines, compute rest-vs-action separation, set the threshold from the data.
 Three traps, each hit more than once:
 
@@ -1419,8 +1464,10 @@ frame, so a second face just outside the square still aborts. The guide's
 `viewBox` is a constant (`25 0 150 150`), with nothing to refit on rotate.
 
 **Matching is a separate subsystem from liveness.** "Same human?" is decided
-on RAW descriptors at `MATCH_THRESHOLD` 0.45 in two gates: `compareFaces`
-(recovery) and `findMatchingFace` in `relay/server.ts` (Sybil). A third,
+on RAW descriptors at `MATCH_THRESHOLD` 0.45 (`src/core/face/matching.ts`) in
+two gates: `compareFaces` (recovery) and `findMatchingFace` in `relay/face.ts`
+(Sybil; its `FACE_MATCH_THRESHOLD` is the client's `MATCH_THRESHOLD`, imported from
+`src/core/face/matching.ts` — one constant, not two kept equal). A third,
 `dag-ledger.countMatchingFaceAccounts`, went with the `DAGLedger` class on
 2026-09-23. `quantizeDescriptor` (QUANT_BIN 0.1) exists only so key derivation
 reproduces the stored canonical's bins; on a unit-norm 128-D descriptor those
@@ -1444,8 +1491,9 @@ toward `ENROLL_SPREAD_WARN` would reject the good enrollment first. `DARK_LUMA`
 is wording-only. Reason from `matchOrLog`'s
 `[face] recovery match distance=… margin=… PASS/FAIL`, logged on passes too.
 
-**Recovery release** (`recovery-challenge.ts`, pure and vitest-pinned because
-`relay/server.ts` has no tests): the relay draws an ordered 3-of-5 action
+**Recovery release** (`src/core/recovery-challenge.ts`, pure, imported by both
+sides: `relay/challenges.ts` draws and holds the sequence,
+`relay/routes-identity.ts` runs `verifyTrajectory`): the relay draws an ordered 3-of-5 action
 sequence per attempt; the client submits its detector's peak ratios,
 timestamps and a per-action descriptor; the relay checks order, ratio floor,
 human pacing, and that every descriptor matches the account's nid. This kills
@@ -1454,7 +1502,7 @@ client-computed, so tooling around a photo-derived descriptor can fabricate
 them; closing that needs trusted sensor data.
 
 Each action's descriptor is **captured at rest, not at the action peak**
-(`recoveryProofCapture`, `main.ts`). face-api's descriptor is only partly
+(`recoveryProofCapture`, `src/ui/capture.ts`). face-api's descriptor is only partly
 expression-invariant and barely pose-invariant: measured on a real run, a
 mid-action descriptor and one taken during a head turn — same person, session
 and lighting — were **0.501** apart, past the 0.45 that separates two people,
@@ -1476,7 +1524,8 @@ secure context, so a phone reaches the dev app over an HTTPS tunnel, and an
 HTTPS page may not fetch the relays' plain `http://` API (mixed content reduced
 account creation to "1 of 2 attesters responded" and silently cut every archive
 query to one relay). The Vite dev server proxies each bootstrap relay under
-`/dev-relay/<n>` (`node.relayResolveBases()`, `withDevRelayBases()`). It routes
+`/dev-relay/<n>` (`node.relayResolveBases()`; `withDevRelayBases()` in
+`src/ui/attestation.ts`). It routes
 attestation through one origin, so 2-of-N collapses to trusting one server.
 The real fix is TLS on the relays plus a real `faceVerifyUrl` in `/relay-info`.
 
@@ -1615,8 +1664,8 @@ cost, multiplying the audience by 10⁶ changes it by zero.
 
 **2. The archive's pending-send index is the O(senders) structure.** The client
 is fine; the relay is not, and this is where the cost actually lands. *(Not
-built as of 2026-09-23: `/pending-sends` is still a linear, uncapped scan of the
-whole block archive per request — S5.)* It needs a per-recipient cap — but **a
+built: `/pending-sends` is still a linear, uncapped scan of the whole block
+archive per request — `findPendingSends`, S5.)* It needs a per-recipient cap — but **a
 bare cap is itself the attack**: with 1,000 slots, 1,000 dust sends from one
 account evict every real pending payment. The cap must therefore carry a
 **per-sender share**, which prices eviction in *identities* rather than in
@@ -1669,7 +1718,7 @@ adversarial multi-attester test; 7 verified by archival-retrieval test. Any
 `O(N)` curve = not ready. All seven are demonstrated by tests — #6 for the
 engine registry under an *assumed* human-derived nullifier (`sybil.test.ts`),
 not for the shipping attester path, which issues a per-relay random nid, scans
-`findMatchingFace` linearly (`relay/server.ts`) and has no cross-relay dedup
+`findMatchingFace` linearly (`relay/face.ts`) and has no cross-relay dedup
 (S6). Without such a
 harness "scales to 10B" can't be confirmed — it exists as simulations in
 `src/engine/sim` (including `sustained-load.ts`); a live load test against real
@@ -1722,12 +1771,13 @@ baseline*).
 
 Every open security finding and open risk, in **one table**. The S-rows were
 audited against the code on 2026-09-23 (S1 and S3 were fixed that day, S12–S14
-on 2026-09-26 and the attester build floor on 2026-10-17; all stay listed so the
-fix is not re-derived as a discovery); several need a decision
+on 2026-09-26, S15–S24 were found and fixed or mitigated on 2026-10-17, and S25
+on 2026-12-15; all
+stay listed so the fix is not re-derived as a discovery); several need a decision
 from Lucian rather than code. Principles-level open questions (PRINCIPLES.md →
 *Using this document*) are tracked here too.
 
-### OPEN security findings and risks (audited 2026-09-23, extended 2026-09-26)
+### OPEN security findings and risks (audited 2026-09-23, extended 2026-09-26, 2026-10-17 and 2026-12-15)
 
 Researched options for S2, S4, S5, S8, S9, S10 (D9), S11 (D7) and R10 — measured, screened and made
 mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
@@ -1736,28 +1786,29 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 |---|---|---|---|
 | S2 | **The settlement burn is taken as given.** A settle block's `storedBytes` — the figure the storage burn is computed from — is accepted as the provider states it. `validateSettlement` exists and would check it against the publish record, but it has no consensus caller, because that record is off-chain and validation cannot obtain it. So the burn is only as honest as the provider. | **open** — needs a design decision (commit the publish record where validation can see it) | `ProviderLedger.validate` (`content/provider-ledger.ts`), `StoragePayload.storedBytes` (`engine/core/block.ts`, marked ⚠ OPEN), `validateSettlement` (`content/storage-settlement.ts`) |
 | S4 | **The credit bounds hold for honest readers only.** The credit window / per-file taper is applied reader-side (`TAPER_IS_APPLIED_READER_SIDE`), so a colluding reader simply does not apply it. The second bound, sampled custody, is unwired: `selectChallenges` has no runtime caller and settlement never consults custody. And the distinct-reader floor (`MIN_DISTINCT_READERS` = 3) counts reader KEYS, because `distinctHumans` (`engine/core/sub-accounts.ts`) has no caller — three fresh keys pass it. | **open** — decision | `content/read-credit.ts`, `content/custody-sampling.ts`, `content/read-receipts.ts` |
-| S5 | **Global topics survive, including one regression.** Presence beacons ride the GLOBAL storage/receipts topic (`StorageManager.broadcastStorageStats` → `publishStorageReceipt`), where the heartbeats they replaced were shard-scoped — every node receives every provider's beacon. Clients also still subscribe to the legacy block synapses, `votes`, storage cache-/delete-/replace-requests, the file-announcement topic and lockouts (`snapshots` deleted 2026-10-17; `Libp2pNetwork.start`; table in §6.1). On the relay, `/pending-sends` is a linear, uncapped scan of the whole `engineBlockStore` per request (`relay/server.ts`), and the per-sender-share cap specified in §11.1 is not built. | **open** — decision (beacon scoping) + build | `src/network/libp2p-network.ts`, `src/network/storage-manager.ts`, `relay/server.ts` |
+| S5 | **Global topics survive, including one regression.** Presence beacons ride the GLOBAL storage/receipts topic (`StorageManager.broadcastStorageStats` → `publishStorageReceipt`), where the heartbeats they replaced were shard-scoped — every node receives every provider's beacon. Clients also still subscribe to storage cache-/delete-/replace-requests, the file-announcement topic and lockouts (`startupTopics`; table in §6.1). The legacy block synapses, `votes` and `snapshots` are no longer part of this: they are unsubscribed on clients and relays (S23, S24). On the relay, `/pending-sends` is a linear, uncapped scan of the whole `engineBlockStore` per request (`findPendingSends`), and the per-sender-share cap specified in §11.1 is not built. | **open** — decision (beacon scoping, PROPOSALS D8) + build | `src/network/p2p/topics.ts`, `src/network/storage-manager.ts`, `relay/block-queries.ts` |
 | S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleGossipReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. **Still open:** *whose* testimony counts — any validly-signed receipt from any fresh key still marks a provider live and confirms a holder. | `src/network/storage-manager.ts` |
 | S3 | **`STORAGE_TIMING` was unguarded**: `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. | **FIXED 2026-09-23** — honoured only under `vite serve`, like `TEST_FACE` | `vite.config.ts` |
 | S16 | **`REQUIRED_ATTESTERS` / `LOCAL_ONLY` were honoured in a build** — either lowered a built bundle's attester quorum to 1. Same class as S3. | **FIXED 2026-10-17** — `requiredAttesters()`: a build never requires fewer than 2; only the dev server may go lower | `vite.config.ts` |
-| S6 | **Cross-relay face dedup does not exist.** Each relay keeps its own face DB, so a human who reaches disjoint sets of attesters can hold more than `FACE_MAX` accounts, all of which pass engine nullifier dedup. How many more is NOT derived: the nullifier is anchored to the first attester and forwarded to the rest (`main.ts`), which limits it, and the bound has not been measured. | **open** — the fix is the global commitment registry (§10.4) | `relay/server.ts` (`findMatchingFace`, `FACE_MAX`) |
+| S6 | **Cross-relay face dedup does not exist.** Each relay keeps its own face DB, so a human who reaches disjoint sets of attesters can hold more than `FACE_MAX` accounts, all of which pass engine nullifier dedup. How many more is NOT derived: the nullifier is anchored to the first attester and forwarded to the rest (`src/ui/attestation.ts`), which limits it, and the bound has not been measured. | **open** — the fix is the global commitment registry (§10.4) | `relay/face.ts` (`findMatchingFace`), `relay/config.ts` (`FACE_MAX`), `relay/routes-identity.ts` |
 | S8 | **Identity is not enforced at consensus.** `EngineLedger.addBlock` does not re-check an `open` block's attestation quorum; no `trustedAttesters` set is configured, so any key's attestation counts; and a validator cannot check that an attestation binds the account key. Anyone can self-open an account and take the 1M UNIT grant — one-human-one-account, and so consensus weight, rests on client honesty. | **open** — decision (PROPOSALS D0), needs its own research on nullifier visibility | `src/ledger/engine-ledger.ts` (`addBlock`, `identityPolicy`), `engine/core/attestation.ts` |
 | S9 | **The settle validator bounds nothing.** Readers need not be accounts, receipt counters are unbounded, `periodIndex` is not tied to time and registration is not required: 20 forged settles at one timestamp minted 12.6M UNIT, and one `bytesTotal = 1e300` receipt 5.6×10²⁹¹ milli-UNIT (`sim/mint-integrity.ts`). | **open** — R0 fixes proposed, reopen no decision (PROPOSALS D1) | `ProviderLedger.validate` |
-| S10 | **Timestamps are unbounded.** Nothing enforces monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **open** — rule T1–T5 proposed (PROPOSALS D9) | `addBlock`, `foldProviderBlocks`, `selectDiscoveryBlocks` |
+| S10 | **Timestamps are unbounded.** Nothing enforces monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **open** — rule T1–T5 proposed (PROPOSALS D9) | `addBlock`, `foldProviderBlocks`, `selectDiscoveryBlocks`, `CustodyLiveness.noteRegistered` |
 | S11 | **Receipts from any key count as liveness evidence.** Measured: a laundering attack suppressed ALL repair (0 honest placements) and lost 13–40 of 40 objects in 90 days while the owner's screen read 10 live holders. | **open** — owner-only observation proposed (PROPOSALS D7) | `StorageManager.handleReceipt` |
-| S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnerOf`, fail closed; delete's bookkeeping (tracking, file index, signals, beacon re-broadcast) gated on the same proof 2026-10-17 (`711112e`) | `src/network/storage-manager.ts` |
-| S13 | **Gossip could set a relay's signing key and face-verify URL**, redirecting enrolment and the raw face descriptor. | **FIXED 2026-09-26 / 2026-10-17** — keys and URLs only from the relay's own `/relay-info`; and since 2026-10-17 the raw descriptor, release proofs and Shamir shares go only to the baked attesters (`core/attester-candidates.ts`) — a self-announced relay had been a candidate, and share re-splitting, challenge fetch and the v3 share store all used every gossiped relay (an attacker announcing two relays collected the whole third factor) | `src/network/libp2p-network.ts`, `attesterCandidates` / `withAttesterKeys` / `pickRandomRelays` (`main.ts`) |
-| S14 | **File withdrawals compared timestamps across signers** — anyone's future-dated tombstone deleted another person's file on every holder, permanently; the relay archive keyed on the CID alone. | **FIXED 2026-09-26** — per (CID, uploader) in the engine fold, holder sweep and relay archive; relay admission defers records >5 min ahead. Serving (`selectFileRecords` / `countLiveFiles`, so `/files`) still folded per CID until 2026-10-17 (`711112e`) | `engine/content/file-index.ts`, `NeuronNode.sweepWithdrawnContent`, `relay/server.ts` |
+| S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnerOf`, fail closed; delete's bookkeeping (tracking, file index, signals, beacon re-broadcast) gated on the same proof 2026-10-17 (`711112e`) | `src/network/storage/ownership.ts`, `src/network/storage/delete-replace.ts` |
+| S13 | **Gossip could set a relay's signing key and face-verify URL**, redirecting enrolment and the raw face descriptor. | **FIXED 2026-09-26 / 2026-10-17** — keys and URLs only from the relay's own `/relay-info`; and since 2026-10-17 the raw descriptor, release proofs and Shamir shares go only to the baked attesters (`core/attester-candidates.ts`) — a self-announced relay had been a candidate, and share re-splitting, challenge fetch and the v3 share store all used every gossiped relay (an attacker announcing two relays collected the whole third factor) | `src/network/libp2p-network.ts`, `src/core/attester-candidates.ts`, `attesterCandidates` / `withAttesterKeys` / `pickRandomRelays` (`src/ui/attestation.ts`) |
+| S14 | **File withdrawals compared timestamps across signers** — anyone's future-dated tombstone deleted another person's file on every holder, permanently; the relay archive keyed on the CID alone. | **FIXED 2026-09-26** — per (CID, uploader) in the engine fold, holder sweep and relay archive; relay admission defers records >5 min ahead. Serving (`selectFileRecords` / `countLiveFiles`, so `/files`) still folded per CID until 2026-10-17 (`711112e`) | `engine/content/file-index.ts`, `NeuronNode.sweepWithdrawnContent`, `relay/files.ts` |
 | S17 | **Weight-0 keys held a committee seat.** Sortition floored every weight to one ticket, so any unbonded or slashed key — free to mint — could draw seats and count toward the finality quorum. | **FIXED 2026-10-17** (`934cdca`) — zero weight holds zero tickets; `applyVote` rejects a 0-weight voter | `consensus/sortition.ts`, `consensus/finality.ts` |
 | S18 | **A failed spot check renewed the lease.** `CustodyLiveness` timed the lease from the latest observation, success or failure. | **FIXED 2026-10-17** (`934cdca`) — the lease clock is the last success, else first sight | `content/custody-sampling.ts` |
-| S19 | **Replace requests: "was I a holder" failed open** — a provider with no `deviceId` counted as this device, so it could publish a custody self-receipt. | **FIXED 2026-10-17** (`f0d2729`) — uses `servesFromThisDevice` | `StorageManager.handleReplaceRequest` |
-| S20 | **Withdrawn content can resurface.** Tombstones were kept for 2 × `MAX_OFFLINE_MS` (24 h), a window justified by "rejoin discards foreign bytes" — reversed 2026-09-21. A holder offline longer than that returns, keeps the bytes as spares, never sees the withdrawal and goes on serving the file. Same window for deregister tombstones in provider discovery (less harmful). | **MITIGATED 2026-10-17** — tombstones kept 30 storage epochs (30 days), not 24 h; after a gap longer than a lease a holder re-checks every held CID instead of trusting the 200-newest page. Residual, accepted: a holder away > 30 days can still serve a withdrawn file — "no record" is not proof of withdrawal (private content is never announced), and permanent tombstones grow without bound | `content/file-index.ts`, `relay/server.ts`, `content/provider-discovery.ts` |
-| S21 | **Relay per-IP limits exempt more than localhost.** `isLocalIp` also exempts `'unknown'` and every RFC 1918 address, so a relay on a home or office LAN (Principle 1's single-board computer) never limits its LAN clients, attestation cap included. | **FIXED 2026-10-17** — `isLoopbackIp`: only 127/8 and ::1 are exempt; `'unknown'` is one shared, limited bucket (verified live: a LAN address hits 429) | `relay/server.ts` `isLocalIp` |
-| S22 | **Two third-party services every client touches.** `getCountryCode` sends each client's IP to `ipapi.co` at startup; the STUN-only fallback is `stun.l.google.com`. A required-in-practice outside party, an IP leak, and a dependency that can charge or vanish (Principles 1–2). | **FIXED 2026-10-17** (Lucian: fix) — the region hint is the device's IANA time zone (no network); STUN is `stun:<relay>:3478` from the baked relays (coturn on every box, scripted), and libp2p's built-in Google/Twilio/Cloudflare/Mozilla STUN defaults are overridden. `git grep stun:` finds only that helper | `network/node.ts`, `network/smoke-store.ts` |
-| S23 | **A fresh node applies any peer's snapshot unverified.** On an empty ledger, `snapshot:announced` fetches any announced CID (60 s, unbounded size) and `applySnapshot` calls `registerAccount` for every record with no `_sig` check; `registerAccount` keeps the first record seen, so an attacker pre-claims username→pub mappings on a new device (recovery by that name then fails; a send to it goes to the attacker). Not attacked live. Snapshot *creation* can never succeed (bigint `JSON.stringify`), so no honest node produces one. | **FIXED 2026-10-17** — the snapshot feature and its `snapshots` topic are deleted (Lucian: option A) | `network/node.ts`, `network/libp2p-network.ts`, `core/snapshot.ts` |
-| S24 | **The legacy block synapses persist unvalidated input.** Every message on `blocks/0..3` is written to the IndexedDB `blocks` store before validation and replayed on every start; each `open` registers a placeholder account in memory. The engine rejects every legacy block and nothing honest publishes there, so any peer can grow a client's store without bound (§1.1). | **FIXED 2026-10-17** — the handler ignores `blocks/0..3` (nothing persisted, no placeholder accounts); `handleIncomingBlock` deleted. The subscriptions go with D8 | `Libp2pNetwork` topic handler, `NeuronNode.handleIncomingBlock` |
-| S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` |
-| S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). The three relays rebuilt on 2026-10-17 are again one cloudify zone, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
+| S19 | **Replace requests: "was I a holder" failed open** — a provider with no `deviceId` counted as this device, so it could publish a custody self-receipt. | **FIXED 2026-10-17** (`f0d2729`) — uses `servesFromThisDevice` | `handleReplaceRequest` (`src/network/storage/delete-replace.ts`) |
+| S20 | **Withdrawn content can resurface.** Tombstones were kept for 2 × `MAX_OFFLINE_MS` (24 h), a window justified by "rejoin discards foreign bytes" — reversed 2026-09-21. A holder offline longer than that returns, keeps the bytes as spares, never sees the withdrawal and goes on serving the file. Same window for deregister tombstones in provider discovery (less harmful). | **MITIGATED 2026-10-17** — tombstones kept 30 storage epochs (30 days, `tombstoneRetainMs`), not 24 h; after a gap longer than a lease a holder re-checks every held CID instead of trusting the 200-newest page. Residual, accepted: a holder away > 30 days can still serve a withdrawn file — "no record" is not proof of withdrawal (private content is never announced), and permanent tombstones grow without bound | `content/file-index.ts`, `relay/files.ts`, `content/provider-discovery.ts`, `src/network/node/withdrawal-sweep.ts` |
+| S21 | **Relay per-IP limits exempted more than localhost.** The exemption also covered `'unknown'` and every RFC 1918 address, so a relay on a home or office LAN (Principle 1's single-board computer) never limited its LAN clients, attestation cap included. | **FIXED 2026-10-17** — `isLoopbackIp`: only 127/8 and ::1 are exempt; `'unknown'` is one shared, limited bucket (verified live: a LAN address hits 429); `X-Forwarded-For` is honoured only from loopback or `TRUSTED_PROXIES` | `relay/rate-limit.ts` (`isLoopbackIp`) |
+| S22 | **Two third-party services every client touched.** A country lookup sent each client's IP to `ipapi.co` at startup; the STUN-only fallback was `stun.l.google.com`. A required-in-practice outside party, an IP leak, and a dependency that can charge or vanish (Principles 1–2). | **FIXED 2026-10-17** (Lucian: fix) — the region hint is the device's IANA time zone (no network); STUN is `stun:<relay>:3478` from the baked relays (coturn on every box, scripted), and libp2p's built-in Google/Twilio/Cloudflare/Mozilla STUN defaults are overridden. `git grep stun:` finds only that helper | `network/node/device.ts` (`regionHintFrom`), `network/smoke/ice.ts` (`stunServersFromBootstrap`) |
+| S23 | **A fresh node applied any peer's snapshot unverified.** On an empty ledger it fetched any announced snapshot CID (60 s, unbounded size) and registered every account record in it with no `_sig` check, first record seen winning, so an attacker could pre-claim username→pub mappings on a new device (recovery by that name then fails; a send to it goes to the attacker). Not attacked live. Snapshot *creation* could never succeed (bigint `JSON.stringify`), so no honest node produced one. | **FIXED 2026-10-17** — the app-layer snapshot feature and the client's `snapshots` topic are deleted (Lucian: option A; the engine's sharded `engine/node/snapshot.ts` is a different thing and stays). The relay's leftover `snapshots` subscription went in the 2026-12-15 cleanup | — (deleted) |
+| S24 | **The legacy block synapses persisted unvalidated input.** Every message on `blocks/0..3` was written to the IndexedDB `blocks` store before validation and replayed on every start; each `open` registered a placeholder account in memory. The engine rejects every legacy block and nothing honest publishes there, so any peer could grow a client's store without bound (§1.1). | **FIXED 2026-10-17, completed 2026-12-15** (`a641b40`) — first the handler dropped `blocks/0..3` and `votes` unread and the legacy ingest, publish and vote paths were deleted (Lucian: option A); the 2026-12-15 cleanup removed what was left: clients and relays no longer subscribe to or route these topics, and `getSynapseIndex` / `NUM_SYNAPSES`, `src/core/vote.ts`, `castVote` / `processConflicts`, the legacy IndexedDB block and contract readers and the `AccountBlock` type are gone. The empty `blocks` / `votes` / `contracts` IndexedDB stores remain in the schema | `startupTopics` / `classifyTopic` (`src/network/p2p/topics.ts`, with a test that the legacy topics are neither subscribed nor routed), `relay/p2p.ts` |
+| S25 | **Key blobs were unsigned: anyone could overwrite any account's blob.** `POST /keyblob` kept the newest `ts` from any sender, so a stranger could replace a victim's encrypted-key blob (fresh-device recovery denied — the blob opens with nothing the victim holds) or store their own blob under the victim's username. No key was exposed: a v3 blob still needs face + PIN + share. | **FIXED 2026-12-15** (`a641b40`) — blobs are owner-signed: the account's engine key signs `keyblob:${network}:${pub}:${username}:${ts}:${sha256(covered fields)}`, one builder for signer and verifier. The relay refuses an unsigned or badly-signed blob (403), another pub under an attested username (409) and a future `ts` (400); the store is capped at `MAX_KEY_BLOBS` = 100,000 with unattested rows evicted first; clients verify every fetched blob and prefer the pub that `/resolve` names. **Residuals:** on a relay holding no attested claim for a name the first verified holder keeps it (name squatting, until the attested owner displaces it); the username registry is not network-keyed; and a relay can still withhold a blob or serve an older validly-signed one (rollback) — clients ask several relays | `src/engine/core/key-blob-sig.ts`, `relay/keyblobs.ts`, `relay/routes-identity.ts` |
+| S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
+| S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (none exists now — deleted 2026-10-17), and the resume checklist rebuilds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
 | R2 | **Biometric uniqueness at 10B** hits statistical false-match limits even with ZK dedup — pluggable attestations hedge this; don't rely on face alone. | **open** | §10.4 |
 | R3 | **Inflation tuning & activity-age gaming.** The capped reward-inflation model (`engine/economy/rewards.ts`) is superseded and has no production caller, so bonding currently has no reward offset at all (payouts unbuilt, §14.5); and "activity-based age" must be defined so participation can't be cheaply simulated by idle/scripted accounts (else age farming returns). | **open** | `engine/economy`, `consensus/weight.ts` |
@@ -1773,22 +1824,62 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 
 ---
 
-### Open correctness and scale items (2026-10-17)
+### Open correctness and scale items (2026-12-15)
 
 Not security findings, recorded so they are not lost:
-- `providerSmokeAddr` is unsigned even in a self-receipt — a replayed
-  self-receipt with a swapped address can redirect routing (content stays
-  hash-checked). Fix: sign it in `storage-signing.ts` (payload change).
-- Smoke-hub addresses carry no proof of ownership (first live holder wins);
-  the peer-addrs cache key is not checked against the gossip sender.
-- `confirmedProviders` (persisted per tracked CID) has no bound; the engine
-  `ReceiptLedger` has no per-pair remover.
-- The relay's unattested `/resolve` username fallback scans the account
-  archive; `/head-proof`, `/token`, `/pending-sends`, `/providers` scan the
-  block store per request (the JSON-file stopgap).
+- `providerSmokeAddr` is unsigned even in a self-receipt
+  (`receiptSigningPayload` does not cover it) — a replayed self-receipt with a
+  swapped address can redirect routing (content stays hash-checked). Fix: sign
+  it in `storage-signing.ts` (payload change).
+- Smoke-hub addresses carry no proof of ownership: the first live socket holds
+  an address and a second register is refused (`relay/smoke-hub.ts`). The
+  relay's peer-addrs cache is keyed by the `peerId` in the payload, not the
+  gossip sender (`relay/peer-addr-cache.ts`; bounded by `PEER_ADDR_CACHE_MAX`
+  and a TTL, so it is a spoofing gap, not a growth one).
+- `confirmedProviders` (persisted per tracked CID) has removers — the repair
+  loop drops lapsed holders, spot checks evict failures — but no cap: any
+  validly-signed receipt adds a key (S11), and a CID whose owner key is not
+  loaded is never pruned. `ReceiptLedger.sweep` keeps a quiet pair for as long
+  as it is owed more than the minimum claim; the app bounds what reaches it
+  (`MAX_PENDING_RECEIPTS_PER_PROVIDER`, §9), the engine class itself does not.
+- The relay's unattested `/resolve` username fallback scans the whole account
+  archive per request — `O(archive)` (`resolveAccount`, `relay/accounts.ts`) —
+  and `/head-proof`, `/token`, `/pending-sends`, `/providers` scan the block
+  store per request (`relay/block-queries.ts`; the JSON-file stopgap).
+  `/keyblob` no longer scans: it is keyed, with a name index (S25).
 - A provider's local earnings estimate can overstate what consensus pays.
-- `createUpdate` has no production caller; `/relay-info` lists only loopback
-  multiaddrs (libp2p withholds unverified public ones; nothing reads them).
+- `/relay-info` lists only loopback multiaddrs (libp2p withholds unverified
+  public ones; nothing reads them).
+- **Built, with no caller** (`git grep` before believing any of them is wired):
+  `EngineLedger.createUpdate` (profile updates travel in the signed account
+  record, not on chain); `NeuronNode.startValidating`; `validateSettlement`
+  and `settlementFromReceipts` (`content/storage-settlement.ts` — S2);
+  `Libp2pNetwork.isLockedOut` (lockout notices are stored, nothing acts on
+  them — §6.1); and the post-quantum keys, which are generated and sealed with
+  every account while nothing signs or encapsulates with them.
+- **API events that never fire.** `NeuronChainAPI` declares
+  `storage:registered`, `storage:deregistered`, `storage:deleted` and
+  `storage:replaced`, but `node.ts` does not forward them (`storage:deleted`
+  is emitted nowhere); `block:conflict` and `contract:*` are forwarded but
+  never emitted (contracts are `deferred()` stubs, §4.2).
+- **Discovery ranks by a self-reported time.** `selectDiscoveryBlocks` orders
+  a relay's `/providers` page by each register block's own `timestamp`, and
+  `CustodyLiveness.noteRegistered` takes a claimed `registeredAt` — future
+  dates included — as first sight. Both are S10 (the T4 eclipse in PROPOSALS
+  D9); listed here so the two call sites are not lost.
+- **Delete requests have no replay guard.** A `DeleteRequest` is owner-signed
+  over `(cids, ownerPub, timestamp)`, but no holder checks the timestamp for
+  freshness or remembers one it has acted on, so a captured request can be
+  replayed after the owner re-publishes the same CID
+  (`src/network/storage/delete-replace.ts`).
+- `PEER_ADDR_TTL_MS` is 3 min on the relay (`relay/peer-addr-cache.ts`) and
+  10 min on the client (`src/network/p2p/bounded.ts`): two constants under one
+  name, so a client keeps an address the relay has already stopped replaying.
+- Dev and test only: the dev relay proxy does not forward client IPs, so every
+  phone behind it shares one per-IP bucket on the relay (the proxy is removed
+  before any shipped build — CLAUDE.md); and `e2e/device.ts` → `RELAY_BASES`
+  still defaults to the three deleted cloud addresses beside localhost — set
+  `E2E_RELAYS=http://localhost:9092`.
 - Calibration and the read economy: PROPOSALS D10, D11.
 
 ## 14. Unbuilt commitments

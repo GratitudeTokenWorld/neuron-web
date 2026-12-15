@@ -64,7 +64,7 @@ describe('the three ways this design fails (each found by running it)', () => {
   });
 
   it('FAILS when partners are drawn uniformly — judge the stock, not the ratio', () => {
-    // The trap this project has hit before (CLAUDE.md → repair vs churn): the
+    // The trap this project has hit before (CLAUDE.md → Storage: durability is a flow (repair ≥ churn)): the
     // RATIO looks superb here, better than the working design's, because
     // free-riders get almost nothing. But contributors are starving too —
     // credit never accumulates when you never meet the same peer twice, so

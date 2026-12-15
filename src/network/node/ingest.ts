@@ -1,7 +1,7 @@
 /**
  * Small bounded structures the node's gossip ingest keeps: engine blocks that
  * arrived before their parent, and the inbox-signal dedup set. Each names what
- * removes an entry (CLAUDE.md → the invariant has two dimensions).
+ * removes an entry (ARCHITECTURE.md §1.1).
  */
 import { capSet } from '../p2p/bounded';
 

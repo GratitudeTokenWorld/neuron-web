@@ -3,6 +3,11 @@
  *
  *   npx tsx scripts/backfill-smoke.mts
  *
+ * ⚠ RELAYS below names two of the cloud boxes deleted on 2026-10-17: this probe
+ * cannot run until they are rebuilt and RELAYS is updated (docs/CLOUD.md →
+ * Baked addresses). It needs ssh to the target box (key: NEURON_SSH_KEY, default
+ * ~/.ssh/neuron-ops).
+ *
  * Proves the thing the G1 probe cannot: that a relay which MISSED a gossip
  * message later heals itself by asking its peers.
  *

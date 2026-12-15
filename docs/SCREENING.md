@@ -54,6 +54,25 @@ finding, not a performance one.
 - Bounded at an instant ≠ bounded over time. `O(own + followed)` describes a
   moment; a map that only ever grows satisfies it at every instant and still
   exhausts the box. See ARCHITECTURE.md → *The invariant has two dimensions*.
+- **A cap needs an eviction rule the attacker cannot win.** Pending read
+  receipts were unbounded, then selected first-256-by-insertion and cleared
+  wholesale after one settlement — so 256 throwaway keys pushed out every
+  honest receipt and starved settlement (2026-10-17). Admission and eviction
+  must rank by something costly to fake (`network/storage/economy.ts`:
+  unsettled credit, zero credit displaces nothing); otherwise evict oldest
+  *of the flooder's own* (`p2p/known-relays.ts`: gossip candidates never
+  displace a confirmed relay).
+- **An exemption is an allowance.** The relay's rate limiter exempted
+  `'unknown'` and every RFC 1918 address, so a relay on a LAN never limited
+  its LAN — attestation cap included (S21). Exempt loopback only
+  (`relay/rate-limit.ts` → `isLoopbackIp`); an unidentifiable client is one
+  shared, limited bucket.
+- The 2026-10-17 sweep found the same shape nine more times, each keyed by a
+  value an outsider writes: gossip score windows and per-CID holder addresses,
+  the known-relay table, per-peer rate buckets, `peerAddrCache`, recovery and
+  enrolment challenge sessions (issuance was unmetered — one IP could hold the
+  store full), orphan engine blocks, co-failure history. Knowing §1 did not
+  find them; grepping every `new Map`/`new Set` field did.
 
 ### 1b. Self-asserted identifiers used as security controls
 
@@ -65,6 +84,13 @@ arrived at independently — *observation replaces testimony*: judge independenc
 on observed co-failure, which cannot be asserted into existence
 (`engine/content/failure-domain.ts`).
 
+Same family, 2026-10-17: the relay's smoke hub let any client register any
+address, taking another peer's messages (first live holder now wins; proof of
+address ownership is still open), and `handleReplaceRequest` read a provider
+with **no** `deviceId` as "this device" and could publish a custody
+self-receipt it had no right to. An absent identifier must fail closed —
+`servesFromThisDevice` (`network/storage/ownership.ts`).
+
 ### 1c. Fan-out that grows with every peer ever seen
 
 `SmokeStore.peerFallbacks` is a `Set` with an `add` and no remover, seeded from
@@ -74,9 +100,13 @@ a per-read fan-out that grows for the life of the process, and an amplification
 vector where one cheap read causes work at every peer. Found 2026-09-22 while
 confirming that reader-caches scale popular content for free — they do, and this
 is the path that finds them, so it must be **bounded rather than removed**.
-**Fixed:** `smoke-store.ts` caps the set at `MAX_PEER_FALLBACKS` (256, evicting
-the oldest) and a read fans out to at most `MAX_PARALLEL_FETCH` (8) peers — and
-the fetch is now mesh-first (`a4d87fb`), so providers are asked only on a miss.
+**Fixed:** `network/smoke/peer-fetch.ts` (`PeerFallbacks`) caps the set at
+`MAX_PEER_FALLBACKS` (256, least recently useful evicted) and a read fans out
+to at most `MAX_PARALLEL_FETCH` (8) peers — and the fetch is mesh-first
+(`a4d87fb`), so providers are asked only on a miss. Since 2026-10-17 an
+address from a gossip receipt becomes a fallback only when it is the address
+already held for a known provider (`storage/gossip-observations.ts`); the
+field is unsigned and used to be believed from anyone.
 
 ### 1d. Independence assumed from topology that was never measured
 
@@ -118,7 +148,9 @@ third failure domain for its own client. It does **not** close the k-of-n
 independence gap for other users, because an attester nobody can reach is not an
 attester. That needs either inbound port-forwarding on Lucian's router, or a
 third relay on a **different hosting provider** — the latter being billable and
-therefore Lucian's call. **Still open for the attester half.**
+therefore Lucian's call. **Still open for the attester half** — and moot
+until relays exist again: all three boxes were deleted on 2026-10-17
+(CLOUD.md → *Resume checklist*). The finding applies to whatever is rebuilt.
 
 ### 1e. The reviewer writes the same defect while documenting it
 
@@ -133,9 +165,10 @@ added that same day, by the same author, alongside the text warning about them:
   would have spent 41 seconds per cycle. Now capped and cached node-wide.
 - `providerDomain`/`holderCapacity` did `getStorageProviders().find()` — a
   linear scan past an existing `Map` — once per holder inside a loop over every
-  tracked CID.
+  tracked CID. (Now `network/storage/domains.ts` and `calibration-book.ts`.)
 - `calibrations`/`calibratedAt` were keyed by provider public key with no
-  remover, and anyone may register as a provider.
+  remover, and anyone may register as a provider. (Now swept with the
+  provider set — `CalibrationBook.sweep`.)
 
 The general lesson is not "be careful". It is that **new state and new loops
 need the checklist run against them explicitly, by someone reading the diff for
@@ -153,15 +186,20 @@ what workload the test is using, and whether it is the easy one.
 A `return` with no log is indistinguishable from "the message never arrived",
 and telling those two apart has cost this project multiple days.
 **Every rejection says why.** Found in `repairOnReadFailure` (three silent
-exits) and `issueRewardsIfEligible` (whose comment said "log and continue"
-while logging nothing, ~100 times an epoch).
+exits) and `issueRewardsIfEligible` (since deleted with the reward; its
+comment said "log and continue" while logging nothing, ~100 times an epoch).
+The fatal version: the relay's HTTP `listen` had no error handler, so a port
+conflict killed it with a bare stack while pm2 showed it "online"
+(`listenOrExit`, 2026-10-17).
 
 ### 3. A signer and a verifier in different files
 
 Every storage gossip message was unverifiable for weeks because one side signed
 a JWK and the other read an engine hex id. Payloads must be **rebuilt from the
 record** by the verifier, never trusted from the message. If two places must
-agree about bytes, they live in one module.
+agree about bytes, they live in one module (`storage-signing.ts`;
+`fileAnnouncePayload` / `fileRemovePayload` in `file-index.ts`, which
+`storage-manager` built inline until 2026-10-17).
 
 ### 4. Assertions that cannot fail
 
@@ -178,12 +216,29 @@ The most dangerous test is a green one that never could have been red.
 
 Before trusting an assertion, ask what value would make it fail.
 
+**The mirror image: a red test that is the test's own doing, read as
+flakiness** (2026-10-17).
+
+- `g1-resolve-smoke` built its "bad" CID by overwriting the real one's last hex
+  digit with `0` — the real CID is random, so 1 run in 16 the forgery *was* the
+  genuine record and four checks failed. A derived negative must be
+  constructed to differ, not assumed to.
+- The E2E seeded the synthetic face per account *name*, so every describe's
+  `alice` was one human and the fourth hit the relay's `Face limit reached
+  (3/3)` — read as an account-creation stall. The test was
+  exhausting a quota the product enforces correctly.
+
+A test that fails 1 time in N has a cause with probability 1/N: find the
+random or shared input before re-running.
+
 ### 5. The unmeasured rendered as fact
 
 `0` and "we did not measure" are different claims. A balance for an account
 whose chain we do not hold, a network file count before any archive answered,
 an uptime for a provider whose chain we lack — all must read `—`. Aggregates
-carry their sample size.
+carry their sample size. The same goes for *formatting*: `NaN`, `Infinity`
+and negatives rendered as numbers, and a `.`-grouping locale made
+1234.567 UNIT read as `1.234.567` (`formatUNIT`, `fmtBytes`, 2026-10-17).
 
 ### 6. Counts that mix "live" with "ever"
 
@@ -203,6 +258,12 @@ Publishing to a topic nobody has subscribed to is the silent version.
 
 `LAST REWARD -59066340h ago`, `lease lapsed 0h ago (max 0h)`. If a duration is
 derived from a profile, so is its unit.
+
+**And so is its moment of evaluation.** `TOMBSTONE_RETAIN_MS` was a `const`
+computed at import from `MAX_OFFLINE_MS` — an `export let` the timing profile
+reassigns later — so fast timing kept production retention (2026-10-17). A
+value derived from a live binding is a function (`tombstoneRetainMs()`), never
+a module-level constant.
 
 ### 9. Reintroducing `O(N)`
 
@@ -237,8 +298,9 @@ cumulative receipts (`engine/content/read-receipts.ts`), so the payee never
 reports its own served volume: self-attestation is refused and
 `MIN_DISTINCT_READERS` (3) asks for three reader keys — **not** a security
 bound, since readers need not be accounts and three fresh keys pass.
-Settlement is wired end to end — `storage-manager` decides when a period is due
-(`settlementDue`) and `EngineLedger.createStorageSettle` writes a
+Settlement is wired end to end — `network/storage/economy.ts` decides when a
+period is due (`settlementDue`, computed from the block's own envelopes with
+the rule validators run) and `EngineLedger.createStorageSettle` writes a
 `storage-settle` block whose amount `ProviderLedger.validate` re-derives from
 the receipts it carries — which bounds the payee's arithmetic, not the receipts
 (S9 below). The lease is
@@ -310,6 +372,24 @@ the very file written to expose that failure.
 A receipt says a provider *cached* something. Deleting the last local copy on
 that basis trusts a message. Ask the holder to produce the bytes.
 
+Three more of the same, 2026-10-17 — each took an *answer* for the *thing*:
+
+- **Bytes filed under a content address without hashing them.** Pushes were
+  verified; blocks *fetched* from a mesh peer were stored under the requested
+  CID as they came, so one peer could plant garbage that we then served to
+  others and returned on every later local hit. A CID is a claim until
+  `verifyCID` says so — on every path that writes
+  (`smoke-store.ts` → `retrieveWithSource`, `cache`).
+- **Settling on a peer's reply instead of on data stored.** Relay backfill
+  marked a key "healed" whatever the peer sent: the archive functions dropped
+  bad records silently and returned nothing, so garbage switched further
+  backfill off. The store call must report whether it stored
+  (`relay/backfill.ts`).
+- **Persisting or applying before validating.** Every legacy block message was
+  written to IndexedDB before validation and replayed at each start (S24), and
+  a fresh node registered every account in any announced snapshot without a
+  signature check (S23). Both paths are deleted.
+
 ### 14. A claim no code checks — four of them in one day (2026-09-23)
 
 A self-review of the heartbeat deletion found four shipped defects of one
@@ -327,14 +407,16 @@ something else relied on and nothing verified.
   were honest in every test. **Fixed:** `verifyReceipt` + `receiptSigningPayload`
   in `storage-signing.ts` (signer and verifier in one module, §3), and only a
   self-receipt may update a provider's bytes. **Still open:** *whose* testimony
-  counts — any validly-signed third-party receipt from any fresh key still marks
-  a provider live.
+  counts — for a CID this node tracks, a validly-signed success receipt from
+  any fresh key still confirms the holder and marks the provider live
+  (`StorageManager.handleReceipt`).
 - **Two definitions of one clock.** `leaseExpiresAt` and `reclaimLapsedLeases`
   read `lastHeartbeat` after the heartbeat was deleted. The field was always 0,
   so both measured the lease from registration and disagreed with `isLive`,
   which read observed service. It shipped because deleting a writer does not
   break its readers — they get a default. **Fixed:** one clock,
-  `ProviderLedger.leaseClock` over `CustodyLiveness.lastEvidenceAt`.
+  `ProviderLedger.leaseClock` over `CustodyLiveness.lastEvidenceAt` (which
+  since 2026-10-17 is the last *success* — §17).
   `FAILURES_BEFORE_EVICTION` had the same shape (two definitions) and is now
   defined once.
 - **A doc claim nobody checked.** CLAUDE.md said `STORAGE_TIMING` was
@@ -354,10 +436,10 @@ Every "structurally prevented" sentence in a doc needs the command that proves
 it written next to it. And any table built in two places (header, row) is two
 definitions of one shape — count them.
 
-### 15. Authority taken from whoever spoke (2026-09-26 / 2026-10-17)
+### 15. Authority taken from whoever spoke (2026-09-26 / 2026-10-17 / 2026-12-15)
 
 Found by the Q1–Q8 research and by auditing the docs against the code
-(PROPOSALS.md → Part 1; ARCHITECTURE.md §13 S12–S14, S16).
+(PROPOSALS.md → Part 1; ARCHITECTURE.md §13 S12–S16, S25).
 
 - **A valid signature taken as authority.** Replace and delete requests checked
   that `ownerPub` signed them — and `ownerPub` was self-asserted, so any keypair
@@ -368,8 +450,22 @@ Found by the Q1–Q8 research and by auditing the docs against the code
 - **Security configuration from unsigned gossip.** A `relays` announcement
   could overwrite a real relay's `signingPub` and `faceVerifyUrl`, sending the
   raw face descriptor to the announcer. Fixed: keys and URLs only from the
-  relay's own `/relay-info`. Residual: a relay announcing its *own* address is
-  still an attester candidate (D0).
+  relay's own `/relay-info`.
+- **Secrets sent to whoever announced themselves.** The residual of the above
+  was wider than recorded (S13): a relay gossiping its *own* address became an
+  attester candidate, and three more paths used every gossiped relay — share
+  re-splitting, the recovery challenge fetch and the v3 upgrade's share store.
+  Two announced relays would have collected two Shamir shares: the whole third
+  key factor. Fixed 2026-10-17: biometric and share material go only to the
+  baked bootstrap relays and the same-origin relay
+  (`core/attester-candidates.ts`); gossip offers candidates for archive
+  queries only, capped and never displacing a confirmed relay.
+- **An absent or disputed answer resolved in someone's favour.** Two accounts
+  claiming one username were ranked by self-reported `createdAt`, so one relay
+  serving a later-dated record redirected the name (S15, reproduced before the
+  fix) — and the first fix fell back to the local cache, which might hold the
+  disputed binding. A conflict resolves to nothing
+  (`resolveAccountDetailed`).
 - **Timestamps ordering records across signers.** File withdrawals were folded
   newest-wins per CID, so anyone's future-dated tombstone deleted another
   person's file on every holder. Fixed in the fold, holder sweep and relay
@@ -377,6 +473,14 @@ Found by the Q1–Q8 research and by auditing the docs against the code
   serve `/files`, still folded per CID until 2026-10-17. **A partial fix was
   described as complete.** Order only one signer's records by that signer's
   clock.
+- **A write accepted with no signature at all.** `POST /keyblob` kept the
+  newest `ts` from any sender: a stranger could overwrite any account's
+  encrypted-key blob (fresh-device recovery denied) or store their own under
+  the victim's username (S25). Fixed 2026-12-15: the blob is signed by the
+  account's engine key, relay and recovering client verify it with the one
+  shared builder (§3), and a name answers only for its attested owner. The
+  signature says who wrote the blob, not who owns the name — on a relay with
+  no attested claim the first holder keeps it.
 - **Tested `sweep()`s with no production caller.** Four stores had a remover
   that passed its tests and was never called, so they grew for as long as a tab
   stayed open. Wired 2026-09-26. A remover counts only if something calls it.
@@ -393,8 +497,140 @@ Found by the Q1–Q8 research and by auditing the docs against the code
 signer may ask *this*? Every field learned from gossip — would you accept it
 from an attacker? Every comparison of timestamps — are both from one signer?
 Every `sweep()` — `git grep` its caller. When fixing one env var, fix its
-siblings. And every grep-for-absence: first show it finds the string when the
-thing is present.
+siblings. Every send of a secret or biometric — was the recipient chosen by
+this build, or learned from the network? And every grep-for-absence: first
+show it finds the string when the thing is present.
+
+### 16. Escaped for one context, used in another; signed but never validated (2026-10-17)
+
+Three network-reachable script injections and several type confusions, all in
+the UI, none visible to a unit suite that had 22 UI tests.
+
+- **`escHtml` inside an inline `onclick`.** The HTML parser decodes `&#39;`
+  back to `'` *before* the handler's JavaScript is parsed, so
+  `x');alert(1);('` ran — on every copy button and the library, retrieve and
+  account buttons. A value crossing HTML → attribute → JS needs the innermost
+  escaping first: `jsArg()` (`ui/dom.ts`). The tests decode and *run* each
+  handler, with the old escaping kept as a control that executes the payload.
+- **A signature is not a schema.** Discovery never runs `validate()`, so a
+  signed `storage-register` with `capacityGB: '<img …>'` reached selection and
+  the Storage tab as a string (`'<img…>' <= 0` is false); a publisher-chosen
+  manifest `size` went raw into `innerHTML` and into a handler; a validly
+  signed block with an HTML `type` rendered unescaped in the archive branch
+  (the local branch escaped it). Coerce at the boundary that *reads*
+  (`provider-discovery.ts`, `finiteNum`, `manifestView`).
+- **A `blob:` URL runs in our origin.** A downloaded file kept its publisher's
+  MIME type, so a `text/html` file opened instead of saved executed as the
+  app. Downloads are `application/octet-stream`.
+- **Lenient parsing of money.** `parseFloat('1,5')` sent 1 UNIT and `'1e3'`
+  sent 1; amounts now parse strictly or are refused (`ui/amount.ts`).
+
+**Screen for:** every value reaching `innerHTML` or a handler string — where
+was it written, and by whom? Count the parsers between source and sink. Every
+field read from a signed object on a path that skips `validate()`. Every
+`parseFloat`/`Number()` on user input that moves value.
+
+### 17. Evidence that counts the wrong way (2026-10-17)
+
+Each check existed and was tested; each could be satisfied by the absence of
+the thing it measured.
+
+- **A floor that turns zero into one.** Sortition floored every weight to one
+  lottery ticket — including 0 — so any unbonded or slashed key, free to mint,
+  could draw committee seats and count toward the finality quorum. Zero
+  weight holds zero tickets (`consensus/sortition.ts`), and
+  `CommitteeFinality.applyVote` refuses a voter weighing 0.
+- **Negative evidence renewing a lease.** `CustodyLiveness` timed the lease
+  from the latest observation, success *or failure*, so each failed spot check
+  bought a provider another window. The clock is the last success (else first
+  sight, for the joining grace).
+- **A failure that erases its own record.** A tampered or twice-failing holder
+  had its `confirmed` flag cleared *before* the guard that publishes the
+  failure receipt read it, so the eviction left no receipt, liveness or
+  co-failure trace. Snapshot the state a guard depends on before mutating it
+  (`storage/spot-checks.ts` → `wasConfirmed`).
+- **A deadline fallback that skips the check it bounds.** After 60 s, face
+  calibration fell back to a baseline whatever phase it was in — so a photo
+  wobbled for a minute passed setup *without the depth sweep*, the one check a
+  flat image cannot pass. A timeout may fail; it may not pass.
+- **"Held" judged over a window that includes the before.** Close-eyes
+  measured the hold over the whole frame buffer, which the open-eye frames
+  preceding the closure already satisfied: a ~125 ms blink passed. A hold is
+  the span of the state itself (`core/face/challenges.ts`). Its progress bar
+  had the sibling defect (CLAUDE.md → *Identity*: bar terms ≠ pass terms).
+- **One shared "last result" read after an `await`.** Read credit went to
+  `SmokeStore.lastServedBy`, a field every in-flight read overwrites, so two
+  reads settling together could pay the wrong provider. A result returns with
+  its own provenance (`retrieveWithSource`).
+
+**Screen for:** for every threshold, feed it zero, a failure and a timeout —
+which way does each count? For every "sustained" condition, which frames or
+samples are in the window, and were any taken before it began? For every
+value read after an `await`, who else writes it?
+
+### 18. "No answer" taken for an answer (2026-10-17)
+
+- **Offline recorded as checked.** `fetchFileRecords` turned failed relays into
+  an empty list, so the per-CID withdrawal check was marked complete with
+  every archive down. A fan-out returns how many sources answered; zero is a
+  failure, not an empty result.
+- **A probe whose reader filters out the thing probed.** The owner confirmed a
+  withdrawal through `lookupFiles` → `foldFileRecords`, which drops tombstones
+  by design — so a withdrawal could never be confirmed. The client re-published
+  it four times as identical bytes (which gossip dedups, §7) and gave up. Read
+  the record itself (`newestVerifiedFor`).
+- **Merging before verifying.** The client kept the newest row per CID across
+  uploaders *before* checking signatures, so anyone's later (or forged,
+  future-dated) row hid the owner's tombstone. Keep every distinct row, verify,
+  then fold per signer (§15, third time).
+
+**Screen for:** every `catch` that returns `[]`, `null` or `0` — can the caller
+tell it from a real empty? Every confirmation probe — run it once against the
+state it is meant to confirm and watch it succeed. Every dedup or "newest
+wins" — does it run before or after the signature check?
+
+### 19. Replay order decides what survives (2026-10-17)
+
+Replay is sorted accountId-then-index. After an A→B→A NFT round trip, a node
+holding B's chain but not B's proof-claimed return send replayed B first, left
+B the owner, refused A's next `nft-send` mid-replay — and **cut A's chain at
+that block** (reproduced: 4 of 6 blocks). The live path was correct; only
+reload was wrong, so no test that kept one process alive could see it.
+**Fixed:** `EngineLedger.replayPersisted` adds to a fixpoint and re-seats
+proof-claimed blocks between rounds; `nft-state.test.ts` pins all ten
+cross-account orders.
+
+**Screen for:** any cross-account rule — replay it in every account order, and
+with the counterparty's chain absent. A rejection during replay is data loss,
+not validation (CLAUDE.md → *Never refuse honest jitter mid-chain*).
+
+### 20. Stop does not undo Start (2026-10-17)
+
+Stop/Start in one tab is a supported path that nothing exercised. Each cycle
+added the 20-minute re-gossip interval and every startup one-shot again
+(`libp2p-network`, `node.ts`); async retry chains re-armed themselves after a
+restart; UI handlers piled up on `node.storage` / `node.ledger`; and Stop
+cleared `node.net`, killing the relay table's one-time listener for good.
+
+**Screen for:** every `setInterval`/`setTimeout`/`on()` — where is its handle
+kept, and what clears it? (`uiOn` registry; `stop()` clears tracked timers and
+bumps an epoch that stale callbacks check.) Run start → stop → start under
+fake timers and count what fires (`node/lifecycle.test.ts`).
+
+### 21. A dependency nobody chose (2026-10-17)
+
+PRINCIPLES.md → 2 and 3 were being broken by defaults. `getCountryCode` sent
+every client's IP to ipapi.co at startup for a value that is only a
+self-reported hint; the STUN fallback was `stun.l.google.com`; and libp2p's
+`webRTC()` was silently using its **built-in** Google/Twilio/Cloudflare/Mozilla
+STUN list — no line of this codebase named those hosts (S22). **Fixed:** the
+hint is the device's time zone (`getRegionHint`, no network); ICE servers are
+derived from the baked relays (`stunServersFromBootstrap`), and
+`smoke/ice.test.ts` asserts no third-party host can appear.
+
+**Screen for:** every library default that opens a socket — pass the option
+explicitly. `git grep` for hostnames is not enough when the hostname lives in
+`node_modules`; check what the built bundle and a packet capture contact.
 
 ---
 
@@ -447,8 +683,8 @@ Ordered by what would hurt most, not by ease.
 **When the self-review is due** (PRINCIPLES.md → 4 says it is required; this is
 when). Any one of these is a trigger:
 
-- a batch of meaningful changes has landed — roughly, enough that you would
-  write a handoff note about it;
+- a batch of meaningful changes has landed — roughly, enough that it needs a
+  PROPOSALS.md or ARCHITECTURE §13 entry to explain;
 - a subsystem's behaviour changed in a way another node can observe;
 - a shortcut was taken that needs an entry on CLAUDE.md's *Remove before
   production* list; or

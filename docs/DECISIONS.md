@@ -103,7 +103,7 @@ are from the commit messages written at the time and are marked so.
 
 | Decision | Lucian | commit |
 |---|---|---|
-| **Delete the snapshot feature** (S23: a fresh node applied any announced snapshot unverified) **and ignore the legacy block synapses** (S24: every `blocks/0..3` message persisted before validation). Option A of the choices offered | "1. A" | `de6546e` |
+| **Delete the snapshot feature** (S23: a fresh node applied any announced snapshot unverified) **and ignore the legacy block synapses** (S24: every `blocks/0..3` message persisted before validation). Option A of the choices offered. Removing the now-dead subscriptions and helpers was done in the 2026-12-15 cleanup as the completion of this decision, not as a new one | "1. A" | `de6546e`; completed `a641b40` |
 | **No third-party network services**: fix the ipapi.co lookup and the Google STUN fallback (S22), with the rest of the audit findings | "Fix the rest and continue" | `72346ee` (and `b2188a1`, `301da89`, `2de8266`, `c463830`) |
 | **No floating IPs.** Relays rebuilt from zero: cheapest boxes, fresh identities, fresh chain | "we don't need floating IPs"; "no history of the chain needed" | `c650d7f` |
 | **No backups of the relay boxes**; identities are regenerated on a rebuild | "no long term backup needed for the boxes" | `b6282d1` |
@@ -165,7 +165,7 @@ them. Every row was checked in the code, not recalled.
 | 09-26 / 9 | relay-3 in the bootstrap list | `vite.config.ts` → `BOOTSTRAP_ADDRS` (the three addresses are of boxes deleted 2026-10-17; CLOUD.md → *Resume checklist*) |
 | 09-26 / 10 | history out of ARCHITECTURE | `docs/HISTORY.md` |
 | 09-26 / 11 | "will be ratified" | `docs/PRINCIPLES.md` → Principle 3 |
-| 10-17 | snapshots deleted; legacy synapses ignored | `core/snapshot.ts` and the `snapshots` topic are gone; `blocks/0..3` still subscribed (`network/p2p/topics.ts` → `startupTopics`), messages ignored. The subscriptions go with PROPOSALS D8 |
+| 10-17 (completed 12-15) | snapshots deleted; legacy synapses ignored | `core/snapshot.ts` and the `snapshots` topic are gone. The 2026-12-15 cleanup (`a641b40`) completed it: `blocks/0..3` and `votes` are no longer subscribed or routed by clients or relays (`network/p2p/topics.ts` → `startupTopics`, with a test), and `core/vote.ts`, `getSynapseIndex`/`NUM_SYNAPSES`, `castVote`/`processConflicts`, `publishBlock`/`publishVote`, the legacy IndexedDB readers and the `AccountBlock` type are deleted |
 | 10-17 | no third-party network services | `network/node/device.ts` → `getRegionHint` (time zone, no lookup); `network/smoke/ice.ts` → `stunServersFromBootstrap` (`stun:<relay>:3478`) |
 | 10-17 | no floating IPs, no backups, no HANDOFF | `docs/CLOUD.md`; `.relay-backups/` deleted; `docs/HANDOFF.md` deleted |
 | 10-17 | lighter, split codebase | `src/ui/`, `src/network/{storage,p2p,smoke,node}/`, `src/ledger/engine/`, `src/core/face/`, `relay/*.ts` |

@@ -1881,7 +1881,7 @@ function getCount() { return state.counter; }"></textarea>
           <div class="help-nav-group">
             <div class="help-nav-group-label">Accounts</div>
             <a class="help-nav-link" href="#help-blocks">Block Types</a>
-            <a class="help-nav-link" href="#help-keys">Two-Factor Keys</a>
+            <a class="help-nav-link" href="#help-keys">Key Custody</a>
             <a class="help-nav-link" href="#help-recovery">Account Recovery</a>
           </div>
           <div class="help-nav-group">
@@ -1926,16 +1926,16 @@ function getCount() { return state.counter; }"></textarea>
           <!-- OVERVIEW -->
           <div class="help-section" id="help-overview">
             <h2>Overview</h2>
-            <p>NeuronChain is a browser-based blockchain using a <strong>block-lattice DAG</strong> with <strong>fraud-proof safety and VRF committee finality</strong> (weight is age-weighted personhood, not stake) and <strong>two-factor face + PIN locked keys</strong>. Every account has its own chain; transfers, NFTs and storage actions all land as signed blocks on those chains. No seed phrases - your private key is double-encrypted by your face and a 4-digit PIN.</p>
-            <p>The native currency is the <strong>Neuron Unit (UNIT)</strong>. The network runs peer-to-peer in the browser via <strong>libp2p</strong> (WebRTC + GossipSub + Kademlia DHT) and <strong>@sinclair/smoke</strong> (HTTP-over-WebRTC + IndexedDB) for content storage - no central server on the data path.</p>
+            <p>NeuronChain is a browser-based blockchain using a <strong>block-lattice DAG</strong> with <strong>fraud-proof safety and VRF committee finality</strong> (weight is age-weighted personhood, not stake) and <strong>keys locked by face + PIN + a relay-held share</strong>. Every account has its own chain; transfers, NFTs and storage actions all land as signed blocks on those chains. No seed phrases - your private key is sealed under three factors at once: your face, a 4-digit PIN, and a recovery share the relays release only to your live face.</p>
+            <p>The native currency is the <strong>Neuron Unit (UNIT)</strong>. The network runs peer-to-peer in the browser via <strong>libp2p</strong> (WebRTC + WebSocket + circuit relay + GossipSub) and <strong>@sinclair/smoke</strong> (HTTP-over-WebRTC + IndexedDB) for content storage. Relays bootstrap connections, archive signed records and attest identity; content moves peer-to-peer and passes through a relay only when two peers cannot connect directly.</p>
           </div>
 
           <!-- QUICK START -->
           <div class="help-section" id="help-quickstart">
             <h2>Quick Start</h2>
             <ol>
-              <li><strong>Start Node</strong> - Node tab &#8594; Start Node. The node connects to the relay, joins GossipSub, and begins syncing. Transfer, Contracts and Storage tabs are disabled until this step.</li>
-              <li><strong>Create Account</strong> - Accounts tab &#8594; choose username (3–24 chars, lowercase alphanumeric and you can also use dot ".") &#8594; liveness check (turn head slowly) &#8594; face enrollment (3 captures) &#8594; set 4-digit PIN &#8594; <strong>1,000,000 UNIT</strong> minted.</li>
+              <li><strong>Start Node</strong> - Node tab &#8594; Start Node. The node connects to the relay, joins GossipSub, and begins syncing. The Accounts, Transfer and Storage tabs are disabled until this step.</li>
+              <li><strong>Create Account</strong> - Accounts tab &#8594; choose username (3–24 chars, lowercase alphanumeric and you can also use dot ".") &#8594; liveness check (move closer and back, then five prompted actions in random order) &#8594; face enrollment (3 captures) &#8594; attestation by at least 2 relays &#8594; set 4-digit PIN &#8594; <strong>1,000,000 UNIT</strong> minted.</li>
               <li><strong>Save Backup Key</strong> - copy the Base58 secret key shown after creation. This is your secondary recovery method without camera or PIN.</li>
               <li><strong>Send UNIT</strong> - Transfer tab &#8594; recipient username &#8594; amount &#8594; confirm with PIN.</li>
               <li><strong>Explore</strong> - Explorer tab shows your transaction history syncing across the network in real time.</li>
@@ -1952,7 +1952,7 @@ function getCount() { return state.counter; }"></textarea>
               <li><strong>1,000,000 UNIT</strong> minted per new account at creation (FaceID mandatory)</li>
               <li><strong>3 decimal precision</strong> - smallest unit is 0.001 UNIT (1 milli-UNIT)</li>
               <li><strong>Zero fees</strong> - transfers and NFTs; storage is free up to 1 GB per human, and publishing beyond that is charged against what you earn by serving (see below)</li>
-              <li><strong>Inflationary</strong> - supply grows with each new account, capped by the number of living humans</li>
+              <li><strong>Inflationary</strong> - supply grows with each new account and with storage service (see below); there is no maximum</li>
               <li><strong>Mainnet:</strong> 1 account per face &nbsp;|&nbsp; <strong>Testnet:</strong> up to 3 per face</li>
               <li>Usernames are always lowercase (auto-converted)</li>
             </ul>
@@ -1967,12 +1967,12 @@ function getCount() { return state.counter; }"></textarea>
             <table class="help-table">
               <thead><tr><th>Type</th><th>Description</th><th>PIN?</th></tr></thead>
               <tbody>
-                <tr><td class="mono">open</td><td>First block - FaceID verified, mints 1,000,000 UNIT. Carries <code>faceMapHash</code> and <code>linkedAnchor</code> on-chain.</td><td>Yes</td></tr>
+                <tr><td class="mono">open</td><td>First block - mints 1,000,000 UNIT. Carries the account's <code>identityCommitment</code> and the relays' personhood <code>attestations</code> (the app requires at least 2).</td><td>PIN is set here</td></tr>
                 <tr><td class="mono">send</td><td>Deducts <code>amount</code> from sender balance and records <code>recipient</code>. Receiver must claim with a <code>receive</code> block.</td><td>Yes</td></tr>
-                <tr><td class="mono">receive</td><td>Credits <code>receiveAmount</code> to recipient. References the matching <code>sendBlockHash</code>. Auto-claimed when node is online.</td><td>No</td></tr>
-                <tr><td class="mono">nft-mint / nft-send / nft-receive / nft-burn</td><td>Native NFTs: minted on the owner's chain, transferred like a payment, claimed on receive, burned by the holder.</td><td>Yes (mint, send)</td></tr>
-                <tr><td class="mono">storage-register / -deregister / -settle</td><td>Storage provider lifecycle and the periodic settlement of reader-attested service.</td><td>Yes</td></tr>
-                <tr><td class="mono">update</td><td>Changes PIN or re-enrolls face. Updates <code>linkedAnchor</code>, <code>newFaceMapHash</code>, and optionally PQ keys on-chain.</td><td>Yes</td></tr>
+                <tr><td class="mono">receive</td><td>Credits <code>amount</code> to the recipient. References the matching send by <code>sourceHash</code>. Auto-claimed when node is online.</td><td>No</td></tr>
+                <tr><td class="mono">nft-mint / nft-send / nft-receive / nft-burn</td><td>Native NFTs: minted on the owner's chain, transferred like a payment, claimed on receive, burned by the holder.</td><td>No</td></tr>
+                <tr><td class="mono">storage-register / -deregister / -settle</td><td>Storage provider lifecycle and the periodic settlement of reader-attested service.</td><td>No</td></tr>
+                <tr><td class="mono">update</td><td>A signed metadata patch (<code>updates</code>) that leaves the balance unchanged. Defined and validated, but the app does not issue one yet: changing your PIN or face re-signs the account's directory record instead.</td><td>-</td></tr>
               </tbody>
             </table>
             <h3>Storage ledger blocks</h3>
@@ -1986,42 +1986,44 @@ function getCount() { return state.counter; }"></textarea>
             </table>
             <br>
             <h2>Transfers</h2>
-            <p>Transfers require two blocks: a <code>send</code> on the sender's chain and a <code>receive</code> on the recipient's chain. Receives are auto-claimed when the recipient's node is online. The sender re-broadcasts every 20 seconds so receives are claimed on reconnect if the node was temporarily offline.</p>
+            <p>Transfers require two blocks: a <code>send</code> on the sender's chain and a <code>receive</code> on the recipient's chain. Receives are auto-claimed when the recipient's node is online. A recipient that was offline finds the send at its next start by asking the relay archives for sends addressed to it, and verifies each against a proof before claiming.</p>
           </div>
 
           <!-- TWO-FACTOR KEYS -->
           <div class="help-section" id="help-keys">
-            <h2>Two-Factor Keys (Face + PIN)</h2>
-            <p>Private keys are protected by <strong>two independent cryptographic factors</strong>. Compromising one factor alone reveals nothing.</p>
-            <h3>Encryption layers (inner &#8594; outer)</h3>
+            <h2>Key Custody (Face + PIN + Relay Share)</h2>
+            <p>Private keys are protected by <strong>three independent factors</strong>, combined (XOR) into a single AES-256-GCM key. Missing any one of them leaves nothing to attack.</p>
+            <h3>The three factors</h3>
             <ol>
-              <li><strong>Face factor (inner):</strong> stored canonical face descriptor &#8594; quantize to 0.1 bins &#8594; PBKDF2-SHA-256 (100K iterations) &#8594; AES-256-GCM key</li>
-              <li><strong>PIN factor (outer):</strong> 4-digit PIN + 32-byte random salt &#8594; PBKDF2-SHA-512 (600K iterations, OWASP 2024) &#8594; AES-256-GCM key</li>
+              <li><strong>Face:</strong> stored canonical face descriptor &#8594; quantize to 0.1 bins &#8594; PBKDF2-SHA-256 (100K iterations, salted per account) &#8594; 32 bytes</li>
+              <li><strong>PIN:</strong> 4-digit PIN + 32-byte random salt &#8594; PBKDF2-SHA-512 (600K iterations, OWASP 2024) &#8594; 32 bytes</li>
+              <li><strong>Recovery share:</strong> 32 random bytes that are never written into the key blob. They are split across the relays (Shamir, any 2 pieces rebuild it), and a relay releases its piece only to a live face matching the one it attested, under server-side backoff. A device that has already unlocked the account keeps a local copy.</li>
             </ol>
+            <p><code>encryptedKeys = AES-256-GCM(face &#8853; PIN &#8853; share, keys)</code>. The key blob plus the PIN opens nothing, and a relay holding a share still needs your face and your PIN.</p>
             <h3>Face enrollment</h3>
             <ul>
-              <li><strong>Liveness check:</strong> slowly turn head left and right - requires &#8805; 30 px nose travel and 2 direction reversals to prevent photo/video replay</li>
-              <li><strong>3-sample average:</strong> 3 captures averaged into a stable 128-dimensional canonical descriptor (face-api.js, 99.38% accuracy on LFW)</li>
-              <li><strong>Stored canonical:</strong> the averaged descriptor is PIN-encrypted and saved in the blob as <code>encryptedCanonical</code></li>
+              <li><strong>Liveness check:</strong> first move closer, back and closer again - a flat photo cannot change perspective on demand - then five prompted actions in random order (a head turn, smile, open mouth, raise brows, close eyes). More than one face in frame aborts the capture.</li>
+              <li><strong>3-sample average:</strong> 3 captures averaged into a stable 128-dimensional canonical descriptor (face-api.js, 99.38% accuracy on LFW). Captures that disagree too much are rejected rather than enrolled.</li>
+              <li><strong>Stored canonical:</strong> the averaged descriptor is saved in the blob as <code>encryptedCanonical</code>, sealed under PIN &#8853; share - neither a PIN guesser nor a relay can read it alone</li>
             </ul>
             <h3>Why recovery is reliable across devices</h3>
-            <p>Face descriptors vary between sessions due to lighting, angle, and distance. NeuronChain uses a stable canonical representation established at enrollment so the face key is consistent across devices and sessions. Both factors are always required for decryption.</p>
+            <p>Face descriptors vary between sessions due to lighting, angle, and distance, so a live scan is never used to derive a key. It is only <em>compared</em> with the canonical descriptor stored at enrollment (raw descriptors, distance &#8804; 0.45); the face factor is always derived from that stored canonical. All three factors are required for decryption.</p>
             <h3>PIN</h3>
             <ul>
               <li>Set once at creation; independent per account</li>
-              <li><strong>Required for:</strong> send, deploy, open, recovery, update PIN/face</li>
-              <li><strong>Not required for:</strong> contract calls (may originate from other accounts)</li>
+              <li><strong>Required for:</strong> sending UNIT, recovery, updating PIN or face</li>
+              <li><strong>Not required for:</strong> receives (claimed automatically), NFT actions, storage actions</li>
               <li><strong>5-minute session cache</strong> - no re-prompt for quick consecutive actions; cleared on page close</li>
             </ul>
-            <h3>On-chain binding</h3>
-            <p><code>linkedAnchor = SHA-256(encryptedKeys + ":" + faceMapHash + ":" + pub)</code> - stored in the <code>open</code> block, updated on every <code>update</code> block. Verified on recovery to detect blob tampering.</p>
+            <h3>Blob binding</h3>
+            <p><code>linkedAnchor = SHA-256(encryptedKeys + ":" + faceMapHash + ":" + pub)</code> - stored in the account's signed directory record and replaced whenever the PIN or face changes. Verified on recovery to detect blob tampering.</p>
           </div>
 
           <!-- ACCOUNT RECOVERY -->
           <div class="help-section" id="help-recovery">
             <h2>Account Recovery</h2>
             <h3>FaceID + PIN (primary)</h3>
-            <p>Enter username &#8594; PIN prompt &#8594; face scan (3-sample capture) &#8594; keys decrypted with both factors. Works from any device. The <code>linkedAnchor</code> is verified against on-chain data before decryption. Recovery is reliable regardless of lighting or angle changes.</p>
+            <p>Enter username &#8594; the key blob is fetched and its <code>linkedAnchor</code> checked against the account record &#8594; PIN prompt &#8594; face scan with prompted actions &#8594; the relays release the recovery share to the matching live face &#8594; keys decrypted with all three factors. Works from any device. Failed attempts are backed off by the relays, so clearing browser data does not reset them. The match tolerates normal changes in lighting and angle; very dim light can fail the capture.</p>
             <h3>Backup secret key</h3>
             <p>Click <strong>Recover with Key Pair</strong> and paste the Base58 code saved at creation (~263 characters). Restores signing and encryption keys without a camera or PIN. The account's PIN requirement is restored from the blob automatically.</p>
             <h3>Re-enrolling your face</h3>
@@ -2034,23 +2036,20 @@ function getCount() { return state.counter; }"></textarea>
           <!-- CONSENSUS -->
           <div class="help-section" id="help-consensus">
             <h2>Optimistic Consensus</h2>
-            <p>Blocks are <strong>confirmed instantly</strong> - no voting needed for normal transactions. Voting only triggers when a fork is detected (two blocks sharing the same parent = double-spend attempt).</p>
+            <p>Blocks are <strong>applied optimistically</strong> - there is no voting on the normal path. Safety comes from fraud proofs: two different blocks signed for the same position of one account chain are, by themselves, proof of a double-spend attempt.</p>
             <h3>Normal path (&gt; 99.9% of blocks)</h3>
             <ol>
-              <li>Block passes local validation: valid SHA-256 hash, ECDSA + ML-DSA-65 signature, sufficient balance, no fork</li>
-              <li>Block confirmed immediately - &lt; 1 ms latency</li>
+              <li>Block passes local validation: valid SHA-256 content hash, ECDSA P-256 signature, correct link to the previous block, and the balance arithmetic for its type</li>
+              <li>A block received from another account is <strong>pending</strong> for a 5-second challenge window, then <strong>confirmed</strong></li>
+              <li>Where validators are running, a VRF-selected committee (64 seats per shard) votes on it; at two thirds of the seats the block is <strong>final</strong></li>
             </ol>
             <h3>Conflict path (fork detected)</h3>
             <ol>
-              <li>Network detects two blocks with the same <code>previousHash</code></li>
-              <li>Nodes broadcast ECDSA-signed votes including <code>chainHeadHash</code> as a balance proof</li>
-              <li>Each node verifies the voter's stake from its own ledger (no trust in self-reported values)</li>
-              <li>The block with the <strong>earliest timestamp</strong> is preferred; hash lexicographic order breaks ties - a deterministic rule that removes first-mover advantage</li>
-              <li>Nodes that have not yet loaded the conflicting block's parent chain send a signed <strong>abstain</strong> vote - counted for participation but excluded from the approve/reject threshold, pushing the conflict toward the timestamp tie-break</li>
-              <li>First side to reach &gt; 2/3 of non-abstain stake wins; 10-second timeout falls back to the timestamp winner</li>
-              <li>Rejected chain rolled back; unclaimed sends restored</li>
+              <li>A node sees two validly signed blocks with the same account and index</li>
+              <li>It gossips the pair as equivocation evidence on that shard's conflict topic - the two signatures are the proof, so nobody has to be trusted and no vote is needed</li>
+              <li>Every node that verifies the pair <strong>freezes the account</strong>: its blocks show as rejected, its balance counts as zero, and further blocks from it are refused. Freezing is permanent.</li>
             </ol>
-            <div class="help-callout">Vote replay protection: duplicate signatures are rejected; votes older than 60 seconds are ignored. Abstain and approve/reject are both signed - neither can be stripped without invalidating the signature.</div>
+            <div class="help-callout">Committee votes carry their VRF sortition proof, so any node can check that a voter really held a seat; a key with zero weight holds none. Weight is age-weighted personhood, not stake. Known gap on the testnet: the attestation quorum on an <code>open</code> block is checked by the app, not yet by consensus validation.</div>
           </div>
 
           <!-- P2P NETWORKING -->
@@ -2062,16 +2061,16 @@ function getCount() { return state.counter; }"></textarea>
                 <tr><td>Transport</td><td>WebRTC</td><td>Browser-to-browser direct connections</td></tr>
                 <tr><td>Transport</td><td>WebSocket</td><td>Browser-to-relay (bootstrap only)</td></tr>
                 <tr><td>NAT traversal</td><td>Circuit Relay v2</td><td>Relayed connections when WebRTC fails</td></tr>
-                <tr><td>Peer discovery</td><td>Kademlia DHT</td><td>Decentralised - no central peer registry</td></tr>
-                <tr><td>Pubsub</td><td>GossipSub</td><td>Blocks, votes, accounts, inbox, storage requests</td></tr>
-                <tr><td>Persistence</td><td>IndexedDB</td><td>Full chain stored locally - no relay dependency</td></tr>
+                <tr><td>Peer discovery</td><td>Bootstrap relays + relay announcements</td><td>The relay list baked into the build comes first; relays learned by gossip are candidates only. Kademlia DHT runs in client mode and is not used for content</td></tr>
+                <tr><td>Pubsub</td><td>GossipSub</td><td>Blocks and committee votes per shard, inbox signals, storage requests, file announcements</td></tr>
+                <tr><td>Persistence</td><td>IndexedDB</td><td>Own and followed chains stored locally; other accounts are fetched from relay archives on demand and verified</td></tr>
                 <tr><td>Content</td><td>smoke FileSystem + Http</td><td>Large content - HTTP-over-WebRTC block transfer</td></tr>
               </tbody>
             </table>
             <h3>GossipSub topics</h3>
             <ul>
-              <li>Blocks sharded across <strong>4 synapse topics</strong> by <code>hash(accountPub) % 4</code></li>
-              <li>Votes, accounts, inbox signals, and storage requests each have dedicated topics</li>
+              <li>Blocks are sharded by account id (4,096 shards). A node subscribes only to the shards of its own and followed accounts, so traffic follows what it chose, not the size of the network</li>
+              <li>Each shard has topics for blocks, catch-up requests, equivocation evidence and committee votes; inbox signals, storage requests, file announcements and relay announcements have their own. Account records are not gossiped to clients - they are resolved from relay archives on demand</li>
               <li>WebRTC ICE candidates for smoke are routed via GossipSub (<code>neuronchain/&lt;net&gt;/ws/&lt;peerId&gt;</code>) - relay WebSocket is fallback only</li>
             </ul>
             <h3>Relay roles</h3>
@@ -2079,30 +2078,33 @@ function getCount() { return state.counter; }"></textarea>
               <li><strong>GossipSub router</strong> - while browsers are on circuit-relay connections, the relay routes messages between them. Off the data path once browsers upgrade to direct WebRTC.</li>
               <li><strong>Circuit relay v2</strong> - NAT traversal when direct WebRTC fails</li>
               <li><strong>Bootstrap / DHT server</strong> - provides initial peer addresses</li>
+              <li><strong>Archive</strong> - keeps signed account records, file announcements and blocks, and answers bounded queries (<code>/resolve</code>, <code>/files</code>, <code>/pending-sends</code>, &#8230;). Every answer is verified by the client; a relay cannot forge a record</li>
+              <li><strong>Identity attester</strong> - matches a new face against the faces it has seen and signs a personhood attestation; holds one piece of each account's recovery share</li>
+              <li><strong>STUN / TURN</strong> - coturn on port 3478 of each relay. No third-party ICE servers are used</li>
               <li><strong>Smoke hub fallback</strong> (<code>/smoke-hub</code>) - WebSocket signaling for smoke WebRTC when GossipSub is unavailable</li>
             </ul>
             <h3>Developer commands</h3>
             <ul>
               <li><code>npm run dev</code> - starts Vite + relay on port 9090</li>
               <li><code>npm run tunnel</code> - HTTPS tunnel for multi-device testing</li>
-              <li><code>node relay-server.js</code> - standalone relay for production</li>
+              <li><code>npm run relay</code> - standalone relay (9090 WebSocket, 9091 TCP, 9092 HTTP)</li>
               <li>Custom bootstrap: <code>localStorage.setItem('neuronchain_bootstrap', JSON.stringify([...multiaddrs]))</code></li>
             </ul>
             <h3 id="help-p2p-multi-relay">Running multiple relays</h3>
             <p>Browsers connected to different relays can only reach each other if those relays are connected. Each relay dials the others at startup and keeps the connections alive with a 60-second reconnect loop.</p>
             <p><strong>Step 1</strong> — get each relay's peer ID (stable across restarts):</p>
             <pre class="help-pre"><code>curl http://&lt;server&gt;:9092/relay-info
-# {"peerId":"12D3KooW...","wsPort":9090}</code></pre>
+# {"ready":true,"peerId":"12D3KooW...","multiaddrs":[...],"wsPort":9090,"signingPub":"...","faceVerifyUrl":"","operators":[...],"generation":0}</code></pre>
             <p><strong>Step 2</strong> — restart each relay with <code>PEER_RELAYS</code> pointing at the others (comma-separated, each must include the <code>/p2p/&lt;peerId&gt;</code> suffix):</p>
             <pre class="help-pre"><code># Server A
 PEER_RELAYS=/dns4/relay-b.example.com/tcp/9090/ws/p2p/12D3KooWBbb...,\
             /dns4/relay-c.example.com/tcp/9090/ws/p2p/12D3KooWCcc... \
-  node relay-server.js
+  npm run relay
 
 # Server B
 PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
             /dns4/relay-c.example.com/tcp/9090/ws/p2p/12D3KooWCcc... \
-  node relay-server.js</code></pre>
+  npm run relay</code></pre>
             <p><strong>Step 3</strong> — bake all relay addresses into the app build so browsers connect to the full set:</p>
             <pre class="help-pre"><code>BOOTSTRAP_ADDRS="/dns4/relay-a.example.com/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWAaa...,\
                  /dns4/relay-b.example.com/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWBbb..." \
@@ -2124,13 +2126,13 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
                 <tr><td><code>/dns4/relay.example.com</code></td><td>IPv4 DNS hostname</td></tr>
                 <tr><td><code>/tcp/443</code></td><td>TCP port</td></tr>
                 <tr><td><code>/wss</code></td><td>WebSocket Secure (TLS)</td></tr>
-                <tr><td><code>/http-path/relay-ws</code></td><td>HTTP upgrade path — must match the server's <code>WS_PATH</code> (<code>/relay-ws</code> by default)</td></tr>
+                <tr><td><code>/http-path/relay-ws</code></td><td>HTTP upgrade path — the path your TLS proxy forwards to the relay's WebSocket port (the app expects <code>/relay-ws</code> for a same-origin relay)</td></tr>
                 <tr><td><code>/p2p/12D3KooW&#8230;</code></td><td>The relay's libp2p peer ID — required for identity verification</td></tr>
               </tbody>
             </table>
             <p>Common variants:</p>
             <pre class="help-pre"><code># Cleartext WebSocket (dev / local)
-/ip4/127.0.0.1/tcp/9000/ws/p2p/12D3KooW...
+/ip4/127.0.0.1/tcp/9090/ws/p2p/12D3KooW...
 
 # DNS + plain WS (behind a TLS-terminating proxy)
 /dns4/relay.example.com/tcp/80/ws/http-path/relay-ws/p2p/12D3KooW...
@@ -2147,11 +2149,11 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
             <h3>Properties</h3>
             <ul>
               <li><strong>Content-addressed:</strong> every file stored by its SHA-256 CID (<code>bafkrei&#8230;</code>, CIDv1 raw codec). SHA-256(fetched bytes) is verified against the CID before accepting — tamper-evident by construction.</li>
-              <li><strong>On-chain anchor:</strong> the CID is recorded in <code>block.contentCid</code> or smart contract state, creating an immutable provenance proof.</li>
-              <li><strong>ECDSA-signed:</strong> every store action is signed by the account key — public content is authentically attributed to you.</li>
-              <li><strong>Served by any peer</strong> that holds a copy via smoke Http on virtual port 5891. Known holders from storage receipts are tried first before broadcasting to all peers.</li>
+              <li><strong>On-chain anchor:</strong> a CID can be recorded on-chain as an NFT's <code>contentRef</code>, fixed at mint - an immutable link between a token and the bytes.</li>
+              <li><strong>ECDSA-signed announcements:</strong> when you distribute a file, its announcement (CID, size, uploader) is signed by your account key. Holders act on a delete or replacement only when it comes from the uploader they cached the file for.</li>
+              <li><strong>Served by any peer</strong> that holds a copy via smoke Http on virtual port 5891. A read tries the connected mesh first, then known holders, asking at most 8 peers at a time. Every fetched block is hash-checked against its CID before it is stored or returned, so a peer cannot plant other bytes under a real CID.</li>
               <li><strong>OPFS + IndexedDB persistence:</strong> large files use the browser's Origin Private File System (OPFS); small files use IndexedDB. All content survives relay downtime — readable offline.</li>
-              <li><strong>WebRTC signaling via GossipSub:</strong> smoke peer connections are coordinated through the GossipSub mesh. When a direct WebRTC connection can be established (e.g. on LAN or with a public IP), the relay is signaling-only and not on the data path. When both peers are behind strict NAT — the common case — the relay provides a circuit-relay tunnel and <em>is</em> on the data path, typically capping transfer at 1–2 MB/s per connection.</li>
+              <li><strong>WebRTC signaling via GossipSub:</strong> smoke peer connections are coordinated through the GossipSub mesh. When a direct WebRTC connection can be established (e.g. on LAN or with a public IP), the relay is signaling-only and not on the data path. When both peers are behind strict NAT — the common case — the transfer is relayed through a relay's TURN server, which then <em>is</em> on the data path and limits the speed. STUN and TURN run on the network's own relays (port 3478); no third-party ICE servers are used.</li>
             </ul>
             <h3>Storage paths</h3>
             <table class="help-table">
@@ -2217,7 +2219,7 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
               <thead><tr><th>Mode</th><th>Storage</th><th>Who can read</th><th>Use for</th></tr></thead>
               <tbody>
                 <tr><td>Public</td><td>Raw bytes, no encryption</td><td>Anyone with the CID</td><td>Posts, profiles, public media</td></tr>
-                <tr><td>Private</td><td>AES-256-GCM, ECDH-derived key per chunk</td><td>Anyone can fetch the ciphertext; only the key holder can decrypt it</td><td>Personal data, drafts, private media</td></tr>
+                <tr><td>Private</td><td>AES-256-GCM under a key derived from your account's encryption key; a fresh IV per block and per chunk</td><td>Anyone can fetch the ciphertext; only the key holder can decrypt it</td><td>Personal data, drafts, private media</td></tr>
               </tbody>
             </table>
             <p>Retrieval auto-detects visibility: tries decryption first (if keys provided), falls back to public read.</p>
@@ -2230,8 +2232,8 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
             <h3>Provider lifecycle</h3>
             <ol>
               <li><strong>Register</strong> - publish a <code>storage-register</code> block with a declared capacity limit in GB (and a device class). The node immediately starts accepting content from uploaders. Declared capacity is a starting point only: peers calibrate what the node can really serve by fetching from it at increasing concurrency, and until that has happened it is credited the smallest rung.</li>
-              <li><strong>Presence</strong> - the node announces where it can be reached with a signed <strong>off-chain presence beacon</strong> (smoke Hub address, country code, and capacity / bytes held for display). It is sent on start, on relay reconnect and when held content changes. It writes nothing to the chain, and it is routing information only: it is never evidence of custody and never a payment input.</li>
-              <li><strong>Lease</strong> - a provider counts toward a file's redundancy only while it is <strong>observed serving</strong>: successful reads and spot checks renew it. After 12 hours with no observed service (<code>MAX_OFFLINE_MS</code>) the lease lapses and the network re-homes those replicas. A newly registered provider is live for one window so it can join. A returning node keeps the bytes it held as uncounted spare copies and goes on serving them; space is reclaimed only when the disk is actually full.</li>
+              <li><strong>Presence</strong> - the node announces where it can be reached with a signed <strong>off-chain presence beacon</strong> (smoke Hub address, a coarse region hint, and capacity / bytes held for display). It is sent on start, on relay reconnect and when held content changes. It writes nothing to the chain, and it is routing information only: it is never evidence of custody and never a payment input.</li>
+              <li><strong>Lease</strong> - a provider counts toward a file's redundancy only while it is <strong>observed serving</strong>: successful reads and spot checks renew it, and a failed check never does. After 12 hours with no observed service (<code>MAX_OFFLINE_MS</code>) the lease lapses and the network re-homes those replicas. A newly registered provider is live for one window so it can join. A returning node keeps the bytes it held as uncounted spare copies and goes on serving them; space is reclaimed only when the disk is actually full.</li>
               <li><strong>Settlement</strong> - once per 30-day period, in a slot derived from the account id, the node issues a <code>storage-settle</code> block carrying the reader-signed receipts for what it served. There is no manual claim, and a period whose credit is too small to be worth a block simply carries over.</li>
             </ol>
             <h3>Earning rate</h3>
@@ -2255,29 +2257,29 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
             <p>Before any upload the UI checks that at least <strong>2 active providers</strong> have enough free space to hold the file. If fewer than 2 qualify, a warning is shown and the upload proceeds with reduced redundancy.</p>
             <h3>Content distribution</h3>
             <ul>
-              <li>Uploaders select up to 10 providers using a <strong>geographic diversity-first</strong> algorithm: providers are grouped by country, then one is picked per country per round (weighted by capacityGB &#215; score within each group). Once every represented country has a slot, remaining slots are filled with additional providers from any country. Providers whose country is unknown are pooled together as a fallback group.</li>
+              <li>Uploaders select up to 10 providers using a <strong>region diversity-first</strong> algorithm: live providers are grouped by their region hint, then one is picked per region per round (weighted by min(capacityGB, 100) &#215; score within each group) until the slots are filled. Providers with no hint are pooled together as one group. At most one provider is picked per device, and never this device.</li>
               <li>A signed <code>CacheRequest</code> is broadcast via GossipSub with the uploader's smoke address</li>
               <li>Providers fetch each block via smoke Http (HTTP-over-WebRTC) — small blocks (≤ 4 MB) are stored in IndexedDB; large blocks (&gt; 4 MB) are stored in OPFS</li>
               <li>StorageManager continuously retries distribution until confirmed providers reaches the redundancy target (10). Retries use exponential backoff capped at 5 minutes, reset whenever the relay reconnects or a provider's presence beacon arrives with a changed address</li>
             </ul>
             <h3>Geographic distribution</h3>
-            <p>Each provider self-reports its ISO 3166-1 alpha-2 country code (e.g. <code>US</code>, <code>DE</code>) via a one-time geolocation lookup at startup. Only the 2-letter code is shared — the IP address is never stored or gossiped. The country code travels in the provider's off-chain presence beacon; it is self-reported and used only to spread placement.</p>
-            <p>When selecting providers for a new upload, the algorithm maximises geographic spread: it groups candidates by country and picks one per country per round (weighted random within each group by capacityGB &#215; score). After every distinct country is represented it loops back to fill remaining slots. Providers with an unknown country are pooled as a single fallback group and treated equivalently.</p>
+            <p>Each provider self-reports a coarse region hint: its device's IANA time zone (e.g. <code>Europe/Bucharest</code>), read locally with no network lookup - no IP address is sent to any service, stored or gossiped. The hint travels in the provider's off-chain presence beacon (in the field still named <code>countryCode</code>); it is self-reported and used only to spread placement, never as proof of where a copy is.</p>
+            <p>Real independence between copies is judged from <strong>observed co-failure</strong>: holders that repeatedly fail together are treated as one failure domain, whatever they declare.</p>
             <h3>Spot checks &amp; integrity</h3>
-            <p>Nodes periodically fetch blocks directly from each provider's smoke address and verify <code>SHA-256(bytes) === CID</code>. A provider that fails two consecutive checks (one failed dial through a flaky relay is not evidence) stops counting toward redundancy and the content is repaired onto live holders. A failed ordinary read triggers the same repair, so a read doubles as a liveness check.</p>
+            <p>Nodes periodically fetch blocks directly from each provider's smoke address and verify <code>SHA-256(bytes) === CID</code>. A provider that fails two consecutive checks (one failed dial through a flaky relay is not evidence) stops counting toward redundancy and the content is repaired onto live holders; a provider that returns the wrong bytes is dropped at once. A failed ordinary read triggers the same repair, so a read doubles as a liveness check.</p>
             <h3>StorageProvider fields</h3>
             <table class="help-table">
               <thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
               <tbody>
                 <tr><td class="mono">pub</td><td>string</td><td>Provider's ECDSA public key</td></tr>
-                <tr><td class="mono">deviceId</td><td>string</td><td>Stable device ID — prevents double-serving from the same key on two machines</td></tr>
+                <tr><td class="mono">deviceId</td><td>string</td><td>Self-declared device ID — a hint that two keys share one machine, so selection never places two copies on it</td></tr>
                 <tr><td class="mono">registeredAt</td><td>number</td><td>Unix ms timestamp of registration</td></tr>
                 <tr><td class="mono">capacityGB</td><td>number</td><td>Declared storage limit in GB from the latest register block (an upper bound, never a payment input)</td></tr>
                 <tr><td class="mono">deviceClass</td><td>string?</td><td>Declared device class &#8212; a starting point for calibration, never an answer</td></tr>
                 <tr><td class="mono">declaredConcurrency</td><td>number?</td><td>Declared concurrent-read offer; superseded by measured capacity once calibrated</td></tr>
                 <tr><td class="mono">lastActualStoredBytes</td><td>number</td><td>Bytes held, as self-reported in the latest signed presence beacon (display only)</td></tr>
                 <tr><td class="mono">smokeAddr</td><td>string?</td><td>Current smoke Hub address for WebRTC retrieval (from the latest presence beacon)</td></tr>
-                <tr><td class="mono">countryCode</td><td>string?</td><td>ISO 3166-1 alpha-2, self-reported; feeds geographic spread in selection</td></tr>
+                <tr><td class="mono">countryCode</td><td>string?</td><td>Region hint (the device's IANA time zone), self-reported; feeds region spread in selection</td></tr>
                 <tr><td class="mono">avgLatencyMs</td><td>number</td><td>Rolling average retrieval latency observed by this node</td></tr>
                 <tr><td class="mono">spotCheckPassRate</td><td>number</td><td>Fraction of spot-check requests answered correctly (0–1, default 1)</td></tr>
                 <tr><td class="mono">score</td><td>number</td><td>Composite score: latency × spot-check factors (0–1); selection only, never pay</td></tr>
@@ -2286,9 +2288,9 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
               </tbody>
             </table>
             <h3>Content deletion</h3>
-            <p>The owner broadcasts a signed <code>DeleteRequest</code> via GossipSub. Any node that holds a copy verifies the ECDSA signature and immediately drops the block from IndexedDB. Ownership is enforced per-CID - only the original uploader's public key can delete.</p>
+            <p>The owner broadcasts a signed <code>DeleteRequest</code> via GossipSub. A node that holds a copy verifies the ECDSA signature and drops the blocks only when the signer is the uploader it cached them for - a valid signature from anyone else does nothing. Because one gossip message can be missed, relay archives also keep the signed withdrawal for 30 days; a holder that was offline checks for it when it returns and drops the file then.</p>
             <h3>Content replacement</h3>
-            <p>The owner stores new content locally (obtaining a new CID), then calls <code>replaceContent(oldCids, newCids, ownerPub, keys)</code>. This broadcasts a signed <code>ReplaceRequest</code> via GossipSub (<code>storage/replace-requests</code> topic). Every provider that holds the old CID verifies the signature, drops the old blocks, and fetches the new blocks from the owner via smoke Http. A <code>CacheRequest</code> is simultaneously sent to ensure the new content reaches the full redundancy target. Nothing about payment needs adjusting: providers are paid for bytes readers actually fetch, so the new version earns as it is read.</p>
+            <p>The owner stores new content locally (obtaining a new CID), then calls <code>replaceContent(oldCids, newCids, ownerPub, keys)</code>. This broadcasts a signed <code>ReplaceRequest</code> via GossipSub (<code>storage/replace-requests</code> topic). Every provider that holds the old CID for that owner verifies the signature, drops the old blocks, and fetches the new blocks from the owner via smoke Http. A <code>CacheRequest</code> is simultaneously sent to ensure the new content reaches the full redundancy target. Nothing about payment needs adjusting: providers are paid for bytes readers actually fetch, so the new version earns as it is read.</p>
           </div>
 
           <!-- SMART CONTRACTS -->
@@ -2409,7 +2411,7 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
 <pre class="help-pre"><span class="hp-kw">import</span> { NeuronChainAPI } <span class="hp-kw">from</span> <span class="hp-str">'./src/api/neuronchain-api'</span>;
 <span class="hp-kw">const</span> api = <span class="hp-kw">new</span> <span class="hp-cls">NeuronChainAPI</span>(<span class="hp-str">'testnet'</span>); <span class="hp-cmt">// or 'mainnet'</span>
 <span class="hp-kw">await</span> api.<span class="hp-fn">start</span>();
-api.<span class="hp-fn">registerKey</span>(myPub, myKeys); <span class="hp-cmt">// allows auto-receive and auto-vote for local accounts</span></pre>
+api.<span class="hp-fn">registerKey</span>(myPub, myKeys); <span class="hp-cmt">// allows auto-receive for local accounts</span></pre>
 
             <div id="help-api-store">
               <h3>Storing Content</h3>
@@ -2498,8 +2500,8 @@ videoEl.<span class="hp-fn">play</span>();
 <pre class="help-pre"><span class="hp-cmt">// 1. Upload media</span>
 <span class="hp-kw">const</span> { cid } = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContentPublic</span>(bytes, <span class="hp-str">'image/jpeg'</span>, <span class="hp-str">'cover'</span>);
 
-<span class="hp-cmt">// 2. Anchor on-chain by passing the CID to a contract call</span>
-<span class="hp-kw">await</span> api.<span class="hp-fn">callContract</span>(contractId, <span class="hp-str">'mint'</span>, [myPub, <span class="hp-str">'Cover art'</span>, cid], myPub, myKeys);
+<span class="hp-cmt">// 2. Anchor on-chain as a native NFT (engineKeys = the engine signer for myPub)</span>
+<span class="hp-kw">const</span> { tokenId } = <span class="hp-kw">await</span> api.<span class="hp-fn">mintNft</span>(myPub, cid, { name: <span class="hp-str">'Cover art'</span> }, engineKeys);
 
 <span class="hp-cmt">// 3. Distribute to providers for redundancy</span>
 <span class="hp-kw">await</span> api.<span class="hp-fn">distributeContent</span>([cid], myPub, myKeys);
@@ -2531,13 +2533,9 @@ videoEl.<span class="hp-fn">play</span>();
 );
 <span class="hp-cmt">// Old blocks gone from all providers; new blocks now replicated to ${providers.length} nodes</span>
 
-<span class="hp-cmt">// Update your contract/block to reference the new CID</span>
-<span class="hp-kw">await</span> api.<span class="hp-fn">callContract</span>(nftContract, <span class="hp-str">'updateCid'</span>, [tokenId, newHandle.cid], myPub, myKeys);
+<span class="hp-cmt">// An NFT's contentRef is fixed at mint: to point a token at the new CID, mint a new one</span>
 
-<span class="hp-cmt">// Listen for the event when a provider confirms the swap</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>, ({ oldCid, newCid, pub }) =&gt; {
-  console.<span class="hp-fn">log</span>(<span class="hp-str">`Provider ${pub.slice(0,12)} replaced ${oldCid.slice(0,12)} → ${newCid.slice(0,12)}`</span>);
-});</pre>
+<span class="hp-cmt">// ('storage:replaced' is raised on each provider's own node; this API does not forward it yet)</span></pre>
               <div class="help-callout">Pass <strong>both</strong> the meta CID and the inner <code>contentCid</code> in each array so providers drop and re-cache the complete two-block envelope.</div>
             </div>
 
@@ -2558,38 +2556,50 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>
                   <tr><td class="mono">retrieveStream(cid, keys?)</td><td class="mono">{ stream: ReadableStream, meta } | undefined</td><td>Pull-based stream: one decrypted 8 MB chunk per <code>reader.read()</code>. Best for download / custom processing. For video/audio playback use the Service Worker URL (<code>/__nc_stream__/{cid}</code>) instead — it serves HTTP Range requests so the browser can seek freely.</td></tr>
                   <tr><td class="mono">retrieveJSON&lt;T&gt;(cid, keys)</td><td class="mono">T | undefined</td><td>Decrypt and parse a stored JSON value</td></tr>
                   <tr><td class="mono">retrieveText(cid, keys)</td><td class="mono">string | undefined</td><td>Decrypt and return a stored text string</td></tr>
-                  <tr><td class="mono">distributeContent(cids, pub, keys)</td><td class="mono">{ providers, error? }</td><td>Push CIDs to up to 10 weighted-random providers; pass both meta CID and contentCid</td></tr>
-                  <tr><td class="mono">deleteContent(cids, pub, keys)</td><td class="mono">void</td><td>Delete locally and broadcast signed delete to all holders</td></tr>
-                  <tr><td class="mono">replaceContent(oldCids, newCids, pub, keys)</td><td class="mono">{ providers, error? }</td><td>Drop old blocks from all providers and cache new version in their place</td></tr>
+                  <tr><td class="mono">distributeContent(cids, pub, keys)</td><td class="mono">{ providers, error? }</td><td>Ask up to 10 providers (weighted-random, spread across regions) to fetch and hold the CIDs; pass both meta CID and contentCid. <code>cids</code> may be one CID or an array</td></tr>
+                  <tr><td class="mono">deleteContent(cids, pub, keys)</td><td class="mono">void</td><td>Delete locally and broadcast a signed delete; holders act on it only for the uploader they cached for</td></tr>
+                  <tr><td class="mono">replaceContent(oldCids, newCids, pub, keys)</td><td class="mono">{ providers, error? }</td><td>Delete the old CIDs locally, ask their holders to drop them and cache the new version in their place</td></tr>
                 </tbody>
               </table>
               <h4>Transfers</h4>
               <table class="help-table">
                 <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
                 <tbody>
-                  <tr><td class="mono">send(from, to, amount, keys)</td><td class="mono">{ block?, error? }</td><td>Send UNIT; amount is in milli-UNIT (use parseUNIT() to convert)</td></tr>
+                  <tr><td class="mono">send(from, to, amount, keys)</td><td class="mono">{ block?, error? }</td><td>Send UNIT; amount is in milli-UNIT (use parseUNIT() to convert). <code>to</code> is a username or public key and is resolved from the relay archives if unknown locally</td></tr>
                 </tbody>
               </table>
               <h4>Accounts</h4>
               <table class="help-table">
                 <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
                 <tbody>
-                  <tr><td class="mono">registerKey(pub, keys)</td><td class="mono">void</td><td>Load a local key so the node auto-receives transfers and auto-votes</td></tr>
-                  <tr><td class="mono">getBalance(pub)</td><td class="mono">number</td><td>Balance in milli-UNIT</td></tr>
+                  <tr><td class="mono">registerKey(pub, keys)</td><td class="mono">void</td><td>Load a local key so the node auto-receives transfers for that account</td></tr>
+                  <tr><td class="mono">getBalance(pub)</td><td class="mono">number</td><td>Balance in milli-UNIT. <code>0</code> for an account whose chain this node does not hold - that is "unknown", not "empty"</td></tr>
                   <tr><td class="mono">getBalanceFormatted(pub)</td><td class="mono">string</td><td>Human-readable balance e.g. <code>'1,000.000 UNIT'</code></td></tr>
-                  <tr><td class="mono">getAccount(pub)</td><td class="mono">Account | undefined</td><td>Account object by public key</td></tr>
-                  <tr><td class="mono">getAccountByUsername(name)</td><td class="mono">Account | undefined</td><td>Account object by username</td></tr>
-                  <tr><td class="mono">resolveAddress(identifier)</td><td class="mono">string | undefined</td><td>Resolve username or public key to a public key</td></tr>
+                  <tr><td class="mono">getAccount(pub)</td><td class="mono">LedgerAccount | undefined</td><td>Account record by public key, if this node knows it</td></tr>
+                  <tr><td class="mono">getAccountByUsername(name)</td><td class="mono">LedgerAccount | undefined</td><td>Account record by username, if this node knows it</td></tr>
+                  <tr><td class="mono">resolveAddress(identifier)</td><td class="mono">string | null</td><td>Resolve username or public key to a public key - synchronous, from local records only</td></tr>
+                  <tr><td class="mono">resolveAccount(identifier)</td><td class="mono">Promise&lt;string | null&gt;</td><td>As above, but fetches and verifies an unknown account from the relay archives. <code>null</code> if no relay has a verifiable record, or if relays disagree about who holds the name</td></tr>
                 </tbody>
               </table>
               <h4>Smart Contracts</h4>
               <table class="help-table">
                 <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
                 <tbody>
-                  <tr><td class="mono">deployContract(name, code, pub, keys)</td><td class="mono">{ contractId?, error? }</td><td>Deploy a JS sandbox contract; ID is permanent (block hash)</td></tr>
-                  <tr><td class="mono">callContract(id, method, args, pub, keys)</td><td class="mono">{ block?, error? }</td><td>Call a contract method; result delivered via contract:executed event</td></tr>
-                  <tr><td class="mono">getContractState(id)</td><td class="mono">Record&lt;string,unknown&gt; | undefined</td><td>Read contract state locally — no network round-trip</td></tr>
-                  <tr><td class="mono">listContracts()</td><td class="mono">{ id, name, owner, deployedAt }[]</td><td>All contracts on the local ledger</td></tr>
+                  <tr><td class="mono">deployContract(name, code, pub, keys)</td><td class="mono">{ contractId?, error? }</td><td>Stub - always returns an error (no contract VM)</td></tr>
+                  <tr><td class="mono">callContract(id, method, args, pub, keys)</td><td class="mono">{ block?, error? }</td><td>Stub - always returns an error (no contract VM)</td></tr>
+                  <tr><td class="mono">getContractState(id)</td><td class="mono">Record&lt;string,unknown&gt; | undefined</td><td>Always <code>undefined</code> - no contract can be deployed</td></tr>
+                  <tr><td class="mono">listContracts()</td><td class="mono">{ id, name, owner, deployedAt }[]</td><td>Always empty - no contract can be deployed</td></tr>
+                </tbody>
+              </table>
+              <h4>NFTs (native)</h4>
+              <p><code>keys</code> here is the engine signer for <code>pub</code>: <code>{ pub, priv }</code> as hex, derived from the account's signing key.</p>
+              <table class="help-table">
+                <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
+                <tbody>
+                  <tr><td class="mono">mintNft(pub, contentRef, meta, keys)</td><td class="mono">{ tokenId?, error? }</td><td>Mint a token bound to a content reference (typically a CID) and string metadata</td></tr>
+                  <tr><td class="mono">transferNft(pub, tokenId, to, keys)</td><td class="mono">{ ok?, error? }</td><td>Send an owned token to a username or public key; the recipient's node claims it</td></tr>
+                  <tr><td class="mono">burnNft(pub, tokenId, keys)</td><td class="mono">{ ok?, error? }</td><td>Permanently destroy an owned token</td></tr>
+                  <tr><td class="mono">listNfts(ownerPub)</td><td class="mono">{ tokenId, contentRef, meta, minter }[]</td><td>Tokens the account owns, as far as this node's chains show</td></tr>
                 </tbody>
               </table>
               <h4>Storage Ledger</h4>
@@ -2597,9 +2607,10 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>
                 <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
                 <tbody>
                   <tr><td class="mono">registerStorage(pub, capacityGB, keys)</td><td class="mono">{ success, error? }</td><td>Register as a provider (publishes a <code>storage-register</code> block). The node accepts uploads immediately; presence beacons, custody sampling and settlement then run automatically while the node is running.</td></tr>
-                  <tr><td class="mono">deregisterStorage(pub, keys)</td><td class="mono">{ success, error? }</td><td>Remove yourself from the storage ledger (sets capacityGB = 0)</td></tr>
-                  <tr><td class="mono">getStorageProviders()</td><td class="mono">StorageProvider[]</td><td>All active providers sorted by score descending</td></tr>
-                  <tr><td class="mono">getStorageProvider(pub)</td><td class="mono">StorageProvider | undefined</td><td>Single provider's live profile</td></tr>
+                  <tr><td class="mono">deregisterStorage(pub, keys)</td><td class="mono">{ success, error? }</td><td>Leave the storage ledger (publishes a <code>storage-deregister</code> block; the provider entry is removed)</td></tr>
+                  <tr><td class="mono">getStorageProviders()</td><td class="mono">StorageProvider[]</td><td>All registered providers this node knows, best score first - <strong>not</strong> lease-filtered, so it includes lapsed ones</td></tr>
+                  <tr><td class="mono">getLiveStorageProviders()</td><td class="mono">StorageProvider[]</td><td>Providers whose lease holds now (observed serving) - the set that counts toward redundancy</td></tr>
+                  <tr><td class="mono">getStorageProvider(pub)</td><td class="mono">StorageProvider | undefined</td><td>Single provider's profile (undefined if not registered)</td></tr>
                   <tr><td class="mono">distributeContent(cids, uploaderPub, keys)</td><td class="mono">{ providers, error? }</td><td>Hand stored CIDs to up to 10 providers; pass both the meta CID and the inner contentCid</td></tr>
                 </tbody>
               </table>
@@ -2607,9 +2618,9 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>
               <table class="help-table">
                 <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
                 <tbody>
-                  <tr><td class="mono">getBlock(hash)</td><td class="mono">AccountBlock | undefined</td><td>Block by hash</td></tr>
-                  <tr><td class="mono">getChain(pub)</td><td class="mono">AccountBlock[]</td><td>Full account chain in order</td></tr>
-                  <tr><td class="mono">getRecentBlocks(limit?)</td><td class="mono">AccountBlock[]</td><td>Last N blocks across all accounts (default 50)</td></tr>
+                  <tr><td class="mono">getBlock(hash)</td><td class="mono">Block | undefined</td><td>Block by hash, among the chains this node holds</td></tr>
+                  <tr><td class="mono">getChain(pub)</td><td class="mono">readonly Block[]</td><td>An account chain in order (empty if this node does not hold it)</td></tr>
+                  <tr><td class="mono">getRecentBlocks(limit?)</td><td class="mono">Block[]</td><td>Up to <code>limit</code> blocks (default 50) from the chains this node holds, <strong>newest first</strong> by timestamp</td></tr>
                   <tr><td class="mono">getLedgerStats()</td><td class="mono">LedgerStats</td><td>{ network, totalAccounts, totalBlocks, finalBlocks, confirmedBlocks, pendingBlocks, rejectedBlocks } — counted over the chains this node holds, not the whole network</td></tr>
                 </tbody>
               </table>
@@ -2617,38 +2628,32 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>
 <pre class="help-pre"><span class="hp-cmt">// Ledger</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'block:added'</span>,            (block)   =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'block:confirmed'</span>,        (block)   =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'block:conflict'</span>,         ({ a, b }) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'block:rejected'</span>,         (block)   =&gt; { });
+api.<span class="hp-fn">on</span>(<span class="hp-str">'block:rejected'</span>,         ({ hash }) =&gt; { });  <span class="hp-cmt">// lost to a committee decision</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'account:synced'</span>,         (account) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'vote:received'</span>,          (vote)    =&gt; { });
-
-<span class="hp-cmt">// Smart contracts</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'contract:deployed'</span>,      ({ contractId, name }) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'contract:executed'</span>,      ({ contractId, method, result }) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'contract:error'</span>,         ({ contractId, error }) =&gt; { });
 
 <span class="hp-cmt">// Storage ledger</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:registered'</span>,     ({ pub, capacityGB }) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:deregistered'</span>,   ({ pub }) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:settled'</span>,        (settlement) =&gt; { });  <span class="hp-cmt">// a storage-settle block was applied</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:cached'</span>,         ({ pub, cid }) =&gt; { });  <span class="hp-cmt">// a provider cached a block</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:deleted'</span>,        ({ cid }) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>,       ({ oldCid, newCid, pub }) =&gt; { });
+api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:settled'</span>,        ({ pub, amount, periodIndex, readers }) =&gt; { });  <span class="hp-cmt">// a storage-settle block was applied</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:cached'</span>,         ({ pub, cid }) =&gt; { });  <span class="hp-cmt">// this node cached a block as a provider</span>
 
 <span class="hp-cmt">// Messaging / receive</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'inbox:signal'</span>,           (signal) =&gt; { });  <span class="hp-cmt">// incoming transfer notification</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'auto:received'</span>,          (block)  =&gt; { });  <span class="hp-cmt">// receive block auto-claimed</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'auto:received'</span>,          ({ from, amount }) =&gt; { });  <span class="hp-cmt">// a send was auto-claimed</span>
 
 <span class="hp-cmt">// Network</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'peer:connected'</span>,         (peerId) =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'peer:disconnected'</span>,      (peerId) =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'node:started'</span>,           () =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'node:stopped'</span>,           () =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,                  () =&gt; { });</pre>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,                  ({ newAccounts, newBlocks }) =&gt; { });
+
+<span class="hp-cmt">// Declared by the API but never raised today: 'block:conflict', 'contract:*',</span>
+<span class="hp-cmt">// 'storage:registered', 'storage:deregistered', 'storage:deleted', 'storage:replaced'</span></pre>
               <h4>ContentHandle type</h4>
 <pre class="help-pre"><span class="hp-kw">interface</span> ContentHandle {
-  cid:          string;   <span class="hp-cmt">// meta CID — use in block.contentCid or contract state</span>
-  contentCid?:  string;   <span class="hp-cmt">// inner content CID — pass alongside cid to distributeContent</span>
+  cid:          string;   <span class="hp-cmt">// meta CID — share this; e.g. an NFT's contentRef</span>
+  contentCid?:  string;   <span class="hp-cmt">// inner content CID (small files) — pass alongside cid to distributeContent</span>
+  chunkCids?:   string[]; <span class="hp-cmt">// chunk CIDs (files &gt; 8 MB) — pass [cid, ...chunkCids] to distributeContent</span>
+  isStream:     boolean;  <span class="hp-cmt">// true when the file uses the OPFS chunked path (&gt; 8 MB)</span>
   size:         number;   <span class="hp-cmt">// original byte length before encryption</span>
   mimeType:     string;
   timestamp:    number;   <span class="hp-cmt">// Unix ms</span>
@@ -2659,24 +2664,24 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
           <!-- QUANTUM CRYPTO -->
           <div class="help-section" id="help-quantum">
             <h2>Quantum-Safe Cryptography</h2>
-            <p>Every account carries a <strong>hybrid classical + post-quantum key pair</strong>. All four private keys live inside the face+PIN double-encrypted blob; public keys are stored on-chain.</p>
+            <p>Every account generates a <strong>classical + post-quantum key set</strong>. All four private keys live inside the sealed key blob; the post-quantum public keys are published in the account's signed directory record. <strong>Only the classical keys are in use today.</strong></p>
             <table class="help-table">
               <thead><tr><th>Key</th><th>Algorithm</th><th>Purpose</th></tr></thead>
               <tbody>
-                <tr><td class="mono">pub / priv</td><td>ECDSA P-256</td><td>Block signing (classical, always present)</td></tr>
+                  <tr><td class="mono">pub / priv</td><td>ECDSA P-256</td><td>Block signing - the only signature on a block today</td></tr>
                 <tr><td class="mono">epub / epriv</td><td>ECDH P-256</td><td>Key agreement / content encryption</td></tr>
-                <tr><td class="mono">pqPub / pqPriv</td><td>ML-DSA-65 (Dilithium)</td><td>Block signing (quantum-safe, FIPS 204)</td></tr>
-                <tr><td class="mono">pqKemPub / pqKemPriv</td><td>ML-KEM-768 (Kyber)</td><td>Key encapsulation (quantum-safe, FIPS 203)</td></tr>
+                  <tr><td class="mono">pqPub / pqPriv</td><td>ML-DSA-65 (Dilithium)</td><td>Reserved for quantum-safe signing (FIPS 204) - generated and stored, not yet used</td></tr>
+                  <tr><td class="mono">pqKemPub / pqKemPriv</td><td>ML-KEM-768 (Kyber)</td><td>Reserved for quantum-safe key encapsulation (FIPS 203) - generated and stored, not yet used</td></tr>
               </tbody>
             </table>
-            <p>Every block carries both an ECDSA <code>signature</code> and an ML-DSA-65 <code>pqSignature</code>. Both are verified on receipt. Legacy accounts without PQ keys are fully backward-compatible - the PQ signature field is optional.</p>
-            <p>Implemented in pure TypeScript via <code>@noble/post-quantum</code> - no WASM required.</p>
+            <p>Blocks are signed with ECDSA P-256 only. The ML-DSA-65 and ML-KEM-768 keys are created with every account and kept sealed with the others, so hybrid signing can be switched on later without re-keying anyone; nothing signs or encapsulates with them yet.</p>
+            <p>Key generation is pure TypeScript via <code>@noble/post-quantum</code> - no WASM required.</p>
           </div>
 
           <!-- PIN BACKOFF -->
           <div class="help-section" id="help-lockout">
             <h2>PIN Backoff &amp; Lockout</h2>
-            <p>Wrong PIN attempts trigger an exponential delay: <code>delay_s = attempt &gt; 3 ? Math.min(86400, 30 &#215; 4^(attempt&#8722;3)) : 0</code></p>
+            <p>Wrong PIN attempts trigger an exponential delay: <code>delay_s = attempt &gt; 3 ? Math.min(86400, 30 &#215; 4^(attempt&#8722;4)) : 0</code></p>
             <table class="help-table">
               <thead><tr><th>Attempts</th><th>Delay</th></tr></thead>
               <tbody>
@@ -2690,7 +2695,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                 <tr><td>10+</td><td>24 hours</td></tr>
               </tbody>
             </table>
-            <p>The counter is stored in <strong>IndexedDB</strong> (fast local check) and inside the <strong>face-key-encrypted blob</strong> (transfers to new devices; cannot be cleared without face auth). When the threshold is crossed, a lockout notice is broadcast via GossipSub - other nodes delay processing blocks from the locked account.</p>
+            <p>This counter lives in <strong>IndexedDB</strong> and, after a successful recovery, inside the key blob. It is a convenience, not the defence: clearing browser data resets it. The limit that is enforced is on the <strong>relays</strong>, which back off recovery-share releases per account - a guesser cannot reach the third factor any faster by wiping a device. When the local threshold is crossed a signed lockout notice is also gossiped; other nodes record it but do not act on it yet.</p>
           </div>
 
           <!-- SECURITY -->
@@ -2700,21 +2705,21 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
               <thead><tr><th>Layer</th><th>Protection</th></tr></thead>
               <tbody>
                 <tr><td>Transport</td><td>Noise protocol (libp2p) - all peer connections encrypted + authenticated</td></tr>
-                <tr><td>Blocks</td><td>ECDSA P-256 + ML-DSA-65 hybrid signatures on every block; both verified on receipt</td></tr>
-                <tr><td>Key storage</td><td>AES-256-GCM(face key) &#8594; AES-256-GCM(PIN key) double encryption</td></tr>
-                <tr><td>Key blob integrity</td><td><code>linkedAnchor</code> SHA-256 stored on-chain - tamper detection on recovery</td></tr>
-                <tr><td>Face descriptor</td><td>Encrypted canonical in blob; live scan required as identity confirmation - both factors enforced</td></tr>
-                <tr><td>PIN brute force</td><td>PBKDF2-SHA-512 600K iterations + exponential backoff + decentralised GossipSub lockout</td></tr>
-                <tr><td>Votes</td><td>ECDSA-signed + balance proofs (<code>chainHeadHash</code>); verified client-side - relay cannot fabricate votes</td></tr>
+                  <tr><td>Blocks</td><td>ECDSA P-256 signature over the content hash of every block, verified on receipt</td></tr>
+                  <tr><td>Key storage</td><td>AES-256-GCM under face &#8853; PIN &#8853; relay-held share - all three or nothing</td></tr>
+                  <tr><td>Key blob integrity</td><td><code>linkedAnchor</code> SHA-256 in the signed account record - tamper detection on recovery</td></tr>
+                  <tr><td>Face descriptor</td><td>Canonical sealed in the blob under PIN &#8853; share; a live scan must match on the relays before the share is released</td></tr>
+                  <tr><td>PIN brute force</td><td>PBKDF2-SHA-512 600K iterations + local backoff; the enforced limit is the relays' backoff on releasing the recovery share</td></tr>
+                  <tr><td>Committee votes</td><td>Each carries a VRF sortition proof and is verified by every node; zero-weight keys hold no seat - a relay cannot fabricate votes</td></tr>
                 <tr><td>Inbox signals</td><td>ECDSA-signed by sender; recipients verify before accepting</td></tr>
-                <tr><td>Smart contracts</td><td>Web Worker sandbox - no DOM/network/storage access; 3 s execution timeout</td></tr>
-                <tr><td>Content integrity</td><td>SHA-256(fetched bytes) verified against CID on every retrieve and spot-check</td></tr>
-                <tr><td>Delete ownership</td><td>Uploader public key stored per-CID - only original uploader can broadcast a valid delete</td></tr>
+                  <tr><td>Smart contracts</td><td>No contract VM - deploy and call always return an error</td></tr>
+                  <tr><td>Content integrity</td><td>SHA-256(fetched bytes) verified against CID on every retrieve, cache and spot-check, before the bytes are stored</td></tr>
+                  <tr><td>Delete ownership</td><td>A holder drops a file only on a delete signed by the uploader it cached that file for</td></tr>
                 <tr><td>Receipt gaming</td><td>Self-signed receipts (provider = requester) are discarded - providers cannot inflate their own score</td></tr>
                 <tr><td>Settlement double-issue</td><td>A <code>storage-settle</code> block must name a period after the last one settled; every node recomputes the amount from the reader-signed receipts inside it and rejects any over-claim</td></tr>
-                <tr><td>Balance overflow</td><td><code>Number.isSafeInteger</code> validation on all amounts</td></tr>
-                <tr><td>XSS</td><td>All peer-supplied data HTML-escaped before rendering</td></tr>
-                <tr><td>Quantum-safe</td><td>ML-DSA-65 signatures + ML-KEM-768 key encapsulation alongside classical crypto</td></tr>
+                  <tr><td>Balance arithmetic</td><td>Balances are integers (bigint) on-chain; each block's balance must equal the previous one &#177; its amount; amounts typed in the UI are parsed strictly</td></tr>
+                  <tr><td>XSS</td><td>Peer-supplied data is HTML-escaped before rendering, values placed in click handlers are JS-escaped, numbers are coerced, and downloads are served as <code>application/octet-stream</code></td></tr>
+                  <tr><td>Quantum-safe</td><td>ML-DSA-65 and ML-KEM-768 keys generated per account; not yet used for signing or encryption</td></tr>
               </tbody>
             </table>
           </div>
@@ -2725,8 +2730,8 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
             <table class="help-table">
               <thead><tr><th>Network</th><th>Accounts per face</th><th>Reset</th><th>Use for</th></tr></thead>
               <tbody>
-                <tr><td><span class="help-badge hb-yellow">Testnet</span></td><td>Up to 3</td><td>Any client can reset (increments generation counter, wipes everything)</td><td>Development &amp; testing</td></tr>
-                <tr><td><span class="help-badge hb-blue">Mainnet</span></td><td>1 (1 human = 1 account)</td><td>Requires signed message from known operator key</td><td>Production</td></tr>
+                <tr><td><span class="help-badge hb-yellow">Testnet</span></td><td>Up to 3</td><td>An operator (one of the first 3 attested accounts) signs a reset; it increments the generation counter and every node wipes</td><td>Development &amp; testing</td></tr>
+                <tr><td><span class="help-badge hb-blue">Mainnet</span></td><td>1 (1 human = 1 account)</td><td>None - resets are honoured on testnet only</td><td>Production</td></tr>
               </tbody>
             </table>
             <p>Both networks mint 1,000,000 UNIT per account and have zero fees.</p>
@@ -2744,18 +2749,19 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                 <tr><td>PQ encapsulation</td><td>ML-KEM-768 / CRYSTALS-Kyber (FIPS 203)</td></tr>
                 <tr><td>Block hashing</td><td>SHA-256 (Web Crypto API)</td></tr>
                 <tr><td>Content encryption</td><td>AES-256-GCM, key via PBKDF2 from ECDH private key</td></tr>
-                <tr><td>Face key derivation</td><td>PBKDF2-SHA-512, 100K iterations &#8594; AES-256-GCM</td></tr>
-                <tr><td>PIN key derivation</td><td>PBKDF2-SHA-512, 600K iterations (OWASP 2024) &#8594; AES-256-GCM</td></tr>
-                <tr><td>Face descriptor</td><td>128 dimensions, 3-sample average, quantized to 0.05 bins</td></tr>
-                <tr><td>PIN brute-force hardening</td><td>600K PBKDF2 iterations &#8776; 300 ms/attempt &#8594; ~50 min offline for 10K PINs</td></tr>
-                <tr><td>Consensus</td><td>Optimistic confirmation + conflict-only stake-weighted voting (&gt; 2/3, 10 s timeout)</td></tr>
-                <tr><td>P2P</td><td>libp2p - WebRTC, WebSocket, circuit relay v2, GossipSub, Kademlia DHT</td></tr>
+                  <tr><td>Face factor</td><td>PBKDF2-SHA-256, 100K iterations &#8594; 32 bytes</td></tr>
+                  <tr><td>Recovery share</td><td>32 random bytes, split 2-of-n (Shamir) across relays; never in the key blob</td></tr>
+                  <tr><td>PIN factor</td><td>PBKDF2-SHA-512, 600K iterations (OWASP 2024) &#8594; 32 bytes; key = AES-256-GCM(face &#8853; PIN &#8853; share)</td></tr>
+                  <tr><td>Face descriptor</td><td>128 dimensions, 3-sample average; matched as raw descriptors at distance 0.45, quantized to 0.1 bins only for key derivation</td></tr>
+                  <tr><td>PIN brute-force hardening</td><td>600K PBKDF2 iterations &#8776; 300 ms/attempt &#8594; ~50 min offline for 10K PINs - which is why the PIN alone never seals anything</td></tr>
+                  <tr><td>Consensus</td><td>Optimistic application + fraud proofs (5 s challenge window); VRF committee finality (64 seats per shard, 2/3)</td></tr>
+                  <tr><td>P2P</td><td>libp2p - WebRTC, WebSocket, circuit relay v2, GossipSub (Kademlia DHT client-mode, not used for content)</td></tr>
                 <tr><td>Content storage</td><td>@sinclair/smoke - SHA-256 CIDs, AES-256-GCM, HTTP-over-WebRTC</td></tr>
                 <tr><td>Smoke signaling</td><td>GossipSub topics (primary); relay /smoke-hub WebSocket (fallback)</td></tr>
                 <tr><td>Storage scoring</td><td>Latency &#215; spot-check pass rate, from this node's own observations (selection only, never pay)</td></tr>
-                <tr><td>Local persistence</td><td>IndexedDB - blocks, accounts, keyblobs, contracts, content</td></tr>
-                <tr><td>Contract sandbox</td><td>Web Worker, 3 s execution timeout, no DOM/network/storage</td></tr>
-                <tr><td>Max safe balance</td><td>Number.MAX_SAFE_INTEGER milli-UNIT</td></tr>
+                  <tr><td>Local persistence</td><td>IndexedDB + OPFS - held chains, account records, key blobs, content</td></tr>
+                  <tr><td>Contracts</td><td>None - no contract VM by design; NFTs are native block types</td></tr>
+                  <tr><td>Balances</td><td>bigint milli-UNIT on-chain; the API returns a number (safe up to Number.MAX_SAFE_INTEGER milli-UNIT)</td></tr>
                 <tr><td>Storage settlement period</td><td>30 days (one <code>storage-settle</code> block per period, slot spread by account id)</td></tr>
                 <tr><td>Storage payment</td><td>1 UNIT minted per GB served; 10 UNIT burned per GB published beyond the 1 GB free tier</td></tr>
                 <tr><td>Storage lease</td><td>12 hours without observed service before a replica stops counting</td></tr>

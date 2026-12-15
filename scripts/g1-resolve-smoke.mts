@@ -3,22 +3,27 @@
  *
  *   npx tsx scripts/g1-resolve-smoke.mts
  *
+ * ⚠ RELAYS below names the three cloud boxes deleted on 2026-10-17: this probe
+ * cannot run until they are rebuilt and RELAYS is updated (docs/CLOUD.md →
+ * Baked addresses).
+ *
  * Acts as a headless client: dials the first relay in RELAYS (relay-1) over
  * raw TCP (port 9091), publishes an ENGINE-SIGNED account record on the global
  * `accounts` topic (exactly what a browser's publish tick does), then queries
  * EVERY relay in RELAYS over HTTP to exercise the full G1 resolution path:
  *
- *   1. every relay archives the record (`[Archive] Stored account record …`)
+ *   1. every relay archives the record (`[Archive] Stored account record …`,
+ *      logged only when the relay runs with DEBUG_ARCHIVE=1)
  *   2. cross-relay federation carries it to the relays we did NOT publish to
  *   3. GET /resolve serves it, and the client-side verifier accepts it
  *   4. a FORGED record (bad signature, higher _version) must NOT evict it
  *
- * Also covers /pending-sends, /head-proof, /token, the v3 key-blob and
- * recovery-share gates, and (2026-08-16) /files — the file index that replaced
- * the global `files` topic, including the inflated-size and wrong-CID records
- * its client-side fold must reject.
+ * Also covers /pending-sends, /head-proof, /token, the owner-signed v3 key-blob
+ * store (unsigned and wrong-key blobs must be refused), the recovery-share
+ * gates, and /files — the file index, including the inflated-size and
+ * wrong-CID records its client-side fold must reject.
  *
- * 75 checks with the three relays in RELAYS: 20 per relay + 15 network-wide
+ * 77 checks with the three relays in RELAYS: 20 per relay + 17 network-wide
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` record in the relays' account archive —
@@ -206,12 +211,20 @@ check(
   const { storeKeyBlobOnRelays, fetchKeyBlobFromRelays } = await import('../src/network/recovery-share.js');
   const bases = RELAYS.map((r) => r.http);
   const blobUser = `g3smoke${Date.now().toString(36)}`;
-  const fakeBlob = {
+  const { signKeyBlob } = await import('../src/engine/core/key-blob-sig.js');
+  const unsignedBlob = {
     pub: keys.pub, username: blobUser, encryptedKeys: 'ff'.repeat(24),
     faceMapHash: 'a'.repeat(64), createdAt: Date.now(), updatedAt: Date.now(), pinVersion: 3,
   };
+  // Unsigned first, so a relay that stored it would fail the round trip below.
+  check((await storeKeyBlobOnRelays(bases, unsignedBlob, 'testnet')) === 0, 'POST /keyblob refuses an unsigned blob on every relay');
+  const fakeBlob = { ...unsignedBlob, sig: signKeyBlob(unsignedBlob, 'testnet', keys.priv) };
   const stored = await storeKeyBlobOnRelays(bases, fakeBlob, 'testnet');
   check(stored === RELAYS.length, `POST /keyblob accepted by ${stored}/${RELAYS.length} relays`);
+  // A stranger's newer blob for the same pub (its own signature) must not replace it.
+  const forged = { ...unsignedBlob, encryptedKeys: '00'.repeat(24), updatedAt: Date.now() + 1000 };
+  check((await storeKeyBlobOnRelays(bases, { ...forged, sig: signKeyBlob(forged, 'testnet', generateKeyPair().priv) }, 'testnet')) === 0,
+    'POST /keyblob refuses a blob signed by another key');
   const fetched = await fetchKeyBlobFromRelays(bases, { username: blobUser }, 'testnet');
   check(!!fetched && fetched.pub === keys.pub && fetched.encryptedKeys === fakeBlob.encryptedKeys,
     'GET /keyblob round-trips the stored blob');

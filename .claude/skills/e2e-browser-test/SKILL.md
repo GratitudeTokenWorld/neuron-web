@@ -14,15 +14,22 @@ distribution, because both sides passed their own tests. **Those live here.**
 
 ## Before anything: is the stack up?
 
-These specs attach to a running stack; they never start one. Starting it here
-would churn `.relay-data/` — the relay's peer id is baked into every client's
-bootstrap addrs, so a regenerated one makes the whole repo unable to find it.
+These specs attach to a running stack; they never start one. A second stack
+would fight the first for ports 9090–9092 (the relay exits 1 on a port
+conflict) and for `.relay-data/`, which holds the local relay's identity, face
+DB and recovery shares.
+
+The three cloud relays are **deleted** (paused 2026-10-17) and their addresses
+are still baked in, so the stack to run is the standalone one:
 
 ```powershell
 # PowerShell is primary. `VAR=x cmd` is bash-only and silently sets NOTHING here.
-npm run dev
-$env:STORAGE_TIMING = 'fast'; npm run dev    # 2-min tick / 12-min epoch / 6-min lease
+$env:LOCAL_ONLY = '1'; $env:TEST_FACE = '1'; $env:STORAGE_TIMING = 'fast'; npm run dev
+# LOCAL_ONLY: no cloud dialling, quorum 1.  TEST_FACE: headless accounts.
+# STORAGE_TIMING=fast: 2-min tick / 12-min epoch / 6-min lease (wipe before switching profile).
 ```
+
+`relay/` edits need the dev server restarted, not a Vite reload.
 
 Check before running specs — a 000 means nothing is listening:
 
@@ -34,17 +41,27 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5173/relay-info
 ## Run
 
 ```powershell
-npm run e2e                     # headless
+$env:E2E_RELAYS = 'http://localhost:9092'      # while the cloud relays are deleted (see below)
+npm run e2e                     # headless, the whole suite: 23 tests, ~20 min
 npm run e2e:headed              # watch it
-npx playwright test e2e/smoke.spec.ts          # harness self-check, needs no account
+npx playwright test e2e/smoke.spec.ts          # harness self-check, needs no account (~5 s)
+npx playwright test e2e/storage-ui.spec.ts     # one area (2–3 min)
 npx playwright test -g "one cell per column"   # one test by name
 npx playwright show-trace test-results\<dir>\trace.zip   # after a failure
 ```
 
-`e2e/smoke.spec.ts` needs **no captured session**. Run it first whenever
+Scale the run to the change: `smoke` for anything that touches the UI, the one
+spec for the area changed, the full suite before a deploy or an app-wide
+refactor (T9/T10 wait out real leases even on the fast clock). Last full run:
+**23/23 on 2026-10-17, local-only** — one relay, so nothing cross-relay. Since
+then (2026-12-15, after the cleanup): `smoke` + `storage-ui` +
+`provider-lifecycle` 13/13; T9/T10 not re-run.
+
+`e2e/smoke.spec.ts` needs **no account**. Run it first whenever
 anything looks broken: it separates "the harness is wrong" from "the app is
 wrong", and a suite that skips everything for want of a fixture looks identical
-to one whose harness is dead.
+to one whose harness is dead. The account-creating specs skip themselves
+(`TEST_FACE_HINT`) when the stack was started without `TEST_FACE=1`.
 
 ## Accounts are created by the specs — no capture step
 
@@ -66,8 +83,9 @@ $env:LOCAL_ONLY = '1'; $env:TEST_FACE = '1'; $env:STORAGE_TIMING = 'fast'; npm r
 - `LOCAL_ONLY=1` is what makes repeated runs possible. The cloud relays cap
   attestation at **24 per IP per 24h** (`IP_MAX_PER_DAY`), and a day's debugging
   exhausts it — every later creation then fails with
-  `only 0 attester relay(s) responded` behind two 429s. The local relay exempts
-  local IPs ("local dev never limited"), and `LOCAL_ONLY` also sets
+  `only 0 attester relay(s) responded` behind the 429s. The local relay exempts
+  **loopback only** (`isLoopbackIp` — the browsers under test reach it through
+  the dev server on this machine), and `LOCAL_ONLY` also sets
   `REQUIRED_ATTESTERS` to 1, so the local relay alone satisfies the quorum.
   Tests should not be spending the shared relays' Sybil quota anyway.
 - On a `LOCAL_ONLY` stack the only archive the client reaches is the local
@@ -86,9 +104,12 @@ $env:LOCAL_ONLY = '1'; $env:TEST_FACE = '1'; $env:STORAGE_TIMING = 'fast'; npm r
 
 Two limits are **per human, and a seed is a human**: `FACE_MAX` allows 3
 accounts per face on testnet, and a username belongs to the nid that claimed it.
-`E2E_RUN` tags every identity per run so neither is re-used — without it a
-re-run fails with `Face limit reached (3/3)` or a 409, both of which read as
-broken code rather than exhausted quota.
+So **every account `newAccountDevice` creates is a distinct synthetic human**:
+its username and face seed are `<name><E2E_RUN><n>` — a per-run tag plus a
+per-call counter. Seeding per name made every "alice" in a run one face, and
+the fourth hit `Face limit reached (3/3)`, which reads as broken code rather
+than the Sybil cap working. Pass `testFaceSeed` yourself only when a test is
+*about* one human holding several accounts.
 
 **Still manual:** recovery-share release. The synthetic path returns before
 `onPass` fires, so it produces no trajectory proof — by design.
@@ -149,6 +170,10 @@ Run serial, one worker. The config enforces it; do not raise it.
 - `contentLibrary(d)` — the device's own-files rows, as rendered
 - `relayFiles(base, params)` / `RELAY_BASES` — the archives' `/files` answer
 - `appLog(d)` — the in-app panel's lines
+- `clickForToast(d, selector)` — click and return the toast it raises
+- `testFaceAvailable()` / `TEST_FACE_HINT` — is the synthetic face baked in,
+  and the skip message when it is not
+- `closeAllDevices()` — for `afterAll`
 - `d.log.waitFor(re, ms)` / `.all(re)` / `.none(re)` — `none()` is the one specs forget
 
 `uploadFile` seeds its bytes: content addressing means a constant buffer yields
@@ -184,7 +209,10 @@ content and nothing would transfer.
 
 ## Current specs
 
-- `e2e/smoke.spec.ts` — harness self-check, no fixture needed
+23 tests in five files; `e2e/capture-session.mts` (`npm run e2e:capture`) is
+the older hand-captured-session route, which no spec uses.
+
+- `e2e/smoke.spec.ts` — harness self-check, no account needed
 - `e2e/storage-ui.spec.ts` — the display defects of 2026-08-16, as regressions
 - `e2e/provider-lifecycle.spec.ts` — TESTPLAN T8 steps 1–4 (register →
   discovery via `GET /providers` → deregister → re-register); step 5 is
@@ -201,7 +229,8 @@ repair steps 3+4) need three sessions: `MIN_REPLICAS` is 2 and the uploader
 never counts itself, so `Handoff complete` needs the uploader plus TWO other
 live providers. T9 step 5 needs a >6-minute absence under `fast` timing (the
 spec skips itself on the production clock rather than asserting something
-unreachable). T1–T7 involve faces and stay manual.
+unreachable). T1–T7 involve real faces and stay manual; anything "on every
+relay" is unrun until the cloud relays are rebuilt.
 
 **A restart needs a persistent profile.** `storageState` carries localStorage
 only, so re-opening a context gives a device with an empty IndexedDB — no

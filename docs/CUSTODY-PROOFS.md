@@ -9,29 +9,40 @@
 > decision overtook carry a dated *Superseded* note rather than being
 > rewritten, so the argument stays readable. **Where this file and DECISIONS.md
 > disagree, DECISIONS.md wins; where DECISIONS.md and the code disagree, check
-> the code.** Table below audited against both on 2026-09-23, Open rows and sims
-> re-checked 2026-10-17.
+> the code.** Table below audited against both on 2026-09-23; Open rows and sims
+> re-checked 2026-10-17, and module homes updated for that day's file split
+> (`storage-manager.ts` → `src/network/storage/`, `smoke-store.ts` →
+> `src/network/smoke/`, `engine-ledger.ts` → `src/ledger/engine/`). Heartbeat-era
+> passages that no longer inform anything were cut the same day; the era itself
+> is HISTORY.md §4.4 and §5.1.
 
-## Where it landed (2026-09-23)
+## Where it landed (2026-09-23, re-audited 2026-10-17)
+
+Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
+`engine/core/`.
 
 | | What | Where / why |
 |---|---|---|
-| **Built** | reader-signed receipts, one monotone counter per (reader, provider) pair | `content/read-receipts.ts` — wired; gossip receipts are signature-verified before use since 2026-09-23 (`verifyReceipt`, `network/storage-signing.ts`) |
-| | automatic settlement: minted credit − storage burn, spread by `settlementSlot`, no manual claim (#31/#32) | `content/storage-settlement.ts` → `settlementOutcome`, wired into block creation and `ProviderLedger.validate` (D7 fix) — which re-derives the amount from the carried receipts but does not bound the receipts themselves (S9, Open below) |
-| | custody from observed service — spot checks and reads feed the lease | `content/custody-sampling.ts` → `CustodyLiveness` (wired). `selectChallenges` (the VRF-seeded sampling of B2) is **built, tested, unwired** |
-| | the heartbeat's routing job, off-chain | `content/presence.ts` — signed presence beacon (#29/#40) |
+| **Built** | reader-signed receipts, one monotone counter per (reader, provider) pair | `content/read-receipts.ts` — wired. Gossip receipts are signature-verified before use (`verifyReceipt`, `network/storage-signing.ts`). Intake and settlement selection: `network/storage/economy.ts` (`ReadEconomy`) |
+| | automatic settlement: minted credit − storage burn, spread by `settlementSlot`, no manual claim (#31/#32) | `content/storage-settlement.ts` → `settlementOutcome`; block built by `EngineLedger.createStorageSettle` (`ledger/engine/storage-blocks.ts`), re-derived by `ProviderLedger.validate` from the carried receipts (D7 fix) — which bounds the payee's arithmetic, not the receipts themselves (S9, Open below) |
+| | custody from observed service — spot checks and reads feed the lease | `content/custody-sampling.ts` → `CustodyLiveness` (wired); owner-side checks in `network/storage/spot-checks.ts`. `selectChallenges` (the VRF-seeded sampling of B2) is **built, tested, unwired** |
+| | one lease clock, timed from the last **success** | `ProviderLedger.leaseClock` → `CustodyLiveness.lastEvidenceAt` (latest success, else first sight for the joining grace). Until 2026-10-17 a *failed* check also renewed the lease (SCREENING.md §17) |
+| | every fetched block is hash-checked against its CID before it is stored or credited | `network/smoke-store.ts` → `retrieveWithSource`, `cache` (`verifyCID`); until 2026-10-17 only pushes were checked, so a mesh peer could plant bytes under a real CID |
+| | a read credits the peer that served *that* read | `SmokeStore.retrieveWithSource` returns `{ data, servedBy }`; `StorageManager.retrieve` passes it to `ReadEconomy.creditServingPeer`. ⚠ No app code calls `StorageManager.retrieve` yet (PROPOSALS.md D10), so no real read is metered |
+| | the heartbeat's routing job, off-chain | `content/presence.ts` — signed presence beacon (#29/#40); `network/storage/presence-routing.ts`. Routing only: never custody evidence, never a payment input |
 | | per-file diminishing returns, reader-side, one paid read per file per cache window (#38/#69) | `content/read-credit.ts` + mesh-first `retrieve` |
-| | measured capacity, mandatory at selection (#24) | `content/calibration.ts` |
+| | measured capacity, mandatory at selection (#24) | `content/calibration.ts`; `network/storage/calibration-book.ts` (the prober is the local key only — PROPOSALS.md D11) |
 | | device class → concurrency → saturation replication (#23) | `content/device-capacity.ts` |
-| | failure domains from observed co-failure (#22) | `content/failure-domain.ts` |
-| | sub-accounts, `lucian.subaccount1`, weight 0 (#31/#32) | `engine/core/sub-accounts.ts` — **built, unwired** (zero production callers — `sim/sustained-load.test.ts` imports it; DECISIONS.md → *Implemented but NOT wired*) |
-| | sims | `sim/storage-accounting.ts`, `repair.ts`, `reciprocity.ts`, `reward-formula.ts`, `token-economy.ts`, `cache-gated-credit.ts`, `reader-concentration.ts`; 2026-09-26 research: `storage-burn.ts`, `mint-integrity.ts`, `liveness-evidence.ts`, `presence-scope.ts` (PROPOSALS.md) |
+| | failure domains from observed co-failure (#22) | `content/failure-domain.ts`; `network/storage/domains.ts` (unknown providers ignored, swept) |
+| | withdrawal reaches holders that missed the delete gossip | signed tombstones kept 30 storage epochs (`content/file-index.ts` → `tombstoneRetainMs`); holders sweep the recent page and, after a gap longer than a lease, re-check per held CID (`network/node/withdrawal-sweep.ts`). Bytes are dropped only on the provable owner's verified tombstone. Residual, accepted: a holder away longer than the retention can still serve a withdrawn file (S20) |
+| | sub-accounts, `lucian.subaccount1`, weight 0 (#31/#32) | `core/sub-accounts.ts` — **built, unwired** (zero production callers — `sim/sustained-load.test.ts` imports it; DECISIONS.md → *Implemented but NOT wired*) |
+| | sims | `sim/storage-accounting.ts`, `repair.ts`, `reciprocity.ts`, `incentive-coverage.ts`, `reward-formula.ts`, `token-economy.ts`, `cache-gated-credit.ts`, `reader-concentration.ts`; 2026-09-26 research: `storage-burn.ts`, `mint-integrity.ts`, `liveness-evidence.ts`, `presence-scope.ts` (PROPOSALS.md) |
 | **Rejected** | A1 uploader receipts as the meter | self-reporting with two signatures (screen below) |
 | | A5 sealing / PoRep | excludes phones, browsers, SBCs — Principle 1 |
 | | B2 bonded capacity | a wealth gate on participation |
 | | C1 slashing, and failure penalties generally | #30/B4: no failure penalty anywhere; a false failure is a free weapon. Penalty is non-payment |
 | | reciprocity instead of payment (§3 below) | #27 "don't remove payment yet", then #29–#35 built the payment |
-| | the flat per-pair cap (`PER_READER_EPOCH_CAP_BYTES`, 8 GB → 128 MB → 1 GB) | D1/D6, #70: `NO_FLAT_PER_PAIR_CAP`; bounded by the credit window + sampled custody instead |
+| | the flat per-pair cap (8 GB → 128 MB → 1 GB) | D1/D6, #70: `NO_FLAT_PER_PAIR_CAP`; bounded by the credit window + sampled custody instead |
 | | the pattern classifier | D5: `content/read-patterns.ts` built and measured, H-R1 falsified three ways, not wired into credit |
 | **Open** | H1 and H3 (read-frequency distribution; hot/cold proof cost) | unrun — no sim models them |
 | | H-P3 (reciprocity under one-sided demand) | unrun — moot while payment stands, but the finding is not made |
@@ -39,11 +50,51 @@
 | | settlement burn when it exceeds the mint | D7: no block is written (`createStorageSettle` errors; `amount ≤ 0` is rejected), so that period's burn is never charged and its credit carries forward; non-providers never burn — no debt primitive |
 | | `storedBytes` (the burn) unchecked at consensus | taken as given by `ProviderLedger.validate`; `validateSettlement` exists but validation cannot obtain the off-chain publish record (⚠ OPEN in `core/block.ts`; "⚠ Taken as given" in `provider-ledger.ts`) |
 | | derived per-pair ceiling (from distinct files held, catalogue size committed in the service record) | designed in D1, not built; D6 removed the flat cap without it |
-| | whose testimony counts toward liveness | any validly-signed third-party receipt still marks a provider live — a fresh key suffices |
+| | whose testimony counts toward liveness | for a CID a node tracks, any validly-signed success receipt confirms the holder and marks the provider live (`StorageManager.handleReceipt`) — a fresh key suffices |
 | | `distinctHumans` unwired | the distinct-reader floor counts keys, not humans (matters once sub-accounts are wired) |
-| | presence beacons ride the global storage/receipts topic | an `O(N)` shape to revisit |
+| | presence beacons ride the global storage/receipts topic | an `O(N)` shape to revisit (S5) |
 | | the settle validator bounds nothing (S9) | readers need not be accounts, counters are unbounded, `periodIndex` is not tied to time, registration not required: 20 forged settles minted 12.6M UNIT (`sim/mint-integrity.ts`). R0 fixes proposed — PROPOSALS.md D1 |
-| | identity quorum not checked at consensus (S8) | `EngineLedger.addBlock`'s index-0 branch checks only `balance === MINT` (`engine-ledger.ts` ~793–797), not the open block's attestation quorum, so anyone can self-open and take the grant — PROPOSALS.md D0 |
+| | identity quorum not checked at consensus (S8) | `EngineLedger.addBlock`'s index-0 branch runs `checkGenesis` (`ledger/engine/block-rules.ts`), which checks only `type`, `previousHash` and `balance === MINT` — not the open block's attestation quorum — so anyone can self-open and take the grant. PROPOSALS.md D0 |
+| | app reads do not reach the read economy | `StorageManager.retrieve` has no app caller, so no real reading is metered and D4's numbers cannot be measured — PROPOSALS.md D10 |
+
+### What 2026-10-17 changed in the receipt and custody path
+
+All found by review of the shipped code; each new test fails against the
+previous code. Defect classes: SCREENING.md §1, §13, §17, §18.
+
+- **The lease is renewed by successes only.** A failed spot check used to buy
+  another window.
+- **A failing holder leaves a record.** A tampered or twice-failing confirmed
+  holder had its `confirmed` flag cleared before the receipt guard read it, so
+  the eviction published no failure receipt and recorded no liveness or
+  co-failure sample. The flag is now snapshotted first (`wasConfirmed`). This is
+  still *not* a penalty (B4): a failure moves the selection score and the
+  lease, never a payout.
+- **Settlement cannot be starved.** Pending read receipts were keyed by reader
+  only, unbounded, accepted for any provider, selected first-256-by-insertion
+  and cleared wholesale after one settlement. Now: only receipts naming a local
+  provider; keyed per (provider, reader); capped at
+  `MAX_PENDING_RECEIPTS_PER_PROVIDER` (4 × `MAX_RECEIPTS_PER_SETTLEMENT`), where
+  a full bucket admits a newcomer only if its unsettled credit beats the
+  cheapest held; selection by credit, zero credit never offered; a settlement
+  clears only the envelopes its block carried.
+- **Honest service survives a reader's reset.** After a receipt-book sweep or a
+  page reload the reader's counters restarted and the provider rejected them
+  as stale. The provider now returns the reader's own last signed receipts and
+  the reader resumes from them — accepting only receipts it signed that beat
+  its totals, so nothing inflates.
+- **Gossip observations are bounded.** Score windows and per-CID holder
+  addresses are recorded only for known providers and tracked CIDs, capped
+  (`MAX_SCORE_RECEIPTS_PER_PROVIDER`, `MAX_ADDRS_PER_CID`) and swept; an
+  unsigned `providerSmokeAddr` no longer becomes a read route
+  (`network/storage/gossip-observations.ts`).
+- **Withdrawals: 30 epochs, per-CID recheck, and "offline" is not "checked".**
+  Retention was 2 × `MAX_OFFLINE_MS`, justified by a rejoin rule reversed on
+  2026-09-21. An owner's confirmation now reads its own newest verified record,
+  tombstones included (`newestVerifiedFor`), and no archive answering is a
+  failure rather than an empty result.
+- **Replace requests fail closed on "was I a holder"** (`servesFromThisDevice`),
+  and a stranger's signed delete no longer touches the owner's bookkeeping.
 
 ## Reframe (Lucian, 2026-09-21) — read this before the option table
 
@@ -161,13 +212,10 @@ Two things that falls out of it:
   the moment it lapsed, so the mean lands exactly on target while the bytes
   survive and keep serving.
 
-H1 and H3 are measurable in `sim/` today with a read-distribution model; H4 is
-a variant of the existing `sim/repair.ts` churn harness. **None have been run.**
+H1 and H3 are measurable in `sim/` with a read-distribution model. **Neither
+has been run** (re-checked 2026-10-17 — no sim models the read-frequency
+distribution, and no real reading can be logged until PROPOSALS.md D10).
 Stating them unrun is the point — the design is a hypothesis, not a result.
-
-> *Corrected 2026-09-23:* written before the H4 run recorded above. **H4 has
-> been run; H1 and H3 have not** (still true today — no sim models the
-> read-frequency distribution).
 
 ---
 
@@ -219,19 +267,12 @@ Black-hat pass on the receipt design:
 ### 2b. BUILT 2026-09-22 — `engine/content/read-receipts.ts`
 
 Lucian's decision: **do not remove payment; improve it.** So the receipt design
-above is now implemented, and the heartbeat keeps its other job.
-
-> *Superseded 2026-09-22 (#29/#40):* the heartbeat did not keep its other job —
-> it was **deleted** outright (block type, scheduling, uptime, UI). The lease
-> moved to observed service (`CustodyLiveness`), routing to the off-chain
-> presence beacon. Read "the heartbeat still answers it" below as history.
-
-**The change in one line: the heartbeat stops being the payment meter and stays
-the lease.** Two jobs were conflated. "Is this provider still holding the
-bytes?" is custody, and the heartbeat still answers it. "Did it actually serve
-anyone?" is service, and only readers can answer that. Separating them is the
-minimum change that removes the circular verification, and it costs the custody
-model nothing.
+above is implemented. Two jobs had been conflated in the heartbeat: "is this
+provider still holding the bytes?" is custody, and "did it actually serve
+anyone?" is service, which only readers can answer. Separating them removes
+the circular verification. (As first written this section kept the heartbeat
+as the lease; it was deleted outright on 2026-09-22, #29/#40 — the lease is
+observed service, `CustodyLiveness`. HISTORY.md §4.4.)
 
 What is metered now:
 
@@ -376,30 +417,14 @@ a penalty worth more than the storage saved, cheating is negative-value at every
 level tested; make the penalty small enough and it flips. The penalty size is
 the real security parameter.
 
-#### B2-old - The superseded figure
+#### B3 - Un-chain the heartbeat (superseded)
 
-If nobody reads it, somebody must issue synthetic reads. That is per **object**;
-a heartbeat is per **provider**. At 10,000 providers holding 5,000 objects each:
-60,000 beacons per window against 50,000,000 spot checks. Removing the heartbeat
-makes proving custody *more* expensive, not less.
-
-#### B3 - The fix: un-chain the heartbeat, do not delete it.
-
-> *Superseded 2026-09-22 (#29/#40):* Lucian chose deletion. What survives of
-> B3 is the part that was right — the routing information moved off-chain as a
-> signed presence beacon (`content/presence.ts`) — while liveness moved to
-> observed service, not a beacon. The cold-content concern is answered by
-> assigned custody plus sampled reads (C4), not by a lease beacon.
-
-The measured objection was never liveness. It was that a heartbeat is a
-**BLOCK** - 2,555 per provider per year, accruing with the clock and nothing
-else. That is a property of putting it on the chain. **An off-chain gossiped
-beacon gives identical liveness at identical message cost and zero chain
-growth**, which satisfies the invariant's sustained dimension and keeps the
-cold-content signal Lucian's version loses.
-
-So: heartbeat stays as an off-chain **lease**, receipts meter **service**, and
-earnings carry a custody component so the tail survives.
+Proposed keeping the heartbeat as an off-chain lease beacon. Lucian chose
+deletion (2026-09-22, #29/#40): routing moved to the signed presence beacon
+(`content/presence.ts`), liveness to observed service, and the cold-content
+concern is answered by assigned custody plus sampled reads (C4). The measured
+objection it answered — a heartbeat is a *block*, 2,555 per provider per year —
+is in the reframe above and HISTORY.md §4.4.
 
 #### B4 - Penalising failures hands every reader a weapon. Do not build it.
 
@@ -417,30 +442,21 @@ itself (`calibration.ts`), the cheaper it is to grief.
 automatically, because fewer successes get attested. That is self-limiting,
 needs no failure attestation, and cannot be aimed at anyone.
 
-#### B5 - Minting is the hole, and the fix already exists in the tree.
+#### B5 - Minting is the hole (superseded)
 
-> *Superseded 2026-09-22 (#34–#36):* capped, supply-proportional emission was
-> rejected — "a deflationary currency is a ponzi scheme." Emission is tied to
-> activity with **no supply term** at all, and `rewardTerms` /
-> `BASE_STORAGE_RATE_MILLI` are deleted. The jittered-claim point below
-> survives as `settlementSlot`.
-
-`economy/rewards.ts` already caps emission at `inflationPpm` of supply and
-**splits it proportionally by contribution weight**. The storage path ignores
-it: `rewardTerms` mints an absolute `BASE_STORAGE_RATE_MILLI x GB x uptime`.
-
-Routing storage pay through the capped pool changes the attack's character
-completely: wash-reading stops **minting** value and starts **diluting** honest
-providers' share. Unbounded theft becomes a share contest, and a share contest
-is winnable by making shares expensive to fake. This is the single highest-value
-change available and it is mostly deletion.
-
-Claim mechanics are otherwise sound: cumulative baselines make double-claiming
-impossible, and a 24 h floor is a bounded per-account rate limit. One fix - a
-30-day automatic claim for everyone is a synchronised herd and a predictable
-settlement spike. Jitter it, as `pollIntervalMs` does elsewhere.
+Proposed routing storage pay through the capped, supply-proportional pool in
+`economy/rewards.ts`, so wash-reading would dilute rather than mint. Rejected
+2026-09-22 (#34–#36) — "a deflationary currency is a ponzi scheme": emission is
+tied to activity with **no supply term**, and `rewards.ts` is sims-only. What
+survives: cumulative baselines make double-claiming impossible, and the claim
+is jittered per account rather than a synchronised herd (`settlementSlot`).
+What that leaves open is S9.
 
 #### B1b - The custody term is BYTES HELD, not replica count (Lucian, 2026-09-22)
+
+> *Superseded by C4:* there is no custody term — the weight is bytes served.
+> Kept for the per-byte reasoning and the "never pay on declared capacity"
+> rule, which both stand.
 
 Refinement, and it is the right one. A replica count is a **network** property:
 how many copies of an object exist. A provider neither knows nor controls it.
@@ -462,10 +478,8 @@ Three consequences:
   custody term per unit of space held; whether that unit is an object or a byte
   does not move the conclusion, because the term is constant per unit either
   way. Cold content still earns, so it is still kept.
-- **This is the shape the current system already has** — `BASE_RATE x storedGB`.
-  The formula was never the defect. *Who reports `storedGB`* was. Sampled
-  challenges (B2) turn that same term from self-reported into attested, which
-  is the whole repair.
+- **The formula was never the defect; who reports the volume was** (the old
+  reward paid on self-reported stored GB — HISTORY.md §5.1).
 
 **One distinction that decides whether this is safe:** pay on **verified bytes
 held**, never on **declared capacity**. Declared capacity is a promise, and
@@ -492,15 +506,24 @@ cover both, which is the self-attestation defect again.
 content-addressed and off-chain; what goes on the chain is its **root**, a
 single field replaced at settlement — the same shape as a balance, and the
 engine already keeps a per-account Merkle accumulator for exactly this. So the
-chain grows by one settlement per claim, not per file and not per read. At a
-24 h manual floor and a 30-day automatic claim, that is at most ~15 blocks per
-account per year against the heartbeat design's 2,555.
+chain grows by one settlement per claim, not per file and not per read.
+
+> *As built:* a `storage-settle` block carries `publishRoot` and `serviceRoot`
+> (`core/block.ts` → `StoragePayload`), one per 30-day period at most — ~12
+> blocks per account per year, zero when nothing is owed. The roots are
+> committed, not yet checked: `storedBytes` is taken as given (Open, above).
 
 This also answers "where should the values live" from the original proposal:
 concatenated and compressed in the off-chain record, committed by one root
 on-chain.
 
 #### B6 - CORRECTED: screened under one human = one account.
+
+> *Status 2026-10-17:* of the four defences listed, the per-reader cap and the
+> capped pool are gone (D6/#70, #34–#36), and the distinct-reader floor counts
+> **keys**, not humans (`distinctHumans` is unwired; readers need not be
+> accounts — S9). The argument below is the design's premise, not the running
+> code's property.
 
 The previous pass screened against the *current dev build*, where
 `/face-verify/verify` accepts a client-supplied descriptor. That is the
@@ -543,28 +566,9 @@ needs distinct addresses as well as distinct humans — with the same rule as
 before: throttle what counts for **payment**, never what a user may **read**,
 so that a family, an office or a CGNAT range never loses access.
 
-#### B6-old - The superseded reasoning
-
-Lucian's reasoning: a bad actor reading their own content with many accounts is
-not a real worry, because an account needs a real human.
-
-**It does not, in the current build.** `/face-verify/verify` accepts a
-client-supplied 128-float descriptor over HTTP and has never seen a camera -
-liveness is enforced entirely client-side, and custom tooling skips it. The
-relay's real Sybil defences are the per-IP cap and `FACE_MAX` (3 on testnet, 1
-on mainnet). So the price of N fake readers is not N humans; it is defeating a
-client-side check and sourcing N addresses.
-
-The two proposed limits are also weak in different ways:
-
-- **deviceId is self-asserted** - `crypto.randomUUID()` in localStorage. An
-  attacker changes it by typing. It catches honest duplicates only.
-- **IP caps meet IPv6.** A single /64 offers 2^64 addresses, which is already
-  stress-test #2 in SCREENING. Useful against casual abuse, not against anyone
-  prepared.
-
-They are still worth having - but as **one priced layer among several**, never
-as the reason collusion is safe.
+One caveat from the earlier pass still holds: `deviceId` is self-asserted and
+IP caps meet IPv6 (SCREENING.md §1b, stress-test 2), so both are one priced
+layer among several, never the reason collusion is safe.
 
 #### The resolution that keeps Principle 1 intact
 
@@ -603,6 +607,13 @@ Everything above, screened as one system rather than as separate ideas.
 
 > *(This C1 is the claim-cadence finding, not the C1 "optimistic + slash"
 > option in the table further down.)*
+>
+> *As built (#31):* auto-only, one period of 30 storage epochs, slot from the
+> account id — `settlementSlot` (the `claimDayFor` / `claimableEpochDay` named
+> below live only in `sim/reward-formula.ts`). **Not built:** submission on a
+> provider's behalf — only the provider's own node settles
+> (`ReadEconomy.settleIfDue`), so the "offline at claim time" loss below is
+> real, softened only by unsettled credit carrying into the next period.
 
 | Policy | Claims/yr/account | Blocks/yr at 100M accounts | Chain growth | Evidence retention |
 |---|---|---|---|---|
@@ -637,6 +648,10 @@ Removing the manual claim costs users liquidity — up to 30 days before earning
 are spendable. That is a UX cost, not a security one, and it is Lucian's call.
 
 #### C2 - The reward formula, measured
+
+> *Superseded by C4 and #34–#36:* no pool, no custody term, no `alpha`. Kept
+> for the one result that outlives it — a concave weight pays for splitting
+> identities.
 
 `weight = custodyRate x bytesHeld + serviceRate x bytesServed`, split from the
 capped pool. Projections (`sim/reward-formula.ts`), with supply, fleet and
@@ -718,36 +733,9 @@ earns little, which is correct rather than unfair.
 > *Superseded 2026-09-22 (#34–#36):* this analysis assumes a capped pool shared
 > by weight. There is no pool now — credit is minted per served byte at a
 > fixed rate — so the absolute payout IS set by the rate, and the denomination
-> was already fixed (`UNIT_DECIMALS = 3`, #48+).
-
-Lucian's calibration request, with the answer the formula cannot give.
-
-Reference node: 100 GB declared and full, 5 MB average file, 3 reads per file
-per 30 days = 20,480 files, **61,440 reads, 300 GB served**.
-
-Earnings are a **share of a capped pool**, so no `serviceRate` and no weighting
-sets an absolute payout — they only set *relative* shares. What sets the
-absolute number is the supply:
-
-| Identical nodes sharing the pool | Supply needed for 1000 UNIT/30 days @ 2% |
-|---|---|
-| 10,000 | 6.08e9 |
-| 1,000,000 | **6.08e11** |
-| 100,000,000 | 6.08e13 |
-
-**And it is completely independent of the read rate.** At 0.3, 3 or 30 reads
-per file the required supply is identical, because if everyone's reads rise
-tenfold everyone's share is unchanged. Reading more only helps a provider that
-serves more *than others do*.
-
-For contrast, the same node in the same network earns **~1.6 UNIT per 30 days**
-at a 1-billion supply. Identical economics; different denomination — the same
-choice as satoshis against bitcoin.
-
-So the practical conclusion: pick the supply so the numbers read comfortably,
-and stop treating the target as an economic parameter. What is economically
-real is that this node holds one millionth of the network's service weight, and
-that is true at every supply.
+> was already fixed (`UNIT_DECIMALS = 3`, #48+). The capped-pool arithmetic
+> that stood here (supply needed for a target payout) is cut; it described a
+> pool that does not exist.
 
 #### Where this leaves the design
 
@@ -833,7 +821,8 @@ Two design requirements fall out, and neither was obvious beforehand:
 exclusionary by nature and Principle 1 is about ACCESS. A sensor or a phone has
 little to give back. The `newPeerPrior` floor — an unconditional per-server
 allowance every peer gets before it has done anything — is where the principle
-lives, and `freeridersKeepTheFloor` is the test that the mechanism has not eaten
+lives, and *keeps the access floor open to a peer that has earned nothing*
+(`sim/reciprocity.test.ts`) is the test that the mechanism has not eaten
 it. The floor must be a **per-server budget shared among strangers**, never a
 per-stranger grant; the table above is what the per-stranger form costs.
 
@@ -871,13 +860,13 @@ behind H1/H3 above.
 
 Pay a provider for **bytes held, over an epoch**, where:
 
-- the provider chooses what to tell us (`storedBytes` rides in its own
-  heartbeat, `capacityAtStart` is self-declared), and
-- the verification is currently circular — `validate` checks the claim against
-  `rewardTerms`, derived from the same self-report.
+- the provider chose what to tell us (stored bytes rode in its own heartbeat,
+  capacity was self-declared), and
+- the verification was circular — the claim was checked against terms derived
+  from the same self-report (all deleted 2026-09-22; HISTORY.md §5.1).
 
 A solution must produce evidence that is **cheap to generate on a weak device**
-(Principle 1c: IoT, single-board computers), **cheap to verify**, **bounded per
+(Principle 1 — access on any class of device: IoT, single-board computers), **cheap to verify**, **bounded per
 node** (the scale invariant, both dimensions), and **not forgeable by
 collusion** between a provider and any single other party.
 
@@ -892,7 +881,7 @@ These change which options are expensive:
 | Unpredictable beacon | `consensus/seed.ts` → `deriveNextSeed` | A per-epoch value nobody can predict in advance. Challenges can be *derived* rather than *issued*. |
 | ECVRF + sortition | `consensus/vrf.ts`, `sortition.ts` | Unpredictable, verifiable selection of who does a job. |
 | Slashing + fraud proofs | `consensus/slashing.ts`, `fraud.ts` | Equivocation already freezes an account permanently. Punishment machinery exists. |
-| Spot checks + receipts | `network/storage-manager.ts` | Providers are already challenged and uploaders already confirm — but **none of it reaches the reward path**. |
+| Spot checks + receipts | `network/storage/spot-checks.ts`, `receipts.ts` | Providers are challenged and uploaders confirm. As built this feeds the **lease** (custody), never the payout — payment is metered on reader receipts instead. |
 
 The first three together are the important discovery: **we can ask an
 unforgeable question and check the answer without anyone holding a reference
@@ -953,12 +942,12 @@ surface with it.
 |---|---|---|---|---|
 | **A1** receipts | ✗ Collusion: an uploader and provider attest each other; nothing is transferred | ✓ free | ✓ | **Rejected at step 1** — it is self-reporting with two signatures instead of one |
 | **A2** peer checks on-chain | ~ Depends entirely on *who* checks; self-selected checkers collude | ~ O(checks) gossip | ✓ | Only viable with A3's selection |
-| **A3** VRF challengers | ✓ Challenger unpredictable | ~ Interactive: both parties must be online in the window | ~ Penalises intermittent nodes — a phone or an IoT sensor is offline when its audit lands | Viable, but fights Principle 1c |
+| **A3** VRF challengers | ✓ Challenger unpredictable | ~ Interactive: both parties must be online in the window | ~ Penalises intermittent nodes — a phone or an IoT sensor is offline when its audit lands | Viable, but fights Principle 1 (device access) |
 | **A4** beacon self-proofs | ✓ Nobody issues the challenge, so nobody can be bribed; unpredictable until the epoch opens | ✓ Read k chunks + hash; verify is O(k·log n) with no reference copy | ✓ Works offline-ish: the provider proves on its own schedule within the epoch | **Strongest candidate** |
-| **A5** sealing/SNARKs | ✓✓ Also defeats dedup and outsourcing | ✗ Sealing costs hours of CPU and GBs of RAM | ✗ Excludes phones, browsers, SBCs — kills Principle 1c and 3c outright | **Rejected at step 3**, and would have failed step 2 |
+| **A5** sealing/SNARKs | ✓✓ Also defeats dedup and outsourcing | ✗ Sealing costs hours of CPU and GBs of RAM | ✗ Excludes phones, browsers, SBCs — kills Principle 1 (any class of device) and Principle 3 (runs on as many kinds of device as possible) outright | **Rejected at step 3**, and would have failed step 2 |
 | **A6** PoR + erasure coding | ✓ Strong recoverability | ~ Encoding cost on upload; more bytes stored | ~ Fine | Complementary to A4, not a substitute |
 | **B1** uploader pays | ✓✓ Collusion becomes **economically null** — a self-dealer pays themselves and loses the fee | ✓ No new proofs needed for the anti-theft property | ~ Unfunds public-good and long-tail content; introduces "who pays for the commons?" | **Strong, and orthogonal** — combine, don't choose |
-| **B2** bonded capacity | ✓ Real cost to lying | ✓ | ✗ A bond is a wealth gate on participation — Principle 1a | Rejected unless the bond is nominal |
+| **B2** bonded capacity | ✓ Real cost to lying | ✓ | ✗ A bond is a wealth gate on participation — Principle 1 (no eligibility test) | Rejected unless the bond is nominal |
 | **B3** pay for bandwidth | ~ Collusion via fake reads | ✓ | ✗ Cold content earns nothing, so unread data is unfunded — breaks durability-as-flow | Rejected as the primary meter |
 | **C1** optimistic + slash | ✓ *if* a challenge is cheap and a punishment exists | ✓✓ Cheapest common path | ✓ | **Strong, and orthogonal** — the enforcement layer for A4 |
 | **D1** pay nothing | ✓✓ No incentive to fake | ✓✓ | ~ Durability rests on altruism | The honest baseline. If no option beats it on security *and* keeps supply, take it |
@@ -981,7 +970,7 @@ Mitigations, none complete: sample enough chunks that fetching approaches
 fetching the whole object; require the proof early in the epoch with a tight
 deadline; make the beacon unpredictable so nothing can be prefetched. The
 honest ceiling: **A4 proves retrievability, not physical storage.** Only sealing
-(A5) proves the latter, and A5 is rejected on Principle 1c. So the system pays
+(A5) proves the latter, and A5 is rejected on Principle 1 (device access). So the system pays
 for *the ability to produce the bytes on demand*, which is arguably the property
 users actually want — but it must be **documented as that**, not described as
 proof of storage.

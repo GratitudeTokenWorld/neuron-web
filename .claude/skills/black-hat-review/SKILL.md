@@ -15,7 +15,11 @@ gets found by the people who are actually looking.
 
 Dev mode is the window. Chain and relay data are disposable, there are no real
 users and no real money, and Lucian has said to wipe freely — so **break
-things now**, at the only time breaking them is free.
+things now**, at the only time breaking them is free. The cloud relays are
+deleted (paused 2026-10-17): attack the local stack (`LOCAL_ONLY=1`), and
+remember its relay exempts loopback from every per-IP limit — a rate-limit
+attack has to arrive from a non-loopback address, or be a unit test against
+`relay/rate-limit.ts`.
 
 ## How to run a pass
 
@@ -44,7 +48,9 @@ The targets, roughly by what an attacker gains:
   minting humans mints power. Known ceiling: `/face-verify/verify` accepts a
   client-supplied 128-float descriptor and has never seen a camera — liveness
   is enforced entirely client-side. The relay's real defences are the per-IP
-  cap and `FACE_MAX`. Do not describe the trajectory proof as liveness-proof.
+  cap (`relay/rate-limit.ts`; loopback is the only exemption) and `FACE_MAX`,
+  and identity is not yet enforced at consensus at all (ARCHITECTURE §13 S8).
+  Do not describe the trajectory proof as liveness-proof.
 - **Rewards.** Anything self-reported that meters a payout. Ask: who says how
   many bytes are held, and what would a lie be worth?
 - **Custody.** Getting paid for bytes you do not hold; making someone else
@@ -56,7 +62,10 @@ The targets, roughly by what an attacker gains:
 - **Relays.** They are the shared, always-on surface: unbounded per-key state,
   unauthenticated endpoints, amplification (one cheap request causing expensive
   work elsewhere), and anything that makes a relay fetch or broadcast on
-  command.
+  command. The code is one module per concern under `relay/` (routes in
+  `routes-identity.ts` / `routes-archive.ts`, limits in `rate-limit.ts` and
+  `challenges.ts`); the table of what is bounded and how is SUPERNODE.md →
+  *Limits and refusals* — attack what is missing from it.
 - **Recovery.** The share-release gate is the one rate limit a client wipe
   cannot reset. Attack the ordering, the replay, and the backoff, not the
   crypto.
@@ -77,7 +86,8 @@ Rank by what it buys the attacker, not by how clever it is:
 
 Everything found this way goes in [docs/SCREENING.md](../../../docs/SCREENING.md)
 with what it cost, so the next pass starts from a real list rather than a
-blank page.
+blank page; a finding that stays open is listed in ARCHITECTURE.md §13, and
+one that needs Lucian's decision in docs/PROPOSALS.md.
 
 ## Traps specific to this codebase
 

@@ -45,9 +45,9 @@ design held verbatim, and was then implemented in this very repo.
 
 **What the survey found already sound** — the parts of neuronchain carried over:
 
-- Optimistic + conflict-only DAG voting model ([vote.ts](../src/core/vote.ts))
+- Optimistic + conflict-only DAG voting model (`core/vote.ts` — *since deleted with the legacy vote path*)
 - Independent per-account chains + IDB `byAccount`/version indexes + incremental sync
-- Snapshot bootstrap pipeline ([core/snapshot.ts](../src/core/snapshot.ts))
+- Snapshot bootstrap pipeline (`core/snapshot.ts` — *deleted 2026-10-17, ARCHITECTURE.md §13 S23*)
 - Content-addressed chunked media store + HTTP-over-WebRTC CDN ([smoke-store.ts](../src/network/smoke-store.ts))
 - Face+PIN+relay-share recovery (the v3 custody split — **not** the v2 combined key, which was PIN-strength only; see §6.2 below), attempt-state, post-quantum keys ([face-store.ts](../src/core/face-store.ts), [account.ts](../src/core/account.ts))
 - Generalizable signed-credential quorum (`TypedAttestation` + `checkQuorum`, `engine/core/attestation.ts`)
@@ -543,8 +543,9 @@ modules in `src/engine/core` and `src/engine/node`.)
   super-nodes; the account header retains the Merkle root so history stays
   provable. Hot RAM stays bounded.
 - **Bootstrap via sharded snapshots:** reuse the snapshot pipeline
-  ([core/snapshot.ts](../src/core/snapshot.ts) `createSnapshot/parseSnapshot`,
-  `topicSnapshots`, `applySnapshot` in node.ts) but make snapshots **per-shard**,
+  (`core/snapshot.ts` `createSnapshot/parseSnapshot`,
+  `topicSnapshots`, `applySnapshot` in node.ts — *all deleted 2026-10-17, S23;
+  the engine's `engine/node/snapshot.ts` is what was built*) but make snapshots **per-shard**,
   so a node fetches only the shards it needs.
 - **Incremental, account-scoped sync:** reuse `byBlockVersion`/`byVersion`
   indexes, `loadBlocksSince`/`loadChangedAccounts`, and the version watermarks in
@@ -560,9 +561,9 @@ Merkle accumulators, archival tiering, account-scoped delta sync.
 
 ### 3.2 Consensus: the legacy vote path and the roadmap (Subsystem 2)
 
-*Written as a roadmap over the legacy `src/core/vote.ts` (which still exists and
-is still driven from `node.ts`); read its "current model" and "current limit"
-as the pre-engine survey.*
+*Written as a roadmap over the legacy `src/core/vote.ts` conflict-vote path
+(since deleted — engine consensus is ARCHITECTURE.md §5); read its "current
+model" and "current limit" as the pre-engine survey.*
 
 **Current model (keep it — it's good):** optimistic confirmation + **conflict-only**
 stake-weighted voting; voting fires only on a same-parent fork
@@ -604,7 +605,10 @@ topic since fixed by G1; the rest still stand)*
 true })`; relays run it in server mode, still unused for content). As of
 2026-09-23 the `accounts` and `keyblobs` topics are gone, but the block synapses,
 `votes`, `files` and several storage topics are still global — ARCHITECTURE.md →
-§13, S5.
+§13, S5. *(2026-10-17: the block synapses and `votes` were still subscribed, their
+messages dropped unread, S24. 2026-12-15: both are unsubscribed on clients and
+relays and their helpers deleted. The files named here have since been split —
+current pointers are in ARCHITECTURE.md §6.)*
 
 The target design once read "Turn on the DHT … (currently unused — not built as
 of 2026-09-23)" and "the existing `PEER_RELAYS` mesh (`relay/server.ts`) becomes
