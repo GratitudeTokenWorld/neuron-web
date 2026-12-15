@@ -10,7 +10,7 @@ const shifted = (d: number, axis = 0) => { const v = zeros(); v[axis] = d; retur
 
 describe('the constants that two gates must agree on', () => {
   it('MATCH_THRESHOLD is 0.45 and the spread gates derive from it', () => {
-    // relay/face.ts FACE_MATCH_THRESHOLD must equal this (ARCHITECTURE.md §10.6).
+    // relay/face.ts FACE_MATCH_THRESHOLD is this constant, imported (ARCHITECTURE.md §10.6).
     expect(MATCH_THRESHOLD).toBe(0.45);
     expect(ENROLL_SPREAD_LIMIT).toBe(MATCH_THRESHOLD);
     expect(ENROLL_SPREAD_WARN).toBe(MATCH_THRESHOLD / 2);

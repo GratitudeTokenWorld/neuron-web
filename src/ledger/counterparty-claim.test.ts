@@ -202,7 +202,6 @@ describe('G2 — counterparty proof claims (no sender chain held)', () => {
     // Bob's node learns (via gossiped, self-verifying evidence) that alice
     // double-spent: two signed sends at the same height from HER OWN key.
     const chain = aliceLedger.getAccountChain(alice.pub);
-    const evidenceLedger = new EngineLedger('testnet');
     // Rebuild the fork: alice's real block at index 1 vs a crafted sibling.
     const { AccountAccumulator } = await import('../engine/core/accumulator.js');
     const { createBlock } = await import('../engine/core/block.js');

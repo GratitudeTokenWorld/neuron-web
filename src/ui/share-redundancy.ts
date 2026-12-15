@@ -1,8 +1,7 @@
 /**
  * Recovery-share redundancy repair (once per account per session).
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { getCachedRecoveryShare } from '../core/pin-crypto';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';

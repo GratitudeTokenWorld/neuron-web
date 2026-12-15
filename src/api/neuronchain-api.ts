@@ -53,7 +53,7 @@ export class NeuronChainAPI extends EventEmitter {
     this.node = new NeuronNode(network);
     const events = [
       'block:added', 'block:confirmed', 'block:conflict', 'block:rejected',
-      'account:synced', 'vote:received', 'peer:connected', 'peer:disconnected',
+      'account:synced', 'peer:connected', 'peer:disconnected',
       'contract:deployed', 'contract:executed', 'contract:error',
       'inbox:signal', 'auto:received', 'resync',
       'storage:registered', 'storage:deregistered',
@@ -385,6 +385,6 @@ export class NeuronChainAPI extends EventEmitter {
 
   getBlock(hash: string): Block | undefined { return this.node.ledger.getBlock(hash); }
   getChain(pub: string): readonly Block[] { return this.node.ledger.getAccountChain(pub); }
-  getRecentBlocks(limit = 50): Block[] { return this.node.ledger.getAllBlocks().slice(0, limit); }
+  getRecentBlocks(limit = 50): Block[] { return this.node.ledger.getRecentBlocks(limit); }
   getLedgerStats() { return this.node.ledger.getStats(); }
 }

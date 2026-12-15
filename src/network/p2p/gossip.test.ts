@@ -8,7 +8,7 @@ import { bytesToHex } from '../../engine/core/hash';
 import {
   acceptReset, resetPayload, RESET_FRESH_MS, acceptRelayAnnouncement, relayAnnouncePayload, RELAY_ANNOUNCE_SKEW_MS,
   parseEngineBlockMessage, parseDeltaRequest, parseConflictMessage, isCommitteeVoteMessage,
-  legacyVoteKey, isStorableAccountGossip, parsePeerAddrs, encode, decode,
+  isStorableAccountGossip, parsePeerAddrs, encode, decode,
 } from './gossip';
 
 const RELAY = '/dns4/relay.example/tcp/9090/ws/p2p/12D3KooWAbc';
@@ -164,13 +164,7 @@ describe('engine gossip parsing', () => {
   });
 });
 
-describe('legacy and shape rules', () => {
-  it('legacy votes key on blockHash:voterPub and drop explicit nulls', () => {
-    expect(legacyVoteKey({ blockHash: 'b', voterPub: 'v' })).toBe('b:v');
-    expect(legacyVoteKey({ blockHash: 'b', voterPub: 'v', signature: null })).toBeNull();
-    expect(legacyVoteKey({ blockHash: 'b' })).toBeNull();
-  });
-
+describe('shape rules', () => {
   it('account gossip needs pub + username and a current generation', () => {
     expect(isStorableAccountGossip({ pub: 'p', username: 'u' }, 3)).toBe(true);
     expect(isStorableAccountGossip({ pub: 'p', username: 'u', _gen: 3 }, 3)).toBe(true);

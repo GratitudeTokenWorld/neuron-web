@@ -4,7 +4,7 @@
  * which cannot reproduce a 128-D bin vector (ARCHITECTURE.md §10.6).
  * WebCrypto only; no detector, no DOM.
  */
-import { bytesToHex } from '../dag-block';
+import { bytesToHex } from '../../engine/core/hash';
 
 /** AES key from a quantized descriptor; the per-account salt stops cross-account precomputation. */
 export async function deriveFaceKey(quantized: number[], accountPub: string): Promise<CryptoKey> {

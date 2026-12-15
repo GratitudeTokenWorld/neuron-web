@@ -37,8 +37,6 @@ export type RelayNode = Awaited<ReturnType<typeof createLibp2p<{
 
 type PrivateKey = RelayPrivateKey;
 
-const NUM_SYNAPSES = 4;
-
 /**
  * Create and start the libp2p node, then wire it up. Null if it fails to start
  * (e.g. EADDRINUSE) — the caller's HTTP server stays up regardless.
@@ -160,8 +158,6 @@ async function wireRelayNode(node: RelayNode) {
 
   for (const network of ['testnet', 'mainnet']) {
     const pfx = `neuronchain/${PROTOCOL_VERSION}/${network}`;
-    for (let i = 0; i < NUM_SYNAPSES; i++) pubsub.subscribe(`${pfx}/blocks/${i}`);
-    pubsub.subscribe(`${pfx}/votes`);
     pubsub.subscribe(`${pfx}/accounts`);
     pubsub.subscribe(`${pfx}/generation`);
     pubsub.subscribe(`${pfx}/storage/cache-requests`);
@@ -171,7 +167,6 @@ async function wireRelayNode(node: RelayNode) {
     pubsub.subscribe(`${pfx}/lockouts`);
     pubsub.subscribe(`${pfx}/peer-addrs`);
     pubsub.subscribe(`${pfx}/relays`);
-    pubsub.subscribe(`${pfx}/snapshots`);
   }
   // NOTE: dynamic topics (engine-blocks/{shard}, engine-delta-req/{shard},
   // inbox/{pubShort}) are forwarded by the subscription-change mirror further

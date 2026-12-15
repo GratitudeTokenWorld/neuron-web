@@ -1,6 +1,5 @@
 /**
- * Wire shapes and shared state types for the storage subsystem. Re-exported by
- * `storage-manager.ts`, which stays the public import path.
+ * Wire shapes and shared state types for the storage subsystem.
  */
 
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';

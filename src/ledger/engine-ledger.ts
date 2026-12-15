@@ -1,5 +1,4 @@
 import { EventEmitter } from '../core/events.js';
-import type { Vote } from '../core/vote.js';
 import {
   createOpenBlock,
   createBlock,
@@ -36,8 +35,8 @@ import { EpochWeights, snapshotWeights } from './engine/epoch-weights.js';
 import { classifyBlockStatus, countBlockStatuses } from './engine/status.js';
 
 export {
-  MINT, CHALLENGE_WINDOW_MS, DEFAULT_COMMITTEE_SIZE, EPOCH_WEIGHT_RETAIN, REQUIRED_ATTESTERS,
-  type SignerKeys, type LedgerAccount, type LegacyContract, type OpenIdentity,
+  CHALLENGE_WINDOW_MS, REQUIRED_ATTESTERS,
+  type SignerKeys, type LedgerAccount, type OpenIdentity,
 } from './engine/types.js';
 
 /**
@@ -95,7 +94,7 @@ export class EngineLedger extends EventEmitter {
     nftExists: (tokenId) => this.nfts.info.has(tokenId) || this.nfts.burned.has(tokenId),
     nftOwner: (tokenId) => this.nfts.owner.get(tokenId),
     nftTransferClaimed: (hash) => this.nfts.claimed.has(hash),
-    validateStorage: (block) => this.providerLedger.validate(block, Date.now()),
+    validateStorage: (block) => this.providerLedger.validate(block),
   };
 
   constructor(
@@ -501,7 +500,7 @@ export class EngineLedger extends EventEmitter {
       h.acc,
     );
     this.commitLocal(h, block, () => {
-      this.providerLedger.apply(block, timestamp);
+      this.providerLedger.apply(block);
       this.emitStorageEvent(block);
     });
     return { block };
@@ -598,7 +597,7 @@ export class EngineLedger extends EventEmitter {
     } else if (block.type === 'nft-burn') {
       this.applyNftBurn(block);
     } else if (block.type.startsWith('storage-')) {
-      this.providerLedger.apply(block, Date.now());
+      this.providerLedger.apply(block);
       this.emitStorageEvent(block);
     }
     this.allBlocks.set(block.hash, block);
@@ -834,8 +833,6 @@ export class EngineLedger extends EventEmitter {
   }
 
   isEquivocated(pub: string): boolean { return this.equivocated.has(pub); }
-  getEquivocationEvidence(pub: string): DoubleSpendEvidence | undefined { return this.equivocated.get(pub); }
-  allEquivocationEvidence(): DoubleSpendEvidence[] { return [...this.equivocated.values()]; }
 
   // ── Validator state + epochs (committee voting) ──────────────────────────────
 
@@ -864,8 +861,6 @@ export class EngineLedger extends EventEmitter {
   validatorWeight(pub: string): number { return this.validatorRegistry.weightOf(pub); }
   /** Summed validator weight — the sortition denominator (`totalWeight`). */
   totalValidatorWeight(): number { return this.validatorRegistry.totalWeight(); }
-  /** All currently-eligible validators (for committee sortition over the global pool). */
-  validatorSet(): Hex[] { return this.validatorRegistry.validators(); }
 
   get currentEpoch(): number { return this.epoch; }
   /** The seed driving sortition for the current epoch. */
@@ -945,6 +940,12 @@ export class EngineLedger extends EventEmitter {
     return all.sort((a, b) => a.timestamp - b.timestamp);
   }
 
+  /** Held blocks NEWEST first. Lists that said "recent" sliced the oldest-first array and showed the oldest. */
+  getRecentBlocks(limit = Infinity): Block[] {
+    const all = this.getAllBlocks().reverse();
+    return Number.isFinite(limit) ? all.slice(0, Math.max(0, limit)) : all;
+  }
+
   /**
    * Counts over the chains this node HOLDS, by `getBlockStatus` — this node's
    * view, not the network's. O(held), which is O(own + followed).
@@ -967,8 +968,8 @@ export class EngineLedger extends EventEmitter {
   }
 
   // ── Legacy-ledger compatibility surface ──────────────────────────────────────
-  // Lets node.ts / main.ts treat this like the old ledger; contracts and fork
-  // voting are inert stubs. When migrating a caller, delete its use of this.
+  // Lets node.ts and src/ui/ treat this like the old ledger; contracts are
+  // inert stubs. When migrating a caller, delete its use of this.
 
   /** All blocks by hash, maintained as blocks are added/applied. */
   readonly allBlocks = new Map<string, Block>();
@@ -986,17 +987,6 @@ export class EngineLedger extends EventEmitter {
   }
   /** Deferred: smart contracts. */
   readonly contracts = new Map<string, LegacyContract>();
-  /**
-   * Inert: no fork voting (fraud proofs + committee finality instead). Every
-   * block reads 'confirmed', so node.ts's conflict-vote path never reaches
-   * getSiblings, which does not exist at runtime.
-   */
-  readonly votes: {
-    registerBlock(blockHash: string, previousHash: string, accountPub: string): 'confirmed' | 'conflict';
-    getStatus(blockHash: string): 'confirmed' | 'rejected' | 'pending' | 'conflict';
-    getSiblings?(blockHash: string): string[];
-  } = { registerBlock: () => 'confirmed' as const, getStatus: () => 'confirmed' as const };
-
   getAccountByPub(pub: string): LedgerAccount | undefined {
     return this.accountsByPub.get(pub);
   }
@@ -1023,12 +1013,6 @@ export class EngineLedger extends EventEmitter {
   getStorageProviders(): StorageProviderState[] {
     return this.providerLedger.allProviders();
   }
-  getMaxAccountsPerFace(): number {
-    return this.network === 'mainnet' ? 1 : 3;
-  }
-  getFaceAccountCount(): number {
-    return 0; // dedup is by nullifier now, not faceMapHash
-  }
   estimateBlockchainSizeBytes(): number {
     return this.allBlocks.size * 600;
   }
@@ -1043,10 +1027,6 @@ export class EngineLedger extends EventEmitter {
       this.providerLedger.liveProviders(Date.now()), pub => this.providerLedger.freeBytes(pub), fileSizeBytes, minCopies,
     );
   }
-  castVote(_vote?: Vote): void {
-    /* inert: fork safety is fraud proofs + committee finality */
-  }
-  processConflicts(): void {}
   purgeAccount(pub: string): void {
     this.held.delete(pub);
     this.providerLedger.providers.delete(pub);

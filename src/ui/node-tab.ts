@@ -1,8 +1,7 @@
 /**
  * Node tab render: node stats and the known-relays table.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { $, escHtml, trunc } from './dom';
 import { fmtAgo, fmtUptime } from './format';
@@ -14,7 +13,6 @@ export function refreshNode() {
   $('#nodeStats').innerHTML = `
     <div class="stat-item"><div class="stat-label">Status</div><div class="stat-value small" style="color:${s.status === 'stopped' ? 'var(--danger)' : s.status === 'validating' ? 'var(--success)' : 'var(--accent)'}">${s.status.toUpperCase()}</div></div>
     <div class="stat-item"><div class="stat-label">Uptime</div><div class="stat-value">${uptime}</div></div>
-    <div class="stat-item"><div class="stat-label">Synapses</div><div class="stat-value">${s.synapses}</div></div>
     <div class="stat-item"><div class="stat-label">Peer ID</div><div class="stat-value small">${escHtml(trunc(s.peerId, 16))}</div></div>
     <div class="stat-item"><div class="stat-label">Network</div><div class="stat-value small">${s.network}</div></div>
   `;

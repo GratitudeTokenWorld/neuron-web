@@ -2,8 +2,7 @@
  * Block field normalization: engine accountId/amount/sourceHash vs the legacy
  * AccountBlock accountPub/receiveAmount/sendFrom the renderers still read. Pure.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import type { Block as EngineBlock } from '../engine/core/block';
 

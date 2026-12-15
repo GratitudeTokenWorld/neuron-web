@@ -30,7 +30,7 @@ const DAY = 100 * STORAGE_EPOCH_MS;
 
 function registered(capacityGB = 10, at = DAY - STORAGE_EPOCH_MS): ProviderLedger {
   const pl = new ProviderLedger();
-  pl.apply(blk('storage-register', at, { capacityGB, deviceId: 'dev-1' }), at);
+  pl.apply(blk('storage-register', at, { capacityGB, deviceId: 'dev-1' }));
   return pl;
 }
 
@@ -98,8 +98,8 @@ describe('lease liveness', () => {
     // "live" forever.
     const pl = registered(10, DAY);
     const later = DAY + MAX_OFFLINE_MS + 1_000;
-    pl.apply(blk('storage-deregister', later, {}), later);
-    pl.apply(blk('storage-register', later + 1, { capacityGB: 10, deviceId: 'dev-1' }), later + 1);
+    pl.apply(blk('storage-deregister', later, {}));
+    pl.apply(blk('storage-register', later + 1, { capacityGB: 10, deviceId: 'dev-1' }));
     expect(pl.isLive(PUB, later + 2)).toBe(false);
   });
 
@@ -118,7 +118,7 @@ describe('lease liveness', () => {
 
   it('holds no lease at all once deregistered', () => {
     const pl = registered(10, DAY);
-    pl.apply(blk('storage-deregister', DAY + 1_000, {}), DAY + 1_000);
+    pl.apply(blk('storage-deregister', DAY + 1_000, {}));
     expect(pl.isLive(PUB, DAY + 2_000)).toBe(false);
     expect(pl.leaseExpiresAt(PUB)).toBe(0);
     expect(pl.allProviders()).toHaveLength(0);

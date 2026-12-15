@@ -7,6 +7,8 @@
 
 import { promises as fs } from 'fs';
 import { verify as engineVerify } from '../src/engine/core/keys.js';
+// One builder for signer and verifier (SCREENING.md §3).
+import { accountRecordPayload, type AccountRecord as SignedAccountRecord } from '../src/network/account-resolver.js';
 import { ACCOUNTS_FILE, ARCHIVE_ENABLED, dlog } from './config.js';
 import { atomicWrite } from './persist.js';
 import type { UsernameClaim } from './usernames.js';
@@ -36,7 +38,7 @@ export function clearAccounts() { accountStore.clear(); accountsDirty = true; }
 /** Archive an account record (verified, newest wins); true iff it was stored. */
 export function archiveAccountRecord(acc: Record<string, unknown> | null | undefined, network: string): boolean {
   if (!ARCHIVE_ENABLED || !acc || !acc.pub || !acc.username) return false;
-  const payload = `account:${acc.pub}:${acc.username}:${acc.createdAt}:${acc.faceMapHash}`;
+  const payload = accountRecordPayload(acc as SignedAccountRecord);
   try {
     if (!acc._sig || !engineVerify(String(acc._sig), payload, String(acc.pub))) return false;
   } catch { return false; }

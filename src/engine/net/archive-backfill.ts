@@ -3,7 +3,8 @@
  * lacked — demand-driven, `O(actual queries)`, never an `O(archive)` sync-on-rejoin
  * (ARCHITECTURE.md §6.3). It is a LIMITER because most misses are for things that
  * do not exist (typos, scans); unlimited, any URL becomes a federation-wide
- * amplifier. Pure on purpose: `relay/server.ts` is covered by no test.
+ * amplifier. Pure on purpose, so the policy is tested apart from the relay's I/O
+ * (`relay/backfill.ts`).
  */
 
 /** Why a backfill request was or was not made. Never silent. */

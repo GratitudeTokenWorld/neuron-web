@@ -118,7 +118,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
         res.end();
       }
     } catch (e) {
-      console.error('[FaceVerify] HTTP error:', e);
+      console.error('[Relay] HTTP error:', e);
       if (!res.headersSent) { res.writeHead(500); res.end(); }
     }
   });

@@ -1,8 +1,7 @@
 /**
  * Chain tab render.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { VERIFICATION_MINT_AMOUNT, formatUNIT } from '../core/dag-block';
 import { type AnyBlock, type ExplorerBlock, blockAccount, blockAmount, storageCapacityText } from './blocks';
@@ -30,7 +29,7 @@ export function refreshChain() {
     <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">Block-Lattice DAG</div></div>
   `;
 
-  const blocks = node.ledger.getAllBlocks().slice(0, 15);
+  const blocks = node.ledger.getRecentBlocks(15);
   $('#recentBlocks').innerHTML = blocks.length === 0
     ? '<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">No blocks yet</td></tr>'
     : blocks.map((b: ExplorerBlock) => {

@@ -1,13 +1,12 @@
 /**
  * Account recovery by face (+ PIN + relay-released share for v3).
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys, buildAccount } from '../core/account';
 import { signData } from '../core/crypto';
 import { EncryptedKeyBlob, createEncryptedKeyBlob, generateRecoveryShare, recoverKeysWithFace, updateAttemptStateInBlob, verifyKeyBlobHash } from '../core/face-store';
-import { loadModels, startCamera } from '../core/face-verify';
+import { type FaceMap, loadModels, startCamera } from '../core/face-verify';
 import { LockoutNotice, cacheRecoveryShare, derivePinRawBits, getBackoffMs, getCachedRecoveryShare, lockoutPayload, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
 import type { TrajectoryProof } from '../core/recovery-challenge';
 import { writeReloadLog } from '../core/reload-monitor';
@@ -54,7 +53,11 @@ export function wireFaceRecovery(): void {
 
       // Fetch encrypted key blob from libp2p network / IndexedDB
       setCameraStatus('<span class="spinner"></span> Fetching encrypted keys from chain...');
-      const blobData = await node.net.findKeyBlobByUsername(username);
+      // Who owns the name is /resolve's answer (attested registry, relay agreement),
+      // not the blob's: anyone can sign a blob that NAMES any username. Unknown or
+      // contested (null) ⇒ fall back to the best signature-verified blob.
+      const ownerPub = await node.resolveAccount(username).catch(() => null);
+      const blobData = await node.net.findKeyBlobByUsername(username, ownerPub ?? undefined);
       if (!blobData) {
         toast('No key blob found for this username on the chain', 'error');
         hideCameraModal();
@@ -147,7 +150,7 @@ export function wireFaceRecovery(): void {
       // are pulled out where each call site knows its own type — narrowing a
       // union of the two afterwards degrades `proofs` to `{}`.
       let captureProofs: Map<string, TrajectoryProof> | null = null;
-      let faceMap: import('../core/face-verify').FaceMap;
+      let faceMap: FaceMap;
       if (needsRelease) {
         const r = await recoveryProofCapture(video, challenges);
         hideCameraModal();
@@ -228,7 +231,7 @@ export function wireFaceRecovery(): void {
       // Reset attempt counter on successful recovery
       await recordPinSuccess(blob.pub);
       const updatedBlob = await updateAttemptStateInBlob(blob, faceKey, { failedAttempts: 0, lockedUntil: 0 });
-      await node.net.saveKeyBlob(accountId, updatedBlob as unknown as Record<string, unknown>);
+      await node.net.saveKeyBlob(accountId, updatedBlob as unknown as Record<string, unknown>, engineKeysFromAppPrivate(keys.priv).priv);
 
       // Cache PIN key + raw bits for this session (raw bits needed for combined-key face update)
       if (pin && blob.pinSalt) {
@@ -276,7 +279,7 @@ export function wireFaceRecovery(): void {
               }
               const newBlob = await createEncryptedKeyBlob(keys, username, faceMap.canonical, blob.faceMapHash, newPin, accountId, upgradeShare);
               if (upgradeShare) await cacheRecoveryShare(accountId, shareToHex(upgradeShare));
-              await node.net.saveKeyBlob(accountId, newBlob as unknown as Record<string, unknown>);
+              await node.net.saveKeyBlob(accountId, newBlob as unknown as Record<string, unknown>, engineKeysFromAppPrivate(keys.priv).priv);
               const saltBytes = Uint8Array.from(atob(newBlob.pinSalt!), c => c.charCodeAt(0));
               const newRawBits = await derivePinRawBits(newPin, saltBytes);
               const newPinKey = await crypto.subtle.importKey('raw', newRawBits as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);

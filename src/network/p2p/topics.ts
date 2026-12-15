@@ -4,24 +4,14 @@
  */
 
 // Nodes on a different PROTOCOL_VERSION share no topics, so they cannot corrupt
-// each other's state even on the same relay and network name.
-// relay/config.ts carries its own copy and must match.
+// each other's state even on the same relay and network name. The one owner:
+// the relay imports it (relay/config.ts).
 export const PROTOCOL_VERSION = 'v1';
-
-export const NUM_SYNAPSES = 4;
-
-export function getSynapseIndex(accountPub: string): number {
-  let hash = 0;
-  for (let i = 0; i < accountPub.length; i++) {
-    hash = ((hash << 5) - hash + accountPub.charCodeAt(i)) | 0;
-  }
-  return Math.abs(hash) % NUM_SYNAPSES;
-}
 
 const base = (network: string): string => `neuronchain/${PROTOCOL_VERSION}/${network}`;
 
-export function topicBlocks(network: string, synapse: number): string { return `${base(network)}/blocks/${synapse}`; }
-export function topicVotes(network: string): string { return `${base(network)}/votes`; }
+// The legacy `blocks/0..3` synapses and the `votes` topic are gone: nothing
+// published there and every message was dropped (ARCHITECTURE §13 S24).
 export function topicAccounts(network: string): string { return `${base(network)}/accounts`; }
 // The prefix must include the version segment to match topicInbox() (omitting
 // it once silently dropped every signal).
@@ -73,10 +63,7 @@ export function engineShardTopics(network: string, shard: number): string[] {
  * accounts are resolved on demand (account-resolver.ts).
  */
 export function startupTopics(network: string): string[] {
-  const topics: string[] = [];
-  for (let i = 0; i < NUM_SYNAPSES; i++) topics.push(topicBlocks(network, i));
-  topics.push(
-    topicVotes(network),
+  return [
     topicGeneration(network),
     topicStorageReceipts(network),
     topicStorageCacheRequests(network),
@@ -86,28 +73,23 @@ export function startupTopics(network: string): string[] {
     topicPeerAddrs(network),
     topicRelays(network),
     topicFileAnnouncements(network),
-  );
-  return topics;
+  ];
 }
 
 export type TopicKind =
-  | 'generation' | 'legacy-blocks'
+  | 'generation'
   | 'engine-blocks' | 'engine-delta-req' | 'engine-conflict' | 'engine-vote'
-  | 'votes' | 'accounts' | 'inbox'
+  | 'accounts' | 'inbox'
   | 'storage-receipts' | 'storage-cache-requests' | 'storage-delete-requests' | 'storage-replace-requests'
   | 'files' | 'lockouts' | 'peer-addrs' | 'relays';
 
 /** Which handler an inbound topic goes to; null = not ours, dropped. */
 export function classifyTopic(network: string, topic: string): TopicKind | null {
   if (topic === topicGeneration(network)) return 'generation';
-  for (let i = 0; i < NUM_SYNAPSES; i++) {
-    if (topic === topicBlocks(network, i)) return 'legacy-blocks';
-  }
   if (topic.startsWith(engineBlocksPrefix(network))) return 'engine-blocks';
   if (topic.startsWith(engineDeltaReqPrefix(network))) return 'engine-delta-req';
   if (topic.startsWith(engineConflictPrefix(network))) return 'engine-conflict';
   if (topic.startsWith(engineVotePrefix(network))) return 'engine-vote';
-  if (topic === topicVotes(network)) return 'votes';
   if (topic === topicAccounts(network)) return 'accounts';
   if (topic.startsWith(inboxPrefix(network))) return 'inbox';
   if (topic === topicStorageReceipts(network)) return 'storage-receipts';

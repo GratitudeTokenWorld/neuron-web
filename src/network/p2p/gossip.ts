@@ -6,8 +6,6 @@
  */
 
 import { verifySignature } from '../../core/crypto';
-import type { AccountBlock } from '../../core/dag-block';
-import type { Vote } from '../../core/vote';
 import { decodeBlock, verifyBlock, type Block as EngineBlock } from '../../engine/core/block';
 import { hexToBytes } from '../../engine/core/hash';
 import { verify as engineVerify } from '../../engine/core/keys';
@@ -78,15 +76,7 @@ export function isCommitteeVoteMessage(vote: Partial<CommitteeVote> | null | und
   return !!(vote && vote.blockHash && vote.accountId && vote.pi && vote.sig && typeof vote.seats === 'number');
 }
 
-// ── Legacy topics ───────────────────────────────────────────────────────────
-
-/** Dedup key of a legacy vote, or null when it must be dropped. */
-export function legacyVoteKey(raw: Record<string, unknown>): string | null {
-  if (raw.blockHash === null || raw.voterPub === null || raw.signature === null) return null;
-  const vote = raw as unknown as Vote;
-  if (!vote.blockHash || !vote.voterPub) return null;
-  return `${vote.blockHash}:${vote.voterPub}`;
-}
+// ── Accounts ────────────────────────────────────────────────────────────────
 
 /** Account gossip worth storing (the signed-record overwrite guard needs the DB, so it stays with the caller). */
 export function isStorableAccountGossip(acc: Record<string, unknown>, generation: number): boolean {
@@ -95,19 +85,6 @@ export function isStorableAccountGossip(acc: Record<string, unknown>, generation
   return !!(acc.pub && acc.username);
 }
 
-export function serializeLegacyBlock(block: AccountBlock): Record<string, unknown> {
-  return {
-    hash: block.hash, accountPub: block.accountPub, index: block.index,
-    type: block.type, previousHash: block.previousHash, balance: block.balance,
-    timestamp: block.timestamp, signature: block.signature,
-    recipient: block.recipient || '', amount: block.amount ?? 0,
-    sendBlockHash: block.sendBlockHash || '', sendFrom: block.sendFrom || '',
-    receiveAmount: block.receiveAmount ?? 0, faceMapHash: block.faceMapHash || '',
-    contractData: block.contractData || '', contentCid: block.contentCid || '',
-    updateData: block.updateData || '',
-    relayCredentials: block.relayCredentials ? JSON.stringify(block.relayCredentials) : '',
-  };
-}
 
 // ── Shape checks for topics the façade only re-emits ────────────────────────
 

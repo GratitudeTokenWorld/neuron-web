@@ -29,7 +29,7 @@ export interface LedgerAccount {
   pinVerifier?: string;
 }
 
-/** A legacy contract record (loaded from IDB by node.ts); there is no VM to create one. */
+/** A legacy contract record. Nothing creates one: there is no VM (ARCHITECTURE.md §4.2). */
 export interface LegacyContract {
   name: string;
   owner: string;

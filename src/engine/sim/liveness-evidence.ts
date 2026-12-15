@@ -529,7 +529,7 @@ export function discoveryPageCapture(args: {
 
 /**
  * PROPOSED. The one bound, shared by blocks and every signed off-chain message.
- * 5 min: presence already uses 60 s (storage-manager.ts → acceptPresence); a
+ * 5 min: presence already uses 60 s (network/storage/presence-routing.ts → accept); a
  * block may sit in an outbox longer than a beacon, and deferral (not
  * rejection) is the failure mode, so erring wide costs only attacker headroom.
  */

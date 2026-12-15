@@ -1,8 +1,7 @@
 /**
  * Node events → log lines and refreshes; the background refresh interval.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { formatUNIT } from '../core/dag-block';
 import { writeReloadLog } from '../core/reload-monitor';
@@ -77,7 +76,7 @@ export function wireNodeEvents() {
     addLog(`Cached ${trunc(cid, 12)} for ${resolveNamePlain(pub)}`, 'info');
     refreshStorage();
   });
-  uiOn(node, 'storage:replaced', (d: unknown) => {
+  uiOn(node.storage, 'storage:replaced', (d: unknown) => {
     const { pub, oldCid, newCid } = d as { pub: string; oldCid: string; newCid: string };
     addLog(`Replaced ${trunc(oldCid, 12)} → ${trunc(newCid, 12)} for ${resolveNamePlain(pub)}`, 'info');
     refreshStorage();

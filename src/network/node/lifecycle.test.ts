@@ -36,16 +36,13 @@ vi.mock('../libp2p-network', async () => {
     publishEngineVote() {}
     publishEngineConflict() {}
     saveAccount() {}
-    async saveContract() {}
-    async loadAccountChains() { return new Map(); }
     async loadAccounts() { return new Map(); }
-    async loadContracts() { return new Map(); }
     async loadAllEngineBlocks() { return []; }
     async loadChangedAccounts() { return new Map(); }
     async loadEngineBlocksSince() { return []; }
     getAccountVersionCounter() { return 0; }
     getEngineBlockVersionCounter() { return 0; }
-    getStats() { return { peerId: 'peer-self', peerCount: 0, synapses: 0 }; }
+    getStats() { return { peerId: 'peer-self', peerCount: 0 }; }
   }
   return { Libp2pNetwork, bakedBootstrapAddrs: () => [] };
 });

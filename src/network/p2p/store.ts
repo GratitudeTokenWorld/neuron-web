@@ -5,8 +5,6 @@
  */
 
 import { openDB, IDBPDatabase } from 'idb';
-import type { AccountBlock } from '../../core/dag-block';
-import type { Vote } from '../../core/vote';
 import { writeReloadLog } from '../../core/reload-monitor';
 import { encodeBlock, decodeBlock, type Block as EngineBlock } from '../../engine/core/block';
 import { bytesToHex, hexToBytes } from '../../engine/core/hash';
@@ -29,11 +27,14 @@ export interface FileIndexRecord {
 }
 
 export interface NeuronDB {
-  blocks: AccountBlock & { id?: string; _blockVersion?: number };
+  // `blocks`, `votes` and `contracts` are legacy stores nothing reads or writes
+  // any more; they stay in the schema (and in RESET_STORES) so the DB version
+  // does not have to change.
+  blocks: Record<string, unknown> & { hash: string };
   accounts: Record<string, unknown> & { pub: string };
   keyblobs: Record<string, unknown> & { pub: string };
   contracts: Record<string, unknown> & { id: string };
-  votes: Vote & { id?: string };
+  votes: Record<string, unknown>;
   trackedCids: TrackedCidRecord;
   knownRelays: KnownRelayRecord;
   fileIndex: FileIndexRecord;
@@ -149,19 +150,16 @@ type AnyDB = IDBPDatabase<any>;
 export class NeuronStore {
   db!: IDBPDatabase<NeuronDB>;
   private accountVersion: LsCounter;
-  private blockVersion: LsCounter;
   private engineBlockVersion: LsCounter;
 
   constructor(private readonly network: string) {
     this.accountVersion = new LsCounter(`neuronchain_acc_ver_${network}`);
-    this.blockVersion = new LsCounter(`neuronchain_blk_ver_${network}`);
     this.engineBlockVersion = new LsCounter(`neuronchain_eng_blk_ver_${network}`);
   }
 
   async open(): Promise<void> { this.db = await openNeuronDB(this.network); }
 
   getAccountVersionCounter(): number { return this.accountVersion.value; }
-  getBlockVersionCounter(): number { return this.blockVersion.value; }
   getEngineBlockVersionCounter(): number { return this.engineBlockVersion.value; }
 
   // ── Known relays ──
@@ -173,53 +171,6 @@ export class NeuronStore {
   }
   async deleteKnownRelay(addr: string): Promise<void> {
     await (this.db as AnyDB).delete('knownRelays', addr);
-  }
-
-  // ── Legacy blocks ──
-  putBlock(block: AccountBlock): void {
-    this.blockVersion.value++;
-    this.blockVersion.save();
-    this.db.put('blocks', { ...block, _blockVersion: this.blockVersion.value } as NeuronDB['blocks']).catch(() => {});
-  }
-
-  /** Blocks written after `sinceVersion` (exclusive), via the byBlockVersion index — O(new). */
-  async loadBlocksSince(sinceVersion: number): Promise<AccountBlock[]> {
-    try {
-      const all = await (this.db as AnyDB).getAllFromIndex(
-        'blocks', 'byBlockVersion', IDBKeyRange.lowerBound(sinceVersion, true),
-      );
-      return (all as AccountBlock[]);
-    } catch { return []; }
-  }
-
-  async loadAccountChains(): Promise<Map<string, AccountBlock[]>> {
-    const chains = new Map<string, AccountBlock[]>();
-    try {
-      const all = await this.db.getAll('blocks');
-      for (const b of all) {
-        const block = b as AccountBlock;
-        const chain = chains.get(block.accountPub) ?? [];
-        chain.push(block);
-        chains.set(block.accountPub, chain);
-      }
-      for (const [pub, chain] of chains) {
-        chains.set(pub, chain.sort((a, b) => a.index - b.index));
-      }
-    } catch { /* empty */ }
-    return chains;
-  }
-
-  async loadAccountChain(accountPub: string): Promise<AccountBlock[]> {
-    try {
-      const all = await (this.db as AnyDB).getAllFromIndex('blocks', 'byAccount', accountPub);
-      return (all as AccountBlock[]).sort((a, b) => a.index - b.index);
-    } catch {
-      // Full scan for databases without the v4 index.
-      try {
-        const all = await this.db.getAll('blocks');
-        return (all as AccountBlock[]).filter(b => b.accountPub === accountPub).sort((a, b) => a.index - b.index);
-      } catch { return []; }
-    }
   }
 
   // ── Accounts ──
@@ -274,23 +225,6 @@ export class NeuronStore {
         if (a.pub && a.username && isCurrentGeneration(a, generation)) map.set(String(a.pub), a);
       }
     } catch { /* index may not exist on old databases - caller falls back to loadAccounts */ }
-    return map;
-  }
-
-  // ── Contracts ──
-  putContract(id: string, contract: Record<string, unknown>): void {
-    this.db.put('contracts', { ...contract, id } as NeuronDB['contracts']).catch(() => {});
-  }
-
-  async loadContracts(): Promise<Map<string, Record<string, unknown>>> {
-    const map = new Map<string, Record<string, unknown>>();
-    try {
-      const all = await this.db.getAll('contracts');
-      for (const c of all) {
-        const contract = c as Record<string, unknown>;
-        if (contract.id) map.set(String(contract.id), contract);
-      }
-    } catch { /* empty */ }
     return map;
   }
 

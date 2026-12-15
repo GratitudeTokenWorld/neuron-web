@@ -1,8 +1,7 @@
 /**
  * DOM helpers and HTML-safe formatting shared by every view. No imports: safe to unit-test.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 export const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 export const $$ = <T extends HTMLElement>(sel: string) => document.querySelectorAll<T>(sel);

@@ -9,15 +9,10 @@
  */
 
 /**
- * The guide art canvas, authored 200x150 for 4:3; the square view crops the
- * viewBox to 150x150 about the face axis (x=100), so the art is unchanged.
- */
-export const GUIDE_ART_W = 200;
-export const GUIDE_ART_H = 150;
-
-/**
  * The constant `viewBox` (stream-independent, so nothing to refit on rotate).
- * Extremes fit: oval x 56-144, turn chevrons x=28/172 against bounds 25/175.
+ * The guide art is authored 200x150 for 4:3; this crops it to 150x150 about the
+ * face axis (x=100), so the art is unchanged. Extremes fit: oval x 56-144, turn
+ * chevrons x=28/172 against bounds 25/175.
  */
 export const GUIDE_VIEWBOX = '25 0 150 150';
 

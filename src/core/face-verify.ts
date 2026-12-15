@@ -5,7 +5,7 @@
 // detector, the canvas, the clock and the synthetic-face guards. Every DECISION
 // (thresholds, pass/fail, progress bars, references, matching) lives in pure
 // modules under ./face/ that take measurements as plain numbers and are tested
-// there. The public API is unchanged — callers import from here.
+// there. The UI imports from here; pure callers (face-store, tests) import ./face/ directly.
 import * as faceapi from '@vladmandic/face-api';
 import { testFaceSeed, syntheticDescriptor, TEST_FACE_BUILD } from './test-face';
 import type { CaptureCue, ChallengeAction } from './face/cues';
@@ -21,25 +21,11 @@ import { type PresenceGuard, markSeen, absenceBroken, faceCountVerdict } from '.
 import { type CalibrationResult, type CalibrationStep, NeutralCalibrator, CALIBRATION_TIMEOUT_MS } from './face/calibration';
 import { ChallengeDetector } from './face/challenges';
 
-// ── Public API, re-exported unchanged ──────────────────────────────────────
-export {
-  type CaptureGuide, type ChallengeAction, type CaptureCue,
-  CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN,
-} from './face/cues';
-export { debugMetrics } from './face/debug';
-export type { NeutralStats, NeutralBaseline } from './face/landmarks';
-export type { CalibrationFailure, CalibrationResult } from './face/calibration';
-export {
-  FACE_ABSENCE_LIMIT_MS, type PresenceGuard, newPresenceGuard,
-} from './face/presence';
-export {
-  MATCH_THRESHOLD, ENROLLMENT_SAMPLES, QUANT_BIN,
-  ENROLL_SPREAD_LIMIT, ENROLL_SPREAD_WARN,
-  quantizeDescriptor, compareFaces, descriptorSpread,
-} from './face/matching';
-export {
-  deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, decryptWithFaceKey, hashDescriptor,
-} from './face/face-crypto';
+// ── Re-exported for the UI ─────────────────────────────────────────────────
+export { type ChallengeAction, CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN } from './face/cues';
+export { newPresenceGuard } from './face/presence';
+export { quantizeDescriptor } from './face/matching';
+export { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey } from './face/face-crypto';
 
 let modelsLoaded = false;
 
@@ -71,10 +57,6 @@ export async function loadModels(): Promise<void> {
   await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
   await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
   modelsLoaded = true;
-}
-
-export function areModelsLoaded(): boolean {
-  return modelsLoaded;
 }
 
 // ──── Synthetic face (⚠ DEV/TEST ONLY) ────

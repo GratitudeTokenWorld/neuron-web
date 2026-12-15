@@ -13,6 +13,10 @@ describe('lockoutToEvict', () => {
     const m = new Map([['a', notice('a', 9)], ['b', notice('b', 1)], ['c', notice('c', 5)]]);
     expect(lockoutToEvict(m)).toBe('b');
   });
+
+  it('has nothing to evict from an empty table', () => {
+    expect(lockoutToEvict(new Map())).toBeUndefined();
+  });
 });
 
 describe('LockoutTable', () => {

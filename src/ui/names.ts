@@ -1,8 +1,7 @@
 /**
  * Account display names: the live username when known, else a truncated pub.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { type AnyBlock, blockAccount } from './blocks';
 import { escHtml, trunc } from './dom';

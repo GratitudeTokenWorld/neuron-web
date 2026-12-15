@@ -1,8 +1,7 @@
 /**
  * Identity endpoints: personhood attestation (`/face-verify/*`), the
  * recovery-share custodian (`/recovery-share*`) and the key-blob archive
- * (`/keyblob`). Security-critical — CLAUDE.md → Key custody / Face MATCHING.
- * Handler bodies are the pre-split server.ts code, moved verbatim.
+ * (`/keyblob`). Security-critical — CLAUDE.md → Security-critical rules → Identity.
  */
 
 import type { IncomingMessage, ServerResponse } from 'http';
@@ -30,7 +29,7 @@ import {
   recoveryShareStore, markRecoverySharesDirty, nidForAccount, recoverySharePayload,
   releaseBackoffMs, wrapShareForClient,
 } from './recovery.js';
-import { archiveKeyBlob, findKeyBlob } from './keyblobs.js';
+import { archiveKeyBlob, findKeyBlob, type ArchiveBlobResult } from './keyblobs.js';
 import { recordOperator } from './generation.js';
 import type { AttesterKey } from './identity-keys.js';
 
@@ -204,7 +203,7 @@ export async function handleRecoveryRelease(req: IncomingMessage, res: ServerRes
 }
 
 export async function handleKeyBlobPost(req: IncomingMessage, res: ServerResponse) {
-  // The owner POSTs its blob to the relays it knows; nobody else receives it (G3).
+  // The owner POSTs its SIGNED blob to the relays it knows; nobody else receives it (G3).
   const ip = getClientIp(req);
   if (!checkAndRecordIp(ipBlobLog, ip, BLOB_IP_MAX_PER_DAY)) {
     res.writeHead(429, { 'Content-Type': 'application/json' });
@@ -216,15 +215,23 @@ export async function handleKeyBlobPost(req: IncomingMessage, res: ServerRespons
     res.end(JSON.stringify({ error: (e as Error).message })); return;
   }
   const network = networkHeader(req);
-  const blob = body?.blob;
-  if (!blob || typeof blob.pub !== 'string' || typeof blob.encryptedKeys !== 'string' || typeof blob.username !== 'string') {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'blob{pub, encryptedKeys, username} required' })); return;
-  }
-  archiveKeyBlob(blob, network);   // newest-ts-wins lives in there
-  res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ ok: true }));
+  // Owner-signed, name-bound, bounded — the rules live in keyblobs.ts.
+  const result = archiveKeyBlob(body?.blob, network);
+  const [status, error] = KEY_BLOB_REPLY[result];
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(error ? { error } : { ok: true, stored: result === 'stored' }));
 }
+
+/** POST /keyblob outcome → HTTP status (+ error). `stale` is the owner's own older copy: not an error. */
+const KEY_BLOB_REPLY: Record<ArchiveBlobResult, [number, string?]> = {
+  stored: [200],
+  stale: [200],
+  disabled: [200],
+  malformed: [400, 'blob{pub (engine id), username (lower-case), encryptedKeys, updatedAt|createdAt} required'],
+  future: [400, 'blob timestamp is in the future'],
+  'bad-signature': [403, 'blob.sig must be the account key\'s signature over the blob'],
+  'name-taken': [409, 'username belongs to another account'],
+};
 
 export function handleKeyBlobGet(req: IncomingMessage, res: ServerResponse) {
   // Recovery blob fetch (query params, no preflight). The per-IP limit is

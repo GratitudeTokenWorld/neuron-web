@@ -1,8 +1,7 @@
 /**
  * Storage tab render: provider stats, network stat bar, providers table, content library.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { storageTiming } from '../engine/content/provider-ledger';
 import { loadContentLibrary } from './content-library';

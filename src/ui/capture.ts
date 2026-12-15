@@ -2,10 +2,10 @@
  * Camera modal, capture audio + cue, and the two face-capture flows
  * (challengeAndCapture for enrollment/change-face, recoveryProofCapture for recovery).
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { CHALLENGE_EXPRESSIONS, type ChallengeAction, EXPRESSIONS_PER_RUN, calibrateNeutral, captureFaceDescriptor, detectChallenge, enrollFace, holdPresence, newPresenceGuard, stopCamera } from '../core/face-verify';
+import { CHALLENGE_EXPRESSIONS, type ChallengeAction, EXPRESSIONS_PER_RUN, calibrateNeutral, captureFaceDescriptor, detectChallenge, enrollFace, holdPresence, newPresenceGuard, stopCamera, type FaceMap } from '../core/face-verify';
+import type { CaptureCue } from '../core/face/cues';
 import type { ActionProof, TrajectoryProof } from '../core/recovery-challenge';
 import type { RelayRecoveryChallenge } from '../network/recovery-share';
 import { $, escHtml } from './dom';
@@ -109,7 +109,7 @@ function beepOk(): void {
  * from a single source, so the surfaces never disagree. Labels stay
  * sentence-case in source (translatable); CSS uppercases them.
  */
-function renderCaptureCue(cue: import('../core/face-verify').CaptureCue): void {
+function renderCaptureCue(cue: CaptureCue): void {
   // Audio mirrors the bar: sweep up while approaching, chime on success, silence
   // on failure. Only the action guides get a tone — 'hold'/'search' are waits.
   const progress = Math.max(cue.left ?? 0, cue.right ?? 0);
@@ -240,7 +240,7 @@ const CAPTURE_DONE_DWELL_MS = 450;
 export async function challengeAndCapture(
   video: HTMLVideoElement,
   turnHint?: 'look-left' | 'look-right',
-): Promise<{ faceMap: import('../core/face-verify').FaceMap } | { failure: FaceCaptureFailure }> {
+): Promise<{ faceMap: FaceMap } | { failure: FaceCaptureFailure }> {
   const presence = newPresenceGuard();
   const turn = turnHint ?? (Math.random() < 0.5 ? 'look-left' : 'look-right');
   // Every expression plus the head turn, order drawn fresh each run.
@@ -311,7 +311,7 @@ export async function challengeAndCapture(
 export async function recoveryProofCapture(
   video: HTMLVideoElement,
   challenges: readonly RelayRecoveryChallenge[],
-): Promise<{ proofs: Map<string, TrajectoryProof>; faceMap: import('../core/face-verify').FaceMap } | { failure: FaceCaptureFailure }> {
+): Promise<{ proofs: Map<string, TrajectoryProof>; faceMap: FaceMap } | { failure: FaceCaptureFailure }> {
   const presence = newPresenceGuard();
   const totalSteps = challenges.reduce((n, c) => n + c.sequence.length, 0) + 2; // setup + actions + capture
   setCaptureStepCount(totalSteps);

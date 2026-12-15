@@ -4,7 +4,7 @@
  * every other upgrade path is refused.
  *
  * Registration is unauthenticated: the client's address is a fresh
- * `crypto.randomUUID()` per hub connection (smoke-store.ts → RelayHub) and
+ * `crypto.randomUUID()` per hub connection (src/network/smoke/hubs.ts → RelayHub) and
  * carries no key, so the hub cannot verify ownership. What it CAN enforce:
  *   - FIRST HOLDER WINS. An address held by a live socket is refused to any
  *     other socket (closed with REFUSED_ADDRESS_IN_USE). Before, a later

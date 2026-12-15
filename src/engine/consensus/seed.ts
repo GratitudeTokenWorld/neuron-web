@@ -1,4 +1,4 @@
-import { hash, hashHex, hexToBytes, utf8ToBytes, type Hex } from '../core/hash.js';
+import { hashHex, hexToBytes, utf8ToBytes, type Hex } from '../core/hash.js';
 
 /**
  * Accumulated-VRF epoch seed, with no beacon node:

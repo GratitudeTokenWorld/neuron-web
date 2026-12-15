@@ -144,9 +144,9 @@ export function forgeSettlements(args: {
       shard: head.shard, timestamp: now, balance: head.balance + amount, storage, amount,
     }, provider.priv, acc);
     maxBytes = Math.max(maxBytes, encodeBlock(block).length);
-    const err = ledger.validate(block, now);
+    const err = ledger.validate(block);
     if (err) { firstError ??= err; break; }
-    ledger.apply(block, now);
+    ledger.apply(block);
     head = block;
     accepted++;
     minted += Number(amount);

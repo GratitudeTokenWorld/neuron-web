@@ -26,7 +26,7 @@ import { Libp2pNetwork, FileIndexRecord } from './libp2p-network';
 import { SmokeStore } from './smoke-store';
 import { KeyPair } from '../core/crypto';
 import { signStorageMsg, verifyReceipt } from './storage-signing';
-import { getDeviceId, getRegionHint } from './node';
+import { getDeviceId, getRegionHint } from './node/device';
 // Timing comes from the engine ONLY — a fixed-value copy elsewhere would ignore
 // the `fast` dev profile, and two clocks for one thing has bitten three times.
 import { STORAGE_TICK_MS, MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
@@ -56,8 +56,6 @@ import { runSpotChecks, type SpotCheckDeps } from './storage/spot-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
 import { cachePayload, replacePayload } from './storage/payloads';
 import { GossipObservations } from './storage/gossip-observations';
-
-export type { StorageReceipt, CacheRequest, DeleteRequest, ReplaceRequest } from './storage/types';
 
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
@@ -290,11 +288,6 @@ export class StorageManager extends EventEmitter {
     }, 2_000);
   }
 
-  /** Walk the concurrency ladder against one provider (calibration-book.ts). */
-  async calibrateProvider(pub: string, cid: string, maxLevel = 16): Promise<void> {
-    return this.calibration.calibrate(pub, cid, maxLevel);
-  }
-
   /** Our identity as a prober, so samples carry who measured them. */
   private localPubForProbes(): string {
     return [...this.localKeys.keys()][0] ?? 'self';
@@ -399,7 +392,7 @@ export class StorageManager extends EventEmitter {
       this.emit('storage:providers-updated');
     }, statsRefreshMs());
 
-    // Re-announce own files every 5 min — the backstop for confirmAnnouncement.
+    // Re-announce own files every 5 min — the backstop for OwnFiles.confirm.
     this.reannounceInterval = setInterval(() => this.files.reannounce(), 5 * 60 * 1000);
 
     console.log('[StorageManager] Started');
@@ -852,11 +845,6 @@ export class StorageManager extends EventEmitter {
     }
   }
 
-  /** CIDs this node owns that the network has not taken custody of yet. */
-  stagingCids(): string[] {
-    return [...this.trackedCids.keys()].filter(cid => !this.isHandedOff(cid));
-  }
-
   /**
    * Resolve once the network has taken custody, or on timeout. `handedOff: false`
    * means "still only on this device", not an error — retries continue either way.
@@ -1027,10 +1015,6 @@ export class StorageManager extends EventEmitter {
 
   getReceipts(providerPub: string): StorageReceipt[] {
     return this.observed.receiptsFor(providerPub);
-  }
-
-  getTrackedCids(): Map<string, { ownerPub: string; confirmedProviders: Set<string> }> {
-    return this.trackedCids;
   }
 
   /**

@@ -759,11 +759,6 @@ export class SmokeStore {
     return Promise.race([fetch(), timeout]);
   }
 
-  async uncache(cidStr: string): Promise<void> {
-    this.assertStarted();
-    try { await this.fs.delete(`/cached/${cidStr}`); } catch { /* already removed */ }
-  }
-
   /** Delete a block from all local storage (smoke FS + OPFS + cache markers + chunk index). */
   async deleteBlock(cidStr: string): Promise<void> {
     this.assertStarted();

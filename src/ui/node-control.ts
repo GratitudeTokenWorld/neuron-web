@@ -1,8 +1,7 @@
 /**
  * Node start/stop, the restart watchdog, and relay announcement.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys } from '../core/account';
 import { startKeepAlive, stopKeepAlive } from '../core/keepalive';

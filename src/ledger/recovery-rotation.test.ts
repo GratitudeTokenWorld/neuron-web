@@ -1,9 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
-
-// face-store → face-verify pulls in the face-api/tfjs model libs at module load
-// (only needed for the camera, not the crypto helpers here). Stub them for Node.
-vi.mock('@tensorflow/tfjs', () => ({}));
-vi.mock('@vladmandic/face-api', () => ({}));
+import { describe, it, expect } from 'vitest';
 
 import type { KeyPair } from '../core/crypto.js';
 import { generateAccountKeys } from '../core/account.js';
@@ -14,7 +9,8 @@ import {
   EncryptedKeyBlob,
 } from '../core/face-store.js';
 import { engineAccountId } from './key-bridge.js';
-import { quantizeDescriptor, deriveFaceRawBits } from '../core/face-verify.js';
+import { quantizeDescriptor } from '../core/face/matching.js';
+import { deriveFaceRawBits } from '../core/face/face-crypto.js';
 import { derivePinRawBits, encryptWithPinKey, generatePinSalt } from '../core/pin-crypto.js';
 
 /**

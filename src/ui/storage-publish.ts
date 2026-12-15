@@ -1,8 +1,7 @@
 /**
  * Storage publish form: type fields, visibility, previews, JSON validate, store.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { addToContentLibrary } from './content-library';
 import { $, cpBtn, escHtml, toast } from './dom';

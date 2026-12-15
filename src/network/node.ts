@@ -10,8 +10,6 @@ import { SmokeStore, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
 // One builder for signer and verifier (SCREENING.md §3) — holders check this exact string.
 import { deletePayload } from './storage/payloads';
-import { AccountBlock } from '../core/dag-block';
-import { VoteManager, type Vote } from '../core/vote';
 import type { KeyPair } from '../core/crypto';
 import { EventEmitter } from '../core/events';
 import { multiaddr } from '@multiformats/multiaddr';
@@ -33,16 +31,12 @@ import { PendingBlocks, BoundedSeen, inboxSignalKey, inboxSignalPayload, MAX_INB
 import { localCommitteeVotes } from './node/votes';
 import { discoveryRetryDelay, discoveryPollMs } from './node/discovery';
 
-// Public API re-exported unchanged: callers import these from './node'.
-export { getDeviceId, getRegionHint } from './node/device';
-
 export interface NodeStats {
   status: 'stopped' | 'running' | 'validating';
   uptime: number;
   network: NetworkType;
   peerId: string;
   peerCount: number;
-  synapses: number;
 }
 
 export class NeuronNode extends EventEmitter {
@@ -58,7 +52,6 @@ export class NeuronNode extends EventEmitter {
 
   private status: 'stopped' | 'running' | 'validating' = 'stopped';
   private startTime: number | null = null;
-  private voteProcessInterval: ReturnType<typeof setInterval> | null = null;
   private resyncInterval: ReturnType<typeof setInterval> | null = null;
   private publishInterval: ReturnType<typeof setInterval> | null = null;
   private resyncDebounce: ReturnType<typeof setTimeout> | null = null;
@@ -188,14 +181,6 @@ export class NeuronNode extends EventEmitter {
     });
     this.ledger.on('block:final', (d: unknown) => this.emit('block:final', d));
 
-    this.net.on('vote:received', async (vote: unknown) => {
-      const v = vote as Vote;
-      const valid = await VoteManager.verifyVote(v);
-      if (!valid) { console.warn(`[Node] Rejected vote from ${v.voterPub?.slice(0, 12)}... - invalid signature`); return; }
-      this.ledger.castVote(v);
-      this.emit('vote:received', v);
-    });
-
     this.ledger.on('block:added',      (b: unknown) => this.emit('block:added', b));
     this.ledger.on('block:confirmed',  (b: unknown) => this.emit('block:confirmed', b));
     this.ledger.on('block:conflict',   (b: unknown) => this.emit('block:conflict', b));
@@ -203,15 +188,6 @@ export class NeuronNode extends EventEmitter {
     this.ledger.on('contract:deployed',(d: unknown) => this.emit('contract:deployed', d));
     this.ledger.on('contract:executed',(d: unknown) => this.emit('contract:executed', d));
     this.ledger.on('contract:error',   (d: unknown) => this.emit('contract:error', d));
-
-    // Persist contract state to IDB whenever it changes.
-    this.ledger.on('contract:state-changed', async (d: unknown) => {
-      const { contractId, state } = d as { contractId: string; state: Record<string, unknown> };
-      const contract = this.ledger.contracts.get(contractId);
-      if (contract) {
-        await this.net.saveContract(contractId, { owner: contract.owner, code: contract.code, name: contract.name, deployedAt: contract.deployedAt, state });
-      }
-    });
 
     this.net.on('peer:addrs', async (data: unknown) => {
       const { peerId, addrs, smokeAddr } = data as { peerId: string; addrs: string[]; smokeAddr?: string };
@@ -230,11 +206,11 @@ export class NeuronNode extends EventEmitter {
 
     this.net.on('generation:changed', (isReset: unknown) => {
       if (isReset) {
-        // A testnet reset — wipe in-memory state; main.ts reloads.
+        // A testnet reset — wipe in-memory state; the UI reloads (ui/events.ts).
         this.ledger.reset();
         this.localKeys.clear();
         this.processedInbox.clear();
-        this.emit('generation:reset'); // → main.ts → location.reload()
+        this.emit('generation:reset'); // → ui/events.ts → location.reload()
       } else {
         // Generation-only update (IDB not cleared): re-publish so our messages
         // pass peers' _gen filter.
@@ -388,26 +364,19 @@ export class NeuronNode extends EventEmitter {
     await this.storage.start();
     this.wireEvents();
 
-    const [chains, accounts, contracts] = await Promise.all([
-      this.net.loadAccountChains(),
-      this.net.loadAccounts(),
-      this.net.loadContracts(),
-    ]);
+    const accounts = await this.net.loadAccounts();
 
     for (const [pub, accData] of accounts) {
       this.ledger.registerAccount(ledgerAccountFrom(accData, String(accData.username || ''), String(accData.pub || pub)));
     }
 
-    // Replay persisted chains + engine blocks (sorted open→dependent) in ONE
+    // Replay persisted engine blocks (sorted open→dependent) in ONE
     // fixpoint: proof-claimed foreign blocks (nft-mint, send, nft-send) have no
     // chain context, so addBlock rejects them and they are re-seated via
     // restoreVerifiedBlock — but BEFORE any chain stuck on them is given up,
     // or a round-tripped NFT's next burn/send cuts the owner's chain mid-replay
-    // (EngineLedger.replayPersisted). Idempotent vs main.ts's per-wallet open replay.
-    const persisted: EngineBlock[] = [];
-    for (const [, chain] of chains) for (const block of chain) persisted.push(block as unknown as EngineBlock);
-    for (const block of await this.net.loadAllEngineBlocks()) persisted.push(block);
-    this.ledger.replayPersisted(persisted);
+    // (EngineLedger.replayPersisted). Idempotent vs the per-wallet open replay.
+    this.ledger.replayPersisted(await this.net.loadAllEngineBlocks());
 
     // Seed peer fallbacks from known smoke addresses. They come from off-chain
     // presence beacons, so on a cold start this is usually empty.
@@ -415,19 +384,9 @@ export class NeuronNode extends EventEmitter {
       if (provider.smokeAddr) this.store.addPeerFallback(provider.smokeAddr);
     }
 
-    for (const [id, cData] of contracts) {
-      if (!this.ledger.contracts.has(id)) {
-        this.ledger.contracts.set(id, {
-          owner: String(cData.owner || ''), code: String(cData.code || ''),
-          state: {}, name: String(cData.name || ''), deployedAt: Number(cData.deployedAt || 0),
-        });
-      }
-    }
-
     this.lastSyncedAccountVersion = this.net.getAccountVersionCounter();
     this.lastSyncedEngineBlockVersion = this.net.getEngineBlockVersionCounter();
 
-    this.voteProcessInterval = setInterval(() => this.ledger.processConflicts(), 3000);
     this.resyncInterval = setInterval(() => this.resyncFromNet(), 60_000);
     this.relayLivenessInterval = setInterval(() => this.checkRelayLiveness(), RELAY_LIVENESS_INTERVAL_MS);
     // Every 20 s: publish what is new since the last publish, sweep.
@@ -523,7 +482,7 @@ export class NeuronNode extends EventEmitter {
       // a frozen copy could also revert the owner's key/PIN rotations.
       if (!keys) continue;
       // NO balance/nonce — balance is chain state, never directory state (ownAccountRecord).
-      this.net.saveAccount(pub, signAccountData(ownAccountRecord(acc), keys));
+      this.net.saveAccount(signAccountData(ownAccountRecord(acc), keys));
     }
 
     // Each on its shard topic. Receivers dedup on hash; a full pass is bounded
@@ -533,7 +492,6 @@ export class NeuronNode extends EventEmitter {
 
   async stop(): Promise<void> {
     this.stopValidating();
-    if (this.voteProcessInterval) { clearInterval(this.voteProcessInterval); this.voteProcessInterval = null; }
     if (this.resyncInterval) { clearInterval(this.resyncInterval); this.resyncInterval = null; }
     if (this.publishInterval) { clearInterval(this.publishInterval); this.publishInterval = null; }
     if (this.relayLivenessInterval) { clearInterval(this.relayLivenessInterval); this.relayLivenessInterval = null; }
@@ -569,8 +527,7 @@ export class NeuronNode extends EventEmitter {
 
   // ── Public API ────────────────────────────────────────────────────────────
 
-  async submitBlock(block: AccountBlock | EngineBlock): Promise<{ success: boolean; error?: string }> {
-    const eb = block as unknown as EngineBlock;
+  async submitBlock(eb: EngineBlock): Promise<{ success: boolean; error?: string }> {
     const result = this.ledger.addBlock(eb);
     if (result.success) {
       // Best-effort: a publish failure never breaks the local commit.
@@ -789,12 +746,10 @@ export class NeuronNode extends EventEmitter {
 
   // ── G1: on-demand account resolution ──────────────────────────────────────
 
-  /** Relay HTTP bases for archive queries: known relays + baked bootstraps + '' (same-origin). */
-  relayHttpBases(): string[] { return this.relayResolveBases(); }
-
   /** A query's per-base outcome → the relay registry (RelayBases.report). */
   private reportRelayBase(base: string, ok: boolean): void { this.relays.report(base, ok); }
 
+  /** Relay HTTP bases for archive queries: known relays + baked bootstraps + '' (same-origin). */
   private relayResolveBases(): string[] { return this.relays.bases(); }
 
   /**
@@ -840,7 +795,7 @@ export class NeuronNode extends EventEmitter {
     return {
       status: this.status, uptime: this.startTime ? Date.now() - this.startTime : 0,
       network: this.ledger.network, peerId: netStats.peerId,
-      peerCount: netStats.peerCount, synapses: netStats.synapses,
+      peerCount: netStats.peerCount,
     };
   }
 

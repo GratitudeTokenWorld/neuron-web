@@ -17,7 +17,7 @@ import { engineBlockStore } from './engine-blocks.js';
 function seedEverything() {
   accountStore.set('testnet:a', { pub: 'a' });
   fileStore.set('testnet:c:a', { cid: 'c', sizeBytes: 1, timestamp: 1, uploaderPub: 'a', signature: 's', network: 'testnet' });
-  keyBlobStore.set('a', { pub: 'a' });
+  keyBlobStore.set('testnet:a', { pub: 'a', network: 'testnet' });
   recoveryShareStore.set('testnet:a', { accountId: 'a', nid: 'n', network: 'testnet', shareHex: '00', ts: 1, fails: 0, lockedUntil: 0 });
   engineBlockStore.set('h', { hash: 'h', accountId: 'a', index: 0, shard: 0, network: 'testnet', blockHex: '' });
   usernameRegistry.set('alice', { accountId: 'a', nid: 'n' });

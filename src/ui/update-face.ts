@@ -1,12 +1,11 @@
 /**
  * Update face (re-enrollment rebinds the account biometric).
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys } from '../core/account';
 import { EncryptedKeyBlob, deriveCombinedKey, deriveTripleKey } from '../core/face-store';
-import { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, loadModels, quantizeDescriptor, startCamera } from '../core/face-verify';
+import { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, type FaceMap, loadModels, quantizeDescriptor, startCamera } from '../core/face-verify';
 import { encryptWithPinKey, getCachedRecoveryShare } from '../core/pin-crypto';
 import { syncAccountRecord } from './account-record';
 import { refreshAccount } from './account-tab';
@@ -15,7 +14,7 @@ import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { getCachedPinKey, getCachedPinRawBits, requirePin } from './pin';
 import { appState, node } from './state';
-import { saveWallet } from './wallet';
+import { engineSigner, saveWallet } from './wallet';
 
 export function wireUpdateFace(): void {
   $('#btnUpdateFace').addEventListener('click', async () => {
@@ -32,7 +31,7 @@ export function wireUpdateFace(): void {
     // Fetch the blob NOW before starting camera so we can detect a missing PIN key
     // early instead of wasting the user's time on a full face scan.
     statusEl.innerHTML = '<span class="spinner"></span> Fetching key blob...';
-    const blobRawPre = await node.net.findKeyBlobByUsername(acc.username);
+    const blobRawPre = await node.net.findKeyBlobByUsername(acc.username, acc.pub);
     if (!blobRawPre) { toast('Could not fetch key blob', 'error'); statusEl.innerHTML = ''; return; }
     const blobPre: EncryptedKeyBlob = {
       encryptedKeys: String(blobRawPre.encryptedKeys), faceMapHash: String(blobRawPre.faceMapHash),
@@ -61,7 +60,7 @@ export function wireUpdateFace(): void {
     // Typed from challengeAndCapture's success shape, not enrollFace's return —
     // enrollFace can also report 'low-quality', which challengeAndCapture has
     // already turned into a `failure` before anything reaches here.
-    let faceMap: import('../core/face-verify').FaceMap | null = null;
+    let faceMap: FaceMap | null = null;
     try {
       setCameraStatus('<span class="spinner"></span> Loading face recognition models...');
       await loadModels();
@@ -160,7 +159,7 @@ export function wireUpdateFace(): void {
         pinVerifier: newPinVerifier,
         pinAttemptState: await encryptWithFaceKey(JSON.stringify({ failedAttempts: 0, lockedUntil: 0 }), newFaceKey),
       };
-      await node.net.saveKeyBlob(acc.pub, newBlob as unknown as Record<string, unknown>);
+      await node.net.saveKeyBlob(acc.pub, newBlob as unknown as Record<string, unknown>, engineSigner(acc).priv);
 
       // Sync the record (linkedAnchor + faceMapHash, re-signed). v3: no biometric
       // in the public record — the canonical lives only in the blob.

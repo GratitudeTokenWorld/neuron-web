@@ -1,8 +1,7 @@
 /**
  * Explorer: block list, sync indicator, account/contract detail, search.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { VERIFICATION_MINT_AMOUNT, formatUNIT } from '../core/dag-block';
 import { type AnyBlock, type ExplorerBlock, blockAccount, blockAmount, storageCapacityText } from './blocks';
@@ -247,7 +246,7 @@ export function renderExplorerRow(b: ExplorerBlock): string {
 }
 
 export function refreshExplorer() {
-  const allBlocks = node.ledger.getAllBlocks();
+  const allBlocks = node.ledger.getRecentBlocks();
   const blocks = allBlocks.slice(0, explorerDisplayCount);
   const tbody = $('#explorerTxs');
   const loadMoreEl = $('#explorerLoadMore');
@@ -277,7 +276,7 @@ export function refreshExplorer() {
   } else if (isSyncing) {
     syncEl.innerHTML = `<span class="spinner"></span> Syncing - ${total} blocks &middot; ${accounts} accounts${pending > 0 ? ` &middot; ${pending} pending` : ''}`;
   } else {
-    syncEl.innerHTML = `<span style="color:var(--success)">&#10003;</span> Synced - ${total} blocks &middot; ${accounts} accounts &middot; ${nodeStats.synapses} synapses`;
+    syncEl.innerHTML = `<span style="color:var(--success)">&#10003;</span> Synced - ${total} blocks &middot; ${accounts} accounts`;
   }
 
   if (blocks.length === 0) {

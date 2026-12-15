@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { judge, sweep, floorSensitivity, storageYieldOfPair } from './read-patterns.js';
+import { judge, sweep, floorSensitivity } from './read-patterns.js';
 import {
-  patternStats, suspicion, taperRatioFor, MIN_WINDOWS_FOR_PATTERN,
+  patternStats, suspicion, MIN_WINDOWS_FOR_PATTERN,
 } from '../content/read-patterns.js';
 import { STORE_SERVE_RATIO } from '../content/storage-settlement.js';
 import { readCreditWindowMs } from '../content/read-credit.js';
@@ -16,8 +16,6 @@ import { collusionCeilingBytes } from '../content/read-receipts.js';
  * than tuned until it passed, because a threshold moved until the test goes
  * green is a guess with a rosette on it.
  */
-
-const MB = 1024 * 1024;
 
 describe('H-R1, part 1: what the shape does catch', () => {
   it('catches a flat pump outright', () => {

@@ -4,7 +4,8 @@
  * Start with:  pm2 start relay/ecosystem.config.cjs   (from the repo root; then `pm2 save`)
  *
  * Per-box env (notably PEER_RELAYS, which differs on each relay) is INHERITED from
- * the shell — export it before starting, or set it in the user's profile, e.g.:
+ * the shell — export it before starting. On the boxes it lives in ~/.relay-env
+ * (NOT ~/.profile: docs/SUPERNODE.md → Environment variables), e.g.:
  *   export PEER_RELAYS="/dns4/<other-relay>/tcp/443/wss/http-path/relay-ws/p2p/<id>"
  *   pm2 start relay/ecosystem.config.cjs && pm2 save
  *

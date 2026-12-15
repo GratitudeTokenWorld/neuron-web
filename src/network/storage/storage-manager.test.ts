@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-// node.ts drags in libp2p; StorageManager needs only these two from it.
-vi.mock('../node', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined }));
+vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined }));
 
 import { StorageManager } from '../storage-manager';
 import type { StorageReceipt } from './types';

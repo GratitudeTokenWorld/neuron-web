@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { LockoutNotice } from '../core/pin-crypto';
 import type { KnownRelayRecord } from './p2p/known-relays';
 
 // ── Façade harness: a fake libp2p node and an in-memory store ──────────────
@@ -35,13 +34,12 @@ vi.mock('./p2p/store', () => ({
     async loadKnownRelays() { return [...h.relayRows.values()]; }
     async putKnownRelay(r: { addr: string }) { h.relayRows.set(r.addr, r); }
     async deleteKnownRelay(addr: string) { h.relayRows.delete(addr); }
-    putBlock() {}
     async saveEngineBlock() {}
     async clearForReset() {}
   },
 }));
 
-import { Libp2pNetwork, lockoutToEvict } from './libp2p-network';
+import { Libp2pNetwork } from './libp2p-network';
 import { topicRelays } from './p2p/topics';
 import { encode } from './p2p/gossip';
 import { MAX_PROCESSED } from './p2p/bounded';
@@ -52,29 +50,9 @@ import { createOpenBlock } from '../engine/core/block';
 import { createAttestation } from '../engine/core/attestation';
 import { deriveCommitment } from '../engine/core/identity';
 
-const notice = (accountPub: string, lockedUntil: number): LockoutNotice =>
-  ({ accountPub, failedAttempts: 3, lockedUntil, timestamp: 0 });
-
-describe('lockout table eviction', () => {
-  it('drops the lockout that expires first, not the first inserted', () => {
-    const m = new Map<string, LockoutNotice>([
-      ['long', notice('long', 9_000)],          // inserted first, protects longest
-      ['short', notice('short', 1_000)],
-      ['mid', notice('mid', 5_000)],
-    ]);
-    expect(lockoutToEvict(m)).toBe('short');
-  });
-
-  it('has nothing to evict from an empty table', () => {
-    expect(lockoutToEvict(new Map())).toBeUndefined();
-  });
-});
-
 /** Private state the tests inspect. */
 type Internals = {
   handleMessage(topic: string, data: Uint8Array, fromPeer?: string): Promise<void>;
-  processedVotes: Set<string>;
-  processedBlocks: Set<string>;
   processedEngineBlocks: Set<string>;
   knownRelays: { size: number };
 };
@@ -104,20 +82,11 @@ describe('Libp2pNetwork timers', () => {
 });
 
 describe('Libp2pNetwork own publishes stay under the dedup cap', () => {
-  it('publishVote, publishBlock and publishEngineBlock all cap their processed sets', async () => {
+  it('publishEngineBlock caps its processed set', async () => {
     const net = new Libp2pNetwork('testnet');
     await net.start();
     const n = internals(net);
     const fill = (s: Set<string>) => { for (let i = 0; i < MAX_PROCESSED; i++) s.add(`old-${i}`); };
-
-    fill(n.processedVotes);
-    net.publishVote({ blockHash: 'b', voterPub: 'v', approve: true, stake: 1, timestamp: 0, signature: 's' } as never);
-    expect(n.processedVotes.size).toBe(MAX_PROCESSED);
-    expect(n.processedVotes.has('b:v')).toBe(true);
-
-    fill(n.processedBlocks);
-    net.publishBlock({ hash: 'h1', accountPub: 'acct', index: 0, type: 'open', previousHash: '', balance: 0, timestamp: 0, signature: '' } as never);
-    expect(n.processedBlocks.size).toBe(MAX_PROCESSED);
 
     const account = generateKeyPair();
     const commitment = deriveCommitment(account.pub.slice(0, 16), account.pub);

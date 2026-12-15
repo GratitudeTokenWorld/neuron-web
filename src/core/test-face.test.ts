@@ -19,8 +19,8 @@ import {
  * unrelated to whatever a spec is checking.
  */
 
-// Must match `MATCH_THRESHOLD` in face-verify.ts and `FACE_MATCH_THRESHOLD` in
-// relay/server.ts. All three decide "same human?" and have to agree.
+// Must match `MATCH_THRESHOLD` in face/matching.ts and `FACE_MATCH_THRESHOLD` in
+// relay/face.ts. All three decide "same human?" and have to agree.
 const MATCH_THRESHOLD = 0.45;
 
 describe('the gate', () => {
@@ -56,7 +56,7 @@ describe('syntheticDescriptor', () => {
   });
 
   it('has 128 components inside the range the relay accepts', () => {
-    // `validateDescriptor` in relay/server.ts: 128 finite numbers in (-2, 2).
+    // `validateDescriptor` in relay/face.ts: 128 finite numbers in (-2, 2).
     const d = syntheticDescriptor('alice');
     expect(d).toHaveLength(128);
     for (const x of d) {
@@ -107,7 +107,7 @@ describe('syntheticDescriptor', () => {
 describe('a built bundle carries none of it', () => {
   // The structural guarantee the whole feature rests on: `vite.config.ts` bakes
   // `__TEST_FACE__` false for `vite build`, so the PRNG, the descriptor
-  // generator, the seven guards in face-verify.ts and the warning strings are
+  // generator, the synthetic-face guards in face-verify.ts and the warning strings are
   // all dead-code eliminated. Asserted rather than left to a manual grep,
   // because "verify by grepping dist/" is exactly the step a hurried deploy
   // skips — and what it would ship is the liveness bypass.

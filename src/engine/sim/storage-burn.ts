@@ -47,7 +47,7 @@
  * | free tier | 1 GiB | MEASURED — `FREE_TIER_BYTES` |
  * | settle threshold | 64 MiB | MEASURED — `MIN_SETTLE_BYTES` |
  * | settlement period | 30 × 24 h | MEASURED — `settlementPeriodMs(STORAGE_EPOCH_MS)` |
- * | signup grant (app) | 1,000,000,000 milli = 1M UNIT | MEASURED — engine-ledger.ts `MINT = VERIFICATION_MINT_AMOUNT` |
+ * | signup grant (app) | 1,000,000,000 milli = 1M UNIT | MEASURED — ledger/engine/types.ts `MINT = VERIFICATION_MINT_AMOUNT` |
  * | signup grant (engine const) | 1,000,000 milli = 1,000 UNIT | MEASURED — block.ts `MINT_AMOUNT` (disagrees, see below) |
  * | per-user stored / served | scenario values | ASSUMED — illustrative, sensitivity shown |
  * | file counts per account | 10 … 100,000 | ASSUMED — nothing measures this yet |
@@ -83,7 +83,7 @@ export const GB = GB_BYTES;
 export const PERIOD_MS = settlementPeriodMs(STORAGE_TIMING_PROFILES.normal!.epochMs);
 
 /**
- * The signup grant the ledger ENFORCES: engine-ledger.ts
+ * The signup grant the ledger ENFORCES: ledger/engine/types.ts
  * `MINT = BigInt(VERIFICATION_MINT_AMOUNT)` = `1_000_000 * UNIT_FACTOR` milli.
  * Restated (src/core is outside the engine typecheck); the test pins it
  * against the engine constant so a change to either is noticed.

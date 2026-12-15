@@ -137,7 +137,3 @@ export function stopKeepAlive(): void {
   }
   onTick = null;
 }
-
-export function isKeepAliveActive(): boolean {
-  return worker !== null || wakeLock !== null;
-}

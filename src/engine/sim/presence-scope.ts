@@ -52,7 +52,7 @@ import { buildSenderChain } from './counterparty.js';
  *     republished EVERY engine block held when this was measured; incremental
  *     since 2026-10-17, so the "incremental" scenario here is now the shipping one
  *   - generation publish every 20 s             (node.ts → `publishGeneration`)
- *   - own-file re-announce every 5 min          (storage-manager.ts `reannounceInterval`)
+ *   - own-file re-announce every 5 min          (storage-manager.ts `reannounceInterval` → OwnFiles.reannounce)
  *   - relay re-gossip every 20 min, echoed by every client (libp2p-network.ts start)
  *   - spot-check round = `pollIntervalMs(STORAGE_EPOCH_MS / 24, population)`, run
  *     over EVERY tracked CID × confirmed holder, each receipt gossiped globally

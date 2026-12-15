@@ -21,7 +21,8 @@ export function libp2pRelay(): Plugin {
         ...process.env,
         PORT: '9090',
         // LOCAL_ONLY=1 → no peer relays. Else PEER_RELAYS, falling back to the
-        // cloudify relays (deleted 2026-09-23; a rebuild changes these IPs — CLOUD.md).
+        // cloudify relays — DELETED 2026-10-17, so these are dead until the
+        // CLOUD.md → *Resume checklist* replaces them.
         // Keep in sync with __BOOTSTRAP_ADDRS__ in vite.config.ts.
         PEER_RELAYS: process.env.LOCAL_ONLY ? '' : (process.env.PEER_RELAYS
           || '/ip4/81.181.166.215/tcp/9091/p2p/12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn,'

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { runSustainedLoad, DEFAULT_LOAD, type Subject } from './sustained-load.js';
 import { CustodySignals, demandWindowMs } from '../content/custody.js';
-import { ReceiptLedger, ReaderReceiptBook, receiptPayload, type ReadReceipt } from '../content/read-receipts.js';
+import { ReceiptLedger, ReaderReceiptBook, type ReadReceipt } from '../content/read-receipts.js';
 import { PresenceStore } from '../content/presence.js';
 import { CustodyLiveness } from '../content/custody-sampling.js';
 import { FailureCorrelation } from '../content/failure-domain.js';

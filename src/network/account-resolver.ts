@@ -23,7 +23,7 @@ export interface AccountRecord {
   [key: string]: unknown;
 }
 
-/** The exact payload the account owner signs (same as node.ts signAccountData). */
+/** The exact payload the account owner signs (same as node/account-records.ts signAccountData). */
 export function accountRecordPayload(acc: AccountRecord): string {
   return `account:${acc.pub}:${acc.username}:${acc.createdAt}:${acc.faceMapHash}`;
 }

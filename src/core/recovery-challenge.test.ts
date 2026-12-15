@@ -6,10 +6,10 @@ import {
 } from './recovery-challenge.js';
 
 /**
- * These tests ARE the relay's release-gate coverage: relay/server.ts is
- * typechecked by nothing and tested by nothing, so the acceptance rules live in
- * the pure module and get pinned here. Every attack the gate claims to stop
- * has a test proving the verifier stops it.
+ * These tests ARE the relay's release-gate coverage: the relay handler
+ * (relay/routes-identity.ts) only calls `verifyTrajectory`, so the acceptance
+ * rules live in the pure module and get pinned here. Every attack the gate
+ * claims to stop has a test proving the verifier stops it.
  */
 
 /** Deterministic descriptor at a controlled offset from a base face. */
@@ -133,7 +133,7 @@ describe('verifyTrajectory — the attacks it exists to stop', () => {
     // The false rejection of a real user, 2026-08-15: descriptors captured at
     // the ACTION PEAK measured 0.501 apart for one person (face-api is barely
     // pose-invariant). The verifier is right to reject that — the FIX was to
-    // capture at rest (main.ts recoveryProofCapture), not to widen the band.
+    // capture at rest (ui/capture.ts recoveryProofCapture), not to widen the band.
     // This pins the rule so a future "just raise the threshold" cannot land
     // without confronting the comment on DESCRIPTOR_MAX_PAIRWISE.
     const base = face(10);

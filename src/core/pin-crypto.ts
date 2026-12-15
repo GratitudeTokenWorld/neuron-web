@@ -80,13 +80,6 @@ export async function getCachedRecoveryShare(accountPub: string): Promise<Uint8A
   } catch { return null; }
 }
 
-export async function deleteCachedRecoveryShare(accountPub: string): Promise<void> {
-  try {
-    const db = await getDB();
-    await db.delete(SHARE_STORE, accountPub);
-  } catch { /* cache only */ }
-}
-
 // ── Backoff schedule ──────────────────────────────────────────────────────────
 
 export function getBackoffMs(failedAttempts: number): number {

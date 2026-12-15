@@ -1,6 +1,6 @@
 /**
  * gossipsub 14.x ↔ js-libp2p 3.x interop shims — REQUIRED ON EVERY NODE TYPE
- * (the relay carries the same fixes in relay/server.ts).
+ * (relay/server.ts applies this same module).
  *
  * gossipsub 14.1.2 predates libp2p 3.x's stream API and multiaddr internals.
  * Unpatched, streams silently never form: publishes reach 0 recipients and the

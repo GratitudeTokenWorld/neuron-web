@@ -1,8 +1,7 @@
 /**
  * Account tab render: local accounts and the security card.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys } from '../core/account';
 import { formatUNIT } from '../core/dag-block';

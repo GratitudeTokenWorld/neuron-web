@@ -1,8 +1,7 @@
 /**
  * Transfer tab render: account/asset selectors, NFT list, NFT mint, auto-claim.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { formatUNIT } from '../core/dag-block';
 import { $, escHtml, toast, trunc } from './dom';

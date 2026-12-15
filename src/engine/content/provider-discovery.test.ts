@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { foldProviderBlocks, selectDiscoveryBlocks, UNKNOWN_SCORE } from './provider-discovery.js';
-import { ProviderLedger, GB_BYTES, MAX_OFFLINE_MS } from './provider-ledger.js';
+import { MAX_OFFLINE_MS } from './provider-ledger.js';
 import { createBlock, GENESIS_PREV, type Block, type StoragePayload } from '../core/block.js';
 import { AccountAccumulator } from '../core/accumulator.js';
 import { generateKeyPair } from '../core/keys.js';

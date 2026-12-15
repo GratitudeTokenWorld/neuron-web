@@ -152,9 +152,9 @@ describe('Q8 — what a lying timestamp buys today (shipping code)', () => {
     const reg = (ts: number, index: number) => ({
       accountId: 'p', index, type: 'storage-register', timestamp: ts, storage: { capacityGB: 10 },
     } as unknown as Block);
-    held.apply(reg(0, 1), 0);
-    held.apply({ accountId: 'p', index: 2, type: 'storage-deregister', timestamp: 10 * DAY } as unknown as Block, 0);
-    held.apply(reg(30 * DAY, 3), 0);
+    held.apply(reg(0, 1));
+    held.apply({ accountId: 'p', index: 2, type: 'storage-deregister', timestamp: 10 * DAY } as unknown as Block);
+    held.apply(reg(30 * DAY, 3));
     expect(held.isLive('p', 30 * DAY + HOUR)).toBe(false);
     // Stranger: discovery folds the NEWEST register, so the same history is live.
     expect(discoveredLiveAt({ firstSightAt: 30 * DAY, claimedRegisteredAt: 30 * DAY, probeAfterMs: HOUR })).toBe(true);

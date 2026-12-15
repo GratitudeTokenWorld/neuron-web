@@ -1,4 +1,5 @@
 import { sign as engineSign } from '../engine/core/keys';
+import { keyBlobTs, verifyKeyBlobSig } from '../engine/core/key-blob-sig';
 import { shamirSplit, shamirCombine } from '../core/shamir';
 import type { TrajectoryProof, RecoveryAction } from '../core/recovery-challenge';
 
@@ -360,9 +361,11 @@ export async function releaseRecoveryShare(
 }
 
 /**
- * Store the blob on every relay base (replaces the removed keyblobs gossip,
- * G3). Best-effort: local IDB is primary; relay copies serve wiped-device
- * recovery, and the next blob update retries any relay that missed this one.
+ * Store the OWNER-SIGNED blob on every relay base (replaces the removed
+ * keyblobs gossip, G3). Best-effort: local IDB is primary; relay copies serve
+ * wiped-device recovery, and the next blob update retries any relay that missed
+ * this one. Relays refuse a blob without a valid `sig` (403) — sign with
+ * `signKeyBlob` first (Libp2pNetwork.saveKeyBlob does).
  */
 export async function storeKeyBlobOnRelays(
   bases: readonly string[],
@@ -380,33 +383,70 @@ export async function storeKeyBlobOnRelays(
 }
 
 /**
- * Fetch the newest key blob for a username (or pub) from the relays. Plain GET
- * with query params only — no preflight, mirroring /resolve. Newest updatedAt
- * across relays wins, same rule the relays apply internally.
+ * Pick the blob to recover from among the relays' answers — pure, because a
+ * wrong pick is a failed recovery. Only answers whose owner signature verifies
+ * (and that answer the question asked) count: a relay can withhold a blob, not
+ * forge or alter one. Within ONE pub the newest `ts` wins. Across DIFFERENT
+ * pubs under one username a signature settles nothing (anyone can sign a blob
+ * naming any username), and `ts` is signer-chosen, so:
+ *  - `expectedPub` (the /resolve owner) decides when the caller has it;
+ *  - otherwise the pub most relays answered with, newest `ts` only as the
+ *    tie-break — recovery still proceeds when relays disagree, and a wrong blob
+ *    cannot be opened by the owner's face+PIN+share anyway (denial, not theft).
+ */
+export function pickVerifiedKeyBlob(
+  answers: readonly (Record<string, unknown> | null | undefined)[],
+  query: { username: string } | { pub: string },
+  network: string,
+  expectedPub?: string,
+): Record<string, unknown> | null {
+  const wantName = 'username' in query ? query.username.trim().toLowerCase() : undefined;
+  const wantPub = 'pub' in query ? query.pub : expectedPub;
+  const byPub = new Map<string, { blob: Record<string, unknown>; votes: number }>();
+  for (const blob of answers) {
+    if (!blob || typeof blob !== 'object' || !verifyKeyBlobSig(blob, network)) continue;
+    if (wantName !== undefined && blob.username !== wantName) continue;
+    if (wantPub !== undefined && blob.pub !== wantPub) continue;
+    const seen = byPub.get(String(blob.pub));
+    if (!seen) byPub.set(String(blob.pub), { blob, votes: 1 });
+    else { seen.votes++; if (keyBlobTs(blob) > keyBlobTs(seen.blob)) seen.blob = blob; }
+  }
+  let best: { blob: Record<string, unknown>; votes: number } | null = null;
+  for (const c of byPub.values()) {
+    if (!best || c.votes > best.votes || (c.votes === best.votes && keyBlobTs(c.blob) > keyBlobTs(best.blob))) best = c;
+  }
+  if (byPub.size > 1) {
+    console.warn(`[keyblob] relays answered with ${byPub.size} different accounts for one name — using the most-attested`);
+  }
+  return best?.blob ?? null;
+}
+
+/**
+ * Fetch the key blob for a username (or pub) from the relays. Plain GET with
+ * query params only — no preflight, mirroring /resolve. Every answer is
+ * signature-verified before it can be chosen (pickVerifiedKeyBlob).
  */
 export async function fetchKeyBlobFromRelays(
   bases: readonly string[],
   query: { username: string } | { pub: string },
   network: string,
   timeoutMs = 6_000,
+  expectedPub?: string,
+  fetchFn: typeof fetch = (...args) => fetch(...args),
 ): Promise<Record<string, unknown> | null> {
   const param = 'username' in query
     ? `username=${encodeURIComponent(query.username.trim().toLowerCase())}`
     : `pub=${encodeURIComponent(query.pub)}`;
   const results = await Promise.allSettled(
     bases.map(async (base) => {
-      const res = await fetch(`${base}/keyblob?${param}&network=${encodeURIComponent(network)}`, {
+      const res = await fetchFn(`${base}/keyblob?${param}&network=${encodeURIComponent(network)}`, {
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`keyblob ${res.status}`);
       return (await res.json()) as Record<string, unknown>;
     }),
   );
-  let best: Record<string, unknown> | null = null;
-  const ts = (b: Record<string, unknown>) => Number(b.updatedAt ?? b.createdAt ?? 0);
-  for (const r of results) {
-    if (r.status !== 'fulfilled' || !r.value?.pub || !r.value?.encryptedKeys) continue;
-    if (!best || ts(r.value) > ts(best)) best = r.value;
-  }
-  return best;
+  return pickVerifiedKeyBlob(
+    results.map(r => (r.status === 'fulfilled' ? r.value : null)), query, network, expectedPub,
+  );
 }

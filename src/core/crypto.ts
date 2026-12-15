@@ -2,7 +2,8 @@
  * Cryptographic primitives.
  *
  * Classical: Web Crypto API (ECDSA P-256 signing, ECDH P-256 encryption).
- * Quantum-safe: @noble/post-quantum (ML-DSA-65 hybrid signing, ML-KEM-768 key encapsulation).
+ * Quantum-safe: @noble/post-quantum key generation only (ML-DSA-65, ML-KEM-768) —
+ * the keys are created and stored, but nothing signs or encapsulates with them yet.
  *
  * Classical key wire format: base64-encoded JWK JSON strings.
  * PQ key wire format: base64-encoded raw Uint8Array.
@@ -58,13 +59,6 @@ async function importVerifyPub(b64: string): Promise<CryptoKey> {
   );
 }
 
-async function importECDHPriv(b64: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    'jwk', JSON.parse(atob(b64)),
-    { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey'],
-  );
-}
-
 // ── AES key derived from ECDH private key scalar via PBKDF2 ──────────────────
 
 async function deriveAESFromECDH(eprivB64: string): Promise<CryptoKey> {
@@ -111,12 +105,6 @@ export async function generateKeyPair(): Promise<KeyPair> {
     pqKemPub:  btoa(String.fromCharCode(...kemKeys.publicKey)),
     pqKemPriv: btoa(String.fromCharCode(...kemKeys.secretKey)),
   };
-}
-
-/** SHA-256 hex digest */
-export async function hashData(data: string): Promise<string> {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
-  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** Sign `data` into an opaque envelope `{"d":"<data>","s":"<base64-ecdsa-sig>"}`. */
@@ -172,30 +160,4 @@ export async function decryptBytes(data: Uint8Array, aesKey: CryptoKey): Promise
 /** A stable per-account AES key for encrypting stored content. */
 export async function deriveContentKey(pair: KeyPair): Promise<CryptoKey> {
   return deriveAESFromECDH(pair.epriv);
-}
-
-// ── Quantum-safe signing (ML-DSA-65) ─────────────────────────────────────────
-
-function b64ToBytes(b64: string): Uint8Array {
-  return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-}
-
-/** Sign data with ML-DSA-65; returns a base64 signature. */
-export function pqSign(data: string, pqPrivB64: string): string {
-  const msg = new TextEncoder().encode(data);
-  const secretKey = b64ToBytes(pqPrivB64);
-  const sig = ml_dsa65.sign(msg, secretKey);
-  return btoa(String.fromCharCode(...sig));
-}
-
-/** Verify an ML-DSA-65 signature produced by pqSign. */
-export function pqVerify(data: string, sigB64: string, pqPubB64: string): boolean {
-  try {
-    const msg = new TextEncoder().encode(data);
-    const sig = b64ToBytes(sigB64);
-    const publicKey = b64ToBytes(pqPubB64);
-    return ml_dsa65.verify(sig, msg, publicKey);
-  } catch {
-    return false;
-  }
 }

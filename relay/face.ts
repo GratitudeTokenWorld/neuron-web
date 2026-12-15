@@ -1,14 +1,18 @@
 /**
  * The persistent face DB and the relay's "same human?" gate (findMatchingFace,
- * on RAW descriptors — CLAUDE.md → Face MATCHING). Owns `faceDescriptorDB`.
+ * on RAW descriptors — ARCHITECTURE.md §10.6). Owns `faceDescriptorDB`.
  */
 
 import { promises as fs } from 'fs';
 import { FACE_DB_FILE } from './config.js';
 import { atomicWrite } from './persist.js';
+import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
 
-/** "Same face" on RAW descriptors — must equal the client's MATCH_THRESHOLD (ARCHITECTURE.md §10.6). */
-export const FACE_MATCH_THRESHOLD = 0.45;
+/**
+ * "Same face" on RAW descriptors. IS the client's MATCH_THRESHOLD (one owner,
+ * src/core/face/matching.ts — pure), so the two gates cannot drift (ARCHITECTURE.md §10.6).
+ */
+export const FACE_MATCH_THRESHOLD = MATCH_THRESHOLD;
 
 /**
  * Persistent face DB: { descriptor: number[128], count, network, nid }, matched
@@ -63,7 +67,8 @@ export function validateDescriptor(descriptor: unknown): descriptor is number[] 
 }
 
 export async function computeFaceMapHash(descriptor: number[]) {
-  // Must match face-verify.ts hashDescriptor(quantizeDescriptor()), QUANT_BIN 0.1.
+  // Must match the client's hashDescriptor(quantizeDescriptor()), QUANT_BIN 0.1
+  // (src/core/face/face-crypto.ts, src/core/face/matching.ts).
   const quantized = descriptor.map(v => Math.round(v / 0.1) * 0.1);
   const str = quantized.map(v => v.toFixed(4)).join(',');
   const encoded = new TextEncoder().encode(str);

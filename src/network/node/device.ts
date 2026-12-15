@@ -4,6 +4,8 @@
  * authorise anything.
  */
 
+import { MAX_REGION_HINT_LENGTH } from '../../engine/content/presence';
+
 /**
  * A stable per-device ID in localStorage (survives reloads, unlike the peerId).
  * ⚠ A HINT only — self-asserted, so it may merge failure domains, never split them.
@@ -16,8 +18,9 @@ export function getDeviceId(): string {
   } catch { return ''; }
 }
 
-/** Longest region hint we will put on the wire (rides the beacon's `countryCode`). */
-export const MAX_REGION_HINT_LENGTH = 64;
+// Longest region hint we will put on the wire (rides the beacon's `countryCode`):
+// the bound receivers enforce, one owner.
+export { MAX_REGION_HINT_LENGTH };
 
 /**
  * The bounds check behind getRegionHint, pure: a non-empty string of at most

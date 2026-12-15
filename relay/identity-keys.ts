@@ -69,5 +69,3 @@ export async function loadOrCreatePrivKey(): Promise<RelayPrivateKey> {
     return key;
   }
 }
-
-export type SigningKey = Awaited<ReturnType<typeof loadOrCreateSigningKey>>;

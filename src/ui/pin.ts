@@ -1,8 +1,7 @@
 /**
  * PIN session cache and the PIN dialog.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys } from '../core/account';
 import { signData } from '../core/crypto';
@@ -218,7 +217,7 @@ export async function requirePin(account: AccountWithKeys): Promise<boolean> {
   // Older wallets may lack these fields: fetch them from the key blob in IDB.
   if (!pinSalt || !pinVerifier) {
     const blobData = await node.net.loadKeyBlob(pub)
-      || await node.net.findKeyBlobByUsername(acc.username);
+      || await node.net.findKeyBlobByUsername(acc.username, pub);
     if (blobData) {
       pinSalt = blobData.pinSalt ? String(blobData.pinSalt) : undefined;
       pinVerifier = blobData.pinVerifier ? String(blobData.pinVerifier) : undefined;

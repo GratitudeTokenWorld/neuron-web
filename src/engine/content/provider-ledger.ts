@@ -1,8 +1,10 @@
 import { creditFromSignedReceipts, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT } from './read-receipts.js';
 import { CustodyLiveness } from './custody-sampling.js';
-import { settlementOutcome } from './storage-settlement.js';
+import { settlementOutcome, GB_BYTES } from './storage-settlement.js';
 import { verify } from '../core/keys.js';
 import type { Block } from '../core/block.js';
+
+export { GB_BYTES };
 
 /**
  * Storage-provider registry: `storage-register` / `-deregister` / `-settle`
@@ -11,9 +13,6 @@ import type { Block } from '../core/block.js';
  * only live leases count toward redundancy (ARCHITECTURE.md §8.2). Settlement
  * is re-derived from reader-signed receipts (§9).
  */
-
-/** Bytes in one gigabyte. */
-export const GB_BYTES = 1_073_741_824;
 
 /**
  * ⚠ DEV-ONLY `fast` profile (CLAUDE.md → *Remove before production*): every
@@ -231,7 +230,7 @@ export class ProviderLedger {
    * truncates the chain behind it, so it must only be reachable by a lying
    * chain, never by honest jitter.
    */
-  validate(block: Block, now: number): string | null {
+  validate(block: Block): string | null {
     switch (block.type) {
       case 'storage-register': {
         const cap = block.storage?.capacityGB;
@@ -291,7 +290,7 @@ export class ProviderLedger {
   }
 
   /** Fold a validated storage block into provider state. */
-  apply(block: Block, now: number): void {
+  apply(block: Block): void {
     switch (block.type) {
       case 'storage-register': return this.applyRegister(block);
       case 'storage-deregister': return this.applyDeregister(block);
@@ -356,7 +355,7 @@ export class ProviderLedger {
    * Composite score: latency × spot-check, each floored at 0.1 so one bad signal
    * cannot zero a provider out entirely.
    */
-  updateScore(p: StorageProviderState, now: number = Date.now()): void {
+  updateScore(p: StorageProviderState): void {
     const latencyFactor = p.avgLatencyMs > 0
       ? Math.max(0.1, Math.min(1, 1_000 / p.avgLatencyMs))
       : 1;

@@ -1,8 +1,7 @@
 /**
  * Pure formatting helpers for content: MIME → extension/icon, byte sizes.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 export function mimeToExt(mime: string): string {
   const map: Record<string, string> = {

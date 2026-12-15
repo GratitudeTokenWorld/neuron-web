@@ -1,6 +1,6 @@
 /**
  * Challenge-trajectory verification for the recovery-share release gate.
- * PURE, so vitest can pin what relay/server.ts (no tests, no typecheck) enforces.
+ * PURE, so vitest can pin what the relay (relay/routes-identity.ts) enforces.
  *
  * A still photo yields one geometry, not a server-ordered sequence of
  * expression deltas, so this kills photo + stock client and session replay
@@ -65,7 +65,7 @@ export const MAX_TOTAL_MS = 10 * 60 * 1000;
  *
  * ⚠ Holds only for descriptors captured AT REST: at the action peak one person
  * measured 0.501 apart (2026-08-15; face-api is barely pose-invariant), so the
- * client captures during the relax hold (main.ts recoveryProofCapture). Never
+ * client captures during the relax hold (ui/capture.ts recoveryProofCapture). Never
  * fix a false reject by raising this — the relay's nid match is 0.45 too.
  */
 export const DESCRIPTOR_MAX_PAIRWISE = 0.45;

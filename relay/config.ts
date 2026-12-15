@@ -70,8 +70,8 @@ export const TRUSTED_PROXIES = new Set((process.env.TRUSTED_PROXIES || '').split
 // overrides (2 makes the limit testable in 3 enrollments).
 export const FACE_MAX = { testnet: Number(process.env.FACE_MAX_TESTNET) || 3, mainnet: 1 };
 
-// Must match PROTOCOL_VERSION in src/network/p2p/topics.ts
-export const PROTOCOL_VERSION = 'v1';
+// One owner: the client's topic module (pure — no libp2p, no browser).
+export { PROTOCOL_VERSION } from '../src/network/p2p/topics.js';
 
 /** Parse the network segment from a topic: neuronchain/{version}/{network}/... */
 export function networkFromTopic(topic: string) {

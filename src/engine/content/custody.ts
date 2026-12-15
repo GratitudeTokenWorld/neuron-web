@@ -4,8 +4,8 @@ import { FAILURES_BEFORE_EVICTION } from './custody-sampling.js';
 /**
  * Custody policy (pure, no I/O): what counts as a replica, when to repair, what
  * a returning node keeps, what to evict. `provider-ledger.ts` decides whether a
- * lease is live; this acts on it. Pure because its caller,
- * `storage-manager.ts`, has no tests. Two rules (ARCHITECTURE.md §8.2, §11):
+ * lease is live; this acts on it. Pure, so the rules are tested apart from
+ * their caller (`network/storage-manager.ts`). Two rules (ARCHITECTURE.md §8.2, §11):
  * durability is a FLOW, so only `liveHolders` may satisfy a target; and verify
  * on use, not by watching every holder (`O(use)`, not `O(watchers × watched)`).
  */

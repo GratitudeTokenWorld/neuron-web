@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
-  PROTOCOL_VERSION, NUM_SYNAPSES, classifyTopic, startupTopics, engineShardTopics, topicInbox,
-  topicBlocks, topicAccounts, topicGeneration, topicEngineBlocks, topicEngineVote, topicVotes,
-  topicRelays, topicLockouts, topicPeerAddrs, getSynapseIndex,
+  PROTOCOL_VERSION, classifyTopic, startupTopics, engineShardTopics, topicInbox,
+  topicAccounts, topicGeneration, topicEngineBlocks, topicEngineVote,
+  topicRelays, topicLockouts, topicPeerAddrs,
 } from './topics';
 
 describe('topic names', () => {
@@ -27,27 +27,24 @@ describe('topic names', () => {
       .toEqual(['engine-blocks/3', 'engine-delta-req/3', 'engine-conflict/3', 'engine-vote/3']);
   });
 
-  it('synapse index stays in range', () => {
-    for (const pub of ['', 'a', 'x'.repeat(200), 'pub-🙂']) {
-      const i = getSynapseIndex(pub);
-      expect(i).toBeGreaterThanOrEqual(0);
-      expect(i).toBeLessThan(NUM_SYNAPSES);
-    }
-  });
 });
 
 describe('classifyTopic', () => {
   const net = 'testnet';
 
-  it('routes every legacy block synapse 0..3 to the drop branch', () => {
-    for (let i = 0; i < NUM_SYNAPSES; i++) expect(classifyTopic(net, topicBlocks(net, i))).toBe('legacy-blocks');
+  it('the deleted legacy topics (blocks/0..3, votes) are not ours: neither subscribed nor routed', () => {
+    const legacy = [0, 1, 2, 3].map(i => `neuronchain/${PROTOCOL_VERSION}/${net}/blocks/${i}`)
+      .concat(`neuronchain/${PROTOCOL_VERSION}/${net}/votes`);
+    for (const t of legacy) {
+      expect(classifyTopic(net, t)).toBeNull();
+      expect(startupTopics(net)).not.toContain(t);
+    }
   });
 
   it('routes each topic to its handler', () => {
     expect(classifyTopic(net, topicGeneration(net))).toBe('generation');
     expect(classifyTopic(net, topicEngineBlocks(net, 9))).toBe('engine-blocks');
     expect(classifyTopic(net, topicEngineVote(net, 9))).toBe('engine-vote');
-    expect(classifyTopic(net, topicVotes(net))).toBe('votes');
     expect(classifyTopic(net, topicAccounts(net))).toBe('accounts');
     expect(classifyTopic(net, topicInbox(net, 'deadbeef'))).toBe('inbox');
     expect(classifyTopic(net, topicLockouts(net))).toBe('lockouts');

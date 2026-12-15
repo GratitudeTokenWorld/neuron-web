@@ -92,7 +92,7 @@ test.describe('T10 — a client holds only its own files', () => {
     // The first announcement is fire-and-forget: published into a mesh with no
     // subscriber, it is simply lost. The recovery is a RE-announce — 5 s after
     // start, 3 s after a peer connects, then every 5 MINUTES
-    // (`storage-manager.ts` → reannounceTrackedFiles). So allow more than one
+    // (`storage/own-files.ts` → OwnFiles.reannounce). So allow more than one
     // interval; a 5-minute poll sits exactly on the boundary.
     let seen = false;
     for (let i = 0; i < 90 && !seen; i++) {

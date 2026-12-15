@@ -1,7 +1,5 @@
 /**
- * The node's voting path: committee finality. (The legacy conflict vote is
- * deleted — EngineLedger.votes reads every block 'confirmed', so it never ran
- * past its first line.)
+ * The node's voting path: committee finality (the legacy conflict vote is deleted).
  */
 import type { KeyPair } from '../../core/crypto';
 import type { Block as EngineBlock } from '../../engine/core/block';

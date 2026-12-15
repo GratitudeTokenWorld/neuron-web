@@ -1,8 +1,7 @@
 /**
  * Account creation (FaceID mandatory).
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys, buildAccount, generateAccountKeys, validateUsername } from '../core/account';
 import { VERIFICATION_MINT_AMOUNT, formatUNIT } from '../core/dag-block';
@@ -12,6 +11,7 @@ import { cacheRecoveryShare, derivePinRawBits } from '../core/pin-crypto';
 import type { TypedAttestation } from '../engine/core/attestation';
 import type { Block as EngineBlock } from '../engine/core/block';
 import { sign as engineSignRecord } from '../engine/core/keys';
+import { accountRecordPayload } from '../network/account-resolver';
 import { REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { storeRecoveryShare } from '../network/recovery-share';
@@ -181,17 +181,18 @@ export function wireAccountCreate(): void {
 
       // Submit through node (publishes to libp2p network)
       await node.submitBlock(openBlock);
-      const accPayload = `account:${accountId}:${username}:${account.createdAt}:${faceMap.hash}`;
+      const accPayload = accountRecordPayload({ pub: accountId, username, createdAt: account.createdAt, faceMapHash: faceMap.hash });
       // Engine-signed from the start (G1): /resolve verifies against the engine accountId.
       const accSig = engineSignRecord(accPayload, engineSigner({ keys }).priv);
-      node.net.saveAccount(accountId, {
-        username, pub: accountId, balance: 1000000, nonce: 0,
+      node.net.saveAccount({
+        // No balance/nonce: a directory record never carries chain state (ownAccountRecord).
+        username, pub: accountId,
         createdAt: account.createdAt, faceMapHash: faceMap.hash,
         pinSalt, pinVerifier: keyBlob.pinVerifier,
         linkedAnchor: keyBlob.linkedAnchor, pqPub: keys.pqPub, pqKemPub: keys.pqKemPub,
         _sig: accSig,
       });
-      await node.net.saveKeyBlob(accountId, keyBlob as unknown as Record<string, unknown>);
+      await node.net.saveKeyBlob(accountId, keyBlob as unknown as Record<string, unknown>, engineKeys.priv);
 
       // Cache PIN for this session (rawBits needed for combined-key face update later)
       cachePinKey(accountId, pinKey, pinRawBits);

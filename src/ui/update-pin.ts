@@ -1,8 +1,7 @@
 /**
  * Update PIN.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys } from '../core/account';
 import { EncryptedKeyBlob, deriveCombinedKey, deriveTripleKey } from '../core/face-store';
@@ -14,7 +13,7 @@ import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { cachePinKey, getCachedPinKey, getCachedPinRawBits, promptSetPin, requirePin } from './pin';
 import { appState, node } from './state';
-import { saveWallet } from './wallet';
+import { engineSigner, saveWallet } from './wallet';
 
 export function wireUpdatePin(): void {
   $('#btnUpdatePin').addEventListener('click', async () => {
@@ -31,7 +30,7 @@ export function wireUpdatePin(): void {
     try {
       // Fetch the current encrypted blob from the network.
       statusEl.innerHTML = '<span class="spinner"></span> Fetching current blob...';
-      const blobRaw = await node.net.findKeyBlobByUsername(acc.username);
+      const blobRaw = await node.net.findKeyBlobByUsername(acc.username, acc.pub);
       if (!blobRaw) { toast('Could not fetch key blob from network', 'error'); statusEl.innerHTML = ''; return; }
 
       const blob: EncryptedKeyBlob = {
@@ -155,7 +154,7 @@ export function wireUpdatePin(): void {
         linkedAnchor: newLinkedAnchor,
         encryptedCanonical: newEncryptedCanonical ?? blob.encryptedCanonical,
       };
-      await node.net.saveKeyBlob(acc.pub, updatedBlob as unknown as Record<string, unknown>);
+      await node.net.saveKeyBlob(acc.pub, updatedBlob as unknown as Record<string, unknown>, engineSigner(acc).priv);
       await syncAccountRecord(acc, {
         linkedAnchor: newLinkedAnchor, pinSalt: newPinSalt, pinVerifier: newPinVerifier,
         encryptedFaceDescriptor: newEncryptedFaceDescriptor,

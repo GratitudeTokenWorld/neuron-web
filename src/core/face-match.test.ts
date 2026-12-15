@@ -1,22 +1,16 @@
-import { describe, it, expect, vi } from 'vitest';
-
-// face-verify imports face-api/tfjs at module load for the camera path; the
-// matching + crypto helpers exercised here need neither. (Same stub as
-// face-locked-keys.test.ts — worth splitting the face *crypto* out one day.)
-vi.mock('@tensorflow/tfjs', () => ({}));
-vi.mock('@vladmandic/face-api', () => ({}));
+import { describe, it, expect } from 'vitest';
 
 import {
   compareFaces, quantizeDescriptor, descriptorSpread,
   MATCH_THRESHOLD, ENROLL_SPREAD_LIMIT, ENROLL_SPREAD_WARN,
-} from './face-verify.js';
+} from './face/matching.js';
 import {
   createEncryptedKeyBlob, recoverKeysWithFace, updateAttemptStateInBlob,
   generateRecoveryShare, deriveCombinedKey,
 } from './face-store.js';
 import { generateAccountKeys } from './account.js';
 import { derivePinRawBits, decryptWithPinKey } from './pin-crypto.js';
-import { deriveFaceRawBits } from './face-verify.js';
+import { deriveFaceRawBits } from './face/face-crypto.js';
 
 /**
  * The gap these tests close: every existing face test compares a descriptor

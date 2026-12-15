@@ -19,17 +19,11 @@
  */
 
 import { KeyPair } from './crypto';
-import {
-  deriveFaceKey,
-  deriveFaceRawBits,
-  encryptWithFaceKey,
-  decryptWithFaceKey,
-  quantizeDescriptor,
-  compareFaces,
-  debugMetrics,
-  MATCH_THRESHOLD,
-} from './face-verify';
-import { bytesToHex } from './dag-block';
+// The pure face modules directly — not ./face-verify, which loads the model libs.
+import { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, decryptWithFaceKey } from './face/face-crypto';
+import { quantizeDescriptor, compareFaces, MATCH_THRESHOLD } from './face/matching';
+import { debugMetrics } from './face/debug';
+import { bytesToHex } from '../engine/core/hash';
 import {
   derivePinKey,
   derivePinRawBits,

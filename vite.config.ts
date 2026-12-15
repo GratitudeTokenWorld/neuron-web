@@ -2,14 +2,15 @@ import { defineConfig } from 'vite';
 import { libp2pRelay } from './relay/vite-plugin';
 import { deriveDevRelayProxies, devRelayBases } from './src/network/dev-relay-proxy';
 
-/** The bootstrap relays baked into the client (see `__BOOTSTRAP_ADDRS__` below). */
+/**
+ * The bootstrap relays baked into the client (see `__BOOTSTRAP_ADDRS__` below).
+ * ⚠ These three boxes were DELETED 2026-10-17: the addresses are dead until
+ * docs/CLOUD.md → *Resume checklist* replaces them. Run with LOCAL_ONLY=1 until then.
+ */
 const BOOTSTRAP_ADDRS = [
   ...(process.env.LOCAL_ONLY ? [] : [
     '/ip4/81.181.166.215/tcp/9090/ws/p2p/12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn',
     '/ip4/80.97.27.220/tcp/9090/ws/p2p/12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC',
-    // relay-3 went live 2026-09-21 (5cea649) but was only ever listed in the
-    // smoke probe and the boxes' own PEER_RELAYS, so no client dialled it or
-    // asked it to attest. Added 2026-09-26 (Lucian).
     '/ip4/80.97.27.187/tcp/9090/ws/p2p/12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV',
   ]),
   ...(process.env.BOOTSTRAP_ADDRS || '').split(',').filter(Boolean),
@@ -168,7 +169,7 @@ export default defineConfig(({ command }) => {
     //
     // `command === 'serve'` is the structural guard, the same one the dev relay
     // proxy uses: any build bakes `false`, so every branch in test-face.ts and
-    // the seven guards in face-verify.ts are dead-code eliminated. Verify with
+    // the synthetic-face guards in face-verify.ts are dead-code eliminated. Verify with
     // `grep -r neuron_test_face dist/` — it must find nothing.
     __TEST_FACE__: JSON.stringify(command === 'serve' && process.env.TEST_FACE === '1'),
   },

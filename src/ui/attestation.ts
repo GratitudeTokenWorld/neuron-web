@@ -1,14 +1,14 @@
 /**
  * Relay face-verification helpers: attester candidates, challenges, attestation.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { attesterBases, selectAttesterCandidates } from '../core/attester-candidates';
 import type { TypedAttestation } from '../engine/core/attestation';
 import { relayHttpBase } from '../network/account-resolver';
 import { devRelayBaseFor } from '../network/dev-relay-proxy';
 import { bakedBootstrapAddrs, peerIdFromMultiaddr } from '../network/libp2p-network';
+import type { KnownRelayRecord } from '../network/p2p/known-relays';
 import { addLog } from './log';
 import { node } from './state';
 
@@ -31,7 +31,7 @@ export function faceVerifyEndpoint(base: string, endpoint: string): string {
  * Face-verify HTTP base for a relay: its `faceVerifyUrl`, else derived from its
  * multiaddr, so a SECOND relay is reachable cross-origin. '' ⇒ relative (origin relay).
  */
-function relayFaceVerifyBase(relay: import('../network/libp2p-network').KnownRelayRecord): string {
+function relayFaceVerifyBase(relay: KnownRelayRecord): string {
   if (relay.faceVerifyUrl) return relay.faceVerifyUrl;
   return relayHttpBase(relay.addr);
 }
@@ -40,7 +40,7 @@ function relayFaceVerifyBase(relay: import('../network/libp2p-network').KnownRel
  * Candidate attesters: the BAKED relays plus the same-origin one — never a
  * gossip-learned relay, which is a self-announced address (core/attester-candidates.ts).
  */
-export function attesterCandidates(): import('../network/libp2p-network').KnownRelayRecord[] {
+export function attesterCandidates(): KnownRelayRecord[] {
   return withDevRelayBases(selectAttesterCandidates(node.getKnownRelays(), bakedBootstrapAddrs(), {
     peerIdOf: peerIdFromMultiaddr, httpBaseOf: relayHttpBase,
   }));
@@ -58,8 +58,8 @@ export function attesterHttpBases(): string[] {
  * overrides an announced `faceVerifyUrl`. Inert in a build. ARCHITECTURE.md §10.6.
  */
 function withDevRelayBases(
-  relays: import('../network/libp2p-network').KnownRelayRecord[],
-): import('../network/libp2p-network').KnownRelayRecord[] {
+  relays: KnownRelayRecord[],
+): KnownRelayRecord[] {
   return relays.map(r => {
     const base = devRelayBaseFor(r.peerId);
     return base && !r.faceVerifyUrl ? { ...r, faceVerifyUrl: base } : r;
@@ -73,8 +73,8 @@ function withDevRelayBases(
  * descriptor) to themselves (SCREENING.md §15).
  */
 export async function withAttesterKeys(
-  relays: import('../network/libp2p-network').KnownRelayRecord[],
-): Promise<import('../network/libp2p-network').KnownRelayRecord[]> {
+  relays: KnownRelayRecord[],
+): Promise<KnownRelayRecord[]> {
   return Promise.all(relays.map(async r => {
     if (r.signingPub) return r;
     // The SAME base attestation will use, or a mixed-content block here filters
@@ -94,7 +94,7 @@ export async function withAttesterKeys(
 
 /** Up to `n` relays that have a signing key (only those can attest), in random order. */
 export function pickRandomRelays(
-  relays: import('../network/libp2p-network').KnownRelayRecord[], n: number, random: () => number = Math.random,
+  relays: KnownRelayRecord[], n: number, random: () => number = Math.random,
 ) {
   const eligible = relays.filter(r => r.signingPub);
   return eligible.sort(() => random() - 0.5).slice(0, n);
@@ -120,7 +120,7 @@ export function classifyAttesterRejection(
  * same-origin /face-verify when no relay with a signing key is known yet.
  */
 export async function getRelayChallenges(
-  relays: import('../network/libp2p-network').KnownRelayRecord[],
+  relays: KnownRelayRecord[],
 ): Promise<PendingChallenge[]> {
   // If no known relays have a signingPub, fall back to the primary relay via /relay-info
   let targets = [...relays];

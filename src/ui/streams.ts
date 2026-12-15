@@ -1,8 +1,7 @@
 /**
  * Stream helpers (large files > 8 MB) and the inline-onclick stream globals.
  *
- * Moved verbatim from src/main.ts (2026-10-17 split); see src/ui/state.ts for
- * who owns the shared mutable state.
+ * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { registerStreamURL, unregisterStreamURL } from '../network/stream-sw';
 import { escHtml, toast, trunc } from './dom';
@@ -36,7 +35,6 @@ export async function drainStream(
 async function downloadFromStream(
   cid: string,
   keys: typeof appState.localAccounts[0]['keys'] | undefined,
-  mime: string,
   filename: string,
   statusEl: HTMLElement,
   totalBytes: number,
@@ -90,11 +88,11 @@ async function playFromStream(
 
 export function wireStreamGlobals(): void {
   // Expose stream actions as window globals so inline onclick handlers can call them
-  (window as unknown as Record<string, unknown>)['ncDownloadStream'] = async (cid: string, ownerPub: string, mime: string, filename: string, totalBytes: number, statusId: string) => {
+  (window as unknown as Record<string, unknown>)['ncDownloadStream'] = async (cid: string, ownerPub: string, _mime: string, filename: string, totalBytes: number, statusId: string) => {
     const acc = appState.localAccounts.find(a => a.pub === ownerPub);
     const statusEl = document.getElementById(statusId);
     if (!statusEl) return;
-    await downloadFromStream(cid, acc?.keys, mime, filename, statusEl, totalBytes);
+    await downloadFromStream(cid, acc?.keys, filename, statusEl, totalBytes);
   };
 
   (window as unknown as Record<string, unknown>)['ncPlayStream'] = async (cid: string, ownerPub: string, mime: string, totalBytes: number, mediaId: string, statusId: string) => {

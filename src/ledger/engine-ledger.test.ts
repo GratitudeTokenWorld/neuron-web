@@ -101,3 +101,23 @@ describe('EngineLedger (core flow on the new engine)', () => {
     expect(dst.getUnclaimedForAccount(bob.pub)).toHaveLength(1);
   });
 });
+
+describe('getRecentBlocks', () => {
+  it('returns the NEWEST blocks first — "recent" lists used to show the oldest', async () => {
+    const ledger = new EngineLedger('testnet');
+    const alice = generateKeyPair();
+    const bob = generateKeyPair();
+    ledger.registerAccount({ username: 'alice', pub: alice.pub });
+    ledger.registerAccount({ username: 'bob', pub: bob.pub });
+    await ledger.openAccount(alice.pub, alice, identityFor(alice.pub, 'human-a'));
+    await ledger.openAccount(bob.pub, bob, identityFor(bob.pub, 'human-b'));
+    await new Promise((r) => setTimeout(r, 5));
+    const send = await ledger.createSend(alice.pub, 'bob', 1_000, alice);
+    const recent = ledger.getRecentBlocks(1);
+    expect(recent).toHaveLength(1);
+    expect(recent[0]!.hash).toBe(send.block!.hash);
+    const all = ledger.getRecentBlocks();
+    expect(all).toHaveLength(3);
+    for (let i = 1; i < all.length; i++) expect(all[i - 1]!.timestamp).toBeGreaterThanOrEqual(all[i]!.timestamp);
+  });
+});

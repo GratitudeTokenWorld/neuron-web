@@ -1,10 +1,21 @@
 #!/bin/bash
 # Provision a fresh Ubuntu box (26.04 preferred) as a Neuron super-node relay (archive + attester).
+# Installs Node 26, pm2 + pm2-logrotate, raises the fd limit, clones/updates the
+# repo, runs `npm ci`, installs coturn (STUN + TURN on 3478) and starts the relay.
 #
 # Run ON the box (as root, or a sudoer):
 #   curl -fsSL https://raw.githubusercontent.com/GratitudeTokenWorld/neuron-web/main/scripts/setup-relay-box.sh | sudo bash
 # or copy it over:
 #   scp -i ~/.ssh/neuron-ops scripts/setup-relay-box.sh ubuntu@<IP>:/tmp/ && ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "sudo bash /tmp/setup-relay-box.sh"
+#
+# It clones GitHub `origin` unless ~/neuron-web already exists, in which case it
+# pulls that clone's own origin. To ship a commit GitHub does not have, clone a
+# git bundle to ~/neuron-web first (docs/CLOUD.md → Resume checklist); the
+# bundle must then still be at its path whenever this script is re-run.
+#
+# Env: RELAY_USER (default ubuntu) · SETUP_TURN=0 skips coturn · PUBLIC_IP sets
+# coturn's external-ip (default: the box's outbound IPv4 — right on the `public`
+# network, wrong behind NAT).
 #
 # After ALL boxes run this, federate them (each lists every OTHER box — three
 # boxes, so two entries each; docs/CLOUD.md → Building or rebuilding a relay):
@@ -14,9 +25,9 @@
 # (peerIds: curl http://<IP>:9092/relay-info). `>` replaces the file, so put any
 # other setting (e.g. RELAY_MAX_MEMORY) on its own line after writing PEER_RELAYS.
 #
-# Idempotent: safe to re-run. The relay runs as the invoking non-root user
-# (default: ubuntu) under pm2; identity/state lives in ~/neuron-web/.relay-data/
-# (restore identity files there BEFORE first start — docs/CLOUD.md).
+# Idempotent: safe to re-run. The relay runs as RELAY_USER under pm2;
+# identity/state lives in ~/neuron-web/.relay-data/ and is generated on first
+# start — nothing is backed up or restored, a rebuilt box is a new identity.
 set -euo pipefail
 
 RELAY_USER="${RELAY_USER:-ubuntu}"
@@ -54,7 +65,9 @@ if [ ! -d "$REPO_DIR/.git" ]; then
   sudo -u "$RELAY_USER" -H git clone https://github.com/GratitudeTokenWorld/neuron-web.git "$REPO_DIR"
 else
   sudo -u "$RELAY_USER" -H git -C "$REPO_DIR" checkout -- package-lock.json 2>/dev/null || true
-  sudo -u "$RELAY_USER" -H git -C "$REPO_DIR" pull --ff-only
+  # A bundle-cloned box's origin is /tmp/<bundle>, gone after a reboot: keep
+  # the code already there rather than abort the whole re-run.
+  sudo -u "$RELAY_USER" -H git -C "$REPO_DIR" pull --ff-only || echo "WARN: git pull failed (bundle origin gone?) — keeping the current checkout"
 fi
 cd "$REPO_DIR"
 sudo -u "$RELAY_USER" -H npm ci
