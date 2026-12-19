@@ -207,6 +207,7 @@ export class StorageManager extends EventEmitter {
     this.withdrawal = {
       ledger, net, store, localKeys, emit, broadcastStorageStats,
       clock: this.withdrawalClock,
+      takingIn: (cid, owner) => this.intake.takingInFor(cid, owner),
       ownerOf: cid => this.provableOwnerOf(cid),
       servesFromThisDevice: servesHere,
       trackedOwnerOf: cid => this.trackedCids.get(cid)?.ownerPub,

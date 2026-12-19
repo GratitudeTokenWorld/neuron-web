@@ -7,9 +7,10 @@ import { engineAccountId } from '../../ledger/key-bridge';
 import { signStorageMsg, receiptSigningPayload } from '../storage-signing';
 import { StorageManager } from '../storage-manager';
 import { SmokeStore } from '../smoke-store';
-import { cachePayload, deletePayload, replacePayload } from './payloads';
+import { cachePayload, deletePayload, replacePayload, MAX_REQUEST_CIDS } from './payloads';
 import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
 import { UNCLAIMED_TTL_MS, MAX_UNCLAIMED_BYTES } from './cache-intake';
+import { MAX_WITHDRAWAL_RECORDS } from './withdrawal-clock';
 import type { CacheRequest, DeleteRequest, ReplaceRequest, StorageReceipt } from './types';
 
 /**
@@ -480,6 +481,36 @@ describe('holder: a replayed OLD cache request', () => {
   });
 });
 
+describe('holder: the withdrawal clock is not flushed by CIDs a request never delivers', () => {
+  it('a request names at most a whole file\'s CIDs: 16 GiB of 8 MiB chunks, plus its root', async () => {
+    expect(MAX_REQUEST_CIDS).toBe(16 * 1024 / 8 + 1);
+    const h = node({ pub: holderPub, keys: holder });
+    const cids = (n: number, tag: string) => Array.from({ length: n }, (_, i) => `${tag}-${i}`);
+    await h.cacheRequest(cacheReq(cids(MAX_REQUEST_CIDS + 1, 'over'), alice, alicePub, 1_000));
+    expect(h.held.size).toBe(0);
+    await h.cacheRequest(cacheReq(cids(MAX_REQUEST_CIDS, 'max'), alice, alicePub, 1_000));
+    expect(h.held.size).toBe(MAX_REQUEST_CIDS);
+  });
+
+  it('requests naming more CIDs than the clock holds, none of them delivered, leave the owner\'s withdrawal standing', async () => {
+    const h = node({ pub: holderPub, keys: holder }, [], { pullFails: true });
+    h.held.add('file');                                                 // bytes here, so Alice's request records her
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    await h.del(deleteReq(['file'], alice, alicePub, 2_000));
+    expect(h.held.has('file')).toBe(false);
+    const per = 2_049;                                                  // each request within the cap (asserted below)
+    for (let r = 0; r * per <= MAX_WITHDRAWAL_RECORDS; r++) {
+      const junk = Array.from({ length: per }, (_, i) => `junk-${r}-${i}`);
+      await h.cacheRequest(cacheReq(junk, mallory, malloryPub, 3_000 + r));
+    }
+    h.held.add('file');                                                 // a push, or a read cache, put the bytes back
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));   // the captured old request, replayed
+    expect(h.meta.get('file')).toBeUndefined();
+    expect(h.receipts.filter(r => r.cid === 'file')).toHaveLength(1);   // only the genuine one, before the delete
+    expect(per).toBeLessThanOrEqual(MAX_REQUEST_CIDS);                  // else the junk was refused, not proven harmless
+  });
+});
+
 describe('holder: custody is confirmed only for a whole file held for the owner who asked', () => {
   const receiptsFor = (h: { receipts: StorageReceipt[] }, cid: string) => h.receipts.filter(r => r.cid === cid);
 
@@ -867,6 +898,18 @@ describe('holder: a withdrawal that lands while the file is still being taken in
     await taking;
     expect(await store.listCached()).toEqual([]);
     expect(h.receipts.filter(r => r.cid)).toEqual([]);    // a delete re-announces presence: no custody receipt
+  });
+
+  it('a delete naming only a CID the request has not reached yet still withdraws the request', async () => {
+    const { store, release } = slowPull(['meta', 'c1', 'c2'], 'c1');
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    const taking = h.cacheRequest(cacheReq(['meta', 'c1', 'c2'], alice, alicePub, 1_000));
+    await tick(); await tick();
+    await h.del(deleteReq(['c2'], alice, alicePub, 2_000));               // c2: not recorded here yet
+    release();
+    await taking;
+    expect(await store.listCached()).toEqual([]);
+    expect(h.receipts.filter(r => r.cid)).toEqual([]);
   });
 
   it('a push for a request withdrawn since is held for no one, and goes when unclaimed', async () => {

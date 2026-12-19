@@ -139,11 +139,13 @@ export async function confirmCustody(
 
 export class CacheIntake {
   /**
-   * (primary CID, uploader) pairs being cached — prevents concurrent duplicate
-   * downloads. Per uploader: another key's request stuck on a dead address
-   * must not drop the owner's own. Removed when each request finishes.
+   * Verified requests being taken in: uploader → primary CID → the request's
+   * CIDs and publish time. Dedups concurrent downloads per uploader (another
+   * key's request stuck on a dead address must not drop the owner's own), and
+   * lets a withdrawal landing mid-intake be remembered for CIDs not recorded
+   * yet (`takingInFor`). Removed when each request finishes.
    */
-  private readonly cachingInProgress = new Set<string>();
+  private readonly takingIn = new Map<string, Map<string, { cids: ReadonlySet<string>; publishedAt: number }>>();
 
   /**
    * CID → the claim a verified request made on it, until its bytes arrive — so
@@ -211,6 +213,25 @@ export class CacheIntake {
   }
 
   get unclaimedCount(): number { return this.unclaimed.size; }
+
+  /** The newest publish time of `owner`'s requests still taking `cid` in, if any. */
+  takingInFor(cid: string, owner: string): number | undefined {
+    let newest: number | undefined;
+    for (const r of this.takingIn.get(owner)?.values() ?? []) {
+      if (r.cids.has(cid) && (newest === undefined || r.publishedAt > newest)) newest = r.publishedAt;
+    }
+    return newest;
+  }
+
+  /**
+   * Note `owner`'s publish of `cid` once it is held for that owner — never
+   * before: noted unproven, requests naming CIDs they never deliver would push
+   * real records out of the clock (MAX_WITHDRAWAL_RECORDS).
+   */
+  private async notePublished(cid: string, owner: CachedOwner): Promise<void> {
+    if ((await this.deps.store.getCachedMeta(cid).catch(() => null))?.uploaderPub !== owner.uploaderPub) return;
+    this.deps.clock.note([cid], owner.uploaderPub, owner.publishedAt, 'publish');
+  }
 
   private holdUnclaimed(cid: string, bytes: number): void {
     if (this.unclaimed.has(cid)) return;          // never refreshed: a re-push cannot keep it forever
@@ -302,6 +323,7 @@ export class CacheIntake {
         await store.markCached(cid);
         this.awaitingBytes.delete(cid);
         await store.recordOwner(cid, claim.owner);
+        await this.notePublished(cid, claim.owner);
         this.releaseUnclaimed(cid);
         if (!claim.cids) {
           console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — part of a request too long to confirm `
@@ -368,19 +390,20 @@ export class CacheIntake {
 
     if (!store.isStarted()) { console.warn('[StorageManager] SmokeStore not started, cannot cache'); return; }
 
-    // Before any fetch: a replayed delete arriving mid-download must already
-    // meet this publish (withdrawal-clock.ts).
-    this.deps.clock.note(allCids, req.uploaderPub, req.timestamp, 'publish');
     const owner: CachedOwner = { uploaderPub: req.uploaderPub, publishedAt: req.timestamp };
+    // Before any fetch: a replayed delete arriving mid-download must already
+    // meet this publish (withdrawal-clock.ts) — the rest is noted as recorded.
+    for (const c of allCids) await this.notePublished(c, owner);
     const claim: Claim = { owner, primary: req.cid, cids: allCids.length <= MAX_PUSH_CONFIRMED_CIDS ? allCids : undefined };
 
     // Dedup: re-replication often fires before a slow download completes.
-    const inFlight = `${req.cid}\u0000${req.uploaderPub}`;
-    if (this.cachingInProgress.has(inFlight)) {
+    let mine = this.takingIn.get(req.uploaderPub);
+    if (mine?.has(req.cid)) {
       console.log(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… already caching for this uploader, skipping duplicate`);
       return;
     }
-    this.cachingInProgress.add(inFlight);
+    if (!mine) this.takingIn.set(req.uploaderPub, (mine = new Map()));
+    mine.set(req.cid, { cids: new Set(allCids), publishedAt: req.timestamp });
 
     // Never fetch from ourselves (our address can be in the fallback list).
     const myProviderSmokeAddr = await store.getSmokeHostname();
@@ -400,8 +423,10 @@ export class CacheIntake {
           // Keep what we have, but record the owner: pushed bytes carry none,
           // and a re-publish moves the owner's persisted publish time.
           await store.recordOwner(c, owner);
+          await this.notePublished(c, owner);
           this.releaseUnclaimed(c);
         } else if (await this.fetchFor(c, req, claim, providedFallbacks)) {
+          await this.notePublished(c, owner);
           this.releaseUnclaimed(c);
         } else {
           failed.push(c);                              // the next chunk may well succeed
@@ -423,6 +448,7 @@ export class CacheIntake {
       for (const c of failed) {
         if (!(await store.isCached(c).catch(() => false))) { missing.push(c); continue; }
         await store.recordOwner(c, owner);
+        await this.notePublished(c, owner);
         this.releaseUnclaimed(c);
       }
       const withdrawn = staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp);
@@ -448,7 +474,8 @@ export class CacheIntake {
     } catch (err) {
       console.warn(`[StorageManager] Failed to cache ${req.cid.slice(0, 16)}...: ${errStr(err)}`);
     } finally {
-      this.cachingInProgress.delete(inFlight);
+      mine.delete(req.cid);
+      if (mine.size === 0 && this.takingIn.get(req.uploaderPub) === mine) this.takingIn.delete(req.uploaderPub);
     }
   }
 

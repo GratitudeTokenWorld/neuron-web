@@ -13,7 +13,7 @@ import type { SmokeStore } from '../smoke-store';
 import { verifyStorageMsg } from '../storage-signing';
 import { applyDelete, ownershipRefusal, pickReplaceHolder, type OwnerRecord } from './ownership';
 import { confirmCustody } from './cache-intake';
-import { deletePayload, replacePayload, requestCids } from './payloads';
+import { deletePayload, replacePayload, requestCids, MAX_REQUEST_CIDS } from './payloads';
 import { staleCacheRequest, staleWithdrawal, type WithdrawalClock } from './withdrawal-clock';
 import type { DeleteRequest, ReplaceRequest } from './types';
 
@@ -37,6 +37,8 @@ export interface WithdrawalDeps {
   isOwnUpload: (cid: string) => boolean;
   /** The owner-signed records this node acted on — shared with the cache-request intake. */
   clock: Pick<WithdrawalClock, 'newest' | 'note' | 'newestWithdrawal'>;
+  /** The publish time of `owner`'s request still taking `cid` in, if any (CacheIntake.takingInFor). */
+  takingIn: (cid: string, owner: string) => number | undefined;
   broadcastStorageStats: (pub: string, keys: KeyPair) => Promise<void>;
   broadcastLocalProviders: () => Promise<void>;
   emit: (event: string, ...args: unknown[]) => void;
@@ -45,22 +47,24 @@ export interface WithdrawalDeps {
 /**
  * The CIDs a valid withdrawal must be remembered for: those it deleted, and
  * any it names that this node acted on a publish of for that owner signed
- * before it — content still being taken in (cache-intake.ts re-checks the clock
- * after each CID, and drops what that request recorded). Only CIDs already
- * remembered for that owner: a stranger's delete cannot grow the clock.
+ * before it, or that a request of that owner's signed before it is still taking
+ * in (cache-intake.ts re-checks the clock after each CID, and drops what that
+ * request recorded). Only CIDs already known for that owner: a stranger's
+ * delete cannot grow the clock.
  */
 function withdrawnHere(named: readonly string[], deleted: readonly string[], owner: string, ts: number,
-  clock: Pick<WithdrawalClock, 'newest'>): string[] {
+  deps: Pick<WithdrawalDeps, 'clock' | 'takingIn'>): string[] {
   const out = new Set(deleted);
   for (const c of named) {
-    const newest = clock.newest(c, owner);
-    if (newest !== undefined && newest < ts) out.add(c);
+    const known = [deps.clock.newest(c, owner), deps.takingIn(c, owner)].filter((t): t is number => t !== undefined);
+    if (known.length > 0 && Math.max(...known) < ts) out.add(c);
   }
   return [...out];
 }
 
 export async function handleDeleteRequest(req: DeleteRequest, deps: WithdrawalDeps): Promise<void> {
-  if (!Array.isArray(req.cids) || !req.cids.every(c => typeof c === 'string' && c)) return;
+  if (!Array.isArray(req.cids) || req.cids.length > MAX_REQUEST_CIDS) return;
+  if (!req.cids.every(c => typeof c === 'string' && c)) return;
   if (!req.ownerPub || !req.signature) return;
 
   const payload = deletePayload(req.cids, req.ownerPub, req.timestamp);
@@ -84,7 +88,7 @@ export async function handleDeleteRequest(req: DeleteRequest, deps: WithdrawalDe
  */
 export async function applyWithdrawal(
   cids: readonly string[], ownerPub: string, timestamp: number,
-  deps: Pick<WithdrawalDeps, 'store' | 'ownerOf' | 'clock' | 'forgetOwned'>,
+  deps: Pick<WithdrawalDeps, 'store' | 'ownerOf' | 'clock' | 'takingIn' | 'forgetOwned'>,
 ): Promise<string[]> {
   const { deletedCids, primaryOwned } = await applyDelete(cids, ownerPub, {
     ownerOf: deps.ownerOf,
@@ -94,7 +98,7 @@ export async function applyWithdrawal(
   });
   // Remembered, so this withdrawal cannot act twice, and a replayed older cache
   // request cannot bring the content back (cache-intake.ts).
-  deps.clock.note(withdrawnHere(cids, deletedCids, ownerPub, timestamp, deps.clock), ownerPub, timestamp, 'withdrawal');
+  deps.clock.note(withdrawnHere(cids, deletedCids, ownerPub, timestamp, deps), ownerPub, timestamp, 'withdrawal');
   // Bookkeeping is gated on the same proof as the bytes — else a stranger's
   // delete stops the owner's own node tracking and repairing the file.
   if (primaryOwned) deps.forgetOwned(cids[0]);
@@ -148,7 +152,7 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
     staleReason: (cid, rec) => staleWithdrawal(deps.clock, cid, req.ownerPub, req.timestamp, rec),
     keep: cid => republished.has(cid),
   });
-  deps.clock.note(withdrawnHere(oldCids.filter(c => !republished.has(c)), deletedCids, req.ownerPub, req.timestamp, deps.clock),
+  deps.clock.note(withdrawnHere(oldCids.filter(c => !republished.has(c)), deletedCids, req.ownerPub, req.timestamp, deps),
     req.ownerPub, req.timestamp, 'withdrawal');
 
   // A replace's new content is a cache request in all but name: naming this

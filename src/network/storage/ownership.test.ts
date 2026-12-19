@@ -171,6 +171,7 @@ describe('delete/replace handlers', () => {
       forgetOwned: cid => { forgotten.push(cid); },
       isOwnUpload: () => false,
       clock: new WithdrawalClock(),
+      takingIn: () => undefined,
       broadcastStorageStats: async () => {},
       broadcastLocalProviders: async () => {},
       emit: () => {},
