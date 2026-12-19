@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   REDUNDANCY_TARGET,
   MIN_REPLICAS,
+  RELEASE_AT,
   MAX_REPLICA_TARGET,
   POPULARITY_FLOOR,
   RELEASE_HYSTERESIS,
@@ -283,23 +284,24 @@ describe('planEviction', () => {
 });
 
 describe('mayReleasePublisherCopy', () => {
-  it('holds the copy until the network has taken custody', () => {
-    // Below MIN_REPLICAS the publisher's copy is the only one in existence.
-    for (let live = 0; live < MIN_REPLICAS; live++) {
-      expect(mayReleasePublisherCopy(live), `live=${live}`).toBe(false);
-    }
-  });
-
-  it('releases at MIN_REPLICAS, not at the redundancy target', () => {
+  it('RELEASE_AT is 5 proven domains (D6): not "safe to close", and not the redundancy target', () => {
+    expect(RELEASE_AT).toBe(5);
+    expect(RELEASE_AT).toBeGreaterThan(MIN_REPLICAS);
     // Waiting for REDUNDANCY_TARGET would pin every publisher's disk to a fleet
-    // that may not be that large yet; getting from the minimum to the target is
+    // that may not be that large yet; getting from RELEASE_AT to the target is
     // repair's job, and repair pulls from the holders, not from the author.
-    expect(mayReleasePublisherCopy(MIN_REPLICAS)).toBe(true);
-    expect(MIN_REPLICAS).toBeLessThan(REDUNDANCY_TARGET);
+    expect(RELEASE_AT).toBeLessThan(REDUNDANCY_TARGET);
   });
 
-  it('never releases on one holder — one copy plus a lease expiry is zero', () => {
-    expect(mayReleasePublisherCopy(1)).toBe(false);
+  it('keeps the copy at 4 proven domains — and at MIN_REPLICAS, where it used to release', () => {
+    for (let proven = 0; proven < RELEASE_AT; proven++) {
+      expect(mayReleasePublisherCopy(proven), `proven=${proven}`).toBe(false);
+    }
+    expect(mayReleasePublisherCopy(MIN_REPLICAS)).toBe(false);
+  });
+
+  it('releases at 5', () => {
+    expect(mayReleasePublisherCopy(RELEASE_AT)).toBe(true);
   });
 });
 

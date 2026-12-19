@@ -6,7 +6,7 @@ import { StorageManager } from '../storage-manager';
 import { generateKeyPair as appKeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
 import { signStorageMsg, receiptSigningPayload } from '../storage-signing';
-import { MAX_REPLICA_TARGET } from '../../engine/content/custody';
+import { MAX_REPLICA_TARGET, RELEASE_AT } from '../../engine/content/custody';
 import { presencePayload, type SignedPresence } from '../../engine/content/presence';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import type { StorageReceipt, TrackedCid } from './types';
@@ -21,7 +21,7 @@ afterEach(() => vi.restoreAllMocks());
 /** This node's own key: a receipt it signed is its own spot check. */
 const ME = 'me';
 
-function manager(known: Record<string, { smokeAddr?: string }>, opts: { live?: (pub: string) => boolean } = {}) {
+function manager(known: Record<string, { smokeAddr?: string; deviceId?: string }>, opts: { live?: (pub: string) => boolean } = {}) {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const providers = new Map(Object.entries(known).map(([pub, p]) => [pub, { pub, capacityGB: 1, ...p }]));
   const liveness = { record: vi.fn(), sweep: () => 0 };
@@ -43,7 +43,8 @@ function manager(known: Record<string, { smokeAddr?: string }>, opts: { live?: (
     addPeerFallback,
     isStarted: () => true,
     fetchBlockFromProvider: vi.fn(async (addr: string) => { fetched.push(addr); return new Uint8Array([1]); }),
-    verifyBlockIntegrity: vi.fn(async () => true),
+    verifyBlockIntegrity: vi.fn(async (_cid: string, _bytes: Uint8Array) => true),
+    deleteBlock: vi.fn(async (_cid: string) => {}),
   };
   const net = { saveTrackedCid: () => {} };
   const sm = new StorageManager(ledger as never, net as never, store as never, new Map([[ME, {} as never]]));
@@ -293,6 +294,62 @@ describe('StorageManager — only the owner\'s own observations count (D7)', () 
     await other.sm.handleReceipt(bound('h1'));
     await other.sm.handleReceipt(R({ cid: CID, providerPub: 'h1', requesterPub: 'mallory' }));
     expect(other.sm.holderCounts(CID).ever).toBe(0);
+  });
+});
+
+/**
+ * The publisher deletes its staging copy only at RELEASE_AT distinct failure
+ * domains it assigned and has itself just seen serve the bytes (DECISIONS.md
+ * D6). At 2 claimed holders, an attacker who fetched the bytes and vouched for
+ * two domains of her own made it delete its only copy (research C, H3c).
+ */
+describe('StorageManager — the publisher keeps its copy until RELEASE_AT proven domains (D6)', () => {
+  const CID = 'own-cid';
+
+  /** Holders h0…h(n-1); `device` gives each its failure domain (default: its own). */
+  function publisher(n: number, device: (i: number) => string = i => `dev-${i}`) {
+    const known: Record<string, { smokeAddr?: string; deviceId?: string }> = {};
+    const holders = Array.from({ length: n }, (_, i) => `h${i}`);
+    holders.forEach((h, i) => { known[h] = { smokeAddr: `addr-${h}`, deviceId: device(i) }; });
+    const m = manager(known);
+    const internals = m.sm as unknown as {
+      trackedCids: Map<string, TrackedCid>;
+      releasePublisherCopy(cid: string): Promise<void>;
+    };
+    internals.trackedCids.set(CID, {
+      ownerPub: ME, confirmedProviders: new Set(holders), additionalCids: [], lastDistributed: 0, assigned: new Set(holders),
+    });
+    return { ...m, release: () => internals.releasePublisherCopy(CID) };
+  }
+
+  it('keeps it at 4 proven domains — where MIN_REPLICAS (2) used to release', async () => {
+    const p = publisher(RELEASE_AT - 1);
+    await p.release();
+    expect(p.store.deleteBlock).not.toHaveBeenCalled();
+  });
+
+  it('keeps it when 5 holders share one failure domain — five keys on one machine are one copy', async () => {
+    const p = publisher(RELEASE_AT, () => 'one-machine');
+    await p.release();
+    expect(p.store.deleteBlock).not.toHaveBeenCalled();
+    const four = publisher(RELEASE_AT, i => (i === 4 ? 'dev-0' : `dev-${i}`));   // 5 keys, 4 domains
+    await four.release();
+    expect(four.store.deleteBlock).not.toHaveBeenCalled();
+  });
+
+  it('keeps it when one of 5 domains serves the wrong bytes — custody is proven by hash, not by any answer', async () => {
+    const p = publisher(RELEASE_AT);
+    p.store.fetchBlockFromProvider.mockImplementation(async (addr: string) => new Uint8Array(addr === 'addr-h4' ? [9] : [1]));
+    p.store.verifyBlockIntegrity.mockImplementation(async (_cid: string, bytes: Uint8Array) => bytes[0] === 1);
+    await p.release();
+    expect(p.store.deleteBlock).not.toHaveBeenCalled();
+  });
+
+  it('releases at 5 distinct domains that each proved they serve it', async () => {
+    const p = publisher(RELEASE_AT);
+    await p.release();
+    expect(p.store.deleteBlock).toHaveBeenCalledWith(CID);
+    expect(p.fetched).toHaveLength(RELEASE_AT);
   });
 });
 

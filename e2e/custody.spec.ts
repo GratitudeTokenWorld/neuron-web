@@ -19,7 +19,11 @@ import {
  * not custody (decided 2026-08-16). So a handoff needs the uploader plus TWO
  * other live providers, and on a two-account network `Handoff complete` can
  * never be logged. That is the rule working, not a bug, but it means T9's
- * step 1 as written is unreachable with two devices. Steps 3–6 need only two.
+ * step 1 as written is unreachable with two devices. Steps 5–6 need only two.
+ *
+ * The publisher DELETES its copy only at `RELEASE_AT` = 5 proven failure
+ * domains (DECISIONS.md D6, 2026-12-19) — six browsers. With three accounts
+ * steps 3+4 assert the other half: the copy is kept, and says why.
  *
  * The accounts are created by the spec itself (`newAccountDevice`), with a
  * synthetic face — so there is no fixture to capture and nothing to skip for.
@@ -143,52 +147,27 @@ test.describe('T9 — repair', () => {
 
   test.afterAll(async () => { await Promise.all([a?.close(), b?.close(), c?.close()]); });
 
-  test('steps 3+4 — release on proven custody, then repair on a failed read', async () => {
+  test('steps 3+4 — handed off at two holders, but the publisher keeps its copy below RELEASE_AT', async () => {
     test.setTimeout(900_000);
     const cid = await uploadFile(a, `repair-${E2E_RUN}.bin`, 64 * 1024);
 
-    // Authorship is not custody. Until the release shipped, handoff logged
-    // "safe to close" and deleted nothing: the publisher stopped being COUNTED
-    // as a replica while still storing every byte it had ever uploaded.
-    await a.log.waitFor(/Handoff complete for/, 300_000);
-    const released = await a.log.waitFor(/Released own copy of/, 120_000);
-    expect(released).toMatch(/\d+ live holder\(s\) have custody/);
-    expect(released).toContain(cid.slice(0, 16));
+    // Safe to close at MIN_REPLICAS (2) live holders…
+    await a.log.waitFor(new RegExp(`Handoff complete for ${cid.slice(0, 16)}`), 300_000);
+    // …but two domains are not RELEASE_AT (5): the copy stays, and the line
+    // says how many there are and how many are needed.
+    const kept = await a.log.waitFor(new RegExp(`Keeping own copy of ${cid.slice(0, 16)}`), 30_000);
+    expect(kept).toMatch(/— 2 live failure domain\(s\); it is released at 5 proven/);
+    a.log.none(/Released own copy of/);
 
-    // And it released against LIVE holders, never a remembered confirmation —
-    // releasing on "confirmed ever" deletes the last real copy.
-    expect(released).not.toMatch(/0 live holder/);
-
-    // STEP 3 — the publisher now holds nothing, so a read must reach the
-    // network. With every holder gone it fails, and a failed read is the
-    // cheapest liveness evidence there is, so repair starts on USE rather than
-    // on a timer watching every holder (O(watchers × watched)).
-    await Promise.all([b.close(), c.close()]);
-    a.log.clear();
-
-    await a.page.fill('#retrieveCid', cid);
-    await a.page.selectOption('#retrieveContentFrom', { index: 0 });
-    await a.page.click('#btnRetrieveContent');
-
-    const verdict = await a.log.waitFor(/Read failed for /, 120_000);
-    // The rejection branches say why they declined, so a failure here names the
-    // cause instead of timing out on a silent return — which is what three
-    // rounds of debugging this step were actually spent on.
-    expect(verdict, verdict).toMatch(/repairing now/);
-    expect(verdict).toContain(cid.slice(0, 16));
-
-    // STEP 4 — one failure is not an eviction. Two consecutive ones are: a
-    // single flaky WebRTC dial is not evidence, and evicting on it made every
-    // relay hiccup start a repair round against holders that were fine.
-    // ⚠ VACUOUS — this can never fail: eviction fires only at a streak of ≥ 2
-    // (FAILURES_BEFORE_EVICTION) and the real line says "failures"
-    // (`Evicting <pub>… from <cid>… after N consecutive failures`). Step 4 is
-    // not tested here yet — TESTPLAN T9 step 4.
+    // STEP 3 (repair on a failed read once the publisher holds nothing) needs a
+    // release, so six accounts — not run here; TESTPLAN T9 step 3.
+    // ⚠ STEP 4 is still VACUOUS — eviction fires only at a streak of ≥ 2
+    // (FAILURES_BEFORE_EVICTION) and the real line says "failures". TESTPLAN T9 step 4.
     a.log.none(/Evicting .* after 1 consecutive failure/);
   });
 
-  // What the test above verifies end to end (passed 2026-09-26, local-only):
-  // the publisher releases its own copy once LIVE holders have custody
+  // What this test verified end to end before D6 (passed 2026-09-26, local-only,
+  // when the release came at MIN_REPLICAS): the publisher released its own copy once LIVE holders had custody
   // (`Released own copy of … N live holder(s) have custody`, never 0), and with
   // both providers then closed a read by CID fails and logs `Read failed for
   // <cid>… — repairing now`, i.e. repair starts on USE. Two earlier blockers

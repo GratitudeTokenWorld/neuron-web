@@ -1,6 +1,6 @@
 import { CustodyLiveness } from '../content/custody-sampling.js';
 import {
-  CustodySignals, planRepair, REDUNDANCY_TARGET, MIN_REPLICAS, RELEASE_HYSTERESIS,
+  CustodySignals, planRepair, REDUNDANCY_TARGET, MIN_REPLICAS, RELEASE_AT, RELEASE_HYSTERESIS,
 } from '../content/custody.js';
 import { MAX_OFFLINE_MS, ProviderLedger, type StorageProviderState } from '../content/provider-ledger.js';
 import { selectDiscoveryBlocks } from '../content/provider-discovery.js';
@@ -394,7 +394,8 @@ export function runHandoffRace(cfg: HandoffRaceConfig): HandoffRaceResult {
     policy, targets = REDUNDANCY_TARGET, honestSpreadMs, malloryOffsetMs,
     releaseOverheadMs, malloryWeightShare = 0.1, trials, seed = 1,
   } = cfg;
-  const need = policy === 'assigned-margin' ? (cfg.releaseAt ?? 5) : MIN_REPLICAS;
+  // `today` is the rule as measured on 2026-09-26 (MIN_REPLICAS); D6 built `assigned-margin`.
+  const need = policy === 'assigned-margin' ? (cfg.releaseAt ?? RELEASE_AT) : MIN_REPLICAS;
   const rand = rng(seed);
   let losses = 0;
   let honestAtReleaseSum = 0;

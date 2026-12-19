@@ -8,9 +8,11 @@ import type { SmokeStore } from '../smoke-store';
 import { MAX_PUSH_BYTES } from '../smoke/block-server';
 
 /**
- * How many live holders can actually SERVE this cid right now? One short
- * parallel fetch each; a slow holder is not counted — this gates deleting
- * data, so the safe failure is to count fewer.
+ * Which live holders can actually SERVE this cid right now — the owner's own
+ * observation (D7), so each fetch is hash-checked: a holder returning junk is
+ * not one. One short parallel fetch each; a slow holder is not counted — this
+ * gates deleting data, so the safe failure is to count fewer. Returns the
+ * holders proven, for the caller to count by failure domain (D6).
  */
 export async function proveCustody(
   cid: string,
@@ -19,20 +21,21 @@ export async function proveCustody(
     isLive: (pub: string) => boolean;
     addrOf: (pub: string) => string | undefined;
     fetch: (addr: string, cid: string) => Promise<Uint8Array>;
+    verify: (cid: string, bytes: Uint8Array) => Promise<boolean>;
   },
-): Promise<number> {
+): Promise<string[]> {
   const live = [...confirmed].filter(pub => deps.isLive(pub));
-  const addrs = live
-    .map(pub => deps.addrOf(pub))
-    .filter((addr): addr is string => !!addr);
-  const results = await Promise.all(addrs.map(addr => deps.fetch(addr, cid)
-    .then(bytes => bytes.length > 0)
+  const asked = live
+    .map(pub => ({ pub, addr: deps.addrOf(pub) }))
+    .filter((h): h is { pub: string; addr: string } => !!h.addr);
+  const results = await Promise.all(asked.map(h => deps.fetch(h.addr, cid)
+    .then(bytes => bytes.length > 0 && deps.verify(cid, bytes))
     .catch(() => false)));
-  const proven = results.filter(Boolean).length;
+  const proven = asked.filter((_, i) => results[i]).map(h => h.pub);
   // Distinguish "no address" from "asked and got nothing".
-  if (proven < live.length) {
+  if (proven.length < live.length) {
     console.log(`[StorageManager] proveCustody ${cid.slice(0, 16)}…: ${live.length} live, `
-      + `${live.length - addrs.length} with no address, ${addrs.length - proven} fetch(es) failed, ${proven} proven`);
+      + `${live.length - asked.length} with no address, ${asked.length - proven.length} fetch(es) failed or wrong, ${proven.length} proven`);
   }
   return proven;
 }

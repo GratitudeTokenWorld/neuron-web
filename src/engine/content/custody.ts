@@ -17,11 +17,24 @@ import { FAILURES_BEFORE_EVICTION } from './custody-sampling.js';
 export const REDUNDANCY_TARGET = 10;
 
 /**
- * Live leases before the uploader may treat content as handed over: the point at
- * which losing the uploader stops destroying it. Two, because one holder plus a
- * lease expiry is zero.
+ * Live leases before the uploader may treat content as handed over ("safe to
+ * close"): the point at which losing the uploader stops destroying it. Two,
+ * because one holder plus a lease expiry is zero. NOT when its copy may go —
+ * that is `RELEASE_AT`.
  */
 export const MIN_REPLICAS = 2;
+
+/**
+ * Distinct failure domains — assigned by the owner and PROVEN by its own fetch
+ * — before the publisher deletes its staging copy (DECISIONS.md D6). At 2, an
+ * attacker who fetched the bytes and vouched for two domains of her own before
+ * any honest holder finished made the publisher delete its only copy: 4–100%
+ * loss per publish over the swept latencies; at 5 assigned domains, 0.14% with
+ * 10% of selection slots (research/2026-09-26/C, H3c — a sweep, not measured
+ * latencies). Cost: a phone keeps staging longer, and a fleet of fewer than 5
+ * domains never releases. Below REDUNDANCY_TARGET: reaching it is repair's job.
+ */
+export const RELEASE_AT = 5;
 
 /** Upper bound on `replicaTarget`, so demand cannot conscript unbounded capacity. */
 export const MAX_REPLICA_TARGET = 30;
@@ -162,13 +175,14 @@ function fmtSpan(ms: number): string {
 }
 
 /**
- * May the publisher delete its staging copy? At `MIN_REPLICAS`, not the full
- * target — repair grows the rest from the holders (ARCHITECTURE.md §8.2).
- * `live` must be LIVE holders, never "confirmed ever", or this deletes the last
- * real copy (SCREENING.md §6).
+ * May the publisher delete its staging copy? At `RELEASE_AT` distinct failure
+ * domains the owner assigned and has just PROVEN serve the bytes — never
+ * "confirmed ever", nor live by lease alone, or this deletes the last real copy
+ * (SCREENING.md §6, §13). Not the full target: repair grows the rest from the
+ * holders (ARCHITECTURE.md §8.2).
  */
-export function mayReleasePublisherCopy(live: number): boolean {
-  return live >= MIN_REPLICAS;
+export function mayReleasePublisherCopy(provenDomains: number): boolean {
+  return provenDomains >= RELEASE_AT;
 }
 
 export interface RejoinPlan {

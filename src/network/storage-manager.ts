@@ -33,7 +33,7 @@ import { getDeviceId, getRegionHint } from './node/device';
 // the `fast` dev profile, and two clocks for one thing has bitten three times.
 import { STORAGE_TICK_MS, MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
 import {
-  REDUNDANCY_TARGET, MAX_REPLICA_TARGET, MIN_REPLICAS, mayReleasePublisherCopy,
+  REDUNDANCY_TARGET, MAX_REPLICA_TARGET, MIN_REPLICAS, RELEASE_AT, mayReleasePublisherCopy,
   CustodySignals, planRepair, planRejoin, pollIntervalMs, liveHolders,
 } from '../engine/content/custody';
 import { planBySaturation } from '../engine/content/device-capacity';
@@ -946,8 +946,10 @@ export class StorageManager extends EventEmitter {
   }
 
   // ── Publish handoff ───────────────────────────────────────────────────────
-  // Complete only when `MIN_REPLICAS` LIVE holders confirm; until then the CID
-  // is *staging* and persisted. Authorship grants no custody (ARCHITECTURE.md §8.2).
+  // Complete ("safe to close") when `MIN_REPLICAS` LIVE holders confirm; until
+  // then the CID is *staging* and persisted. The publisher's own copy goes only
+  // at `RELEASE_AT` proven assigned domains (D6). Authorship grants no custody
+  // (ARCHITECTURE.md §8.2).
 
   /**
    * Record a CID as staging: owned, held only here, and needing retry across
@@ -977,10 +979,12 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * Delete our own copy once the network has taken custody — "the publisher
-   * keeps no copy by default". ⚠ Local-only: NEVER via the withdrawal path,
-   * which would erase the file network-wide at the moment of handoff. Liveness
-   * is re-checked here and custody PROVEN, not trusted from the caller.
+   * Delete our own copy once `RELEASE_AT` distinct failure domains the owner
+   * assigned have PROVEN they serve it (DECISIONS.md D6) — "the publisher keeps
+   * no copy by default". ⚠ Local-only: NEVER via the withdrawal path, which
+   * would erase the file network-wide at the moment of handoff. Liveness is
+   * re-checked here and custody proven by this node's own hash-checked fetch,
+   * not trusted from the caller or from any receipt.
    */
   private async releasePublisherCopy(cid: string): Promise<void> {
     const tracked = this.trackedCids.get(cid);
@@ -988,21 +992,31 @@ export class StorageManager extends EventEmitter {
     if (!this.localKeys.has(tracked.ownerPub)) return;   // not ours to release
     if (this.releasedCids.has(cid)) return;
 
+    // Cheap gate first: proving costs one fetch per holder.
     const live = this.liveHolderCount(tracked.confirmedProviders);
     if (!mayReleasePublisherCopy(live)) return;
 
     // A RECEIPT IS A CLAIM, NOT PROOF OF CUSTODY (SCREENING.md §13): holders
     // must serve the root before we delete ours. The root suffices because a
-    // holder publishes no receipt until every chunk arrived.
+    // holder publishes no receipt until every chunk arrived. Only admitted
+    // holders are asked — each was assigned by this owner (D7).
     const proven = await proveCustody(cid, tracked.confirmedProviders, {
       isLive: pub => this.ledger.isProviderLive(pub),
       addrOf: pub => this.providerOf(pub)?.smokeAddr ?? this.holderAddrs.get(cid)?.get(pub),
       fetch: (addr, c) => this.store.fetchBlockFromProvider(addr, c, 8_000),
+      verify: (c, bytes) => this.store.verifyBlockIntegrity(c, bytes),
     });
-    if (!mayReleasePublisherCopy(proven)) {
+    // A proof is this node's own observation: it renews those leases.
+    for (const pub of proven) this.ledger.providerLedger.liveness.record(pub, true);
+    // Counted by failure DOMAIN, as `liveHolderCount` and `planRepair` count:
+    // five keys on one machine are one copy (deviceId may only merge holders).
+    const domainOf = this.domains.domainOf();
+    const provenDomains = new Set(proven.map(domainOf)).size;
+    if (!mayReleasePublisherCopy(provenDomains)) {
       console.warn(`[StorageManager] Not releasing ${cid.slice(0, 16)}… — `
-        + `${proven}/${live} claimed holder(s) could actually serve it. Keeping our copy.`);
-      return;   // no releasedCids entry: the next receipt retries this
+        + `${proven.length} of ${live} live holder(s) proved they serve it, in ${provenDomains} failure domain(s); `
+        + `${RELEASE_AT} needed. Keeping our copy.`);
+      return;   // no releasedCids entry: the next own observation retries this
     }
 
     this.releasedCids.add(cid);
@@ -1015,8 +1029,8 @@ export class StorageManager extends EventEmitter {
         await this.store.deleteBlock(c).catch(() => { /* already gone */ });
       }
       console.log(`[StorageManager] Released own copy of ${cid.slice(0, 16)}… `
-        + `— ${live} live holder(s) have custody (authorship is not custody)`);
-      this.emit('storage:publisher-released', { cid, live });
+        + `— ${provenDomains} proven failure domain(s) have custody (authorship is not custody)`);
+      this.emit('storage:publisher-released', { cid, live: provenDomains });
     } catch (err) {
       // Keeping the bytes is the safe failure.
       this.releasedCids.delete(cid);
@@ -1315,10 +1329,15 @@ export class StorageManager extends EventEmitter {
     if (!wasHandedOff && live >= MIN_REPLICAS) {
       console.log(`[StorageManager] Handoff complete for ${cid.slice(0, 16)}… (${live} live holders) — safe to close`);
       this.emit('storage:handoff-complete', { cid, live });
+      // Say why the bytes stay (SCREENING.md §2): a small fleet may never reach it.
+      if (live < RELEASE_AT && !this.releasedCids.has(cid)) {
+        console.log(`[StorageManager] Keeping own copy of ${cid.slice(0, 16)}… — ${live} live failure domain(s); `
+          + `it is released at ${RELEASE_AT} proven (DECISIONS.md D6)`);
+      }
     }
     // Try on EVERY qualifying observation, not just the transition: a release
     // declined for unproven custody must be retried.
-    if (live >= MIN_REPLICAS) void this.releasePublisherCopy(cid);
+    if (live >= RELEASE_AT) void this.releasePublisherCopy(cid);
     // Still short: make it eligible again ~5 s from now (the backoff was just cleared).
     if (live < this.targetFor(cid, tracked.confirmedProviders, Date.now())) {
       tracked.lastDistributed = Date.now() - 20_000;
