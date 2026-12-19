@@ -558,8 +558,6 @@ export class NeuronNode extends EventEmitter {
    * POSTs them).
    */
   async publishLocalData(full = true): Promise<void> {
-    this.net.publishGeneration();
-
     for (const [pub, acc] of this.ledger.accounts) {
       const keys = this.localKeys.get(pub);
       // FOREIGN account: publish NOTHING (G1). Only the owner republishes; echoing

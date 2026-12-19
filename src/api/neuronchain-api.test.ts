@@ -29,7 +29,6 @@ vi.mock('../network/libp2p-network', async () => {
     requestEngineDelta() {}
     forgetEngineBlock() {}
     watchInbox() {}
-    publishGeneration() {}
     publishEngineBlock() {}
     publishEngineVote() {}
     publishEngineConflict() {}

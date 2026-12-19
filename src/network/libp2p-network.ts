@@ -389,8 +389,10 @@ export class Libp2pNetwork extends EventEmitter {
 
     this.peerAddrTimer = setInterval(() => this.broadcastPeerAddrs(), PEER_ADDR_BROADCAST_MS);
 
-    // Refresh operators + reset epoch every 2 min: picks up newly elected
-    // operators and converges if we missed a reset gossip.
+    // Refresh operators + reset epoch every 2 min, read as an aggregate across
+    // relays: the way a client learns a reset it missed. The generation topic
+    // carries only the operator-signed reset itself (clearAll), once — nothing
+    // republishes the epoch on a timer (DECISIONS.md D8).
     this.relayInfoTimer = setInterval(async () => {
       const info = await fetchRelayInfo(1, 0);
       const status = await fetchNetworkStatus(info ?? undefined);
@@ -809,12 +811,6 @@ export class Libp2pNetwork extends EventEmitter {
   saveTrackedCid(record: TrackedCidRecord): Promise<void> { return this.store.saveTrackedCid(record); }
   loadTrackedCids(): Promise<TrackedCidRecord[]> { return this.store.loadTrackedCids(); }
   deleteTrackedCid(cid: string): Promise<void> { return this.store.deleteTrackedCid(cid); }
-
-  publishGeneration(): void {
-    if (this.generation > 0) {
-      this.publish(topicGeneration(this.network), { generation: this.generation });
-    }
-  }
 
   /**
    * Reset: always wipes THIS device; only an operator also publishes a
