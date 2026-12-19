@@ -2,7 +2,9 @@ import { NetworkType } from '../core/dag-ledger';
 import { EngineLedger } from '../ledger/engine-ledger';
 import type { QuorumPolicy } from '../engine/core/attestation';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
-import { resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords } from './account-resolver';
+import {
+  resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords, fetchPresence, postPresence,
+} from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { verifyStorageMsg } from './storage-signing';
 import { foldFileRecords, newestVerifiedFor, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../engine/content/file-index';
@@ -128,6 +130,12 @@ export class NeuronNode extends EventEmitter {
     // The owner's OWN newest verified record, tombstones included: lookupFiles
     // folds tombstones away, so a withdrawal could never be confirmed and was
     // re-published (as identical bytes gossip dedups) until the attempts ran out.
+    // Presence is asked of the relays, never gossiped (DECISIONS.md D8).
+    this.storage.setPresenceTransport({
+      post: (env) => postPresence(this.relayResolveBases(), this.ledger.network, env),
+      fetch: (pubs) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
+        (base, ok) => this.reportRelayBase(base, ok)),
+    });
     this.storage.setArchiveProbe(async (cid: string, uploaderPub: string) => {
       const { records, answered } = await fetchFileRecords(
         this.relayResolveBases(), this.ledger.network, { cid, limit: 50 });
@@ -649,6 +657,9 @@ export class NeuronNode extends EventEmitter {
       const records = foldProviderBlocks(blocks);
       this.ledger.setDiscoveredProviders(records);
       this.storage.applyKnownPresence();
+      // Then where they are: beacons are asked of the relays (D8), so a fresh
+      // device can address the providers it just discovered.
+      await this.storage.refreshPresence();
       this.emit('storage:providers-updated');
       return records.length;
     } catch {
@@ -675,6 +686,17 @@ export class NeuronNode extends EventEmitter {
     } catch {
       return { records: [], archiveTotals: [] };   // offline or no archive reachable
     }
+  }
+
+  /**
+   * Before reading a CID this node did not publish: ask the archives who
+   * uploaded it and the relays where those uploaders and the known providers
+   * are, so the read has somewhere to go — what every peer's address on the
+   * peer-addrs topic used to provide (DECISIONS.md D8). Best-effort.
+   */
+  async learnSourcesFor(cid: string): Promise<void> {
+    const { records } = await this.lookupFiles({ cid, limit: 10 });
+    await this.storage.refreshPresence(records.filter(r => !r.removed).map(r => r.uploaderPub));
   }
 
   /**

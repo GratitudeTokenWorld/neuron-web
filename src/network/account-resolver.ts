@@ -302,6 +302,71 @@ export async function fetchProviders(
   return [...byHash.values()];
 }
 
+/** Accounts one /presence GET may name — relay/presence.ts → MAX_PRESENCE_QUERY. */
+export const PRESENCE_QUERY_MAX = 64;
+
+/**
+ * Presence beacons for `pubs` (GET /presence), the union across relays — how a
+ * node learns where a provider or uploader can be reached, now that beacons no
+ * longer ride a global topic (DECISIONS.md D8). UNVERIFIED: the caller checks
+ * each signature (storage/presence-routing.ts). Asked in pages of
+ * PRESENCE_QUERY_MAX; never throws.
+ */
+export async function fetchPresence(
+  bases: readonly string[],
+  network: string,
+  pubs: readonly string[],
+  fetchFn: typeof fetch = (...args) => fetch(...args),
+  timeoutMs = 5_000,
+  onBaseResult?: BaseResultReporter,
+): Promise<unknown[]> {
+  const unique = [...new Set(pubs)];
+  const pages: string[][] = [];
+  for (let i = 0; i < unique.length; i += PRESENCE_QUERY_MAX) pages.push(unique.slice(i, i + PRESENCE_QUERY_MAX));
+  const out: unknown[] = [];
+  await Promise.all(bases.map(async (base) => {
+    let ok = pages.length === 0;
+    for (const page of pages) {
+      const params = new URLSearchParams({ network });
+      for (const p of page) params.append('pub', p);
+      try {
+        const res = await fetchFn(`${base}/presence?${params.toString()}`, { signal: AbortSignal.timeout(timeoutMs) });
+        if (!res.ok) continue;
+        const body = (await res.json()) as { beacons?: unknown };
+        // A relay answers at most one beacon per account named; more is not an answer.
+        if (Array.isArray(body.beacons)) out.push(...body.beacons.slice(0, page.length));
+        ok = true;
+      } catch { /* unreachable — absent from the union */ }
+    }
+    if (pages.length > 0) onBaseResult?.(base, ok);
+  }));
+  return out;
+}
+
+/**
+ * Hand this account's signed beacon to every relay (POST /presence), where
+ * askers find it. Returns how many relays stored it; never throws.
+ */
+export async function postPresence(
+  bases: readonly string[],
+  network: string,
+  envelope: unknown,
+  fetchFn: typeof fetch = (...args) => fetch(...args),
+  timeoutMs = 5_000,
+): Promise<number> {
+  const results = await Promise.allSettled(bases.map(async (base) => {
+    const res = await fetchFn(`${base}/presence`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-network': network },
+      body: JSON.stringify(envelope),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`presence ${res.status}`);
+    return (await res.json()) as { stored?: boolean };
+  }));
+  return results.filter(r => r.status === 'fulfilled').length;
+}
+
 /**
  * File-record lookup (GET /files) — the union across relays (ARCHITECTURE.md
  * §8.5). Records are returned UNVERIFIED; `foldFileRecords` verifies them.

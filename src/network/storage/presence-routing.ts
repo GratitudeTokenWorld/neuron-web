@@ -2,6 +2,10 @@
  * Where providers can be reached: signed OFF-CHAIN presence beacons
  * (`content/presence.ts`). Routing only — a beacon never touches custody or
  * payment, since a provider holding nothing would say the same.
+ *
+ * Ask, don't broadcast (DECISIONS.md D8): a holder POSTs its beacon to the
+ * relays, and a node asks them for the beacons of the accounts it needs
+ * (relay/presence.ts). Every answer is re-verified here.
  */
 
 import type { KeyPair } from '../../core/crypto';
@@ -10,7 +14,7 @@ import type { Libp2pNetwork } from '../libp2p-network';
 import type { SmokeStore } from '../smoke-store';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
-import { PresenceStore, presencePayload, type SignedPresence } from '../../engine/content/presence';
+import { PresenceStore, presencePayload, PRESENCE_MAX_SKEW_MS, type SignedPresence } from '../../engine/content/presence';
 
 export class ProviderPresence {
   /** Where providers say they can be reached. */
@@ -18,7 +22,7 @@ export class ProviderPresence {
 
   constructor(private readonly deps: {
     ledger: Pick<EngineLedger, 'storageProviders' | 'providerLedger'>;
-    net: Pick<Libp2pNetwork, 'running' | 'publishStorageReceipt'>;
+    net: Pick<Libp2pNetwork, 'running'>;
     store: Pick<SmokeStore, 'isStarted' | 'storageUsedBytes' | 'getSmokeHostname'>;
     regionHint: () => string | undefined;
     /** A known provider's address changed — it is reachable again. */
@@ -29,12 +33,14 @@ export class ProviderPresence {
      * genuine beacon must not move routing back to the address it carried.
      */
     selfAddrOf: (pub: string) => { ts: number; addr: string } | undefined;
+    /** Hand a signed beacon to the relays (POST /presence); unset in tests. */
+    post?: (envelope: SignedPresence) => Promise<unknown>;
   }) {}
 
   /**
-   * Announce where this provider can be reached — a signed presence beacon,
-   * off-chain because an address is ephemeral. ⚠ Rides the GLOBAL
-   * storage/receipts topic (ARCHITECTURE.md §13 S5).
+   * Announce where this account can be reached — a signed presence beacon,
+   * off-chain because an address is ephemeral, posted to the relays where
+   * askers find it (no topic carries it).
    */
   async broadcast(pub: string, keys: KeyPair): Promise<void> {
     const { store, net, ledger } = this.deps;
@@ -51,7 +57,8 @@ export class ProviderPresence {
       ts: Date.now(),
     };
     const envelope: SignedPresence = { beacon, signature: signStorageMsg(presencePayload(beacon), keys) };
-    net.publishStorageReceipt(envelope as unknown as Record<string, unknown>);
+    this.accept(envelope);                      // our own routing, without a round trip
+    await this.deps.post?.(envelope);
   }
 
   /**
@@ -65,10 +72,13 @@ export class ProviderPresence {
       env,
       (payload, sig, pub) => verifyStorageMsg(sig, payload, pub),
       Date.now(),
-      60_000,
+      PRESENCE_MAX_SKEW_MS,
     );
     if (err) {
-      console.warn(`[StorageManager] ${err}`);
+      // Every relay serves the same beacon, so the second copy of it is the norm.
+      if (this.presence.get(env.beacon.pub, Date.now(), Infinity)?.ts !== env.beacon.ts) {
+        console.warn(`[StorageManager] ${err}`);
+      }
       return true;   // handled, just refused
     }
     // Any provider we know of, including DISCOVERED ones (other shards — almost

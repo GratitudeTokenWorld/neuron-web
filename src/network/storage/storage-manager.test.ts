@@ -5,7 +5,7 @@ vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHi
 import { StorageManager } from '../storage-manager';
 import { generateKeyPair as appKeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
-import { signStorageMsg, receiptSigningPayload } from '../storage-signing';
+import { signStorageMsg, verifyStorageMsg, receiptSigningPayload } from '../storage-signing';
 import { MAX_REPLICA_TARGET, RELEASE_AT } from '../../engine/content/custody';
 import { presencePayload, type SignedPresence } from '../../engine/content/presence';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
@@ -436,5 +436,71 @@ describe('StorageManager — the confirmed-holder set of an own CID is bounded',
     await t.internals.retryUnconfirmedDistributions();
     expect([...t.tracked.confirmedProviders]).toEqual(['live-1']);
     expect(t.saved).toContainEqual(expect.objectContaining({ cid: CID, confirmedProviders: ['live-1'] }));
+  });
+});
+
+describe('presence is asked of the relays, never gossiped (D8)', () => {
+  async function signedBeacon(smokeAddr: string, ts = Date.now()) {
+    const keys = await appKeyPair();
+    const pub = engineAccountId(keys.priv);
+    const beacon = { pub, smokeAddr, ts };
+    return { pub, keys, env: { beacon, signature: signStorageMsg(presencePayload(beacon), keys) } as SignedPresence };
+  }
+
+  it('a fresh node that heard no gossip learns a discovered provider\'s address from the relays — and it becomes a fetch fallback', async () => {
+    const p = await signedBeacon('addr-from-relay');
+    const { sm, providers, addPeerFallback } = manager({ [p.pub]: {} });   // discovered: chain record, no address
+    const asked: string[][] = [];
+    sm.setPresenceTransport({ post: async () => {}, fetch: async (pubs) => { asked.push([...pubs]); return [p.env]; } });
+    expect(await sm.refreshPresence()).toBe(1);
+    expect(asked).toEqual([[p.pub]]);                                       // only who this node knows of
+    expect(providers.get(p.pub)!.smokeAddr).toBe('addr-from-relay');
+    expect(addPeerFallback).toHaveBeenCalledWith('addr-from-relay');
+  });
+
+  it('a relay cannot forge one: a beacon not signed by the account it names moves nothing', async () => {
+    const p = await signedBeacon('addr-real');
+    const mallory = await appKeyPair();
+    const forged = { beacon: { ...p.env.beacon, smokeAddr: 'attacker' }, signature: signStorageMsg(presencePayload({ ...p.env.beacon, smokeAddr: 'attacker' }), mallory) };
+    const { sm, providers, addPeerFallback } = manager({ [p.pub]: {} });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    sm.setPresenceTransport({ post: async () => {}, fetch: async () => [forged] });
+    await sm.refreshPresence();
+    expect(providers.get(p.pub)!.smokeAddr).toBeUndefined();
+    expect(addPeerFallback).not.toHaveBeenCalledWith('attacker');
+  });
+
+  it('a reader asks for a file\'s uploader too — not a provider, still reachable for its own copy', async () => {
+    const u = await signedBeacon('addr-uploader');
+    const { sm, addPeerFallback } = manager({});
+    sm.setPresenceTransport({ post: async () => {}, fetch: async (pubs) => (pubs.includes(u.pub) ? [u.env] : []) });
+    await sm.refreshPresence([u.pub]);
+    expect(addPeerFallback).toHaveBeenCalledWith('addr-uploader');
+  });
+
+  it('a provider announces itself by posting a signed beacon to the relays — the topic carries none', async () => {
+    const keys = await appKeyPair();
+    const pub = engineAccountId(keys.priv);
+    const providers = new Map([[pub, { pub, capacityGB: 1 }]]);
+    const posted: SignedPresence[] = [];
+    const sm = new StorageManager({
+      storageProviders: providers,
+      providerLedger: { get: (p: string) => providers.get(p), allProviders: () => [...providers.values()] },
+    } as never, { running: true } as never, {
+      isStarted: () => true, storageUsedBytes: async () => 7, getSmokeHostname: async () => 'addr-me',
+    } as never, new Map([[pub, keys]]));
+    sm.setPresenceTransport({ post: async (env) => { posted.push(env as SignedPresence); }, fetch: async () => [] });
+    await sm.broadcastStorageStats(pub, keys);
+    expect(posted).toHaveLength(1);
+    expect(posted[0].beacon).toMatchObject({ pub, smokeAddr: 'addr-me', storedBytes: 7 });
+    expect(verifyStorageMsg(posted[0].signature, presencePayload(posted[0].beacon), pub)).toBe(true);
+  });
+
+  it('nothing to ask about → no request at all', async () => {
+    const { sm } = manager({});
+    const fetch = vi.fn(async () => []);
+    sm.setPresenceTransport({ post: async () => {}, fetch });
+    expect(await sm.refreshPresence()).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

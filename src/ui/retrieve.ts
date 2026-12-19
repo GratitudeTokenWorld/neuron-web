@@ -25,6 +25,12 @@ export function wireRetrieve(): void {
     const knownRecord = loadContentLibrary().find(r => r.cid === cid);
     const hintKeys = knownRecord?.encrypted !== false ? acc?.keys : undefined;
 
+    // A CID not held here: ask who uploaded it and where they and the providers
+    // are before fetching — no topic tells every node every address (D8).
+    if (!(await node.store.hasLocalBlock(cid).catch(() => false))) {
+      await Promise.race([node.learnSourcesFor(cid).catch(() => {}), new Promise((r) => setTimeout(r, 5_000))]);
+    }
+
     // ── Step 1: fast availability check ─────────────────────────────────────
     let avail: Awaited<ReturnType<typeof node.store.checkAvailability>>;
     try {

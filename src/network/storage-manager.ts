@@ -66,6 +66,13 @@ import { Nominations, type Nomination } from './storage/nominations';
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
 
+/** Presence I/O against the relays (account-resolver.ts → postPresence / fetchPresence). */
+export interface PresenceTransport {
+  post(envelope: unknown): Promise<unknown>;
+  /** Beacons the relays hold for `pubs`, unverified. */
+  fetch(pubs: readonly string[]): Promise<unknown[]>;
+}
+
 /**
  * How far ahead of this clock a self-receipt's timestamp may be and still move
  * an address — the presence beacons' bound (presence-routing.ts): a
@@ -125,6 +132,12 @@ export class StorageManager extends EventEmitter {
    * (gossip-observations.ts).
    */
   private readonly observed: GossipObservations;
+
+  /**
+   * How beacons reach the relays and are asked of them (DECISIONS.md D8) —
+   * injected by node.ts, which owns the relay bases. Unset: no presence I/O.
+   */
+  private presenceTransport?: PresenceTransport;
 
   /** Holders a receipt named, queued for this owner's own probe (nominations.ts, D7). */
   private readonly nominations: Nominations;
@@ -208,6 +221,7 @@ export class StorageManager extends EventEmitter {
       regionHint: getRegionHint,
       onReachable: () => this.onProviderReachable(),
       selfAddrOf: pub => this.selfAddrAt.get(pub),
+      post: env => this.presenceTransport?.post(env) ?? Promise.resolve(),
     });
     this.intake = new CacheIntake({
       ledger, net, store, localKeys, emit,
@@ -302,9 +316,9 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * Announce where this provider can be reached — a signed presence beacon,
-   * off-chain because an address is ephemeral. ⚠ Rides the GLOBAL
-   * storage/receipts topic (ARCHITECTURE.md §13 S5).
+   * Announce where this account can be reached — a signed presence beacon,
+   * off-chain because an address is ephemeral, posted to the relays
+   * (presence-routing.ts; DECISIONS.md D8).
    */
   async broadcastStorageStats(pub: string, keys: KeyPair): Promise<void> {
     return this.presence.broadcast(pub, keys);
@@ -360,6 +374,43 @@ export class StorageManager extends EventEmitter {
   /** Our identity as a prober, so samples carry who measured them. */
   private localPubForProbes(): string {
     return [...this.localKeys.keys()][0] ?? 'self';
+  }
+
+  /** Wire presence to the relays (node.ts). */
+  setPresenceTransport(transport: PresenceTransport): void {
+    this.presenceTransport = transport;
+  }
+
+  /**
+   * Ask the relays where the accounts this node deals with can be reached:
+   * every provider it knows (the selection pool — own shards plus the
+   * discovery page), the holders of its own CIDs, and `extra` (a file's
+   * uploader, before a read). Bounded by own + followed + one discovery page,
+   * never the network (DECISIONS.md D8). Each beacon is verified; a provider's
+   * address also becomes a fetch fallback, which is how a reader finds the
+   * custody copies of a CID it was only given. Returns how many beacons the
+   * relays answered (each refused or applied on its own merits).
+   */
+  async refreshPresence(extra: readonly string[] = []): Promise<number> {
+    if (!this.presenceTransport) return 0;
+    const pubs = new Set<string>(extra);
+    for (const p of this.ledger.providerLedger.allProviders()) pubs.add(p.pub);
+    for (const t of this.trackedCids.values()) {
+      for (const pub of t.confirmedProviders) pubs.add(pub);
+      for (const pub of t.assigned ?? []) pubs.add(pub);
+    }
+    for (const pub of this.localKeys.keys()) pubs.delete(pub);
+    if (pubs.size === 0) return 0;
+    const envelopes = await this.presenceTransport.fetch([...pubs]).catch(() => []);
+    let answered = 0;
+    for (const env of envelopes) if (this.presence.accept(env)) answered++;
+    const now = Date.now();
+    this.presence.applyKnown(now);
+    for (const pub of pubs) {
+      const addr = this.providerOf(pub)?.smokeAddr ?? this.presence.freshestBeacon(pub, now)?.smokeAddr;
+      if (addr) this.store.addPeerFallback(addr);
+    }
+    return answered;
   }
 
   /** Wire the archive query used to confirm announcements actually landed. */
@@ -460,8 +511,11 @@ export class StorageManager extends EventEmitter {
     this.scheduleNextSpotCheck();
 
     // Sweep observations and re-emit so time-based figures stay current.
+    // Re-post presence on the same cadence: a relay holds beacons in memory, so
+    // a restart there forgets them, and a beacon routes for one lease only.
     this.statsRefreshInterval = setInterval(() => {
       this.sweepObservations(Date.now());
+      void this.repostPresence();
       this.emit('storage:providers-updated');
     }, statsRefreshMs());
 
@@ -691,6 +745,20 @@ export class StorageManager extends EventEmitter {
   private async runDueCalibration(): Promise<void> {
     if (!this.started) return;
     await this.calibration.runDue(this.trackedCids);
+  }
+
+  /**
+   * Re-post presence for every local account that holds content others may
+   * fetch: a serving provider, or the owner of a tracked CID whose own copy is
+   * still here (the only source until holders confirm).
+   */
+  private async repostPresence(): Promise<void> {
+    const owners = new Set<string>();
+    for (const [cid, t] of this.trackedCids) if (!this.releasedCids.has(cid)) owners.add(t.ownerPub);
+    for (const [pub, keys] of this.localKeys) {
+      if (!this.isServing(pub) && !owners.has(pub)) continue;
+      await this.broadcastStorageStats(pub, keys).catch(() => {});
+    }
   }
 
   /** Broadcast presence for every local provider (when pub/keys are not in scope). */

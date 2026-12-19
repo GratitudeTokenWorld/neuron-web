@@ -61,6 +61,8 @@ vi.mock('../network/storage-manager', async () => {
   return {
     StorageManager: class extends EventEmitter {
       setArchiveProbe() {}
+      setPresenceTransport() {}
+      async refreshPresence() { return 0; }
       async start() {}
       stop() {}
       applyKnownPresence() {}

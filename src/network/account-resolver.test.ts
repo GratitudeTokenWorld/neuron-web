@@ -10,7 +10,7 @@ import {
   resolveAccountFromRelays,
   resolveAccountDetailed,
   fetchPendingSends,
-  fetchProviders,
+  fetchProviders, fetchPresence, postPresence, PRESENCE_QUERY_MAX,
   fetchFileRecords,
   type AccountRecord,
   type PendingSendHint,
@@ -405,5 +405,48 @@ describe('fetchFileRecords — a timestamp orders only its own signer (SCREENING
     const fetchFn = fromRelays({ 'http://a': [] });
     expect((await fetchFileRecords(['http://a', 'http://down'], 'testnet', {}, fetchFn, 1_000)).answered).toBe(1);
     expect((await fetchFileRecords(['http://down'], 'testnet', {}, fetchFn, 1_000)).answered).toBe(0);
+  });
+});
+
+describe('fetchPresence / postPresence — presence is asked, not gossiped (D8)', () => {
+  const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+
+  it('asks every relay in pages of PRESENCE_QUERY_MAX, and keeps at most one beacon per account named', async () => {
+    const urls: string[] = [];
+    const fetchFn = (async (url: string) => {
+      urls.push(url);
+      const named = new URL(url, 'http://x').searchParams.getAll('pub');
+      // A hostile relay answers far more than it was asked.
+      return ok({ beacons: Array.from({ length: named.length * 10 }, (_, i) => ({ i })) });
+    }) as unknown as typeof fetch;
+    const pubs = Array.from({ length: PRESENCE_QUERY_MAX + 1 }, (_, i) => `p${i}`);
+    const out = await fetchPresence(['https://r1', 'https://r2'], 'testnet', pubs, fetchFn, 1_000);
+    expect(urls).toHaveLength(4);                                   // 2 relays × 2 pages
+    expect(urls.every(u => new URL(u).searchParams.getAll('pub').length <= PRESENCE_QUERY_MAX)).toBe(true);
+    expect(out).toHaveLength(2 * pubs.length);                      // ≤ one per account per relay
+  });
+
+  it('never throws: an unreachable relay is absent and reported', async () => {
+    const seen: Array<[string, boolean]> = [];
+    const fetchFn = (async (url: string) => {
+      if (url.startsWith('https://down')) throw new Error('offline');
+      return ok({ beacons: [{ b: 1 }] });
+    }) as unknown as typeof fetch;
+    const out = await fetchPresence(['https://down', 'https://up'], 'testnet', ['a'], fetchFn, 1_000, (b, o) => seen.push([b, o]));
+    expect(out).toEqual([{ b: 1 }]);
+    expect(seen.sort()).toEqual([['https://down', false], ['https://up', true]]);
+  });
+
+  it('posts the signed envelope to every relay with the network header, and counts who took it', async () => {
+    const posts: Array<{ url: string; init: RequestInit }> = [];
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      posts.push({ url, init });
+      return url.startsWith('https://bad') ? new Response('{}', { status: 403 }) : ok({ ok: true, stored: true });
+    }) as unknown as typeof fetch;
+    const n = await postPresence(['https://r1', 'https://bad'], 'testnet', { beacon: { pub: 'a', ts: 1 }, signature: 's' }, fetchFn, 1_000);
+    expect(n).toBe(1);
+    expect(posts.map(p => p.url)).toEqual(['https://r1/presence', 'https://bad/presence']);
+    expect((posts[0].init.headers as Record<string, string>)['x-network']).toBe('testnet');
+    expect(JSON.parse(String(posts[0].init.body))).toEqual({ beacon: { pub: 'a', ts: 1 }, signature: 's' });
   });
 });
