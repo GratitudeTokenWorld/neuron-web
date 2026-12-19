@@ -6,6 +6,7 @@ import { MAX_OFFLINE_MS, ProviderLedger, type StorageProviderState } from '../co
 import { selectDiscoveryBlocks } from '../content/provider-discovery.js';
 import type { Block } from '../core/block.js';
 import { isWellFormedFileRecord, payloadFor, type FileRecord } from '../content/file-index.js';
+import { MAX_FUTURE_SKEW_MS } from '../core/timestamps.js';
 
 /**
  * Stream C — whose testimony may keep a replica alive, and how far a
@@ -528,12 +529,11 @@ export function discoveryPageCapture(args: {
 // ══ Q8 — the PROPOSED timestamp rule, as pure functions ══════════════════════
 
 /**
- * PROPOSED. The one bound, shared by blocks and every signed off-chain message.
- * 5 min: presence already uses 60 s (network/storage/presence-routing.ts → accept); a
- * block may sit in an outbox longer than a beacon, and deferral (not
- * rejection) is the failure mode, so erring wide costs only attacker headroom.
+ * The one bound, shared by blocks and every signed off-chain message — built
+ * 2026-12-19 (D1) in core/timestamps.ts, re-exported so this model measures
+ * the shipping figure.
  */
-export const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+export { MAX_FUTURE_SKEW_MS };
 
 /** PROPOSED T1 — consensus, deterministic: timestamps never run backwards within one chain. */
 export function monotoneOk(ts: number, parentTs: number | undefined): boolean {

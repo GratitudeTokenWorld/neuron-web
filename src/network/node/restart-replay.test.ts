@@ -385,3 +385,43 @@ describe('a reset during start-up drops what was gossiped before it', () => {
     expect(pending.pendingEngineBlocks.blockCount).toBe(0);
   });
 });
+
+describe('T2 at gossip ingest: a future-dated block waits, unjudged and unstored (D1)', () => {
+  const release = (n: NeuronNode) => (n as unknown as { releaseDeferredBlocks(): Promise<void> }).releaseDeferredBlocks();
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('an author 10 min ahead: deferred at first sight, then accepted and written once due', async () => {
+    const t0 = Date.now();
+    vi.useFakeTimers({ now: t0 + 10 * 60_000, toFake: ['Date'] });
+    const w = await honestWorld();                   // authored on a clock 10 min ahead
+    vi.setSystemTime(t0);
+    const node = await startNode();
+    const added = vi.spyOn(node.ledger, 'addBlock');
+    for (const b of w.aliceChain) await gossip(node, b);
+    await gossip(node, w.aliceChain[0]!);            // a re-broadcast while it waits
+    expect(added).not.toHaveBeenCalled();
+    expect([...h.rows.keys()]).toEqual([]);
+
+    await release(node);                             // not due yet
+    expect(added).not.toHaveBeenCalled();
+    vi.setSystemTime(t0 + 5 * 60_000);               // block time − skew: due
+    await release(node);
+    expect(added).toHaveBeenCalledTimes(w.aliceChain.length);
+    expect(node.ledger.getAccountChain(w.alice.pub).map(b => b.hash)).toEqual(w.aliceChain.map(b => b.hash));
+    expect(new Set(h.rows.keys())).toEqual(new Set(w.aliceChain.map(b => b.hash)));
+  });
+
+  it('never on replay: a stored chain survives a restart whose clock now reads it as far-future', async () => {
+    const t0 = Date.now();
+    vi.useFakeTimers({ now: t0 + 4 * 60_000, toFake: ['Date'] });
+    const w = await honestWorld();                   // 4 min ahead: admissible
+    vi.setSystemTime(t0);
+    const node = await startNode();
+    for (const b of w.aliceChain) await gossip(node, b);
+    expect(node.ledger.getAccountChain(w.alice.pub)).toHaveLength(w.aliceChain.length);
+
+    vi.setSystemTime(t0 - 3_600_000);                // the clock steps back an hour
+    const after = await restart(node);
+    expect(after.ledger.getAccountChain(w.alice.pub).map(b => b.hash)).toEqual(w.aliceChain.map(b => b.hash));
+  });
+});

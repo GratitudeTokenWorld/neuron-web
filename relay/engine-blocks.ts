@@ -12,6 +12,7 @@ import { atomicWrite } from './persist.js';
 import { backfill } from './backfill-limiter.js';
 import { pendingFaceUses } from './face-slots.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
+import { FutureDeferrals } from '../src/engine/net/future-deferrals.js';
 
 export type { EngineRow };
 
@@ -30,6 +31,10 @@ let publishConflict: ((network: string, shard: number, aHex: string, bHex: strin
 // One evidence publish per forked height, not per sibling (the first pair
 // freezes the account everywhere). Cleared with the archive on a wipe.
 const conflictAnnounced = new Set<string>();
+
+// T2 (D1): blocks dated past our clock + skew, archived once due. Memory only —
+// a restart drops them and a re-broadcast or backfill brings them back.
+const deferredBlocks = new FutureDeferrals<{ hash: string; timestamp: number; blockHex: string; network: string }>();
 
 export function setConflictPublisher(fn: typeof publishConflict) { publishConflict = fn; }
 
@@ -88,12 +93,16 @@ export async function saveEngineBlocks() {
   await atomicWrite(ENGINE_BLOCKS_FILE, JSON.stringify([...engineBlockStore.values()]));
 }
 
-export function archiveEngineBlock(blockHex: string, network: string) {
+export function archiveEngineBlock(blockHex: string, network: string, now = Date.now()) {
   if (!ARCHIVE_ENABLED || !blockHex) return;
   let block;
   try { block = decodeBlock(hexToBytes(blockHex)); } catch { return; }
   if (!verifyBlock(block) || !wellFormedForArchive(block)) return;
   if (engineBlockStore.has(block.hash)) return;
+  // T2 at first sight only — loadEngineBlocks never applies it, so a reload
+  // cannot drop what was admitted. A far-future block would otherwise be
+  // served to every asker as current history.
+  if (!deferredBlocks.admit({ hash: block.hash, timestamp: block.timestamp, blockHex, network }, now)) return;
   const row = {
     hash: block.hash, accountId: block.accountId, index: block.index,
     shard: block.shard, network, blockHex,
@@ -111,8 +120,17 @@ export function archiveEngineBlock(blockHex: string, network: string) {
   dlog(`[Archive] Stored ${block.type} acct=${block.accountId.slice(0, 12)}… idx=${block.index} shard=${block.shard}`);
 }
 
+/** Archive the T2-deferred blocks that have come due (a timer in server.ts). */
+export function releaseDeferredEngineBlocks(now = Date.now()) {
+  for (const d of deferredBlocks.takeDue(now)) archiveEngineBlock(d.blockHex, d.network, now);
+}
+
+/** Held, not yet archived (tests, diagnostics). */
+export function deferredEngineBlockCount(): number { return deferredBlocks.size; }
+
 /** Wipe: the archive (its query indexes go with it), and the conflict index that follows it. */
 export function clearEngineBlocks() {
   engineBlockStore.clear(); engineStoreDirty = true;
   engineHeightIndex.clear(); conflictAnnounced.clear(); // conflict index follows the archive
+  deferredBlocks.clear();
 }

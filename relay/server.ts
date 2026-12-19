@@ -45,7 +45,7 @@ import { releaseStaleFaceUses } from './face-slots.js';
 import { loadUsernames, saveUsernames } from './usernames.js';
 import { loadGeneration, loadOperators } from './generation.js';
 import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
-import { loadEngineBlocks, saveEngineBlocks } from './engine-blocks.js';
+import { loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks } from './engine-blocks.js';
 import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
 import { loadAccounts, saveAccounts } from './accounts.js';
 import { TOMBSTONE_SWEEP_MS, loadFiles, retireExpiredTombstones, saveFiles } from './files.js';
@@ -65,6 +65,7 @@ applyGossipsubCompat();
 function startTimers() {
   // Flush periodically rather than on every block (archival is append-heavy).
   setInterval(() => { saveEngineBlocks().catch(() => {}); }, 5_000);
+  setInterval(() => { releaseDeferredEngineBlocks(); }, 20_000).unref?.();
   setInterval(releaseStaleFaceUses, 60_000);
   setInterval(() => { saveKeyBlobs().catch(() => {}); }, 5_000);
   setInterval(() => { saveRecoveryShares().catch(() => {}); }, 5_000);

@@ -27,6 +27,7 @@ import { dialOrder, gossipSubAdapter, type PubsubLike } from './node/peers';
 import { RelayBases, checkRelayLivenessWith, RELAY_LIVENESS_INTERVAL_MS } from './node/relays';
 import { PendingBlocks, BoundedSeen, inboxSignalKey, inboxSignalPayload, MAX_INBOX, MAX_PENDING_BLOCKS } from './node/ingest';
 import { localCommitteeVotes } from './node/votes';
+import { FutureDeferrals } from '../engine/net/future-deferrals';
 import { discoveryRetryDelay, discoveryPollMs } from './node/discovery';
 
 export interface NodeStats {
@@ -70,6 +71,8 @@ export class NeuronNode extends EventEmitter {
   private lifecycleEpoch = 0;
   /** Engine blocks waiting for their parent — TTL plus total and per-account caps (node/ingest.ts). */
   private pendingEngineBlocks = new PendingBlocks<EngineBlock>();
+  /** T2: gossiped blocks dated past our clock + skew, judged once due (engine/net/future-deferrals.ts). */
+  private deferredEngineBlocks = new FutureDeferrals<EngineBlock>();
   /**
    * Gossiped blocks that arrive while start() has not yet replayed the store;
    * they go through the live ingest right after the replay. Null outside that
@@ -291,6 +294,7 @@ export class NeuronNode extends EventEmitter {
     if (!isReset) return;
     if (this.preReplayBlocks) this.preReplayBlocks = [];
     this.pendingEngineBlocks = new PendingBlocks<EngineBlock>();
+    this.deferredEngineBlocks.clear();
   };
 
   /**
@@ -301,6 +305,13 @@ export class NeuronNode extends EventEmitter {
    * was re-seated at the next start (ARCHITECTURE §13 S28; SCREENING.md §13).
    */
   private async handleIncomingEngineBlock(block: EngineBlock): Promise<void> {
+    // T2 (D1), first sight only: a block dated past our clock + skew waits,
+    // unjudged and unstored; dedup is cleared so a re-broadcast can land too.
+    // Never applied on replay (replayPersisted), so it cannot cut a stored chain.
+    if (!this.deferredEngineBlocks.admit(block, Date.now())) {
+      this.net.forgetEngineBlock(block.hash);
+      return;
+    }
     const result = this.ledger.addBlock(block);
     if (result.success) {
       await this.net.saveEngineBlock(block).catch(() => {});
@@ -452,6 +463,7 @@ export class NeuronNode extends EventEmitter {
     this.publishInterval = setInterval(() => {
       this.publishLocalData(false);
       this.claims.sweepUnclaimedReceives();
+      void this.releaseDeferredBlocks();
     }, 20_000);
 
     this.later(() => { void this.publishLocalData(); }, 3000);
@@ -479,6 +491,13 @@ export class NeuronNode extends EventEmitter {
     this.status = 'running';
     this.startTime = Date.now();
     this.emit('node:started');
+  }
+
+  /** Judge the T2-deferred blocks that have come due, oldest first (a chain's own order). */
+  private async releaseDeferredBlocks(): Promise<void> {
+    for (const block of this.deferredEngineBlocks.takeDue(Date.now())) {
+      await this.handleIncomingEngineBlock(block);
+    }
   }
 
   private async resyncFromNet(): Promise<void> {
@@ -569,6 +588,7 @@ export class NeuronNode extends EventEmitter {
     this.ledger.removeAllListeners();
     this.eventsWired = false;
     this.preReplayBlocks = null;
+    this.deferredEngineBlocks.clear();
     this.processedInbox.clear();
     this.watchedInboxes.clear();
     this.status = 'stopped';

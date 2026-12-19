@@ -1,5 +1,5 @@
 import './test-data-dir.js';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { generateKeyPair } from '../src/engine/core/keys.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { createBlock, createOpenBlock, encodeBlock } from '../src/engine/core/block.js';
@@ -10,7 +10,9 @@ import { bytesToHex } from '../src/engine/core/hash.js';
 import { promises as fsp } from 'fs';
 import {
   archiveEngineBlock, clearEngineBlocks, engineBlockStore, loadEngineBlocks, setConflictPublisher,
+  releaseDeferredEngineBlocks, deferredEngineBlockCount, saveEngineBlocks,
 } from './engine-blocks.js';
+import { MAX_FUTURE_SKEW_MS } from '../src/engine/core/timestamps.js';
 import { ENGINE_BLOCKS_FILE } from './config.js';
 import { TestChain } from './test-chains.js';
 import type { EngineRow } from './engine-blocks.js';
@@ -225,5 +227,47 @@ describe('block queries', () => {
     expect(highestIndex(rows(), 'testnet', 'nobody')).toBe(-1);
     expect(isContiguous([])).toBe(false);
     expect(isContiguous([{ index: 1 } as EngineRow])).toBe(false);
+  });
+});
+
+describe('T2 at the archive: a future-dated block is deferred at first sight, never on reload (D1)', () => {
+  const NOW = 1_800_000_000_000;
+
+  it('holds a block dated past now + 5 min unarchived, then archives it once due', () => {
+    const c = new TestChain(NOW + 10 * 60_000);
+    archiveEngineBlock(hex(c.blocks[0]), 'testnet', NOW);
+    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(false);
+    expect(deferredEngineBlockCount()).toBe(1);
+    releaseDeferredEngineBlocks(NOW + 4 * 60_000);
+    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(false);
+    releaseDeferredEngineBlocks(NOW + 5 * 60_000);
+    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(true);
+    expect(deferredEngineBlockCount()).toBe(0);
+  });
+
+  it('admits at exactly the bound, and a far-future block never reaches the archive early', () => {
+    const edge = new TestChain(NOW + MAX_FUTURE_SKEW_MS);
+    const far = new TestChain(NOW + 365 * 24 * 3_600_000);
+    archiveEngineBlock(hex(edge.blocks[0]), 'testnet', NOW);
+    archiveEngineBlock(hex(far.blocks[0]), 'testnet', NOW);
+    expect(engineBlockStore.has(edge.blocks[0].hash)).toBe(true);
+    expect(engineBlockStore.has(far.blocks[0].hash)).toBe(false);
+  });
+
+  it('a reload keeps what was admitted, whatever the clock reads now — the check is one-sided', async () => {
+    const c = new TestChain(Date.now() + 4 * 60_000);    // admissible now
+    archiveEngineBlock(hex(c.blocks[0]), 'testnet');
+    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(true);
+    await saveEngineBlocks();
+    clearEngineBlocks();
+    vi.useFakeTimers({ now: Date.now() - 3_600_000, toFake: ['Date'] });   // the clock stepped back an hour
+    try { await loadEngineBlocks(); } finally { vi.useRealTimers(); }
+    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(true);
+  });
+
+  it('a wipe drops what is deferred', () => {
+    archiveEngineBlock(hex(new TestChain(NOW + 60 * 60_000).blocks[0]), 'testnet', NOW);
+    clearEngineBlocks();
+    expect(deferredEngineBlockCount()).toBe(0);
   });
 });

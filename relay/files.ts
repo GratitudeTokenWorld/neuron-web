@@ -7,6 +7,7 @@
 
 import { promises as fs } from 'fs';
 import { verify as engineVerify } from '../src/engine/core/keys.js';
+import { MAX_FUTURE_SKEW_MS } from '../src/engine/core/timestamps.js';
 import { isWellFormedFileRecord, payloadFor, tombstoneExpired } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import { trimOldest } from '../src/engine/net/bounded-store.js';
@@ -74,11 +75,11 @@ function verifyFileSignature(signature: unknown, pub: unknown, payload: string) 
 }
 
 /**
- * Admission bound on a record's claimed time (sim/liveness-evidence.ts → T2),
+ * Admission bound on a record's claimed time (T2, engine/core/timestamps.ts),
  * checked on first sight only, never on reload. A far-future row would outrank
  * every honest one and never reach its retention cut.
  */
-export const MAX_FUTURE_SKEW_MS = 5 * 60_000;
+export { MAX_FUTURE_SKEW_MS };
 
 /** Archive a file record (verified, newest per uploader wins); true iff it was stored. */
 export async function archiveFileRecord(rec: unknown, network: string, now = Date.now()): Promise<boolean> {
