@@ -250,7 +250,10 @@ variants are whichever archives the client can reach.
 1. Browser A: send 1,000 UNIT to `bob`. **Pass (sender):** alice's balance drops
    immediately; block status `pending` → `confirmed` after the challenge window.
 2. Browser B (open): **Pass (recipient):** bob's balance rises without manual action
-   within ~15 s (auto-claim sweep).
+   within ~15 s (auto-claim sweep), with no `(+… pending)` beside it. Since D16 a
+   receive whose send bob neither holds nor has G2-proven counts as pending, not
+   spendable; a pending figure that never clears is a failure
+   (`e2e/transfer.spec.ts` automates this step).
 3. **Offline-recipient variant:** close B entirely; A sends another 1,000. Reopen B
    after a minute. **Pass:** the sweep claims the pending send on startup — balance
    includes it.
@@ -692,7 +695,7 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 |---|------|--------|-------|
 | T1 | 2-attester account creation | ☑ → **re-run needed** | Real camera + ≥2 relays. Liveness changed in `9ccd1ae` (2026-10-17) and has not been re-run on a camera — see the note below. Last green 2026-08-15 on v3: 3 attestations (2 cloud + local dev relay) and a **2-of-3 Shamir split** stored on all three (`[Recovery] share stored` ×3, x=1/2/3) |
 | T2 | Cross-relay account sync | ☑ (2026-08) | Through G1 `/resolve` (on-demand, not spontaneous). Cross-relay; unrun against rebuilt relays and since `/resolve` became registry-final |
-| T3 | Transfers + offline claim | ☑ (2026-08) | Through G2 `/head-proof` packets; offline **and** wiped-recipient variants |
+| T3 | Transfers + offline claim | ☑ (2026-08) | Through G2 `/head-proof` packets; offline **and** wiped-recipient variants. Step 2 automated (`e2e/transfer.spec.ts`, 1/1 on 2026-12-20, local-only, after D16); the offline and wiped variants not re-run since D15/D16 |
 | T4 | NFT mint/transfer/burn | ☑ | Re-verified 2026-08-10 incl. the A→B→A round trip: ownership sticks across refreshes and the claim lands without one. Discovery via inbox signal + `/pending-sends`; claims verify transfer packet + `/token` mint proof |
 | T5 | Recovery after wipe (1 relay down) | ☑ | **Fully green on v3, 2026-08-15**, all four sub-checks. (a) Fresh-device recovery via the face-gated release with all three custodians up — used local x=1 + cloud x=2 and never contacted the third, proving any-2-of-3. (b) Same with relay-2 stopped: `distance=0.158 margin=0.292 PASS`. (c) Photo attempt fails at the action steps before the relay gate is reached; a scripted motionless proof is refused server-side with `ratio 0.02 below 0.9`. (d) **Lockout survives a browser wipe:** 5 scripted bad releases armed a 2-min per-account backoff on all three relays; a completely wiped profile then performed both relay-drawn sequences correctly and was still refused with `locked - try again in 27s`. Note hammering during a lockout does NOT extend it (429 returns before the counter), so escalation costs the attacker real waiting: 3 free, then 30s, 2m, 8m, 32m… to 24h |
 | T5.3 | Recovery across a lighting change | ☑ | Both directions verified 2026-08-15: dim→light `0.295`, bright→dim `0.285`, threshold `0.45` (~0.51 quantized — both would have failed before the fix). Pre-v3 run, but the biometric gate it measured is unchanged by v3 |
@@ -716,6 +719,24 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > start nearer than `START_MAX_FRAC` (users told "Move back" first), and each
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
+>
+> **2026-12-20, D9/D15/D16 — timestamps, sender arithmetic, pending credit
+> (`e1b41c9`, `0a35e53`, `e28c215`, `aebb444`):** unit suite **2,017 pass + 1
+> expected-fail** (S34, the residual proposed as D19) / 191 files; the S29 and
+> S30 known holes are plain tests now. Typecheck 0 on all four configs, build
+> clean (no test-face / dev-relay strings in `dist/`). On the local-only stack
+> (`LOCAL_ONLY` + `TEST_FACE`, normal clock, `E2E_RELAYS=http://localhost:9092`):
+> `smoke` + `storage-ui` **10/10**; the new `transfer` spec (T3 step 2: two
+> devices, 5 UNIT, recipient settles spendable with nothing pending) **1/1**.
+> Deployed to both relays and wiped (consensus-visible: a receive without a
+> source is refused, credit semantics changed, the head-proof packet carries the
+> send's parent): generation 2 → **3** set by hand on relay-1 (account stores
+> and their `.bak` removed, face counts and bindings zeroed); relay-2 followed
+> within 60 s (`WIPED by peer relay … → generation 3`). pm2 steady after 60 s
+> (no restarts beyond the deploy's). Probes: `g1-resolve-smoke` **57/57**
+> (its `/head-proof` check verifies the new packet), `backfill-smoke` **ALL
+> CHECKS PASSED**; `/providers?salt=` answers 200 on both. Cross-relay browser
+> runs still unrun.
 >
 > **2026-12-20, D8 — ask, carry, tell only the parties (`3f867ab`…`347a391`):**
 > on the local-only stack (`LOCAL_ONLY` + `TEST_FACE` + fast clock, `E2E_RELAYS=
