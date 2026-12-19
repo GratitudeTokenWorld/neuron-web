@@ -163,6 +163,22 @@ export class ProviderLedger {
   }
 
   /**
+   * The registered provider, held or discovered, behind a smoke address — who
+   * served a read, and whether a peer is custody or cache mesh. Discovered
+   * counts: a reader rarely holds its server's chain, and a receipt to an
+   * unregistered key mints nothing (`validate`). A scan of the providers
+   * known here (held chains + one discovery page), never the fleet.
+   */
+  providerAt(smokeAddr: string): string | undefined {
+    for (const view of [this.providers, this.discovered]) {
+      for (const p of view.values()) {
+        if (p.smokeAddr === smokeAddr && p.capacityGB > 0 && this.get(p.pub) === p) return p.pub;
+      }
+    }
+    return undefined;
+  }
+
+  /**
    * THE lease clock: last observed serving, else registration time; 0 if no
    * lease. Never re-derive it — a second definition once disagreed with `isLive`.
    */

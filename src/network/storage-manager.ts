@@ -27,7 +27,7 @@ import { EventEmitter } from '../core/events';
 import { EngineLedger } from '../ledger/engine-ledger';
 import type { StorageProviderState as StorageProvider } from '../engine/content/provider-ledger';
 import { Libp2pNetwork, FileIndexRecord } from './libp2p-network';
-import { SmokeStore } from './smoke-store';
+import type { SmokeStore, ReadObserver } from './smoke-store';
 import { KeyPair } from '../core/crypto';
 import { signStorageMsg, verifyReceipt } from './storage-signing';
 import { getDeviceId, getRegionHint } from './node/device';
@@ -96,6 +96,8 @@ export class StorageManager extends EventEmitter {
   private store: SmokeStore;
   private localKeys: Map<string, KeyPair>;
   private spotCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  /** One repair pass pending after failed reads — a read retried in a loop must not stack passes. */
+  private repairTimer: ReturnType<typeof setTimeout> | null = null;
   private retryInterval: ReturnType<typeof setInterval> | null = null;
   private statsRefreshInterval: ReturnType<typeof setInterval> | null = null;
   /**
@@ -313,10 +315,7 @@ export class StorageManager extends EventEmitter {
 
   /** Which registered provider is behind a smoke address. */
   private providerBySmokeAddr(addr: string): string | undefined {
-    for (const p of this.ledger.storageProviders.values()) {
-      if (p.smokeAddr === addr) return p.pub;
-    }
-    return undefined;
+    return this.ledger.providerLedger.providerAt(addr);
   }
 
   /**
@@ -479,6 +478,8 @@ export class StorageManager extends EventEmitter {
     // the smoke channel — none rides a topic (DECISIONS.md D8).
     this.store.onReadReceipt = (env) => this.economy.acceptReadReceipt(env);
     this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
+    // Every app read reports here (PROPOSALS D10).
+    this.store.readObserver = this.readObserver();
 
     await this.files.load();
 
@@ -539,6 +540,7 @@ export class StorageManager extends EventEmitter {
     if (!this.started) return;
     this.started = false;
     if (this.spotCheckTimer) { clearTimeout(this.spotCheckTimer); this.spotCheckTimer = null; }
+    if (this.repairTimer) { clearTimeout(this.repairTimer); this.repairTimer = null; }
     if (this.statsRefreshInterval) { clearInterval(this.statsRefreshInterval); this.statsRefreshInterval = null; }
     if (this.reannounceInterval) { clearInterval(this.reannounceInterval); this.reannounceInterval = null; }
     if (this.retryInterval) { clearInterval(this.retryInterval); this.retryInterval = null; }
@@ -664,14 +666,6 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * A read failed outside `retrieve()` (the UI's availability check) — treat it
-   * as one, or "Content not found" never triggers repair.
-   */
-  reportReadFailure(cid: string): void {
-    this.repairOnReadFailure(cid);
-  }
-
-  /**
    * Repair driven by a failed read, not a watcher — `O(actual use)` instead of
    * `O(watchers × watched)` (ARCHITECTURE.md §11, principle 3). Any node forgets
    * the sources that failed; only the OWNER can re-place, so it skips the backoff.
@@ -697,7 +691,10 @@ export class StorageManager extends EventEmitter {
     tracked.lastDistributed = 0;
     console.warn(`[StorageManager] Read failed for ${cid.slice(0, 16)}… — repairing now `
       + `(${this.liveHolderCount(tracked.confirmedProviders)} live holder(s))`);
-    setTimeout(() => this.retryUnconfirmedDistributions(), 1_000);
+    this.repairTimer ??= setTimeout(() => {
+      this.repairTimer = null;
+      void this.retryUnconfirmedDistributions();
+    }, 1_000);
   }
 
   /**
@@ -1616,25 +1613,23 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * Retrieve a block, trying this CID's known holders first. Also the repair
-   * trigger: a success is demand (may raise the target) and credits the server;
-   * a failure means every known source failed, so re-place now.
+   * What every app read reports (SmokeStore → `readBlock`; PROPOSALS D10): a
+   * served block credits its server, a file read is demand, a block no source
+   * could serve re-places the file now.
    */
-  async retrieve(cid: string, timeoutMs?: number): Promise<Uint8Array> {
-    const start = Date.now();
-    try {
-      // THIS read's server, returned with it — never a shared field.
-      const { data, servedBy } = await this.store.retrieveWithSource(cid, timeoutMs, this.getCidSmokeAddrs(cid));
+  private readObserver(): ReadObserver {
+    return {
+      // The file's known holders, then the block's own (a chunk is tracked under its root).
+      sourcesFor: (root, cid) => [...new Set([
+        ...this.getCidSmokeAddrs(root), ...(cid === root ? [] : this.getCidSmokeAddrs(cid)),
+      ])],
+      // Unawaited: kept off the read path; the next receipt supersedes a lost one.
+      blockRead: (r) => { void this.economy.creditServingPeer(r.cid, r.bytes, r.latencyMs, r.servedBy); },
       // Rate × service time = concurrency (Little's Law, custody.ts →
       // `concurrentReads`), which drives replication.
-      this.signals.recordRead(cid, Date.now(), Date.now() - start);
-      // Unawaited: keep it off the read path; the next receipt supersedes a lost one.
-      void this.economy.creditServingPeer(cid, data.byteLength, Date.now() - start, servedBy);
-      return data;
-    } catch (err) {
-      this.repairOnReadFailure(cid);
-      throw err;
-    }
+      fileRead: (root, serviceMs) => this.signals.recordRead(root, Date.now(), serviceMs),
+      readFailed: (root) => this.repairOnReadFailure(root),
+    };
   }
 
   /** Is this account registered as a storage provider (on any device)? */

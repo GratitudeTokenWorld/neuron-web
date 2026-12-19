@@ -12,8 +12,8 @@
  * The rule is much closer to built than it looks, because credit is already
  * gated on *who served the bytes* rather than on a counter:
  *
- * 1. **A local cache hit pays nothing.** `SmokeStore.retrieve` checks smoke FS
- *    and OPFS first and sets `lastServedBy = undefined` on a hit, so
+ * 1. **A local cache hit pays nothing.** `SmokeStore.retrieveWithSource` checks
+ *    smoke FS and OPFS first and returns no `servedBy` on a hit, so
  *    `creditServingPeer` returns before any receipt exists.
  * 2. **Another reader's cache pays nothing.** If the serving peer is not a
  *    registered provider, `providerBySmokeAddr` returns nothing and again no

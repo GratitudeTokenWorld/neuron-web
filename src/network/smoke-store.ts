@@ -42,6 +42,45 @@ export { stunServersFromBootstrap, setTurnCredentialBases } from './smoke/ice';
  */
 export interface CachedOwner { uploaderPub: string; publishedAt: number; attested?: boolean }
 
+/**
+ * One block of an app read. `root` is the file's manifest CID — what custody
+ * tracks and repair re-places; `cid` is the block served, which is what earns.
+ */
+export interface BlockRead {
+  root: string;
+  cid: string;
+  bytes: number;
+  latencyMs: number;
+  /** The peer that served THIS block (per read, never a shared field); undefined = our own disk. */
+  servedBy?: string;
+}
+
+/**
+ * Where every app read reports, so reading a file does what the read economy
+ * needs — credit and a receipt per served block, demand per file read, repair
+ * when every source fails (PROPOSALS D10). Set by StorageManager: the store
+ * has no ledger and must not grow one.
+ */
+export interface ReadObserver {
+  /** Holders known for this file, asked before the general fallbacks. */
+  sourcesFor(root: string, cid: string): string[];
+  blockRead(read: BlockRead): void;
+  /** One read of the file (not a probe, not a seek): demand. */
+  fileRead(root: string, serviceMs: number): void;
+  /** Every source of a block of `root` failed — the bytes hashed wrong or never came. */
+  readFailed(root: string): void;
+}
+
+/** Which file a block read belongs to. */
+interface ReadCtx { root: string }
+
+/** Run an observer callback: a fault in the economy never fails the read it reports. */
+function observe(fn: () => void): void {
+  try { fn(); } catch (err) {
+    console.warn('[SmokeStore] read observer failed:', err instanceof Error ? err.message : String(err));
+  }
+}
+
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
 export class SmokeStore {
@@ -51,12 +90,8 @@ export class SmokeStore {
   private fs!: FileSystem.FileSystem;
   private hubUrl: string;
   private started = false;
-  /**
-   * The peer that served the most recent peer-fetched block, or undefined when
-   * the read was satisfied locally. Read immediately after `retrieve()` by the
-   * one caller that credits it (a field, so `retrieve`'s many callers are untouched).
-   */
-  lastServedBy?: string;
+  /** Set by StorageManager; every app read path reports through `readBlock`. */
+  readObserver?: ReadObserver;
 
   /**
    * Set by StorageManager to receive read receipts delivered by readers. A
@@ -290,18 +325,47 @@ export class SmokeStore {
 
   /**
    * Retrieve raw bytes by CID: smoke FS → OPFS → peer fetch (cache mesh, then
-   * providers). Fetched blocks ≥ OPFS_WRITE_THRESHOLD go to OPFS.
+   * providers). Fetched blocks ≥ OPFS_WRITE_THRESHOLD go to OPFS. A read of
+   * one object, reported to the read economy like any file read.
    */
-  async retrieve(cidStr: string, timeoutMs = 600_000, priorityPeers?: string[]): Promise<Uint8Array> {
-    const { data, servedBy } = await this.retrieveWithSource(cidStr, timeoutMs, priorityPeers);
-    this.lastServedBy = servedBy;
+  async retrieve(cidStr: string, timeoutMs = 600_000): Promise<Uint8Array> {
+    const t0 = Date.now();
+    const data = await this.readBlock(cidStr, { root: cidStr }, timeoutMs);
+    this.noteFileRead(cidStr, t0);
     return data;
   }
 
   /**
-   * `retrieve`, also returning which peer served THIS read (undefined = our own
-   * disk). Callers that credit a server must use this: `lastServedBy` is one
-   * field shared by every read in flight, so concurrent reads can swap it.
+   * THE app read of one block: fetched with the file's known holders first, and
+   * reported — served block, or failure — to the read observer. Every app read
+   * path goes through here, so none can skip the economy (PROPOSALS D10).
+   */
+  private async readBlock(cid: string, ctx: ReadCtx, timeoutMs = 600_000): Promise<Uint8Array> {
+    this.assertStarted();
+    const obs = this.readObserver;
+    const t0 = Date.now();
+    let read: { data: Uint8Array; servedBy?: string };
+    try {
+      read = await this.retrieveWithSource(cid, timeoutMs, obs?.sourcesFor(ctx.root, cid));
+    } catch (err) {
+      observe(() => obs?.readFailed(ctx.root));
+      throw err;
+    }
+    observe(() => obs?.blockRead({
+      root: ctx.root, cid, bytes: read.data.byteLength, latencyMs: Date.now() - t0, servedBy: read.servedBy,
+    }));
+    return read.data;
+  }
+
+  /** One read of a file — once per read, never per block, chunk or seek (demand counts reads). */
+  private noteFileRead(root: string, startedAt: number): void {
+    observe(() => this.readObserver?.fileRead(root, Date.now() - startedAt));
+  }
+
+  /**
+   * The raw fetch, also returning which peer served THIS read (undefined = our
+   * own disk) — per read, because concurrent reads would swap a shared field.
+   * Reports nothing: app reads go through `readBlock`.
    */
   async retrieveWithSource(cidStr: string, timeoutMs = 600_000, priorityPeers?: string[]):
     Promise<{ data: Uint8Array; servedBy?: string }> {
@@ -377,8 +441,15 @@ export class SmokeStore {
   }
 
   async retrieveDecrypted(cidStr: string, keys: KeyPair, timeoutMs: number = 600_000): Promise<Uint8Array | undefined> {
+    const t0 = Date.now();
+    const data = await this.readDecrypted(cidStr, keys, timeoutMs, { root: cidStr });
+    if (data) this.noteFileRead(cidStr, t0);
+    return data;
+  }
+
+  private async readDecrypted(cid: string, keys: KeyPair, timeoutMs: number, ctx: ReadCtx): Promise<Uint8Array | undefined> {
     try {
-      const encrypted = await this.retrieve(cidStr, timeoutMs);
+      const encrypted = await this.readBlock(cid, ctx, timeoutMs);
       const aesKey = await deriveContentKey(keys);
       return decryptBytes(encrypted, aesKey);
     } catch { return undefined; }
@@ -401,6 +472,17 @@ export class SmokeStore {
     const text = await this.retrieveText(cidStr, keys, timeoutMs);
     if (!text) return undefined;
     try { return JSON.parse(text) as T; } catch { return undefined; }
+  }
+
+  /**
+   * A file's manifest: encrypted under `keys` first, then plain JSON. Its blocks
+   * report as reads of the file; the caller decides whether the whole was one.
+   */
+  private async readManifest(metaCid: string, keys: KeyPair | undefined, timeoutMs = 600_000): Promise<FullMeta | undefined> {
+    let bytes: Uint8Array;
+    try { bytes = await this.readBlock(metaCid, { root: metaCid }, timeoutMs); } catch { return undefined; }
+    const plain = keys ? await decryptBytes(bytes, await deriveContentKey(keys)) : undefined;
+    try { return JSON.parse(new TextDecoder().decode(plain ?? bytes)) as FullMeta; } catch { return undefined; }
   }
 
   /**
@@ -460,7 +542,11 @@ export class SmokeStore {
     metaCid: string,
     keys: KeyPair,
   ): Promise<{ data: Uint8Array; meta: FullMeta } | undefined> {
-    const meta = await this.retrieveJSON<FullMeta>(metaCid, keys);
+    const t0 = Date.now();
+    const ctx = { root: metaCid };
+    const plainMeta = await this.readDecrypted(metaCid, keys, 600_000, ctx);
+    let meta: FullMeta | undefined;
+    try { meta = plainMeta ? JSON.parse(new TextDecoder().decode(plainMeta)) as FullMeta : undefined; } catch { return undefined; }
     if (!meta) return undefined;
 
     if (meta.streamChunks?.length) {
@@ -471,18 +557,20 @@ export class SmokeStore {
         const opfsFile = await this.opfs.read(chunk.cid);
         const raw = opfsFile
           ? new Uint8Array(await opfsFile.arrayBuffer())
-          : await this.retrieve(chunk.cid);
+          : await this.readBlock(chunk.cid, ctx);
         const plain = await decryptBytes(raw, aesKey);
         if (!plain) return undefined;
         parts.push(plain);
       }
       const data = concatBytes(parts);
+      this.noteFileRead(metaCid, t0);
       return { data, meta };
     }
 
     if (!meta.contentCid) return undefined;
-    const data = await this.retrieveDecrypted(meta.contentCid, keys, 600_000);
+    const data = await this.readDecrypted(meta.contentCid, keys, 600_000, ctx);
     if (!data) return undefined;
+    this.noteFileRead(metaCid, t0);
     return { data, meta };
   }
 
@@ -518,8 +606,10 @@ export class SmokeStore {
   async retrieveWithMetaPublic(
     metaCid: string,
   ): Promise<{ data: Uint8Array; meta: FullMeta } | undefined> {
+    const t0 = Date.now();
+    const ctx = { root: metaCid };
     try {
-      const metaBytes = await this.retrieve(metaCid);
+      const metaBytes = await this.readBlock(metaCid, ctx);
       const meta = JSON.parse(new TextDecoder().decode(metaBytes)) as FullMeta;
       if (!meta) return undefined;
 
@@ -529,14 +619,16 @@ export class SmokeStore {
           const opfsFile = await this.opfs.read(chunk.cid);
           const raw = opfsFile
             ? new Uint8Array(await opfsFile.arrayBuffer())
-            : await this.retrieve(chunk.cid);
+            : await this.readBlock(chunk.cid, ctx);
           parts.push(raw);
         }
+        this.noteFileRead(metaCid, t0);
         return { data: concatBytes(parts), meta };
       }
 
       if (!meta.contentCid) return undefined;
-      const data = await this.retrieve(meta.contentCid, 600_000);
+      const data = await this.readBlock(meta.contentCid, ctx, 600_000);
+      this.noteFileRead(metaCid, t0);
       return { data, meta };
     } catch { return undefined; }
   }
@@ -572,19 +664,9 @@ export class SmokeStore {
     meta?: FullMeta;
   }> {
     this.assertStarted();
-    let meta: FullMeta | undefined;
-
-    // Encrypted manifest first, then plain JSON.
-    if (keys) {
-      meta = await this.retrieveJSON<FullMeta>(metaCid, keys, timeoutMs);
-    }
-    if (!meta) {
-      try {
-        const bytes = await this.retrieve(metaCid, timeoutMs);
-        meta = JSON.parse(new TextDecoder().decode(bytes)) as FullMeta;
-      } catch { /* not found */ }
-    }
-
+    // A probe, not a read: its manifest bytes earn and its failure repairs, but
+    // it is no demand — the read that follows is.
+    const meta = await this.readManifest(metaCid, keys, timeoutMs);
     if (!meta) return { available: false, isStream: false };
 
     const isStream = Array.isArray(meta.streamChunks) && meta.streamChunks.length > 0;
@@ -616,18 +698,13 @@ export class SmokeStore {
     meta: FullMeta;
   } | undefined> {
     this.assertStarted();
-    let meta: FullMeta | undefined;
-
-    if (keys) {
-      meta = await this.retrieveJSON<FullMeta>(metaCid, keys);
-    }
-    if (!meta) {
-      try {
-        const bytes = await this.retrieve(metaCid);
-        meta = JSON.parse(new TextDecoder().decode(bytes)) as FullMeta;
-      } catch { return undefined; }
-    }
+    const t0 = Date.now();
+    const meta = await this.readManifest(metaCid, keys);
     if (!meta) return undefined;
+    const ctx = { root: metaCid };
+    // Demand once per stream, when its first content arrives — not per chunk pulled.
+    let noted = false;
+    const noteOnce = () => { if (!noted) { noted = true; this.noteFileRead(metaCid, t0); } };
 
     if (!meta.streamChunks?.length) {
       // Small file — a single-chunk stream, for a uniform API.
@@ -638,11 +715,11 @@ export class SmokeStore {
           try {
             let data: Uint8Array | undefined;
             if (smallMeta.encrypted && keys) {
-              data = await store.retrieveDecrypted(smallMeta.contentCid!, keys);
+              data = await store.readDecrypted(smallMeta.contentCid!, keys, 600_000, ctx);
             } else if (smallMeta.contentCid) {
-              data = await store.retrieve(smallMeta.contentCid);
+              data = await store.readBlock(smallMeta.contentCid, ctx);
             }
-            if (data) controller.enqueue(data);
+            if (data) { noteOnce(); controller.enqueue(data); }
             controller.close();
           } catch (e) { controller.error(e); }
         },
@@ -655,6 +732,7 @@ export class SmokeStore {
     let chunkIdx = 0;
     const store = this;
 
+    // Pull-based: one chunk in memory at a time, each reported as it is read.
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
         if (chunkIdx >= chunks.length) { controller.close(); return; }
@@ -665,14 +743,16 @@ export class SmokeStore {
           if (opfsFile) {
             raw = new Uint8Array(await opfsFile.arrayBuffer());
           } else {
-            raw = await store.retrieve(chunk.cid);
+            raw = await store.readBlock(chunk.cid, ctx);
             await store.opfs.write(chunk.cid, raw);
           }
           if (aesKey) {
             const plain = await decryptBytes(raw, aesKey);
             if (!plain) { controller.error(new Error(`Chunk ${chunkIdx} decryption failed`)); return; }
+            noteOnce();
             controller.enqueue(plain);
           } else {
+            noteOnce();
             controller.enqueue(raw);
           }
         } catch (e) { controller.error(e); }
@@ -693,16 +773,10 @@ export class SmokeStore {
     keys?: KeyPair,
   ): Promise<Uint8Array | undefined> {
     this.assertStarted();
-    let meta: FullMeta | undefined;
-
-    if (keys) meta = await this.retrieveJSON<FullMeta>(metaCid, keys);
-    if (!meta) {
-      try {
-        const bytes = await this.retrieve(metaCid);
-        meta = JSON.parse(new TextDecoder().decode(bytes)) as FullMeta;
-      } catch { return undefined; }
-    }
+    const t0 = Date.now();
+    const meta = await this.readManifest(metaCid, keys);
     if (!meta?.streamChunks?.length) return undefined;
+    const ctx = { root: metaCid };
 
     const chunks = meta.streamChunks;
     const aesKey = keys && meta.encrypted ? await deriveContentKey(keys) : undefined;
@@ -713,12 +787,15 @@ export class SmokeStore {
       const opfsFile = await this.opfs.read(chunk.cid);
       const raw = opfsFile
         ? new Uint8Array(await opfsFile.arrayBuffer())
-        : await this.retrieve(chunk.cid);
+        : await this.readBlock(chunk.cid, ctx);
       const plain = aesKey ? await decryptBytes(raw, aesKey) : raw;
       if (!plain) throw new Error(`Decryption failed for chunk ${chunk.cid}`);
       parts.push(sliceChunk(plain, plainOffset, start, end));
     }
 
+    // A player asks for byte 0 once per playback; every later range is a seek
+    // within the same read, so only the first counts as demand.
+    if (start === 0) this.noteFileRead(metaCid, t0);
     return parts.length === 1 ? parts[0] : concatBytes(parts);
   }
 

@@ -146,3 +146,36 @@ describe('score and free space', () => {
   });
 });
 
+
+describe('providerAt — who is behind a smoke address (a reader crediting its server)', () => {
+  const rec = (pub: string, smokeAddr: string, capacityGB = 10) => ({
+    pub, deviceId: 'd', registeredAt: DAY, capacityGB, lastActualStoredBytes: 0, smokeAddr,
+    avgLatencyMs: 0, spotCheckPassRate: 1, score: 1, discovered: true,
+  });
+
+  it('finds a held provider and a discovered one — a reader rarely holds its server\'s chain', () => {
+    const pl = registered();
+    pl.providers.get(PUB)!.smokeAddr = 'addr-held';
+    pl.setDiscovered([rec('found', 'addr-found')]);
+    expect(pl.providerAt('addr-held')).toBe(PUB);
+    expect(pl.providerAt('addr-found')).toBe('found');
+    expect(pl.providerAt('addr-nobody')).toBeUndefined();
+  });
+
+  it('the held chain wins: a discovered record cannot claim an address for a key whose chain says otherwise', () => {
+    const pl = registered();
+    pl.providers.get(PUB)!.smokeAddr = 'addr-real';
+    pl.setDiscovered([rec(PUB, 'addr-stale')]);
+    expect(pl.providerAt('addr-stale')).toBeUndefined();
+    expect(pl.providerAt('addr-real')).toBe(PUB);
+  });
+
+  it('a deregistered provider is a mesh peer, not custody', () => {
+    const pl = registered();
+    pl.providers.get(PUB)!.smokeAddr = 'addr-held';
+    pl.providers.get(PUB)!.capacityGB = 0;
+    pl.setDiscovered([rec('gone', 'addr-gone', 0)]);
+    expect(pl.providerAt('addr-held')).toBeUndefined();
+    expect(pl.providerAt('addr-gone')).toBeUndefined();
+  });
+});

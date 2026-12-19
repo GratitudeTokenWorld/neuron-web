@@ -9,6 +9,7 @@ import type { KeyPair } from '../../core/crypto';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { SmokeStore } from '../smoke-store';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
+import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import {
   ReaderReceiptBook, ReceiptLedger, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, resumeEvidence, isRegressionRefusal,
@@ -117,6 +118,10 @@ export class ReadEconomy {
     if (!peer) return;                              // served from our own disk
     const provider = this.deps.providerBySmokeAddr(peer);
     if (!provider) return;                          // not a registered provider
+    // Self-serve: this node holds the provider's key (the same account on
+    // another device, or a second local account), so reader and provider are
+    // one party. No receipt — not even from another local key.
+    if (localKeys.has(provider)) return;
     // A read is the cheapest custody proof — it happened anyway, and the bytes
     // hashed to the CID or `retrieve` would have thrown.
     ledger.providerLedger.liveness.record(provider, true);
@@ -133,6 +138,8 @@ export class ReadEconomy {
       if (!book) { book = new ReaderReceiptBook(pub); this.readerBooks.set(pub, book); }
       const receipt = book.record({ provider, creditedBytes: credited, latencyMs });
       if (!receipt) continue;
+      console.log(`[StorageManager] read of ${cid.slice(0, 16)}… credited ${provider.slice(0, 12)}…: `
+        + `${credited} B (read ${nth} of this file this window; receipt total ${receipt.bytesTotal} B)`);
       const send = (r: typeof receipt) => store.sendReadReceipt(peer, {
         receipt: r, signature: signStorageMsg(receiptPayload(r), keys),
       } satisfies SignedReceipt).catch(err => {
@@ -200,6 +207,8 @@ export class ReadEconomy {
       : this.inboundReceipts.record(env.receipt, () => verified);
     if (err) console.warn(`[StorageManager] read receipt refused: ${err}`);
     else {
+      console.log(`[StorageManager] read receipt from ${reader.slice(0, 12)}… for ${provider.slice(0, 12)}…: `
+        + `${env.receipt.bytesTotal} B over ${env.receipt.readsTotal} read(s)`);
       let b = bucket;
       if (!b) this.pending.set(provider, (b = new Map()));
       if (victim !== undefined) b.delete(victim);
@@ -290,7 +299,8 @@ export class ReadEconomy {
         storedBytes: storedBytesOf(own),
       };
 
-      const res = await ledger.createStorageSettle(pub, keys, envelopes, due.periodIndex, roots);
+      // Blocks are signed with the ENGINE key; the app keypair is a JWK (key-bridge.ts).
+      const res = await ledger.createStorageSettle(pub, engineKeysFromAppPrivate(keys.priv), envelopes, due.periodIndex, roots);
       if (res.error) {
         // Say why (SCREENING.md §2).
         console.warn(`[StorageManager] settlement for ${pub.slice(0, 12)}… refused: ${res.error}`);

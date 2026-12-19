@@ -40,10 +40,9 @@ export function wireRetrieve(): void {
       return;
     }
 
-    // A failed read is the cheapest liveness evidence, so it triggers repair. Keyed
-    // on `available`: a lost file is usually a readable manifest pointing at
-    // content nobody serves. For non-owners repairOnReadFailure only drops stale hints.
-    if (!avail.available) node.storage.reportReadFailure(cid);
+    // A failed fetch reports itself (SmokeStore.readBlock → repair, PROPOSALS
+    // D10). `available` only says whether the content is HERE, which for a
+    // first read never is — no reason to repair, or to forget its sources.
 
     if (!avail.available && !avail.meta) {
       const owned = node.storage.getFileIndex().has(cid);
