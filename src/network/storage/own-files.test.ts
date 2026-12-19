@@ -18,9 +18,10 @@ beforeAll(async () => {
   alicePub = engineAccountId(alice.priv);
 });
 
-function ownFiles(opts: { maxWithdrawals?: number } = {}) {
+/** `saved` is the IndexedDB file index; pass another node's to restart it. */
+function ownFiles(opts: { maxWithdrawals?: number; saved?: Map<string, unknown> } = {}) {
   const published: Array<Record<string, unknown>> = [];
-  const saved = new Map<string, unknown>();
+  const saved = opts.saved ?? new Map<string, unknown>();
   const files = new OwnFiles({
     net: {
       loadFileIndex: async () => [...saved.values()],
@@ -33,7 +34,7 @@ function ownFiles(opts: { maxWithdrawals?: number } = {}) {
     emit: () => {},
     broadcastStorageStats: async () => {},
   }, opts.maxWithdrawals);
-  return { files, published };
+  return { files, published, saved };
 }
 
 const announce = (signer: KeyPair, cid: string, sizeBytes: number, timestamp: number) => ({
@@ -100,6 +101,18 @@ describe('OwnFiles.onAnnouncement — a replayed old record of the account\'s ow
     await files.forget('mine');
     files.onAnnouncement(original);
     expect(files.index.has('mine')).toBe(false);
+  });
+
+  it('a withdrawal survives a restart: load() reads the persisted tombstone, so the replay still stays out', async () => {
+    const { files, saved } = ownFiles();
+    const original = announce(alice, 'mine', 100, Date.now() - 60_000);
+    files.onAnnouncement(original);
+    await files.forget('mine');
+    const restarted = ownFiles({ saved }).files;
+    await restarted.load();
+    restarted.onAnnouncement(original);
+    expect(restarted.index.has('mine')).toBe(false);
+    expect(restarted.ownRecords()).toEqual([]);
   });
 
   it('a replayed withdrawal does not drop a file its owner published again after it', () => {
