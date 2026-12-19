@@ -8,7 +8,8 @@
 import { createServer } from 'http';
 import type { IncomingMessage, Server, ServerResponse } from 'http';
 import { promises as fs } from 'fs';
-import { PORT, PUBLIC_HOST, RELOAD_LOG_FILE, RELOAD_LOG_MAX_BYTES, RELOAD_LOG_MAX_LINE } from './config.js';
+import { PORT, PUBLIC_HOST, RELOAD_LOG_FILE, RELOAD_LOG_MAX_BYTES, RELOAD_LOG_MAX_LINE, TLS_HOST } from './config.js';
+import { tlsRelayAddr } from '../src/network/account-resolver.js';
 import { getGeneration, getOperators } from './generation.js';
 import { mintTurnCredentials, readTurnSecret } from './turn.js';
 import {
@@ -40,11 +41,15 @@ function handleRelayInfo(res: ServerResponse, ctx: RelayHttpContext) {
     peerId: ctx.peerId,
     multiaddrs: relayAddrs,
     wsPort: PORT,
+    // The address to bake (CLOUD.md → Baked addresses); '' on a bare-IP relay.
+    bootstrapAddr: TLS_HOST ? `${tlsRelayAddr(TLS_HOST)}/p2p/${ctx.peerId}` : '',
     signingPub: ctx.signingPubKeyStr,
     // Engine attester key: informational. Consensus trusts only the baked set
     // (trusted-attesters.ts, D0) — never a key learned here.
     attesterPub: ctx.attester.pub,
-    faceVerifyUrl: '',
+    // Informational: attestation never follows an announced URL (core/attester-
+    // candidates.ts, SCREENING.md §15) — it derives the base from the BAKED address.
+    faceVerifyUrl: TLS_HOST ? `https://${TLS_HOST}` : '',
     operators: getOperators(),       // first-N accountIds allowed to reset
     generation: getGeneration(),     // current reset epoch (clients converge to it)
   }));

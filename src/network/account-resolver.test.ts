@@ -4,6 +4,7 @@ import {
   accountRecordPayload,
   verifyAccountRecordSig,
   relayHttpBase,
+  tlsRelayAddr,
   peerRelayHttpBase,
   looksLikeAccountPub,
   resolveAccountFromRelays,
@@ -62,6 +63,16 @@ describe('G1 — on-demand account resolution', () => {
       .toBe('http://185.104.183.95:9092');
     expect(relayHttpBase(undefined)).toBe('');
     expect(relayHttpBase('/ip4/10.0.0.1/tcp/9091/p2p/12D3KooW')).toBe(''); // tcp, not ws
+  });
+
+  it('a TLS-fronted relay address maps back to its https base and its wss endpoint', async () => {
+    const addr = `${tlsRelayAddr('185-104-183-95.nip.io')}/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU`;
+    expect(relayHttpBase(addr)).toBe('https://185-104-183-95.nip.io');
+    expect(peerRelayHttpBase(addr)).toBe('https://185-104-183-95.nip.io');
+    // What the browser's websocket transport actually opens — the proxy routes
+    // /relay-ws to the libp2p port and everything else to the HTTP API.
+    const { multiaddrToUri } = await import('@multiformats/multiaddr-to-uri');
+    expect(multiaddrToUri(addr)).toBe('wss://185-104-183-95.nip.io/relay-ws');
   });
 
   it('derives PEER HTTP bases from tcp multiaddrs, which the client helper refuses', () => {

@@ -58,6 +58,16 @@ export function relayHttpBase(addr: string | undefined): string {
 }
 
 /**
+ * The libp2p address of a relay behind a TLS proxy on 443 (scripts/setup-relay-box.sh
+ * → Caddy): `wss://<host>/relay-ws` → the relay's ws port. `relayHttpBase` maps it
+ * back to `https://<host>`, which the same proxy forwards to the HTTP API, so one
+ * hostname carries both. Append `/p2p/<peerId>` to make it dialable.
+ */
+export function tlsRelayAddr(host: string): string {
+  return `/dns4/${host}/tcp/443/wss/http-path/relay-ws`;
+}
+
+/**
  * HTTP base for a relay reached over RAW TCP — the `PEER_RELAYS` shape.
  *
  * Deliberately separate from `relayHttpBase`, which returns '' for a tcp

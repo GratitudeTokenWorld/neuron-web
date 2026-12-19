@@ -44,6 +44,10 @@ export const TURN_TTL_SECONDS = 3600;
 // TURN address for clients; defaults to the request's Host header (right for
 // raw-IP boxes). Set it behind a proxy with a different name.
 export const PUBLIC_HOST = process.env.PUBLIC_HOST || '';
+// Hostname a TLS proxy on 443 serves this relay under (setup-relay-box.sh writes
+// it to ~/.relay-env). Announced to libp2p peers and in /relay-info; empty = a
+// bare-IP relay. The proxy must exist: this only advertises it.
+export const TLS_HOST = process.env.TLS_HOST || '';
 // The first OPERATOR_COUNT accounts attested become "operators", the only ones
 // whose signed reset wipes this relay. Re-elected after each wipe.
 export const OPERATORS_FILE = process.env.OPERATORS_FILE || inData('.relay-operators.json');

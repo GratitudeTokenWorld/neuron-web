@@ -16,7 +16,8 @@ import { identify } from '@libp2p/identify';
 import { kadDHT } from '@libp2p/kad-dht';
 import { ping } from '@libp2p/ping';
 import type { RelayPrivateKey } from './identity-keys.js';
-import { ARCHIVE_ENABLED, PEER_RELAYS, PORT, PROTOCOL_VERSION, dlog, networkFromTopic } from './config.js';
+import { ARCHIVE_ENABLED, PEER_RELAYS, PORT, PROTOCOL_VERSION, TLS_HOST, dlog, networkFromTopic } from './config.js';
+import { tlsRelayAddr } from '../src/network/account-resolver.js';
 import { archiveEngineBlock, engineBlockStore, setConflictPublisher } from './engine-blocks.js';
 import { deltaRows } from './block-queries.js';
 import { archiveAccountRecord } from './accounts.js';
@@ -51,6 +52,10 @@ export async function startP2P(privKey: PrivateKey): Promise<RelayNode | null> {
           `/ip4/0.0.0.0/tcp/${PORT}/ws`,
           `/ip4/0.0.0.0/tcp/${PORT + 1}`,
         ],
+        // Public listen addrs stay unverified, so without this the relay
+        // advertises only loopback (identify, reservation addrs, /relay-info
+        // `multiaddrs`). The wss one is dialable from http and https pages alike.
+        appendAnnounce: TLS_HOST ? [tlsRelayAddr(TLS_HOST)] : [],
       },
       transports: [
         // dialFilter patch so a relay can dial an nginx-fronted peer
