@@ -1288,12 +1288,15 @@ nullifier — so the engine can enforce one-human-one-account *without* storing
 the biometric. The attester assigns a random `nid` to a face the first time it
 sees it; the per-account nullifier is `nid#index` (`FACE_MAX`=1 on mainnet →
 only `nid#0`, =3 on testnet for dev). The engine derives
-`commitment = hash("identity {nullifier} {accountPub}")` and keeps an append-only
-**used-nullifier registry** that rejects any reuse
-([`src/engine/core/identity.ts`](../src/engine/core/identity.ts), wired in
-[`src/ledger/engine-ledger.ts`](../src/ledger/engine-ledger.ts) `openAccount`).
-So "1 face → 1 account" = attester issues one nullifier per face **and** the
-engine dedups it globally and permanently.
+`commitment = hash("identity {nullifier} {accountPub}")`. A **used-nullifier
+registry** that rejects reuse exists
+([`src/engine/core/identity.ts`](../src/engine/core/identity.ts)), but only in
+memory on the device that creates the account, used by
+[`src/ledger/engine-ledger.ts`](../src/ledger/engine-ledger.ts) `openAccount`
+alone. The `open` block carries the commitment and attestations, never the
+nullifier, so no validator can check the binding: "1 face → 1 account" is
+enforced by the attesters and the creating client, **not** at consensus (S8;
+measured 2026-12-19, [research/2026-12-19/d0-d14.md §2.2](research/2026-12-19/d0-d14.md)).
 
 `.relay-face-db.json` is a **per-relay, local** artifact (face → count), with
 **no cross-relay dedup**: run N independent relays and the same human gets N
@@ -1304,9 +1307,10 @@ engine only dedups a *given* nullifier. (Open finding S6, §13.)
 
 Opening an account requires `REQUIRED_ATTESTERS` independent personhood
 attestations — 2 by default, 1 only for an isolated `LOCAL_ONLY` dev stack —
-enforced by the quorum policy `node.ts` passes to `EngineLedger`
-(`TypedAttestation` + `checkQuorum`, `engine/core/attestation.ts`;
-`src/ledger/multi-attester.test.ts`). What remains is that the attesters are
+enforced only on the creating device (`openAccount` → `checkQuorum`,
+`engine/core/attestation.ts`; `src/ledger/multi-attester.test.ts`) and in G2
+light verification — `addBlock` never counts attestations, so a validator
+accepts an open with none (S8). What remains is that the attesters are
 few, run by one operator, and do not share a face DB, so two failure modes are
 reduced rather than removed:
 
@@ -1791,7 +1795,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleGossipReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. **Still open:** *whose* testimony counts — any validly-signed receipt from any fresh key still marks a provider live and confirms a holder. | `src/network/storage-manager.ts` |
 | S3 | **`STORAGE_TIMING` was unguarded**: `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. | **FIXED 2026-09-23** — honoured only under `vite serve`, like `TEST_FACE` | `vite.config.ts` |
 | S16 | **`REQUIRED_ATTESTERS` / `LOCAL_ONLY` were honoured in a build** — either lowered a built bundle's attester quorum to 1. Same class as S3. | **FIXED 2026-10-17** — `requiredAttesters()`: a build never requires fewer than 2; only the dev server may go lower | `vite.config.ts` |
-| S6 | **Cross-relay face dedup does not exist.** Each relay keeps its own face DB, so a human who reaches disjoint sets of attesters can hold more than `FACE_MAX` accounts, all of which pass engine nullifier dedup. How many more is NOT derived: the nullifier is anchored to the first attester and forwarded to the rest (`src/ui/attestation.ts`), which limits it, and the bound has not been measured. | **open** — the fix is the global commitment registry (§10.4) | `relay/face.ts` (`findMatchingFace`), `relay/config.ts` (`FACE_MAX`), `relay/routes-identity.ts` |
+| S6 | **Cross-relay face dedup does not exist.** Each relay keeps its own face DB, so a human who reaches disjoint sets of attesters can hold more than `FACE_MAX` accounts, all of which pass engine nullifier dedup. The client forwards an anchor nullifier to every attester (`src/ui/attestation.ts`), but every attester, the first included, accepts a client-chosen anchor (`relay/routes-identity.ts`), so it limits nothing. With per-attester face DBs the bound is ⌊N·F/k⌋ accounts per face (N attesters, F = `FACE_MAX`, quorum k; exhaustive search, research/2026-12-19/d0-d14.md §4.6) — F at today's N = k = 2. | **open** — the fix is the global commitment registry (§10.4) | `relay/face.ts` (`findMatchingFace`), `relay/config.ts` (`FACE_MAX`), `relay/routes-identity.ts` |
 | S8 | **Identity is not enforced at consensus.** `EngineLedger.addBlock` does not re-check an `open` block's attestation quorum; no `trustedAttesters` set is configured, so any key's attestation counts; and a validator cannot check that an attestation binds the account key. Anyone can self-open an account and take the 1M UNIT grant — one-human-one-account, and so consensus weight, rests on client honesty. | **open** — decision (PROPOSALS D0), needs its own research on nullifier visibility | `src/ledger/engine-ledger.ts` (`addBlock`, `identityPolicy`), `engine/core/attestation.ts` |
 | S9 | **The settle validator bounds nothing.** Readers need not be accounts, receipt counters are unbounded, `periodIndex` is not tied to time and registration is not required: 20 forged settles at one timestamp minted 12.6M UNIT, and one `bytesTotal = 1e300` receipt 5.6×10²⁹¹ milli-UNIT (`sim/mint-integrity.ts`). | **open** — R0 fixes proposed, reopen no decision (PROPOSALS D1) | `ProviderLedger.validate` |
 | S10 | **Timestamps are unbounded.** Nothing enforces monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **open** — rule T1–T5 proposed (PROPOSALS D9) | `addBlock`, `foldProviderBlocks`, `selectDiscoveryBlocks`, `CustodyLiveness.noteRegistered` |
@@ -1946,8 +1950,9 @@ They pull against each other, and against the mint:
   cannot decline to double-count devices it cannot tell are related.
 
 **The shape that resolves all three is already in the system: the nullifier.**
-An attester issues `nid#index` per human and the engine dedups it globally
-without ever seeing the biometric (§10.1). A device would take
+An attester issues `nid#index` per human, and an engine *could* dedup it
+without ever seeing the biometric — today only the creating device does (§10.1;
+making it a consensus check is PROPOSALS D0/D0b). A device would take
 `nid#device-N` — capped per human, verifiable by every node, with the chain never
 naming the account. Replica dedup then keys on the shared `nid`.
 

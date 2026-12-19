@@ -1,0 +1,13 @@
+{
+  "name": "facebench",
+  "private": true,
+  "type": "module",
+  "description": "D14 relay-side face judging cost: face-api node-wasm on a relay box. Run with run.sh.",
+  "dependencies": {
+    "@tensorflow/tfjs": "4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "4.22.0",
+    "@vladmandic/face-api": "1.7.15",
+    "jpeg-js": "^0.4.4",
+    "sharp": "^0.34.0"
+  }
+}

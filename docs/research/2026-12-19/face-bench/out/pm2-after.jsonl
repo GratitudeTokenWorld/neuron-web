@@ -1,0 +1,2 @@
+{"name":"neuron-relay","status":"online","restart_time":1,"unstable_restarts":0,"pm_uptime":"2026-12-19T12:07:13.944Z","memMB":77,"cpu":0.3}
+{"name":"pm2-logrotate","status":"online","restart_time":3,"unstable_restarts":1,"pm_uptime":"2026-12-19T12:03:56.474Z","memMB":78,"cpu":0.3}

@@ -1,0 +1,17 @@
+date: 2026-12-19T12:23:16Z
+nproc: 2
+CPU(s):                                  2
+Model name:                              Intel(R) Xeon(R) Gold 6140 CPU @ 2.30GHz
+Thread(s) per core:                      1
+Core(s) per socket:                      1
+Socket(s):                               2
+Virtualization:                          VT-x
+Hypervisor vendor:                       KVM
+Virtualization type:                     full
+L3 cache:                                32 MiB (2 instances)
+               total        used        free      shared  buff/cache   available
+Mem:            1962         694         636         109         931        1267
+Swap:              0           0           0
+node v26.15.1 npm 11.21.3
+tmpfs           982M  105M  877M  11% /tmp
+89M	node_modules

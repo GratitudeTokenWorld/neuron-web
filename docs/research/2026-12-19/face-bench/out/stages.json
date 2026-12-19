@@ -1,0 +1,182 @@
+{
+ "info": {
+  "backend": "wasm",
+  "tfjs": "4.22.0",
+  "faceapi": "1.7.15",
+  "node": "v26.15.1",
+  "initMs": 215.5,
+  "rssAfterLoadMB": 169,
+  "wasmSimd": true,
+  "wasmMultithread": false
+ },
+ "frame": {
+  "width": 640,
+  "height": 480
+ },
+ "iters": 200,
+ "warm": 20,
+ "jpegQ80Bytes": {
+  "sigma0": {
+   "bytes": [
+    12289,
+    12415,
+    13087,
+    12312
+   ],
+   "mean": 12526
+  },
+  "sigma2": {
+   "bytes": [
+    14501,
+    14779,
+    15269,
+    14530
+   ],
+   "mean": 14770
+  },
+  "sigma4": {
+   "bytes": [
+    23132,
+    23350,
+    24153,
+    23288
+   ],
+   "mean": 23481
+  },
+  "sigma8": {
+   "bytes": [
+    40740,
+    40943,
+    41601,
+    41018
+   ],
+   "mean": 41076
+  }
+ },
+ "results": [
+  {
+   "stage": "jpeg_encode_q80_sharp",
+   "n": 100,
+   "median": 5.71,
+   "p95": 6.71,
+   "mean": 5.8,
+   "min": 4.3,
+   "max": 10.63,
+   "cpuCoreFrac": 1.033,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "decode_sharp_to_tensor",
+   "n": 200,
+   "median": 8.84,
+   "p95": 18.94,
+   "mean": 9.66,
+   "min": 4.75,
+   "max": 30.62,
+   "cpuCoreFrac": 1.193,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "decode_jpegjs_to_tensor",
+   "n": 200,
+   "median": 27.64,
+   "p95": 96.31,
+   "mean": 37.26,
+   "min": 19.47,
+   "max": 209.8,
+   "cpuCoreFrac": 1.324,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "detect_tiny_320",
+   "n": 200,
+   "median": 89.69,
+   "p95": 105.81,
+   "mean": 90.07,
+   "min": 71.45,
+   "max": 116.6,
+   "cpuCoreFrac": 1.022,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "detect_tiny_224",
+   "n": 200,
+   "median": 47.3,
+   "p95": 59.87,
+   "mean": 47.64,
+   "min": 34.98,
+   "max": 68.02,
+   "cpuCoreFrac": 1.011,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "detectAllFaces_320_withLandmarks_composed_noface",
+   "n": 200,
+   "median": 114.31,
+   "p95": 136.58,
+   "mean": 116,
+   "min": 92.87,
+   "max": 148.82,
+   "cpuCoreFrac": 1.013,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "extract_crop_plus_landmarks68",
+   "n": 200,
+   "median": 30.36,
+   "p95": 38.65,
+   "mean": 30.94,
+   "min": 23.29,
+   "max": 43.58,
+   "cpuCoreFrac": 1.027,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "extract_aligned_plus_descriptor",
+   "n": 200,
+   "median": 67.52,
+   "p95": 79.94,
+   "mean": 69.23,
+   "min": 57.31,
+   "max": 96.89,
+   "cpuCoreFrac": 1.006,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "FRAME_judged_decode_detect320_landmarks",
+   "n": 200,
+   "median": 127.9,
+   "p95": 152.23,
+   "mean": 129.04,
+   "min": 102.07,
+   "max": 200.48,
+   "cpuCoreFrac": 1.009,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "FRAME_capture_decode_detect320_landmarks_descriptor",
+   "n": 100,
+   "median": 192.58,
+   "p95": 233.5,
+   "mean": 194.49,
+   "min": 165.8,
+   "max": 252.72,
+   "cpuCoreFrac": 1.006,
+   "leakedTensors": 0
+  },
+  {
+   "stage": "FRAME_hold_decode_detect224_landmarks",
+   "n": 200,
+   "median": 82.17,
+   "p95": 101.23,
+   "mean": 83.51,
+   "min": 66.23,
+   "max": 119.32,
+   "cpuCoreFrac": 1.005,
+   "leakedTensors": 0
+  }
+ ],
+ "maxRssMB": 424,
+ "rssEndMB": 413,
+ "numTensorsEnd": 185
+}
