@@ -183,16 +183,20 @@ function blockSigningMessage(hash: Hex, accumulatorRoot: Hex): string {
   return `block ${hash} ${accumulatorRoot}`;
 }
 
-/** Hash, append to the account's accumulator (mutates it), and sign. */
+/**
+ * Hash, sign, then append to the account's accumulator (mutates it). Signing
+ * comes first: a signer that throws (a wrong key format) must leave the
+ * accumulator as it was, or every later block carries a root peers refuse.
+ */
 export function createBlock(
   content: BlockContent,
   signerPriv: Hex,
   accumulator: AccountAccumulator,
 ): Block {
   const hash = computeContentHash(content);
-  accumulator.append(hash);
-  const accumulatorRoot = accumulator.rootHex();
+  const accumulatorRoot = accumulator.rootWithHex(hash);
   const signature = sign(blockSigningMessage(hash, accumulatorRoot), signerPriv);
+  accumulator.append(hash);
   return { ...content, accumulatorRoot, hash, signature };
 }
 

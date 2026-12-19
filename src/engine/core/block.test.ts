@@ -30,6 +30,23 @@ describe('block', () => {
     expect(open.type).toBe('open');
   });
 
+  it('a signer that throws leaves the accumulator untouched, so the next block still chains', () => {
+    // An app JWK passed where the engine's hex key belongs threw AFTER the
+    // append, and every later block carried a root peers refuse.
+    const { account, acc, open } = openAccount();
+    const next = (priv: string) => createBlock({
+      accountId: account.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
+      timestamp: 1001, balance: open.balance - 1n, recipient: 'cc33', amount: 1n,
+    }, priv, acc);
+    const before = acc.rootHex();
+    expect(() => next('eyJub3QiOiJoZXgifQ==')).toThrow();
+    expect(acc.size).toBe(1);
+    expect(acc.rootHex()).toBe(before);
+    const ok = next(account.priv);
+    expect(verifyBlock(ok)).toBe(true);
+    expect(ok.accumulatorRoot).toBe(acc.rootHex());
+  });
+
   it('fails verification when content is tampered', () => {
     const { open } = openAccount();
     expect(verifyBlock({ ...open, balance: open.balance + 1n })).toBe(false);
