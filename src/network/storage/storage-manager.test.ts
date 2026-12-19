@@ -18,25 +18,36 @@ import type { StorageReceipt, TrackedCid } from './types';
 
 afterEach(() => vi.restoreAllMocks());
 
-function manager(known: Record<string, { smokeAddr?: string }>) {
+/** This node's own key: a receipt it signed is its own spot check. */
+const ME = 'me';
+
+function manager(known: Record<string, { smokeAddr?: string }>, opts: { live?: (pub: string) => boolean } = {}) {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const providers = new Map(Object.entries(known).map(([pub, p]) => [pub, { pub, capacityGB: 1, ...p }]));
+  const liveness = { record: vi.fn(), sweep: () => 0 };
   const ledger = {
     storageProviders: providers,
     providerLedger: {
       get: (pub: string) => providers.get(pub),
       allProviders: () => [...providers.values()],
-      liveness: { record: () => {}, sweep: () => 0 },
+      liveness,
       settledFor: () => new Map(),
     },
-    isProviderLive: () => true,
+    isProviderLive: opts.live ?? (() => true),
     getStorageProviders: () => [...providers.values()],
   };
   const addPeerFallback = vi.fn();
-  const store = { addPeerFallback };
+  const fetched: string[] = [];
+  // The owner's probe: every holder serves the right bytes unless a test says otherwise.
+  const store = {
+    addPeerFallback,
+    isStarted: () => true,
+    fetchBlockFromProvider: vi.fn(async (addr: string) => { fetched.push(addr); return new Uint8Array([1]); }),
+    verifyBlockIntegrity: vi.fn(async () => true),
+  };
   const net = { saveTrackedCid: () => {} };
-  const sm = new StorageManager(ledger as never, net as never, store as never, new Map());
-  return { sm, addPeerFallback, providers };
+  const sm = new StorageManager(ledger as never, net as never, store as never, new Map([[ME, {} as never]]));
+  return { sm, addPeerFallback, providers, liveness, store, fetched };
 }
 
 const R = (o: Partial<StorageReceipt>): StorageReceipt => ({
@@ -47,10 +58,19 @@ const R = (o: Partial<StorageReceipt>): StorageReceipt => ({
 describe('StorageManager.handleReceipt — outsider-keyed state', () => {
   it('keeps no score window for a provider that does not exist', async () => {
     const { sm } = manager({ p1: { smokeAddr: 'addr-p1' } });
-    for (let i = 0; i < 20; i++) await sm.handleReceipt(R({ providerPub: `ghost-${i}` }));
+    for (let i = 0; i < 20; i++) await sm.handleReceipt(R({ providerPub: `ghost-${i}`, requesterPub: ME }));
     for (let i = 0; i < 20; i++) expect(sm.getReceipts(`ghost-${i}`)).toEqual([]);
-    await sm.handleReceipt(R({ providerPub: 'p1' }));
+    await sm.handleReceipt(R({ providerPub: 'p1', requesterPub: ME }));
     expect(sm.getReceipts('p1')).toHaveLength(1);
+  });
+
+  it('a stranger\'s receipts move no score — only this node\'s own spot checks do (D7)', async () => {
+    const { sm, providers } = manager({ p1: { smokeAddr: 'addr-p1' } });
+    const p1 = providers.get('p1') as unknown as { spotCheckPassRate?: number; avgLatencyMs?: number };
+    for (let i = 0; i < 20; i++) await sm.handleReceipt(R({ success: false, latencyMs: 9_999, requesterPub: `colluder-${i}` }));
+    expect(sm.getReceipts('p1')).toEqual([]);
+    expect(p1.spotCheckPassRate).toBeUndefined();
+    expect(p1.avgLatencyMs).toBeUndefined();
   });
 
   it('an attacker-chosen address becomes neither a fallback peer nor a per-CID route', async () => {
@@ -112,7 +132,9 @@ describe('StorageManager.handleReceipt — outsider-keyed state', () => {
 
     it('neither the provider\'s address nor its per-CID route', async () => {
       const p = await provider();
-      p.internals.trackedCids.set('own-cid', { ownerPub: 'me', confirmedProviders: new Set(), additionalCids: [], lastDistributed: 0 });
+      p.internals.trackedCids.set('own-cid', {
+        ownerPub: 'me', confirmedProviders: new Set(), additionalCids: [], lastDistributed: 0, assigned: new Set([p.pub]),
+      });
       const now = Date.now();
       const captured = p.signed(now - 60_000, 'addr-old', 'own-cid');      // signed before the provider restarted
       await p.gossip(p.signed(now - 1_000, 'addr-new', 'own-cid'));
@@ -189,10 +211,96 @@ describe('StorageManager.handleReceipt — outsider-keyed state', () => {
 });
 
 /**
- * `confirmedProviders` is persisted per own CID and any validly-signed receipt
- * adds a key to it (ARCHITECTURE.md §13 S11), so it needs a bound of its own;
- * and the repair loop's lapsed-holder drop must not depend on the owner's key
- * being loaded, or such a CID is never pruned.
+ * A receipt is a nomination, never evidence (DECISIONS.md D7): Mallory's ten
+ * fake providers, vouched for by her own receipts, kept themselves "live" and
+ * repair placed no real copy (research/2026-09-26/C-liveness-timestamps.md, Q3).
+ */
+describe('StorageManager — only the owner\'s own observations count (D7)', () => {
+  const CID = 'own-cid';
+  const FAKES = Array.from({ length: 10 }, (_, i) => `fake-${i}`);
+
+  function owner(opts: { live?: (pub: string) => boolean } = {}) {
+    const known: Record<string, { smokeAddr?: string }> = { h1: { smokeAddr: 'addr-h1' } };
+    for (const f of FAKES) known[f] = { smokeAddr: `addr-${f}` };
+    const m = manager(known, opts);
+    const internals = m.sm as unknown as { trackedCids: Map<string, TrackedCid> };
+    const tracked: TrackedCid = {
+      ownerPub: ME, confirmedProviders: new Set(), additionalCids: [], lastDistributed: 0, assigned: new Set(['h1']),
+    };
+    internals.trackedCids.set(CID, tracked);
+    return { ...m, tracked };
+  }
+  const bound = (pub: string): StorageReceipt => R({ cid: CID, providerPub: pub, requesterPub: pub, ownerPub: ME });
+
+  it('a colluder\'s success receipts for fake holders renew no lease, admit nothing, and prompt no probe', async () => {
+    const o = owner();
+    for (let round = 0; round < 3; round++) {
+      for (const f of FAKES) await o.sm.handleReceipt(R({ cid: CID, providerPub: f, requesterPub: 'mallory', ownerPub: ME }));
+    }
+    expect(o.liveness.record).not.toHaveBeenCalled();
+    expect(o.sm.holderCounts(CID)).toEqual({ live: 0, ever: 0 });
+    expect(o.fetched).toEqual([]);
+  });
+
+  it('a fake\'s OWN receipt, bound to the owner but never assigned, is neither probed nor admitted', async () => {
+    const o = owner();
+    for (const f of FAKES) await o.sm.handleReceipt(bound(f));
+    expect(o.fetched).toEqual([]);
+    expect(o.sm.holderCounts(CID).ever).toBe(0);
+    expect(o.liveness.record).not.toHaveBeenCalled();
+  });
+
+  it('an assigned holder\'s bound receipt admits it only once the owner\'s own probe hash-checks the bytes', async () => {
+    const o = owner();
+    o.store.verifyBlockIntegrity.mockResolvedValueOnce(false);        // it served the wrong bytes
+    await o.sm.handleReceipt(bound('h1'));
+    expect(o.fetched).toEqual(['addr-h1']);
+    expect(o.sm.holderCounts(CID).ever).toBe(0);
+    // A failed probe records nothing — it was a stranger's word that prompted it.
+    expect(o.liveness.record).not.toHaveBeenCalled();
+    o.store.fetchBlockFromProvider.mockRejectedValueOnce(new Error('unreachable'));
+    await o.sm.handleReceipt(bound('h1'));                             // inside the cooldown: no second probe
+    expect(o.fetched).toEqual(['addr-h1']);
+
+    const later = owner();
+    await later.sm.handleReceipt(bound('h1'));
+    expect(later.sm.holderCounts(CID).ever).toBe(1);
+    expect(later.liveness.record).toHaveBeenCalledWith('h1', true);
+  });
+
+  it('a reader\'s receipt about a counted holder whose lease lapsed prompts one own probe per cooldown, however many arrive', async () => {
+    const o = owner({ live: () => false });
+    o.tracked.confirmedProviders.add('h1');
+    for (let i = 0; i < 50; i++) await o.sm.handleReceipt(R({ cid: CID, providerPub: 'h1', requesterPub: `reader-${i}` }));
+    expect(o.fetched).toEqual(['addr-h1']);
+    // …and a live one prompts none: the spot checks already watch it.
+    const live = owner();
+    live.tracked.confirmedProviders.add('h1');
+    await live.sm.handleReceipt(R({ cid: CID, providerPub: 'h1', requesterPub: 'reader' }));
+    expect(live.fetched).toEqual([]);
+  });
+
+  it('this node\'s own spot check of a holder whose bound receipt it holds admits it', async () => {
+    const o = owner();
+    o.store.fetchBlockFromProvider.mockRejectedValueOnce(new Error('flaky dial'));
+    await o.sm.handleReceipt(bound('h1'));                             // the probe failed: remembered as bound, not admitted
+    expect(o.sm.holderCounts(CID).ever).toBe(0);
+    await o.sm.handleReceipt(R({ cid: CID, providerPub: 'h1', requesterPub: ME }));  // spot-checks.ts saw it serve
+    expect(o.sm.holderCounts(CID).ever).toBe(1);
+    // A stranger's success receipt is no spot check.
+    const other = owner();
+    other.store.fetchBlockFromProvider.mockRejectedValueOnce(new Error('flaky dial'));
+    await other.sm.handleReceipt(bound('h1'));
+    await other.sm.handleReceipt(R({ cid: CID, providerPub: 'h1', requesterPub: 'mallory' }));
+    expect(other.sm.holderCounts(CID).ever).toBe(0);
+  });
+});
+
+/**
+ * `confirmedProviders` is persisted per own CID, so it needs a bound of its
+ * own even though only assigned, proven holders enter it; and the repair loop's
+ * lapsed-holder drop must not depend on the owner's key being loaded, or such
+ * a CID is never pruned.
  */
 describe('StorageManager — the confirmed-holder set of an own CID is bounded', () => {
   const CAP = 2 * MAX_REPLICA_TARGET;
@@ -203,6 +311,8 @@ describe('StorageManager — the confirmed-holder set of an own CID is bounded',
     live: Set<string>;
     ownerPub?: string;
     providers?: Array<{ pub: string; deviceId?: string }>;
+    /** Written straight into the set, past noteAssigned's cap: what the admission cap must hold against. */
+    assigned?: string[];
   }) {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -219,11 +329,14 @@ describe('StorageManager — the confirmed-holder set of an own CID is bounded',
     };
     const saved: Array<{ cid: string; confirmedProviders: string[] }> = [];
     const net = { saveTrackedCid: (r: { cid: string; confirmedProviders: string[] }) => { saved.push(r); } };
-    const store = { addPeerFallback: () => {} };
+    const store = {
+      addPeerFallback: () => {}, isStarted: () => true,
+      fetchBlockFromProvider: async () => new Uint8Array([1]), verifyBlockIntegrity: async () => true,
+    };
     const sm = new StorageManager(ledger as never, net as never, store as never, new Map());
     const tracked: TrackedCid = {
       ownerPub: opts.ownerPub ?? 'owner-not-loaded-here', confirmedProviders: new Set(opts.holders),
-      additionalCids: [], lastDistributed: 0,
+      additionalCids: [], lastDistributed: 0, assigned: new Set(opts.assigned ?? []),
     };
     const internals = sm as unknown as {
       trackedCids: Map<string, TrackedCid>;
@@ -240,10 +353,11 @@ describe('StorageManager — the confirmed-holder set of an own CID is bounded',
     timestamp: Date.now(), signature: 'checked-upstream', providerSmokeAddr: addr, ownerPub: 'owner-not-loaded-here',
   });
 
-  it('a flood of receipts from fresh keys stops at the cap and displaces no live holder', async () => {
+  it('a flood of proven holders stops at the cap and displaces no live holder', async () => {
     const liveHolders = ['h0', 'h1', 'h2', 'h3', 'h4'];
-    const t = tracking({ holders: liveHolders, live: new Set(liveHolders) });
-    for (let i = 0; i < 5 * CAP; i++) await t.sm.handleReceipt(selfReceipt(`fresh-key-${i}`));
+    const fresh = Array.from({ length: 5 * CAP }, (_, i) => `fresh-key-${i}`);
+    const t = tracking({ holders: liveHolders, live: new Set(liveHolders), assigned: fresh });
+    for (const k of fresh) await t.sm.handleReceipt(selfReceipt(k, `addr-${k}`));
     expect(t.sm.holderCounts(CID).ever).toBe(CAP);                     // filled, then capped
     for (const h of liveHolders) expect(t.tracked.confirmedProviders.has(h)).toBe(true);
     // What is persisted is the bounded set, not the flood.
@@ -251,7 +365,7 @@ describe('StorageManager — the confirmed-holder set of an own CID is bounded',
   });
 
   it('holder addresses are kept only for holders the set admitted', async () => {
-    const t = tracking({ holders: [], live: new Set() });
+    const t = tracking({ holders: [], live: new Set(), assigned: Array.from({ length: 5 * CAP }, (_, i) => `fresh-key-${i}`) });
     for (let i = 0; i < 5 * CAP; i++) await t.sm.handleReceipt(selfReceipt(`fresh-key-${i}`, `addr-${i}`));
     expect(t.internals.holderAddrs.get(CID)?.size ?? 0).toBeLessThanOrEqual(CAP);
   });

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { MAX_REPLICA_TARGET } from '../../engine/content/custody';
-import { admitConfirmedHolder, MAX_CONFIRMED_PER_CID } from './confirmed-holders';
+import { admitConfirmedHolder, noteAssigned, MAX_CONFIRMED_PER_CID } from './confirmed-holders';
 import { requestCids } from './payloads';
 
 describe('admitConfirmedHolder', () => {
@@ -53,5 +53,24 @@ describe('requestCids — the CID list a cache/replace request signs over', () =
     expect(requestCids('a', 'b')).toBeUndefined();
     expect(requestCids('a', ['b', 42])).toBeUndefined();
     expect(requestCids('a', [''])).toBeUndefined();
+  });
+});
+
+describe('noteAssigned — who the owner asked to hold a CID, bounded', () => {
+  it('past the cap the oldest unconfirmed assignments go; confirmed holders stay', () => {
+    const assigned = new Set<string>();
+    const confirmed = new Set(['c0', 'c1']);
+    noteAssigned(assigned, ['c0', 'c1'], confirmed, 4);
+    for (let round = 0; round < 10; round++) noteAssigned(assigned, [`r${round}-a`, `r${round}-b`], confirmed, 4);
+    expect(assigned.size).toBe(4);
+    expect([...assigned]).toEqual(['c0', 'c1', 'r9-a', 'r9-b']);
+  });
+
+  it('re-assigning a key moves it to newest, so a holder re-asked is not the next to go', () => {
+    const assigned = new Set<string>();
+    noteAssigned(assigned, ['a', 'b', 'c'], new Set(), 3);
+    noteAssigned(assigned, ['a'], new Set(), 3);
+    noteAssigned(assigned, ['d'], new Set(), 3);
+    expect([...assigned]).toEqual(['c', 'a', 'd']);
   });
 });

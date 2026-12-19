@@ -1,10 +1,12 @@
 /**
- * What third-party gossip receipts leave behind on this node: the per-provider
- * receipt window behind the displayed score, and holder addresses per own CID
- * for targeted retrieval. Both are keyed by values an outsider writes into a
- * receipt (`providerPub`, `cid`, `providerSmokeAddr` — the reader's word on a third-party receipt), so each is
- * admitted only for parties we already know, capped, and swept
- * (SCREENING.md §1; docs/research/2026-09-26/D-presence-topology.md).
+ * What receipts leave behind on this node: the per-provider window of this
+ * node's OWN spot-check receipts behind the displayed score (a stranger's no
+ * longer count — DECISIONS.md D7), and holder addresses per own CID for
+ * targeted retrieval, from any receipt (routing only). Both are keyed by values
+ * a receipt carries (`providerPub`, `cid`, `providerSmokeAddr` — the reader's
+ * word on a third-party receipt), so each is admitted only for parties we
+ * already know, capped, and swept (SCREENING.md §1;
+ * docs/research/2026-09-26/D-presence-topology.md).
  */
 
 import { MAX_REPLICA_TARGET } from '../../engine/content/custody';
@@ -32,7 +34,7 @@ export interface GossipObservationDeps {
 }
 
 export class GossipObservations {
-  /** Third-party receipts per KNOWN provider, one window rolling, capped. */
+  /** This node's own spot-check receipts per KNOWN provider, one window rolling, capped. */
   private readonly receipts = new Map<string, StorageReceipt[]>();
   /** Holder addresses per TRACKED CID, most recently seen last, capped. */
   private readonly cidAddrs = new Map<string, Set<string>>();
@@ -40,8 +42,8 @@ export class GossipObservations {
   constructor(private readonly deps: GossipObservationDeps) {}
 
   /**
-   * Add a third-party receipt to its provider's window; returns the window, or
-   * undefined when the provider is unknown (nothing is stored for it).
+   * Add an own spot-check receipt to its provider's window; returns the window,
+   * or undefined when the provider is unknown (nothing is stored for it).
    */
   recordScore(receipt: StorageReceipt, now: number = Date.now()): StorageReceipt[] | undefined {
     if (!this.deps.isKnownProvider(receipt.providerPub)) return undefined;

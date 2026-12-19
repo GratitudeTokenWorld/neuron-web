@@ -1,9 +1,9 @@
 /**
- * The bound on an own CID's `confirmedProviders` ("ever confirmed", persisted).
- * Any validly-signed receipt adds a key (ARCHITECTURE.md §13 S11), so the set
- * needs a bound that does not wait for the repair loop. Who COUNTS is unchanged
- * — still the live holders (PROPOSALS D7 is undecided); this only decides who
- * is kept once the set is full.
+ * The bounds on an own CID's `confirmedProviders` ("ever confirmed", persisted)
+ * and `assigned` (who the owner's own selection asked to hold it). A holder is
+ * admitted only when assigned, bound to this owner by its own receipt, and
+ * proven by the owner's own probe (DECISIONS.md D7, nominations.ts); the cap
+ * decides who is kept once the set is full. Who COUNTS is the live holders.
  */
 
 import { MAX_REPLICA_TARGET } from '../../engine/content/custody';
@@ -45,4 +45,23 @@ export function admitConfirmedHolder(
   for (const h of evicted) holders.delete(h);
   holders.add(pub);
   return { admitted: true, evicted };
+}
+
+/**
+ * Record that the owner's own selection asked `pubs` to hold a CID — the only
+ * writer of `assigned`, so an outsider cannot make a key assignable (D6: count
+ * only holders the owner assigned). Capped like the confirmed set: past `cap`
+ * the oldest assignments that are not confirmed holders go first.
+ */
+export function noteAssigned(
+  assigned: Set<string>,
+  pubs: Iterable<string>,
+  confirmed: ReadonlySet<string>,
+  cap = MAX_CONFIRMED_PER_CID,
+): void {
+  for (const p of pubs) { assigned.delete(p); assigned.add(p); }    // re-insert: newest last
+  for (const p of [...assigned]) {
+    if (assigned.size <= cap) break;
+    if (!confirmed.has(p)) assigned.delete(p);
+  }
 }

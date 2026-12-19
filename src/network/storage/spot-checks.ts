@@ -1,7 +1,9 @@
 /**
  * Owner-side spot checks: fetch each own CID from its holders and hash-check
  * it. The results are the evidence everything else runs on — liveness (the
- * lease), co-failure (domains), calibration level 1, and third-party receipts.
+ * lease), co-failure (domains), calibration level 1, the displayed score —
+ * because only the owner's own observations count (DECISIONS.md D7). The
+ * receipt it publishes is, to everyone else, only a nomination.
  */
 
 import type { KeyPair } from '../../core/crypto';

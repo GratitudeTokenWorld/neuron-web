@@ -18,6 +18,8 @@ export interface TrackedCidRecord {
   lastDistributed: number;
   /** The owner's newest publish of this CID (storage/types.ts → TrackedCid.publishedAt). */
   publishedAt?: number;
+  /** Holders the owner assigned (storage/types.ts → TrackedCid.assigned). */
+  assignedProviders?: string[];
 }
 
 export interface FileIndexRecord {

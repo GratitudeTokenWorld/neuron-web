@@ -106,4 +106,11 @@ export interface TrackedCid {
    * signed before it (withdrawal-clock.ts).
    */
   publishedAt?: number;
+  /**
+   * Holders the owner's own selection named in a cache request for this CID —
+   * the only ones that may be admitted (D6/D7: count only assigned holders, so
+   * a stranger's key cannot become one by signing a receipt). Capped
+   * (confirmed-holders.ts → noteAssigned); absent on records saved before it.
+   */
+  assigned?: Set<string>;
 }

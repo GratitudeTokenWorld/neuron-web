@@ -9,8 +9,10 @@
  * To store content, the owner selects providers (`selectProviders`: weighted by
  * capacity × score, spread by region hint and failure domain) up to the CID's
  * replica target, publishes a cache request, and pushes small blocks; holders
- * pull the rest over smoke Http. Gossip receipts update latency/pass-rate —
- * the displayed score, never settlement validation.
+ * pull the rest over smoke Http. A receipt is a NOMINATION, never evidence
+ * (DECISIONS.md D7): only this node's own observations — spot checks, reads,
+ * the probe a nomination triggers, custody proofs — renew a lease, admit a
+ * holder or move the displayed score (never settlement validation).
  *
  * This class is the façade: it owns the custody state of OWN CIDs and the
  * timers, and delegates each concern to `./storage/`:
@@ -57,7 +59,8 @@ import { proveCustody, pushBlocksToProviders } from './storage/handoff';
 import { cachePayload, deletePayload, replacePayload } from './storage/payloads';
 import { GossipObservations } from './storage/gossip-observations';
 import { WithdrawalClock } from './storage/withdrawal-clock';
-import { admitConfirmedHolder } from './storage/confirmed-holders';
+import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
+import { Nominations, type Nomination } from './storage/nominations';
 
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
@@ -115,11 +118,15 @@ export class StorageManager extends EventEmitter {
   private readonly withdrawalClock = new WithdrawalClock();
 
   /**
-   * Third-party receipt windows per KNOWN provider (the displayed score) and
-   * holder addresses per TRACKED CID (targeted retrieval) — outsider-keyed, so
-   * admitted for known parties only, capped, and swept (gossip-observations.ts).
+   * This node's own spot-check receipts per KNOWN provider (the displayed
+   * score) and holder addresses per TRACKED CID (targeted retrieval) —
+   * outsider-keyed, so admitted for known parties only, capped, and swept
+   * (gossip-observations.ts).
    */
   private readonly observed: GossipObservations;
+
+  /** Holders a receipt named, queued for this owner's own probe (nominations.ts, D7). */
+  private readonly nominations: Nominations;
 
   /**
    * Own CID → holder → address from that holder's OWN signed receipt, so the
@@ -179,6 +186,10 @@ export class StorageManager extends EventEmitter {
       isTracked: cid => this.trackedCids.has(cid),
       knownAddrOf: pub => this.providerOf(pub)?.smokeAddr,
       windowMs: receiptWindowMs,
+    });
+    this.nominations = new Nominations({
+      isTracked: cid => this.trackedCids.has(cid),
+      probe: (cid, pub, n) => this.probeNominee(cid, pub, n),
     });
     this.calibration = new CalibrationBook({
       providerOf: pub => this.providerOf(pub),
@@ -322,6 +333,7 @@ export class StorageManager extends EventEmitter {
       if (!this.providerOf(pub) && !holding.has(pub)) this.selfAddrAt.delete(pub);
     }
     this.observed.sweep(now);
+    this.nominations.sweep(now);
     // Co-failure history: silent past retention, or no longer a known provider.
     // `sweepProviderState` only ever forgot CALIBRATED providers.
     const forgotten = this.domains.sweep(now);
@@ -375,6 +387,7 @@ export class StorageManager extends EventEmitter {
         additionalCids: rec.additionalCids,
         lastDistributed: rec.lastDistributed,
         publishedAt: rec.publishedAt,
+        assigned: new Set(rec.assignedProviders ?? []),
       });
     }
     // After the own CIDs are known: held bytes no request claimed expire too.
@@ -476,6 +489,7 @@ export class StorageManager extends EventEmitter {
     this.pendingCids.clear();
     this.cidStuckCount.clear();
     this.observed.clear();
+    this.nominations.clear();
     this.files.clear();
     this.signals.clear();
     this.withdrawalClock.clear();
@@ -515,6 +529,7 @@ export class StorageManager extends EventEmitter {
     this.pendingCids.delete(cid);
     this.cidStuckCount.delete(cid);
     this.signals.forget(cid);
+    this.nominations.forgetCid(cid);
     this.net.deleteTrackedCid(cid);
   }
 
@@ -555,6 +570,7 @@ export class StorageManager extends EventEmitter {
       additionalCids: tracked.additionalCids,
       lastDistributed: tracked.lastDistributed,
       publishedAt: tracked.publishedAt,
+      assignedProviders: tracked.assigned ? [...tracked.assigned] : undefined,
     });
   }
 
@@ -808,6 +824,7 @@ export class StorageManager extends EventEmitter {
       if (additional.length === 0) continue;
 
       tracked.lastDistributed = now;
+      noteAssigned(tracked.assigned ??= new Set(), additional.map(p => p.pub), tracked.confirmedProviders);
       const request = await this.buildCacheRequest(cid, tracked.ownerPub, keys, tracked.additionalCids, additional, live, target);
       tracked.publishedAt = Math.max(tracked.publishedAt ?? request.timestamp, request.timestamp);
       // Not if a withdrawal forgot the CID during the await — that would re-track it.
@@ -918,6 +935,7 @@ export class StorageManager extends EventEmitter {
 
     // Keep existing confirmed providers on re-distribution.
     const entry: TrackedCid = existing ?? { ownerPub: uploaderPub, confirmedProviders: new Set<string>(), additionalCids, lastDistributed: Date.now() };
+    noteAssigned(entry.assigned ??= new Set(), providers.map(p => p.pub), entry.confirmedProviders);
     entry.lastDistributed = Date.now();
     entry.publishedAt = Math.max(entry.publishedAt ?? request.timestamp, request.timestamp);
     this.track(cid, entry);
@@ -1137,64 +1155,65 @@ export class StorageManager extends EventEmitter {
     return admitted;
   }
 
-  /** Apply a receipt whose signature has already been checked (or that we signed). */
+  /**
+   * Apply a receipt whose signature has already been checked (or that we
+   * signed). A receipt is a NOMINATION, never evidence (DECISIONS.md D7):
+   *  - the holder's own receipt, bound to this owner, of a holder the owner
+   *    assigned → queued for this node's own probe, which alone admits it;
+   *  - a reader's receipt naming a counted holder whose lease lapsed → one probe;
+   *  - this node's own spot-check receipt → the evidence spot-checks.ts already
+   *    recorded; here only the bookkeeping that follows it, and the score.
+   * Nothing else: a colluder's "m3 served it" kept fakes live and repair
+   * placed no real copy (research/2026-09-26/C-liveness-timestamps.md, Q3).
+   */
   async handleReceipt(receipt: StorageReceipt): Promise<void> {
     console.log(`[StorageManager] handleReceipt: cid=${receipt.cid.slice(0, 20)}… provider=${receipt.providerPub.slice(0, 12)}… success=${receipt.success} latency=${receipt.latencyMs}ms`);
+    const self = receipt.requesterPub === receipt.providerPub;
+    // Our own spot check: only a local key can have signed it.
+    const own = !self && this.localKeys.has(receipt.requesterPub);
+    const pub = receipt.providerPub;
+    const tracked = this.trackedCids.get(receipt.cid);
+    let probe: Promise<void> | undefined;
     if (receipt.success) {
-      const tracked = this.trackedCids.get(receipt.cid);
-      const prevSize = tracked?.confirmedProviders.size ?? 0;
-      const wasHandedOff = tracked ? this.isHandedOff(receipt.cid) : false;
-      // Only the holder's own word that it holds the copy FOR this owner admits
-      // it: a copy recorded for another key (the first signed claim wins) is one
-      // that key can delete, and a reader's receipt proves bytes, not for whom.
-      const boundToOwner = !!tracked && receipt.requesterPub === receipt.providerPub
-        && receipt.ownerPub === tracked.ownerPub;
-      const admitted = tracked && boundToOwner ? this.admitHolder(receipt.cid, tracked, receipt.providerPub) : false;
-      // Record the address BEFORE anything below can trigger a release, since
-      // `proveCustody` reads it. Only a SELF-receipt may speak for the provider's
-      // address — and a cross-shard holder may have no other source yet.
-      const selfAddr = receipt.requesterPub === receipt.providerPub ? receipt.providerSmokeAddr : undefined;
-      if (selfAddr) {
-        const holder = this.providerOf(receipt.providerPub);
-        // An older receipt (replayed, or merely late) moves nothing; a holder
-        // it admits gets the provider's freshest self-reported address.
-        const fresh = (!!holder || admitted) && this.freshSelfAddress(receipt);
-        if (fresh) this.selfAddrAt.set(receipt.providerPub, { ts: receipt.timestamp, addr: selfAddr });
-        if (fresh && holder) holder.smokeAddr = selfAddr;
-        const freshest = this.freshestAddrOf(receipt.providerPub);
-        if (admitted && freshest) {
-          let byHolder = this.holderAddrs.get(receipt.cid);
-          if (!byHolder) this.holderAddrs.set(receipt.cid, (byHolder = new Map()));
-          byHolder.set(receipt.providerPub, freshest);
-        }
+      // Only a SELF-receipt may speak for the provider's address, and an older
+      // one (replayed, or merely late) moves nothing.
+      const selfAddr = self ? receipt.providerSmokeAddr : undefined;
+      const freshAddr = !!selfAddr && this.freshSelfAddress(receipt);
+      const holder = this.providerOf(pub);
+      if (freshAddr && holder) {
+        this.selfAddrAt.set(pub, { ts: receipt.timestamp, addr: selfAddr! });
+        holder.smokeAddr = selfAddr;
       }
-      if (tracked) {
-        this.signals.recordSuccess(receipt.cid, receipt.providerPub);
-        this.domains.record(receipt.providerPub, true);
-        this.ledger.providerLedger.liveness.record(receipt.providerPub, true);
-        if (boundToOwner) this.cidStuckCount.delete(receipt.cid); // new confirmation — reset backoff
-        const live = this.liveHolderCount(tracked.confirmedProviders);
-        console.log(`[StorageManager] handleReceipt: ${receipt.cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed`
-          + (admitted || !boundToOwner ? '' : ` — ${receipt.providerPub.slice(0, 12)}… not admitted: the set is full and it is not live, or all are`));
-        if (!wasHandedOff && live >= MIN_REPLICAS) {
-          console.log(`[StorageManager] Handoff complete for ${receipt.cid.slice(0, 16)}… (${live} live holders) — safe to close`);
-          this.emit('storage:handoff-complete', { cid: receipt.cid, live });
+      if (tracked && self) {
+        // Its own word that it holds the copy FOR this owner: a copy recorded
+        // for another key is one that key can delete. And only a holder the
+        // owner assigned — anyone can sign a receipt for a fresh key.
+        const bound = receipt.ownerPub === tracked.ownerPub;
+        const assigned = tracked.assigned?.has(pub) === true;
+        if (bound && assigned) {
+          probe = this.nominations.nominate(receipt.cid, pub, {
+            bound: true, addr: freshAddr ? selfAddr : undefined, addrTs: freshAddr ? receipt.timestamp : undefined,
+          });
+        } else if (!tracked.confirmedProviders.has(pub)) {
+          console.log(`[StorageManager] handleReceipt: ${pub.slice(0, 12)}… not nominated for ${receipt.cid.slice(0, 16)}… — `
+            + (bound ? 'this owner never assigned it' : 'it holds the copy for another key'));
         }
-        // Try on EVERY qualifying receipt, not just the transition: a release
-        // declined for unproven custody must be retried.
-        if (live >= MIN_REPLICAS) void this.releasePublisherCopy(receipt.cid);
-        // Still short: make it eligible again ~5 s from now (the backoff was just cleared).
-        if (live < this.targetFor(receipt.cid, tracked.confirmedProviders, Date.now())) {
-          tracked.lastDistributed = Date.now() - 20_000;
+      } else if (tracked && own) {
+        const wasHandedOff = this.isHandedOff(receipt.cid);
+        const prevSize = tracked.confirmedProviders.size;
+        // Our spot check found a holder whose own bound receipt we still hold: proven.
+        if (!tracked.confirmedProviders.has(pub) && this.nominations.isBound(receipt.cid, pub)
+          && tracked.assigned?.has(pub)) {
+          this.admitProven(receipt.cid, tracked, pub);
         }
-        this.saveTracked(receipt.cid, tracked);
-        if (tracked.confirmedProviders.size !== prevSize) {
-          this.emit('storage:providers-updated', { cid: receipt.cid, count: tracked.confirmedProviders.size });
-        }
+        this.afterEvidence(receipt.cid, tracked, prevSize, wasHandedOff);
+      } else if (tracked && tracked.confirmedProviders.has(pub) && !this.ledger.isProviderLive(pub)) {
+        // A reader saw a holder we count as lapsed serve: worth one probe of our own.
+        probe = this.nominations.nominate(receipt.cid, pub, { bound: false });
       }
-      // Learn the address for fallback and per-CID targeted retrieval — only a
-      // KNOWN provider's address as we already hold it (a third-party receipt's
-      // address is the reader's word), and per-CID only for CIDs we track
+      // Learn the address for fallback and per-CID targeted retrieval — routing
+      // only: a KNOWN provider's address as we already hold it (a third-party
+      // receipt's address is the reader's word), per CID only for CIDs we track
       // (gossip-observations.ts).
       const addr = this.observed.routableAddr(receipt);
       if (addr) {
@@ -1205,23 +1224,108 @@ export class StorageManager extends EventEmitter {
 
     // A byte count applies only from a self-receipt — only the provider may
     // speak for its own disk. Display-only.
-    if (typeof receipt.actualStoredBytes === 'number' && receipt.requesterPub === receipt.providerPub) {
-      const p = this.ledger.storageProviders.get(receipt.providerPub);
+    if (typeof receipt.actualStoredBytes === 'number' && self) {
+      const p = this.ledger.storageProviders.get(pub);
       if (p) p.lastActualStoredBytes = receipt.actualStoredBytes;
     }
 
-    // Self-receipts acknowledge only; third-party receipts drive latency and pass rate.
-    if (receipt.requesterPub === receipt.providerPub) return;
+    if (probe) await probe;
 
-    // Keep one window of receipts — for KNOWN providers only, capped.
+    // Only our own spot checks move latency and pass rate (D7) — a stranger's
+    // receipts could otherwise steer selection weight.
+    if (!own) return;
     const list = this.observed.recordScore(receipt);
     if (!list) return;
-
-    const provider = this.ledger.storageProviders.get(receipt.providerPub);
+    const provider = this.ledger.storageProviders.get(pub);
     if (provider) {
       const score = receiptScore(list);
       provider.spotCheckPassRate = score.passRate;
       if (score.avgLatencyMs !== undefined) provider.avgLatencyMs = score.avgLatencyMs;
+    }
+  }
+
+  /**
+   * This owner's own probe of a nominee: fetch the CID from it and hash-check
+   * the bytes. A success is an own observation — it renews the lease, clears
+   * the eviction streak, feeds co-failure and calibration — and admits the
+   * nominee if its own receipt was bound to this owner. A failure records
+   * NOTHING: the probe was a stranger's suggestion, and timed to a flaky
+   * moment it would count against an honest holder; failures are the spot
+   * checks' to record (spot-checks.ts), and a failure never renews a lease.
+   */
+  private async probeNominee(cid: string, pub: string, n: Readonly<Nomination>): Promise<void> {
+    if (!this.trackedCids.has(cid) || !this.store.isStarted()) return;
+    // The nominee's own fresh address, else the freshest we hold for it.
+    const addr = n.addr ?? this.freshestAddrOf(pub) ?? this.providerOf(pub)?.smokeAddr ?? this.holderAddrs.get(cid)?.get(pub);
+    if (!addr) {
+      console.log(`[StorageManager] Probe of ${pub.slice(0, 12)}… for ${cid.slice(0, 16)}… skipped — no address for it`);
+      return;
+    }
+    const start = Date.now();
+    let ok = false;
+    try {
+      ok = await this.store.verifyBlockIntegrity(cid, await this.store.fetchBlockFromProvider(addr, cid, 8_000));
+    } catch { ok = false; }
+    if (!ok) {
+      console.log(`[StorageManager] Probe of ${pub.slice(0, 12)}… for ${cid.slice(0, 16)}… failed — not counted, nothing recorded`);
+      return;
+    }
+    const latencyMs = Date.now() - start;
+    this.signals.recordSuccess(cid, pub);
+    this.domains.record(pub, true);
+    this.ledger.providerLedger.liveness.record(pub, true);
+    this.calibration.recordProbe(pub, 1, true, latencyMs);
+    // Withdrawn while we fetched: nothing left to admit it to.
+    const tracked = this.trackedCids.get(cid);
+    if (!tracked) return;
+    const wasHandedOff = this.isHandedOff(cid);
+    const prevSize = tracked.confirmedProviders.size;
+    if (n.bound && tracked.assigned?.has(pub)) {
+      this.admitProven(cid, tracked, pub, n.addr && n.addrTs !== undefined ? { addr: n.addr, ts: n.addrTs } : undefined);
+    }
+    this.afterEvidence(cid, tracked, prevSize, wasHandedOff);
+  }
+
+  /**
+   * Admit a holder this owner has itself seen serve the CID, assigned and
+   * bound to this owner by its own receipt — within the cap. Its address goes
+   * with it: `proveCustody` reads it, and a cross-shard holder may have no
+   * other source.
+   */
+  private admitProven(cid: string, tracked: TrackedCid, pub: string, selfAddr?: { addr: string; ts: number }): void {
+    if (!this.admitHolder(cid, tracked, pub)) {
+      console.log(`[StorageManager] ${pub.slice(0, 12)}… served ${cid.slice(0, 16)}… but was not admitted: `
+        + 'the set is full and it is not live, or all are');
+      return;
+    }
+    if (selfAddr && selfAddr.ts > (this.selfAddrAt.get(pub)?.ts ?? -Infinity)) this.selfAddrAt.set(pub, selfAddr);
+    const freshest = this.freshestAddrOf(pub) ?? this.providerOf(pub)?.smokeAddr;
+    if (freshest) {
+      let byHolder = this.holderAddrs.get(cid);
+      if (!byHolder) this.holderAddrs.set(cid, (byHolder = new Map()));
+      byHolder.set(pub, freshest);
+    }
+    this.cidStuckCount.delete(cid);          // a new holder — reset the backoff
+  }
+
+  /** What follows any own observation of an own CID: handoff, release, repair pacing, persistence. */
+  private afterEvidence(cid: string, tracked: TrackedCid, prevSize: number, wasHandedOff: boolean): void {
+    const live = this.liveHolderCount(tracked.confirmedProviders);
+    console.log(`[StorageManager] ${cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed`);
+    if (!wasHandedOff && live >= MIN_REPLICAS) {
+      console.log(`[StorageManager] Handoff complete for ${cid.slice(0, 16)}… (${live} live holders) — safe to close`);
+      this.emit('storage:handoff-complete', { cid, live });
+    }
+    // Try on EVERY qualifying observation, not just the transition: a release
+    // declined for unproven custody must be retried.
+    if (live >= MIN_REPLICAS) void this.releasePublisherCopy(cid);
+    // Still short: make it eligible again ~5 s from now (the backoff was just cleared).
+    if (live < this.targetFor(cid, tracked.confirmedProviders, Date.now())) {
+      tracked.lastDistributed = Date.now() - 20_000;
+    }
+    this.saveTracked(cid, tracked);
+    if (tracked.confirmedProviders.size !== prevSize) {
+      this.emit('storage:providers-updated', { cid, count: tracked.confirmedProviders.size });
     }
   }
 

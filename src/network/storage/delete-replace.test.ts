@@ -113,6 +113,9 @@ function node(
     getCachedMeta: async (c: string) => meta.get(c) ?? null,
     getBlock: async () => null,
     pushBlock: async () => {},
+    // The owner's own probe of a nominated holder (D7): it serves the right bytes.
+    fetchBlockFromProvider: async () => new Uint8Array([1]),
+    verifyBlockIntegrity: async () => true,
   };
   const forgotten: string[] = [];
   const receipts: StorageReceipt[] = [];
