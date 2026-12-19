@@ -439,6 +439,29 @@ describe('D10 — what must not mint', () => {
   });
 });
 
+describe('D10 — known hole: a smoke address is not bound to the provider key that claims it (ARCHITECTURE §13 S35)', () => {
+  // Any registered provider can sign a presence beacon naming ANOTHER peer's
+  // smoke address (beacons are public). A reader then maps the honest server's
+  // address to the impostor: the receipt names the impostor but goes to the
+  // honest peer, which refuses it (not its account). Nobody mints — the honest
+  // provider just loses the credit. Cost: one registered provider (one human,
+  // D0) and a beacon. Closing it needs the server to prove its key on the read.
+  it.fails('an honest provider keeps its credit when another key claims its address', async () => {
+    quiet();
+    const honest = peer('honest-h');
+    const econ = providerEconomy(R2, testLedger(), honest);
+    const got = receiptsTo(honest);
+    const f = await publicFile(honest, bytesOf(20_000, 13));
+    // The impostor's record is learned first — discovery order is the archive's.
+    const { store } = readerDevice([R], [{ pub: R3.pub, addr: 'honest-h' }, { pub: R2.pub, addr: 'honest-h' }]);
+    await store.retrieveAuto(f.root);
+    await settle();
+    expect(got.length).toBeGreaterThan(0);
+    expect(got.every(r => r.provider === R2.pub)).toBe(true);
+    expect(econ.pendingCount(R2.pub)).toBe(1);
+  });
+});
+
 describe('D10 + R0 — real reads settle once per real period, for exactly what was read', () => {
   /** Pin the clock near the end of the current period, past every account's slot. */
   function endOfPeriod(): number {
