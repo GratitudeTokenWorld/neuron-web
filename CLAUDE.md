@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-20, after D8): **2,001 tests + 2 expected-fail known holes / 190 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-20, after D9/D15/D16): **2,017 tests + 1 expected-fail known hole (S34) / 191 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -220,8 +220,13 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   sender: cross-account validation must tolerate arriving first; never derive
   cross-account state last-write-wins (NFT ownership is per-token custody);
   anything a proof claim registers must be persisted (`restoreVerifiedBlock`).
+- A credit counts only once its source is shown (D16, `pending-credits.ts`):
+  a receive whose send is not held-and-backed or G2-proven stays in the chain
+  but pending, and a send spending pending credit is kept, not offered. Keep
+  every such rule monotone so all replay orders reach the same fixpoint; a G2
+  check runs the holder's step rule (`chain-step.ts`), never a weaker copy.
 - A timestamp orders only its own signer's records — never rank or grant
-  anything across signers by it (PROPOSALS T3).
+  anything across signers by it (T3; the audit of what remains: ARCHITECTURE §4.5).
 - A valid signature proves who signed, not that they may act: ownership,
   attester status and relay identity need their own proof.
 

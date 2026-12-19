@@ -134,10 +134,10 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **D0 — yes, as proposed**: attestation v2 (network, account key, issue/expiry), one open-identity check in `addBlock`, light verification and relay admission; trusted attesters = baked keys per network, k = 2 *(recommendation)* | ditto | `dbdd4bb`, F1 slot binding `e7aebd1` |
 | **D6 — yes**: the publisher releases at 5 proven assigned failure domains *(recommendation)* | ditto | `7600428` |
 | **D7 — yes**: liveness evidence is the owner's own observations; receipts become nominations *(recommendation)* | ditto | `9af3492` |
-| **D9 — yes**: timestamp rule T1–T5, 5 min skew *(recommendation)* | ditto | T1, T2 with D1; T5 with D0 (`dbdd4bb`); T3, T4 — |
+| **D9 — yes**: timestamp rule T1–T5, 5 min skew *(recommendation)* | ditto | T1, T2 with D1; T5 with D0 (`dbdd4bb`); T4 `0a35e53` (salted ring discovery, grace from min(claimed, first seen)); T3 stated with an audit (ARCHITECTURE §4.5) |
 | **D10 — yes, after D1 and D0** (D3 is rejected, so the cap it waited for is one human = one account, which D0 enforces) *(recommendation)* | ditto | — |
 | **D12 — ratified**: the 2-frame debounce on close-eyes stays *(recommendation)* | ditto | `9ccd1ae` |
-| **D15, D16 — yes**: check a G2 claim's sender arithmetic; defer a receive's credit until its source is held *(recommendation)* | ditto | — |
+| **D15, D16 — yes**: check a G2 claim's sender arithmetic; defer a receive's credit until its source is held *(recommendation)* | ditto | `e1b41c9` — D15 as "carry enough of the chain": the send's parent, not the prefix (bounded packet); D16 with a send spending pending credit kept but not offered until the credit releases (backing). Residual → PROPOSALS D19 |
 | **D18 — yes**: a capped claimant set per held CID *(recommendation)* | ditto | `84efac6` (cap 16; an attested open block displaces an unattested claim of a full set — an addition, see PROPOSALS D18) |
 | **D5 — align the code on 1M UNIT** (#34); the burn-binding question is closed, not a concern | "fix the constant but the 1M unit for 100GB for 83 years, that's not a concern, ignore it" |`ba52927` |
 | **D3, D4 — rejected: no per-human read cap.** One human = one account *is* the cap; recruiting many humans is the hard part | "don't cap it, the one human one account is the cap, it's hard to convince many humans to do this, you keep missing this strength" | — |
