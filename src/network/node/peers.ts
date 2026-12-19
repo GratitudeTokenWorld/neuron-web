@@ -1,24 +1,8 @@
 /**
- * Peer-dial ordering and the GossipSub adapter smoke's WebRTC signalling rides
- * on. Pure: the libp2p objects are passed in.
+ * The GossipSub adapter smoke's WebRTC signalling rides on. Pure: the libp2p
+ * objects are passed in.
  */
 import type { GossipSubAdapter } from '../smoke/hubs';
-
-/**
- * The addresses to try for `peerId`, in order: simplified
- * /p2p/{relay}/p2p-circuit/p2p/{peer} addrs over each open connection first —
- * received addrs with wss/http-path components can fail the circuit transport's
- * dialFilter ("Can't interpret protocol p2p-circuit") — then the received ones.
- */
-export function dialOrder(peerId: string, connectedPeerIds: Iterable<string>, addrs: readonly string[]): string[] {
-  const constructed: string[] = [];
-  for (const relayId of connectedPeerIds) {
-    if (relayId !== peerId) {
-      constructed.push(`/p2p/${relayId}/p2p-circuit/p2p/${peerId}`);
-    }
-  }
-  return [...constructed, ...addrs];
-}
 
 /** The slice of libp2p's pubsub service the adapter needs. */
 export interface PubsubLike {

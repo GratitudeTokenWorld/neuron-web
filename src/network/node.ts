@@ -26,7 +26,7 @@ import {
   sweepWithdrawn, requireAnswer, WITHDRAWAL_FULL_CHECK_KEY, PER_CID_RECORD_LIMIT, RECENT_WITHDRAWALS_LIMIT,
 } from './node/withdrawal-sweep';
 import { Claims } from './node/claims';
-import { dialOrder, gossipSubAdapter, type PubsubLike } from './node/peers';
+import { gossipSubAdapter, type PubsubLike } from './node/peers';
 import { RelayBases, checkRelayLivenessWith, RELAY_LIVENESS_INTERVAL_MS } from './node/relays';
 import { PendingBlocks, BoundedSeen, inboxSignalKey, inboxSignalPayload, MAX_INBOX, MAX_PENDING_BLOCKS } from './node/ingest';
 import { localCommitteeVotes } from './node/votes';
@@ -100,7 +100,6 @@ export class NeuronNode extends EventEmitter {
   localKeys: Map<string, KeyPair> = new Map();
   private processedInbox = new BoundedSeen(MAX_INBOX);
   private watchedInboxes: Set<string> = new Set();
-  private dialingPeers: Set<string> = new Set();
   private relayLivenessInterval: ReturnType<typeof setInterval> | null = null;
 
   /** `identityPolicy`: tests only — the ledger's default is the baked set (D0). */
@@ -207,13 +206,6 @@ export class NeuronNode extends EventEmitter {
     this.ledger.on('contract:executed',(d: unknown) => this.emit('contract:executed', d));
     this.ledger.on('contract:error',   (d: unknown) => this.emit('contract:error', d));
 
-    this.net.on('peer:addrs', async (data: unknown) => {
-      const { peerId, addrs, smokeAddr } = data as { peerId: string; addrs: string[]; smokeAddr?: string };
-      await this.dialPeer(peerId, addrs);
-      // Smoke address → bounded fetch-fallback set.
-      if (smokeAddr) this.store.addPeerFallback(smokeAddr);
-    });
-
     this.net.on('peer:connected', (id: unknown) => {
       this.emit('peer:connected', id);
       // Re-broadcast local data for the new peer — debounced, and delayed 2 s
@@ -247,34 +239,6 @@ export class NeuronNode extends EventEmitter {
     for (const pub of this.localKeys.keys()) {
       this.startInboxWatch(pub);
       this.net.subscribeEngineShard(this.ledger.getShardOf(pub)); // hold our own accounts' shards
-    }
-  }
-
-  private async dialPeer(peerId: string, addrs: string[]): Promise<void> {
-    if (!this.net.libp2p) return;
-    const connected = this.net.libp2p.getConnections().some(c => c.remotePeer.toString() === peerId);
-    if (connected) return;
-    if (this.dialingPeers.has(peerId)) return;
-    this.dialingPeers.add(peerId);
-    try {
-
-    // Circuit addrs over our open connections first (dialOrder).
-    const toTry = dialOrder(peerId, this.net.libp2p.getConnections().map(c => c.remotePeer.toString()), addrs);
-    for (const addrStr of toTry) {
-      try {
-        await this.net.libp2p.dial(multiaddr(addrStr) as unknown as DialTarget);
-        return;
-      } catch { /* try next addr */ }
-    }
-    } finally {
-      this.dialingPeers.delete(peerId);
-    }
-  }
-
-  async connectToKnownPeers(): Promise<void> {
-    const known = [...this.net.knownPeerAddrs.entries()];
-    for (const [peerId, entry] of known) {
-      await this.dialPeer(peerId, entry.addrs);
     }
   }
 
@@ -435,8 +399,6 @@ export class NeuronNode extends EventEmitter {
     );
 
     await this.store.start(gsAdapter);
-    // Our smoke address (the libp2p peer ID) goes into peer-addrs broadcasts.
-    this.store.getSmokeHostname().then(addr => { if (addr) this.net.setSmokeAddr(addr); });
     await this.storage.start();
     this.wireEvents();
 
@@ -480,7 +442,6 @@ export class NeuronNode extends EventEmitter {
 
     this.later(() => { void this.publishLocalData(); }, 3000);
     this.later(() => { void this.claims.sweepUnclaimedReceives(); }, 4000);
-    this.later(() => { void this.connectToKnownPeers(); }, 5000);
     // TURN credentials are minted per relay, so smoke needs the relay bases.
     // Provider discovery (storage blocks gossip per shard, so without it the
     // pool is only us) retries early because the first try races relay setup.

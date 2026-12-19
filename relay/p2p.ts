@@ -1,7 +1,7 @@
 /**
  * The libp2p side of the relay: circuit relay v2 + DHT server + GossipSub
  * router, the relay-to-relay mesh, the gossip handlers that feed the archives,
- * the generation follower, and the peer-addr cache/replay.
+ * and the generation follower.
  */
 
 import { createLibp2p } from 'libp2p';
@@ -24,7 +24,6 @@ import { archiveAccountRecord } from './accounts.js';
 import { archiveFileRecord } from './files.js';
 import { setPubsubRef } from './backfill.js';
 import { followPeerGenerations, handleResetMessage } from './generation.js';
-import { PeerAddrCache } from './peer-addr-cache.js';
 
 // gossipsub 14 is typed against @libp2p/interface 2.x, libp2p 3.x against 3.x;
 // applyGossipsubCompat bridges the runtime gap, this the type gap.
@@ -169,42 +168,11 @@ async function wireRelayNode(node: RelayNode) {
     pubsub.subscribe(`${pfx}/storage/receipts`);
     pubsub.subscribe(`${pfx}/storage/delete-requests`);
     pubsub.subscribe(`${pfx}/files`);
-    pubsub.subscribe(`${pfx}/peer-addrs`);
     pubsub.subscribe(`${pfx}/relays`);
   }
   // NOTE: dynamic topics (engine-blocks/{shard}, engine-delta-req/{shard},
   // inbox/{pubShort}) are forwarded by the subscription-change mirror further
   // below — the relay subscribes to whatever its peers subscribe to.
-
-  // ── Peer-addr cache and replay ────────────────────────────────────────────
-  // Mesh formation takes 1–3 heartbeats, so a late joiner would miss peer-addrs:
-  // cache the latest per sender, replay to new subscribers, and re-publish shortly
-  // after receipt.
-
-  // peerId → latest message; keyed by peer to filter on connection status.
-  // Only the named peer's own message is cached; TTL-evicted on write and
-  // size-capped (peer-addr-cache.ts).
-  const peerAddrCache = new PeerAddrCache();
-  // topic → setTimeout handle (debounce)
-  const rebroadcastTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-  /** Return Set of peer ID strings currently connected to this relay. */
-  function connectedPeerIds() {
-    return new Set(node.getConnections().map(c => c.remotePeer.toString()));
-  }
-
-  /** Re-broadcast cached peer-addrs for `topic`, only for CONNECTED peers (stale ones cause NO_RESERVATION). */
-  function scheduleRebroadcast(topic: string, delayMs: number) {
-    if (rebroadcastTimers.has(topic)) return;
-    rebroadcastTimers.set(topic, setTimeout(() => {
-      rebroadcastTimers.delete(topic);
-      const connected = connectedPeerIds();
-      peerAddrCache.evictExpired();
-      for (const cached of peerAddrCache.fresh(topic, id => connected.has(id))) {
-        pubsub.publish(topic, cached.data).catch(() => {});
-      }
-    }, delayMs));
-  }
 
   // Serve an archived account's chain tail on a delta request.
   function serveEngineDeltaFromArchive(accountId: string, haveIndex: number, shard: number, network: string) {
@@ -261,29 +229,15 @@ async function wireRelayNode(node: RelayNode) {
       } catch { /* malformed */ }
       return;
     }
-
-    if (!topic.endsWith('/peer-addrs')) return;
-    // StrictSign: a signed message's `from` is the authenticated publisher.
-    const sender = msg.type === 'signed' ? msg.from.toString() : undefined;
-    if (peerAddrCache.offer(sender, msg.topic, msg.data)) scheduleRebroadcast(msg.topic, 1500);
+    // Everything else is merely forwarded. No peer-addrs cache or replay: no
+    // client needs every peer's address (DECISIONS.md D8).
   });
 
-  // Mirror any neuronchain topic a peer subscribes to (dynamic shard and inbox
-  // topics), and replay cached peer-addrs to new peer-addrs subscribers.
+  // Mirror any neuronchain topic a peer subscribes to (dynamic shard and inbox topics).
   pubsub.addEventListener('subscription-change', (evt) => {
     for (const { topic, subscribe } of evt.detail.subscriptions) {
       if (subscribe && topic.startsWith(`neuronchain/${PROTOCOL_VERSION}/`)) {
         try { pubsub.subscribe(topic); } catch { /* already subscribed */ }
-      }
-      if (subscribe && topic.endsWith('/peer-addrs')) {
-        // Delayed so the stream and mesh can form; connected peers only.
-        setTimeout(() => {
-          const connected = connectedPeerIds();
-          peerAddrCache.evictExpired();
-          for (const cached of peerAddrCache.fresh(topic, id => connected.has(id))) {
-            pubsub.publish(topic, cached.data).catch(() => {});
-          }
-        }, 2000);
       }
     }
   });

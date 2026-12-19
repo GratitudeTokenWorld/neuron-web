@@ -12,7 +12,6 @@ import { hexToBytes } from '../../engine/core/hash';
 import { verify as engineVerify } from '../../engine/core/keys';
 import type { CommitteeVote } from '../../engine/consensus/finality';
 import { relayPeerIdFromAddr } from './known-relays';
-import { sanitizePeerAddrs, type PeerAddrs } from './bounded';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -96,25 +95,6 @@ export const isStorageReceipt = (r: Rec): boolean => !!(r.providerPub && r.reque
 export const isCacheRequest = (r: Rec): boolean => !!(r.cid && r.uploaderPub && Array.isArray(r.targetProviders));
 export const isDeleteRequest = (r: Rec): boolean => !!(Array.isArray(r.cids) && r.ownerPub && r.signature);
 export const isReplaceRequest = (r: Rec): boolean => !!(r.oldCid && r.newCid && r.ownerPub && r.signature);
-
-// ── Peer addrs ──────────────────────────────────────────────────────────────
-
-/**
- * A peer-addrs payload, accepted only from the peer it names — `sender` is the
- * publisher gossipsub authenticated (StrictSign; '' when unsigned) — or from a
- * relay we pinned, whose late-joiner replay (relay/p2p.ts) republishes only
- * what the named peer itself sent it; otherwise anyone could aim every client's
- * dialer and fetch-fallback set at another peer's name. What it may then say
- * is bounded by sanitizePeerAddrs; the result is what the caller dials.
- */
-export function parsePeerAddrs(
-  msg: unknown, selfPeerId: string, sender: string, isPinnedRelay: (peerId: string) => boolean,
-): PeerAddrs | null {
-  const payload = sanitizePeerAddrs(msg);
-  if (!payload || payload.peerId === selfPeerId) return null;
-  if (!sender || (sender !== payload.peerId && !isPinnedRelay(sender))) return null;
-  return payload;
-}
 
 // ── Relay announcements ─────────────────────────────────────────────────────
 

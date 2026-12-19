@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { regionHintFrom, getRegionHint, MAX_REGION_HINT_LENGTH } from './device';
 import { PendingBlocks, BoundedSeen, inboxSignalPayload, PENDING_BLOCK_TTL_MS } from './ingest';
-import { dialOrder } from './peers';
 import { discoveryRetryDelay, PROVIDER_DISCOVERY_RETRIES_MS } from './discovery';
 import { ledgerAccountFrom, ownAccountRecord, accountRecordPayload } from './account-records';
 
@@ -104,14 +103,6 @@ describe('BoundedSeen', () => {
 describe('inboxSignalPayload', () => {
   it('is the exact string signer and verifier agree on', () => {
     expect(inboxSignalPayload('h', 's', 'r', 5)).toBe('inbox:h:s:r:5');
-  });
-});
-
-describe('dialOrder', () => {
-  it('circuit addrs via each OTHER connection first, then the received addrs', () => {
-    expect(dialOrder('peer', ['r1', 'peer', 'r2'], ['/addr'])).toEqual([
-      '/p2p/r1/p2p-circuit/p2p/peer', '/p2p/r2/p2p-circuit/p2p/peer', '/addr',
-    ]);
   });
 });
 

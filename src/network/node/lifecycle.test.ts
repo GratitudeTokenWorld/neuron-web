@@ -12,7 +12,6 @@ vi.mock('../libp2p-network', async () => {
   const { EventEmitter } = await import('../../core/events');
   class Libp2pNetwork extends EventEmitter {
     running = false;
-    knownPeerAddrs = new Map();
     libp2p = {
       services: { pubsub: { publish: async () => {}, subscribe: () => {}, addEventListener: () => {}, removeEventListener: () => {} } },
       peerId: { toString: () => 'peer-self' },
@@ -26,7 +25,6 @@ vi.mock('../libp2p-network', async () => {
     recordRelaySeen() {}
     markRelayFailed() {}
     upsertKnownRelay() {}
-    setSmokeAddr() {}
     subscribeEngineShard() {}
     requestEngineDelta() {}
     forgetEngineBlock() {}
@@ -85,15 +83,15 @@ describe('NeuronNode — stop() cancels what start() armed', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
   it('a stop()/start() cycle leaves exactly one of each start-up task', async () => {
-    const connect = vi.spyOn(NeuronNode.prototype, 'connectToKnownPeers').mockResolvedValue();
     const publish = vi.spyOn(NeuronNode.prototype, 'publishLocalData').mockResolvedValue();
+    const syncFiles = vi.spyOn(NeuronNode.prototype, 'syncOwnFiles').mockResolvedValue(0);
     const node = new NeuronNode('testnet');
     await node.start();
     await node.stop();
     await node.start();
     await vi.advanceTimersByTimeAsync(7_000);
-    expect(connect).toHaveBeenCalledTimes(1);   // the 5 s task, once
     expect(publish).toHaveBeenCalledTimes(1);   // the 3 s task, once
+    expect(syncFiles).toHaveBeenCalledTimes(1); // the 6 s task, once
     await node.stop();
   });
 

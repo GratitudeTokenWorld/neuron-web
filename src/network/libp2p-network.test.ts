@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   relayRows: new Map<string, unknown>(),
   savedEngineBlocks: [] as string[],
   subscribed: [] as string[],
+  multiaddrs: [] as string[],
   published: [] as string[],
   /** What the relays' /relay-info aggregate says (fetchNetworkStatus); -1 = silence. */
   status: { generation: -1, operators: [] as string[] },
@@ -23,7 +24,7 @@ vi.mock('libp2p', () => ({
     stop: async () => {},
     dial: async (ma: { toString(): string }) => { h.dials.push(ma.toString()); throw new Error('unreachable'); },
     getConnections: () => [],
-    getMultiaddrs: () => [],
+    getMultiaddrs: () => h.multiaddrs.map(a => ({ toString: () => a })),
     services: {
       pubsub: {
         subscribe: (t: string) => { h.subscribed.push(t); },
@@ -75,7 +76,7 @@ const internals = (n: Libp2pNetwork) => n as unknown as Internals;
 
 beforeEach(() => {
   h.dials.length = 0; h.relayRows.clear(); h.savedEngineBlocks.length = 0;
-  h.subscribed.length = 0; h.published.length = 0; h.status = { generation: -1, operators: [] };
+  h.subscribed.length = 0; h.published.length = 0; h.multiaddrs.length = 0; h.status = { generation: -1, operators: [] };
 });
 
 describe('Libp2pNetwork timers', () => {
@@ -87,7 +88,7 @@ describe('Libp2pNetwork timers', () => {
     expect(vi.getTimerCount()).toBe(0);
     await net.start();
     const armed = vi.getTimerCount();
-    // peer-addrs, relay-info and relay-ping intervals, the 20-min relay
+    // circuit-check, relay-info and relay-ping intervals, the 20-min relay
     // re-gossip, the 3 s relay-info retry (no relay here) and the 5 s relay dial.
     expect(armed).toBe(6);
     await net.stop();
@@ -199,6 +200,37 @@ describe('Libp2pNetwork reset epoch with no periodic generation gossip (D8)', ()
     expect(h.subscribed).toContain(topicGeneration('testnet'));   // still how a live reset arrives at once
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(h.published.filter(t => t === topicGeneration('testnet'))).toEqual([]);
+    await net.stop();
+  });
+});
+
+describe('Libp2pNetwork without peer-addrs gossip (D8)', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('neither subscribes to nor publishes peer-addrs', async () => {
+    const net = new Libp2pNetwork('testnet');
+    await net.start();
+    expect(h.subscribed.filter(t => t.endsWith('/peer-addrs'))).toEqual([]);
+    h.multiaddrs.push('/dns4/relay.example/tcp/443/wss/p2p/12D3KooWRelay/p2p-circuit/p2p/12D3KooWSelf');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.published.filter(t => t.endsWith('/peer-addrs'))).toEqual([]);
+    await net.stop();
+  });
+
+  it('still tells the storage layer when it becomes reachable through a relay — the event peer-addrs used to raise', async () => {
+    const net = new Libp2pNetwork('testnet');
+    await net.start();
+    let ready = 0;
+    net.on('relay:addresses-ready', () => { ready++; });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await vi.advanceTimersByTimeAsync(15_000);       // no reservation yet: nothing
+    expect(ready).toBe(0);
+    h.multiaddrs.push('/dns4/relay.example/tcp/443/wss/p2p/12D3KooWRelay/p2p-circuit/p2p/12D3KooWSelf');
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(ready).toBe(1);
+    await vi.advanceTimersByTimeAsync(60_000);       // once per appearance, not per check
+    expect(ready).toBe(1);
     await net.stop();
   });
 });

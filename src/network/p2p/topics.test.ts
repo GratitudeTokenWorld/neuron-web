@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   PROTOCOL_VERSION, classifyTopic, startupTopics, engineShardTopics, topicInbox,
   topicAccounts, topicGeneration, topicEngineBlocks, topicEngineVote,
-  topicRelays, topicPeerAddrs,
+  topicRelays,
 } from './topics';
 
 describe('topic names', () => {
@@ -44,7 +44,8 @@ describe('classifyTopic', () => {
   it('the topics D8 removed are neither subscribed nor routed (DECISIONS.md D8)', () => {
     // lockouts: nothing ever read a notice — the backoff is the device's own.
     // files: publish-only, like accounts; own records come from /files?owner=.
-    for (const name of ['lockouts', 'files']) {
+    // peer-addrs: nothing needs every peer's address; holders' are presence.
+    for (const name of ['lockouts', 'files', 'peer-addrs']) {
       const t = `neuronchain/${PROTOCOL_VERSION}/${net}/${name}`;
       expect(classifyTopic(net, t), name).toBeNull();
       expect(startupTopics(net), name).not.toContain(t);
@@ -57,7 +58,6 @@ describe('classifyTopic', () => {
     expect(classifyTopic(net, topicEngineVote(net, 9))).toBe('engine-vote');
     expect(classifyTopic(net, topicAccounts(net))).toBe('accounts');
     expect(classifyTopic(net, topicInbox(net, 'deadbeef'))).toBe('inbox');
-    expect(classifyTopic(net, topicPeerAddrs(net))).toBe('peer-addrs');
     expect(classifyTopic(net, topicRelays(net))).toBe('relays');
   });
 

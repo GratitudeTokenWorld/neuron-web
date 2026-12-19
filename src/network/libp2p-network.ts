@@ -42,21 +42,21 @@ import {
   classifyTopic, startupTopics, engineShardTopics,
   topicAccounts, topicInbox, topicGeneration, topicStorageReceipts,
   topicStorageCacheRequests, topicStorageDeleteRequests, topicStorageReplaceRequests,
-  topicPeerAddrs, topicRelays, topicFileAnnouncements, topicEngineBlocks, topicEngineDeltaReq,
+  topicRelays, topicFileAnnouncements, topicEngineBlocks, topicEngineDeltaReq,
   topicEngineConflict, topicEngineVote,
 } from './p2p/topics';
 import {
   encode, decode, acceptReset, resetPayload, parseEngineBlockMessage, parseDeltaRequest,
   parseConflictMessage, isCommitteeVoteMessage, isStorableAccountGossip,
   isInboxSignal, isStorageReceipt, isCacheRequest, isDeleteRequest,
-  isReplaceRequest, parsePeerAddrs, relayAnnouncePayload, acceptRelayAnnouncement,
+  isReplaceRequest, relayAnnouncePayload, acceptRelayAnnouncement,
   type ResetMessage, type RelayAnnouncement,
 } from './p2p/gossip';
 import {
   KnownRelayTable, DialBudget, relayPeerIdFromAddr, reconnectCandidates,
   lsLoadRelayAddrs, lsAddRelayAddr, lsRemoveRelayAddr, type KnownRelayRecord,
 } from './p2p/known-relays';
-import { capSet, upsertPeerAddrs, PeerRateLimiter, PEER_ADDR_BROADCAST_MS, type PeerAddrEntry } from './p2p/bounded';
+import { capSet, PeerRateLimiter } from './p2p/bounded';
 import {
   fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction,
 } from './p2p/relay-info';
@@ -64,6 +64,13 @@ import { NeuronStore, type TrackedCidRecord, type FileIndexRecord } from './p2p/
 
 export { bakedBootstrapAddrs, peerIdFromMultiaddr } from './p2p/relay-info';
 export type { FileIndexRecord } from './p2p/store';
+
+/**
+ * How often this node checks it still holds a circuit-relay reservation — the
+ * watchdog that re-dials a relay when it has none, and re-arms
+ * `relay:addresses-ready`. Local only: nothing is published (DECISIONS.md D8).
+ */
+const CIRCUIT_CHECK_MS = 15_000;
 
 export interface NetworkStats {
   peerId: string;
@@ -94,18 +101,15 @@ export class Libp2pNetwork extends EventEmitter {
   private operators: string[] = [];
   private generation = 0;
   private watchedInboxes: Set<string> = new Set();
-  /** Peer addrs, TTL-evicted on insert (PEER_ADDR_TTL_MS). */
-  knownPeerAddrs: Map<string, PeerAddrEntry> = new Map();
   private rateLimiter = new PeerRateLimiter();
-  private peerAddrTimer: ReturnType<typeof setInterval> | null = null;
+  private circuitCheckTimer: ReturnType<typeof setInterval> | null = null;
   private relayPingTimer: ReturnType<typeof setInterval> | null = null;
   private relayInfoTimer: ReturnType<typeof setInterval> | null = null;
-  private peerAddrBroadcastDebounce: ReturnType<typeof setTimeout> | null = null;
   private relayReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private relayRegossipTimer: ReturnType<typeof setInterval> | null = null;
   /**
    * Every one-shot timer start() and its listeners schedule (startup retries,
-   * staggered peer-addr broadcasts). stop() clears them all, so a stop()/start()
+   * the relay dial). stop() clears them all, so a stop()/start()
    * cycle cannot leave a previous run's callbacks firing into the next one.
    */
   private pendingTimeouts: Set<ReturnType<typeof setTimeout>> = new Set();
@@ -117,8 +121,6 @@ export class Libp2pNetwork extends EventEmitter {
   private relayPeerId: string | null = null;
   /** Relay reconnect backoff; resets on success. */
   private relayReconnectBackoff = 2_000;
-  /** Our smoke Hub address, included in peer-addrs broadcasts. */
-  private smokeAddr = '';
   /** Relays the cap never evicts: the baked bootstraps, plus the same-origin relay once known. */
   private pinnedRelays: Set<string> = new Set(bakedBootstrapAddrs());
   /** Community relay registry (mirrors the IDB knownRelays store), capped. */
@@ -148,14 +150,6 @@ export class Libp2pNetwork extends EventEmitter {
    */
   private isVouchable(r: KnownRelayRecord): boolean {
     return r.confirmedAt !== undefined || this.pinnedRelays.has(r.addr);
-  }
-
-  /** A pinned relay's peer ID — trusted to replay other peers' peer-addrs (p2p/gossip.ts → parsePeerAddrs). */
-  private isPinnedRelayPeer(peerId: string): boolean {
-    if (!peerId) return false;
-    if (peerId === this.relayPeerId) return true;
-    for (const addr of this.pinnedRelays) if (relayPeerIdFromAddr(addr) === peerId) return true;
-    return false;
   }
 
   private async loadKnownRelaysFromDB(): Promise<void> {
@@ -362,32 +356,15 @@ export class Libp2pNetwork extends EventEmitter {
       this.handleMessage(msg.topic, msg.data, fromPeer).catch(console.error);
     });
 
-    // A new subscriber to peer-addrs is a joining node: re-broadcast now rather
-    // than at the next tick. Fires even without a direct connection to it.
-    pubsub.addEventListener('subscription-change', (evt: Event) => {
-      const detail = (evt as CustomEvent<{ subscriptions: Array<{ topic: string; subscribe: boolean }> }>).detail;
-      const interested = detail?.subscriptions?.some(
-        s => s.topic === topicPeerAddrs(this.network) && s.subscribe
-      );
-      if (interested) {
-        this.scheduleBroadcastPeerAddrs(500);
-      }
-    });
-
     this.running = true;
     this.startedAt = Date.now();
     this.emit('network:started', this.peerId);
 
-    this.libp2p.addEventListener('self:peer:update', () => this.scheduleBroadcastPeerAddrs(500));
-
-    // Staggered re-broadcasts: GossipSub streams take 2-8 s to form.
-    this.libp2p.addEventListener('peer:connect', () => {
-      this.later(() => this.broadcastPeerAddrs(), 2_000);
-      this.later(() => this.broadcastPeerAddrs(), 6_000);
-      this.later(() => this.broadcastPeerAddrs(), 16_000);
-    });
-
-    this.peerAddrTimer = setInterval(() => this.broadcastPeerAddrs(), PEER_ADDR_BROADCAST_MS);
+    // No peer-addrs broadcast (DECISIONS.md D8): nothing needs every peer's
+    // address. A node is reached through its relay — smoke signalling rides
+    // the relays' gossip, and a holder's address is its presence beacon.
+    this.libp2p.addEventListener('self:peer:update', () => this.checkCircuitAddrs());
+    this.circuitCheckTimer = setInterval(() => this.checkCircuitAddrs(), CIRCUIT_CHECK_MS);
 
     // Refresh operators + reset epoch every 2 min, read as an aggregate across
     // relays: the way a client learns a reset it missed. The generation topic
@@ -478,10 +455,9 @@ export class Libp2pNetwork extends EventEmitter {
     this.relayAddrsAvailable = false;
     this.relayPeerId = null;
     this.relayReconnectBackoff = 2_000;
-    if (this.peerAddrTimer) { clearInterval(this.peerAddrTimer); this.peerAddrTimer = null; }
+    if (this.circuitCheckTimer) { clearInterval(this.circuitCheckTimer); this.circuitCheckTimer = null; }
     if (this.relayPingTimer) { clearInterval(this.relayPingTimer); this.relayPingTimer = null; }
     if (this.relayInfoTimer) { clearInterval(this.relayInfoTimer); this.relayInfoTimer = null; }
-    if (this.peerAddrBroadcastDebounce) { clearTimeout(this.peerAddrBroadcastDebounce); this.peerAddrBroadcastDebounce = null; }
     if (this.relayReconnectTimer) { clearTimeout(this.relayReconnectTimer); this.relayReconnectTimer = null; }
     if (this.relayRegossipTimer) { clearInterval(this.relayRegossipTimer); this.relayRegossipTimer = null; }
     for (const t of this.pendingTimeouts) clearTimeout(t);
@@ -489,21 +465,6 @@ export class Libp2pNetwork extends EventEmitter {
     await this.libp2p?.stop();
     this.trackedPeers.clear();
     this.emit('network:stopped');
-  }
-
-  private scheduleBroadcastPeerAddrs(delayMs: number): void {
-    if (!this.running) return;
-    if (this.peerAddrBroadcastDebounce) return; // already scheduled
-    this.peerAddrBroadcastDebounce = setTimeout(() => {
-      this.peerAddrBroadcastDebounce = null;
-      this.broadcastPeerAddrs();
-    }, delayMs);
-  }
-
-  /** Set our smoke Hub address so it is included in peer-addrs broadcasts. */
-  setSmokeAddr(addr: string): void {
-    this.smokeAddr = addr;
-    if (this.running) this.scheduleBroadcastPeerAddrs(200);
   }
 
   private tryRelayReconnect(): void {
@@ -534,20 +495,20 @@ export class Libp2pNetwork extends EventEmitter {
     }, this.relayReconnectBackoff);
   }
 
-  private broadcastPeerAddrs(): void {
+  /**
+   * Do we hold a circuit-relay reservation (are we reachable)? None: re-dial a
+   * relay and re-arm `relay:addresses-ready`. Its first appearance fires that
+   * event — StorageManager retries distributions on it.
+   */
+  private checkCircuitAddrs(): void {
     if (!this.running) return;
     const all = (this.libp2p?.getMultiaddrs?.() ?? []).map(ma => ma.toString());
-    const addrs = all.filter(a => a.includes('p2p-circuit'));
-    if (addrs.length === 0) {
+    if (!all.some(a => a.includes('p2p-circuit'))) {
       console.warn('[Libp2p] No circuit-relay addrs yet - relay reservation may not have completed');
-      // Re-arm relay:addresses-ready for when the relay comes back.
       this.relayAddrsAvailable = false;
       this.tryRelayReconnect();
       return;
     }
-    const msg: Record<string, unknown> = { peerId: this.peerId, addrs };
-    if (this.smokeAddr) msg.smokeAddr = this.smokeAddr;
-    this.publish(topicPeerAddrs(this.network), msg);
     if (!this.relayAddrsAvailable) {
       this.relayAddrsAvailable = true;
       this.emit('relay:addresses-ready');
@@ -639,17 +600,6 @@ export class Libp2pNetwork extends EventEmitter {
       case 'storage-replace-requests': {
         const req = decode<Record<string, unknown>>(data);
         if (isReplaceRequest(req)) this.emit('storage:replace-request', req);
-        return;
-      }
-
-      case 'peer-addrs': {
-        const msg = parsePeerAddrs(
-          decode<{ peerId?: string; addrs?: string[]; smokeAddr?: string }>(data), this.peerId,
-          fromPeer, id => this.isPinnedRelayPeer(id),
-        );
-        if (!msg) return;
-        upsertPeerAddrs(this.knownPeerAddrs, msg.peerId, msg.addrs, Date.now());
-        this.emit('peer:addrs', msg);
         return;
       }
 

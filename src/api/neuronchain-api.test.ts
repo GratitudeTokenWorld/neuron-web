@@ -10,7 +10,6 @@ vi.mock('../network/libp2p-network', async () => {
   const { EventEmitter } = await import('../core/events');
   class Libp2pNetwork extends EventEmitter {
     running = false;
-    knownPeerAddrs = new Map();
     libp2p = {
       services: { pubsub: { publish: async () => {}, subscribe: () => {}, addEventListener: () => {}, removeEventListener: () => {} } },
       peerId: { toString: () => 'peer-self' },
@@ -24,7 +23,6 @@ vi.mock('../network/libp2p-network', async () => {
     recordRelaySeen() {}
     markRelayFailed() {}
     upsertKnownRelay() {}
-    setSmokeAddr() {}
     subscribeEngineShard() {}
     requestEngineDelta() {}
     forgetEngineBlock() {}

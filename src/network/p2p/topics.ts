@@ -25,7 +25,6 @@ export function topicStorageReplaceRequests(network: string): string { return `$
 // No keyblobs topic (G3): broadcasting every encrypted-key blob was O(N) and a
 // harvesting surface. Blobs move over targeted HTTP only (recovery-share.ts).
 // Do not resurrect it for convenience.
-export function topicPeerAddrs(network: string): string { return `${base(network)}/peer-addrs`; }
 export function topicRelays(network: string): string { return `${base(network)}/relays`; }
 export function topicFileAnnouncements(network: string): string { return `${base(network)}/files`; }
 
@@ -68,7 +67,6 @@ export function startupTopics(network: string): string[] {
     topicStorageCacheRequests(network),
     topicStorageDeleteRequests(network),
     topicStorageReplaceRequests(network),
-    topicPeerAddrs(network),
     topicRelays(network),
   ];
 }
@@ -78,7 +76,7 @@ export type TopicKind =
   | 'engine-blocks' | 'engine-delta-req' | 'engine-conflict' | 'engine-vote'
   | 'accounts' | 'inbox'
   | 'storage-receipts' | 'storage-cache-requests' | 'storage-delete-requests' | 'storage-replace-requests'
-  | 'peer-addrs' | 'relays';
+  | 'relays';
 
 /** Which handler an inbound topic goes to; null = not ours, dropped. */
 export function classifyTopic(network: string, topic: string): TopicKind | null {
@@ -93,7 +91,6 @@ export function classifyTopic(network: string, topic: string): TopicKind | null 
   if (topic === topicStorageCacheRequests(network)) return 'storage-cache-requests';
   if (topic === topicStorageDeleteRequests(network)) return 'storage-delete-requests';
   if (topic === topicStorageReplaceRequests(network)) return 'storage-replace-requests';
-  if (topic === topicPeerAddrs(network)) return 'peer-addrs';
   if (topic === topicRelays(network)) return 'relays';
   return null;
 }
