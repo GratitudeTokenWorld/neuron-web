@@ -720,6 +720,9 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > expected-fail known holes (182 files); typecheck 0 on all four configs.
 > Both relays then updated to `cae5dbe` (with the review fixes): `g1-resolve-smoke`
 > **57/57**, `backfill-smoke` **ALL CHECKS PASSED**.
+> On `46d76d5` (review fixes + face-check changes), local-only: `smoke` +
+> `storage-ui` + `provider-lifecycle` + `file-index` **19/19**; `custody` (T9)
+> not re-run after the fixes.
 >
 > **2026-12-19, the relays rebuilt as two boxes** (`neuron-relay-1`/`-2`,
 > provisioned from `main` at `18c4803`; CLOUD.md → *Relay boxes*): only the
