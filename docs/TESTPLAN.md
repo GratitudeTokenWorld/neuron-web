@@ -721,8 +721,9 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > client-only:** `storage-ui` **5/5** on the local-only stack (`LOCAL_ONLY` +
 > `TEST_FACE`, normal clock). `custody` (T9) was edited for `RELEASE_AT` (step
 > 3 now needs six accounts; the spec checks the publisher *keeps* its copy at
-> two holders) and **not run**. Unit suite 1,988 pass + 2 expected-fail (189
-> files), typecheck 0 on all four configs, build clean.
+> two holders); run afterwards on `d77483e`, fast clock: **4/4** in 17.4 min.
+> Unit suite 1,987 pass + 2 expected-fail (189 files), typecheck 0 on all four
+> configs, build clean.
 >
 > **2026-12-19, TLS in front of both relays (`430ec24`, `a6771a4`):** Caddy
 > 2.11 on 443 for `185-104-183-95.nip.io` / `185-104-183-196.nip.io`, Let's
