@@ -28,23 +28,43 @@ export interface PeerAddrs { peerId: string; addrs: string[]; smokeAddr?: string
  * survives. Matching the sender to the peerId (gossip.ts → parsePeerAddrs,
  * relay/peer-addr-cache.ts) binds only the id, so the rest is held to what an
  * honest peer publishes (libp2p-network.ts → broadcastPeerAddrs): its own
- * circuit addrs, each ending /p2p/<peerId> as libp2p announces them, at most
- * MAX_ADDRS_PER_PEER; and a smoke address only if it is the peerId (the
- * GossipSub hub's address) — any other is dropped. A self-named peer still
- * picks the relay hop each address names: bounded per message, not closed.
+ * circuit addrs, each ending /p2p/<peerId> as libp2p announces them, reduced to
+ * their relay hop (`circuitHop`), at most MAX_ADDRS_PER_PEER; and a smoke
+ * address only if it is the peerId (the GossipSub hub's address) — any other is
+ * dropped. A self-named peer still picks the relay id each hop names.
  */
 export function sanitizePeerAddrs(msg: unknown): PeerAddrs | null {
   if (!msg || typeof msg !== 'object') return null;
   const { peerId, addrs, smokeAddr } = msg as Record<string, unknown>;
   if (typeof peerId !== 'string' || !peerId || !Array.isArray(addrs)) return null;
-  const own = `/p2p/${peerId}`;
-  const kept: string[] = [];
+  const kept = new Set<string>();
   for (const a of addrs) {
-    if (kept.length === MAX_ADDRS_PER_PEER) break;
-    if (typeof a === 'string' && a.includes('/p2p-circuit/') && a.endsWith(own)) kept.push(a);
+    if (kept.size === MAX_ADDRS_PER_PEER) break;
+    const hop = circuitHop(a, peerId);
+    if (hop) kept.add(hop);
   }
-  if (kept.length === 0) return null;
-  return smokeAddr === peerId ? { peerId, addrs: kept, smokeAddr: peerId } : { peerId, addrs: kept };
+  if (kept.size === 0) return null;
+  return smokeAddr === peerId ? { peerId, addrs: [...kept], smokeAddr: peerId } : { peerId, addrs: [...kept] };
+}
+
+/**
+ * `/p2p/<relay>/p2p-circuit[/webrtc]/p2p/<peerId>` from a circuit address of
+ * that shape, else undefined. The transport before the hop goes: the sender
+ * names it, and the relay replays it to every client, so kept it would aim
+ * their dialers at any host. The dialer reaches the relay by id (node/peers.ts
+ * → dialOrder builds the same form over each open connection).
+ */
+function circuitHop(a: unknown, peerId: string): string | undefined {
+  if (typeof a !== 'string') return undefined;
+  const i = a.indexOf('/p2p-circuit/');
+  if (i < 0) return undefined;
+  const rest = a.slice(i);
+  if (rest !== `/p2p-circuit/p2p/${peerId}` && rest !== `/p2p-circuit/webrtc/p2p/${peerId}`) return undefined;
+  const hopStart = a.lastIndexOf('/p2p/', i - 1);
+  if (hopStart < 0) return undefined;
+  const hopId = a.slice(hopStart + '/p2p/'.length, i);
+  if (!hopId || hopId.includes('/')) return undefined;
+  return `/p2p/${hopId}${rest}`;
 }
 export const BUCKET_CAPACITY = 50;
 export const BUCKET_REFILL_PER_SEC = 10;

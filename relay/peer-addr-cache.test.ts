@@ -92,8 +92,10 @@ describe('PeerAddrCache.offer — only a peer may publish its own addresses', ()
     };
     expect(c.offer('mallory', T, enc(payload), 0)).toBe(true);
     const [replayed] = [...c.fresh(T, all, 1)];
-    expect(JSON.parse(new TextDecoder().decode(replayed.data)))
-      .toEqual({ peerId: 'mallory', addrs: many.slice(0, MAX_ADDRS_PER_PEER) });
+    expect(JSON.parse(new TextDecoder().decode(replayed.data))).toEqual({
+      peerId: 'mallory',
+      addrs: Array.from({ length: MAX_ADDRS_PER_PEER }, (_, i) => `/p2p/hop${i}/p2p-circuit/p2p/mallory`),
+    });
     // An honest payload is replayed as sent.
     const honest = enc({ peerId: 'alice', addrs: ['/p2p/relay/p2p-circuit/p2p/alice'], smokeAddr: 'alice' });
     c.offer('alice', T, honest, 2);

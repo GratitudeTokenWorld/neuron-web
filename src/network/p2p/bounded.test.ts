@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   capSet, upsertPeerAddrs, PeerRateLimiter, BUCKET_CAPACITY, PEER_ADDR_TTL_MS, BUCKET_IDLE_MS, MAX_BUCKETS,
-  MAX_PEER_ADDRS, MAX_ADDRS_PER_PEER, PEER_ADDR_BROADCAST_MS, type PeerAddrEntry,
+  MAX_PEER_ADDRS, MAX_ADDRS_PER_PEER, PEER_ADDR_BROADCAST_MS, sanitizePeerAddrs, type PeerAddrEntry,
 } from './bounded';
 
 describe('capSet', () => {
@@ -113,5 +113,34 @@ describe('PeerRateLimiter', () => {
     expect(r.size).toBe(100);
     expect(new PeerRateLimiter().size).toBe(0);
     expect(MAX_BUCKETS).toBeGreaterThan(0);
+  });
+});
+
+describe('sanitizePeerAddrs', () => {
+  const via = (transport: string, relay: string, tail = '/p2p-circuit/p2p/M') => `${transport}/p2p/${relay}${tail}`;
+
+  it('keeps only the relay hop: a transport aimed at another host never reaches the dialer or the relay cache', () => {
+    const out = sanitizePeerAddrs({ peerId: 'M', addrs: [via('/dns4/victim.example/tcp/443/wss', '12D3KooWX')] });
+    expect(out?.addrs).toEqual(['/p2p/12D3KooWX/p2p-circuit/p2p/M']);
+    expect(out!.addrs.some(a => a.includes('victim.example'))).toBe(false);
+  });
+
+  it('one entry per hop across the transports a relay listens on; webrtc circuits kept as such', () => {
+    const out = sanitizePeerAddrs({ peerId: 'M', addrs: [
+      via('/ip4/1.2.3.4/tcp/9090/ws', 'R'), via('/dns4/r.example/tcp/443/wss', 'R'),
+      via('/dns4/r.example/tcp/443/wss', 'R', '/p2p-circuit/webrtc/p2p/M'),
+    ] });
+    expect(out?.addrs).toEqual(['/p2p/R/p2p-circuit/p2p/M', '/p2p/R/p2p-circuit/webrtc/p2p/M']);
+  });
+
+  it('drops what is not exactly a hop to the named peer', () => {
+    for (const a of [
+      '/dns4/victim.example/tcp/443/wss/p2p-circuit/p2p/M',           // no relay hop
+      '/p2p-circuit/p2p/M',
+      via('/dns4/r.example/tcp/443/wss', 'R', '/p2p-circuit/p2p/M/p2p/X'),
+      via('/dns4/r.example/tcp/443/wss', 'R', '/p2p-circuit/p2p/X/p2p-circuit/p2p/M'),
+      via('/dns4/r.example/tcp/443/wss', 'R', '/p2p-circuit/tcp/1/p2p/M'),
+      via('', '', '/p2p-circuit/p2p/M'),                                // empty hop id
+    ]) expect(sanitizePeerAddrs({ peerId: 'M', addrs: [a] }), a).toBeNull();
   });
 });

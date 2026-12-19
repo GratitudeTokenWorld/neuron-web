@@ -179,6 +179,8 @@ describe('shape rules', () => {
   // What broadcastPeerAddrs publishes: libp2p's circuit addrs, each ending in /p2p/<self>.
   const circuit = (peer: string, relay = '12D3KooWRelay') => `/dns4/relay.example/tcp/9090/ws/p2p/${relay}/p2p-circuit/p2p/${peer}`;
   const webrtc = (peer: string) => `/dns4/relay.example/tcp/9090/ws/p2p/12D3KooWRelay/p2p-circuit/webrtc/p2p/${peer}`;
+  // What survives: the relay hop alone (bounded.ts → circuitHop).
+  const hop = (peer: string, relay = '12D3KooWRelay') => `/p2p/${relay}/p2p-circuit/p2p/${peer}`;
 
   it('peer-addrs from ourselves or without addrs are dropped', () => {
     expect(parsePeerAddrs({ peerId: 'me', addrs: [circuit('me')] }, 'me', 'me', noRelay)).toBeNull();
@@ -187,11 +189,12 @@ describe('shape rules', () => {
     expect(parsePeerAddrs(null, 'me', 'them', noRelay)).toBeNull();
   });
 
-  it("an honest payload passes whole: its circuit addrs and its smoke address, which is its peerId", () => {
+  it("an honest payload passes: its circuit addrs reduced to their relay hop, and its smoke address, which is its peerId", () => {
     const honest = { peerId: 'them', addrs: [circuit('them'), webrtc('them')], smokeAddr: 'them' };
-    expect(parsePeerAddrs(honest, 'me', 'them', noRelay)).toEqual(honest);
+    expect(parsePeerAddrs(honest, 'me', 'them', noRelay))
+      .toEqual({ peerId: 'them', addrs: [hop('them'), '/p2p/12D3KooWRelay/p2p-circuit/webrtc/p2p/them'], smokeAddr: 'them' });
     expect(parsePeerAddrs({ peerId: 'them', addrs: [circuit('them')] }, 'me', 'them', noRelay))
-      .toEqual({ peerId: 'them', addrs: [circuit('them')] });
+      .toEqual({ peerId: 'them', addrs: [hop('them')] });
   });
 
   it("peer-addrs naming someone other than the gossip sender are dropped (spoofed dial targets)", () => {
@@ -203,7 +206,7 @@ describe('shape rules', () => {
 
   it("a self-named sender still cannot aim the fetch-fallback set elsewhere: another smoke address is dropped", () => {
     expect(parsePeerAddrs({ peerId: 'mallory', addrs: [circuit('mallory')], smokeAddr: 'honest-provider' }, 'me', 'mallory', noRelay))
-      .toEqual({ peerId: 'mallory', addrs: [circuit('mallory')] });
+      .toEqual({ peerId: 'mallory', addrs: [hop('mallory')] });
   });
 
   it("nor the dialer at other hosts: only its own circuit addrs survive, capped, and none left is no payload", () => {
@@ -214,15 +217,20 @@ describe('shape rules', () => {
       42 as never,
     ];
     expect(parsePeerAddrs({ peerId: 'mallory', addrs: [...foreign, circuit('mallory')] }, 'me', 'mallory', noRelay))
-      .toEqual({ peerId: 'mallory', addrs: [circuit('mallory')] });
+      .toEqual({ peerId: 'mallory', addrs: [hop('mallory')] });
     expect(parsePeerAddrs({ peerId: 'mallory', addrs: foreign }, 'me', 'mallory', noRelay)).toBeNull();
     const many = Array.from({ length: MAX_ADDRS_PER_PEER * 50 }, (_, i) => circuit('mallory', `12D3KooWHop${i}`));
     expect(parsePeerAddrs({ peerId: 'mallory', addrs: many }, 'me', 'mallory', noRelay)?.addrs)
-      .toEqual(many.slice(0, MAX_ADDRS_PER_PEER));
+      .toEqual(Array.from({ length: MAX_ADDRS_PER_PEER }, (_, i) => hop('mallory', `12D3KooWHop${i}`)));
+    // A circuit through a hop of her choosing, behind a transport aimed at someone else's host.
+    const aimed = parsePeerAddrs({ peerId: 'mallory', addrs: ['/dns4/victim.example/tcp/443/wss/p2p/12D3KooWX/p2p-circuit/p2p/mallory'] },
+      'me', 'mallory', noRelay);
+    expect(aimed?.addrs).toEqual([hop('mallory', '12D3KooWX')]);
+    expect(aimed!.addrs.some(a => a.includes('victim.example'))).toBe(false);
   });
 
   it("a pinned relay's replay of another peer's addrs is accepted (the late-joiner replay, relay/p2p.ts)", () => {
-    const replay = { peerId: 'them', addrs: [circuit('them')] };
+    const replay = { peerId: 'them', addrs: [hop('them')] };
     expect(parsePeerAddrs(replay, 'me', 'relay-1', id => id === 'relay-1')).toEqual(replay);
     expect(parsePeerAddrs(replay, 'me', 'relay-2', id => id === 'relay-1')).toBeNull();
     // The replay is held to the same rules as the peer's own publish.
