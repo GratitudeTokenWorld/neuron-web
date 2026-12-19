@@ -9,6 +9,7 @@ import { StorageManager } from '../storage-manager';
 import { SmokeStore } from '../smoke-store';
 import { cachePayload, deletePayload, replacePayload, MAX_REQUEST_CIDS } from './payloads';
 import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
+import { PRESENCE_ASK_MIN_MS } from '../storage-manager';
 import { UNCLAIMED_TTL_MS, MAX_UNCLAIMED_BYTES } from './cache-intake';
 import { MAX_WITHDRAWAL_RECORDS } from './withdrawal-clock';
 import type { CacheRequest, DeleteRequest, ReplaceRequest, StorageReceipt } from './types';
@@ -1204,5 +1205,25 @@ describe('storage messages go point to point to the parties they name — no top
     o.held.add('file2');
     expect((await o.sm.distributeContent('file2', alicePub, alice)).providers).toEqual([holderPub]);
     expect(o.sent.map(m => [m.to, m.kind])).toEqual([['holder-from-relay', 'cache']]);
+  });
+
+  it('an owner whose provider came up after its last ask asks again on its own retry loop — at most once a minute', async () => {
+    const noAddr = { pub: holderPub, deviceId: 'dev-holder', smokeAddr: undefined } as { pub: string; deviceId: string };
+    const o = node({ pub: alicePub, keys: alice }, [noAddr]);
+    const served: SignedPresence[] = [];
+    const fetch = vi.fn(async () => [...served]);
+    o.sm.setPresenceTransport({ post: async () => {}, fetch });
+    o.held.add('file');
+    expect((await o.sm.distributeContent('file', alicePub, alice)).providers).toEqual([]);   // asked: nothing yet
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const beacon = { pub: holderPub, smokeAddr: 'holder-came-up', ts: Date.now() };
+    served.push({ beacon, signature: signStorageMsg(presencePayload(beacon), holder) });
+    await o.retryPending();
+    expect(fetch).toHaveBeenCalledTimes(1);            // throttled
+    expect(o.sent).toEqual([]);
+    (o.sm as unknown as { lastPresenceAsk: number }).lastPresenceAsk -= PRESENCE_ASK_MIN_MS;
+    await o.retryPending();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(o.sent.map(m => [m.to, m.kind])).toEqual([['holder-came-up', 'cache']]);
   });
 });

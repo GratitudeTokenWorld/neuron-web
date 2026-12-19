@@ -84,6 +84,12 @@ export interface PresenceTransport {
  */
 const SELF_ADDR_MAX_SKEW_MS = 60_000;
 
+/**
+ * An owner placing or repairing its content asks the relays for presence at
+ * most this often: one GET per relay a minute, only while it has such work.
+ */
+export const PRESENCE_ASK_MIN_MS = 60_000;
+
 export class StorageManager extends EventEmitter {
   private ledger: EngineLedger;
   private net: Libp2pNetwork;
@@ -388,6 +394,20 @@ export class StorageManager extends EventEmitter {
     this.presenceTransport = transport;
   }
 
+  private lastPresenceAsk = 0;
+
+  /**
+   * Ask again before placing or repairing own content, at most once per
+   * PRESENCE_ASK_MIN_MS. Beacons once streamed in on a topic; since D8 an
+   * owner whose providers came up after its last ask would know none of
+   * their addresses until the 10-min discovery poll. Runs only while own
+   * content needs placing: O(own).
+   */
+  private async askPresenceIfStale(): Promise<void> {
+    if (Date.now() - this.lastPresenceAsk < PRESENCE_ASK_MIN_MS) return;
+    await this.refreshPresence().catch(() => 0);
+  }
+
   /**
    * Ask the relays where the accounts this node deals with can be reached:
    * every provider it knows (the selection pool — own shards plus the
@@ -400,6 +420,7 @@ export class StorageManager extends EventEmitter {
    */
   async refreshPresence(extra: readonly string[] = []): Promise<number> {
     if (!this.presenceTransport) return 0;
+    this.lastPresenceAsk = Date.now();
     const pubs = new Set<string>(extra);
     for (const p of this.ledger.providerLedger.allProviders()) pubs.add(p.pub);
     for (const t of this.trackedCids.values()) {
@@ -874,6 +895,7 @@ export class StorageManager extends EventEmitter {
   /** Retry distribution for CIDs that failed earlier because no providers existed. */
   private async retryPendingDistributions(): Promise<void> {
     if (this.pendingCids.size === 0) return;
+    await this.askPresenceIfStale();
     if (this.selectProviders(1).length === 0) return;
 
     for (const [cid, { ownerPub, additionalCids }] of [...this.pendingCids]) {
@@ -896,6 +918,7 @@ export class StorageManager extends EventEmitter {
     this.sweepProviderState();
     void this.intake.sweepUnclaimed(Date.now()).catch(() => {});
     if (this.trackedCids.size === 0) return;
+    await this.askPresenceIfStale();
     // Any live provider, addressed or not: dropping lapsed holders below needs
     // no address, and must not wait on a beacon (D8).
     if (this.liveCandidates().length === 0) return;
@@ -1033,6 +1056,7 @@ export class StorageManager extends EventEmitter {
       return { providers: Array.from(existing!.confirmedProviders) };
     }
 
+    await this.askPresenceIfStale();
     const providers = this.selectProviders(target);
     console.log(`[StorageManager] distributeContent: ${providers.length} provider(s) selected for ${cid.slice(0, 16)}…`);
     if (providers.length === 0) {
