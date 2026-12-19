@@ -31,10 +31,10 @@ your local dev relay + 2–3 browser profiles.
 > and fresh-device recovery; on the dev stack the local relay is the third
 > attester and custodian that lets one cloud relay be down (the note in T1).
 
-| Relay | IP | peerId | Baked into the client? |
-|---|---|---|---|
-| relay-1 | `185.104.183.95` | `12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU` | yes |
-| relay-2 | `185.104.183.196` | `12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP` | yes |
+| Relay | IP | TLS hostname | peerId | Baked into the client? |
+|---|---|---|---|---|
+| relay-1 | `185.104.183.95` | `185-104-183-95.nip.io` | `12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU` | yes (wss) |
+| relay-2 | `185.104.183.196` | `185-104-183-196.nip.io` | `12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP` | yes (wss) |
 
 ## Before you start
 
@@ -58,7 +58,7 @@ answered by that stack.
 
 The env vars below only *override* the baked targets — e.g. pointing at
 replacement boxes before the baked addresses are edited (get peerIds from
-`curl http://<IP>:9092/relay-info`). `PEER_RELAYS` *replaces* the dev relay's
+`curl https://<a-b-c-d>.nip.io/relay-info`). `PEER_RELAYS` *replaces* the dev relay's
 default list; `BOOTSTRAP_ADDRS` is *appended* to the baked bootstrap list:
 
 ```powershell
@@ -71,17 +71,18 @@ A `relay/` edit needs a dev-server restart, not a Vite reload.
 Rules that will save you a debugging session:
 
 - **On a desktop, open the app at `http://localhost:5173` — not the LAN IP.**
-  `localhost` is a secure context (camera works) that still allows plain `ws://` and
-  `http://` to the raw-IP relays. A LAN IP is *not* a secure context, so the camera
-  is refused outright.
+  `localhost` is a secure context (camera works) and reaches both the local
+  relay (`ws://`) and the cloud relays (`wss://`/`https://`). A LAN IP is *not*
+  a secure context, so the camera is refused outright.
 - **On a phone, the `npm run tunnel` URL is the only option.** Face capture
   needs a secure context, so there is no `http://` route to a camera on a
-  phone. The tunnel is `https`, which blocks every plain-`http://` call to the
-  raw-IP relays as mixed content, so the dev server proxies each bootstrap relay
-  under `/dev-relay/<n>`. ⚠ That proxy is a **dev-only workaround that must be
-  deleted before any shipped build, testnet included** — CLAUDE.md → *Remove
-  before production*. A phone reaches the relays through the tunnel, i.e. from
-  the dev machine's address.
+  phone. Since 2026-12-19 the cloud relays are baked as TLS addresses, so the
+  tunnel page reaches them directly, from the phone's own address; the
+  same-origin relay is the dev machine's. The dev relay proxy (`/dev-relay/<n>`)
+  derives no routes for `/dns4/` relays and only comes back for a raw-IP
+  `BOOTSTRAP_ADDRS` override — ⚠ a **dev-only workaround that must be deleted
+  before any shipped build, testnet included** (CLAUDE.md → *Remove before
+  production*). Not yet exercised from a phone.
 - Two "users" = two browser *profiles* (or normal + incognito), so each has its own
   IndexedDB. Same machine is fine.
 - Relay logs while testing: the local dev relay prints into the `npm run dev`
@@ -203,7 +204,7 @@ attesters; reached N".
    The nullifier from attester #1 is what the open block commits.
 5. **Fail signatures to watch for:**
    - `FaceID: 1/2 independent attestations obtained` → the client couldn't
-     reach attester #2. Check `http://<relay-2>:9092/relay-info` returns
+     reach attester #2. Check `https://<relay-2-host>/relay-info` returns
      `signingPub`, and that the browser console shows no CORS error on
      `/face-verify/challenge` (the relay must allow the `x-network` header).
    - A relay answering **429** (per-IP cap spent, or `Face limit reached`) or
@@ -235,7 +236,7 @@ attesters; reached N".
    stricter test: A must get bob's record from a relay `/resolve` and his chain
    from a relay archive, not from B).
 3. Reload Browser A (F5). **Pass:** alice persists, balance intact, no re-enrollment.
-4. `curl http://<relay-1>:9092/relay-info` and the other relays: same `generation`, and all
+4. `curl https://<relay-1-host>/relay-info` and the other relays: same `generation`, and all
    relays' logs show bob's open block archived (`[Archive] Stored open …` —
    printed only when the relay runs with `DEBUG_ARCHIVE=1`).
 
@@ -399,7 +400,7 @@ The first 3 accounts attested by a fresh relay become its operators (`.relay-ope
 Steps 1–3 run on one relay; the relay→relay propagation in step 3 is a
 cross-relay check, unrun against rebuilt relays.
 
-1. `curl http://<relay-1>:9092/relay-info` → `operators` contains alice (first 3).
+1. `curl https://<relay-1-host>/relay-info` → `operators` contains alice (first 3).
 2. From a *non*-operator profile: Reset Testnet. **Pass:** relays ignore it
    (`[Archive] Ignored reset — not an authorized operator`; only that browser
    clears + resyncs).
@@ -712,6 +713,21 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > start nearer than `START_MAX_FRAC` (users told "Move back" first), and each
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
+>
+> **2026-12-19, TLS in front of both relays (`430ec24`, `a6771a4`):** Caddy
+> 2.11 on 443 for `185-104-183-95.nip.io` / `185-104-183-196.nip.io`, Let's
+> Encrypt certificates (valid to 2027-03-19, Caddy renews), security group +80
+> +443. `curl https://<host>/relay-info` without `-k` → `ready:true`,
+> `bootstrapAddr` = the wss address, generation 2 on both; a raw WebSocket
+> upgrade on `/relay-ws` → 101; a Node libp2p dial of each baked
+> `/dns4/…/wss/http-path/relay-ws` address → connected, ping ~20 ms; CORS
+> preflight on `/face-verify/challenge` → 204 with `Allow-Origin: *`; a spoofed
+> `X-Forwarded-For` reaches the upstream overwritten with the real peer.
+> Boxes updated by re-running `setup-relay-box.sh` (idempotent on a live box;
+> `TLS_HOST` reached the relay's env). Probes over https: `g1-resolve-smoke`
+> **57/57** (run twice), `backfill-smoke` **ALL CHECKS PASSED**. Unit suite
+> 1,944 pass + 2 expected-fail (187 files), typecheck 0, build clean. **No
+> browser or phone has run against the TLS relays yet** (Playwright skipped).
 >
 > **2026-12-19, after the storage, p2p and ledger fixes (`f882b6a`…`9ef3074`):**
 > on the local-only stack (`LOCAL_ONLY` + `TEST_FACE` + fast clock),

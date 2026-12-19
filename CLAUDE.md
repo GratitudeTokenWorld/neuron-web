@@ -254,7 +254,9 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - Ubuntu 26 images only; SSH keys created in the panel only.
 - **Two relays** (`neuron-relay-1`/`-2`, since 2026-12-19; CLOUD.md → *Relay
   boxes*). Quorum and Shamir k are both 2, so a production client needs
-  **both** up to open an account or recover on a fresh device.
+  **both** up to open an account or recover on a fresh device. Clients reach
+  them over TLS (Caddy on 443, `https://<a-b-c-d>.nip.io`, `wss://…/relay-ws`);
+  relays still federate over plain 9091/9092.
 - To rebuild, follow CLOUD.md → *Rebuild checklist* (create on `public`, bundle
   + setup script, federate, update the baked addresses, verify with both
   probes). No floating IPs; boxes are disposable — build from zero.
@@ -274,8 +276,13 @@ anyway before any shipped build. Verify against `dist/` after `npm run build`.
 | `REQUIRED_ATTESTERS` / `LOCAL_ONLY` lowering the quorum | a 1-attester client — and since D0 it is the client's CONSENSUS k | a build floors at 2 (`requiredAttesters`) |
 | Dev attester key (`__DEV_ATTESTERS__`, serve + `LOCAL_ONLY`) and the relay's LOCAL_ONLY self-trust at admission | trusts a key outside the baked set | a build throws if non-empty; never set `LOCAL_ONLY` on a relay box |
 
-The real fix for the proxy is TLS in front of the relays plus a real
-`faceVerifyUrl` in `/relay-info`.
+TLS is in front of the relays (2026-12-19) and every baked relay is a `/dns4/`
+wss address, so the proxy derives no routes even on the dev server — an https
+page can reach both attesters directly (verified with curl/Node, not yet from a
+phone). Deleting it is what remains (the module,
+its test, the `vite.config.ts` spread, `__DEV_RELAY_BASES__`,
+`withDevRelayBases`/`devBases`); a raw-IP `BOOTSTRAP_ADDRS` override is the
+only thing that would still use it.
 
 ## Development mode — data is disposable
 

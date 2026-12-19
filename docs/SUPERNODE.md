@@ -7,15 +7,14 @@
 > new identities, so every IP and peerId below is a placeholder. `npm run dev`
 > adds its own local relay; `LOCAL_ONLY=1` makes that the whole network.
 >
-> **Two deployment shapes, one process.** The dev boxes run with no domain, no
-> nginx and no TLS: provisioning is [`scripts/setup-relay-box.sh`](../scripts/setup-relay-box.sh),
-> ports are exposed directly, browsers dial `/ip4/<ip>/tcp/9090/ws` and call
-> `http://<ip>:9092`, relays federate over `/ip4/<ip>/tcp/9091`. That works only
-> from `http://localhost` pages (mixed content blocks it from https; the tunnel
-> goes through the dev relay proxy — CLAUDE.md → *Remove before production*).
-> The nginx/TLS/domain sections below are the **production** shape, which no
-> box has run since the `neuronweb.org` / `akashicrecords.dev` deployments
-> (both dead). Test matrix: [TESTPLAN.md](TESTPLAN.md).
+> **Shape (since 2026-12-19): TLS on a nip.io name, federation on raw TCP.**
+> Provisioning is [`scripts/setup-relay-box.sh`](../scripts/setup-relay-box.sh),
+> which also puts Caddy on 443 (*TLS termination* below): browsers dial
+> `/dns4/<a-b-c-d>.nip.io/tcp/443/wss/http-path/relay-ws/p2p/<id>` and call
+> `https://<a-b-c-d>.nip.io`, from `http://localhost` and https pages alike;
+> relays federate over `/ip4/<ip>/tcp/9091` and reach each other's API at
+> `http://<ip>:9092`. The plain ports are still public. A real domain only
+> changes the hostname. Test matrix: [TESTPLAN.md](TESTPLAN.md).
 
 One process (`relay/server.ts`, a short entry that wires one module per concern
 under `relay/`) plays three roles:
@@ -52,11 +51,13 @@ wiring are exercised only by the live probes (`scripts/g1-resolve-smoke.mts`,
 
 ## Ports
 
-| Port | Purpose | Dev boxes (bare IP) | Production shape |
-|------|---------|---------------------|------------------|
-| `9090/tcp` (`PORT`) | libp2p **WebSocket** listener — what browsers dial | public | behind nginx (`wss …/relay-ws` → `:9090`) |
-| `9091/tcp` (`PORT+1`) | libp2p **plain TCP** listener — relay-to-relay federation (`PEER_RELAYS` = `/ip4/<ip>/tcp/9091/p2p/<peerId>`) | public (the other relays must reach it) | open to peer relays only, or federate over the nginx `wss` path instead |
-| `9092/tcp` (`PORT+2`) | HTTP API (below) + the `/smoke-hub` WS | public | behind nginx |
+| Port | Purpose | The boxes today | Target |
+|------|---------|-----------------|--------|
+| `80/tcp` | Caddy: ACME HTTP-01 + redirect to https | public | public |
+| `443/tcp` | Caddy: `https://<host>` → 9092, `wss://<host>/relay-ws` → 9090 — what browsers use | public | public |
+| `9090/tcp` (`PORT`) | libp2p **WebSocket** listener (plain `ws`) | public (only stale cached addrs use it) | localhost-only |
+| `9091/tcp` (`PORT+1`) | libp2p **plain TCP** listener — relay-to-relay federation (`PEER_RELAYS` = `/ip4/<ip>/tcp/9091/p2p/<peerId>`) | public (the other relays must reach it) | open to peer relays only, or federate over the `wss` path instead |
+| `9092/tcp` (`PORT+2`) | HTTP API (below) + the `/smoke-hub` WS | public — **peer relays still call it** (*TLS termination*) | localhost-only |
 | `3478/udp+tcp` | **STUN + TURN** (coturn, a separate daemon installed by `setup-relay-box.sh`) | public | public |
 | `49160–49200/udp` | TURN relay ports | public | public |
 
@@ -65,8 +66,9 @@ the clients' STUN server as well as their TURN**: a client derives
 `stun:<relay-host>:3478` from each baked bootstrap address
 (`src/network/smoke/ice.ts`) and uses no third party. A box set up with
 `SETUP_TURN=0` therefore offers neither — `/turn-credentials` answers 404 and
-that host's STUN URL goes unanswered. In the production shape keep 9090/9092
-**localhost-only** and let only nginx (443) face the public.
+that host's STUN URL goes unanswered. The target is 9090/9092
+**localhost-only** with only Caddy (80/443) facing the public — *TLS
+termination* lists what that still needs.
 
 **A port conflict is fatal, on purpose.** If the HTTP API cannot bind `PORT+2`
 the relay logs `[Relay] FATAL: HTTP API cannot listen on port …` and exits 1
@@ -92,7 +94,7 @@ network in an `x-network` header.
 
 | Route | Answers | Verified by the client with |
 |---|---|---|
-| `GET /relay-info` (exact path) | `ready` (p2p layer dialable yet), `peerId`, `multiaddrs`, `wsPort`, `signingPub`, `faceVerifyUrl` (always empty today — see *nginx*), `operators`, `generation`. Always 200 | — (bootstrap/discovery; the reset epoch is cross-checked against the other relays, see *Resets*) |
+| `GET /relay-info` (exact path) | `ready` (p2p layer dialable yet), `peerId`, `multiaddrs`, `wsPort`, `signingPub`, `bootstrapAddr` + `faceVerifyUrl` (the wss address and `https://<host>` when `TLS_HOST` is set, else empty — informational, see *TLS termination*), `operators`, `generation`. Always 200 | — (bootstrap/discovery; the reset epoch is cross-checked against the other relays, see *Resets*) |
 | `GET /resolve?username=\|pub=&network=` | one account record (**G1** directory tier), else 404. By `pub`: that record. By `username`: if this relay's **attested registry** names an account for it, that account's record and no other (final — a gossiped self-signed record for the same name is never served in its place); if the name is not attested here, a record only when **exactly one** account claims it, and nothing when two or more do | record self-signs `account:{pub}:{username}:{createdAt}:{faceMapHash}` with the account's engine key |
 | `GET /pending-sends?pub=&network=` | `{ headIndex, sends[] }` — transfers addressed to `pub`, plus the archive's head index for `pub`'s own chain | a hint only: each send is then pulled/proven; `headIndex` gates claiming (see below) |
 | `GET /head-proof?pub=&send=&network=` | counterparty proof packet (**G2**): sender's open + head + send blocks with two RFC-6962 audit paths; 404 `chain incomplete or send unknown` | `verifyPacket` — verified-human genesis, signed head, send inclusion |
@@ -259,15 +261,17 @@ change one.
 | `TURN_SECRET_FILE` | `.relay-turn-secret` | absent → `/turn-credentials` 404s |
 | `TURN_PORT` | `3478` | advertised in `/turn-credentials`; must match coturn's `listening-port` |
 | `PUBLIC_HOST` | empty (= the request's Host header) | address advertised for TURN; set it if the relay sits behind a proxy under a different name |
-| `TRUSTED_PROXIES` | empty | comma-separated IPs of reverse proxies whose `X-Forwarded-For` is honoured. Loopback is always trusted; from any other peer the header is ignored and the socket address counts (see *nginx* → per-IP limits) |
+| `TLS_HOST` | empty | hostname the TLS proxy on 443 serves this relay under; announced as the libp2p addr `/dns4/<host>/tcp/443/wss/http-path/relay-ws` and in `/relay-info`. `setup-relay-box.sh` writes it to `~/.relay-env`. It only advertises — the proxy must exist |
+| `TRUSTED_PROXIES` | empty | comma-separated IPs of reverse proxies whose `X-Forwarded-For` is honoured. Loopback is always trusted; from any other peer the header is ignored and the socket address counts (see *TLS termination* → per-IP limits) |
 | `FACE_MAX_TESTNET` | `3` | accounts per face on testnet (mainnet is fixed at 1); `2` makes the limit testable in 3 enrolments |
 | `RELAY_MAX_MEMORY` | `1G` | read by `relay/ecosystem.config.cjs` → pm2 `max_memory_restart` (leak backstop, not a throughput cap). `setup-relay-box.sh` defaults it to `1500M` when `~/.relay-env` sets none |
 
 All `*_FILE` paths default to `$RELAY_DATA_DIR/<name>`; an explicit `*_FILE`
 override wins. `setup-relay-box.sh` reads three variables of its own:
-`RELAY_USER` (default `ubuntu`), `SETUP_TURN` (`0` skips coturn) and `PUBLIC_IP`
-(coturn's `external-ip`; default: the box's outbound IPv4, which is right for a
-box sitting directly on the `public` network).
+`RELAY_USER` (default `ubuntu`), `SETUP_TURN` (`0` skips coturn), `PUBLIC_IP`
+(coturn's `external-ip` and the default TLS name; default: the box's outbound
+IPv4, which is right for a box sitting directly on the `public` network),
+`SETUP_TLS` (`0` skips Caddy) and `TLS_HOST` (default `<a-b-c-d>.nip.io`).
 
 > ⚠ **Starting the relay without `PEER_RELAYS` silently DE-FEDERATES it.**
 > `ecosystem.config.cjs` has no `env` block on purpose — it inherits
@@ -279,7 +283,9 @@ box sitting directly on the `public` network).
 > federates, the generation follower and backfill go quiet, and every
 > cross-relay behaviour fails for a reason nothing logs.
 >
-> **Where the value lives: `~/.relay-env`.** `setup-relay-box.sh` creates it,
+> **Where the value lives: `~/.relay-env`** (beside `TLS_HOST`, which the setup
+> script writes — replace the `PEER_RELAYS` line, never `>` the file).
+> `setup-relay-box.sh` creates it,
 > appends a line to `~/.profile` that sources it (so interactive logins get
 > it), and sources it **explicitly** itself before `pm2 start`. Put
 > `PEER_RELAYS` there, not in `~/.profile` directly: re-running the setup script
@@ -329,82 +335,97 @@ not a standalone file.
   and `[Relay] HTTP/face-verify server listening on port 9092`.
 
 > **Security:** run as a normal user (not root; the dev boxes use `ubuntu`).
-> Ports 9090–9092 are >1024 so no root is needed; in the production shape nginx
-> (root) owns 443.
+> Ports 9090–9092 are >1024 so no root is needed; Caddy (its own `caddy`
+> user, via the service's bind capability) owns 80 and 443.
 
 ---
 
-## nginx (TLS termination + reverse proxy) — production shape
+## TLS termination (Caddy) — what the boxes run
 
-No current box runs this. **It is also the real fix for the dev relay proxy**:
-TLS in front of the relays plus a real `faceVerifyUrl` in `/relay-info` (today
-hard-coded empty in `relay/http.ts`) lets an HTTPS page reach them directly.
-Every HTTP route in the API table must be proxied — a missing `location` is a
-silent 404 that clients read as "this relay does not have it":
+Since 2026-12-19 every box runs **Caddy** on 443 in front of the relay,
+installed and configured by `setup-relay-box.sh` (official Caddy apt repo;
+`SETUP_TLS=0` skips it). The hostname defaults to the box's IPv4 with dashes
+under nip.io (`TLS_HOST`; CLOUD.md → *Relay boxes* for why not sslip.io). It is
+what lets an `https` page — the phone tunnel, or the app served over TLS — reach
+the relays at all: mixed content blocks `ws://` and `http://` from one.
 
-```nginx
-server {
-  listen 443 ssl;
-  server_name relay.example.org;
-  # ... ssl_certificate / ssl_certificate_key ...
-
-  # The relay's per-IP limits key on this (see below). Overwrite, never append.
-  proxy_set_header X-Forwarded-For $remote_addr;
-
-  # libp2p WebSocket relay  (matches /tcp/443/wss/http-path/relay-ws in the bootstrap addr)
-  location /relay-ws {
-    proxy_pass http://127.0.0.1:9090/;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_read_timeout 86400s;   # don't kill idle libp2p streams
-  }
-
-  # smoke content-CDN hub (WebSocket)
-  location /smoke-hub {
-    proxy_pass http://127.0.0.1:9092;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_read_timeout 86400s;
-  }
-
-  # attester + relay info + the archive query API (see "HTTP API" above)
-  location /face-verify   { proxy_pass http://127.0.0.1:9092; }
-  location = /relay-info  { proxy_pass http://127.0.0.1:9092; }
-  location /resolve       { proxy_pass http://127.0.0.1:9092; }
-  location /pending-sends { proxy_pass http://127.0.0.1:9092; }
-  location /head-proof    { proxy_pass http://127.0.0.1:9092; }
-  location /token         { proxy_pass http://127.0.0.1:9092; }
-  location /block         { proxy_pass http://127.0.0.1:9092; }
-  location /providers     { proxy_pass http://127.0.0.1:9092; }
-  location /files         { proxy_pass http://127.0.0.1:9092; }
-  location /keyblob       { proxy_pass http://127.0.0.1:9092; }
-  location /recovery-share { proxy_pass http://127.0.0.1:9092; }   # + /challenge /release /status
-  location /turn-credentials { proxy_pass http://127.0.0.1:9092; }
-  location /log-reload    { proxy_pass http://127.0.0.1:9092; }   # dev telemetry; omit in production
-
-  # the web app (static dist) — if served from here
-  location / { root /srv/neuron-web/dist; try_files $uri /index.html; }
+```caddy
+{
+	servers {
+		protocols h1 h2          # UDP 443 is closed; advertising h3 only sends browsers to a dead port
+	}
+}
+<a-b-c-d>.nip.io {
+	handle_path /relay-ws* {     # libp2p WebSocket: /dns4/<host>/tcp/443/wss/http-path/relay-ws/p2p/<id>
+		reverse_proxy 127.0.0.1:9090
+	}
+	handle {                     # everything else: the HTTP API, incl. the /smoke-hub WebSocket
+		reverse_proxy 127.0.0.1:9092
+	}
 }
 ```
+
+- **Everything is proxied**, never a per-route allowlist: a missing route is a
+  silent 404 that clients read as "this relay does not have it".
+- **Certificates** come from Let's Encrypt (ZeroSSL as Caddy's fallback), over
+  HTTP-01 on port 80 or TLS-ALPN-01 on 443, and Caddy renews them itself about
+  30 days before expiry — there is no cron or certbot to arm. Port 80 must stay
+  open for that and serves only the challenge and a redirect to https.
+- **`TLS_HOST`** in `~/.relay-env` tells the relay its public name: it appends
+  `/dns4/<host>/tcp/443/wss/http-path/relay-ws` to its announced libp2p addrs
+  (without it the relay advertises only loopback — public listen addrs stay
+  unverified) and reports it in `/relay-info` as `bootstrapAddr` and
+  `faceVerifyUrl`. Clients never follow an announced URL for attestation: they
+  derive `https://<host>` from the baked address (`relayHttpBase`).
+- WebSocket upgrades are proxied natively. A Caddy *config reload* closes open
+  WebSockets (browsers redial); a relay restart does the same anyway.
 
 **Per-IP limits need the real client address.** `getClientIp`
 (`relay/rate-limit.ts`) honours the first `X-Forwarded-For` entry **only** when
 the socket peer is loopback or listed in `TRUSTED_PROXIES`; from anyone else the
 header is ignored and the socket address counts. Only loopback is exempt from
-the limits (`isLoopbackIp`). What that leaves for an operator:
+the limits (`isLoopbackIp`). Caddy **overwrites** `X-Forwarded-For` with the
+connecting address and ignores a client-supplied one (measured 2026-12-19: a
+request carrying `X-Forwarded-For: 6.6.6.6` reached the upstream as the real
+peer; `X-Real-IP` passes through untouched, and nothing in the relay reads it).
+Any other proxy must do the same:
 
-- Behind nginx *without* `proxy_set_header X-Forwarded-For $remote_addr;`,
-  every request arrives from `127.0.0.1` and is exempt — the proxy silently
-  switches the per-IP limits off. Set that header (overwrite, don't append).
+- Without an overwritten `X-Forwarded-For`, every request arrives from
+  `127.0.0.1` and is exempt — the proxy silently switches the per-IP limits off.
+  (nginx: `proxy_set_header X-Forwarded-For $remote_addr;`, never
+  `$proxy_add_x_forwarded_for`.)
 - A proxy on **another host** must be listed in `TRUSTED_PROXIES`, or every
   request is keyed on the proxy's address — all clients share one bucket.
   The per-account recovery backoff is unaffected — it is keyed on the account.
 
+⚠ **libp2p cannot see client addresses behind the proxy.** Every browser that
+dials `wss://<host>/relay-ws` reaches libp2p from `127.0.0.1`, so libp2p's
+per-host inbound limit (`inboundConnectionThreshold`, 5 new connections/s per
+host by default) becomes **one bucket for all wss clients**: a flood of new
+connections through 443 delays everyone's dial, where on plain 9090 it only
+throttled the flooder. (`maxIncomingPendingConnections`, 10, was already global.)
+Acceptable at testnet scale; before mainnet, limit new connections per source
+IP in front of 443 (an nftables meter needs no new dependency), or terminate
+TLS in the relay's own WebSocket listener (`@libp2p/websockets` accepts
+`https` options) so libp2p sees real addresses.
+
+**Closing plain 9090 / 9092 to the public** (not done):
+
+- **9092** is still how relays reach each other's HTTP API:
+  `peerRelayHttpBase` maps a tcp `PEER_RELAYS` entry to `http://<ip>:9092`
+  (backfill, the generation follower), and the `npm run dev` relay does the
+  same. Close it only after those use `https://<host>` (e.g. list the wss
+  multiaddr in `PEER_RELAYS`, which `peerRelayHttpBase` already maps to https
+  and `relay/p2p.ts` can dial) or after restricting it to the peer relays' IPs.
+- **9090** has no remaining in-repo user once clients bake wss; only browsers
+  holding a cached `/ip4/…/tcp/9090/ws` known-relay record still try it (they
+  retire it after repeated failures). Still open on purpose until the 9092 move.
+- **9091** stays: relay↔relay federation and the probes dial it.
+
 If the same host serves the **web app**, build it **without** `LOCAL_ONLY` so
-the bootstrap addrs stay baked: `npm run build` (output in `dist/`), and check
-the remove-before-production list in CLAUDE.md first.
+the bootstrap addrs stay baked: `npm run build` (output in `dist/`), add a
+`handle` for `dist/` ahead of the proxy, and check the remove-before-production
+list in CLAUDE.md first.
 
 ---
 
@@ -518,8 +539,12 @@ fds; the default 1024 is exhausted as connections grow):
 ulimit -n        # verify in the relay's shell after re-login
 ```
 
-**4. Per-IP request limiting at nginx (optional, scaling-safe).** Caps a single
-abusive IP, not total throughput. Keep the rates generous:
+**4. Per-IP request limiting at the proxy (optional, scaling-safe) — not on
+the boxes.** Caps a single abusive IP, not total throughput. Stock Caddy has no
+rate limiter (it needs a third-party module), so on the boxes this would be an
+nftables meter on 443 — which would also give libp2p back the per-IP inbound
+limit the proxy took away (*TLS termination*). For an nginx front, keep the
+rates generous:
 ```nginx
 # http{} block:
 limit_req_zone  $binary_remote_addr zone=relay:10m rate=20r/s;
@@ -535,8 +560,9 @@ so this is the only per-IP cap on them.
 
 **5. Health + disk monitoring.** A simple external check on `/relay-info`
 (up, and `ready: true`) plus a disk-space alert catches the two most common
-silent failures. In the production shape, run `certbot renew --dry-run` once to
-confirm TLS auto-renewal is armed.
+silent failures. TLS needs no renewal job (Caddy renews); watch the
+certificate's `notAfter` (`openssl s_client … | openssl x509 -noout -dates`) —
+a date within 20 days means renewal is failing (`journalctl -u caddy`).
 
 **Knobs to raise as you grow (not now):** `maxReservations` (1024 browser
 circuits/relay), the per-circuit limits (1 GB / 1 h) and the peer-address cache
@@ -702,10 +728,11 @@ export PEER_RELAYS=/ip4/<IP2>/tcp/9091/p2p/<peerId2>
 
 then `set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save`
 (see the ⚠ under *Environment variables* for why the file and the explicit
-source both matter). Behind nginx the multiaddr is the `wss` path instead —
+source both matter). Over TLS the multiaddr would be the `wss` path instead —
 `/dns4/<host>/tcp/443/wss/http-path/relay-ws/p2p/<id>` — which the relay can
 dial because `relay/p2p.ts` patches the WebSockets `dialFilter` to accept
-`http-path`.
+`http-path`, and whose HTTP API `peerRelayHttpBase` maps to `https://<host>`
+(not yet switched on the boxes; *TLS termination* → closing 9092).
 
 **2. Archive backfill — automatic, demand-driven on a MISS.**
 A relay that was down (or new) when something was gossiped never hears it

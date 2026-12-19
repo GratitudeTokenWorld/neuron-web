@@ -1562,7 +1562,10 @@ query to one relay). The Vite dev server proxies each bootstrap relay under
 `/dev-relay/<n>` (`node.relayResolveBases()`; `withDevRelayBases()` in
 `src/ui/attestation.ts`). It routes
 attestation through one origin, so 2-of-N collapses to trusting one server.
-The real fix is TLS on the relays plus a real `faceVerifyUrl` in `/relay-info`.
+Since 2026-12-19 the relays are behind TLS (Caddy, `https://<a-b-c-d>.nip.io`;
+SUPERNODE.md → *TLS termination*) and baked as `/dns4/…/wss` addresses, which
+the proxy does not map, so it is inert on the dev server too; it remains only to
+be deleted (CLAUDE.md → *Remove before production*).
 
 ### 10.7 Sub-accounts — many keys, one human (built, UNWIRED)
 
@@ -1903,10 +1906,17 @@ Not security findings, recorded so they are not lost:
   T2 skew in the future — as first sight. Both are S10 (the T4 eclipse in PROPOSALS
   D9); listed here so the two call sites are not lost.
 - Dev and test only: the dev relay proxy does not forward client IPs, so every
-  phone behind it shares one per-IP bucket on the relay (the proxy is removed
-  before any shipped build — CLAUDE.md); and `e2e/device.ts` → `RELAY_BASES`
-  still defaults to the three deleted cloud addresses beside localhost — set
-  `E2E_RELAYS=http://localhost:9092`.
+  phone behind it shares one per-IP bucket on the relay (inert since the relays
+  went TLS, and removed before any shipped build — CLAUDE.md). `e2e/device.ts`
+  → `RELAY_BASES` defaults to localhost plus the two TLS relays; the automated
+  rows still run with `E2E_RELAYS=http://localhost:9092`.
+- **Behind the TLS proxy libp2p sees every wss client as `127.0.0.1`**
+  (2026-12-19), so its per-host inbound limit (5 new connections/s) is one
+  bucket for all of them: a connection flood through 443 delays every
+  browser's dial. The HTTP API is unaffected (Caddy overwrites
+  `X-Forwarded-For`, measured). Fix before mainnet: a per-source-IP limit in
+  front of 443, or TLS in the relay's own WebSocket listener (SUPERNODE.md →
+  *TLS termination*).
 - Calibration and the read economy: PROPOSALS D10, D11.
 - **Storage, left open 2026-12-19** (from the adversarial review of the S26/S27
   fixes; design or low impact): one owner per held copy (S27, PROPOSALS D18);

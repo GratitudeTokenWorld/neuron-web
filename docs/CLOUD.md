@@ -95,15 +95,37 @@ Two boxes, live since 2026-12-19 — built from zero at Lucian's instruction
 identities and new IPs. The three earlier boxes were deleted on 2026-10-17;
 their addresses are in HISTORY.md → §1.6.
 
-| Box | IPv4 | IPv6 | peerId |
-|---|---|---|---|
-| `neuron-relay-1` | 185.104.183.95 | 2a06:1fc0:0:1::6bd | `12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU` |
-| `neuron-relay-2` | 185.104.183.196 | 2a06:1fc0:0:1::669 | `12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP` |
+| Box | IPv4 | IPv6 | TLS hostname | peerId |
+|---|---|---|---|---|
+| `neuron-relay-1` | 185.104.183.95 | 2a06:1fc0:0:1::6bd | `185-104-183-95.nip.io` | `12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU` |
+| `neuron-relay-2` | 185.104.183.196 | 2a06:1fc0:0:1::669 | `185-104-183-196.nip.io` | `12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP` |
 
-Every baked address and `PEER_RELAYS` entry uses the IPv4 address (`/ip4/…`).
-Verified 2026-12-19: `/relay-info` `ready:true` with these peerIds and
-generation 0 on both, STUN/TURN answering from outside, both probes passing
-(TESTPLAN.md → *Result log*).
+**TLS (since 2026-12-19).** Each box runs Caddy on 443 for its hostname:
+`https://<host>/…` → the HTTP API (9092, including the `/smoke-hub`
+WebSocket) and `wss://<host>/relay-ws` → libp2p WebSocket (9090). Clients bake
+`/dns4/<host>/tcp/443/wss/http-path/relay-ws/p2p/<peerId>` and derive the API
+base `https://<host>` from it; `PEER_RELAYS` federation stays on
+`/ip4/<ip>/tcp/9091`. Port 80 serves only the ACME challenge and a redirect.
+- The hostname is the box's IPv4 with dashes under **nip.io** — a public
+  wildcard DNS service, no account, nothing to register. Not sslip.io: the dev
+  machine's ISP resolver answers every `*.sslip.io` name (even `sslip.io`) with
+  `81.196.9.130` (measured 2026-12-19; 1.1.1.1 and 8.8.8.8 answer correctly).
+  Either service is a third party the address depends on — a testnet
+  expedient; a real domain removes it.
+- Certificates: Let's Encrypt (90 days), obtained and **renewed by Caddy
+  itself** (it renews ~30 days before expiry, over port 80 or 443; ZeroSSL is
+  its fallback issuer) — no cron, no certbot. Check:
+  `echo | openssl s_client -connect <host>:443 -servername <host> 2>/dev/null | openssl x509 -noout -dates`;
+  logs: `journalctl -u caddy`.
+- Plain `9090` and `9092` stay open. 9092 is still load-bearing: relays (and
+  the `npm run dev` relay) reach each other's API at `http://<ip>:9092`,
+  derived from their tcp `PEER_RELAYS` (backfill, the generation follower).
+  SUPERNODE.md → *TLS termination* lists what closing each needs.
+
+Verified 2026-12-19: `/relay-info` `ready:true` with these peerIds, valid
+certificates on both hostnames, a libp2p dial over wss to each, STUN/TURN
+answering from outside, both probes passing over https (TESTPLAN.md → *Result
+log*).
 
 To run without them — a standalone stack, or while a box is down:
 `$env:LOCAL_ONLY='1'; $env:TEST_FACE='1'; npm run dev` and
@@ -132,27 +154,33 @@ IPs/peerIds you get.
 3. **Ship the code and provision** (Git Bash). The setup script clones GitHub
    `origin` when `~/neuron-web` does not exist; when local `main` is ahead of
    GitHub, ship a bundle and clone that first (`-b main` matters — a bundle has
-   no HEAD). The script installs Node 26, pm2 + logrotate and coturn (STUN/TURN
-   on 3478; `SETUP_TURN=0` skips it), raises the fd limit, runs `npm ci` and
-   starts the relay; it waits up to 30 min for first-boot `unattended-upgrades`
-   to release the dpkg lock:
+   no HEAD). The script installs Node 26, pm2 + logrotate, coturn (STUN/TURN
+   on 3478; `SETUP_TURN=0` skips it) and Caddy (TLS on 443 for
+   `<a-b-c-d>.nip.io`, written to `~/.relay-env` as `TLS_HOST`; `SETUP_TLS=0`
+   skips it), raises the fd limit, runs `npm ci` and starts the relay; it waits
+   up to 30 min for first-boot `unattended-upgrades` to release the dpkg lock.
+   The security group already opens 80 and 443; Caddy gets the certificate on
+   its own within a minute:
    ```sh
    git bundle create /tmp/neuron.bundle main
    for ip in <IP1> <IP2>; do
      scp -i ~/.ssh/neuron-ops /tmp/neuron.bundle scripts/setup-relay-box.sh ubuntu@$ip:/tmp/
      ssh -i ~/.ssh/neuron-ops ubuntu@$ip "git clone -q -b main /tmp/neuron.bundle ~/neuron-web && sudo bash /tmp/setup-relay-box.sh" &
    done; wait
-   for ip in <IP1> <IP2>; do curl -s http://$ip:9092/relay-info | grep -o '"peerId":"[^"]*"'; done
+   for h in <a-b-c-d>.nip.io <e-f-g-h>.nip.io; do curl -s https://$h/relay-info | grep -o '"bootstrapAddr":"[^"]*"'; done
    ```
-4. **Federate** — each box names every other box, comma-separated (`>`
-   replaces the file); with two, each names the other:
+4. **Federate** — each box names every other box, comma-separated; with two,
+   each names the other. Replace only the `PEER_RELAYS` line — the file also
+   holds `TLS_HOST`, so never `>` it:
    ```sh
    # relay-1: PEER_RELAYS=/ip4/<IP2>/tcp/9091/p2p/<peerId2>   relay-2: PEER_RELAYS=/ip4/<IP1>/tcp/9091/p2p/<peerId1>
-   ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "echo 'export PEER_RELAYS=…' > ~/.relay-env && cd ~/neuron-web && set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save"
+   ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "sed -i '/^export PEER_RELAYS=/d' ~/.relay-env && echo 'export PEER_RELAYS=…' >> ~/.relay-env && cd ~/neuron-web && set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save"
    ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "pm2 jlist" | grep -o '"PEER_RELAYS":"[^"]*"'    # must be non-empty
    ```
 5. **Update the baked addresses** in every file listed under *Baked addresses*
-   below (old IP → new IP and old peerId → new peerId; an old IP may be reused
+   below (old IP → new IP — in both the dotted and the dashed hostname form —
+   and old peerId → new peerId; each box's `/relay-info` `bootstrapAddr` is
+   the exact string to bake; an old IP may be reused
    by a DIFFERENT box, so replace through placeholders, never in sequence), plus
    the *Relay boxes* table here. `git grep` the old IPs/peerIds afterwards — it
    must find nothing outside `docs/HISTORY.md`. Run the touched unit tests
@@ -164,8 +192,8 @@ IPs/peerIds you get.
    nothing), any box with `/var/run/reboot-required` gets
    `sudo systemctl reboot`, one at a time; pm2 and coturn come back on their own.
 7. **Verify, in order:**
-   - `curl http://<IP>:9092/relay-info` → `"ready":true` on every box, each
-     with the peerId you baked;
+   - `curl https://<host>/relay-info` (no `-k`) → `"ready":true` on every box,
+     each with the peerId you baked — this also proves the certificate;
    - `pm2 jlist` restart counts after 60 s (only your own restarts);
    - STUN/TURN from outside: a STUN Binding Request to `<IP>:3478` answers
      Binding Success; an unauthenticated TURN Allocate answers 401 realm `neuron`;
@@ -185,7 +213,7 @@ archive super-node + attester each ([SUPERNODE.md](SUPERNODE.md), bare-IP
 shape), coturn, security group `neuron-relay`, key `neuron-ops`, no floating IP,
 no volume, reciprocally federated — each box's `PEER_RELAYS` names the other as
 `/ip4/<ip>/tcp/9091/p2p/<peerId>`, kept in **`~/.relay-env`**. Provisioned from
-a git bundle of local `main` at `18c4803`; updated in place to `cae5dbe`, `583dc88` (D1), then `d72b5df` (D0, with a testnet wipe to generation 2) on 2026-12-19 (relay-2 rebooted for its OS updates). SSH:
+a git bundle of local `main` at `18c4803`; updated in place to `cae5dbe`, `583dc88` (D1), `d72b5df` (D0, with a testnet wipe to generation 2), then `a6771a4` (TLS, by re-running the setup script) on 2026-12-19 (relay-2 rebooted for its OS updates). Caddy 2.11 fronts each box (above). SSH:
 `ssh -i ~/.ssh/neuron-ops ubuntu@<IP>`. npm on the boxes and locally enforces
 `min-release-age=30` days (repo `.npmrc`); the `react-native-webrtc` peer tree
 is stubbed out via package.json `overrides` (it is never executed).
@@ -222,10 +250,12 @@ in `src/core/shamir.ts`.
 - Networks: **`public`** (`0a92fd7a-…`, `router:external` + `shared`; boxes boot
   on it directly) and **`neuron-net`** (`10.10.0.0/24`) + **`neuron-router`**,
   left over from an earlier floating-IP layout and unused.
-- Security groups: `default`, and **`neuron-relay`** — ingress TCP 22, 9090,
-  9091, 9092 (SSH, libp2p WS, libp2p TCP federation, HTTP API) plus the
-  STUN/TURN rules TCP+UDP 3478 and UDP 49160–49200. It persists independently
-  of the servers.
+- Security groups: `default`, and **`neuron-relay`** — ingress TCP 22, 80,
+  443, 9090, 9091, 9092 (SSH, ACME + redirect, TLS for the API and libp2p wss,
+  libp2p WS, libp2p TCP federation, HTTP API) plus the STUN/TURN rules TCP+UDP
+  3478 and UDP 49160–49200, all IPv4 `0.0.0.0/0` (no IPv6 ingress; the nip.io
+  names resolve to IPv4 only). 80 and 443 were added on 2026-12-19. It persists
+  independently of the servers.
 - Availability zone: `nova` (the only one). Volume types: `gp-nvme`, `NVMe`,
   `HDD`, `NVMe_Multiattach`, `HDD_Multiattach`, `__DEFAULT__`.
 
@@ -319,8 +349,10 @@ already on the box — so a re-run without a fresh bundle does **not** update
 the code.
 
 What the script does **not** do: open cloud-firewall ports (the security group
-does), federate (step 3), or TLS. Read the peerId from `/relay-info` (the
-script prints it at the end).
+does — 80 and 443 must be open before it runs, or Caddy cannot get a
+certificate) or federate (step 3). Read the peerId and the address to bake from
+`https://<a-b-c-d>.nip.io/relay-info` (the script prints the local one at the
+end).
 
 **3. Federate.** Each box names **every other box**, comma-separated, in
 **`~/.relay-env`** — the file `setup-relay-box.sh` creates, sources from
@@ -334,21 +366,22 @@ pass `--update-env`. Because every rebuilt box has a new IP, **every other box's
 `PEER_RELAYS` must be updated too.**
 
 ```sh
-ssh … "echo 'export PEER_RELAYS=/ip4/<other>/tcp/9091/p2p/<otherPeerId>' > ~/.relay-env"   # one entry per other box, comma-separated
+ssh … "sed -i '/^export PEER_RELAYS=/d' ~/.relay-env; echo 'export PEER_RELAYS=/ip4/<other>/tcp/9091/p2p/<otherPeerId>' >> ~/.relay-env"   # one entry per other box, comma-separated
 ssh … "cd ~/neuron-web && set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save"
 ssh … "pm2 jlist" | grep -o '"PEER_RELAYS":"[^"]*"'    # must be non-empty
 ```
 
-(`>` rather than `>>` on purpose: re-running must not stack stale lines. If the
-file holds other settings such as `RELAY_MAX_MEMORY`, edit it instead.)
+(Delete-then-append on purpose: re-running must not stack stale lines, and
+`>` would drop the file's other settings — `TLS_HOST`, written by the setup
+script, and any `RELAY_MAX_MEMORY`.)
 
 **4. Update the baked addresses** (*Baked addresses* below), then update the
 *Relay boxes* table.
 
 **5. Verify, in this order:**
 
-1. `curl http://<IP>:9092/relay-info` — `ready: true`, and the peerId is the
-   one you baked.
+1. `curl https://<a-b-c-d>.nip.io/relay-info` (no `-k`) — `ready: true`, the
+   peerId is the one you baked, and `bootstrapAddr` is the wss address.
 2. Restart counts **after 60 s**, not immediately (`pm2 jlist`; a crash-loop on
    a 60 s timer once went unnoticed for 47 restarts). A box whose HTTP port is
    already taken logs `[Relay] FATAL: HTTP API cannot listen …` and exits 1 on
@@ -361,9 +394,11 @@ file holds other settings such as `RELAY_MAX_MEMORY`, edit it instead.)
 
 ### Baked addresses
 
-A relay's address is `/ip4/<IP>/tcp/9090/ws/p2p/<peerId>` (and `…/tcp/9091/…`
-for federation), and it is baked into these files — replace the old IP and
-peerId in each:
+A relay's client address is
+`/dns4/<a-b-c-d>.nip.io/tcp/443/wss/http-path/relay-ws/p2p/<peerId>` (its
+HTTP API `https://<a-b-c-d>.nip.io`), and its federation address
+`/ip4/<IP>/tcp/9091/p2p/<peerId>`. They are baked into these files — replace the
+old IP (dotted and dashed) and peerId in each:
 
 - client bootstrap: `vite.config.ts` (`__BOOTSTRAP_ADDRS__`), `relay/vite-plugin.ts`
 - tests and probes: `e2e/device.ts` (`RELAY_BASES`), `scripts/g1-resolve-smoke.mts`,
@@ -373,8 +408,8 @@ peerId in each:
 - docs: this file, `docs/TESTPLAN.md`
 - the box's **attester key** (a rebuild only): *Baked attester keys* below
 
-`git grep -n '<old IP>'` after the edit must find nothing outside
-`docs/HISTORY.md`. The env vars `PEER_RELAYS` + `BOOTSTRAP_ADDRS` override the
+`git grep -n -e '<old IP>' -e '<old-ip-dashed>'` after the edit must find
+nothing outside `docs/HISTORY.md`. The env vars `PEER_RELAYS` + `BOOTSTRAP_ADDRS` override the
 baked values for a dev stack without any edit (`E2E_RELAYS` for the specs).
 
 ### Baked attester keys
@@ -384,7 +419,7 @@ Since D0 (2026-12-19) consensus trusts only the attester keys baked into
 `02f5f79e…`, relay-2 (`185.104.183.196`) `0387dc38…`. Each relay's key lives in
 `.relay-data/.relay-attester-key.json` and survives wipes, so a redeploy keeps
 it; a **rebuilt** box gets a new key. After a rebuild: read the new key from
-`curl http://<IP>:9092/relay-info` (`attesterPub`) or the relay's startup log
+`curl https://<a-b-c-d>.nip.io/relay-info` (`attesterPub`) or the relay's startup log
 (`[Attester] personhood attester pub: …`), replace it in
 `trusted-attesters.ts`, ship a new client build, and wipe (every open attested
 by the old key stops validating). Never copy the key *file* anywhere.
