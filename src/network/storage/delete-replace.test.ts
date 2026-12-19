@@ -1,0 +1,903 @@
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+
+vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined }));
+
+import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
+import { engineAccountId } from '../../ledger/key-bridge';
+import { signStorageMsg, receiptSigningPayload } from '../storage-signing';
+import { StorageManager } from '../storage-manager';
+import { SmokeStore } from '../smoke-store';
+import { cachePayload, deletePayload, replacePayload } from './payloads';
+import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
+import { UNCLAIMED_TTL_MS, MAX_UNCLAIMED_BYTES } from './cache-intake';
+import type { CacheRequest, DeleteRequest, ReplaceRequest, StorageReceipt } from './types';
+
+/**
+ * A captured owner-signed delete (or replace) must not destroy a copy the owner
+ * re-published after signing it (ARCHITECTURE.md §13). Driven through a real
+ * StorageManager — the cache-request intake and the withdrawal handlers share
+ * whatever this node remembers — with only the store and network faked.
+ */
+
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+let alice: KeyPair, bob: KeyPair, mallory: KeyPair, holder: KeyPair;
+let alicePub: string, bobPub: string, malloryPub: string, holderPub: string;
+beforeAll(async () => {
+  [alice, bob, mallory, holder] = await Promise.all([appKeyPair(), appKeyPair(), appKeyPair(), appKeyPair()]);
+  alicePub = engineAccountId(alice.priv);
+  bobPub = engineAccountId(bob.priv);
+  malloryPub = engineAccountId(mallory.priv);
+  holderPub = engineAccountId(holder.priv);
+});
+
+/** What a node keeps across a restart: its held bytes, their cached-meta, and its tracked-CID records. */
+interface Persisted {
+  held: Set<string>;
+  meta: Map<string, { uploaderPub: string; publishedAt?: number }>;
+  trackedRecords: Map<string, { cid: string }>;
+}
+type Owner = { uploaderPub: string; publishedAt?: number };
+
+/**
+ * A node whose keys and providers are given; the store and network are
+ * in-memory fakes that keep what they are told, like SmokeStore and the
+ * IndexedDB store (the store's own owner rules are pinned in smoke-store.test.ts).
+ * A restart is a fresh node given the same `persisted` state.
+ */
+function node(
+  local: { pub: string; keys: KeyPair },
+  extraProviders: Array<{ pub: string; deviceId: string }> = [],
+  opts: {
+    persisted?: Persisted;
+    pullFails?: boolean;
+    /** A pull for this uploader never settles — a request stuck on a dead address. */
+    pullHangsFor?: string;
+    /** Every pull waits for this, then fails — a pull still in flight when a push lands. */
+    pullGate?: Promise<void>;
+    /** The real SmokeStore (realStore below) in place of the fake — its owner records and cascade. */
+    store?: SmokeStore;
+  } = {},
+) {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const persisted: Persisted = opts.persisted ?? { held: new Set(), meta: new Map(), trackedRecords: new Map() };
+  const { held, meta, trackedRecords } = persisted;
+  // First signed claim wins; the same owner's newer publish raises the time.
+  const recordOwner = async (c: string, o: Owner) => {
+    const prev = meta.get(c);
+    if (prev && prev.uploaderPub !== o.uploaderPub) return;
+    if (prev?.publishedAt !== undefined && o.publishedAt !== undefined && prev.publishedAt >= o.publishedAt) return;
+    meta.set(c, { ...o });
+  };
+  const providers = new Map<string, Record<string, unknown>>([
+    [local.pub, { pub: local.pub, capacityGB: 10, deviceId: 'this-device', score: 1 }],
+    ...extraProviders.map(p => [p.pub, { capacityGB: 10, score: 1, smokeAddr: `addr-${p.pub.slice(0, 6)}`, ...p }] as const),
+  ]);
+  const ledger = {
+    on: () => {},
+    storageProviders: providers,
+    providerLedger: {
+      get: (pub: string) => providers.get(pub),
+      liveness: { record: () => {}, sweep: () => 0 },
+      settledFor: () => new Map(),
+    },
+    isProviderLive: () => true,
+    getStorageProviders: () => [...providers.values()],
+  };
+  const store = {
+    isStarted: () => true,
+    getSmokeHostname: async () => 'smoke-self',
+    addPeerFallback: () => {},
+    getAllPeerFallbacks: () => [],
+    setProviderClassifier: () => {},
+    setBlockPushHandler: () => {},
+    isCached: async (c: string) => held.has(c),
+    cache: async (c: string, _t: number, _addr?: string, owner?: Owner) => {
+      if (opts.pullHangsFor && owner?.uploaderPub === opts.pullHangsFor) return new Promise<void>(() => {});
+      if (opts.pullGate && !held.has(c)) { await opts.pullGate; throw new Error('pull failed'); }
+      if (opts.pullFails && !held.has(c)) throw new Error('pull failed');
+      held.add(c);
+      if (owner) await recordOwner(c, owner);
+    },
+    // Records an owner if one is ever handed to it, as the pre-fix store did — so a push that passed one on would show.
+    markCached: async (c: string, owner?: string) => { held.add(c); if (owner) meta.set(c, { uploaderPub: owner }); },
+    recordOwner,
+    saveCacheGroup: async () => {},
+    storageUsedBytes: async () => 0,
+    deleteBlock: async (c: string) => { held.delete(c); meta.delete(c); },
+    deleteHeld: async (c: string) => { held.delete(c); meta.delete(c); },
+    cascadeOf: async () => [],
+    getCachedMeta: async (c: string) => meta.get(c) ?? null,
+    getBlock: async () => null,
+    pushBlock: async () => {},
+  };
+  const forgotten: string[] = [];
+  const receipts: StorageReceipt[] = [];
+  const cacheRequests: CacheRequest[] = [];
+  const delivered: { del?: (r: unknown) => Promise<void> } = {};
+  const net = {
+    running: true,
+    publishStorageReceipt: (r: StorageReceipt) => { receipts.push(r); },
+    publishCacheRequest: (r: CacheRequest) => { cacheRequests.push(r); },
+    publishReplaceRequest: () => {},
+    publishDeleteRequest: () => {},
+    saveTrackedCid: (r: { cid: string }) => { trackedRecords.set(r.cid, structuredClone(r)); },
+    deleteTrackedCid: (cid: string) => { forgotten.push(cid); trackedRecords.delete(cid); },
+    loadTrackedCids: async () => [...trackedRecords.values()].map(r => structuredClone(r)),
+    deleteFileIndexRecord: async () => {},
+    saveFileIndexRecord: async () => {},
+    loadFileIndex: async () => [],
+    watchCacheRequests: () => {},
+    watchStorageReceipts: () => {},
+    watchDeleteRequests: (h: (r: unknown) => Promise<void>) => { delivered.del = h; },
+    watchReplaceRequests: () => {},
+    watchFileAnnouncements: () => {},
+    on: () => {},
+  };
+  const sm = new StorageManager(ledger as never, net as never, (opts.store ?? store) as never, new Map([[local.pub, local.keys]]));
+  const internals = sm as unknown as {
+    intake: {
+      handleCacheRequest(r: CacheRequest): Promise<void>;
+      onBlockPushed(cid: string, bytes?: number): void;
+      admitPush(cid: string, bytes: number): Promise<boolean>;
+      sweepUnclaimed(now: number): Promise<void>;
+      unclaimedCount: number;
+    };
+    withdrawal: WithdrawalDeps;
+    trackedCids: Map<string, unknown>;
+    retryPendingDistributions(): Promise<void>;
+  };
+  return {
+    sm, held, meta, forgotten, receipts, cacheRequests, providers,
+    intake: internals.intake,
+    retryPending: () => internals.retryPendingDistributions(),
+    cacheRequest: (r: CacheRequest) => internals.intake.handleCacheRequest(r),
+    /**
+     * A POST of the bytes, as the block server hands it on once stored. A
+     * pushed block carries no owner: `_forgedOwner` is what the pre-fix wire
+     * format let a pusher put in the query string, and is never passed on.
+     */
+    push: async (cid: string, _forgedOwner?: string, bytes = 1) => {
+      internals.intake.onBlockPushed(cid, bytes);
+      await new Promise(r => setTimeout(r, 0));
+    },
+    del: (r: DeleteRequest) => handleDeleteRequest(r, internals.withdrawal),
+    replace: (r: ReplaceRequest) => handleReplaceRequest(r, internals.withdrawal),
+    tracked: internals.trackedCids,
+    persisted,
+    /** The real start path (loads tracked CIDs); its timers are faked and never fire. */
+    start: async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval'] });
+      await sm.start();
+      sm.stop();
+    },
+    /** A delete off gossip, through the handler start() registered. */
+    deliverDelete: (r: DeleteRequest) => delivered.del!(r),
+  };
+}
+
+const cacheReq = (cids: string[], signer: KeyPair, signerPub: string, timestamp: number, targets = [holderPub]): CacheRequest => ({
+  cid: cids[0], additionalCids: cids.length > 1 ? cids.slice(1) : undefined,
+  targetProviders: targets, uploaderPub: signerPub, uploaderSmokeAddr: 'smoke-owner', timestamp,
+  signature: signStorageMsg(cachePayload(cids, signerPub, timestamp), signer),
+});
+
+/**
+ * The real SmokeStore over an in-memory smoke FS (OPFS unopened: every call a
+ * miss), as in smoke-store.test.ts — its owner records and cache-group cascade
+ * are what the delete path must not get around. `present` are bytes already
+ * here, so `cache()` fetches nothing (an own upload, or bytes a holder got).
+ */
+function realStore(present: string[] = []) {
+  const files = new Map<string, Uint8Array>();
+  for (const c of present) files.set(`/blocks/${c}`, new Uint8Array([1]));
+  const fs = {
+    exists: async (p: string) => files.has(p),
+    read: async (p: string) => { const f = files.get(p); if (!f) throw new Error(`ENOENT ${p}`); return f; },
+    write: async (p: string, d: Uint8Array) => { files.set(p, d); },
+    delete: async (p: string) => { files.delete(p); },
+    readdir: async (dir: string) => [...files.keys()].filter(k => k.startsWith(`${dir}/`)).map(k => k.slice(dir.length + 1)),
+  };
+  const store = new SmokeStore('ws://unused');
+  // No network here: a push would only fail, leaving its timeout timer behind.
+  Object.assign(store as unknown as Record<string, unknown>, { fs, started: true, pushBlock: async () => {} });
+  return { store, files };
+}
+const deleteReq = (cids: string[], signer: KeyPair, signerPub: string, timestamp: number): DeleteRequest => ({
+  cids, ownerPub: signerPub, timestamp, signature: signStorageMsg(deletePayload(cids, signerPub, timestamp), signer),
+});
+const replaceReq = (oldCids: string[], newCids: string[], signer: KeyPair, signerPub: string, timestamp: number): ReplaceRequest => ({
+  oldCid: oldCids[0], oldAdditionalCids: oldCids.length > 1 ? oldCids.slice(1) : undefined,
+  newCid: newCids[0], newAdditionalCids: newCids.length > 1 ? newCids.slice(1) : undefined,
+  ownerPub: signerPub, uploaderSmokeAddr: 'smoke-owner', timestamp,
+  signature: signStorageMsg(replacePayload(oldCids, newCids, signerPub, timestamp), signer),
+});
+
+describe('holder: a replayed delete after the owner re-publishes', () => {
+  it('deletes nothing — and a NEWER delete by the owner still works', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    const captured = deleteReq(['file'], alice, alicePub, 2_000);
+    await h.del(captured);
+    expect(h.held.has('file')).toBe(false);                 // the genuine delete acted
+
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 3_000));   // Alice re-publishes
+    expect(h.held.has('file')).toBe(true);
+    await h.del(captured);                                  // Mallory replays the capture
+    expect(h.held.has('file')).toBe(true);
+
+    await h.del(deleteReq(['file'], alice, alicePub, 4_000));
+    expect(h.held.has('file')).toBe(false);
+  });
+
+  it('protects an inner content CID re-published under a new meta CID', async () => {
+    // Same bytes ⇒ same content CID; the delete names it explicitly.
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['meta-1', 'content'], alice, alicePub, 1_000));
+    const captured = deleteReq(['meta-1', 'content'], alice, alicePub, 2_000);
+    await h.del(captured);
+    await h.cacheRequest(cacheReq(['meta-2', 'content'], alice, alicePub, 3_000));
+    await h.del(captured);
+    expect(h.held.has('meta-2')).toBe(true);
+    expect(h.held.has('content')).toBe(true);
+  });
+
+  it('a holder that acted on a delete refuses it again when the re-publish\'s pushed bytes beat its request', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    const captured = deleteReq(['file'], alice, alicePub, 2_000);
+    await h.del(captured);
+    await h.push('file');                                   // re-publish: the push arrives first…
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 3_000));   // …then its signed request
+    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 3_000 });
+    await h.del(captured);                                  // owner known: only the replay guard can refuse it
+    expect(h.held.has('file')).toBe(true);
+    await h.del(deleteReq(['file'], alice, alicePub, 4_000));
+    expect(h.held.has('file')).toBe(false);
+  });
+
+  it('a delete signed at exactly the owner\'s publish time is refused — equal cannot be ordered after it', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    await h.del(deleteReq(['file'], alice, alicePub, 1_000));
+    expect(h.held.has('file')).toBe(true);
+  });
+
+  it('an owner-signed timestamp is only compared with the SAME owner\'s records', async () => {
+    // Bob's (far later) cache request for the same bytes says nothing about
+    // Alice's deletes: Bob's clock is not Alice's (PROPOSALS T3).
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['shared'], alice, alicePub, 1_000));   // cached for Alice
+    await h.cacheRequest(cacheReq(['shared'], bob, bobPub, 9_000));       // already held: owner stays Alice
+    await h.del(deleteReq(['shared'], alice, alicePub, 2_000));
+    expect(h.held.has('shared')).toBe(false);
+  });
+});
+
+describe('owner\'s own node: a replayed delete after re-distributing', () => {
+  it('neither deletes the copy nor stops tracking it', async () => {
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
+    const captured = deleteReq(['file'], alice, alicePub, Date.now() - 60_000);
+    o.held.add('file');                                     // own upload, still held here
+    o.meta.set('file', { uploaderPub: alicePub });
+    await o.sm.distributeContent('file', alicePub, alice);
+    expect(o.tracked.has('file')).toBe(true);
+    await o.del(captured);
+    expect(o.held.has('file')).toBe(true);
+    expect(o.tracked.has('file')).toBe(true);
+    expect(o.forgotten).toEqual([]);
+  });
+});
+
+describe('replace requests', () => {
+  it('a replayed replace after the owner re-publishes the old CID deletes nothing', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 1_000));
+    const captured = replaceReq(['old'], ['new'], alice, alicePub, 2_000);
+    await h.replace(captured);
+    expect(h.held.has('old')).toBe(false);
+    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 3_000));     // Alice re-publishes old
+    await h.replace(captured);
+    expect(h.held.has('old')).toBe(true);
+  });
+
+  it('old CIDs smuggled into a valid replace are not deleted', async () => {
+    // The additional-CID lists rode outside the signature, and only the primary's
+    // owner was checked: any captured replace could delete anything listed.
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 1_000));
+    await h.cacheRequest(cacheReq(['alice-other'], alice, alicePub, 1_000));
+    const genuine = replaceReq(['old'], ['new'], alice, alicePub, 2_000);
+    await h.replace({ ...genuine, oldAdditionalCids: ['alice-other'] });
+    expect(h.held.has('alice-other')).toBe(true);
+  });
+
+  it('an owner cannot delete another uploader\'s CID by listing it in her own replace', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 1_000));
+    await h.cacheRequest(cacheReq(['bobs-file'], bob, bobPub, 1_000));
+    await h.replace(replaceReq(['old', 'bobs-file'], ['new'], alice, alicePub, 2_000));
+    expect(h.held.has('old')).toBe(false);
+    expect(h.held.has('bobs-file')).toBe(true);
+  });
+});
+
+describe('cache requests', () => {
+  it('additional CIDs smuggled into a valid cache request are not taken in under the uploader\'s name', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    const genuine = cacheReq(['file'], alice, alicePub, 1_000);
+    await h.cacheRequest({ ...genuine, additionalCids: ['someone-elses'] });
+    expect(h.held.has('someone-elses')).toBe(false);
+    expect(h.meta.get('someone-elses')).toBeUndefined();
+  });
+});
+
+describe('holder: a push never decides who a copy belongs to', () => {
+  it('Mallory pushing the bytes of Alice\'s file, owner forged in the query, cannot then delete Alice\'s copy', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    await h.push('file', malloryPub);
+    await h.del(deleteReq(['file'], mallory, malloryPub, 9_000));
+    expect(h.held.has('file')).toBe(true);
+    expect(h.meta.get('file')?.uploaderPub).toBe(alicePub);
+  });
+
+  it('pushed bytes are held for no one until the owner\'s signed request arrives, then for that owner', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.push('file', malloryPub);                       // the push beats the request
+    expect(h.held.has('file')).toBe(true);
+    expect(h.meta.get('file')).toBeUndefined();
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+  });
+
+  it('bytes pushed while the pull is in flight take their owner from the request that asked for them', async () => {
+    // Strict NAT: the reason the push path exists.
+    let fail!: () => void;
+    const h = node({ pub: holderPub, keys: holder }, [], { pullGate: new Promise<void>(r => { fail = r; }) });
+    const req = h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    await new Promise(r => setTimeout(r, 0));
+    await h.push('file');
+    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+    fail();
+    await req;
+    await h.del(deleteReq(['file'], alice, alicePub, 2_000));    // so the owner can still withdraw it
+    expect(h.held.has('file')).toBe(false);
+  });
+
+  it('a claim ends with its failed pull: bytes pushed after it are held for no one until a request claims them', async () => {
+    // Else a key that copied the CIDs off gossip, naming a dead address, held a
+    // claim forever and took the owner's later push for itself.
+    const h = node({ pub: holderPub, keys: holder }, [], { pullFails: true });
+    await h.cacheRequest(cacheReq(['file'], mallory, malloryPub, 1_000));   // dead address: the pull fails
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 2_000));       // the owner, behind strict NAT
+    await h.push('file');                                                   // the owner's push
+    expect(h.meta.get('file')).toBeUndefined();
+    expect(h.receipts).toEqual([]);
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 3_000));       // the owner's re-sent request
+    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 3_000 });
+    expect(h.receipts.filter(r => r.cid === 'file')).toHaveLength(1);
+  });
+});
+
+describe('holder: the replay guard survives a restart', () => {
+  it('refuses a delete signed before the owner re-published, after restarting', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    const captured = deleteReq(['file'], alice, alicePub, 2_000);
+    await h.del(captured);
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 3_000));   // re-published
+    const r = node({ pub: holderPub, keys: holder }, [], { persisted: h.persisted });
+    await r.del(captured);
+    expect(r.held.has('file')).toBe(true);
+    await r.del(deleteReq(['file'], alice, alicePub, 4_000));          // a newer delete still acts
+    expect(r.held.has('file')).toBe(false);
+  });
+
+  it('also when the copy was already held as the owner re-published it (the holder missed the delete)', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    const missed = deleteReq(['file'], alice, alicePub, 2_000);        // never reached this holder
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 3_000));   // names a copy held here
+    const r = node({ pub: holderPub, keys: holder }, [], { persisted: h.persisted });
+    await r.del(missed);
+    expect(r.held.has('file')).toBe(true);
+  });
+
+  it('another owner\'s publish time is never weighed against this owner\'s delete (PROPOSALS T3)', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['shared'], alice, alicePub, 1_000));
+    await h.cacheRequest(cacheReq(['shared'], bob, bobPub, 9_000));     // same bytes, Bob's later clock
+    const r = node({ pub: holderPub, keys: holder }, [], { persisted: h.persisted });
+    await r.del(deleteReq(['shared'], alice, alicePub, 2_000));
+    expect(r.held.has('shared')).toBe(false);
+  });
+});
+
+describe('owner\'s own node: the replay guard survives a restart', () => {
+  it('a restarted owner neither deletes nor forgets a re-distributed file on a delete signed before it', async () => {
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
+    const captured = deleteReq(['file'], alice, alicePub, Date.now() - 60_000);
+    o.held.add('file');
+    await o.sm.distributeContent('file', alicePub, alice);
+    const r = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }], { persisted: o.persisted });
+    await r.start();
+    expect(r.tracked.has('file')).toBe(true);
+    await r.deliverDelete(captured);
+    expect(r.held.has('file')).toBe(true);
+    expect(r.tracked.has('file')).toBe(true);
+    expect(r.forgotten).toEqual([]);
+  });
+
+  it('a re-upload still staging here (no provider yet) survives a delete signed before it, before and after a restart', async () => {
+    const o = node({ pub: alicePub, keys: alice });                    // no other provider: staging
+    const captured = deleteReq(['file'], alice, alicePub, Date.now() - 60_000);
+    o.held.add('file');
+    const res = await o.sm.distributeContent('file', alicePub, alice);
+    expect(res.providers).toEqual([]);
+    await o.del(captured);
+    expect(o.held.has('file')).toBe(true);
+    const r = node({ pub: alicePub, keys: alice }, [], { persisted: o.persisted });
+    await r.start();
+    await r.deliverDelete(captured);
+    expect(r.held.has('file')).toBe(true);
+    expect(r.tracked.has('file')).toBe(true);
+  });
+});
+
+describe('holder: a replayed OLD cache request', () => {
+  it('does not bring back content its owner deleted — and the owner\'s own later re-publish is taken in', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    const old = cacheReq(['file'], alice, alicePub, 1_000);
+    await h.cacheRequest(old);
+    await h.del(deleteReq(['file'], alice, alicePub, 2_000));
+    expect(h.held.has('file')).toBe(false);
+    await h.cacheRequest(old);                                         // Mallory replays the capture
+    expect(h.held.has('file')).toBe(false);
+    expect(h.meta.get('file')).toBeUndefined();
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 3_000));
+    expect(h.held.has('file')).toBe(true);
+  });
+
+  it('is refused whole when any CID in it was withdrawn after it was signed', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    const old = cacheReq(['meta-1', 'content'], alice, alicePub, 1_000);
+    await h.cacheRequest(old);
+    await h.del(deleteReq(['content'], alice, alicePub, 2_000));
+    await h.cacheRequest(old);
+    expect(h.held.has('content')).toBe(false);
+  });
+
+  it('another owner\'s withdrawal never refuses this owner\'s request (PROPOSALS T3)', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['shared'], alice, alicePub, 5_000));
+    await h.del(deleteReq(['shared'], alice, alicePub, 6_000));
+    await h.cacheRequest(cacheReq(['shared'], bob, bobPub, 1_000));     // Bob's clock is not Alice's
+    expect(h.held.has('shared')).toBe(true);
+    expect(h.meta.get('shared')?.uploaderPub).toBe(bobPub);
+  });
+});
+
+describe('holder: custody is confirmed only for a whole file held for the owner who asked', () => {
+  const receiptsFor = (h: { receipts: StorageReceipt[] }, cid: string) => h.receipts.filter(r => r.cid === cid);
+
+  it('bytes pushed with no signed request get no receipt; the request then records the owner and confirms', async () => {
+    // The request was lost in an unformed mesh (SCREENING.md §7). A receipt here
+    // would make the owner count a copy its own delete can never reach.
+    const h = node({ pub: holderPub, keys: holder });
+    await h.push('file');
+    expect(h.receipts).toEqual([]);
+    expect(h.meta.get('file')).toBeUndefined();
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+    expect(receiptsFor(h, 'file')).toHaveLength(1);
+    await h.del(deleteReq(['file'], alice, alicePub, 2_000));
+    expect(h.held.has('file')).toBe(false);
+  });
+
+  it('a pushed manifest is not confirmed before the rest of its file is here', async () => {
+    // Strict NAT: every pull fails, the blocks arrive by push one at a time. A
+    // receipt for the root alone lets the publisher release chunks no holder has.
+    let fail!: () => void;
+    const h = node({ pub: holderPub, keys: holder }, [], { pullGate: new Promise<void>(r => { fail = r; }) });
+    const req = h.cacheRequest(cacheReq(['meta', 'chunk'], alice, alicePub, 1_000));
+    await new Promise(r => setTimeout(r, 0));
+    await h.push('meta');                                  // lands during its pull
+    expect(h.meta.get('meta')?.uploaderPub).toBe(alicePub);
+    expect(h.receipts).toEqual([]);
+    await h.push('chunk');                                 // before its pull began: held for no one yet
+    expect(h.receipts).toEqual([]);
+    fail();
+    await req;                                             // the request reaches the chunk, claims it, confirms
+    expect(receiptsFor(h, 'meta')).toHaveLength(1);
+    expect(h.receipts).toHaveLength(1);
+  });
+
+  it('a request for content held for another key gets no receipt — the owner must not count a copy that key can delete', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['meta', 'content'], mallory, malloryPub, 1_000));   // Mallory pre-claims
+    const before = h.receipts.length;
+    await h.cacheRequest(cacheReq(['meta', 'content'], alice, alicePub, 2_000));
+    expect(h.receipts.length).toBe(before);
+    expect(h.meta.get('meta')?.uploaderPub).toBe(malloryPub);
+  });
+
+  it('the receipt names whom the copy is held for, and the owner admits only a copy held for itself', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['meta', 'content'], mallory, malloryPub, 1_000));   // Mallory claimed it first
+    await h.cacheRequest(cacheReq(['m-alice'], alice, alicePub, 1_500));
+    expect(receiptsFor(h, 'meta')[0].ownerPub).toBe(malloryPub);
+    expect(receiptsFor(h, 'm-alice')[0].ownerPub).toBe(alicePub);
+    // Alice tracks `meta` as her own (identical bytes): the holder's receipt for
+    // Mallory's copy must not count for her — Mallory can delete that copy.
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
+    o.held.add('meta');
+    await o.sm.distributeContent('meta', alicePub, alice, ['content']);
+    await o.sm.handleReceipt(receiptsFor(h, 'meta')[0]);
+    expect(o.sm.holderCounts('meta').ever).toBe(0);
+    const forAlice = node({ pub: holderPub, keys: holder });
+    await forAlice.cacheRequest(cacheReq(['meta', 'content'], alice, alicePub, 2_000));
+    await o.sm.handleReceipt(receiptsFor(forAlice, 'meta')[0]);
+    expect(o.sm.holderCounts('meta').ever).toBe(1);
+  });
+
+  it('a reader\'s receipt that a provider served the bytes admits no holder', async () => {
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
+    o.held.add('file');
+    await o.sm.distributeContent('file', alicePub, alice);
+    const unsigned = { cid: 'file', providerPub: holderPub, requesterPub: malloryPub, latencyMs: 5, success: true,
+      timestamp: Date.now(), ownerPub: alicePub };
+    await o.sm.handleReceipt({ ...unsigned, signature: signStorageMsg(receiptSigningPayload(unsigned), mallory) } as StorageReceipt);
+    expect(o.sm.holderCounts('file').ever).toBe(0);
+  });
+
+  it('another key\'s pull stuck in flight does not drop the owner\'s request for the same CID', async () => {
+    const h = node({ pub: holderPub, keys: holder }, [], { pullHangsFor: malloryPub });
+    void h.cacheRequest(cacheReq(['file'], mallory, malloryPub, 1_000));   // stuck on a dead address
+    await new Promise(r => setTimeout(r, 0));
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 2_000));
+    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 2_000 });
+    expect(receiptsFor(h, 'file')).toHaveLength(1);
+  });
+});
+
+describe('holder: a cache group never carries a delete past the per-CID checks (real SmokeStore cascade)', () => {
+  it('a stranger listing another owner\'s held CID beside her own cannot delete it through her own file', async () => {
+    const { store } = realStore(['y', 'x']);
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    await h.cacheRequest(cacheReq(['y'], alice, alicePub, 1_000));
+    await h.cacheRequest(cacheReq(['x', 'y'], mallory, malloryPub, 2_000));
+    await h.del(deleteReq(['x'], mallory, malloryPub, 3_000));
+    expect(await store.isCached('x')).toBe(false);
+    expect(await store.isCached('y')).toBe(true);
+    expect(await store.getCachedMeta('y')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+  });
+
+  it('two owners of the same bytes: the second owner\'s delete or replace leaves the first owner\'s copy', async () => {
+    const { store } = realStore(['m-alice', 'm-bob', 'm-bob-2', 'm-bob-3', 'content']);
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    await h.cacheRequest(cacheReq(['m-alice', 'content'], alice, alicePub, 1_000));
+    await h.cacheRequest(cacheReq(['m-bob', 'content'], bob, bobPub, 2_000));
+    await h.del(deleteReq(['m-bob'], bob, bobPub, 3_000));
+    expect(await store.isCached('m-bob')).toBe(false);
+    expect(await store.isCached('content')).toBe(true);
+    await h.cacheRequest(cacheReq(['m-bob-2', 'content'], bob, bobPub, 4_000));
+    await h.replace(replaceReq(['m-bob-2'], ['m-bob-3'], bob, bobPub, 5_000));
+    expect(await store.isCached('content')).toBe(true);
+    expect(await store.getCachedMeta('content')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+  });
+
+  it('a delete the holder missed, signed before the owner re-published the content under a new meta CID, spares the content', async () => {
+    const { store } = realStore(['m1', 'm2', 'content']);
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    await h.cacheRequest(cacheReq(['m1', 'content'], alice, alicePub, 1_000));
+    const missed = deleteReq(['m1'], alice, alicePub, 2_000);           // never reached this holder in time
+    await h.cacheRequest(cacheReq(['m2', 'content'], alice, alicePub, 3_000));
+    await h.del(missed);                                               // arrives late, or replayed
+    expect(await store.isCached('m1')).toBe(false);                    // m1 really was withdrawn
+    expect(await store.isCached('m2')).toBe(true);
+    expect(await store.isCached('content')).toBe(true);
+    expect(await store.getCachedMeta('content')).toEqual({ uploaderPub: alicePub, publishedAt: 3_000 });
+  });
+
+  it('the owner\'s own delete of a root still reaches every chunk listed with it', async () => {
+    const { store } = realStore(['meta', 'c1', 'c2']);
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    await h.cacheRequest(cacheReq(['meta', 'c1', 'c2'], alice, alicePub, 1_000));
+    await h.del(deleteReq(['meta'], alice, alicePub, 2_000));          // the UI names only the root of a streamed file
+    for (const c of ['meta', 'c1', 'c2']) expect(await store.isCached(c)).toBe(false);
+    expect(await store.listCached()).toEqual([]);
+  });
+});
+
+describe('owner\'s own node: its own upload is its own, inner CIDs included', () => {
+  it('another key can neither claim an inner CID of an own upload by cache request or push, nor delete it', async () => {
+    const { store, files } = realStore(['meta', 'content']);           // own upload: bytes, no /cached marker
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }], { store });
+    await o.sm.distributeContent('meta', alicePub, alice, ['content']);
+    // Alice's node is a provider too, so Mallory can name it as a target.
+    await o.cacheRequest(cacheReq(['content'], mallory, malloryPub, Date.now(), [alicePub]));
+    await o.push('content');
+    expect(await store.getCachedMeta('content')).toBeNull();
+    expect(await store.isCached('content')).toBe(false);               // still an own upload, not a cached copy
+    expect(o.receipts).toEqual([]);
+    await o.del(deleteReq(['content'], mallory, malloryPub, Date.now() + 1_000));
+    expect(files.has('/blocks/content')).toBe(true);
+  });
+
+  it('a tracked inner CID resolves to its owner before any cached-meta recorded for another key', async () => {
+    const { store, files } = realStore(['meta', 'content']);
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }], { store });
+    await o.sm.distributeContent('meta', alicePub, alice, ['content']);
+    await store.markCached('content');                                 // a claim recorded before this node tracked it
+    await store.recordOwner('content', { uploaderPub: malloryPub, publishedAt: 1 });
+    await o.del(deleteReq(['content'], mallory, malloryPub, Date.now() + 1_000));
+    expect(files.has('/blocks/content')).toBe(true);
+  });
+
+  it('nor by a replace that names it as new content — first making a file of her own here, so the node counts as its holder', async () => {
+    const { store, files } = realStore(['meta', 'content', 'm-old']);
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }], { store });
+    await o.sm.distributeContent('meta', alicePub, alice, ['content']);
+    const t0 = Date.now();
+    await o.cacheRequest(cacheReq(['m-old'], mallory, malloryPub, t0, [alicePub]));
+    expect((await store.getCachedMeta('m-old'))?.uploaderPub).toBe(malloryPub);   // the node holds m-old for her
+    await o.replace(replaceReq(['m-old'], ['content'], mallory, malloryPub, t0 + 1));
+    expect(await store.getCachedMeta('content')).toBeNull();
+    expect(await store.isCached('content')).toBe(false);
+    expect(o.receipts.filter(r => r.cid === 'content')).toEqual([]);
+    // Her tombstone for it would reach nothing: no cached copy is recorded for her.
+    expect(await store.listCached()).not.toContain('content');
+    expect(files.has('/blocks/content')).toBe(true);
+  });
+});
+
+describe('owner\'s own node: a deleted staging file stays deleted', () => {
+  const addProvider = (o: ReturnType<typeof node>) => o.providers.set(holderPub,
+    { pub: holderPub, capacityGB: 10, score: 1, deviceId: 'dev-holder', smokeAddr: 'addr-holder' });
+
+  it('a provider registering after the delete neither re-tracks nor re-requests it', async () => {
+    const o = node({ pub: alicePub, keys: alice });                    // no other provider: staging
+    o.held.add('file');
+    expect((await o.sm.distributeContent('file', alicePub, alice)).providers).toEqual([]);
+    o.sm.publishDelete(['file'], alicePub, alice);
+    addProvider(o);
+    await o.retryPending();
+    expect(o.tracked.has('file')).toBe(false);
+    expect(o.cacheRequests).toEqual([]);
+  });
+
+  it('nor does it re-distribute the old content of a replace', async () => {
+    const o = node({ pub: alicePub, keys: alice });
+    o.held.add('old');
+    await o.sm.distributeContent('old', alicePub, alice);
+    await o.sm.replaceContent('old', 'new', alicePub, alice);           // also staging: still no provider
+    addProvider(o);
+    await o.retryPending();
+    expect(o.tracked.has('old')).toBe(false);
+    expect(o.cacheRequests.map(r => r.cid)).toEqual(['new']);
+  });
+
+  it('nor when the delete lands while a retry is still preparing its request', async () => {
+    const o = node({ pub: alicePub, keys: alice });
+    o.held.add('file');
+    await o.sm.distributeContent('file', alicePub, alice, ['inner']);  // staging
+    addProvider(o);
+    // The retry waits on hub registration for its own address; the delete lands meanwhile.
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const st = (o.sm as unknown as { store: { getSmokeHostname: () => Promise<string> } }).store;
+    st.getSmokeHostname = () => gate.then(() => 'smoke-self');
+    const retry = o.retryPending();
+    await new Promise(r => setTimeout(r, 0));
+    o.sm.publishDelete(['file'], alicePub, alice);
+    release();
+    await retry;
+    expect(o.tracked.has('file')).toBe(false);
+    expect(o.persisted.trackedRecords.has('file')).toBe(false);
+    expect((o.sm as unknown as { ownCids: Map<string, unknown> }).ownCids.has('inner')).toBe(false);
+    expect(o.cacheRequests).toEqual([]);
+  });
+
+  it('a fresh upload deleted while its first request is prepared is not tracked or published', async () => {
+    const o = node({ pub: alicePub, keys: alice });
+    addProvider(o);
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const st = (o.sm as unknown as { store: { getSmokeHostname: () => Promise<string> } }).store;
+    st.getSmokeHostname = () => gate.then(() => 'smoke-self');
+    const dist = o.sm.distributeContent('file', alicePub, alice);
+    await new Promise(r => setTimeout(r, 0));
+    o.sm.publishDelete(['file'], alicePub, alice);
+    release();
+    expect((await dist).providers).toEqual([]);
+    expect(o.tracked.has('file')).toBe(false);
+    expect(o.cacheRequests).toEqual([]);
+  });
+});
+
+describe('holder: a replayed replace never takes back new content its owner withdrew since', () => {
+  it('drops the old content it names, but does not re-take the withdrawn new content', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['old'], alice, alicePub, 1_000));
+    await h.cacheRequest(cacheReq(['new'], alice, alicePub, 1_500));
+    const captured = replaceReq(['old'], ['new'], alice, alicePub, 2_000);   // never reached this holder in time
+    await h.del(deleteReq(['new'], alice, alicePub, 3_000));
+    await h.replace(captured);
+    expect(h.held.has('old')).toBe(false);
+    expect(h.held.has('new')).toBe(false);
+  });
+});
+
+describe('the same bytes published as two files: withdrawing one leaves what the other lists', () => {
+  it('owner: the delete names, and returns for local deletion, only what no other own file lists', async () => {
+    const o = node({ pub: alicePub, keys: alice });
+    await o.sm.distributeContent('m1', alicePub, alice, ['X', 'only-1']);   // staging: no provider
+    await o.sm.distributeContent('m2', alicePub, alice, ['X']);
+    expect(o.sm.publishDelete(['m1', 'X', 'only-1'], alicePub, alice)).toEqual(['m1', 'only-1']);
+    expect(o.tracked.has('m2')).toBe(true);
+    expect((o.sm as unknown as { ownCids: Map<string, unknown> }).ownCids.has('X')).toBe(true);
+  });
+
+  it('owner: releasing one file\'s copy keeps an inner CID another unreleased own file lists', async () => {
+    const holders = Array.from({ length: 10 }, (_, i) => ({ pub: `h${i}`, deviceId: `dev-${i}` }));
+    const o = node({ pub: alicePub, keys: alice }, holders);
+    for (const c of ['m1', 'm2', 'X']) o.held.add(c);
+    await o.sm.distributeContent('m1', alicePub, alice, ['X']);
+    await o.sm.distributeContent('m2', alicePub, alice, ['X']);
+    const internals = o.sm as unknown as {
+      store: Record<string, unknown>;
+      trackedCids: Map<string, { confirmedProviders: Set<string> }>;
+      releasePublisherCopy(cid: string): Promise<void>;
+    };
+    internals.store.fetchBlockFromProvider = async () => new Uint8Array([1]);
+    internals.trackedCids.get('m1')!.confirmedProviders = new Set(holders.map(h => h.pub));
+    await internals.releasePublisherCopy('m1');
+    expect(o.held.has('m1')).toBe(false);
+    expect(o.held.has('X')).toBe(true);
+    expect(o.held.has('m2')).toBe(true);
+  });
+
+  it('owner: deleting one own stream file leaves the chunks another own file\'s chunk index lists', async () => {
+    const { store } = realStore();
+    const deleted: string[] = [];
+    Object.assign(store as unknown as Record<string, unknown>, { opfs: { delete: async (c: string) => { deleted.push(c); } } });
+    const save = (store as unknown as { saveChunkIndex(m: string, c: string[]): Promise<void> }).saveChunkIndex.bind(store);
+    await save('m1', ['X', 'c1']);
+    await save('m2', ['X']);
+    await store.deleteBlock('m1');
+    expect(deleted).toContain('c1');
+    expect(deleted).not.toContain('X');
+    await store.deleteBlock('m2');
+    expect(deleted).toContain('X');                                    // the last file listing it takes it
+  });
+
+  it('holder: the owner\'s delete of one root does not cascade into content the other root still lists', async () => {
+    const { store } = realStore(['m1', 'm2', 'X']);
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    await h.cacheRequest(cacheReq(['m1', 'X'], alice, alicePub, 1_000));
+    await h.cacheRequest(cacheReq(['m2', 'X'], alice, alicePub, 2_000));
+    await h.cacheRequest(cacheReq(['m1', 'X'], alice, alicePub, 2_500));   // m1's repair: both raised past m2's publish
+    await h.del(deleteReq(['m1'], alice, alicePub, 3_000));             // the UI names only the root of a stream
+    expect(await store.isCached('m1')).toBe(false);
+    expect(await store.isCached('X')).toBe(true);
+    expect(await store.isCached('m2')).toBe(true);
+    await h.del(deleteReq(['m2'], alice, alicePub, 4_000));
+    expect(await store.listCached()).toEqual([]);
+  });
+});
+
+describe('holder: a withdrawal that lands while the file is still being taken in', () => {
+  /** The real store, with the pull of `slow` held until released (bytes already here: no network). */
+  function slowPull(present: string[], slow: string) {
+    const { store } = realStore(present);
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const cache = store.cache.bind(store);
+    (store as unknown as { cache: typeof store.cache }).cache = async (c, ...rest) => {
+      if (c === slow) await gate;
+      return cache(c, ...rest);
+    };
+    return { store, release };
+  }
+  const tick = () => new Promise(r => setTimeout(r, 0));
+
+  it('a streamed file: the delete names only its root; the chunks pulled after it are not kept', async () => {
+    const { store, release } = slowPull(['meta', 'c1', 'c2'], 'c1');
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    const taking = h.cacheRequest(cacheReq(['meta', 'c1', 'c2'], alice, alicePub, 1_000));
+    await tick(); await tick();
+    expect(await store.isCached('meta')).toBe(true);
+    await h.del(deleteReq(['meta'], alice, alicePub, 2_000));
+    release();
+    await taking;
+    expect(await store.listCached()).toEqual([]);
+    expect(h.receipts.filter(r => r.cid)).toEqual([]);    // a delete re-announces presence: no custody receipt
+  });
+
+  it('a small file: content still being pulled when the delete names it is not kept either', async () => {
+    const { store, release } = slowPull(['meta', 'content'], 'content');
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    const taking = h.cacheRequest(cacheReq(['meta', 'content'], alice, alicePub, 1_000));
+    await tick(); await tick();
+    await h.del(deleteReq(['meta', 'content'], alice, alicePub, 2_000));   // content: not held yet
+    release();
+    await taking;
+    expect(await store.listCached()).toEqual([]);
+    expect(h.receipts.filter(r => r.cid)).toEqual([]);    // a delete re-announces presence: no custody receipt
+  });
+
+  it('a push for a request withdrawn since is held for no one, and goes when unclaimed', async () => {
+    let fail!: () => void;
+    const h = node({ pub: holderPub, keys: holder }, [], { pullGate: new Promise<void>(r => { fail = r; }) });
+    const taking = h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    await tick();
+    await h.del(deleteReq(['file'], alice, alicePub, 2_000));              // nothing here yet to delete
+    await h.push('file');
+    expect(h.meta.get('file')).toBeUndefined();
+    fail();
+    await taking;
+    expect(h.receipts).toEqual([]);
+    await h.intake.sweepUnclaimed(Date.now() + UNCLAIMED_TTL_MS);
+    expect(h.held.has('file')).toBe(false);
+  });
+
+  it('a request NOT withdrawn still completes as before', async () => {
+    const { store, release } = slowPull(['meta', 'c1'], 'c1');
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    const taking = h.cacheRequest(cacheReq(['meta', 'c1'], alice, alicePub, 1_000));
+    await tick(); await tick();
+    await h.del(deleteReq(['other'], alice, alicePub, 2_000));
+    await h.del(deleteReq(['meta'], mallory, malloryPub, 2_000));          // not hers: noted for her only
+    release();
+    await taking;
+    expect(await store.listCached()).toEqual(expect.arrayContaining(['meta', 'c1']));
+    expect(h.receipts.filter(r => r.cid === 'meta')).toHaveLength(1);
+  });
+});
+
+describe('holder: pushed bytes nobody claimed are bounded, and go', () => {
+  it('a node that is not this device\'s provider refuses a push before anything is written', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    expect(await h.intake.admitPush('x', 1)).toBe(true);
+    h.providers.get(holderPub)!.deviceId = 'another-device';
+    expect(await h.intake.admitPush('x', 1)).toBe(false);
+  });
+
+  it('an unclaimed push is deleted once past its time; a claimed one stays', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.push('junk');
+    await h.push('file');
+    expect(h.held.has('junk')).toBe(true);
+    expect(h.intake.unclaimedCount).toBe(2);
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    expect(h.intake.unclaimedCount).toBe(1);
+    await h.intake.sweepUnclaimed(Date.now() + UNCLAIMED_TTL_MS - 60_000);
+    expect(h.held.has('junk')).toBe(true);                     // not yet
+    await h.intake.sweepUnclaimed(Date.now() + UNCLAIMED_TTL_MS);
+    expect(h.held.has('junk')).toBe(false);
+    expect(h.held.has('file')).toBe(true);
+    expect(h.intake.unclaimedCount).toBe(0);
+  });
+
+  it('past the byte budget the oldest unclaimed push makes room; a push past the budget is refused', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.push('old', undefined, MAX_UNCLAIMED_BYTES - 10);
+    expect(await h.intake.admitPush('big', MAX_UNCLAIMED_BYTES + 1)).toBe(false);
+    expect(await h.intake.admitPush('new', 100)).toBe(true);
+    await new Promise(r => setTimeout(r, 0));
+    expect(h.held.has('old')).toBe(false);
+    expect(h.intake.unclaimedCount).toBe(0);
+  });
+
+  it('a restarted holder adopts what no request claimed, so it expires too', async () => {
+    const persisted = { held: new Set(['orphan', 'owned']), meta: new Map([['owned', { uploaderPub: alicePub, publishedAt: 1 }]]), trackedRecords: new Map() };
+    const h = node({ pub: holderPub, keys: holder }, [], { persisted });
+    (h.sm as unknown as { store: Record<string, unknown> }).store.listCached = async () => [...persisted.held];
+    await h.start();
+    await vi.waitFor(() => expect(h.intake.unclaimedCount).toBe(1));
+    await h.intake.sweepUnclaimed(Date.now() + UNCLAIMED_TTL_MS);
+    expect([...persisted.held]).toEqual(['owned']);
+  });
+});

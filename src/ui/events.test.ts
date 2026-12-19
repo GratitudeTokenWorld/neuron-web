@@ -108,6 +108,11 @@ describe('wireNodeEvents / unwireNodeEvents', () => {
     expect(fake.refreshes.relays).toBe(1);
   });
 
+  it('nothing listens for block:conflict — no emitter raises it (node.ts), so a handler there is dead code', () => {
+    wireNodeEvents();
+    for (const [k, em] of Object.entries(emitters())) expect(em.listeners('block:conflict'), k).toEqual([]);
+  });
+
   it('after unwire, events reach no UI handler', () => {
     wireNodeEvents(); unwireNodeEvents();
     fake.node.emit('storage:settled', { pub: 'p', amount: 1, readers: 2 });

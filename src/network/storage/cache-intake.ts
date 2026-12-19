@@ -1,16 +1,19 @@
 /**
  * The provider side of custody: taking content in, by pull (a cache request)
  * or by push (the uploader POSTs small blocks), and publishing the
- * self-receipt that confirms it. Owns the in-flight dedup set.
+ * self-receipt that confirms it. Owns the in-flight dedup set and the claims
+ * awaiting pushed bytes. Who content is held for comes only from the owner's
+ * signed request — a push proves only that its sender has the bytes.
  */
 
 import type { KeyPair } from '../../core/crypto';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { Libp2pNetwork } from '../libp2p-network';
-import type { SmokeStore } from '../smoke-store';
+import type { CachedOwner, SmokeStore } from '../smoke-store';
 import { verifyStorageMsg } from '../storage-signing';
 import { askedRedundancyTarget, signReceipt } from './receipts';
-import { cachePayload } from './payloads';
+import { cachePayload, requestCids } from './payloads';
+import { staleCacheRequest, type WithdrawalClock } from './withdrawal-clock';
 import type { CacheRequest } from './types';
 
 export interface IntakeDeps {
@@ -20,6 +23,18 @@ export interface IntakeDeps {
   localKeys: Map<string, KeyPair>;
   servesFromThisDevice: (pub: string) => boolean;
   localDeviceId: () => string;
+  /**
+   * Is this CID part of a file this node uploaded and tracks (primary or inner)?
+   * Such a CID is never taken in for another key: claimed, that key's delete or
+   * tombstone could destroy the uploader's own — possibly only — copy.
+   */
+  isOwnUpload: (cid: string) => boolean;
+  /**
+   * A verified cache request is the uploader's signed publish time for its
+   * CIDs; one signed at or before that uploader's withdrawal of any of them is
+   * a replay (withdrawal-clock.ts).
+   */
+  clock: Pick<WithdrawalClock, 'note' | 'newestWithdrawal'>;
   emit: (event: string, ...args: unknown[]) => void;
 }
 
@@ -28,41 +43,276 @@ const errStr = (err: unknown): string => {
   return err instanceof Error ? err.message : (typeof err === 'string' ? err : JSON.stringify(err));
 };
 
+/**
+ * Claims held at once for CIDs asked of this node and not yet here. ASSUMED,
+ * not measured: ample for the requests in flight on one device (a 1 GB file is
+ * ~130 CIDs). Past it the oldest claim goes, and bytes pushed for it later are
+ * held for no one — the fail-closed side: no one can delete them.
+ */
+export const MAX_AWAITED_CLAIMS = 1_000;
+
+/**
+ * Longest request a claim remembers whole, so the push that completes it can
+ * confirm custody. DERIVED: only blocks ≤ 1 MB are pushed (handoff.ts) and a
+ * file past one 8 MB chunk always has a chunk that is pulled, so an honest
+ * request completes by push only as a small file — [meta, content]. ASSUMED:
+ * 16 leaves room for API callers bundling a few small blocks. A longer request
+ * is confirmed by its pull, or by the owner's re-sent request. Bounds a
+ * claim's memory: ≤ MAX_AWAITED_CLAIMS × 16 CIDs.
+ */
+export const MAX_PUSH_CONFIRMED_CIDS = 16;
+
+/**
+ * Bytes pushed with no verified request awaiting them, held at once. ASSUMED,
+ * not measured: 64 × the 1 MB push cap — room for the small files of several
+ * uploads whose request was lost. Past it the oldest unclaimed push goes.
+ */
+export const MAX_UNCLAIMED_BYTES = 64 * 1_048_576;
+
+/**
+ * How long a push nobody's request claimed is kept before it is deleted.
+ * DERIVED: past the repair loop's 5-minute backoff cap (storage-manager.ts →
+ * retryUnconfirmedDistributions), so the owner's re-sent request lands first.
+ */
+export const UNCLAIMED_TTL_MS = 10 * 60_000;
+
+/** Who a verified request asked us to hold a CID for, and — when short — the whole request. */
+interface Claim {
+  owner: CachedOwner;
+  /** The request's primary CID — a withdrawal of it withdraws the request. */
+  primary: string;
+  /** The request's [primary, ...additional], if ≤ MAX_PUSH_CONFIRMED_CIDS. */
+  cids?: readonly string[];
+}
+
+export interface CustodyDeps {
+  ledger: Pick<EngineLedger, 'storageProviders'>;
+  net: Pick<Libp2pNetwork, 'running' | 'publishStorageReceipt'>;
+  store: Pick<SmokeStore, 'getCachedMeta' | 'saveCacheGroup' | 'storageUsedBytes' | 'getSmokeHostname'>;
+}
+
+/**
+ * Confirm custody of `cids` = [primary, ...additional] for `ownerPub`: a
+ * self-receipt for the primary, published only when EVERY CID is held here
+ * for that owner. Custody is all-or-nothing — a receipt for part of a file lets
+ * the publisher release chunks no holder has (it proves custody by the root
+ * alone), and one for a copy recorded for another key makes the owner count a
+ * copy that key can delete. Also files the primary's cache group with only the
+ * CIDs held for the same owner, so deleting the root reaches nothing of anyone
+ * else's. Returns why no receipt went out, or undefined when one did.
+ */
+export async function confirmCustody(
+  deps: CustodyDeps,
+  cids: readonly string[],
+  ownerPub: string,
+  provider: { pub: string; keys: KeyPair | undefined },
+  latencyMs: number,
+): Promise<string | undefined> {
+  const { store, net, ledger } = deps;
+  const owners: Array<string | undefined> = [];
+  for (const c of cids) owners.push((await store.getCachedMeta(c).catch(() => null))?.uploaderPub);
+  const [primary, ...rest] = cids;
+  if (owners[0] === ownerPub) {
+    const mine = rest.filter((_, i) => owners[i + 1] === ownerPub);
+    if (mine.length > 0) await store.saveCacheGroup(primary, mine);
+  }
+  const missing = owners.filter(o => o === undefined).length;
+  const foreign = owners.filter(o => o !== undefined && o !== ownerPub).length;
+  if (missing + foreign > 0) {
+    return `${cids.length - missing - foreign}/${cids.length} CID(s) held here for ${ownerPub.slice(0, 12)}…`
+      + (missing ? `, ${missing} not here or held for no one yet` : '')
+      + (foreign ? `, ${foreign} held for another key (the first signed claim)` : '');
+  }
+  if (!net.running || !provider.keys) return 'the network is not running, or there is no key to sign with';
+  const actualStoredBytes = await store.storageUsedBytes();
+  const p = ledger.storageProviders.get(provider.pub);
+  if (p) p.lastActualStoredBytes = actualStoredBytes;
+  const providerSmokeAddr = await store.getSmokeHostname();
+  net.publishStorageReceipt(signReceipt({
+    providerPub: provider.pub, requesterPub: provider.pub, cid: primary, latencyMs, success: true,
+    timestamp: Date.now(),   // once: the signed payload and the field must agree
+    providerSmokeAddr,
+    ownerPub,                // whom it is held for: the owner admits only a copy held for itself
+  }, provider.keys, { actualStoredBytes }));
+  return undefined;
+}
+
 export class CacheIntake {
-  /** Primary CIDs currently being cached — prevents concurrent duplicate downloads. */
+  /**
+   * (primary CID, uploader) pairs being cached — prevents concurrent duplicate
+   * downloads. Per uploader: another key's request stuck on a dead address
+   * must not drop the owner's own. Removed when each request finishes.
+   */
   private readonly cachingInProgress = new Set<string>();
+
+  /**
+   * CID → the claim a verified request made on it, until its bytes arrive — so
+   * a block PUSHED after the pull gave up (strict NAT, the reason pushes exist)
+   * still gets its owner. Removed when the bytes arrive by either path; capped.
+   */
+  private readonly awaitingBytes = new Map<string, Claim>();
+
+  /**
+   * Pushed CIDs no verified request has claimed: CID → when, and its size.
+   * Removed when a request claims it, or — with its bytes — once past
+   * UNCLAIMED_TTL_MS or evicted for the MAX_UNCLAIMED_BYTES budget.
+   */
+  private readonly unclaimed = new Map<string, { at: number; bytes: number }>();
+  private unclaimedBytes = 0;
 
   constructor(private readonly deps: IntakeDeps) {}
 
+  /** The local provider registered on THIS device, if any — fails closed. */
+  private servingPub(): string | undefined {
+    return Array.from(this.deps.localKeys.keys()).find(pub => this.deps.servesFromThisDevice(pub));
+  }
+
   /**
-   * A pushed block (POST from the uploader): mark cached and publish a receipt
-   * at once. The push path exists because outbound WebRTC from a phone behind
-   * strict NAT works where the provider's pull fails. Must stay synchronous.
+   * May a push be stored (block-server.ts asks before writing)? Only on the
+   * registered provider device; only if a request awaits it, it is held
+   * already, or it fits the unclaimed budget — the oldest unclaimed push makes
+   * room. A non-provider has no use for pushed bytes and refuses them.
    */
-  onBlockPushed(cid: string, uploaderPub: string | undefined): void {
-    const { localKeys, store, net, ledger } = this.deps;
+  async admitPush(cid: string, bytes: number): Promise<boolean> {
+    if (!this.servingPub() || !this.deps.net.running) return false;
+    if (this.deps.isOwnUpload(cid)) return false;          // here already, as our own
+    if (this.awaitingBytes.has(cid) || this.unclaimed.has(cid)) return true;
+    if (await this.deps.store.isCached(cid).catch(() => false)) return true;
+    if (!(bytes >= 0) || bytes > MAX_UNCLAIMED_BYTES) return false;
+    await this.sweepUnclaimed(Date.now());
+    for (const old of [...this.unclaimed.keys()]) {
+      if (this.unclaimedBytes + bytes <= MAX_UNCLAIMED_BYTES) break;
+      await this.evictUnclaimed(old);
+    }
+    return true;
+  }
+
+  /** Delete every unclaimed push older than UNCLAIMED_TTL_MS. */
+  async sweepUnclaimed(now: number): Promise<void> {
+    for (const [cid, e] of [...this.unclaimed]) {
+      if (now - e.at >= UNCLAIMED_TTL_MS) await this.evictUnclaimed(cid);
+    }
+  }
+
+  /**
+   * After a restart: held CIDs that no request ever claimed (no owner recorded)
+   * rejoin the unclaimed set, so they expire too. Size unknown: TTL only.
+   */
+  async adoptUnclaimed(now = Date.now()): Promise<void> {
+    const { store } = this.deps;
+    for (const cid of await store.listCached()) {
+      if (this.deps.isOwnUpload(cid) || this.unclaimed.has(cid)) continue;
+      if ((await store.getCachedMeta(cid).catch(() => null))?.uploaderPub) continue;
+      this.unclaimed.set(cid, { at: now, bytes: 0 });
+    }
+  }
+
+  get unclaimedCount(): number { return this.unclaimed.size; }
+
+  private holdUnclaimed(cid: string, bytes: number): void {
+    if (this.unclaimed.has(cid)) return;          // never refreshed: a re-push cannot keep it forever
+    this.unclaimed.set(cid, { at: Date.now(), bytes });
+    this.unclaimedBytes += bytes;
+  }
+
+  /** A request claimed it (or it is going): it is no longer the unclaimed area's. */
+  private releaseUnclaimed(cid: string): void {
+    const e = this.unclaimed.get(cid);
+    if (!e) return;
+    this.unclaimed.delete(cid);
+    this.unclaimedBytes -= e.bytes;
+  }
+
+  private async evictUnclaimed(cid: string): Promise<void> {
+    this.releaseUnclaimed(cid);
+    const { store } = this.deps;
+    // Claimed meanwhile, or ours: not the unclaimed area's to delete.
+    if (this.deps.isOwnUpload(cid) || this.awaitingBytes.has(cid)) return;
+    if ((await store.getCachedMeta(cid).catch(() => null))?.uploaderPub) return;
+    console.log(`[StorageManager] Unclaimed push ${cid.slice(0, 16)}… — no request claimed it; deleted`);
+    await store.deleteHeld(cid).catch(() => {});
+  }
+
+  /**
+   * The owner withdrew (part of) a request while it was being taken in. The
+   * withdrawal reached only what was held when it arrived, and nothing else
+   * names what this request recorded since — so undo it: every CID still held
+   * for this owner at no newer publish, unless another of its roots lists it.
+   */
+  private async abandon(cids: readonly string[], owner: CachedOwner, why: string): Promise<void> {
+    const { store } = this.deps;
+    for (const c of cids) {
+      if (this.awaitingBytes.get(c)?.owner.uploaderPub === owner.uploaderPub) this.awaitingBytes.delete(c);
+      if (this.deps.isOwnUpload(c)) continue;
+      const m = await store.getCachedMeta(c).catch(() => null);
+      if (m?.uploaderPub !== owner.uploaderPub || m.publishedAt === undefined || m.publishedAt > owner.publishedAt) continue;
+      if (await store.listedByAnotherRoot(c, cids[0])) continue;
+      await store.deleteHeld(c);
+    }
+    console.warn(`[StorageManager] handleCacheRequest: ${cids[0].slice(0, 16)}… withdrawn while being taken in — `
+      + `dropped what it recorded, no receipt: ${why}`);
+  }
+
+  /**
+   * A pushed block (POST from the uploader). The push path exists because
+   * outbound WebRTC from a phone behind strict NAT works where the provider's
+   * pull fails. Held for the owner of a request awaiting it — otherwise for no
+   * one, with no receipt, so the owner keeps re-sending its signed request
+   * until one lands. A receipt goes out only once the claim's whole request is
+   * held for its owner (`confirmCustody`). Must stay synchronous.
+   */
+  onBlockPushed(cid: string, bytes = 0): void {
+    const { localKeys, store, net } = this.deps;
     // Fail closed, like every write path: only the registered device may claim custody.
-    const myProviderPub = Array.from(localKeys.keys())
-      .find(pub => this.deps.servesFromThisDevice(pub));
+    const myProviderPub = this.servingPub();
     if (!myProviderPub) return;
     const keys = localKeys.get(myProviderPub);
     if (!keys || !net.running) return;
+    // Marked cached, an own upload would read as a copy held for someone else
+    // (the withdrawal sweep, rejoin and clearCached act on those).
+    if (this.deps.isOwnUpload(cid)) {
+      console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — this node's own upload; left as it is`);
+      return;
+    }
 
     (async () => {
       try {
-        await store.markCached(cid, uploaderPub);
-        const updatedStoredBytes = await store.storageUsedBytes();
-        const provider = ledger.storageProviders.get(myProviderPub);
-        if (provider) provider.lastActualStoredBytes = updatedStoredBytes;
-
-        const providerSmokeAddr = await store.getSmokeHostname();
-        const receipt = signReceipt({
-          providerPub: myProviderPub, requesterPub: myProviderPub,
-          cid, latencyMs: 0, success: true, timestamp: Date.now(),
-        }, keys, { providerSmokeAddr, actualStoredBytes: updatedStoredBytes });
-        net.publishStorageReceipt(receipt);
-        console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — receipt published`);
-        this.deps.emit('storage:cached', { pub: myProviderPub, cid });
+        let claim = this.awaitingBytes.get(cid);
+        // A claim whose owner withdrew the request since signing it is none.
+        const withdrawn = claim && staleCacheRequest(this.deps.clock,
+          [claim.primary, ...(claim.cids ?? [cid])], claim.owner.uploaderPub, claim.owner.publishedAt);
+        if (claim && withdrawn) {
+          this.awaitingBytes.delete(cid);
+          console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — the request awaiting it was withdrawn: ${withdrawn}`);
+          claim = undefined;
+        }
+        if (!claim) {
+          // Held for someone already (a re-push): nothing to do.
+          if ((await store.getCachedMeta(cid).catch(() => null))?.uploaderPub) return;
+          await store.markCached(cid);
+          this.holdUnclaimed(cid, bytes);
+          console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — no request awaits it here; `
+            + `its owner's signed request records the owner and confirms custody. No receipt; `
+            + `deleted unless claimed within ${UNCLAIMED_TTL_MS / 60_000} min`);
+          return;
+        }
+        await store.markCached(cid);
+        this.awaitingBytes.delete(cid);
+        await store.recordOwner(cid, claim.owner);
+        this.releaseUnclaimed(cid);
+        if (!claim.cids) {
+          console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — part of a request too long to confirm `
+            + `by push; its pull (or the owner's next request) confirms custody`);
+          return;
+        }
+        const primary = claim.cids[0];
+        const why = await confirmCustody(this.deps, claim.cids, claim.owner.uploaderPub, { pub: myProviderPub, keys }, 0);
+        if (why) {
+          console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — no receipt for ${primary.slice(0, 16)}… yet: ${why}`);
+          return;
+        }
+        console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — ${primary.slice(0, 16)}… complete, receipt published`);
+        this.deps.emit('storage:cached', { pub: myProviderPub, cid: primary });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn(`[StorageManager] Push-receive handler failed for ${cid.slice(0, 16)}…: ${msg}`);
@@ -71,7 +321,7 @@ export class CacheIntake {
   }
 
   async handleCacheRequest(req: CacheRequest): Promise<void> {
-    const { localKeys, store, net, ledger } = this.deps;
+    const { localKeys, store, ledger } = this.deps;
     // Ignore once the owner reports a full live set.
     const askedTarget = askedRedundancyTarget(req);
     if (typeof req.confirmedProviderCount === 'number' && req.confirmedProviderCount >= askedTarget) {
@@ -100,22 +350,35 @@ export class CacheIntake {
       return;
     }
 
-    const payload = cachePayload(req.cid, req.uploaderPub, req.timestamp);
-    if (!verifyStorageMsg(req.signature, payload, req.uploaderPub)) {
+    const allCids = requestCids(req.cid, req.additionalCids);
+    if (!allCids || !verifyStorageMsg(req.signature, cachePayload(allCids, req.uploaderPub, req.timestamp), req.uploaderPub)) {
       console.warn('[StorageManager] Rejected cache request - invalid signature');
+      return;
+    }
+
+    // A replayed OLD request must not bring back what its owner since withdrew.
+    const stale = staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp);
+    if (stale) {
+      console.warn(`[StorageManager] Rejected cache request for ${req.cid.slice(0, 16)}…: ${stale}`);
       return;
     }
 
     if (!store.isStarted()) { console.warn('[StorageManager] SmokeStore not started, cannot cache'); return; }
 
+    // Before any fetch: a replayed delete arriving mid-download must already
+    // meet this publish (withdrawal-clock.ts).
+    this.deps.clock.note(allCids, req.uploaderPub, req.timestamp, 'publish');
+    const owner: CachedOwner = { uploaderPub: req.uploaderPub, publishedAt: req.timestamp };
+    const claim: Claim = { owner, primary: req.cid, cids: allCids.length <= MAX_PUSH_CONFIRMED_CIDS ? allCids : undefined };
+
     // Dedup: re-replication often fires before a slow download completes.
-    if (this.cachingInProgress.has(req.cid)) {
-      console.log(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… already caching, skipping duplicate`);
+    const inFlight = `${req.cid}\u0000${req.uploaderPub}`;
+    if (this.cachingInProgress.has(inFlight)) {
+      console.log(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… already caching for this uploader, skipping duplicate`);
       return;
     }
-    this.cachingInProgress.add(req.cid);
+    this.cachingInProgress.add(inFlight);
 
-    const allCids = [req.cid, ...(Array.isArray(req.additionalCids) ? req.additionalCids : [])];
     // Never fetch from ourselves (our address can be in the fallback list).
     const myProviderSmokeAddr = await store.getSmokeHostname();
     const providedFallbacks = (Array.isArray(req.confirmedProviderSmokeAddrs) ? req.confirmedProviderSmokeAddrs as string[] : [])
@@ -127,72 +390,104 @@ export class CacheIntake {
       // Each CID is independent and held ones are skipped, so retries converge.
       // (One failure aborting the loop once kept a 101 MB file at its manifest forever.)
       const failed: string[] = [];
+      const ownUploads: string[] = [];
       for (const c of allCids) {
-        if (await store.isCached(c).catch(() => false)) continue;   // keep what we already have
-        console.log(`[StorageManager] handleCacheRequest: caching ${c.slice(0, 20)}…`);
-        try {
-          // 10 min per chunk — an 8 MB chunk at relay speeds (~50 KB/s) needs it.
-          await store.cache(c, 600_000, req.uploaderSmokeAddr as string | undefined, req.uploaderPub as string | undefined, providedFallbacks);
-        } catch (primaryErr) {
-          // Last resort: every other known peer — one may hold it without its
-          // receipt having reached anyone.
-          const broadFallbacks = store.getAllPeerFallbacks().filter(
-            p => p !== req.uploaderSmokeAddr && !providedFallbacks.includes(p),
-          );
-          try {
-            if (broadFallbacks.length === 0) throw primaryErr;
-            console.log(`[StorageManager] handleCacheRequest: primary failed (${errStr(primaryErr)}), trying ${broadFallbacks.length} broad fallback(s)`);
-            await store.cache(c, 180_000, undefined, req.uploaderPub as string | undefined, broadFallbacks);
-          } catch (finalErr) {
-            failed.push(c);
-            console.warn(`[StorageManager] handleCacheRequest: ${c.slice(0, 20)}… FAILED — ${errStr(finalErr)}`);
-            continue;                                  // the next chunk may well succeed
-          }
+        if (this.deps.isOwnUpload(c)) { ownUploads.push(c); continue; }
+        if (await store.isCached(c).catch(() => false)) {
+          // Keep what we have, but record the owner: pushed bytes carry none,
+          // and a re-publish moves the owner's persisted publish time.
+          await store.recordOwner(c, owner);
+          this.releaseUnclaimed(c);
+        } else if (await this.fetchFor(c, req, claim, providedFallbacks)) {
+          this.releaseUnclaimed(c);
+        } else {
+          failed.push(c);                              // the next chunk may well succeed
         }
-        console.log(`[StorageManager] handleCacheRequest: cached ${c.slice(0, 20)}… OK`);
+        // A withdrawal that landed while this CID was being taken in: one
+        // check before the fetch is not enough — chunks take minutes each.
+        const withdrawn = staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp);
+        if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return; }
       }
 
+      if (ownUploads.length > 0) {
+        console.warn(`[StorageManager] handleCacheRequest: not taking in ${ownUploads.length} CID(s) of ${req.cid.slice(0, 16)}… `
+          + `for ${req.uploaderPub.slice(0, 12)}… — this node's own upload. No receipt`);
+        return;
+      }
+      // A push may have landed while its pull was failing.
+      const missing: string[] = [];
+      for (const c of failed) if (!(await store.isCached(c).catch(() => false))) missing.push(c);
       // Custody is all-or-nothing: no receipt for a partial file, or the owner
       // would count us and stop retrying. The next round fetches only what is missing.
-      if (failed.length > 0) {
+      if (missing.length > 0) {
         console.warn(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… incomplete — `
-          + `${allCids.length - failed.length}/${allCids.length} held, ${failed.length} still missing. `
+          + `${allCids.length - missing.length}/${allCids.length} held, ${missing.length} still missing. `
           + `No receipt published; will retry.`);
         return;
       }
       const latencyMs = Date.now() - start;
+      const why = await confirmCustody(this.deps, allCids, req.uploaderPub,
+        { pub: myProviderPub, keys: localKeys.get(myProviderPub) }, latencyMs);
+      if (why) {
+        console.warn(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… held, but no receipt for `
+          + `${req.uploaderPub.slice(0, 12)}…: ${why}`);
+        return;
+      }
       console.log(`[StorageManager] Cached ${req.cid.slice(0, 16)}... in ${latencyMs}ms`);
-
-      // Sub-CIDs of this root, so deletes and clearCached() cascade.
-      if (req.additionalCids?.length) {
-        await store.saveCacheGroup(req.cid, req.additionalCids as string[]);
-      }
-
-      const updatedStoredBytes = await store.storageUsedBytes();
-      if (provider) provider.lastActualStoredBytes = updatedStoredBytes;
-
-      // Self-receipt: confirms custody and carries our address.
-      if (net.running) {
-        const keys = localKeys.get(myProviderPub);
-        if (keys) {
-          const providerSmokeAddr = await store.getSmokeHostname();
-          const receipt = signReceipt({
-            providerPub: myProviderPub,
-            requesterPub: myProviderPub,
-            cid: req.cid,
-            latencyMs,
-            success: true,
-            timestamp: Date.now(),   // once: the signed payload and the field must agree
-          }, keys, { providerSmokeAddr, actualStoredBytes: updatedStoredBytes });
-          net.publishStorageReceipt(receipt);
-        }
-      }
-
       this.deps.emit('storage:cached', { pub: myProviderPub, cid: req.cid });
     } catch (err) {
       console.warn(`[StorageManager] Failed to cache ${req.cid.slice(0, 16)}...: ${errStr(err)}`);
     } finally {
-      this.cachingInProgress.delete(req.cid);
+      this.cachingInProgress.delete(inFlight);
+    }
+  }
+
+  /**
+   * Pull one CID for a verified request; true once it is here. Its claim lasts
+   * only while the pull does: a claim kept after its pull failed — say, made
+   * by a key that copied the CIDs off gossip and named a dead address — would
+   * take the owner's later push for itself.
+   */
+  private async fetchFor(c: string, req: CacheRequest, claim: Claim, providedFallbacks: string[]): Promise<boolean> {
+    const { store } = this.deps;
+    this.awaitBytes(c, claim);
+    console.log(`[StorageManager] handleCacheRequest: caching ${c.slice(0, 20)}…`);
+    try {
+      try {
+        // 10 min per chunk — an 8 MB chunk at relay speeds (~50 KB/s) needs it.
+        await store.cache(c, 600_000, req.uploaderSmokeAddr as string | undefined, claim.owner, providedFallbacks);
+      } catch (primaryErr) {
+        // Last resort: every other known peer — one may hold it without its
+        // receipt having reached anyone.
+        const broadFallbacks = store.getAllPeerFallbacks().filter(
+          p => p !== req.uploaderSmokeAddr && !providedFallbacks.includes(p),
+        );
+        if (broadFallbacks.length === 0) throw primaryErr;
+        console.log(`[StorageManager] handleCacheRequest: primary failed (${errStr(primaryErr)}), trying ${broadFallbacks.length} broad fallback(s)`);
+        await store.cache(c, 180_000, undefined, claim.owner, broadFallbacks);
+      }
+    } catch (finalErr) {
+      if (this.awaitingBytes.get(c) === claim) this.awaitingBytes.delete(c);
+      console.warn(`[StorageManager] handleCacheRequest: ${c.slice(0, 20)}… FAILED — ${errStr(finalErr)}`);
+      return false;
+    }
+    this.awaitingBytes.delete(c);
+    console.log(`[StorageManager] handleCacheRequest: cached ${c.slice(0, 20)}… OK`);
+    return true;
+  }
+
+  /**
+   * First claim wins, as in the store (SmokeStore.recordOwner); the same
+   * owner's newer request replaces its own; the oldest claim goes past the cap.
+   */
+  private awaitBytes(cid: string, claim: Claim): void {
+    const prev = this.awaitingBytes.get(cid);
+    if (prev && prev.owner.uploaderPub !== claim.owner.uploaderPub) return;
+    this.awaitingBytes.delete(cid);
+    this.awaitingBytes.set(cid, prev && prev.owner.publishedAt > claim.owner.publishedAt ? prev : claim);
+    for (const k of this.awaitingBytes.keys()) {
+      if (this.awaitingBytes.size <= MAX_AWAITED_CLAIMS) break;
+      this.awaitingBytes.delete(k);
     }
   }
 }

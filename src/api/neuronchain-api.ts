@@ -51,13 +51,23 @@ export class NeuronChainAPI extends EventEmitter {
   constructor(network: NetworkType = 'testnet') {
     super();
     this.node = new NeuronNode(network);
+    // Each must have an emitter behind NeuronNode — a declared event that never
+    // fires is a silent bug in every dApp waiting on it. `contract:*` are the
+    // exception: deliberate deferred stubs (ARCHITECTURE.md §4.2).
     const events = [
-      'block:added', 'block:confirmed', 'block:conflict', 'block:rejected',
+      'block:added', 'block:confirmed', 'block:rejected',
+      // Ledger: a committee quorum finalized a block ({ hash }).
+      'block:final',
       'account:synced', 'peer:connected', 'peer:disconnected',
       'contract:deployed', 'contract:executed', 'contract:error',
       'inbox:signal', 'auto:received', 'resync',
-      'storage:registered', 'storage:deregistered',
-      'storage:settled', 'storage:cached', 'storage:deleted', 'storage:replaced',
+      // A local account claimed an NFT sent to it ({ from, tokenId }).
+      'nft:received',
+      // Ledger: a register/deregister/settle block was applied.
+      'storage:registered', 'storage:deregistered', 'storage:settled',
+      // This node, as a holder: cached content, replaced it, or deleted it on
+      // its owner's withdrawal ({ ownerPub, cids }).
+      'storage:cached', 'storage:replaced', 'storage:deleted',
       'node:started', 'node:stopped',
     ];
     for (const ev of events) {
@@ -218,8 +228,10 @@ export class NeuronChainAPI extends EventEmitter {
   }
 
   /**
-   * Delete locally and send caching providers a signed delete (they verify the
-   * owner's signature). Pass the meta CID and the inner content CID if known.
+   * Delete locally, stop tracking the file, and send caching providers a signed
+   * delete (they verify the owner's signature, and ignore it for a copy you
+   * re-published after signing it). Pass the meta CID first and the inner
+   * content CID if known. Each holder that drops it raises `storage:deleted` on its own node.
    */
   async deleteContent(cids: string[], ownerPub: string, keys: KeyPair): Promise<void> {
     if (!this.node.store.isStarted()) throw new Error('Node not started');

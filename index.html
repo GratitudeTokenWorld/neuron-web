@@ -2535,7 +2535,8 @@ videoEl.<span class="hp-fn">play</span>();
 
 <span class="hp-cmt">// An NFT's contentRef is fixed at mint: to point a token at the new CID, mint a new one</span>
 
-<span class="hp-cmt">// ('storage:replaced' is raised on each provider's own node; this API does not forward it yet)</span></pre>
+<span class="hp-cmt">// Each provider that held the old version raises 'storage:replaced' ({ pub, oldCid, newCid })</span>
+<span class="hp-cmt">// through its own node's API — your node raises it only if it is one of those providers</span></pre>
               <div class="help-callout">Pass <strong>both</strong> the meta CID and the inner <code>contentCid</code> in each array so providers drop and re-cache the complete two-block envelope.</div>
             </div>
 
@@ -2629,15 +2630,23 @@ videoEl.<span class="hp-fn">play</span>();
 api.<span class="hp-fn">on</span>(<span class="hp-str">'block:added'</span>,            (block)   =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'block:confirmed'</span>,        (block)   =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'block:rejected'</span>,         ({ hash }) =&gt; { });  <span class="hp-cmt">// lost to a committee decision</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'block:final'</span>,            ({ hash }) =&gt; { });  <span class="hp-cmt">// a committee quorum finalized it</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'account:synced'</span>,         (account) =&gt; { });
 
-<span class="hp-cmt">// Storage ledger</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:settled'</span>,        ({ pub, amount, periodIndex, readers }) =&gt; { });  <span class="hp-cmt">// a storage-settle block was applied</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:cached'</span>,         ({ pub, cid }) =&gt; { });  <span class="hp-cmt">// this node cached a block as a provider</span>
+<span class="hp-cmt">// Storage ledger — a storage block applied here (one of yours, or one this node received)</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:registered'</span>,     ({ pub, capacityGB }) =&gt; { });  <span class="hp-cmt">// storage-register</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:deregistered'</span>,   ({ pub }) =&gt; { });  <span class="hp-cmt">// storage-deregister</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:settled'</span>,        ({ pub, amount, periodIndex, readers }) =&gt; { });  <span class="hp-cmt">// storage-settle</span>
+
+<span class="hp-cmt">// Storage custody — this node, as a provider</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:cached'</span>,         ({ pub, cid }) =&gt; { });  <span class="hp-cmt">// cached content for its owner</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>,       ({ pub, oldCid, newCid }) =&gt; { });  <span class="hp-cmt">// dropped the old version, cached the new</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:deleted'</span>,        ({ ownerPub, cids }) =&gt; { });  <span class="hp-cmt">// dropped content its owner withdrew</span>
 
 <span class="hp-cmt">// Messaging / receive</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'inbox:signal'</span>,           (signal) =&gt; { });  <span class="hp-cmt">// incoming transfer notification</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'auto:received'</span>,          ({ from, amount }) =&gt; { });  <span class="hp-cmt">// a send was auto-claimed</span>
+api.<span class="hp-fn">on</span>(<span class="hp-str">'nft:received'</span>,           ({ from, tokenId }) =&gt; { });  <span class="hp-cmt">// an NFT sent to you was claimed</span>
 
 <span class="hp-cmt">// Network</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'peer:connected'</span>,         (peerId) =&gt; { });
@@ -2646,8 +2655,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'node:started'</span>,   
 api.<span class="hp-fn">on</span>(<span class="hp-str">'node:stopped'</span>,           () =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,                  ({ newAccounts, newBlocks }) =&gt; { });
 
-<span class="hp-cmt">// Declared by the API but never raised today: 'block:conflict', 'contract:*',</span>
-<span class="hp-cmt">// 'storage:registered', 'storage:deregistered', 'storage:deleted', 'storage:replaced'</span></pre>
+<span class="hp-cmt">// Declared but never raised: 'contract:*' — contracts are deliberate stubs (no VM)</span></pre>
               <h4>ContentHandle type</h4>
 <pre class="help-pre"><span class="hp-kw">interface</span> ContentHandle {
   cid:          string;   <span class="hp-cmt">// meta CID — share this; e.g. an NFT's contentRef</span>

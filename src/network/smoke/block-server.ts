@@ -12,12 +12,53 @@ import type { OpfsBlocks } from './opfs';
 /** Virtual HTTP port each SmokeStore node serves blocks on. */
 export const SMOKE_BLOCK_PORT = 5891;
 
+/**
+ * Largest block an uploader pushes, and so the largest push accepted.
+ * MEASURED (as recorded in handoff.ts): smoke HTTP POST times out on larger
+ * payloads (~4 s internal limit), so 8 MB chunks are pulled, never pushed.
+ */
+export const MAX_PUSH_BYTES = 1 * 1024 * 1024;
+
+/**
+ * Who decides about pushed bytes (storage/cache-intake.ts). A push names no
+ * owner and anyone may send one, so nothing is written unless `admit` says so.
+ */
+export interface BlockPushHandler {
+  /** May `bytes` pushed for `cid` be stored here? Asked before anything is written. */
+  admit(cid: string, bytes: number): boolean | Promise<boolean>;
+  /** They were stored. */
+  received(cid: string, bytes: number): void;
+}
+
 export interface BlockServerDeps {
   fs: FileSystem.FileSystem;
   opfs: OpfsBlocks;
   /** Read at request time: the store's handlers are set after `start()`. */
   onReadReceipt: () => ((envelope: unknown) => unknown) | undefined;
-  onBlockPush: () => ((cid: string, uploaderPub: string | undefined) => void) | undefined;
+  /** None set: pushes are refused. */
+  onBlockPush: () => BlockPushHandler | undefined;
+}
+
+/** The request body, or null once it passes `max` bytes — read no further than that. */
+async function readBounded(req: Request, max: number): Promise<Uint8Array | null> {
+  if (!req.body) {
+    const all = new Uint8Array(await req.arrayBuffer());
+    return all.byteLength > max ? null : all;
+  }
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) { await reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.byteLength; }
+  return out;
 }
 
 export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Promise<Response> {
@@ -45,15 +86,27 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
     const cid = pathname.startsWith('/block/') ? pathname.slice('/block/'.length) : '';
     if (!cid) return new Response('Not Found', { status: 404 });
 
-    // POST: a block pushed by the uploader.
+    // POST: a block pushed by the uploader. It names no owner: anyone holding a
+    // CID's bytes can push them, so who they are held for comes only from the
+    // owner's signed request (storage/cache-intake.ts). Size-capped, and stored
+    // only if the handler admits it — written unconditionally, any peer could
+    // fill the disk with blocks nothing ever removes.
     if (req.method === 'POST') {
       try {
-        const uploaderPub = new URL(req.url).searchParams.get('uploaderPub') ?? undefined;
-        const data = new Uint8Array(await req.arrayBuffer());
+        const onPush = deps.onBlockPush();
+        if (!onPush) return new Response('Not accepting pushes', { status: 403 });
+        const declared = Number(req.headers.get('content-length'));
+        if (Number.isFinite(declared) && declared > MAX_PUSH_BYTES) return new Response('Too Large', { status: 413 });
+        const data = await readBounded(req, MAX_PUSH_BYTES);
+        if (!data) return new Response('Too Large', { status: 413 });
         const computedCid = await computeCID(data);
         if (computedCid !== cid) {
           console.warn(`[SmokeStore] push-receive: CID mismatch for ${cid.slice(0, 20)}… (got ${computedCid.slice(0, 20)}…)`);
           return new Response('CID mismatch', { status: 400 });
+        }
+        if (!(await onPush.admit(cid, data.byteLength))) {
+          console.log(`[SmokeStore] push-receive: ${cid.slice(0, 20)}… refused — not taken in here`);
+          return new Response('Not accepted', { status: 403 });
         }
         if (data.byteLength >= OPFS_WRITE_THRESHOLD) {
           await opfs.write(cid, data);
@@ -61,7 +114,7 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
           await fs.write(`/blocks/${cid}`, data);
         }
         console.log(`[SmokeStore] push-receive: stored ${(data.byteLength / 1_048_576).toFixed(2)} MB for ${cid.slice(0, 20)}…`);
-        deps.onBlockPush()?.(cid, uploaderPub);
+        onPush.received(cid, data.byteLength);
         return new Response('OK', { status: 200 });
       } catch (e) {
         console.warn(`[SmokeStore] push-receive error for ${cid.slice(0, 20)}…:`, e instanceof Error ? e.message : String(e));

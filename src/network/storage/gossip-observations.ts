@@ -2,7 +2,7 @@
  * What third-party gossip receipts leave behind on this node: the per-provider
  * receipt window behind the displayed score, and holder addresses per own CID
  * for targeted retrieval. Both are keyed by values an outsider writes into a
- * receipt (`providerPub`, `cid`, the unsigned `providerSmokeAddr`), so each is
+ * receipt (`providerPub`, `cid`, `providerSmokeAddr` — the reader's word on a third-party receipt), so each is
  * admitted only for parties we already know, capped, and swept
  * (SCREENING.md §1; docs/research/2026-09-26/D-presence-topology.md).
  */
@@ -61,9 +61,10 @@ export class GossipObservations {
 
   /**
    * The address a success receipt may teach us, or undefined. `providerSmokeAddr`
-   * is NOT signed, so it is believed only for a known provider, and only when it
-   * is the address we already hold for it (a self-receipt has just set that —
-   * see `StorageManager.handleReceipt`). A free-form address from any signed
+   * is signed by the REQUESTER, who is not the provider on a third-party
+   * receipt, so it is believed only for a known provider, and only when it is
+   * the address we already hold for it (a self-receipt has just set that — see
+   * `StorageManager.handleReceipt`). A free-form address from any signed
    * receipt used to become a read route and a fallback peer.
    */
   routableAddr(receipt: StorageReceipt): string | undefined {

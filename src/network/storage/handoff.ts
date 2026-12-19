@@ -5,6 +5,7 @@
 
 import type { StorageProviderState as StorageProvider } from '../../engine/content/provider-ledger';
 import type { SmokeStore } from '../smoke-store';
+import { MAX_PUSH_BYTES } from '../smoke/block-server';
 
 /**
  * How many live holders can actually SERVE this cid right now? One short
@@ -45,12 +46,10 @@ export async function pushBlocksToProviders(
   cid: string,
   additionalCids: string[],
   providers: StorageProvider[],
-  ownerPub?: string,
   perBlockTimeoutMs = 20_000,
 ): Promise<void> {
-  // Smoke HTTP POST times out on large payloads (~4 s internal limit), so
-  // only small blocks are pushed; 8 MB chunks are pulled.
-  const MAX_PUSH_BYTES = 1 * 1024 * 1024; // 1 MB
+  // Smoke HTTP POST times out on large payloads, so only small blocks are
+  // pushed (and accepted: block-server.ts); 8 MB chunks are pulled.
   const allCids = [cid, ...additionalCids];
   await Promise.allSettled(providers.map(async provider => {
     if (!provider.smokeAddr) return;
@@ -62,7 +61,7 @@ export async function pushBlocksToProviders(
         continue;
       }
       try {
-        await store.pushBlock(provider.smokeAddr, c, data, ownerPub, perBlockTimeoutMs);
+        await store.pushBlock(provider.smokeAddr, c, data, perBlockTimeoutMs);
         console.log(`[StorageManager] Pushed ${c.slice(0, 16)}… to ${provider.pub.slice(0, 12)}`);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);

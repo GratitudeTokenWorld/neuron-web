@@ -23,6 +23,12 @@ export class ProviderPresence {
     regionHint: () => string | undefined;
     /** A known provider's address changed — it is reachable again. */
     onReachable: () => void;
+    /**
+     * The provider's newest self-receipt whose address was applied (its own
+     * clock — T3). A beacon routes only if signed after it: a replayed older
+     * genuine beacon must not move routing back to the address it carried.
+     */
+    selfAddrOf: (pub: string) => { ts: number; addr: string } | undefined;
   }) {}
 
   /**
@@ -70,8 +76,10 @@ export class ProviderPresence {
     const p = this.deps.ledger.providerLedger.get(env.beacon.pub);
     if (p) {
       // A changed address means the provider is reachable again — retry what
-      // was stuck now rather than after the backoff.
-      if (env.beacon.smokeAddr && env.beacon.smokeAddr !== p.smokeAddr) {
+      // was stuck now rather than after the backoff. Stored above even when
+      // too old to route by: the store keeps only the provider's newest.
+      if (env.beacon.smokeAddr && env.beacon.smokeAddr !== p.smokeAddr
+        && this.routes(env.beacon.pub, env.beacon.ts, Date.now())) {
         p.smokeAddr = env.beacon.smokeAddr;
         this.deps.onReachable();
       }
@@ -89,11 +97,24 @@ export class ProviderPresence {
   applyKnown(now: number = Date.now()): void {
     for (const p of this.deps.ledger.providerLedger.allProviders()) {
       const b = this.presence.get(p.pub, now, MAX_OFFLINE_MS);
+      // The newer of the beacon and the applied self-receipt (StorageManager.freshestAddrOf).
+      const self = this.deps.selfAddrOf(p.pub);
+      if (b?.smokeAddr && this.routes(p.pub, b.ts, now)) p.smokeAddr = b.smokeAddr;
+      else if (self) p.smokeAddr = self.addr;
       if (!b) continue;
-      if (b.smokeAddr) p.smokeAddr = b.smokeAddr;
       if (b.countryCode) p.countryCode = b.countryCode;
       if (typeof b.storedBytes === 'number') p.lastActualStoredBytes = b.storedBytes;
     }
+  }
+
+  /** May a beacon signed at `ts` set this provider's address: within one lease, and newer than its applied self-receipt? */
+  private routes(pub: string, ts: number, now: number): boolean {
+    return now - ts <= MAX_OFFLINE_MS && ts > (this.deps.selfAddrOf(pub)?.ts ?? -Infinity);
+  }
+
+  /** The provider's freshest beacon still held — `ts` on its own clock — if any. */
+  freshestBeacon(pub: string, now: number = Date.now()): { ts: number; smokeAddr?: string } | undefined {
+    return this.presence.get(pub, now, MAX_OFFLINE_MS);
   }
 
   /** A beacon older than one lease cannot be dialled with any confidence. */

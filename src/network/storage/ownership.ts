@@ -18,20 +18,29 @@ export function servesFromThisDevice(
 }
 
 /**
- * Who uploaded this CID, as far as THIS node can prove: the owner of a CID we
- * track, or the uploader recorded at cache time (from a request it signed).
- * ⚠ `undefined` ⇒ may not delete or replace anything — fail closed. A valid
- * signature by a self-asserted `ownerPub` proves nothing (SCREENING.md §15).
+ * A CID's provable owner, and the newest publish time that owner signed for it
+ * as persisted with this node's record of the CID (withdrawal-clock.ts).
+ */
+export interface OwnerRecord { owner: string; publishedAt?: number }
+
+/**
+ * Who uploaded this CID, as far as THIS node can prove: the owner of a file we
+ * track that lists it (primary or inner CID — `trackedOf` must resolve both,
+ * or another key's claim recorded for an inner CID would outrank the owner),
+ * else the uploader recorded at cache time (from a request it signed — never
+ * from a push). ⚠ `undefined` ⇒ may not delete or replace anything — fail
+ * closed. A valid signature by a self-asserted `ownerPub` proves nothing
+ * (SCREENING.md §15).
  */
 export async function provableOwnerOf(
   cid: string,
-  trackedOwnerOf: (cid: string) => string | undefined,
-  cachedMetaOf: (cid: string) => Promise<{ uploaderPub?: string } | null>,
-): Promise<string | undefined> {
-  const tracked = trackedOwnerOf(cid);
-  if (tracked) return tracked;
+  trackedOf: (cid: string) => { ownerPub: string; publishedAt?: number } | undefined,
+  cachedMetaOf: (cid: string) => Promise<{ uploaderPub?: string; publishedAt?: number } | null>,
+): Promise<OwnerRecord | undefined> {
+  const tracked = trackedOf(cid);
+  if (tracked?.ownerPub) return { owner: tracked.ownerPub, publishedAt: tracked.publishedAt };
   const meta = await cachedMetaOf(cid).catch(() => null);
-  return meta?.uploaderPub || undefined;
+  return meta?.uploaderPub ? { owner: meta.uploaderPub, publishedAt: meta.publishedAt } : undefined;
 }
 
 /**
@@ -49,29 +58,51 @@ export function ownershipRefusal(
 
 /**
  * Apply a verified delete request CID by CID, deleting only those whose owner
- * is proven to be `ownerPub`. `primaryOwned` gates the bookkeeping: only a
- * proven owner of the FIRST cid may stop this node tracking the file, or a
- * stranger's delete would stop the owner's own node repairing it.
+ * is proven to be `ownerPub` and that `staleReason` (the replay guard,
+ * withdrawal-clock.ts), given the proven owner's record, does not refuse.
+ * A deleted root's cascade (its cache group / chunk index, `cascadeOf`) is
+ * gated member by member the same way — a blind cascade let one owner's
+ * delete, or a stale one, remove a copy the per-CID check would have kept.
+ * `primaryOwned` gates the bookkeeping: only a proven, fresh delete of the
+ * FIRST cid may stop this node tracking the file, or a stranger's delete — or a
+ * replayed one — would stop the owner's own node repairing it.
  */
 export async function applyDelete(
   cids: readonly string[],
   ownerPub: string,
-  deps: { ownerOf: (cid: string) => Promise<string | undefined>; deleteBlock: (cid: string) => Promise<unknown> },
-): Promise<{ deleted: number; primaryOwned: boolean }> {
-  let deleted = 0;
-  let primaryOwned = false;
-  for (const [i, cid] of cids.entries()) {
-    const owner = await deps.ownerOf(cid);
-    const refusal = ownershipRefusal(owner, ownerPub, 'owner unknown here — left for the archive withdrawal sweep');
+  deps: {
+    ownerOf: (cid: string) => Promise<OwnerRecord | undefined>;
+    /** Delete this one CID — never a cascade, which is expanded and gated here. */
+    deleteHeld: (cid: string) => Promise<unknown>;
+    /** The CIDs a root's delete reaches (SmokeStore.cascadeOf); none when absent. */
+    cascadeOf?: (cid: string) => Promise<readonly string[]>;
+    staleReason?: (cid: string, record: OwnerRecord) => string | undefined;
+  },
+): Promise<{ deleted: number; deletedCids: string[]; primaryOwned: boolean }> {
+  const deletedCids: string[] = [];
+  const seen = new Set<string>();
+  const tryDelete = async (cid: string): Promise<boolean> => {
+    if (seen.has(cid)) return false;
+    seen.add(cid);
+    const record = await deps.ownerOf(cid);
+    const refusal = ownershipRefusal(record?.owner, ownerPub, 'owner unknown here — left for the archive withdrawal sweep')
+      ?? (record && deps.staleReason?.(cid, record));
     if (refusal) {
       console.warn(`[StorageManager] Rejected delete for ${cid.slice(0, 16)}: ` + refusal);
-      continue;
+      return false;
     }
-    await deps.deleteBlock(cid);
-    deleted++;
-    if (i === 0) primaryOwned = true;
+    // Read before the root's own index files go with it.
+    const reached = await deps.cascadeOf?.(cid) ?? [];
+    await deps.deleteHeld(cid);
+    deletedCids.push(cid);
+    for (const member of reached) await tryDelete(member);
+    return true;
+  };
+  let primaryOwned = false;
+  for (const [i, cid] of cids.entries()) {
+    if (await tryDelete(cid) && i === 0) primaryOwned = true;
   }
-  return { deleted, primaryOwned };
+  return { deleted: deletedCids.length, deletedCids, primaryOwned };
 }
 
 /**

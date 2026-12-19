@@ -9,7 +9,10 @@ import { signStorageMsg, receiptSigningPayload, type ReceiptSigningFields } from
 import { REDUNDANCY_TARGET, MAX_REPLICA_TARGET } from '../../engine/content/custody';
 import type { StorageReceipt, CacheRequest } from './types';
 
-/** Sign `unsigned` as its `requesterPub` and attach the unsigned extras after the signature. */
+/**
+ * Sign `unsigned` as its `requesterPub` and attach the unsigned extras after
+ * the signature. The provider's address is a SIGNED field, not an extra.
+ */
 export function signReceipt(
   unsigned: ReceiptSigningFields,
   keys: KeyPair,

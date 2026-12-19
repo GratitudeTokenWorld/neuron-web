@@ -106,6 +106,8 @@ export interface WithdrawalSweepDeps {
   /** The recent-withdrawals page; throws when no archive answered. */
   fetchRecent(): Promise<FileRecord[]>;
   verify(payload: string, pub: string, signature: string): Promise<boolean> | boolean;
+  /** Told each CID dropped and the owner whose withdrawal it carried out (→ `storage:deleted`). */
+  onDropped?(cid: string, owner: string): void;
 }
 
 /** One sweep; returns how many held CIDs were dropped. */
@@ -131,9 +133,10 @@ export async function sweepWithdrawn(deps: WithdrawalSweepDeps): Promise<number>
   for (const [cid, withdrewIt] of withdrawn) {
     if (!held.has(cid)) continue;
     const owner = await deps.ownerOf(cid);
-    if (!shouldDropWithdrawn(cid, withdrewIt, held, owner)) continue;
+    if (!owner || !shouldDropWithdrawn(cid, withdrewIt, held, owner)) continue;
     await deps.deleteBlock(cid).catch(() => {});
     dropped++;
+    deps.onDropped?.(cid, owner);
   }
   return dropped;
 }

@@ -60,10 +60,10 @@ describe('storage message signing', () => {
     const keys = await appKeyPair();
     const pub = engineAccountId(keys.priv);
     for (const payload of [
-      `cache:bafkrei:${pub}:1700000000000`,
+      `cache:bafkreiMeta,bafkreiContent:${pub}:1700000000000`,
       `delete:bafkreiA,bafkreiB:${pub}:1700000000000`,
-      `replace:bafkreiOld:bafkreiNew:${pub}:1700000000000`,
-      `receipt:bafkrei:${pub}:${pub}:97003:true:1700000000000`,
+      `replace:bafkreiOld,bafkreiOldInner:bafkreiNew,bafkreiNewInner:${pub}:1700000000000`,
+      `receipt:bafkrei:${pub}:${pub}:97003:true:1700000000000:smoke-addr`,
       `file:bafkrei:106168320:${pub}:1700000000000`,
       `file-remove:bafkrei:${pub}:1700000000000`,
       `stats:${pub}:106168320:1700000000000`,
@@ -109,6 +109,26 @@ describe('storage receipt verification', () => {
     expect(verifyReceipt({ ...r, cid: 'bafy-other' })).toBe(false);
     expect(verifyReceipt({ ...r, success: false })).toBe(false);
     expect(verifyReceipt({ ...r, timestamp: r.timestamp + 1 })).toBe(false);
+  });
+
+  it('refuses a providerSmokeAddr swapped or added after signing — a replayed self-receipt cannot redirect routing', async () => {
+    // handleReceipt takes a SELF-receipt's address as the provider's own; an
+    // unsigned field let anyone replay a genuine receipt with their address in it.
+    const provider = await appKeyPair();
+    const me = engineAccountId(provider.priv);
+    const unsigned = {
+      cid: 'bafy-cid', providerPub: me, requesterPub: me, latencyMs: 0, success: true,
+      timestamp: 1_700_000_000_000, providerSmokeAddr: 'smoke-holder',
+    };
+    const r = { ...unsigned, signature: signStorageMsg(receiptSigningPayload(unsigned), provider) };
+    expect(verifyReceipt(r)).toBe(true);
+    expect(verifyReceipt({ ...r, providerSmokeAddr: 'smoke-attacker' })).toBe(false);
+    expect(verifyReceipt({ ...r, providerSmokeAddr: undefined })).toBe(false);
+    // Signed with no address: one added later is refused too.
+    const bare = await receipt(provider);
+    expect(verifyReceipt({ ...bare, providerSmokeAddr: 'smoke-attacker' })).toBe(false);
+    // A non-string address is malformed, not coerced.
+    expect(verifyReceipt({ ...r, providerSmokeAddr: 42 as never })).toBe(false);
   });
 
   it('refuses an unsigned or malformed receipt without throwing', () => {

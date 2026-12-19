@@ -55,11 +55,6 @@ export function wireNodeEvents() {
     // when the confirmed block arrives while the user is on another tab.
     if (String(block.type).startsWith('storage-')) refreshStorage();
   });
-  uiOn(node, 'block:conflict', (b: unknown) => {
-    const block = b as AnyBlock;
-    addLog(`CONFLICT: fork detected for ${String(block.type)} by ${resolveNamePlain(blockAccount(block))} - voting started`, 'warn');
-    debouncedRefreshTab();
-  });
   uiOn(node, 'block:rejected', (b: unknown) => {
     const block = b as { hash: string; type: string };
     addLog(`Rejected: ${block.type ?? 'block'} ${trunc(block.hash, 12)}`, 'error');

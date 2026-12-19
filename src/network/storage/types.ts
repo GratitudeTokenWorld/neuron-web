@@ -21,10 +21,12 @@ export interface StorageReceipt {
   latencyMs: number;
   success: boolean;
   timestamp: number;
-  /** Engine signature by requesterPub over `receiptSigningPayload`. */
+  /** Engine signature by requesterPub over `receiptSigningPayload` (providerSmokeAddr included). */
   signature: string;
-  /** Provider's smoke address — trusted for routing only on a self-receipt. */
+  /** Provider's smoke address — signed; trusted for routing only on a self-receipt. */
   providerSmokeAddr?: string;
+  /** On a self-receipt: whom the copy is held for — signed; a holder is admitted only for its owner. */
+  ownerPub?: string;
   /** 1-indexed response rank among all providers checked in this spot-check round (1 = fastest) */
   responseRank?: number;
   /** Total number of providers checked in this spot-check round */
@@ -57,6 +59,7 @@ export interface CacheRequest {
   /** Uploader's smoke address to pull from; omitted once its copy is released. */
   uploaderSmokeAddr?: string;
   timestamp: number;
+  /** Engine signature by uploaderPub over `cachePayload` — `cid` and `additionalCids`. */
   signature: string;
 }
 
@@ -65,7 +68,11 @@ export interface DeleteRequest {
   cids: string[];
   ownerPub: string;
   timestamp: number;
-  /** ECDSA signature by ownerPub over `delete:<cids.join(',')>:<ownerPub>:<timestamp>` */
+  /**
+   * Engine signature by ownerPub over `deletePayload`. Valid forever once
+   * captured — holders also require it to postdate the owner's own records
+   * they acted on (withdrawal-clock.ts).
+   */
   signature: string;
 }
 
@@ -83,7 +90,7 @@ export interface ReplaceRequest {
   /** Smoke Hub address of the owner - providers use this to fetch new blocks via WebRTC */
   uploaderSmokeAddr?: string;
   timestamp: number;
-  /** ECDSA signature by ownerPub over `replace:<oldCid>:<newCid>:<ownerPub>:<timestamp>` */
+  /** Engine signature by ownerPub over `replacePayload` — both CID lists, additional CIDs included. */
   signature: string;
 }
 
@@ -93,4 +100,10 @@ export interface TrackedCid {
   confirmedProviders: Set<string>;
   additionalCids: string[];
   lastDistributed: number;
+  /**
+   * Newest time this node published the CID as its owner (signed a cache
+   * request, or staged it) — persisted, so a restart still refuses a delete
+   * signed before it (withdrawal-clock.ts).
+   */
+  publishedAt?: number;
 }

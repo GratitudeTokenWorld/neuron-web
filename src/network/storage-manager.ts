@@ -43,7 +43,7 @@ import {
   type StorageReceipt, type CacheRequest, type DeleteRequest, type ReplaceRequest, type TrackedCid,
 } from './storage/types';
 import { selectionCandidates, pickAcrossRegions, fallbackAddrs } from './storage/selection';
-import { servesFromThisDevice, provableOwnerOf } from './storage/ownership';
+import { servesFromThisDevice, provableOwnerOf, type OwnerRecord } from './storage/ownership';
 import { receiptScore } from './storage/receipts';
 import { FailureDomains } from './storage/domains';
 import { CalibrationBook } from './storage/calibration-book';
@@ -54,11 +54,20 @@ import { CacheIntake } from './storage/cache-intake';
 import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
 import { runSpotChecks, type SpotCheckDeps } from './storage/spot-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
-import { cachePayload, replacePayload } from './storage/payloads';
+import { cachePayload, deletePayload, replacePayload } from './storage/payloads';
 import { GossipObservations } from './storage/gossip-observations';
+import { WithdrawalClock } from './storage/withdrawal-clock';
+import { admitConfirmedHolder } from './storage/confirmed-holders';
 
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
+
+/**
+ * How far ahead of this clock a self-receipt's timestamp may be and still move
+ * an address — the presence beacons' bound (presence-routing.ts): a
+ * future-dated record would win every later comparison.
+ */
+const SELF_ADDR_MAX_SKEW_MS = 60_000;
 
 export class StorageManager extends EventEmitter {
   private ledger: EngineLedger;
@@ -76,8 +85,34 @@ export class StorageManager extends EventEmitter {
   private reannounceInterval: ReturnType<typeof setInterval> | null = null;
   private reannounceDebounce: ReturnType<typeof setTimeout> | null = null;
 
-  /** Own CIDs tracked for redundancy. `confirmedProviders` is "ever confirmed" — count live via liveHolderCount. */
+  /**
+   * Own CIDs tracked for redundancy. `confirmedProviders` is "ever confirmed" —
+   * count live via liveHolderCount — capped per CID (confirmed-holders.ts).
+   */
   private trackedCids: Map<string, TrackedCid> = new Map();
+
+  /**
+   * Every CID of an own tracked file, primary and inner → the tracked primaries
+   * listing it: an inner CID resolves to its owner too (`provableOwnerOf`) and
+   * is never taken in for another key (cache-intake.ts). Bounded by own tracked
+   * files; written and removed only with `trackedCids` (`track` / `untrack`).
+   */
+  private readonly ownCids = new Map<string, Set<string>>();
+
+  /**
+   * Provider → its newest self-receipt whose address was applied (time on the
+   * provider's own clock — T3 — and the address). A self-receipt moves routing
+   * only if signed after that and after the provider's freshest beacon, so a
+   * replayed older genuine one cannot point it at a dead address. Kept only for
+   * known providers and admitted holders; swept with them (`sweepObservations`).
+   */
+  private readonly selfAddrAt = new Map<string, { ts: number; addr: string }>();
+
+  /**
+   * Owner-signed records this node acted on, per (CID, owner) — the replay
+   * guard for delete and replace requests. Bounded (withdrawal-clock.ts).
+   */
+  private readonly withdrawalClock = new WithdrawalClock();
 
   /**
    * Third-party receipt windows per KNOWN provider (the displayed score) and
@@ -89,7 +124,8 @@ export class StorageManager extends EventEmitter {
   /**
    * Own CID → holder → address from that holder's OWN signed receipt, so the
    * owner can prove custody before discovery has the holder. Bounded by own
-   * CIDs × holders; untracked CIDs are swept in `sweepObservations`.
+   * CIDs × the capped confirmed set: kept only for admitted holders, dropped
+   * on eviction, and swept in `sweepObservations` once the holder or CID is gone.
    */
   private readonly holderAddrs = new Map<string, Map<string, string>>();
 
@@ -159,18 +195,23 @@ export class StorageManager extends EventEmitter {
       ledger, net, store,
       regionHint: getRegionHint,
       onReachable: () => this.onProviderReachable(),
+      selfAddrOf: pub => this.selfAddrAt.get(pub),
     });
     this.intake = new CacheIntake({
       ledger, net, store, localKeys, emit,
       servesFromThisDevice: servesHere,
       localDeviceId: getDeviceId,
+      isOwnUpload: cid => this.ownCids.has(cid),
+      clock: this.withdrawalClock,
     });
     this.withdrawal = {
       ledger, net, store, localKeys, emit, broadcastStorageStats,
+      clock: this.withdrawalClock,
       ownerOf: cid => this.provableOwnerOf(cid),
       servesFromThisDevice: servesHere,
       trackedOwnerOf: cid => this.trackedCids.get(cid)?.ownerPub,
       forgetOwned: cid => this.forgetOwnedCid(cid),
+      isOwnUpload: cid => this.ownCids.has(cid),
       broadcastLocalProviders: () => this.broadcastStorageStatsForLocalProviders(),
     };
     this.spotCheckDeps = {
@@ -264,8 +305,20 @@ export class StorageManager extends EventEmitter {
     // registration starts from its chain time).
     this.ledger.providerLedger.liveness.sweep(now, 2 * MAX_OFFLINE_MS);
     this.economy.sweep(now);
-    for (const cid of [...this.holderAddrs.keys()]) {
-      if (!this.trackedCids.has(cid)) this.holderAddrs.delete(cid);
+    // Addresses only for CIDs still tracked, and only of holders still in the
+    // (capped) confirmed set — repair and spot checks remove holders too.
+    const holding = new Set<string>();
+    for (const [cid, byHolder] of [...this.holderAddrs]) {
+      const tracked = this.trackedCids.get(cid);
+      if (!tracked) { this.holderAddrs.delete(cid); continue; }
+      for (const pub of [...byHolder.keys()]) {
+        if (!tracked.confirmedProviders.has(pub)) byHolder.delete(pub);
+        else holding.add(pub);
+      }
+    }
+    // Self-receipt times: only for providers still known or still holding an own CID.
+    for (const pub of [...this.selfAddrAt.keys()]) {
+      if (!this.providerOf(pub) && !holding.has(pub)) this.selfAddrAt.delete(pub);
     }
     this.observed.sweep(now);
     // Co-failure history: silent past retention, or no longer a known provider.
@@ -307,18 +360,24 @@ export class StorageManager extends EventEmitter {
     this.started = true;
     this.startedAt = Date.now();
 
-    this.store.setBlockPushHandler((cid, uploaderPub) => this.intake.onBlockPushed(cid, uploaderPub));
+    this.store.setBlockPushHandler({
+      admit: (cid, bytes) => this.intake.admitPush(cid, bytes),
+      received: (cid, bytes) => this.intake.onBlockPushed(cid, bytes),
+    });
 
     // Tracked CIDs survive restarts.
     const persisted = await this.net.loadTrackedCids();
     for (const rec of persisted) {
-      this.trackedCids.set(rec.cid, {
+      this.track(rec.cid, {
         ownerPub: rec.ownerPub,
         confirmedProviders: new Set(rec.confirmedProviders),
         additionalCids: rec.additionalCids,
         lastDistributed: rec.lastDistributed,
+        publishedAt: rec.publishedAt,
       });
     }
+    // After the own CIDs are known: held bytes no request claimed expire too.
+    void this.intake.adoptUnclaimed().catch(() => {});
 
     // Every node, not just providers, learns the uploader's address as a fetch fallback.
     this.net.watchCacheRequests(async (req) => {
@@ -412,10 +471,14 @@ export class StorageManager extends EventEmitter {
   /** Wipe all in-memory distribution state — call on testnet reset before page reload. */
   resetState(): void {
     this.trackedCids.clear();
+    this.ownCids.clear();
+    this.pendingCids.clear();
     this.cidStuckCount.clear();
     this.observed.clear();
-    this.files.index.clear();
+    this.files.clear();
     this.signals.clear();
+    this.withdrawalClock.clear();
+    this.selfAddrAt.clear();
   }
 
   // ── Message signing ───────────────────────────────────────────────────────
@@ -425,6 +488,73 @@ export class StorageManager extends EventEmitter {
   /** @see network/storage-signing — one definition, so signer and verifier cannot drift. */
   private signMsg(payload: string, keys: KeyPair): string {
     return signStorageMsg(payload, keys);
+  }
+
+  /** Track an own CID — the one writer of `trackedCids` and its index `ownCids`. */
+  private track(cid: string, entry: TrackedCid): void {
+    const prev = this.trackedCids.get(cid);
+    if (prev && prev !== entry) this.unindexOwn(cid, prev);
+    this.trackedCids.set(cid, entry);
+    for (const c of [cid, ...entry.additionalCids]) {
+      let primaries = this.ownCids.get(c);
+      if (!primaries) this.ownCids.set(c, (primaries = new Set()));
+      primaries.add(cid);
+    }
+  }
+
+  /**
+   * Stop tracking an own CID, and everything keyed by it with it — a staging
+   * retry left behind would sign a cache request NEWER than the withdrawal and
+   * re-track the file (withdrawal-clock.ts).
+   */
+  private untrack(cid: string): void {
+    const entry = this.trackedCids.get(cid);
+    this.trackedCids.delete(cid);
+    if (entry) this.unindexOwn(cid, entry);
+    this.pendingCids.delete(cid);
+    this.cidStuckCount.delete(cid);
+    this.signals.forget(cid);
+    this.net.deleteTrackedCid(cid);
+  }
+
+  private unindexOwn(cid: string, entry: TrackedCid): void {
+    for (const c of [cid, ...entry.additionalCids]) {
+      const primaries = this.ownCids.get(c);
+      primaries?.delete(cid);
+      if (primaries?.size === 0) this.ownCids.delete(c);
+    }
+  }
+
+  /**
+   * Does an own tracked file other than `primary` list this CID? Identical
+   * bytes published twice share their content and chunk CIDs, so withdrawing
+   * or releasing one file must leave what the other still needs.
+   */
+  private listedByOtherOwnFile(cid: string, primary: string, unless: (other: string) => boolean = () => false): boolean {
+    for (const p of this.ownCids.get(cid) ?? []) if (p !== primary && !unless(p)) return true;
+    return false;
+  }
+
+  /** The own tracked file that lists this CID, as its primary or an inner CID. */
+  private ownTrackedOf(cid: string): TrackedCid | undefined {
+    const direct = this.trackedCids.get(cid);
+    if (direct) return direct;
+    for (const primary of this.ownCids.get(cid) ?? []) {
+      const entry = this.trackedCids.get(primary);
+      if (entry) return entry;
+    }
+    return undefined;
+  }
+
+  /** Persist one tracked CID as it stands — the one writer, so no field is dropped. */
+  private saveTracked(cid: string, tracked: TrackedCid): void {
+    this.net.saveTrackedCid({
+      cid, ownerPub: tracked.ownerPub,
+      confirmedProviders: Array.from(tracked.confirmedProviders),
+      additionalCids: tracked.additionalCids,
+      lastDistributed: tracked.lastDistributed,
+      publishedAt: tracked.publishedAt,
+    });
   }
 
   // ── Custody: who counts, and what to do about it ──────────────────────────
@@ -596,7 +726,9 @@ export class StorageManager extends EventEmitter {
     if (this.pendingCids.size === 0) return;
     if (this.selectProviders(1).length === 0) return;
 
-    for (const [cid, { ownerPub, additionalCids }] of this.pendingCids) {
+    for (const [cid, { ownerPub, additionalCids }] of [...this.pendingCids]) {
+      // Staging always tracks the CID, so untracked means withdrawn since.
+      if (!this.trackedCids.has(cid)) { this.pendingCids.delete(cid); continue; }
       const keys = this.localKeys.get(ownerPub);
       if (!keys) continue;
       const result = await this.distributeContent(cid, ownerPub, keys, additionalCids);
@@ -612,6 +744,7 @@ export class StorageManager extends EventEmitter {
     // Removers for windowed state, on a loop that already runs (SCREENING.md §1).
     this.signals.sweepDemand();
     this.sweepProviderState();
+    void this.intake.sweepUnclaimed(Date.now()).catch(() => {});
     if (this.trackedCids.size === 0) return;
     if (this.selectProviders(1).length === 0) return;
     const now = Date.now();
@@ -633,12 +766,7 @@ export class StorageManager extends EventEmitter {
         }).release;
         if (shed.length > 0) {
           for (const pub of shed) tracked.confirmedProviders.delete(pub);
-          this.net.saveTrackedCid({
-            cid, ownerPub: tracked.ownerPub,
-            confirmedProviders: Array.from(tracked.confirmedProviders),
-            additionalCids: tracked.additionalCids,
-            lastDistributed: tracked.lastDistributed,
-          });
+          this.saveTracked(cid, tracked);
           console.log(`[StorageManager] Demand fell for ${cid.slice(0, 16)}… — releasing `
             + `${shed.length} surplus holder(s), now ${live - shed.length}/${target} `
             + `(reads/window=${this.signals.reads(cid, now)}); bytes stay as spare redundancy`);
@@ -652,13 +780,14 @@ export class StorageManager extends EventEmitter {
       const minWaitMs = Math.min(25_000 * Math.pow(2, stuckCount), 5 * 60_000);
       if (now - tracked.lastDistributed < minWaitMs) continue;
 
+      // Re-placing needs the owner's key; dropping lapsed holders does not — so
+      // a CID whose owner is not loaded here is still pruned.
       const keys = this.localKeys.get(tracked.ownerPub);
-      if (!keys) continue;
 
       // `planRepair` drops lapsed holders (or the set grows without bound) and
       // picks what the shortfall needs. Select ONCE — it is randomised, so a
       // second call would offer a different set than the plan names.
-      const offered = this.selectProviders(target);
+      const offered = keys ? this.selectProviders(target) : [];
       const plan = planRepair({
         holders: tracked.confirmedProviders,
         isLive: pub => this.ledger.isProviderLive(pub, now),
@@ -668,17 +797,23 @@ export class StorageManager extends EventEmitter {
       });
       for (const gone of plan.drop) tracked.confirmedProviders.delete(gone);
       if (plan.drop.length > 0) {
-        console.log(`[StorageManager] Lease lapsed for ${plan.drop.length} holder(s) of ${cid.slice(0, 16)}… — re-homing`);
+        console.log(`[StorageManager] Lease lapsed for ${plan.drop.length} holder(s) of ${cid.slice(0, 16)}… — `
+          + (keys ? 're-homing' : 'dropped; not re-homing: the owner key is not loaded here'));
+        this.saveTracked(cid, tracked);
       }
+      if (!keys) continue;
       const chosen = new Set(plan.add);
       const additional = offered.filter(p => chosen.has(p.pub));
       if (additional.length === 0) continue;
 
       tracked.lastDistributed = now;
       const request = await this.buildCacheRequest(cid, tracked.ownerPub, keys, tracked.additionalCids, additional, live, target);
+      tracked.publishedAt = Math.max(tracked.publishedAt ?? request.timestamp, request.timestamp);
+      // Not if a withdrawal forgot the CID during the await — that would re-track it.
+      if (this.trackedCids.get(cid) === tracked) this.saveTracked(cid, tracked);
       const fallbackCount = request.confirmedProviderSmokeAddrs?.length ?? 0;
       this.net.publishCacheRequest(request);
-      pushBlocksToProviders(this.store, cid, tracked.additionalCids, additional, tracked.ownerPub).catch(() => {});
+      pushBlocksToProviders(this.store, cid, tracked.additionalCids, additional).catch(() => {});
       console.log(`[StorageManager] Re-replication: ${cid.slice(0, 16)}... at ${live}/${target} live `
         + `(${tracked.confirmedProviders.size} confirmed ever) → adding ${additional.length} providers `
         + `(${fallbackCount} fallback addr(s), wait was ${(minWaitMs / 1000).toFixed(0)}s)`);
@@ -699,7 +834,10 @@ export class StorageManager extends EventEmitter {
     targets: StorageProvider[], live: number, target: number,
   ): Promise<CacheRequest> {
     const ts = Date.now();
-    const signature = this.signMsg(cachePayload(cid, uploaderPub, ts), keys);
+    const cids = [cid, ...additionalCids];
+    const signature = this.signMsg(cachePayload(cids, uploaderPub, ts), keys);
+    // Our own signed publish: a delete of these CIDs signed before it is stale here too.
+    this.withdrawalClock.note(cids, uploaderPub, ts, 'publish');
     const uploaderSmokeAddr = this.releasedCids.has(cid) ? undefined : await this.store.getSmokeHostname();
     const fallbacks = this.buildFallbackAddrs(cid, uploaderSmokeAddr);
     return {
@@ -752,21 +890,37 @@ export class StorageManager extends EventEmitter {
 
     // Once released we are not a source, and have nothing to push.
     const released = this.releasedCids.has(cid);
+    const cids = [cid, ...additionalCids];
+    const withdrawnBefore = cids.map(c => this.withdrawalClock.newestWithdrawal(c, uploaderPub));
     const request = await this.buildCacheRequest(cid, uploaderPub, keys, additionalCids, providers, alreadyLive, target);
+    // Withdrawn during the await (publishDelete / replaceContent)? Tracking it
+    // again would have the repair loop sign a request NEWER than the delete —
+    // as guarded in that loop. A snapshot, not `>= request.timestamp`: a
+    // replace notes its old CIDs' withdrawal just before distributing the new.
+    const untracked = !!existing && this.trackedCids.get(cid) !== existing;
+    if (untracked || cids.some((c, i) => {
+      const now = this.withdrawalClock.newestWithdrawal(c, uploaderPub);
+      return now !== undefined && now !== withdrawnBefore[i];
+    })) {
+      console.warn(`[StorageManager] distributeContent: ${cid.slice(0, 16)}… withdrawn while preparing — not publishing`);
+      this.pendingCids.delete(cid);
+      return { providers: [], error: 'Withdrawn while the cache request was being prepared' };
+    }
     console.log(`[StorageManager] distributeContent: uploaderSmokeAddr=${request.uploaderSmokeAddr ?? '(none)'} publishing CacheRequest to ${providers.length} providers: ${providers.map(p => p.pub.slice(0, 12)).join(', ')}`);
 
     this.net.publishCacheRequest(request);
 
     // Push too (unawaited) — see pushBlocksToProviders.
     if (!released) {
-      pushBlocksToProviders(this.store, cid, additionalCids, providers, uploaderPub).catch(() => {});
+      pushBlocksToProviders(this.store, cid, additionalCids, providers).catch(() => {});
     }
 
     // Keep existing confirmed providers on re-distribution.
-    const entry = existing ?? { ownerPub: uploaderPub, confirmedProviders: new Set<string>(), additionalCids, lastDistributed: Date.now() };
+    const entry: TrackedCid = existing ?? { ownerPub: uploaderPub, confirmedProviders: new Set<string>(), additionalCids, lastDistributed: Date.now() };
     entry.lastDistributed = Date.now();
-    this.trackedCids.set(cid, entry);
-    this.net.saveTrackedCid({ cid, ownerPub: uploaderPub, confirmedProviders: Array.from(entry.confirmedProviders), additionalCids, lastDistributed: entry.lastDistributed });
+    entry.publishedAt = Math.max(entry.publishedAt ?? request.timestamp, request.timestamp);
+    this.track(cid, entry);
+    this.saveTracked(cid, entry);
 
     console.log(`[StorageManager] Cache request published for ${cid.slice(0, 16)}... (+${additionalCids.length} extra) to ${providers.length} providers`);
     return { providers: providers.map(p => p.pub) };
@@ -776,16 +930,19 @@ export class StorageManager extends EventEmitter {
   // Complete only when `MIN_REPLICAS` LIVE holders confirm; until then the CID
   // is *staging* and persisted. Authorship grants no custody (ARCHITECTURE.md §8.2).
 
-  /** Record a CID as staging: owned, held only here, and needing retry across restarts. */
+  /**
+   * Record a CID as staging: owned, held only here, and needing retry across
+   * restarts. Staging is this owner's publish too: a delete it signed before
+   * must not destroy the only copy (withdrawal-clock.ts).
+   */
   private stage(cid: string, ownerPub: string, additionalCids: string[]): void {
-    const entry = this.trackedCids.get(cid)
+    const entry: TrackedCid = this.trackedCids.get(cid)
       ?? { ownerPub, confirmedProviders: new Set<string>(), additionalCids, lastDistributed: 0 };
-    this.trackedCids.set(cid, entry);
-    this.net.saveTrackedCid({
-      cid, ownerPub, additionalCids,
-      confirmedProviders: Array.from(entry.confirmedProviders),
-      lastDistributed: entry.lastDistributed,
-    });
+    const now = Date.now();
+    entry.publishedAt = Math.max(entry.publishedAt ?? now, now);
+    this.withdrawalClock.note([cid, ...additionalCids], ownerPub, now, 'publish');
+    this.track(cid, entry);
+    this.saveTracked(cid, entry);
     this.emit('storage:staging', { cid, live: this.liveHolderCount(entry.confirmedProviders) });
   }
 
@@ -831,8 +988,11 @@ export class StorageManager extends EventEmitter {
 
     this.releasedCids.add(cid);
     try {
-      // The root cascades to chunks via the chunk index.
-      for (const c of [cid, ...tracked.additionalCids]) {
+      // The root cascades to chunks via the chunk index (less any another own
+      // file lists — SmokeStore.listedByAnotherRoot); an inner CID that another own
+      // file not yet released still lists stays: that file's copy is it.
+      const shared = (c: string) => this.listedByOtherOwnFile(c, cid, p => this.releasedCids.has(p));
+      for (const c of [cid, ...tracked.additionalCids.filter(c => !shared(c))]) {
         await this.store.deleteBlock(c).catch(() => { /* already gone */ });
       }
       console.log(`[StorageManager] Released own copy of ${cid.slice(0, 16)}… `
@@ -865,20 +1025,37 @@ export class StorageManager extends EventEmitter {
 
   // ── Delete / replace ──────────────────────────────────────────────────────
 
-  /** Who uploaded this CID, as far as THIS node can prove (ownership.ts). */
-  private provableOwnerOf(cid: string): Promise<string | undefined> {
+  /** Who uploaded this CID, as far as THIS node can prove, and the publish time kept with it (ownership.ts). */
+  private provableOwnerOf(cid: string): Promise<OwnerRecord | undefined> {
     return provableOwnerOf(cid,
-      c => this.trackedCids.get(c)?.ownerPub,
+      c => this.ownTrackedOf(c),
       c => this.store.getCachedMeta(c));
   }
 
   /** Stop tracking an own CID and drop its file record — after a PROVEN owner withdrew it. */
   private forgetOwnedCid(cid: string): void {
-    this.trackedCids.delete(cid);
-    this.net.deleteTrackedCid(cid);
-    this.signals.forget(cid);
+    this.untrack(cid);
     void this.files.forget(cid);
     this.emit('file:index-updated');
+  }
+
+  /**
+   * Withdraw own content network-wide: broadcast a signed DeleteRequest and stop
+   * tracking the file here. Tracking must stop: a retry would sign a cache
+   * request NEWER than the delete, and holders that took it in would refuse the
+   * delete as superseded (withdrawal-clock.ts). Deleting the local bytes is the
+   * caller's (`NeuronNode.deleteContent`) — only those returned: an inner CID
+   * another own file still lists is neither withdrawn nor deleted (the same
+   * bytes published twice share it).
+   */
+  publishDelete(cids: string[], ownerPub: string, keys: KeyPair): string[] {
+    if (cids.length > 0) cids = [cids[0], ...cids.slice(1).filter(c => !this.listedByOtherOwnFile(c, cids[0]))];
+    const ts = Date.now();
+    const signature = this.signMsg(deletePayload(cids, ownerPub, ts), keys);
+    this.withdrawalClock.note(cids, ownerPub, ts, 'withdrawal');
+    if (cids.length > 0 && this.trackedCids.get(cids[0])?.ownerPub === ownerPub) this.forgetOwnedCid(cids[0]);
+    this.net.publishDeleteRequest({ cids, ownerPub, timestamp: ts, signature });
+    return cids;
   }
 
   /**
@@ -895,7 +1072,11 @@ export class StorageManager extends EventEmitter {
     newAdditionalCids: string[] = [],
   ): Promise<{ providers: string[]; error?: string }> {
     const ts = Date.now();
-    const signature = this.signMsg(replacePayload(oldCid, newCid, ownerPub, ts), keys);
+    const oldCids = [oldCid, ...oldAdditionalCids];
+    const newCids = [newCid, ...newAdditionalCids];
+    const signature = this.signMsg(replacePayload(oldCids, newCids, ownerPub, ts), keys);
+    this.withdrawalClock.note(oldCids, ownerPub, ts, 'withdrawal');
+    this.withdrawalClock.note(newCids, ownerPub, ts, 'publish');
     const uploaderSmokeAddr = await this.store.getSmokeHostname();
 
     const request: ReplaceRequest = {
@@ -910,10 +1091,8 @@ export class StorageManager extends EventEmitter {
     };
     this.net.publishReplaceRequest(request as unknown as Record<string, unknown>);
 
-    // Stop tracking the old CID so retries don't re-distribute it.
-    this.trackedCids.delete(oldCid);
-    this.net.deleteTrackedCid(oldCid);
-    this.signals.forget(oldCid);
+    // Stop tracking the old CID so retries — the staging one included — don't re-distribute it.
+    this.untrack(oldCid);
     this.observed.moveCid(oldCid, newCid);
 
     const result = await this.distributeContent(newCid, ownerPub, keys, newAdditionalCids);
@@ -936,33 +1115,56 @@ export class StorageManager extends EventEmitter {
     this.handleReceipt(receipt).catch(() => {});
   }
 
+  /**
+   * Add a confirmed holder within the per-CID cap (confirmed-holders.ts); an
+   * evicted holder's address goes with it.
+   */
+  private admitHolder(cid: string, tracked: TrackedCid, pub: string): boolean {
+    const { admitted, evicted } = admitConfirmedHolder(
+      tracked.confirmedProviders, pub, p => this.ledger.isProviderLive(p));
+    for (const gone of evicted) this.holderAddrs.get(cid)?.delete(gone);
+    return admitted;
+  }
+
   /** Apply a receipt whose signature has already been checked (or that we signed). */
   async handleReceipt(receipt: StorageReceipt): Promise<void> {
     console.log(`[StorageManager] handleReceipt: cid=${receipt.cid.slice(0, 20)}… provider=${receipt.providerPub.slice(0, 12)}… success=${receipt.success} latency=${receipt.latencyMs}ms`);
     if (receipt.success) {
       const tracked = this.trackedCids.get(receipt.cid);
+      const prevSize = tracked?.confirmedProviders.size ?? 0;
+      const wasHandedOff = tracked ? this.isHandedOff(receipt.cid) : false;
+      // Only the holder's own word that it holds the copy FOR this owner admits
+      // it: a copy recorded for another key (the first signed claim wins) is one
+      // that key can delete, and a reader's receipt proves bytes, not for whom.
+      const boundToOwner = !!tracked && receipt.requesterPub === receipt.providerPub
+        && receipt.ownerPub === tracked.ownerPub;
+      const admitted = tracked && boundToOwner ? this.admitHolder(receipt.cid, tracked, receipt.providerPub) : false;
       // Record the address BEFORE anything below can trigger a release, since
       // `proveCustody` reads it. Only a SELF-receipt may speak for the provider's
       // address — and a cross-shard holder may have no other source yet.
-      if (receipt.providerSmokeAddr && receipt.requesterPub === receipt.providerPub) {
+      const selfAddr = receipt.requesterPub === receipt.providerPub ? receipt.providerSmokeAddr : undefined;
+      if (selfAddr) {
         const holder = this.providerOf(receipt.providerPub);
-        if (holder) holder.smokeAddr = receipt.providerSmokeAddr;
-        if (tracked) {
+        // An older receipt (replayed, or merely late) moves nothing; a holder
+        // it admits gets the provider's freshest self-reported address.
+        const fresh = (!!holder || admitted) && this.freshSelfAddress(receipt);
+        if (fresh) this.selfAddrAt.set(receipt.providerPub, { ts: receipt.timestamp, addr: selfAddr });
+        if (fresh && holder) holder.smokeAddr = selfAddr;
+        const freshest = this.freshestAddrOf(receipt.providerPub);
+        if (admitted && freshest) {
           let byHolder = this.holderAddrs.get(receipt.cid);
           if (!byHolder) this.holderAddrs.set(receipt.cid, (byHolder = new Map()));
-          byHolder.set(receipt.providerPub, receipt.providerSmokeAddr);
+          byHolder.set(receipt.providerPub, freshest);
         }
       }
       if (tracked) {
-        const prevSize = tracked.confirmedProviders.size;
-        const wasHandedOff = this.isHandedOff(receipt.cid);
-        tracked.confirmedProviders.add(receipt.providerPub);
         this.signals.recordSuccess(receipt.cid, receipt.providerPub);
         this.domains.record(receipt.providerPub, true);
         this.ledger.providerLedger.liveness.record(receipt.providerPub, true);
-        this.cidStuckCount.delete(receipt.cid); // new confirmation — reset backoff
+        if (boundToOwner) this.cidStuckCount.delete(receipt.cid); // new confirmation — reset backoff
         const live = this.liveHolderCount(tracked.confirmedProviders);
-        console.log(`[StorageManager] handleReceipt: ${receipt.cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed`);
+        console.log(`[StorageManager] handleReceipt: ${receipt.cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed`
+          + (admitted || !boundToOwner ? '' : ` — ${receipt.providerPub.slice(0, 12)}… not admitted: the set is full and it is not live, or all are`));
         if (!wasHandedOff && live >= MIN_REPLICAS) {
           console.log(`[StorageManager] Handoff complete for ${receipt.cid.slice(0, 16)}… (${live} live holders) — safe to close`);
           this.emit('storage:handoff-complete', { cid: receipt.cid, live });
@@ -974,14 +1176,15 @@ export class StorageManager extends EventEmitter {
         if (live < this.targetFor(receipt.cid, tracked.confirmedProviders, Date.now())) {
           tracked.lastDistributed = Date.now() - 20_000;
         }
-        this.net.saveTrackedCid({ cid: receipt.cid, ownerPub: tracked.ownerPub, confirmedProviders: Array.from(tracked.confirmedProviders), additionalCids: tracked.additionalCids, lastDistributed: tracked.lastDistributed });
+        this.saveTracked(receipt.cid, tracked);
         if (tracked.confirmedProviders.size !== prevSize) {
           this.emit('storage:providers-updated', { cid: receipt.cid, count: tracked.confirmedProviders.size });
         }
       }
       // Learn the address for fallback and per-CID targeted retrieval — only a
-      // KNOWN provider's address as we already hold it (the field is unsigned),
-      // and per-CID only for CIDs we track (gossip-observations.ts).
+      // KNOWN provider's address as we already hold it (a third-party receipt's
+      // address is the reader's word), and per-CID only for CIDs we track
+      // (gossip-observations.ts).
       const addr = this.observed.routableAddr(receipt);
       if (addr) {
         this.store.addPeerFallback(addr);
@@ -1009,6 +1212,29 @@ export class StorageManager extends EventEmitter {
       provider.spotCheckPassRate = score.passRate;
       if (score.avgLatencyMs !== undefined) provider.avgLatencyMs = score.avgLatencyMs;
     }
+  }
+
+  /**
+   * May this (verified) self-receipt move its provider's address? Only if
+   * signed after every address record that provider signed and we applied —
+   * self-receipts and beacons alike — and not future-dated.
+   */
+  private freshSelfAddress(receipt: StorageReceipt, now = Date.now()): boolean {
+    const ts = receipt.timestamp;
+    if (typeof ts !== 'number' || !Number.isFinite(ts) || ts > now + SELF_ADDR_MAX_SKEW_MS) return false;
+    const newest = Math.max(
+      this.selfAddrAt.get(receipt.providerPub)?.ts ?? -Infinity,
+      this.presence.freshestBeacon(receipt.providerPub, now)?.ts ?? -Infinity,
+    );
+    return ts > newest;
+  }
+
+  /** The address from the provider's newest record we hold — self-receipt or beacon. */
+  private freshestAddrOf(pub: string, now = Date.now()): string | undefined {
+    const self = this.selfAddrAt.get(pub);
+    const beacon = this.presence.freshestBeacon(pub, now);
+    if (beacon?.smokeAddr && (!self || beacon.ts > self.ts)) return beacon.smokeAddr;
+    return self?.addr;
   }
 
   // ── Queries ───────────────────────────────────────────────────────────────
@@ -1051,11 +1277,9 @@ export class StorageManager extends EventEmitter {
   async removeFileAnnouncement(cid: string, ownerPub: string, keys: KeyPair): Promise<void> {
     const timestamp = Date.now();
     const signature = this.signMsg(fileRemovePayload(cid, ownerPub, timestamp), keys);
-    await this.files.forget(cid);
-    this.trackedCids.delete(cid);
-    this.net.deleteTrackedCid(cid);
+    await this.files.forget(cid, timestamp);
+    this.untrack(cid);
     this.observed.forgetCid(cid);
-    this.signals.forget(cid);
     const tombstone = { cid, uploaderPub: ownerPub, sizeBytes: 0, timestamp, removed: true, signature };
     this.net.publishFileAnnouncement(tombstone);
     this.emit('file:index-updated');

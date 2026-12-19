@@ -6,6 +6,8 @@ import {
   servesFromThisDevice, provableOwnerOf, ownershipRefusal, applyDelete, pickReplaceHolder,
 } from './ownership';
 import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
+import { replacePayload } from './payloads';
+import { WithdrawalClock } from './withdrawal-clock';
 import type { DeleteRequest, ReplaceRequest, StorageReceipt } from './types';
 
 /**
@@ -40,12 +42,14 @@ describe('servesFromThisDevice — fails closed', () => {
 describe('provableOwnerOf', () => {
   it('prefers the owner of a tracked CID over cached metadata', async () => {
     const meta = vi.fn(async () => ({ uploaderPub: 'mallory' }));
-    expect(await provableOwnerOf('c', () => 'alice', meta)).toBe('alice');
+    expect(await provableOwnerOf('c', () => ({ ownerPub: 'alice', publishedAt: 5 }), meta))
+      .toEqual({ owner: 'alice', publishedAt: 5 });
     expect(meta).not.toHaveBeenCalled();
   });
 
-  it('falls back to the uploader recorded at cache time', async () => {
-    expect(await provableOwnerOf('c', () => undefined, async () => ({ uploaderPub: 'alice' }))).toBe('alice');
+  it('falls back to the uploader recorded at cache time, with the publish time kept beside it', async () => {
+    expect(await provableOwnerOf('c', () => undefined, async () => ({ uploaderPub: 'alice', publishedAt: 7 })))
+      .toEqual({ owner: 'alice', publishedAt: 7 });
   });
 
   it('is undefined when nothing proves an owner — no metadata, empty uploader, or a failing read', async () => {
@@ -69,8 +73,8 @@ describe('applyDelete', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const deleted: string[] = [];
     const res = await applyDelete(cids, by, {
-      ownerOf: async cid => owners[cid],
-      deleteBlock: async cid => { deleted.push(cid); },
+      ownerOf: async cid => (owners[cid] ? { owner: owners[cid]! } : undefined),
+      deleteHeld: async cid => { deleted.push(cid); },
     });
     return { ...res, deletedCids: deleted };
   };
@@ -147,16 +151,26 @@ describe('delete/replace handlers', () => {
       net: { running: true, publishStorageReceipt: (r: Record<string, unknown>) => { published.push(r as StorageReceipt); } } as unknown as WithdrawalDeps['net'],
       store: {
         isStarted: () => true,
-        deleteBlock: async (cid: string) => { deleted.push(cid); },
+        deleteHeld: async (cid: string) => { deleted.push(cid); },
+        cascadeOf: async () => [],
         isCached: async (cid: string) => cid in uploader,
-        cache: async (cid: string) => { cached.push(cid); },
+        cache: async (cid: string, _t: number, _addr?: string, owner?: { uploaderPub: string }) => {
+          cached.push(cid);
+          if (owner && !(cid in uploader)) uploader[cid] = owner.uploaderPub;   // first signed claim wins
+        },
+        getCachedMeta: async (cid: string) => (uploader[cid] ? { uploaderPub: uploader[cid] } : null),
+        saveCacheGroup: async () => {},
+        storageUsedBytes: async () => 0,
         getSmokeHostname: async () => 'smoke://holder',
       } as unknown as WithdrawalDeps['store'],
       localKeys: new Map([[holderPub, holder]]),
-      ownerOf: cid => provableOwnerOf(cid, () => opts.trackedOwner, async c => (uploader[c] ? { uploaderPub: uploader[c] } : null)),
+      ownerOf: cid => provableOwnerOf(cid, () => (opts.trackedOwner ? { ownerPub: opts.trackedOwner } : undefined),
+        async c => (uploader[c] ? { uploaderPub: uploader[c] } : null)),
       servesFromThisDevice: pub => servesFromThisDevice(pub === holderPub ? provider : undefined, 'this-device'),
       trackedOwnerOf: () => opts.trackedOwner,
       forgetOwned: cid => { forgotten.push(cid); },
+      isOwnUpload: () => false,
+      clock: new WithdrawalClock(),
       broadcastStorageStats: async () => {},
       broadcastLocalProviders: async () => {},
       emit: () => {},
@@ -173,7 +187,7 @@ describe('delete/replace handlers', () => {
     return {
       oldCid: 'old-meta', oldAdditionalCids: ['old-content'], newCid: 'new-meta', newAdditionalCids: ['new-content'],
       ownerPub, timestamp, uploaderSmokeAddr: 'smoke://alice',
-      signature: signStorageMsg(`replace:old-meta:new-meta:${ownerPub}:${timestamp}`, signer),
+      signature: signStorageMsg(replacePayload(['old-meta', 'old-content'], ['new-meta', 'new-content'], ownerPub, timestamp), signer),
     };
   };
 
@@ -196,6 +210,17 @@ describe('delete/replace handlers', () => {
     await handleDeleteRequest(deleteReq(['old-meta', 'old-content'], alicePub, alice), n.deps);
     expect(n.deleted).toEqual(['old-meta', 'old-content']);
     expect(n.forgotten).toEqual(['old-meta']);
+  });
+
+  it('a completed delete raises storage:deleted with the CIDs removed; a refused one raises nothing', async () => {
+    const n = holderNode({ trackedOwner: alicePub });
+    const emitted: unknown[][] = [];
+    n.deps.emit = (...args: unknown[]) => { emitted.push(args); };
+    await handleDeleteRequest(deleteReq(['old-meta', 'old-content'], malloryPub, mallory), n.deps);
+    expect(emitted.filter(e => e[0] === 'storage:deleted')).toEqual([]);
+    await handleDeleteRequest(deleteReq(['old-meta', 'old-content'], alicePub, alice), n.deps);
+    expect(emitted.filter(e => e[0] === 'storage:deleted'))
+      .toEqual([['storage:deleted', { ownerPub: alicePub, cids: ['old-meta', 'old-content'] }]]);
   });
 
   it('a replace by a stranger deletes nothing', async () => {

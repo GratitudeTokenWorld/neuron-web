@@ -24,11 +24,19 @@ import {
 import { GossipSubAdapter, GossipSubHub, RelayHub } from './smoke/hubs';
 import { PeerFallbacks, planFetch, fetchInStages } from './smoke/peer-fetch';
 import { OpfsBlocks } from './smoke/opfs';
-import { SMOKE_BLOCK_PORT, createBlockHandler } from './smoke/block-server';
+import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 
 export type { ContentMeta, StreamChunk, GossipSubAdapter };
 export { STREAM_CHUNK_SIZE };
 export { stunServersFromBootstrap, setTurnCredentialBases } from './smoke/ice';
+
+/**
+ * Who a held CID is held FOR (`/cached-meta/`): from its owner's signed cache or
+ * replace request, never from a push — anyone holding the bytes can push them.
+ * `publishedAt` is the newest publish time that owner signed for it here, the
+ * persisted half of the delete-replay guard (storage/withdrawal-clock.ts).
+ */
+export interface CachedOwner { uploaderPub: string; publishedAt: number }
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
@@ -69,7 +77,7 @@ export class SmokeStore {
   private opfs = new OpfsBlocks();
 
   /** Called when a block arrives via push (POST); StorageManager issues a receipt. */
-  private blockPushHandler?: (cid: string, uploaderPub: string | undefined) => void;
+  private blockPushHandler?: BlockPushHandler;
 
   constructor(hubUrl?: string) {
     this.hubUrl = hubUrl ?? SmokeStore.defaultHubUrl();
@@ -92,6 +100,7 @@ export class SmokeStore {
     await this.fs.mkdir('/cached-meta');
     await this.fs.mkdir('/chunk-index');
     await this.fs.mkdir('/cache-groups');
+    await this.fs.mkdir('/listed-by');
 
     await this.opfs.open();
 
@@ -145,8 +154,10 @@ export class SmokeStore {
 
   /** Persist the list of chunk CIDs for a manifest so deleteBlock can clean up OPFS. */
   private async saveChunkIndex(metaCid: string, chunkCids: string[]): Promise<void> {
+    const before = await this.reachedBy(metaCid);
     await this.fs.write(`/chunk-index/${metaCid}`,
       new TextEncoder().encode(JSON.stringify(chunkCids)));
+    await this.relist(metaCid, before);
   }
 
   private async loadChunkIndex(metaCid: string): Promise<string[] | null> {
@@ -157,11 +168,62 @@ export class SmokeStore {
     } catch { return null; }
   }
 
-  /** Save the sub-CIDs that belong to a cached root CID (written by caching nodes at cache time). */
+  /**
+   * Save the sub-CIDs that belong to a cached root CID (written by caching nodes
+   * at cache time) — only CIDs held for the root's own owner: a delete of the
+   * root reaches them (storage/cache-intake.ts → confirmCustody).
+   */
   async saveCacheGroup(rootCid: string, subCids: string[]): Promise<void> {
     if (subCids.length === 0) return;
+    const before = await this.reachedBy(rootCid);
     await this.fs.write(`/cache-groups/${rootCid}`,
       new TextEncoder().encode(JSON.stringify(subCids)));
+    await this.relist(rootCid, before);
+  }
+
+  // ── /listed-by: the reverse of cache groups and chunk indexes ─────────────
+  // One file of identical bytes (same content and chunk CIDs) published twice
+  // is two roots listing the same members; deleting one root must not reach a
+  // member the other still lists. Each entry is removed with its root
+  // (deleteHeld) or its member, so it is O(what the indexes list).
+
+  /** What deleting this root would reach: its cache group and chunk index, as filed. */
+  private async reachedBy(root: string): Promise<string[]> {
+    return [...new Set([...(await this.loadCacheGroup(root) ?? []), ...(await this.loadChunkIndex(root) ?? [])])];
+  }
+
+  private async listingRoots(member: string): Promise<string[]> {
+    try {
+      if (!(await this.fs.exists(`/listed-by/${member}`))) return [];
+      const parsed = JSON.parse(new TextDecoder().decode(await this.fs.read(`/listed-by/${member}`))) as unknown;
+      return Array.isArray(parsed) ? parsed.filter((r): r is string => typeof r === 'string') : [];
+    } catch { return []; }
+  }
+
+  private async writeListingRoots(member: string, roots: string[]): Promise<void> {
+    if (roots.length === 0) { try { await this.fs.delete(`/listed-by/${member}`); } catch { /* none */ } return; }
+    await this.fs.write(`/listed-by/${member}`, new TextEncoder().encode(JSON.stringify(roots)));
+  }
+
+  /** After `root`'s indexes changed from `before`: file it under each member it now lists, and only those. */
+  private async relist(root: string, before: readonly string[]): Promise<void> {
+    const after = await this.reachedBy(root);
+    const now = new Set(after);
+    for (const m of before) {
+      if (!now.has(m)) await this.writeListingRoots(m, (await this.listingRoots(m)).filter(r => r !== root));
+    }
+    for (const m of after) {
+      const roots = await this.listingRoots(m);
+      if (!roots.includes(root)) await this.writeListingRoots(m, [...roots, root]);
+    }
+  }
+
+  /** Does a root other than `root` still list `member` — another file of the same bytes? */
+  async listedByAnotherRoot(member: string, root: string): Promise<boolean> {
+    for (const r of await this.listingRoots(member)) {
+      if (r !== root && (await this.reachedBy(r)).includes(member)) return true;
+    }
+    return false;
   }
 
   private async loadCacheGroup(rootCid: string): Promise<string[] | null> {
@@ -624,7 +686,7 @@ export class SmokeStore {
     return parts.length === 1 ? parts[0] : concatBytes(parts);
   }
 
-  async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, uploaderPub?: string, extraFallbacks?: string[]): Promise<void> {
+  async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, owner?: CachedOwner, extraFallbacks?: string[]): Promise<void> {
     this.assertStarted();
     const blockPath = `/blocks/${cidStr}`;
 
@@ -681,34 +743,45 @@ export class SmokeStore {
     }
 
     await this.fs.write(`/cached/${cidStr}`, new Uint8Array(0));
-    if (uploaderPub) {
-      await this.fs.write(`/cached-meta/${cidStr}`,
-        new TextEncoder().encode(JSON.stringify({ uploaderPub })));
-    }
+    if (owner) await this.recordOwner(cidStr, owner);
   }
 
-  async getCachedMeta(cidStr: string): Promise<{ uploaderPub?: string } | null> {
+  async getCachedMeta(cidStr: string): Promise<{ uploaderPub?: string; publishedAt?: number } | null> {
     this.assertStarted();
     try {
       if (!(await this.fs.exists(`/cached-meta/${cidStr}`))) return null;
       const bytes = await this.fs.read(`/cached-meta/${cidStr}`);
-      return JSON.parse(new TextDecoder().decode(bytes)) as { uploaderPub?: string };
+      const raw = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+      return {
+        uploaderPub: typeof raw.uploaderPub === 'string' ? raw.uploaderPub : undefined,
+        publishedAt: typeof raw.publishedAt === 'number' && Number.isFinite(raw.publishedAt) ? raw.publishedAt : undefined,
+      };
     } catch { return null; }
   }
 
-  /** Register a callback invoked when a block arrives via the push (POST) path. */
-  setBlockPushHandler(fn: (cid: string, uploaderPub: string | undefined) => void): void {
-    this.blockPushHandler = fn;
+  /**
+   * Record who a held CID is held for. The first signed claim wins: another
+   * key's later claim never re-assigns the copy, which would let that key
+   * delete it. The same owner's newer publish raises `publishedAt`.
+   */
+  async recordOwner(cid: string, owner: CachedOwner): Promise<void> {
+    this.assertStarted();
+    const prev = await this.getCachedMeta(cid);
+    if (prev?.uploaderPub && prev.uploaderPub !== owner.uploaderPub) return;
+    if (prev?.publishedAt !== undefined && prev.publishedAt >= owner.publishedAt) return;
+    await this.fs.write(`/cached-meta/${cid}`, new TextEncoder().encode(
+      JSON.stringify({ uploaderPub: owner.uploaderPub, publishedAt: owner.publishedAt })));
   }
 
-  /** Write the /cached/ marker (and optional meta) after a push-receive, without fetching. */
-  async markCached(cid: string, uploaderPub?: string): Promise<void> {
+  /** Register who admits, and is told of, blocks pushed (POST). With none, pushes are refused. */
+  setBlockPushHandler(handler: BlockPushHandler): void {
+    this.blockPushHandler = handler;
+  }
+
+  /** Write the /cached/ marker after a push-receive, without fetching. Records no owner (see CachedOwner). */
+  async markCached(cid: string): Promise<void> {
     this.assertStarted();
     await this.fs.write(`/cached/${cid}`, new Uint8Array(0));
-    if (uploaderPub) {
-      await this.fs.write(`/cached-meta/${cid}`,
-        new TextEncoder().encode(JSON.stringify({ uploaderPub })));
-    }
   }
 
   /** Read a block from local storage only (smoke FS + OPFS); null if absent. */
@@ -723,10 +796,9 @@ export class SmokeStore {
   }
 
   /** Push a block to a peer's smoke HTTP server over outbound WebRTC. */
-  async pushBlock(peerSmokeAddr: string, cid: string, data: Uint8Array, uploaderPub?: string, timeoutMs = 60_000): Promise<void> {
+  async pushBlock(peerSmokeAddr: string, cid: string, data: Uint8Array, timeoutMs = 60_000): Promise<void> {
     this.assertStarted();
-    const qs = uploaderPub ? `?uploaderPub=${encodeURIComponent(uploaderPub)}` : '';
-    const url = `http://${peerSmokeAddr}:${SMOKE_BLOCK_PORT}/block/${cid}${qs}`;
+    const url = `http://${peerSmokeAddr}:${SMOKE_BLOCK_PORT}/block/${cid}`;
     const timeout = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error(`push timeout after ${timeoutMs}ms`)), timeoutMs));
     const push = async (): Promise<void> => {
@@ -759,30 +831,70 @@ export class SmokeStore {
     return Promise.race([fetch(), timeout]);
   }
 
-  /** Delete a block from all local storage (smoke FS + OPFS + cache markers + chunk index). */
+  /**
+   * Delete a block from all local storage (smoke FS + OPFS + cache markers),
+   * cascading to the CIDs its chunk index and cache group list. ⚠ Not for a
+   * withdrawal by request: that must gate every member it reaches
+   * (`cascadeOf` + `deleteHeld`, storage/ownership.ts → applyDelete).
+   */
   async deleteBlock(cidStr: string): Promise<void> {
     this.assertStarted();
-    // Uploader's node: cascade to OPFS chunks via chunk-index.
+    // Uploader's node: cascade to OPFS chunks via chunk-index — not a chunk
+    // another own file of the same bytes still lists.
     const chunkCids = await this.loadChunkIndex(cidStr);
     if (chunkCids) {
-      for (const cid of chunkCids) await this.opfs.delete(cid);
-      try { await this.fs.delete(`/chunk-index/${cidStr}`); } catch { /* already gone */ }
+      for (const cid of chunkCids) {
+        if (await this.listedByAnotherRoot(cid, cidStr)) continue;
+        await this.opfs.delete(cid);
+      }
     }
-    // Caching node: cascade to sub-CIDs via cache-group index.
+    // Caching node: cascade to sub-CIDs via cache-group index — only those
+    // held for the root's own owner. A group lists what one request named, and
+    // owning the root proves nothing about another owner's copy listed beside it.
+    // Nor a member that owner published again after the root's last publish:
+    // it belongs to a newer file, and a tombstone for the old root (the archive
+    // sweep carries no time of its own) must not reach it.
     const groupCids = await this.loadCacheGroup(cidStr);
     if (groupCids) {
+      const root = await this.getCachedMeta(cidStr);
       for (const cid of groupCids) {
-        await this.opfs.delete(cid);
-        try { await this.fs.delete(`/blocks/${cid}`); } catch { /* already gone */ }
-        try { await this.fs.delete(`/cached/${cid}`); } catch { /* already gone */ }
-        try { await this.fs.delete(`/cached-meta/${cid}`); } catch { /* already gone */ }
+        const m = await this.getCachedMeta(cid);
+        if (m?.uploaderPub !== root?.uploaderPub) continue;
+        if (m?.publishedAt !== undefined && root?.publishedAt !== undefined && m.publishedAt > root.publishedAt) continue;
+        if (await this.listedByAnotherRoot(cid, cidStr)) continue;
+        await this.deleteHeld(cid);
       }
-      try { await this.fs.delete(`/cache-groups/${cidStr}`); } catch { /* already gone */ }
     }
+    await this.deleteHeld(cidStr);
+  }
+
+  /**
+   * Delete ONE CID's bytes and records (block, OPFS entry, cache marker, owner
+   * record, and its own group / chunk index files) — never what those indexes list.
+   */
+  async deleteHeld(cidStr: string): Promise<void> {
+    this.assertStarted();
     await this.opfs.delete(cidStr);
-    try { await this.fs.delete(`/blocks/${cidStr}`); } catch { /* already gone */ }
-    try { await this.fs.delete(`/cached/${cidStr}`); } catch { /* already gone */ }
-    try { await this.fs.delete(`/cached-meta/${cidStr}`); } catch { /* already gone */ }
+    // Its indexes go below: it no longer lists what they named.
+    for (const m of await this.reachedBy(cidStr)) {
+      await this.writeListingRoots(m, (await this.listingRoots(m)).filter(r => r !== cidStr));
+    }
+    for (const dir of ['/blocks', '/cached', '/cached-meta', '/cache-groups', '/chunk-index', '/listed-by']) {
+      try { await this.fs.delete(`${dir}/${cidStr}`); } catch { /* already gone */ }
+    }
+  }
+
+  /**
+   * The CIDs deleting this root would reach: its cache group and chunk index,
+   * less any another root still lists (the same bytes published as another file).
+   */
+  async cascadeOf(cidStr: string): Promise<string[]> {
+    this.assertStarted();
+    const out: string[] = [];
+    for (const c of await this.reachedBy(cidStr)) {
+      if (c !== cidStr && !(await this.listedByAnotherRoot(c, cidStr))) out.push(c);
+    }
+    return out;
   }
 
   async isCached(cidStr: string): Promise<boolean> {
@@ -829,11 +941,8 @@ export class SmokeStore {
         await this.deleteBlock(cid).catch(() => {});
         fileCount++;
       } else {
-        // Sub-CID: a root's deleteBlock won't reach it on a caching node (no chunk-index).
-        await this.opfs.delete(cid).catch(() => {});
-        await this.fs.delete(`/blocks/${cid}`).catch(() => {});
-        await this.fs.delete(`/cached/${cid}`).catch(() => {});
-        await this.fs.delete(`/cached-meta/${cid}`).catch(() => {});
+        // Sub-CID: a root's deleteBlock may not have reached it (another root lists it).
+        await this.deleteHeld(cid).catch(() => {});
       }
     }
     return fileCount;
@@ -842,7 +951,7 @@ export class SmokeStore {
   /** Wipe all stored content — own blocks AND cached files. Used on testnet reset. */
   async clearAllContent(): Promise<void> {
     this.assertStarted();
-    for (const dir of ['/blocks', '/cached', '/cached-meta', '/chunk-index', '/cache-groups'] as const) {
+    for (const dir of ['/blocks', '/cached', '/cached-meta', '/chunk-index', '/cache-groups', '/listed-by'] as const) {
       try {
         const names = await this.fs.readdir(dir);
         for (const name of names) await this.fs.delete(`${dir}/${name}`).catch(() => {});

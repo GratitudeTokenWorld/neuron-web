@@ -1,7 +1,9 @@
 /**
  * Holder side of withdrawal: delete and replace requests off gossip. A valid
  * signature only proves who is ASKING; what they may touch is decided by
- * `provableOwnerOf` (ownership.ts), which fails closed.
+ * `provableOwnerOf` (ownership.ts), which fails closed — CID by CID — and a
+ * valid signature never expires, so each withdrawal must also be newer than
+ * the owner's own records this node acted on (withdrawal-clock.ts).
  */
 
 import type { KeyPair } from '../../core/crypto';
@@ -9,29 +11,57 @@ import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { Libp2pNetwork } from '../libp2p-network';
 import type { SmokeStore } from '../smoke-store';
 import { verifyStorageMsg } from '../storage-signing';
-import { applyDelete, ownershipRefusal, pickReplaceHolder } from './ownership';
-import { signReceipt } from './receipts';
-import { deletePayload, replacePayload } from './payloads';
+import { applyDelete, ownershipRefusal, pickReplaceHolder, type OwnerRecord } from './ownership';
+import { confirmCustody } from './cache-intake';
+import { deletePayload, replacePayload, requestCids } from './payloads';
+import { staleCacheRequest, staleWithdrawal, type WithdrawalClock } from './withdrawal-clock';
 import type { DeleteRequest, ReplaceRequest } from './types';
 
 export interface WithdrawalDeps {
   ledger: Pick<EngineLedger, 'storageProviders'>;
   net: Pick<Libp2pNetwork, 'running' | 'publishStorageReceipt'>;
-  store: Pick<SmokeStore, 'isStarted' | 'deleteBlock' | 'isCached' | 'cache' | 'getSmokeHostname'>;
+  store: Pick<SmokeStore, 'isStarted' | 'deleteHeld' | 'cascadeOf' | 'isCached' | 'cache' | 'getSmokeHostname'
+    | 'getCachedMeta' | 'saveCacheGroup' | 'storageUsedBytes'>;
   localKeys: Map<string, KeyPair>;
-  ownerOf: (cid: string) => Promise<string | undefined>;
+  /** The provable owner, with the publish time persisted beside it (ownership.ts). */
+  ownerOf: (cid: string) => Promise<OwnerRecord | undefined>;
   servesFromThisDevice: (pub: string) => boolean;
   /** Owner of a CID this node tracks, if it tracks it. */
   trackedOwnerOf: (cid: string) => string | undefined;
   /** Stop tracking an own CID and drop its file record. */
   forgetOwned: (cid: string) => void;
+  /**
+   * Is this CID part of a file this node uploaded and tracks? Never taken in
+   * for another key — as at intake (cache-intake.ts → IntakeDeps.isOwnUpload).
+   */
+  isOwnUpload: (cid: string) => boolean;
+  /** The owner-signed records this node acted on — shared with the cache-request intake. */
+  clock: Pick<WithdrawalClock, 'newest' | 'note' | 'newestWithdrawal'>;
   broadcastStorageStats: (pub: string, keys: KeyPair) => Promise<void>;
   broadcastLocalProviders: () => Promise<void>;
   emit: (event: string, ...args: unknown[]) => void;
 }
 
+/**
+ * The CIDs a valid withdrawal must be remembered for: those it deleted, and
+ * any it names that this node acted on a publish of for that owner signed
+ * before it — content still being taken in (cache-intake.ts re-checks the clock
+ * after each CID, and drops what that request recorded). Only CIDs already
+ * remembered for that owner: a stranger's delete cannot grow the clock.
+ */
+function withdrawnHere(named: readonly string[], deleted: readonly string[], owner: string, ts: number,
+  clock: Pick<WithdrawalClock, 'newest'>): string[] {
+  const out = new Set(deleted);
+  for (const c of named) {
+    const newest = clock.newest(c, owner);
+    if (newest !== undefined && newest < ts) out.add(c);
+  }
+  return [...out];
+}
+
 export async function handleDeleteRequest(req: DeleteRequest, deps: WithdrawalDeps): Promise<void> {
-  if (!Array.isArray(req.cids) || !req.ownerPub || !req.signature) return;
+  if (!Array.isArray(req.cids) || !req.cids.every(c => typeof c === 'string' && c)) return;
+  if (!req.ownerPub || !req.signature) return;
 
   const payload = deletePayload(req.cids, req.ownerPub, req.timestamp);
   if (!verifyStorageMsg(req.signature, payload, req.ownerPub)) {
@@ -40,21 +70,32 @@ export async function handleDeleteRequest(req: DeleteRequest, deps: WithdrawalDe
   }
 
   if (!deps.store.isStarted()) return;
-  const { deleted, primaryOwned } = await applyDelete(req.cids, req.ownerPub, {
+  const { deletedCids, primaryOwned } = await applyDelete(req.cids, req.ownerPub, {
     ownerOf: deps.ownerOf,
-    deleteBlock: cid => deps.store.deleteBlock(cid),
+    deleteHeld: cid => deps.store.deleteHeld(cid),
+    cascadeOf: cid => deps.store.cascadeOf(cid),
+    staleReason: (cid, record) => staleWithdrawal(deps.clock, cid, req.ownerPub, req.timestamp, record),
   });
+  // Remembered, so this request cannot act twice, and a replayed older cache
+  // request cannot bring the content back (cache-intake.ts).
+  deps.clock.note(withdrawnHere(req.cids, deletedCids, req.ownerPub, req.timestamp, deps.clock),
+    req.ownerPub, req.timestamp, 'withdrawal');
   // Bookkeeping is gated on the same proof as the bytes — else a stranger's
   // delete stops the owner's own node tracking and repairing the file.
   if (primaryOwned) deps.forgetOwned(req.cids[0]);
-  if (deleted > 0) deps.broadcastLocalProviders().catch(() => {});
+  if (deletedCids.length > 0) {
+    deps.emit('storage:deleted', { ownerPub: req.ownerPub, cids: deletedCids });
+    deps.broadcastLocalProviders().catch(() => {});
+  }
 }
 
 export async function handleReplaceRequest(req: ReplaceRequest, deps: WithdrawalDeps): Promise<void> {
-  const { store, net, localKeys } = deps;
-  if (!req.oldCid || !req.newCid || !req.ownerPub || !req.signature) return;
+  const { store, localKeys } = deps;
+  const oldCids = requestCids(req.oldCid, req.oldAdditionalCids);
+  const newCids = requestCids(req.newCid, req.newAdditionalCids);
+  if (!oldCids || !newCids || !req.ownerPub || !req.signature) return;
 
-  const payload = replacePayload(req.oldCid, req.newCid, req.ownerPub, req.timestamp);
+  const payload = replacePayload(oldCids, newCids, req.ownerPub, req.timestamp);
   if (!verifyStorageMsg(req.signature, payload, req.ownerPub)) {
     console.warn('[StorageManager] Rejected replace request - invalid signature');
     return;
@@ -62,16 +103,15 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
 
   if (!store.isStarted()) return;
 
-  // ⚠ Same ownership proof as delete (provableOwnerOf) — replace deletes too.
-  const owner = await deps.ownerOf(req.oldCid);
-  const refusal = ownershipRefusal(owner, req.ownerPub, 'owner unknown here');
+  // ⚠ Same ownership proof and replay guard as delete — replace deletes too. A
+  // stale replace is dropped whole: replayed, it would re-take-in the new version.
+  const record = await deps.ownerOf(req.oldCid);
+  const refusal = ownershipRefusal(record?.owner, req.ownerPub, 'owner unknown here')
+    ?? staleWithdrawal(deps.clock, req.oldCid, req.ownerPub, req.timestamp, record);
   if (refusal) {
     console.warn(`[StorageManager] Rejected replace of ${req.oldCid.slice(0, 16)}: ` + refusal);
     return;
   }
-
-  const oldCids = [req.oldCid, ...(Array.isArray(req.oldAdditionalCids) ? req.oldAdditionalCids : [])];
-  const newCids = [req.newCid, ...(Array.isArray(req.newAdditionalCids) ? req.newAdditionalCids : [])];
 
   // Were we a holder of the old content? Fails closed like every other path
   // (servesFromThisDevice): a provider with no deviceId is not this device.
@@ -79,29 +119,51 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
     pub => deps.ledger.storageProviders.get(pub)?.capacityGB);
 
   const wasProvider = !!myProviderPub && await store.isCached(req.oldCid);
+  // The new content is a publish by this request, so a replayed replace must
+  // not re-take what its owner has withdrawn since — as for a replayed cache
+  // request (cache-intake.ts). Judged before the old CIDs' withdrawal is noted:
+  // a CID in both lists (same bytes, new meta) is not withdrawn by this request.
+  const staleNew = staleCacheRequest(deps.clock, newCids, req.ownerPub, req.timestamp);
 
-  for (const cid of oldCids) {
-    await store.deleteBlock(cid);
-  }
+  // Every old CID is gated like a delete — owning the primary proves nothing
+  // about the others listed beside it.
+  const { deletedCids } = await applyDelete(oldCids, req.ownerPub, {
+    ownerOf: deps.ownerOf,
+    deleteHeld: cid => store.deleteHeld(cid),
+    cascadeOf: cid => store.cascadeOf(cid),
+    staleReason: (cid, rec) => staleWithdrawal(deps.clock, cid, req.ownerPub, req.timestamp, rec),
+  });
+  // A CID in both lists (same bytes, new meta) is published by this request, not withdrawn.
+  const republished = new Set(newCids);
+  deps.clock.note(withdrawnHere(oldCids.filter(c => !republished.has(c)), deletedCids, req.ownerPub, req.timestamp, deps.clock),
+    req.ownerPub, req.timestamp, 'withdrawal');
 
-  // Former holders cache the new content.
-  if (wasProvider && myProviderPub) {
+  // A replace's new content is a cache request in all but name: naming this
+  // node's own upload as it would record the signer as owner of the uploader's
+  // own (maybe only) copy, and the signer's tombstone would then delete it.
+  const ownUploads = newCids.filter(c => deps.isOwnUpload(c));
+  if (wasProvider && myProviderPub && staleNew) {
+    console.warn(`[StorageManager] Replace of ${req.oldCid.slice(0, 16)}…: not taking in its new content — ${staleNew}`);
+  } else if (wasProvider && myProviderPub && ownUploads.length > 0) {
+    console.warn(`[StorageManager] Replace of ${req.oldCid.slice(0, 16)}…: not taking in its new content for `
+      + `${req.ownerPub.slice(0, 12)}… — ${ownUploads.length} CID(s) are this node's own upload. No receipt`);
+  } else if (wasProvider && myProviderPub) {
+    // Former holders cache the new content, published at the replace's own timestamp.
+    deps.clock.note(newCids, req.ownerPub, req.timestamp, 'publish');
+    const owner = { uploaderPub: req.ownerPub, publishedAt: req.timestamp };
     try {
       for (const cid of newCids) {
-        await store.cache(cid, 600_000, req.uploaderSmokeAddr as string | undefined, req.ownerPub);
+        await store.cache(cid, 600_000, req.uploaderSmokeAddr as string | undefined, owner);
       }
       const keys = localKeys.get(myProviderPub);
-      if (keys && net.running) {
-        const providerSmokeAddr = await store.getSmokeHostname();
-        const receipt = signReceipt({
-          providerPub: myProviderPub, requesterPub: myProviderPub,
-          cid: req.newCid, latencyMs: 0, success: true, timestamp: Date.now(),
-        }, keys, { providerSmokeAddr });
-        net.publishStorageReceipt(receipt);
+      const why = await confirmCustody(deps, newCids, req.ownerPub, { pub: myProviderPub, keys }, 0);
+      if (why) {
+        console.warn(`[StorageManager] Replaced ${req.oldCid.slice(0, 16)}…, but no receipt for ${req.newCid.slice(0, 16)}…: ${why}`);
+      } else {
+        console.log(`[StorageManager] Provider replaced: ${req.oldCid.slice(0, 16)}… → ${req.newCid.slice(0, 16)}…`);
+        deps.emit('storage:replaced', { pub: myProviderPub, oldCid: req.oldCid, newCid: req.newCid });
       }
-      console.log(`[StorageManager] Provider replaced: ${req.oldCid.slice(0, 16)}… → ${req.newCid.slice(0, 16)}…`);
-      deps.emit('storage:replaced', { pub: myProviderPub, oldCid: req.oldCid, newCid: req.newCid });
-      deps.broadcastStorageStats(myProviderPub, keys!).catch(() => {});
+      if (keys) deps.broadcastStorageStats(myProviderPub, keys).catch(() => {});
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[StorageManager] Failed to cache replacement ${req.newCid.slice(0, 16)}…: ${msg}`);

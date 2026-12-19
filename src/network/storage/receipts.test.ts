@@ -22,14 +22,16 @@ beforeAll(async () => {
 describe('signReceipt', () => {
   it('produces a receipt verifyReceipt accepts — and only for the named requester', () => {
     const r = signReceipt(
-      { providerPub, requesterPub: readerPub, cid: 'c', latencyMs: 5, success: true, timestamp: 1 },
-      reader, { providerSmokeAddr: 'smoke://p', responseRank: 1, totalProviders: 2 },
+      { providerPub, requesterPub: readerPub, cid: 'c', latencyMs: 5, success: true, timestamp: 1, providerSmokeAddr: 'smoke://p' },
+      reader, { responseRank: 1, totalProviders: 2 },
     );
     expect(verifyReceipt(r)).toBe(true);
     expect(r.providerSmokeAddr).toBe('smoke://p');
-    // The extras are unsigned routing hints; the signed fields are not.
+    // Rank and total are unsigned display hints; the signed fields — the address included — are not.
+    expect(verifyReceipt({ ...r, responseRank: 2 } as typeof r)).toBe(true);
     expect(verifyReceipt({ ...r, success: false })).toBe(false);
     expect(verifyReceipt({ ...r, requesterPub: otherPub })).toBe(false);
+    expect(verifyReceipt({ ...r, providerSmokeAddr: 'smoke://attacker' })).toBe(false);
   });
 });
 

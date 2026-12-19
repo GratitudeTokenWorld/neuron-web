@@ -53,6 +53,14 @@ describe('sweepWithdrawn — what gets deleted', () => {
     expect(h.deleted).toEqual(['c1']);
   });
 
+  it('reports each CID it drops with the owner whose withdrawal it carried out (→ storage:deleted)', async () => {
+    const h = harness({ held: ['c1', 'c2'], owners: { c1: OWNER, c2: OWNER }, recent: [tomb('c1', OWNER), tomb('c2', STRANGER)] });
+    const dropped: Array<[string, string]> = [];
+    h.deps.onDropped = (cid, owner) => { dropped.push([cid, owner]); };
+    await sweepWithdrawn(h.deps);
+    expect(dropped).toEqual([['c1', OWNER]]);
+  });
+
   it("never deletes on a stranger's tombstone — anyone can sign one for a CID", async () => {
     const h = harness({ held: ['c1'], owners: { c1: OWNER }, recent: [tomb('c1', STRANGER)] });
     expect(await sweepWithdrawn(h.deps)).toBe(0);

@@ -102,7 +102,8 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
           // A free level-1 calibration sample.
           deps.recordProbe(pub, 1, true, latencyMs);
           if (!wasConfirmed) {
-            console.log(`[StorageManager] Spot-check discovered unconfirmed provider ${pub.slice(0, 12)}… has ${cid.slice(0, 16)}…`);
+            console.log(`[StorageManager] Spot-check discovered unconfirmed provider ${pub.slice(0, 12)}… has ${cid.slice(0, 16)}… `
+              + `— counted once its own receipt says it holds it for this owner`);
           }
         }
       } catch {
@@ -126,9 +127,9 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
       if (!success && !wasConfirmed) return; // unconfirmed probe failed — skip receipt
 
       const receipt = signReceipt(
-        { providerPub: pub, requesterPub: myPub, cid, latencyMs, success, timestamp: Date.now() },
+        { providerPub: pub, requesterPub: myPub, cid, latencyMs, success, timestamp: Date.now(), providerSmokeAddr: provider.smokeAddr },
         myKeys,
-        { providerSmokeAddr: provider.smokeAddr, responseRank, totalProviders },
+        { responseRank, totalProviders },
       );
       deps.net.publishStorageReceipt(receipt);
       await deps.handleReceipt(receipt);

@@ -6,14 +6,28 @@
 
 import type { KeyPair } from '../../core/crypto';
 import type { Libp2pNetwork, FileIndexRecord } from '../libp2p-network';
-import { signStorageMsg } from '../storage-signing';
+import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 // One builder for signer and verifier (SCREENING.md §3).
-import { fileAnnouncePayload } from '../../engine/content/file-index';
+import { fileAnnouncePayload, isWellFormedFileRecord, payloadFor } from '../../engine/content/file-index';
 
 export type ArchiveProbe = (cid: string, uploaderPub: string) => Promise<{ present: boolean; removed: boolean }>;
 
+/**
+ * Own withdrawals remembered, so a replayed older announcement cannot put a
+ * withdrawn file back. ASSUMED, not measured: far more files than one device
+ * withdraws in normal use; ~150 B each in IndexedDB. Past it the oldest is
+ * forgotten, and a replay of THAT file's announcement is taken in again.
+ */
+export const MAX_OWN_WITHDRAWALS = 10_000;
+
 export class OwnFiles {
   readonly index: Map<string, FileIndexRecord> = new Map();
+  /**
+   * Own CID → when it was withdrawn (the owner's own clock — T3). Persisted
+   * as a `removed` record in place of the file's; oldest out past the cap, and
+   * replaced when the owner publishes the CID again.
+   */
+  private readonly withdrawn = new Map<string, number>();
   /** Asks the archives whether they hold a file record yet — injected by node.ts, which owns the relay bases. */
   private archiveProbe?: ArchiveProbe;
 
@@ -23,7 +37,7 @@ export class OwnFiles {
     localKeys: Map<string, KeyPair>;
     emit: (event: string, ...args: unknown[]) => void;
     broadcastStorageStats: (pub: string, keys: KeyPair) => Promise<void>;
-  }) {}
+  }, private readonly maxWithdrawals = MAX_OWN_WITHDRAWALS) {}
 
   setArchiveProbe(probe: ArchiveProbe): void {
     this.archiveProbe = probe;
@@ -31,7 +45,24 @@ export class OwnFiles {
 
   async load(): Promise<void> {
     const persistedIndex = await this.deps.net.loadFileIndex();
-    for (const rec of persistedIndex) this.index.set(rec.cid, rec);
+    const removed = persistedIndex.filter(r => r.removed).sort((a, b) => a.timestamp - b.timestamp);
+    for (const rec of persistedIndex) if (!rec.removed) this.index.set(rec.cid, rec);
+    for (const rec of removed) this.noteWithdrawn(rec.cid, rec.uploaderPub, rec.timestamp, false);
+  }
+
+  /** Remember (and persist) an own withdrawal; past the cap the oldest goes, record and all. */
+  private noteWithdrawn(cid: string, uploaderPub: string, at: number, persist = true): Promise<void> {
+    this.withdrawn.delete(cid);
+    this.withdrawn.set(cid, at);
+    const saved = persist
+      ? this.deps.net.saveFileIndexRecord({ cid, uploaderPub, sizeBytes: 0, timestamp: at, removed: true })
+      : Promise.resolve();
+    for (const old of this.withdrawn.keys()) {
+      if (this.withdrawn.size <= this.maxWithdrawals) break;
+      this.withdrawn.delete(old);
+      if (!this.index.has(old)) void this.deps.net.deleteFileIndexRecord(old);
+    }
+    return saved;
   }
 
   /**
@@ -42,21 +73,49 @@ export class OwnFiles {
   onAnnouncement(ann: Record<string, unknown>): void {
     const a = ann as unknown as FileIndexRecord & { removed?: boolean };
     if (!this.deps.localKeys.has(a.uploaderPub)) return;
+    // ⚠ Only the account's own signature may write its index: the index feeds
+    // the settlement's stored-bytes burn, and `reannounce` re-signs every record
+    // with the account's key — an unsigned one made that a signing oracle.
+    if (!isWellFormedFileRecord(ann) || !verifyStorageMsg(ann.signature, payloadFor(ann), ann.uploaderPub)) {
+      console.warn(`[StorageManager] Ignored a file announcement for ${String(a.cid).slice(0, 16)}… `
+        + `in local account ${String(a.uploaderPub).slice(0, 12)}…'s name — not signed by it`);
+      return;
+    }
+    // A valid signature never expires, and a copy re-published from another
+    // peer is not deduplicated: only a record newer than what this index last
+    // took for the CID — announcement or withdrawal — may change it.
+    const newest = Math.max(this.index.get(a.cid)?.timestamp ?? -Infinity, this.withdrawn.get(a.cid) ?? -Infinity);
+    if (a.timestamp <= newest) {
+      console.log(`[StorageManager] Ignored a file ${a.removed ? 'withdrawal' : 'announcement'} for ${a.cid.slice(0, 16)}… `
+        + `signed at ${a.timestamp}, not after this account's record at ${newest} — a replay, or superseded`);
+      return;
+    }
     if (a.removed) {
       this.index.delete(a.cid);
-      this.deps.net.deleteFileIndexRecord(a.cid);
+      void this.noteWithdrawn(a.cid, a.uploaderPub, a.timestamp);
     } else {
       const record: FileIndexRecord = { cid: a.cid, sizeBytes: a.sizeBytes, mimeType: a.mimeType, timestamp: a.timestamp, uploaderPub: a.uploaderPub };
+      this.withdrawn.delete(record.cid);
       this.index.set(record.cid, record);
       this.deps.net.saveFileIndexRecord(record);
     }
     this.deps.emit('file:index-updated');
   }
 
-  /** Drop one record from memory and IDB. */
-  forget(cid: string): Promise<void> {
+  /**
+   * Drop one own record from memory and IDB — a withdrawal, remembered as of
+   * `withdrawnAt` so a replay of an older announcement cannot restore it.
+   */
+  forget(cid: string, withdrawnAt = Date.now()): Promise<void> {
+    const uploaderPub = this.index.get(cid)?.uploaderPub ?? '';
     this.index.delete(cid);
-    return this.deps.net.deleteFileIndexRecord(cid);
+    return this.noteWithdrawn(cid, uploaderPub, Math.max(withdrawnAt, this.withdrawn.get(cid) ?? -Infinity));
+  }
+
+  /** Forget everything, withdrawals included (testnet reset). */
+  clear(): void {
+    this.index.clear();
+    this.withdrawn.clear();
   }
 
   /** This node's own published files, for the publish record. */
@@ -95,6 +154,7 @@ export class OwnFiles {
     const timestamp = Date.now();
     const signature = signStorageMsg(fileAnnouncePayload({ cid, sizeBytes, uploaderPub, timestamp }), keys);
     const record: FileIndexRecord = { cid, sizeBytes, mimeType, timestamp, uploaderPub };
+    this.withdrawn.delete(cid);
     this.index.set(cid, record);
     await net.saveFileIndexRecord(record);
     net.publishFileAnnouncement({ ...record, signature });
@@ -132,6 +192,7 @@ export class OwnFiles {
     if (!this.deps.net.isRunning()) return;
     const records = await this.deps.net.loadFileIndex();
     for (const rec of records) {
+      if (rec.removed) continue;                    // a remembered withdrawal, not a file
       const keys = this.deps.localKeys.get(rec.uploaderPub);
       if (!keys) continue;
       const signature = signStorageMsg(fileAnnouncePayload(rec), keys);
