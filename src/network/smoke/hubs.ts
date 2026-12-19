@@ -28,6 +28,8 @@ export class GossipSubHub {
   #adapter: GossipSubAdapter;
   #myTopic: string;
   #msgListener: EventListener | null = null;
+  /** Sender → the tail of its in-order delivery chain (removed when drained). */
+  readonly #chains = new Map<string, Promise<unknown>>();
 
   constructor(adapter: GossipSubAdapter) {
     this.#adapter = adapter;
@@ -41,6 +43,9 @@ export class GossipSubHub {
 
   async address(): Promise<string> { return this.#adapter.peerId; }
 
+  /** Senders with signals still being handed on. */
+  get pendingSenders(): number { return this.#chains.size; }
+
   send(message: { to: string; data: unknown }): void {
     const topic = webrtcSignalTopic(this.#adapter.networkId, message.to);
     const payload = enc2.encode(JSON.stringify({ from: this.#adapter.peerId, to: message.to, data: message.data }));
@@ -50,9 +55,21 @@ export class GossipSubHub {
     } catch { /* ignore */ }
   }
 
-  receive(callback: (message: { to: string; from: string; data: unknown }) => void): void {
+  receive(callback: (message: { to: string; from: string; data: unknown }) => unknown): void {
     const myTopic = this.#myTopic;
     const myPeerId = this.#adapter.peerId;
+    // One sender's signals are handed on in order, each after the last has
+    // settled. smoke applies a candidate at once but a description only after
+    // an async setRemoteDescription, so a burst — what the relay delivers
+    // since D8 — lost every candidate to "remote description was null", and
+    // the dial timed out. The entry goes when its chain drains.
+    const chains = this.#chains;
+    const deliver = (msg: { to: string; from: string; data: unknown }) => {
+      const prev = chains.get(msg.from) ?? Promise.resolve();
+      const next = prev.then(() => callback(msg)).catch(() => { /* smoke's own error; the dial retries */ });
+      chains.set(msg.from, next);
+      void next.then(() => { if (chains.get(msg.from) === next) chains.delete(msg.from); });
+    };
     this.#msgListener = ((evt: Event) => {
       const detail = (evt as CustomEvent<{ topic: string; data: Uint8Array; from?: { toString(): string } }>).detail;
       if (detail.topic !== myTopic) return;
@@ -61,7 +78,7 @@ export class GossipSubHub {
         // `from` is where the answer goes: it must be the publisher gossipsub
         // authenticated (StrictSign), or anyone subscribed to this topic could
         // answer an offer in the provider's name.
-        if (parsed.to === myPeerId && detail.from !== undefined && parsed.from === detail.from.toString()) callback(parsed);
+        if (parsed.to === myPeerId && detail.from !== undefined && parsed.from === detail.from.toString()) deliver(parsed);
       } catch { /* ignore malformed */ }
     }) as EventListener;
     this.#adapter.addEventListener('message', this.#msgListener);

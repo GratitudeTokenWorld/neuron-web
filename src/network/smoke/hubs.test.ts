@@ -32,7 +32,7 @@ describe('GossipSubHub signalling', () => {
     expect(JSON.parse(new TextDecoder().decode(published[0].data))).toEqual({ from: 'me', to: 'them', data: { sdp: 1 } });
   });
 
-  it('delivers only messages on its topic addressed to it, and stops after dispose', () => {
+  it('delivers only messages on its topic addressed to it, and stops after dispose', async () => {
     const { adapter, deliver } = fakeAdapter('me');
     const hub = new GossipSubHub(adapter);
     const got: unknown[] = [];
@@ -42,12 +42,14 @@ describe('GossipSubHub signalling', () => {
     deliver(mine, { from: 'x', to: 'someone-else', data: 2 }, 'x');
     deliver(webrtcSignalTopic('testnet', 'other'), { from: 'x', to: 'me', data: 3 }, 'x');
     deliver(mine, 'not json-object', 'x');
+    await flush();
     hub.dispose();
     deliver(mine, { from: 'x', to: 'me', data: 4 }, 'x');
+    await flush();
     expect(got).toEqual([1]);
   });
 
-  it("drops a signal whose `from` is not the gossip's authenticated publisher (an answer in another peer's name)", () => {
+  it("drops a signal whose `from` is not the gossip's authenticated publisher (an answer in another peer's name)", async () => {
     const { adapter, deliver } = fakeAdapter('me');
     const hub = new GossipSubHub(adapter);
     const got: unknown[] = [];
@@ -56,9 +58,43 @@ describe('GossipSubHub signalling', () => {
     deliver(mine, { from: 'provider', to: 'me', data: 'spoofed-answer' }, 'mallory');
     deliver(mine, { from: 'provider', to: 'me', data: 'unsigned' });
     deliver(mine, { from: 'provider', to: 'me', data: 'real-answer' }, 'provider');
+    await flush();
     expect(got).toEqual(['real-answer']);
   });
+
+  it('hands one sender\'s signals on in order, each after the last settled — a candidate never overtakes its description (D8)', async () => {
+    const { adapter, deliver } = fakeAdapter('me');
+    const hub = new GossipSubHub(adapter);
+    const events: string[] = [];
+    let release!: () => void;
+    const descriptionApplied = new Promise<void>(r => { release = r; });
+    hub.receive(async (m) => {
+      const d = m.data as { type: string };
+      events.push(`start ${m.from}:${d.type}`);
+      if (d.type === 'description' && m.from === 'a') await descriptionApplied;   // setRemoteDescription, slow
+      if (d.type === 'bad') throw new Error('smoke threw');
+      events.push(`end ${m.from}:${d.type}`);
+    });
+    const mine = webrtcSignalTopic('testnet', 'me');
+    deliver(mine, { from: 'a', to: 'me', data: { type: 'description' } }, 'a');
+    deliver(mine, { from: 'a', to: 'me', data: { type: 'candidate' } }, 'a');
+    deliver(mine, { from: 'b', to: 'me', data: { type: 'candidate' } }, 'b');     // another sender is not held up
+    await flush();
+    expect(events).toEqual(['start a:description', 'start b:candidate', 'end b:candidate']);
+    expect(hub.pendingSenders).toBe(1);   // a's candidate waits behind its description
+    release();
+    await flush();
+    expect(events.slice(3)).toEqual(['end a:description', 'start a:candidate', 'end a:candidate']);
+    // A handler that throws neither surfaces as an unhandled rejection nor stops the chain.
+    deliver(mine, { from: 'a', to: 'me', data: { type: 'bad' } }, 'a');
+    deliver(mine, { from: 'a', to: 'me', data: { type: 'candidate' } }, 'a');
+    await flush();
+    expect(events.slice(-2)).toEqual(['start a:candidate', 'end a:candidate']);
+    expect(hub.pendingSenders).toBe(0);   // drained chains are removed
+  });
 });
+
+const flush = () => new Promise(r => setTimeout(r, 0));
 
 /** The relay's /smoke-hub as the client sees it (relay/smoke-hub.test.ts drives the real one). */
 class FakeHubSocket {
