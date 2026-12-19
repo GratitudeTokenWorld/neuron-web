@@ -723,6 +723,9 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > On `46d76d5` (review fixes + face-check changes), local-only: `smoke` +
 > `storage-ui` + `provider-lifecycle` + `file-index` **19/19**; `custody` (T9)
 > not re-run after the fixes.
+> Relays then updated to `583dc88` (D1: R0, T1, T2): both reloaded all 33
+> archived blocks with none refused, so no wipe was needed; `g1-resolve-smoke`
+> **57/57**, `backfill-smoke` **ALL CHECKS PASSED**.
 >
 > **2026-12-19, the relays rebuilt as two boxes** (`neuron-relay-1`/`-2`,
 > provisioned from `main` at `18c4803`; CLOUD.md → *Relay boxes*): only the

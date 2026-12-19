@@ -143,10 +143,10 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **D3, D4 — rejected: no per-human read cap.** One human = one account *is* the cap; recruiting many humans is the hard part | "don't cap it, the one human one account is the cap, it's hard to convince many humans to do this, you keep missing this strength" | — |
 | **D13 — rejected**: no live landmark overlay | "don't add it" | — |
 | **D17 — deferred** until everything else in PROPOSALS and the rest of the work is done | "defer this until we finish everything in the proposals and everything else we need to do" | — |
-| **D14 — keep the current liveness check** unless a better decentralised, lightweight, accurate one is proposed | "unless you have a better idea … the current one is fine" | — (premise checked below) |
-| **D8 — yes, conditionally**: only where removing a broadcast cannot stop a new user from requesting what they need | "check to see if this would stop new users from requesting things, if done safely, then I agree" | — |
+| **D14 — open, leaning to server-side judging as in WOTLK.FUN** (`face/`: frames streamed, the service judges and computes the descriptor). First answer was "keep the current one", given before he learned liveness is judged only in the browser; he then pointed at WOTLK.FUN, asked "do it, or we can do both?", and suggested one randomly picked judge instead of many attesters | "unless you have a better idea … the current one is fine"; then "You can check how I did it in … wotlk.fun … do it, or we can do both? … we don't need many attester nodes, but rather a safe way to randomly pick one" | — |
+| **D8 — yes, conditionally**: only where removing a broadcast cannot stop a new user from requesting what they need. The per-topic check (PROPOSALS Q6, *D8 reader check*) was then **agreed**: build each relay "ask" first, move the readers, then unsubscribe; keep `relays` | "check to see if this would stop new users from requesting things, if done safely, then I agree"; then "I agree with the rest" | — |
 | **D2 — open**: he did not follow the proposal; any design must keep a concatenated record of every change, rotated at one year; he has an idea to make the chain parts more efficient | "we still need a concatenated record of some kind that tracks every update/change rotated at 1 year" | — |
-| **D11 — open**: no recommendation was given | — | — |
+| **D11 — option a**: probers publish signed calibration results, counted once per account (one account = one human) | "I agree with the rest" | — |
 
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 
