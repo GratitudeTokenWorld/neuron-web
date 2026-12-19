@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { GENESIS_PREV, type Block } from '../../engine/core/block.js';
 import { checkGenesis, checkLinkedBlock, type RuleContext } from './block-rules.js';
 import { MINT } from './types.js';
+import { nftTokenId } from './nft-state.js';
 
 const blk = (b: Partial<Block>): Block =>
   ({ accountId: 'bob', index: 1, type: 'update', hash: 'h', previousHash: 'p', shard: 0, timestamp: 0,
@@ -12,6 +13,7 @@ function ctx(over: Partial<RuleContext> = {}): RuleContext {
   return {
     getBlock: () => undefined,
     nftExists: () => false,
+    nftMinted: () => false,
     nftOwner: () => undefined,
     nftTransferClaimed: () => false,
     validateStorage: () => null,
@@ -77,6 +79,22 @@ describe('checkLinkedBlock — cross-account rules tolerate arriving first', () 
     const mint = blk({ accountId: 'alice', type: 'nft-mint', tokenId: 't', contentRef: 'c' });
     expect(checkLinkedBlock(mint, head, ctx({ nftOwner: () => 'bob' }))).toBeUndefined();
     expect(checkLinkedBlock(mint, head, ctx({ nftExists: () => true }))).toBe('nft tokenId already exists');
+  });
+
+  it('nft-mint over a burned, never-minted token passes only at the position its id derives from', () => {
+    // A burn replayed before its mint (accountId order) left T burned with no
+    // mint record; the genuine mint is the one whose (minter, index, content) hash to T.
+    const t = nftTokenId('alice', 1, 'c');
+    const burnedOnly = ctx({ nftExists: () => true, nftMinted: () => false });
+    const genuine = blk({ accountId: 'alice', index: 1, type: 'nft-mint', tokenId: t, contentRef: 'c' });
+    expect(checkLinkedBlock(genuine, head, burnedOnly)).toBeUndefined();
+    // Another account, another index or other content cannot claim T.
+    expect(checkLinkedBlock({ ...genuine, accountId: 'mallory' }, head, burnedOnly)).toBe('nft tokenId already exists');
+    expect(checkLinkedBlock({ ...genuine, index: 2 }, head, burnedOnly)).toBe('nft tokenId already exists');
+    expect(checkLinkedBlock({ ...genuine, contentRef: 'other' }, head, burnedOnly)).toBe('nft tokenId already exists');
+    // Once a mint record exists, even the derived position is a duplicate.
+    expect(checkLinkedBlock(genuine, head, ctx({ nftExists: () => true, nftMinted: () => true })))
+      .toBe('nft tokenId already exists');
   });
 
   it('nft-send by a non-owner passes only if a receive already claimed it', () => {

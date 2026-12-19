@@ -92,6 +92,7 @@ export class EngineLedger extends EventEmitter {
   private readonly ruleCtx: RuleContext = {
     getBlock: (hash) => this.allBlocks.get(hash),
     nftExists: (tokenId) => this.nfts.info.has(tokenId) || this.nfts.burned.has(tokenId),
+    nftMinted: (tokenId) => this.nfts.info.has(tokenId),
     nftOwner: (tokenId) => this.nfts.owner.get(tokenId),
     nftTransferClaimed: (hash) => this.nfts.claimed.has(hash),
     validateStorage: (block) => this.providerLedger.validate(block),
@@ -551,8 +552,9 @@ export class EngineLedger extends EventEmitter {
       if (err) return { success: false, error: err };
       if (h) {
         if (h.chain[0]?.hash === block.hash) return { success: true };
-        this.flagEquivocation(h.chain[0]!, block);   // two different opens, same account
-        this.allBlocks.set(block.hash, block);       // retain the sibling so committees can tally the fork
+        // Two different opens, same account. The sibling is kept (committees tally
+        // the fork; the node persists it so a restart re-freezes) only as evidence.
+        if (this.flagEquivocation(h.chain[0]!, block)) this.allBlocks.set(block.hash, block);
         return { success: false, error: 'conflicting open' };
       }
       h = { chain: [], acc: new AccountAccumulator() };
@@ -563,10 +565,10 @@ export class EngineLedger extends EventEmitter {
       if (block.index <= head.index) {
         const existing = h.chain[block.index];
         if (existing?.hash === block.hash) return { success: true };
-        if (existing) {
-          this.flagEquivocation(existing, block);   // fork at the same height = double-spend
-          this.allBlocks.set(block.hash, block);     // retain the sibling so committees can tally the fork
-        }
+        // Fork at the same (index, previousHash) = double-spend: keep the sibling,
+        // as above. Any other stale block is not evidence and is not kept — kept,
+        // the publish loop wrote it and a restart re-seated it (ARCHITECTURE §13 S28).
+        if (existing && this.flagEquivocation(existing, block)) this.allBlocks.set(block.hash, block);
         return { success: false, error: 'stale/conflicting' };
       }
       if (block.index !== head.index + 1) return { success: false, error: 'non-sequential' };
@@ -667,8 +669,11 @@ export class EngineLedger extends EventEmitter {
    * the block at head+1 is in the set and failed; its later blocks are behind
    * that one, not proof-claimed, and re-seating them early would record
    * custody ahead of the chain (and could itself make the retry fail).
-   * Whatever is still unresolved at the end is restored best-effort, as the
-   * single-pass loop did. Cost: one pass per round, rounds bounded by progress.
+   * Whatever is still unresolved at the end — a stuck chain's failed block and
+   * everything behind it — is NOT restored: that seated what `addBlock` refused
+   * (a send behind a refused open became claimable; research 2026-12-19 d0-d14
+   * §2.3). A restore is only for a block no held chain contradicts.
+   * Cost: one pass per round, rounds bounded by progress.
    */
   replayPersisted(blocks: Iterable<Block>): { applied: number; restored: number; failed: number } {
     let pending = [...blocks];
@@ -702,12 +707,7 @@ export class EngineLedger extends EventEmitter {
       pending = next;
       if (!progressed) break;   // 3. no new evidence: chains still stuck are genuinely invalid
     }
-    let failed = 0;
-    for (const b of pending) {
-      if (this.restoreVerifiedBlock(b)) restored++;
-      else failed++;
-    }
-    return { applied, restored, failed };
+    return { applied, restored, failed: pending.length };
   }
 
   /**
@@ -724,6 +724,10 @@ export class EngineLedger extends EventEmitter {
     // ⚠ Freezes are memory-only — evidence seen after this restore voids the
     // offer through freezeEquivocator; evidence from a previous session is gone.
     if (this.equivocated.has(block.accountId)) return false;
+    // A held chain that already has a different block at this index contradicts
+    // it: addBlock refused it, so a restore must not seat it (ARCHITECTURE §13 S28).
+    const held = this.held.get(block.accountId)?.chain;
+    if (held && block.index < held.length && held[block.index]!.hash !== block.hash) return false;
     if (block.type === 'nft-mint') {
       if (!block.tokenId || !block.contentRef) return false;
       if (this.nfts.burned.has(block.tokenId)) return false;
@@ -798,10 +802,12 @@ export class EngineLedger extends EventEmitter {
 
   // ── Fraud-proof conflict safety ──────────────────────────────────────────────
 
-  /** Locally-detected fork: build self-incriminating evidence and freeze the account. */
-  private flagEquivocation(a: Block, b: Block): void {
+  /** Locally-detected fork: build self-incriminating evidence and freeze the account. Whether it was a fork. */
+  private flagEquivocation(a: Block, b: Block): boolean {
     const ev = proveDoubleSpend(a, b);
-    if (ev) this.freezeEquivocator(ev);  // null if not a genuine same-height fork
+    if (!ev) return false;  // not a genuine same-(index, previousHash) fork
+    this.freezeEquivocator(ev);
+    return true;
   }
 
   /**

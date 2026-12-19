@@ -3,13 +3,11 @@ import { EngineLedger, REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
 import { resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
-import { signStorageMsg, verifyStorageMsg } from './storage-signing';
+import { verifyStorageMsg } from './storage-signing';
 import { foldFileRecords, newestVerifiedFor, type FileRecord } from '../engine/content/file-index';
 import { allDevRelayBases } from './dev-relay-proxy';
 import { SmokeStore, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
-// One builder for signer and verifier (SCREENING.md §3) — holders check this exact string.
-import { deletePayload } from './storage/payloads';
 import type { KeyPair } from '../core/crypto';
 import { EventEmitter } from '../core/events';
 import { multiaddr } from '@multiformats/multiaddr';
@@ -27,7 +25,7 @@ import {
 import { Claims } from './node/claims';
 import { dialOrder, gossipSubAdapter, type PubsubLike } from './node/peers';
 import { RelayBases, checkRelayLivenessWith, RELAY_LIVENESS_INTERVAL_MS } from './node/relays';
-import { PendingBlocks, BoundedSeen, inboxSignalKey, inboxSignalPayload, MAX_INBOX } from './node/ingest';
+import { PendingBlocks, BoundedSeen, inboxSignalKey, inboxSignalPayload, MAX_INBOX, MAX_PENDING_BLOCKS } from './node/ingest';
 import { localCommitteeVotes } from './node/votes';
 import { discoveryRetryDelay, discoveryPollMs } from './node/discovery';
 
@@ -72,6 +70,14 @@ export class NeuronNode extends EventEmitter {
   private lifecycleEpoch = 0;
   /** Engine blocks waiting for their parent — TTL plus total and per-account caps (node/ingest.ts). */
   private pendingEngineBlocks = new PendingBlocks<EngineBlock>();
+  /**
+   * Gossiped blocks that arrive while start() has not yet replayed the store;
+   * they go through the live ingest right after the replay. Null outside that
+   * window, capped at MAX_PENDING_BLOCKS (a dropped block's dedup is cleared,
+   * so a re-broadcast retries). Needed because nothing persists a block before
+   * the ledger accepts it: one that arrived unheard would be lost.
+   */
+  private preReplayBlocks: EngineBlock[] | null = null;
   /** Accounts dirtied since the last resync — an empty set skips the pass. */
   private dirtyAccounts: Set<string> = new Set();
   /**
@@ -157,9 +163,7 @@ export class NeuronNode extends EventEmitter {
       this.schedulePublish(500, !knownBefore);
     });
 
-    this.net.on('engineblock:received', async (block: unknown) => {
-      await this.handleIncomingEngineBlock(block as EngineBlock);
-    });
+    // ('engineblock:received' is wired in start(), before the network starts.)
 
     // A locally-detected double-spend → gossip the evidence on the equivocator's
     // shard so its holders and followers freeze it.
@@ -183,7 +187,8 @@ export class NeuronNode extends EventEmitter {
 
     this.ledger.on('block:added',      (b: unknown) => this.emit('block:added', b));
     this.ledger.on('block:confirmed',  (b: unknown) => this.emit('block:confirmed', b));
-    this.ledger.on('block:conflict',   (b: unknown) => this.emit('block:conflict', b));
+    // (No 'block:conflict': the engine ledger never emits it — an equivocation
+    // is 'account:equivocated', handled above.)
     this.ledger.on('block:rejected',   (b: unknown) => this.emit('block:rejected', b));
     this.ledger.on('contract:deployed',(d: unknown) => this.emit('contract:deployed', d));
     this.ledger.on('contract:executed',(d: unknown) => this.emit('contract:executed', d));
@@ -218,8 +223,13 @@ export class NeuronNode extends EventEmitter {
       }
     });
 
-    this.ledger.on('storage:settled', (d: unknown) => this.emit('storage:settled', d));
-    this.storage.on('storage:cached',          (d: unknown) => this.emit('storage:cached', d));
+    // Every storage event NeuronChainAPI declares, from the collaborator that raises it.
+    for (const ev of ['storage:registered', 'storage:deregistered', 'storage:settled']) {
+      this.ledger.on(ev, (d: unknown) => this.emit(ev, d));
+    }
+    for (const ev of ['storage:cached', 'storage:replaced', 'storage:deleted']) {
+      this.storage.on(ev, (d: unknown) => this.emit(ev, d));
+    }
 
     for (const pub of this.localKeys.keys()) {
       this.startInboxWatch(pub);
@@ -260,9 +270,40 @@ export class NeuronNode extends EventEmitter {
   // path is deleted (it fed on legacy IDB blocks the engine always rejects, and
   // signed with app keys where the engine needs engine keys). addBlock is synchronous.
 
+  /** Gossip intake. A stable reference, so wiring it again is a no-op (EventEmitter keeps a Set). */
+  private readonly onGossipedEngineBlock = async (block: unknown): Promise<void> => {
+    const b = block as EngineBlock;
+    if (this.preReplayBlocks) {
+      if (this.preReplayBlocks.length < MAX_PENDING_BLOCKS) this.preReplayBlocks.push(b);
+      else this.net.forgetEngineBlock(b.hash);
+      return;
+    }
+    await this.handleIncomingEngineBlock(b);
+  };
+
+  /**
+   * A reset (from any path, including one landing inside start()) drops what
+   * was gossiped under the old generation and not yet ingested: drained after
+   * the wipe, it was written to the fresh store and republished under the new
+   * generation's `_gen`, which peers accept. Wired with onGossipedEngineBlock.
+   */
+  private readonly onResetDropBuffered = (isReset: unknown): void => {
+    if (!isReset) return;
+    if (this.preReplayBlocks) this.preReplayBlocks = [];
+    this.pendingEngineBlocks = new PendingBlocks<EngineBlock>();
+  };
+
+  /**
+   * Gossip reaches the store only here, once the ledger has accepted the
+   * block: an orphan waits in memory (pendingEngineBlocks) and is written when
+   * its parent lands; a refused block is never written, except a fork sibling
+   * kept as double-spend evidence. Written before validation, a refused block
+   * was re-seated at the next start (ARCHITECTURE §13 S28; SCREENING.md §13).
+   */
   private async handleIncomingEngineBlock(block: EngineBlock): Promise<void> {
     const result = this.ledger.addBlock(block);
     if (result.success) {
+      await this.net.saveEngineBlock(block).catch(() => {});
       this.dirtyAccounts.add(block.accountId);
       this.emit('engineblock:received', block);
       await this.claims.autoReceiveEngine(block);
@@ -275,6 +316,13 @@ export class NeuronNode extends EventEmitter {
       this.net.forgetEngineBlock(block.hash);
       this.pendingEngineBlocks.add(block, Date.now());
     } else {
+      // A fork sibling the ledger kept as evidence (it froze the account) is
+      // written now: freezes are memory-only, and only the stored pair makes
+      // the restart replay re-freeze before the sweep claims the voided send.
+      if ((result.error === 'stale/conflicting' || result.error === 'conflicting open')
+        && this.ledger.allBlocks.get(block.hash) === block) {
+        await this.net.saveEngineBlock(block).catch(() => {});
+      }
       // Bad hash/sig/genesis/conflict — drop, but let a re-broadcast retry.
       this.net.forgetEngineBlock(block.hash);
     }
@@ -349,6 +397,11 @@ export class NeuronNode extends EventEmitter {
 
   async start(): Promise<void> {
     if (this.status !== 'stopped') return;
+    // Gossip intake opens before the network does; until the replay below has
+    // run, blocks wait in preReplayBlocks.
+    this.preReplayBlocks = [];
+    this.net.on('engineblock:received', this.onGossipedEngineBlock);
+    this.net.on('generation:changed', this.onResetDropBuffered);
     await this.net.start();
 
     // WebRTC signalling rides the GossipSub mesh rather than a relay WebSocket
@@ -376,7 +429,13 @@ export class NeuronNode extends EventEmitter {
     // restoreVerifiedBlock — but BEFORE any chain stuck on them is given up,
     // or a round-tripped NFT's next burn/send cuts the owner's chain mid-replay
     // (EngineLedger.replayPersisted). Idempotent vs the per-wallet open replay.
+    // The store holds only what this ledger holds (accepted, own, proof-claimed,
+    // or a fork sibling kept as evidence) — the publish loop writes allBlocks.
     this.ledger.replayPersisted(await this.net.loadAllEngineBlocks());
+    // Then what was gossiped meanwhile, through the live ingest (it persists on accept).
+    const early = this.preReplayBlocks ?? [];
+    this.preReplayBlocks = null;
+    for (const block of early) await this.handleIncomingEngineBlock(block);
 
     // Seed peer fallbacks from known smoke addresses. They come from off-chain
     // presence beacons, so on a cold start this is usually empty.
@@ -441,8 +500,9 @@ export class NeuronNode extends EventEmitter {
 
       // No legacy AccountBlock pass: the engine rejects every one (wrong hash
       // encoding), so it only ever registered placeholder accounts for them.
-      // Engine blocks persisted since the last resync — a safety net for gossip
-      // the live mesh missed.
+      // Engine blocks persisted since the last resync that this ledger lacks.
+      // This node writes only what its ledger holds, so these come from another
+      // writer of the same store (another tab); addBlock re-validates them.
       for (const block of await this.net.loadEngineBlocksSince(this.lastSyncedEngineBlockVersion)) {
         if (!this.ledger.allBlocks.has(block.hash)) await this.handleIncomingEngineBlock(block);
       }
@@ -508,6 +568,7 @@ export class NeuronNode extends EventEmitter {
     this.net.removeAllListeners();
     this.ledger.removeAllListeners();
     this.eventsWired = false;
+    this.preReplayBlocks = null;
     this.processedInbox.clear();
     this.watchedInboxes.clear();
     this.status = 'stopped';
@@ -627,6 +688,8 @@ export class NeuronNode extends EventEmitter {
         undefined, undefined, report,
       )),
       verify: (payload, pub, signature) => verifyStorageMsg(signature, payload, pub),
+      // The same event a gossip delete raises (delete-replace.ts): an owner's withdrawal completed here.
+      onDropped: (cid, owner) => this.emit('storage:deleted', { ownerPub: owner, cids: [cid] }),
     });
     if (dropped > 0) {
       console.log(`[Node] Dropped ${dropped} withdrawn CID(s) the owner deleted while we were not listening`);
@@ -703,15 +766,15 @@ export class NeuronNode extends EventEmitter {
     return this.storage.distributeContent(cidArr[0], uploaderPub, keys, cidArr.slice(1));
   }
 
-  /** Delete content locally and broadcast a signed delete request to its holders. */
+  /**
+   * Delete content locally, stop tracking it, and broadcast a signed delete
+   * request to its holders (StorageManager.publishDelete).
+   */
   async deleteContent(cids: string[], ownerPub: string, keys: KeyPair): Promise<void> {
     for (const cid of cids) {
       await this.store.deleteBlock(cid);
     }
-    const ts = Date.now();
-    // ENGINE-signed: providers verify against `ownerPub`, an engine id.
-    const signature = signStorageMsg(deletePayload(cids, ownerPub, ts), keys);
-    this.net.publishDeleteRequest({ cids, ownerPub, timestamp: ts, signature });
+    this.storage.publishDelete(cids, ownerPub, keys);
   }
 
   /**

@@ -15,7 +15,9 @@ export const MAX_INBOX = 10_000;
  * Most orphan blocks held at once, network-wide. Gossip senders choose what
  * lands here, so a TTL alone bounded it only by what one TTL of floods could
  * deliver. Past this the oldest orphan goes: it is a hint, not state — the
- * delta pull and the 60 s resync fetch it again once its parent is known.
+ * delta pull and peers' re-broadcasts deliver it again once its parent is
+ * known. An orphan is never written to the store (node.ts →
+ * handleIncomingEngineBlock), so this queue is its only copy.
  */
 export const MAX_PENDING_BLOCKS = 4096;
 

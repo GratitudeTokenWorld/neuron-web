@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
+import { MINT } from './engine/types.js';
 import { generateKeyPair } from '../engine/core/keys.js';
 import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
@@ -213,6 +214,106 @@ describe('restoreVerifiedBlock refuses what registerVerifiedSend refuses', () =>
     expect(node.isNftBurned(tokenId)).toBe(true);
     expect(node.restoreVerifiedBlock(out)).toBe(false);
     expect(node.getUnclaimedNftsForAccount(bob.pub)).toHaveLength(0);
+  });
+});
+
+/**
+ * A burn replayed before its mint. Replay order is accountId-then-index, so a
+ * burner that sorts before the minter applies its optimistic nft-receive and
+ * its nft-burn first; the minter's genuine nft-mint then met "tokenId already
+ * exists" and its chain was cut there, dropping a later mint with it.
+ */
+describe('a burn replayed before its mint does not cut the minter\'s chain', () => {
+  async function mintBurnRemint() {
+    const source = new EngineLedger('testnet');
+    const x = generateKeyPair();   // minter
+    const y = generateKeyPair();   // receives T and burns it, then receives T4
+    await openAcct(source, x, 'x', 'human-x');
+    await openAcct(source, y, 'y', 'human-y');
+    const t = (await source.createMintNft(x.pub, 'cid-t', {}, x)).tokenId!;
+    const sendT = (await source.createTransferNft(x.pub, t, y.pub, x)).block!;
+    await source.createReceiveNft(y.pub, sendT.hash, y);
+    await source.createBurnNft(y.pub, t, y);
+    const t4 = (await source.createMintNft(x.pub, 'cid-t4', {}, x)).tokenId!;
+    const sendT4 = (await source.createTransferNft(x.pub, t4, y.pub, x)).block!;
+    await source.createReceiveNft(y.pub, sendT4.hash, y);
+    return { x, y, t, t4, xChain: [...source.getAccountChain(x.pub)], yChain: [...source.getAccountChain(y.pub)] };
+  }
+
+  it('the burner sorts first: the minter replays whole and the later mint stays visible', async () => {
+    const w = await mintBurnRemint();
+    const replay = new EngineLedger('testnet');
+    // What sortEngineBlocks yields when y's accountId sorts before x's.
+    const r = replay.replayPersisted([...w.yChain, ...w.xChain]);
+    expect(r.failed).toBe(0);
+    expect(replay.getAccountChain(w.x.pub).map(b => b.hash)).toEqual(w.xChain.map(b => b.hash));
+    expect(replay.getAccountChain(w.y.pub)).toHaveLength(w.yChain.length);
+    expect(replay.isNftBurned(w.t)).toBe(true);
+    expect(replay.getNftOwner(w.t)).toBeUndefined();          // the late mint does not resurrect it
+    expect(replay.getNftsOwnedBy(w.y.pub).map(n => n.tokenId)).toEqual([w.t4]);
+    expect(replay.getNftsOwnedBy(w.x.pub)).toHaveLength(0);
+  });
+
+  it('the live path still refuses a second mint of a burned token at another position', async () => {
+    const w = await mintBurnRemint();
+    const node = new EngineLedger('testnet');
+    node.replayPersisted([...w.yChain, ...w.xChain]);
+    // x re-uses T's id at its next index: not the id that position derives.
+    const again = signNext(node.getAccountChain(w.x.pub), w.x, { type: 'nft-mint', tokenId: w.t, contentRef: 'cid-t' });
+    expect(node.addBlock(again).error).toBe('nft tokenId already exists');
+    // Nor may anyone mint over a burned id it does not derive, before the genuine mint is seen.
+    const fresh = new EngineLedger('testnet');
+    fresh.replayPersisted(w.yChain);                          // T burned, never minted here
+    const z = generateKeyPair();
+    await openAcct(fresh, z, 'z', 'human-z');
+    const squat = signNext(fresh.getAccountChain(z.pub), z, { type: 'nft-mint', tokenId: w.t, contentRef: 'cid-t' });
+    expect(fresh.addBlock(squat).error).toBe('nft tokenId already exists');
+  });
+});
+
+describe('a stale block that is not a fork is neither kept nor re-seated', () => {
+  /** m holds [open, s1]; y claims index 1 too, but off a previousHash that is not s1's. */
+  async function staleWorld() {
+    const source = new EngineLedger('testnet');
+    const m = generateKeyPair();
+    const bob = generateKeyPair();
+    await openAcct(source, m, 'm', 'human-m');
+    await openAcct(source, bob, 'bob', 'human-bob');
+    const s1 = (await source.createSend(m.pub, bob.pub, 1, m)).block!;
+    const open = source.getAccountChain(m.pub)[0]!;
+    const y = signNext([open], m, {
+      type: 'send', previousHash: 'ab'.repeat(32), recipient: bob.pub, amount: 1000n * MINT, balance: 0n,
+    });
+    expect(y.index).toBe(s1.index);
+    return { m, bob, open, s1, y };
+  }
+
+  it('addBlock refuses it without retaining it (no evidence, so nothing to tally)', async () => {
+    const w = await staleWorld();
+    const node = new EngineLedger('testnet');
+    node.replayPersisted([w.open, w.s1]);
+    expect(node.addBlock(w.y).error).toBe('stale/conflicting');
+    expect(node.isEquivocated(w.m.pub)).toBe(false);
+    expect(node.allBlocks.has(w.y.hash)).toBe(false);
+  });
+
+  it('a persisted copy is not restored over the held chain it contradicts', async () => {
+    const w = await staleWorld();
+    const node = new EngineLedger('testnet');
+    const r = node.replayPersisted([w.open, w.s1, w.y]);
+    expect(r.restored).toBe(0);
+    expect(node.getUnclaimedForAccount(w.bob.pub).map(u => u.sendBlockHash)).toEqual([w.s1.hash]);
+    expect(node.restoreVerifiedBlock(w.y)).toBe(false);
+  });
+
+  it('a genuine fork sibling is still retained, and the account frozen', async () => {
+    const w = await staleWorld();
+    const node = new EngineLedger('testnet');
+    node.replayPersisted([w.open, w.s1]);
+    const fork = signNext([w.open], w.m, { type: 'send', recipient: w.bob.pub, amount: 2n, balance: w.open.balance - 2n });
+    expect(node.addBlock(fork).error).toBe('stale/conflicting');
+    expect(node.isEquivocated(w.m.pub)).toBe(true);
+    expect(node.allBlocks.has(fork.hash)).toBe(true);
   });
 });
 

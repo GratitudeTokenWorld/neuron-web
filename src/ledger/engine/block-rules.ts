@@ -1,5 +1,6 @@
 import { GENESIS_PREV, type Block } from '../../engine/core/block.js';
 import { MINT } from './types.js';
+import { nftTokenId } from './nft-state.js';
 
 /** What the linked-block rules may consult beyond the account's own head. */
 export interface RuleContext {
@@ -7,6 +8,8 @@ export interface RuleContext {
   getBlock(hash: string): Block | undefined;
   /** Written only by mint/burn — never inferred from ownership. */
   nftExists(tokenId: string): boolean;
+  /** A mint record is held (nftExists minus burned-only). */
+  nftMinted(tokenId: string): boolean;
   nftOwner(tokenId: string): string | undefined;
   /** A receive has already claimed this nft-send (it replayed first). */
   nftTransferClaimed(sendHash: string): boolean;
@@ -53,8 +56,14 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     if (!block.tokenId || !block.contentRef) return 'nft-mint missing token/content';
     // Uniqueness from mint/burn records, NOT ownership: a receive replayed first
     // sets an owner before the mint, and rejecting the genuine mint truncated
-    // the minter's chain on reload.
-    if (ctx.nftExists(block.tokenId)) return 'nft tokenId already exists';
+    // the minter's chain on reload. Likewise a burn replayed first (the burner
+    // sorts before the minter): burned with no mint record is accepted only
+    // from the one position the id derives from — (minter, index, content).
+    if (ctx.nftMinted(block.tokenId)) return 'nft tokenId already exists';
+    if (ctx.nftExists(block.tokenId)
+      && block.tokenId !== nftTokenId(block.accountId, block.index, block.contentRef)) {
+      return 'nft tokenId already exists';
+    }
   }
   if (block.type === 'nft-send') {
     if (block.balance !== head.balance) return 'nft-send must preserve balance';
