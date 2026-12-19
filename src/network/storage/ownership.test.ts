@@ -3,7 +3,7 @@ import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
 import { signStorageMsg, verifyReceipt } from '../storage-signing';
 import {
-  servesFromThisDevice, provableOwnerOf, ownershipRefusal, applyDelete, pickReplaceHolder,
+  servesFromThisDevice, provableOwnersOf, ownershipOf, applyDelete, pickReplaceHolder,
 } from './ownership';
 import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
 import { replacePayload } from './payloads';
@@ -39,31 +39,34 @@ describe('servesFromThisDevice — fails closed', () => {
   });
 });
 
-describe('provableOwnerOf', () => {
-  it('prefers the owner of a tracked CID over cached metadata', async () => {
-    const meta = vi.fn(async () => ({ uploaderPub: 'mallory' }));
-    expect(await provableOwnerOf('c', () => ({ ownerPub: 'alice', publishedAt: 5 }), meta))
-      .toEqual({ owner: 'alice', publishedAt: 5 });
-    expect(meta).not.toHaveBeenCalled();
+describe('provableOwnersOf', () => {
+  const set = (...owners: Array<[string, number]>) => ({ claims: owners.map(([uploaderPub, publishedAt]) => ({ uploaderPub, publishedAt })) });
+
+  it('prefers the owner of a tracked CID over the claimant set', async () => {
+    const claims = vi.fn(async () => set(['mallory', 1]));
+    expect(await provableOwnersOf('c', () => ({ ownerPub: 'alice', publishedAt: 5 }), claims))
+      .toEqual([{ owner: 'alice', publishedAt: 5 }]);
+    expect(claims).not.toHaveBeenCalled();
   });
 
-  it('falls back to the uploader recorded at cache time, with the publish time kept beside it', async () => {
-    expect(await provableOwnerOf('c', () => undefined, async () => ({ uploaderPub: 'alice', publishedAt: 7 })))
-      .toEqual({ owner: 'alice', publishedAt: 7 });
+  it('falls back to every claimant recorded at cache time, each with the publish time kept beside it (D18)', async () => {
+    expect(await provableOwnersOf('c', () => undefined, async () => set(['bob', 3], ['alice', 7])))
+      .toEqual([{ owner: 'bob', publishedAt: 3 }, { owner: 'alice', publishedAt: 7 }]);
   });
 
-  it('is undefined when nothing proves an owner — no metadata, empty uploader, or a failing read', async () => {
-    expect(await provableOwnerOf('c', () => undefined, async () => null)).toBeUndefined();
-    expect(await provableOwnerOf('c', () => undefined, async () => ({ uploaderPub: '' }))).toBeUndefined();
-    expect(await provableOwnerOf('c', () => undefined, async () => { throw new Error('idb'); })).toBeUndefined();
+  it('is empty when nothing proves an owner — no record, a pinned set with no claim left, or a failing read', async () => {
+    expect(await provableOwnersOf('c', () => undefined, async () => null)).toEqual([]);
+    expect(await provableOwnersOf('c', () => undefined, async () => ({ claims: [], pinned: true }))).toEqual([]);
+    expect(await provableOwnersOf('c', () => undefined, async () => { throw new Error('idb'); })).toEqual([]);
   });
 });
 
-describe('ownershipRefusal', () => {
-  it('allows only the proven owner', () => {
-    expect(ownershipRefusal('alice', 'alice', 'unknown')).toBeUndefined();
-    expect(ownershipRefusal('alice', 'mallory', 'unknown')).toBe('ownerPub mismatch');
-    expect(ownershipRefusal(undefined, 'mallory', 'unknown')).toBe('unknown');
+describe('ownershipOf', () => {
+  it('allows only a proven owner, and hands back that owner\'s own record', () => {
+    const owners = [{ owner: 'bob', publishedAt: 1 }, { owner: 'alice', publishedAt: 2 }];
+    expect(ownershipOf(owners, 'alice', 'unknown')).toEqual({ record: { owner: 'alice', publishedAt: 2 } });
+    expect(ownershipOf(owners, 'mallory', 'unknown')).toEqual({ refusal: 'not a claimant of this copy here' });
+    expect(ownershipOf([], 'mallory', 'unknown')).toEqual({ refusal: 'unknown' });
   });
 });
 
@@ -73,7 +76,7 @@ describe('applyDelete', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const deleted: string[] = [];
     const res = await applyDelete(cids, by, {
-      ownerOf: async cid => (owners[cid] ? { owner: owners[cid]! } : undefined),
+      ownersOf: async cid => (owners[cid] ? [{ owner: owners[cid]! }] : []),
       deleteHeld: async cid => { deleted.push(cid); },
     });
     return { ...res, deletedCids: deleted };
@@ -103,6 +106,25 @@ describe('applyDelete', () => {
     const r = await run(['meta', 'foreign'], 'bob');
     expect(r.deletedCids).toEqual(['foreign']);
     expect(r).toMatchObject({ deleted: 1, primaryOwned: false });
+  });
+
+  it('with two claimants, one\'s delete releases only its claim: the bytes stay, its cascade is still gated per member (D18)', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const claims: Record<string, string[]> = { root: ['mallory', 'alice'], chunk: ['mallory'], other: ['alice'] };
+    const deleted: string[] = [];
+    const r = await applyDelete(['root'], 'mallory', {
+      ownersOf: async cid => (claims[cid] ?? []).map(owner => ({ owner })),
+      release: async (cid, owner) => {
+        claims[cid] = claims[cid]!.filter(o => o !== owner);
+        return claims[cid]!.length === 0;
+      },
+      deleteHeld: async cid => { deleted.push(cid); },
+      cascadeOf: async cid => (cid === 'root' ? ['chunk', 'other'] : []),
+    });
+    expect(deleted).toEqual(['chunk']);                  // Alice's root and her `other` stay
+    expect(claims).toEqual({ root: ['alice'], chunk: [], other: ['alice'] });
+    expect(r).toMatchObject({ releasedCids: ['root', 'chunk'], deletedCids: ['chunk'], primaryOwned: true });
   });
 });
 
@@ -156,16 +178,17 @@ describe('delete/replace handlers', () => {
         isCached: async (cid: string) => cid in uploader,
         cache: async (cid: string, _t: number, _addr?: string, owner?: { uploaderPub: string }) => {
           cached.push(cid);
-          if (owner && !(cid in uploader)) uploader[cid] = owner.uploaderPub;   // first signed claim wins
+          if (owner && !(cid in uploader)) uploader[cid] = owner.uploaderPub;   // one claimant per CID in this fake
         },
-        getCachedMeta: async (cid: string) => (uploader[cid] ? { uploaderPub: uploader[cid] } : null),
+        getClaims: async (cid: string) => (uploader[cid] ? { claims: [{ uploaderPub: uploader[cid], publishedAt: 0 }] } : null),
         saveCacheGroup: async () => {},
         storageUsedBytes: async () => 0,
         getSmokeHostname: async () => 'smoke://holder',
       } as unknown as WithdrawalDeps['store'],
       localKeys: new Map([[holderPub, holder]]),
-      ownerOf: cid => provableOwnerOf(cid, () => (opts.trackedOwner ? { ownerPub: opts.trackedOwner } : undefined),
-        async c => (uploader[c] ? { uploaderPub: uploader[c] } : null)),
+      ownersOf: cid => provableOwnersOf(cid, () => (opts.trackedOwner ? { ownerPub: opts.trackedOwner } : undefined),
+        async c => (uploader[c] ? { claims: [{ uploaderPub: uploader[c], publishedAt: 0 }] } : null)),
+      releaseClaim: async () => true,                     // one claimant per CID here: the bytes go with it
       servesFromThisDevice: pub => servesFromThisDevice(pub === holderPub ? provider : undefined, 'this-device'),
       trackedOwnerOf: () => opts.trackedOwner,
       forgetOwned: cid => { forgotten.push(cid); },
@@ -229,7 +252,7 @@ describe('delete/replace handlers', () => {
     await handleReplaceRequest(replaceReq(malloryPub, mallory), n.deps);
     expect(n.deleted).toEqual([]);
     expect(n.cached).toEqual([]);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Rejected replace of old-meta: ownerPub mismatch'));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Rejected replace of old-meta: not a claimant of this copy here'));
   });
 
   it('a holder with NO deviceId drops the old bytes but does not claim custody of the new', async () => {

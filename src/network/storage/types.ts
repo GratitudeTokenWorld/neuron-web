@@ -58,6 +58,12 @@ export interface CacheRequest {
   uploaderPub: string;
   /** Uploader's smoke address to pull from; omitted once its copy is released. */
   uploaderSmokeAddr?: string;
+  /**
+   * The uploader's open block (`encodeBlock` text). Outside the signature, and
+   * needs no signature: holders check it opens `uploaderPub`'s own chain under
+   * the consensus identity rule, which makes the claim attested (claims.ts, D18).
+   */
+  ownerOpen?: string;
   timestamp: number;
   /** Engine signature by uploaderPub over `cachePayload` — `cid` and `additionalCids`. */
   signature: string;
@@ -89,6 +95,8 @@ export interface ReplaceRequest {
   ownerPub: string;
   /** Smoke Hub address of the owner - providers use this to fetch new blocks via WebRTC */
   uploaderSmokeAddr?: string;
+  /** The owner's open block, as on CacheRequest.ownerOpen. */
+  ownerOpen?: string;
   timestamp: number;
   /** Engine signature by ownerPub over `replacePayload` — both CID lists, additional CIDs included. */
   signature: string;

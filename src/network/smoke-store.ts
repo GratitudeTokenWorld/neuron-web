@@ -25,18 +25,21 @@ import { GossipSubAdapter, GossipSubHub, RelayHub } from './smoke/hubs';
 import { PeerFallbacks, planFetch, fetchInStages } from './smoke/peer-fetch';
 import { OpfsBlocks } from './smoke/opfs';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
+import { admitClaim, withdrawClaim, claimOf, coveredBy, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
+import { MAX_REQUEST_CIDS } from './storage/payloads';
 
 export type { ContentMeta, StreamChunk, GossipSubAdapter };
 export { STREAM_CHUNK_SIZE };
 export { stunServersFromBootstrap, setTurnCredentialBases } from './smoke/ice';
 
 /**
- * Who a held CID is held FOR (`/cached-meta/`): from its owner's signed cache or
- * replace request, never from a push — anyone holding the bytes can push them.
- * `publishedAt` is the newest publish time that owner signed for it here, the
- * persisted half of the delete-replay guard (storage/withdrawal-clock.ts).
+ * One claimant a held CID is held FOR (`/cached-meta/` keeps the capped set,
+ * storage/claims.ts): from its owner's signed cache or replace request, never
+ * from a push — anyone holding the bytes can push them. `publishedAt` is the
+ * newest publish time that owner signed for it here, the persisted half of the
+ * delete-replay guard (storage/withdrawal-clock.ts).
  */
-export interface CachedOwner { uploaderPub: string; publishedAt: number }
+export interface CachedOwner { uploaderPub: string; publishedAt: number; attested?: boolean }
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
@@ -176,8 +179,11 @@ export class SmokeStore {
   async saveCacheGroup(rootCid: string, subCids: string[]): Promise<void> {
     if (subCids.length === 0) return;
     const before = await this.reachedBy(rootCid);
+    // Merged, not replaced: a root has several claimants (D18), and one's
+    // request must not drop what another's listed. Capped at one request's size.
+    const group = [...new Set([...(await this.loadCacheGroup(rootCid) ?? []), ...subCids])].slice(0, MAX_REQUEST_CIDS);
     await this.fs.write(`/cache-groups/${rootCid}`,
-      new TextEncoder().encode(JSON.stringify(subCids)));
+      new TextEncoder().encode(JSON.stringify(group)));
     await this.relist(rootCid, before);
   }
 
@@ -218,10 +224,19 @@ export class SmokeStore {
     }
   }
 
-  /** Does a root other than `root` still list `member` — another file of the same bytes? */
-  async listedByAnotherRoot(member: string, root: string): Promise<boolean> {
+  /**
+   * Does a root other than `root` still list `member` — another file of the
+   * same bytes? Given `owner`, only a root that owner claims (or one held for
+   * no recorded claimant — an own upload's chunk index) counts: another
+   * claimant's file must not keep this owner's withdrawal from its own claim
+   * on the member (D18).
+   */
+  async listedByAnotherRoot(member: string, root: string, owner?: string): Promise<boolean> {
     for (const r of await this.listingRoots(member)) {
-      if (r !== root && (await this.reachedBy(r)).includes(member)) return true;
+      if (r === root || !(await this.reachedBy(r)).includes(member)) continue;
+      if (owner === undefined) return true;
+      const set = await this.getClaims(r);
+      if (!set || claimOf(set, owner)) return true;
     }
     return false;
   }
@@ -746,31 +761,47 @@ export class SmokeStore {
     if (owner) await this.recordOwner(cidStr, owner);
   }
 
-  async getCachedMeta(cidStr: string): Promise<{ uploaderPub?: string; publishedAt?: number } | null> {
+  /** Who a held CID is held for — its claimant set (storage/claims.ts), or null when none was recorded. */
+  async getClaims(cidStr: string): Promise<ClaimSet | null> {
     this.assertStarted();
     try {
       if (!(await this.fs.exists(`/cached-meta/${cidStr}`))) return null;
       const bytes = await this.fs.read(`/cached-meta/${cidStr}`);
-      const raw = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
-      return {
-        uploaderPub: typeof raw.uploaderPub === 'string' ? raw.uploaderPub : undefined,
-        publishedAt: typeof raw.publishedAt === 'number' && Number.isFinite(raw.publishedAt) ? raw.publishedAt : undefined,
-      };
+      return parseClaimSet(JSON.parse(new TextDecoder().decode(bytes)));
     } catch { return null; }
   }
 
   /**
-   * Record who a held CID is held for. The first signed claim wins: another
-   * key's later claim never re-assigns the copy, which would let that key
-   * delete it. The same owner's newer publish raises `publishedAt`.
+   * Add `owner` to the CID's claimant set (claims.ts → admitClaim: capped; the
+   * same owner's newer publish raises its time). Returns how it went — 'full'
+   * means the copy is not held for this owner.
    */
-  async recordOwner(cid: string, owner: CachedOwner): Promise<void> {
+  async recordOwner(cid: string, owner: CachedOwner): Promise<AdmitOutcome> {
     this.assertStarted();
-    const prev = await this.getCachedMeta(cid);
-    if (prev?.uploaderPub && prev.uploaderPub !== owner.uploaderPub) return;
-    if (prev?.publishedAt !== undefined && prev.publishedAt >= owner.publishedAt) return;
-    await this.fs.write(`/cached-meta/${cid}`, new TextEncoder().encode(
-      JSON.stringify({ uploaderPub: owner.uploaderPub, publishedAt: owner.publishedAt })));
+    const r = admitClaim(await this.getClaims(cid), owner);
+    if (r.outcome === 'kept' || r.outcome === 'full') return r.outcome;
+    await this.fs.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
+    if (r.displaced) {
+      console.warn(`[SmokeStore] ${cid.slice(0, 16)}…: claimant set full — attested ${owner.uploaderPub.slice(0, 12)}… `
+        + `displaced unattested ${r.displaced.slice(0, 12)}…; the copy is pinned (no withdrawal deletes it) (DECISIONS.md D18)`);
+    }
+    return r.outcome;
+  }
+
+  /**
+   * A verified withdrawal by `owner`: remove only its claim. True when that
+   * empties the set (and it was never pinned) — the bytes are the caller's to
+   * delete then, and only then.
+   */
+  async releaseClaim(cid: string, owner: string): Promise<boolean> {
+    this.assertStarted();
+    const prev = await this.getClaims(cid);
+    const r = withdrawClaim(prev, owner);
+    if (!r.removed) return false;
+    if (!r.bytesGo) {
+      await this.fs.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
+    }
+    return r.bytesGo;
   }
 
   /** Register who admits, and is told of, blocks pushed (POST). With none, pushes are refused. */
@@ -855,18 +886,14 @@ export class SmokeStore {
       }
     }
     // Caching node: cascade to sub-CIDs via cache-group index — only those
-    // held for the root's own owner. A group lists what one request named, and
-    // owning the root proves nothing about another owner's copy listed beside it.
-    // Nor a member that owner published again after the root's last publish:
-    // it belongs to a newer file, and a tombstone for the old root (the archive
-    // sweep carries no time of its own) must not reach it.
+    // held for no one but the root's own claimants (claims.ts → coveredBy).
+    // Owning the root proves nothing about another owner's copy listed beside
+    // it, nor about a member a claimant published again after the root.
     const groupCids = await this.loadCacheGroup(cidStr);
     if (groupCids) {
-      const root = await this.getCachedMeta(cidStr);
+      const root = await this.getClaims(cidStr);
       for (const cid of groupCids) {
-        const m = await this.getCachedMeta(cid);
-        if (m?.uploaderPub !== root?.uploaderPub) continue;
-        if (m?.publishedAt !== undefined && root?.publishedAt !== undefined && m.publishedAt > root.publishedAt) continue;
+        if (!coveredBy(await this.getClaims(cid), root)) continue;
         if (await this.listedByAnotherRoot(cid, cidStr)) continue;
         await this.deleteHeld(cid);
       }
@@ -892,13 +919,14 @@ export class SmokeStore {
 
   /**
    * The CIDs deleting this root would reach: its cache group and chunk index,
-   * less any another root still lists (the same bytes published as another file).
+   * less any another root still lists (the same bytes published as another
+   * file) — of `owner`'s, when the withdrawal is one claimant's (listedByAnotherRoot).
    */
-  async cascadeOf(cidStr: string): Promise<string[]> {
+  async cascadeOf(cidStr: string, owner?: string): Promise<string[]> {
     this.assertStarted();
     const out: string[] = [];
     for (const c of await this.reachedBy(cidStr)) {
-      if (c !== cidStr && !(await this.listedByAnotherRoot(c, cidStr))) out.push(c);
+      if (c !== cidStr && !(await this.listedByAnotherRoot(c, cidStr, owner))) out.push(c);
     }
     return out;
   }

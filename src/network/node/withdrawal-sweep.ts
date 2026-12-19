@@ -81,9 +81,10 @@ export async function queryEachHeld(
 }
 
 /**
- * Only the CID's provable owner (as for a gossip delete) may withdraw it — anyone
- * can sign a tombstone for a CID. Unknown owner: keep the bytes (an uncounted
- * spare; eviction reclaims space under real pressure). Not held: nothing to do.
+ * Only a provable owner of the CID — one of its claimants, as for a gossip
+ * delete — may withdraw it: anyone can sign a tombstone for a CID. Unknown
+ * owner: keep the bytes (an uncounted spare; eviction reclaims space under
+ * real pressure). Not held: nothing to do.
  */
 export function shouldDropWithdrawn(
   cid: string, withdrewIt: ReadonlySet<string>, held: ReadonlySet<string>, owner: string | undefined,
@@ -95,14 +96,15 @@ export function shouldDropWithdrawn(
 export interface WithdrawalSweepDeps {
   isStarted(): boolean;
   listCached(): Promise<string[]>;
-  /** The CID's provable owner (storage/ownership.ts → provableOwnerOf), or undefined when unknown. */
-  ownerOf(cid: string): Promise<string | undefined>;
+  /** The CID's provable owners — its claimants (storage/ownership.ts → provableOwnersOf); empty when unknown. */
+  ownersOf(cid: string): Promise<string[]>;
   /**
    * Carry out `owner`'s withdrawal signed at `timestamp` through the gate a
-   * gossip delete passes (StorageManager.applyArchiveWithdrawal); true when it
-   * deleted `cid`.
+   * gossip delete passes (StorageManager.applyArchiveWithdrawal): 'deleted'
+   * when `cid`'s bytes went, 'released' when only that owner's claim did
+   * (others still claim it, DECISIONS.md D18), undefined when refused.
    */
-  withdraw(cid: string, owner: string, timestamp: number): Promise<boolean>;
+  withdraw(cid: string, owner: string, timestamp: number): Promise<'deleted' | 'released' | undefined>;
   lastFullCheck(): number;
   recordFullCheck(at: number): void;
   now(): number;
@@ -137,14 +139,17 @@ export async function sweepWithdrawn(deps: WithdrawalSweepDeps): Promise<number>
   let dropped = 0;
   for (const [cid, withdrewIt] of withdrawn) {
     if (!held.has(cid)) continue;
-    const owner = await deps.ownerOf(cid);
-    if (!owner || !shouldDropWithdrawn(cid, withdrewIt, held, owner)) continue;
-    // Its own signed time: a tombstone signed before the owner re-published is stale.
-    const tombstone = await newestVerifiedFor(records, cid, owner, deps.verify);
-    if (!tombstone?.removed) continue;
-    if (!(await deps.withdraw(cid, owner, tombstone.timestamp).catch(() => false))) continue;
-    dropped++;
-    deps.onDropped?.(cid, owner);
+    // Each claimant's tombstone removes its own claim; the bytes go with the last.
+    for (const owner of await deps.ownersOf(cid)) {
+      if (!shouldDropWithdrawn(cid, withdrewIt, held, owner)) continue;
+      // Its own signed time: a tombstone signed before the owner re-published is stale.
+      const tombstone = await newestVerifiedFor(records, cid, owner, deps.verify);
+      if (!tombstone?.removed) continue;
+      if ((await deps.withdraw(cid, owner, tombstone.timestamp).catch(() => undefined)) !== 'deleted') continue;
+      dropped++;
+      deps.onDropped?.(cid, owner);
+      break;
+    }
   }
   return dropped;
 }

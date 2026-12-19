@@ -690,8 +690,11 @@ export class NeuronNode extends EventEmitter {
     const dropped = await sweepWithdrawn({
       isStarted: () => this.store.isStarted(),
       listCached: () => this.store.listCached(),
-      ownerOf: async (cid) => (await this.storage.provableOwnerOf(cid))?.owner,
-      withdraw: async (cid, owner, ts) => (await this.storage.applyArchiveWithdrawal(cid, owner, ts)).includes(cid),
+      ownersOf: async (cid) => (await this.storage.provableOwnersOf(cid)).map(r => r.owner),
+      withdraw: async (cid, owner, ts) => {
+        const r = await this.storage.applyArchiveWithdrawal(cid, owner, ts);
+        return r.deleted.includes(cid) ? 'deleted' : r.released.includes(cid) ? 'released' : undefined;
+      },
       lastFullCheck: () => {
         try { return Number(localStorage.getItem(WITHDRAWAL_FULL_CHECK_KEY) || 0); } catch { return 0; }
       },

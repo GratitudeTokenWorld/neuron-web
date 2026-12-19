@@ -45,7 +45,8 @@ import {
   type StorageReceipt, type CacheRequest, type DeleteRequest, type ReplaceRequest, type TrackedCid,
 } from './storage/types';
 import { selectionCandidates, pickAcrossRegions, fallbackAddrs } from './storage/selection';
-import { servesFromThisDevice, provableOwnerOf, type OwnerRecord } from './storage/ownership';
+import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './storage/ownership';
+import { encodeBlock } from '../engine/core/block';
 import { receiptScore } from './storage/receipts';
 import { FailureDomains } from './storage/domains';
 import { CalibrationBook } from './storage/calibration-book';
@@ -96,7 +97,7 @@ export class StorageManager extends EventEmitter {
 
   /**
    * Every CID of an own tracked file, primary and inner → the tracked primaries
-   * listing it: an inner CID resolves to its owner too (`provableOwnerOf`) and
+   * listing it: an inner CID resolves to its owner too (`provableOwnersOf`) and
    * is never taken in for another key (cache-intake.ts). Bounded by own tracked
    * files; written and removed only with `trackedCids` (`track` / `untrack`).
    */
@@ -219,7 +220,9 @@ export class StorageManager extends EventEmitter {
       ledger, net, store, localKeys, emit, broadcastStorageStats,
       clock: this.withdrawalClock,
       takingIn: (cid, owner) => this.intake.takingInFor(cid, owner),
-      ownerOf: cid => this.provableOwnerOf(cid),
+      ownersOf: cid => this.provableOwnersOf(cid),
+      // An own upload's bytes are this node's own copy: its owner's withdrawal takes them.
+      releaseClaim: (cid, owner) => this.ownCids.has(cid) ? Promise.resolve(true) : store.releaseClaim(cid, owner),
       servesFromThisDevice: servesHere,
       trackedOwnerOf: cid => this.trackedCids.get(cid)?.ownerPub,
       forgetOwned: cid => this.forgetOwnedCid(cid),
@@ -864,6 +867,7 @@ export class StorageManager extends EventEmitter {
       targetProviders: targets.map(p => p.pub),
       uploaderPub,
       uploaderSmokeAddr,
+      ownerOpen: this.ownerOpenOf(uploaderPub),
       timestamp: ts,
       signature,
       confirmedProviderCount: live,
@@ -1058,20 +1062,30 @@ export class StorageManager extends EventEmitter {
 
   // ── Delete / replace ──────────────────────────────────────────────────────
 
-  /** Who uploaded this CID, as far as THIS node can prove, and the publish time kept with it (ownership.ts). */
-  provableOwnerOf(cid: string): Promise<OwnerRecord | undefined> {
-    return provableOwnerOf(cid,
+  /** Who uploaded this CID, as far as THIS node can prove — each with the publish time kept with it (ownership.ts). */
+  provableOwnersOf(cid: string): Promise<OwnerRecord[]> {
+    return provableOwnersOf(cid,
       c => this.ownTrackedOf(c),
-      c => this.store.getCachedMeta(c));
+      c => this.store.getClaims(c));
+  }
+
+  /**
+   * `pub`'s open block as request text: holders check it under the consensus
+   * identity rule and rank the claim as attested (claims.ts, DECISIONS.md D18).
+   */
+  private ownerOpenOf(pub: string): string | undefined {
+    const open = this.ledger.getAccountChain(pub)[0];
+    return open?.type === 'open' ? new TextDecoder().decode(encodeBlock(open)) : undefined;
   }
 
   /**
    * An owner's archive tombstone for `cid`, verified by the caller
    * (node/withdrawal-sweep.ts): it may delete only what a gossip delete it
-   * signed at `timestamp` could. Returns the CIDs deleted.
+   * signed at `timestamp` could. Returns the CIDs whose claim by `ownerPub` it
+   * removed, and those whose bytes went with it.
    */
-  async applyArchiveWithdrawal(cid: string, ownerPub: string, timestamp: number): Promise<string[]> {
-    if (!this.store.isStarted()) return [];
+  async applyArchiveWithdrawal(cid: string, ownerPub: string, timestamp: number): Promise<{ released: string[]; deleted: string[] }> {
+    if (!this.store.isStarted()) return { released: [], deleted: [] };
     return applyWithdrawal([cid], ownerPub, timestamp, this.withdrawal);
   }
 
@@ -1129,6 +1143,7 @@ export class StorageManager extends EventEmitter {
       newAdditionalCids: newAdditionalCids.length > 0 ? newAdditionalCids : undefined,
       ownerPub,
       uploaderSmokeAddr,
+      ownerOpen: this.ownerOpenOf(ownerPub),
       timestamp: ts,
       signature,
     };

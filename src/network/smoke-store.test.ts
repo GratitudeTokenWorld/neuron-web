@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { SmokeStore, stunServersFromBootstrap } from './smoke-store';
+import { MAX_CLAIMANTS_PER_CID } from './storage/claims';
+
+const claimsOf = async (store: SmokeStore, cid: string) => (await store.getClaims(cid))?.claims;
 
 describe('STUN comes from our own relays, never a third party', () => {
   it('derives stun:<host>:3478 per distinct relay host', () => {
@@ -42,15 +45,46 @@ describe('SmokeStore — who a held copy is held FOR', () => {
     files.set('/blocks/c', new Uint8Array([1]));
     await store.cache('c', 1_000, undefined, { uploaderPub: 'alice', publishedAt: 1_000 });
     expect(await store.isCached('c')).toBe(true);
-    expect(await store.getCachedMeta('c')).toEqual({ uploaderPub: 'alice', publishedAt: 1_000 });
+    expect(await claimsOf(store, 'c')).toEqual([{ uploaderPub: 'alice', publishedAt: 1_000 }]);
   });
 
-  it('a later claim by another key never re-assigns the copy — not even a replace naming it as new content', async () => {
+  it('a later claim by another key joins the claimant set — it neither re-assigns the copy nor is refused (D18)', async () => {
     const { store, files } = storeOverMemoryFs();
     files.set('/blocks/c', new Uint8Array([1]));
     await store.cache('c', 1_000, undefined, { uploaderPub: 'bob', publishedAt: 1_000 });
     await store.cache('c', 1_000, undefined, { uploaderPub: 'alice', publishedAt: 5_000 });
-    expect(await store.getCachedMeta('c')).toEqual({ uploaderPub: 'bob', publishedAt: 1_000 });
+    expect(await claimsOf(store, 'c')).toEqual([
+      { uploaderPub: 'bob', publishedAt: 1_000 }, { uploaderPub: 'alice', publishedAt: 5_000 },
+    ]);
+  });
+
+  it('a claimant\'s release removes only its own claim; the bytes are the caller\'s to delete only with the last', async () => {
+    const { store, files } = storeOverMemoryFs();
+    files.set('/blocks/c', new Uint8Array([1]));
+    await store.cache('c', 1_000, undefined, { uploaderPub: 'bob', publishedAt: 1_000 });
+    await store.recordOwner('c', { uploaderPub: 'alice', publishedAt: 2_000 });
+    expect(await store.releaseClaim('c', 'mallory')).toBe(false);          // not a claimant: nothing changes
+    expect(await store.releaseClaim('c', 'bob')).toBe(false);              // alice still claims it
+    expect(await claimsOf(store, 'c')).toEqual([{ uploaderPub: 'alice', publishedAt: 2_000 }]);
+    expect(await store.releaseClaim('c', 'alice')).toBe(true);
+  });
+
+  it('the set is capped: past MAX_CLAIMANTS_PER_CID a newcomer without an attested open is not recorded', async () => {
+    const { store, files } = storeOverMemoryFs();
+    files.set('/blocks/c', new Uint8Array([1]));
+    for (let i = 0; i < MAX_CLAIMANTS_PER_CID; i++) {
+      expect(await store.recordOwner('c', { uploaderPub: `k${i}`, publishedAt: i })).toBe('added');
+    }
+    expect(await store.recordOwner('c', { uploaderPub: 'late', publishedAt: 99 })).toBe('full');
+    expect(await claimsOf(store, 'c')).toHaveLength(MAX_CLAIMANTS_PER_CID);
+    expect(await store.recordOwner('c', { uploaderPub: 'human', publishedAt: 99, attested: true })).toBe('displaced');
+    expect((await store.getClaims('c'))?.pinned).toBe(true);
+  });
+
+  it('reads the single-owner record a copy got before D18 as its one claimant', async () => {
+    const { store, files } = storeOverMemoryFs();
+    files.set('/cached-meta/c', new TextEncoder().encode(JSON.stringify({ uploaderPub: 'alice', publishedAt: 7 })));
+    expect(await claimsOf(store, 'c')).toEqual([{ uploaderPub: 'alice', publishedAt: 7 }]);
   });
 
   it('the same owner\'s newer publish raises the persisted time; an older one never lowers it', async () => {
@@ -59,14 +93,14 @@ describe('SmokeStore — who a held copy is held FOR', () => {
     await store.cache('c', 1_000, undefined, { uploaderPub: 'alice', publishedAt: 1_000 });
     await store.recordOwner('c', { uploaderPub: 'alice', publishedAt: 3_000 });
     await store.recordOwner('c', { uploaderPub: 'alice', publishedAt: 2_000 });
-    expect(await store.getCachedMeta('c')).toEqual({ uploaderPub: 'alice', publishedAt: 3_000 });
+    expect(await claimsOf(store, 'c')).toEqual([{ uploaderPub: 'alice', publishedAt: 3_000 }]);
   });
 
   it('a pushed block is marked held with no owner', async () => {
     const { store } = storeOverMemoryFs();
     await store.markCached('c');
     expect(await store.isCached('c')).toBe(true);
-    expect(await store.getCachedMeta('c')).toBeNull();
+    expect(await store.getClaims('c')).toBeNull();
   });
 
   it('a deleted copy takes its owner record with it', async () => {
@@ -75,7 +109,7 @@ describe('SmokeStore — who a held copy is held FOR', () => {
     await store.cache('c', 1_000, undefined, { uploaderPub: 'alice', publishedAt: 1_000 });
     Object.assign(store as unknown as Record<string, unknown>, { opfs: { delete: async () => {} } });
     await store.deleteBlock('c');
-    expect(await store.getCachedMeta('c')).toBeNull();
+    expect(await store.getClaims('c')).toBeNull();
     expect([...files.keys()]).toEqual([]);
   });
 });
@@ -93,7 +127,26 @@ describe('SmokeStore — a root\'s delete cascades only to copies held for the r
     expect(await store.isCached('m-bob')).toBe(false);
     expect(await store.isCached('c-bob')).toBe(false);
     expect(await store.isCached('c-alice')).toBe(true);
-    expect(await store.getCachedMeta('c-alice')).toEqual({ uploaderPub: 'alice', publishedAt: 1_000 });
+    expect(await claimsOf(store, 'c-alice')).toEqual([{ uploaderPub: 'alice', publishedAt: 1_000 }]);
+  });
+
+  it('deleteBlock leaves a member another key also claims, even when the root\'s owner claims it too (D18)', async () => {
+    const { store, files } = storeOverMemoryFs();
+    for (const c of ['m-bob', 'shared']) files.set(`/blocks/${c}`, new Uint8Array([1]));
+    await store.cache('m-bob', 1_000, undefined, { uploaderPub: 'bob', publishedAt: 2_000 });
+    await store.cache('shared', 1_000, undefined, { uploaderPub: 'bob', publishedAt: 2_000 });
+    await store.recordOwner('shared', { uploaderPub: 'alice', publishedAt: 1_000 });   // identical bytes, her own file
+    await store.saveCacheGroup('m-bob', ['shared']);
+    await store.deleteBlock('m-bob');
+    expect(await store.isCached('m-bob')).toBe(false);
+    expect(await store.isCached('shared')).toBe(true);
+  });
+
+  it('a second claimant\'s cache group is merged into the root\'s, never replacing the first\'s', async () => {
+    const { store } = storeOverMemoryFs();
+    await store.saveCacheGroup('root', ['a', 'b']);
+    await store.saveCacheGroup('root', ['b', 'c']);
+    expect((await store.cascadeOf('root')).sort()).toEqual(['a', 'b', 'c']);
   });
 
   it('deleteBlock spares a member its owner published again after the root — it belongs to a newer file', async () => {
@@ -113,7 +166,7 @@ describe('SmokeStore — a root\'s delete cascades only to copies held for the r
     expect(await store.isCached('m1')).toBe(false);
     expect(await store.isCached('chunk')).toBe(false);                // published with the root: still reached
     expect(await store.isCached('content')).toBe(true);
-    expect(await store.getCachedMeta('content')).toEqual({ uploaderPub: 'alice', publishedAt: 3_000 });
+    expect(await claimsOf(store, 'content')).toEqual([{ uploaderPub: 'alice', publishedAt: 3_000 }]);
   });
 
   it('deleteHeld removes one CID and its own index files; cascadeOf names what a root reaches', async () => {

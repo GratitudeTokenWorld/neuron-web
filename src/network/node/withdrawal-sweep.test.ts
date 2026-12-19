@@ -16,7 +16,8 @@ const tomb = (cid: string, uploaderPub: string, signature = 'ok'): FileRecord =>
 
 interface Opts {
   held: string[];
-  owners: Record<string, string | undefined>;
+  /** A CID's claimants: one key, several (D18), or none. */
+  owners: Record<string, string | string[] | undefined>;
   recent?: FileRecord[];
   perCid?: Record<string, FileRecord[] | 'throw'>;
   lastFull?: number;
@@ -34,8 +35,8 @@ function harness(o: Opts) {
   const deps: WithdrawalSweepDeps = {
     isStarted: () => true,
     listCached: async () => o.held,
-    ownerOf: async (cid) => o.owners[cid],
-    withdraw: async (cid) => { deleted.push(cid); return true; },
+    ownersOf: async (cid) => [o.owners[cid] ?? []].flat(),
+    withdraw: async (cid) => { deleted.push(cid); return 'deleted'; },
     lastFullCheck: () => o.lastFull ?? NOW,      // default: a full check just ran
     recordFullCheck: (at) => { recorded.push(at); },
     now: () => NOW,
@@ -67,7 +68,7 @@ describe('sweepWithdrawn — what gets deleted', () => {
       { ...tomb('c1', OWNER, 'forged'), timestamp: 999 },
     ] });
     const asked: Array<[string, string, number]> = [];
-    h.deps.withdraw = async (cid, owner, ts) => { asked.push([cid, owner, ts]); return true; };
+    h.deps.withdraw = async (cid, owner, ts) => { asked.push([cid, owner, ts]); return 'deleted'; };
     await sweepWithdrawn(h.deps);
     expect(asked).toEqual([['c1', OWNER, 100]]);
   });
@@ -76,7 +77,23 @@ describe('sweepWithdrawn — what gets deleted', () => {
     const h = harness({ held: ['c1'], owners: { c1: OWNER }, recent: [tomb('c1', OWNER)] });
     const dropped: string[] = [];
     h.deps.onDropped = (cid) => { dropped.push(cid); };
-    h.deps.withdraw = async () => false;
+    h.deps.withdraw = async () => undefined;
+    expect(await sweepWithdrawn(h.deps)).toBe(0);
+    expect(dropped).toEqual([]);
+  });
+
+  it('with several claimants (D18) each withdrawal goes to the gate as its own; only one that took the bytes counts as dropped', async () => {
+    const h = harness({ held: ['c1'], owners: { c1: ['bob', OWNER, 'carol'] }, recent: [tomb('c1', OWNER), tomb('c1', 'carol')] });
+    const asked: string[] = [];
+    const dropped: string[] = [];
+    h.deps.onDropped = (cid) => { dropped.push(cid); };
+    h.deps.withdraw = async (_cid, owner) => { asked.push(owner); return owner === 'carol' ? 'deleted' : 'released'; };
+    expect(await sweepWithdrawn(h.deps)).toBe(1);
+    expect(asked).toEqual([OWNER, 'carol']);      // never bob: no tombstone of his
+    expect(dropped).toEqual(['c1']);
+
+    h.deps.withdraw = async () => 'released';     // bob still claims it: the bytes stay, nothing reported
+    dropped.length = 0;
     expect(await sweepWithdrawn(h.deps)).toBe(0);
     expect(dropped).toEqual([]);
   });

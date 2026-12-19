@@ -4,6 +4,8 @@
  * here fails CLOSED: unknown means no.
  */
 
+import type { ClaimSet } from './claims';
+
 /**
  * May THIS device act as this account's provider? ⚠ A missing deviceId on
  * either side means no. Two devices writing one chain fork it, and the account
@@ -27,51 +29,56 @@ export interface OwnerRecord { owner: string; publishedAt?: number }
  * Who uploaded this CID, as far as THIS node can prove: the owner of a file we
  * track that lists it (primary or inner CID — `trackedOf` must resolve both,
  * or another key's claim recorded for an inner CID would outrank the owner),
- * else the uploader recorded at cache time (from a request it signed — never
- * from a push). ⚠ `undefined` ⇒ may not delete or replace anything — fail
- * closed. A valid signature by a self-asserted `ownerPub` proves nothing
- * (SCREENING.md §15).
+ * else the claimants recorded at cache time (each from a request it signed —
+ * never from a push; a capped set, claims.ts, DECISIONS.md D18). ⚠ Empty ⇒ no
+ * one may delete or replace anything — fail closed. A valid signature by a
+ * self-asserted `ownerPub` proves nothing (SCREENING.md §15).
  */
-export async function provableOwnerOf(
+export async function provableOwnersOf(
   cid: string,
   trackedOf: (cid: string) => { ownerPub: string; publishedAt?: number } | undefined,
-  cachedMetaOf: (cid: string) => Promise<{ uploaderPub?: string; publishedAt?: number } | null>,
-): Promise<OwnerRecord | undefined> {
+  claimsOf: (cid: string) => Promise<ClaimSet | null>,
+): Promise<OwnerRecord[]> {
   const tracked = trackedOf(cid);
-  if (tracked?.ownerPub) return { owner: tracked.ownerPub, publishedAt: tracked.publishedAt };
-  const meta = await cachedMetaOf(cid).catch(() => null);
-  return meta?.uploaderPub ? { owner: meta.uploaderPub, publishedAt: meta.publishedAt } : undefined;
+  if (tracked?.ownerPub) return [{ owner: tracked.ownerPub, publishedAt: tracked.publishedAt }];
+  const set = await claimsOf(cid).catch(() => null);
+  return (set?.claims ?? []).map(c => ({ owner: c.uploaderPub, publishedAt: c.publishedAt }));
 }
 
 /**
- * Why a (signature-verified) request by `claimedOwner` may not touch a CID
- * whose provable owner is `owner` — or `undefined` when it may.
+ * `claimedOwner`'s own record among a CID's provable owners, or why a
+ * (signature-verified) request by it may not touch the CID.
  */
-export function ownershipRefusal(
-  owner: string | undefined,
+export function ownershipOf(
+  owners: readonly OwnerRecord[],
   claimedOwner: string,
   unknownReason: string,
-): string | undefined {
-  if (owner === claimedOwner) return undefined;
-  return owner ? 'ownerPub mismatch' : unknownReason;
+): { record: OwnerRecord; refusal?: undefined } | { record?: undefined; refusal: string } {
+  const record = owners.find(o => o.owner === claimedOwner);
+  if (record) return { record };
+  return { refusal: owners.length > 0 ? 'not a claimant of this copy here' : unknownReason };
 }
 
 /**
- * Apply a verified delete request CID by CID, deleting only those whose owner
- * is proven to be `ownerPub` and that `staleReason` (the replay guard,
- * withdrawal-clock.ts), given the proven owner's record, does not refuse.
- * A deleted root's cascade (its cache group / chunk index, `cascadeOf`) is
- * gated member by member the same way — a blind cascade let one owner's
- * delete, or a stale one, remove a copy the per-CID check would have kept.
- * `primaryOwned` gates the bookkeeping: only a proven, fresh delete of the
- * FIRST cid may stop this node tracking the file, or a stranger's delete — or a
- * replayed one — would stop the owner's own node repairing it.
+ * Apply a verified delete request CID by CID: for each CID `ownerPub` is
+ * proven to own here and that `staleReason` (the replay guard,
+ * withdrawal-clock.ts) does not refuse, remove ONLY its claim (`release`) —
+ * the bytes go when that was the last claim (D18): one claimant's delete never
+ * removes another's copy. A root's cascade (its cache group / chunk index,
+ * `cascadeOf`) is gated member by member the same way, whether or not the
+ * root's bytes went — a blind cascade let one owner's delete, or a stale one,
+ * remove a copy the per-CID check would have kept. `primaryOwned` gates the
+ * bookkeeping: only a proven, fresh withdrawal of the FIRST cid may stop this
+ * node tracking the file, or a stranger's delete — or a replayed one — would
+ * stop the owner's own node repairing it.
  */
 export async function applyDelete(
   cids: readonly string[],
   ownerPub: string,
   deps: {
-    ownerOf: (cid: string) => Promise<OwnerRecord | undefined>;
+    ownersOf: (cid: string) => Promise<readonly OwnerRecord[]>;
+    /** Remove `owner`'s claim on this CID; true when its bytes go (no claim left). Absent: they always go. */
+    release?: (cid: string, owner: string) => Promise<boolean>;
     /** Delete this one CID — never a cascade, which is expanded and gated here. */
     deleteHeld: (cid: string) => Promise<unknown>;
     /** The CIDs a root's delete reaches (SmokeStore.cascadeOf); none when absent. */
@@ -80,24 +87,31 @@ export async function applyDelete(
     /** CIDs never deleted, named or reached by a cascade — a replace's new content listing the same bytes. */
     keep?: (cid: string) => boolean;
   },
-): Promise<{ deleted: number; deletedCids: string[]; primaryOwned: boolean }> {
+): Promise<{ deleted: number; deletedCids: string[]; releasedCids: string[]; primaryOwned: boolean }> {
   const deletedCids: string[] = [];
+  const releasedCids: string[] = [];
   const seen = new Set<string>();
   const tryDelete = async (cid: string): Promise<boolean> => {
     if (seen.has(cid)) return false;
     seen.add(cid);
     if (deps.keep?.(cid)) return false;
-    const record = await deps.ownerOf(cid);
-    const refusal = ownershipRefusal(record?.owner, ownerPub, 'owner unknown here — left for the archive withdrawal sweep')
-      ?? (record && deps.staleReason?.(cid, record));
+    const own = ownershipOf(await deps.ownersOf(cid), ownerPub, 'owner unknown here — left for the archive withdrawal sweep');
+    const refusal = own.refusal ?? deps.staleReason?.(cid, own.record!);
     if (refusal) {
       console.warn(`[StorageManager] Rejected delete for ${cid.slice(0, 16)}: ` + refusal);
       return false;
     }
     // Read before the root's own index files go with it.
     const reached = await deps.cascadeOf?.(cid) ?? [];
-    await deps.deleteHeld(cid);
-    deletedCids.push(cid);
+    const bytesGo = deps.release ? await deps.release(cid, ownerPub) : true;
+    releasedCids.push(cid);
+    if (bytesGo) {
+      await deps.deleteHeld(cid);
+      deletedCids.push(cid);
+    } else {
+      console.log(`[StorageManager] Delete for ${cid.slice(0, 16)}…: released ${ownerPub.slice(0, 12)}…'s claim; `
+        + `the copy stays for its other claimant(s) (DECISIONS.md D18)`);
+    }
     for (const member of reached) await tryDelete(member);
     return true;
   };
@@ -105,7 +119,7 @@ export async function applyDelete(
   for (const [i, cid] of cids.entries()) {
     if (await tryDelete(cid) && i === 0) primaryOwned = true;
   }
-  return { deleted: deletedCids.length, deletedCids, primaryOwned };
+  return { deleted: deletedCids.length, deletedCids, releasedCids, primaryOwned };
 }
 
 /**

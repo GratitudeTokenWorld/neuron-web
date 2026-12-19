@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined }));
 
 import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
-import { engineAccountId } from '../../ledger/key-bridge';
+import { engineAccountId, engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { signStorageMsg, receiptSigningPayload } from '../storage-signing';
 import { StorageManager } from '../storage-manager';
 import { SmokeStore } from '../smoke-store';
@@ -12,6 +12,13 @@ import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from '
 import { UNCLAIMED_TTL_MS, MAX_UNCLAIMED_BYTES } from './cache-intake';
 import { MAX_WITHDRAWAL_RECORDS } from './withdrawal-clock';
 import type { CacheRequest, DeleteRequest, ReplaceRequest, StorageReceipt } from './types';
+import { admitClaim, withdrawClaim, MAX_CLAIMANTS_PER_CID, type ClaimSet } from './claims';
+import type { QuorumPolicy } from '../../engine/core/attestation';
+import { createOpenBlock, decodeBlock, encodeBlock, type Block } from '../../engine/core/block';
+import { AccountAccumulator } from '../../engine/core/accumulator';
+import { generateKeyPair as engineKeyPair } from '../../engine/core/keys';
+import { deriveCommitment } from '../../engine/core/identity';
+import { attestAt, testIdentityPolicy } from '../../engine/core/test-identity';
 
 /**
  * A captured owner-signed delete (or replace) must not destroy a copy the owner
@@ -32,13 +39,13 @@ beforeAll(async () => {
   holderPub = engineAccountId(holder.priv);
 });
 
-/** What a node keeps across a restart: its held bytes, their cached-meta, and its tracked-CID records. */
+/** What a node keeps across a restart: its held bytes, their claimant sets (cached-meta), and its tracked-CID records. */
 interface Persisted {
   held: Set<string>;
-  meta: Map<string, { uploaderPub: string; publishedAt?: number }>;
+  meta: Map<string, ClaimSet>;
   trackedRecords: Map<string, { cid: string }>;
 }
-type Owner = { uploaderPub: string; publishedAt?: number };
+type Owner = { uploaderPub: string; publishedAt: number; attested?: boolean };
 
 /**
  * A node whose keys and providers are given; the store and network are
@@ -58,18 +65,26 @@ function node(
     pullGate?: Promise<void>;
     /** The real SmokeStore (realStore below) in place of the fake — its owner records and cascade. */
     store?: SmokeStore;
+    /** The identity rule holders check an `ownerOpen` under (D0); none: no claim is attested. */
+    identityPolicy?: QuorumPolicy;
+    /** Account chains this node holds — an owner's open block goes out with its requests. */
+    chains?: Map<string, Block[]>;
   } = {},
 ) {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   const persisted: Persisted = opts.persisted ?? { held: new Set(), meta: new Map(), trackedRecords: new Map() };
   const { held, meta, trackedRecords } = persisted;
-  // First signed claim wins; the same owner's newer publish raises the time.
+  // The claimant set, by the same pure rules SmokeStore applies (claims.ts).
   const recordOwner = async (c: string, o: Owner) => {
-    const prev = meta.get(c);
-    if (prev && prev.uploaderPub !== o.uploaderPub) return;
-    if (prev?.publishedAt !== undefined && o.publishedAt !== undefined && prev.publishedAt >= o.publishedAt) return;
-    meta.set(c, { ...o });
+    const r = admitClaim(meta.get(c), o);
+    if (r.outcome !== 'kept' && r.outcome !== 'full') meta.set(c, r.set);
+    return r.outcome;
+  };
+  const releaseClaim = async (c: string, owner: string) => {
+    const r = withdrawClaim(meta.get(c), owner);
+    if (r.removed && !r.bytesGo) meta.set(c, r.set);
+    return r.bytesGo;
   };
   const providers = new Map<string, Record<string, unknown>>([
     [local.pub, { pub: local.pub, capacityGB: 10, deviceId: 'this-device', score: 1 }],
@@ -85,6 +100,8 @@ function node(
     },
     isProviderLive: () => true,
     getStorageProviders: () => [...providers.values()],
+    identityPolicy: opts.identityPolicy,
+    getAccountChain: (pub: string) => opts.chains?.get(pub) ?? [],
   };
   const store = {
     isStarted: () => true,
@@ -103,14 +120,15 @@ function node(
       if (owner) await recordOwner(c, owner);
     },
     // Records an owner if one is ever handed to it, as the pre-fix store did — so a push that passed one on would show.
-    markCached: async (c: string, owner?: string) => { held.add(c); if (owner) meta.set(c, { uploaderPub: owner }); },
+    markCached: async (c: string, owner?: string) => { held.add(c); if (owner) meta.set(c, { claims: [{ uploaderPub: owner, publishedAt: 0 }] }); },
     recordOwner,
+    releaseClaim,
     saveCacheGroup: async () => {},
     storageUsedBytes: async () => 0,
     deleteBlock: async (c: string) => { held.delete(c); meta.delete(c); },
     deleteHeld: async (c: string) => { held.delete(c); meta.delete(c); },
     cascadeOf: async () => [],
-    getCachedMeta: async (c: string) => meta.get(c) ?? null,
+    getClaims: async (c: string) => meta.get(c) ?? null,
     getBlock: async () => null,
     pushBlock: async () => {},
     // The owner's own probe of a nominated holder (D7): it serves the right bytes.
@@ -155,6 +173,8 @@ function node(
   };
   return {
     sm, held, meta, forgotten, receipts, cacheRequests, providers,
+    /** Who `cid` is held for here, in admission order (undefined: no record). */
+    claims: (cid: string) => meta.get(cid)?.claims,
     intake: internals.intake,
     retryPending: () => internals.retryPendingDistributions(),
     cacheRequest: (r: CacheRequest) => internals.intake.handleCacheRequest(r),
@@ -255,7 +275,7 @@ describe('holder: a replayed delete after the owner re-publishes', () => {
     await h.del(captured);
     await h.push('file');                                   // re-publish: the push arrives first…
     await h.cacheRequest(cacheReq(['file'], alice, alicePub, 3_000));   // …then its signed request
-    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 3_000 });
+    expect(h.claims('file')).toEqual([{ uploaderPub: alicePub, publishedAt: 3_000 }]);
     await h.del(captured);                                  // owner known: only the replay guard can refuse it
     expect(h.held.has('file')).toBe(true);
     await h.del(deleteReq(['file'], alice, alicePub, 4_000));
@@ -274,9 +294,11 @@ describe('holder: a replayed delete after the owner re-publishes', () => {
     // Alice's deletes: Bob's clock is not Alice's (PROPOSALS T3).
     const h = node({ pub: holderPub, keys: holder });
     await h.cacheRequest(cacheReq(['shared'], alice, alicePub, 1_000));   // cached for Alice
-    await h.cacheRequest(cacheReq(['shared'], bob, bobPub, 9_000));       // already held: owner stays Alice
+    await h.cacheRequest(cacheReq(['shared'], bob, bobPub, 9_000));       // already held: Bob joins as a claimant (D18)
     await h.del(deleteReq(['shared'], alice, alicePub, 2_000));
-    expect(h.held.has('shared')).toBe(false);
+    // Her delete is not refused by Bob's later time: her claim goes; his copy stays.
+    expect(h.claims('shared')).toEqual([{ uploaderPub: bobPub, publishedAt: 9_000 }]);
+    expect(h.held.has('shared')).toBe(true);
   });
 });
 
@@ -285,7 +307,7 @@ describe('owner\'s own node: a replayed delete after re-distributing', () => {
     const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
     const captured = deleteReq(['file'], alice, alicePub, Date.now() - 60_000);
     o.held.add('file');                                     // own upload, still held here
-    o.meta.set('file', { uploaderPub: alicePub });
+    o.meta.set('file', { claims: [{ uploaderPub: alicePub, publishedAt: 0 }] });
     await o.sm.distributeContent('file', alicePub, alice);
     expect(o.tracked.has('file')).toBe(true);
     await o.del(captured);
@@ -334,7 +356,7 @@ describe('cache requests', () => {
     const genuine = cacheReq(['file'], alice, alicePub, 1_000);
     await h.cacheRequest({ ...genuine, additionalCids: ['someone-elses'] });
     expect(h.held.has('someone-elses')).toBe(false);
-    expect(h.meta.get('someone-elses')).toBeUndefined();
+    expect(h.claims('someone-elses')).toBeUndefined();
   });
 });
 
@@ -345,16 +367,16 @@ describe('holder: a push never decides who a copy belongs to', () => {
     await h.push('file', malloryPub);
     await h.del(deleteReq(['file'], mallory, malloryPub, 9_000));
     expect(h.held.has('file')).toBe(true);
-    expect(h.meta.get('file')?.uploaderPub).toBe(alicePub);
+    expect(h.claims('file')?.map(c => c.uploaderPub)).toEqual([alicePub]);
   });
 
   it('pushed bytes are held for no one until the owner\'s signed request arrives, then for that owner', async () => {
     const h = node({ pub: holderPub, keys: holder });
     await h.push('file', malloryPub);                       // the push beats the request
     expect(h.held.has('file')).toBe(true);
-    expect(h.meta.get('file')).toBeUndefined();
+    expect(h.claims('file')).toBeUndefined();
     await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
-    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+    expect(h.claims('file')).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
   });
 
   it('bytes pushed while the pull is in flight take their owner from the request that asked for them', async () => {
@@ -364,7 +386,7 @@ describe('holder: a push never decides who a copy belongs to', () => {
     const req = h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
     await new Promise(r => setTimeout(r, 0));
     await h.push('file');
-    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+    expect(h.claims('file')).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
     fail();
     await req;
     await h.del(deleteReq(['file'], alice, alicePub, 2_000));    // so the owner can still withdraw it
@@ -378,10 +400,10 @@ describe('holder: a push never decides who a copy belongs to', () => {
     await h.cacheRequest(cacheReq(['file'], mallory, malloryPub, 1_000));   // dead address: the pull fails
     await h.cacheRequest(cacheReq(['file'], alice, alicePub, 2_000));       // the owner, behind strict NAT
     await h.push('file');                                                   // the owner's push
-    expect(h.meta.get('file')).toBeUndefined();
+    expect(h.claims('file')).toBeUndefined();
     expect(h.receipts).toEqual([]);
     await h.cacheRequest(cacheReq(['file'], alice, alicePub, 3_000));       // the owner's re-sent request
-    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 3_000 });
+    expect(h.claims('file')).toEqual([{ uploaderPub: alicePub, publishedAt: 3_000 }]);
     expect(h.receipts.filter(r => r.cid === 'file')).toHaveLength(1);
   });
 });
@@ -416,7 +438,8 @@ describe('holder: the replay guard survives a restart', () => {
     await h.cacheRequest(cacheReq(['shared'], bob, bobPub, 9_000));     // same bytes, Bob's later clock
     const r = node({ pub: holderPub, keys: holder }, [], { persisted: h.persisted });
     await r.del(deleteReq(['shared'], alice, alicePub, 2_000));
-    expect(r.held.has('shared')).toBe(false);
+    expect(r.claims('shared')).toEqual([{ uploaderPub: bobPub, publishedAt: 9_000 }]);   // hers released, not refused
+    expect(r.held.has('shared')).toBe(true);
   });
 });
 
@@ -460,7 +483,7 @@ describe('holder: a replayed OLD cache request', () => {
     expect(h.held.has('file')).toBe(false);
     await h.cacheRequest(old);                                         // Mallory replays the capture
     expect(h.held.has('file')).toBe(false);
-    expect(h.meta.get('file')).toBeUndefined();
+    expect(h.claims('file')).toBeUndefined();
     await h.cacheRequest(cacheReq(['file'], alice, alicePub, 3_000));
     expect(h.held.has('file')).toBe(true);
   });
@@ -480,7 +503,7 @@ describe('holder: a replayed OLD cache request', () => {
     await h.del(deleteReq(['shared'], alice, alicePub, 6_000));
     await h.cacheRequest(cacheReq(['shared'], bob, bobPub, 1_000));     // Bob's clock is not Alice's
     expect(h.held.has('shared')).toBe(true);
-    expect(h.meta.get('shared')?.uploaderPub).toBe(bobPub);
+    expect(h.claims('shared')?.map(c => c.uploaderPub)).toEqual([bobPub]);
   });
 });
 
@@ -508,7 +531,7 @@ describe('holder: the withdrawal clock is not flushed by CIDs a request never de
     }
     h.held.add('file');                                                 // a push, or a read cache, put the bytes back
     await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));   // the captured old request, replayed
-    expect(h.meta.get('file')).toBeUndefined();
+    expect(h.claims('file')).toBeUndefined();
     expect(h.receipts.filter(r => r.cid === 'file')).toHaveLength(1);   // only the genuine one, before the delete
     expect(per).toBeLessThanOrEqual(MAX_REQUEST_CIDS);                  // else the junk was refused, not proven harmless
   });
@@ -523,9 +546,9 @@ describe('holder: custody is confirmed only for a whole file held for the owner 
     const h = node({ pub: holderPub, keys: holder });
     await h.push('file');
     expect(h.receipts).toEqual([]);
-    expect(h.meta.get('file')).toBeUndefined();
+    expect(h.claims('file')).toBeUndefined();
     await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
-    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+    expect(h.claims('file')).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
     expect(receiptsFor(h, 'file')).toHaveLength(1);
     await h.del(deleteReq(['file'], alice, alicePub, 2_000));
     expect(h.held.has('file')).toBe(false);
@@ -539,7 +562,7 @@ describe('holder: custody is confirmed only for a whole file held for the owner 
     const req = h.cacheRequest(cacheReq(['meta', 'chunk'], alice, alicePub, 1_000));
     await new Promise(r => setTimeout(r, 0));
     await h.push('meta');                                  // lands during its pull
-    expect(h.meta.get('meta')?.uploaderPub).toBe(alicePub);
+    expect(h.claims('meta')?.map(c => c.uploaderPub)).toEqual([alicePub]);
     expect(h.receipts).toEqual([]);
     await h.push('chunk');                                 // before its pull began: held for no one yet
     expect(h.receipts).toEqual([]);
@@ -559,27 +582,27 @@ describe('holder: custody is confirmed only for a whole file held for the owner 
       pulling = true;
       await gate;                                            // …the next CID's pull takes its time
       h.held.add(c);
-      if (owner) h.meta.set(c, { ...owner });
+      if (owner) h.meta.set(c, { claims: [{ ...owner }] });
     };
     const req = h.cacheRequest(cacheReq(['meta', 'chunk'], alice, alicePub, 1_000));
     await vi.waitFor(() => expect(pulling).toBe(true));
     await h.push('meta');                                    // no claim awaits it any more: held for no one
-    expect(h.meta.get('meta')).toBeUndefined();
+    expect(h.claims('meta')).toBeUndefined();
     release();
     await req;
-    expect(h.meta.get('meta')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+    expect(h.claims('meta')).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
     expect(h.receipts).toHaveLength(1);
     expect(h.receipts[0]).toMatchObject({ cid: 'meta', ownerPub: alicePub });
     expect(h.intake.unclaimedCount).toBe(0);
   });
 
-  it('a request for content held for another key gets no receipt — the owner must not count a copy that key can delete', async () => {
+  it('a squatter\'s earlier claim no longer keeps the copy from its real owner: she gets her own claim and receipt (D18)', async () => {
     const h = node({ pub: holderPub, keys: holder });
     await h.cacheRequest(cacheReq(['meta', 'content'], mallory, malloryPub, 1_000));   // Mallory pre-claims
-    const before = h.receipts.length;
     await h.cacheRequest(cacheReq(['meta', 'content'], alice, alicePub, 2_000));
-    expect(h.receipts.length).toBe(before);
-    expect(h.meta.get('meta')?.uploaderPub).toBe(malloryPub);
+    expect(receiptsFor(h, 'meta').map(r => r.ownerPub)).toEqual([malloryPub, alicePub]);
+    expect(h.claims('meta')?.map(c => c.uploaderPub)).toEqual([malloryPub, alicePub]);
+    expect(h.claims('content')?.map(c => c.uploaderPub)).toEqual([malloryPub, alicePub]);
   });
 
   it('the receipt names whom the copy is held for, and the owner admits only a copy held for itself', async () => {
@@ -616,8 +639,105 @@ describe('holder: custody is confirmed only for a whole file held for the owner 
     void h.cacheRequest(cacheReq(['file'], mallory, malloryPub, 1_000));   // stuck on a dead address
     await new Promise(r => setTimeout(r, 0));
     await h.cacheRequest(cacheReq(['file'], alice, alicePub, 2_000));
-    expect(h.meta.get('file')).toEqual({ uploaderPub: alicePub, publishedAt: 2_000 });
+    expect(h.claims('file')).toEqual([{ uploaderPub: alicePub, publishedAt: 2_000 }]);
     expect(receiptsFor(h, 'file')).toHaveLength(1);
+  });
+});
+
+describe('holder: a capped set of claimants per held CID (DECISIONS.md D18)', () => {
+  const receiptsFor = (h: { receipts: StorageReceipt[] }, cid: string) => h.receipts.filter(r => r.cid === cid);
+  /** Alice's open block, valid under `policy`'s attesters — what her node sends as `ownerOpen`. */
+  const aliceOpen = (): string => {
+    const keys = engineKeysFromAppPrivate(alice.priv);
+    const commitment = deriveCommitment('alice-nullifier', keys.pub);
+    const now = Date.now();
+    const open = createOpenBlock({
+      accountId: keys.pub, identityCommitment: commitment, timestamp: now,
+      attestations: attestAt(keys.pub, commitment, now),
+    }, keys.priv, new AccountAccumulator());
+    return new TextDecoder().decode(encodeBlock(open));
+  };
+  /** `n` claims by throwaway keys — what a squatter who saw the CIDs on gossip can make for free. */
+  const squat = (h: ReturnType<typeof node>, cid: string, n: number) => {
+    let set: ClaimSet | null = null;
+    for (let i = 0; i < n; i++) set = admitClaim(set, { uploaderPub: `squatter-${i}`, publishedAt: i }).set;
+    h.held.add(cid);
+    h.meta.set(cid, set!);
+  };
+
+  it('a claimant\'s delete removes only its own claim — never another claimant\'s bytes; the last one takes them', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['file'], mallory, malloryPub, 1_000));
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 2_000));
+    await h.del(deleteReq(['file'], mallory, malloryPub, 3_000));
+    expect(h.held.has('file')).toBe(true);
+    expect(h.claims('file')).toEqual([{ uploaderPub: alicePub, publishedAt: 2_000 }]);
+    await h.del(deleteReq(['file'], alice, alicePub, 4_000));
+    expect(h.held.has('file')).toBe(false);
+  });
+
+  it('a stranger\'s delete moves no claim at all', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    await h.del(deleteReq(['file'], bob, bobPub, 2_000));
+    expect(h.claims('file')).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
+    expect(h.held.has('file')).toBe(true);
+  });
+
+  it('the cap holds: with the set full of squatters an unattested owner gets no claim and no receipt, and says why', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    squat(h, 'file', MAX_CLAIMANTS_PER_CID);
+    await h.cacheRequest(cacheReq(['file'], alice, alicePub, 1_000));
+    expect(h.claims('file')).toHaveLength(MAX_CLAIMANTS_PER_CID);
+    expect(h.claims('file')?.some(c => c.uploaderPub === alicePub)).toBe(false);
+    expect(receiptsFor(h, 'file')).toEqual([]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(`held for ${MAX_CLAIMANTS_PER_CID} other claimants already`));
+  });
+
+  it('a squatter filling the cap does not lock out the real owner: her open block displaces the oldest unattested claim', async () => {
+    const h = node({ pub: holderPub, keys: holder }, [], { identityPolicy: testIdentityPolicy() });
+    squat(h, 'file', MAX_CLAIMANTS_PER_CID);
+    await h.cacheRequest({ ...cacheReq(['file'], alice, alicePub, 1_000), ownerOpen: aliceOpen() });
+    expect(h.claims('file')).toHaveLength(MAX_CLAIMANTS_PER_CID);
+    expect(h.claims('file')?.some(c => c.uploaderPub === 'squatter-0')).toBe(false);
+    expect(h.claims('file')?.at(-1)).toEqual({ uploaderPub: alicePub, publishedAt: 1_000, attested: true });
+    expect(receiptsFor(h, 'file').map(r => r.ownerPub)).toEqual([alicePub]);
+  });
+
+  it('Alice\'s open block on Mallory\'s request, or one attested by keys outside the policy, attests nothing', async () => {
+    const h = node({ pub: holderPub, keys: holder }, [], { identityPolicy: testIdentityPolicy() });
+    squat(h, 'file', MAX_CLAIMANTS_PER_CID);
+    await h.cacheRequest({ ...cacheReq(['file'], mallory, malloryPub, 1_000), ownerOpen: aliceOpen() });
+    expect(h.claims('file')?.some(c => c.uploaderPub === malloryPub)).toBe(false);
+    const other = node({ pub: holderPub, keys: holder }, [], { identityPolicy: testIdentityPolicy('testnet', [engineKeyPair(), engineKeyPair()]) });
+    squat(other, 'file', MAX_CLAIMANTS_PER_CID);
+    await other.cacheRequest({ ...cacheReq(['file'], alice, alicePub, 1_000), ownerOpen: aliceOpen() });
+    expect(other.claims('file')?.some(c => c.uploaderPub === alicePub)).toBe(false);
+  });
+
+  it('after a displacement no withdrawal deletes the copy — a displaced owner may still count it', async () => {
+    const h = node({ pub: holderPub, keys: holder }, [], { identityPolicy: testIdentityPolicy() });
+    squat(h, 'file', MAX_CLAIMANTS_PER_CID - 1);
+    await h.cacheRequest(cacheReq(['file'], mallory, malloryPub, 500));          // newest unattested claim: hers
+    // Bob's claim is the oldest unattested one: he is displaced, and his copy here is all he may have.
+    h.meta.set('file', { claims: [{ uploaderPub: bobPub, publishedAt: 1 }, ...h.meta.get('file')!.claims.slice(1)] });
+    await h.cacheRequest({ ...cacheReq(['file'], alice, alicePub, 1_000), ownerOpen: aliceOpen() });
+    expect(h.claims('file')?.some(c => c.uploaderPub === bobPub)).toBe(false);
+    expect(h.meta.get('file')?.pinned).toBe(true);
+    await h.del(deleteReq(['file'], mallory, malloryPub, 2_000));
+    await h.del(deleteReq(['file'], alice, alicePub, 2_000));
+    expect(h.claims('file')?.some(c => c.uploaderPub === alicePub || c.uploaderPub === malloryPub)).toBe(false);
+    expect(h.held.has('file')).toBe(true);
+  });
+
+  it('the owner\'s node sends its open block with every cache request', async () => {
+    const keys = engineKeysFromAppPrivate(alice.priv);
+    const open = decodeBlock(new TextEncoder().encode(aliceOpen()));
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }], { chains: new Map([[keys.pub, [open]]]) });
+    o.held.add('file');
+    await o.sm.distributeContent('file', alicePub, alice);
+    expect(o.cacheRequests.length).toBeGreaterThan(0);
+    for (const r of o.cacheRequests) expect(r.ownerOpen).toBe(new TextDecoder().decode(encodeBlock(open)));
   });
 });
 
@@ -630,7 +750,7 @@ describe('holder: a cache group never carries a delete past the per-CID checks (
     await h.del(deleteReq(['x'], mallory, malloryPub, 3_000));
     expect(await store.isCached('x')).toBe(false);
     expect(await store.isCached('y')).toBe(true);
-    expect(await store.getCachedMeta('y')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+    expect((await store.getClaims('y'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
   });
 
   it('two owners of the same bytes: the second owner\'s delete or replace leaves the first owner\'s copy', async () => {
@@ -644,7 +764,7 @@ describe('holder: a cache group never carries a delete past the per-CID checks (
     await h.cacheRequest(cacheReq(['m-bob-2', 'content'], bob, bobPub, 4_000));
     await h.replace(replaceReq(['m-bob-2'], ['m-bob-3'], bob, bobPub, 5_000));
     expect(await store.isCached('content')).toBe(true);
-    expect(await store.getCachedMeta('content')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+    expect((await store.getClaims('content'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000 }]);
   });
 
   it('a delete the holder missed, signed before the owner re-published the content under a new meta CID, spares the content', async () => {
@@ -657,7 +777,7 @@ describe('holder: a cache group never carries a delete past the per-CID checks (
     expect(await store.isCached('m1')).toBe(false);                    // m1 really was withdrawn
     expect(await store.isCached('m2')).toBe(true);
     expect(await store.isCached('content')).toBe(true);
-    expect(await store.getCachedMeta('content')).toEqual({ uploaderPub: alicePub, publishedAt: 3_000 });
+    expect((await store.getClaims('content'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 3_000 }]);
   });
 
   it('the owner\'s own delete of a root still reaches every chunk listed with it', async () => {
@@ -682,7 +802,7 @@ describe('holder: a replace whose new version lists the same bytes keeps them (r
     expect(await store.isCached('m1')).toBe(false);
     expect(files.has('/blocks/c')).toBe(true);
     expect(await store.isCached('c')).toBe(true);
-    expect(await store.getCachedMeta('c')).toEqual({ uploaderPub: alicePub, publishedAt: 2_000 });
+    expect((await store.getClaims('c'))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 2_000 }]);
   });
 });
 
@@ -694,7 +814,7 @@ describe('owner\'s own node: its own upload is its own, inner CIDs included', ()
     // Alice's node is a provider too, so Mallory can name it as a target.
     await o.cacheRequest(cacheReq(['content'], mallory, malloryPub, Date.now(), [alicePub]));
     await o.push('content');
-    expect(await store.getCachedMeta('content')).toBeNull();
+    expect(await store.getClaims('content')).toBeNull();
     expect(await store.isCached('content')).toBe(false);               // still an own upload, not a cached copy
     expect(o.receipts).toEqual([]);
     await o.del(deleteReq(['content'], mallory, malloryPub, Date.now() + 1_000));
@@ -717,9 +837,9 @@ describe('owner\'s own node: its own upload is its own, inner CIDs included', ()
     await o.sm.distributeContent('meta', alicePub, alice, ['content']);
     const t0 = Date.now();
     await o.cacheRequest(cacheReq(['m-old'], mallory, malloryPub, t0, [alicePub]));
-    expect((await store.getCachedMeta('m-old'))?.uploaderPub).toBe(malloryPub);   // the node holds m-old for her
+    expect((await store.getClaims('m-old'))?.claims.map(c => c.uploaderPub)).toEqual([malloryPub]);   // the node holds m-old for her
     await o.replace(replaceReq(['m-old'], ['content'], mallory, malloryPub, t0 + 1));
-    expect(await store.getCachedMeta('content')).toBeNull();
+    expect(await store.getClaims('content')).toBeNull();
     expect(await store.isCached('content')).toBe(false);
     expect(o.receipts.filter(r => r.cid === 'content')).toEqual([]);
     // Her tombstone for it would reach nothing: no cached copy is recorded for her.
@@ -922,7 +1042,7 @@ describe('holder: a withdrawal that lands while the file is still being taken in
     await tick();
     await h.del(deleteReq(['file'], alice, alicePub, 2_000));              // nothing here yet to delete
     await h.push('file');
-    expect(h.meta.get('file')).toBeUndefined();
+    expect(h.claims('file')).toBeUndefined();
     fail();
     await taking;
     expect(h.receipts).toEqual([]);
@@ -988,7 +1108,7 @@ describe('holder: pushed bytes nobody claimed are bounded, and go', () => {
   });
 
   it('a restarted holder adopts what no request claimed, so it expires too', async () => {
-    const persisted = { held: new Set(['orphan', 'owned']), meta: new Map([['owned', { uploaderPub: alicePub, publishedAt: 1 }]]), trackedRecords: new Map() };
+    const persisted = { held: new Set(['orphan', 'owned']), meta: new Map([['owned', { claims: [{ uploaderPub: alicePub, publishedAt: 1 }] }]]), trackedRecords: new Map() };
     const h = node({ pub: holderPub, keys: holder }, [], { persisted });
     (h.sm as unknown as { store: Record<string, unknown> }).store.listCached = async () => [...persisted.held];
     await h.start();

@@ -3,7 +3,8 @@
  * or by push (the uploader POSTs small blocks), and publishing the
  * self-receipt that confirms it. Owns the in-flight dedup set and the claims
  * awaiting pushed bytes. Who content is held for comes only from the owner's
- * signed request — a push proves only that its sender has the bytes.
+ * signed request — a push proves only that its sender has the bytes — and is
+ * a capped set of claimants per CID (claims.ts, DECISIONS.md D18).
  */
 
 import type { KeyPair } from '../../core/crypto';
@@ -14,10 +15,11 @@ import { verifyStorageMsg } from '../storage-signing';
 import { askedRedundancyTarget, signReceipt } from './receipts';
 import { cachePayload, requestCids } from './payloads';
 import { staleCacheRequest, type WithdrawalClock } from './withdrawal-clock';
+import { attestedClaimant, claimOf, heldForSomeone, MAX_CLAIMANTS_PER_CID } from './claims';
 import type { CacheRequest } from './types';
 
 export interface IntakeDeps {
-  ledger: Pick<EngineLedger, 'storageProviders'>;
+  ledger: Pick<EngineLedger, 'storageProviders' | 'identityPolicy'>;
   net: Pick<Libp2pNetwork, 'running' | 'publishStorageReceipt'>;
   store: SmokeStore;
   localKeys: Map<string, KeyPair>;
@@ -88,7 +90,7 @@ interface Claim {
 export interface CustodyDeps {
   ledger: Pick<EngineLedger, 'storageProviders'>;
   net: Pick<Libp2pNetwork, 'running' | 'publishStorageReceipt'>;
-  store: Pick<SmokeStore, 'getCachedMeta' | 'saveCacheGroup' | 'storageUsedBytes' | 'getSmokeHostname'>;
+  store: Pick<SmokeStore, 'getClaims' | 'saveCacheGroup' | 'storageUsedBytes' | 'getSmokeHostname'>;
 }
 
 /**
@@ -96,10 +98,10 @@ export interface CustodyDeps {
  * self-receipt for the primary, published only when EVERY CID is held here
  * for that owner. Custody is all-or-nothing — a receipt for part of a file lets
  * the publisher release chunks no holder has (it proves custody by the root
- * alone), and one for a copy recorded for another key makes the owner count a
- * copy that key can delete. Also files the primary's cache group with only the
- * CIDs held for the same owner, so deleting the root reaches nothing of anyone
- * else's. Returns why no receipt went out, or undefined when one did.
+ * alone), and one for a copy not held for that owner makes it count a copy
+ * whose claimants can delete it. Also files the primary's cache group with the
+ * CIDs held for the same owner; every member is gated again on delete.
+ * Returns why no receipt went out, or undefined when one did.
  */
 export async function confirmCustody(
   deps: CustodyDeps,
@@ -109,19 +111,23 @@ export async function confirmCustody(
   latencyMs: number,
 ): Promise<string | undefined> {
   const { store, net, ledger } = deps;
-  const owners: Array<string | undefined> = [];
-  for (const c of cids) owners.push((await store.getCachedMeta(c).catch(() => null))?.uploaderPub);
+  // 'mine' | 'none' (not here, or held for no one yet) | 'full' (held for others, no room for this owner)
+  const states: Array<'mine' | 'none' | 'full'> = [];
+  for (const c of cids) {
+    const set = await store.getClaims(c).catch(() => null);
+    states.push(claimOf(set, ownerPub) ? 'mine' : heldForSomeone(set) ? 'full' : 'none');
+  }
   const [primary, ...rest] = cids;
-  if (owners[0] === ownerPub) {
-    const mine = rest.filter((_, i) => owners[i + 1] === ownerPub);
+  if (states[0] === 'mine') {
+    const mine = rest.filter((_, i) => states[i + 1] === 'mine');
     if (mine.length > 0) await store.saveCacheGroup(primary, mine);
   }
-  const missing = owners.filter(o => o === undefined).length;
-  const foreign = owners.filter(o => o !== undefined && o !== ownerPub).length;
-  if (missing + foreign > 0) {
-    return `${cids.length - missing - foreign}/${cids.length} CID(s) held here for ${ownerPub.slice(0, 12)}…`
+  const missing = states.filter(o => o === 'none').length;
+  const full = states.filter(o => o === 'full').length;
+  if (missing + full > 0) {
+    return `${cids.length - missing - full}/${cids.length} CID(s) held here for ${ownerPub.slice(0, 12)}…`
       + (missing ? `, ${missing} not here or held for no one yet` : '')
-      + (foreign ? `, ${foreign} held for another key (the first signed claim)` : '');
+      + (full ? `, ${full} held for ${MAX_CLAIMANTS_PER_CID} other claimants already, none displaceable (DECISIONS.md D18)` : '');
   }
   if (!net.running || !provider.keys) return 'the network is not running, or there is no key to sign with';
   const actualStoredBytes = await store.storageUsedBytes();
@@ -207,7 +213,7 @@ export class CacheIntake {
     const { store } = this.deps;
     for (const cid of await store.listCached()) {
       if (this.deps.isOwnUpload(cid) || this.unclaimed.has(cid)) continue;
-      if ((await store.getCachedMeta(cid).catch(() => null))?.uploaderPub) continue;
+      if (heldForSomeone(await store.getClaims(cid).catch(() => null))) continue;
       this.unclaimed.set(cid, { at: now, bytes: 0 });
     }
   }
@@ -229,7 +235,7 @@ export class CacheIntake {
    * real records out of the clock (MAX_WITHDRAWAL_RECORDS).
    */
   private async notePublished(cid: string, owner: CachedOwner): Promise<void> {
-    if ((await this.deps.store.getCachedMeta(cid).catch(() => null))?.uploaderPub !== owner.uploaderPub) return;
+    if (!claimOf(await this.deps.store.getClaims(cid).catch(() => null), owner.uploaderPub)) return;
     this.deps.clock.note([cid], owner.uploaderPub, owner.publishedAt, 'publish');
   }
 
@@ -252,7 +258,7 @@ export class CacheIntake {
     const { store } = this.deps;
     // Claimed meanwhile, or ours: not the unclaimed area's to delete.
     if (this.deps.isOwnUpload(cid) || this.awaitingBytes.has(cid)) return;
-    if ((await store.getCachedMeta(cid).catch(() => null))?.uploaderPub) return;
+    if (heldForSomeone(await store.getClaims(cid).catch(() => null))) return;
     console.log(`[StorageManager] Unclaimed push ${cid.slice(0, 16)}… — no request claimed it; deleted`);
     await store.deleteHeld(cid).catch(() => {});
   }
@@ -260,18 +266,19 @@ export class CacheIntake {
   /**
    * The owner withdrew (part of) a request while it was being taken in. The
    * withdrawal reached only what was held when it arrived, and nothing else
-   * names what this request recorded since — so undo it: every CID still held
-   * for this owner at no newer publish, unless another of its roots lists it.
+   * names what this request recorded since — so undo it: this owner's claim
+   * on every CID it holds at no newer publish, unless another of its roots
+   * lists it. The bytes go only with the last claim (D18).
    */
   private async abandon(cids: readonly string[], owner: CachedOwner, why: string): Promise<void> {
     const { store } = this.deps;
     for (const c of cids) {
       if (this.awaitingBytes.get(c)?.owner.uploaderPub === owner.uploaderPub) this.awaitingBytes.delete(c);
       if (this.deps.isOwnUpload(c)) continue;
-      const m = await store.getCachedMeta(c).catch(() => null);
-      if (m?.uploaderPub !== owner.uploaderPub || m.publishedAt === undefined || m.publishedAt > owner.publishedAt) continue;
-      if (await store.listedByAnotherRoot(c, cids[0])) continue;
-      await store.deleteHeld(c);
+      const m = claimOf(await store.getClaims(c).catch(() => null), owner.uploaderPub);
+      if (!m || m.publishedAt > owner.publishedAt) continue;
+      if (await store.listedByAnotherRoot(c, cids[0], owner.uploaderPub)) continue;
+      if (await store.releaseClaim(c, owner.uploaderPub)) await store.deleteHeld(c);
     }
     console.warn(`[StorageManager] handleCacheRequest: ${cids[0].slice(0, 16)}… withdrawn while being taken in — `
       + `dropped what it recorded, no receipt: ${why}`);
@@ -312,7 +319,7 @@ export class CacheIntake {
         }
         if (!claim) {
           // Held for someone already (a re-push): nothing to do.
-          if ((await store.getCachedMeta(cid).catch(() => null))?.uploaderPub) return;
+          if (heldForSomeone(await store.getClaims(cid).catch(() => null))) return;
           await store.markCached(cid);
           this.holdUnclaimed(cid, bytes);
           console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — no request awaits it here; `
@@ -390,7 +397,12 @@ export class CacheIntake {
 
     if (!store.isStarted()) { console.warn('[StorageManager] SmokeStore not started, cannot cache'); return; }
 
-    const owner: CachedOwner = { uploaderPub: req.uploaderPub, publishedAt: req.timestamp };
+    // Attested = the request carries its owner's valid open block (claims.ts):
+    // only such a claim may take a full set's place from an unattested one.
+    const owner: CachedOwner = {
+      uploaderPub: req.uploaderPub, publishedAt: req.timestamp,
+      attested: attestedClaimant(req.ownerOpen, req.uploaderPub, ledger.identityPolicy),
+    };
     // Before any fetch: a replayed delete arriving mid-download must already
     // meet this publish (withdrawal-clock.ts) — the rest is noted as recorded.
     for (const c of allCids) await this.notePublished(c, owner);
@@ -514,8 +526,10 @@ export class CacheIntake {
   }
 
   /**
-   * First claim wins, as in the store (SmokeStore.recordOwner); the same
-   * owner's newer request replaces its own; the oldest claim goes past the cap.
+   * One claim per CID awaits its bytes, for as long as its pull runs: the
+   * first wins; the same owner's newer request replaces its own; the oldest
+   * goes past the cap. Any later claimant is recorded when its own request
+   * finds the bytes here (the claimant set, SmokeStore.recordOwner).
    */
   private awaitBytes(cid: string, claim: Claim): void {
     const prev = this.awaitingBytes.get(cid);
