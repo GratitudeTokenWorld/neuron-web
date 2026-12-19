@@ -4,7 +4,6 @@ import { generateKeyPair } from '../src/engine/core/keys.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { createBlock, createOpenBlock, encodeBlock } from '../src/engine/core/block.js';
 import type { Block } from '../src/engine/core/block.js';
-import { createAttestation } from '../src/engine/core/attestation.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
 import { bytesToHex } from '../src/engine/core/hash.js';
 import { promises as fsp } from 'fs';
@@ -21,6 +20,7 @@ import {
   buildHeadProof, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous,
 } from './block-queries.js';
 import { pendingFaceUses } from './face-slots.js';
+import { attestAt } from '../src/engine/core/test-identity.js';
 
 const hex = (b: Block) => bytesToHex(encodeBlock(b));
 
@@ -31,7 +31,7 @@ function chain(sendsTo: string[] = []) {
   const commitment = deriveCommitment(kp.pub.slice(0, 16), kp.pub);
   const acc = new AccountAccumulator();
   const open = createOpenBlock(
-    { accountId: kp.pub, identityCommitment: commitment, attestations: [createAttestation('personhood', commitment, attester)], timestamp: 1_000 },
+    { accountId: kp.pub, identityCommitment: commitment, attestations: attestAt(kp.pub, commitment, 1_000), timestamp: 1_000 },
     kp.priv, acc,
   );
   const blocks: Block[] = [open];
@@ -83,6 +83,31 @@ describe('archiveEngineBlock', () => {
     archiveEngineBlock(hex(c.blocks[0]), 'testnet');
     archiveEngineBlock(hex(c.blocks[0]), 'testnet');
     expect(engineBlockStore.size).toBe(1);
+  });
+
+  it('admits an open only if it passes the shared open rule for the network it is filed under (D0)', () => {
+    const kp = generateKeyPair();
+    const c = deriveCommitment('n#0', kp.pub);
+    const bare = createOpenBlock({ accountId: kp.pub, identityCommitment: c, attestations: [], timestamp: 1_000 }, kp.priv, new AccountAccumulator());
+    archiveEngineBlock(hex(bare), 'testnet');
+    const untrusted = createOpenBlock({ accountId: kp.pub, identityCommitment: c, attestations: attestAt(kp.pub, c, 1_000, { attesters: [generateKeyPair(), generateKeyPair()] }), timestamp: 1_000 }, kp.priv, new AccountAccumulator());
+    archiveEngineBlock(hex(untrusted), 'testnet');
+    const honest = chain().blocks[0]!;
+    archiveEngineBlock(hex(honest), 'mainnet');           // attested for testnet
+    expect(engineBlockStore.size).toBe(0);
+    archiveEngineBlock(hex(honest), 'testnet');
+    expect(engineBlockStore.has(honest.hash)).toBe(true);
+  });
+
+  it('drops an unattested open from the archive file on load', async () => {
+    const kp = generateKeyPair();
+    const bare = createOpenBlock({ accountId: kp.pub, identityCommitment: 'c', attestations: [], timestamp: 1_000 }, kp.priv, new AccountAccumulator());
+    const good = chain().blocks[0]!;
+    const row = (b: Block) => ({ hash: b.hash, accountId: b.accountId, index: 0, shard: b.shard, network: 'testnet', blockHex: hex(b), type: 'open' });
+    await fsp.writeFile(ENGINE_BLOCKS_FILE, JSON.stringify([row(bare), row(good)]));
+    await loadEngineBlocks();
+    expect(engineBlockStore.has(good.hash)).toBe(true);
+    expect(engineBlockStore.has(bare.hash)).toBe(false);
   });
 
   it('makes a provisional face slot permanent when the account\'s OPEN block lands', () => {

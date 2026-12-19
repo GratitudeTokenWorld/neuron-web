@@ -2,10 +2,11 @@ import { describe, it, expect } from 'vitest';
 
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * Native NFTs (Bucket B, slice B1). An NFT is a small ownership key transferred on
@@ -13,14 +14,13 @@ import { AccountAccumulator } from '../engine/core/accumulator.js';
  * ownership index and balance-preserving + ownership-validated application.
  */
 
-const attester = generateKeyPair();
 const MINT = 1_000_000_000n;
 
 async function openAcct(ledger: EngineLedger, keys: SignerKeys, username: string, nullifier: string): Promise<Block> {
   const commitment = deriveCommitment(nullifier, keys.pub);
   const open = await ledger.openAccount(keys.pub, keys, {
     nullifier,
-    attestations: [createAttestation('personhood', commitment, attester)],
+    attestations: attestAt(keys.pub, commitment),
   });
   ledger.registerAccount({ username, pub: keys.pub });
   return open;
@@ -28,7 +28,7 @@ async function openAcct(ledger: EngineLedger, keys: SignerKeys, username: string
 
 /** Two accounts (alice/bob) on one ledger, plus a second "remote" ledger holding alice's open. */
 async function setup() {
-  const ledger = new EngineLedger('testnet');
+  const ledger = testLedger();
   const alice = generateKeyPair();
   const bob = generateKeyPair();
   await openAcct(ledger, alice, 'alice', 'human-alice');
@@ -91,7 +91,7 @@ describe('native NFTs', () => {
     const recv = (await src.createReceiveNft(bob.pub, send.hash, bob)).block!;
 
     // A second node replays the chain (mint → send → receive) in order.
-    const dst = new EngineLedger('testnet');
+    const dst = testLedger();
     for (const k of [alice, bob]) {
       const open = src.getAccountChain(k.pub)[0]!;
       expect(dst.addBlock(open).success).toBe(true);
@@ -166,7 +166,7 @@ describe('NFT state survives a reload in either replay order', () => {
         byAccount.get(b.accountId)!.push(b);
       }
       const order = recipientFirst ? [bob.pub, alice.pub] : [alice.pub, bob.pub];
-      const replayed = new EngineLedger('testnet');
+      const replayed = testLedger();
       const rejected: string[] = [];
       for (const pub of order) {
         for (const b of byAccount.get(pub) ?? []) {

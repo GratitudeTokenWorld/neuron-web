@@ -2,11 +2,11 @@ import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from '../core/keys.js';
 import { AccountAccumulator, verifyInclusion } from '../core/accumulator.js';
 import { createOpenBlock, createBlock, verifyBlock, encodeBlock, decodeBlock, type Block } from '../core/block.js';
-import { createAttestation } from '../core/attestation.js';
 import { deriveCommitment } from '../core/identity.js';
 import { ContentStore } from '../content/content-store.js';
 import { BlockArchive } from './archive.js';
 import { ArchivingStore } from './archiving-store.js';
+import { attestAt } from '../core/test-identity.js';
 
 function buildChain(len: number) {
   const k = generateKeyPair();
@@ -14,7 +14,7 @@ function buildChain(len: number) {
   const c = deriveCommitment(k.pub.slice(0, 16), k.pub);
   const acc = new AccountAccumulator();
   const blocks: Block[] = [
-    createOpenBlock({ accountId: k.pub, identityCommitment: c, attestations: [createAttestation('personhood', c, at)], timestamp: 1000 }, k.priv, acc),
+    createOpenBlock({ accountId: k.pub, identityCommitment: c, attestations: attestAt(k.pub, c, 1000), timestamp: 1000 }, k.priv, acc),
   ];
   for (let i = 1; i < len; i++) {
     blocks.push(
@@ -74,7 +74,7 @@ describe('archival tiering (invariant #7 — no destructive history loss)', () =
     expect(await store.apply(blocks[0]!)).toEqual({ ok: true });
     // A different, validly signed open block for the same account is still refused.
     const c = deriveCommitment(k.pub.slice(0, 16), k.pub);
-    const rival = createOpenBlock({ accountId: k.pub, identityCommitment: c, attestations: [createAttestation('personhood', c, generateKeyPair())], timestamp: 2000 }, k.priv, new AccountAccumulator());
+    const rival = createOpenBlock({ accountId: k.pub, identityCommitment: c, attestations: attestAt(k.pub, c, 2000), timestamp: 2000 }, k.priv, new AccountAccumulator());
     expect(await store.apply(rival)).toEqual({ ok: false, reason: 'conflicting open block' });
   });
 

@@ -2,10 +2,11 @@ import { describe, it, expect, vi } from 'vitest';
 
 import { EngineLedger, CHALLENGE_WINDOW_MS, type SignerKeys } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * Phase 2 (fraud-proof safety): a block-lattice "conflict" is an account
@@ -14,13 +15,12 @@ import { AccountAccumulator } from '../engine/core/accumulator.js';
  * self-verifying evidence, with no committee/vote.
  */
 
-const attester = generateKeyPair();
 
 async function openAcct(ledger: EngineLedger, keys: SignerKeys, nullifier: string): Promise<Block> {
   const commitment = deriveCommitment(nullifier, keys.pub);
   return ledger.openAccount(keys.pub, keys, {
     nullifier,
-    attestations: [createAttestation('personhood', commitment, attester)],
+    attestations: attestAt(keys.pub, commitment),
   });
 }
 
@@ -38,7 +38,7 @@ function craftSend(keys: SignerKeys, open: Block, recipient: string, amount: big
 
 describe('fraud-proof conflict safety', () => {
   it('freezes an equivocating account and rejects the conflicting blocks', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const open = await openAcct(ledger, alice, 'human-alice');
 
@@ -56,7 +56,7 @@ describe('fraud-proof conflict safety', () => {
   });
 
   it('does not freeze a normal, non-conflicting chain', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const dave = generateKeyPair();
     await openAcct(ledger, dave, 'human-dave');
     const eve = generateKeyPair();
@@ -69,7 +69,7 @@ describe('fraud-proof conflict safety', () => {
   });
 
   it('holds a foreign block as pending within the challenge window, then confirms it', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const open = await openAcct(ledger, alice, 'human-win');
     const s1 = craftSend(alice, open, 'bob', 100_000n, 1001);
@@ -86,19 +86,19 @@ describe('fraud-proof conflict safety', () => {
   });
 
   it('applies verified network evidence, and rejects a non-conflict as evidence', async () => {
-    const src = new EngineLedger('testnet');
+    const src = testLedger();
     const alice = generateKeyPair();
     const open = await openAcct(src, alice, 'human-alice2');
     const s1 = craftSend(alice, open, 'bob', 100_000n, 1001);
     const s2 = craftSend(alice, open, 'bob', 200_000n, 1002);
 
     // A node that never held the blocks freezes purely from the evidence.
-    const fresh = new EngineLedger('testnet');
+    const fresh = testLedger();
     expect(fresh.applyEvidenceFromBlocks(s1, s2)).toBe(true);
     expect(fresh.isEquivocated(alice.pub)).toBe(true);
 
     // The same block twice is not a double-spend → not accepted as evidence.
-    const fresh2 = new EngineLedger('testnet');
+    const fresh2 = testLedger();
     expect(fresh2.applyEvidenceFromBlocks(s1, s1)).toBe(false);
     expect(fresh2.isEquivocated(alice.pub)).toBe(false);
   });

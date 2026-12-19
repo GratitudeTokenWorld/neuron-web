@@ -1,0 +1,46 @@
+/**
+ * TEST FIXTURE — never imported by shipping code. Two attesters, the policy
+ * that trusts them, and attestations made the way a relay makes them
+ * (attestation v2, D0). Shipping code trusts only the baked set
+ * (trusted-attesters.ts), so these keys validate nothing outside a test.
+ */
+import { generateKeyPair, type KeyPair } from './keys.js';
+import {
+  createAttestation, MAX_ATTESTATION_TTL_MS, PERSONHOOD, PERSONHOOD_VERSION,
+  type QuorumPolicy, type TypedAttestation,
+} from './attestation.js';
+import { identityPolicy, IDENTITY_QUORUM } from './trusted-attesters.js';
+import { deriveCommitment } from './identity.js';
+import type { Hex } from './hash.js';
+
+export const TEST_ATTESTERS: readonly KeyPair[] = [generateKeyPair(), generateKeyPair()];
+
+export function testIdentityPolicy(network = 'testnet', attesters: readonly KeyPair[] = TEST_ATTESTERS): QuorumPolicy {
+  return identityPolicy(network, attesters.map(a => a.pub), IDENTITY_QUORUM);
+}
+
+/** Each attester signs (network, accountId, claimHash) for a window opening at `issuedAt`. */
+export function attestAt(
+  accountId: Hex,
+  claimHash: Hex,
+  issuedAt = Date.now(),
+  opts: { network?: string; attesters?: readonly KeyPair[]; ttlMs?: number; type?: string } = {},
+): TypedAttestation[] {
+  return (opts.attesters ?? TEST_ATTESTERS).map(a => createAttestation(
+    { network: opts.network ?? 'testnet', accountId },
+    {
+      type: opts.type ?? PERSONHOOD, typeVersion: PERSONHOOD_VERSION, claimHash,
+      issuedAt, expiresAt: issuedAt + (opts.ttlMs ?? MAX_ATTESTATION_TTL_MS),
+    },
+    a,
+  ));
+}
+
+/** What an honest client hands `EngineLedger.openAccount`, attested now. */
+export function testIdentity(
+  accountId: Hex,
+  nullifier: string,
+  opts: { network?: string; attesters?: readonly KeyPair[] } = {},
+): { nullifier: string; attestations: TypedAttestation[] } {
+  return { nullifier, attestations: attestAt(accountId, deriveCommitment(nullifier, accountId), Date.now(), opts) };
+}

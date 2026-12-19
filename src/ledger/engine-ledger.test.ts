@@ -1,15 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { VERIFICATION_MINT_AMOUNT } from '../core/dag-block.js';
 import { EngineLedger, type OpenIdentity } from './engine-ledger.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
-const attester = generateKeyPair();
 
 function identityFor(pub: string, human: string): OpenIdentity {
   const commitment = deriveCommitment(human, pub);
-  return { nullifier: human, attestations: [createAttestation('personhood', commitment, attester)] };
+  return { nullifier: human, attestations: attestAt(pub, commitment) };
 }
 
 describe('knowsAccountBalance', () => {
@@ -18,7 +18,7 @@ describe('knowsAccountBalance', () => {
     // node holding no chain for a stranger is the NORMAL case — so a screen
     // that shows the number without asking this reports a balance it never
     // measured.
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const stranger = generateKeyPair();
 
@@ -41,7 +41,7 @@ describe('knowsAccountBalance', () => {
 
 describe('EngineLedger (core flow on the new engine)', () => {
   it('opens accounts, deduplicates by human, and mints the genesis balance', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     ledger.registerAccount({ username: 'alice', pub: alice.pub });
     const open = await ledger.openAccount(alice.pub, alice, identityFor(alice.pub, 'human-alice'));
@@ -56,7 +56,7 @@ describe('EngineLedger (core flow on the new engine)', () => {
   });
 
   it('sends and receives between accounts, tracking balances and unclaimed sends', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     ledger.registerAccount({ username: 'alice', pub: alice.pub });
@@ -76,7 +76,7 @@ describe('EngineLedger (core flow on the new engine)', () => {
   });
 
   it('rejects an overspend', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     ledger.registerAccount({ username: 'bob', pub: bob.pub });
@@ -87,8 +87,8 @@ describe('EngineLedger (core flow on the new engine)', () => {
 
   it('applies remote blocks from peers (open + send) and confirms them', async () => {
     // Source ledger builds a chain; a second ledger applies the same blocks as a peer would.
-    const src = new EngineLedger('testnet');
-    const dst = new EngineLedger('testnet');
+    const src = testLedger();
+    const dst = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     const open = await src.openAccount(alice.pub, alice, identityFor(alice.pub, 'human-alice'));
@@ -104,7 +104,7 @@ describe('EngineLedger (core flow on the new engine)', () => {
 
 describe('getRecentBlocks', () => {
   it('returns the NEWEST blocks first — "recent" lists used to show the oldest', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     ledger.registerAccount({ username: 'alice', pub: alice.pub });

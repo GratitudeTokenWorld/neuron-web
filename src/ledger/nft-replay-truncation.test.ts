@@ -3,10 +3,11 @@ import { describe, it, expect } from 'vitest';
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
 import { MINT } from './engine/types.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * Start-up replay must never truncate an honest chain (CLAUDE.md → "never refuse
@@ -20,18 +21,17 @@ import { AccountAccumulator } from '../engine/core/accumulator.js';
  * chain is cut there — before bob's send is ever re-seated.
  */
 
-const attester = generateKeyPair();
 
 async function openAcct(ledger: EngineLedger, keys: SignerKeys, username: string, nullifier: string): Promise<Block> {
   const c = deriveCommitment(nullifier, keys.pub);
-  const open = await ledger.openAccount(keys.pub, keys, { nullifier, attestations: [createAttestation('personhood', c, attester)] });
+  const open = await ledger.openAccount(keys.pub, keys, { nullifier, attestations: attestAt(keys.pub, c) });
   ledger.registerAccount({ username, pub: keys.pub });
   return open;
 }
 
 /** alice mints, sends to bob, bob sends back, alice receives, then `finish` runs on alice. */
 async function roundTrip(finish: 'burn' | 'send') {
-  const source = new EngineLedger('testnet');
+  const source = testLedger();
   const alice = generateKeyPair();
   const bob = generateKeyPair();
   const carol = generateKeyPair();
@@ -60,7 +60,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
   for (const finish of ['burn', 'send'] as const) {
     it(`round trip then nft-${finish}: bob's chain, alice's chain, bob's return send last`, async () => {
       const t = await roundTrip(finish);
-      const replay = new EngineLedger('testnet');
+      const replay = testLedger();
       // The order that cut the chain: bob's persisted chain, then alice's whole
       // chain, with bob's proof-claimed return send only at the end.
       replay.replayPersisted([...t.carolChain, ...t.bobPersisted, ...t.aliceChain, t.back]);
@@ -85,7 +85,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
     // bob mints something between his receive and his return send, and the
     // node never got that block.
     const bobSigner = generateKeyPair();
-    const source = new EngineLedger('testnet');
+    const source = testLedger();
     const alice = generateKeyPair();
     await openAcct(source, alice, 'alice', 'human-alice');
     await openAcct(source, bobSigner, 'bob', 'human-bob');
@@ -99,7 +99,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
     const aliceChain = [...source.getAccountChain(alice.pub)];
     const bobHeld = source.getAccountChain(bobSigner.pub).filter(b => b.hash !== back.hash && b.hash !== gap.hash);
 
-    const replay = new EngineLedger('testnet');
+    const replay = testLedger();
     replay.replayPersisted([...bobHeld, ...aliceChain, back]);
     expect(replay.getAccountChain(alice.pub)).toHaveLength(aliceChain.length);
     expect(replay.isNftBurned(tokenId)).toBe(true);
@@ -110,7 +110,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
     // bob received and sent back; a second bob send of the same token (a
     // validly-signed double-spend attempt on his own chain) must be refused.
     const t = await roundTrip('burn');
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     ledger.replayPersisted([...t.carolChain, ...t.bobPersisted, t.back, ...t.aliceChain]);
     ledger.registerAccount({ username: 'carol', pub: t.carol.pub });
     const bobHead = ledger.getAccountHead(t.bob.pub)!;
@@ -124,7 +124,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
     // tries to send it on. Her own custody says she holds it; ownership must
     // still refuse — so the replay fix may not validate against own custody.
     {
-      const src = new EngineLedger('testnet');
+      const src = testLedger();
       const alice = generateKeyPair();
       const bob = generateKeyPair();
       await openAcct(src, alice, 'alice', 'human-alice');
@@ -132,7 +132,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
       const tok = (await src.createMintNft(alice.pub, 'cid', {}, alice)).tokenId!;
       const out = (await src.createTransferNft(alice.pub, tok, bob.pub, alice)).block!;
       await src.createReceiveNft(bob.pub, out.hash, bob);
-      const node = new EngineLedger('testnet');
+      const node = testLedger();
       node.replayPersisted([...src.getAccountChain(alice.pub), ...src.getAccountChain(bob.pub)]);
       expect(node.getNftOwner(tok)).toBe(bob.pub);
       const aChain = node.getAccountChain(alice.pub);
@@ -144,7 +144,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
     }
 
     // A never-owner forging an nft-send on the live addBlock path is refused too.
-    const live = new EngineLedger('testnet');
+    const live = testLedger();
     const mallory = generateKeyPair();
     const victim = generateKeyPair();
     await openAcct(live, victim, 'victim', 'human-victim');
@@ -156,7 +156,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
   });
 
   it('replayPersisted still re-seats proof-claimed foreign blocks (no chain held)', async () => {
-    const source = new EngineLedger('testnet');
+    const source = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     await openAcct(source, alice, 'alice', 'human-alice');
@@ -165,7 +165,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
     const out = (await source.createTransferNft(alice.pub, mint.tokenId!, bob.pub, alice)).block!;
     await source.createReceiveNft(bob.pub, out.hash, bob);
 
-    const reloaded = new EngineLedger('testnet');
+    const reloaded = testLedger();
     const r = reloaded.replayPersisted([mint, out, ...source.getAccountChain(bob.pub)]);
     expect(r.restored).toBe(2);
     expect(reloaded.getNftsOwnedBy(bob.pub).map(n => n.tokenId)).toEqual([mint.tokenId]);
@@ -175,7 +175,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
 
 describe('restoreVerifiedBlock refuses what registerVerifiedSend refuses', () => {
   it('does not re-offer a send or nft-send from a frozen sender', async () => {
-    const source = new EngineLedger('testnet');
+    const source = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     await openAcct(source, alice, 'alice', 'human-alice');
@@ -190,7 +190,7 @@ describe('restoreVerifiedBlock refuses what registerVerifiedSend refuses', () =>
       { type: 'send', amount: 20n, recipient: bob.pub, balance: head.balance - 20n });
     expect(sibling.index).toBe(pay.index);
 
-    const node = new EngineLedger('testnet');
+    const node = testLedger();
     expect(node.applyEvidenceFromBlocks(pay, sibling)).toBe(true);
     expect(node.restoreVerifiedBlock(pay)).toBe(false);
     expect(node.restoreVerifiedBlock(nsend)).toBe(false);
@@ -199,7 +199,7 @@ describe('restoreVerifiedBlock refuses what registerVerifiedSend refuses', () =>
   });
 
   it('does not re-offer an nft-send of a burned token', async () => {
-    const source = new EngineLedger('testnet');
+    const source = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     await openAcct(source, alice, 'alice', 'human-alice');
@@ -209,7 +209,7 @@ describe('restoreVerifiedBlock refuses what registerVerifiedSend refuses', () =>
     await source.createReceiveNft(bob.pub, out.hash, bob);
     await source.createBurnNft(bob.pub, tokenId, bob);
 
-    const node = new EngineLedger('testnet');
+    const node = testLedger();
     for (const b of source.getAccountChain(bob.pub)) node.addBlock(b);
     expect(node.isNftBurned(tokenId)).toBe(true);
     expect(node.restoreVerifiedBlock(out)).toBe(false);
@@ -225,7 +225,7 @@ describe('restoreVerifiedBlock refuses what registerVerifiedSend refuses', () =>
  */
 describe('a burn replayed before its mint does not cut the minter\'s chain', () => {
   async function mintBurnRemint() {
-    const source = new EngineLedger('testnet');
+    const source = testLedger();
     const x = generateKeyPair();   // minter
     const y = generateKeyPair();   // receives T and burns it, then receives T4
     await openAcct(source, x, 'x', 'human-x');
@@ -242,7 +242,7 @@ describe('a burn replayed before its mint does not cut the minter\'s chain', () 
 
   it('the burner sorts first: the minter replays whole and the later mint stays visible', async () => {
     const w = await mintBurnRemint();
-    const replay = new EngineLedger('testnet');
+    const replay = testLedger();
     // What sortEngineBlocks yields when y's accountId sorts before x's.
     const r = replay.replayPersisted([...w.yChain, ...w.xChain]);
     expect(r.failed).toBe(0);
@@ -256,13 +256,13 @@ describe('a burn replayed before its mint does not cut the minter\'s chain', () 
 
   it('the live path still refuses a second mint of a burned token at another position', async () => {
     const w = await mintBurnRemint();
-    const node = new EngineLedger('testnet');
+    const node = testLedger();
     node.replayPersisted([...w.yChain, ...w.xChain]);
     // x re-uses T's id at its next index: not the id that position derives.
     const again = signNext(node.getAccountChain(w.x.pub), w.x, { type: 'nft-mint', tokenId: w.t, contentRef: 'cid-t' });
     expect(node.addBlock(again).error).toBe('nft tokenId already exists');
     // Nor may anyone mint over a burned id it does not derive, before the genuine mint is seen.
-    const fresh = new EngineLedger('testnet');
+    const fresh = testLedger();
     fresh.replayPersisted(w.yChain);                          // T burned, never minted here
     const z = generateKeyPair();
     await openAcct(fresh, z, 'z', 'human-z');
@@ -274,7 +274,7 @@ describe('a burn replayed before its mint does not cut the minter\'s chain', () 
 describe('a stale block that is not a fork is neither kept nor re-seated', () => {
   /** m holds [open, s1]; y claims index 1 too, but off a previousHash that is not s1's. */
   async function staleWorld() {
-    const source = new EngineLedger('testnet');
+    const source = testLedger();
     const m = generateKeyPair();
     const bob = generateKeyPair();
     await openAcct(source, m, 'm', 'human-m');
@@ -290,7 +290,7 @@ describe('a stale block that is not a fork is neither kept nor re-seated', () =>
 
   it('addBlock refuses it without retaining it (no evidence, so nothing to tally)', async () => {
     const w = await staleWorld();
-    const node = new EngineLedger('testnet');
+    const node = testLedger();
     node.replayPersisted([w.open, w.s1]);
     expect(node.addBlock(w.y).error).toBe('stale/conflicting');
     expect(node.isEquivocated(w.m.pub)).toBe(false);
@@ -299,7 +299,7 @@ describe('a stale block that is not a fork is neither kept nor re-seated', () =>
 
   it('a persisted copy is not restored over the held chain it contradicts', async () => {
     const w = await staleWorld();
-    const node = new EngineLedger('testnet');
+    const node = testLedger();
     const r = node.replayPersisted([w.open, w.s1, w.y]);
     expect(r.restored).toBe(0);
     expect(node.getUnclaimedForAccount(w.bob.pub).map(u => u.sendBlockHash)).toEqual([w.s1.hash]);
@@ -308,7 +308,7 @@ describe('a stale block that is not a fork is neither kept nor re-seated', () =>
 
   it('a genuine fork sibling is still retained, and the account frozen', async () => {
     const w = await staleWorld();
-    const node = new EngineLedger('testnet');
+    const node = testLedger();
     node.replayPersisted([w.open, w.s1]);
     const fork = signNext([w.open], w.m, { type: 'send', recipient: w.bob.pub, amount: 2n, balance: w.open.balance - 2n });
     expect(node.addBlock(fork).error).toBe('stale/conflicting');

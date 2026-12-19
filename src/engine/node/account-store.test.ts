@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from '../core/keys.js';
 import { AccountAccumulator } from '../core/accumulator.js';
 import { createOpenBlock, createBlock, type Block } from '../core/block.js';
-import { createAttestation } from '../core/attestation.js';
 import { deriveCommitment } from '../core/identity.js';
 import { AccountStore } from './account-store.js';
+import { attestAt } from '../core/test-identity.js';
 
 function buildChain(len: number) {
   const k = generateKeyPair();
@@ -13,7 +13,7 @@ function buildChain(len: number) {
   const acc = new AccountAccumulator();
   const blocks: Block[] = [
     createOpenBlock(
-      { accountId: k.pub, identityCommitment: c, attestations: [createAttestation('personhood', c, at)], timestamp: 1000 },
+      { accountId: k.pub, identityCommitment: c, attestations: attestAt(k.pub, c, 1000), timestamp: 1000 },
       k.priv,
       acc,
     ),

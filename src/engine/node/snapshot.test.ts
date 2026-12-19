@@ -2,22 +2,20 @@ import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from '../core/keys.js';
 import { AccountAccumulator } from '../core/accumulator.js';
 import { createOpenBlock } from '../core/block.js';
-import { createAttestation, type QuorumPolicy } from '../core/attestation.js';
+import { attestAt, testIdentityPolicy } from '../core/test-identity.js';
 import { deriveCommitment } from '../core/identity.js';
 import { getShard } from '../core/partition.js';
 import { AccountStore } from './account-store.js';
 import { createShardSnapshot, applyShardSnapshot } from './snapshot.js';
 
-const at1 = generateKeyPair();
-const at2 = generateKeyPair();
-const policy: QuorumPolicy = { min: 2, requiredTypes: ['personhood', 'stake'] };
+const policy = testIdentityPolicy();
 
 function openInto(store: AccountStore, numShards: number) {
   const k = generateKeyPair();
   const c = deriveCommitment(k.pub.slice(0, 16), k.pub);
   const acc = new AccountAccumulator();
   const open = createOpenBlock(
-    { accountId: k.pub, identityCommitment: c, attestations: [createAttestation('personhood', c, at1), createAttestation('stake', c, at2)], timestamp: 1000, numShards },
+    { accountId: k.pub, identityCommitment: c, attestations: attestAt(k.pub, c, 1000), timestamp: 1000, numShards },
     k.priv,
     acc,
   );

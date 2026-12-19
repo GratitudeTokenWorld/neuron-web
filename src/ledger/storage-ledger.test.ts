@@ -2,13 +2,14 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block, type StoragePayload } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import {
   STORAGE_EPOCH_MS, STORAGE_TICK_MS, MAX_OFFLINE_MS, GB_BYTES,
 } from '../engine/content/provider-ledger.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * The storage economy on the engine: register / deregister / settle as signed
@@ -26,14 +27,13 @@ import {
  *      lease, not by whether it once registered.
  */
 
-const attester = generateKeyPair();
 const MINT = 1_000_000_000n;
 
 async function openAcct(ledger: EngineLedger, keys: SignerKeys, nullifier: string): Promise<Block> {
   const commitment = deriveCommitment(nullifier, keys.pub);
   return ledger.openAccount(keys.pub, keys, {
     nullifier,
-    attestations: [createAttestation('personhood', commitment, attester)],
+    attestations: attestAt(keys.pub, commitment),
   });
 }
 
@@ -94,7 +94,7 @@ async function openBefore(ledger: EngineLedger, keys: SignerKeys, name: string):
 }
 
 async function provider(capacityGB = 10) {
-  const ledger = new EngineLedger('testnet');
+  const ledger = testLedger();
   const keys = generateKeyPair();
   const open = await openBefore(ledger, keys, 'human-provider');
   const chain = new Chain(keys, open);
@@ -139,7 +139,7 @@ describe('storage blocks on the engine', () => {
   });
 
   it('rejects storage blocks from an account that never registered', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const keys = generateKeyPair();
     const open = await openBefore(ledger, keys, 'human-x');
     const chain = new Chain(keys, open);

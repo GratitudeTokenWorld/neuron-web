@@ -50,7 +50,6 @@
 import { generateKeyPair, sign, type KeyPair } from '../core/keys.js';
 import { createBlock, createOpenBlock, encodeBlock, type Block } from '../core/block.js';
 import { AccountAccumulator } from '../core/accumulator.js';
-import { createAttestation } from '../core/attestation.js';
 import { deriveCommitment } from '../core/identity.js';
 import { canonicalJson, hashHex, utf8ToBytes } from '../core/hash.js';
 import { receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, type ReadReceipt } from '../content/read-receipts.js';
@@ -64,6 +63,7 @@ import { challengesForConfidence } from '../content/custody-sampling.js';
 import { DEFAULT_CHUNK_SIZE } from '../content/chunking.js';
 import { derivedCeiling } from './reader-concentration.js';
 import { capForWashYieldBelowFreeTier } from './token-economy.js';
+import { attestAt } from '../core/test-identity.js';
 
 export const MB = 1024 * 1024;
 export const GB = GB_BYTES;
@@ -359,7 +359,7 @@ export function measureEvidence(): EvidenceSizes {
   const commitment = deriveCommitment(hashHex(utf8ToBytes('nullifier')), reader.pub);
   const open = createOpenBlock({
     accountId: reader.pub, identityCommitment: commitment, timestamp: now,
-    attestations: [createAttestation('personhood', commitment, att1), createAttestation('personhood', commitment, att2)],
+    attestations: attestAt(reader.pub, commitment, now, { attesters: [att1, att2] }),
   }, reader.priv, acc);
 
   const pAcc = new AccountAccumulator();

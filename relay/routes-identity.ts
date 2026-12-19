@@ -6,7 +6,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'http';
 import { randomUUID } from 'crypto';
-import { createAttestation } from '../src/engine/core/attestation.js';
+import { createAttestation, MAX_ATTESTATION_TTL_MS, PERSONHOOD, PERSONHOOD_VERSION } from '../src/engine/core/attestation.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
 import { verify as engineVerify } from '../src/engine/core/keys.js';
 import { verifyTrajectory } from '../src/core/recovery-challenge.js';
@@ -283,7 +283,8 @@ export async function handleFaceVerify(req: IncomingMessage, res: ServerResponse
     res.end(JSON.stringify({ error: (e as Error).message })); return;
   }
   const { descriptor, faceMapHash, accountId, challengeId } = body;
-  if (!accountId || typeof accountId !== 'string') {
+  // Format-checked: it keys the face slot binding below.
+  if (typeof accountId !== 'string' || !/^0[23][0-9a-f]{64}$/.test(accountId)) {
     res.writeHead(400, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'accountId (engine pubkey) required' })); return;
   }
@@ -327,6 +328,7 @@ export async function handleFaceVerify(req: IncomingMessage, res: ServerResponse
   // Distance match, never hash (bins flip between sessions).
   const matchedFace = findMatchingFace(descriptor, network);
   const faceCount = matchedFace ? matchedFace.count : 0;
+  const slot = faceCount;
   if (faceCount >= faceMax) {
     res.writeHead(429, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: `Face limit reached (${faceCount}/${faceMax} on ${network})` })); return;
@@ -374,10 +376,15 @@ export async function handleFaceVerify(req: IncomingMessage, res: ServerResponse
   // limit until the global commitment registry (§10.4) exists.
   const anchor = typeof body.nullifier === 'string' && /^[0-9a-f-]{1,64}#\d{1,4}$/i.test(body.nullifier)
     ? body.nullifier : undefined;
-  const nullifier = anchor ?? `${nid}#${faceCount}`;
+  const nullifier = anchor ?? `${nid}#${slot}`;
   const commitment = deriveCommitment(nullifier, accountId);
-  const attestation = createAttestation('personhood', commitment, { pub: attester.pub, priv: attester.priv });
-  console.log(`[Attester] personhood attestation acct=${accountId.slice(0, 12)}… face=${faceCount + 1}/${faceMax} (${matchedFace ? 'matched' : 'new'})${anchor ? ' [countersigned anchor nullifier]' : ''}`);
+  // v2 (D0): bound to this account key and network, valid for the challenge TTL on our clock.
+  const issuedAt = Date.now();
+  const attestation = createAttestation({ network, accountId }, {
+    type: PERSONHOOD, typeVersion: PERSONHOOD_VERSION, claimHash: commitment,
+    issuedAt, expiresAt: issuedAt + MAX_ATTESTATION_TTL_MS,
+  }, { pub: attester.pub, priv: attester.priv });
+  console.log(`[Attester] personhood attestation acct=${accountId.slice(0, 12)}… face=${slot + 1}/${faceMax} (${matchedFace ? 'matched' : 'new'})${anchor ? ' [countersigned anchor nullifier]' : ''}`);
   pendingFaceUses.set(accountId, { nid, username, at: Date.now(), network });   // released if no open block follows
   if (username) { usernameRegistry.set(username, { accountId, nid }); markUsernamesDirty(); } // claim for this human
   recordOperator(accountId); // first OPERATOR_COUNT attested accounts become operators

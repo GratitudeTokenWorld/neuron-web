@@ -50,7 +50,6 @@
 import { generateKeyPair, sign, type KeyPair } from '../core/keys.js';
 import { AccountAccumulator } from '../core/accumulator.js';
 import { createBlock, createOpenBlock, encodeBlock, type Block, type BlockContent, type StoragePayload } from '../core/block.js';
-import { createAttestation } from '../core/attestation.js';
 import { deriveCommitment } from '../core/identity.js';
 import { bytesToHex, canonicalJson, hashHex, hashJson, utf8ToBytes, type Hex } from '../core/hash.js';
 import { buildPacketFromChain, verifyPacket } from '../core/counterparty-proof.js';
@@ -61,6 +60,8 @@ import { settlementOutcome, settlementPeriodMs, periodIndexAt, GB_BYTES } from '
 import { castCommitteeVote, seatQuorum } from '../consensus/finality.js';
 import { DEFAULT_NUM_SHARDS } from '../core/partition.js';
 import { runArchivalScenario } from './archival.js';
+import { attestAt } from '../core/test-identity.js';
+import { identityPolicy } from '../core/trusted-attesters.js';
 
 export const KB = 1024;
 export const MB = 1024 * KB;
@@ -168,7 +169,7 @@ function openChain(attesters: KeyPair[], ts: number): Chain {
   const open = createOpenBlock({
     accountId: keys.pub,
     identityCommitment: commitment,
-    attestations: attesters.map((a) => createAttestation('personhood', commitment, a)),
+    attestations: attestAt(keys.pub, commitment, ts, { attesters }),
     timestamp: ts,
     balance: LEDGER_MINT,
   }, keys.priv, acc);
@@ -566,7 +567,7 @@ export interface PruningProbe {
  */
 export function probePruning(length: number, keepFrom: number, sendIndex: number): PruningProbe {
   const attester = generateKeyPair();
-  const policy = { min: 1, requiredTypes: ['personhood'] };
+  const policy = identityPolicy('testnet', [attester.pub], 1);
   const c = openChain([attester], Date.UTC(2026, 0, 1));
   const recipient = generateKeyPair().pub;
   for (let i = 1; i < length; i++) {

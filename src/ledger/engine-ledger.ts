@@ -2,6 +2,7 @@ import { EventEmitter } from '../core/events.js';
 import {
   createOpenBlock,
   createBlock,
+  GENESIS_PREV,
   computeContentHash,
   verifyBlockSignature,
   type Block,
@@ -14,7 +15,9 @@ import {
   buildPacketFromChain, verifyPacket, buildMintProofFromChain, verifyMintProof,
   type CounterpartyPacket, type MintProof,
 } from '../engine/core/counterparty-proof.js';
-import { checkQuorum, type QuorumPolicy } from '../engine/core/attestation.js';
+import type { QuorumPolicy } from '../engine/core/attestation.js';
+import { authorOpenIdentity, checkOpenBlock } from '../engine/core/open-identity.js';
+import { BAKED_ATTESTERS, identityPolicy as makeIdentityPolicy } from '../engine/core/trusted-attesters.js';
 import { InMemoryIdentityRegistry, deriveCommitment } from '../engine/core/identity.js';
 import { getShard, DEFAULT_NUM_SHARDS } from '../engine/core/partition.js';
 import { proveDoubleSpend, verifyDoubleSpend, type DoubleSpendEvidence } from '../engine/consensus/fraud.js';
@@ -27,7 +30,7 @@ import {
   type StorageProviderState,
 } from '../engine/content/provider-ledger.js';
 import {
-  MINT, DEFAULT_COMMITTEE_SIZE, EPOCH_WEIGHT_RETAIN,
+  MINT, DEFAULT_COMMITTEE_SIZE, EPOCH_WEIGHT_RETAIN, REQUIRED_ATTESTERS, DEV_ATTESTERS,
   type Held, type LedgerAccount, type LegacyContract, type OpenIdentity, type SignerKeys, type BlockStatus,
 } from './engine/types.js';
 import { NftState, nftTokenId } from './engine/nft-state.js';
@@ -104,8 +107,13 @@ export class EngineLedger extends EventEmitter {
   constructor(
     readonly network: 'mainnet' | 'testnet' = 'testnet',
     private readonly numShards: number = DEFAULT_NUM_SHARDS,
-    /** Identity quorum required on an open block (default: ≥1 personhood attestation). */
-    private readonly identityPolicy: QuorumPolicy = { min: 1, requiredTypes: ['personhood'] },
+    /**
+     * Who may vouch for an open (D0): the network's baked set at k =
+     * REQUIRED_ATTESTERS — 2 in every build; a dev server may lower k and add the
+     * local relay's key (vite.config.ts, both `serve`-guarded). Tests inject one.
+     */
+    readonly identityPolicy: QuorumPolicy = makeIdentityPolicy(
+      network, [...(BAKED_ATTESTERS[network] ?? []), ...DEV_ATTESTERS], REQUIRED_ATTESTERS),
   ) {
     super();
   }
@@ -189,8 +197,16 @@ export class EngineLedger extends EventEmitter {
     if (this.held.has(pub)) throw new Error('Account already opened');
 
     const commitment = deriveCommitment(identity.nullifier, pub);
-    const quorum = checkQuorum(identity.attestations, commitment, this.identityPolicy);
-    if (!quorum.ok) throw new Error(`Identity quorum failed: ${quorum.reason}`);
+    // The rule every peer applies (checkOpenBlock), checked BEFORE minting: an
+    // open peers refuse would strand this account.
+    const authored = authorOpenIdentity(identity.attestations, pub, commitment, this.identityPolicy, Date.now());
+    const content = {
+      accountId: pub, index: 0, type: 'open' as const, previousHash: GENESIS_PREV, shard: 0,
+      timestamp: authored?.timestamp ?? Date.now(), balance: MINT,
+      identityCommitment: commitment, attestations: authored?.attestations ?? [],
+    };
+    const err = checkOpenBlock(content, this.identityPolicy);
+    if (err) throw new Error(`Identity quorum failed: ${err}`);
 
     const reg = this.identity.register(identity.nullifier, commitment, pub);
     if (!reg.ok) throw new Error(reg.reason ?? 'Identity already used');
@@ -200,8 +216,8 @@ export class EngineLedger extends EventEmitter {
       {
         accountId: pub,
         identityCommitment: commitment,
-        attestations: identity.attestations,
-        timestamp: Date.now(),
+        attestations: content.attestations,
+        timestamp: content.timestamp,
         balance: MINT,
         numShards: this.numShards,
       },
@@ -552,7 +568,7 @@ export class EngineLedger extends EventEmitter {
 
     let h = this.held.get(block.accountId);
     if (block.index === 0) {
-      const err = checkGenesis(block);
+      const err = checkGenesis(block, this.identityPolicy);
       if (err) return { success: false, error: err };
       if (h) {
         if (h.chain[0]?.hash === block.hash) return { success: true };

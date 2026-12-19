@@ -3,6 +3,12 @@ import { GENESIS_PREV, type Block } from '../../engine/core/block.js';
 import { checkGenesis, checkLinkedBlock, type RuleContext } from './block-rules.js';
 import { MINT } from './types.js';
 import { nftTokenId } from './nft-state.js';
+import { attestAt, testIdentityPolicy } from '../../engine/core/test-identity.js';
+
+const POLICY = testIdentityPolicy();
+/** An index-0 open for 'bob' carrying a valid identity quorum at t = 0. */
+const openBlk = (b: Partial<Block>): Block =>
+  blk({ index: 0, type: 'open', previousHash: GENESIS_PREV, balance: MINT, identityCommitment: 'c0', attestations: attestAt('bob', 'c0', 0), ...b });
 
 const blk = (b: Partial<Block>): Block =>
   ({ accountId: 'bob', index: 1, type: 'update', hash: 'h', previousHash: 'p', shard: 0, timestamp: 0,
@@ -24,11 +30,15 @@ function ctx(over: Partial<RuleContext> = {}): RuleContext {
 
 describe('checkGenesis', () => {
   it('accepts an open at the exact mint only', () => {
-    expect(checkGenesis(blk({ index: 0, type: 'open', previousHash: GENESIS_PREV, balance: MINT }))).toBeUndefined();
-    expect(checkGenesis(blk({ index: 0, type: 'open', previousHash: GENESIS_PREV, balance: MINT + 1n })))
-      .toBe('open must mint exactly the genesis amount');
-    expect(checkGenesis(blk({ index: 0, type: 'send', previousHash: GENESIS_PREV, balance: MINT }))).toBe('bad genesis');
-    expect(checkGenesis(blk({ index: 0, type: 'open', previousHash: 'x', balance: MINT }))).toBe('bad genesis');
+    expect(checkGenesis(openBlk({}), POLICY)).toBeUndefined();
+    expect(checkGenesis(openBlk({ balance: MINT + 1n }), POLICY)).toBe('open must mint exactly the genesis amount');
+    expect(checkGenesis(openBlk({ type: 'send' }), POLICY)).toBe('bad genesis');
+    expect(checkGenesis(openBlk({ previousHash: 'x' }), POLICY)).toBe('bad genesis');
+  });
+
+  it('is the shared open rule: identity is checked too (D0)', () => {
+    expect(checkGenesis(openBlk({ attestations: [] }), POLICY)).toBe('open carries no attestations');
+    expect(checkGenesis(openBlk({ accountId: 'eve' }), POLICY)).toMatch(/^identity quorum failed/);
   });
 });
 
@@ -44,7 +54,7 @@ describe('T1: time never runs backwards within a chain (D1)', () => {
     for (const timestamp of ['abc', NaN, null, 1.5, -1, 2 ** 53, Infinity]) {
       expect(checkLinkedBlock(blk({ timestamp: timestamp as number }), at(0), ctx()))
         .toBe('timestamp must be a safe non-negative integer');
-      expect(checkGenesis(blk({ index: 0, type: 'open', previousHash: GENESIS_PREV, balance: MINT, timestamp: timestamp as number })))
+      expect(checkGenesis(openBlk({ timestamp: timestamp as number }), POLICY))
         .toBe('timestamp must be a safe non-negative integer');
     }
   });

@@ -45,7 +45,8 @@ import { releaseStaleFaceUses } from './face-slots.js';
 import { loadUsernames, saveUsernames } from './usernames.js';
 import { loadGeneration, loadOperators } from './generation.js';
 import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
-import { loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks } from './engine-blocks.js';
+import { loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy } from './engine-blocks.js';
+import { BAKED_ATTESTERS, identityPolicy } from '../src/engine/core/trusted-attesters.js';
 import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
 import { loadAccounts, saveAccounts } from './accounts.js';
 import { TOMBSTONE_SWEEP_MS, loadFiles, retireExpiredTombstones, saveFiles } from './files.js';
@@ -84,7 +85,15 @@ async function main() {
   const peerId = peerIdFromPrivateKey(privKey);
   const signingKey = await loadOrCreateSigningKey();
   const attester = await loadOrCreateAttesterKey();
-  console.log(`[Attester] personhood attester pub: ${attester.pub.slice(0, 16)}…`);
+  console.log(`[Attester] personhood attester pub: ${attester.pub}`);
+  // ⚠ DEV ONLY (LOCAL_ONLY): a lone local relay admits opens it attested itself,
+  // at the dev client's quorum — mirrors __DEV_ATTESTERS__ (vite.config.ts).
+  // Admission only; consensus is each client's addBlock.
+  if (process.env.LOCAL_ONLY) {
+    const k = Number(process.env.REQUIRED_ATTESTERS) >= 1 ? Number(process.env.REQUIRED_ATTESTERS) : 1;
+    setOpenAdmissionPolicy((n) => identityPolicy(n, [...(BAKED_ATTESTERS[n] ?? []), attester.pub], k));
+    console.warn(`[Attester] LOCAL_ONLY: admitting opens attested by this relay at k=${k} — DEV ONLY`);
+  }
   await loadFaceDB();
   await loadUsernames();
   await loadOperators();

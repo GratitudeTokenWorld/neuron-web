@@ -5,7 +5,7 @@
  */
 
 import { promises as fs } from 'fs';
-import { decodeBlock, verifyBlock } from '../src/engine/core/block.js';
+import { decodeBlock, verifyBlock, type Block } from '../src/engine/core/block.js';
 import { hexToBytes } from '../src/engine/core/hash.js';
 import { ARCHIVE_ENABLED, ENGINE_BLOCKS_FILE, dlog } from './config.js';
 import { atomicWrite } from './persist.js';
@@ -13,6 +13,9 @@ import { backfill } from './backfill-limiter.js';
 import { pendingFaceUses } from './face-slots.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import { FutureDeferrals } from '../src/engine/net/future-deferrals.js';
+import { checkOpenBlock } from '../src/engine/core/open-identity.js';
+import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
+import type { QuorumPolicy } from '../src/engine/core/attestation.js';
 
 export type { EngineRow };
 
@@ -37,6 +40,17 @@ const conflictAnnounced = new Set<string>();
 const deferredBlocks = new FutureDeferrals<{ hash: string; timestamp: number; blockHex: string; network: string }>();
 
 export function setConflictPublisher(fn: typeof publishConflict) { publishConflict = fn; }
+
+// Who admission trusts for an open: the baked set (D0). Defence in depth —
+// every client's addBlock is the gate — so an archive never serves an open no
+// client would accept. LOCAL_ONLY dev adds this relay's key (server.ts); tests inject.
+let admissionPolicy: (network: string) => QuorumPolicy = identityPolicyFor;
+export function setOpenAdmissionPolicy(fn: (network: string) => QuorumPolicy) { admissionPolicy = fn; }
+
+/** An index-0 block must pass the shared open rule for the network it is filed under. */
+function admissibleOpen(block: Block, network: string): boolean {
+  return block.index !== 0 || checkOpenBlock(block, admissionPolicy(network)) === undefined;
+}
 
 /**
  * The fields the archive files and sorts by, as numbers it can compare. A
@@ -78,6 +92,7 @@ export async function loadEngineBlocks() {
         const block = decodeBlock(hexToBytes(r.blockHex));
         // The row's own fields are what the indexes file — they must be the block's.
         if (block.hash !== r.hash || !verifyBlock(block) || !wellFormedForArchive(block)
+          || !admissibleOpen(block, r.network)
           || r.accountId !== block.accountId || r.index !== block.index || r.shard !== block.shard) { dropped++; continue; }
         engineBlockStore.set(r.hash, r);
         indexEngineRow(r);
@@ -99,6 +114,7 @@ export function archiveEngineBlock(blockHex: string, network: string, now = Date
   try { block = decodeBlock(hexToBytes(blockHex)); } catch { return; }
   if (!verifyBlock(block) || !wellFormedForArchive(block)) return;
   if (engineBlockStore.has(block.hash)) return;
+  if (!admissibleOpen(block, network)) return;
   // T2 at first sight only — loadEngineBlocks never applies it, so a reload
   // cannot drop what was admitted. A far-future block would otherwise be
   // served to every asker as current history.

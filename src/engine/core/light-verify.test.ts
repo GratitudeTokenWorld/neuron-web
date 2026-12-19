@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from './keys.js';
 import { AccountAccumulator } from './accumulator.js';
 import { createOpenBlock, createBlock, type Block } from './block.js';
-import { createAttestation, type QuorumPolicy } from './attestation.js';
+import { attestAt, testIdentityPolicy, TEST_ATTESTERS } from './test-identity.js';
+import { identityPolicy } from './trusted-attesters.js';
 import { deriveCommitment } from './identity.js';
 import { verifyAccountHead, type AccountHeadProof } from './light-verify.js';
 
@@ -11,21 +12,16 @@ import { verifyAccountHead, type AccountHeadProof } from './light-verify.js';
  * light client would receive: the open block, the head block, and an inclusion
  * proof of the open block (leaf 0) under the head's accumulator root.
  */
-function buildChain(length: number) {
+function buildChain(length: number, openBalance?: bigint) {
   const account = generateKeyPair();
-  const at1 = generateKeyPair();
-  const at2 = generateKeyPair();
   const nullifier = account.pub.slice(0, 16);
   const commitment = deriveCommitment(nullifier, account.pub);
-  const attestations = [
-    createAttestation('personhood', commitment, at1),
-    createAttestation('stake', commitment, at2),
-  ];
+  const attestations = attestAt(account.pub, commitment, 1000);
 
   const acc = new AccountAccumulator();
   const blocks: Block[] = [];
   const open = createOpenBlock(
-    { accountId: account.pub, identityCommitment: commitment, attestations, timestamp: 1000 },
+    { accountId: account.pub, identityCommitment: commitment, attestations, timestamp: 1000, balance: openBalance },
     account.priv,
     acc,
   );
@@ -58,7 +54,7 @@ function buildChain(length: number) {
     headBlock: blocks[length - 1]!,
     openInclusionProof: acc.proofHex(0),
   };
-  const policy: QuorumPolicy = { min: 2, requiredTypes: ['personhood', 'stake'] };
+  const policy = testIdentityPolicy();
   return { account, blocks, proof, policy };
 }
 
@@ -78,7 +74,12 @@ describe('light-verify — Phase 0 validation criterion', () => {
 
   it('rejects an insufficient identity quorum', () => {
     const { proof } = buildChain(5);
-    expect(verifyAccountHead(proof, { min: 3 }).ok).toBe(false);
+    expect(verifyAccountHead(proof, identityPolicy('testnet', TEST_ATTESTERS.map(a => a.pub), 3)).ok).toBe(false);
+  });
+
+  it('applies the shared open rule: an open minting more than the grant is refused (D0)', () => {
+    const { proof, policy } = buildChain(3, 2_000_000_000n);
+    expect(verifyAccountHead(proof, policy)).toMatchObject({ ok: false, reason: 'open block: open must mint exactly the genesis amount' });
   });
 
   it('rejects a forged head signature', () => {

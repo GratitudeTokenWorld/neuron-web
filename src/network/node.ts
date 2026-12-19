@@ -1,5 +1,6 @@
 import { NetworkType } from '../core/dag-ledger';
-import { EngineLedger, REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
+import { EngineLedger } from '../ledger/engine-ledger';
+import type { QuorumPolicy } from '../engine/core/attestation';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
 import { resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
@@ -100,9 +101,10 @@ export class NeuronNode extends EventEmitter {
   private dialingPeers: Set<string> = new Set();
   private relayLivenessInterval: ReturnType<typeof setInterval> | null = null;
 
-  constructor(network: NetworkType = 'testnet') {
+  /** `identityPolicy`: tests only — the ledger's default is the baked set (D0). */
+  constructor(network: NetworkType = 'testnet', identityPolicy?: QuorumPolicy) {
     super();
-    this.ledger = new EngineLedger(network, undefined, { min: REQUIRED_ATTESTERS, requiredTypes: ['personhood'] });
+    this.ledger = new EngineLedger(network, undefined, identityPolicy);
     this.net = new Libp2pNetwork(network);
     this.store = new SmokeStore();
     this.relays = new RelayBases({

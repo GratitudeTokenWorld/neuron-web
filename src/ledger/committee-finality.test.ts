@@ -2,12 +2,13 @@ import { describe, it, expect } from 'vitest';
 
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
 import { generateKeyPair, publicKeyFromPrivate } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { bytesToHex, type Hex } from '../engine/core/hash.js';
 import { castCommitteeVote } from '../engine/consensus/finality.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * Phase 2 step 2 (V5): committee finality wired into the ledger. Real bonded
@@ -19,7 +20,6 @@ import { castCommitteeVote } from '../engine/consensus/finality.js';
  * holds well under quorum, so the tests are stable, not statistical.
  */
 
-const attester = generateKeyPair();
 const MINT = 1_000_000_000n;
 
 /** Deterministic engine key from a small scalar. */
@@ -39,7 +39,7 @@ async function openAcct(ledger: EngineLedger, keys: SignerKeys, nullifier: strin
   return ledger.openAccount(
     keys.pub,
     keys,
-    { nullifier, attestations: [createAttestation('personhood', commitment, attester)] },
+    { nullifier, attestations: attestAt(keys.pub, commitment) },
     { bond },
   );
 }
@@ -70,7 +70,7 @@ function vote(ledger: EngineLedger, voter: SignerKeys, block: { hash: Hex; shard
 
 describe('committee finality in EngineLedger', () => {
   it('a bonded committee finalizes a block to `final`', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const validators = Array.from({ length: 8 }, (_, i) => keyFromScalar(i));
     for (let i = 0; i < validators.length; i++) await openAcct(ledger, validators[i]!, `val-${i}`, true);
 
@@ -104,7 +104,7 @@ describe('committee finality in EngineLedger', () => {
   });
 
   it('verifies a late, cross-epoch vote against the epoch weight snapshot', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const validators = Array.from({ length: 8 }, (_, i) => keyFromScalar(i));
     for (let i = 0; i < validators.length; i++) await openAcct(ledger, validators[i]!, `val-${i}`, true);
 
@@ -136,7 +136,7 @@ describe('committee finality in EngineLedger', () => {
   });
 
   it('slashes a committee member that equivocates across a fork', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     // 8 bonded validators dilute the pool so no single member reaches quorum alone.
     const validators = Array.from({ length: 8 }, (_, i) => keyFromScalar(i));
     for (let i = 0; i < validators.length; i++) await openAcct(ledger, validators[i]!, `val-${i}`, true);

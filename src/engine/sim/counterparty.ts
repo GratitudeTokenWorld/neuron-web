@@ -1,10 +1,11 @@
 import { generateKeyPair, type KeyPair } from '../core/keys.js';
 import { AccountAccumulator } from '../core/accumulator.js';
 import { createOpenBlock, createBlock, MINT_AMOUNT, type Block } from '../core/block.js';
-import { createAttestation } from '../core/attestation.js';
 import { deriveCommitment } from '../core/identity.js';
 import { buildPacketFromChain, type CounterpartyPacket } from '../core/counterparty-proof.js';
 import { canonicalJson, utf8ToBytes, type Hex } from '../core/hash.js';
+import { attestAt, TEST_ATTESTERS } from '../core/test-identity.js';
+import type { TypedAttestation } from '../core/attestation.js';
 
 // The packet type + verifier were promoted into the engine proper
 // (core/counterparty-proof.ts) when G2 was implemented; the sim re-exports
@@ -41,13 +42,20 @@ export interface SenderChain {
 }
 
 /** Build a real signed sender chain of `length` blocks with a send at `sendIndex`. */
-export function buildSenderChain(length: number, sendIndex: number, recipient: Hex = '00'): SenderChain {
+export function buildSenderChain(
+  length: number,
+  sendIndex: number,
+  recipient: Hex = '00',
+  /** A live-attested identity (the deploy probes); default: the test attesters at t = 1000. */
+  identity?: { keys: KeyPair; nullifier: string; attestations: TypedAttestation[]; timestamp: number },
+): SenderChain {
   if (length < 2 || sendIndex < 1 || sendIndex >= length) {
     throw new RangeError(`need length ≥ 2 and 1 ≤ sendIndex < length (got ${length}, ${sendIndex})`);
   }
-  const keys = generateKeyPair();
-  const attester = generateKeyPair();
-  const nullifier = keys.pub.slice(0, 16);
+  const keys = identity?.keys ?? generateKeyPair();
+  const attester = TEST_ATTESTERS[0]!;
+  const nullifier = identity?.nullifier ?? keys.pub.slice(0, 16);
+  const t0 = identity?.timestamp ?? 1000;
   const commitment = deriveCommitment(nullifier, keys.pub);
   const accumulator = new AccountAccumulator();
   const blocks: Block[] = [];
@@ -56,8 +64,8 @@ export function buildSenderChain(length: number, sendIndex: number, recipient: H
       {
         accountId: keys.pub,
         identityCommitment: commitment,
-        attestations: [createAttestation('personhood', commitment, attester)],
-        timestamp: 1000,
+        attestations: identity?.attestations ?? attestAt(keys.pub, commitment, t0),
+        timestamp: t0,
       },
       keys.priv,
       accumulator,
@@ -74,7 +82,7 @@ export function buildSenderChain(length: number, sendIndex: number, recipient: H
           type: 'send',
           previousHash: blocks[i - 1]!.hash,
           shard: blocks[0]!.shard,
-          timestamp: 1000 + i,
+          timestamp: t0 + i,
           balance,
           recipient: i === sendIndex ? recipient : '00',
           amount: 1n,

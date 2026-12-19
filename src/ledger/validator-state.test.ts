@@ -2,11 +2,12 @@ import { describe, it, expect } from 'vitest';
 
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { votingWeight } from '../engine/consensus/weight.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * Phase 2 step 2 (V4): validator state wired into EngineLedger — opt-in bonding of
@@ -14,7 +15,6 @@ import { votingWeight } from '../engine/consensus/weight.js';
  * a double-spend, and the accumulated-VRF epoch seed.
  */
 
-const attester = generateKeyPair();
 /** The ledger mints in milli-UNIT scale (VERIFICATION_MINT_AMOUNT = 1e6 UNIT × 1000). */
 const MINT = 1_000_000_000n;
 
@@ -28,7 +28,7 @@ async function openAcct(
   return ledger.openAccount(
     keys.pub,
     keys,
-    { nullifier, attestations: [createAttestation('personhood', commitment, attester)] },
+    { nullifier, attestations: attestAt(keys.pub, commitment) },
     opts,
   );
 }
@@ -47,7 +47,7 @@ function craftSend(keys: SignerKeys, open: Block, recipient: string, amount: big
 
 describe('validator state in EngineLedger', () => {
   it('opening with bond makes the account a validator with positive weight', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     await openAcct(ledger, alice, 'human-alice', { bond: true });
 
@@ -58,7 +58,7 @@ describe('validator state in EngineLedger', () => {
   });
 
   it('opening without bond is a zero-weight non-validator', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const bob = generateKeyPair();
     await openAcct(ledger, bob, 'human-bob');
     expect(ledger.isValidator(bob.pub)).toBe(false);
@@ -66,7 +66,7 @@ describe('validator state in EngineLedger', () => {
   });
 
   it('bonded stake is locked — it cannot be spent', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     await openAcct(ledger, alice, 'human-lock', { bond: true });
     const bob = generateKeyPair();
@@ -79,7 +79,7 @@ describe('validator state in EngineLedger', () => {
   });
 
   it('only free (un-bonded) balance is spendable', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     await openAcct(ledger, alice, 'human-partial');
     const bob = generateKeyPair();
@@ -91,7 +91,7 @@ describe('validator state in EngineLedger', () => {
   });
 
   it('advancing epochs credits activity-age, raising voting weight', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     await openAcct(ledger, alice, 'human-age', { bond: true });
 
@@ -103,7 +103,7 @@ describe('validator state in EngineLedger', () => {
   });
 
   it('a double-spend slashes the bonded validator (weight → 0, barred)', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const open = await openAcct(ledger, alice, 'human-slash', { bond: true });
     expect(ledger.validatorWeight(alice.pub)).toBeGreaterThan(0);
@@ -121,7 +121,7 @@ describe('validator state in EngineLedger', () => {
   });
 
   it('the epoch seed advances and is reproducible from committed betas', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const genesis = ledger.currentSeed();
     ledger.advanceEpoch([], []);
     const next = ledger.currentSeed();
@@ -131,7 +131,7 @@ describe('validator state in EngineLedger', () => {
   });
 
   it('reset clears validator + epoch state', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     await openAcct(ledger, alice, 'human-reset', { bond: true });
     ledger.advanceEpoch([], [alice.pub]);

@@ -5,9 +5,10 @@ import { createEncryptedKeyBlob, recoverKeysWithFace } from '../core/face-store.
 import { engineKeysFromAppPrivate, engineAccountId } from './key-bridge.js';
 import { EngineLedger } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { verifyBlock } from '../engine/core/block.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * The user's priority: confirm the face+PIN-locked keys actually work with the new
@@ -22,7 +23,6 @@ function descriptor(seed: number): number[] {
   return Array.from({ length: 128 }, (_, i) => (((i * 13 + seed * 131) % 100) / 100) - 0.5);
 }
 
-const attester = generateKeyPair();
 
 describe('face-locked keys ↔ engine', () => {
   it('locks keys behind face+PIN, recovers them, and opens + signs on the engine', async () => {
@@ -43,11 +43,11 @@ describe('face-locked keys ↔ engine', () => {
 
     // The recovered, face-unlocked keys open an account and sign a valid engine block.
     const engineKeys = engineKeysFromAppPrivate(recovered!.keys.priv);
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const commitment = deriveCommitment('human-alice', engineKeys.pub);
     const open = await ledger.openAccount(engineKeys.pub, engineKeys, {
       nullifier: 'human-alice',
-      attestations: [createAttestation('personhood', commitment, attester)],
+      attestations: attestAt(engineKeys.pub, commitment),
     });
     expect(verifyBlock(open)).toBe(true);
     expect(open.accountId).toBe(engineKeys.pub);

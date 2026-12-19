@@ -2,10 +2,11 @@ import { describe, it, expect } from 'vitest';
 
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, createOpenBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * Balance conservation in addBlock. Hash/signature/linkage all pass for a
@@ -15,14 +16,13 @@ import { AccountAccumulator } from '../engine/core/accumulator.js';
  * floor of the ledger.
  */
 
-const attester = generateKeyPair();
 const MINT = 1_000_000_000n;
 
 async function openAcct(ledger: EngineLedger, keys: SignerKeys, nullifier: string): Promise<Block> {
   const commitment = deriveCommitment(nullifier, keys.pub);
   const open = await ledger.openAccount(keys.pub, keys, {
     nullifier,
-    attestations: [createAttestation('personhood', commitment, attester)],
+    attestations: attestAt(keys.pub, commitment),
   });
   return open;
 }
@@ -43,13 +43,13 @@ function craft(keys: SignerKeys, open: Block, patch: Partial<Block>): Block {
 
 describe('balance conservation', () => {
   it('rejects an open that mints more than the genesis amount', () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const eve = generateKeyPair();
     const commitment = deriveCommitment('eve', eve.pub);
     const acc = new AccountAccumulator();
     const forgedOpen = createOpenBlock(
       { accountId: eve.pub, identityCommitment: commitment,
-        attestations: [createAttestation('personhood', commitment, attester)],
+        attestations: attestAt(eve.pub, commitment, 1),
         timestamp: 1, balance: MINT * 1000n },
       eve.priv,
       acc,
@@ -61,7 +61,7 @@ describe('balance conservation', () => {
   });
 
   it('rejects a send that inflates its own balance', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const eve = generateKeyPair();
     const open = await openAcct(ledger, eve, 'eve');
     // Claim a huge balance while "sending" 1 unit — the classic self-mint.
@@ -73,7 +73,7 @@ describe('balance conservation', () => {
   });
 
   it('rejects a send with non-positive amount', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const eve = generateKeyPair();
     const open = await openAcct(ledger, eve, 'eve');
     const r = ledger.addBlock(craft(eve, open, { type: 'send', recipient: 'x', amount: 0n, balance: MINT }));
@@ -82,7 +82,7 @@ describe('balance conservation', () => {
   });
 
   it('accepts a correctly-balanced send', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const eve = generateKeyPair();
     const open = await openAcct(ledger, eve, 'eve');
     const ok = craft(eve, open, { type: 'send', recipient: 'x', amount: 100n, balance: MINT - 100n });
@@ -90,7 +90,7 @@ describe('balance conservation', () => {
   });
 
   it('rejects a receive whose balance delta != amount', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const eve = generateKeyPair();
     const open = await openAcct(ledger, eve, 'eve');
     const r = ledger.addBlock(craft(eve, open, { type: 'receive', sourceHash: 'deadbeef', amount: 1n, balance: MINT + 999n }));
@@ -99,7 +99,7 @@ describe('balance conservation', () => {
   });
 
   it('rejects a receive that over-claims a known source send', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     // Alice really sends Bob 100.
     const alice = generateKeyPair();
     const bob = generateKeyPair();

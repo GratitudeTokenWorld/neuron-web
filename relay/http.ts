@@ -41,6 +41,9 @@ function handleRelayInfo(res: ServerResponse, ctx: RelayHttpContext) {
     multiaddrs: relayAddrs,
     wsPort: PORT,
     signingPub: ctx.signingPubKeyStr,
+    // Engine attester key: informational. Consensus trusts only the baked set
+    // (trusted-attesters.ts, D0) — never a key learned here.
+    attesterPub: ctx.attester.pub,
     faceVerifyUrl: '',
     operators: getOperators(),       // first-N accountIds allowed to reset
     generation: getGeneration(),     // current reset epoch (clients converge to it)

@@ -22,6 +22,9 @@ delete process.env.ARCHIVE;
 delete process.env.DEBUG_ARCHIVE;
 delete process.env.PEER_RELAYS;
 delete process.env.TRUSTED_PROXIES;
+// A LOCAL_ONLY shell would make admission trust the relay's own key (server.ts).
+delete process.env.LOCAL_ONLY;
+delete process.env.REQUIRED_ATTESTERS;
 
 // Removed after the importing file's tests (a top-level hook registers on that
 // file). The short wait lets fire-and-forget persists (wipe, slot release) land.

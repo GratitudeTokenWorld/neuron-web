@@ -7,9 +7,13 @@ import { generateKeyPair } from '../src/engine/core/keys.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { createBlock, createOpenBlock, encodeBlock } from '../src/engine/core/block.js';
 import type { Block, BlockContent, BlockType } from '../src/engine/core/block.js';
-import { createAttestation } from '../src/engine/core/attestation.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
 import { bytesToHex } from '../src/engine/core/hash.js';
+import { setOpenAdmissionPolicy } from './engine-blocks.js';
+import { attestAt, testIdentityPolicy } from '../src/engine/core/test-identity.js';
+
+// The archive admits only attested opens (D0): trust the test attesters.
+setOpenAdmissionPolicy((network) => testIdentityPolicy(network));
 
 export const hexOf = (b: Block) => bytesToHex(encodeBlock(b));
 
@@ -22,7 +26,7 @@ export class TestChain {
     const commitment = deriveCommitment(this.kp.pub.slice(0, 16), this.kp.pub);
     const attester = generateKeyPair();
     this.blocks.push(createOpenBlock(
-      { accountId: this.kp.pub, identityCommitment: commitment, attestations: [createAttestation('personhood', commitment, attester)], timestamp },
+      { accountId: this.kp.pub, identityCommitment: commitment, attestations: attestAt(this.kp.pub, commitment, timestamp), timestamp },
       this.kp.priv, this.#acc,
     ));
   }

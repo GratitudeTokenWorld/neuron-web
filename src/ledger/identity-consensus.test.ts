@@ -1,47 +1,46 @@
 // Each `it.fails` asserts the SECURE behaviour of a known, undecided hole: green while the hole is open, reported as a failure by vitest the day it closes — then make it a plain `it`.
 import { describe, it, expect } from 'vitest';
 
-import { EngineLedger } from './engine-ledger.js';
+import type { EngineLedger } from './engine-ledger.js';
 import { MINT } from './engine/types.js';
 import { generateKeyPair, type KeyPair } from '../engine/core/keys.js';
-import { createAttestation, type QuorumPolicy, type TypedAttestation } from '../engine/core/attestation.js';
+import type { TypedAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createOpenBlock, createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { verifyAccountHead } from '../engine/core/light-verify.js';
 import { buildPacketFromChain } from '../engine/core/counterparty-proof.js';
+import { attestAt, testIdentity, testIdentityPolicy } from '../engine/core/test-identity.js';
+import { testLedger } from './test-ledger.js';
 import { nftTokenId } from './engine/nft-state.js';
 
 /**
  * The identity and money holes measured on 2026-12-19
  * (docs/research/2026-12-19/d0-d14.md §2.2, §2.3), ported from the scratch
  * probes (d0probe/probe.mts, g2.mts, verify-d0/bypass.mts) so they are
- * reproducible in the suite (PRINCIPLES.md → 5). The ledger is configured
- * STRICTER than node.ts today: quorum 2 AND a trusted set {A, B} — the holes
- * stand even then, because `addBlock` never counts attestations (S8).
+ * reproducible in the suite (PRINCIPLES.md → 5). The ledger trusts two test
+ * attesters at k = 2, as node.ts trusts the baked pair. The identity holes were
+ * closed by D0 (attestation v2 + one open rule in addBlock and light
+ * verification); the money holes beside it are still open.
  */
 
-const A = generateKeyPair();
-const B = generateKeyPair();
-const trusted: QuorumPolicy = { min: 2, requiredTypes: ['personhood'], trustedAttesters: new Set([A.pub, B.pub]) };
-const ledger = (network: 'testnet' | 'mainnet' = 'testnet') => new EngineLedger(network, undefined, trusted);
+type Net = 'testnet' | 'mainnet';
+const trusted = testIdentityPolicy('testnet');
+const ledger = (network: Net = 'testnet') => testLedger(network);
 
-/** Both trusted attesters sign `commitment`. */
-const attestBoth = (commitment: string): TypedAttestation[] =>
-  [createAttestation('personhood', commitment, A), createAttestation('personhood', commitment, B)];
-
-/** A signed open for `keys` carrying whatever identity fields it is given. */
+/** A signed open for `keys` carrying whatever identity fields it is given; honest attestations are issued now. */
 function openFor(
   keys: KeyPair,
-  fields: { commitment?: string; attestations?: TypedAttestation[]; timestamp?: number; balance?: bigint } = {},
+  fields: { commitment?: string; attestations?: TypedAttestation[]; timestamp?: number; balance?: bigint; network?: Net } = {},
   acc = new AccountAccumulator(),
 ): Block {
+  const now = Date.now();
   const commitment = fields.commitment ?? deriveCommitment(`nid-${keys.pub.slice(0, 8)}#0`, keys.pub);
   return createOpenBlock({
     accountId: keys.pub,
     identityCommitment: commitment,
-    attestations: fields.attestations ?? attestBoth(commitment),
-    timestamp: fields.timestamp ?? Date.now(),
+    attestations: fields.attestations ?? attestAt(keys.pub, commitment, now, { network: fields.network }),
+    timestamp: fields.timestamp ?? now,
     balance: fields.balance ?? MINT,
   }, keys.priv, acc);
 }
@@ -57,8 +56,7 @@ function next(keys: KeyPair, prev: Block, acc: AccountAccumulator, fields: Parti
 /** Bob, opened on his own device the honest way (openAccount checks the quorum there). */
 async function bobOn(l: EngineLedger): Promise<KeyPair> {
   const bob = generateKeyPair();
-  const nullifier = `nid-bob-${bob.pub.slice(0, 8)}#0`;
-  await l.openAccount(bob.pub, bob, { nullifier, attestations: attestBoth(deriveCommitment(nullifier, bob.pub)) });
+  await l.openAccount(bob.pub, bob, testIdentity(bob.pub, `nid-bob-${bob.pub.slice(0, 8)}#0`, { network: l.network }));
   return bob;
 }
 
@@ -74,8 +72,7 @@ describe('controls for the known-hole tests', () => {
     const l = ledger();
     const k = generateKeyPair();
     await expect(l.openAccount(k.pub, k, { nullifier: 'n#0', attestations: [] })).rejects.toThrow(/quorum/i);
-    const c = deriveCommitment('n#0', k.pub);
-    const untrusted = [createAttestation('personhood', c, generateKeyPair()), createAttestation('personhood', c, generateKeyPair())];
+    const untrusted = attestAt(k.pub, deriveCommitment('n#0', k.pub), Date.now(), { attesters: [generateKeyPair(), generateKeyPair()] });
     await expect(l.openAccount(k.pub, k, { nullifier: 'n#0', attestations: untrusted })).rejects.toThrow(/quorum/i);
   });
 
@@ -87,54 +84,119 @@ describe('controls for the known-hole tests', () => {
   });
 });
 
-// ── §2.2 identity holes: the gossip path (`addBlock`) never counts ──────────
+// ── §2.2 identity holes, closed by D0 ─────────────────────────────────────────
+// Each failed on the code before D0 (addBlock never counted; v1 attestations
+// signed the commitment only, with no network or time).
 
-describe('identity at consensus (S8 / PROPOSALS D0)', () => {
-  it.fails('KNOWN HOLE (S8 / PROPOSALS D0): addBlock refuses an open with no attestations', () => {
+describe('identity at consensus (S8 / S10 / PROPOSALS D0)', () => {
+  it('addBlock refuses an open with no attestations', () => {
     const eve = generateKeyPair();
-    const r = ledger('mainnet').addBlock(openFor(eve, { commitment: 'ff'.repeat(32), attestations: [] }));
+    const r = ledger('mainnet').addBlock(openFor(eve, { commitment: 'ff'.repeat(32), attestations: [], network: 'mainnet' }));
     expect(r.success).toBe(false);
   });
 
-  it.fails('KNOWN HOLE (S8 / PROPOSALS D0): addBlock refuses an open attested only by an untrusted key', () => {
+  it('addBlock refuses an open attested only by an untrusted key', () => {
     const fred = generateKeyPair();
     const X = generateKeyPair();
     const c = deriveCommitment('anything#0', fred.pub);
-    const r = ledger('mainnet').addBlock(openFor(fred, { commitment: c, attestations: [createAttestation('personhood', c, X)] }));
+    const atts = attestAt(fred.pub, c, Date.now(), { network: 'mainnet', attesters: [X] });
+    const r = ledger('mainnet').addBlock(openFor(fred, { commitment: c, attestations: atts, network: 'mainnet' }));
     expect(r.success).toBe(false);
   });
 
   // Mallory lifts Alice's commitment and her two genuine attestations onto her
-  // own key: the attestations sign the commitment, never the account key.
-  function liftedOpen(): Block {
+  // own key: v2 signs the account key, so the copy fails the signature.
+  function liftedOpen(network: Net): Block {
     const alice = generateKeyPair();
     const cA = deriveCommitment('nidAlice#0', alice.pub);
-    return openFor(generateKeyPair(), { commitment: cA, attestations: attestBoth(cA) });
+    return openFor(generateKeyPair(), { commitment: cA, attestations: attestAt(alice.pub, cA, Date.now(), { network }), network });
   }
 
-  it.fails('KNOWN HOLE (S8 / PROPOSALS D0): light verification refuses an open carrying another account\'s commitment and attestations', () => {
-    const mal = liftedOpen();
+  it('light verification refuses an open carrying another account\'s commitment and attestations', () => {
+    const mal = liftedOpen('testnet');
     expect(verifyAccountHead({ openBlock: mal, headBlock: mal, openInclusionProof: [] }, trusted).ok).toBe(false);
   });
 
-  it.fails('KNOWN HOLE (S8 / PROPOSALS D0): addBlock refuses an open carrying another account\'s commitment and attestations', () => {
-    expect(ledger('mainnet').addBlock(liftedOpen()).success).toBe(false);
+  it('addBlock refuses an open carrying another account\'s commitment and attestations', () => {
+    expect(ledger('mainnet').addBlock(liftedOpen('mainnet')).success).toBe(false);
   });
 
-  it.fails('KNOWN HOLE (S10 / PROPOSALS D0, D9): addBlock refuses an open dated 1970', () => {
-    expect(ledger('mainnet').addBlock(openFor(generateKeyPair(), { timestamp: 0 })).success).toBe(false);
+  it('addBlock refuses an open dated 1970', () => {
+    expect(ledger('mainnet').addBlock(openFor(generateKeyPair(), { timestamp: 0, network: 'mainnet' })).success).toBe(false);
   });
 
-  it.fails('KNOWN HOLE (S10 / PROPOSALS D0, D9): addBlock refuses an open dated ten years ahead', () => {
+  it('addBlock refuses an open dated ten years ahead', () => {
     const future = Date.now() + 10 * 365 * 86_400_000;
-    expect(ledger('mainnet').addBlock(openFor(generateKeyPair(), { timestamp: future })).success).toBe(false);
+    expect(ledger('mainnet').addBlock(openFor(generateKeyPair(), { timestamp: future, network: 'mainnet' })).success).toBe(false);
   });
 
-  it.fails('KNOWN HOLE (S8 / PROPOSALS D0): one open is not accepted on both testnet and mainnet', () => {
+  it('one open is not accepted on both testnet and mainnet', () => {
     const open = openFor(generateKeyPair());
     const onTestnet = ledger('testnet').addBlock(open).success;
     const onMainnet = ledger('mainnet').addBlock(open).success;
     expect(onTestnet && onMainnet).toBe(false);
+    expect(onTestnet).toBe(true);   // the control: it is the network that refuses it
+  });
+
+  it('light verification refuses a testnet open under the mainnet policy', () => {
+    const open = openFor(generateKeyPair());
+    expect(verifyAccountHead({ openBlock: open, headBlock: open, openInclusionProof: [] }, testIdentityPolicy('mainnet')).ok).toBe(false);
+  });
+
+  it('one trusted attester signing twice is not a quorum of two', () => {
+    const k = generateKeyPair();
+    const c = deriveCommitment('twice#0', k.pub);
+    const [a] = attestAt(k.pub, c);
+    const r = ledger().addBlock(openFor(k, { commitment: c, attestations: [a!, a!] }));
+    expect(r).toEqual({ success: false, error: 'open repeats an attester' });
+  });
+
+  it('an open carrying more than 8 attestations is refused before any is verified', () => {
+    const k = generateKeyPair();
+    const c = deriveCommitment('many#0', k.pub);
+    const padding = attestAt(k.pub, c, Date.now(), { attesters: Array.from({ length: 7 }, () => generateKeyPair()) });
+    const r = ledger().addBlock(openFor(k, { commitment: c, attestations: [...attestAt(k.pub, c), ...padding] }));
+    expect(r).toEqual({ success: false, error: 'open carries too many attestations' });
+  });
+
+  it('an attestation window wider than MAX_ATTESTATION_TTL_MS does not count (a trusted key cannot issue a forever-pass)', () => {
+    const k = generateKeyPair();
+    const c = deriveCommitment('wide#0', k.pub);
+    const r = ledger().addBlock(openFor(k, { commitment: c, attestations: attestAt(k.pub, c, 0, { ttlMs: 100 * 365 * 86_400_000 }) }));
+    expect(r.success).toBe(false);
+  });
+
+  it('a tampered issue time breaks the signature', () => {
+    const k = generateKeyPair();
+    const c = deriveCommitment('tamper#0', k.pub);
+    const atts = attestAt(k.pub, c, Date.now()).map(a => ({ ...a, issuedAt: 0 }));
+    expect(ledger().addBlock(openFor(k, { commitment: c, attestations: atts, timestamp: 1 })).success).toBe(false);
+  });
+
+  it('a type that is not personhood v1 does not count', () => {
+    const k = generateKeyPair();
+    const c = deriveCommitment('type#0', k.pub);
+    expect(ledger().addBlock(openFor(k, { commitment: c, attestations: attestAt(k.pub, c, Date.now(), { type: 'stake' }) })).success).toBe(false);
+  });
+
+  it('honest: an open authored after its attestations expired (a slow PIN step) is dated inside the window and accepted', async () => {
+    const author = ledger();
+    const k = generateKeyPair();
+    const nullifier = 'slow#0';
+    const issuedAt = Date.now() - 60 * 60_000;
+    const open = await author.openAccount(k.pub, k, { nullifier, attestations: attestAt(k.pub, deriveCommitment(nullifier, k.pub), issuedAt) });
+    expect(open.timestamp).toBe(open.attestations![0]!.expiresAt);
+    expect(ledger().addBlock(open)).toEqual({ success: true });
+  });
+
+  it('honest: openAccount drops an untrusted relay\'s attestation rather than carrying it', async () => {
+    const k = generateKeyPair();
+    const nullifier = 'extra#0';
+    const c = deriveCommitment(nullifier, k.pub);
+    const extra = attestAt(k.pub, c, Date.now(), { attesters: [generateKeyPair()] });
+    const open = await ledger().openAccount(k.pub, k, { nullifier, attestations: [...extra, ...attestAt(k.pub, c)] });
+    expect(open.attestations).toHaveLength(2);
+    expect(ledger().addBlock(open)).toEqual({ success: true });
   });
 });
 
@@ -275,10 +337,7 @@ describe('the restart replay never re-seats a block the ledger refused', () => {
     // fix this was { applied 0, restored 1, failed 1 } and bob's receive
     // credited 1,000 × MINT (research 2026-12-19 §2.3, bypass.mts P2).
     const restarted = ledger();
-    await restarted.openAccount(bob.pub, bob, {
-      nullifier: `nid-bob-${bob.pub.slice(0, 8)}#0`,
-      attestations: attestBoth(deriveCommitment(`nid-bob-${bob.pub.slice(0, 8)}#0`, bob.pub)),
-    });
+    await restarted.openAccount(bob.pub, bob, testIdentity(bob.pub, `nid-bob-${bob.pub.slice(0, 8)}#0`));
     const before = restarted.getAccountBalance(bob.pub);
     expect(restarted.replayPersisted([badOpen, send])).toEqual({ applied: 0, restored: 0, failed: 2 });
     expect(restarted.getUnclaimedForAccount(bob.pub)).toEqual([]);

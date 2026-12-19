@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { generateKeyPair, sign } from '../../engine/core/keys';
 import { AccountAccumulator } from '../../engine/core/accumulator';
 import { createOpenBlock, encodeBlock } from '../../engine/core/block';
-import { createAttestation } from '../../engine/core/attestation';
 import { deriveCommitment } from '../../engine/core/identity';
 import { bytesToHex } from '../../engine/core/hash';
 import {
@@ -11,6 +10,7 @@ import {
   isStorableAccountGossip, parsePeerAddrs, encode, decode,
 } from './gossip';
 import { MAX_ADDRS_PER_PEER } from './bounded';
+import { attestAt } from '../../engine/core/test-identity';
 
 const RELAY = '/dns4/relay.example/tcp/9090/ws/p2p/12D3KooWAbc';
 
@@ -125,7 +125,7 @@ describe('engine gossip parsing', () => {
     const attester = generateKeyPair();
     const commitment = deriveCommitment(account.pub.slice(0, 16), account.pub);
     return createOpenBlock(
-      { accountId: account.pub, identityCommitment: commitment, attestations: [createAttestation('personhood', commitment, attester)], timestamp: 1000 },
+      { accountId: account.pub, identityCommitment: commitment, attestations: attestAt(account.pub, commitment, 1000), timestamp: 1000 },
       account.priv, new AccountAccumulator(),
     );
   }

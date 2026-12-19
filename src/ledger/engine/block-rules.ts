@@ -1,5 +1,6 @@
-import { GENESIS_PREV, type Block } from '../../engine/core/block.js';
-import { MINT } from './types.js';
+import type { Block } from '../../engine/core/block.js';
+import type { QuorumPolicy } from '../../engine/core/attestation.js';
+import { checkOpenBlock } from '../../engine/core/open-identity.js';
 import { nftTokenId } from './nft-state.js';
 import { isBlockTimestamp } from '../../engine/core/timestamps.js';
 
@@ -20,13 +21,12 @@ export interface RuleContext {
   validateStorage(block: Block): string | null | undefined;
 }
 
-/** Shape rules for an index-0 block, independent of what we already hold. */
-export function checkGenesis(block: Block): string | undefined {
-  if (block.type !== 'open' || block.previousHash !== GENESIS_PREV) return 'bad genesis';
-  if (!isBlockTimestamp(block.timestamp)) return 'timestamp must be a safe non-negative integer';
-  // Balance conservation: an open mints EXACTLY the genesis amount, no more.
-  if (block.balance !== MINT) return 'open must mint exactly the genesis amount';
-  return undefined;
+/**
+ * An index-0 block: the shared open rule (shape, exact grant, identity quorum,
+ * T5) — the same function light verification and relay admission run (D0).
+ */
+export function checkGenesis(block: Block, identityPolicy: QuorumPolicy): string | undefined {
+  return checkOpenBlock(block, identityPolicy);
 }
 
 /**

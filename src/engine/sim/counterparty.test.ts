@@ -6,8 +6,9 @@ import {
   measureCounterparty,
   wireBytes,
 } from './counterparty.js';
+import { testIdentityPolicy } from '../core/test-identity.js';
 
-const POLICY = { min: 1, requiredTypes: ['personhood'] as const };
+const POLICY = testIdentityPolicy();
 
 describe('G2 — counterparty verification by proof, not chain replication', () => {
   it('a recipient verifies a payment from the compact packet alone', () => {

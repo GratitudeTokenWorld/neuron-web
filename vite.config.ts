@@ -1,6 +1,9 @@
 import { defineConfig } from 'vite';
 import { libp2pRelay } from './relay/vite-plugin';
 import { deriveDevRelayProxies, devRelayBases } from './src/network/dev-relay-proxy';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { generateKeyPair, publicKeyFromPrivate } from './src/engine/core/keys';
 
 /**
  * The bootstrap relays baked into the client (see `__BOOTSTRAP_ADDRS__` below).
@@ -22,7 +25,28 @@ function requiredAttesters(isServe: boolean): number {
   return isServe ? n : Math.max(2, n);
 }
 
+/**
+ * ⚠ DEV SERVER ONLY — the local relay's engine attester key, for a LOCAL_ONLY
+ * stack whose only attester is that relay (D0: consensus trusts the baked set
+ * only). Read from, or created at, the path the relay loads it from
+ * (relay/config.ts → ATTESTER_KEY_FILE), so both agree before the relay starts.
+ */
+function localAttesterPub(): string {
+  const file = process.env.ATTESTER_KEY_FILE
+    || join(process.env.RELAY_DATA_DIR || '.relay-data', '.relay-attester-key.json');
+  if (!existsSync(file)) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ priv: generateKeyPair().priv }), { mode: 0o600 });
+  }
+  return publicKeyFromPrivate(JSON.parse(readFileSync(file, 'utf8')).priv);
+}
+
 export default defineConfig(({ command }) => {
+  // ⚠ DEV SERVER ONLY — a trusted attester outside the baked set. Same guard as the proxy.
+  const devAttesters = command === 'serve' && process.env.LOCAL_ONLY ? [localAttesterPub()] : [];
+  if (command !== 'serve' && devAttesters.length > 0) {
+    throw new Error('a dev attester must never be baked into a build — see vite.config.ts → localAttesterPub');
+  }
   // ⚠ DEV SERVER ONLY — MUST NOT REACH ANY BUILD, TESTNET INCLUDED.
   // See src/network/dev-relay-proxy.ts for what this is and why it must go.
   // `command === 'serve'` is the structural guard: `npm run build` derives an
@@ -139,12 +163,17 @@ export default defineConfig(({ command }) => {
     // the client can reach a raw-IP attester from an HTTPS tunnel. `{}` in every
     // build, which makes the client-side lookup inert. See dev-relay-proxy.ts.
     __DEV_RELAY_BASES__: JSON.stringify(devRelayBases(devRelayProxies)),
-    // Personhood attesters required to open an account. 1 for an isolated
-    // LOCAL_ONLY dev stack (single local relay), 2 in production (two super-nodes).
+    // k: trusted personhood attesters an open needs — the client's CONSENSUS
+    // quorum (D0). 1 for an isolated LOCAL_ONLY dev stack (single local relay),
+    // 2 in production (two super-nodes).
     // Override with REQUIRED_ATTESTERS=<n>. A build never goes below 2 — until
     // 2026-10-17 `LOCAL_ONLY=1 npm run build` shipped a single-attester client,
     // the same unguarded-env shape as STORAGE_TIMING (SCREENING.md §14).
     __REQUIRED_ATTESTERS__: JSON.stringify(requiredAttesters(command === 'serve')),
+    // ⚠ DEV SERVER ONLY, REMOVE BEFORE PRODUCTION — the LOCAL_ONLY relay's
+    // attester key, trusted beside the baked set (src/ledger/engine/types.ts →
+    // DEV_ATTESTERS). `[]` in every build (the throw above).
+    __DEV_ATTESTERS__: JSON.stringify(devAttesters),
     // ⚠ DEV SERVER ONLY, REMOVE BEFORE PRODUCTION — `STORAGE_TIMING=fast`
     // compresses every storage duration by 120× (2-min tick, 12-min epoch,
     // 6-min lease) so the lease/repair/settlement cycle is testable in a sitting

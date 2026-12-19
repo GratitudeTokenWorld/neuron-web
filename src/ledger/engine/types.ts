@@ -68,12 +68,21 @@ export const DEFAULT_COMMITTEE_SIZE = 64;
 export const EPOCH_WEIGHT_RETAIN = 4;
 
 /**
- * Independent personhood attesters required to OPEN an account (k-of-N Sybil
- * resistance; ARCHITECTURE.md §10.2). Gates new accounts only — replayed chains
- * go through addBlock. Build-injected (`__REQUIRED_ATTESTERS__`): 1 for a
- * LOCAL_ONLY dev stack, else 2; 2 outside the bundler.
+ * k: distinct trusted personhood attesters an open needs (D0; ARCHITECTURE.md
+ * §10.2) — the client's consensus quorum, so every node of a build agrees.
+ * Build-injected (`__REQUIRED_ATTESTERS__`): a dev server may lower it
+ * (LOCAL_ONLY: 1), a build floors it at 2 (vite.config.ts → requiredAttesters);
+ * 2 outside the bundler, = IDENTITY_QUORUM.
  */
 declare const __REQUIRED_ATTESTERS__: number | undefined;
 export const REQUIRED_ATTESTERS = typeof __REQUIRED_ATTESTERS__ !== 'undefined' ? __REQUIRED_ATTESTERS__ : 2;
+
+/**
+ * ⚠ DEV SERVER ONLY, REMOVE BEFORE PRODUCTION — the local relay's attester key,
+ * trusted beside the baked set on a `serve` + LOCAL_ONLY stack (one relay, no
+ * baked attester reachable). `[]` in every build (vite.config.ts refuses otherwise).
+ */
+declare const __DEV_ATTESTERS__: string[] | undefined;
+export const DEV_ATTESTERS: readonly string[] = typeof __DEV_ATTESTERS__ !== 'undefined' ? __DEV_ATTESTERS__ : [];
 
 export type BlockStatus = 'final' | 'confirmed' | 'rejected' | 'pending' | 'unknown';

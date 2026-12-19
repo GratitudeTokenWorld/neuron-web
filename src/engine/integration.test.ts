@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { generateKeyPair, type KeyPair } from './core/keys.js';
 import { AccountAccumulator } from './core/accumulator.js';
 import { createOpenBlock, createBlock, type Block } from './core/block.js';
-import { createAttestation, checkQuorum } from './core/attestation.js';
+import { checkQuorum } from './core/attestation.js';
+import { attestAt, testIdentityPolicy } from './core/test-identity.js';
 import { deriveCommitment, InMemoryIdentityRegistry } from './core/identity.js';
 import { AccountStore } from './node/account-store.js';
 import { Subscription } from './node/subscription.js';
@@ -25,22 +26,17 @@ import { ChordDht } from './content/dht.js';
  *            discovered + reassembled by another node
  */
 
-const attesterPersonhood = generateKeyPair();
-const attesterStake = generateKeyPair();
-const identityPolicy = { min: 2, requiredTypes: ['personhood', 'stake'] };
+const identityPolicy = testIdentityPolicy();
 
 function openAccount(registry: InMemoryIdentityRegistry, label: string): { keys: KeyPair; open: Block; acc: AccountAccumulator } {
   const keys = generateKeyPair();
   const nullifier = 'human-' + label; // a real human's unlinkable tag
   const commitment = deriveCommitment(nullifier, keys.pub);
-  const attestations = [
-    createAttestation('personhood', commitment, attesterPersonhood),
-    createAttestation('stake', commitment, attesterStake),
-  ];
+  const attestations = attestAt(keys.pub, commitment, 1000);
   // global dedup: one human → one account
   expect(registry.register(nullifier, commitment, keys.pub).ok).toBe(true);
   // identity quorum holds
-  expect(checkQuorum(attestations, commitment, identityPolicy).ok).toBe(true);
+  expect(checkQuorum(attestations, { accountId: keys.pub, claimHash: commitment, at: 1000 }, identityPolicy).ok).toBe(true);
 
   const acc = new AccountAccumulator();
   const open = createOpenBlock({ accountId: keys.pub, identityCommitment: commitment, attestations, timestamp: 1000 }, keys.priv, acc);

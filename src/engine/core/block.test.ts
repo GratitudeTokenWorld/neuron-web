@@ -2,15 +2,15 @@ import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from './keys.js';
 import { AccountAccumulator } from './accumulator.js';
 import { createOpenBlock, createBlock, verifyBlock, MINT_AMOUNT, GENESIS_PREV } from './block.js';
-import { createAttestation } from './attestation.js';
 import { deriveCommitment } from './identity.js';
+import { attestAt } from './test-identity.js';
 
 function openAccount() {
   const account = generateKeyPair();
   const attester = generateKeyPair();
   const nullifier = account.pub.slice(0, 16);
   const commitment = deriveCommitment(nullifier, account.pub);
-  const attestations = [createAttestation('personhood', commitment, attester)];
+  const attestations = attestAt(account.pub, commitment, 1000);
   const acc = new AccountAccumulator();
   const open = createOpenBlock(
     { accountId: account.pub, identityCommitment: commitment, attestations, timestamp: 1000 },

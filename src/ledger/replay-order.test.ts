@@ -2,9 +2,10 @@ import { describe, it, expect } from 'vitest';
 
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { type Block } from '../engine/core/block.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * Replay-ordering soundness. Blocks can replay/sync in any cross-account order. A
@@ -13,18 +14,17 @@ import { type Block } from '../engine/core/block.js';
  * and an NFT send replayed after its receive must not clobber the new owner.
  */
 
-const attester = generateKeyPair();
 
 async function openAcct(ledger: EngineLedger, keys: SignerKeys, username: string, nullifier: string): Promise<Block> {
   const c = deriveCommitment(nullifier, keys.pub);
-  const open = await ledger.openAccount(keys.pub, keys, { nullifier, attestations: [createAttestation('personhood', c, attester)] });
+  const open = await ledger.openAccount(keys.pub, keys, { nullifier, attestations: attestAt(keys.pub, c) });
   ledger.registerAccount({ username, pub: keys.pub });
   return open;
 }
 
 describe('replay-order soundness', () => {
   it('a payment is not double-claimed when the receive replays before the send', async () => {
-    const src = new EngineLedger('testnet');
+    const src = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     await openAcct(src, alice, 'alice', 'human-alice');
@@ -34,7 +34,7 @@ describe('replay-order soundness', () => {
     const recv = (await src.createReceive(bob.pub, send.hash, bob)).block!;
 
     // Fresh node, problematic order: opens → bob's RECEIVE → alice's SEND.
-    const dst = new EngineLedger('testnet');
+    const dst = testLedger();
     expect(dst.addBlock(src.getAccountChain(alice.pub)[0]!).success).toBe(true);
     expect(dst.addBlock(src.getAccountChain(bob.pub)[0]!).success).toBe(true);
     expect(dst.addBlock(recv).success).toBe(true);   // receive before its source
@@ -47,7 +47,7 @@ describe('replay-order soundness', () => {
   });
 
   it('NFT ownership survives an nft-send replayed after its receive', async () => {
-    const src = new EngineLedger('testnet');
+    const src = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     await openAcct(src, alice, 'alice', 'human-alice');
@@ -57,7 +57,7 @@ describe('replay-order soundness', () => {
     src.addBlock(nsend);
     const nrecv = (await src.createReceiveNft(bob.pub, nsend.hash, bob)).block!;
 
-    const dst = new EngineLedger('testnet');
+    const dst = testLedger();
     dst.addBlock(src.getAccountChain(alice.pub)[0]!);
     dst.addBlock(src.getAccountChain(bob.pub)[0]!);
     dst.addBlock(src.getAccountChain(alice.pub)[1]!); // nft-mint
@@ -74,7 +74,7 @@ describe('replay-order soundness', () => {
     // chain up to his older nft-receive was persisted. On reload the newest
     // evidence about bob was "bob received it", so the token hopped back to him
     // and vanished from alice's wallet on every refresh.
-    const source = new EngineLedger('testnet');
+    const source = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     await openAcct(source, alice, 'alice', 'human-alice');
@@ -94,7 +94,7 @@ describe('replay-order soundness', () => {
     const bobPersisted = source.getAccountChain(bob.pub).filter(b => b.hash !== back.block!.hash);
 
     for (const aliceFirst of [true, false]) {
-      const replay = new EngineLedger('testnet');
+      const replay = testLedger();
       for (const b of aliceFirst ? [...aliceChain, ...bobPersisted] : [...bobPersisted, ...aliceChain]) {
         replay.addBlock(b);
       }
@@ -110,7 +110,7 @@ describe('replay-order soundness', () => {
   it('a proof-claimed NFT survives reload: kept mint + send blocks re-seat it', async () => {
     // A proof claim holds NONE of the counterparty chains, so on reload
     // addBlock rejects those blocks and the token would render as nothing.
-    const source = new EngineLedger('testnet');
+    const source = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     await openAcct(source, alice, 'alice', 'human-alice');
@@ -120,7 +120,7 @@ describe('replay-order soundness', () => {
     const out = await source.createTransferNft(alice.pub, tokenId, bob.pub, alice);
 
     // Bob claims by proof, holding nothing of alice's chain.
-    const bobLedger = new EngineLedger('testnet');
+    const bobLedger = testLedger();
     await openAcct(bobLedger, bob, 'bob', 'human-bob');
     bobLedger.registerVerifiedMint(source.buildMintProof(alice.pub, tokenId)!, tokenId);
     bobLedger.registerVerifiedSend(source.buildCounterpartyPacket(alice.pub, out.block!.hash)!, bob.pub);
@@ -128,7 +128,7 @@ describe('replay-order soundness', () => {
     expect(bobLedger.getNftsOwnedBy(bob.pub)).toHaveLength(1);
 
     // Reload: bob's OWN chain replays; the retained foreign blocks do not.
-    const reloaded = new EngineLedger('testnet');
+    const reloaded = testLedger();
     for (const b of bobLedger.getAccountChain(bob.pub)) reloaded.addBlock(b);
     expect(reloaded.addBlock(mint.block!).success).toBe(false);   // no minter chain
     expect(reloaded.getNftsOwnedBy(bob.pub)).toHaveLength(0);     // owned but unrenderable
@@ -140,7 +140,7 @@ describe('replay-order soundness', () => {
 
     // Tampered blocks are refused by the restore path too, and restoring a
     // send already claimed must not re-offer it.
-    const fresh = new EngineLedger('testnet');
+    const fresh = testLedger();
     expect(fresh.restoreVerifiedBlock({ ...mint.block!, contentRef: 'cid-evil' })).toBe(false);
     expect(reloaded.restoreVerifiedBlock(out.block!)).toBe(true);
     expect(reloaded.getUnclaimedNftsForAccount(bob.pub)).toHaveLength(0);
@@ -148,7 +148,7 @@ describe('replay-order soundness', () => {
   });
 
   it('still rejects a genuine non-owner nft-send forgery', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const bob = generateKeyPair();
     await openAcct(ledger, alice, 'alice', 'human-alice');

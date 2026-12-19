@@ -1,10 +1,10 @@
 import { generateKeyPair, type KeyPair } from '../core/keys.js';
 import { AccountAccumulator } from '../core/accumulator.js';
 import { createOpenBlock, createBlock, MINT_AMOUNT, type Block } from '../core/block.js';
-import { createAttestation } from '../core/attestation.js';
 import { deriveCommitment } from '../core/identity.js';
 import { Subscription } from '../node/subscription.js';
 import { SimNode, SimNetwork } from './network.js';
+import { attestAt } from '../core/test-identity.js';
 
 /**
  * Scale-invariant scenario.
@@ -51,7 +51,7 @@ interface BuiltAccount {
 function buildAccountChain(keys: KeyPair, attester: KeyPair, blocksPerAccount: number, numShards: number): Block[] {
   const nullifier = keys.pub.slice(0, 16);
   const commitment = deriveCommitment(nullifier, keys.pub);
-  const attestations = [createAttestation('personhood', commitment, attester)];
+  const attestations = attestAt(keys.pub, commitment, 1000);
   const acc = new AccountAccumulator();
   const blocks: Block[] = [];
   const open = createOpenBlock(

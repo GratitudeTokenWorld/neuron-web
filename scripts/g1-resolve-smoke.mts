@@ -44,6 +44,10 @@ import { accountRecordPayload, resolveAccountFromRelays, verifyAccountRecordSig,
 import { verifyPacket, verifyMintProof } from '../src/engine/core/counterparty-proof.js';
 import { createBlock } from '../src/engine/core/block.js';
 import { hashHex, utf8ToBytes } from '../src/engine/core/hash.js';
+import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
+import { liveIdentity } from './probe-identity.mjs';
+
+const POLICY = identityPolicyFor('testnet');
 
 const RELAYS = [
   { name: 'relay-1', dial: '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU', http: 'http://185.104.183.95:9092' },
@@ -119,7 +123,8 @@ check(missing === null, 'unknown username resolves to null');
 // "what is addressed to <recipient>?" — the query a wiped-and-recovered
 // device uses to find transfers it slept through.
 const recipient = generateKeyPair().pub;
-const chain = buildSenderChain(4, 2, recipient); // open + 3 sends, index 2 → recipient
+// Attested by every relay in RELAYS: archives admit only baked-attester opens (D0).
+const chain = buildSenderChain(4, 2, recipient, await liveIdentity(RELAYS.map((r) => r.http))); // open + 3 sends, index 2 → recipient
 const blockTopic = `neuronchain/v1/testnet/engine-blocks/${chain.blocks[0]!.shard}`;
 pubsub.subscribe(blockTopic);
 await sleep(2000);
@@ -154,7 +159,7 @@ const senderId = chain.blocks[0]!.accountId;
 const sendHash = chain.blocks[2]!.hash;
 for (const r of RELAYS) {
   const packet = await fetchHeadProof([r.http], senderId, sendHash, 'testnet');
-  const verdict = packet ? verifyPacket(packet, recipient, { min: 1, requiredTypes: ['personhood'] }) : { ok: false, reason: 'no packet' };
+  const verdict = packet ? verifyPacket(packet, recipient, POLICY) : { ok: false, reason: 'no packet' };
   check(verdict.ok === true, `${r.name} serves a proof packet that verifies for the recipient (${verdict.reason ?? 'ok'})`);
   if (packet) {
     check(
@@ -178,7 +183,7 @@ const mintBlock = createBlock(
   {
     accountId: senderId, index: chain.blocks.length, type: 'nft-mint',
     previousHash: chain.blocks[chain.blocks.length - 1]!.hash, shard: chain.blocks[0]!.shard,
-    timestamp: 2000, balance: chain.blocks[chain.blocks.length - 1]!.balance,
+    timestamp: chain.blocks[chain.blocks.length - 1]!.timestamp + 1, balance: chain.blocks[chain.blocks.length - 1]!.balance,
     tokenId: mintTokenId, contentRef: 'cid-smoke', nftMeta: { name: 'Smoke' },
   },
   chain.keys.priv,
@@ -190,7 +195,7 @@ await sleep(3000);
 
 for (const r of RELAYS) {
   const proof = await fetchMintProof([r.http], mintTokenId, 'testnet');
-  const verdict = proof ? verifyMintProof(proof, mintTokenId, { min: 1, requiredTypes: ['personhood'] }) : { ok: false, reason: 'no proof' };
+  const verdict = proof ? verifyMintProof(proof, mintTokenId, POLICY) : { ok: false, reason: 'no proof' };
   check(verdict.ok === true, `${r.name} serves a mint proof that verifies (${verdict.reason ?? 'ok'})`);
   check(
     !!proof && proof.mintBlock.contentRef === 'cid-smoke' && proof.mintBlock.accountId === senderId,

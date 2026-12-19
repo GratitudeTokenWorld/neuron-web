@@ -1,12 +1,13 @@
 import type { Block } from './block.js';
-import { verifyBlock, GENESIS_PREV } from './block.js';
+import { verifyBlock } from './block.js';
 import { verifyInclusion } from './accumulator.js';
-import { checkQuorum, type QuorumPolicy } from './attestation.js';
+import type { QuorumPolicy } from './attestation.js';
+import { checkOpenBlock } from './open-identity.js';
 import type { Hex } from './hash.js';
 
 /**
  * Light verification of an account head from O(log n) data, no chain replay:
- * the genesis OPEN block (identity commitment + attestation quorum), the HEAD
+ * the genesis OPEN block (the shared open rule, `checkOpenBlock`), the HEAD
  * (signed, carrying the accumulator root), and a proof that OPEN is leaf 0 under
  * that root. Proves authenticity only — that the head is the LATEST is the
  * committee's job (`consensus/finality.ts`).
@@ -30,20 +31,11 @@ export interface HeadVerification {
 export function verifyAccountHead(proof: AccountHeadProof, identityPolicy: QuorumPolicy): HeadVerification {
   const { openBlock, headBlock, openInclusionProof } = proof;
 
-  if (openBlock.type !== 'open' || openBlock.index !== 0 || openBlock.previousHash !== GENESIS_PREV) {
-    return { ok: false, reason: 'open block is not a valid genesis block' };
-  }
   if (!verifyBlock(openBlock)) {
     return { ok: false, reason: 'open block failed signature/hash check' };
   }
-
-  if (!openBlock.identityCommitment || !openBlock.attestations) {
-    return { ok: false, reason: 'open block missing identity commitment or attestations' };
-  }
-  const quorum = checkQuorum(openBlock.attestations, openBlock.identityCommitment, identityPolicy);
-  if (!quorum.ok) {
-    return { ok: false, reason: `identity quorum failed: ${quorum.reason}` };
-  }
+  const openErr = checkOpenBlock(openBlock, identityPolicy);
+  if (openErr) return { ok: false, reason: `open block: ${openErr}` };
 
   if (!verifyBlock(headBlock)) {
     return { ok: false, reason: 'head block failed signature/hash check' };

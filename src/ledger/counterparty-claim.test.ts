@@ -2,9 +2,10 @@ import { describe, it, expect } from 'vitest';
 
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import type { Block } from '../engine/core/block.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * G2 — claim a payment via a counterparty proof packet, holding NOTHING of the
@@ -14,19 +15,18 @@ import type { Block } from '../engine/core/block.js';
  * cases: tampering, mis-addressing, replayed claims, frozen senders.
  */
 
-const attester = generateKeyPair();
 
 async function openAcct(ledger: EngineLedger, keys: SignerKeys, nullifier: string): Promise<Block> {
   const commitment = deriveCommitment(nullifier, keys.pub);
   return ledger.openAccount(keys.pub, keys, {
     nullifier,
-    attestations: [createAttestation('personhood', commitment, attester)],
+    attestations: attestAt(keys.pub, commitment),
   });
 }
 
 /** Alice's world: a chain with some noise sends and one payment to `to`. */
 async function senderLedgerWithPayment(to: string, amount: number) {
-  const ledger = new EngineLedger('testnet');
+  const ledger = testLedger();
   const alice = generateKeyPair();
   await openAcct(ledger, alice, 'human-alice');
   // createSend resolves recipients through the account registry — register them.
@@ -41,7 +41,7 @@ async function senderLedgerWithPayment(to: string, amount: number) {
 
 describe('G2 — counterparty proof claims (no sender chain held)', () => {
   it('bob claims from the packet alone and never holds alice’s chain', async () => {
-    const bobLedger = new EngineLedger('testnet');
+    const bobLedger = testLedger();
     const bob = generateKeyPair();
     await openAcct(bobLedger, bob, 'human-bob');
     const before = bobLedger.getAccountBalance(bob.pub);
@@ -66,7 +66,7 @@ describe('G2 — counterparty proof claims (no sender chain held)', () => {
   });
 
   it('rejects forged packets: tampered amount, wrong recipient, foreign send', async () => {
-    const bobLedger = new EngineLedger('testnet');
+    const bobLedger = testLedger();
     const bob = generateKeyPair();
     await openAcct(bobLedger, bob, 'human-bob');
 
@@ -98,7 +98,7 @@ describe('G2 — counterparty proof claims (no sender chain held)', () => {
   });
 
   it('a packet cannot be claimed twice', async () => {
-    const bobLedger = new EngineLedger('testnet');
+    const bobLedger = testLedger();
     const bob = generateKeyPair();
     await openAcct(bobLedger, bob, 'human-bob');
 
@@ -121,12 +121,12 @@ describe('G2 — counterparty proof claims (no sender chain held)', () => {
   });
 
   it('claims an NFT from proofs alone — transfer packet + mint proof', async () => {
-    const bobLedger = new EngineLedger('testnet');
+    const bobLedger = testLedger();
     const bob = generateKeyPair();
     await openAcct(bobLedger, bob, 'human-bob');
 
     // Alice's world: she mints a token and sends it to bob.
-    const aliceLedger = new EngineLedger('testnet');
+    const aliceLedger = testLedger();
     const alice = generateKeyPair();
     await openAcct(aliceLedger, alice, 'human-alice');
     aliceLedger.registerAccount({ username: 'bob', pub: bob.pub });
@@ -155,11 +155,11 @@ describe('G2 — counterparty proof claims (no sender chain held)', () => {
   });
 
   it('rejects forged mint proofs: wrong token, non-mint block, foreign chain', async () => {
-    const bobLedger = new EngineLedger('testnet');
+    const bobLedger = testLedger();
     const bob = generateKeyPair();
     await openAcct(bobLedger, bob, 'human-bob');
 
-    const aliceLedger = new EngineLedger('testnet');
+    const aliceLedger = testLedger();
     const alice = generateKeyPair();
     await openAcct(aliceLedger, alice, 'human-alice');
     const mintA = await aliceLedger.createMintNft(alice.pub, 'cid-a', {}, alice);
@@ -181,7 +181,7 @@ describe('G2 — counterparty proof claims (no sender chain held)', () => {
     expect(bobLedger.registerVerifiedMint(notAMint, tokenA).ok).toBe(false);
 
     // Mint from a DIFFERENT chain: valid in isolation, not committed by this head.
-    const malloryLedger = new EngineLedger('testnet');
+    const malloryLedger = testLedger();
     const mallory = generateKeyPair();
     await openAcct(malloryLedger, mallory, 'human-mallory');
     const mintM = await malloryLedger.createMintNft(mallory.pub, 'cid-m', {}, mallory);
@@ -192,7 +192,7 @@ describe('G2 — counterparty proof claims (no sender chain held)', () => {
   });
 
   it('refuses packets from a sender proven to have equivocated', async () => {
-    const bobLedger = new EngineLedger('testnet');
+    const bobLedger = testLedger();
     const bob = generateKeyPair();
     await openAcct(bobLedger, bob, 'human-bob');
 

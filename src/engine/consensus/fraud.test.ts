@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from '../core/keys.js';
 import { AccountAccumulator } from '../core/accumulator.js';
 import { createOpenBlock, createBlock, type Block } from '../core/block.js';
-import { createAttestation } from '../core/attestation.js';
 import { deriveCommitment } from '../core/identity.js';
 import { proveDoubleSpend, verifyDoubleSpend } from './fraud.js';
+import { attestAt } from '../core/test-identity.js';
 
 function openAccount() {
   const k = generateKeyPair();
@@ -12,7 +12,7 @@ function openAccount() {
   const c = deriveCommitment(k.pub.slice(0, 16), k.pub);
   const acc = new AccountAccumulator();
   const open = createOpenBlock(
-    { accountId: k.pub, identityCommitment: c, attestations: [createAttestation('personhood', c, at)], timestamp: 1000 },
+    { accountId: k.pub, identityCommitment: c, attestations: attestAt(k.pub, c, 1000), timestamp: 1000 },
     k.priv,
     acc,
   );

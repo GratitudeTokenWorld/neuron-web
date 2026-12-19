@@ -1,12 +1,13 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { EngineLedger } from './engine-ledger.js';
 import { generateKeyPair, sign } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { ReaderReceiptBook, receiptPayload, type SignedReceipt } from '../engine/content/read-receipts.js';
 import { readCredit, DEFAULT_TAPER } from '../engine/content/read-credit.js';
 import { settlementPeriodMs, periodIndexAt } from '../engine/content/storage-settlement.js';
 import { STORAGE_EPOCH_MS } from '../engine/content/provider-ledger.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * The round trip, end to end: readers read, sign receipts, the provider settles
@@ -18,13 +19,12 @@ import { STORAGE_EPOCH_MS } from '../engine/content/provider-ledger.js';
  * into money. If this passes, the path exists.
  */
 
-const attester = generateKeyPair();
 
 async function openProvider(ledger: EngineLedger, keys: ReturnType<typeof generateKeyPair>, name: string) {
   const nullifier = `nid-${name}`;
   await ledger.openAccount(keys.pub, keys, {
     nullifier,
-    attestations: [createAttestation('personhood', deriveCommitment(nullifier, keys.pub), attester)],
+    attestations: attestAt(keys.pub, deriveCommitment(nullifier, keys.pub)),
   });
   await ledger.createStorageRegister(keys.pub, 100, keys, `dev-${name}`);
 }
@@ -58,7 +58,7 @@ afterEach(() => { vi.useRealTimers(); });
 
 describe('readers attest, the provider settles, a stranger validates', () => {
   it('mints exactly what the receipts support', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const provider = generateKeyPair();
     await openProvider(ledger, provider, 'provider');
 
@@ -84,7 +84,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
 
     // A node that has never seen any of these receipts accepts the block and
     // derives the same balance — the property the earlier version did not have.
-    const stranger = new EngineLedger('testnet');
+    const stranger = testLedger();
     for (const block of ledger.getAccountChain(provider.pub)) {
       expect(stranger.addBlock(block).success).toBe(true);
     }
@@ -95,7 +95,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
   it('refuses to issue a settlement it knows a peer would reject', async () => {
     // Issuance derives the amount with the validator's own function, so an
     // unpayable set cannot become a block at all.
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const provider = generateKeyPair();
     await openProvider(ledger, provider, 'lonely');
 
@@ -110,7 +110,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
   });
 
   it('pays only the delta on the next period', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const provider = generateKeyPair();
     await openProvider(ledger, provider, 'growing');
 
@@ -136,7 +136,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
     expect(Number(second.block!.amount)).toBe(milliUnitFor(3 * 1_000_000));
 
     // And the stranger still agrees about the balance after both.
-    const stranger = new EngineLedger('testnet');
+    const stranger = testLedger();
     for (const block of ledger.getAccountChain(provider.pub)) {
       expect(stranger.addBlock(block).success).toBe(true);
     }
@@ -144,7 +144,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
   });
 
   it('cannot settle the same period twice', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const provider = generateKeyPair();
     await openProvider(ledger, provider, 'replayer');
     const envelopes = [0, 1, 2].map(() => readerAttesting(provider.pub, 2, 1_000_000).envelope);
@@ -156,7 +156,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
   });
 
   it('refuses to issue a settle that names another period than its own timestamp\'s (R0)', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const provider = generateKeyPair();
     await openProvider(ledger, provider, 'misdated');
     const envelopes = [0, 1, 2].map(() => readerAttesting(provider.pub, 2, 1_000_000).envelope);
@@ -166,7 +166,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
     // Nothing was signed: the chain and its accumulator are where they were.
     expect(ledger.getAccountHead(provider.pub)!.hash).toBe(head.hash);
     expect((await ledger.createStorageSettle(provider.pub, provider, envelopes, nowPeriod())).error).toBeUndefined();
-    const stranger = new EngineLedger('testnet');
+    const stranger = testLedger();
     for (const block of ledger.getAccountChain(provider.pub)) expect(stranger.addBlock(block).success).toBe(true);
   });
 });

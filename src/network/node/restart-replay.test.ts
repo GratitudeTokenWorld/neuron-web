@@ -88,7 +88,8 @@ import { encode } from '../p2p/gossip';
 import { EngineLedger } from '../../ledger/engine-ledger';
 import { MINT } from '../../ledger/engine/types';
 import { generateKeyPair, type KeyPair } from '../../engine/core/keys';
-import { createAttestation } from '../../engine/core/attestation';
+import { testIdentity, testIdentityPolicy } from '../../engine/core/test-identity';
+import { testLedger } from '../../ledger/test-ledger';
 import { deriveCommitment } from '../../engine/core/identity';
 import { createOpenBlock, createBlock, encodeBlock, type Block } from '../../engine/core/block';
 import { AccountAccumulator } from '../../engine/core/accumulator';
@@ -121,7 +122,7 @@ afterEach(async () => {
 });
 
 async function startNode(): Promise<NeuronNode> {
-  const node = new NeuronNode('testnet');
+  const node = new NeuronNode('testnet', testIdentityPolicy());
   nodes.push(node);
   await node.start();
   return node;
@@ -145,21 +146,17 @@ async function gossip(node: NeuronNode, block: Block): Promise<void> {
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 
-const A = generateKeyPair();
-const B = generateKeyPair();
-
 async function opened(l: EngineLedger, name: string): Promise<KeyPair> {
   const k = generateKeyPair();
   const nullifier = `nid-${name}-${k.pub.slice(0, 8)}#0`;
-  const c = deriveCommitment(nullifier, k.pub);
-  await l.openAccount(k.pub, k, { nullifier, attestations: [createAttestation('personhood', c, A), createAttestation('personhood', c, B)] });
+  await l.openAccount(k.pub, k, testIdentity(k.pub, nullifier));
   l.registerAccount({ username: name, pub: k.pub });
   return k;
 }
 
 /** A chain the honest source ledger built: alice opens and pays bob twice; bob claims the first. */
 async function honestWorld() {
-  const src = new EngineLedger('testnet', undefined, { min: 2, requiredTypes: ['personhood'] });
+  const src = testLedger();
   const alice = await opened(src, 'alice');
   const bob = await opened(src, 'bob');
   const pay1 = (await src.createSend(alice.pub, bob.pub, 25, alice)).block!;
@@ -274,7 +271,7 @@ describe('honest blocks still survive a restart', () => {
     nodes.splice(nodes.indexOf(first), 1);
 
     // pay1 arrives during start-up — before the node's replay has run.
-    const node = new NeuronNode('testnet');
+    const node = new NeuronNode('testnet', testIdentityPolicy());
     nodes.push(node);
     h.duringStart = () => gossip(node, pay1!);
     await node.start();
@@ -314,7 +311,7 @@ function signSend(chain: readonly Block[], keys: KeyPair, to: string, amount: bi
 
 describe('what addBlock retained is written only when it is evidence', () => {
   it('a refused stale send (not a fork) is not written by the publish loop nor claimable after a restart', async () => {
-    const src = new EngineLedger('testnet', undefined, { min: 2, requiredTypes: ['personhood'] });
+    const src = testLedger();
     const mal = await opened(src, 'mallory');
     const bob = generateKeyPair();
     src.registerAccount({ username: 'bob', pub: bob.pub });
@@ -336,7 +333,7 @@ describe('what addBlock retained is written only when it is evidence', () => {
   });
 
   it('a fork sibling is written on arrival, so a restart before any publish still freezes the account', async () => {
-    const src = new EngineLedger('testnet', undefined, { min: 2, requiredTypes: ['personhood'] });
+    const src = testLedger();
     const mal = await opened(src, 'mallory');
     const alice = generateKeyPair();
     src.registerAccount({ username: 'alice', pub: alice.pub });
@@ -358,7 +355,7 @@ describe('what addBlock retained is written only when it is evidence', () => {
 describe('a reset during start-up drops what was gossiped before it', () => {
   it('a block buffered before the replay is not ingested after a reset lands in that window', async () => {
     const w = await honestWorld();
-    const node = new NeuronNode('testnet');
+    const node = new NeuronNode('testnet', testIdentityPolicy());
     nodes.push(node);
     const net = node.net as unknown as { applyReset(g: number): Promise<void>; emit(ev: string, d: unknown): void };
     h.duringStart = async () => {

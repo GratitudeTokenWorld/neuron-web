@@ -49,8 +49,8 @@ import { generateKeyPair } from '../engine/core/keys';
 import { AccountAccumulator } from '../engine/core/accumulator';
 import { createOpenBlock, encodeBlock } from '../engine/core/block';
 import { bytesToHex } from '../engine/core/hash';
-import { createAttestation } from '../engine/core/attestation';
 import { deriveCommitment } from '../engine/core/identity';
+import { attestAt } from '../engine/core/test-identity';
 
 /** Private state the tests inspect. */
 type Internals = {
@@ -93,7 +93,7 @@ describe('Libp2pNetwork own publishes stay under the dedup cap', () => {
     const account = generateKeyPair();
     const commitment = deriveCommitment(account.pub.slice(0, 16), account.pub);
     const block = createOpenBlock(
-      { accountId: account.pub, identityCommitment: commitment, attestations: [createAttestation('personhood', commitment, generateKeyPair())], timestamp: 1000 },
+      { accountId: account.pub, identityCommitment: commitment, attestations: attestAt(account.pub, commitment, 1000), timestamp: 1000 },
       account.priv, new AccountAccumulator(),
     );
     fill(n.processedEngineBlocks);

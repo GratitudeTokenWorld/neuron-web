@@ -50,6 +50,7 @@ import { bytesToHex } from '../src/engine/core/hash.js';
 import { buildSenderChain } from '../src/engine/sim/counterparty.js';
 import { generateKeyPair } from '../src/engine/core/keys.js';
 import { fetchHeadProof } from '../src/network/account-resolver.js';
+import { liveIdentity } from './probe-identity.mjs';
 
 const RELAYS = {
   keep: {
@@ -98,6 +99,11 @@ async function waitFor(fn: () => Promise<boolean>, ms: number): Promise<boolean>
   return false;
 }
 
+// ── 0. An attested identity, while BOTH relays are up ───────────────────────
+// Archives admit only opens attested by the baked pair (D0), and the target
+// re-checks the open when it backfills it.
+const identity = await liveIdentity([RELAYS.keep.http, RELAYS.target.http]);
+
 // ── 1. Open the gap ──────────────────────────────────────────────────────────
 console.log(`stopping ${RELAYS.target.name} to create a real outage window…`);
 ssh(RELAYS.target.ip, 'pm2 stop neuron-relay >/dev/null 2>&1; true');
@@ -119,7 +125,7 @@ const pubsub = node.services.pubsub as { subscribe(t: string): void; publish(t: 
 
 await node.dial(multiaddr(RELAYS.keep.dial));
 const recipient = generateKeyPair().pub;
-const chain = buildSenderChain(4, 2, recipient);
+const chain = buildSenderChain(4, 2, recipient, identity);
 const senderId = chain.blocks[0]!.accountId;
 const sendHash = chain.blocks[2]!.hash;
 const blockTopic = `neuronchain/v1/testnet/engine-blocks/${chain.blocks[0]!.shard}`;

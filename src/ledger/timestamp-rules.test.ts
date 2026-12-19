@@ -1,10 +1,11 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { EngineLedger } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * T1 at consensus (DECISIONS.md 2026-12-19 → D1): `timestamp ≥ parent.timestamp`
@@ -13,7 +14,6 @@ import { AccountAccumulator } from '../engine/core/accumulator.js';
  * honest jitter mid-chain).
  */
 
-const attester = generateKeyPair();
 afterEach(() => { vi.useRealTimers(); });
 
 async function open(ledger: EngineLedger, name: string) {
@@ -21,7 +21,7 @@ async function open(ledger: EngineLedger, name: string) {
   const nullifier = `nid-${name}`;
   await ledger.openAccount(keys.pub, keys, {
     nullifier,
-    attestations: [createAttestation('personhood', deriveCommitment(nullifier, keys.pub), attester)],
+    attestations: attestAt(keys.pub, deriveCommitment(nullifier, keys.pub)),
   });
   ledger.registerAccount({ username: name, pub: keys.pub });
   return keys;
@@ -29,13 +29,13 @@ async function open(ledger: EngineLedger, name: string) {
 
 /** Copy every chain `from` holds into a fresh ledger, as a stranger would receive it. */
 function replayInto(from: EngineLedger, pubs: string[]): Array<{ success: boolean; error?: string }> {
-  const stranger = new EngineLedger('testnet');
+  const stranger = testLedger();
   return pubs.flatMap(p => from.getAccountChain(p).map(b => stranger.addBlock(b)));
 }
 
 describe('T1 in addBlock', () => {
   it('refuses a validly signed block dated before its parent', async () => {
-    const author = new EngineLedger('testnet');
+    const author = testLedger();
     const alice = await open(author, 'alice');
     const opened = author.getAccountHead(alice.pub)!;
     // Self-consistent in every other respect: hash, signature, linkage, balance, accumulator.
@@ -45,7 +45,7 @@ describe('T1 in addBlock', () => {
       accountId: alice.pub, index: 1, type: 'update', previousHash: opened.hash, shard: opened.shard,
       timestamp: opened.timestamp - 1, balance: opened.balance, updates: { bio: 'x' },
     }, alice.priv, acc);
-    const peer = new EngineLedger('testnet');
+    const peer = testLedger();
     expect(peer.addBlock(opened).success).toBe(true);
     expect(peer.addBlock(backdated)).toEqual({ success: false, error: 'timestamp before parent' });
   });
@@ -53,7 +53,7 @@ describe('T1 in addBlock', () => {
   it('an author whose clock steps back still writes a chain every peer accepts', async () => {
     const t0 = Date.now();
     vi.useFakeTimers({ now: t0, toFake: ['Date'] });
-    const author = new EngineLedger('testnet');
+    const author = testLedger();
     const alice = await open(author, 'alice');
     const bob = await open(author, 'bob');
     vi.setSystemTime(t0 + 60_000);

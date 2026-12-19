@@ -2,10 +2,11 @@ import { describe, it, expect } from 'vitest';
 
 import { EngineLedger, type SignerKeys } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
-import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
+import { testLedger } from './test-ledger.js';
+import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * On-chain account-update block (un-defers EngineLedger.createUpdate): a signed
@@ -13,13 +14,12 @@ import { AccountAccumulator } from '../engine/core/accumulator.js';
  * any other block — the verifiable replacement for off-chain account-record sync.
  */
 
-const attester = generateKeyPair();
 
 async function openAcct(ledger: EngineLedger, keys: SignerKeys, username: string, nullifier: string): Promise<Block> {
   const commitment = deriveCommitment(nullifier, keys.pub);
   const open = await ledger.openAccount(keys.pub, keys, {
     nullifier,
-    attestations: [createAttestation('personhood', commitment, attester)],
+    attestations: attestAt(keys.pub, commitment),
   });
   ledger.registerAccount({ username, pub: keys.pub });
   return open;
@@ -27,7 +27,7 @@ async function openAcct(ledger: EngineLedger, keys: SignerKeys, username: string
 
 describe('account-update block', () => {
   it('updates the username on-chain and re-indexes the lookup', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     await openAcct(ledger, alice, 'alice', 'human-alice');
 
@@ -39,7 +39,7 @@ describe('account-update block', () => {
   });
 
   it('preserves balance and chains after the prior head', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const open = await openAcct(ledger, alice, 'a', 'human-a');
     const before = ledger.getAccountBalance(alice.pub);
@@ -52,13 +52,13 @@ describe('account-update block', () => {
   });
 
   it('applies a foreign update block on another node', async () => {
-    const src = new EngineLedger('testnet');
+    const src = testLedger();
     const alice = generateKeyPair();
     await openAcct(src, alice, 'alice', 'human-alice');
     const update = (await src.createUpdate(alice.pub, { username: 'alice_x', avatar: 'cid123' }, alice)).block!;
 
     // A second node that already holds alice's open block ingests the update.
-    const dst = new EngineLedger('testnet');
+    const dst = testLedger();
     const openBlock = src.getAccountChain(alice.pub)[0]!;
     expect(dst.addBlock(openBlock).success).toBe(true);
     dst.registerAccount({ username: 'alice', pub: alice.pub });
@@ -67,7 +67,7 @@ describe('account-update block', () => {
   });
 
   it('rejects an update block that tampers with balance', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const alice = generateKeyPair();
     const open = await openAcct(ledger, alice, 'a', 'human-a');
 
@@ -87,7 +87,7 @@ describe('account-update block', () => {
   });
 
   it('refuses updates on an unopened or frozen account', async () => {
-    const ledger = new EngineLedger('testnet');
+    const ledger = testLedger();
     const ghost = generateKeyPair();
     expect((await ledger.createUpdate(ghost.pub, { bio: 'x' }, ghost)).error).toBe('Account not opened');
 
