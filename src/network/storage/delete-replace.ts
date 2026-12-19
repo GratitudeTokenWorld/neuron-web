@@ -125,6 +125,8 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
   // a CID in both lists (same bytes, new meta) is not withdrawn by this request.
   const staleNew = staleCacheRequest(deps.clock, newCids, req.ownerPub, req.timestamp);
 
+  // A CID in both lists (same bytes, new meta) is published by this request, not withdrawn.
+  const republished = new Set(newCids);
   // Every old CID is gated like a delete — owning the primary proves nothing
   // about the others listed beside it.
   const { deletedCids } = await applyDelete(oldCids, req.ownerPub, {
@@ -132,9 +134,8 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
     deleteHeld: cid => store.deleteHeld(cid),
     cascadeOf: cid => store.cascadeOf(cid),
     staleReason: (cid, rec) => staleWithdrawal(deps.clock, cid, req.ownerPub, req.timestamp, rec),
+    keep: cid => republished.has(cid),
   });
-  // A CID in both lists (same bytes, new meta) is published by this request, not withdrawn.
-  const republished = new Set(newCids);
   deps.clock.note(withdrawnHere(oldCids.filter(c => !republished.has(c)), deletedCids, req.ownerPub, req.timestamp, deps.clock),
     req.ownerPub, req.timestamp, 'withdrawal');
 

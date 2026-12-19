@@ -77,6 +77,8 @@ export async function applyDelete(
     /** The CIDs a root's delete reaches (SmokeStore.cascadeOf); none when absent. */
     cascadeOf?: (cid: string) => Promise<readonly string[]>;
     staleReason?: (cid: string, record: OwnerRecord) => string | undefined;
+    /** CIDs never deleted, named or reached by a cascade — a replace's new content listing the same bytes. */
+    keep?: (cid: string) => boolean;
   },
 ): Promise<{ deleted: number; deletedCids: string[]; primaryOwned: boolean }> {
   const deletedCids: string[] = [];
@@ -84,6 +86,7 @@ export async function applyDelete(
   const tryDelete = async (cid: string): Promise<boolean> => {
     if (seen.has(cid)) return false;
     seen.add(cid);
+    if (deps.keep?.(cid)) return false;
     const record = await deps.ownerOf(cid);
     const refusal = ownershipRefusal(record?.owner, ownerPub, 'owner unknown here — left for the archive withdrawal sweep')
       ?? (record && deps.staleReason?.(cid, record));

@@ -611,6 +611,22 @@ describe('holder: a cache group never carries a delete past the per-CID checks (
   });
 });
 
+describe('holder: a replace whose new version lists the same bytes keeps them (real SmokeStore cascade)', () => {
+  it.each([
+    ['named in both lists', ['m1', 'c']],
+    ['reached only through the old root\'s cache group', ['m1']],
+  ])('%s', async (_, oldCids) => {
+    const { store, files } = realStore(['m1', 'c', 'm2']);
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    await h.cacheRequest(cacheReq(['m1', 'c'], alice, alicePub, 1_000));
+    await h.replace(replaceReq(oldCids, ['m2', 'c'], alice, alicePub, 2_000));
+    expect(await store.isCached('m1')).toBe(false);
+    expect(files.has('/blocks/c')).toBe(true);
+    expect(await store.isCached('c')).toBe(true);
+    expect(await store.getCachedMeta('c')).toEqual({ uploaderPub: alicePub, publishedAt: 2_000 });
+  });
+});
+
 describe('owner\'s own node: its own upload is its own, inner CIDs included', () => {
   it('another key can neither claim an inner CID of an own upload by cache request or push, nor delete it', async () => {
     const { store, files } = realStore(['meta', 'content']);           // own upload: bytes, no /cached marker

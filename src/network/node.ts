@@ -788,8 +788,10 @@ export class NeuronNode extends EventEmitter {
     ownerPub: string,
     keys: KeyPair,
   ): Promise<{ providers: string[]; error?: string }> {
+    // Bytes the new version still lists (same content, new meta) stay: holders keep them too.
+    const kept = new Set(newCids);
     for (const cid of oldCids) {
-      await this.store.deleteBlock(cid);
+      if (!kept.has(cid)) await this.store.deleteBlock(cid);
     }
     return this.storage.replaceContent(
       oldCids[0], newCids[0], ownerPub, keys,
