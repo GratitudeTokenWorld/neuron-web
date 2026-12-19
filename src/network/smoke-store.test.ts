@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { SmokeStore, stunServersFromBootstrap } from './smoke-store';
 import { MAX_CLAIMANTS_PER_CID } from './storage/claims';
-import { createBlockHandler } from './smoke/block-server';
+import { parseStorageSignal, MAX_STORAGE_MSG_BYTES } from './smoke/storage-channel';
 
 const claimsOf = async (store: SmokeStore, cid: string) => (await store.getClaims(cid))?.claims;
 
@@ -178,35 +178,29 @@ describe('SmokeStore — a root\'s delete cascades only to copies held for the r
   });
 });
 
-describe('SmokeStore.sendStorageMessage — straight to the party, no topic (D8)', () => {
-  /** A started store whose smoke Http reaches one peer's block server, or none. */
-  function sender(fetch: (url: string, init: RequestInit) => Promise<Response>) {
+describe('SmokeStore.sendStorageMessage — to the party, on the signalling channel (D8)', () => {
+  function sender(started = true) {
+    const sent: Array<{ to: string; data: unknown }> = [];
     const store = new SmokeStore('ws://unused');
-    Object.assign(store as unknown as Record<string, unknown>, { started: true, network: { Http: { fetch } } });
-    return store;
+    Object.assign(store as unknown as Record<string, unknown>, { started, hub: { send: (m: { to: string; data: unknown }) => sent.push(m) } });
+    return { store, sent };
   }
 
-  it('reaches the peer\'s block server at its smoke address, and that server hands {kind, msg} on', async () => {
-    const got: Array<[string, unknown]> = [];
-    const peer = createBlockHandler({
-      fs: {} as never, opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
-      onStorageMessage: () => (k, m) => { got.push([k, m]); },
-    });
-    const urls: string[] = [];
-    const store = sender(async (url, init) => { urls.push(url); return peer(new Request(url, init)); });
+  it('addresses the one peer, as a storage signal the peer\'s channel parses back', async () => {
+    const { store, sent } = sender();
     expect(await store.sendStorageMessage('12D3KooWPeer', 'cache', { cid: 'c' })).toBe(true);
-    expect(urls).toEqual(['http://12D3KooWPeer:5891/storage-msg']);
-    expect(got).toEqual([['cache', { cid: 'c' }]]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].to).toBe('12D3KooWPeer');
+    expect(parseStorageSignal(sent[0].data)).toEqual({ kind: 'cache', msg: { cid: 'c' } });
   });
 
-  it('reports a refusal, a failed dial and a hung one as not delivered — never throws', async () => {
-    expect(await sender(async () => new Response('no', { status: 403 })).sendStorageMessage('p', 'cache', {})).toBe(false);
-    expect(await sender(async () => { throw new Error('dial failed'); }).sendStorageMessage('p', 'cache', {})).toBe(false);
-    vi.useFakeTimers();
-    try {
-      const hung = sender(() => new Promise<Response>(() => {})).sendStorageMessage('p', 'cache', {}, 1_000);
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(await hung).toBe(false);
-    } finally { vi.useRealTimers(); }
+  it('sends nothing past the size cap, or before the store started', async () => {
+    const big = sender();
+    expect(await big.store.sendStorageMessage('p', 'cache', { pad: 'x'.repeat(MAX_STORAGE_MSG_BYTES) })).toBe(false);
+    expect(big.sent).toEqual([]);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const idle = sender(false);
+    expect(await idle.store.sendStorageMessage('p', 'cache', {})).toBe(false);
+    expect(idle.sent).toEqual([]);
   });
 });

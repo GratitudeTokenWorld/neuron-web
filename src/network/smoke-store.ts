@@ -22,6 +22,7 @@ import {
   isChunked, splitChunks, chunksForRange, sliceChunk, manifestSubCids,
 } from './smoke/manifest';
 import { GossipSubAdapter, GossipSubHub, RelayHub } from './smoke/hubs';
+import { withStorageChannel, storageSignal, type SignalHub } from './smoke/storage-channel';
 import { PeerFallbacks, planFetch, fetchInStages } from './smoke/peer-fetch';
 import { OpfsBlocks } from './smoke/opfs';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
@@ -45,6 +46,8 @@ export interface CachedOwner { uploaderPub: string; publishedAt: number; atteste
 
 export class SmokeStore {
   private network!: Network;
+  /** The signalling hub smoke uses, with the storage channel split off it. */
+  private hub?: SignalHub;
   private fs!: FileSystem.FileSystem;
   private hubUrl: string;
   private started = false;
@@ -61,7 +64,7 @@ export class SmokeStore {
    */
   onReadReceipt?: (envelope: unknown) => unknown;
 
-  /** Set by StorageManager: storage messages sent to this node (block-server.ts → /storage-msg). */
+  /** Set by StorageManager: storage messages sent to this node (smoke/storage-channel.ts). */
   onStorageMessage?: (kind: string, msg: unknown) => void;
 
   /** Bounded LRU of peers that might hold a block (smoke/peer-fetch.ts). */
@@ -98,8 +101,9 @@ export class SmokeStore {
   async start(gsAdapter?: GossipSubAdapter): Promise<void> {
     if (this.started) return;
 
-    const hub = gsAdapter ? new GossipSubHub(gsAdapter) : new RelayHub(this.hubUrl);
-    this.network = new Network({ hub: hub as never });
+    const raw = gsAdapter ? new GossipSubHub(gsAdapter) : new RelayHub(this.hubUrl);
+    this.hub = withStorageChannel(raw as unknown as SignalHub, () => this.onStorageMessage);
+    this.network = new Network({ hub: this.hub as never });
     this.fs = await FileSystem.open('neuronchain-smoke-blocks');
     await this.fs.mkdir('/blocks');
     await this.fs.mkdir('/cached');
@@ -115,7 +119,6 @@ export class SmokeStore {
       opfs: this.opfs,
       onReadReceipt: () => this.onReadReceipt,
       onBlockPush: () => this.blockPushHandler,
-      onStorageMessage: () => this.onStorageMessage,
     }));
 
     this.started = true;
@@ -152,23 +155,17 @@ export class SmokeStore {
   }
 
   /**
-   * Hand a storage message to the one peer it concerns (DECISIONS.md D8).
-   * True once that peer accepted it — not that it acted: the sender's own
-   * loops (repair, the receipt it waits for) are the retry.
+   * Hand a storage message to the one peer it concerns, on the signalling
+   * channel (smoke/storage-channel.ts, DECISIONS.md D8). True once handed to
+   * the channel — not that it arrived: the sender's own loops (repair, the
+   * receipt it waits for) are the retry, as they were for the gossip it replaced.
    */
-  async sendStorageMessage(peer: string, kind: string, msg: unknown, timeoutMs = 15_000): Promise<boolean> {
-    if (!this.started) return false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); });
-    const send = async (): Promise<boolean> => {
-      try {
-        const res = await this.network.Http.fetch(`http://${peer}:${SMOKE_BLOCK_PORT}/storage-msg`, {
-          method: 'POST', body: JSON.stringify({ kind, msg }),
-        });
-        return res.ok;
-      } catch { return false; }
-    };
-    try { return await Promise.race([send(), timeout]); } finally { clearTimeout(timer); }
+  async sendStorageMessage(peer: string, kind: string, msg: unknown): Promise<boolean> {
+    if (!this.started || !this.hub) return false;
+    const data = storageSignal(kind, msg);
+    if (!data) { console.warn(`[SmokeStore] ${kind} message past the size cap — not sent`); return false; }
+    this.hub.send({ to: peer, data });
+    return true;
   }
 
   addPeerFallback(addr: string): void {

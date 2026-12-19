@@ -136,7 +136,7 @@ export interface TrackedCid {
  * Storage messages, delivered POINT TO POINT to the parties they name
  * (DECISIONS.md D8): a cache, delete or replace request to its holders, a
  * receipt to the owner — over smoke at the recipient's presence address
- * (smoke/block-server.ts → /storage-msg), never on a topic.
+ * (smoke/storage-channel.ts: the signalling channel), never on a topic.
  */
 export type StorageMessageKind = 'cache' | 'delete' | 'replace' | 'receipt';
 
