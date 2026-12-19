@@ -1770,6 +1770,7 @@ baseline*).
 | `mint-integrity.ts` | the settle validator bounded nothing: 20 forged settles minted 12.6M UNIT (S9; research B). Since R0 (2026-12-19) the sim asserts the forgery is refused, and pins the backdating walk still open until T5 | 2026-09-26 |
 | `liveness-evidence.ts` | receipts from any key launder liveness — 0 honest repair placements, 13–40 of 40 objects lost in 90 days; self-reported clocks are unbounded (S10, S11; PROPOSALS D7, D9, research C) | 2026-09-26 |
 | `presence-scope.ts` | presence on the global topic is `O(providers)` per node, and every other gossip topic inventoried by scope and need (S5; research D) | 2026-09-26 |
+| `chain-retention.ts` | retention windows from real signed blocks: a send is 679 B canonical but 1,559 B as the hex IndexedDB row a client stores; a typical account (3 tx/day) costs its device 2.5 MB/yr (ten years fit a phone), a 1 tx/min machine 1.2 GB/yr; at 10¹⁰ humans each retained year is ~16 PB of archive (×K). Pruning bodies breaks G2 head proofs and delta sync unless a checkpoint replaces the prefix; the reference accumulator costs O(chain) per block. Also found: clients persist whole subscribed shards (O(N/4096)) and a held send can be received twice (docs/research/2026-12-19/chain-retention.md) | 2026-12-19 |
 
 ---
 

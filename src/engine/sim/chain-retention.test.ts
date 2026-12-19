@@ -1,0 +1,170 @@
+import { describe, it, expect } from 'vitest';
+import {
+  measureBlockSizes, measureCheckpoint, sizeOf, yearlyCost, heldBytes, deviceYearsFit, mixPerYear,
+  projectArchive, measuredArchiveBalance, shardSubscriptionBytesPerYear, measureAccumulator,
+  secondsPerBlockAt, probePruning,
+  PROFILES, WINDOWS, FOREVER_HORIZON_YEARS, DEVICE_BUDGETS, MIXES, KB, MB, GB, TB,
+  type YearlyCost,
+} from './chain-retention.js';
+
+/* eslint-disable no-console */
+
+/**
+ * Chain retention (Lucian, 2026-12-19): keep financial history 1 year per
+ * account — or can we keep 10+? Hypotheses H-R1..H-R5 in chain-retention.ts;
+ * write-up docs/research/2026-12-19/chain-retention.md.
+ */
+
+const fmt = (b: number): string => {
+  if (!Number.isFinite(b)) return '∞';
+  const a = Math.abs(b);
+  if (a >= 1024 * TB) return `${(b / (1024 * TB)).toFixed(1)} PB`;
+  if (a >= TB) return `${(b / TB).toFixed(1)} TB`;
+  if (a >= GB) return `${(b / GB).toFixed(1)} GB`;
+  if (a >= MB) return `${(b / MB).toFixed(1)} MB`;
+  if (a >= KB) return `${(b / KB).toFixed(1)} KB`;
+  return `${Math.round(b)} B`;
+};
+const wname = (w: number) => (Number.isFinite(w) ? `${w}y` : `forever@${FOREVER_HORIZON_YEARS}y`);
+
+describe('chain retention — what 1 / 10 / 25 years / forever of history costs', () => {
+  const m = measureBlockSizes();
+  const cp = measureCheckpoint(m);
+  const open = sizeOf(m.sizes, 'open');
+  const costs = {
+    idle: yearlyCost(PROFILES.idle, m.sizes),
+    typical: yearlyCost(PROFILES.typical, m.sizes),
+    heavy: yearlyCost(PROFILES.heavy, m.sizes),
+    machine: yearlyCost(PROFILES.machine, m.sizes),
+    provider: yearlyCost(PROFILES.provider, m.sizes),
+  };
+
+  it('MEASURED: bytes per block, as stored and as gossiped (real signed engine blocks)', () => {
+    console.log('\n  block                          canonical  idb-row  gossip  relay-row  binary*  envelope');
+    for (const s of m.sizes) {
+      console.log(`  ${s.label.padEnd(30)} ${String(s.canonical).padStart(9)} ${String(s.idbRow).padStart(8)} ${String(s.gossip).padStart(7)} ${String(s.relayRow).padStart(10)} ${String(s.binaryEstimate).padStart(8)} ${String(s.envelope).padStart(9)}`);
+    }
+    console.log('  * DERIVED schema-positional binary estimate (not shipping)');
+    console.log(`  checkpoint candidate: ${cp.checkpointBytes} B; committee vote ${cp.voteBytes} B × ${cp.quorumVotes} = certified ${cp.certifiedBytes} B`);
+
+    // Every measured block is one the engine accepts (signature, linkage, accumulator root).
+    expect(m.allValid).toBe(true);
+    for (const s of m.sizes) {
+      // Hex doubles the canonical bytes in every shipping store and on the wire.
+      expect(s.idbRow).toBeGreaterThan(2 * s.canonical);
+      expect(s.gossip).toBeGreaterThan(2 * s.canonical);
+      expect(s.relayRow).toBeGreaterThan(2 * s.canonical);
+      expect(s.binaryEstimate).toBeLessThan(s.canonical);
+      // hash (64 hex) + root (64 hex) + signature + keys: every block pays it.
+      expect(s.envelope).toBeGreaterThan(250);
+    }
+    // A settle at the receipt cap is the largest block the protocol allows by orders of magnitude.
+    expect(sizeOf(m.sizes, 'storage-settle (256 receipts)').canonical).toBeGreaterThan(50 * sizeOf(m.sizes, 'send').canonical);
+  });
+
+  it('DERIVED: bytes per account per year, per ASSUMED activity profile', () => {
+    console.log('\n  profile                               blocks/yr   canonical   relay-row   device(idb)   leaves-only   binary*');
+    for (const c of Object.values(costs) as YearlyCost[]) {
+      console.log(`  ${c.profile.name.padEnd(37)} ${String(c.blocksPerYear).padStart(9)} ${fmt(c.canonical).padStart(11)} ${fmt(c.relayRow).padStart(11)} ${fmt(c.device).padStart(13)} ${fmt(c.leaves).padStart(13)} ${fmt(c.binary).padStart(9)}`);
+    }
+    // Linear in activity: the machine profile is 1440/3 the typical one.
+    expect(costs.machine.canonical / costs.typical.canonical).toBeCloseTo(480, 0);
+  });
+
+  it('H-R1 / H-R2: what one device holds per window, and what fits on what', () => {
+    const permanent = { open: open.idbRow, checkpoint: cp.checkpointBytes };
+    const age = FOREVER_HORIZON_YEARS;
+    console.log(`\n  ONE DEVICE, own history (IndexedDB rows), account age ${age}y`);
+    console.log(`  profile                               ${WINDOWS.map((w) => wname(w).padStart(13)).join('')}`);
+    for (const c of [costs.idle, costs.typical, costs.heavy, costs.machine, costs.provider]) {
+      console.log(`  ${c.profile.name.padEnd(37)} ${WINDOWS.map((w) => fmt(heldBytes(c.device, w, age, permanent)).padStart(13)).join('')}`);
+    }
+    console.log('\n  YEARS OF OWN HISTORY THAT FIT (after open + 50 checkpoints)');
+    console.log(`  profile                               ${Object.values(DEVICE_BUDGETS).map((b) => b.name.slice(0, 22).padStart(24)).join('')}`);
+    const perm = open.idbRow + age * cp.checkpointBytes;
+    for (const c of [costs.idle, costs.typical, costs.heavy, costs.machine, costs.provider]) {
+      console.log(`  ${c.profile.name.padEnd(37)} ${Object.values(DEVICE_BUDGETS).map((b) => deviceYearsFit(c, b.bytes, perm).toFixed(c === costs.machine ? 3 : 1).padStart(24)).join('')}`);
+    }
+
+    // H-R1: ten years of a typical human's own history fit a phone budget.
+    expect(deviceYearsFit(costs.typical, DEVICE_BUDGETS.phone.bytes, perm)).toBeGreaterThan(10);
+    // A heavy human (100 tx/day) fits ten years on a 32 GB Pi, not on the phone budget.
+    expect(deviceYearsFit(costs.heavy, DEVICE_BUDGETS.pi32.bytes, perm)).toBeGreaterThan(10);
+    // H-R2: a 1 tx/min machine cannot hold one year on an IoT budget, under ANY window.
+    expect(deviceYearsFit(costs.machine, DEVICE_BUDGETS.iot.bytes, perm)).toBeLessThan(1);
+    // … nor one year on a phone budget; a 32 GB Pi holds ten (the machine needs Pi-class storage).
+    expect(deviceYearsFit(costs.machine, DEVICE_BUDGETS.phone.bytes, perm)).toBeLessThan(1);
+    expect(deviceYearsFit(costs.machine, DEVICE_BUDGETS.pi32.bytes, perm)).toBeGreaterThan(10);
+  });
+
+  it('H-R3: archive tier — fleet ∝ window; per node fixed by capacity; full mirror per window', () => {
+    const K = 4; // ASSUMED, as archival.test.ts
+    const balance = measuredArchiveBalance(K);
+    const capacity = 100 * GB; // ASSUMED: one Raspberry Pi archive node (128 GB card)
+    const perm = open.canonical; // + checkpoints, added per window below
+    console.log(`\n  ARCHIVE (canonical bytes; K=${K}; HRW max/avg MEASURED ${balance.toFixed(2)}; node capacity ${fmt(capacity)})`);
+    for (const [mixName, mix] of Object.entries(MIXES)) {
+      const perYear = mixPerYear(mix, costs, (c) => c.canonical);
+      console.log(`  mix '${mixName}': ${fmt(perYear)} per account-year (avg)`);
+      console.log(`  N        ${WINDOWS.map((w) => wname(w).padStart(26)).join('')}`);
+      for (const N of [1e6, 1e8, 1e10]) {
+        const cells = WINDOWS.map((w) => {
+          const p = projectArchive({
+            accounts: N, perAccountPerYear: perYear, window: w, horizonYears: FOREVER_HORIZON_YEARS,
+            permanentPerAccount: perm + (Number.isFinite(w) ? FOREVER_HORIZON_YEARS * cp.checkpointBytes : 0),
+            redundancy: K, capacity, balance,
+          });
+          return `${fmt(p.fullMirrorBytes)} / ${p.fleetNodes.toExponential(1)}`.padStart(26);
+        });
+        console.log(`  ${N.toExponential(0).padEnd(8)} ${cells.join('')}`);
+      }
+      console.log('           (full mirror / Pi-class archive nodes needed)');
+    }
+
+    // H-R3: at fixed N the fleet scales linearly with the window (permanent part aside).
+    const perYear = mixPerYear(MIXES.humans, costs, (c) => c.canonical);
+    const at = (w: number) => projectArchive({
+      accounts: 1e8, perAccountPerYear: perYear, window: w, horizonYears: FOREVER_HORIZON_YEARS,
+      permanentPerAccount: 0, redundancy: K, capacity, balance,
+    });
+    expect(at(10).fleetNodes / at(1).fleetNodes).toBeCloseTo(10, 0);
+    expect(balance).toBeLessThan(2);
+  });
+
+  it('the shipping client persists whole subscribed shards — the term retention does not fix', () => {
+    const perYear = mixPerYear(MIXES.humans, costs, (c) => c.device);
+    console.log('\n  ONE DEVICE, per subscribed shard (shipping: every accepted block on own + senders\' shards is saved)');
+    for (const N of [1e6, 1e8, 1e10]) {
+      console.log(`  N=${N.toExponential(0).padEnd(6)} ${fmt(shardSubscriptionBytesPerYear(N, perYear))}/yr per shard`);
+    }
+    // At 10¹⁰ one shard's traffic dwarfs any own-history window.
+    expect(shardSubscriptionBytesPerYear(1e10, perYear)).toBeGreaterThan(100 * GB);
+  });
+
+  it('H-R4: the reference accumulator costs O(chain) per block — forever is a CPU leak too', () => {
+    const t = measureAccumulator([1_024, 16_384]);
+    const us = t[1]!.usPerHash;
+    console.log('\n  leaves    ms per block check   µs/hash (MEASURED, this machine)');
+    for (const r of t) console.log(`  ${String(r.leaves).padEnd(9)} ${r.msPerAppendCheck.toFixed(2).padStart(18)} ${r.usPerHash.toFixed(3).padStart(10)}`);
+    console.log('  DERIVED seconds of hashing per new block, by chain length (one root recompute):');
+    for (const c of [costs.typical, costs.heavy, costs.machine]) {
+      const row = [1, 10, 25, 50].map((y) => `${y}y ${secondsPerBlockAt(c.blocksPerYear * y, us).toFixed(3)} s`).join('  ');
+      console.log(`  ${c.profile.name.padEnd(22)} ${row}`);
+    }
+    // 16× the leaves costs several-fold more per block: linear, not logarithmic.
+    expect(t[1]!.msPerAppendCheck).toBeGreaterThan(4 * t[0]!.msPerAppendCheck);
+  }, 60_000);
+
+  it('H-R5: pruning bodies breaks G2 head proofs and delta sync; keeping leaves saves G2 only', () => {
+    const p = probePruning(256, 200, 220);
+    console.log(`\n  pruned to the last 56 of 256 blocks: packet ${p.prunedPacketOk ? 'OK' : `REFUSED (${p.prunedPacketReason})`}; ` +
+      `leaves kept: ${p.leavesKeptPacketOk ? 'OK' : 'REFUSED'}; fresh store takes the tail: ${p.tailApplyOk ? 'yes' : `no (${p.tailApplyReason})`}`);
+    expect(p.fullPacketOk).toBe(true);
+    // Open block kept, prefix bodies + leaves dropped: the rebuilt root is not the head's.
+    expect(p.prunedPacketOk).toBe(false);
+    // Open block + every 32-byte leaf kept: G2 still verifies without the bodies.
+    expect(p.leavesKeptPacketOk).toBe(true);
+    // A node that never saw the genesis cannot take a chain tail (delta sync, snapshot-less bootstrap).
+    expect(p.tailApplyOk).toBe(false);
+  }, 60_000);
+});
