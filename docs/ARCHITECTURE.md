@@ -47,7 +47,7 @@ other documents carry what this one deliberately does not:
 | Phase 4 — Scale hardening | **in progress** | archive backfill built (§6.3); still missing: provider-record backfill, adaptive limits/compression, security bounds, a live sustained load test |
 | G1 / G2 / G3 (`O(N)` violations) | **closed** 2026-08-10 / 2026-08-15 | verified archive queries (§7) |
 | Key custody | **v3 split since 2026-08-15** | §10.3 |
-| Infrastructure | no relays — the three cloudify boxes were **deleted 2026-10-17** (paused); rebuild from zero | CLOUD.md → *Resume checklist* |
+| Infrastructure | **two cloudify relays since 2026-12-19** (the three before them were deleted 2026-10-17); one zone, so §13 S7 stands, and a production client needs both up to open an account or recover on a fresh device | CLOUD.md → *Relay boxes* |
 
 History: HISTORY.md → *Where this stood* and *The migration plan*.
 
@@ -252,9 +252,9 @@ gateway is a chokepoint.
 Every chain bootstraps centralized and decentralizes; state it honestly:
 
 1. **Genesis:** the team runs a few super-nodes + relays to guarantee
-   reachability + durability while load is tiny. (Today: none — the three
-   cloudify relays were deleted 2026-10-17 while work is paused; CLOUD.md →
-   *Resume checklist*.) Centralized *by necessity*, openly so.
+   reachability + durability while load is tiny. (Today: two cloudify relays,
+   rebuilt 2026-12-19 — one operator, one zone; CLOUD.md → *Relay boxes*.)
+   Centralized *by necessity*, openly so.
 2. **Growth:** per-role incentives pull in volunteer storage/relay/validator nodes;
    the team's share shrinks; redundancy targets rise.
 3. **Maturity:** thousands of heterogeneous nodes; the team's are non-special and
@@ -1384,9 +1384,10 @@ k=2, and its header says no single relay holds the factor. True of a *relay*,
 false of a *custodian*: `shamirCombine` needs any two shares, so whoever reaches
 two shares has the secret.
 
-*(No relays exist at present — deleted 2026-10-17, paused. Every set built so
-far, the last three included, was one cloudify zone, and CLOUD.md's resume
-checklist rebuilds the same, so the finding stands unchanged. And
+*(Every relay set built so far was one cloudify zone — the two boxes rebuilt
+2026-12-19 included — and CLOUD.md's rebuild checklist builds the same, so the
+finding stands unchanged. With only those two, a production client also has
+no spare custodian: both must release. And
 `custodyIsSplit` is test-only: no runtime path calls it, so nothing prevents
 the configuration it rejects.)*
 
@@ -1808,7 +1809,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S24 | **The legacy block synapses persisted unvalidated input.** Every message on `blocks/0..3` was written to the IndexedDB `blocks` store before validation and replayed on every start; each `open` registered a placeholder account in memory. The engine rejects every legacy block and nothing honest publishes there, so any peer could grow a client's store without bound (§1.1). | **FIXED 2026-10-17, completed 2026-12-15** (`a641b40`) — first the handler dropped `blocks/0..3` and `votes` unread and the legacy ingest, publish and vote paths were deleted (Lucian: option A); the 2026-12-15 cleanup removed what was left: clients and relays no longer subscribe to or route these topics, and `getSynapseIndex` / `NUM_SYNAPSES`, `src/core/vote.ts`, `castVote` / `processConflicts`, the legacy IndexedDB block and contract readers and the `AccountBlock` type are gone. The empty `blocks` / `votes` / `contracts` IndexedDB stores remain in the schema | `startupTopics` / `classifyTopic` (`src/network/p2p/topics.ts`, with a test that the legacy topics are neither subscribed nor routed), `relay/p2p.ts` |
 | S25 | **Key blobs were unsigned: anyone could overwrite any account's blob.** `POST /keyblob` kept the newest `ts` from any sender, so a stranger could replace a victim's encrypted-key blob (fresh-device recovery denied — the blob opens with nothing the victim holds) or store their own blob under the victim's username. No key was exposed: a v3 blob still needs face + PIN + share. | **FIXED 2026-12-15** (`a641b40`) — blobs are owner-signed: the account's engine key signs `keyblob:${network}:${pub}:${username}:${ts}:${sha256(covered fields)}`, one builder for signer and verifier. The relay refuses an unsigned or badly-signed blob (403), another pub under an attested username (409) and a future `ts` (400); the store is capped at `MAX_KEY_BLOBS` = 100,000 with unattested rows evicted first; clients verify every fetched blob and prefer the pub that `/resolve` names. **Residuals:** on a relay holding no attested claim for a name the first verified holder keeps it (name squatting, until the attested owner displaces it); the username registry is not network-keyed; and a relay can still withhold a blob or serve an older validly-signed one (rollback) — clients ask several relays | `src/engine/core/key-blob-sig.ts`, `relay/keyblobs.ts`, `relay/routes-identity.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
-| S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (none exists now — deleted 2026-10-17), and the resume checklist rebuilds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
+| S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
 | R2 | **Biometric uniqueness at 10B** hits statistical false-match limits even with ZK dedup — pluggable attestations hedge this; don't rely on face alone. | **open** | §10.4 |
 | R3 | **Inflation tuning & activity-age gaming.** The capped reward-inflation model (`engine/economy/rewards.ts`) is superseded and has no production caller, so bonding currently has no reward offset at all (payouts unbuilt, §14.5); and "activity-based age" must be defined so participation can't be cheaply simulated by idle/scripted accounts (else age farming returns). | **open** | `engine/economy`, `consensus/weight.ts` |

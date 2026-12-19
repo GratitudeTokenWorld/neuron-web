@@ -15,8 +15,9 @@ gets found by the people who are actually looking.
 
 Dev mode is the window. Chain and relay data are disposable, there are no real
 users and no real money, and Lucian has said to wipe freely — so **break
-things now**, at the only time breaking them is free. The cloud relays are
-deleted (paused 2026-10-17): attack the local stack (`LOCAL_ONLY=1`), and
+things now**, at the only time breaking them is free. Attack the local stack
+(`LOCAL_ONLY=1`) — the two live cloud relays are shared, so only reach them
+for a cross-relay attack, and say so first — and
 remember its relay exempts loopback from every per-IP limit — a rate-limit
 attack has to arrive from a non-loopback address, or be a unit test against
 `relay/rate-limit.ts`.

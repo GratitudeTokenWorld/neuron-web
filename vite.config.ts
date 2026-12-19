@@ -4,14 +4,13 @@ import { deriveDevRelayProxies, devRelayBases } from './src/network/dev-relay-pr
 
 /**
  * The bootstrap relays baked into the client (see `__BOOTSTRAP_ADDRS__` below).
- * ⚠ These three boxes were DELETED 2026-10-17: the addresses are dead until
- * docs/CLOUD.md → *Resume checklist* replaces them. Run with LOCAL_ONLY=1 until then.
+ * The two cloudify boxes (docs/CLOUD.md → *Relay boxes*); a rebuild changes
+ * them (CLOUD.md → *Baked addresses*). LOCAL_ONLY=1 drops them.
  */
 const BOOTSTRAP_ADDRS = [
   ...(process.env.LOCAL_ONLY ? [] : [
-    '/ip4/81.181.166.215/tcp/9090/ws/p2p/12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn',
-    '/ip4/80.97.27.220/tcp/9090/ws/p2p/12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC',
-    '/ip4/80.97.27.187/tcp/9090/ws/p2p/12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV',
+    '/ip4/185.104.183.95/tcp/9090/ws/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU',
+    '/ip4/185.104.183.196/tcp/9090/ws/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP',
   ]),
   ...(process.env.BOOTSTRAP_ADDRS || '').split(',').filter(Boolean),
 ];

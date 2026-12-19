@@ -36,10 +36,9 @@ npm run e2e          # Playwright against a RUNNING dev stack (e2e/)
 npm run tunnel       # https tunnel to the dev server, for testing on a phone
 ```
 
-The three public dev relays are **deleted** (work paused 2026-10-17), and their
-addresses are still baked into the client. Until they are rebuilt
-([`docs/CLOUD.md`](docs/CLOUD.md) → *Resume checklist*), run standalone — the
-local relay is then the whole network:
+Two public dev relays are baked into the client (since 2026-12-19;
+[`docs/CLOUD.md`](docs/CLOUD.md) → *Relay boxes*), so plain `npm run dev` joins
+them. To run standalone — the local relay is then the whole network:
 
 ```powershell
 # PowerShell (`VAR=x cmd` is bash-only and sets nothing here)
@@ -112,8 +111,10 @@ docs/                        see above
   under churn is measured in `src/engine/sim/` (index: ARCHITECTURE.md §12.2).
 - **Governance** — the vote and upgrade path by which node operators ratify
   code changes is **not built**.
-- **Relays** — none running. Federation, backfill and the attester quorum were
-  last exercised against three cloud relays on 2026-10-17.
+- **Relays** — two cloud relays since 2026-12-19, in one provider's single
+  zone. A production build needs both up to open an account or recover on a
+  fresh device (quorum and Shamir k are both 2). Only the two live probes have
+  run against them (both pass); the browser rows have not.
 
 ## License
 

@@ -112,7 +112,8 @@ are from the commit messages written at the time and are marked so.
 | **A lighter codebase, structured for AI maintenance** — the large files split one module per area; CLAUDE.md cut to the rules | "make the entire code base more lightweight and structure it in a way that is easier for an AI to develop and maintain" | `4055477`, `f2db515`, `6dcac85`, `b7d40b1`, `59d8bc3`, `d131d48`, `d92c54c`, `e548e0d` |
 | **The full Playwright suite is not run on every change** (5a again); the cadence table is in CLAUDE.md | (commit record) | `5e301e7` |
 | **Ponytail plugin evaluated, not installed**; its one useful rule ("check for existing code before writing new") went into CLAUDE.md → Conventions | (commit record) | `99878f9` |
-| **Work paused; the three relay boxes deleted.** Resume: CLOUD.md → *Resume checklist* | (commit record: "Lucian paused the work") | `faf53d5` |
+| **Work paused; the three relay boxes deleted.** Rebuild: CLOUD.md → *Rebuild checklist* | (commit record: "Lucian paused the work") | `faf53d5` |
+| **2026-12-19: relays rebuilt as two boxes** at Lucian's instruction — the cheapest flavour, each with its own IPv4 and IPv6 address, nothing extra (CLOUD.md → *Relay boxes*) | "you can create 2 new vps servers, the cheapest ones available if you need to, they each get their own unique ipv4 address and ipv6 address. You don't need to add anything extra." | (pending) |
 
 **Not decided on 2026-10-17, despite code landing:** anything in PROPOSALS
 D0–D12. The fixes of that day closed bugs that overlap D0, D7, D8 and D9 (baked
@@ -162,7 +163,7 @@ them. Every row was checked in the code, not recalled.
 | 68 | free tier 1 GB | `FREE_TIER_BYTES` |
 | 69 | one paid read per file per cache window, network-wide | cache-gated credit (`network/storage/economy.ts` → `creditServingPeer`) + mesh-first fetch (`network/smoke/peer-fetch.ts`). ⚠ Found 2026-10-17: `StorageManager.retrieve`, the only path that credits, has **no app caller** — the UI reads through `store.retrieveAuto`. So 18/29/69 are built and tested but not exercised by the app (PROPOSALS D10) |
 | 70 | no flat cap | `NO_FLAT_PER_PAIR_CAP` (`read-receipts.ts`) |
-| 09-26 / 9 | relay-3 in the bootstrap list | `vite.config.ts` → `BOOTSTRAP_ADDRS` (the three addresses are of boxes deleted 2026-10-17; CLOUD.md → *Resume checklist*) |
+| 09-26 / 9 | relay-3 in the bootstrap list | `vite.config.ts` → `BOOTSTRAP_ADDRS` bakes every live box; there has been no relay-3 since the 2026-10-17 deletion, and the 2026-12-19 rebuild is two boxes (CLOUD.md → *Relay boxes*) |
 | 09-26 / 10 | history out of ARCHITECTURE | `docs/HISTORY.md` |
 | 09-26 / 11 | "will be ratified" | `docs/PRINCIPLES.md` → Principle 3 |
 | 10-17 (completed 12-15) | snapshots deleted; legacy synapses ignored | `core/snapshot.ts` and the `snapshots` topic are gone. The 2026-12-15 cleanup (`a641b40`) completed it: `blocks/0..3` and `votes` are no longer subscribed or routed by clients or relays (`network/p2p/topics.ts` → `startupTopics`, with a test), and `core/vote.ts`, `getSynapseIndex`/`NUM_SYNAPSES`, `castVote`/`processConflicts`, `publishBlock`/`publishVote`, the legacy IndexedDB readers and the `AccountBlock` type are deleted |

@@ -246,11 +246,13 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- **The three relays are DELETED (paused 2026-10-17).** To resume, follow
-  CLOUD.md → *Resume checklist* (create on `public`, bundle + setup script,
-  federate, update the baked addresses, verify with both probes). Until then
-  run `LOCAL_ONLY=1` and `E2E_RELAYS=http://localhost:9092`. No floating IPs;
-  boxes are disposable — build from zero.
+- **Two relays** (`neuron-relay-1`/`-2`, since 2026-12-19; CLOUD.md → *Relay
+  boxes*). Quorum and Shamir k are both 2, so a production client needs
+  **both** up to open an account or recover on a fresh device.
+- To rebuild, follow CLOUD.md → *Rebuild checklist* (create on `public`, bundle
+  + setup script, federate, update the baked addresses, verify with both
+  probes). No floating IPs; boxes are disposable — build from zero.
+- `p2e-c5a-1` in the same account is not this project's — never touch it.
 - If `server create` errors, probe the platform with one boot before debugging.
 
 ## ⚠ Remove before production — including testnet

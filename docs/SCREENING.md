@@ -148,9 +148,10 @@ third failure domain for its own client. It does **not** close the k-of-n
 independence gap for other users, because an attester nobody can reach is not an
 attester. That needs either inbound port-forwarding on Lucian's router, or a
 third relay on a **different hosting provider** — the latter being billable and
-therefore Lucian's call. **Still open for the attester half** — and moot
-until relays exist again: all three boxes were deleted on 2026-10-17
-(CLOUD.md → *Resume checklist*). The finding applies to whatever is rebuilt.
+therefore Lucian's call. **Still open for the attester half**: the two boxes
+rebuilt on 2026-12-19 share cloudify's single zone (`nova`), so the attester
+quorum and the share split are still one domain deep (CLOUD.md → *Relay boxes*;
+ARCHITECTURE.md §13 S7).
 
 ### 1e. The reviewer writes the same defect while documenting it
 

@@ -3,9 +3,10 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2026-12-15): nothing is running.** All three relay boxes were deleted
-on 2026-10-17 (work paused);
-to bring them back follow the [Resume checklist](#resume-checklist--rebuild-all-three--30-min-most-of-it-waiting).
+**State (2026-12-19): two relay boxes are live** — `neuron-relay-1` and
+`neuron-relay-2` ([Relay boxes](#relay-boxes)), rebuilt from zero at Lucian's
+instruction; the three before them were deleted on 2026-10-17 when work paused.
+To rebuild, follow the [Rebuild checklist](#rebuild-checklist).
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
 (read-only `list`/`show` are fine).
 
@@ -77,8 +78,9 @@ Standing rules: **Ubuntu 26 images only** (`base-ubuntu-26.04`
 (local private key `~/.ssh/neuron-ops`).
 
 **Public IPs are free and per box — no floating IPs** (Lucian, 2026-10-17).
-Every new box gets a new, unique public IP at no charge. So a box is disposable
-*including its address*: a replacement comes back on a **new IP**, and the baked
+Every new box gets a new, unique public IPv4 and IPv6 address at no charge. So
+a box is disposable *including its address*: a replacement comes back on a
+**new IP**, and the baked
 addresses are updated (*Baked addresses* below). That edit is the normal cost of
 a rebuild, not an exceptional one. The `public` network is `shared` +
 `router:external` with its own public subnets (`80.97.27.0/24`,
@@ -86,36 +88,38 @@ a rebuild, not an exceptional one. The `public` network is `shared` +
 boots straight onto it and its interface carries the public address. If
 `server create --network public` errors, create the same spec in the panel.
 
-## Relay boxes — DELETED 2026-10-17 (paused; rebuild from zero on resume)
+## Relay boxes
 
-All three boxes were deleted when work paused. **Nothing billable remains**
-(0 servers, 0 floating IPs, 0 volumes). Nothing is backed up — the next build
-gets fresh identities and new IPs.
+Two boxes, live since 2026-12-19 — built from zero at Lucian's instruction
+(exactly two, the cheapest flavour). Nothing is backed up: a rebuild gets fresh
+identities and new IPs. The three earlier boxes were deleted on 2026-10-17;
+their addresses are in HISTORY.md → §1.6.
 
-Last addresses, for reference only (they will NOT come back, and are still
-what the code bakes until the next rebuild updates them):
+| Box | IPv4 | IPv6 | peerId |
+|---|---|---|---|
+| `neuron-relay-1` | 185.104.183.95 | 2a06:1fc0:0:1::6bd | `12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU` |
+| `neuron-relay-2` | 185.104.183.196 | 2a06:1fc0:0:1::669 | `12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP` |
 
-| Box | Last IP | Last peerId |
-|---|---|---|
-| `neuron-relay-1` | 81.181.166.215 | `12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn` |
-| `neuron-relay-2` | 80.97.27.220 | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` |
-| `neuron-relay-3` | 80.97.27.187 | `12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV` |
+Every baked address and `PEER_RELAYS` entry uses the IPv4 address (`/ip4/…`).
+Verified 2026-12-19: `/relay-info` `ready:true` with these peerIds and
+generation 0 on both, STUN/TURN answering from outside, both probes passing
+(TESTPLAN.md → *Result log*).
 
-Until they are rebuilt, run the dev stack and E2E standalone:
+To run without them — a standalone stack, or while a box is down:
 `$env:LOCAL_ONLY='1'; $env:TEST_FACE='1'; npm run dev` and
-`$env:E2E_RELAYS='http://localhost:9092'` — otherwise every client dials dead
-IPs. The two live probes (`scripts/g1-resolve-smoke.mts`,
-`scripts/backfill-smoke.mts`) target the dead addresses and cannot run.
+`$env:E2E_RELAYS='http://localhost:9092'`.
 
-### Resume checklist — rebuild all three (≈ 30 min, most of it waiting)
+### Rebuild checklist
 
-Lucian authorised cheapest-box rebuilds from zero; still confirm before
-creating. Run from the repo root in Git Bash unless marked PowerShell.
-Substitute the IPs/peerIds you get.
+From zero, ≈ 30 min, most of it waiting. Written for the current two boxes; for
+N, extend the name and IP lists and give each box's `PEER_RELAYS` every other
+box. Lucian authorised cheapest-box rebuilds; still confirm before creating.
+Run from the repo root in Git Bash unless marked PowerShell. Substitute the
+IPs/peerIds you get.
 
 1. **Create** (PowerShell) — boots straight onto `public`, no floating IP:
    ```powershell
-   foreach ($n in 'neuron-relay-1','neuron-relay-2','neuron-relay-3') {
+   foreach ($n in 'neuron-relay-1','neuron-relay-2') {
      .\scripts\os.ps1 server create $n --flavor b2i.2c-2g --image e321df69-7b8f-4d0b-9375-88a10eb42527 `
        --network public --security-group neuron-relay --key-name neuron-ops --wait -f value -c name -c addresses }
    ```
@@ -134,15 +138,16 @@ Substitute the IPs/peerIds you get.
    to release the dpkg lock:
    ```sh
    git bundle create /tmp/neuron.bundle main
-   for ip in <IP1> <IP2> <IP3>; do
+   for ip in <IP1> <IP2>; do
      scp -i ~/.ssh/neuron-ops /tmp/neuron.bundle scripts/setup-relay-box.sh ubuntu@$ip:/tmp/
      ssh -i ~/.ssh/neuron-ops ubuntu@$ip "git clone -q -b main /tmp/neuron.bundle ~/neuron-web && sudo bash /tmp/setup-relay-box.sh" &
    done; wait
-   for ip in <IP1> <IP2> <IP3>; do curl -s http://$ip:9092/relay-info | grep -o '"peerId":"[^"]*"'; done
+   for ip in <IP1> <IP2>; do curl -s http://$ip:9092/relay-info | grep -o '"peerId":"[^"]*"'; done
    ```
-4. **Federate** — each box names the other two (`>` replaces the file):
+4. **Federate** — each box names every other box, comma-separated (`>`
+   replaces the file); with two, each names the other:
    ```sh
-   # per box: PEER_RELAYS=/ip4/<otherA>/tcp/9091/p2p/<peerIdA>,/ip4/<otherB>/tcp/9091/p2p/<peerIdB>
+   # relay-1: PEER_RELAYS=/ip4/<IP2>/tcp/9091/p2p/<peerId2>   relay-2: PEER_RELAYS=/ip4/<IP1>/tcp/9091/p2p/<peerId1>
    ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "echo 'export PEER_RELAYS=…' > ~/.relay-env && cd ~/neuron-web && set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save"
    ssh -i ~/.ssh/neuron-ops ubuntu@<IP> "pm2 jlist" | grep -o '"PEER_RELAYS":"[^"]*"'    # must be non-empty
    ```
@@ -159,44 +164,61 @@ Substitute the IPs/peerIds you get.
    nothing), any box with `/var/run/reboot-required` gets
    `sudo systemctl reboot`, one at a time; pm2 and coturn come back on their own.
 7. **Verify, in order:**
-   - `curl http://<IP>:9092/relay-info` → `"ready":true` on all three, each
+   - `curl http://<IP>:9092/relay-info` → `"ready":true` on every box, each
      with the peerId you baked;
-   - `pm2 jlist` restart counts after 60 s (only your own restarts), and
-     `pm2 logs` shows `[Relay] Connected to peer relay: …` for both peers;
+   - `pm2 jlist` restart counts after 60 s (only your own restarts);
    - STUN/TURN from outside: a STUN Binding Request to `<IP>:3478` answers
      Binding Success; an unauthenticated TURN Allocate answers 401 realm `neuron`;
      `/turn-credentials` → 200;
-   - `npx tsx scripts/g1-resolve-smoke.mts` → 77/77 (with three relays), and
-     `npx tsx scripts/backfill-smoke.mts` → ALL CHECKS PASSED;
-   - `generation` agrees across all three `/relay-info` (0 on a fresh chain is
+   - `npx tsx scripts/g1-resolve-smoke.mts` → ALL CHECKS PASSED: 20 checks per
+     relay + 17 network-wide (57 with two relays). Its cross-relay checks are
+     the federation test — not `[Relay] Connected to peer relay: …` in
+     `pm2 logs`: only the side that dials logs it, and the 60 s redial skips
+     peers already connected (`relay/p2p.ts` → `dialPeerRelays`), so one box of
+     a pair may never log it. `npx tsx scripts/backfill-smoke.mts` → ALL CHECKS
+     PASSED;
+   - `generation` agrees across every box's `/relay-info` (0 on a fresh chain is
      correct).
 
-What they ran: `b2i.2c-2g`, `base-ubuntu-26.04`, **Node 26**, pm2-managed, an
+What they run: `b2i.2c-2g`, `base-ubuntu-26.04`, **Node 26**, pm2-managed, an
 archive super-node + attester each ([SUPERNODE.md](SUPERNODE.md), bare-IP
-shape), coturn, security group `neuron-relay`, reciprocally federated — each
-box's `PEER_RELAYS` names the other two as `/ip4/<ip>/tcp/9091/p2p/<peerId>`,
-kept in **`~/.relay-env`**. SSH: `ssh -i ~/.ssh/neuron-ops ubuntu@<IP>`. npm on
-the boxes and locally enforces `min-release-age=30` days (repo `.npmrc`); the
-`react-native-webrtc` peer tree is stubbed out via package.json `overrides` (it
-is never executed).
+shape), coturn, security group `neuron-relay`, key `neuron-ops`, no floating IP,
+no volume, reciprocally federated — each box's `PEER_RELAYS` names the other as
+`/ip4/<ip>/tcp/9091/p2p/<peerId>`, kept in **`~/.relay-env`**. Provisioned from
+a git bundle of local `main` at `18c4803`. SSH:
+`ssh -i ~/.ssh/neuron-ops ubuntu@<IP>`. npm on the boxes and locally enforces
+`min-release-age=30` days (repo `.npmrc`); the `react-native-webrtc` peer tree
+is stubbed out via package.json `overrides` (it is never executed).
 
-**All three are baked into the client** (`vite.config.ts`
+**Both are baked into the client** (`vite.config.ts`
 `__BOOTSTRAP_ADDRS__`) and into the dev relay's default `PEER_RELAYS`
 (`relay/vite-plugin.ts`), the E2E harness and the two probes; *Baked addresses*
 below lists every file.
 
-⚠ **All three shared one failure domain.** cloudify exposes a single
-availability zone (`nova`). That is fine for everything being tested —
-different IPs is all the software looks at, and nothing gates on domains. It
-matters for **mainnet key custody**: the Shamir recovery share is 2-of-n at
-k=2, so an adversary reaching any two shares reconstructs it, and three
-co-located custodians are one seizure. See ARCHITECTURE.md → §10.5 *OPEN
-security finding: the 2-of-n custody split is one domain deep*, and
-`custodyIsSplit` / `domainsToCompromise` in `src/core/shamir.ts`.
+⚠ **Two boxes leave no slack.** A build needs `REQUIRED_ATTESTERS` = 2
+attestations (`vite.config.ts` → `requiredAttesters` floors a build at 2), and
+creation aborts unless the recovery share reaches 2 custodians; the share is a
+Shamir split at k=2 (`SHAMIR_K`) across the attesters. A production build bakes
+only these two boxes, so it needs **both** up to open an account, and both to
+release for a fresh-device recovery (two custodians, k=2): one box down blocks
+both. With three, one could be down. The dev stack hides this — `npm run dev`
+adds the local relay as a third attester and custodian (3 attestations, a
+2-of-3 split).
 
-## Account state (2026-10-17, after the pause)
+⚠ **Both share one failure domain.** cloudify exposes a single availability
+zone (`nova`). That is fine for everything being tested — different IPs is all
+the software looks at, and nothing gates on domains. It matters for **mainnet
+key custody**: the Shamir recovery share is 2-of-n at k=2, so an adversary
+reaching any two shares reconstructs it, and two co-located custodians are one
+seizure. See ARCHITECTURE.md → §10.5 *OPEN security finding: the 2-of-n
+custody split is one domain deep*, and `custodyIsSplit` / `domainsToCompromise`
+in `src/core/shamir.ts`.
 
-- **0 servers, 0 floating IPs, 0 volumes.** Keypair: `neuron-ops` (panel-made, kept).
+## Account state (2026-12-19)
+
+- **2 neuron servers** (`neuron-relay-1`, `neuron-relay-2`) **+ 1 unrelated**,
+  **0 floating IPs, 0 volumes.** The unrelated server, `p2e-c5a-1`, is not part
+  of this project — never touch it. Keypair: `neuron-ops` (panel-made, kept).
 - Networks: **`public`** (`0a92fd7a-…`, `router:external` + `shared`; boxes boot
   on it directly) and **`neuron-net`** (`10.10.0.0/24`) + **`neuron-router`**,
   left over from an earlier floating-IP layout and unused.
@@ -252,7 +274,7 @@ or `server create` may pick a different build than you expect.
 
 ## Building or rebuilding a relay
 
-The *Resume checklist* above is this procedure for all three at once; this
+The *Rebuild checklist* above is this procedure for every box at once; this
 section is the same steps for **one** box, with the reasons. A new relay and a
 replacement are the same thing — both get a new IP and a fresh identity (the
 relay generates its keys on first start; nothing is restored). **Ask Lucian
@@ -300,7 +322,7 @@ What the script does **not** do: open cloud-firewall ports (the security group
 does), federate (step 3), or TLS. Read the peerId from `/relay-info` (the
 script prints it at the end).
 
-**3. Federate.** Each box names the **other two**, comma-separated, in
+**3. Federate.** Each box names **every other box**, comma-separated, in
 **`~/.relay-env`** — the file `setup-relay-box.sh` creates, sources from
 `~/.profile`, and sources explicitly itself before starting pm2. Not
 `~/.profile`: a non-interactive `ssh host "…"` reads neither, and re-running the
@@ -312,7 +334,7 @@ pass `--update-env`. Because every rebuilt box has a new IP, **every other box's
 `PEER_RELAYS` must be updated too.**
 
 ```sh
-ssh … "echo 'export PEER_RELAYS=/ip4/<otherA>/tcp/9091/p2p/<peerIdA>,/ip4/<otherB>/tcp/9091/p2p/<peerIdB>' > ~/.relay-env"
+ssh … "echo 'export PEER_RELAYS=/ip4/<other>/tcp/9091/p2p/<otherPeerId>' > ~/.relay-env"   # one entry per other box, comma-separated
 ssh … "cd ~/neuron-web && set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save"
 ssh … "pm2 jlist" | grep -o '"PEER_RELAYS":"[^"]*"'    # must be non-empty
 ```
@@ -334,7 +356,7 @@ file holds other settings such as `RELAY_MAX_MEMORY`, edit it instead.)
 3. STUN/TURN from outside (*TURN* below).
 4. `npx tsx scripts/g1-resolve-smoke.mts` and
    `npx tsx scripts/backfill-smoke.mts` — each ends **ALL CHECKS PASSED**.
-5. Generation converges across all three `/relay-info`. It starts at 0 on a
+5. Generation converges across every box's `/relay-info`. It starts at 0 on a
    fresh chain, which is correct and not a fault.
 
 ### Baked addresses

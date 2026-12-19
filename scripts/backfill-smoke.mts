@@ -3,8 +3,7 @@
  *
  *   npx tsx scripts/backfill-smoke.mts
  *
- * ⚠ RELAYS below names two of the cloud boxes deleted on 2026-10-17: this probe
- * cannot run until they are rebuilt and RELAYS is updated (docs/CLOUD.md →
+ * RELAYS below names the two cloud boxes; a rebuild changes them (docs/CLOUD.md →
  * Baked addresses). It needs ssh to the target box (key: NEURON_SSH_KEY, default
  * ~/.ssh/neuron-ops).
  *
@@ -55,16 +54,16 @@ import { fetchHeadProof } from '../src/network/account-resolver.js';
 const RELAYS = {
   keep: {
     name: 'relay-1',
-    ip: '81.181.166.215',
-    dial: '/ip4/81.181.166.215/tcp/9091/p2p/12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn',
-    http: 'http://81.181.166.215:9092',
+    ip: '185.104.183.95',
+    dial: '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU',
+    http: 'http://185.104.183.95:9092',
   },
   // The one we take down, so it is the one with the hole.
   target: {
     name: 'relay-2',
-    ip: '80.97.27.220',
-    dial: '/ip4/80.97.27.220/tcp/9091/p2p/12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC',
-    http: 'http://80.97.27.220:9092',
+    ip: '185.104.183.196',
+    dial: '/ip4/185.104.183.196/tcp/9091/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP',
+    http: 'http://185.104.183.196:9092',
   },
 };
 

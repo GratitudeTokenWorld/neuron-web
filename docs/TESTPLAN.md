@@ -15,36 +15,39 @@ design), and any judgement about how the capture UI actually looks and feels.
 | Rows | Needs | Status |
 |---|---|---|
 | T1, T5, T5.3 | a **real camera**, and (for the 2-attester quorum and the 2-of-n share split) at least **two relays** | last green 2026-08-15; **T1 needs a real-camera re-run** after the liveness fixes in `9ccd1ae` |
-| T2, T3, T4, T6, T7 | a real camera for account creation by hand; their cross-relay halves need the cloud relays | last green 2026-08; **cross-relay halves unrun against rebuilt relays** (the relays are deleted) |
+| T2, T3, T4, T6, T7 | a real camera for account creation by hand; their cross-relay halves need the cloud relays | last green 2026-08; **cross-relay halves unrun against the relays rebuilt 2026-12-19** (only the two live probes have run on them) |
 | T8, T9, T10 | nothing but the local stack (`npm run e2e`) | full suite 23/23 on 2026-10-17, **local-only** — every "on every relay" sub-step unrun. After the 2026-12-15 cleanup: smoke + storage-ui + provider-lifecycle (T8) 13/13; **T9/T10 not re-run** |
 
 **Test proportionately** (PRINCIPLES.md → 4): run the rows a change touches,
 not the whole matrix; run the whole matrix before a deploy or a phase boundary.
 
-**Topology under test:** 3 cloud relays (super-node archive + attester each) +
+**Topology under test:** 2 cloud relays (super-node archive + attester each) +
 your local dev relay + 2–3 browser profiles.
 
-> ⚠ The three cloud relays are **deleted** (paused 2026-10-17). Rebuild with
-> [CLOUD.md → Resume checklist](CLOUD.md#resume-checklist--rebuild-all-three--30-min-most-of-it-waiting) — new IPs, so update this table and the baked addresses then.
-> Until then every IP below is dead: read `<relay-1>` etc. as "the rebuilt
-> box", and run only what the local dev relay can answer, with `LOCAL_ONLY=1`
-> (`REQUIRED_ATTESTERS` 1, no cloud dialling).
+> The two cloud relays were rebuilt on 2026-12-19 ([CLOUD.md → Relay boxes](CLOUD.md#relay-boxes));
+> the three before them were deleted on 2026-10-17. A rebuild gets new IPs, so
+> update this table and the baked addresses then ([CLOUD.md → Rebuild checklist](CLOUD.md#rebuild-checklist)).
+> With two cloud relays a production build needs **both** for account creation
+> and fresh-device recovery; on the dev stack the local relay is the third
+> attester and custodian that lets one cloud relay be down (the note in T1).
 
-| Relay | Last IP | peerId | Baked into the client? |
+| Relay | IP | peerId | Baked into the client? |
 |---|---|---|---|
-| relay-1 | `81.181.166.215` | `12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn` | yes |
-| relay-2 | `80.97.27.220` | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` | yes |
-| relay-3 | `80.97.27.187` | `12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV` | yes |
+| relay-1 | `185.104.183.95` | `12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU` | yes |
+| relay-2 | `185.104.183.196` | `12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP` | yes |
 
 ## Before you start
 
-**While the cloud relays are deleted** the baked defaults point at dead
-addresses, so start the stack standalone (PowerShell; `VAR=x cmd` is bash-only
-and sets nothing here):
+**With the cloud relays up**, plain `npm run dev` is enough for the manual
+rows: both are the baked defaults (bootstrap list in `vite.config.ts`,
+dev-relay federation in `relay/vite-plugin.ts`). The automated rows (T8–T10)
+run **standalone** with `LOCAL_ONLY=1` — repeated runs would spend the cloud
+relays' per-IP attestation cap (see T9) — and so does anything while a cloud
+relay is down (PowerShell; `VAR=x cmd` is bash-only and sets nothing here):
 
 ```powershell
-$env:LOCAL_ONLY = '1'; npm run dev                       # manual rows, real camera
-$env:LOCAL_ONLY = '1'; $env:TEST_FACE = '1'; $env:STORAGE_TIMING = 'fast'; npm run dev   # T8–T10 (wipe first)
+npm run dev                                              # manual rows, real camera (cloud relays + local)
+$env:LOCAL_ONLY = '1'; $env:TEST_FACE = '1'; $env:STORAGE_TIMING = 'fast'; npm run dev   # T8–T10, standalone (wipe first)
 ```
 
 `LOCAL_ONLY=1` bakes no bootstrap relays, gives the dev relay no peers and
@@ -53,18 +56,14 @@ network: it attests, archives and holds the single (unsplit) recovery share.
 Anything that says "every relay", "cross-relay" or "2-of-n" below cannot be
 answered by that stack.
 
-**Once the relays are rebuilt** and the baked addresses updated (CLOUD.md →
-*Baked addresses*), plain `npm run dev` is enough: all three are the baked
-defaults (bootstrap list in `vite.config.ts`, dev-relay federation in
-`relay/vite-plugin.ts`). The env vars below only *override* the targets —
-e.g. pointing at replacement boxes before the baked addresses are edited (get
-peerIds from `curl http://<IP>:9092/relay-info`). `PEER_RELAYS` *replaces* the
-dev relay's default list; `BOOTSTRAP_ADDRS` is *appended* to the baked bootstrap
-list:
+The env vars below only *override* the baked targets — e.g. pointing at
+replacement boxes before the baked addresses are edited (get peerIds from
+`curl http://<IP>:9092/relay-info`). `PEER_RELAYS` *replaces* the dev relay's
+default list; `BOOTSTRAP_ADDRS` is *appended* to the baked bootstrap list:
 
 ```powershell
-$env:PEER_RELAYS = '/ip4/<IP1>/tcp/9091/p2p/<PEERID1>,/ip4/<IP2>/tcp/9091/p2p/<PEERID2>,/ip4/<IP3>/tcp/9091/p2p/<PEERID3>'
-$env:BOOTSTRAP_ADDRS = '/ip4/<IP1>/tcp/9090/ws/p2p/<PEERID1>,/ip4/<IP2>/tcp/9090/ws/p2p/<PEERID2>,/ip4/<IP3>/tcp/9090/ws/p2p/<PEERID3>'
+$env:PEER_RELAYS = '/ip4/<IP1>/tcp/9091/p2p/<PEERID1>,/ip4/<IP2>/tcp/9091/p2p/<PEERID2>'
+$env:BOOTSTRAP_ADDRS = '/ip4/<IP1>/tcp/9090/ws/p2p/<PEERID1>,/ip4/<IP2>/tcp/9090/ws/p2p/<PEERID2>'
 ```
 
 A `relay/` edit needs a dev-server restart, not a Vite reload.
@@ -113,25 +112,28 @@ Without `LOCAL_ONLY` the quorum is `REQUIRED_ATTESTERS=2`, so account creation
 *must* reach two distinct attesters or fail with the toast "Need 2 independent
 attesters; reached N".
 
-> **Expect `4 attestation(s) collected`, not 2** — that is correct, and it
+> **Expect `3 attestation(s) collected`, not 2** — that is correct, and it
 > confuses everyone once. The client attests against its attester candidates —
-> the three **baked** cloud relays *plus the same-origin relay, your
+> the two **baked** cloud relays *plus the same-origin relay, your
 > auto-spawned local dev relay*, which is a full attester with its own key and
 > `signingPub`. A relay learned from gossip is never a candidate
 > (`src/core/attester-candidates.ts`). `REQUIRED_ATTESTERS` is the
 > quorum *minimum*; the client collects from every attester it can reach.
 > Browsers never attest — a browser node has no signing key and no
 > `/face-verify` endpoint, so a second browser profile adds nothing here.
-> Production builds bake only the three cloud relays (no local dev relay), so
-> they collect 3, and a build never requires fewer than 2 (`vite.config.ts`
-> `requiredAttesters` floors it, whatever `REQUIRED_ATTESTERS` says).
+> Production builds bake only the two cloud relays (no local dev relay), so
+> they collect 2 — and since a build never requires fewer than 2
+> (`vite.config.ts` `requiredAttesters` floors it, whatever
+> `REQUIRED_ATTESTERS` says), **both** cloud relays must answer: with one down
+> a production client cannot open an account.
 >
-> Since v3 the same four relays also each receive a **Shamir share** of the
+> Since v3 the same three relays also each receive a **Shamir share** of the
 > account's recovery secret (`[Recovery] share stored … nid=…` in each log).
 > Creation **aborts** if fewer than `REQUIRED_ATTESTERS` accept a share — an
 > account whose share can never be reconstructed is unrecoverable by
-> construction. Creating while a relay is down yields a narrower split; the
-> client self-heals it later (SUPERNODE.md → share refresh).
+> construction. On the dev stack, creating while a cloud relay is down yields
+> a narrower split, which the client self-heals later (SUPERNODE.md → share
+> refresh); a production client with one of its two relays down cannot create.
 
 1. Browser A → Create Account → username `alice` → face + PIN enrollment.
    The capture UI shows a **seven-box step tracker** (0 = setup, 1–5 = the five
@@ -193,7 +195,7 @@ attesters; reached N".
    > angled photo can still fall under that bar. The depth sweep, not this gate,
    > is what catches a screen presented *as* the face.
 2. During "Contacting relay nodes": expect challenges from ≥2 relays. The status
-   log then reads `FaceID: 4 attestation(s) collected` (three cloud relays + the
+   log then reads `FaceID: 3 attestation(s) collected` (two cloud relays + the
    local dev relay; fewer means a relay was unreachable — the count, not the
    quorum, is what tells you).
 3. **Pass:** account opens; balance = 1,000,000 UNIT.
@@ -310,9 +312,11 @@ variants are whichever archives the client can reach.
    face match, chain from the delta archive. Do this once with relay #1 stopped
    (`pm2 stop neuron-relay`) to prove recovery survives losing a custodian;
    restart afterwards. Each relay holds a **Shamir fragment**, not the share
-   (`src/core/shamir.ts`, 2-of-n — 2-of-4 on the full dev stack), so "relay #2
-   alone" is not enough — with #1 down, the two releases come from any two of
-   relay #2, relay #3 and the local dev relay. A single reachable relay recovers only accounts
+   (`src/core/shamir.ts`, 2-of-n — 2-of-3 on the full dev stack: two cloud
+   relays + the local dev relay), so "relay #2 alone" is not enough — with #1
+   down, relay #2 and the local dev relay must both release. A production build
+   has no local relay, so there losing either cloud relay blocks fresh-device
+   recovery. A single reachable relay recovers only accounts
    whose split fell back to the legacy full-secret record.
    **New negative checks, run deliberately:**
    - Wrong-face release: have a second person attempt bob's recovery with the
@@ -328,10 +332,9 @@ variants are whichever archives the client can reach.
      fail at the capture stage (the depth sweep or an expression it cannot
      perform); if a photo ever gets past the client, the relay must still refuse
      with `trajectory rejected: …`. **Pass:** no share released, either way.
-   - **One relay down still recovers** (Shamir any-2-of-4: three cloud relays +
-     the local dev relay): stop one cloud relay, recover — any two of the three
-     survivors supply the shares. For a stricter check stop two cloud relays, so
-     the last cloud relay + the local dev relay must both release.
+   - **One relay down still recovers** (Shamir any-2-of-3: two cloud relays +
+     the local dev relay): stop one cloud relay, recover — the surviving cloud
+     relay + the local dev relay must both release.
      **Pass:** recovery completes.
    - PIN-only offline attack is dead by construction (pinned by the v2-control
      test in `src/core/face-match.test.ts`) — nothing to test manually.
@@ -420,7 +423,7 @@ server (`vite serve`); a build always bakes `normal`.
 #    chain's period numbering is meaningless under the other profile.
 #    (Relay side: docs/SUPERNODE.md → Resets. Client side: clear site data.)
 # 2. Restart the dev server. BOTH devices load from it, so both get the profile.
-#    (Add $env:LOCAL_ONLY = '1' while the cloud relays are deleted.)
+#    (Add $env:LOCAL_ONLY = '1' for a standalone stack.)
 $env:STORAGE_TIMING = 'fast'; npm run dev
 
 # `VAR=x cmd` is bash-only and sets NOTHING in PowerShell. In Git Bash use:
@@ -548,10 +551,10 @@ $env:E2E_RELAYS = 'http://localhost:9092'; npm run e2e
 ```
 
 `E2E_RELAYS` is the list of archive bases the specs query (`e2e/device.ts`
-`RELAY_BASES`); its default still names the three deleted cloud boxes, and each
-unreachable base costs a connect timeout per poll round — enough to push the
-file-index specs past their test timeout. Set it to the local relay while the
-cloud relays are deleted.
+`RELAY_BASES`); its default is the local relay plus the two cloud boxes. On a
+`LOCAL_ONLY` stack, or while a cloud box is down, set it to the local relay:
+each unreachable base costs a connect timeout per poll round — enough to push
+the file-index specs past their test timeout.
 
 `LOCAL_ONLY` is not optional for repeated runs: a cloud relay caps attestation
 at 24 per IP per 24 h, and once that is spent every creation fails with
@@ -637,7 +640,7 @@ minutes**. A freshly uploaded file can therefore take a full interval to reach
 an archive — allow for it rather than treating the gap as a delivery bug.
 
 1. **Archives answer.** `curl "http://localhost:9092/files?network=testnet"`
-   (and each cloud relay once rebuilt).
+   (and each cloud relay).
    **Pass:** `{"records":[…],"total":N}` on every relay; `total` is that
    archive's own count of live files, not a network figure. The "every relay"
    half is unrun against rebuilt relays.
@@ -704,6 +707,15 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > hold; a user who does not finish the depth sweep in 60 s fails with "Could
 > not set up the camera…" instead of passing — check that is rare.
 >
+> **2026-12-19, the relays rebuilt as two boxes** (`neuron-relay-1`/`-2`,
+> provisioned from `main` at `18c4803`; CLOUD.md → *Relay boxes*): only the
+> live probes ran. `g1-resolve-smoke` **57/57** (20 per relay × 2 + 17
+> network-wide) and `backfill-smoke` **ALL CHECKS PASSED**; on both boxes
+> `/relay-info` answers `ready:true` at generation 0, a STUN Binding Request
+> answers Binding Success, an unauthenticated TURN Allocate answers 401 realm
+> `neuron`, and `/turn-credentials` answers 200. **No browser row has run
+> against them yet.**
+>
 > **2026-12-15, after the cleanup and owner-signed key blobs (`a641b40`):**
 > `smoke` + `storage-ui` + `provider-lifecycle` **13/13** on the local-only
 > stack. Accounts created through the UI stored *signed* key blobs on the local
@@ -723,27 +735,27 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > **One relay, so every cross-relay sub-step is unrun:** cross-relay provider
 > discovery, T10 steps 1 and 5 "on every relay", propagation between archives,
 > and the browser rows T2/T3/T7 against the rebuilt boxes. T9 step 4 passes
-> only vacuously (see the ⚠ under that step). The live probes last ran against
-> the three cloud relays on 2026-10-17, before they were deleted:
-> `g1-resolve-smoke` 75/75 (the probe had 75 checks then; it has 77 since
-> 2026-12-15 and has not run in that form), `backfill-smoke` all pass.
+> only vacuously (see the ⚠ under that step). That day the live probes ran
+> against the three cloud relays, before they were deleted:
+> `g1-resolve-smoke` 75/75 (its count then), `backfill-smoke` all pass. Their
+> next run was 2026-12-19, above.
 
-**Automated pre-check** (needs the cloud relays — it cannot run while they are
-deleted). Before the manual matrix, run the live probe — it covers everything
-about the archive API that does *not* need a face:
+**Automated pre-check** (needs the cloud relays up). Before the manual matrix,
+run the live probe — it covers everything about the archive API that does *not*
+need a face:
 
 ```sh
-npx tsx scripts/g1-resolve-smoke.mts    # 77 checks (20 per relay × 3 + 17); expect ALL CHECKS PASSED
+npx tsx scripts/g1-resolve-smoke.mts    # 57 checks (20 per relay × 2 + 17); expect ALL CHECKS PASSED
 ```
 
 It publishes a signed account record and a real signed sender chain to relay-1
-only, then asserts every relay in its list (relay-1..3, via federation) resolve the record, reject a
+only, then asserts every relay in its list (relay-1 and relay-2, via federation) resolve the record, reject a
 forged higher-`_version` one, refuse an unsigned or wrong-key key blob, report the pending send addressed to an offline
 recipient with the right `headIndex`, and serve a `/head-proof` packet that
 verifies. A failure here means the manual run will fail too — fix it first.
 
-> Re-runs require the cloud boxes to exist (rebuild per CLOUD.md → *Resume
-> checklist*, then update the addresses baked into the probe) and to run
+> Re-runs require the cloud boxes to be up (after a rebuild — CLOUD.md →
+> *Rebuild checklist* — update the addresses baked into the probe) and to run
 > current code: per box `git pull && npm ci && pm2 restart neuron-relay`
 > (`npm ci`, not `npm install`, so the lockfile is never rewritten on the box;
 > a box cloned from a bundle pulls from the bundle — CLOUD.md),

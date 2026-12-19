@@ -19,8 +19,8 @@ would fight the first for ports 9090–9092 (the relay exits 1 on a port
 conflict) and for `.relay-data/`, which holds the local relay's identity, face
 DB and recovery shares.
 
-The three cloud relays are **deleted** (paused 2026-10-17) and their addresses
-are still baked in, so the stack to run is the standalone one:
+The two cloud relays are live (docs/CLOUD.md), but the automated suite runs on
+the standalone stack, which keeps tests off the shared relays' Sybil quota:
 
 ```powershell
 # PowerShell is primary. `VAR=x cmd` is bash-only and silently sets NOTHING here.
@@ -41,7 +41,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5173/relay-info
 ## Run
 
 ```powershell
-$env:E2E_RELAYS = 'http://localhost:9092'      # while the cloud relays are deleted (see below)
+$env:E2E_RELAYS = 'http://localhost:9092'      # on a LOCAL_ONLY stack (see below)
 npm run e2e                     # headless, the whole suite: 23 tests, ~20 min
 npm run e2e:headed              # watch it
 npx playwright test e2e/smoke.spec.ts          # harness self-check, needs no account (~5 s)
@@ -90,10 +90,11 @@ $env:LOCAL_ONLY = '1'; $env:TEST_FACE = '1'; $env:STORAGE_TIMING = 'fast'; npm r
   Tests should not be spending the shared relays' Sybil quota anyway.
 - On a `LOCAL_ONLY` stack the only archive the client reaches is the local
   relay, but `RELAY_BASES` (`e2e/device.ts`) still defaults to the local relay
-  **plus the three cloud boxes**. Those are deleted, so every unreachable base
-  costs a connect timeout per poll round — enough to push the file-index specs
-  past their test timeout (2026-09-26). While the cloud relays are deleted, run
-  the specs with the archive list pointed at the local relay:
+  **plus the two cloud boxes**, which a `LOCAL_ONLY` client never publishes to,
+  so polling them only costs time — and a box that is down costs a connect
+  timeout per poll round, enough to push the file-index specs past their test
+  timeout (2026-09-26). On a `LOCAL_ONLY` stack, point the archive list at the
+  local relay:
 
   ```powershell
   $env:E2E_RELAYS = 'http://localhost:9092'; npm run e2e

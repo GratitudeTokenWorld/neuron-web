@@ -1,9 +1,11 @@
 # Super-node / relay operations
 
-> **Current topology (2026-12-15): no relays — the three cloudify boxes were
-> deleted when work paused on 2026-10-17.** Rebuild with [CLOUD.md → Resume checklist](CLOUD.md#resume-checklist--rebuild-all-three--30-min-most-of-it-waiting); a rebuild gets new IPs and
-> new identities, so every IP and peerId below is a placeholder. Until then only
-> `npm run dev`'s local relay exists (run it with `LOCAL_ONLY=1`).
+> **Current topology (2026-12-19): two cloudify relays**, `neuron-relay-1` and
+> `neuron-relay-2` ([CLOUD.md → Relay boxes](CLOUD.md#relay-boxes)), rebuilt from
+> zero after the three earlier boxes were deleted on 2026-10-17. A rebuild
+> ([CLOUD.md → Rebuild checklist](CLOUD.md#rebuild-checklist)) gets new IPs and
+> new identities, so every IP and peerId below is a placeholder. `npm run dev`
+> adds its own local relay; `LOCAL_ONLY=1` makes that the whole network.
 >
 > **Two deployment shapes, one process.** The dev boxes run with no domain, no
 > nginx and no TLS: provisioning is [`scripts/setup-relay-box.sh`](../scripts/setup-relay-box.sh),
@@ -140,7 +142,8 @@ other, and requests with no socket address share one `unknown` bucket.
 2-of-n across the attesters, so this box's `.relay-recovery-shares.json` is
 information-theoretically independent of it: reading the file yields nothing,
 and a single rogue relay cannot reconstruct. Any 2 of n suffice, so one relay
-being down does not block recovery.
+being down blocks recovery only when n = 2 — which it is for a production build
+against the two current cloud relays (`npm run dev` adds the local relay: n = 3).
 
 **Share sets self-heal (`GET /recovery-share/status` + client refresh).** The
 client re-splits across every reachable attester whenever it legitimately holds
@@ -678,11 +681,11 @@ storage is actually **partitioned across many holders**:
 
 ## Running several super-nodes: federation, backfill, validation
 
-The dev network is **three** relays (`neuron-relay-1..3`, CLOUD.md), each an
-archive super-node + attester. All three are baked into the client
+The dev network is **two** cloud relays (`neuron-relay-1`, `neuron-relay-2`,
+CLOUD.md), each an archive super-node + attester. Both are baked into the client
 (`vite.config.ts` `__BOOTSTRAP_ADDRS__`) and into the local dev relay's
 federation default (`relay/vite-plugin.ts` `PEER_RELAYS`), so a browser dials
-and asks all three to attest. The baked values still name the deleted boxes;
+and asks both to attest (plus the local dev relay under `npm run dev`).
 CLOUD.md → *Baked addresses* lists every file to update on a rebuild. Several
 relays give **redundant reachability** and **redundant durability**; to make
 them a true federation:
@@ -693,8 +696,8 @@ traffic) and the 60 s generation follower and backfill have someone to ask. On
 the bare-IP boxes, over plain TCP on `PORT+1`:
 
 ```bash
-# ~/.relay-env on neuron-relay-1 (one line; relay-2 and relay-3 name the other two likewise)
-export PEER_RELAYS=/ip4/<IP2>/tcp/9091/p2p/<peerId2>,/ip4/<IP3>/tcp/9091/p2p/<peerId3>
+# ~/.relay-env on neuron-relay-1 (one line; relay-2 names relay-1 likewise; each further box adds a comma-separated entry everywhere)
+export PEER_RELAYS=/ip4/<IP2>/tcp/9091/p2p/<peerId2>
 ```
 
 then `set -a && . ~/.relay-env && set +a && pm2 restart neuron-relay --update-env && pm2 save`
@@ -741,7 +744,8 @@ are the full rows (unrun against rebuilt relays):
 - **Browser B**, different profile/incognito: create *bob*.
 - A sends UNIT → bob. **Expect:** bob's balance updates in Browser B (cross-relay
   delivery), and on reload both persist. Recover bob on a third wiped browser →
-  balance restored with any one relay stopped (redundant durability).
+  balance restored with any one relay stopped (redundant durability — on
+  `npm run dev`, where the local relay is the third custodian).
 - *Committee finality* shows `final` only with a real per-shard validator population; a
   1–2 account testnet stays optimistic `confirmed` (the fraud-proof challenge window is
   the backstop) — that's expected, not a bug.
@@ -758,10 +762,11 @@ overrides it, floored at 2 for a build). Federation of attesters (an open,
 growing set rather than a baked list) is the long-term fix (ARCHITECTURE.md →
 §10 *Identity and key custody*).
 
-⚠ **OPEN: every relay so far shared one failure domain.** The three cloud boxes
-sat in one cloudify availability zone (`nova`). Nothing in the code gates on
-domains, so nothing under test was affected — but the attester quorum and the
-Shamir 2-of-n recovery split are only as independent as their operators and
-datacentres, and three co-located custodians are one seizure. ARCHITECTURE.md →
+⚠ **OPEN: every relay so far shared one failure domain.** The two cloud boxes
+(like the three before them) sit in one cloudify availability zone (`nova`).
+Nothing in the code gates on domains, so nothing under test was affected — but
+the attester quorum and the Shamir 2-of-n recovery split are only as
+independent as their operators and datacentres, and two co-located custodians
+are one seizure. ARCHITECTURE.md →
 §10.5 *OPEN security finding: the 2-of-n custody split is one domain deep*;
 `custodyIsSplit` / `domainsToCompromise` in `src/core/shamir.ts`.

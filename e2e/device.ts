@@ -424,22 +424,22 @@ export async function relayFiles(
 }
 
 /**
- * The archive relays under test — the three cloud boxes AND the local dev relay.
+ * The archive relays under test — the two cloud boxes AND the local dev relay.
  *
- * On a LOCAL_ONLY stack (or while the cloud boxes are deleted) set
+ * On a LOCAL_ONLY stack (or while the cloud boxes are down) set
  * `E2E_RELAYS=http://localhost:9092`: every unreachable base costs a connect
  * timeout per poll round, which is enough to push the file-index specs past
  * their test timeout (2026-09-26).
  *
- * The local one is an archive in its own right (the dev topology is 3 cloud +
- * 1 local, which is also why account creation logs four attestations), and it
+ * The local one is an archive in its own right (the dev topology is 2 cloud +
+ * 1 local, which is also why account creation logs three attestations), and it
  * receives an announcement first. Querying only the cloud pair made a
  * propagation delay look like a missing record: federation to the cloud boxes
  * took longer than a 60 s poll, while the record had been available locally the
  * whole time.
  */
 export const RELAY_BASES = (process.env.E2E_RELAYS
-  ?? 'http://localhost:9092,http://81.181.166.215:9092,http://80.97.27.220:9092,http://80.97.27.187:9092').split(',');
+  ?? 'http://localhost:9092,http://185.104.183.95:9092,http://185.104.183.196:9092').split(',');
 
 
 /** Seed the synthetic face before the app boots, and on every later load. */

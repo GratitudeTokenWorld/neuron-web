@@ -10,7 +10,7 @@
 #
 # It clones GitHub `origin` unless ~/neuron-web already exists, in which case it
 # pulls that clone's own origin. To ship a commit GitHub does not have, clone a
-# git bundle to ~/neuron-web first (docs/CLOUD.md → Resume checklist); the
+# git bundle to ~/neuron-web first (docs/CLOUD.md → Rebuild checklist); the
 # bundle must then still be at its path whenever this script is re-run.
 #
 # Env: RELAY_USER (default ubuntu) · SETUP_TURN=0 skips coturn · PUBLIC_IP sets

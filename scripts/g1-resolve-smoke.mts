@@ -3,8 +3,7 @@
  *
  *   npx tsx scripts/g1-resolve-smoke.mts
  *
- * ⚠ RELAYS below names the three cloud boxes deleted on 2026-10-17: this probe
- * cannot run until they are rebuilt and RELAYS is updated (docs/CLOUD.md →
+ * RELAYS below names the cloud boxes; a rebuild changes them (docs/CLOUD.md →
  * Baked addresses).
  *
  * Acts as a headless client: dials the first relay in RELAYS (relay-1) over
@@ -23,7 +22,7 @@
  * gates, and /files — the file index, including the inflated-size and
  * wrong-CID records its client-side fold must reject.
  *
- * 77 checks with the three relays in RELAYS: 20 per relay + 17 network-wide
+ * 20 checks per relay in RELAYS + 17 network-wide (57 with two relays)
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` record in the relays' account archive —
@@ -47,9 +46,8 @@ import { createBlock } from '../src/engine/core/block.js';
 import { hashHex, utf8ToBytes } from '../src/engine/core/hash.js';
 
 const RELAYS = [
-  { name: 'relay-1', dial: '/ip4/81.181.166.215/tcp/9091/p2p/12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn', http: 'http://81.181.166.215:9092' },
-  { name: 'relay-2', dial: '/ip4/80.97.27.220/tcp/9091/p2p/12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC', http: 'http://80.97.27.220:9092' },
-  { name: 'relay-3', dial: '/ip4/80.97.27.187/tcp/9091/p2p/12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV', http: 'http://80.97.27.187:9092' },
+  { name: 'relay-1', dial: '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU', http: 'http://185.104.183.95:9092' },
+  { name: 'relay-2', dial: '/ip4/185.104.183.196/tcp/9091/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP', http: 'http://185.104.183.196:9092' },
 ];
 const TOPIC = 'neuronchain/v1/testnet/accounts';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

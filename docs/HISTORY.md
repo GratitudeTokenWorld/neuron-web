@@ -214,6 +214,25 @@ alongside, per caller, as each is moved off `EngineLedger`'s DAGLedger
 compatibility surface — `storage-manager.ts` was moved this way and took the
 count from 182 to 123. (The `DAGLedger` class itself was deleted on 2026-09-23.)
 
+### 1.6 The cloud relay boxes
+
+- **2026-10-17** — three boxes rebuilt from zero, no floating IPs (`c650d7f`),
+  then deleted the same day when work paused (`faf53d5`). Their addresses, for
+  reference only:
+
+  | Box | IP | peerId |
+  |---|---|---|
+  | `neuron-relay-1` | 81.181.166.215 | `12D3KooWA72kZDiP46qWmggSmwbm4PSFcou36uGzRPkyRePgg8dn` |
+  | `neuron-relay-2` | 80.97.27.220 | `12D3KooWF1y2FfHpkhs4samCdtWFV2RfiZjvAuJ4oV3pUvkwUPbC` |
+  | `neuron-relay-3` | 80.97.27.187 | `12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV` |
+
+- **2026-12-19** — rebuilt from zero as **two** boxes, the cheapest flavour, at
+  Lucian's instruction (DECISIONS.md → 2026-10-17 table, last row), from local
+  `main` at `18c4803`; addresses in CLOUD.md → *Relay boxes*. With two instead
+  of three, a production client needs both for account creation and
+  fresh-device recovery. Verified by both live probes (TESTPLAN.md → *Result
+  log*).
+
 ---
 
 ## 2. Scale-invariant gaps
