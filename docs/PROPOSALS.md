@@ -364,6 +364,22 @@ Not consensus-visible, so no wipe is needed. The migration order is in D's repor
 | `storage/receipts`, `cache-requests`, `delete-requests`, `replace-requests` | unchanged, global |
 | relay `GET /presence`, `GET /holders` | not built (`/providers` exists) |
 
+**D8 reader check (2026-12-19, Lucian's condition: no new user may lose a way to
+request anything).** Every remaining global topic, who reads it on a client, and
+what replaces it. Each replacement is an HTTP ask of a relay — the way a new user
+already finds accounts and files — so the order is always: build the ask,
+move the readers, then unsubscribe.
+
+| topic | read on a client by | a new user needs it to | replacement → verdict |
+|---|---|---|---|
+| `lockouts` | nobody (`isLockedOut` has no caller) | nothing | delete → **safe now** |
+| `files` | `OwnFiles.onAnnouncement`, which keeps only the account's **own** records (a second device's announcements) | nothing — other users' files come from the archives (`/files`) | publish-only like `accounts`; own records from the archive query → **safe now** |
+| `generation` (relays publish every 20 s) | the reset reload | learn the current epoch — already read across relays over `/relay-info` at start | publish only on a change; clients poll the `/relay-info` aggregate → **safe** |
+| `peer-addrs` | `node.ts` dials **every** peer it hears about (`O(N)` connections) and adds fetch fallbacks | reach a specific peer — already possible through any connected relay (`dialOrder`) | a relay lookup `/peer-addrs?peer=` asked only for peers this node needs → **safe after the endpoint** |
+| `storage/receipts` | receipts → `handleReceipt`; **presence beacons → provider addresses** | **yes: a publisher needs providers' addresses to request storage** | relays serve signed presence (`/presence`); receipts go to the owner directly (D7 makes them nominations) → **safe only after the ask exists** |
+| `storage/cache-`, `delete-`, `replace-requests` | the providers each request names | nothing as a requester; a provider learns its work | delivered to the named targets at their presence address; an offline holder catches up through repair and the archive withdrawal sweep → **safe after `/presence`** |
+| `relays` | `KnownRelayTable` | **yes: how a new user finds relays beyond the baked ones** | keep — `O(relays)`, not `O(users)` |
+
 ### Q8. How far block timestamps can be trusted (C)
 
 **Problem.** Timestamps are whatever the author typed, and nothing bounds them.
