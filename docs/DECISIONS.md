@@ -139,7 +139,7 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **D12 — ratified**: the 2-frame debounce on close-eyes stays *(recommendation)* | ditto | `9ccd1ae` |
 | **D15, D16 — yes**: check a G2 claim's sender arithmetic; defer a receive's credit until its source is held *(recommendation)* | ditto | — |
 | **D18 — yes**: a capped claimant set per held CID *(recommendation)* | ditto | — |
-| **D5 — align the code on 1M UNIT** (#34); the burn-binding question is closed, not a concern | "fix the constant but the 1M unit for 100GB for 83 years, that's not a concern, ignore it" | — |
+| **D5 — align the code on 1M UNIT** (#34); the burn-binding question is closed, not a concern | "fix the constant but the 1M unit for 100GB for 83 years, that's not a concern, ignore it" |`ba52927` |
 | **D3, D4 — rejected: no per-human read cap.** One human = one account *is* the cap; recruiting many humans is the hard part | "don't cap it, the one human one account is the cap, it's hard to convince many humans to do this, you keep missing this strength" | — |
 | **D13 — rejected**: no live landmark overlay | "don't add it" | — |
 | **D17 — deferred** until everything else in PROPOSALS and the rest of the work is done | "defer this until we finish everything in the proposals and everything else we need to do" | — |
