@@ -100,7 +100,7 @@ describe('StorageManager.handleReceipt — outsider-keyed state', () => {
       timestamp: Date.now(), providerSmokeAddr: 'addr-real',
     };
     const genuine = { ...unsigned, signature: signStorageMsg(receiptSigningPayload(unsigned), keys) } as StorageReceipt;
-    const gossip = (r: StorageReceipt) => (sm as unknown as { handleGossipReceipt(r: StorageReceipt): void }).handleGossipReceipt(r);
+    const gossip = (r: StorageReceipt) => (sm as unknown as { handleDeliveredReceipt(r: StorageReceipt): void }).handleDeliveredReceipt(r);
     gossip({ ...genuine, providerSmokeAddr: 'attacker-addr' });
     await new Promise(r => setTimeout(r, 0));
     expect(providers.get(pub)!.smokeAddr).toBe('addr-real');
@@ -120,14 +120,14 @@ describe('StorageManager.handleReceipt — outsider-keyed state', () => {
         return { ...unsigned, signature: signStorageMsg(receiptSigningPayload(unsigned), keys) } as StorageReceipt;
       };
       const internals = m.sm as unknown as {
-        handleGossipReceipt(r: StorageReceipt): void;
+        handleDeliveredReceipt(r: StorageReceipt): void;
         presence: { accept(raw: unknown): boolean };
         trackedCids: Map<string, TrackedCid>;
         holderAddrs: Map<string, Map<string, string>>;
         selfAddrAt: Map<string, { ts: number; addr: string }>;
         sweepObservations(now: number): void;
       };
-      const gossip = async (r: StorageReceipt) => { internals.handleGossipReceipt(r); await new Promise(res => setTimeout(res, 0)); };
+      const gossip = async (r: StorageReceipt) => { internals.handleDeliveredReceipt(r); await new Promise(res => setTimeout(res, 0)); };
       return { ...m, pub, keys, signed, gossip, internals };
     }
 

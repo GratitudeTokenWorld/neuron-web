@@ -1,7 +1,9 @@
 /**
  * The smoke HTTP handler each node serves: blocks to peers (smoke FS first —
  * small blocks + manifests — then OPFS large chunks, both with Range support
- * for spot-checks), blocks pushed by uploaders, and point-to-point read receipts.
+ * for spot-checks), blocks pushed by uploaders, point-to-point read receipts,
+ * and point-to-point storage messages (cache/delete/replace requests, custody
+ * receipts — DECISIONS.md D8).
  */
 
 import type { FileSystem } from '@sinclair/smoke';
@@ -18,6 +20,14 @@ export const SMOKE_BLOCK_PORT = 5891;
  * payloads (~4 s internal limit), so 8 MB chunks are pulled, never pushed.
  */
 export const MAX_PUSH_BYTES = 1 * 1024 * 1024;
+
+/**
+ * Largest storage message accepted (/storage-msg). DERIVED: a cache request is
+ * at most MAX_REQUEST_CIDS CIDs plus the owner's open block (a few KiB of
+ * attestations) and its fallback addresses; 64 KiB leaves room and bounds what
+ * a stranger can make this node parse.
+ */
+export const MAX_STORAGE_MSG_BYTES = 64 * 1024;
 
 /**
  * Who decides about pushed bytes (storage/cache-intake.ts). A push names no
@@ -37,6 +47,8 @@ export interface BlockServerDeps {
   onReadReceipt: () => ((envelope: unknown) => unknown) | undefined;
   /** None set: pushes are refused. */
   onBlockPush: () => BlockPushHandler | undefined;
+  /** A storage message `{ kind, msg }` (StorageManager verifies it); none set: refused. */
+  onStorageMessage?: () => ((kind: string, msg: unknown) => void) | undefined;
 }
 
 /** The request body, or null once it passes `max` bytes — read no further than that. */
@@ -66,8 +78,8 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
   return async (req: Request) => {
     const pathname = new URL(req.url).pathname;
 
-    // Read receipts, delivered POINT TO POINT — never on the network-wide
-    // `storage/receipts` topic (a message per read would be an O(N) firehose).
+    // Read receipts, delivered POINT TO POINT — never on a network-wide topic
+    // (a message per read would be an O(N) firehose).
     // The one interested party is the provider that just served us. Nothing
     // is trusted here: consumers re-verify the reader's signature.
     if (pathname === '/receipt' && req.method === 'POST') {
@@ -81,6 +93,24 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
         console.warn('[SmokeStore] rejected a malformed read receipt');
         return new Response('Bad Request', { status: 400 });
       }
+    }
+
+    // Storage messages, delivered to the parties they name instead of a
+    // network-wide topic (DECISIONS.md D8). Size-capped and parsed only;
+    // nothing is trusted here — the handler checks every signature. Answered
+    // at once: the work (a pull that may take minutes) runs after the reply.
+    if (pathname === '/storage-msg' && req.method === 'POST') {
+      const handle = deps.onStorageMessage?.();
+      if (!handle) return new Response('Not accepting storage messages', { status: 403 });
+      const declared = Number(req.headers.get('content-length'));
+      if (Number.isFinite(declared) && declared > MAX_STORAGE_MSG_BYTES) return new Response('Too Large', { status: 413 });
+      const bytes = await readBounded(req, MAX_STORAGE_MSG_BYTES).catch(() => null);
+      if (!bytes) return new Response('Too Large', { status: 413 });
+      let body: { kind?: unknown; msg?: unknown };
+      try { body = JSON.parse(new TextDecoder().decode(bytes)); } catch { return new Response('Bad Request', { status: 400 }); }
+      if (typeof body?.kind !== 'string' || !body.msg || typeof body.msg !== 'object') return new Response('Bad Request', { status: 400 });
+      handle(body.kind, body.msg);
+      return new Response('Accepted', { status: 202 });
     }
 
     const cid = pathname.startsWith('/block/') ? pathname.slice('/block/'.length) : '';

@@ -164,12 +164,11 @@ async function wireRelayNode(node: RelayNode) {
     const pfx = `neuronchain/${PROTOCOL_VERSION}/${network}`;
     pubsub.subscribe(`${pfx}/accounts`);
     pubsub.subscribe(`${pfx}/generation`);
-    pubsub.subscribe(`${pfx}/storage/cache-requests`);
-    pubsub.subscribe(`${pfx}/storage/receipts`);
-    pubsub.subscribe(`${pfx}/storage/delete-requests`);
     pubsub.subscribe(`${pfx}/files`);
     pubsub.subscribe(`${pfx}/relays`);
   }
+  // Storage requests, receipts and presence ride no topic since D8: they go
+  // point to point, and presence is asked of GET /presence (presence.ts).
   // NOTE: dynamic topics (engine-blocks/{shard}, engine-delta-req/{shard},
   // inbox/{pubShort}) are forwarded by the subscription-change mirror further
   // below — the relay subscribes to whatever its peers subscribe to.

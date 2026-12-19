@@ -170,7 +170,8 @@ describe('delete/replace handlers', () => {
     const provider = { deviceId: opts.deviceId, capacityGB: 10 };
     const deps: WithdrawalDeps = {
       ledger: { storageProviders: new Map([[holderPub, provider]]) } as unknown as WithdrawalDeps['ledger'],
-      net: { running: true, publishStorageReceipt: (r: Record<string, unknown>) => { published.push(r as StorageReceipt); } } as unknown as WithdrawalDeps['net'],
+      net: { running: true } as unknown as WithdrawalDeps['net'],
+      sendReceipt: (_to: string | undefined, r: StorageReceipt) => { published.push(r); },
       store: {
         isStarted: () => true,
         deleteHeld: async (cid: string) => { deleted.push(cid); },

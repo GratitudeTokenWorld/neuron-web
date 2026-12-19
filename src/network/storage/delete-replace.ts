@@ -1,5 +1,7 @@
 /**
- * Holder side of withdrawal: delete and replace requests off gossip. A valid
+ * Holder side of withdrawal: delete and replace requests, delivered to this
+ * holder by the owner (DECISIONS.md D8) — or a withdrawal learned from the
+ * archives' tombstones when it was not listening. A valid
  * signature only proves who is ASKING; what they may touch is decided by
  * `provableOwnersOf` (ownership.ts), which fails closed — CID by CID — and a
  * valid signature never expires, so each withdrawal must also be newer than
@@ -15,14 +17,15 @@ import type { SmokeStore } from '../smoke-store';
 import { verifyStorageMsg } from '../storage-signing';
 import { applyDelete, ownershipOf, pickReplaceHolder, type OwnerRecord } from './ownership';
 import { attestedClaimant } from './claims';
-import { confirmCustody } from './cache-intake';
+import { confirmCustody, type SendReceipt } from './cache-intake';
 import { deletePayload, replacePayload, requestCids, MAX_REQUEST_CIDS } from './payloads';
 import { staleCacheRequest, staleWithdrawal, type WithdrawalClock } from './withdrawal-clock';
 import type { DeleteRequest, ReplaceRequest } from './types';
 
 export interface WithdrawalDeps {
   ledger: Pick<EngineLedger, 'storageProviders' | 'identityPolicy'>;
-  net: Pick<Libp2pNetwork, 'running' | 'publishStorageReceipt'>;
+  net: Pick<Libp2pNetwork, 'running'>;
+  sendReceipt: SendReceipt;
   store: Pick<SmokeStore, 'isStarted' | 'deleteHeld' | 'cascadeOf' | 'isCached' | 'cache' | 'getSmokeHostname'
     | 'getClaims' | 'saveCacheGroup' | 'storageUsedBytes'>;
   localKeys: Map<string, KeyPair>;
@@ -183,7 +186,8 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
         await store.cache(cid, 600_000, req.uploaderSmokeAddr as string | undefined, owner);
       }
       const keys = localKeys.get(myProviderPub);
-      const why = await confirmCustody(deps, newCids, req.ownerPub, { pub: myProviderPub, keys }, 0);
+      const replyTo = typeof req.replyAddr === 'string' ? req.replyAddr : req.uploaderSmokeAddr as string | undefined;
+      const why = await confirmCustody(deps, newCids, req.ownerPub, { pub: myProviderPub, keys }, 0, replyTo);
       if (why) {
         console.warn(`[StorageManager] Replaced ${req.oldCid.slice(0, 16)}…, but no receipt for ${req.newCid.slice(0, 16)}…: ${why}`);
       } else {

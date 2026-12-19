@@ -59,6 +59,13 @@ export interface CacheRequest {
   /** Uploader's smoke address to pull from; omitted once its copy is released. */
   uploaderSmokeAddr?: string;
   /**
+   * Where the holder sends its receipt: the owner's smoke address now, set even
+   * once its copy is released (DECISIONS.md D8 — no topic carries receipts).
+   * Unsigned routing: a wrong one only loses a receipt, and the owner's next
+   * request carries its address again.
+   */
+  replyAddr?: string;
+  /**
    * The uploader's open block (`encodeBlock` text). Outside the signature, and
    * needs no signature: holders check it opens `uploaderPub`'s own chain under
    * the consensus identity rule, which makes the claim attested (claims.ts, D18).
@@ -97,6 +104,8 @@ export interface ReplaceRequest {
   uploaderSmokeAddr?: string;
   /** The owner's open block, as on CacheRequest.ownerOpen. */
   ownerOpen?: string;
+  /** As on CacheRequest.replyAddr. */
+  replyAddr?: string;
   timestamp: number;
   /** Engine signature by ownerPub over `replacePayload` — both CID lists, additional CIDs included. */
   signature: string;
@@ -122,3 +131,18 @@ export interface TrackedCid {
    */
   assigned?: Set<string>;
 }
+
+/**
+ * Storage messages, delivered POINT TO POINT to the parties they name
+ * (DECISIONS.md D8): a cache, delete or replace request to its holders, a
+ * receipt to the owner — over smoke at the recipient's presence address
+ * (smoke/block-server.ts → /storage-msg), never on a topic.
+ */
+export type StorageMessageKind = 'cache' | 'delete' | 'replace' | 'receipt';
+
+// Shape checks only, before a handler that verifies the signature.
+type Rec = Record<string, unknown>;
+export const isStorageReceipt = (r: Rec): boolean => !!(r.providerPub && r.requesterPub && r.cid);
+export const isCacheRequest = (r: Rec): boolean => !!(r.cid && r.uploaderPub && Array.isArray(r.targetProviders));
+export const isDeleteRequest = (r: Rec): boolean => !!(Array.isArray(r.cids) && r.ownerPub && r.signature);
+export const isReplaceRequest = (r: Rec): boolean => !!(r.oldCid && r.newCid && r.ownerPub && r.signature);

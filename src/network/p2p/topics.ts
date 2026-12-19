@@ -18,10 +18,6 @@ export function topicAccounts(network: string): string { return `${base(network)
 export function inboxPrefix(network: string): string { return `${base(network)}/inbox/`; }
 export function topicInbox(network: string, pubShort: string): string { return `${inboxPrefix(network)}${pubShort}`; }
 export function topicGeneration(network: string): string { return `${base(network)}/generation`; }
-export function topicStorageReceipts(network: string): string { return `${base(network)}/storage/receipts`; }
-export function topicStorageCacheRequests(network: string): string { return `${base(network)}/storage/cache-requests`; }
-export function topicStorageDeleteRequests(network: string): string { return `${base(network)}/storage/delete-requests`; }
-export function topicStorageReplaceRequests(network: string): string { return `${base(network)}/storage/replace-requests`; }
 // No keyblobs topic (G3): broadcasting every encrypted-key blob was O(N) and a
 // harvesting surface. Blobs move over targeted HTTP only (recovery-share.ts).
 // Do not resurrect it for convenience.
@@ -63,10 +59,6 @@ export function engineShardTopics(network: string, shard: number): string[] {
 export function startupTopics(network: string): string[] {
   return [
     topicGeneration(network),
-    topicStorageReceipts(network),
-    topicStorageCacheRequests(network),
-    topicStorageDeleteRequests(network),
-    topicStorageReplaceRequests(network),
     topicRelays(network),
   ];
 }
@@ -75,7 +67,6 @@ export type TopicKind =
   | 'generation'
   | 'engine-blocks' | 'engine-delta-req' | 'engine-conflict' | 'engine-vote'
   | 'accounts' | 'inbox'
-  | 'storage-receipts' | 'storage-cache-requests' | 'storage-delete-requests' | 'storage-replace-requests'
   | 'relays';
 
 /** Which handler an inbound topic goes to; null = not ours, dropped. */
@@ -87,10 +78,6 @@ export function classifyTopic(network: string, topic: string): TopicKind | null 
   if (topic.startsWith(engineVotePrefix(network))) return 'engine-vote';
   if (topic === topicAccounts(network)) return 'accounts';
   if (topic.startsWith(inboxPrefix(network))) return 'inbox';
-  if (topic === topicStorageReceipts(network)) return 'storage-receipts';
-  if (topic === topicStorageCacheRequests(network)) return 'storage-cache-requests';
-  if (topic === topicStorageDeleteRequests(network)) return 'storage-delete-requests';
-  if (topic === topicStorageReplaceRequests(network)) return 'storage-replace-requests';
   if (topic === topicRelays(network)) return 'relays';
   return null;
 }

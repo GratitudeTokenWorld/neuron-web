@@ -40,16 +40,14 @@ import type { CommitteeVote } from '../engine/consensus/finality';
 
 import {
   classifyTopic, startupTopics, engineShardTopics,
-  topicAccounts, topicInbox, topicGeneration, topicStorageReceipts,
-  topicStorageCacheRequests, topicStorageDeleteRequests, topicStorageReplaceRequests,
+  topicAccounts, topicInbox, topicGeneration,
   topicRelays, topicFileAnnouncements, topicEngineBlocks, topicEngineDeltaReq,
   topicEngineConflict, topicEngineVote,
 } from './p2p/topics';
 import {
   encode, decode, acceptReset, resetPayload, parseEngineBlockMessage, parseDeltaRequest,
   parseConflictMessage, isCommitteeVoteMessage, isStorableAccountGossip,
-  isInboxSignal, isStorageReceipt, isCacheRequest, isDeleteRequest,
-  isReplaceRequest, relayAnnouncePayload, acceptRelayAnnouncement,
+  isInboxSignal, relayAnnouncePayload, acceptRelayAnnouncement,
   type ResetMessage, type RelayAnnouncement,
 } from './p2p/gossip';
 import {
@@ -579,30 +577,6 @@ export class Libp2pNetwork extends EventEmitter {
         return;
       }
 
-      case 'storage-receipts': {
-        const receipt = decode<Record<string, unknown>>(data);
-        if (isStorageReceipt(receipt)) this.emit('storage:receipt', receipt);
-        return;
-      }
-
-      case 'storage-cache-requests': {
-        const req = decode<Record<string, unknown>>(data);
-        if (isCacheRequest(req)) this.emit('storage:cache-request', req);
-        return;
-      }
-
-      case 'storage-delete-requests': {
-        const req = decode<Record<string, unknown>>(data);
-        if (isDeleteRequest(req)) this.emit('storage:delete-request', req);
-        return;
-      }
-
-      case 'storage-replace-requests': {
-        const req = decode<Record<string, unknown>>(data);
-        if (isReplaceRequest(req)) this.emit('storage:replace-request', req);
-        return;
-      }
-
       // Community relay announcements — signed ones must be fresh; any accepted
       // address is only a CANDIDATE until we reach it, and new ones are dialled
       // within a budget. Address only: see acceptRelayAnnouncement (SCREENING.md §15).
@@ -840,42 +814,6 @@ export class Libp2pNetwork extends EventEmitter {
     if (!this.running) return;
     const hexes = await this.store.engineBlockHexAfter(accountId, haveIndex);
     for (const blockHex of hexes) this.publish(topicEngineBlocks(this.network, shard), { blockHex, _gen: this.generation });
-  }
-
-  publishStorageReceipt(receipt: Record<string, unknown>): void {
-    if (!this.running) return;
-    this.publish(topicStorageReceipts(this.network), receipt);
-  }
-
-  watchStorageReceipts(callback: (receipt: Record<string, unknown>) => void): void {
-    this.on('storage:receipt', callback as (data: unknown) => void);
-  }
-
-  publishCacheRequest(request: Record<string, unknown>): void {
-    if (!this.running) return;
-    this.publish(topicStorageCacheRequests(this.network), request);
-  }
-
-  watchCacheRequests(callback: (request: Record<string, unknown>) => void): void {
-    this.on('storage:cache-request', callback as (data: unknown) => void);
-  }
-
-  publishDeleteRequest(request: Record<string, unknown>): void {
-    if (!this.running) return;
-    this.publish(topicStorageDeleteRequests(this.network), request);
-  }
-
-  watchDeleteRequests(callback: (request: Record<string, unknown>) => void): void {
-    this.on('storage:delete-request', callback as (data: unknown) => void);
-  }
-
-  publishReplaceRequest(request: Record<string, unknown>): void {
-    if (!this.running) return;
-    this.publish(topicStorageReplaceRequests(this.network), request);
-  }
-
-  watchReplaceRequests(callback: (request: Record<string, unknown>) => void): void {
-    this.on('storage:replace-request', callback as (data: unknown) => void);
   }
 
   /**

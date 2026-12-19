@@ -212,6 +212,8 @@ describe('Libp2pNetwork without peer-addrs gossip (D8)', () => {
     const net = new Libp2pNetwork('testnet');
     await net.start();
     expect(h.subscribed.filter(t => t.endsWith('/peer-addrs'))).toEqual([]);
+    // Nor any storage topic: the start-up set is the reset epoch and relay list (D8).
+    expect(h.subscribed.filter(t => !t.endsWith('/generation') && !t.endsWith('/relays'))).toEqual([]);
     h.multiaddrs.push('/dns4/relay.example/tcp/443/wss/p2p/12D3KooWRelay/p2p-circuit/p2p/12D3KooWSelf');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(h.published.filter(t => t.endsWith('/peer-addrs'))).toEqual([]);

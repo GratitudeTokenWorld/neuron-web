@@ -86,15 +86,9 @@ export function isStorableAccountGossip(acc: Record<string, unknown>, generation
   return !!(acc.pub && acc.username);
 }
 
-
 // ── Shape checks for topics the façade only re-emits ────────────────────────
 
-type Rec = Record<string, unknown>;
 export const isInboxSignal = (s: { sender?: string; blockHash?: string }): boolean => !!(s.sender && s.blockHash);
-export const isStorageReceipt = (r: Rec): boolean => !!(r.providerPub && r.requesterPub && r.cid);
-export const isCacheRequest = (r: Rec): boolean => !!(r.cid && r.uploaderPub && Array.isArray(r.targetProviders));
-export const isDeleteRequest = (r: Rec): boolean => !!(Array.isArray(r.cids) && r.ownerPub && r.signature);
-export const isReplaceRequest = (r: Rec): boolean => !!(r.oldCid && r.newCid && r.ownerPub && r.signature);
 
 // ── Relay announcements ─────────────────────────────────────────────────────
 

@@ -45,11 +45,19 @@ describe('classifyTopic', () => {
     // lockouts: nothing ever read a notice — the backoff is the device's own.
     // files: publish-only, like accounts; own records come from /files?owner=.
     // peer-addrs: nothing needs every peer's address; holders' are presence.
-    for (const name of ['lockouts', 'files', 'peer-addrs']) {
+    // storage/*: presence is asked of the relays; requests and receipts go
+    // point to point to the parties they name.
+    const removed = ['lockouts', 'files', 'peer-addrs', 'storage/receipts',
+      'storage/cache-requests', 'storage/delete-requests', 'storage/replace-requests'];
+    for (const name of removed) {
       const t = `neuronchain/${PROTOCOL_VERSION}/${net}/${name}`;
       expect(classifyTopic(net, t), name).toBeNull();
       expect(startupTopics(net), name).not.toContain(t);
     }
+  });
+
+  it('a node subscribes at start to the reset epoch and the relay list — nothing else is global (D8)', () => {
+    expect(startupTopics(net)).toEqual([topicGeneration(net), topicRelays(net)]);
   });
 
   it('routes each topic to its handler', () => {

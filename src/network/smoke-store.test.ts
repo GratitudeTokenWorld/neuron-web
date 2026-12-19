@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { SmokeStore, stunServersFromBootstrap } from './smoke-store';
 import { MAX_CLAIMANTS_PER_CID } from './storage/claims';
+import { createBlockHandler } from './smoke/block-server';
 
 const claimsOf = async (store: SmokeStore, cid: string) => (await store.getClaims(cid))?.claims;
 
@@ -174,5 +175,38 @@ describe('SmokeStore — a root\'s delete cascades only to copies held for the r
     expect(await store.isCached('root')).toBe(false);
     expect(await store.isCached('sub')).toBe(true);
     expect(await store.cascadeOf('root')).toEqual([]);
+  });
+});
+
+describe('SmokeStore.sendStorageMessage — straight to the party, no topic (D8)', () => {
+  /** A started store whose smoke Http reaches one peer's block server, or none. */
+  function sender(fetch: (url: string, init: RequestInit) => Promise<Response>) {
+    const store = new SmokeStore('ws://unused');
+    Object.assign(store as unknown as Record<string, unknown>, { started: true, network: { Http: { fetch } } });
+    return store;
+  }
+
+  it('reaches the peer\'s block server at its smoke address, and that server hands {kind, msg} on', async () => {
+    const got: Array<[string, unknown]> = [];
+    const peer = createBlockHandler({
+      fs: {} as never, opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+      onStorageMessage: () => (k, m) => { got.push([k, m]); },
+    });
+    const urls: string[] = [];
+    const store = sender(async (url, init) => { urls.push(url); return peer(new Request(url, init)); });
+    expect(await store.sendStorageMessage('12D3KooWPeer', 'cache', { cid: 'c' })).toBe(true);
+    expect(urls).toEqual(['http://12D3KooWPeer:5891/storage-msg']);
+    expect(got).toEqual([['cache', { cid: 'c' }]]);
+  });
+
+  it('reports a refusal, a failed dial and a hung one as not delivered — never throws', async () => {
+    expect(await sender(async () => new Response('no', { status: 403 })).sendStorageMessage('p', 'cache', {})).toBe(false);
+    expect(await sender(async () => { throw new Error('dial failed'); }).sendStorageMessage('p', 'cache', {})).toBe(false);
+    vi.useFakeTimers();
+    try {
+      const hung = sender(() => new Promise<Response>(() => {})).sendStorageMessage('p', 'cache', {}, 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await hung).toBe(false);
+    } finally { vi.useRealTimers(); }
   });
 });

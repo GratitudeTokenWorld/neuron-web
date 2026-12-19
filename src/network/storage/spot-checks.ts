@@ -3,12 +3,11 @@
  * it. The results are the evidence everything else runs on — liveness (the
  * lease), co-failure (domains), calibration level 1, the displayed score —
  * because only the owner's own observations count (DECISIONS.md D7). The
- * receipt it publishes is, to everyone else, only a nomination.
+ * receipt it signs stays here: no one else is told (D8).
  */
 
 import type { KeyPair } from '../../core/crypto';
 import type { EngineLedger } from '../../ledger/engine-ledger';
-import type { Libp2pNetwork } from '../libp2p-network';
 import type { SmokeStore } from '../smoke-store';
 import { REDUNDANCY_TARGET, type CustodySignals } from '../../engine/content/custody';
 import { signReceipt } from './receipts';
@@ -17,7 +16,6 @@ import type { StorageReceipt, TrackedCid } from './types';
 
 export interface SpotCheckDeps {
   ledger: Pick<EngineLedger, 'storageProviders' | 'getStorageProviders' | 'providerLedger'>;
-  net: Pick<Libp2pNetwork, 'publishStorageReceipt'>;
   store: Pick<SmokeStore, 'isStarted' | 'fetchBlockFromProvider' | 'verifyBlockIntegrity'>;
   localKeys: Map<string, KeyPair>;
   trackedCids: Map<string, TrackedCid>;
@@ -68,7 +66,7 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
     await Promise.allSettled(providerEntries.map(async ({ pub, provider }) => {
       // Snapshot BEFORE the check: an eviction below removes the holder, and
       // the receipt guard must still see that it WAS a confirmed holder — or
-      // the very failure that evicted it is never recorded or published.
+      // the very failure that evicted it is never recorded.
       const wasConfirmed = tracked.confirmedProviders.has(pub);
       const start = Date.now();
       let latencyMs = 9999;
@@ -133,7 +131,8 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
         myKeys,
         { responseRank, totalProviders },
       );
-      deps.net.publishStorageReceipt(receipt);
+      // This node's own observation, for this node: no one else is told (D8;
+      // since D7 no one else's score may move on it anyway).
       await deps.handleReceipt(receipt);
     }));
   }

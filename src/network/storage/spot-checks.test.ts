@@ -22,10 +22,11 @@ function setup(store: Partial<SpotCheckDeps['store']>) {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const tracked: TrackedCid = { ownerPub, confirmedProviders: new Set([HOLDER]), additionalCids: [], lastDistributed: 5 };
-  const published: StorageReceipt[] = [];
+  /** Receipts recorded here — the only place one goes since D8 (no topic, no recipient). */
+  const recorded: StorageReceipt[] = [];
   const liveness = vi.fn();
   const coFailure = vi.fn();
-  const handleReceipt = vi.fn(async () => {});
+  const handleReceipt = vi.fn(async (r: StorageReceipt) => { recorded.push(r); });
   const signals = new CustodySignals();
   const deps = {
     ledger: {
@@ -33,7 +34,6 @@ function setup(store: Partial<SpotCheckDeps['store']>) {
       getStorageProviders: () => [],
       providerLedger: { liveness: { record: liveness } },
     },
-    net: { publishStorageReceipt: (r: StorageReceipt) => { published.push(r); } },
     store: { isStarted: () => true, ...store },
     localKeys: new Map([[ownerPub, owner]]),
     trackedCids: new Map([[CID, tracked]]),
@@ -45,23 +45,24 @@ function setup(store: Partial<SpotCheckDeps['store']>) {
     handleReceipt,
     localDeviceId: () => 'this-device',
   } as unknown as SpotCheckDeps;
-  return { deps, tracked, published, liveness, coFailure, handleReceipt, signals };
+  return { deps, tracked, recorded, liveness, coFailure, handleReceipt, signals };
 }
 
 describe('runSpotChecks — a tampered holder', () => {
-  it('is recorded and published as a failure, THEN evicted', async () => {
+  it('is recorded as a failure, THEN evicted', async () => {
     const t = setup({
       fetchBlockFromProvider: async () => new Uint8Array([1, 2, 3]),
       verifyBlockIntegrity: async () => false,
     });
     await runSpotChecks(t.deps);
 
-    // The receipt the comment promised: signed, failed, about this holder.
-    expect(t.published).toHaveLength(1);
-    const r = t.published[0]!;
+    // The receipt the comment promised: signed, failed, about this holder —
+    // recorded here, with no network handle to tell anyone else (D8).
+    expect(t.recorded).toHaveLength(1);
+    const r = t.recorded[0]!;
     expect(r).toMatchObject({ providerPub: HOLDER, requesterPub: ownerPub, cid: CID, success: false, latencyMs: 9999 });
     expect(verifyReceipt(r)).toBe(true);
-    expect(t.handleReceipt).toHaveBeenCalledWith(r);
+    expect('net' in t.deps).toBe(false);
     // Lease and co-failure evidence recorded.
     expect(t.liveness).toHaveBeenCalledWith(HOLDER, false);
     expect(t.coFailure).toHaveBeenCalledWith(HOLDER, false);
@@ -73,12 +74,12 @@ describe('runSpotChecks — a tampered holder', () => {
 });
 
 describe('runSpotChecks — an unreachable holder', () => {
-  it('publishes a failure receipt for the failure that evicts it, too', async () => {
+  it('records a failure receipt for the failure that evicts it, too', async () => {
     const t = setup({ fetchBlockFromProvider: async () => { throw new Error('dial failed'); } });
     for (let i = 0; i < FAILURES_BEFORE_EVICTION; i++) await runSpotChecks(t.deps);
     expect(t.tracked.confirmedProviders.has(HOLDER)).toBe(false);
     // One receipt per failed check — including the evicting one.
-    expect(t.published.map(r => r.success)).toEqual(Array(FAILURES_BEFORE_EVICTION).fill(false));
+    expect(t.recorded.map(r => r.success)).toEqual(Array(FAILURES_BEFORE_EVICTION).fill(false));
   });
 
   it('an unconfirmed provider failing a probe still gets no receipt', async () => {
@@ -88,6 +89,6 @@ describe('runSpotChecks — an unreachable holder', () => {
     (t.deps.ledger as unknown as { getStorageProviders: () => unknown[] }).getStorageProviders =
       () => [{ pub: HOLDER, smokeAddr: 'holder-addr', deviceId: 'other-device' }];
     await runSpotChecks(t.deps);
-    expect(t.published).toEqual([]);
+    expect(t.recorded).toEqual([]);
   });
 });

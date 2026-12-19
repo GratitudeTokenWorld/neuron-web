@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { createBlockHandler, MAX_PUSH_BYTES, type BlockPushHandler } from './block-server';
+import { createBlockHandler, MAX_PUSH_BYTES, MAX_STORAGE_MSG_BYTES, type BlockPushHandler } from './block-server';
 import { computeCID } from './cid';
 
 afterEach(() => vi.restoreAllMocks());
@@ -83,5 +83,34 @@ describe('block server — a pushed block', () => {
     expect(res.status).toBe(400);
     expect(onPush.admit).not.toHaveBeenCalled();
     expect(onPush.received).not.toHaveBeenCalled();
+  });
+});
+
+describe('block server — a storage message, delivered to the party it names (D8)', () => {
+  function server(handle?: (kind: string, msg: unknown) => void) {
+    return createBlockHandler({
+      fs: {} as never, opfs: {} as never,
+      onReadReceipt: () => undefined, onBlockPush: () => undefined,
+      onStorageMessage: () => handle,
+    });
+  }
+  const post = (body: string) => new Request('http://peer:5891/storage-msg', { method: 'POST', body });
+
+  it('hands {kind, msg} to the storage layer and answers 202 at once', async () => {
+    const got: Array<[string, unknown]> = [];
+    const res = await server((k, m) => got.push([k, m]))(post(JSON.stringify({ kind: 'cache', msg: { cid: 'c' } })));
+    expect(res.status).toBe(202);
+    expect(got).toEqual([['cache', { cid: 'c' }]]);
+  });
+
+  it('refuses what it cannot parse, a body past the cap, and everything when no handler is set', async () => {
+    const got: unknown[] = [];
+    const h = server((k, m) => got.push([k, m]));
+    expect((await h(post('{nope'))).status).toBe(400);
+    expect((await h(post(JSON.stringify({ kind: 7, msg: {} })))).status).toBe(400);
+    expect((await h(post(JSON.stringify({ kind: 'cache', msg: 'str' })))).status).toBe(400);
+    expect((await h(post(JSON.stringify({ kind: 'cache', msg: { pad: 'x'.repeat(MAX_STORAGE_MSG_BYTES) } })))).status).toBe(413);
+    expect(got).toEqual([]);
+    expect((await server(undefined)(post(JSON.stringify({ kind: 'cache', msg: {} })))).status).toBe(403);
   });
 });

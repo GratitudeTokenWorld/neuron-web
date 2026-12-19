@@ -19,6 +19,7 @@ import { AccountAccumulator } from '../../engine/core/accumulator';
 import { generateKeyPair as engineKeyPair } from '../../engine/core/keys';
 import { deriveCommitment } from '../../engine/core/identity';
 import { attestAt, testIdentityPolicy } from '../../engine/core/test-identity';
+import { presencePayload, type SignedPresence } from '../../engine/content/presence';
 
 /**
  * A captured owner-signed delete (or replace) must not destroy a copy the owner
@@ -95,6 +96,7 @@ function node(
     storageProviders: providers,
     providerLedger: {
       get: (pub: string) => providers.get(pub),
+      allProviders: () => [...providers.values()],
       liveness: { record: () => {}, sweep: () => 0 },
       settledFor: () => new Map(),
     },
@@ -138,26 +140,26 @@ function node(
   const forgotten: string[] = [];
   const receipts: StorageReceipt[] = [];
   const cacheRequests: CacheRequest[] = [];
-  const delivered: { del?: (r: unknown) => Promise<void> } = {};
+  /** Every storage message this node sent, to whom (D8: point to point, no topic). */
+  const sent: { to: string; kind: string; msg: unknown }[] = [];
+  const st = (opts.store ?? store) as unknown as Record<string, unknown>;
+  st.sendStorageMessage = async (to: string, kind: string, msg: unknown) => {
+    sent.push({ to, kind, msg });
+    if (kind === 'receipt') receipts.push(msg as StorageReceipt);
+    if (kind === 'cache') cacheRequests.push(msg as CacheRequest);
+    return true;
+  };
   const net = {
     running: true,
-    publishStorageReceipt: (r: StorageReceipt) => { receipts.push(r); },
-    publishCacheRequest: (r: CacheRequest) => { cacheRequests.push(r); },
-    publishReplaceRequest: () => {},
-    publishDeleteRequest: () => {},
     saveTrackedCid: (r: { cid: string }) => { trackedRecords.set(r.cid, structuredClone(r)); },
     deleteTrackedCid: (cid: string) => { forgotten.push(cid); trackedRecords.delete(cid); },
     loadTrackedCids: async () => [...trackedRecords.values()].map(r => structuredClone(r)),
     deleteFileIndexRecord: async () => {},
     saveFileIndexRecord: async () => {},
     loadFileIndex: async () => [],
-    watchCacheRequests: () => {},
-    watchStorageReceipts: () => {},
-    watchDeleteRequests: (h: (r: unknown) => Promise<void>) => { delivered.del = h; },
-    watchReplaceRequests: () => {},
     on: () => {},
   };
-  const sm = new StorageManager(ledger as never, net as never, (opts.store ?? store) as never, new Map([[local.pub, local.keys]]));
+  const sm = new StorageManager(ledger as never, net as never, st as never, new Map([[local.pub, local.keys]]));
   const internals = sm as unknown as {
     intake: {
       handleCacheRequest(r: CacheRequest): Promise<void>;
@@ -171,7 +173,7 @@ function node(
     retryPendingDistributions(): Promise<void>;
   };
   return {
-    sm, held, meta, forgotten, receipts, cacheRequests, providers,
+    sm, held, meta, forgotten, receipts, cacheRequests, providers, sent,
     /** Who `cid` is held for here, in admission order (undefined: no record). */
     claims: (cid: string) => meta.get(cid)?.claims,
     intake: internals.intake,
@@ -196,8 +198,11 @@ function node(
       await sm.start();
       sm.stop();
     },
-    /** A delete off gossip, through the handler start() registered. */
-    deliverDelete: (r: DeleteRequest) => delivered.del!(r),
+    /** A delete sent to this node, through the handler start() registered on the block server. */
+    deliverDelete: (r: DeleteRequest) => {
+      if (typeof st.onStorageMessage !== 'function') throw new Error('start() registered no storage-message handler');
+      return sm.onStorageMessage('delete', r);
+    },
   };
 }
 
@@ -1114,5 +1119,90 @@ describe('holder: pushed bytes nobody claimed are bounded, and go', () => {
     await vi.waitFor(() => expect(h.intake.unclaimedCount).toBe(1));
     await h.intake.sweepUnclaimed(Date.now() + UNCLAIMED_TTL_MS);
     expect([...persisted.held]).toEqual(['owned']);
+  });
+});
+
+describe('storage messages go point to point to the parties they name — no topic (D8)', () => {
+  const holderAddr = () => `addr-${holderPub.slice(0, 6)}`;
+
+  it('an owner\'s cache request goes to each chosen holder at its address, naming where to reply', async () => {
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
+    o.held.add('file');
+    const res = await o.sm.distributeContent('file', alicePub, alice);
+    expect(res.providers).toEqual([holderPub]);
+    expect(o.sent.map(m => [m.to, m.kind])).toEqual([[holderAddr(), 'cache']]);
+    expect(o.cacheRequests[0]).toMatchObject({ cid: 'file', targetProviders: [holderPub], replyAddr: 'smoke-self' });
+  });
+
+  it('a holder\'s custody receipt goes to the address the request named, and nowhere else', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.sm.onStorageMessage('cache', { ...cacheReq(['file'], alice, alicePub, 1_000), replyAddr: 'owner-now' });
+    expect(h.held.has('file')).toBe(true);
+    expect(h.sent.map(m => [m.to, m.kind])).toEqual([['owner-now', 'receipt']]);
+    expect(h.receipts[0]).toMatchObject({ cid: 'file', providerPub: holderPub, success: true });
+  });
+
+  it('with no reply address, the receipt goes to the uploader\'s address (an older request)', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.sm.onStorageMessage('cache', cacheReq(['file'], alice, alicePub, 1_000));
+    expect(h.sent.map(m => [m.to, m.kind])).toEqual([['smoke-owner', 'receipt']]);
+  });
+
+  it('a delete goes to the file\'s holders, read before the owner forgets them', async () => {
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
+    o.held.add('file');
+    await o.sm.distributeContent('file', alicePub, alice);
+    o.sent.length = 0;
+    o.sm.publishDelete(['file'], alicePub, alice);
+    expect(o.tracked.has('file')).toBe(false);
+    expect(o.sent.map(m => [m.to, m.kind])).toEqual([[holderAddr(), 'delete']]);
+  });
+
+  it('a replace goes to the old file\'s holders', async () => {
+    const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }]);
+    o.held.add('old');
+    await o.sm.distributeContent('old', alicePub, alice);
+    o.sent.length = 0;
+    o.held.add('new');
+    await o.sm.replaceContent('old', 'new', alicePub, alice);
+    const replace = o.sent.find(m => m.kind === 'replace');
+    expect(replace?.to).toBe(holderAddr());
+    expect(replace?.msg).toMatchObject({ oldCid: 'old', newCid: 'new', replyAddr: 'smoke-self' });
+  });
+
+  it('a delete or replace delivered to a holder is applied — the same handler and rules the topic fed', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.sm.onStorageMessage('cache', cacheReq(['file'], alice, alicePub, 1_000));
+    await h.sm.onStorageMessage('delete', deleteReq(['file'], alice, alicePub, 2_000));
+    expect(h.held.has('file')).toBe(false);
+    await h.sm.onStorageMessage('cache', cacheReq(['a'], alice, alicePub, 3_000));
+    await h.sm.onStorageMessage('replace', replaceReq(['a'], ['b'], alice, alicePub, 4_000));
+    expect(h.held.has('a')).toBe(false);
+    expect(h.held.has('b')).toBe(true);
+  });
+
+  it('a malformed message or an unknown kind moves nothing', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.sm.onStorageMessage('cache', { cid: 'file' });                    // no signature, no owner
+    await h.sm.onStorageMessage('nominate-me', cacheReq(['file'], alice, alicePub, 1_000));
+    await h.sm.onStorageMessage('receipt', 'not an object');
+    expect(h.held.has('file')).toBe(false);
+    expect(h.sent).toEqual([]);
+  });
+
+  it('a fresh owner that heard no gossip asks the relays for a provider\'s address, then can store with it', async () => {
+    const noAddr = { pub: holderPub, deviceId: 'dev-holder', smokeAddr: undefined } as { pub: string; deviceId: string };
+    const o = node({ pub: alicePub, keys: alice }, [noAddr]);
+    o.held.add('file');
+    // Unreachable: chosen, it could not be sent its request — so not chosen.
+    expect((await o.sm.distributeContent('file', alicePub, alice)).providers).toEqual([]);
+    expect(o.sent).toEqual([]);
+    const beacon = { pub: holderPub, smokeAddr: 'holder-from-relay', ts: Date.now() };
+    const env: SignedPresence = { beacon, signature: signStorageMsg(presencePayload(beacon), holder) };
+    o.sm.setPresenceTransport({ post: async () => {}, fetch: async (pubs) => (pubs.includes(holderPub) ? [env] : []) });
+    expect(await o.sm.refreshPresence()).toBe(1);
+    o.held.add('file2');
+    expect((await o.sm.distributeContent('file2', alicePub, alice)).providers).toEqual([holderPub]);
+    expect(o.sent.map(m => [m.to, m.kind])).toEqual([['holder-from-relay', 'cache']]);
   });
 });

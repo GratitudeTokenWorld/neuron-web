@@ -16,11 +16,19 @@ import { askedRedundancyTarget, signReceipt } from './receipts';
 import { cachePayload, requestCids } from './payloads';
 import { staleCacheRequest, type WithdrawalClock } from './withdrawal-clock';
 import { attestedClaimant, claimOf, heldForSomeone, MAX_CLAIMANTS_PER_CID } from './claims';
-import type { CacheRequest } from './types';
+import type { CacheRequest, StorageReceipt } from './types';
+
+/**
+ * Hand a signed custody receipt to the owner, point to point at `to` — the
+ * request's reply address (DECISIONS.md D8). No address: no receipt, and the
+ * owner's next request asks again.
+ */
+export type SendReceipt = (to: string | undefined, receipt: StorageReceipt) => void;
 
 export interface IntakeDeps {
   ledger: Pick<EngineLedger, 'storageProviders' | 'identityPolicy'>;
-  net: Pick<Libp2pNetwork, 'running' | 'publishStorageReceipt'>;
+  net: Pick<Libp2pNetwork, 'running'>;
+  sendReceipt: SendReceipt;
   store: SmokeStore;
   localKeys: Map<string, KeyPair>;
   servesFromThisDevice: (pub: string) => boolean;
@@ -85,18 +93,21 @@ interface Claim {
   primary: string;
   /** The request's [primary, ...additional], if ≤ MAX_PUSH_CONFIRMED_CIDS. */
   cids?: readonly string[];
+  /** Where the receipt goes once the bytes are all here (CacheRequest.replyAddr). */
+  replyAddr?: string;
 }
 
 export interface CustodyDeps {
   ledger: Pick<EngineLedger, 'storageProviders'>;
-  net: Pick<Libp2pNetwork, 'running' | 'publishStorageReceipt'>;
+  net: Pick<Libp2pNetwork, 'running'>;
+  sendReceipt: SendReceipt;
   store: Pick<SmokeStore, 'getClaims' | 'saveCacheGroup' | 'storageUsedBytes' | 'getSmokeHostname'>;
 }
 
 /**
  * Confirm custody of `cids` = [primary, ...additional] for `ownerPub`: a
- * self-receipt for the primary, published only when EVERY CID is held here
- * for that owner. Custody is all-or-nothing — a receipt for part of a file lets
+ * self-receipt for the primary, sent to the owner at `replyTo` only when EVERY
+ * CID is held here for that owner. Custody is all-or-nothing — a receipt for part of a file lets
  * the publisher release chunks no holder has (it proves custody by the root
  * alone), and one for a copy not held for that owner makes it count a copy
  * whose claimants can delete it. Also files the primary's cache group with the
@@ -109,6 +120,7 @@ export async function confirmCustody(
   ownerPub: string,
   provider: { pub: string; keys: KeyPair | undefined },
   latencyMs: number,
+  replyTo: string | undefined,
 ): Promise<string | undefined> {
   const { store, net, ledger } = deps;
   // 'mine' | 'none' (not here, or held for no one yet) | 'full' (held for others, no room for this owner)
@@ -134,7 +146,8 @@ export async function confirmCustody(
   const p = ledger.storageProviders.get(provider.pub);
   if (p) p.lastActualStoredBytes = actualStoredBytes;
   const providerSmokeAddr = await store.getSmokeHostname();
-  net.publishStorageReceipt(signReceipt({
+  if (!replyTo) return 'the request named no address to send the receipt to';
+  deps.sendReceipt(replyTo, signReceipt({
     providerPub: provider.pub, requesterPub: provider.pub, cid: primary, latencyMs, success: true,
     timestamp: Date.now(),   // once: the signed payload and the field must agree
     providerSmokeAddr,
@@ -151,7 +164,7 @@ export class CacheIntake {
    * lets a withdrawal landing mid-intake be remembered for CIDs not recorded
    * yet (`takingInFor`). Removed when each request finishes.
    */
-  private readonly takingIn = new Map<string, Map<string, { cids: ReadonlySet<string>; publishedAt: number }>>();
+  private readonly takingIn = new Map<string, Map<string, { cids: ReadonlySet<string>; publishedAt: number; replyAddr?: string }>>();
 
   /**
    * CID → the claim a verified request made on it, until its bytes arrive — so
@@ -338,12 +351,12 @@ export class CacheIntake {
           return;
         }
         const primary = claim.cids[0];
-        const why = await confirmCustody(this.deps, claim.cids, claim.owner.uploaderPub, { pub: myProviderPub, keys }, 0);
+        const why = await confirmCustody(this.deps, claim.cids, claim.owner.uploaderPub, { pub: myProviderPub, keys }, 0, claim.replyAddr);
         if (why) {
           console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — no receipt for ${primary.slice(0, 16)}… yet: ${why}`);
           return;
         }
-        console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — ${primary.slice(0, 16)}… complete, receipt published`);
+        console.log(`[StorageManager] Push-received ${cid.slice(0, 16)}… — ${primary.slice(0, 16)}… complete, receipt sent to its owner`);
         this.deps.emit('storage:cached', { pub: myProviderPub, cid: primary });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -406,16 +419,22 @@ export class CacheIntake {
     // Before any fetch: a replayed delete arriving mid-download must already
     // meet this publish (withdrawal-clock.ts) — the rest is noted as recorded.
     for (const c of allCids) await this.notePublished(c, owner);
-    const claim: Claim = { owner, primary: req.cid, cids: allCids.length <= MAX_PUSH_CONFIRMED_CIDS ? allCids : undefined };
+    // The owner's address NOW: a reloaded owner re-sends its request from a new one.
+    const replyAddr = typeof req.replyAddr === 'string' ? req.replyAddr : req.uploaderSmokeAddr;
+    const claim: Claim = { owner, primary: req.cid, cids: allCids.length <= MAX_PUSH_CONFIRMED_CIDS ? allCids : undefined, replyAddr };
 
-    // Dedup: re-replication often fires before a slow download completes.
+    // Dedup: re-replication often fires before a slow download completes. The
+    // duplicate's reply address wins: the receipt goes where the owner is now.
     let mine = this.takingIn.get(req.uploaderPub);
-    if (mine?.has(req.cid)) {
+    const inFlight = mine?.get(req.cid);
+    if (inFlight) {
+      if (replyAddr) inFlight.replyAddr = replyAddr;
       console.log(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… already caching for this uploader, skipping duplicate`);
       return;
     }
     if (!mine) this.takingIn.set(req.uploaderPub, (mine = new Map()));
-    mine.set(req.cid, { cids: new Set(allCids), publishedAt: req.timestamp });
+    const entry = { cids: new Set(allCids), publishedAt: req.timestamp, replyAddr };
+    mine.set(req.cid, entry);
 
     // Never fetch from ourselves (our address can be in the fallback list).
     const myProviderSmokeAddr = await store.getSmokeHostname();
@@ -470,12 +489,12 @@ export class CacheIntake {
       if (missing.length > 0) {
         console.warn(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… incomplete — `
           + `${allCids.length - missing.length}/${allCids.length} held, ${missing.length} still missing. `
-          + `No receipt published; will retry.`);
+          + `No receipt sent; will retry.`);
         return;
       }
       const latencyMs = Date.now() - start;
       const why = await confirmCustody(this.deps, allCids, req.uploaderPub,
-        { pub: myProviderPub, keys: localKeys.get(myProviderPub) }, latencyMs);
+        { pub: myProviderPub, keys: localKeys.get(myProviderPub) }, latencyMs, entry.replyAddr);
       if (why) {
         console.warn(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… held, but no receipt for `
           + `${req.uploaderPub.slice(0, 12)}…: ${why}`);

@@ -8,8 +8,10 @@
  *
  * To store content, the owner selects providers (`selectProviders`: weighted by
  * capacity × score, spread by region hint and failure domain) up to the CID's
- * replica target, publishes a cache request, and pushes small blocks; holders
- * pull the rest over smoke Http. A receipt is a NOMINATION, never evidence
+ * replica target, sends each a cache request at its presence address, and
+ * pushes small blocks; holders pull the rest over smoke Http. Requests and
+ * receipts go point to point to the parties they name — no topic carries them
+ * (DECISIONS.md D8). A receipt is a NOMINATION, never evidence
  * (DECISIONS.md D7): only this node's own observations — spot checks, reads,
  * the probe a nomination triggers, custody proofs — renew a lease, admit a
  * holder or move the displayed score (never settlement validation).
@@ -42,7 +44,9 @@ import type { SignedReceipt } from '../engine/content/read-receipts';
 import { fileRemovePayload } from '../engine/content/file-index';
 import {
   statsRefreshMs, spotCheckBaseMs, receiptWindowMs,
+  isCacheRequest, isDeleteRequest, isReplaceRequest, isStorageReceipt,
   type StorageReceipt, type CacheRequest, type DeleteRequest, type ReplaceRequest, type TrackedCid,
+  type StorageMessageKind,
 } from './storage/types';
 import { selectionCandidates, pickAcrossRegions, fallbackAddrs } from './storage/selection';
 import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './storage/ownership';
@@ -188,6 +192,9 @@ export class StorageManager extends EventEmitter {
     this.localKeys = localKeys;
 
     const emit = (event: string, ...args: unknown[]) => this.emit(event, ...args);
+    const sendReceipt = (to: string | undefined, receipt: StorageReceipt) => {
+      if (to) void this.store.sendStorageMessage(to, 'receipt', receipt);
+    };
     const broadcastStorageStats = (pub: string, keys: KeyPair) => this.broadcastStorageStats(pub, keys);
     const servesHere = (pub: string) => this.servesFromThisDevice(pub);
 
@@ -224,14 +231,14 @@ export class StorageManager extends EventEmitter {
       post: env => this.presenceTransport?.post(env) ?? Promise.resolve(),
     });
     this.intake = new CacheIntake({
-      ledger, net, store, localKeys, emit,
+      ledger, net, store, localKeys, emit, sendReceipt,
       servesFromThisDevice: servesHere,
       localDeviceId: getDeviceId,
       isOwnUpload: cid => this.ownCids.has(cid),
       clock: this.withdrawalClock,
     });
     this.withdrawal = {
-      ledger, net, store, localKeys, emit, broadcastStorageStats,
+      ledger, net, store, localKeys, emit, broadcastStorageStats, sendReceipt,
       clock: this.withdrawalClock,
       takingIn: (cid, owner) => this.intake.takingInFor(cid, owner),
       ownersOf: cid => this.provableOwnersOf(cid),
@@ -244,7 +251,7 @@ export class StorageManager extends EventEmitter {
       broadcastLocalProviders: () => this.broadcastStorageStatsForLocalProviders(),
     };
     this.spotCheckDeps = {
-      ledger, net, store, localKeys,
+      ledger, store, localKeys,
       trackedCids: this.trackedCids,
       cidStuckCount: this.cidStuckCount,
       signals: this.signals,
@@ -447,28 +454,10 @@ export class StorageManager extends EventEmitter {
     // After the own CIDs are known: held bytes no request claimed expire too.
     void this.intake.adoptUnclaimed().catch(() => {});
 
-    // Every node, not just providers, learns the uploader's address as a fetch fallback.
-    this.net.watchCacheRequests(async (req) => {
-      const r = req as unknown as CacheRequest;
-      if (r.uploaderSmokeAddr) this.store.addPeerFallback(r.uploaderSmokeAddr);
-      await this.intake.handleCacheRequest(r);
-    });
-
-    // Read receipts arrive point to point on the smoke channel, not by gossip.
+    // Read receipts, and every other storage message, arrive point to point on
+    // the smoke channel — none rides a topic (DECISIONS.md D8).
     this.store.onReadReceipt = (env) => this.economy.acceptReadReceipt(env);
-    this.net.watchStorageReceipts((msg) => {
-      // Presence beacons and cache receipts share this topic; presence is tried first.
-      if (this.presence.accept(msg)) return;
-      this.handleGossipReceipt(msg as unknown as StorageReceipt);
-    });
-
-    this.net.watchDeleteRequests(async (req) => {
-      await handleDeleteRequest(req as unknown as DeleteRequest, this.withdrawal);
-    });
-
-    this.net.watchReplaceRequests(async (req) => {
-      await handleReplaceRequest(req as unknown as ReplaceRequest, this.withdrawal);
-    });
+    this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
 
     await this.files.load();
 
@@ -770,6 +759,75 @@ export class StorageManager extends EventEmitter {
     }
   }
 
+  // ── Point-to-point storage messages (DECISIONS.md D8) ─────────────────────
+
+  /**
+   * A storage message sent to this node. Shape-checked here; each handler
+   * verifies the signature and decides what the sender may ask (the same
+   * handlers the topics fed, so the same rules).
+   */
+  async onStorageMessage(kind: string, msg: unknown): Promise<void> {
+    const m = msg as Record<string, unknown>;
+    try {
+      switch (kind as StorageMessageKind) {
+        case 'cache':
+          if (!isCacheRequest(m)) return;
+          // The uploader's address doubles as a fetch fallback for this node.
+          if (typeof m.uploaderSmokeAddr === 'string') this.store.addPeerFallback(m.uploaderSmokeAddr);
+          await this.intake.handleCacheRequest(m as unknown as CacheRequest);
+          return;
+        case 'delete':
+          if (isDeleteRequest(m)) await handleDeleteRequest(m as unknown as DeleteRequest, this.withdrawal);
+          return;
+        case 'replace':
+          if (isReplaceRequest(m)) await handleReplaceRequest(m as unknown as ReplaceRequest, this.withdrawal);
+          return;
+        case 'receipt':
+          if (isStorageReceipt(m)) this.handleDeliveredReceipt(m as unknown as StorageReceipt);
+          return;
+        default:
+          console.warn(`[StorageManager] Ignored a storage message of unknown kind "${String(kind).slice(0, 32)}"`);
+      }
+    } catch (err) {
+      console.warn(`[StorageManager] ${kind} message failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Where `pub` can be reached: its newest own record (self-receipt or beacon), else its provider record. */
+  private addrOf(pub: string): string | undefined {
+    return this.freshestAddrOf(pub) ?? this.providerOf(pub)?.smokeAddr;
+  }
+
+  /**
+   * Send `msg` to each named party at its address — the only recipients
+   * (DECISIONS.md D8). Unawaited, like the gossip publish it replaces: the
+   * sender's loops are the retry. Returns the parties it had an address for.
+   */
+  private deliver(kind: StorageMessageKind, msg: unknown, to: Iterable<string>): string[] {
+    const sent: string[] = [];
+    const unaddressed: string[] = [];
+    for (const pub of new Set(to)) {
+      const addr = this.addrOf(pub);
+      if (!addr) { unaddressed.push(pub); continue; }
+      sent.push(pub);
+      void this.store.sendStorageMessage(addr, kind, msg).then((ok) => {
+        if (!ok) console.log(`[StorageManager] ${kind} to ${pub.slice(0, 12)}… at ${addr.slice(0, 12)}… not accepted — its loop retries`);
+      });
+    }
+    // Say why (SCREENING.md §2): no beacon, no self-receipt — not reachable now.
+    if (unaddressed.length > 0) {
+      console.log(`[StorageManager] ${kind}: no address for ${unaddressed.length} recipient(s) `
+        + `(${unaddressed.map(p => p.slice(0, 12)).join(', ')}) — not sent`);
+    }
+    return sent;
+  }
+
+  /** Every holder this owner knows for `cid`: counted or merely assigned. */
+  private holdersOf(cid: string): string[] {
+    const t = this.ownTrackedOf(cid);
+    return t ? [...t.confirmedProviders, ...(t.assigned ?? [])] : [];
+  }
+
   // ── Helpers ───────────────────────────────────────────────────────────────
 
   /** Fallback sources for a CacheRequest (selection.ts → fallbackAddrs). */
@@ -785,15 +843,9 @@ export class StorageManager extends EventEmitter {
    */
   selectProviders(count: number): StorageProvider[] {
     const allProviders = this.ledger.getStorageProviders();
-    const now = Date.now();
-    // Selection is a CUSTODY question, so the filter is the LEASE. For one tick
-    // after start nothing has been observed yet, so the filter is skipped rather
-    // than excluding live providers.
-    const inWarmup = this.startedAt > 0 && now - this.startedAt < STORAGE_TICK_MS;
-    const candidates = selectionCandidates(allProviders, {
-      localDeviceId: getDeviceId(), now, inWarmup,
-      isLive: (pub, t) => this.ledger.isProviderLive(pub, t),
-    });
+    // A provider with no address cannot be sent its request: no topic reaches
+    // it any more (D8). Its beacon, once asked for, makes it a candidate again.
+    const candidates = this.liveCandidates(allProviders).filter(p => !!this.addrOf(p.pub));
 
     console.log(`[StorageManager] selectProviders: ${allProviders.length} total, ${candidates.length} remote candidates (want ${count})`);
     if (candidates.length > 0) {
@@ -802,6 +854,19 @@ export class StorageManager extends EventEmitter {
     }
 
     return pickAcrossRegions(candidates, count);
+  }
+
+  /** Remote providers holding a live lease, addressed or not. */
+  private liveCandidates(allProviders = this.ledger.getStorageProviders()): StorageProvider[] {
+    const now = Date.now();
+    // Selection is a CUSTODY question, so the filter is the LEASE. For one tick
+    // after start nothing has been observed yet, so the filter is skipped rather
+    // than excluding live providers.
+    const inWarmup = this.startedAt > 0 && now - this.startedAt < STORAGE_TICK_MS;
+    return selectionCandidates(allProviders, {
+      localDeviceId: getDeviceId(), now, inWarmup,
+      isLive: (pub, t) => this.ledger.isProviderLive(pub, t),
+    });
   }
 
   // ── Content distribution ──────────────────────────────────────────────────
@@ -831,7 +896,9 @@ export class StorageManager extends EventEmitter {
     this.sweepProviderState();
     void this.intake.sweepUnclaimed(Date.now()).catch(() => {});
     if (this.trackedCids.size === 0) return;
-    if (this.selectProviders(1).length === 0) return;
+    // Any live provider, addressed or not: dropping lapsed holders below needs
+    // no address, and must not wait on a beacon (D8).
+    if (this.liveCandidates().length === 0) return;
     const now = Date.now();
     for (const [cid, tracked] of this.trackedCids) {
       // Durability counts LIVE leases only.
@@ -898,7 +965,7 @@ export class StorageManager extends EventEmitter {
       // Not if a withdrawal forgot the CID during the await — that would re-track it.
       if (this.trackedCids.get(cid) === tracked) this.saveTracked(cid, tracked);
       const fallbackCount = request.confirmedProviderSmokeAddrs?.length ?? 0;
-      this.net.publishCacheRequest(request);
+      this.deliver('cache', request, request.targetProviders);
       pushBlocksToProviders(this.store, cid, tracked.additionalCids, additional).catch(() => {});
       console.log(`[StorageManager] Re-replication: ${cid.slice(0, 16)}... at ${live}/${target} live `
         + `(${tracked.confirmedProviders.size} confirmed ever) → adding ${additional.length} providers `
@@ -924,7 +991,8 @@ export class StorageManager extends EventEmitter {
     const signature = this.signMsg(cachePayload(cids, uploaderPub, ts), keys);
     // Our own signed publish: a delete of these CIDs signed before it is stale here too.
     this.withdrawalClock.note(cids, uploaderPub, ts, 'publish');
-    const uploaderSmokeAddr = this.releasedCids.has(cid) ? undefined : await this.store.getSmokeHostname();
+    const ownAddr = await this.store.getSmokeHostname();
+    const uploaderSmokeAddr = this.releasedCids.has(cid) ? undefined : ownAddr;
     const fallbacks = this.buildFallbackAddrs(cid, uploaderSmokeAddr);
     return {
       cid,
@@ -932,6 +1000,7 @@ export class StorageManager extends EventEmitter {
       targetProviders: targets.map(p => p.pub),
       uploaderPub,
       uploaderSmokeAddr,
+      replyAddr: ownAddr,
       ownerOpen: this.ownerOpenOf(uploaderPub),
       timestamp: ts,
       signature,
@@ -993,9 +1062,9 @@ export class StorageManager extends EventEmitter {
       this.pendingCids.delete(cid);
       return { providers: [], error: 'Withdrawn while the cache request was being prepared' };
     }
-    console.log(`[StorageManager] distributeContent: uploaderSmokeAddr=${request.uploaderSmokeAddr ?? '(none)'} publishing CacheRequest to ${providers.length} providers: ${providers.map(p => p.pub.slice(0, 12)).join(', ')}`);
+    console.log(`[StorageManager] distributeContent: uploaderSmokeAddr=${request.uploaderSmokeAddr ?? '(none)'} sending CacheRequest to ${providers.length} providers: ${providers.map(p => p.pub.slice(0, 12)).join(', ')}`);
 
-    this.net.publishCacheRequest(request);
+    this.deliver('cache', request, request.targetProviders);
 
     // Push too (unawaited) — see pushBlocksToProviders.
     if (!released) {
@@ -1010,7 +1079,7 @@ export class StorageManager extends EventEmitter {
     this.track(cid, entry);
     this.saveTracked(cid, entry);
 
-    console.log(`[StorageManager] Cache request published for ${cid.slice(0, 16)}... (+${additionalCids.length} extra) to ${providers.length} providers`);
+    console.log(`[StorageManager] Cache request sent for ${cid.slice(0, 16)}... (+${additionalCids.length} extra) to ${providers.length} providers`);
     return { providers: providers.map(p => p.pub) };
   }
 
@@ -1162,9 +1231,11 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * Withdraw own content network-wide: broadcast a signed DeleteRequest and stop
-   * tracking the file here. Tracking must stop: a retry would sign a cache
-   * request NEWER than the delete, and holders that took it in would refuse the
+   * Withdraw own content: send a signed DeleteRequest to every holder this
+   * owner knows of (DECISIONS.md D8) and stop tracking the file here. A holder
+   * that misses it learns the withdrawal from the archives' tombstone
+   * (`removeFileAnnouncement` → NeuronNode.sweepWithdrawnContent). Tracking
+   * must stop: a retry would sign a cache request NEWER than the delete, and holders that took it in would refuse the
    * delete as superseded (withdrawal-clock.ts). Deleting the local bytes is the
    * caller's (`NeuronNode.deleteContent`) — only those returned: an inner CID
    * another own file still lists is neither withdrawn nor deleted (the same
@@ -1175,14 +1246,17 @@ export class StorageManager extends EventEmitter {
     const ts = Date.now();
     const signature = this.signMsg(deletePayload(cids, ownerPub, ts), keys);
     this.withdrawalClock.note(cids, ownerPub, ts, 'withdrawal');
+    // Its holders, read before forgetting the file forgets them.
+    const holders = new Set(cids.flatMap(c => this.holdersOf(c)));
     if (cids.length > 0 && this.trackedCids.get(cids[0])?.ownerPub === ownerPub) this.forgetOwnedCid(cids[0]);
-    this.net.publishDeleteRequest({ cids, ownerPub, timestamp: ts, signature });
+    this.deliver('delete', { cids, ownerPub, timestamp: ts, signature }, holders);
     return cids;
   }
 
   /**
-   * Replace content: broadcast a signed ReplaceRequest (holders of the old CID
-   * drop it and cache the new one), then distribute the new CID. Store the new
+   * Replace content: send a signed ReplaceRequest to the old CID's holders
+   * (they drop it and cache the new one; DECISIONS.md D8), then distribute
+   * the new CID. Store the new
    * content first (storeContent / storeContentPublic) to obtain newCid.
    */
   async replaceContent(
@@ -1208,11 +1282,12 @@ export class StorageManager extends EventEmitter {
       newAdditionalCids: newAdditionalCids.length > 0 ? newAdditionalCids : undefined,
       ownerPub,
       uploaderSmokeAddr,
+      replyAddr: uploaderSmokeAddr,
       ownerOpen: this.ownerOpenOf(ownerPub),
       timestamp: ts,
       signature,
     };
-    this.net.publishReplaceRequest(request as unknown as Record<string, unknown>);
+    this.deliver('replace', request, this.holdersOf(oldCid));
 
     // Stop tracking the old CID so retries — the staging one included — don't re-distribute it.
     this.untrack(oldCid);
@@ -1226,11 +1301,11 @@ export class StorageManager extends EventEmitter {
   // ── Receipt handling ──────────────────────────────────────────────────────
 
   /**
-   * A receipt over gossip, which anyone can publish into: dropped unless signed
-   * by its named requester — a forged one could complete a handoff and make the
+   * A receipt sent to this node, which anyone can do: dropped unless signed by
+   * its named requester — a forged one could complete a handoff and make the
    * uploader release its only copy (ARCHITECTURE.md §13 S1).
    */
-  private handleGossipReceipt(receipt: StorageReceipt): void {
+  private handleDeliveredReceipt(receipt: StorageReceipt): void {
     if (!verifyReceipt(receipt)) {
       console.warn(`[StorageManager] Dropped receipt for ${String(receipt?.cid).slice(0, 16)}… — invalid or unsigned`);
       return;

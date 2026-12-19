@@ -69,7 +69,7 @@ test.describe('T9 — publish handoff', () => {
     test.setTimeout(300_000);
     const cid = await uploadFile(a, 'handoff.bin', 64 * 1024);
 
-    await a.log.waitFor(/Cache request published for/, 120_000);
+    await a.log.waitFor(/Cache request sent for/, 120_000);
     // The providers say they took it; the uploader says it is safe to leave.
     await Promise.all([
       b.log.waitFor(/\[StorageManager\] Cached /, 180_000),
@@ -122,7 +122,7 @@ test.describe('T9 — staging is durable', () => {
     // Re-offered by the retry loop from the PERSISTED record. A memory-only
     // note could not produce this line after a reload at all.
     const again = await a.log.waitFor(
-      new RegExp(`(Retried distribution for|Re-replication:|Cache request published for) ${cid.slice(0, 16)}`),
+      new RegExp(`(Retried distribution for|Re-replication:|Cache request sent for) ${cid.slice(0, 16)}`),
       300_000,
     );
     expect(again).toContain(cid.slice(0, 16));

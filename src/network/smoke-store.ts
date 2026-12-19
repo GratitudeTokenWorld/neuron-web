@@ -61,6 +61,9 @@ export class SmokeStore {
    */
   onReadReceipt?: (envelope: unknown) => unknown;
 
+  /** Set by StorageManager: storage messages sent to this node (block-server.ts → /storage-msg). */
+  onStorageMessage?: (kind: string, msg: unknown) => void;
+
   /** Bounded LRU of peers that might hold a block (smoke/peer-fetch.ts). */
   private peerFallbacks = new PeerFallbacks();
 
@@ -112,6 +115,7 @@ export class SmokeStore {
       opfs: this.opfs,
       onReadReceipt: () => this.onReadReceipt,
       onBlockPush: () => this.blockPushHandler,
+      onStorageMessage: () => this.onStorageMessage,
     }));
 
     this.started = true;
@@ -145,6 +149,26 @@ export class SmokeStore {
     const text = await res.text().catch(() => '');
     if (!text.startsWith('{') || text.length > 8192) return undefined;
     try { return JSON.parse(text) as unknown; } catch { return undefined; }
+  }
+
+  /**
+   * Hand a storage message to the one peer it concerns (DECISIONS.md D8).
+   * True once that peer accepted it — not that it acted: the sender's own
+   * loops (repair, the receipt it waits for) are the retry.
+   */
+  async sendStorageMessage(peer: string, kind: string, msg: unknown, timeoutMs = 15_000): Promise<boolean> {
+    if (!this.started) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), timeoutMs); });
+    const send = async (): Promise<boolean> => {
+      try {
+        const res = await this.network.Http.fetch(`http://${peer}:${SMOKE_BLOCK_PORT}/storage-msg`, {
+          method: 'POST', body: JSON.stringify({ kind, msg }),
+        });
+        return res.ok;
+      } catch { return false; }
+    };
+    try { return await Promise.race([send(), timeout]); } finally { clearTimeout(timer); }
   }
 
   addPeerFallback(addr: string): void {
