@@ -3,15 +3,15 @@
  * CDN (src/network/smoke-store). Attached to the HTTP server's upgrade event;
  * every other upgrade path is refused.
  *
- * Registration is unauthenticated: the client's address is a fresh
- * `crypto.randomUUID()` per hub connection (src/network/smoke/hubs.ts → RelayHub) and
- * carries no key, so the hub cannot verify ownership. What it CAN enforce:
+ * An address is a key the client mints per connection (src/network/smoke/hubs.ts
+ * → RelayHub). Each socket gets a fresh nonce; a register is accepted only
+ * signed by the address's own key over THAT nonce (smoke/hub-register.ts), so
+ * nobody can squat or take over an address they hold no key for — before its
+ * owner registers, while it is live, or after it leaves — and a register seen
+ * on the wire proves nothing on another socket. Then:
  *   - FIRST HOLDER WINS. An address held by a live socket is refused to any
- *     other socket (closed with REFUSED_ADDRESS_IN_USE). Before, a later
- *     register silently took the address over and received the first peer's
- *     signalling — and since an honest address is 122 random bits minted at
- *     connect time, nobody else can claim it before its owner does; only a
- *     takeover AFTER it is seen on the wire (`from`) was possible.
+ *     other socket (closed with REFUSED_ADDRESS_IN_USE) — the key holder's own
+ *     second connection included.
  *   - A socket's close removes the entry ONLY if it still points at that
  *     socket — otherwise the loser of a race deleted the winner's entry.
  *   - The map is bounded by live sockets (each entry is removed on its own
@@ -21,11 +21,15 @@
 import type { Server } from 'http';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
+import { randomBytes } from 'crypto';
+import { verifyHubRegister } from '../src/network/smoke/hub-register.js';
 
-/** An honest address is a 36-char UUID; anything far longer is refused. */
+/** An honest address is a 66-char compressed P-256 key; anything far longer is refused. */
 export const MAX_SMOKE_ADDRESS_LEN = 128;
 /** Close code for a register refused because the address is held (4000–4999: application). */
 export const REFUSED_ADDRESS_IN_USE = 4409;
+/** Close code for a register not signed by its address's key over this socket's nonce. */
+export const REFUSED_UNPROVEN_ADDRESS = 4401;
 
 /**
  * address → socket. Pure bookkeeping, separated so the ownership rules are
@@ -63,11 +67,20 @@ export function attachSmokeHub(httpServer: Server) {
 
   smokeHubWss.on('connection', (ws) => {
     let address: string | null = null;
+    // This socket's challenge: single-use, since only the first register counts.
+    const nonce = randomBytes(16).toString('hex');
+    ws.send(JSON.stringify({ type: 'challenge', nonce }));
     const keepAlive = setInterval(() => { if (ws.readyState === 1) ws.ping(); }, 15_000);
     ws.on('message', (raw) => {
       try {
-        const msg = JSON.parse(raw.toString()) as { type?: unknown; address?: unknown; to?: unknown };
-        if (!address && msg.type === 'register' && typeof msg.address === 'string') {
+        const msg = JSON.parse(raw.toString()) as { type?: unknown; address?: unknown; signature?: unknown; to?: unknown };
+        if (!address && msg.type === 'register') {
+          if (typeof msg.address !== 'string' || typeof msg.signature !== 'string'
+            || !verifyHubRegister(msg.address, nonce, msg.signature)) {
+            console.warn('[SmokeHub] Refused register: address not proven by its key');
+            ws.close(REFUSED_UNPROVEN_ADDRESS, 'address not proven');
+            return;
+          }
           if (!registry.register(msg.address, ws)) {
             // Closed rather than left unregistered: a socket that cannot
             // register can only ever be a sink.

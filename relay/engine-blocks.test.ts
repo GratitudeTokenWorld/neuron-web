@@ -7,10 +7,14 @@ import type { Block } from '../src/engine/core/block.js';
 import { createAttestation } from '../src/engine/core/attestation.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
 import { bytesToHex } from '../src/engine/core/hash.js';
+import { promises as fsp } from 'fs';
 import {
-  archiveEngineBlock, clearEngineBlocks, engineBlockStore, engineRows, setConflictPublisher,
+  archiveEngineBlock, clearEngineBlocks, engineBlockStore, loadEngineBlocks, setConflictPublisher,
 } from './engine-blocks.js';
+import { ENGINE_BLOCKS_FILE } from './config.js';
+import { TestChain } from './test-chains.js';
 import type { EngineRow } from './engine-blocks.js';
+import { EngineRowStore } from './engine-row-store.js';
 import {
   buildHeadProof, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous,
 } from './block-queries.js';
@@ -101,6 +105,50 @@ describe('archiveEngineBlock', () => {
     expect(engineBlockStore.size).toBe(4);
   });
 
+  it('refuses a validly signed block whose index or timestamp is not a number it can file', () => {
+    // The signature covers whatever JSON its signer chose — `{"toString":1}`
+    // verifies, then throws on every comparison the indexes make.
+    const evil = new TestChain();
+    const badIndex = evil.append('send', { recipient: '02' + '11'.repeat(32), amount: 1n, index: JSON.parse('{"toString":1}') });
+    const badTime = new TestChain().append('send', { recipient: '02' + '11'.repeat(32), amount: 1n, timestamp: 'x' as unknown as number });
+    const honest = chain(['02' + 'aa'.repeat(32)]);
+    expect(() => archiveEngineBlock(hex(badIndex), 'testnet')).not.toThrow();
+    archiveEngineBlock(hex(badTime), 'testnet');
+    expect(engineBlockStore.has(badIndex.hash)).toBe(false);
+    expect(engineBlockStore.has(badTime.hash)).toBe(false);
+    for (const b of honest.blocks) archiveEngineBlock(hex(b), 'testnet');
+    expect(engineBlockStore.chain('testnet', honest.kp.pub)).toHaveLength(2);
+  });
+
+  it('one ill-formed row in the saved archive is dropped on load — every row after it still loads', async () => {
+    const evil = new TestChain();
+    const poison = evil.append('send', { recipient: '02' + '11'.repeat(32), amount: 1n, index: JSON.parse('{"toString":1}') });
+    const honest = chain(['02' + 'aa'.repeat(32)]);
+    const rowOf = (b: Block): EngineRow => ({
+      hash: b.hash, accountId: b.accountId, index: b.index, shard: b.shard, network: 'testnet',
+      blockHex: hex(b), type: b.type, recipient: b.recipient, tokenId: b.tokenId,
+    });
+    // As a pre-fix relay persisted it: the poison row archived BEFORE the honest chain.
+    await fsp.writeFile(ENGINE_BLOCKS_FILE, JSON.stringify([...evil.blocks, ...honest.blocks].map(rowOf)));
+    await loadEngineBlocks();
+    expect(engineBlockStore.has(poison.hash)).toBe(false);
+    expect(engineBlockStore.chain('testnet', honest.kp.pub)).toHaveLength(2);
+    expect(engineBlockStore.size).toBe(3);   // evil's open, and the honest chain
+  });
+
+  it('the row store files a row it cannot index by position without throwing, and leaves nothing behind it', () => {
+    const store = new EngineRowStore();
+    const poison = new TestChain().append('storage-deregister', { storage: {}, index: JSON.parse('{"toString":1}') });
+    const row: EngineRow = {
+      hash: poison.hash, accountId: poison.accountId, index: poison.index, shard: poison.shard, network: 'testnet',
+      blockHex: hex(poison), type: poison.type,
+    };
+    expect(() => store.set(row.hash, row)).not.toThrow();
+    expect(store.chain('testnet', poison.accountId)).toEqual([]);
+    store.delete(row.hash);
+    expect(store.indexEntries).toBe(0);
+  });
+
   it('does not treat the same height on another network as a fork', () => {
     const c = chain(['02' + 'aa'.repeat(32)]);
     archiveEngineBlock(hex(c.blocks[1]), 'testnet');
@@ -110,7 +158,7 @@ describe('archiveEngineBlock', () => {
 });
 
 describe('block queries', () => {
-  const rows = () => [...engineBlockStore.values()];
+  const rows = () => engineBlockStore;
 
   it('head-proof: serves a contiguous chain that contains the send', () => {
     const recipient = '02' + 'aa'.repeat(32);
@@ -140,32 +188,31 @@ describe('block queries', () => {
     const me = chain();
     const sender = chain([me.kp.pub, '02' + 'bb'.repeat(32), me.kp.pub]);
     for (const b of [...me.blocks, ...sender.blocks]) archiveEngineBlock(hex(b), 'testnet');
-    const { headIndex, sends } = findPendingSends(rows(), 'testnet', me.kp.pub, () => {});
+    const { headIndex, sends } = findPendingSends(rows(), 'testnet', me.kp.pub);
     expect(headIndex).toBe(0);
     expect(sends.map(s => s.blockHash).sort()).toEqual([sender.blocks[1].hash, sender.blocks[3].hash].sort());
     expect(sends.every(s => s.sender === sender.kp.pub && s.type === 'send')).toBe(true);
   });
 
-  it('pending-sends: decodes a row that predates the denormalized fields, once, and marks the store dirty', () => {
+  it('pending-sends: a row that predates the denormalized fields is decoded once, when indexed, and the store marked dirty', () => {
     const me = chain();
     const sender = chain([me.kp.pub]);
-    archiveEngineBlock(hex(sender.blocks[1]), 'testnet');
-    const row = engineBlockStore.get(sender.blocks[1].hash)! as EngineRow;
-    delete row.type; delete row.recipient; delete row.tokenId;
+    const b = sender.blocks[1];
+    const legacy: EngineRow = { hash: b.hash, accountId: b.accountId, index: b.index, shard: b.shard, network: 'testnet', blockHex: hex(b) };
     let dirty = 0;
-    const r1 = findPendingSends(rows(), 'testnet', me.kp.pub, () => { dirty++; });
-    expect(r1.sends.length).toBe(1);
-    expect(row.type).toBe('send');
-    findPendingSends(rows(), 'testnet', me.kp.pub, () => { dirty++; });
+    const store = new EngineRowStore(() => { dirty++; });
+    store.set(b.hash, legacy);
+    expect(legacy.type).toBe('send');
+    expect(dirty).toBe(1);
+    expect(findPendingSends(store, 'testnet', me.kp.pub).sends.length).toBe(1);
+    findPendingSends(store, 'testnet', me.kp.pub);
     expect(dirty).toBe(1);
   });
 
-  it('token: no mint known → null (and engineRows is re-iterable for the two-pass scan)', () => {
+  it('token: no mint known → null', () => {
     const c = chain();
     archiveEngineBlock(hex(c.blocks[0]), 'testnet');
-    expect(buildTokenProof(engineRows, 'testnet', 'f'.repeat(64), () => {})).toBeNull();
-    expect([...engineRows].length).toBe(1);
-    expect([...engineRows].length).toBe(1);
+    expect(buildTokenProof(engineBlockStore, 'testnet', 'f'.repeat(64))).toBeNull();
   });
 
   it('delta / highestIndex / isContiguous', () => {

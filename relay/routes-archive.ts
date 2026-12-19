@@ -9,7 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { selectFileRecords, countLiveFiles } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import { networkParam } from './http-util.js';
-import { engineBlockStore, engineRows, markEngineStoreDirty } from './engine-blocks.js';
+import { engineBlockStore } from './engine-blocks.js';
 import {
   selectProviderBlockHexes, buildHeadProof, buildTokenProof, findPendingSends,
 } from './block-queries.js';
@@ -28,7 +28,7 @@ export function handleProviders(req: IncomingMessage, res: ServerResponse) {
   const q = query(req);
   const network = networkParam(q);
   const limit = Math.min(Math.max(Number(q.get('limit')) || 20, 1), 50);
-  const blocks = selectProviderBlockHexes(engineBlockStore.values(), network, limit, Date.now());
+  const blocks = selectProviderBlockHexes(engineBlockStore, network, limit, Date.now());
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
   res.end(JSON.stringify({ blocks }));
 }
@@ -104,7 +104,7 @@ export function handleHeadProof(req: IncomingMessage, res: ServerResponse) {
   const network = networkParam(q);
   const pub = String(q.get('pub') || '');
   const send = String(q.get('send') || '');
-  const proof = buildHeadProof(engineBlockStore.values(), network, pub, send);
+  const proof = buildHeadProof(engineBlockStore, network, pub, send);
   if (!proof.ok) {
     // A chain we cannot serve is free evidence we are behind: backfill.
     requestArchiveBackfill(pub, network, proof.haveIndex);
@@ -122,8 +122,7 @@ export function handleToken(req: IncomingMessage, res: ServerResponse) {
   const q = query(req);
   const network = networkParam(q);
   const tokenId = String(q.get('id') || '');
-  // engineRows, not .values(): the proof scans the store twice.
-  const proof = buildTokenProof(engineRows, network, tokenId, markEngineStoreDirty);
+  const proof = buildTokenProof(engineBlockStore, network, tokenId);
   if (!proof) {
     res.writeHead(404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
     res.end(JSON.stringify({ error: 'token unknown or minter chain incomplete' }));
@@ -141,7 +140,7 @@ export function handlePendingSends(req: IncomingMessage, res: ServerResponse) {
   const network = networkParam(q);
   const pub = q.get('pub');
   const { headIndex, sends } = pub
-    ? findPendingSends(engineBlockStore.values(), network, pub, markEngineStoreDirty)
+    ? findPendingSends(engineBlockStore, network, pub)
     : { headIndex: -1, sends: [] };
   // Nothing addressed to an account we DO know about may mean nothing was
   // sent, or may mean we slept through it. Ask a peer which it is.

@@ -1,7 +1,8 @@
 import './test-data-dir.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
-import { accountStore, archiveAccountRecord, resolveAccount } from './accounts.js';
+import { AccountStore, accountStore, archiveAccountRecord, resolveAccount } from './accounts.js';
+import type { AccountRecord } from './accounts.js';
 import type { UsernameClaim } from './usernames.js';
 
 /** A self-signed account record exactly as a client gossips it. */
@@ -133,5 +134,51 @@ describe('resolveAccount — /resolve username selection', () => {
   it('answers nothing for an empty query', () => {
     expect(resolve(null, undefined)).toEqual({ record: null, missQuery: 'username=' });
     expect(resolve(null, '').record).toBeNull();
+  });
+});
+
+describe('AccountStore name index — agrees with the scan it replaced', () => {
+  /** The per-request scan /resolve used to run, as the oracle. */
+  const scanNamed = (store: Map<string, AccountRecord>, network: string, name: string) =>
+    [...store.values()].filter(r => r.network === network && String(r.username).toLowerCase() === name);
+  const sameSet = (a: AccountRecord[], b: AccountRecord[]) => expect(new Set(a)).toEqual(new Set(b));
+  const names = ['alice', 'bob', 'carol', 'nobody', 'undefined'];
+
+  function expectAgreement(store: AccountStore) {
+    for (const network of ['testnet', 'mainnet']) for (const n of names) sameSet(store.named(network, n), scanNamed(store, network, n));
+  }
+
+  it('through archiving, a newer version under ANOTHER name, a delete and the wipe', () => {
+    const kp = generateKeyPair();
+    archiveAccountRecord(record('Alice', { _version: 1 }, kp).rec, 'testnet');
+    archiveAccountRecord(record('alice').rec, 'testnet');
+    archiveAccountRecord(record('bob').rec, 'mainnet');
+    expectAgreement(accountStore);
+    expect(accountStore.named('testnet', 'alice')).toHaveLength(2);
+
+    // The owner renames: the record moves buckets, and no stale 'alice' entry stays behind.
+    archiveAccountRecord(record('Carol', { _version: 2 }, kp).rec, 'testnet');
+    expectAgreement(accountStore);
+    expect(accountStore.named('testnet', 'alice')).toHaveLength(1);
+    expect(accountStore.named('testnet', 'carol').map(r => r.pub)).toEqual([kp.pub]);
+
+    accountStore.delete(`testnet:${kp.pub}`);
+    expectAgreement(accountStore);
+    expect(accountStore.named('testnet', 'carol')).toEqual([]);
+
+    accountStore.clear();
+    expectAgreement(accountStore);
+    expect(accountStore.named('testnet', 'alice')).toEqual([]);
+  });
+
+  it('a record without a network is never filed (the scan could never match it either)', () => {
+    const store = new AccountStore();
+    store.set('testnet:x', { pub: 'x', username: 'alice' });
+    expectAgreement(store);
+    store.set('testnet:x', { pub: 'x', username: 'alice', network: 'testnet' });
+    expectAgreement(store);
+    store.set('testnet:x', { pub: 'x', username: 'alice' });
+    expectAgreement(store);
+    expect(store.named('testnet', 'alice')).toEqual([]);
   });
 });

@@ -15,7 +15,61 @@ import type { UsernameClaim } from './usernames.js';
 
 export type AccountRecord = Record<string, unknown>;
 
-export const accountStore = new Map<string, AccountRecord>();
+/**
+ * `${network}:${pub}` → record, with the lowercased-username index the
+ * unattested `/resolve` fallback reads (it scanned every record per request).
+ * Maintained inside set/delete/clear, so whatever replaces a record (a newer
+ * version under another name) or removes it (the wipe) moves or drops its
+ * index entry too. Do not construct with entries: Map's constructor would call
+ * `set` before the index exists.
+ */
+export class AccountStore extends Map<string, AccountRecord> {
+  /** `${network}\0${lowercased username}` → store keys filed under it. */
+  readonly #byName = new Map<string, Set<string>>();
+  /** store key → the name bucket it is filed in. */
+  readonly #filedAs = new Map<string, string>();
+
+  override set(key: string, rec: AccountRecord): this {
+    const bucket = typeof rec.network === 'string'
+      ? `${rec.network}\u0000${String(rec.username).toLowerCase()}` : undefined;
+    if (this.#filedAs.get(key) !== bucket) {
+      this.#unfile(key);
+      if (bucket !== undefined) {
+        let keys = this.#byName.get(bucket);
+        if (!keys) this.#byName.set(bucket, keys = new Set());
+        keys.add(key);
+        this.#filedAs.set(key, bucket);
+      }
+    }
+    return super.set(key, rec);
+  }
+
+  override delete(key: string): boolean {
+    this.#unfile(key);
+    return super.delete(key);
+  }
+
+  override clear(): void {
+    super.clear();
+    this.#byName.clear(); this.#filedAs.clear();
+  }
+
+  /** The records in `network` whose username lowercases to `name`. */
+  named(network: string, name: string): AccountRecord[] {
+    return [...this.#byName.get(`${network}\u0000${name}`) ?? []].map(k => super.get(k)!);
+  }
+
+  #unfile(key: string) {
+    const bucket = this.#filedAs.get(key);
+    if (bucket === undefined) return;
+    this.#filedAs.delete(key);
+    const keys = this.#byName.get(bucket)!;
+    keys.delete(key);
+    if (keys.size === 0) this.#byName.delete(bucket);
+  }
+}
+
+export const accountStore = new AccountStore();
 let accountsDirty = false;
 
 export async function loadAccounts() {
@@ -67,7 +121,7 @@ export function resolveAccount(
   network: string,
   pub: string | null,
   uname: string | undefined,
-  store: ReadonlyMap<string, AccountRecord>,
+  store: AccountStore,
   registry: ReadonlyMap<string, UsernameClaim>,
 ): { record: AccountRecord | null; missQuery: string } {
   let record: AccountRecord | null = null;
@@ -82,9 +136,7 @@ export function resolveAccount(
       if (!record) missQuery = `pub=${encodeURIComponent(claim.accountId)}`;
     } else {
       const claimants = new Map<unknown, AccountRecord>();
-      for (const r of store.values()) {
-        if (r.network === network && String(r.username).toLowerCase() === uname) claimants.set(r.pub, r);
-      }
+      for (const r of store.named(network, uname)) claimants.set(r.pub, r);
       if (claimants.size === 1) record = claimants.values().next().value ?? null;
       else if (claimants.size > 1) {
         dlog(`[Archive] /resolve "${uname}": ${claimants.size} unattested claimants — refusing to pick`);

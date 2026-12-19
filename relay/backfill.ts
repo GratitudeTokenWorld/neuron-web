@@ -13,7 +13,7 @@ import { ARCHIVE_ENABLED, PEER_RELAYS, PROTOCOL_VERSION, dlog } from './config.j
 import { backfill } from './backfill-limiter.js';
 import { accountStore, archiveAccountRecord } from './accounts.js';
 import { archiveFileRecord } from './files.js';
-import { engineRows } from './engine-blocks.js';
+import { engineBlockStore } from './engine-blocks.js';
 import { highestIndex } from './block-queries.js';
 
 export interface PubsubHandle { subscribe(topic: string): void; publish(topic: string, data: Uint8Array): Promise<unknown> }
@@ -110,7 +110,7 @@ export function requestInboundBackfill(pub: string, network: string) {
       + `${pub.slice(0, 12)}… — backfilling their chains`);
     for (const sender of senders) {
       // Through the ordinary limiter, so this cannot fan out without bound.
-      const haveIndex = highestIndex(engineRows, network, sender as string);
+      const haveIndex = highestIndex(engineBlockStore, network, sender as string);
       requestArchiveBackfill(sender as string, network, haveIndex);
     }
   })();

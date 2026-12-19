@@ -5,6 +5,8 @@
  */
 
 import { iceServers } from './ice';
+import { generateKeyPair } from '../../engine/core/keys';
+import { signHubRegister } from './hub-register';
 
 export interface GossipSubAdapter {
   peerId: string;
@@ -52,11 +54,14 @@ export class GossipSubHub {
     const myTopic = this.#myTopic;
     const myPeerId = this.#adapter.peerId;
     this.#msgListener = ((evt: Event) => {
-      const detail = (evt as CustomEvent<{ topic: string; data: Uint8Array }>).detail;
+      const detail = (evt as CustomEvent<{ topic: string; data: Uint8Array; from?: { toString(): string } }>).detail;
       if (detail.topic !== myTopic) return;
       try {
         const parsed = JSON.parse(dec2.decode(detail.data)) as { from: string; to: string; data: unknown };
-        if (parsed.to === myPeerId) callback(parsed);
+        // `from` is where the answer goes: it must be the publisher gossipsub
+        // authenticated (StrictSign), or anyone subscribed to this topic could
+        // answer an offer in the provider's name.
+        if (parsed.to === myPeerId && detail.from !== undefined && parsed.from === detail.from.toString()) callback(parsed);
       } catch { /* ignore malformed */ }
     }) as EventListener;
     this.#adapter.addEventListener('message', this.#msgListener);
@@ -70,7 +75,10 @@ export class GossipSubHub {
   }
 }
 
-/** WebSocket fallback when no libp2p node is available. */
+/**
+ * WebSocket fallback when no libp2p node is available. The address is a key
+ * minted per connection, proven by signing the hub's challenge (hub-register.ts).
+ */
 export class RelayHub {
   #ws: WebSocket;
   #myAddress: string;
@@ -78,21 +86,23 @@ export class RelayHub {
   #ready: Promise<void>;
 
   constructor(wsUrl: string) {
-    this.#myAddress = crypto.randomUUID();
+    const key = generateKeyPair();
+    this.#myAddress = key.pub;
     this.#ws = new WebSocket(wsUrl);
+    let registered = false;
     this.#ready = new Promise<void>((resolve, reject) => {
-      this.#ws.onopen = () => {
-        this.#ws.send(JSON.stringify({ type: 'register', address: this.#myAddress }));
-        resolve();
-      };
       this.#ws.onerror = () => reject(new Error(`SmokeHub WS error: ${wsUrl}`));
+      this.#ws.onmessage = (e: MessageEvent) => {
+        try {
+          const msg = JSON.parse(e.data as string) as { type?: unknown; nonce?: unknown; to: string; from: string; data: unknown };
+          if (registered) { this.#handler?.(msg); return; }
+          if (msg.type !== 'challenge' || typeof msg.nonce !== 'string') return;
+          this.#ws.send(JSON.stringify({ type: 'register', address: key.pub, signature: signHubRegister(msg.nonce, key.priv) }));
+          registered = true;
+          resolve();
+        } catch { /* ignore malformed */ }
+      };
     });
-    this.#ws.onmessage = (e: MessageEvent) => {
-      try {
-        const msg = JSON.parse(e.data as string) as { to: string; from: string; data: unknown };
-        this.#handler?.(msg);
-      } catch { /* ignore malformed */ }
-    };
   }
 
   async configuration(): Promise<RTCConfiguration> {

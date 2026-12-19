@@ -2,10 +2,11 @@
  * The relay's peer-addrs replay cache: the latest peer-addrs message per
  * sender, replayed to late joiners (p2p.ts → wireRelayNode explains why).
  *
- * Keyed by a peerId taken from the gossip payload — a value any outsider
- * chooses — so it must name its remover (CLAUDE.md → scale invariant). It used
- * to check its 3-minute TTL only on READ, so every peerId ever gossiped stayed
- * forever. Now:
+ * Keyed by the AUTHENTICATED gossip sender: `offer` refuses a payload whose
+ * peerId is not the peer that signed the gossip message, so nobody can plant
+ * or overwrite another peer's addresses here (and so in every client the relay
+ * replays to), and keeps only that peer's own circuit addrs and smoke address.
+ * It must still name its remover (CLAUDE.md → scale invariant):
  *   - entries are kept in write order (re-writing a key moves it to the back),
  *     so the expired ones are always at the FRONT and `set` pops them off in
  *     amortised O(1) — no scan on the hot path;
@@ -14,8 +15,10 @@
  *     a few circuit addrs and a smoke address — well under 1 KB).
  */
 
-/** The TTL the read paths always applied — unchanged, now also the remover. */
-export const PEER_ADDR_TTL_MS = 3 * 60 * 1000;
+import { PEER_ADDR_TTL_MS, sanitizePeerAddrs } from '../src/network/p2p/bounded.js';
+
+/** Shared with the client table (src/network/p2p/bounded.ts): one TTL on both sides. */
+export { PEER_ADDR_TTL_MS };
 /** 2 × the circuit relay's maxReservations: room for every peer this relay can hold. */
 export const PEER_ADDR_CACHE_MAX = 2048;
 export const PEER_ADDR_MAX_BYTES = 8 * 1024;
@@ -46,6 +49,23 @@ export class PeerAddrCache {
       this.#entries.delete(oldest);
     }
     return true;
+  }
+
+  /**
+   * A peer-addrs gossip message as received: cached only when its peerId is
+   * `sender`, the publisher gossipsub authenticated (StrictSign) — undefined for
+   * an unsigned message. Another relay's replay is that relay's message, so it
+   * is refused too; the named peer's own publish reaches us directly. What is
+   * cached is what sanitizePeerAddrs keeps, the rule every client applies, so
+   * the relay never re-signs addresses a client would drop.
+   */
+  offer(sender: string | undefined, topic: string, data: Uint8Array, now = Date.now()): boolean {
+    if (!sender || data.byteLength > this.maxBytes) return false;
+    let decoded: unknown;
+    try { decoded = JSON.parse(new TextDecoder().decode(data)); } catch { return false; }
+    const payload = sanitizePeerAddrs(decoded);
+    if (!payload || payload.peerId !== sender) return false;
+    return this.set(sender, topic, new TextEncoder().encode(JSON.stringify(payload)), now);
   }
 
   /** Pop expired entries off the front; stops at the first live one. */

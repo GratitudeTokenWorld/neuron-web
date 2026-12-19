@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   capSet, upsertPeerAddrs, PeerRateLimiter, BUCKET_CAPACITY, PEER_ADDR_TTL_MS, BUCKET_IDLE_MS, MAX_BUCKETS,
-  MAX_PEER_ADDRS, MAX_ADDRS_PER_PEER, type PeerAddrEntry,
+  MAX_PEER_ADDRS, MAX_ADDRS_PER_PEER, PEER_ADDR_BROADCAST_MS, type PeerAddrEntry,
 } from './bounded';
 
 describe('capSet', () => {
@@ -49,6 +49,18 @@ describe('upsertPeerAddrs', () => {
     upsertPeerAddrs(small, 'a', ['/2'], 1, PEER_ADDR_TTL_MS, 2);
     upsertPeerAddrs(small, 'c', ['/1'], 2, PEER_ADDR_TTL_MS, 2);
     expect([...small.keys()]).toEqual(['a', 'c']);
+  });
+
+  it('the TTL outlasts several broadcast periods, so a lost broadcast or two does not drop a live peer', () => {
+    expect(PEER_ADDR_BROADCAST_MS).toBeGreaterThan(0);
+    expect(PEER_ADDR_TTL_MS / PEER_ADDR_BROADCAST_MS).toBeGreaterThanOrEqual(4);
+    // …and a live peer refreshing on that cadence is never swept.
+    const m = new Map<string, PeerAddrEntry>();
+    for (let t = 0; t <= 3 * PEER_ADDR_TTL_MS; t += PEER_ADDR_BROADCAST_MS) {
+      upsertPeerAddrs(m, 'live', ['/a'], t);
+      upsertPeerAddrs(m, `other-${t}`, ['/b'], t);
+    }
+    expect(m.has('live')).toBe(true);
   });
 
   it('keeps at most MAX_ADDRS_PER_PEER addrs per peer', () => {

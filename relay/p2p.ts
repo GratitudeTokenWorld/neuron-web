@@ -178,8 +178,8 @@ async function wireRelayNode(node: RelayNode) {
   // after receipt.
 
   // peerId → latest message; keyed by peer to filter on connection status.
-  // TTL-evicted on write and size-capped (peer-addr-cache.ts): the key is
-  // whatever peerId a gossip payload names.
+  // Only the named peer's own message is cached; TTL-evicted on write and
+  // size-capped (peer-addr-cache.ts).
   const peerAddrCache = new PeerAddrCache();
   // topic → setTimeout handle (debounce)
   const rebroadcastTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -206,7 +206,7 @@ async function wireRelayNode(node: RelayNode) {
   function serveEngineDeltaFromArchive(accountId: string, haveIndex: number, shard: number, network: string) {
     if (!ARCHIVE_ENABLED) return;
     const topic = `neuronchain/${PROTOCOL_VERSION}/${network}/engine-blocks/${shard}`;
-    const matches = deltaRows(engineBlockStore.values(), accountId, network, haveIndex);
+    const matches = deltaRows(engineBlockStore, accountId, network, haveIndex);
     for (const r of matches) {
       pubsub.publish(topic, new TextEncoder().encode(JSON.stringify({ blockHex: r.blockHex }))).catch(() => {});
     }
@@ -259,14 +259,9 @@ async function wireRelayNode(node: RelayNode) {
     }
 
     if (!topic.endsWith('/peer-addrs')) return;
-    try {
-      const decoded = JSON.parse(new TextDecoder().decode(msg.data));
-      if (decoded.peerId && Array.isArray(decoded.addrs) && decoded.addrs.length > 0) {
-        if (typeof decoded.peerId === 'string' && peerAddrCache.set(decoded.peerId, msg.topic, msg.data)) {
-          scheduleRebroadcast(msg.topic, 1500);
-        }
-      }
-    } catch { /* malformed - ignore */ }
+    // StrictSign: a signed message's `from` is the authenticated publisher.
+    const sender = msg.type === 'signed' ? msg.from.toString() : undefined;
+    if (peerAddrCache.offer(sender, msg.topic, msg.data)) scheduleRebroadcast(msg.topic, 1500);
   });
 
   // Mirror any neuronchain topic a peer subscribes to (dynamic shard and inbox

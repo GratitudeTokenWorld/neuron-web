@@ -3,7 +3,11 @@ import { createServer } from 'http';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import { WebSocket } from 'ws';
-import { attachSmokeHub, SmokeHubRegistry, MAX_SMOKE_ADDRESS_LEN, REFUSED_ADDRESS_IN_USE } from './smoke-hub.js';
+import { generateKeyPair, type KeyPair } from '../src/engine/core/keys.js';
+import { signHubRegister } from '../src/network/smoke/hub-register.js';
+import {
+  attachSmokeHub, SmokeHubRegistry, MAX_SMOKE_ADDRESS_LEN, REFUSED_ADDRESS_IN_USE, REFUSED_UNPROVEN_ADDRESS,
+} from './smoke-hub.js';
 
 describe('SmokeHubRegistry — who holds an address', () => {
   const live = new Set<object>();
@@ -58,60 +62,92 @@ describe('/smoke-hub over real sockets', () => {
   });
   afterAll(async () => { await new Promise(r => server.close(r)); });
 
-  const open = async () => {
+  interface Conn { ws: WebSocket; nonce: string; closed: Promise<number> }
+  /** A socket and the hub's challenge for it ('' if none arrives). */
+  const open = async (): Promise<Conn> => {
     const ws = new WebSocket(url);
+    const closed = new Promise<number>(r => ws.once('close', code => r(code)));
+    const nonce = new Promise<string>(resolve => {
+      const t = setTimeout(() => resolve(''), 300);
+      ws.once('message', d => { clearTimeout(t); resolve(String((JSON.parse(d.toString()) as { nonce?: unknown }).nonce ?? '')); });
+    });
     await new Promise<void>((r, j) => { ws.once('open', () => r()); ws.once('error', j); });
-    return ws;
+    return { ws, nonce: await nonce, closed };
   };
-  const register = (ws: WebSocket, address: string) => ws.send(JSON.stringify({ type: 'register', address }));
+  /** Register as `kp`'s address, proving it over this socket's challenge. */
+  const register = (c: Conn, kp: KeyPair = generateKeyPair()) => {
+    c.ws.send(JSON.stringify({ type: 'register', address: kp.pub, signature: signHubRegister(c.nonce, kp.priv) }));
+    return kp;
+  };
   const nextMessage = (ws: WebSocket, ms = 300) => new Promise<unknown>(resolve => {
     const t = setTimeout(() => resolve(undefined), ms);
     ws.once('message', d => { clearTimeout(t); resolve(JSON.parse(d.toString())); });
   });
   const settle = () => new Promise(r => setTimeout(r, 50));
+  const stillOpen = (c: Conn) => Promise.race([c.closed.then(() => false), settle().then(() => true)]);
 
-  it('a hijacker registering a held address is closed, and signalling still reaches the real owner', async () => {
-    const owner = await open(); const hijacker = await open(); const sender = await open();
-    register(owner, 'victim-addr'); await settle();
-    const closed = new Promise<number>(r => hijacker.once('close', code => r(code)));
-    register(hijacker, 'victim-addr');
-    expect(await closed).toBe(REFUSED_ADDRESS_IN_USE);
-
-    register(sender, 'sender-addr'); await settle();
-    const got = nextMessage(owner);
-    sender.send(JSON.stringify({ to: 'victim-addr', data: 'offer' }));
-    expect(await got).toMatchObject({ to: 'victim-addr', from: 'sender-addr', data: 'offer' });
-    owner.close(); sender.close();
+  it('a register without proof — the old unsigned shape — is closed', async () => {
+    const c = await open();
+    c.ws.send(JSON.stringify({ type: 'register', address: generateKeyPair().pub }));
+    expect(await c.closed).toBe(REFUSED_UNPROVEN_ADDRESS);
   });
 
-  it("the refused socket's close does not delete the owner's entry (it used to)", async () => {
-    const owner = await open(); const other = await open(); const sender = await open();
-    register(owner, 'kept-addr'); await settle();
-    const closed = new Promise(r => other.once('close', r));
-    register(other, 'kept-addr');
-    await closed; await settle();
+  it("a squatter cannot take another node's address: a signature by any other key is refused", async () => {
+    const owner = generateKeyPair();
+    const squatter = generateKeyPair();
+    const c = await open();
+    c.ws.send(JSON.stringify({ type: 'register', address: owner.pub, signature: signHubRegister(c.nonce, squatter.priv) }));
+    expect(await c.closed).toBe(REFUSED_UNPROVEN_ADDRESS);
+  });
 
-    register(sender, 'sender-2'); await settle();
-    const got = nextMessage(owner);
-    sender.send(JSON.stringify({ to: 'kept-addr', data: 'still-here' }));
+  it("a register captured from another socket is refused (it signs that socket's nonce)", async () => {
+    const victim = await open();
+    const kp = generateKeyPair();
+    const captured = { type: 'register', address: kp.pub, signature: signHubRegister(victim.nonce, kp.priv) };
+    const thief = await open();
+    thief.ws.send(JSON.stringify(captured));
+    expect(await thief.closed).toBe(REFUSED_UNPROVEN_ADDRESS);
+    victim.ws.close();
+  });
+
+  it('a proven register holds the address; signalling reaches it from the sender\'s proven address', async () => {
+    const owner = await open(); const sender = await open();
+    const ownerKp = register(owner); const senderKp = register(sender); await settle();
+    expect(await stillOpen(owner)).toBe(true);
+    const got = nextMessage(owner.ws);
+    sender.ws.send(JSON.stringify({ to: ownerKp.pub, data: 'offer' }));
+    expect(await got).toMatchObject({ to: ownerKp.pub, from: senderKp.pub, data: 'offer' });
+    owner.ws.close(); sender.ws.close();
+  });
+
+  it('first holder wins: the same key on a second live socket is refused, and its close leaves the owner', async () => {
+    const first = await open(); const second = await open(); const sender = await open();
+    const kp = register(first); await settle();
+    register(second, kp);
+    expect(await second.closed).toBe(REFUSED_ADDRESS_IN_USE);
+    await settle();
+    register(sender); await settle();
+    const got = nextMessage(first.ws);
+    sender.ws.send(JSON.stringify({ to: kp.pub, data: 'still-here' }));
     expect(await got).toMatchObject({ data: 'still-here' });
-    owner.close(); sender.close();
+    first.ws.close(); sender.ws.close();
   });
 
-  it('once the owner disconnects the address is released and can be registered again', async () => {
+  it('once the owner leaves, the address is free to its key holder again — and to nobody else', async () => {
     const first = await open();
-    register(first, 'reused'); await settle();
-    const gone = new Promise(r => first.once('close', r));
-    first.close(); await gone; await settle();
+    const kp = register(first); await settle();
+    first.ws.close(); await first.closed; await settle();
 
-    const second = await open(); const sender = await open();
-    let refused = false;
-    second.once('close', () => { refused = true; });
-    register(second, 'reused'); register(sender, 'sender-3'); await settle();
-    expect(refused).toBe(false);
-    const got = nextMessage(second);
-    sender.send(JSON.stringify({ to: 'reused', data: 'hi' }));
+    const squatter = await open();
+    squatter.ws.send(JSON.stringify({ type: 'register', address: kp.pub, signature: signHubRegister(squatter.nonce, generateKeyPair().priv) }));
+    expect(await squatter.closed).toBe(REFUSED_UNPROVEN_ADDRESS);
+
+    const back = await open(); const sender = await open();
+    register(back, kp); register(sender); await settle();
+    expect(await stillOpen(back)).toBe(true);
+    const got = nextMessage(back.ws);
+    sender.ws.send(JSON.stringify({ to: kp.pub, data: 'hi' }));
     expect(await got).toMatchObject({ data: 'hi' });
-    second.close(); sender.close();
+    back.ws.close(); sender.ws.close();
   });
 });

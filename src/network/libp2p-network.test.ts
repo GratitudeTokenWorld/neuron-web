@@ -8,6 +8,7 @@ import type { KnownRelayRecord } from './p2p/known-relays';
 const h = vi.hoisted(() => ({
   dials: [] as string[],
   relayRows: new Map<string, unknown>(),
+  savedEngineBlocks: [] as string[],
 }));
 
 vi.mock('libp2p', () => ({
@@ -34,19 +35,20 @@ vi.mock('./p2p/store', () => ({
     async loadKnownRelays() { return [...h.relayRows.values()]; }
     async putKnownRelay(r: { addr: string }) { h.relayRows.set(r.addr, r); }
     async deleteKnownRelay(addr: string) { h.relayRows.delete(addr); }
-    async saveEngineBlock() {}
+    async saveEngineBlock(b: { hash: string }) { h.savedEngineBlocks.push(b.hash); }
     async clearForReset() {}
   },
 }));
 
 import { Libp2pNetwork } from './libp2p-network';
-import { topicRelays } from './p2p/topics';
+import { topicRelays, topicEngineBlocks } from './p2p/topics';
 import { encode } from './p2p/gossip';
 import { MAX_PROCESSED } from './p2p/bounded';
 import { MAX_CANDIDATE_RELAYS, NEW_RELAY_DIALS_PER_WINDOW } from './p2p/known-relays';
 import { generateKeyPair } from '../engine/core/keys';
 import { AccountAccumulator } from '../engine/core/accumulator';
-import { createOpenBlock } from '../engine/core/block';
+import { createOpenBlock, encodeBlock } from '../engine/core/block';
+import { bytesToHex } from '../engine/core/hash';
 import { createAttestation } from '../engine/core/attestation';
 import { deriveCommitment } from '../engine/core/identity';
 
@@ -58,7 +60,7 @@ type Internals = {
 };
 const internals = (n: Libp2pNetwork) => n as unknown as Internals;
 
-beforeEach(() => { h.dials.length = 0; h.relayRows.clear(); });
+beforeEach(() => { h.dials.length = 0; h.relayRows.clear(); h.savedEngineBlocks.length = 0; });
 
 describe('Libp2pNetwork timers', () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -98,6 +100,28 @@ describe('Libp2pNetwork own publishes stay under the dedup cap', () => {
     net.publishEngineBlock(block);
     expect(n.processedEngineBlocks.size).toBe(MAX_PROCESSED);
     expect(n.processedEngineBlocks.has(block.hash)).toBe(true);
+    await net.stop();
+  });
+});
+
+describe('Libp2pNetwork engine-block gossip', () => {
+  it('hands a gossiped block to the node without writing it: only a block the ledger accepts is persisted', async () => {
+    // Written before validation, a block addBlock refused was re-seated at the
+    // next start by restoreVerifiedBlock (research 2026-12-19 §2.3, restore bypass).
+    const net = new Libp2pNetwork('testnet');
+    await net.start();
+    const received: string[] = [];
+    net.on('engineblock:received', (b: unknown) => received.push((b as { hash: string }).hash));
+    const account = generateKeyPair();
+    const commitment = deriveCommitment(account.pub.slice(0, 16), account.pub);
+    const block = createOpenBlock(
+      { accountId: account.pub, identityCommitment: commitment, attestations: [], timestamp: 1000 },
+      account.priv, new AccountAccumulator(),
+    );
+    await internals(net).handleMessage(
+      topicEngineBlocks('testnet', block.shard), encode({ blockHex: bytesToHex(encodeBlock(block)) }), '');
+    expect(received).toEqual([block.hash]);
+    expect(h.savedEngineBlocks).toEqual([]);
     await net.stop();
   });
 });

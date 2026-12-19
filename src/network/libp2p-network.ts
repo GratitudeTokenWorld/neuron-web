@@ -58,7 +58,7 @@ import {
   KnownRelayTable, DialBudget, relayPeerIdFromAddr, reconnectCandidates,
   lsLoadRelayAddrs, lsAddRelayAddr, lsRemoveRelayAddr, type KnownRelayRecord,
 } from './p2p/known-relays';
-import { capSet, upsertPeerAddrs, PeerRateLimiter, type PeerAddrEntry } from './p2p/bounded';
+import { capSet, upsertPeerAddrs, PeerRateLimiter, PEER_ADDR_BROADCAST_MS, type PeerAddrEntry } from './p2p/bounded';
 import {
   fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction,
 } from './p2p/relay-info';
@@ -151,6 +151,14 @@ export class Libp2pNetwork extends EventEmitter {
    */
   private isVouchable(r: KnownRelayRecord): boolean {
     return r.confirmedAt !== undefined || this.pinnedRelays.has(r.addr);
+  }
+
+  /** A pinned relay's peer ID — trusted to replay other peers' peer-addrs (p2p/gossip.ts → parsePeerAddrs). */
+  private isPinnedRelayPeer(peerId: string): boolean {
+    if (!peerId) return false;
+    if (peerId === this.relayPeerId) return true;
+    for (const addr of this.pinnedRelays) if (relayPeerIdFromAddr(addr) === peerId) return true;
+    return false;
   }
 
   private async loadKnownRelaysFromDB(): Promise<void> {
@@ -382,7 +390,7 @@ export class Libp2pNetwork extends EventEmitter {
       this.later(() => this.broadcastPeerAddrs(), 16_000);
     });
 
-    this.peerAddrTimer = setInterval(() => this.broadcastPeerAddrs(), 15_000);
+    this.peerAddrTimer = setInterval(() => this.broadcastPeerAddrs(), PEER_ADDR_BROADCAST_MS);
 
     // Refresh operators + reset epoch every 2 min: picks up newly elected
     // operators and converges if we missed a reset gossip.
@@ -566,7 +574,9 @@ export class Libp2pNetwork extends EventEmitter {
         if (this.processedEngineBlocks.has(block.hash)) return;
         this.processedEngineBlocks.add(block.hash);
         capSet(this.processedEngineBlocks);
-        await this.saveEngineBlock(block);
+        // NOT persisted here: the node writes a block only once the ledger accepts
+        // it. Written first, a refused block was re-seated at the next start by
+        // restoreVerifiedBlock (research 2026-12-19 d0-d14 §2.3; SCREENING.md §13).
         this.emit('engineblock:received', block);
         return;
       }
@@ -648,7 +658,10 @@ export class Libp2pNetwork extends EventEmitter {
       }
 
       case 'peer-addrs': {
-        const msg = parsePeerAddrs(decode<{ peerId?: string; addrs?: string[]; smokeAddr?: string }>(data), this.peerId);
+        const msg = parsePeerAddrs(
+          decode<{ peerId?: string; addrs?: string[]; smokeAddr?: string }>(data), this.peerId,
+          fromPeer, id => this.isPinnedRelayPeer(id),
+        );
         if (!msg) return;
         upsertPeerAddrs(this.knownPeerAddrs, msg.peerId, msg.addrs, Date.now());
         this.emit('peer:addrs', msg);

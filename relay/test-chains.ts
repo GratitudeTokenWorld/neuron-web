@@ -1,0 +1,52 @@
+/**
+ * Test-only: real, signed engine chains for the archive tests — any block type
+ * appended in order, plus a fork at any height (a second block at an index).
+ */
+
+import { generateKeyPair } from '../src/engine/core/keys.js';
+import { AccountAccumulator } from '../src/engine/core/accumulator.js';
+import { createBlock, createOpenBlock, encodeBlock } from '../src/engine/core/block.js';
+import type { Block, BlockContent, BlockType } from '../src/engine/core/block.js';
+import { createAttestation } from '../src/engine/core/attestation.js';
+import { deriveCommitment } from '../src/engine/core/identity.js';
+import { bytesToHex } from '../src/engine/core/hash.js';
+
+export const hexOf = (b: Block) => bytesToHex(encodeBlock(b));
+
+export class TestChain {
+  readonly kp = generateKeyPair();
+  readonly blocks: Block[] = [];
+  readonly #acc = new AccountAccumulator();
+
+  constructor(timestamp = 1_000) {
+    const commitment = deriveCommitment(this.kp.pub.slice(0, 16), this.kp.pub);
+    const attester = generateKeyPair();
+    this.blocks.push(createOpenBlock(
+      { accountId: this.kp.pub, identityCommitment: commitment, attestations: [createAttestation('personhood', commitment, attester)], timestamp },
+      this.kp.priv, this.#acc,
+    ));
+  }
+
+  get pub() { return this.kp.pub; }
+
+  append(type: BlockType, extra: Partial<BlockContent> = {}): Block {
+    const prev = this.blocks[this.blocks.length - 1];
+    const b = createBlock({
+      accountId: this.kp.pub, index: this.blocks.length, type, previousHash: prev.hash, shard: prev.shard,
+      timestamp: prev.timestamp + 1, balance: prev.balance, ...extra,
+    }, this.kp.priv, this.#acc);
+    this.blocks.push(b);
+    return b;
+  }
+
+  /** A different block at `index`, forking the chain there (not appended). */
+  fork(index: number, type: BlockType = 'send', extra: Partial<BlockContent> = {}): Block {
+    const prev = this.blocks[index - 1];
+    const acc = new AccountAccumulator();
+    for (let i = 0; i < index; i++) acc.append(this.blocks[i].hash);
+    return createBlock({
+      accountId: this.kp.pub, index, type, previousHash: prev.hash, shard: prev.shard,
+      timestamp: 9_999 + index, balance: prev.balance - 2n, recipient: '02' + '11'.repeat(32), amount: 2n, ...extra,
+    }, this.kp.priv, acc);
+  }
+}

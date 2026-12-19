@@ -10,6 +10,7 @@ import {
   parseEngineBlockMessage, parseDeltaRequest, parseConflictMessage, isCommitteeVoteMessage,
   isStorableAccountGossip, parsePeerAddrs, encode, decode,
 } from './gossip';
+import { MAX_ADDRS_PER_PEER } from './bounded';
 
 const RELAY = '/dns4/relay.example/tcp/9090/ws/p2p/12D3KooWAbc';
 
@@ -173,12 +174,59 @@ describe('shape rules', () => {
     expect(isStorableAccountGossip({ pub: 'p' }, 0)).toBe(false);
   });
 
+  const noRelay = () => false;
+
+  // What broadcastPeerAddrs publishes: libp2p's circuit addrs, each ending in /p2p/<self>.
+  const circuit = (peer: string, relay = '12D3KooWRelay') => `/dns4/relay.example/tcp/9090/ws/p2p/${relay}/p2p-circuit/p2p/${peer}`;
+  const webrtc = (peer: string) => `/dns4/relay.example/tcp/9090/ws/p2p/12D3KooWRelay/p2p-circuit/webrtc/p2p/${peer}`;
+
   it('peer-addrs from ourselves or without addrs are dropped', () => {
-    expect(parsePeerAddrs({ peerId: 'me', addrs: ['/a'] }, 'me')).toBeNull();
-    expect(parsePeerAddrs({ peerId: 'them', addrs: [] }, 'me')).toBeNull();
-    expect(parsePeerAddrs({ peerId: 'them', addrs: 'x' as never }, 'me')).toBeNull();
-    expect(parsePeerAddrs({ peerId: 'them', addrs: ['/a'], smokeAddr: 's' }, 'me'))
-      .toEqual({ peerId: 'them', addrs: ['/a'], smokeAddr: 's' });
+    expect(parsePeerAddrs({ peerId: 'me', addrs: [circuit('me')] }, 'me', 'me', noRelay)).toBeNull();
+    expect(parsePeerAddrs({ peerId: 'them', addrs: [] }, 'me', 'them', noRelay)).toBeNull();
+    expect(parsePeerAddrs({ peerId: 'them', addrs: 'x' as never }, 'me', 'them', noRelay)).toBeNull();
+    expect(parsePeerAddrs(null, 'me', 'them', noRelay)).toBeNull();
+  });
+
+  it("an honest payload passes whole: its circuit addrs and its smoke address, which is its peerId", () => {
+    const honest = { peerId: 'them', addrs: [circuit('them'), webrtc('them')], smokeAddr: 'them' };
+    expect(parsePeerAddrs(honest, 'me', 'them', noRelay)).toEqual(honest);
+    expect(parsePeerAddrs({ peerId: 'them', addrs: [circuit('them')] }, 'me', 'them', noRelay))
+      .toEqual({ peerId: 'them', addrs: [circuit('them')] });
+  });
+
+  it("peer-addrs naming someone other than the gossip sender are dropped (spoofed dial targets)", () => {
+    const spoof = { peerId: 'victim', addrs: [circuit('victim')], smokeAddr: 'victim' };
+    expect(parsePeerAddrs(spoof, 'me', 'mallory', noRelay)).toBeNull();
+    // No authenticated sender (unsigned gossip) is never the named peer.
+    expect(parsePeerAddrs(spoof, 'me', '', () => true)).toBeNull();
+  });
+
+  it("a self-named sender still cannot aim the fetch-fallback set elsewhere: another smoke address is dropped", () => {
+    expect(parsePeerAddrs({ peerId: 'mallory', addrs: [circuit('mallory')], smokeAddr: 'honest-provider' }, 'me', 'mallory', noRelay))
+      .toEqual({ peerId: 'mallory', addrs: [circuit('mallory')] });
+  });
+
+  it("nor the dialer at other hosts: only its own circuit addrs survive, capped, and none left is no payload", () => {
+    const foreign = [
+      '/dns4/victim.example/tcp/443/wss/p2p/mallory',            // a direct address, not a circuit
+      circuit('someone-else'),                                    // a circuit to another peer
+      `${circuit('mallory')}/p2p/someone-else`,
+      42 as never,
+    ];
+    expect(parsePeerAddrs({ peerId: 'mallory', addrs: [...foreign, circuit('mallory')] }, 'me', 'mallory', noRelay))
+      .toEqual({ peerId: 'mallory', addrs: [circuit('mallory')] });
+    expect(parsePeerAddrs({ peerId: 'mallory', addrs: foreign }, 'me', 'mallory', noRelay)).toBeNull();
+    const many = Array.from({ length: MAX_ADDRS_PER_PEER * 50 }, (_, i) => circuit('mallory', `12D3KooWHop${i}`));
+    expect(parsePeerAddrs({ peerId: 'mallory', addrs: many }, 'me', 'mallory', noRelay)?.addrs)
+      .toEqual(many.slice(0, MAX_ADDRS_PER_PEER));
+  });
+
+  it("a pinned relay's replay of another peer's addrs is accepted (the late-joiner replay, relay/p2p.ts)", () => {
+    const replay = { peerId: 'them', addrs: [circuit('them')] };
+    expect(parsePeerAddrs(replay, 'me', 'relay-1', id => id === 'relay-1')).toEqual(replay);
+    expect(parsePeerAddrs(replay, 'me', 'relay-2', id => id === 'relay-1')).toBeNull();
+    // The replay is held to the same rules as the peer's own publish.
+    expect(parsePeerAddrs({ peerId: 'them', addrs: ['/ip4/6.6.6.6/tcp/1/ws'] }, 'me', 'relay-1', id => id === 'relay-1')).toBeNull();
   });
 
   it('codec round-trips JSON and throws on garbage (the handler logs and drops)', () => {

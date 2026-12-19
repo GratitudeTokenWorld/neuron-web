@@ -11,20 +11,15 @@ import { ARCHIVE_ENABLED, ENGINE_BLOCKS_FILE, dlog } from './config.js';
 import { atomicWrite } from './persist.js';
 import { backfill } from './backfill-limiter.js';
 import { pendingFaceUses } from './face-slots.js';
+import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 
-export interface EngineRow {
-  hash: string; accountId: string; index: number; shard: number; network: string; blockHex: string;
-  type?: string; recipient?: string; tokenId?: string;
-}
+export type { EngineRow };
 
-// hash → { accountId, index, shard, network, blockHex, type?, recipient?, tokenId? }.
-export const engineBlockStore = new Map<string, EngineRow>();
-/**
- * A RE-iterable live view of the rows, for block-queries.ts functions that scan
- * twice (a bare `.values()` iterator is exhausted after the first pass).
- */
-export const engineRows: Iterable<EngineRow> = { [Symbol.iterator]: () => engineBlockStore.values() };
 let engineStoreDirty = false;
+// hash → { accountId, index, shard, network, blockHex, type?, recipient?, tokenId? },
+// indexed for the archive queries (engine-row-store.ts). A legacy row filled in
+// place on load is flushed on the next timer.
+export const engineBlockStore = new EngineRowStore(() => { engineStoreDirty = true; });
 // `${network}:${accountId}:${index}` → hash. Two hashes at one height = a
 // double-spend. Since G2 recipients hold no sender chains, so forks are noticed
 // HERE and both blocks gossiped on the shard's conflict topic (clients verify, fraud.ts).
@@ -37,8 +32,20 @@ let publishConflict: ((network: string, shard: number, aHex: string, bHex: strin
 const conflictAnnounced = new Set<string>();
 
 export function setConflictPublisher(fn: typeof publishConflict) { publishConflict = fn; }
-/** A row was mutated in place (denormalized fields backfilled): flush it on the next timer. */
-export function markEngineStoreDirty() { engineStoreDirty = true; }
+
+/**
+ * The fields the archive files and sorts by, as numbers it can compare. A
+ * signature covers whatever JSON its signer chose: an `index` like
+ * `{"toString":1}` verifies, then throws on every comparison — mid-`set` it
+ * orphaned an index entry, and on reload it aborted the load and the next save
+ * truncated the archive.
+ */
+export function wellFormedForArchive(b: { accountId: unknown; index: unknown; shard: unknown; timestamp: unknown }): boolean {
+  return typeof b.accountId === 'string'
+    && Number.isSafeInteger(b.index) && (b.index as number) >= 0
+    && Number.isSafeInteger(b.shard) && (b.shard as number) >= 0
+    && typeof b.timestamp === 'number' && Number.isFinite(b.timestamp);
+}
 
 /** Height-index a stored row; publish conflict evidence if a sibling exists. */
 function indexEngineRow(row: EngineRow) {
@@ -60,13 +67,16 @@ export async function loadEngineBlocks() {
     const rows = JSON.parse(await fs.readFile(ENGINE_BLOCKS_FILE, 'utf8'));
     let dropped = 0;
     for (const r of rows) {
-      // Re-verify on load: a tampered or corrupt entry is dropped, never served.
+      // Re-verify on load: a tampered, corrupt or ill-formed entry is dropped,
+      // never served — and one bad row never stops the rows after it loading.
       try {
         const block = decodeBlock(hexToBytes(r.blockHex));
-        if (block.hash !== r.hash || !verifyBlock(block)) { dropped++; continue; }
+        // The row's own fields are what the indexes file — they must be the block's.
+        if (block.hash !== r.hash || !verifyBlock(block) || !wellFormedForArchive(block)
+          || r.accountId !== block.accountId || r.index !== block.index || r.shard !== block.shard) { dropped++; continue; }
+        engineBlockStore.set(r.hash, r);
+        indexEngineRow(r);
       } catch { dropped++; continue; }
-      engineBlockStore.set(r.hash, r);
-      indexEngineRow(r);
     }
     console.log(`[Archive] Loaded ${engineBlockStore.size} engine block(s)${dropped ? ` (dropped ${dropped} invalid)` : ''}`);
   } catch { /* no archive yet */ }
@@ -82,13 +92,13 @@ export function archiveEngineBlock(blockHex: string, network: string) {
   if (!ARCHIVE_ENABLED || !blockHex) return;
   let block;
   try { block = decodeBlock(hexToBytes(blockHex)); } catch { return; }
-  if (!verifyBlock(block)) return;
+  if (!verifyBlock(block) || !wellFormedForArchive(block)) return;
   if (engineBlockStore.has(block.hash)) return;
   const row = {
     hash: block.hash, accountId: block.accountId, index: block.index,
     shard: block.shard, network, blockHex,
-    // Denormalized so /pending-sends, /token and /providers scan without decoding;
-    // older rows lacking them are decoded on demand and backfilled.
+    // Denormalized so the store indexes them without decoding; a row lacking
+    // them (older archive) is decoded once when indexed.
     type: block.type, recipient: block.recipient, tokenId: block.tokenId,
   };
   engineBlockStore.set(block.hash, row);
@@ -101,7 +111,7 @@ export function archiveEngineBlock(blockHex: string, network: string) {
   dlog(`[Archive] Stored ${block.type} acct=${block.accountId.slice(0, 12)}… idx=${block.index} shard=${block.shard}`);
 }
 
-/** Wipe: the archive, and the conflict index that follows it. */
+/** Wipe: the archive (its query indexes go with it), and the conflict index that follows it. */
 export function clearEngineBlocks() {
   engineBlockStore.clear(); engineStoreDirty = true;
   engineHeightIndex.clear(); conflictAnnounced.clear(); // conflict index follows the archive

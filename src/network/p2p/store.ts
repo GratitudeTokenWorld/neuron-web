@@ -16,6 +16,8 @@ export interface TrackedCidRecord {
   additionalCids: string[];
   confirmedProviders: string[];
   lastDistributed: number;
+  /** The owner's newest publish of this CID (storage/types.ts → TrackedCid.publishedAt). */
+  publishedAt?: number;
 }
 
 export interface FileIndexRecord {
@@ -24,6 +26,8 @@ export interface FileIndexRecord {
   mimeType?: string;
   timestamp: number;
   uploaderPub: string;
+  /** An own withdrawal at `timestamp`, kept so a replayed older announcement is refused (storage/own-files.ts). */
+  removed?: boolean;
 }
 
 export interface NeuronDB {

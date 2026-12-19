@@ -1,15 +1,51 @@
-/** The bounded caches behind inbound gossip: dedup sets, peer-addr TTL, per-peer rate limit. */
+/** The bounds on inbound gossip: dedup sets, peer-addr TTL and contents, per-peer rate limit. */
 
 export const MAX_PROCESSED = 50_000;
-export const PEER_ADDR_TTL_MS = 10 * 60 * 1000;
+/** How often a node re-publishes its own peer-addrs (libp2p-network.ts → peerAddrTimer). */
+export const PEER_ADDR_BROADCAST_MS = 15_000;
 /**
- * Peer-addr entries held at once. The key is the gossip-claimed peerId, which
- * costs nothing to mint, so the TTL alone lets a flood fill memory for ten
- * minutes; past the cap the least recently updated entry goes.
+ * How long a peer's addrs stay usable without a refresh — ONE definition for
+ * the client table (upsertPeerAddrs) and the relay's replay cache
+ * (relay/peer-addr-cache.ts), so a client never dials an address the relay has
+ * stopped replaying. 12 broadcast periods: a few lost broadcasts never drop a
+ * live peer, while one silent that long has left or lost its reservation, and
+ * keeping it only buys futile dials (node.ts → connectToKnownPeers).
+ */
+export const PEER_ADDR_TTL_MS = 12 * PEER_ADDR_BROADCAST_MS;
+/**
+ * Peer-addr entries held at once. Each is authenticated (gossip.ts →
+ * parsePeerAddrs), but a peerId still costs nothing to mint, so the TTL alone
+ * lets a flood fill memory; past the cap the least recently updated entry goes.
  */
 export const MAX_PEER_ADDRS = 1_000;
 /** Addrs kept per peer — the list is the sender's choice too. */
 export const MAX_ADDRS_PER_PEER = 16;
+
+export interface PeerAddrs { peerId: string; addrs: string[]; smokeAddr?: string }
+
+/**
+ * What a peer-addrs payload may say about its peerId, or null if no address
+ * survives. Matching the sender to the peerId (gossip.ts → parsePeerAddrs,
+ * relay/peer-addr-cache.ts) binds only the id, so the rest is held to what an
+ * honest peer publishes (libp2p-network.ts → broadcastPeerAddrs): its own
+ * circuit addrs, each ending /p2p/<peerId> as libp2p announces them, at most
+ * MAX_ADDRS_PER_PEER; and a smoke address only if it is the peerId (the
+ * GossipSub hub's address) — any other is dropped. A self-named peer still
+ * picks the relay hop each address names: bounded per message, not closed.
+ */
+export function sanitizePeerAddrs(msg: unknown): PeerAddrs | null {
+  if (!msg || typeof msg !== 'object') return null;
+  const { peerId, addrs, smokeAddr } = msg as Record<string, unknown>;
+  if (typeof peerId !== 'string' || !peerId || !Array.isArray(addrs)) return null;
+  const own = `/p2p/${peerId}`;
+  const kept: string[] = [];
+  for (const a of addrs) {
+    if (kept.length === MAX_ADDRS_PER_PEER) break;
+    if (typeof a === 'string' && a.includes('/p2p-circuit/') && a.endsWith(own)) kept.push(a);
+  }
+  if (kept.length === 0) return null;
+  return smokeAddr === peerId ? { peerId, addrs: kept, smokeAddr: peerId } : { peerId, addrs: kept };
+}
 export const BUCKET_CAPACITY = 50;
 export const BUCKET_REFILL_PER_SEC = 10;
 /**
