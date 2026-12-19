@@ -57,9 +57,9 @@ export function engineShardTopics(network: string, shard: number): string[] {
 }
 
 /**
- * Network-wide topics a client subscribes to at start. NOT `accounts` (G1):
- * clients only PUBLISH their own record for the relays to archive; foreign
- * accounts are resolved on demand (account-resolver.ts).
+ * Network-wide topics a client subscribes to at start. NOT `accounts` (G1) or
+ * `files` (D8): clients only PUBLISH their own records for the relays to
+ * archive, and ask the archives for anyone's (account-resolver.ts).
  */
 export function startupTopics(network: string): string[] {
   return [
@@ -70,7 +70,6 @@ export function startupTopics(network: string): string[] {
     topicStorageReplaceRequests(network),
     topicPeerAddrs(network),
     topicRelays(network),
-    topicFileAnnouncements(network),
   ];
 }
 
@@ -79,7 +78,7 @@ export type TopicKind =
   | 'engine-blocks' | 'engine-delta-req' | 'engine-conflict' | 'engine-vote'
   | 'accounts' | 'inbox'
   | 'storage-receipts' | 'storage-cache-requests' | 'storage-delete-requests' | 'storage-replace-requests'
-  | 'files' | 'peer-addrs' | 'relays';
+  | 'peer-addrs' | 'relays';
 
 /** Which handler an inbound topic goes to; null = not ours, dropped. */
 export function classifyTopic(network: string, topic: string): TopicKind | null {
@@ -94,7 +93,6 @@ export function classifyTopic(network: string, topic: string): TopicKind | null 
   if (topic === topicStorageCacheRequests(network)) return 'storage-cache-requests';
   if (topic === topicStorageDeleteRequests(network)) return 'storage-delete-requests';
   if (topic === topicStorageReplaceRequests(network)) return 'storage-replace-requests';
-  if (topic === topicFileAnnouncements(network)) return 'files';
   if (topic === topicPeerAddrs(network)) return 'peer-addrs';
   if (topic === topicRelays(network)) return 'relays';
   return null;

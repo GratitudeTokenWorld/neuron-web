@@ -66,29 +66,31 @@ export class OwnFiles {
   }
 
   /**
-   * An announcement off the file topic: keep records for our OWN files only.
-   * ⚠ Still subscribed to the global topic, so every announcement is received
-   * and dropped (ARCHITECTURE.md §13 S5).
+   * A file record of one of this node's OWN accounts — another device's
+   * announcement or withdrawal, asked of the archives (`syncFromArchives`):
+   * clients do not subscribe to the file topic (DECISIONS.md D8). True if it
+   * changed the index.
    */
-  onAnnouncement(ann: Record<string, unknown>): void {
+  adopt(ann: Record<string, unknown>): boolean {
     const a = ann as unknown as FileIndexRecord & { removed?: boolean };
-    if (!this.deps.localKeys.has(a.uploaderPub)) return;
+    if (!this.deps.localKeys.has(a.uploaderPub)) return false;
     // ⚠ Only the account's own signature may write its index: the index feeds
     // the settlement's stored-bytes burn, and `reannounce` re-signs every record
     // with the account's key — an unsigned one made that a signing oracle.
     if (!isWellFormedFileRecord(ann) || !verifyStorageMsg(ann.signature, payloadFor(ann), ann.uploaderPub)) {
       console.warn(`[StorageManager] Ignored a file announcement for ${String(a.cid).slice(0, 16)}… `
         + `in local account ${String(a.uploaderPub).slice(0, 12)}…'s name — not signed by it`);
-      return;
+      return false;
     }
     // A valid signature never expires, and a copy re-published from another
     // peer is not deduplicated: only a record newer than what this index last
     // took for the CID — announcement or withdrawal — may change it.
     const newest = Math.max(this.index.get(a.cid)?.timestamp ?? -Infinity, this.withdrawn.get(a.cid) ?? -Infinity);
-    if (a.timestamp <= newest) {
+    if (a.timestamp === newest) return false;     // the record this index already took — every sync sees it
+    if (a.timestamp < newest) {
       console.log(`[StorageManager] Ignored a file ${a.removed ? 'withdrawal' : 'announcement'} for ${a.cid.slice(0, 16)}… `
         + `signed at ${a.timestamp}, not after this account's record at ${newest} — a replay, or superseded`);
-      return;
+      return false;
     }
     if (a.removed) {
       this.index.delete(a.cid);
@@ -100,6 +102,25 @@ export class OwnFiles {
       this.deps.net.saveFileIndexRecord(record);
     }
     this.deps.emit('file:index-updated');
+    return true;
+  }
+
+  /**
+   * Learn what this node's accounts announced or withdrew on other devices,
+   * from the archives — the reader the file topic had (DECISIONS.md D8).
+   * `fetchOwn` returns one owner's archived records, tombstones included,
+   * unverified: `adopt` checks each signature. Oldest first, so a withdrawal
+   * lands after the announcement it withdraws. Returns how many changed the index.
+   */
+  async syncFromArchives(fetchOwn: (owner: string) => Promise<readonly Record<string, unknown>[]>): Promise<number> {
+    let changed = 0;
+    for (const owner of [...this.deps.localKeys.keys()]) {
+      const records = await fetchOwn(owner).catch(() => []);
+      const mine = records.filter(r => r?.uploaderPub === owner)
+        .sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
+      for (const r of mine) if (this.adopt(r)) changed++;
+    }
+    return changed;
   }
 
   /**

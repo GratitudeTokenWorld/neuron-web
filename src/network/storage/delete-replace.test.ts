@@ -155,7 +155,6 @@ function node(
     watchStorageReceipts: () => {},
     watchDeleteRequests: (h: (r: unknown) => Promise<void>) => { delivered.del = h; },
     watchReplaceRequests: () => {},
-    watchFileAnnouncements: () => {},
     on: () => {},
   };
   const sm = new StorageManager(ledger as never, net as never, (opts.store ?? store) as never, new Map([[local.pub, local.keys]]));

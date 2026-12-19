@@ -6,7 +6,8 @@ import { fileAnnouncePayload, fileRemovePayload } from '../../engine/content/fil
 import { OwnFiles } from './own-files';
 
 /**
- * Announcements off the (global) file topic that name a LOCAL account. The
+ * Own-account file records another device announced, now asked of the
+ * archives (D8: clients no longer subscribe to the file topic). The
  * own-files index feeds the settlement's stored-bytes burn and is re-signed
  * with the owner's key by `reannounce` — so an unsigned record written into it
  * is a signing oracle and a lever on the owner's settlement.
@@ -42,11 +43,11 @@ const announce = (signer: KeyPair, cid: string, sizeBytes: number, timestamp: nu
   signature: signStorageMsg(fileAnnouncePayload({ cid, sizeBytes, uploaderPub: alicePub, timestamp }), signer),
 });
 
-describe('OwnFiles.onAnnouncement — only the account\'s own signature writes its index', () => {
+describe('OwnFiles.adopt — only the account\'s own signature writes its index', () => {
   it('ignores an announcement in a local account\'s name that it did not sign — and reannounce never signs it', async () => {
     const { files, published } = ownFiles();
-    files.onAnnouncement(announce(mallory, 'planted', 10 ** 12, 1));
-    files.onAnnouncement({ cid: 'unsigned', sizeBytes: 5, uploaderPub: alicePub, timestamp: 1 });
+    files.adopt(announce(mallory, 'planted', 10 ** 12, 1));
+    files.adopt({ cid: 'unsigned', sizeBytes: 5, uploaderPub: alicePub, timestamp: 1 });
     expect(files.index.has('planted')).toBe(false);
     expect(files.index.has('unsigned')).toBe(false);
     expect(files.ownRecords()).toEqual([]);
@@ -56,8 +57,8 @@ describe('OwnFiles.onAnnouncement — only the account\'s own signature writes i
 
   it('ignores a forged withdrawal of a local account\'s file', () => {
     const { files } = ownFiles();
-    files.onAnnouncement(announce(alice, 'mine', 100, 1));
-    files.onAnnouncement({
+    files.adopt(announce(alice, 'mine', 100, 1));
+    files.adopt({
       cid: 'mine', sizeBytes: 0, uploaderPub: alicePub, timestamp: 2, removed: true,
       signature: signStorageMsg(fileRemovePayload('mine', alicePub, 2), mallory),
     });
@@ -66,9 +67,9 @@ describe('OwnFiles.onAnnouncement — only the account\'s own signature writes i
 
   it('takes the account\'s own signed announcement and withdrawal (another device of the same account)', () => {
     const { files } = ownFiles();
-    files.onAnnouncement(announce(alice, 'mine', 100, 1));
+    files.adopt(announce(alice, 'mine', 100, 1));
     expect(files.ownRecords()).toEqual([{ cid: 'mine', sizeBytes: 100 }]);
-    files.onAnnouncement({
+    files.adopt({
       cid: 'mine', sizeBytes: 0, uploaderPub: alicePub, timestamp: 2, removed: true,
       signature: signStorageMsg(fileRemovePayload('mine', alicePub, 2), alice),
     });
@@ -76,7 +77,7 @@ describe('OwnFiles.onAnnouncement — only the account\'s own signature writes i
   });
 });
 
-describe('OwnFiles.onAnnouncement — a replayed old record of the account\'s own changes nothing', () => {
+describe('OwnFiles.adopt — a replayed old record of the account\'s own changes nothing', () => {
   // A valid signature never expires, and gossip does not dedup a copy
   // re-published from another peer. Ordering by the same signer's clock is allowed (T3).
   const tombstone = (cid: string, timestamp: number) => ({
@@ -87,9 +88,9 @@ describe('OwnFiles.onAnnouncement — a replayed old record of the account\'s ow
   it('a replayed announcement does not bring back a file its owner withdrew', () => {
     const { files } = ownFiles();
     const original = announce(alice, 'mine', 100, 1);
-    files.onAnnouncement(original);
-    files.onAnnouncement(tombstone('mine', 2));
-    files.onAnnouncement(original);
+    files.adopt(original);
+    files.adopt(tombstone('mine', 2));
+    files.adopt(original);
     expect(files.index.has('mine')).toBe(false);
     expect(files.ownRecords()).toEqual([]);
   });
@@ -97,40 +98,78 @@ describe('OwnFiles.onAnnouncement — a replayed old record of the account\'s ow
   it('nor one this device withdrew itself', async () => {
     const { files } = ownFiles();
     const original = announce(alice, 'mine', 100, Date.now() - 60_000);
-    files.onAnnouncement(original);
+    files.adopt(original);
     await files.forget('mine');
-    files.onAnnouncement(original);
+    files.adopt(original);
     expect(files.index.has('mine')).toBe(false);
   });
 
   it('a withdrawal survives a restart: load() reads the persisted tombstone, so the replay still stays out', async () => {
     const { files, saved } = ownFiles();
     const original = announce(alice, 'mine', 100, Date.now() - 60_000);
-    files.onAnnouncement(original);
+    files.adopt(original);
     await files.forget('mine');
     const restarted = ownFiles({ saved }).files;
     await restarted.load();
-    restarted.onAnnouncement(original);
+    restarted.adopt(original);
     expect(restarted.index.has('mine')).toBe(false);
     expect(restarted.ownRecords()).toEqual([]);
   });
 
   it('a replayed withdrawal does not drop a file its owner published again after it', () => {
     const { files } = ownFiles();
-    files.onAnnouncement(announce(alice, 'mine', 100, 1));
+    files.adopt(announce(alice, 'mine', 100, 1));
     const old = tombstone('mine', 2);
-    files.onAnnouncement(old);
-    files.onAnnouncement(announce(alice, 'mine', 100, 3));
-    files.onAnnouncement(old);
+    files.adopt(old);
+    files.adopt(announce(alice, 'mine', 100, 3));
+    files.adopt(old);
     expect(files.ownRecords()).toEqual([{ cid: 'mine', sizeBytes: 100 }]);
   });
 
   it('remembers a bounded number of withdrawals, the oldest forgotten first', async () => {
     const { files } = ownFiles({ maxWithdrawals: 2 });
     const originals = ['a', 'b', 'c'].map(cid => announce(alice, cid, 1, Date.now() - 60_000));
-    for (const o of originals) files.onAnnouncement(o);
+    for (const o of originals) files.adopt(o);
     for (const o of originals) await files.forget(o.cid);
-    for (const o of originals) files.onAnnouncement(o);
+    for (const o of originals) files.adopt(o);
     expect([...files.index.keys()]).toEqual(['a']);                  // only the evicted one's replay gets back in
+  });
+});
+
+describe('OwnFiles.syncFromArchives — a fresh device learns its own files without the file topic (D8)', () => {
+  const withdrawal = (signer: KeyPair, cid: string, timestamp: number) => ({
+    cid, sizeBytes: 0, uploaderPub: alicePub, timestamp, removed: true,
+    signature: signStorageMsg(fileRemovePayload(cid, alicePub, timestamp), signer),
+  });
+
+  it('takes the account\'s own signed records from the archive answer, and nothing else', async () => {
+    const { files } = ownFiles();
+    const asked: string[] = [];
+    const changed = await files.syncFromArchives(async (owner) => {
+      asked.push(owner);
+      return [
+        announce(alice, 'from-laptop', 100, 1),
+        announce(mallory, 'planted', 10 ** 12, 2),          // in alice's name, not signed by her
+        { ...announce(alice, 'foreign', 5, 3), uploaderPub: 'someone-else' },
+      ];
+    });
+    expect(asked).toEqual([alicePub]);
+    expect(changed).toBe(1);
+    expect(files.ownRecords()).toEqual([{ cid: 'from-laptop', sizeBytes: 100 }]);
+  });
+
+  it('applies a withdrawal made on another device after the announcement it withdraws, whatever the answer\'s order', async () => {
+    const { files } = ownFiles();
+    await files.syncFromArchives(async () => [withdrawal(alice, 'gone', 2), announce(alice, 'gone', 100, 1)]);
+    expect(files.index.has('gone')).toBe(false);
+  });
+
+  it('a second sync of the same answer changes nothing, and an unreachable archive is not an error', async () => {
+    const { files } = ownFiles();
+    const answer = [announce(alice, 'mine', 100, 1)];
+    expect(await files.syncFromArchives(async () => answer)).toBe(1);
+    expect(await files.syncFromArchives(async () => answer)).toBe(0);
+    expect(await files.syncFromArchives(async () => { throw new Error('offline'); })).toBe(0);
+    expect(files.ownRecords()).toEqual([{ cid: 'mine', sizeBytes: 100 }]);
   });
 });

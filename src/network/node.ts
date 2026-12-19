@@ -5,7 +5,7 @@ import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-ne
 import { resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { verifyStorageMsg } from './storage-signing';
-import { foldFileRecords, newestVerifiedFor, type FileRecord } from '../engine/content/file-index';
+import { foldFileRecords, newestVerifiedFor, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../engine/content/file-index';
 import { allDevRelayBases } from './dev-relay-proxy';
 import { SmokeStore, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
@@ -402,7 +402,9 @@ export class NeuronNode extends EventEmitter {
       this.later(() => { void this.claims.sweepUnclaimedReceives(); }, 1000);
       // An account added after start (recovery, new device) pulls its own chain
       // and asks the archive for sends made while it was offline.
-      this.later(() => { this.engineResyncAccount(pub); void this.claims.checkPendingInbound(pub); }, 1500);
+      this.later(() => {
+        this.engineResyncAccount(pub); void this.claims.checkPendingInbound(pub); void this.syncOwnFiles();
+      }, 1500);
     }
   }
 
@@ -484,6 +486,7 @@ export class NeuronNode extends EventEmitter {
         this.engineResyncAccount(pub);
         void this.claims.checkPendingInbound(pub);
       }
+      void this.syncOwnFiles();
     }, 6000);
     // Backstop: a missed inbox signal heals within a minute, without a reload.
     this.pendingInboundTimer = setInterval(() => {
@@ -677,6 +680,26 @@ export class NeuronNode extends EventEmitter {
   }
 
   /**
+   * This node's accounts' own file records, as their other devices announced
+   * or withdrew them — asked of the archives, since no client subscribes to
+   * the file topic (DECISIONS.md D8). Bounded per account by one page of
+   * live records and one of tombstones (FILE_QUERY_LIMIT_MAX each).
+   */
+  async syncOwnFiles(): Promise<number> {
+    if (this.localKeys.size === 0) return 0;
+    const report = (base: string, ok: boolean) => this.reportRelayBase(base, ok);
+    const bases = this.relayResolveBases();
+    const network = this.ledger.network;
+    return this.storage.syncOwnFiles(async (owner) => {
+      const [live, withdrawn] = await Promise.all([
+        fetchFileRecords(bases, network, { owner, limit: FILE_QUERY_LIMIT_MAX }, undefined, undefined, report),
+        fetchFileRecords(bases, network, { owner, withdrawn: true, limit: FILE_QUERY_LIMIT_MAX }, undefined, undefined, report),
+      ]);
+      return [...live.records, ...withdrawn.records] as unknown as Record<string, unknown>[];
+    });
+  }
+
+  /**
    * Drop content whose owner has withdrawn it. A delete is one fire-and-forget
    * gossip message (SCREENING.md §7), so a holder that missed it would keep the
    * bytes forever; instead archives keep signed tombstones (`tombstoneRetainMs()`)
@@ -738,6 +761,7 @@ export class NeuronNode extends EventEmitter {
       void this.refreshStorageProviders()
         // Piggybacked on this poll rather than adding another cadence.
         .then(() => this.sweepWithdrawnContent())
+        .then(() => this.syncOwnFiles())
         .catch(() => 0)
         // Not after a stop() (even one followed by a start(), which armed its own poll).
         .finally(() => { if (this.net.running && epoch === this.lifecycleEpoch) this.scheduleProviderDiscovery(); });

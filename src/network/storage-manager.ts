@@ -421,9 +421,6 @@ export class StorageManager extends EventEmitter {
 
     await this.files.load();
 
-    // Keep records for our OWN files only (own-files.ts).
-    this.net.watchFileAnnouncements((ann) => this.files.onAnnouncement(ann));
-
     // Re-announce own files once the mesh forms, so archives that missed one learn it.
     setTimeout(() => this.files.reannounce(), 5_000);
 
@@ -1412,6 +1409,14 @@ export class StorageManager extends EventEmitter {
    */
   getFileIndex(): Map<string, FileIndexRecord> {
     return this.files.index;
+  }
+
+  /**
+   * Own records another device of these accounts announced or withdrew, asked
+   * of the archives (own-files.ts → syncFromArchives; DECISIONS.md D8).
+   */
+  async syncOwnFiles(fetchOwn: (owner: string) => Promise<readonly Record<string, unknown>[]>): Promise<number> {
+    return this.files.syncFromArchives(fetchOwn);
   }
 
   /** Drop other accounts' file records — the one-time migration off the global index (own-files.ts). */

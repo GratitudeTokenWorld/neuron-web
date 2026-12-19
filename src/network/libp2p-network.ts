@@ -49,7 +49,7 @@ import {
   encode, decode, acceptReset, resetPayload, parseEngineBlockMessage, parseDeltaRequest,
   parseConflictMessage, isCommitteeVoteMessage, isStorableAccountGossip,
   isInboxSignal, isStorageReceipt, isCacheRequest, isDeleteRequest,
-  isReplaceRequest, isFileAnnouncement, parsePeerAddrs, relayAnnouncePayload, acceptRelayAnnouncement,
+  isReplaceRequest, parsePeerAddrs, relayAnnouncePayload, acceptRelayAnnouncement,
   type ResetMessage, type RelayAnnouncement,
 } from './p2p/gossip';
 import {
@@ -640,12 +640,6 @@ export class Libp2pNetwork extends EventEmitter {
         return;
       }
 
-      case 'files': {
-        const ann = decode<Record<string, unknown>>(data);
-        if (isFileAnnouncement(ann)) this.emit('file:announced', ann);
-        return;
-      }
-
       case 'peer-addrs': {
         const msg = parsePeerAddrs(
           decode<{ peerId?: string; addrs?: string[]; smokeAddr?: string }>(data), this.peerId,
@@ -938,13 +932,13 @@ export class Libp2pNetwork extends EventEmitter {
     this.on('storage:replace-request', callback as (data: unknown) => void);
   }
 
+  /**
+   * Publish-only, like `accounts`: the relays archive it, and a client asks
+   * them (`/files`) — no client subscribes (DECISIONS.md D8).
+   */
   publishFileAnnouncement(ann: Record<string, unknown>): void {
     if (!this.running) return;
     this.publish(topicFileAnnouncements(this.network), ann);
-  }
-
-  watchFileAnnouncements(callback: (ann: Record<string, unknown>) => void): void {
-    this.on('file:announced', callback as (data: unknown) => void);
   }
 
   saveFileIndexRecord(record: FileIndexRecord): Promise<void> { return this.store.saveFileIndexRecord(record); }

@@ -96,8 +96,6 @@ export const isStorageReceipt = (r: Rec): boolean => !!(r.providerPub && r.reque
 export const isCacheRequest = (r: Rec): boolean => !!(r.cid && r.uploaderPub && Array.isArray(r.targetProviders));
 export const isDeleteRequest = (r: Rec): boolean => !!(Array.isArray(r.cids) && r.ownerPub && r.signature);
 export const isReplaceRequest = (r: Rec): boolean => !!(r.oldCid && r.newCid && r.ownerPub && r.signature);
-export const isFileAnnouncement = (a: Rec): boolean =>
-  !!(a.cid && typeof a.sizeBytes === 'number' && a.uploaderPub && typeof a.timestamp === 'number');
 
 // ── Peer addrs ──────────────────────────────────────────────────────────────
 

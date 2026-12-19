@@ -43,7 +43,8 @@ describe('classifyTopic', () => {
 
   it('the topics D8 removed are neither subscribed nor routed (DECISIONS.md D8)', () => {
     // lockouts: nothing ever read a notice — the backoff is the device's own.
-    for (const name of ['lockouts']) {
+    // files: publish-only, like accounts; own records come from /files?owner=.
+    for (const name of ['lockouts', 'files']) {
       const t = `neuronchain/${PROTOCOL_VERSION}/${net}/${name}`;
       expect(classifyTopic(net, t), name).toBeNull();
       expect(startupTopics(net), name).not.toContain(t);
