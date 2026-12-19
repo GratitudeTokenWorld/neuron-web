@@ -417,9 +417,16 @@ export class CacheIntake {
           + `for ${req.uploaderPub.slice(0, 12)}… — this node's own upload. No receipt`);
         return;
       }
-      // A push may have landed while its pull was failing.
+      // A push may have landed after its pull failed: no claim awaited it, so
+      // it is held for no one until this request records its owner.
       const missing: string[] = [];
-      for (const c of failed) if (!(await store.isCached(c).catch(() => false))) missing.push(c);
+      for (const c of failed) {
+        if (!(await store.isCached(c).catch(() => false))) { missing.push(c); continue; }
+        await store.recordOwner(c, owner);
+        this.releaseUnclaimed(c);
+      }
+      const withdrawn = staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp);
+      if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return; }
       // Custody is all-or-nothing: no receipt for a partial file, or the owner
       // would count us and stop retrying. The next round fetches only what is missing.
       if (missing.length > 0) {

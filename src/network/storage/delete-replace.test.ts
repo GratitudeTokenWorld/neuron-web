@@ -515,6 +515,30 @@ describe('holder: custody is confirmed only for a whole file held for the owner 
     expect(h.receipts).toHaveLength(1);
   });
 
+  it('a pull that failed fast, then a push before the request ends: the request records the owner and confirms', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    let release!: () => void, pulling = false;
+    const gate = new Promise<void>(r => { release = r; });
+    const st = (h.sm as unknown as { store: Record<string, unknown> }).store;
+    st.cache = async (c: string, _t: number, _addr?: string, owner?: Owner) => {
+      if (c === 'meta') throw new Error('pull failed');      // a dead address fails at once…
+      pulling = true;
+      await gate;                                            // …the next CID's pull takes its time
+      h.held.add(c);
+      if (owner) h.meta.set(c, { ...owner });
+    };
+    const req = h.cacheRequest(cacheReq(['meta', 'chunk'], alice, alicePub, 1_000));
+    await vi.waitFor(() => expect(pulling).toBe(true));
+    await h.push('meta');                                    // no claim awaits it any more: held for no one
+    expect(h.meta.get('meta')).toBeUndefined();
+    release();
+    await req;
+    expect(h.meta.get('meta')).toEqual({ uploaderPub: alicePub, publishedAt: 1_000 });
+    expect(h.receipts).toHaveLength(1);
+    expect(h.receipts[0]).toMatchObject({ cid: 'meta', ownerPub: alicePub });
+    expect(h.intake.unclaimedCount).toBe(0);
+  });
+
   it('a request for content held for another key gets no receipt — the owner must not count a copy that key can delete', async () => {
     const h = node({ pub: holderPub, keys: holder });
     await h.cacheRequest(cacheReq(['meta', 'content'], mallory, malloryPub, 1_000));   // Mallory pre-claims
