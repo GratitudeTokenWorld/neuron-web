@@ -3,14 +3,15 @@
  * gossip message (SCREENING.md §7), so a holder that missed it would keep the
  * bytes forever; instead archives keep signed tombstones (`tombstoneRetainMs()`)
  * and holders converge. Cost is bounded by recent deletions, not CIDs held.
- * ⚠ Every tombstone is verified and must come from the uploader we cached FOR —
- * this drives destruction on a holder.
+ * ⚠ Every tombstone is verified, must come from the CID's provable owner, and
+ * deletes only what that owner's gossip delete could — this drives destruction
+ * on a holder.
  *
  * The store, the archive queries and the full-check clock are injected so the
  * decision is testable without a browser.
  */
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
-import { verifiedWithdrawals, type FileRecord } from '../../engine/content/file-index';
+import { newestVerifiedFor, verifiedWithdrawals, type FileRecord } from '../../engine/content/file-index';
 
 /** localStorage key: when this device last checked every held CID for a withdrawal. */
 export const WITHDRAWAL_FULL_CHECK_KEY = 'neuronchain_withdrawal_full_check';
@@ -80,7 +81,7 @@ export async function queryEachHeld(
 }
 
 /**
- * Only the uploader this node cached the content FOR may withdraw it — anyone
+ * Only the CID's provable owner (as for a gossip delete) may withdraw it — anyone
  * can sign a tombstone for a CID. Unknown owner: keep the bytes (an uncounted
  * spare; eviction reclaims space under real pressure). Not held: nothing to do.
  */
@@ -94,10 +95,14 @@ export function shouldDropWithdrawn(
 export interface WithdrawalSweepDeps {
   isStarted(): boolean;
   listCached(): Promise<string[]>;
-  /** The uploader the content was cached FOR, or undefined when unknown/unreadable. */
+  /** The CID's provable owner (storage/ownership.ts → provableOwnerOf), or undefined when unknown. */
   ownerOf(cid: string): Promise<string | undefined>;
-  /** Cascades to the chunks through the cache-group index saved when caching. */
-  deleteBlock(cid: string): Promise<void>;
+  /**
+   * Carry out `owner`'s withdrawal signed at `timestamp` through the gate a
+   * gossip delete passes (StorageManager.applyArchiveWithdrawal); true when it
+   * deleted `cid`.
+   */
+  withdraw(cid: string, owner: string, timestamp: number): Promise<boolean>;
   lastFullCheck(): number;
   recordFullCheck(at: number): void;
   now(): number;
@@ -134,7 +139,10 @@ export async function sweepWithdrawn(deps: WithdrawalSweepDeps): Promise<number>
     if (!held.has(cid)) continue;
     const owner = await deps.ownerOf(cid);
     if (!owner || !shouldDropWithdrawn(cid, withdrewIt, held, owner)) continue;
-    await deps.deleteBlock(cid).catch(() => {});
+    // Its own signed time: a tombstone signed before the owner re-published is stale.
+    const tombstone = await newestVerifiedFor(records, cid, owner, deps.verify);
+    if (!tombstone?.removed) continue;
+    if (!(await deps.withdraw(cid, owner, tombstone.timestamp).catch(() => false))) continue;
     dropped++;
     deps.onDropped?.(cid, owner);
   }

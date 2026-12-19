@@ -35,7 +35,7 @@ function harness(o: Opts) {
     isStarted: () => true,
     listCached: async () => o.held,
     ownerOf: async (cid) => o.owners[cid],
-    deleteBlock: async (cid) => { deleted.push(cid); },
+    withdraw: async (cid) => { deleted.push(cid); return true; },
     lastFullCheck: () => o.lastFull ?? NOW,      // default: a full check just ran
     recordFullCheck: (at) => { recorded.push(at); },
     now: () => NOW,
@@ -59,6 +59,26 @@ describe('sweepWithdrawn — what gets deleted', () => {
     h.deps.onDropped = (cid, owner) => { dropped.push([cid, owner]); };
     await sweepWithdrawn(h.deps);
     expect(dropped).toEqual([['c1', OWNER]]);
+  });
+
+  it('hands the gate the verified tombstone\'s own signed time, not a forged newer one beside it', async () => {
+    const h = harness({ held: ['c1'], owners: { c1: OWNER }, recent: [
+      { ...tomb('c1', OWNER), timestamp: 100 },
+      { ...tomb('c1', OWNER, 'forged'), timestamp: 999 },
+    ] });
+    const asked: Array<[string, string, number]> = [];
+    h.deps.withdraw = async (cid, owner, ts) => { asked.push([cid, owner, ts]); return true; };
+    await sweepWithdrawn(h.deps);
+    expect(asked).toEqual([['c1', OWNER, 100]]);
+  });
+
+  it('a withdrawal the gate refuses (stale, or not provably the owner\'s) is not counted or reported', async () => {
+    const h = harness({ held: ['c1'], owners: { c1: OWNER }, recent: [tomb('c1', OWNER)] });
+    const dropped: string[] = [];
+    h.deps.onDropped = (cid) => { dropped.push(cid); };
+    h.deps.withdraw = async () => false;
+    expect(await sweepWithdrawn(h.deps)).toBe(0);
+    expect(dropped).toEqual([]);
   });
 
   it("never deletes on a stranger's tombstone — anyone can sign one for a CID", async () => {

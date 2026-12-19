@@ -70,23 +70,35 @@ export async function handleDeleteRequest(req: DeleteRequest, deps: WithdrawalDe
   }
 
   if (!deps.store.isStarted()) return;
-  const { deletedCids, primaryOwned } = await applyDelete(req.cids, req.ownerPub, {
-    ownerOf: deps.ownerOf,
-    deleteHeld: cid => deps.store.deleteHeld(cid),
-    cascadeOf: cid => deps.store.cascadeOf(cid),
-    staleReason: (cid, record) => staleWithdrawal(deps.clock, cid, req.ownerPub, req.timestamp, record),
-  });
-  // Remembered, so this request cannot act twice, and a replayed older cache
-  // request cannot bring the content back (cache-intake.ts).
-  deps.clock.note(withdrawnHere(req.cids, deletedCids, req.ownerPub, req.timestamp, deps.clock),
-    req.ownerPub, req.timestamp, 'withdrawal');
-  // Bookkeeping is gated on the same proof as the bytes — else a stranger's
-  // delete stops the owner's own node tracking and repairing the file.
-  if (primaryOwned) deps.forgetOwned(req.cids[0]);
+  const deletedCids = await applyWithdrawal(req.cids, req.ownerPub, req.timestamp, deps);
   if (deletedCids.length > 0) {
     deps.emit('storage:deleted', { ownerPub: req.ownerPub, cids: deletedCids });
     deps.broadcastLocalProviders().catch(() => {});
   }
+}
+
+/**
+ * Carry out `ownerPub`'s withdrawal of `cids`, signed at `timestamp` and already
+ * verified — a gossip delete, or an archive tombstone (node/withdrawal-sweep.ts).
+ * Returns the CIDs deleted.
+ */
+export async function applyWithdrawal(
+  cids: readonly string[], ownerPub: string, timestamp: number,
+  deps: Pick<WithdrawalDeps, 'store' | 'ownerOf' | 'clock' | 'forgetOwned'>,
+): Promise<string[]> {
+  const { deletedCids, primaryOwned } = await applyDelete(cids, ownerPub, {
+    ownerOf: deps.ownerOf,
+    deleteHeld: cid => deps.store.deleteHeld(cid),
+    cascadeOf: cid => deps.store.cascadeOf(cid),
+    staleReason: (cid, record) => staleWithdrawal(deps.clock, cid, ownerPub, timestamp, record),
+  });
+  // Remembered, so this withdrawal cannot act twice, and a replayed older cache
+  // request cannot bring the content back (cache-intake.ts).
+  deps.clock.note(withdrawnHere(cids, deletedCids, ownerPub, timestamp, deps.clock), ownerPub, timestamp, 'withdrawal');
+  // Bookkeeping is gated on the same proof as the bytes — else a stranger's
+  // delete stops the owner's own node tracking and repairing the file.
+  if (primaryOwned) deps.forgetOwned(cids[0]);
+  return deletedCids;
 }
 
 export async function handleReplaceRequest(req: ReplaceRequest, deps: WithdrawalDeps): Promise<void> {

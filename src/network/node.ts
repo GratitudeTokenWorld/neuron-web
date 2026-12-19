@@ -659,16 +659,17 @@ export class NeuronNode extends EventEmitter {
    * gossip message (SCREENING.md §7), so a holder that missed it would keep the
    * bytes forever; instead archives keep signed tombstones (`tombstoneRetainMs()`)
    * and holders converge. Cost is bounded by recent deletions, not CIDs held.
-   * ⚠ Every tombstone is verified and must come from the uploader we cached FOR —
-   * this drives destruction on a holder.
+   * ⚠ Every tombstone is verified and must come from the CID's provable owner,
+   * and deletes only what that owner's gossip delete could — this drives
+   * destruction on a holder.
    */
   async sweepWithdrawnContent(): Promise<number> {
     const report = (base: string, ok: boolean) => this.reportRelayBase(base, ok);
     const dropped = await sweepWithdrawn({
       isStarted: () => this.store.isStarted(),
       listCached: () => this.store.listCached(),
-      ownerOf: async (cid) => (await this.store.getCachedMeta(cid).catch(() => null))?.uploaderPub,
-      deleteBlock: (cid) => this.store.deleteBlock(cid),
+      ownerOf: async (cid) => (await this.storage.provableOwnerOf(cid))?.owner,
+      withdraw: async (cid, owner, ts) => (await this.storage.applyArchiveWithdrawal(cid, owner, ts)).includes(cid),
       lastFullCheck: () => {
         try { return Number(localStorage.getItem(WITHDRAWAL_FULL_CHECK_KEY) || 0); } catch { return 0; }
       },

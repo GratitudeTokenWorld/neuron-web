@@ -51,7 +51,7 @@ import { ReadEconomy } from './storage/economy';
 import { ProviderPresence } from './storage/presence-routing';
 import { OwnFiles } from './storage/own-files';
 import { CacheIntake } from './storage/cache-intake';
-import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
+import { applyWithdrawal, handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
 import { runSpotChecks, type SpotCheckDeps } from './storage/spot-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
 import { cachePayload, deletePayload, replacePayload } from './storage/payloads';
@@ -1026,10 +1026,20 @@ export class StorageManager extends EventEmitter {
   // ── Delete / replace ──────────────────────────────────────────────────────
 
   /** Who uploaded this CID, as far as THIS node can prove, and the publish time kept with it (ownership.ts). */
-  private provableOwnerOf(cid: string): Promise<OwnerRecord | undefined> {
+  provableOwnerOf(cid: string): Promise<OwnerRecord | undefined> {
     return provableOwnerOf(cid,
       c => this.ownTrackedOf(c),
       c => this.store.getCachedMeta(c));
+  }
+
+  /**
+   * An owner's archive tombstone for `cid`, verified by the caller
+   * (node/withdrawal-sweep.ts): it may delete only what a gossip delete it
+   * signed at `timestamp` could. Returns the CIDs deleted.
+   */
+  async applyArchiveWithdrawal(cid: string, ownerPub: string, timestamp: number): Promise<string[]> {
+    if (!this.store.isStarted()) return [];
+    return applyWithdrawal([cid], ownerPub, timestamp, this.withdrawal);
   }
 
   /** Stop tracking an own CID and drop its file record — after a PROVEN owner withdrew it. */
