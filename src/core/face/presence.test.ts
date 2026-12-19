@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { FACE_ABSENCE_LIMIT_MS, newPresenceGuard, markSeen, absenceBroken, faceCountVerdict } from './presence';
+import { FACE_ABSENCE_LIMIT_MS, newPresenceGuard, markSeen, absenceBroken, faceCountVerdict, presenceSummary } from './presence';
 import { noFaceMessage, DARK_LUMA, actionPrompt, actionGuide, turnSideOf, CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN } from './cues';
 
 describe('one face, or abort', () => {
@@ -27,6 +27,23 @@ describe('presence continuity', () => {
   it('being seen resets the gap', () => {
     const g = newPresenceGuard(1000, 0);
     for (let t = 0; t <= 10_000; t += 900) { expect(absenceBroken(g, t)).toBe(false); markSeen(g, t); }
+  });
+
+  it('an unarmed guard ignores a slow first detection, then counts exactly as before', () => {
+    // First inference on a phone costs 1-3 s (model warm-up): no absence before a face.
+    const g = newPresenceGuard(1000, 0, false);
+    expect(absenceBroken(g, 3000)).toBe(false);
+    markSeen(g, 3000);                            // the first face arms it
+    expect(absenceBroken(g, 4000)).toBe(false);
+    expect(absenceBroken(g, 4001)).toBe(true);    // a swap after that is caught as ever
+  });
+
+  it('records the time to the first face and the longest gap between two', () => {
+    const g = newPresenceGuard(1000, 0, false);
+    markSeen(g, 2500); markSeen(g, 2600); markSeen(g, 3300); markSeen(g, 3400);
+    expect(g.stats).toEqual({ startedAt: 0, faces: 4, firstFaceMs: 2500, maxGapMs: 700 });
+    expect(presenceSummary(g, 5000)).toBe('faces=4 first=2500ms maxgap=700ms limit=1000ms elapsed=5000ms');
+    expect(presenceSummary(newPresenceGuard(1000, 0, false), 60_000)).toContain('first=never');
   });
 
   it('no guard never breaks (callers outside an enrollment)', () => {

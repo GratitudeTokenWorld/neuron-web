@@ -35,6 +35,12 @@ export const LEGS = [
   { in: true,  label: 'Move closer' },
 ] as const;
 export const LEG_SIZE_RATIO = 1.25;   // per leg, inverted when receding
+/**
+ * Closest allowed when the sweep STARTS: the first leg is "closer" by
+ * LEG_SIZE_RATIO, so a start nearer than this ends that leg past the traced
+ * MAX_FACE_FRAC — a user who began close had no room to move in.
+ */
+export const START_MAX_FRAC = MAX_FACE_FRAC / LEG_SIZE_RATIO;
 export const SHAPE_DELTA = 0.022;     // relative change in eye-span / jaw-width, per leg
 // "Flat" must be egregious: the jaw silhouette is the least reliable landmark
 // group (same face measured 0.007 on one approach, 0.030 the next), and a false
@@ -45,9 +51,9 @@ export const FLAT_SHAPE_MAX = 0.12;   // fraction of SHAPE_DELTA that still read
 export const CALIBRATION_TIMEOUT_MS = 60000;
 
 /** Framing + pose, enforced outside the sweep: the cue to show, or null when good. */
-export function framingIssue(m: FaceMetrics, rollDeg: number): string | null {
+export function framingIssue(m: FaceMetrics, rollDeg: number, maxFrac = MAX_FACE_FRAC): string | null {
   return m.frac < MIN_FACE_FRAC ? 'Move closer' :
-    m.frac > MAX_FACE_FRAC ? 'Move back' :
+    m.frac > maxFrac ? 'Move back' :
     (m.centreX < CENTRE_MIN || m.centreX > CENTRE_MAX) ? 'Centre your face' :
     rollDeg > MAX_ROLL_DEG ? 'Hold your head level' :
     (Math.abs(m.yaw - 0.55) > FRONTAL_YAW || Math.abs(m.skew) > FRONTAL_SKEW) ? 'Look straight at the camera' : null;
@@ -151,7 +157,7 @@ export class NeutralCalibrator {
   frame(m: FaceMetrics, rollDeg: number): CalibrationStep {
     const samples = this.samples;
     // ── framing + pose, enforced in every phase ──────────────────────────────
-    const badFrame = framingIssue(m, rollDeg);
+    const badFrame = framingIssue(m, rollDeg, this.phase === 'frame' ? START_MAX_FRAC : MAX_FACE_FRAC);
 
     if (this.phase !== 'sweep' && badFrame) {
       samples.length = 0;

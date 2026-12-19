@@ -19,7 +19,7 @@ import {
 import { hashDescriptor } from './face/face-crypto';
 import { type PresenceGuard, markSeen, absenceBroken, faceCountVerdict } from './face/presence';
 import { type CalibrationResult, type CalibrationStep, NeutralCalibrator, CALIBRATION_TIMEOUT_MS } from './face/calibration';
-import { ChallengeDetector } from './face/challenges';
+import { ACTION_TIMEOUT_MS, ChallengeDetector } from './face/challenges';
 
 // ── Re-exported for the UI ─────────────────────────────────────────────────
 export { type ChallengeAction, CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN } from './face/cues';
@@ -411,7 +411,7 @@ export async function calibrateNeutral(
 export async function detectChallenge(
   video: HTMLVideoElement,
   type: ChallengeAction,
-  timeoutMs = 12000,
+  timeoutMs = ACTION_TIMEOUT_MS,
   onStatus?: (cue: CaptureCue) => void,
   guard?: PresenceGuard,
   neutral?: NeutralBaseline,

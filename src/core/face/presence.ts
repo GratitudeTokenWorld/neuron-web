@@ -21,22 +21,42 @@ export interface PresenceGuard {
   maxAbsenceMs: number;
   /** Latched: once continuity breaks the enrollment cannot be salvaged. */
   lost: boolean;
+  /**
+   * The clock runs only once a face has been seen: a swap needs a face to swap
+   * out, and a slow first detection (model warm-up on a phone) is not an absence.
+   * Before it, setup's own deadline applies.
+   */
+  armed: boolean;
+  /** Tuning data for FACE_ABSENCE_LIMIT_MS, logged with every outcome (presenceSummary). */
+  stats: { startedAt: number; faces: number; firstFaceMs: number; maxGapMs: number };
 }
 
-export function newPresenceGuard(maxAbsenceMs = FACE_ABSENCE_LIMIT_MS, now = Date.now()): PresenceGuard {
-  return { lastSeenAt: now, maxAbsenceMs, lost: false };
+export function newPresenceGuard(maxAbsenceMs = FACE_ABSENCE_LIMIT_MS, now = Date.now(), armed = true): PresenceGuard {
+  return { lastSeenAt: now, maxAbsenceMs, lost: false, armed, stats: { startedAt: now, faces: 0, firstFaceMs: -1, maxGapMs: 0 } };
 }
 
 export function markSeen(guard?: PresenceGuard, now = Date.now()): void {
-  if (guard) guard.lastSeenAt = now;
+  if (!guard) return;
+  const st = guard.stats;
+  if (st.faces === 0) st.firstFaceMs = now - st.startedAt;
+  else st.maxGapMs = Math.max(st.maxGapMs, now - guard.lastSeenAt);
+  st.faces++;
+  guard.lastSeenAt = now;
+  guard.armed = true;
 }
 
-/** True when the face has been gone too long (latches `lost`). */
+/** True when the face has been gone too long (latches `lost`). Never before the first face. */
 export function absenceBroken(guard?: PresenceGuard, now = Date.now()): boolean {
-  if (!guard) return false;
+  if (!guard || !guard.armed) return false;
   if (guard.lost) return true;
   if (now - guard.lastSeenAt > guard.maxAbsenceMs) guard.lost = true;
   return guard.lost;
+}
+
+/** One log line of counts and times — no identity, no image. */
+export function presenceSummary(guard: PresenceGuard, now = Date.now()): string {
+  const st = guard.stats;
+  return `faces=${st.faces} first=${st.firstFaceMs < 0 ? 'never' : `${st.firstFaceMs}ms`} maxgap=${st.maxGapMs}ms limit=${guard.maxAbsenceMs}ms elapsed=${now - st.startedAt}ms${guard.lost ? ' lost' : ''}`;
 }
 
 /**

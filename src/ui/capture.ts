@@ -5,6 +5,7 @@
  * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { CHALLENGE_EXPRESSIONS, type ChallengeAction, EXPRESSIONS_PER_RUN, calibrateNeutral, captureFaceDescriptor, detectChallenge, enrollFace, holdPresence, newPresenceGuard, stopCamera, type FaceMap } from '../core/face-verify';
+import { presenceSummary } from '../core/face/presence';
 import type { CaptureCue } from '../core/face/cues';
 import type { ActionProof, TrajectoryProof } from '../core/recovery-challenge';
 import type { RelayRecoveryChallenge } from '../network/recovery-share';
@@ -214,7 +215,7 @@ export function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
     if (f.reason === 'multi-face') {
       return '<span style="color:var(--danger)">More than one face was in shot. Make sure you are alone in frame and try again.</span>';
     }
-    return '<span style="color:var(--danger)">Could not set up the camera — get your face framed, level and lit, then try again.</span>';
+    return '<span style="color:var(--danger)">Could not set up the camera — get your face framed, level and lit, then follow the prompts: closer, back, then closer again.</span>';
   }
   if (f.kind === 'challenge') {
     return `<span style="color:var(--danger)">Timed out on "${escHtml(f.action)}". Try again.</span>`;
@@ -241,7 +242,7 @@ export async function challengeAndCapture(
   video: HTMLVideoElement,
   turnHint?: 'look-left' | 'look-right',
 ): Promise<{ faceMap: FaceMap } | { failure: FaceCaptureFailure }> {
-  const presence = newPresenceGuard();
+  const presence = newPresenceGuard(undefined, undefined, false);   // armed by the first face
   const turn = turnHint ?? (Math.random() < 0.5 ? 'look-left' : 'look-right');
   // Every expression plus the head turn, order drawn fresh each run.
   const sequence: ChallengeAction[] = [...CHALLENGE_EXPRESSIONS.slice(0, EXPRESSIONS_PER_RUN), turn];
@@ -258,16 +259,16 @@ export async function challengeAndCapture(
   setCaptureSteps(0, 0);
   const setup = await calibrateNeutral(video, cue => renderCaptureCue(cue), presence);
   if (!setup.ok) {
-    addLog(`FaceID: setup failed (${setup.reason})`, 'error');
+    addLog(`FaceID: setup failed (${setup.reason}) [${presenceSummary(presence)}]`, 'error');
     return { failure: setup.reason === 'presence' ? { kind: 'presence' } : { kind: 'setup', reason: setup.reason } };
   }
   const neutral = setup.neutral;
   setCaptureSteps(1, 1);
 
   for (const [i, action] of sequence.entries()) {
-    const done = await detectChallenge(video, action, 12000, cue => renderCaptureCue(cue), presence, neutral);
+    const done = await detectChallenge(video, action, undefined, cue => renderCaptureCue(cue), presence, neutral);
     if (!done) {
-      addLog(`FaceID: ${presence.lost ? 'out of frame or too dark' : `challenge "${action}" not detected`}`, 'error');
+      addLog(`FaceID: ${presence.lost ? 'out of frame or too dark' : `challenge "${action}" not detected`} [${presenceSummary(presence)}]`, 'error');
       return { failure: presence.lost ? { kind: 'presence' } : { kind: 'challenge', action } };
     }
     // Step 0 was setup, so action i completes step i+1; the next one becomes
@@ -278,7 +279,7 @@ export async function challengeAndCapture(
     // prompt (the baseline itself is now immune, measured once up front).
     renderCaptureCue({ label: 'Relax your face', guide: 'hold', left: 0, right: 0 });
     if (!await holdPresence(video, 1000, presence, cue => renderCaptureCue(cue))) {
-      addLog('FaceID: out of frame or too dark between checks', 'error');
+      addLog(`FaceID: out of frame or too dark between checks [${presenceSummary(presence)}]`, 'error');
       return { failure: { kind: 'presence' } };
     }
   }
@@ -288,15 +289,16 @@ export async function challengeAndCapture(
     // Refused BEFORE anything is sealed. Enrolling this would create an account
     // that cannot be recovered once the lighting changes, and by then the
     // descriptor is inside the key blob and on-chain — unfixable.
-    addLog('FaceID: capture quality too poor to enroll (samples disagree — add light, hold still)', 'error');
+    addLog(`FaceID: capture quality too poor to enroll (samples disagree — add light, hold still) [${presenceSummary(presence)}]`, 'error');
     return { failure: { kind: 'quality' } };
   }
   if (!faceMap) {
-    addLog(`FaceID: ${presence.lost ? 'out of frame or too dark during capture' : 'capture failed'}`, 'error');
+    addLog(`FaceID: ${presence.lost ? 'out of frame or too dark during capture' : 'capture failed'} [${presenceSummary(presence)}]`, 'error');
     return { failure: presence.lost ? { kind: 'presence' } : { kind: 'capture' } };
   }
   // Tick the capture box and let the completed bar be SEEN before teardown.
   setCaptureSteps(sequence.length + 2);   // derived, not 7: the box count is per-run now
+  addLog(`FaceID: passed [${presenceSummary(presence)}]`, 'info');
   await new Promise(resolve => setTimeout(resolve, CAPTURE_DONE_DWELL_MS));
   return { faceMap };
 }
@@ -312,14 +314,14 @@ export async function recoveryProofCapture(
   video: HTMLVideoElement,
   challenges: readonly RelayRecoveryChallenge[],
 ): Promise<{ proofs: Map<string, TrajectoryProof>; faceMap: FaceMap } | { failure: FaceCaptureFailure }> {
-  const presence = newPresenceGuard();
+  const presence = newPresenceGuard(undefined, undefined, false);   // armed by the first face
   const totalSteps = challenges.reduce((n, c) => n + c.sequence.length, 0) + 2; // setup + actions + capture
   setCaptureStepCount(totalSteps);
 
   setCaptureSteps(0, 0);
   const setup = await calibrateNeutral(video, cue => renderCaptureCue(cue), presence);
   if (!setup.ok) {
-    addLog(`FaceID: setup failed (${setup.reason})`, 'error');
+    addLog(`FaceID: setup failed (${setup.reason}) [${presenceSummary(presence)}]`, 'error');
     return { failure: setup.reason === 'presence' ? { kind: 'presence' } : { kind: 'setup', reason: setup.reason } };
   }
   setCaptureSteps(1, 1);
@@ -327,7 +329,7 @@ export async function recoveryProofCapture(
   // Neutral descriptor: the relaxed-face anchor every relay compares against.
   const neutralShot = await captureFaceDescriptor(video);
   if (neutralShot === 'multi' || !neutralShot) {
-    addLog('FaceID: could not capture the neutral reference', 'error');
+    addLog(`FaceID: could not capture the neutral reference [${presenceSummary(presence)}]`, 'error');
     return { failure: neutralShot === 'multi' ? { kind: 'setup', reason: 'multi-face' } : { kind: 'capture' } };
   }
 
@@ -338,12 +340,12 @@ export async function recoveryProofCapture(
     for (const action of ch.sequence) {
       let peak = 0;
       const done = await detectChallenge(
-        video, action as unknown as ChallengeAction, 12000,
+        video, action as unknown as ChallengeAction, undefined,
         cue => renderCaptureCue(cue), presence, setup.neutral,
         (ratio) => { peak = ratio; },
       );
       if (!done) {
-        addLog(`FaceID: ${presence.lost ? 'out of frame or too dark' : `challenge "${action}" not detected`}`, 'error');
+        addLog(`FaceID: ${presence.lost ? 'out of frame or too dark' : `challenge "${action}" not detected`} [${presenceSummary(presence)}]`, 'error');
         return { failure: presence.lost ? { kind: 'presence' } : { kind: 'challenge', action } };
       }
       // `t` is the PASS moment (what the pacing check judges); the descriptor
@@ -352,7 +354,7 @@ export async function recoveryProofCapture(
       setCaptureSteps(++step, step);
       renderCaptureCue({ label: 'Relax your face', guide: 'hold', left: 0, right: 0 });
       if (!await holdPresence(video, 1000, presence, cue => renderCaptureCue(cue))) {
-        addLog('FaceID: out of frame or too dark between checks', 'error');
+        addLog(`FaceID: out of frame or too dark between checks [${presenceSummary(presence)}]`, 'error');
         return { failure: { kind: 'presence' } };
       }
 
@@ -373,14 +375,15 @@ export async function recoveryProofCapture(
   // unlocks the blob locally (the biometric gate in recoverKeysWithFace).
   const faceMap = await enrollFace(video, (_s, _t, cue) => renderCaptureCue(cue), presence);
   if (faceMap === 'low-quality') {
-    addLog('FaceID: capture quality too poor (samples disagree — add light, hold still)', 'error');
+    addLog(`FaceID: capture quality too poor (samples disagree — add light, hold still) [${presenceSummary(presence)}]`, 'error');
     return { failure: { kind: 'quality' } };
   }
   if (!faceMap) {
-    addLog(`FaceID: ${presence.lost ? 'out of frame or too dark during capture' : 'capture failed'}`, 'error');
+    addLog(`FaceID: ${presence.lost ? 'out of frame or too dark during capture' : 'capture failed'} [${presenceSummary(presence)}]`, 'error');
     return { failure: presence.lost ? { kind: 'presence' } : { kind: 'capture' } };
   }
   setCaptureSteps(totalSteps);
+  addLog(`FaceID: passed [${presenceSummary(presence)}]`, 'info');
   await new Promise(resolve => setTimeout(resolve, CAPTURE_DONE_DWELL_MS));
   return { proofs, faceMap };
 }

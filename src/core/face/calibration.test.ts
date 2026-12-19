@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   NeutralCalibrator, framingIssue, sweepLeg, neutralFrom, yawStable,
-  FRAMES, MIN_FACE_FRAC, MAX_FACE_FRAC, LEG_SIZE_RATIO, SHAPE_DELTA, FLAT_SIZE_MIN,
+  FRAMES, MIN_FACE_FRAC, MAX_FACE_FRAC, START_MAX_FRAC, LEG_SIZE_RATIO, SHAPE_DELTA, FLAT_SIZE_MIN,
   MAX_ROLL_DEG, STABLE_YAW_RANGE,
 } from './calibration';
 import type { FaceMetrics } from './landmarks';
@@ -134,6 +134,29 @@ describe('the whole setup, frame by frame', () => {
     expect(kinds.every(k => k === 'continue')).toBe(true);
     expect(cal.phase).toBe('sweep');
     expect(cal.finish().ok).toBe(false);
+  });
+
+  it('starting too close to move closer is told to move back first', () => {
+    // The first leg needs ×LEG_SIZE_RATIO: from here it would end past the traced maximum.
+    const close = START_MAX_FRAC * 1.05;
+    expect(close).toBeLessThan(MAX_FACE_FRAC);   // inside the old gate, so this is new
+    const cal = new NeutralCalibrator();
+    for (let i = 0; i < FRAMES * 2; i++) {
+      const step = cal.frame(head(close), 0);
+      expect(step.kind === 'continue' && step.cue?.label).toBe('Move back');
+    }
+    expect(cal.phase).toBe('frame');
+    // Once back inside, the sweep starts — and its first leg ends within MAX_FACE_FRAC.
+    for (let i = 0; i < FRAMES; i++) cal.frame(head(START_MAX_FRAC), 0);
+    expect(cal.phase).toBe('sweep');
+    expect(START_MAX_FRAC * LEG_SIZE_RATIO).toBeCloseTo(MAX_FACE_FRAC, 12);
+  });
+
+  it('after the sweep, the baseline allows the full traced range again', () => {
+    // Leg 3 ends "closer": the baseline must not send the user back for being past START_MAX_FRAC.
+    const end = (START_MAX_FRAC + MAX_FACE_FRAC) / 2;
+    const { last } = runCalibration([...framed, ...sweepPath().map(head), ...Array.from({ length: FRAMES }, () => head(end))]);
+    expect(last!.kind).toBe('done');
   });
 
   it('a bad frame outside the sweep restarts the hold window', () => {

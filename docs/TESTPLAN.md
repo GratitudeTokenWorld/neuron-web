@@ -707,6 +707,12 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > hold; a user who does not finish the depth sweep in 60 s fails with "Could
 > not set up the camera…" instead of passing — check that is rare.
 >
+> Also since 2026-12-19: the presence clock arms at the first face (a slow
+> first inference no longer fails setup on "out of frame"), a sweep may not
+> start nearer than `START_MAX_FRAC` (users told "Move back" first), and each
+> action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
+> limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
+>
 > **2026-12-19, after the storage, p2p and ledger fixes (`f882b6a`…`9ef3074`):**
 > on the local-only stack (`LOCAL_ONLY` + `TEST_FACE` + fast clock),
 > `smoke` + `storage-ui` + `provider-lifecycle` **13/13**, then `custody` (T9)

@@ -22,6 +22,12 @@ import type { FaceMetrics, NeutralBaseline } from './landmarks';
 // an 800 ms window). Collect 10, drop the first 4 (the previous action's tail:
 // yaw 0.198 / open 0.495 vs neutral ~0.59 / ~0.33), take the median.
 export const CALIBRATION_FRAMES = 10;
+/**
+ * Per action. 12 s timed real users out on slow phones (another deployment of
+ * this code, 2026-12); a spoof gains nothing from the extra time, a real user
+ * timed out is locked out. Falsifier: `[face]` pass times under neuron_debug.
+ */
+export const ACTION_TIMEOUT_MS = 15_000;
 export const CALIBRATION_DROP = 4;
 // Blink: EAR must fall to this fraction of the user's open-eye value. A real
 // closure only reaches ~0.70-0.80 of open on this model (0.62 rejected every
