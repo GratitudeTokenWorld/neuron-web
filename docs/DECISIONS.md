@@ -143,10 +143,19 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **D3, D4 — rejected: no per-human read cap.** One human = one account *is* the cap; recruiting many humans is the hard part | "don't cap it, the one human one account is the cap, it's hard to convince many humans to do this, you keep missing this strength" | — |
 | **D13 — rejected**: no live landmark overlay | "don't add it" | — |
 | **D17 — deferred** until everything else in PROPOSALS and the rest of the work is done | "defer this until we finish everything in the proposals and everything else we need to do" | — |
-| **D14 — open, leaning to server-side judging as in WOTLK.FUN** (`face/`: frames streamed, the service judges and computes the descriptor). First answer was "keep the current one", given before he learned liveness is judged only in the browser; he then pointed at WOTLK.FUN, asked "do it, or we can do both?", and suggested one randomly picked judge instead of many attesters | "unless you have a better idea … the current one is fine"; then "You can check how I did it in … wotlk.fun … do it, or we can do both? … we don't need many attester nodes, but rather a safe way to randomly pick one" | — |
+| **D14 — yes, both**: one randomly picked relay judges the whole camera session as WOTLK.FUN's `face/` does (frames streamed; the relay computes the descriptor), and a second randomly picked relay spot-checks a few frames it requests (client hash-commits to every frame). The pick derives from a value neither side controls (request id ⊕ latest finalised block). *TLS order unanswered* (D17 deferred; streaming sends face images). Earlier: **open, leaning to server-side judging as in WOTLK.FUN** (`face/`: frames streamed, the service judges and computes the descriptor). First answer was "keep the current one", given before he learned liveness is judged only in the browser; he then pointed at WOTLK.FUN, asked "do it, or we can do both?", and suggested one randomly picked judge instead of many attesters | "unless you have a better idea … the current one is fine"; then "You can check how I did it in … wotlk.fun … do it, or we can do both? … we don't need many attester nodes, but rather a safe way to randomly pick one"; then "D14 - yes both" | — |
 | **D8 — yes, conditionally**: only where removing a broadcast cannot stop a new user from requesting what they need. The per-topic check (PROPOSALS Q6, *D8 reader check*) was then **agreed**: build each relay "ask" first, move the readers, then unsubscribe; keep `relays` | "check to see if this would stop new users from requesting things, if done safely, then I agree"; then "I agree with the rest" | — |
-| **D2 — open**: he did not follow the proposal; any design must keep a concatenated record of every change, rotated at one year; he has an idea to make the chain parts more efficient | "we still need a concatenated record of some kind that tracks every update/change rotated at 1 year" | — |
+| **D2 — yes: storage is paid from the storer's own balance**, on the account's own chain, beyond the free 1 GB. The charge is **burned** (destroyed), as #34 says, not paid to providers — providers earn by minting from served reads | "D2 - pay yes"; asked where paid UNITs go: "it's important" — answered: burned, nobody receives them | — |
 | **D11 — option a**: probers publish signed calibration results, counted once per account (one account = one human) | "I agree with the rest" | — |
+
+### 2026-12-19 — chain retention (research: research/2026-12-19/chain-retention.md)
+
+| decision | his words | built |
+|---|---|---|
+| **Payment history is kept 10 years per account**; binary block encoding first (≈ 6× smaller), then a yearly signed checkpoint per account | "1. I agree" (to: 10 years, binary first, then the checkpoint) | — |
+| **A send never received before its window closes is returned to the sender** | "Return it." | — |
+| **The checkpoint chain is kept forever** (~1 KB per account per year) — the "concatenated record" | "Yes" | — |
+| **Only payments (send/receive) are pruned**; NFT, update, open and storage blocks are kept | "Only payments." | — |
 
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 
