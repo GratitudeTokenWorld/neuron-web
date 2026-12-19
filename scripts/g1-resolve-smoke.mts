@@ -9,7 +9,8 @@
  * Acts as a headless client: dials the first relay in RELAYS (relay-1) over
  * raw TCP (port 9091), publishes an ENGINE-SIGNED account record on the global
  * `accounts` topic (exactly what a browser's publish tick does), then queries
- * EVERY relay in RELAYS over HTTP to exercise the full G1 resolution path:
+ * EVERY relay in RELAYS over HTTPS (through the TLS proxy, as a browser does)
+ * to exercise the full G1 resolution path:
  *
  *   1. every relay archives the record (`[Archive] Stored account record …`,
  *      logged only when the relay runs with DEBUG_ARCHIVE=1)
@@ -50,8 +51,8 @@ import { liveIdentity } from './probe-identity.mjs';
 const POLICY = identityPolicyFor('testnet');
 
 const RELAYS = [
-  { name: 'relay-1', dial: '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU', http: 'http://185.104.183.95:9092' },
-  { name: 'relay-2', dial: '/ip4/185.104.183.196/tcp/9091/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP', http: 'http://185.104.183.196:9092' },
+  { name: 'relay-1', dial: '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU', http: 'https://185-104-183-95.nip.io' },
+  { name: 'relay-2', dial: '/ip4/185.104.183.196/tcp/9091/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP', http: 'https://185-104-183-196.nip.io' },
 ];
 const TOPIC = 'neuronchain/v1/testnet/accounts';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

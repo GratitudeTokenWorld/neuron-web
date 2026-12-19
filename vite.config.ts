@@ -7,13 +7,15 @@ import { generateKeyPair, publicKeyFromPrivate } from './src/engine/core/keys';
 
 /**
  * The bootstrap relays baked into the client (see `__BOOTSTRAP_ADDRS__` below).
- * The two cloudify boxes (docs/CLOUD.md → *Relay boxes*); a rebuild changes
- * them (CLOUD.md → *Baked addresses*). LOCAL_ONLY=1 drops them.
+ * The two cloudify boxes (docs/CLOUD.md → *Relay boxes*) behind TLS: the client
+ * derives `https://<host>` for their HTTP API from the same address
+ * (account-resolver.ts → relayHttpBase). A rebuild changes them (CLOUD.md →
+ * *Baked addresses*). LOCAL_ONLY=1 drops them.
  */
 const BOOTSTRAP_ADDRS = [
   ...(process.env.LOCAL_ONLY ? [] : [
-    '/ip4/185.104.183.95/tcp/9090/ws/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU',
-    '/ip4/185.104.183.196/tcp/9090/ws/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP',
+    '/dns4/185-104-183-95.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU',
+    '/dns4/185-104-183-196.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP',
   ]),
   ...(process.env.BOOTSTRAP_ADDRS || '').split(',').filter(Boolean),
 ];
@@ -131,9 +133,10 @@ export default defineConfig(({ command }) => {
       '/head-proof': { target: 'http://localhost:9092' },
       '/token': { target: 'http://localhost:9092' },
       '/block': { target: 'http://localhost:9092' },
-      // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION — same-origin routes to the raw-IP
-      // dev super-nodes so the HTTPS tunnel (the only way to reach a camera on a
-      // phone) can attest against more than one relay. Empty in every build.
+      // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION — same-origin routes to raw-IP
+      // relays so the HTTPS tunnel (the only way to reach a camera on a phone)
+      // can attest against more than one. Empty in every build, and empty on the
+      // dev server too while every baked relay is a TLS `/dns4/` address.
       ...devRelayProxy,
     },
   },
@@ -155,9 +158,8 @@ export default defineConfig(({ command }) => {
     // isolated (no production/stale state leaks in). Clients still find the local
     // relay via /relay-info.
     // Current default relays: the two cloudify.ro dev super-nodes (archive + attester
-    // each — docs/CLOUD.md). Raw-IP ws/http endpoints: reachable from http://localhost
-    // dev pages only (mixed content blocks them from https pages — docs/TESTPLAN.md).
-    // The previous production relays (neuronweb.org, akashicrecords.dev) are replaced.
+    // each — docs/CLOUD.md), wss/https behind Caddy, so https pages reach them too.
+    // A raw-IP `/ip4/…/ws` entry (BOOTSTRAP_ADDRS) is reachable from http pages only.
     __BOOTSTRAP_ADDRS__: JSON.stringify(BOOTSTRAP_ADDRS),
     // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION — peerId → same-origin proxy base, so
     // the client can reach a raw-IP attester from an HTTPS tunnel. `{}` in every

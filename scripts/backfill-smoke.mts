@@ -57,14 +57,14 @@ const RELAYS = {
     name: 'relay-1',
     ip: '185.104.183.95',
     dial: '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU',
-    http: 'http://185.104.183.95:9092',
+    http: 'https://185-104-183-95.nip.io',
   },
   // The one we take down, so it is the one with the hole.
   target: {
     name: 'relay-2',
     ip: '185.104.183.196',
     dial: '/ip4/185.104.183.196/tcp/9091/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP',
-    http: 'http://185.104.183.196:9092',
+    http: 'https://185-104-183-196.nip.io',
   },
 };
 

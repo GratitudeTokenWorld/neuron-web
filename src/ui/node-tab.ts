@@ -64,7 +64,7 @@ export function refreshRelays() {
       return `<tr>
         <td style="padding:4px 8px;vertical-align:top;" title="${live
           ? 'direct libp2p connection open to this relay'
-          : 'no direct libp2p connection. Over the HTTPS tunnel a phone CANNOT dial a raw-IP ws:// relay (mixed content), so only the same-origin dev relay is ever Live there — the others are still reached over HTTP and still carry your traffic via relay-to-relay federation.'}"><span style="color:${
+          : 'no direct libp2p connection. An https page (e.g. the tunnel) cannot dial a raw-IP ws:// relay (mixed content), only a wss:// one. A relay without a P2P link is still reached over HTTP(S) and still carries your traffic via relay-to-relay federation.'}"><span style="color:${
           live ? 'var(--success)' : 'var(--warning)'}">&#9679;</span> ${live ? 'Live' : 'No P2P link'}</td>
         <td style="padding:4px 8px;font-family:monospace;color:var(--text-dim);">${addrs.map(a =>
           `<div title="${escHtml(a.addr)}">${escHtml(trunc(a.addr, 40))}</div>`).join('')}</td>
