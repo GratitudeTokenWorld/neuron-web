@@ -16,7 +16,7 @@ design), and any judgement about how the capture UI actually looks and feels.
 |---|---|---|
 | T1, T5, T5.3 | a **real camera**, and (for the 2-attester quorum and the 2-of-n share split) at least **two relays** | last green 2026-08-15; **T1 needs a real-camera re-run** after the liveness fixes in `9ccd1ae` |
 | T2, T3, T4, T6, T7 | a real camera for account creation by hand; their cross-relay halves need the cloud relays | last green 2026-08; **cross-relay halves unrun against the relays rebuilt 2026-12-19** (only the two live probes have run on them) |
-| T8, T9, T10 | nothing but the local stack (`npm run e2e`) | full suite 23/23 on 2026-10-17, **local-only** — every "on every relay" sub-step unrun. After the 2026-12-15 cleanup: smoke + storage-ui + provider-lifecycle (T8) 13/13; **T9/T10 not re-run** |
+| T8, T9, T10 | nothing but the local stack (`npm run e2e`) | full suite 23/23 on 2026-10-17, **local-only** — every "on every relay" sub-step unrun. 2026-12-19 (local-only): T8 specs 13/13, T9 + T10 10/10 |
 
 **Test proportionately** (PRINCIPLES.md → 4): run the rows a change touches,
 not the whole matrix; run the whole matrix before a deploy or a phase boundary.
@@ -706,6 +706,12 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > stays empty until the eyes are about half-closed, then fills over the 500 ms
 > hold; a user who does not finish the depth sweep in 60 s fails with "Could
 > not set up the camera…" instead of passing — check that is rare.
+>
+> **2026-12-19, after the storage, p2p and ledger fixes (`f882b6a`…`9ef3074`):**
+> on the local-only stack (`LOCAL_ONLY` + `TEST_FACE` + fast clock),
+> `smoke` + `storage-ui` + `provider-lifecycle` **13/13**, then `custody` (T9)
+> + `file-index` (T10) **10/10** in 18.5 min. Unit suite 1,860 pass + 9
+> expected-fail known holes (182 files); typecheck 0 on all four configs.
 >
 > **2026-12-19, the relays rebuilt as two boxes** (`neuron-relay-1`/`-2`,
 > provisioned from `main` at `18c4803`; CLOUD.md → *Relay boxes*): only the
