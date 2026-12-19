@@ -20,8 +20,8 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 
 | # | decision | recommendation | state in code (2026-12-15) |
 |---|---|---|---|
-| **D0** | **✅ DECIDED yes — to build** · Identity at consensus: who is a trusted attester, and what an attestation binds | Researched 2026-12-19 ([d0-d14.md](research/2026-12-19/d0-d14.md)); decide with D14. Attestation v2 signs network, account key, issue time and expiry time. One shared open-identity check runs in `addBlock`, light verification and relay admission. Trusted set = baked attester keys per network, flat, with k = 2 as a network constant (**not** operator-listed: per-node lists fork consensus). The relay binds each face slot to the first account key. Public nullifier and registry deferred to a D0b, before the attester set grows or mainnet | **Partly built, not ratified**: client half only (`src/core/attester-candidates.ts`, `301da89`; a build floors the client quorum at 2, `711112e`). Consensus half untouched. MEASURED 2026-12-19: `addBlock` accepts an open with no attestations; a self-attested open; an open carrying another account's commitment and attestations (it also passes `verifyAccountHead` with a trusted set); an open dated 1970; and one open on both testnet and mainnet. `checkGenesis` (`src/ledger/engine/block-rules.ts:18`) checks only the balance. `new EngineLedger(…)` (`src/network/node.ts:94`) has no `trustedAttesters`. `/relay-info` publishes no attester engine key. The attestation signs no account key, network or time |
-| **D1** | **✅ DECIDED yes, wipe — to build** · Apply R0 (settle bounds) + T1/T2 now | Yes; wipe | R0 **untouched** (`ProviderLedger.validate`, `storage-settle` case; `sim/mint-integrity.test.ts` still forges 12.6M UNIT). T1 untouched. T2 **partly built**: relay file-record admission only (`relay/files.ts:81–86`) |
+| **D0** | **✅ DECIDED yes — to build** · Identity at consensus: who is a trusted attester, and what an attestation binds | Researched 2026-12-19 ([d0-d14.md](research/2026-12-19/d0-d14.md)); decide with D14. Attestation v2 signs network, account key, issue time and expiry time. One shared open-identity check runs in `addBlock`, light verification and relay admission. Trusted set = baked attester keys per network, flat, with k = 2 as a network constant (**not** operator-listed: per-node lists fork consensus). The relay binds each face slot to the first account key. Public nullifier and registry deferred to a D0b, before the attester set grows or mainnet | **Partly built, not ratified**: client half only (`src/core/attester-candidates.ts`, `301da89`; a build floors the client quorum at 2, `711112e`). Consensus half untouched. MEASURED 2026-12-19: `addBlock` accepts an open with no attestations; a self-attested open; an open carrying another account's commitment and attestations (it also passes `verifyAccountHead` with a trusted set); an open dated 1970; and one open on both testnet and mainnet. `checkGenesis` (`src/ledger/engine/block-rules.ts`) checks only the balance (and, since D1, that the timestamp is a safe integer — 1970 passes). `new EngineLedger(…)` (`src/network/node.ts:94`) has no `trustedAttesters`. `/relay-info` publishes no attester engine key. The attestation signs no account key, network or time |
+| **D1** | **✅ DECIDED yes, wipe — to build** · Apply R0 (settle bounds) + T1/T2 now | Yes; wipe | **Built 2026-12-19.** R0 (`650b6ca`): `ProviderLedger.validate` refuses a settle from an unregistered provider, with a counter that is not a safe non-negative integer, or whose `periodIndex` is not its timestamp's period; the author checks the same before signing; `sim/mint-integrity.test.ts` now asserts the 12.6M UNIT forgery is refused. T1 (`fbe29e0`): `checkLinkedBlock`, authors write `max(now, head)`. T2 (`fe61404`): engine blocks deferred > 5 min ahead at client gossip ingest and relay archive, never on replay; relay file records as before. Residual: the backdating walk (~691 periods) until T5 (D0) |
 | **D2** | **❓ OPEN — Lucian has a chain idea to share** · Storage burn (Q1/Q2/Q7) | Storage as account state + lazy accrual + custody follows coverage | Untouched |
 | **D3** | **❌ REJECTED — one human = one account is the cap** · Mint defence (Q4/Q5) | Per-human read-credit budget on the reader's chain; reader floor → 1 | Untouched (`rootOf` is never passed; the floor of 3 counts keys) |
 | **D4** | **❌ REJECTED with D3** · Value of B | 30 GB/month to start, re-set from measured reading | Untouched; no data can exist until D10 |
@@ -29,7 +29,7 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 | **D6** | **✅ DECIDED yes — to build** · `RELEASE_AT` = 5 proven assigned domains | Yes | Untouched: `MIN_REPLICAS = 2` (`custody.ts:24`) |
 | **D7** | **✅ DECIDED yes — to build** · Liveness evidence (Q3) | Owner's own observations only; receipts become nominations | Untouched in substance (`StorageManager.handleReceipt`). **Bounded, not ratified**: observations kept only for known providers and tracked CIDs, capped and swept (`92b8a68`); a failure no longer renews a lease (`934cdca`) |
 | **D8** | **⚠ DECIDED if no new user loses a way to request — readers being checked** · Topology (Q6) | "Ask, carry, tell only the parties" | **Partly built**: the dead topics are **done** — `snapshots`, `blocks/0..3` and `votes` are deleted, unsubscribed on clients and relays (decided, DECISIONS 2026-10-17; completed 2026-12-15, `a641b40`); shard publish incremental (`72346ee`, not ratified). **Remaining:** `peer-addrs`, `generation`'s 20 s publish, `lockouts`, presence on the global `storage/receipts` topic, point-to-point cache/receipt/delete/replace |
-| **D9** | **✅ DECIDED yes — to build** · Timestamp rule T1–T5, skew 5 min | As written | T3 **built as bug fixes, not ratified as a rule**; T2 relay file records only; T1, T4, T5 untouched |
+| **D9** | **✅ DECIDED yes — to build** · Timestamp rule T1–T5, skew 5 min | As written | T1 and T2 **built with D1** (`fbe29e0`, `fe61404`; T2 for engine blocks at gossip ingest and relay archive, and relay file records); T3 **built as bug fixes, not ratified as a rule**; T4, T5 untouched |
 | **D10** | **✅ DECIDED yes, after D1 + D0** · Connect app reads to the read economy | After D1 (and D3) | Untouched: `StorageManager.retrieve` (`src/network/storage-manager.ts`) has no app caller |
 | **D11** | **❓ OPEN** · Calibration needs shared probe results | Decide: signed shared results, or one local prober suffices | Untouched (`storage/calibration-book.ts:60`: prober = local key) |
 | **D12** | **✅ RATIFIED** · Close-eyes vs alternate-frame flicker | Keep the 2-frame debounce; revisit with real traces | **Built as recommended, awaiting ratification** (`core/face/challenges.ts:77`, `OPEN_FRAMES_TO_END_CLOSURE = 2`) |
@@ -95,20 +95,23 @@ Details and commits: ARCHITECTURE.md §13 and HISTORY.md. One line each:
   consensus. An attestation also does not bind the account key in a way a
   validator can check (stream B). What 2026-10-17 closed is *who the client
   sends the biometric to* — not what a validator accepts.
-- **The settle validator bounds nothing** (R0, D1; stream B, measured).
+- **The settle validator bounded nothing** (R0, D1; stream B, measured).
   `ProviderLedger.validate` accepted 20 forged settle blocks at one timestamp,
   minting **12.6M UNIT**; one block with `bytesTotal = 1e300` minted 5.6×10²⁹¹
-  milli-UNIT. Still true: readers need not be accounts; counters are unbounded
-  (no safe-integer check); `periodIndex` is not tied to time; registration is
-  not required. The only bound is `MAX_RECEIPTS_PER_SETTLEMENT` = 256 per
-  block (since 2026-09-22) — block size, not the mint.
+  milli-UNIT. **R0 built 2026-12-19** (`650b6ca`): registration required,
+  counters safe integers, `periodIndex` tied to the block's timestamp — both
+  forgeries are refused. Still true: readers need not be accounts and the
+  floor counts keys, so the one block per real period is bounded only by
+  exact integers × `MAX_RECEIPTS_PER_SETTLEMENT`; and a chain backdated to
+  1970 walks one settle per past period until T5 (D0).
 - **Delete requests can be replayed** after identical bytes are re-uploaded
   (stream C). Low severity now that ownership is checked.
 - **Discovery pages are ranked by self-reported registration time** (T4;
   `provider-discovery.ts` `selectDiscoveryBlocks`), and a registration's
   joining grace starts at its claimed time (`custody-sampling.ts`
-  `noteRegistered`) — the eclipse and the year-long "live" registration of Q8
-  are both still reproducible.
+  `noteRegistered`) — the eclipse is still reproducible with registrations
+  dated at the T2 bound; since D1 (2026-12-19) anything dated further ahead
+  is deferred, so the year-long "live" registration of Q8 is gone.
 
 ---
 
@@ -404,8 +407,8 @@ without a battery clock are the P1 case). To measure it, relays log
 
 | rule | state |
 |---|---|
-| T1 | untouched: no timestamp rule in `ledger/engine/block-rules.ts`; authors write `Date.now()` |
-| T2 | **relay file records only** (`relay/files.ts:81–86`, 5 min) — and it *refuses* rather than defers, which is safe there because an owner re-announces. Nothing bounds an engine block's timestamp on a relay or a client; clients apply no T2 at all (presence beacons have their own 60 s bound, relay announcements ±10 min) |
+| T1 | **built with D1** (`fbe29e0`): `checkLinkedBlock` refuses a block dated before its parent or not a safe non-negative integer; every engine-ledger author writes `max(now, head)` (`engine/core/timestamps.ts`) |
+| T2 | **built with D1** (`fe61404`) for engine blocks: deferred > 5 min ahead in the client's gossip ingest (`node.ts`) and the relay's `archiveEngineBlock`, held in a bounded queue and judged once due (`engine/net/future-deferrals.ts`); never applied in `addBlock`, on replay or on archive reload. Relay file records as before (they *refuse*, safe because an owner re-announces). Not applied: proof-claimed (G2) blocks; presence beacons keep their own 60 s bound, relay announcements ±10 min |
 | T3 | **built as bug fixes**: file records per (CID, uploader) in the engine fold, holder sweep, relay archive and serving, and the client's `fetchFileRecords` merge (`7dec577`); usernames never ranked across accounts (`b2188a1`, `2de8266`). Not ratified as a standing rule, though CLAUDE.md already states it. **Still violating it:** discovery ranking (T4) |
 | T4 | untouched: `selectDiscoveryBlocks` sorts by registration timestamp; joining grace starts at the claimed `registeredAt` |
 | T5 | untouched (needs D0) |
@@ -478,7 +481,7 @@ researched like Q1–Q8.
 
 | # | decision | recommendation |
 |---|---|---|
-| **D10** | **Connect app reads to the read economy.** The UI reads through `node.store.retrieveAuto` / `retrieveStream` (`src/ui/retrieve.ts`, `src/ui/streams.ts`, `src/api/neuronchain-api.ts`); `StorageManager.retrieve` — credit, read receipt, demand signal, repair on a failed read — has no app caller in the repo's history. Pay-for-reads (DECISIONS #18/#29) and demand-driven replication are built but not connected; repair on use fires only through `reportReadFailure`. | Wire it after D1 (and D3): connecting it starts real minting while the settle validator bounds nothing (S9). |
+| **D10** | **Connect app reads to the read economy.** The UI reads through `node.store.retrieveAuto` / `retrieveStream` (`src/ui/retrieve.ts`, `src/ui/streams.ts`, `src/api/neuronchain-api.ts`); `StorageManager.retrieve` — credit, read receipt, demand signal, repair on a failed read — has no app caller in the repo's history. Pay-for-reads (DECISIONS #18/#29) and demand-driven replication are built but not connected; repair on use fires only through `reportReadFailure`. | Wire it after D1 (and D3): connecting it starts real minting; R0 (built with D1) bounds the validator to one exact settle per real period, not the volume in it (S9). |
 | **D11** | **Calibration needs shared probe results.** Every sample carries the local key (`storage/calibration-book.ts` `recordProbe`), so `distinctProbers` is always 1 < `MIN_DISTINCT_PROBERS` (3) and mandatory calibration credits every provider the smallest rung; the large-file half and `proberBound` are unwired. | Decide whether probers publish signed results (and to whom), or whether one local prober is enough for selection. |
 | **D12** | **Close-eyes vs eyes flickering on alternate frames.** Since `9ccd1ae` a blink no longer passes close-eyes, but eyes alternating closed/open on every other frame still do (a 2-open-frame debounce, `OPEN_FRAMES_TO_END_CLOSURE`, absorbs one noisy frame mid-hold). It needs live eyes, not a photo. | Keep the debounce: resetting the hold on any single open frame would restart ~4–7% of genuine holds at measured noise (earSd 0.009). Revisit with real `[face] eyes … closure=` traces. |
 | **D13** | **Show the 68 landmarks live during capture.** Every poll already computes face-api's 68 points (`detectSolo`, `calibrateNeutral`, `detectChallenge`, `captureFaceDescriptor`) and throws them away after `metricsOf`. Drawn as a wireframe over `#faceVideo`, they show the user that tracking works and where their face sits in the square crop, which should help framing and the depth sweep. Built and running in WOTLK.FUN's face check (2026-10-19): `web/src/components/face/mesh.ts` (fixed topology), `FaceCheck.tsx` (`drawMesh`). | UI only, no consensus or relay change, nothing stored. Add an `onLandmarks(pts, frameSize)` callback to the detect loops; draw on a canvas between `#faceVideo` and `#captureGuide`, mirrored like the video, mapped through the same centred square (`squareSide` / `squareOriginX`, so it registers with the guide). Use ONE triangulation (Delaunay of a mean face: the eight frontal faces in face-api's demo photos, eye-aligned and averaged, so it is nobody's face), not a fresh one per frame, or the mesh flickers as expressions change; skip edges inside the eyes and inner lips. Fade out 300 ms after the last face (400 ms ramp). Gold-on-video at 1 px edges, brighter contours, 1.6 px dots stays readable without covering the cue guide. |

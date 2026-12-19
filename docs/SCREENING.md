@@ -337,7 +337,7 @@ the identity, so the floor counts keys.
   `sim/mint-integrity.ts`). Readers need not be accounts, receipt counters are
   unbounded, `periodIndex` is not tied to time and registration is not
   required: 20 forged settles at one timestamp minted 12.6M UNIT with no byte
-  moved. R0 fixes proposed — PROPOSALS.md Part 1, D1.
+  moved. R0 built 2026-12-19 (`650b6ca`, D1); residual in ARCHITECTURE §13 S9.
 
 These are design decisions, not bugs to fix quietly — PROPOSALS.md, Part 4.
 

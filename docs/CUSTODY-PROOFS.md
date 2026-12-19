@@ -53,7 +53,7 @@ Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
 | | whose testimony counts toward liveness | for a CID a node tracks, any validly-signed success receipt confirms the holder and marks the provider live (`StorageManager.handleReceipt`) — a fresh key suffices |
 | | `distinctHumans` unwired | the distinct-reader floor counts keys, not humans (matters once sub-accounts are wired) |
 | | presence beacons ride the global storage/receipts topic | an `O(N)` shape to revisit (S5) |
-| | the settle validator bounds nothing (S9) | readers need not be accounts, counters are unbounded, `periodIndex` is not tied to time, registration not required: 20 forged settles minted 12.6M UNIT (`sim/mint-integrity.ts`). R0 fixes proposed — PROPOSALS.md D1 |
+| | the settle validator bounded nothing (S9) | 20 forged settles minted 12.6M UNIT (`sim/mint-integrity.ts`). R0 built 2026-12-19 (`650b6ca`): registration, safe-integer counters, `periodIndex` tied to the timestamp. Still: readers need not be accounts; backdating walks past periods until T5 (D0) |
 | | identity quorum not checked at consensus (S8) | `EngineLedger.addBlock`'s index-0 branch runs `checkGenesis` (`ledger/engine/block-rules.ts`), which checks only `type`, `previousHash` and `balance === MINT` — not the open block's attestation quorum — so anyone can self-open and take the grant. PROPOSALS.md D0 |
 | | app reads do not reach the read economy | `StorageManager.retrieve` has no app caller, so no real reading is metered and D4's numbers cannot be measured — PROPOSALS.md D10 |
 
