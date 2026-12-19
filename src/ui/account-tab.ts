@@ -18,10 +18,15 @@ export function refreshAccount() {
     ? '<tr><td colspan="4" style="text-align:center;color:var(--text-muted)">No accounts yet. Create one with FaceID above.</td></tr>'
     : appState.localAccounts.map((acc) => {
         const bal = node.ledger.getAccountBalance(acc.pub);
+        // Received credit whose source is not yet shown (D16): not spendable, so not in the balance.
+        const pending = node.ledger.getPendingCredit(acc.pub);
+        const pendingHtml = pending > 0
+          ? ` <span class="pending-credit" style="color:var(--text-muted)" title="Received, but the sending block is not yet verified here">(+${formatUNIT(pending)} pending)</span>`
+          : '';
         return `<tr>
           <td>${escHtml(acc.username)}</td>
           <td><span class="hash truncate">${escHtml(trunc(acc.pub, 20))}</span></td>
-          <td>${formatUNIT(bal)} UNIT</td>
+          <td>${formatUNIT(bal)} UNIT${pendingHtml}</td>
           <td style="white-space:nowrap;">
             <button class="btn btn-outline" onclick="navigator.clipboard.writeText('${jsArg(acc.username)}')">Copy</button>
             <button class="btn btn-delete-account" data-pub="${escHtml(acc.pub)}" style="background:var(--danger);color:#fff;margin-left:6px;">Delete</button>

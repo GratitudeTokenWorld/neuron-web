@@ -197,6 +197,7 @@ describe('block queries', () => {
       expect(p.body.openHex).toBe(hex(c.blocks[0]));
       expect(p.body.headHex).toBe(hex(c.blocks[2]));
       expect(p.body.sendHex).toBe(hex(c.blocks[1]));
+      expect(p.body.prevHex).toBe(hex(c.blocks[0]));   // D15: the parent the arithmetic is checked against
     }
   });
 

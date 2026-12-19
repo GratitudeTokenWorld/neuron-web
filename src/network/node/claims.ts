@@ -17,7 +17,7 @@ import { claimViaProofWith, ownHeadIsCurrent } from './proof-claim';
 export interface ClaimHost {
   ledger: Pick<EngineLedger,
     | 'isEquivocated' | 'createReceive' | 'createReceiveNft' | 'addBlock'
-    | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'allBlocks' | 'getAccountHead'
+    | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'transferSettled' | 'getAccountHead'
     | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'getShardOf' | 'network'>;
   net: Pick<Libp2pNetwork, 'publishEngineBlock' | 'saveEngineBlock' | 'subscribeEngineShard'>;
   /** Keyed by engine accountId; app keys (the engine signer is derived). */
@@ -110,8 +110,9 @@ export class Claims {
         return;
       }
       for (const h of pending.sends) {
-        // Already holding the send ⇒ claimed or about to be.
-        if (ledger.allBlocks.has(h.blockHash)) continue;
+        // Claimed or on offer ⇒ nothing for a proof to add. A send we merely
+        // HOLD may spend credit still pending here (D16): its proof releases it.
+        if (ledger.transferSettled(h.blockHash)) continue;
         // The gate is re-checked against the answer we already hold, so a claim
         // costs no extra archive round trip (one per send, before).
         if (!await this.claimViaProof(pub, h.sender, h.blockHash, pending)) this.host.resync(h.sender);

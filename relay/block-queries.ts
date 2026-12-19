@@ -27,12 +27,14 @@ export function isContiguous(rows: EngineRow[]) {
 }
 
 export type HeadProofResult =
-  | { ok: true; body: { openHex: string; headHex: string; sendHex: string; openProof: unknown; sendProof: unknown } }
+  | { ok: true; body: { openHex: string; headHex: string; sendHex: string; prevHex: string; openProof: unknown; sendProof: unknown } }
   | { ok: false; haveIndex: number };
 
 /**
- * G2 proof packet for one transfer: { open, head, send } + RFC-6962 audit
- * paths for open (leaf 0) and the send into the head's accumulator root.
+ * G2 proof packet for one transfer: { open, head, send, the send's parent } +
+ * RFC-6962 audit paths for open (leaf 0) and the send into the head's
+ * accumulator root; the parent is authenticated by the send's previousHash and
+ * is what the client checks the send's arithmetic against (D15).
  * On a miss, `haveIndex` is how far our copy of the chain reaches (−1 if it is
  * gappy or absent) — the caller backfills from there.
  */
@@ -40,7 +42,7 @@ export function buildHeadProof(store: EngineRowStore, network: string, pub: stri
   const chain = store.chain(network, pub);
   const contiguous = isContiguous(chain);
   const sendRow = chain.find(r => r.hash === send);
-  if (!contiguous || !sendRow) {
+  if (!contiguous || !sendRow || sendRow.index < 1) {
     const haveIndex = contiguous && chain.length > 0 ? chain[chain.length - 1].index : -1;
     return { ok: false, haveIndex };
   }
@@ -52,6 +54,7 @@ export function buildHeadProof(store: EngineRowStore, network: string, pub: stri
       openHex: chain[0].blockHex,
       headHex: chain[chain.length - 1].blockHex,
       sendHex: sendRow.blockHex,
+      prevHex: chain[sendRow.index - 1].blockHex,
       openProof: acc.proofHex(0),
       sendProof: acc.proofHex(sendRow.index),
     },

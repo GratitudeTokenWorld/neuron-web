@@ -591,7 +591,7 @@ export function probePruning(length: number, keepFrom: number, sendIndex: number
   for (const b of c.blocks) leaves.append(b.hash);
   const kept = {
     openBlock: c.blocks[0]!, headBlock: head(c), openInclusionProof: leaves.proofHex(0),
-    sendBlock: send, sendInclusionProof: leaves.proofHex(sendIndex),
+    sendBlock: send, sendInclusionProof: leaves.proofHex(sendIndex), prevBlock: c.blocks[sendIndex - 1]!,
   };
   const leavesKeptPacketOk = verifyPacket(kept, recipient, policy).ok;
 

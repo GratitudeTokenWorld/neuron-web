@@ -1,4 +1,5 @@
-import { type Block, verifyBlock } from './block.js';
+import { type Block, verifyBlock, computeContentHash } from './block.js';
+import { chainStepError } from './chain-step.js';
 import { AccountAccumulator, verifyInclusion } from './accumulator.js';
 import { verifyAccountHead } from './light-verify.js';
 import type { QuorumPolicy } from './attestation.js';
@@ -8,8 +9,12 @@ import type { Hex } from './hash.js';
  * Counterparty proof packets (G2): a recipient verifies a transfer — and an NFT's
  * mint record — WITHOUT holding the counterparty's chain, in O(log n). Any holder
  * may build one; nobody need be trusted, since every field is checked against the
- * sender's own signatures. Measured in sim/counterparty.ts (~3.4 KB flat vs
- * O(chain)); ARCHITECTURE.md §7.
+ * sender's own signatures. Measured in sim/counterparty.ts (flat in the chain
+ * length, vs O(chain)); ARCHITECTURE.md §7.
+ *
+ * The transfer's own arithmetic is checked against its parent, carried in the
+ * packet (D15): the step a holder of the chain checks. Blocks BEFORE the parent
+ * are not seen — a light claim trusts the parent's balance (§13 S34).
  */
 
 export interface CounterpartyPacket {
@@ -23,6 +28,8 @@ export interface CounterpartyPacket {
   sendBlock: Block;
   /** Audit path: sendBlock is leaf `sendBlock.index` under the same root. */
   sendInclusionProof: Hex[];
+  /** The send's parent, authenticated by `sendBlock.previousHash`: what the arithmetic is checked against. */
+  prevBlock: Block;
 }
 
 /**
@@ -52,7 +59,7 @@ export interface PacketVerification {
 export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex): CounterpartyPacket | null {
   if (blocks.length === 0) return null;
   const sendIndex = blocks.findIndex((b) => b.hash === sendHash);
-  if (sendIndex < 0) return null;
+  if (sendIndex < 1) return null;   // index 0 is the open, never a transfer
   const acc = new AccountAccumulator();
   for (const b of blocks) acc.append(b.hash);
   return {
@@ -61,6 +68,7 @@ export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex): C
     openInclusionProof: acc.proofHex(0),
     sendBlock: blocks[sendIndex]!,
     sendInclusionProof: acc.proofHex(sendIndex),
+    prevBlock: blocks[sendIndex - 1]!,
   };
 }
 
@@ -111,7 +119,11 @@ function verifyChainInclusion(
   return { ok: true };
 }
 
-/** Recipient's full check: chain inclusion + addressed to `recipient`. */
+/**
+ * Recipient's full check: chain inclusion, addressed to `recipient`, and the
+ * transfer's arithmetic against its parent (S29: without it an attested sender
+ * holding MINT was credited 1,000 × MINT by the recipient's claim).
+ */
 export function verifyPacket(
   packet: CounterpartyPacket,
   recipient: Hex,
@@ -122,10 +134,21 @@ export function verifyPacket(
     return { ok: false, reason: 'packet block is not a send' };
   }
   if (send.recipient !== recipient) return { ok: false, reason: 'send is not addressed to this recipient' };
-  return verifyChainInclusion(
+  const included = verifyChainInclusion(
     packet.openBlock, packet.headBlock, packet.openInclusionProof,
     send, packet.sendInclusionProof, identityPolicy,
   );
+  if (!included.ok) return included;
+  const prev = packet.prevBlock;
+  let linked = false;
+  try {
+    linked = !!prev && computeContentHash(prev) === send.previousHash
+      && prev.accountId === send.accountId && prev.index === send.index - 1;
+  } catch { linked = false; }   // a malformed parent cannot hash
+  if (!linked) return { ok: false, reason: 'packet lacks the send\'s parent' };
+  const step = chainStepError(send, prev);
+  if (step) return { ok: false, reason: `send arithmetic: ${step}` };
+  return { ok: true };
 }
 
 /**

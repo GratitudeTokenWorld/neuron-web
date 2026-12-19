@@ -66,7 +66,9 @@ describe('checkLinkedBlock — balance conservation', () => {
     expect(checkLinkedBlock(blk({ type: 'send', amount: 10n, balance: 95n }), head, ctx())).toBe('send balance inconsistent');
     expect(checkLinkedBlock(blk({ type: 'send', amount: 0n, balance: 100n }), head, ctx())).toBe('send amount must be positive');
     expect(checkLinkedBlock(blk({ type: 'send', amount: 200n, balance: -100n }), head, ctx())).toBe('send balance inconsistent');
-    expect(checkLinkedBlock(blk({ type: 'receive', amount: 5n, balance: 110n }), head, ctx())).toBe('receive balance inconsistent');
+    expect(checkLinkedBlock(blk({ type: 'receive', amount: 5n, balance: 110n, sourceHash: 'aa'.repeat(32) }), head, ctx())).toBe('receive balance inconsistent');
+    // A receive naming no source credited on nothing at all: known-invalid, refused.
+    expect(checkLinkedBlock(blk({ type: 'receive', amount: 5n, balance: 105n }), head, ctx())).toBe('receive missing source');
     expect(checkLinkedBlock(blk({ type: 'update', balance: 101n }), head, ctx())).toBe('update must preserve balance');
   });
 

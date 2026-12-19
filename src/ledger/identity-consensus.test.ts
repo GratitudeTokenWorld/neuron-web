@@ -1,4 +1,4 @@
-// Each `it.fails` asserts the SECURE behaviour of a known, undecided hole: green while the hole is open, reported as a failure by vitest the day it closes — then make it a plain `it`.
+// Each `it.fails` asserts the SECURE behaviour of a known hole: green while the hole is open, reported as a failure by vitest the day it closes — then make it a plain `it`.
 import { describe, it, expect } from 'vitest';
 
 import type { EngineLedger } from './engine-ledger.js';
@@ -21,7 +21,7 @@ import { nftTokenId } from './engine/nft-state.js';
  * reproducible in the suite (PRINCIPLES.md → 5). The ledger trusts two test
  * attesters at k = 2, as node.ts trusts the baked pair. The identity holes were
  * closed by D0 (attestation v2 + one open rule in addBlock and light
- * verification); the money holes beside it are still open.
+ * verification); the money holes beside it by D15 (S29) and D16 (S30).
  */
 
 type Net = 'testnet' | 'mainnet';
@@ -200,7 +200,7 @@ describe('identity at consensus (S8 / S10 / PROPOSALS D0)', () => {
   });
 });
 
-// ── §2.3 money holes D0 does not close ──────────────────────────────────────
+// ── §2.3 money holes D0 does not close (closed by D15 / D16) ────────────────
 
 describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
   /** An attested sender holding exactly MINT, and a send of `amount` with its balance left at MINT. */
@@ -232,14 +232,15 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
     expect(l.getAccountBalance(bob.pub)).toBe(before + 25);
   });
 
-  it.fails('KNOWN HOLE (new — G2 over-send, research 2026-12-19 §2.3): a proof claim cannot credit more than the sender held', async () => {
+  it('S29 (D15): a proof claim cannot credit more than the sender held', async () => {
     const l = ledger();
     const bob = await bobOn(l);
     const before = l.getAccountBalance(bob.pub);
     const { open, send } = overSend(bob.pub, MINT * 1000n);   // 1,000 × the grant, holding the grant
-    l.registerVerifiedSend(buildPacketFromChain([open, send], send.hash)!, bob.pub);
-    await l.createReceive(bob.pub, send.hash, bob);
-    // Measured today: 1,000,000,000 → 1,001,000,000,000 milli-UNIT.
+    // Before D15: 1,000,000,000 → 1,001,000,000,000 milli-UNIT.
+    expect(l.registerVerifiedSend(buildPacketFromChain([open, send], send.hash)!, bob.pub))
+      .toEqual({ ok: false, error: 'send arithmetic: send balance inconsistent' });
+    expect((await l.createReceive(bob.pub, send.hash, bob)).error).toBe('Send block not found or already claimed');
     expect(l.getAccountBalance(bob.pub)).toBe(before);
   });
 
@@ -281,7 +282,9 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
       const l = ledger();
       for (const b of [eOpen, r1]) expect(l.addBlock(b).success).toBe(true);
       expect(l.addBlock(r2)).toEqual({ success: false, error: 'source send already received' });
-      expect(l.getAccountBalance(eve.pub)).toBe(Number(MINT + 100n));
+      // r1's own credit waits for its source (D16).
+      expect(l.getAccountBalance(eve.pub)).toBe(Number(MINT));
+      expect(l.getPendingCredit(eve.pub)).toBe(100);
     });
 
     it('an NFT transfer is received once', () => {
@@ -299,7 +302,7 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
     });
   });
 
-  it.fails('KNOWN HOLE (new — unheld-source receive, research 2026-12-19 §2.3): a receive naming a send nobody holds does not credit', () => {
+  it('S30 (D16): a receive naming a send nobody holds does not credit — kept in the chain, pending', () => {
     const l = ledger();
     const eve = generateKeyPair();
     const acc = new AccountAccumulator();
@@ -308,9 +311,11 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
       type: 'receive', balance: MINT + MINT * 1_000_000n, sourceHash: 'ab'.repeat(32), amount: MINT * 1_000_000n,
     });
     expect(l.addBlock(open).success).toBe(true);
-    l.addBlock(fake);
-    // Measured today: accepted, balance 1,000,001 × MINT. Refusing or deferring both pass.
+    // Before D16: accepted, balance 1,000,001 × MINT. Kept (a recipient may replay first), never credited.
+    expect(l.addBlock(fake)).toEqual({ success: true });
     expect(l.getAccountBalance(eve.pub)).toBe(Number(MINT));
+    expect(l.getPendingCredit(eve.pub)).toBe(Number(MINT * 1_000_000n));
+    expect(l.isCreditPending(fake.hash)).toBe(true);
   });
 });
 

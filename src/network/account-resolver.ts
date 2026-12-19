@@ -434,7 +434,7 @@ export async function fetchFileRecords(
 
 /**
  * G2 — fetch a counterparty proof packet (GET /head-proof): sender's open + head
- * + send with two RFC-6962 audit paths. Verified in the ledger
+ * + send + the send's parent, with two RFC-6962 audit paths. Verified in the ledger
  * (registerVerifiedSend → verifyPacket). First packet that decodes, else null
  * (the caller falls back to the chain pull).
  */
@@ -454,19 +454,21 @@ export async function fetchHeadProof(
       );
       if (!res.ok) throw new Error(`head-proof ${res.status}`);
       return (await res.json()) as {
-        openHex?: string; headHex?: string; sendHex?: string; openProof?: Hex[]; sendProof?: Hex[];
+        openHex?: string; headHex?: string; sendHex?: string; prevHex?: string; openProof?: Hex[]; sendProof?: Hex[];
       };
     }),
   );
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
     const p = r.value;
-    if (!p?.openHex || !p.headHex || !p.sendHex || !Array.isArray(p.openProof) || !Array.isArray(p.sendProof)) continue;
+    if (!p?.openHex || !p.headHex || !p.sendHex || !p.prevHex
+      || !Array.isArray(p.openProof) || !Array.isArray(p.sendProof)) continue;
     try {
       return {
         openBlock: decodeBlock(hexToBytes(p.openHex)),
         headBlock: decodeBlock(hexToBytes(p.headHex)),
         sendBlock: decodeBlock(hexToBytes(p.sendHex)),
+        prevBlock: decodeBlock(hexToBytes(p.prevHex)),
         openInclusionProof: p.openProof,
         sendInclusionProof: p.sendProof,
       };

@@ -35,6 +35,7 @@ import {
 } from './engine/types.js';
 import { NftState, nftTokenId } from './engine/nft-state.js';
 import { checkGenesis, checkLinkedBlock, type RuleContext } from './engine/block-rules.js';
+import { PendingCredits } from './engine/pending-credits.js';
 import { buildSettlePayload, settlePayable, storageEventFor, publishFeasibility, type SettleRoots } from './engine/storage-blocks.js';
 import { EpochWeights, snapshotWeights } from './engine/epoch-weights.js';
 import { classifyBlockStatus, countBlockStatuses } from './engine/status.js';
@@ -64,6 +65,12 @@ export class EngineLedger extends EventEmitter {
    * claimed twice.
    */
   private readonly claimedSends = new Set<string>();
+  /** D16: receive credit not yet shown to be real, and held sends that spend it. */
+  private readonly credits = new PendingCredits({
+    getBlock: (hash) => this.allBlocks.get(hash),
+    isHeld: (b) => this.held.get(b.accountId)?.chain[b.index]?.hash === b.hash,
+    isFrozen: (pub) => this.equivocated.has(pub),
+  }, (send) => this.offerSend(send));
   /** Native NFTs: per-token custody, mint records, transfers (engine/nft-state.ts). */
   private readonly nfts = new NftState();
   /**
@@ -173,10 +180,26 @@ export class EngineLedger extends EventEmitter {
     return this.equivocated.has(pub) || !!this.getAccountHead(pub);
   }
 
+  /**
+   * The balance this node can vouch for: the chain's balance minus credit still
+   * pending (D16) — a receive whose source is neither held and backed nor
+   * proven counts for nothing yet. Floored at 0 (a chain that spent pending
+   * credit is overdrawn by it).
+   */
   getAccountBalance(pub: string): number {
     if (this.equivocated.has(pub)) return 0;  // frozen: balance void
+    const v = this.verifiedBalance(pub);
+    return v > 0n ? Number(v) : 0;
+  }
+
+  /** Credit on `pub`'s chain whose source is not yet shown (D16); not spendable. */
+  getPendingCredit(pub: string): number {
+    return Number(this.credits.pendingOf(pub));
+  }
+
+  private verifiedBalance(pub: string): bigint {
     const head = this.getAccountHead(pub);
-    return head ? Number(head.balance) : 0;
+    return head ? head.balance - this.credits.pendingOf(pub) : 0n;
   }
 
   getAccountChain(pub: string): readonly Block[] {
@@ -250,8 +273,8 @@ export class EngineLedger extends EventEmitter {
     if (!head) return { error: 'Account not opened' };
     if (amount <= 0) return { error: 'Amount must be positive' };
     const amt = BigInt(Math.round(amount));
-    // Bonded stake is locked: only the free (un-bonded) balance is spendable.
-    const available = head.balance - this.validatorRegistry.bondedOf(senderPub);
+    // Bonded stake is locked and pending credit unproven (D16): neither is spendable.
+    const available = this.verifiedBalance(senderPub) - this.validatorRegistry.bondedOf(senderPub);
     if (available < amt) return { error: 'Insufficient balance' };
 
     const h = this.held.get(senderPub)!;
@@ -271,9 +294,7 @@ export class EngineLedger extends EventEmitter {
       keys.priv,
       h.acc,
     );
-    this.commitLocal(h, block, () => {
-      this.unclaimedSends.set(block.hash, { fromPub: senderPub, toPub: recipientPub, amount });
-    });
+    this.commitLocal(h, block, () => this.credits.noteSend(block));
     return { block };
   }
 
@@ -302,10 +323,7 @@ export class EngineLedger extends EventEmitter {
       keys.priv,
       h.acc,
     );
-    this.commitLocal(h, block, () => {
-      this.claimedSends.add(sendBlockHash);
-      this.unclaimedSends.delete(sendBlockHash);
-    });
+    this.commitLocal(h, block, () => this.applyReceive(block));
     return { block };
   }
 
@@ -599,15 +617,13 @@ export class EngineLedger extends EventEmitter {
     if (h.acc.rootWithHex(block.hash) !== block.accumulatorRoot) return { success: false, error: 'accumulator root mismatch' };
     h.acc.append(block.hash);
     h.chain.push(block);
+    // Indexed before its effect: a send's effect releases a receive that looks it up (D16).
+    this.allBlocks.set(block.hash, block);
 
     if (block.type === 'send' && block.recipient && block.amount !== undefined) {
-      // Only offer as unclaimed if a receive hasn't already claimed it (replay order).
-      if (!this.claimedSends.has(block.hash)) {
-        this.unclaimedSends.set(block.hash, { fromPub: block.accountId, toPub: block.recipient, amount: Number(block.amount) });
-      }
+      this.credits.noteSend(block);   // offered once backed (D16)
     } else if (block.type === 'receive' && block.sourceHash) {
-      this.claimedSends.add(block.sourceHash);
-      this.unclaimedSends.delete(block.sourceHash);
+      this.applyReceive(block);
     } else if (block.type === 'update' && block.updates) {
       this.applyAccountUpdate(block.accountId, block.updates);
     } else if (block.type === 'nft-mint') {
@@ -622,11 +638,42 @@ export class EngineLedger extends EventEmitter {
       this.providerLedger.apply(block);
       this.emitStorageEvent(block);
     }
-    this.allBlocks.set(block.hash, block);
     this.appliedAt.set(block.hash, Date.now());  // foreign block enters the challenge window
     this.emit('block:added', block);
     this.emit('block:confirmed', block);
     return { success: true };
+  }
+
+  /** A receive's effect, shared by local create and foreign addBlock: claim the source; credit pending until shown. */
+  private applyReceive(block: Block): void {
+    this.claimedSends.add(block.sourceHash!);
+    this.unclaimedSends.delete(block.sourceHash!);
+    this.credits.noteReceive(block);
+  }
+
+  /** Offer a shown send to its recipient — unless a receive (replayed first) already claimed it. */
+  private offerSend(send: Block): void {
+    if (!send.recipient || send.amount === undefined) return;
+    if (this.claimedSends.has(send.hash) || this.equivocated.has(send.accountId)) return;
+    if (!this.unclaimedSends.has(send.hash)) {
+      this.unclaimedSends.set(send.hash, { fromPub: send.accountId, toPub: send.recipient, amount: Number(send.amount) });
+    }
+  }
+
+  /** Is this receive's credit still pending (D16)? */
+  isCreditPending(receiveHash: string): boolean {
+    return this.credits.isPending(receiveHash);
+  }
+
+  /**
+   * Has this transfer nothing left for a proof to settle here — claimed with
+   * its credit released, or on offer? A HELD send can be neither (it spends
+   * pending credit), and a receive synced to a recovered device waits for its
+   * source: a G2 proof releases both, so "do we hold it" is the wrong question.
+   */
+  transferSettled(hash: string): boolean {
+    return (this.claimedSends.has(hash) && !this.credits.awaits(hash)) || this.unclaimedSends.has(hash)
+      || this.nfts.claimed.has(hash) || this.nfts.unclaimed.has(hash);
   }
 
   // ── G2: counterparty proof packets (claim without holding the chain) ─────────
@@ -767,11 +814,8 @@ export class EngineLedger extends EventEmitter {
     if (block.type === 'send') {
       if (!block.recipient || block.amount === undefined) return false;
       this.allBlocks.set(block.hash, block);
-      if (!this.claimedSends.has(block.hash) && !this.unclaimedSends.has(block.hash)) {
-        this.unclaimedSends.set(block.hash, {
-          fromPub: block.accountId, toPub: block.recipient, amount: Number(block.amount),
-        });
-      }
+      this.offerSend(block);
+      this.credits.noteProven(block);   // persisted only after its proof passed
       return true;
     }
     return false;
@@ -806,17 +850,19 @@ export class EngineLedger extends EventEmitter {
       return { ok: true };
     }
 
-    if (this.claimedSends.has(send.hash)) return { ok: false, error: 'already claimed' };
-
-    // Register JUST the send (O(1)) — head/open blocks are verification inputs only.
-    this.allBlocks.set(send.hash, send);
-    if (!this.unclaimedSends.has(send.hash)) {
-      this.unclaimedSends.set(send.hash, {
-        fromPub: send.accountId,
-        toPub: recipientPub,
-        amount: Number(send.amount ?? 0),
-      });
+    if (this.claimedSends.has(send.hash)) {
+      // A receive replayed first holds this credit pending: the proof releases it
+      // (ok, so the caller persists the send that a reload needs to re-release).
+      if (!this.credits.awaits(send.hash)) return { ok: false, error: 'already claimed' };
+      this.allBlocks.set(send.hash, send);
+      this.credits.noteProven(send);
+      return { ok: true };
     }
+
+    // Register JUST the send (O(1)) — head/open/parent are verification inputs only.
+    this.allBlocks.set(send.hash, send);
+    this.offerSend(send);
+    this.credits.noteProven(send);
     return { ok: true };
   }
 
@@ -850,6 +896,7 @@ export class EngineLedger extends EventEmitter {
     this.equivocated.set(ev.accountId, ev);
     // Void the account's unclaimed sends + NFT transfers so nothing can still be claimed.
     for (const [hash, s] of this.unclaimedSends) if (s.fromPub === ev.accountId) this.unclaimedSends.delete(hash);
+    this.credits.dropUnbacked(ev.accountId);
     this.nfts.voidFrom(ev.accountId);
     // Slashing: a double-spending validator forfeits its bond (skin in the game).
     const burned = this.validatorRegistry.slash(ev.accountId);
@@ -871,7 +918,7 @@ export class EngineLedger extends EventEmitter {
     const head = this.getAccountHead(pub);
     if (!head) return { ok: false, reason: 'account not opened' };
     if (this.equivocated.has(pub)) return { ok: false, reason: 'account frozen' };
-    const free = head.balance - this.validatorRegistry.bondedOf(pub);
+    const free = this.verifiedBalance(pub) - this.validatorRegistry.bondedOf(pub);
     const amt = amount ?? free;
     if (amt <= 0n) return { ok: false, reason: 'nothing to bond' };
     if (amt > free) return { ok: false, reason: 'amount exceeds free balance' };
@@ -1055,6 +1102,7 @@ export class EngineLedger extends EventEmitter {
   }
   purgeAccount(pub: string): void {
     this.held.delete(pub);
+    this.credits.forgetAccount(pub);
     this.providerLedger.providers.delete(pub);
     const acc = this.accountsByPub.get(pub);
     if (acc) this.usernameToPub.delete(acc.username);
@@ -1066,6 +1114,7 @@ export class EngineLedger extends EventEmitter {
     this.usernameToPub.clear();
     this.unclaimedSends.clear();
     this.claimedSends.clear();
+    this.credits.clear();
     this.nfts.clear();
     this.allBlocks.clear();
     this.equivocated.clear();

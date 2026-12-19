@@ -48,13 +48,14 @@ const scan = {
     const chain = scan.chain(rows, pub, network);
     const contiguous = isContiguous(chain);
     const sendRow = chain.find(r => r.hash === send);
-    if (!contiguous || !sendRow) {
+    if (!contiguous || !sendRow || sendRow.index < 1) {
       return { ok: false, haveIndex: contiguous && chain.length > 0 ? chain[chain.length - 1].index : -1 };
     }
     const acc = new AccountAccumulator();
     for (const r of chain) acc.append(r.hash);
     return { ok: true, body: {
       openHex: chain[0].blockHex, headHex: chain[chain.length - 1].blockHex, sendHex: sendRow.blockHex,
+      prevHex: chain[sendRow.index - 1].blockHex,
       openProof: acc.proofHex(0), sendProof: acc.proofHex(sendRow.index),
     } };
   },

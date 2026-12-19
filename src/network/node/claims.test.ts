@@ -18,12 +18,12 @@ vi.mock('../account-resolver', () => ({
 
 import { Claims, type ClaimHost } from './claims';
 
-function host() {
+function host(settled: ReadonlySet<string> = new Set()) {
   const resynced: string[] = [];
   const h = {
     ledger: {
       network: 'testnet',
-      allBlocks: new Map(),
+      transferSettled: (hash: string) => settled.has(hash),
       getAccountHead: () => undefined,
     },
     net: {},
@@ -49,6 +49,13 @@ describe('checkPendingInbound — one archive round trip for the own-head gate',
     expect(archive.headProofCalls).toBe(3);   // each send was attempted…
     expect(archive.pendingCalls).toBe(1);     // …without re-asking /pending-sends per claim
     expect(resynced).toEqual(['s1', 's2', 's3']);
+  });
+
+  it('skips a send already claimed or on offer, and proves one merely held (D16: it may spend pending credit)', async () => {
+    const { h, resynced } = host(new Set(['h2']));
+    await new Claims(h).checkPendingInbound('me');
+    expect(archive.headProofCalls).toBe(2);
+    expect(resynced).toEqual(['s1', 's3']);
   });
 
   it('still refuses to claim when that answer says our own head is behind', async () => {

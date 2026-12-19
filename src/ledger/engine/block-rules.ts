@@ -2,7 +2,7 @@ import type { Block } from '../../engine/core/block.js';
 import type { QuorumPolicy } from '../../engine/core/attestation.js';
 import { checkOpenBlock } from '../../engine/core/open-identity.js';
 import { nftTokenId } from './nft-state.js';
-import { isBlockTimestamp } from '../../engine/core/timestamps.js';
+import { chainStepError } from '../../engine/core/chain-step.js';
 
 /** What the linked-block rules may consult beyond the account's own head. */
 export interface RuleContext {
@@ -34,29 +34,28 @@ export function checkGenesis(block: Block, identityPolicy: QuorumPolicy): string
  * A self-signed block passes hash/signature/linkage, so only this arithmetic
  * stops it minting (fraud proofs see a single valid chain). Cross-account
  * checks run only when the counterparty block is held — replay order is
- * accountId-then-index, so a recipient's chain may arrive first.
+ * accountId-then-index, so a recipient's chain may arrive first; what a receive
+ * of an unheld source may credit is the ledger's pending rule (D16), never this.
  */
 export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): string | undefined {
-  // T1 (D1): time never runs backwards within one chain. Deterministic — the
-  // parent is held — so it can never refuse what an honest author wrote.
-  if (!isBlockTimestamp(block.timestamp)) return 'timestamp must be a safe non-negative integer';
-  if (block.timestamp < head.timestamp) return 'timestamp before parent';
+  // T1 and a transfer's arithmetic — the step a light (G2) claim checks too.
+  // Deterministic (the parent is held), so it never refuses an honest author.
+  const stepErr = chainStepError(block, head);
+  if (stepErr) return stepErr;
   if (block.type === 'update' && block.balance !== head.balance) {
     return 'update must preserve balance';
   }
-  if (block.type === 'send') {
-    if (block.amount === undefined || block.amount <= 0n) return 'send amount must be positive';
-    if (block.balance < 0n || block.balance !== head.balance - block.amount) return 'send balance inconsistent';
-  }
   if (block.type === 'receive') {
     if (block.amount === undefined || block.amount <= 0n) return 'receive amount must be positive';
+    if (!block.sourceHash) return 'receive missing source';
     if (block.balance !== head.balance + block.amount) return 'receive balance inconsistent';
     // A send credits once. Checked against the claims, not the held source, so it
     // holds when the recipient replays before the sender.
-    if (block.sourceHash && ctx.sendClaimed(block.sourceHash)) return 'source send already received';
-    // If we hold the source send, the amount must match it; if not, the
-    // self-consistent delta above still bounds the damage.
-    const src = block.sourceHash ? ctx.getBlock(block.sourceHash) : undefined;
+    if (ctx.sendClaimed(block.sourceHash)) return 'source send already received';
+    // A held source must match. An unheld one is NOT refused (the recipient may
+    // replay first): the ledger applies the credit as pending until the source
+    // is held and backed, or proven by G2 (D16, ledger/engine/pending-credits.ts).
+    const src = ctx.getBlock(block.sourceHash);
     if (src && (src.type !== 'send' || src.recipient !== block.accountId || src.amount !== block.amount)) {
       return 'receive does not match source send';
     }
@@ -77,7 +76,6 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     }
   }
   if (block.type === 'nft-send') {
-    if (block.balance !== head.balance) return 'nft-send must preserve balance';
     if (!block.tokenId || !block.recipient) return 'nft-send missing token/recipient';
     // Owner — OR already claimed by a receive that replayed first (cross-account
     // order). A genuine non-owner forgery is neither, so it's still rejected.

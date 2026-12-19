@@ -340,7 +340,7 @@ export class NeuronNode extends EventEmitter {
       this.emit('inbox:signal', signal);
       // G2: claim via a proof packet (no sender chain held); fall back to the
       // chain pull if no relay can serve one yet.
-      if (!this.ledger.allBlocks.has(signal.blockHash)) {
+      if (!this.ledger.transferSettled(signal.blockHash)) {
         const proven = await this.claims.claimViaProof(pub, signal.sender, signal.blockHash);
         if (!proven) this.engineResyncAccount(signal.sender);
       }
