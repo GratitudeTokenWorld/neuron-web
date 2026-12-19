@@ -135,7 +135,7 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **D6 — yes**: the publisher releases at 5 proven assigned failure domains *(recommendation)* | ditto | `7600428` |
 | **D7 — yes**: liveness evidence is the owner's own observations; receipts become nominations *(recommendation)* | ditto | `9af3492` |
 | **D9 — yes**: timestamp rule T1–T5, 5 min skew *(recommendation)* | ditto | T1, T2 with D1; T5 with D0 (`dbdd4bb`); T4 `0a35e53` (salted ring discovery, grace from min(claimed, first seen)); T3 stated with an audit (ARCHITECTURE §4.5) |
-| **D10 — yes, after D1 and D0** (D3 is rejected, so the cap it waited for is one human = one account, which D0 enforces) *(recommendation)* | ditto | — |
+| **D10 — yes, after D1 and D0** (D3 is rejected, so the cap it waited for is one human = one account, which D0 enforces) *(recommendation)* | ditto | `8b93f72` — every app read path reports through `SmokeStore.readBlock` to the read economy (credit + receipt, demand, repair); self-serve mints nothing; providers recognised held or discovered. No per-reader cap added. Found on the way: `4462c77` (a throwing signer corrupted the accumulator) |
 | **D12 — ratified**: the 2-frame debounce on close-eyes stays *(recommendation)* | ditto | `9ccd1ae` |
 | **D15, D16 — yes**: check a G2 claim's sender arithmetic; defer a receive's credit until its source is held *(recommendation)* | ditto | `e1b41c9` — D15 as "carry enough of the chain": the send's parent, not the prefix (bounded packet); D16 with a send spending pending credit kept but not offered until the credit releases (backing). Residual → PROPOSALS D19 |
 | **D18 — yes**: a capped claimant set per held CID *(recommendation)* | ditto | `84efac6` (cap 16; an attested open block displaces an unattested claim of a full set — an addition, see PROPOSALS D18) |
@@ -196,7 +196,7 @@ them. Every row was checked in the code, not recalled.
 | 34, 35 | inflationary, activity-tied, **served** not declared | `storage-settlement.ts` → `settlementOutcome` (model: `sim/token-economy.ts`). ⚠ 34's 1M grant: one definition, `engine/core/block.ts` `MINT_AMOUNT` (D5, 2026-12-19). ⚠ The burn has no payer but a settling provider — D2 decided, not yet built |
 | 38 | per-file diminishing returns, reader-side | `read-credit.ts`, applied in `network/storage/economy.ts`; reporting is reader-signed. ("A chain object the provider can never alter" is not built: receipts are reader-signed but carried in the provider's settle block — PROPOSALS D3) |
 | 68 | free tier 1 GB | `FREE_TIER_BYTES` |
-| 69 | one paid read per file per cache window, network-wide | cache-gated credit (`network/storage/economy.ts` → `creditServingPeer`) + mesh-first fetch (`network/smoke/peer-fetch.ts`). ⚠ Found 2026-10-17: `StorageManager.retrieve`, the only path that credits, has **no app caller** — the UI reads through `store.retrieveAuto`. So 18/29/69 are built and tested but not exercised by the app (PROPOSALS D10) |
+| 69 | one paid read per file per cache window, network-wide | cache-gated credit (`network/storage/economy.ts` → `creditServingPeer`) + mesh-first fetch (`network/smoke/peer-fetch.ts`). Exercised by the app since D10 (2026-12-20, `8b93f72`): every app read goes through `SmokeStore.readBlock`, so a real read is credited — once per file per window, the repeat served from the reader's own copy (`app-reads.test.ts`, `e2e/read-economy.spec.ts`). (Found 2026-10-17: until then the only crediting path, `StorageManager.retrieve`, had no app caller.) Note: a re-FETCH inside the window (the reader could not keep the copy) is tapered, not refused — geometric ½, so ≤ 2× the file per window (#38) |
 | 70 | no flat cap | `NO_FLAT_PER_PAIR_CAP` (`read-receipts.ts`) |
 | 09-26 / 9 | relay-3 in the bootstrap list | `vite.config.ts` → `BOOTSTRAP_ADDRS` bakes every live box; there has been no relay-3 since the 2026-10-17 deletion, and the 2026-12-19 rebuild is two boxes (CLOUD.md → *Relay boxes*) |
 | 09-26 / 10 | history out of ARCHITECTURE | `docs/HISTORY.md` |
@@ -332,7 +332,7 @@ which is a topology claim hiding inside a constant.
 Lucian's improved rule replaced it: **one paid read per file per cache window,
 network-wide.** Most of it was already built, and not by bookkeeping — credit is
 gated on *who served the bytes*, so a local cache hit pays nobody
-(`lastServedBy = undefined`) and another reader's cache pays nobody (not a
+(no `servedBy`) and another reader's cache pays nobody (not a
 registered provider). No global cache index is needed, because whether the file
 is cached in the network is what decides whether the request reaches a provider
 at all.

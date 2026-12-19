@@ -91,6 +91,14 @@ with **no** `deviceId` as "this device" and could publish a custody
 self-receipt it had no right to. An absent identifier must fail closed —
 `servesFromThisDevice` (`network/storage/ownership.ts`).
 
+Again 2026-12-20 (attacking D10): a provider's presence beacon is signed, but
+the smoke address inside it is the signer's say-so, and since D10 a reader
+credits whoever claims the serving address. An impostor provider claiming an
+honest one's address diverts nothing to itself (the receipt goes to the honest
+peer, which refuses it) but costs the honest provider its credit, for the price
+of one registration (ARCHITECTURE §13 S35, an expected-fail test). A signature
+proves who wrote a field, not that the field is true of the signer.
+
 ### 1c. Fan-out that grows with every peer ever seen
 
 `SmokeStore.peerFallbacks` is a `Set` with an `add` and no remover, seeded from

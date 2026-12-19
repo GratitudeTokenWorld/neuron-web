@@ -720,6 +720,22 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
 >
+> **2026-12-20, D10 — app reads reach the read economy (`4462c77`, `8b93f72`,
+> `9ba2ec8`, `ba78459`):** unit suite **2,035 pass + 2 expected-fail** (S34;
+> S35, the smoke-address claim found attacking D10) / 192 files. Typecheck 0 on
+> all four configs, build clean (no test-face / dev-relay strings in `dist/`).
+> On the local-only stack (`LOCAL_ONLY` + `TEST_FACE` + **fast** clock, local
+> relay data wiped for the profile switch, `E2E_RELAYS=http://localhost:9092`):
+> `smoke` **5/5**, the new `read-economy` spec **1/1** (Bob opening Alice's file
+> credits her once — `read of <cid>… credited … (read 1 of this file this
+> window…)` on Bob, `read receipt from` on Alice; a second open credits nothing;
+> Alice opening her own file credits nothing), `storage-ui` **5/5**,
+> `file-index` (T10) + `transfer` **7/7**, `custody` (T9) **4/4** (14.4 min).
+> The mint needs three readers, so it is covered by `app-reads.test.ts` (one
+> settle per period at exactly the receipts' bytes; a stranger agrees). Client
+> only, nothing consensus-visible or relay-side changed (`createBlock` emits the
+> same bytes): no deploy, no wipe of the cloud relays. Cross-relay rows unrun.
+>
 > **2026-12-20, D9/D15/D16 — timestamps, sender arithmetic, pending credit
 > (`e1b41c9`, `0a35e53`, `e28c215`, `aebb444`):** unit suite **2,017 pass + 1
 > expected-fail** (S34, the residual proposed as D19) / 191 files; the S29 and

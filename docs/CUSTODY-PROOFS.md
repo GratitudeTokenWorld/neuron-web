@@ -28,7 +28,7 @@ Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
 | | custody from observed service — spot checks and reads feed the lease | `content/custody-sampling.ts` → `CustodyLiveness` (wired); owner-side checks in `network/storage/spot-checks.ts`. `selectChallenges` (the VRF-seeded sampling of B2) is **built, tested, unwired** |
 | | one lease clock, timed from the last **success** | `ProviderLedger.leaseClock` → `CustodyLiveness.lastEvidenceAt` (latest success, else first sight for the joining grace). Until 2026-10-17 a *failed* check also renewed the lease (SCREENING.md §17) |
 | | every fetched block is hash-checked against its CID before it is stored or credited | `network/smoke-store.ts` → `retrieveWithSource`, `cache` (`verifyCID`); until 2026-10-17 only pushes were checked, so a mesh peer could plant bytes under a real CID |
-| | a read credits the peer that served *that* read | `SmokeStore.retrieveWithSource` returns `{ data, servedBy }`; `StorageManager.retrieve` passes it to `ReadEconomy.creditServingPeer`. ⚠ No app code calls `StorageManager.retrieve` yet (PROPOSALS.md D10), so no real read is metered |
+| | a read credits the peer that served *that* read | `SmokeStore.retrieveWithSource` returns `{ data, servedBy }`; every app read goes through `SmokeStore.readBlock`, whose `ReadObserver` (installed by StorageManager) passes it to `ReadEconomy.creditServingPeer` — since D10 (2026-12-20, `8b93f72`) real reads are metered. Self-serve mints nothing; a provider counts held or discovered (`ProviderLedger.providerAt`) |
 | | the heartbeat's routing job, off-chain | `content/presence.ts` — signed presence beacon (#29/#40); `network/storage/presence-routing.ts`. Routing only: never custody evidence, never a payment input |
 | | per-file diminishing returns, reader-side, one paid read per file per cache window (#38/#69) | `content/read-credit.ts` + mesh-first `retrieve` |
 | | measured capacity, mandatory at selection (#24) | `content/calibration.ts`; `network/storage/calibration-book.ts` (the prober is the local key only — PROPOSALS.md D11) |
@@ -55,7 +55,6 @@ Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
 | | presence beacons ride the global storage/receipts topic | an `O(N)` shape to revisit (S5) |
 | | the settle validator bounded nothing (S9) | 20 forged settles minted 12.6M UNIT (`sim/mint-integrity.ts`). R0 built 2026-12-19 (`650b6ca`): registration, safe-integer counters, `periodIndex` tied to the timestamp. Still: readers need not be accounts; backdating an open is refused by T5 (D0, `dbdd4bb`) |
 | | identity quorum at consensus (S8) | **fixed 2026-12-19 (D0, `dbdd4bb`)**: `checkGenesis` runs the shared open rule (`engine/core/open-identity.ts`) — k = 2 baked attesters bound to the account key, network and time. Residual: until D14 a trusted attestation costs an IP and a client-supplied descriptor |
-| | app reads do not reach the read economy | `StorageManager.retrieve` has no app caller, so no real reading is metered and D4's numbers cannot be measured — PROPOSALS.md D10 |
 
 ### What 2026-10-17 changed in the receipt and custody path
 
@@ -214,7 +213,7 @@ Two things that falls out of it:
 
 H1 and H3 are measurable in `sim/` with a read-distribution model. **Neither
 has been run** (re-checked 2026-10-17 — no sim models the read-frequency
-distribution, and no real reading can be logged until PROPOSALS.md D10).
+distribution; real reading can be logged since D10, 2026-12-20 — PROPOSALS.md Part 5).
 Stating them unrun is the point — the design is a hypothesis, not a result.
 
 ---
