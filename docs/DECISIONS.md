@@ -123,6 +123,31 @@ per-signer ordering); PROPOSALS.md marks each *partly built, not ratified*.
 
 ---
 
+### 2026-12-19 — answers on PROPOSALS D0–D18
+
+Lucian's answers to the walk-through of PROPOSALS.md. "Everything else I go
+with your recommendation" covers the rows marked *(recommendation)*.
+
+| decision | his words | built |
+|---|---|---|
+| **D1 — yes, with a wipe**: bound `storage-settle` claims (R0) and apply timestamp rules T1/T2 *(recommendation)* | "Everything else I go with your recommendation" | — |
+| **D0 — yes, as proposed**: attestation v2 (network, account key, issue/expiry), one open-identity check in `addBlock`, light verification and relay admission; trusted attesters = baked keys per network, k = 2 *(recommendation)* | ditto | — |
+| **D6 — yes**: the publisher releases at 5 proven assigned failure domains *(recommendation)* | ditto | — |
+| **D7 — yes**: liveness evidence is the owner's own observations; receipts become nominations *(recommendation)* | ditto | — |
+| **D9 — yes**: timestamp rule T1–T5, 5 min skew *(recommendation)* | ditto | — |
+| **D10 — yes, after D1 and D0** (D3 is rejected, so the cap it waited for is one human = one account, which D0 enforces) *(recommendation)* | ditto | — |
+| **D12 — ratified**: the 2-frame debounce on close-eyes stays *(recommendation)* | ditto | `9ccd1ae` |
+| **D15, D16 — yes**: check a G2 claim's sender arithmetic; defer a receive's credit until its source is held *(recommendation)* | ditto | — |
+| **D18 — yes**: a capped claimant set per held CID *(recommendation)* | ditto | — |
+| **D5 — align the code on 1M UNIT** (#34); the burn-binding question is closed, not a concern | "fix the constant but the 1M unit for 100GB for 83 years, that's not a concern, ignore it" | — |
+| **D3, D4 — rejected: no per-human read cap.** One human = one account *is* the cap; recruiting many humans is the hard part | "don't cap it, the one human one account is the cap, it's hard to convince many humans to do this, you keep missing this strength" | — |
+| **D13 — rejected**: no live landmark overlay | "don't add it" | — |
+| **D17 — deferred** until everything else in PROPOSALS and the rest of the work is done | "defer this until we finish everything in the proposals and everything else we need to do" | — |
+| **D14 — keep the current liveness check** unless a better decentralised, lightweight, accurate one is proposed | "unless you have a better idea … the current one is fine" | — (premise checked below) |
+| **D8 — yes, conditionally**: only where removing a broadcast cannot stop a new user from requesting what they need | "check to see if this would stop new users from requesting things, if done safely, then I agree" | — |
+| **D2 — open**: he did not follow the proposal; any design must keep a concatenated record of every change, rotated at one year; he has an idea to make the chain parts more efficient | "we still need a concatenated record of some kind that tracks every update/change rotated at 1 year" | — |
+| **D11 — open**: no recommendation was given | — | — |
+
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 
 Paths are under `src/engine/content/` unless given. After the 2026-10-17
