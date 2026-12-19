@@ -1,13 +1,13 @@
 # Proposals awaiting Lucian's decision
 
-Written 2026-09-26 (D0–D9, from research Q1–Q8), extended 2026-10-17 (D10–D12)
-and 2026-10-19 (D13–D14). **Re-verified against the code 2026-12-15 at HEAD
+Written 2026-09-26 (D0–D9, from research Q1–Q8), extended 2026-10-17 (D10–D12),
+2026-10-19 (D13–D14) and 2026-12-19 (D15–D18). **Re-verified against the code 2026-12-15 at HEAD
 `a641b40`; D0 and D14 researched 2026-12-19
 ([research/2026-12-19/d0-d14.md](research/2026-12-19/d0-d14.md)).** This is the single list of what awaits Lucian. When he decides, the
 decision moves to [DECISIONS.md](DECISIONS.md) and this file keeps only what is
 still open.
 
-**Nothing in D0–D14 is decided.** Some of it was partly built on 2026-10-17 as a
+**Nothing in D0–D18 is decided.** Some of it was partly built on 2026-10-17 as a
 side effect of bug fixes; that is marked *partly built, not ratified* — code
 that exists is not a decision. Two inputs *are* already decided and are marked
 where they matter: one human = one account (DECISIONS #30/B6) and the 1M UNIT
@@ -35,6 +35,10 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 | **D12** | Close-eyes vs alternate-frame flicker | Keep the 2-frame debounce; revisit with real traces | **Built as recommended, awaiting ratification** (`core/face/challenges.ts:77`, `OPEN_FRAMES_TO_END_CLOSURE = 2`) |
 | **D13** | Show the 68 landmarks live during capture | UI only, any time | Untouched (nothing in `src/`) |
 | **D14** | Judge liveness on the relay from streamed frames | Researched 2026-12-19; decide with D0. Yes, as B4: each of the k attesters judges its own segment, with its own setup, order, clock, descriptor and 1:N gate. Never one judge countersigned by the others, and never detector-only sampling: both are 1-of-N. Server-paced with 2–3 frames in flight, TLS first, judges in separate unprivileged processes. Measure first: app-faithful cost, honest pass rate against uplink and RTT, server-side thresholds, a red-team injector | Untouched: `/face-verify/verify` still takes a client-supplied descriptor. Relay cost MEASURED on a `b2i.2c-2g` box (lower-bound pipeline): ~128 ms of one core per judged frame; 7.75 fps max per worker; ~15 frames/s per box at saturation; 300–424 MB per worker |
+| **D15** | G2 claims of an over-send (S29) | Check the sender's arithmetic in the claim, or refuse claims whose sender chain is not held | Untouched; pinned by `it.fails` (`src/ledger/identity-consensus.test.ts`) |
+| **D16** | A receive naming a send nobody holds (S30) | Defer the credit until the source is held, keeping replay-before-sender | Untouched; pinned by `it.fails` |
+| **D17** | TLS on the relays (S31) | Certificates before any further custody or D14 work | Untouched: relays speak plain HTTP |
+| **D18** | One owner per held storage copy (S27 residual) | A capped claimant set per CID | Untouched in substance; ownership hardened 2026-12-19 |
 
 **Method (D0–D9).** Four research streams, each owning linked questions so the
 answers could not pull against each other (Lucian, 2026-09-26: "Make sure that
@@ -464,7 +468,19 @@ researched like Q1–Q8.
 | **D13** | **Show the 68 landmarks live during capture.** Every poll already computes face-api's 68 points (`detectSolo`, `calibrateNeutral`, `detectChallenge`, `captureFaceDescriptor`) and throws them away after `metricsOf`. Drawn as a wireframe over `#faceVideo`, they show the user that tracking works and where their face sits in the square crop, which should help framing and the depth sweep. Built and running in WOTLK.FUN's face check (2026-10-19): `web/src/components/face/mesh.ts` (fixed topology), `FaceCheck.tsx` (`drawMesh`). | UI only, no consensus or relay change, nothing stored. Add an `onLandmarks(pts, frameSize)` callback to the detect loops; draw on a canvas between `#faceVideo` and `#captureGuide`, mirrored like the video, mapped through the same centred square (`squareSide` / `squareOriginX`, so it registers with the guide). Use ONE triangulation (Delaunay of a mean face: the eight frontal faces in face-api's demo photos, eye-aligned and averaged, so it is nobody's face), not a fresh one per frame, or the mesh flickers as expressions change; skip edges inside the eyes and inner lips. Fade out 300 ms after the last face (400 ms ramp). Gold-on-video at 1 px edges, brighter contours, 1.6 px dots stays readable without covering the cue guide. |
 | **D14** | **Judge liveness on the relay, from frames the browser streams.** ARCHITECTURE.md §10.6 (*Liveness is client-side only*): `/face-verify/verify` takes a client-supplied descriptor, so a modified client skips the camera, and recovery's trajectory proof is client-computed. With D0 alone, a trusted attestation costs an IP and 128 random floats. WOTLK.FUN runs this repo's pure modules (`landmarks`, `calibration`, `challenges`, `presence`, `cues`, `capture-guide`, `eye-hold`) unchanged on a server (2026-10-19), with the capture drivers ported to read frames from a WebSocket. Its laptop figures are imported, not reproduced here: decode ~20 ms, detect + 68 landmarks 40–80 ms, descriptor ~140 ms, ~4 Mbit/s at 10 fps. **Measured on a `b2i.2c-2g` relay** (2026-12-19, [face-bench](research/2026-12-19/face-bench/), lower-bound pipeline): ~128 ms of one core per judged frame; +~25 ms through the composed API; +~19 ms with a pure-JS decoder; 7.75 fps max per worker; ~15 frames/s per box; 300–424 MB per worker. With one frame in flight, the round trip caps a check at 2.3–4.4 fps (DERIVED), below the 3 fps the modules are tested at. Research: [research/2026-12-19/d0-d14.md](research/2026-12-19/d0-d14.md) | Decide with D0. If yes, use **B4**: each of the k attesters judges its own segment of one camera session, with its own setup, order, clock, descriptor and 1:N gate. A judged attestation is type `personhood-judged` in D0's v2 format and carries the judge's `issuedAt` (T5); per-type minimums stop 1 judged + 1 legacy from passing. Do not use one judge whose verdict the others countersign, and do not use detector-only sampling: both collapse 2-of-N to 1-of-N. Design: server-paced with 2–3 frames in flight (one in flight is too slow at real round-trip times); reveal the order one action at a time; TLS before any frame; judges in a fixed pool of separate unprivileged processes; JPEG header checked before decoding; slots = workers; a queue showing the client's place, with a ticket TTL; one live check per IP (/64); an idle timeout; early abort on static frames; frames kept in memory only; each recovery custodian releases only its own share, on its own judgment. It raises the Sybil price; it proves neither a camera nor a human. It sends face video to k operators, the opposite of §10.4's target, so write that down. Before deciding, measure: an app-faithful judge on real faces, on a non-burstable box, for ≥ 2 h; the honest pass rate against uplink and round-trip time; thresholds on server-side JPEG traces; a red-team injector, priced against an account's value. If adopted, keep the D13 overlay drawn from a local detection. The device then keeps the detector and drops only the recognition model |
 
-## Part 8. Carried over from the deleted HANDOFF.md
+## Part 8. Surfaced 2026-12-19
+
+Found by the D0/D14 research and the adversarial reviews of 2026-12-19; not
+researched like Q1–Q8.
+
+| # | decision | recommendation |
+|---|---|---|
+| **D15** | **G2 claims of an over-send** (ARCHITECTURE §13 S29). `verifyPacket` / `verifyChainInclusion` check quorum, the signed head and inclusion, never the sender's balance: a send of 1,000 × MINT from an account holding MINT is credited by the recipient's claim (MEASURED). A holder of the sender's whole chain refuses it. | Either carry enough of the sender's chain in the packet to check the arithmetic, or accept G2 claims only for amounts a light check can bound. Decide with D0 (both are consensus-visible, one wipe). |
+| **D16** | **A receive naming a send nobody holds** (S30). `checkLinkedBlock` checks the source only when held, so a receive credits on its own word. Tolerating a recipient replayed before its sender is a rule (CLAUDE.md), so the fix is not simply "refuse". | Apply such a receive as *pending*: the block stays in the chain, the credit counts only once the source is held or proven (G2). Consensus-visible; wipe. |
+| **D17** | **TLS on the relays** (S31). The face-map factor and the Shamir share store travel in plaintext; only release is ECDH-wrapped. | Certificates on both relays (names, or IP certificates) before any further custody or D14 work; D14 needs TLS anyway. Outward-facing, so Lucian's call. |
+| **D18** | **One owner per held storage copy** (S27 residual). A holder records the first signed claim on a CID; an honest second owner of identical bytes — or the real owner after a squatter — gets no copy at that holder. | A capped claimant set per CID (each claimant's own delete removes only its claim; bytes go when the set empties). Client-only, no wipe. |
+
+## Part 9. Carried over from the deleted HANDOFF.md
 
 Reconciled 2026-12-15 against both archived versions (`04d4eb9`, `494acd9^`).
 Everything else they listed is either done, in D0–D14 above, or in
