@@ -16,7 +16,7 @@ design), and any judgement about how the capture UI actually looks and feels.
 |---|---|---|
 | T1, T5, T5.3 | a **real camera**, and (for the 2-attester quorum and the 2-of-n share split) at least **two relays** | last green 2026-08-15; **T1 needs a real-camera re-run** after the liveness fixes in `9ccd1ae` |
 | T2, T3, T4, T6, T7 | a real camera for account creation by hand; their cross-relay halves need the cloud relays | last green 2026-08; **cross-relay halves unrun against the relays rebuilt 2026-12-19** (only the two live probes have run on them) |
-| T8, T9, T10 | nothing but the local stack (`npm run e2e`) | full suite 23/23 on 2026-10-17, **local-only** — every "on every relay" sub-step unrun. 2026-12-19 (local-only): T8 specs 13/13, T9 + T10 10/10 |
+| T8, T9, T10 | nothing but the local stack (`npm run e2e`) | full suite 23/23 on 2026-10-17, **local-only** — every "on every relay" sub-step unrun. 2026-12-19 (local-only): T8 specs 13/13, T9 + T10 10/10. 2026-12-20 after D8 (local-only): T9 4/4, T10 + smoke + storage-ui 16/16 |
 
 **Test proportionately** (PRINCIPLES.md → 4): run the rows a change touches,
 not the whole matrix; run the whole matrix before a deploy or a phase boundary.
@@ -716,6 +716,22 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > start nearer than `START_MAX_FRAC` (users told "Move back" first), and each
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
+>
+> **2026-12-20, D8 — ask, carry, tell only the parties (`3f867ab`…`347a391`):**
+> on the local-only stack (`LOCAL_ONLY` + `TEST_FACE` + fast clock, `E2E_RELAYS=
+> http://localhost:9092`): `smoke` + `storage-ui` + `file-index` (T10) **16/16**
+> (run twice, before and after the last client change); `custody` (T9) **4/4**
+> in 14.7 min on `1ac267b`. Before that commit T9 went 0/4, 1/4, 1/4: deleting
+> `peer-addrs` took away the only path the smoke WebRTC signals had (relays now
+> mirror `ws/{peerId}`, `0115feb`), signals through the relay arrived in bursts
+> that lost every ICE candidate (`ff78a74`), and requests sent over a WebRTC dial
+> stayed lost once a dial failed (`1ac267b` moves them onto the signalling
+> channel). The unit suite caught none of the three. Unit suite 2,001 pass +
+> 2 expected-fail (190 files), typecheck 0, build clean. Deployed to both
+> relays (pm2 stable after 60 s); `/presence` answered on both over https
+> (200 / 400 without `pub` / 403 forged / 204 preflight); probes `g1-resolve-smoke`
+> **57/57**, `backfill-smoke` **ALL CHECKS PASSED**. Cross-relay browser runs
+> still unrun.
 >
 > **2026-12-19, storage decisions D7, D6, D18 (`9af3492`, `7600428`, `84efac6`),
 > client-only:** `storage-ui` **5/5** on the local-only stack (`LOCAL_ONLY` +
