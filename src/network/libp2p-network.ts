@@ -5,7 +5,7 @@
  * Relays forward gossip and archive what they verify (SUPERNODE.md).
  *
  * This class is the façade: it owns the libp2p node, timers and gossip state.
- * The rules live in ./p2p/ — topics, gossip acceptance, lockouts, the known-relay
+ * The rules live in ./p2p/ — topics, gossip acceptance, the known-relay
  * table, the bounded caches, relay discovery and the IndexedDB store.
  */
 
@@ -30,7 +30,6 @@ import { multiaddr } from '@multiformats/multiaddr';
 import { GossipSub } from '@chainsafe/libp2p-gossipsub';
 
 import { EventEmitter } from '../core/events';
-import { LockoutNotice } from '../core/pin-crypto';
 // Engine blocks carry bigints, so they cannot travel as plain JSON: they go as
 // hex via the bigint-safe codec.
 import { encodeBlock, type Block as EngineBlock } from '../engine/core/block';
@@ -42,7 +41,7 @@ import type { CommitteeVote } from '../engine/consensus/finality';
 import {
   classifyTopic, startupTopics, engineShardTopics,
   topicAccounts, topicInbox, topicGeneration, topicStorageReceipts,
-  topicStorageCacheRequests, topicStorageDeleteRequests, topicStorageReplaceRequests, topicLockouts,
+  topicStorageCacheRequests, topicStorageDeleteRequests, topicStorageReplaceRequests,
   topicPeerAddrs, topicRelays, topicFileAnnouncements, topicEngineBlocks, topicEngineDeltaReq,
   topicEngineConflict, topicEngineVote,
 } from './p2p/topics';
@@ -53,7 +52,6 @@ import {
   isReplaceRequest, isFileAnnouncement, parsePeerAddrs, relayAnnouncePayload, acceptRelayAnnouncement,
   type ResetMessage, type RelayAnnouncement,
 } from './p2p/gossip';
-import { LockoutTable, isFreshLockoutNotice, isSignedLockoutNotice } from './p2p/lockouts';
 import {
   KnownRelayTable, DialBudget, relayPeerIdFromAddr, reconnectCandidates,
   lsLoadRelayAddrs, lsAddRelayAddr, lsRemoveRelayAddr, type KnownRelayRecord,
@@ -96,7 +94,6 @@ export class Libp2pNetwork extends EventEmitter {
   private operators: string[] = [];
   private generation = 0;
   private watchedInboxes: Set<string> = new Set();
-  private lockouts = new LockoutTable();
   /** Peer addrs, TTL-evicted on insert (PEER_ADDR_TTL_MS). */
   knownPeerAddrs: Map<string, PeerAddrEntry> = new Map();
   private rateLimiter = new PeerRateLimiter();
@@ -649,14 +646,6 @@ export class Libp2pNetwork extends EventEmitter {
         return;
       }
 
-      case 'lockouts': {
-        const notice = decode<LockoutNotice>(data);
-        if (!isFreshLockoutNotice(notice, Date.now())) return;
-        if (!(await isSignedLockoutNotice(notice))) return;
-        if (this.lockouts.offer(notice)) this.emit('lockout:received', notice);
-        return;
-      }
-
       case 'peer-addrs': {
         const msg = parsePeerAddrs(
           decode<{ peerId?: string; addrs?: string[]; smokeAddr?: string }>(data), this.peerId,
@@ -714,17 +703,6 @@ export class Libp2pNetwork extends EventEmitter {
   publishEngineVote(vote: CommitteeVote): void {
     if (!this.running) return;
     this.publish(topicEngineVote(this.network, vote.shard), vote as unknown as Record<string, unknown>);
-  }
-
-  publishLockout(notice: LockoutNotice): void {
-    if (!this.running) return;
-    this.lockouts.set(notice);
-    this.publish(topicLockouts(this.network), notice);
-  }
-
-  /** Is this account under an active decentralised lockout? */
-  isLockedOut(accountPub: string): boolean {
-    return this.lockouts.isLockedOut(accountPub, Date.now());
   }
 
   publishInboxSignal(recipientPub: string, senderPub: string, blockHash: string, amount: number, signature?: string): void {

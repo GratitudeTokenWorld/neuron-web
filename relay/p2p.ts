@@ -169,7 +169,6 @@ async function wireRelayNode(node: RelayNode) {
     pubsub.subscribe(`${pfx}/storage/receipts`);
     pubsub.subscribe(`${pfx}/storage/delete-requests`);
     pubsub.subscribe(`${pfx}/files`);
-    pubsub.subscribe(`${pfx}/lockouts`);
     pubsub.subscribe(`${pfx}/peer-addrs`);
     pubsub.subscribe(`${pfx}/relays`);
   }

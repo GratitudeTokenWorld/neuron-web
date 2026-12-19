@@ -1,7 +1,6 @@
 /**
  * PIN factor: PBKDF2-SHA-512 derivation, AES-256-GCM with the derived key,
- * per-account backoff in IndexedDB, the signed LockoutNotice, and the device
- * cache of the recovery share. No network-layer imports.
+ * per-account backoff in IndexedDB, and the device cache of the recovery share. No network-layer imports.
  */
 
 import { openDB } from 'idb';
@@ -24,20 +23,6 @@ export interface PinAttemptState {
   failedAttempts: number;
   lockedUntil: number; // unix ms, 0 = not locked
   lastAttemptAt: number;
-}
-
-export interface LockoutNotice {
-  accountPub: string;
-  failedAttempts: number;
-  lockedUntil: number;
-  timestamp: number;
-  /** ECDSA signature by accountPub over `lockout:{accountPub}:{failedAttempts}:{lockedUntil}:{timestamp}` */
-  signature?: string;
-}
-
-/** Canonical payload signed inside a LockoutNotice. */
-export function lockoutPayload(n: LockoutNotice): string {
-  return `lockout:${n.accountPub}:${n.failedAttempts}:${n.lockedUntil}:${n.timestamp}`;
 }
 
 // ── Database ───────────────────────────────────────────────────────────────────

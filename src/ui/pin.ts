@@ -4,8 +4,7 @@
  * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys } from '../core/account';
-import { signData } from '../core/crypto';
-import { LockoutNotice, checkPinLockout, decryptWithPinKey, derivePinRawBits, getBackoffMs, lockoutPayload, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
+import { checkPinLockout, decryptWithPinKey, derivePinRawBits, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
 import { toast } from './dom';
 import { fmtLockRemaining } from './format';
 import { node } from './state';
@@ -256,21 +255,9 @@ export async function requirePin(account: AccountWithKeys): Promise<boolean> {
       return 'ok';
     }
 
+    // The backoff is this device's (IndexedDB). No lockout notice is gossiped:
+    // nothing ever read one (DECISIONS.md D8).
     const state = await recordPinFailure(pub);
-    const backoffMs = getBackoffMs(state.failedAttempts);
-
-    // Publish decentralised lockout notice when backoff kicks in
-    if (backoffMs > 0 && node.net.running) {
-      const notice: LockoutNotice = {
-        accountPub: pub,
-        failedAttempts: state.failedAttempts,
-        lockedUntil: state.lockedUntil,
-        timestamp: Date.now(),
-      };
-      const keys = node.localKeys.get(pub);
-      if (keys) notice.signature = await signData(lockoutPayload(notice), keys);
-      node.net.publishLockout(notice);
-    }
 
     if (state.lockedUntil > Date.now()) {
       toast(`Wrong PIN - locked for ${fmtLockRemaining(state.lockedUntil - Date.now())}`, 'error');

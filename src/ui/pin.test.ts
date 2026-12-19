@@ -10,11 +10,10 @@ vi.mock('./state', () => ({
 }));
 vi.mock('./wallet', () => ({ saveWallet: () => {} }));
 vi.mock('./dom', () => ({ toast: (m: string, t: string) => { fake.toasts.push([m, t]); } }));
-vi.mock('../core/crypto', () => ({ signData: async () => 'sig' }));
 vi.mock('../core/pin-crypto', () => ({
   checkPinLockout: async () => fake.lockout,
   decryptWithPinKey: async () => null, derivePinRawBits: async () => new Uint8Array(32),
-  getBackoffMs: () => 0, lockoutPayload: () => '', recordPinFailure: async () => ({ failedAttempts: 1, lockedUntil: 0 }),
+  recordPinFailure: async () => ({ failedAttempts: 1, lockedUntil: 0 }),
   recordPinSuccess: async () => {},
 }));
 

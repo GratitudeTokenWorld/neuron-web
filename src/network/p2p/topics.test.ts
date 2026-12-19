@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   PROTOCOL_VERSION, classifyTopic, startupTopics, engineShardTopics, topicInbox,
   topicAccounts, topicGeneration, topicEngineBlocks, topicEngineVote,
-  topicRelays, topicLockouts, topicPeerAddrs,
+  topicRelays, topicPeerAddrs,
 } from './topics';
 
 describe('topic names', () => {
@@ -41,13 +41,21 @@ describe('classifyTopic', () => {
     }
   });
 
+  it('the topics D8 removed are neither subscribed nor routed (DECISIONS.md D8)', () => {
+    // lockouts: nothing ever read a notice — the backoff is the device's own.
+    for (const name of ['lockouts']) {
+      const t = `neuronchain/${PROTOCOL_VERSION}/${net}/${name}`;
+      expect(classifyTopic(net, t), name).toBeNull();
+      expect(startupTopics(net), name).not.toContain(t);
+    }
+  });
+
   it('routes each topic to its handler', () => {
     expect(classifyTopic(net, topicGeneration(net))).toBe('generation');
     expect(classifyTopic(net, topicEngineBlocks(net, 9))).toBe('engine-blocks');
     expect(classifyTopic(net, topicEngineVote(net, 9))).toBe('engine-vote');
     expect(classifyTopic(net, topicAccounts(net))).toBe('accounts');
     expect(classifyTopic(net, topicInbox(net, 'deadbeef'))).toBe('inbox');
-    expect(classifyTopic(net, topicLockouts(net))).toBe('lockouts');
     expect(classifyTopic(net, topicPeerAddrs(net))).toBe('peer-addrs');
     expect(classifyTopic(net, topicRelays(net))).toBe('relays');
   });

@@ -4,10 +4,9 @@
  * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys, buildAccount } from '../core/account';
-import { signData } from '../core/crypto';
 import { EncryptedKeyBlob, createEncryptedKeyBlob, generateRecoveryShare, recoverKeysWithFace, updateAttemptStateInBlob, verifyKeyBlobHash } from '../core/face-store';
 import { type FaceMap, loadModels, startCamera } from '../core/face-verify';
-import { LockoutNotice, cacheRecoveryShare, derivePinRawBits, getBackoffMs, getCachedRecoveryShare, lockoutPayload, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
+import { cacheRecoveryShare, derivePinRawBits, getCachedRecoveryShare, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
 import type { TrajectoryProof } from '../core/recovery-challenge';
 import { writeReloadLog } from '../core/reload-monitor';
 import { REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
@@ -200,14 +199,7 @@ export function wireFaceRecovery(): void {
           ? 'Face or PIN did not match. Decryption failed.'
           : 'Face did not match. Decryption failed. Try again with better lighting.';
         if (blob.pinVersion && blob.pinVersion >= 1 && pin) {
-          const state = await recordPinFailure(blob.pub);
-          const backoffMs = getBackoffMs(state.failedAttempts);
-          if (backoffMs > 0 && node.net.running) {
-            const notice: LockoutNotice = { accountPub: blob.pub, failedAttempts: state.failedAttempts, lockedUntil: state.lockedUntil, timestamp: Date.now() };
-            const keys = node.localKeys.get(blob.pub);
-            if (keys) notice.signature = await signData(lockoutPayload(notice), keys);
-            node.net.publishLockout(notice);
-          }
+          await recordPinFailure(blob.pub);
         }
         statusEl.innerHTML = `<span style="color:var(--danger)">${msg}</span>`;
         toast('Recovery failed', 'error');
