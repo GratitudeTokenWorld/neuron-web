@@ -50,6 +50,13 @@ export interface SignedPresence {
   signature: string;
 }
 
+/**
+ * How far ahead of the receiver's clock a beacon may be dated — one bound for
+ * the client (presence-routing.ts) and the relays that hold beacons
+ * (relay/presence.ts). A future-dated beacon would win every comparison.
+ */
+export const PRESENCE_MAX_SKEW_MS = 60_000;
+
 /** Longest IANA zone name is ~30 characters; anything longer is not a hint. */
 export const MAX_REGION_HINT_LENGTH = 64;
 

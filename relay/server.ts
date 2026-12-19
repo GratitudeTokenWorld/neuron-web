@@ -21,6 +21,7 @@
  *   keyblobs.ts        key-blob archive
  *   accounts.ts        account-record archive + /resolve selection
  *   files.ts           file-record archive + tombstone retirement
+ *   presence.ts        held presence beacons, asked for (/presence, D8)
  *   engine-blocks.ts   engine-block archive + fork (conflict) detection
  *   block-queries.ts   pure queries over block rows (proofs, sends, providers)
  *   backfill*.ts       demand-driven backfill from peers, and its limiter
@@ -51,6 +52,7 @@ import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
 import { loadAccounts, saveAccounts } from './accounts.js';
 import { TOMBSTONE_SWEEP_MS, loadFiles, retireExpiredTombstones, saveFiles } from './files.js';
 import { IP_LOG_SWEEP_MS, sweepIpLogs } from './rate-limit.js';
+import { sweepPresence } from './presence.js';
 import { createRelayHttpServer, listenOrExit } from './http.js';
 import { attachSmokeHub } from './smoke-hub.js';
 import { startP2P } from './p2p.js';
@@ -71,6 +73,7 @@ function startTimers() {
   setInterval(() => { saveKeyBlobs().catch(() => {}); }, 5_000);
   setInterval(() => { saveRecoveryShares().catch(() => {}); }, 5_000);
   setInterval(sweepIpLogs, IP_LOG_SWEEP_MS).unref?.();
+  setInterval(sweepPresence, IP_LOG_SWEEP_MS).unref?.();
   setInterval(() => { saveAccounts().catch(() => {}); }, 5_000);
   setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
   setInterval(retireExpiredTombstones, TOMBSTONE_SWEEP_MS).unref?.();

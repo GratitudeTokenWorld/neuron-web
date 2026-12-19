@@ -20,6 +20,7 @@ import {
   handleKeyBlobPost, handleKeyBlobGet, handleFaceVerifyChallenge, handleFaceVerify,
 } from './routes-identity.js';
 import type { AttesterKey } from './identity-keys.js';
+import { handlePresenceGet, handlePresencePost } from './presence.js';
 
 /** What the HTTP layer needs from main(): identities, and the p2p addrs once dialable. */
 export interface RelayHttpContext {
@@ -93,7 +94,8 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
   return createServer(async (req, res) => {
     // CORS preflight for the JSON-POST endpoints (face-verify, recovery-share,
     // keyblob). GET endpoints stay preflight-free by using query params only.
-    if (req.url?.startsWith('/face-verify') || req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')) {
+    if (req.url?.startsWith('/face-verify') || req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')
+      || req.url?.startsWith('/presence')) {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       // Must include x-network, or the cross-origin preflight to a SECOND relay
@@ -112,6 +114,8 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.url?.startsWith('/head-proof?')) handleHeadProof(req, res);
       else if (req.url?.startsWith('/token?')) handleToken(req, res);
       else if (req.url?.startsWith('/pending-sends?')) handlePendingSends(req, res);
+      else if (req.method === 'POST' && req.url === '/presence') await handlePresencePost(req, res);
+      else if (req.method === 'GET' && req.url?.startsWith('/presence?')) handlePresenceGet(req, res);
       else if (req.method === 'POST' && req.url === '/log-reload') handleLogReload(req, res);
       else if (req.method === 'POST' && req.url === '/recovery-share') await handleRecoveryShareStore(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/recovery-share/status?')) handleRecoveryShareStatus(req, res);

@@ -1,7 +1,8 @@
 /**
  * Per-IP limiting: who the client is (getClientIp / isTrustedProxy), who is
- * exempt (isLoopbackIp), and the four in-memory windows — attestation,
- * recovery release, recovery challenges, key-blob traffic. Owns the IP-keyed maps.
+ * exempt (isLoopbackIp), and the in-memory windows — attestation, recovery
+ * release, recovery challenges, key-blob traffic (per day), presence (per
+ * minute). Owns the IP-keyed maps.
  *
  * In-memory: a relay restart resets every window.
  */
@@ -34,12 +35,23 @@ export const RECOVERY_CHALLENGE_IP_MAX_PER_DAY = 2 * RELEASE_IP_MAX_PER_DAY;
 // verification leaves room for abandoned captures.
 export const FACE_CHALLENGE_IP_MAX_PER_DAY = 10 * IP_MAX_PER_DAY.testnet;
 
+// Presence (relay/presence.ts, DECISIONS.md D8) is ROUTING traffic, asked on
+// every provider-discovery poll and before a read, so it is limited per
+// minute, not per day. ASSUMED, not measured: a holder posts once per stats
+// period and on a few events; an asker names ≤ 64 accounts per GET, so 120 GETs
+// a minute is a whole discovery page every half second from one address.
+export const PRESENCE_IP_WINDOW_MS = 60 * 1000;
+export const PRESENCE_POST_IP_MAX = 30;
+export const PRESENCE_GET_IP_MAX = 120;
+
 /** ip → { count, windowStart } */
 export const ipVerifyLog = new Map<string, WindowEntry>();
 export const ipReleaseLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
 export const ipBlobLog = new Map<string, WindowEntry>();      // ip → { count, windowStart }
 export const ipRecoveryChallengeLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
 export const ipFaceChallengeLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
+export const ipPresencePostLog = new Map<string, WindowEntry>();   // per PRESENCE_IP_WINDOW_MS
+export const ipPresenceGetLog = new Map<string, WindowEntry>();    // per PRESENCE_IP_WINDOW_MS
 
 /**
  * Sweep the IP-keyed limiter maps: their size is a number the abuser picks
@@ -53,10 +65,13 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipReleaseLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipBlobLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipRecoveryChallengeLog, IP_WINDOW_MS)
-    + sweepExpiredWindows(ipFaceChallengeLog, IP_WINDOW_MS);
+    + sweepExpiredWindows(ipFaceChallengeLog, IP_WINDOW_MS)
+    + sweepExpiredWindows(ipPresencePostLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipPresenceGetLog, PRESENCE_IP_WINDOW_MS);
   if (dropped > 0) {
     dlog(`[Limits] swept ${dropped} expired IP window(s) — `
-      + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipRecoveryChallengeLog.size + ipFaceChallengeLog.size} live`);
+      + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipRecoveryChallengeLog.size + ipFaceChallengeLog.size
+        + ipPresencePostLog.size + ipPresenceGetLog.size} live`);
   }
 }
 
@@ -94,11 +109,13 @@ export function isLoopbackIp(ip: string) {
   return a === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(a);
 }
 
-/** Check-and-count in one step (recovery release, key blobs); false = over the cap. */
-export function checkAndRecordIp(log: Map<string, WindowEntry>, ip: string, max: number, now = Date.now()) {
+/** Check-and-count in one step (recovery release, key blobs, presence); false = over the cap. */
+export function checkAndRecordIp(
+  log: Map<string, WindowEntry>, ip: string, max: number, now = Date.now(), windowMs = IP_WINDOW_MS,
+) {
   if (isLoopbackIp(ip)) return true;
   const entry = log.get(ip);
-  if (!entry || windowExpired(entry, IP_WINDOW_MS, now)) {
+  if (!entry || windowExpired(entry, windowMs, now)) {
     log.set(ip, { count: 1, windowStart: now });
     return true;
   }
