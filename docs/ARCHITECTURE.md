@@ -537,7 +537,9 @@ Every GossipSub topic a client touches: `startupTopics` (subscribed in
 `Libp2pNetwork.start`), `engineShardTopics` (per own/followed shard) and
 `classifyTopic` (routing), all in `src/network/p2p/topics.ts` (names are
 `neuronchain/{PROTOCOL_VERSION}/{network}/…`). Interest-scoped topics are the
-target; the global ones still subscribed are open finding **S5** (§13).
+target. Since D8 (2026-12-19) a client subscribes at start to two global topics
+only, `generation` and `relays`; everything else it needs it **asks** a relay
+for over HTTP (SUPERNODE.md → *HTTP API*) or is **told** point to point.
 
 | Topic | Scope | Carries | State |
 |---|---|---|---|
@@ -547,25 +549,29 @@ target; the global ones still subscribed are open finding **S5** (§13).
 | `engine-vote/{shard}` | per-shard | committee finality votes with VRF proofs | ✓ `O(committee)` |
 | `inbox/{pubShort}` | per-recipient | payment / `nft-send` wake-ups | ✓ |
 | `accounts` | global | owners PUBLISH their own records; **clients do not subscribe** — relays archive them (G1) | ✓ `O(own)` for clients |
-| `files` | global | file announcements (how archives learn them); clients keep own-file records only | ⚠ clients still subscribe (S5) |
-| `storage/receipts` | global | signed receipts **and presence beacons** | ⚠ S5 — heartbeats it replaced were shard-scoped |
-| `storage/cache-requests`, `delete-requests`, `replace-requests` | global | replica placement / withdrawal (owner-signed; delete/replace prove ownership, S12) | ⚠ S5 |
-| `lockouts` | global | signed PIN-lockout notices, fresh ≤ 5 min, held in a table capped at `MAX_LOCKOUTS` (`p2p/lockouts.ts`). Stored only: `Libp2pNetwork.isLockedOut` has no caller, so nothing acts on a notice | ⚠ S5 — dead weight, goes with PROPOSALS D8 |
-| `generation` | global | testnet reset epoch (SUPERNODE.md → *Resets*) | operational |
-| `peer-addrs`, `relays` | global | connectivity | operational |
+| `files` | global | owners PUBLISH file announcements (how archives learn them); **clients do not subscribe** (D8) — a node's own records, a second device's included, come from `GET /files?owner=` (`NeuronNode.syncOwnFiles`) | ✓ `O(own)` for clients |
+| `generation` | global | an operator-signed testnet reset, published once by the operator's client **when it happens** (clients no longer republish their epoch every 20 s, D8); a client that missed it learns the epoch from the `/relay-info` aggregate it polls every 2 min, a relay from its peers' (SUPERNODE.md → *Resets*) | operational |
+| `relays` | global | relay announcements — how a new user finds relays beyond the baked ones | operational, `O(relays)` (kept by D8) |
 | `keyblobs`, `blob-requests`, `snapshots`, `blocks/{0..3}`, `votes` | — | **removed** (G3; S23; S24) — neither subscribed nor routed by clients or relays; blobs are targeted HTTP (§7) | ✓ |
+| `lockouts`, `peer-addrs`, `storage/receipts`, `storage/cache-requests`, `delete-requests`, `replace-requests` | — | **removed** (D8): lockout notices had no reader; nothing needs every peer's address; presence is asked of relays (`GET /presence`, §8.4); cache/delete/replace requests and custody receipts go to the parties they name on the smoke signalling channel (`smoke/storage-channel.ts`: the addressee's own `ws/{peerId}` topic through the relays — not a WebRTC dial, which a request must not depend on) | ✓ |
 
 **What a relay subscribes to** (`relay/p2p.ts`), for both networks: statically
-`accounts`, `generation`, `storage/cache-requests`, `storage/receipts`,
-`storage/delete-requests`, `files`, `lockouts`, `peer-addrs`, `relays` — plus a
-**mirror** of every `neuronchain/{PROTOCOL_VERSION}/…` topic a
-connected peer subscribes to, which is how the per-shard, `inbox` and
-`replace-requests` topics reach it. It *acts* on only six: `engine-blocks`,
-`accounts` and `files` are archived (each record verified), `engine-delta-req`
-is served from the archive, `generation` applies an operator-signed reset, and
-`peer-addrs` is cached and replayed to late joiners. Everything else it merely
-forwards — so a relay carries `O(network)` gossip by design, the tier that is
-allowed to be big (§11, principle 4).
+`accounts`, `generation`, `files`, `relays` — plus a **mirror** of every
+`neuronchain/{PROTOCOL_VERSION}/…` topic a connected peer subscribes to and of
+the smoke WebRTC signal topics `neuronchain/{network}/ws/{peerId}`, which is
+how the per-shard, `inbox` and signalling topics cross it
+(`relay/topic-mirror.ts`; a mirrored topic no peer holds is dropped every
+60 s, ≤ 50,000). Since D8 deleted the peer-addrs dials the relay is the
+signalling path: before, signals crossed only on direct client-to-client
+links (`0115feb`). Signals through the relay arrive in bursts, so
+`GossipSubHub` hands one sender's on in order, each after the last settled
+(else every ICE candidate beat its description and the dial timed out,
+`ff78a74`). It *acts* on five:
+`engine-blocks`, `accounts` and `files` are archived (each record verified),
+`engine-delta-req` is served from the archive, and `generation` applies an
+operator-signed reset. Everything else it merely forwards — so a relay carries
+`O(network)` gossip by design, the tier that is allowed to be big (§11,
+principle 4). Presence beacons it holds and answers for (`relay/presence.ts`).
 
 ### 6.2 Relays and federation
 
@@ -1066,8 +1072,17 @@ service:
 - **Presence** (`content/presence.ts`): a signed, **off-chain** beacon carrying
   the smoke address and display-only stats. Routing only — never custody
   evidence, never a payout input. An address is ephemeral, so it does not
-  belong on a chain. ⚠ It currently rides the GLOBAL `storage/receipts` topic
-  (S5).
+  belong on a chain. **Asked, not gossiped** (D8): a provider (and an owner
+  with un-released content) POSTs its beacon to the relays (`POST /presence`,
+  re-posted on the stats interval); a node asks `GET /presence?pub=…&pub=…` only for
+  the accounts it deals with — known providers, its files' holders, a file's
+  uploader before a read (`StorageManager.refreshPresence`,
+  `NeuronNode.learnSourcesFor`), and an owner with content to place or repair
+  asks again at most once a minute (`PRESENCE_ASK_MIN_MS`), since no beacon
+  streams in any more. The relay checks the signature and keeps the
+  newest per signer for `MAX_OFFLINE_MS`; the client re-verifies each beacon,
+  so a relay can withhold one, never forge one. A provider with no known
+  address is not selected: no topic would reach it.
 - **Discovery is by asking, not by broadcast** (`GET /providers`,
   `engine/content/provider-discovery.ts`). Storage blocks gossip on their
   account's shard topic, so on a 4096-shard network a node only sees its own
@@ -1112,10 +1127,10 @@ retention window.
   archive, and republishes — up to 4 attempts over ~3 min (5 s, 15 s, 45 s,
   120 s) — then leaves the 5-minute loop as the backstop. Withdrawals take the
   same path and matter more: a holder that misses a tombstone keeps serving.
-  `O(own files)`, and only while unconfirmed. Research D
-  (docs/research/2026-09-26/D-presence-topology.md → *Recommendation*) proposes
-  that clients stop subscribing to `files` and re-announce only until this
-  succeeds.
+  `O(own files)`, and only while unconfirmed. Since D8 clients no longer
+  subscribe to `files`: a second device learns the account's records from
+  `GET /files?owner=` (live and `withdrawn=1`, ≤ 200 each) at start, when a key
+  is added and on the discovery poll (`NeuronNode.syncOwnFiles`).
 
 **Why an archive query, not the DHT.** `kadDHT` in this build is client-mode
 only and unused for content, so "use the DHT" is a transport project before it
@@ -1846,7 +1861,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 |---|---|---|---|
 | S2 | **The settlement burn is taken as given.** A settle block's `storedBytes` — the figure the storage burn is computed from — is accepted as the provider states it. `validateSettlement` exists and would check it against the publish record, but it has no consensus caller, because that record is off-chain and validation cannot obtain it. So the burn is only as honest as the provider. | **open** — needs a design decision (commit the publish record where validation can see it) | `ProviderLedger.validate` (`content/provider-ledger.ts`), `StoragePayload.storedBytes` (`engine/core/block.ts`, marked ⚠ OPEN), `validateSettlement` (`content/storage-settlement.ts`) |
 | S4 | **The credit bounds hold for honest readers only.** The credit window / per-file taper is applied reader-side (`TAPER_IS_APPLIED_READER_SIDE`), so a colluding reader simply does not apply it. The second bound, sampled custody, is unwired: `selectChallenges` has no runtime caller and settlement never consults custody. And the distinct-reader floor (`MIN_DISTINCT_READERS` = 3) counts reader KEYS, because `distinctHumans` (`engine/core/sub-accounts.ts`) has no caller — three fresh keys pass it. | **open** — decision | `content/read-credit.ts`, `content/custody-sampling.ts`, `content/read-receipts.ts` |
-| S5 | **Global topics survive, including one regression.** Presence beacons ride the GLOBAL storage/receipts topic (`StorageManager.broadcastStorageStats` → `publishStorageReceipt`), where the heartbeats they replaced were shard-scoped — every node receives every provider's beacon. Clients also still subscribe to storage cache-/delete-/replace-requests, the file-announcement topic and lockouts (`startupTopics`; table in §6.1). The legacy block synapses, `votes` and `snapshots` are no longer part of this: they are unsubscribed on clients and relays (S23, S24). On the relay, `/pending-sends` is a linear, uncapped scan of the whole `engineBlockStore` per request (`findPendingSends`), and the per-sender-share cap specified in §11.1 is not built. | **open** — decision (beacon scoping, PROPOSALS D8) + build | `src/network/p2p/topics.ts`, `src/network/storage-manager.ts`, `relay/block-queries.ts` |
+| S5 | **Global topics survive, including one regression.** ~~Presence beacons ride the GLOBAL storage/receipts topic; clients also subscribe to storage cache-/delete-/replace-requests, `files`, `lockouts` and `peer-addrs`.~~ **The topic half is FIXED 2026-12-19 (D8,** `3f867ab`, `c0fd560`, `ba488e2`, `218ba35`, `e5cfbea`, `145b2aa`, `d4aa3c1`; follow-ups `0115feb`, `ff78a74`, `1699b08`, `1ac267b`**)**: a client subscribes at start to `generation` and `relays` only; presence is asked of relays (`GET /presence`), storage requests and receipts go point to point (§6.1). Still open: on the relay, `/pending-sends` is a linear, uncapped scan of the whole `engineBlockStore` per request (`findPendingSends`), and the per-sender-share cap specified in §11.1 is not built. | **open** — the relay half (`/pending-sends`) | `src/network/p2p/topics.ts`, `src/network/storage-manager.ts`, `relay/block-queries.ts` |
 | S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleGossipReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. **Still open:** *whose* testimony counts — any validly-signed receipt from any fresh key still marks a provider live and confirms a holder. | `src/network/storage-manager.ts` |
 | S3 | **`STORAGE_TIMING` was unguarded**: `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. | **FIXED 2026-09-23** — honoured only under `vite serve`, like `TEST_FACE` | `vite.config.ts` |
 | S16 | **`REQUIRED_ATTESTERS` / `LOCAL_ONLY` were honoured in a build** — either lowered a built bundle's attester quorum to 1. Same class as S3. | **FIXED 2026-10-17** — `requiredAttesters()`: a build never requires fewer than 2; only the dev server may go lower | `vite.config.ts` |
@@ -1854,7 +1869,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S8 | **Identity was not enforced at consensus.** `addBlock` never counted an open's attestations, no trusted set was configured, and an attestation did not bind the account key, network or time: self-attested, copied, 1970-dated and cross-network opens each took the 1M UNIT grant (measured, research/2026-12-19/d0-d14.md §2.2). | **FIXED 2026-12-19** (D0, `dbdd4bb`): attestation v2 + one open rule (`checkOpenBlock`) in `addBlock`, light verification and relay admission, baked trusted set at k = 2 (§10.2); the former `it.fails` in `src/ledger/identity-consensus.test.ts` pass. **Still open:** a trusted attestation costs an IP and 128 client-supplied floats until D14; both attesters are one operator and one failure domain (§10.5); a set change needs a build + wipe; no public nullifier/registry (D0b), so cross-attester dedup is S6 | `engine/core/open-identity.ts`, `engine/core/attestation.ts`, `engine/core/trusted-attesters.ts` |
 | S9 | **The settle validator bounded nothing.** Readers need not be accounts, receipt counters were unbounded, `periodIndex` was not tied to time and registration was not required: 20 forged settles at one timestamp minted 12.6M UNIT, and one `bytesTotal = 1e300` receipt 5.6×10²⁹¹ milli-UNIT (`sim/mint-integrity.ts`). | **MITIGATED 2026-12-19** (R0, D1, `650b6ca`) — a settle needs a registered provider, safe non-negative integer counters, and `periodIndex` = the period of its own timestamp; the author runs the same check before signing, and receipt intake refuses counters the validator would refuse a block over. Both measured forgeries are now refused. **Residual:** readers still need not be accounts and the floor counts keys (S4), so one block per real period is bounded only by exact integers; and a chain backdated to 1970 settles once per past period (~691×) until T5 (D0) — pinned in the sim | `ProviderLedger.validate` (`content/provider-ledger.ts`), `sim/mint-integrity.test.ts` |
 | S10 | **Timestamps were unbounded.** Nothing enforced monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **PARTLY FIXED 2026-12-19** (D1/D9) — **T1** (`fbe29e0`): `checkLinkedBlock` refuses a block dated before its parent or not a safe non-negative integer (and `checkGenesis` the latter); authors write `max(now, head)`. **T2** (`fe61404`): a block dated > 5 min past the receiver's clock is deferred, unstored and unjudged, at the client's gossip ingest and the relay's `archiveEngineBlock` — never in `addBlock`, on replay or on archive reload (`engine/core/timestamps.ts`, `engine/net/future-deferrals.ts`). A future date now buys at most the skew. **Open:** T4 — discovery still ranks by the (now ≤ 5 min ahead) claimed time and grace starts at the claimed `registeredAt`; T5 is built with D0 (`dbdd4bb`: each counted attestation's ≤ 15-min window must hold the open's timestamp, so an open dated 1970 or ten years ahead is refused); proof-claimed (G2) blocks carry no T2 check | `block-rules.ts`, `node.ts` (`handleIncomingEngineBlock`), `relay/engine-blocks.ts`; open: `selectDiscoveryBlocks`, `CustodyLiveness.noteRegistered` |
-| S11 | **Receipts from any key count as liveness evidence.** Measured: a laundering attack suppressed ALL repair (0 honest placements) and lost 13–40 of 40 objects in 90 days while the owner's screen read 10 live holders. | **FIXED 2026-12-19** (D7, `9af3492`) — a receipt is a nomination; only the owner's own probe, spot check, read or custody proof records liveness or admits a holder, and only one it assigned. Residual: receipts still ride the global `storage/receipts` topic (D8) | `StorageManager.handleReceipt` |
+| S11 | **Receipts from any key count as liveness evidence.** Measured: a laundering attack suppressed ALL repair (0 honest placements) and lost 13–40 of 40 objects in 90 days while the owner's screen read 10 live holders. | **FIXED 2026-12-19** (D7, `9af3492`) — a receipt is a nomination; only the owner's own probe, spot check, read or custody proof records liveness or admits a holder, and only one it assigned. Since D8 (`d4aa3c1`) a receipt goes only to the owner its request named, and spot-check receipts stay with the owner | `StorageManager.handleReceipt` |
 | S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnerOf`, fail closed; delete's bookkeeping (tracking, file index, signals, beacon re-broadcast) gated on the same proof 2026-10-17 (`711112e`) | `src/network/storage/ownership.ts`, `src/network/storage/delete-replace.ts` |
 | S13 | **Gossip could set a relay's signing key and face-verify URL**, redirecting enrolment and the raw face descriptor. | **FIXED 2026-09-26 / 2026-10-17** — keys and URLs only from the relay's own `/relay-info`; and since 2026-10-17 the raw descriptor, release proofs and Shamir shares go only to the baked attesters (`core/attester-candidates.ts`) — a self-announced relay had been a candidate, and share re-splitting, challenge fetch and the v3 share store all used every gossiped relay (an attacker announcing two relays collected the whole third factor) | `src/network/libp2p-network.ts`, `src/core/attester-candidates.ts`, `attesterCandidates` / `withAttesterKeys` / `pickRandomRelays` (`src/ui/attestation.ts`) |
 | S14 | **File withdrawals compared timestamps across signers** — anyone's future-dated tombstone deleted another person's file on every holder, permanently; the relay archive keyed on the CID alone. | **FIXED 2026-09-26** — per (CID, uploader) in the engine fold, holder sweep and relay archive; relay admission defers records >5 min ahead. Serving (`selectFileRecords` / `countLiveFiles`, so `/files`) still folded per CID until 2026-10-17 (`711112e`) | `engine/content/file-index.ts`, `NeuronNode.sweepWithdrawnContent`, `relay/files.ts` |
@@ -1873,7 +1888,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S29 | **G2 proof claims check no sender arithmetic.** `verifyPacket` checks quorum, signed head and inclusion only: an attested sender holding MINT sends 1,000 × MINT and the recipient's claim credits it (MEASURED ×1001). A holder of the sender's chain refuses the same block. | **open** — decision (PROPOSALS D15); D0 does not close it. Pinned by `it.fails` | `engine/core/counterparty-proof.ts`, `EngineLedger.registerVerifiedSend`, `src/ledger/identity-consensus.test.ts` |
 | S30 | **A receive naming a send nobody holds credits on its own word.** `checkLinkedBlock` checks the source only when held: `receive{sourceHash: random, amount: 1e6 × MINT}` is accepted (MEASURED). | **open** — decision (PROPOSALS D16); a fix must still let a recipient replay before its sender. Pinned by `it.fails` | `src/ledger/engine/block-rules.ts`, `src/ledger/identity-consensus.test.ts` |
 | S31 | **Relays speak plain HTTP.** The face-map input (one of v3 custody's three factors) and the Shamir share *store* cross the network in plaintext; only release is ECDH-wrapped. An on-path observer at account creation collects the face factor and both shares, leaving the PIN. | **open** — needs TLS on the relays (PROPOSALS D17) | `src/ui/account-create.ts`, `src/network/recovery-share.ts`, `relay/recovery.ts` |
-| S32 | **Payload-claimed identities keyed gossip state.** The relay's peer-addrs cache trusted the payload `peerId`, clients took anyone's peer-addrs, the smoke GossipSub hub trusted a signal's claimed `from`, and smoke-hub addresses were first-come. | **FIXED 2026-12-19** — keyed by the authenticated (StrictSign) sender; clients accept a peer's addrs from that peer or a pinned relay's replay, rewritten to the bare `/p2p/<hop>/p2p-circuit/p2p/<peer>` form, so the sender's transport prefix can never aim a dialer at a host it chose (a hop is reachable only through addresses the receiver already holds: its pinned relays and identify); a smoke-hub register is signed by the address key over a per-socket nonce. Owner-signed own-file announcements, and fresher than any held record or tombstone. | `relay/peer-addr-cache.ts`, `src/network/p2p/gossip.ts`, `relay/smoke-hub.ts`, `src/network/smoke/hubs.ts`, `storage/own-files.ts` |
+| S32 | **Payload-claimed identities keyed gossip state.** The relay's peer-addrs cache trusted the payload `peerId`, clients took anyone's peer-addrs, the smoke GossipSub hub trusted a signal's claimed `from`, and smoke-hub addresses were first-come. | **FIXED 2026-12-19** — (the peer-addrs half is moot since D8 deleted the topic and the relay cache, `145b2aa`) keyed by the authenticated (StrictSign) sender; clients accept a peer's addrs from that peer or a pinned relay's replay, rewritten to the bare `/p2p/<hop>/p2p-circuit/p2p/<peer>` form, so the sender's transport prefix can never aim a dialer at a host it chose (a hop is reachable only through addresses the receiver already holds: its pinned relays and identify); a smoke-hub register is signed by the address key over a per-socket nonce. Owner-signed own-file announcements, and fresher than any held record or tombstone. | `relay/peer-addr-cache.ts`, `src/network/p2p/gossip.ts`, `relay/smoke-hub.ts`, `src/network/smoke/hubs.ts`, `storage/own-files.ts` |
 | S33 | **A send could be received twice.** `checkLinkedBlock` checked that a receive matched its held source, never that the source was unclaimed, so a hand-signed second receive of the same send credited again (and an `nft-receive` re-took a token already sent on). Only the honest author path (`createReceive`) consulted the claimed set. Found by the chain-retention research. | **FIXED 2026-12-19** — a receive (and an `nft-receive`) is refused when its source is already claimed; checked against the claims, not the held send, so it holds when the recipient replays first | `src/ledger/engine/block-rules.ts`, `src/ledger/engine-ledger.ts` (`sendClaimed`), `src/ledger/identity-consensus.test.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
@@ -1918,9 +1933,8 @@ Not security findings, recorded so they are not lost:
 - **Built, with no caller** (`git grep` before believing any of them is wired):
   `EngineLedger.createUpdate` (profile updates travel in the signed account
   record, not on chain); `NeuronNode.startValidating`; `validateSettlement`
-  and `settlementFromReceipts` (`content/storage-settlement.ts` — S2);
-  `Libp2pNetwork.isLockedOut` (lockout notices are stored, nothing acts on
-  them — §6.1); and the post-quantum keys, which are generated and sealed with
+  and `settlementFromReceipts` (`content/storage-settlement.ts` — S2); and
+  the post-quantum keys, which are generated and sealed with
   every account while nothing signs or encapsulates with them.
 - **Discovery ranks by a self-reported time.** `selectDiscoveryBlocks` orders
   a relay's `/providers` page by each register block's own `timestamp`, and

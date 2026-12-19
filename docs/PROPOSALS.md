@@ -27,8 +27,8 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 | **D4** | **❌ REJECTED with D3** · Value of B | 30 GB/month to start, re-set from measured reading | Untouched; no data can exist until D10 |
 | **D5** | **✅ DECIDED: code → 1M; burn question closed** · Signup grant in code: 1M or 1,000 UNIT; should the burn bind sooner | Align the code on 1M (already decided, #34); decide the burn separately | Untouched: `block.ts:20` `MINT_AMOUNT` = 1,000 UNIT (and `STAKE_CAP`); `ledger/engine/types.ts:52` `MINT` = 1M UNIT |
 | **D6** | **✅ DECIDED yes — BUILT 2026-12-19** · `RELEASE_AT` = 5 proven assigned domains | Yes | **Built** (`7600428`): `RELEASE_AT = 5` (`engine/content/custody.ts`), separate from `MIN_REPLICAS` (2, "safe to close") and `REDUNDANCY_TARGET` (10). `releasePublisherCopy` hash-checks each holder's bytes (`proveCustody` → `verifyBlockIntegrity`) and counts the proven holders' distinct failure domains (`FailureDomains.domainOf`); below 5 it keeps the copy and says so. A fleet of fewer than 5 distinct domains never releases |
-| **D7** | **✅ DECIDED yes — BUILT 2026-12-19** · Liveness evidence (Q3) | Owner's own observations only; receipts become nominations | **Built** (`9af3492`): a receipt is a nomination (`storage/nominations.ts`: ≤ 60 per CID, ≤ 8 probes in flight, 5-min cooldown, swept); only the owner's own probe (hash-checked fetch), spot check, read or custody proof records liveness or admits a holder, and only a holder it assigned (`TrackedCid.assigned`, persisted). Third-party receipts no longer move a score. Still on the global `storage/receipts` topic (D8) |
-| **D8** | **⚠ DECIDED if no new user loses a way to request — readers being checked** · Topology (Q6) | "Ask, carry, tell only the parties" | **Partly built**: the dead topics are **done** — `snapshots`, `blocks/0..3` and `votes` are deleted, unsubscribed on clients and relays (decided, DECISIONS 2026-10-17; completed 2026-12-15, `a641b40`); shard publish incremental (`72346ee`, not ratified). **Remaining:** `peer-addrs`, `generation`'s 20 s publish, `lockouts`, presence on the global `storage/receipts` topic, point-to-point cache/receipt/delete/replace |
+| **D7** | **✅ DECIDED yes — BUILT 2026-12-19** · Liveness evidence (Q3) | Owner's own observations only; receipts become nominations | **Built** (`9af3492`): a receipt is a nomination (`storage/nominations.ts`: ≤ 60 per CID, ≤ 8 probes in flight, 5-min cooldown, swept); only the owner's own probe (hash-checked fetch), spot check, read or custody proof records liveness or admits a holder, and only a holder it assigned (`TrackedCid.assigned`, persisted). Third-party receipts no longer move a score. Since D8 a receipt goes only to the owner its request named (`d4aa3c1`) |
+| **D8** | **✅ DECIDED if no new user loses a way to request — BUILT 2026-12-19** · Topology (Q6) | "Ask, carry, tell only the parties" | **Built** in the reader check's order, each ask before its unsubscribe: `lockouts` deleted (`3f867ab`); clients stop subscribing to `files`, own records from `/files?owner=` (`c0fd560`); no periodic `generation` republish, the `/relay-info` poll is the catch-up (`ba488e2`); relay `POST`/`GET /presence` (`218ba35`), then presence off the topic (`e5cfbea`); `peer-addrs` deleted with the relay cache — **no `/peer-addrs` endpoint**, nothing needs a given peer's address (`145b2aa`); cache/delete/replace requests and receipts point to point (`d4aa3c1`), on the smoke signalling channel rather than a WebRTC dial (`1ac267b`); relays mirror the smoke signal topic, which had crossed only on the peer-addrs dials (`0115feb`); signals handed on in order (`ff78a74`); owners re-ask presence once a minute while placing (`1699b08`). A client subscribes at start to `generation` and `relays` only. Earlier: `snapshots`, `blocks/0..3`, `votes` (`a641b40`); shard publish incremental (`72346ee`, not ratified). Not done: shard topic cost at 10¹⁰ (Q6) |
 | **D9** | **✅ DECIDED yes — to build** · Timestamp rule T1–T5, skew 5 min | As written | T1 and T2 **built with D1** (`fbe29e0`, `fe61404`; T2 for engine blocks at gossip ingest and relay archive, and relay file records); T3 **built as bug fixes, not ratified as a rule**; T5 **built with D0** (`dbdd4bb`); T4 untouched |
 | **D10** | **✅ DECIDED yes, after D1 + D0** · Connect app reads to the read economy | After D1 (and D3) | Untouched: `StorageManager.retrieve` (`src/network/storage-manager.ts`) has no app caller |
 | **D11** | **✅ DECIDED: option a, counted per account** · Calibration needs shared probe results | Decide: signed shared results, or one local prober suffices | Untouched (`storage/calibration-book.ts:60`: prober = local key) |
@@ -272,7 +272,7 @@ turns every receipt into a nomination (`storage/nominations.ts`); the owner's
 own hash-checked probe of the nominee is the evidence, and only a holder the
 owner assigned is admitted. Third-party receipts move no score. The publisher's
 copy goes at `RELEASE_AT` = 5 proven failure domains (`releasePublisherCopy`).
-Not done: receipts still ride the global `storage/receipts` topic (D8).
+Receipts go only to the owner the request named since D8 (`d4aa3c1`).
 
 ### Q4. Wash reading: the mute is falsified, not merely unverified (B)
 
@@ -357,13 +357,14 @@ Not consensus-visible, so no wipe is needed. The migration order is in D's repor
 | `snapshots` | **gone** (`de6546e`, decided) |
 | `blocks/0..3` | **gone** — ignored since `de6546e` (decided), unsubscribed on clients and relays in `a641b40` |
 | shard `engine-blocks` | incremental on the 20 s tick (`72346ee`); full on peer-connect |
-| `peer-addrs` | unchanged: every client every 15 s (`broadcastPeerAddrs` timer, `libp2p-network.ts`), relay cache and replay (`relay/p2p.ts`, `relay/peer-addr-cache.ts`); now capped at 1,000 peers × 16 addrs (`4145144`) |
-| `generation` | unchanged: published on every 20 s tick when > 0 (`publishLocalData` → `publishGeneration`, `node.ts`) |
+| `peer-addrs` | **gone** (`145b2aa`): no broadcast, no relay cache or replay; `checkCircuitAddrs` still raises `relay:addresses-ready` for the storage layer |
+| `generation` | published only by an operator's reset (`ba488e2`); clients poll the `/relay-info` aggregate every 2 min |
 | `votes` | **gone** (`a641b40`, completing the same decision) |
-| `lockouts` | unchanged (published from `ui/pin.ts`, `ui/recovery.ts`); notices are stored but nothing reads them — `Libp2pNetwork.isLockedOut` has no caller |
-| presence beacons | unchanged: still on the global `storage/receipts` topic (`storage/presence-routing.ts`, S5) |
-| `storage/receipts`, `cache-requests`, `delete-requests`, `replace-requests` | unchanged, global |
-| relay `GET /presence`, `GET /holders` | not built (`/providers` exists) |
+| `lockouts` | **gone** (`3f867ab`) |
+| `files` | publish-only (`c0fd560`); own records from `/files?owner=` (`NeuronNode.syncOwnFiles`) |
+| presence beacons | asked: `POST`/`GET /presence` on the relays (`218ba35`, `e5cfbea`) |
+| `storage/receipts`, `cache-requests`, `delete-requests`, `replace-requests` | **gone** (`d4aa3c1`): point to point to the named party, on the smoke signalling channel (its `ws/{peerId}` topic) |
+| relay `GET /presence` | built (`218ba35`); `GET /holders` not built — an owner knows its holders, a reader asks `/files?cid=` then the uploader's presence |
 
 **D8 reader check (2026-12-19, Lucian's condition: no new user may lose a way to
 request anything).** Every remaining global topic, who reads it on a client, and
@@ -376,10 +377,34 @@ move the readers, then unsubscribe.
 | `lockouts` | nobody (`isLockedOut` has no caller) | nothing | delete → **safe now** |
 | `files` | `OwnFiles.onAnnouncement`, which keeps only the account's **own** records (a second device's announcements) | nothing — other users' files come from the archives (`/files`) | publish-only like `accounts`; own records from the archive query → **safe now** |
 | `generation` (relays publish every 20 s) | the reset reload | learn the current epoch — already read across relays over `/relay-info` at start | publish only on a change; clients poll the `/relay-info` aggregate → **safe** |
-| `peer-addrs` | `node.ts` dials **every** peer it hears about (`O(N)` connections) and adds fetch fallbacks | reach a specific peer — already possible through any connected relay (`dialOrder`) | a relay lookup `/peer-addrs?peer=` asked only for peers this node needs → **safe after the endpoint** |
+| `peer-addrs` | `node.ts` dials **every** peer it hears about (`O(N)` connections) and adds fetch fallbacks | reach a specific peer — already possible through any connected relay (`dialOrder`) | a relay lookup `/peer-addrs?peer=` asked only for peers this node needs → **safe after the endpoint**. *Corrected when built:* no reader needs a given peer's libp2p address — storage reaches a holder by its smoke address (presence), and fetch fallbacks come from presence too — so the endpoint would have had no caller and was not built (`145b2aa`) |
 | `storage/receipts` | receipts → `handleReceipt`; **presence beacons → provider addresses** | **yes: a publisher needs providers' addresses to request storage** | relays serve signed presence (`/presence`); receipts go to the owner directly (D7 makes them nominations) → **safe only after the ask exists** |
 | `storage/cache-`, `delete-`, `replace-requests` | the providers each request names | nothing as a requester; a provider learns its work | delivered to the named targets at their presence address; an offline holder catches up through repair and the archive withdrawal sweep → **safe after `/presence`** |
 | `relays` | `KnownRelayTable` | **yes: how a new user finds relays beyond the baked ones** | keep — `O(relays)`, not `O(users)` |
+
+**Built 2026-12-19** in that order (status table → D8). **A reader the table
+missed:** the smoke WebRTC signal topic (`neuronchain/{network}/ws/{peerId}`,
+no protocol version, so outside the relay's mirror) crossed only on the direct
+links `peer-addrs` made every client dial. Deleting `peer-addrs` broke every
+smoke dial between browsers — the custody spec caught it, the unit suite did
+not; relays now mirror it (`0115feb`). Two more followed from the same
+change: through the relay a dial's signals arrive in a burst and every ICE
+candidate beat its description (`ff78a74`), and an owner learned the address
+of a provider that came up after its last ask only at the 10-min poll
+(`1699b08`). And the requests first went as HTTP over a WebRTC dial: an
+owner's dial to a holder failed often enough — and smoke keeps a failed
+peer connection, so it stayed failed — that the custody spec lost holders the
+gossip had reached; they now ride the signalling channel itself
+(`1ac267b`). Each removal has a test
+that its reader still gets the data with no topic: `topics.test.ts` (*the
+topics D8 removed are neither subscribed nor routed*; *subscribes at start to
+the reset epoch and the relay list*), `own-files.test.ts` (*a fresh device
+learns its own files without the file topic*), `libp2p-network.test.ts`
+(*reset epoch with no periodic generation gossip*; *without peer-addrs
+gossip*), `storage-manager.test.ts` (*presence is asked of the relays, never
+gossiped*, incl. a fresh node), `delete-replace.test.ts` (*storage messages go
+point to point … no topic*, incl. *a fresh owner that heard no gossip … can
+store*), `relay/presence.test.ts`.
 
 ### Q8. How far block timestamps can be trusted (C)
 

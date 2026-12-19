@@ -39,7 +39,8 @@ Where things live:
 | `recovery.ts`, `keyblobs.ts` | recovery shares + release backoff, key-blob archive |
 | `accounts.ts`, `files.ts`, `engine-blocks.ts`, `block-queries.ts` | the three archives and the pure queries over block rows |
 | `backfill.ts`, `backfill-limiter.ts`, `generation.ts` | demand-driven backfill, operators + reset epoch + the wipe |
-| `p2p.ts`, `peer-addr-cache.ts`, `smoke-hub.ts`, `turn.ts` | libp2p node and gossip handlers, the `/smoke-hub` WebSocket, TURN credentials |
+| `presence.ts` | providers' signed presence beacons (in memory) and `/presence` |
+| `p2p.ts`, `topic-mirror.ts`, `smoke-hub.ts`, `turn.ts` | libp2p node and gossip handlers, which peer topics are mirrored (and dropped), the `/smoke-hub` WebSocket, TURN credentials |
 | `persist.ts`, `identity-keys.ts` | crash-safe writes, peer / signing / attester keys |
 
 `relay/` is typechecked (`tsconfig.relay.json`, part of `npm run typecheck`) and
@@ -102,6 +103,8 @@ network in an `x-network` header.
 | `GET /block?hash=&network=` | one archived block (`{ blockHex }`), for explorer search; 404 when unknown | content hash + account signature; display-only, never applied to the ledger |
 | `GET /providers?network=&limit=` | storage providers this archive knows: each one's latest `storage-register`, hex-encoded, plus recent `storage-deregister` **tombstones** (clients take the union across relays, so omitting a departed provider is not enough — one relay still serving the stale register would resurrect it). Default 20, cap 50; departures take no slot and stop being served after 2 × `MAX_OFFLINE_MS`. Only these two block types are decoded — `storage-settle` blocks carry receipts, and decoding them per request would be an amplifier. Addresses and bytes held are not here: they travel in the provider's signed off-chain **presence beacon** (`content/presence.ts`) | each block verified client-side (`foldProviderBlocks`) — the relay serves the PROVIDER's own signatures, so it can choose what to show but cannot invent, inflate or forge. Ask several relays for the union |
 | `GET /files?network=[&cid=][&owner=][&withdrawn=1][&limit=]` | `{ records, total }` — file records this archive holds; `total` is **this archive's** live-file count, never a network total. Default 50, cap 200. Withdrawals are served as tombstones (`removed: true`), because absence cannot tell a holder a file was withdrawn; `withdrawn=1` returns ONLY those — how a provider learns to drop content the owner deleted while it was not listening. A tombstone is retained for `max(2 × MAX_OFFLINE_MS, 30 × STORAGE_EPOCH_MS)` (30 days at production timing) and then retired | each record verified client-side (`foldFileRecords`), which REBUILDS the signed payload from the record's own fields — so a relay cannot invent a file, inflate a size, or attribute one to the wrong account |
+| `POST /presence` | store a holder's own signed presence beacon `{ beacon: { pub, smokeAddr?, countryCode?, capacityGB?, storedBytes?, ts }, signature }` (D8 — this replaced the global `storage/receipts` topic). Only the signed fields are kept; newest `ts` per signer wins (an older one is a 200 no-op); held in memory for `MAX_OFFLINE_MS` (one lease), at most 100,000 beacons (oldest evicted), cleared by a wipe. 400 malformed, more than 60 s ahead, or older than one lease; 403 not signed by `pub`; 404 no account record for `pub` here yet | — (the client re-verifies every beacon it is served) |
+| `GET /presence?network=&pub=…&pub=…` | `{ beacons }` — the newest beacon held for each named account, 1–64 accounts per request (400 otherwise); nothing for an account with no beacon. Never enumerable: a caller must name whom it asks about | `verifyStorageMsg` over `presencePayload` against the named account's engine key (`ProviderPresence.accept`) — a relay can withhold a beacon or serve an older one, never forge one. Ask several relays |
 | `POST /face-verify/challenge` | a single-use enrolment session: `{ challengeId, type, expiresAt }` (`type` is the head-turn direction; 15 min ttl) | — |
 | `POST /face-verify/verify` | personhood attestation for `{ accountId, descriptor, faceMapHash, challengeId, username?, nullifier? }` → `{ nullifier, attestation, attesterPub }` | attestation signature + quorum on the open block |
 | `POST /keyblob` \| `GET /keyblob?username=\|pub=&network=` | targeted key-blob store/fetch (there is no `keyblobs` gossip topic). **`POST` takes owner-signed blobs only** (since 2026-12-15): `blob.sig` is the account's engine key over `keyblob:{network}:{pub}:{username}:{ts}:{sha256(covered fields)}` (`src/engine/core/key-blob-sig.ts`), and only the signed fields are stored. 403 unsigned or bad signature; 409 `username belongs to another account` (another pub under a name this relay has attested, or already held here by another verified pub); 400 malformed or `ts` more than 5 min ahead; an older `ts` from the same owner is a 200 no-op. `GET` by `pub` is keyed; by `username` it answers with the one holder of the name, never a non-claimant of an attested name | the client verifies the same signature on every fetched blob and prefers the pub `/resolve` names; the blob opens only with face+PIN+share (v3); `linkedAnchor` re-checked against the on-chain record at recovery. A relay can still withhold a blob or serve an older signed one — ask several |
@@ -127,6 +130,8 @@ other, and requests with no socket address share one `unknown` bucket.
 | Recovery challenges issued (`/recovery-share/challenge`) | 60 per IP | 429 `… recovery challenges per IP per 24h` |
 | Release attempts (`/recovery-share/release`) | 30 per IP | 429 `… release attempts per IP per 24h` |
 | Key-blob reads + writes (`/keyblob`, one shared bucket) | 60 per IP | 429 |
+| Presence beacons posted (`POST /presence`) | 30 per IP **per minute** (a 60 s window, unlike the 24 h ones) | 429 `… beacons per IP per minute` |
+| Presence queries (`GET /presence`) | 120 per IP **per minute**, ≤ 64 accounts each | 429 / 400 |
 | Key blobs stored (`MAX_KEY_BLOBS`, `relay/keyblobs.ts`) | 100,000 | none — at the cap the oldest are evicted, **unattested rows before attested ones** |
 | Key-blob write not signed by the account key / name held by another account / `ts` > 5 min ahead | — | 403 / 409 / 400 |
 | Accounts per face (`FACE_MAX`) | 3 testnet (`FACE_MAX_TESTNET`), 1 mainnet | 429 `Face limit reached (k/N on <network>)` |
@@ -565,8 +570,7 @@ certificate's `notAfter` (`openssl s_client … | openssl x509 -noout -dates`) �
 a date within 20 days means renewal is failing (`journalctl -u caddy`).
 
 **Knobs to raise as you grow (not now):** `maxReservations` (1024 browser
-circuits/relay), the per-circuit limits (1 GB / 1 h) and the peer-address cache
-(2,048 = 2 × reservations), in `relay/p2p.ts` and `relay/peer-addr-cache.ts` —
+circuits/relay) and the per-circuit limits (1 GB / 1 h), in `relay/p2p.ts` —
 raise these, or better, add more relays, when a single box approaches
 saturation.
 
