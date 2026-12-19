@@ -14,6 +14,8 @@ export interface RuleContext {
   nftOwner(tokenId: string): string | undefined;
   /** A receive has already claimed this nft-send (it replayed first). */
   nftTransferClaimed(sendHash: string): boolean;
+  /** A receive has already claimed this send — known even when the send is not held. */
+  sendClaimed(sendHash: string): boolean;
   /** ProviderLedger.validate — the provider rules for storage-* blocks. */
   validateStorage(block: Block): string | null | undefined;
 }
@@ -49,6 +51,9 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
   if (block.type === 'receive') {
     if (block.amount === undefined || block.amount <= 0n) return 'receive amount must be positive';
     if (block.balance !== head.balance + block.amount) return 'receive balance inconsistent';
+    // A send credits once. Checked against the claims, not the held source, so it
+    // holds when the recipient replays before the sender.
+    if (block.sourceHash && ctx.sendClaimed(block.sourceHash)) return 'source send already received';
     // If we hold the source send, the amount must match it; if not, the
     // self-consistent delta above still bounds the damage.
     const src = block.sourceHash ? ctx.getBlock(block.sourceHash) : undefined;
@@ -83,6 +88,7 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
   if (block.type === 'nft-receive') {
     if (block.balance !== head.balance) return 'nft-receive must preserve balance';
     if (!block.tokenId || !block.sourceHash) return 'nft-receive missing token/source';
+    if (ctx.nftTransferClaimed(block.sourceHash)) return 'source nft-send already received';
     // Check the source nft-send when held; if absent (replay order), apply
     // optimistically — any holder of the source rejects a forgery.
     const src = ctx.getBlock(block.sourceHash);

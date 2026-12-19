@@ -10,6 +10,7 @@ import { createOpenBlock, createBlock, type Block } from '../engine/core/block.j
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { verifyAccountHead } from '../engine/core/light-verify.js';
 import { buildPacketFromChain } from '../engine/core/counterparty-proof.js';
+import { nftTokenId } from './engine/nft-state.js';
 
 /**
  * The identity and money holes measured on 2026-12-19
@@ -192,6 +193,48 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
     const inflated = next(eve, eOpen, accE, { type: 'receive', balance: MINT + 500n, sourceHash: send.hash, amount: 500n });
     for (const b of [aOpen, send, eOpen]) expect(l.addBlock(b).success).toBe(true);
     expect(l.addBlock(inflated)).toEqual({ success: false, error: 'receive does not match source send' });
+  });
+
+  describe('a send is received once (found by the chain-retention research, 2026-12-19)', () => {
+    function pair() {
+      const alice = generateKeyPair(), eve = generateKeyPair();
+      const accA = new AccountAccumulator(), accE = new AccountAccumulator();
+      const aOpen = openFor(alice, {}, accA), eOpen = openFor(eve, {}, accE);
+      const send = next(alice, aOpen, accA, { type: 'send', balance: MINT - 100n, recipient: eve.pub, amount: 100n });
+      const r1 = next(eve, eOpen, accE, { type: 'receive', balance: MINT + 100n, sourceHash: send.hash, amount: 100n });
+      const r2 = next(eve, r1, accE, { type: 'receive', balance: MINT + 200n, sourceHash: send.hash, amount: 100n });
+      return { eve, aOpen, send, eOpen, r1, r2 };
+    }
+
+    it('a validator holding the send refuses a second receive of it', () => {
+      const { eve, aOpen, send, eOpen, r1, r2 } = pair();
+      const l = ledger();
+      for (const b of [aOpen, send, eOpen, r1]) expect(l.addBlock(b).success).toBe(true);
+      expect(l.addBlock(r2)).toEqual({ success: false, error: 'source send already received' });
+      expect(l.getAccountBalance(eve.pub)).toBe(Number(MINT + 100n));
+    });
+
+    it('so does one that replays the recipient first and never holds the send', () => {
+      const { eve, eOpen, r1, r2 } = pair();
+      const l = ledger();
+      for (const b of [eOpen, r1]) expect(l.addBlock(b).success).toBe(true);
+      expect(l.addBlock(r2)).toEqual({ success: false, error: 'source send already received' });
+      expect(l.getAccountBalance(eve.pub)).toBe(Number(MINT + 100n));
+    });
+
+    it('an NFT transfer is received once', () => {
+      const alice = generateKeyPair(), eve = generateKeyPair();
+      const accA = new AccountAccumulator(), accE = new AccountAccumulator();
+      const aOpen = openFor(alice, {}, accA), eOpen = openFor(eve, {}, accE);
+      const contentRef = 'cd'.repeat(32);
+      const mint = next(alice, aOpen, accA, { type: 'nft-mint', balance: MINT, tokenId: nftTokenId(alice.pub, 1, contentRef), contentRef });
+      const nsend = next(alice, mint, accA, { type: 'nft-send', balance: MINT, tokenId: mint.tokenId, recipient: eve.pub });
+      const nr1 = next(eve, eOpen, accE, { type: 'nft-receive', balance: MINT, tokenId: mint.tokenId, sourceHash: nsend.hash });
+      const nr2 = next(eve, nr1, accE, { type: 'nft-receive', balance: MINT, tokenId: mint.tokenId, sourceHash: nsend.hash });
+      const l = ledger();
+      for (const b of [aOpen, mint, nsend, eOpen, nr1]) expect(l.addBlock(b).success).toBe(true);
+      expect(l.addBlock(nr2)).toEqual({ success: false, error: 'source nft-send already received' });
+    });
   });
 
   it.fails('KNOWN HOLE (new — unheld-source receive, research 2026-12-19 §2.3): a receive naming a send nobody holds does not credit', () => {

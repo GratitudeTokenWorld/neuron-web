@@ -129,7 +129,7 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     });
     expect(at(10).fleetNodes / at(1).fleetNodes).toBeCloseTo(10, 0);
     expect(balance).toBeLessThan(2);
-  });
+  }, 120_000);   // runs the real HRW assignment (8,000 accounts × 128 nodes); ~30 s under full-suite load
 
   it('the shipping client persists whole subscribed shards — the term retention does not fix', () => {
     const perYear = mixPerYear(MIXES.humans, costs, (c) => c.device);

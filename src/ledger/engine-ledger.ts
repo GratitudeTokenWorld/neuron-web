@@ -97,6 +97,7 @@ export class EngineLedger extends EventEmitter {
     nftMinted: (tokenId) => this.nfts.info.has(tokenId),
     nftOwner: (tokenId) => this.nfts.owner.get(tokenId),
     nftTransferClaimed: (hash) => this.nfts.claimed.has(hash),
+    sendClaimed: (hash) => this.claimedSends.has(hash),
     validateStorage: (block) => this.providerLedger.validate(block),
   };
 
