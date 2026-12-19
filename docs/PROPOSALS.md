@@ -26,8 +26,8 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 | **D3** | **❌ REJECTED — one human = one account is the cap** · Mint defence (Q4/Q5) | Per-human read-credit budget on the reader's chain; reader floor → 1 | Untouched (`rootOf` is never passed; the floor of 3 counts keys) |
 | **D4** | **❌ REJECTED with D3** · Value of B | 30 GB/month to start, re-set from measured reading | Untouched; no data can exist until D10 |
 | **D5** | **✅ DECIDED: code → 1M; burn question closed** · Signup grant in code: 1M or 1,000 UNIT; should the burn bind sooner | Align the code on 1M (already decided, #34); decide the burn separately | Untouched: `block.ts:20` `MINT_AMOUNT` = 1,000 UNIT (and `STAKE_CAP`); `ledger/engine/types.ts:52` `MINT` = 1M UNIT |
-| **D6** | **✅ DECIDED yes — to build** · `RELEASE_AT` = 5 proven assigned domains | Yes | Untouched: `MIN_REPLICAS = 2` (`custody.ts:24`) |
-| **D7** | **✅ DECIDED yes — to build** · Liveness evidence (Q3) | Owner's own observations only; receipts become nominations | Untouched in substance (`StorageManager.handleReceipt`). **Bounded, not ratified**: observations kept only for known providers and tracked CIDs, capped and swept (`92b8a68`); a failure no longer renews a lease (`934cdca`) |
+| **D6** | **✅ DECIDED yes — BUILT 2026-12-19** · `RELEASE_AT` = 5 proven assigned domains | Yes | **Built** (`7600428`): `RELEASE_AT = 5` (`engine/content/custody.ts`), separate from `MIN_REPLICAS` (2, "safe to close") and `REDUNDANCY_TARGET` (10). `releasePublisherCopy` hash-checks each holder's bytes (`proveCustody` → `verifyBlockIntegrity`) and counts the proven holders' distinct failure domains (`FailureDomains.domainOf`); below 5 it keeps the copy and says so. A fleet of fewer than 5 distinct domains never releases |
+| **D7** | **✅ DECIDED yes — BUILT 2026-12-19** · Liveness evidence (Q3) | Owner's own observations only; receipts become nominations | **Built** (`9af3492`): a receipt is a nomination (`storage/nominations.ts`: ≤ 60 per CID, ≤ 8 probes in flight, 5-min cooldown, swept); only the owner's own probe (hash-checked fetch), spot check, read or custody proof records liveness or admits a holder, and only a holder it assigned (`TrackedCid.assigned`, persisted). Third-party receipts no longer move a score. Still on the global `storage/receipts` topic (D8) |
 | **D8** | **⚠ DECIDED if no new user loses a way to request — readers being checked** · Topology (Q6) | "Ask, carry, tell only the parties" | **Partly built**: the dead topics are **done** — `snapshots`, `blocks/0..3` and `votes` are deleted, unsubscribed on clients and relays (decided, DECISIONS 2026-10-17; completed 2026-12-15, `a641b40`); shard publish incremental (`72346ee`, not ratified). **Remaining:** `peer-addrs`, `generation`'s 20 s publish, `lockouts`, presence on the global `storage/receipts` topic, point-to-point cache/receipt/delete/replace |
 | **D9** | **✅ DECIDED yes — to build** · Timestamp rule T1–T5, skew 5 min | As written | T1 and T2 **built with D1** (`fbe29e0`, `fe61404`; T2 for engine blocks at gossip ingest and relay archive, and relay file records); T3 **built as bug fixes, not ratified as a rule**; T5 **built with D0** (`dbdd4bb`); T4 untouched |
 | **D10** | **✅ DECIDED yes, after D1 + D0** · Connect app reads to the read economy | After D1 (and D3) | Untouched: `StorageManager.retrieve` (`src/network/storage-manager.ts`) has no app caller |
@@ -38,7 +38,7 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 | **D15** | **✅ DECIDED yes — to build** · G2 claims of an over-send (S29) | Check the sender's arithmetic in the claim, or refuse claims whose sender chain is not held | Untouched; pinned by `it.fails` (`src/ledger/identity-consensus.test.ts`) |
 | **D16** | **✅ DECIDED yes — to build** · A receive naming a send nobody holds (S30) | Defer the credit until the source is held, keeping replay-before-sender | Untouched; pinned by `it.fails` |
 | **D17** | **⏸ DEFERRED to the end** · TLS on the relays (S31) | Certificates before any further custody or D14 work | Untouched: relays speak plain HTTP |
-| **D18** | **✅ DECIDED yes — to build** · One owner per held storage copy (S27 residual) | A capped claimant set per CID | Untouched in substance; ownership hardened 2026-12-19 |
+| **D18** | **✅ DECIDED yes — BUILT 2026-12-19** · One owner per held storage copy (S27 residual) | A capped claimant set per CID | **Built** (`84efac6`): `storage/claims.ts`, ≤ 16 claimants per held CID; each claimant's verified delete/replace/tombstone removes only its claim, the bytes go with the last. Squatter lockout: an owner whose request carries its open block (checked locally, D0 rule) displaces the oldest unattested claim of a full set; the set is then pinned (no withdrawal deletes it). **For Lucian:** the personhood priority goes beyond the decision's wording |
 
 **Method (D0–D9).** Four research streams, each owning linked questions so the
 answers could not pull against each other (Lucian, 2026-09-26: "Make sure that
@@ -266,16 +266,13 @@ lost **0**, the same as the no-attack control.
 - Measured loss per publish falls from 4–100% (on unmeasured latencies) to 0.14% when the attacker holds 10% of selection slots, but it is still 15% at 30%.
 - **Cost:** a phone keeps its staging copy longer (decision D6).
 
-**In code now (D6, D7):** untouched in substance. `handleReceipt`
-(`src/network/storage-manager.ts`) still adds the named provider to
-`confirmedProviders` and records liveness for **any** validly signed receipt on
-a tracked CID, whoever the requester is; `MIN_REPLICAS` is still 2. What exists:
-the publisher's copy is released only after the owner's own custody proof
-(`releasePublisherCopy` → `proveCustody`); the owner's own reads feed liveness;
-gossip observations are kept only for known providers and tracked CIDs, capped
-and swept (`storage/gossip-observations.ts`, `92b8a68`); a failed spot check no
-longer renews a lease (`934cdca`). Third-party receipts also still move a
-provider's score (`spotCheckPassRate`, `avgLatencyMs`).
+**In code now (D6, D7): built 2026-12-19** (`9af3492`, `7600428`). Option A
+plus both handoff rules. `handleReceipt` (`src/network/storage-manager.ts`)
+turns every receipt into a nomination (`storage/nominations.ts`); the owner's
+own hash-checked probe of the nominee is the evidence, and only a holder the
+owner assigned is admitted. Third-party receipts move no score. The publisher's
+copy goes at `RELEASE_AT` = 5 proven failure domains (`releasePublisherCopy`).
+Not done: receipts still ride the global `storage/receipts` topic (D8).
 
 ### Q4. Wash reading: the mute is falsified, not merely unverified (B)
 

@@ -566,8 +566,8 @@ stops spending the shared relays' Sybil quota. The spec skips
 itself on the production clock rather than asserting something unreachable.
 
 Devices: A (uploader) and B (registered storage provider, serving) — **plus C
-for steps 1 and 3** (step 3 needs a completed handoff before A releases its
-copy). `MIN_REPLICAS` is 2 and the uploader is never one of them
+for step 1**, and five providers for step 3 (A releases its copy only at
+`RELEASE_AT` = 5 proven failure domains). `MIN_REPLICAS` is 2 and the uploader is never one of them
 (authorship is not custody), so on a two-account network `Handoff complete` can
 never be logged: the handoff needs the uploader plus TWO other live providers.
 That is the rule working, not a bug, but it makes those steps unreachable with
@@ -582,11 +582,14 @@ two devices.
    A logs `… is STAGING on this device only` and the CID is still retried after a
    **page reload** — the record is persisted, not in memory. Start B: the retry
    loop hands it over and the handoff-complete line appears without a re-upload.
-3. **Repair on read failure.** With the file replicated (A + two providers, B
-   and C, as in step 1), wait for A to release its own copy — A logs
-   `Released own copy of <cid>… — N live holder(s) have custody (authorship is not custody)`
-   (N ≥ 1; a release against 0 live holders is a failure). Then stop **both** B
-   and C and open the file on A by CID. **Pass:** the read fails and A logs
+3. **Repair on read failure.** A releases its own copy only at `RELEASE_AT`
+   (5) proven failure domains (DECISIONS.md D6), so this step needs **six**
+   accounts: A plus five providers on distinct devices. With fewer, A logs
+   `Keeping own copy of <cid>… — N live failure domain(s); it is released at 5 proven`
+   and keeps it (what `e2e/custody.spec.ts` now checks with two providers).
+   With six, wait for A's
+   `Released own copy of <cid>… — N proven failure domain(s) have custody (authorship is not custody)`
+   (N ≥ 5). Then stop **every** provider and open the file on A by CID. **Pass:** the read fails and A logs
    `Read failed for <cid>… — repairing now (N live holder(s))` and immediately
    re-replicates rather than waiting for a timer. Nothing should be polling B in
    the meantime — repair is triggered by USE, not by watching.
@@ -713,6 +716,13 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > start nearer than `START_MAX_FRAC` (users told "Move back" first), and each
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
+>
+> **2026-12-19, storage decisions D7, D6, D18 (`9af3492`, `7600428`, `84efac6`),
+> client-only:** `storage-ui` **5/5** on the local-only stack (`LOCAL_ONLY` +
+> `TEST_FACE`, normal clock). `custody` (T9) was edited for `RELEASE_AT` (step
+> 3 now needs six accounts; the spec checks the publisher *keeps* its copy at
+> two holders) and **not run**. Unit suite 1,988 pass + 2 expected-fail (189
+> files), typecheck 0 on all four configs, build clean.
 >
 > **2026-12-19, TLS in front of both relays (`430ec24`, `a6771a4`):** Caddy
 > 2.11 on 443 for `185-104-183-95.nip.io` / `185-104-183-196.nip.io`, Let's

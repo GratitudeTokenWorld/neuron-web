@@ -761,7 +761,13 @@ owner per piece of state, each with its own tests).
 1. **A node holds foreign content under a LEASE, not a deed.** The lease is
    renewed by **observed service** — successful reads and spot checks recorded by
    `CustodyLiveness` (`content/custody-sampling.ts`); `ProviderLedger.leaseClock(pub)`
-   is the one lease clock. Go unobserved for longer than `MAX_OFFLINE_MS` (12 h =
+   is the one lease clock. **Only the owner's own observations count**
+   (DECISIONS.md D7): its spot checks, reads, custody proofs and its own probe
+   of a nominee. Anyone's receipt — the holder's self-receipt included — is a
+   *nomination* (`storage/nominations.ts`: ≤ 60 per CID, ≤ 8 probes in flight,
+   a 5-min cooldown, swept with the CID) that makes the owner fetch and
+   hash-check the bytes itself; only a holder the owner assigned
+   (`TrackedCid.assigned`) is admitted. Go unobserved for longer than `MAX_OFFLINE_MS` (12 h =
    `3 × STORAGE_TICK_MS`) and those replicas stop counting and are repaired onto
    live nodes. `MAX_OFFLINE` is chosen relative to repair time — long enough that
    a brief restart is not punished, short enough that the repair completes before
@@ -798,10 +804,14 @@ while the node is assigned and proving possession like any other holder.
 
 **Publish handoff.** A publish is not complete until the network confirms the
 minimum replicas: `MIN_REPLICAS` (2) live leases, via `awaitHandoff` /
-`isHandedOff`. Until then the CID is *staging* and is
-**persisted**, so closing the tab right after upload does not destroy it. After
-the handoff the author's device may vanish permanently with no loss, which is
-the entire point of the arrangement.
+`isHandedOff` — the point at which the author may close the tab. Until then the
+CID is *staging* and is **persisted**, so closing the tab right after upload
+does not destroy it. The author's own copy is kept longer: until `RELEASE_AT`
+(5) proven assigned failure domains hold it (DECISIONS.md D6; measured loss per
+publish 4–100% at 2 (on unmeasured latencies), 0.14% at 5 with a 10% attacker selection share —
+`sim/liveness-evidence.ts`). After the release the author's device may vanish
+permanently with no loss, which is the entire point of the arrangement. A
+fleet of fewer than 5 distinct failure domains never releases it.
 
 Placement and handoff mechanics (`src/network/storage-manager.ts` and
 `src/network/storage/`):
@@ -813,11 +823,11 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   re-checked at deletion rather than trusted from the caller (a lease can lapse
   between the triggering receipt and the delete), and custody is **proven, not
   claimed**: `proveCustody` (`storage/handoff.ts`) fetches the root CID from the live claimed holders
-  and enough must serve it to satisfy `MIN_REPLICAS`, or our copy is kept. The
+  and hash-checks it; the proven holders must span `RELEASE_AT` (5) distinct
+  failure domains (`FailureDomains.domainOf`), or our copy is kept. The
   root suffices because a holder's receipt is all-or-nothing (next bullet).
-  Residual: a fake holder that fetched the bytes passes
-  (docs/research/2026-09-26/C-liveness-timestamps.md → consumers of a
-  `StorageReceipt`; S1/S11 in §13).
+  Residual: a holder that fetched the bytes once passes (S1 in §13); a
+  laundered receipt no longer counts (S11, fixed by D7).
 - **A cache request fetches each CID independently, and custody is
   all-or-nothing** (`CacheIntake.handleCacheRequest`, `storage/cache-intake.ts`). One failed chunk used to throw out of
   the loop, so every retry restarted at the manifest: a 101 MB video sat at
@@ -825,6 +835,17 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   skipped and a flaky link costs one chunk per round — and no receipt is sent
   until every chunk is held, because 12 of 14 chunks is not the file and a
   receipt would make the uploader count us and stop retrying.
+- **A held copy is held for a capped set of claimants** (`storage/claims.ts`,
+  DECISIONS.md D18): every owner whose verified request names the CID, up to
+  `MAX_CLAIMANTS_PER_CID` (16). A claimant's verified delete, replace or
+  archive tombstone removes only its own claim (its cascade gated per member
+  and per claimant); the bytes go with the last claim. Keys are free, so a
+  squatter could fill the set first: a request carrying its owner's open block
+  (checked locally under the consensus identity rule, D0) is *attested*, and
+  displaces the oldest unattested claim of a full set. Attested claims are never
+  displaced, so a lockout takes 16 attested humans per CID; a set that ever
+  displaced a claim is pinned — no withdrawal deletes its bytes, disk pressure
+  may.
 - **The push path exists for phones behind strict NAT**
   (`pushBlocksToProviders`, `storage/handoff.ts`). Outbound WebRTC from the phone to a
   STUN-reachable provider succeeds where the provider's inbound pull fails.
@@ -1833,7 +1854,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S8 | **Identity was not enforced at consensus.** `addBlock` never counted an open's attestations, no trusted set was configured, and an attestation did not bind the account key, network or time: self-attested, copied, 1970-dated and cross-network opens each took the 1M UNIT grant (measured, research/2026-12-19/d0-d14.md §2.2). | **FIXED 2026-12-19** (D0, `dbdd4bb`): attestation v2 + one open rule (`checkOpenBlock`) in `addBlock`, light verification and relay admission, baked trusted set at k = 2 (§10.2); the former `it.fails` in `src/ledger/identity-consensus.test.ts` pass. **Still open:** a trusted attestation costs an IP and 128 client-supplied floats until D14; both attesters are one operator and one failure domain (§10.5); a set change needs a build + wipe; no public nullifier/registry (D0b), so cross-attester dedup is S6 | `engine/core/open-identity.ts`, `engine/core/attestation.ts`, `engine/core/trusted-attesters.ts` |
 | S9 | **The settle validator bounded nothing.** Readers need not be accounts, receipt counters were unbounded, `periodIndex` was not tied to time and registration was not required: 20 forged settles at one timestamp minted 12.6M UNIT, and one `bytesTotal = 1e300` receipt 5.6×10²⁹¹ milli-UNIT (`sim/mint-integrity.ts`). | **MITIGATED 2026-12-19** (R0, D1, `650b6ca`) — a settle needs a registered provider, safe non-negative integer counters, and `periodIndex` = the period of its own timestamp; the author runs the same check before signing, and receipt intake refuses counters the validator would refuse a block over. Both measured forgeries are now refused. **Residual:** readers still need not be accounts and the floor counts keys (S4), so one block per real period is bounded only by exact integers; and a chain backdated to 1970 settles once per past period (~691×) until T5 (D0) — pinned in the sim | `ProviderLedger.validate` (`content/provider-ledger.ts`), `sim/mint-integrity.test.ts` |
 | S10 | **Timestamps were unbounded.** Nothing enforced monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **PARTLY FIXED 2026-12-19** (D1/D9) — **T1** (`fbe29e0`): `checkLinkedBlock` refuses a block dated before its parent or not a safe non-negative integer (and `checkGenesis` the latter); authors write `max(now, head)`. **T2** (`fe61404`): a block dated > 5 min past the receiver's clock is deferred, unstored and unjudged, at the client's gossip ingest and the relay's `archiveEngineBlock` — never in `addBlock`, on replay or on archive reload (`engine/core/timestamps.ts`, `engine/net/future-deferrals.ts`). A future date now buys at most the skew. **Open:** T4 — discovery still ranks by the (now ≤ 5 min ahead) claimed time and grace starts at the claimed `registeredAt`; T5 is built with D0 (`dbdd4bb`: each counted attestation's ≤ 15-min window must hold the open's timestamp, so an open dated 1970 or ten years ahead is refused); proof-claimed (G2) blocks carry no T2 check | `block-rules.ts`, `node.ts` (`handleIncomingEngineBlock`), `relay/engine-blocks.ts`; open: `selectDiscoveryBlocks`, `CustodyLiveness.noteRegistered` |
-| S11 | **Receipts from any key count as liveness evidence.** Measured: a laundering attack suppressed ALL repair (0 honest placements) and lost 13–40 of 40 objects in 90 days while the owner's screen read 10 live holders. | **open** — owner-only observation proposed (PROPOSALS D7) | `StorageManager.handleReceipt` |
+| S11 | **Receipts from any key count as liveness evidence.** Measured: a laundering attack suppressed ALL repair (0 honest placements) and lost 13–40 of 40 objects in 90 days while the owner's screen read 10 live holders. | **FIXED 2026-12-19** (D7, `9af3492`) — a receipt is a nomination; only the owner's own probe, spot check, read or custody proof records liveness or admits a holder, and only one it assigned. Residual: receipts still ride the global `storage/receipts` topic (D8) | `StorageManager.handleReceipt` |
 | S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnerOf`, fail closed; delete's bookkeeping (tracking, file index, signals, beacon re-broadcast) gated on the same proof 2026-10-17 (`711112e`) | `src/network/storage/ownership.ts`, `src/network/storage/delete-replace.ts` |
 | S13 | **Gossip could set a relay's signing key and face-verify URL**, redirecting enrolment and the raw face descriptor. | **FIXED 2026-09-26 / 2026-10-17** — keys and URLs only from the relay's own `/relay-info`; and since 2026-10-17 the raw descriptor, release proofs and Shamir shares go only to the baked attesters (`core/attester-candidates.ts`) — a self-announced relay had been a candidate, and share re-splitting, challenge fetch and the v3 share store all used every gossiped relay (an attacker announcing two relays collected the whole third factor) | `src/network/libp2p-network.ts`, `src/core/attester-candidates.ts`, `attesterCandidates` / `withAttesterKeys` / `pickRandomRelays` (`src/ui/attestation.ts`) |
 | S14 | **File withdrawals compared timestamps across signers** — anyone's future-dated tombstone deleted another person's file on every holder, permanently; the relay archive keyed on the CID alone. | **FIXED 2026-09-26** — per (CID, uploader) in the engine fold, holder sweep and relay archive; relay admission defers records >5 min ahead. Serving (`selectFileRecords` / `countLiveFiles`, so `/files`) still folded per CID until 2026-10-17 (`711112e`) | `engine/content/file-index.ts`, `NeuronNode.sweepWithdrawnContent`, `relay/files.ts` |
@@ -1847,7 +1868,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S24 | **The legacy block synapses persisted unvalidated input.** Every message on `blocks/0..3` was written to the IndexedDB `blocks` store before validation and replayed on every start; each `open` registered a placeholder account in memory. The engine rejects every legacy block and nothing honest publishes there, so any peer could grow a client's store without bound (§1.1). | **FIXED 2026-10-17, completed 2026-12-15** (`a641b40`) — first the handler dropped `blocks/0..3` and `votes` unread and the legacy ingest, publish and vote paths were deleted (Lucian: option A); the 2026-12-15 cleanup removed what was left: clients and relays no longer subscribe to or route these topics, and `getSynapseIndex` / `NUM_SYNAPSES`, `src/core/vote.ts`, `castVote` / `processConflicts`, the legacy IndexedDB block and contract readers and the `AccountBlock` type are gone. The empty `blocks` / `votes` / `contracts` IndexedDB stores remain in the schema | `startupTopics` / `classifyTopic` (`src/network/p2p/topics.ts`, with a test that the legacy topics are neither subscribed nor routed), `relay/p2p.ts` |
 | S25 | **Key blobs were unsigned: anyone could overwrite any account's blob.** `POST /keyblob` kept the newest `ts` from any sender, so a stranger could replace a victim's encrypted-key blob (fresh-device recovery denied — the blob opens with nothing the victim holds) or store their own blob under the victim's username. No key was exposed: a v3 blob still needs face + PIN + share. | **FIXED 2026-12-15** (`a641b40`) — blobs are owner-signed: the account's engine key signs `keyblob:${network}:${pub}:${username}:${ts}:${sha256(covered fields)}`, one builder for signer and verifier. The relay refuses an unsigned or badly-signed blob (403), another pub under an attested username (409) and a future `ts` (400); the store is capped at `MAX_KEY_BLOBS` = 100,000 with unattested rows evicted first; clients verify every fetched blob and prefer the pub that `/resolve` names. **Residuals:** on a relay holding no attested claim for a name the first verified holder keeps it (name squatting, until the attested owner displaces it); the username registry is not network-keyed; and a relay can still withhold a blob or serve an older validly-signed one (rollback) — clients ask several relays | `src/engine/core/key-blob-sig.ts`, `relay/keyblobs.ts`, `relay/routes-identity.ts` |
 | S26 | **Withdrawals and publishes could be replayed.** A delete/replace was owner-signed over a timestamp nothing checked: replayed after the owner re-published the CID it destroyed the new copy, and a replayed old cache request brought deleted content back. | **FIXED 2026-12-19** — `WithdrawalClock` keeps, per (CID, owner), the newest publish and withdrawal acted on (in memory, LRU 10,000); a withdrawal acts only if signed after both, a cache request only if signed after the withdrawal — one owner's records only (T3). The publish time persists with the holder's record (`/cached-meta/` and `TrackedCidRecord` `publishedAt`). **Residual:** withdrawal times are not persisted, so a restarted holder takes in a replayed old cache request until the archive sweep drops it. | `src/network/storage/withdrawal-clock.ts`, `cache-intake.ts`, `delete-replace.ts`, `ownership.ts` |
-| S27 | **Storage ownership could be taken.** A block push carried an unsigned `?uploaderPub=` that the holder recorded as owner; a replace naming another uploader's CID re-assigned it; a cache group's cascade deleted members held for other owners; an uploader's own blocks carried no owner claim, so another key could claim and delete them (the only staging copy included); a pushed copy earned a custody receipt with no owner, a chunked manifest before its chunks. | **FIXED 2026-12-19** — a push names no owner and earns no receipt until a verified request claims it; the owner's node resolves its own tracked CIDs to itself first; cascades re-check each member's owner and staleness; a holder receipts only when every CID of the request is held for that owner, and the receipt signs `ownerPub`; unclaimed pushed bytes expire, and a push never adopts a local block nobody claimed (a read cache); a replace keeps the bytes its new version still lists; a request names at most `MAX_REQUEST_CIDS` (2,049) and the withdrawal clock notes a publish only once a CID is held for its owner, so junk CIDs cannot flush it. **Open (design):** one owner per held copy — the first signed claim wins, so an honest second owner of identical bytes, or the real owner after a squatter, gets no copy at that holder (a capped claimant set per CID would fix it). | `src/network/storage/cache-intake.ts`, `ownership.ts`, `src/network/smoke-store.ts`, `storage-manager.ts` |
+| S27 | **Storage ownership could be taken.** A block push carried an unsigned `?uploaderPub=` that the holder recorded as owner; a replace naming another uploader's CID re-assigned it; a cache group's cascade deleted members held for other owners; an uploader's own blocks carried no owner claim, so another key could claim and delete them (the only staging copy included); a pushed copy earned a custody receipt with no owner, a chunked manifest before its chunks. | **FIXED 2026-12-19** — a push names no owner and earns no receipt until a verified request claims it; the owner's node resolves its own tracked CIDs to itself first; cascades re-check each member's owner and staleness; a holder receipts only when every CID of the request is held for that owner, and the receipt signs `ownerPub`; unclaimed pushed bytes expire, and a push never adopts a local block nobody claimed (a read cache); a replace keeps the bytes its new version still lists; a request names at most `MAX_REQUEST_CIDS` (2,049) and the withdrawal clock notes a publish only once a CID is held for its owner, so junk CIDs cannot flush it. One owner per held copy (the first signed claim won) is **fixed by D18** (`84efac6`): a capped claimant set per CID, each withdrawal removing only its own claim, an attested owner displacing an unattested squatter. **Residual:** a displaced unattested claimant loses its delete right at that holder (its copy is pinned, kept until disk pressure); 16 attested accounts can still fill one CID's set at one holder. | `src/network/storage/cache-intake.ts`, `ownership.ts`, `src/network/smoke-store.ts`, `storage-manager.ts` |
 | S28 | **Gossiped engine blocks were persisted before validation** (same class as S24): a send behind an open `addBlock` refused was re-seated at restart and its receive credited (applied 0, restored 1, failed 1); a stale non-fork block was kept in `allBlocks` and written by the publish loop. | **FIXED 2026-12-19** — gossip is written only after `addBlock` accepts it (orphans wait in memory; start-up gossip is buffered until after the replay); `replayPersisted` never re-seats a stuck chain's failed block; `restoreVerifiedBlock` refuses a block a held chain contradicts; only proven fork siblings are kept, and written on arrival. Found while fixing it: a burn replayed before its mint truncated the minter's whole chain at restart — fixed (`block-rules.ts`, a burned-never-minted token is accepted only at the position its id derives from). | `src/network/node.ts`, `src/ledger/engine-ledger.ts`, `src/ledger/engine/block-rules.ts`; `src/network/node/restart-replay.test.ts`, `nft-replay-truncation.test.ts` |
 | S29 | **G2 proof claims check no sender arithmetic.** `verifyPacket` checks quorum, signed head and inclusion only: an attested sender holding MINT sends 1,000 × MINT and the recipient's claim credits it (MEASURED ×1001). A holder of the sender's chain refuses the same block. | **open** — decision (PROPOSALS D15); D0 does not close it. Pinned by `it.fails` | `engine/core/counterparty-proof.ts`, `EngineLedger.registerVerifiedSend`, `src/ledger/identity-consensus.test.ts` |
 | S30 | **A receive naming a send nobody holds credits on its own word.** `checkLinkedBlock` checks the source only when held: `receive{sourceHash: random, amount: 1e6 × MINT}` is accepted (MEASURED). | **open** — decision (PROPOSALS D16); a fix must still let a recipient replay before its sender. Pinned by `it.fails` | `src/ledger/engine/block-rules.ts`, `src/ledger/identity-consensus.test.ts` |
@@ -1878,7 +1899,8 @@ Not security findings, recorded so they are not lost:
   `MAX_REPLICA_TARGET` = 60, `storage/confirmed-holders.ts`): when full, a live
   newcomer evicts lapsed holders oldest-first, otherwise it is refused; lapsed
   holders are dropped even when the owner key is not loaded, and `holderAddrs`
-  is pruned with the set. Who counts as evidence is still S11 / PROPOSALS D7.
+  is pruned with the set. Who counts as evidence: the owner's own observations
+  only (D7, S11 fixed).
   `ReceiptLedger.sweep` keeps a quiet pair for as long as it is owed more than
   the minimum claim; the app bounds what reaches it
   (`MAX_PENDING_RECEIPTS_PER_PROVIDER`, §9), the engine class itself does not.
@@ -1919,8 +1941,7 @@ Not security findings, recorded so they are not lost:
   *TLS termination*).
 - Calibration and the read economy: PROPOSALS D10, D11.
 - **Storage, left open 2026-12-19** (from the adversarial review of the S26/S27
-  fixes; design or low impact): one owner per held copy (S27, PROPOSALS D18);
-  withdrawal times are not persisted (S26); a holder applying a delete stamps
+  fixes; design or low impact): withdrawal times are not persisted (S26); a holder applying a delete stamps
   its own-files withdrawal with its own clock rather than the delete's signed
   time, and records an own-withdrawal for a CID it never tracked (spending the
   `MAX_OWN_WITHDRAWALS` budget); the owner's `deleteContent` deletes local

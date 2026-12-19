@@ -132,13 +132,13 @@ with your recommendation" covers the rows marked *(recommendation)*.
 |---|---|---|
 | **D1 — yes, with a wipe**: bound `storage-settle` claims (R0) and apply timestamp rules T1/T2 *(recommendation)* | "Everything else I go with your recommendation" | R0 `650b6ca`, T1 `fbe29e0`, T2 `fe61404` |
 | **D0 — yes, as proposed**: attestation v2 (network, account key, issue/expiry), one open-identity check in `addBlock`, light verification and relay admission; trusted attesters = baked keys per network, k = 2 *(recommendation)* | ditto | `dbdd4bb`, F1 slot binding `e7aebd1` |
-| **D6 — yes**: the publisher releases at 5 proven assigned failure domains *(recommendation)* | ditto | — |
-| **D7 — yes**: liveness evidence is the owner's own observations; receipts become nominations *(recommendation)* | ditto | — |
+| **D6 — yes**: the publisher releases at 5 proven assigned failure domains *(recommendation)* | ditto | `7600428` |
+| **D7 — yes**: liveness evidence is the owner's own observations; receipts become nominations *(recommendation)* | ditto | `9af3492` |
 | **D9 — yes**: timestamp rule T1–T5, 5 min skew *(recommendation)* | ditto | T1, T2 with D1; T5 with D0 (`dbdd4bb`); T3, T4 — |
 | **D10 — yes, after D1 and D0** (D3 is rejected, so the cap it waited for is one human = one account, which D0 enforces) *(recommendation)* | ditto | — |
 | **D12 — ratified**: the 2-frame debounce on close-eyes stays *(recommendation)* | ditto | `9ccd1ae` |
 | **D15, D16 — yes**: check a G2 claim's sender arithmetic; defer a receive's credit until its source is held *(recommendation)* | ditto | — |
-| **D18 — yes**: a capped claimant set per held CID *(recommendation)* | ditto | — |
+| **D18 — yes**: a capped claimant set per held CID *(recommendation)* | ditto | `84efac6` (cap 16; an attested open block displaces an unattested claim of a full set — an addition, see PROPOSALS D18) |
 | **D5 — align the code on 1M UNIT** (#34); the burn-binding question is closed, not a concern | "fix the constant but the 1M unit for 100GB for 83 years, that's not a concern, ignore it" |`ba52927` |
 | **D3, D4 — rejected: no per-human read cap.** One human = one account *is* the cap; recruiting many humans is the hard part | "don't cap it, the one human one account is the cap, it's hard to convince many humans to do this, you keep missing this strength" | — |
 | **D13 — rejected**: no live landmark overlay | "don't add it" | — |
