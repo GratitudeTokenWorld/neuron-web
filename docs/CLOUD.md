@@ -185,7 +185,7 @@ archive super-node + attester each ([SUPERNODE.md](SUPERNODE.md), bare-IP
 shape), coturn, security group `neuron-relay`, key `neuron-ops`, no floating IP,
 no volume, reciprocally federated — each box's `PEER_RELAYS` names the other as
 `/ip4/<ip>/tcp/9091/p2p/<peerId>`, kept in **`~/.relay-env`**. Provisioned from
-a git bundle of local `main` at `18c4803`; updated in place to `cae5dbe`, then `583dc88` (D1), on 2026-12-19 (relay-2 rebooted for its OS updates). SSH:
+a git bundle of local `main` at `18c4803`; updated in place to `cae5dbe`, `583dc88` (D1), then `d72b5df` (D0, with a testnet wipe to generation 2) on 2026-12-19 (relay-2 rebooted for its OS updates). SSH:
 `ssh -i ~/.ssh/neuron-ops ubuntu@<IP>`. npm on the boxes and locally enforces
 `min-release-age=30` days (repo `.npmrc`); the `react-native-webrtc` peer tree
 is stubbed out via package.json `overrides` (it is never executed).

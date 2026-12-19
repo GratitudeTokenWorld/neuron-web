@@ -726,6 +726,11 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > Relays then updated to `583dc88` (D1: R0, T1, T2): both reloaded all 33
 > archived blocks with none refused, so no wipe was needed; `g1-resolve-smoke`
 > **57/57**, `backfill-smoke` **ALL CHECKS PASSED**.
+> Relays then updated to `d72b5df` (D0: attestation v2, one open rule): relay-1
+> dropped the 9 v1-attested opens on reload; the testnet was wiped to generation
+> 2 through the relays' own `performNetworkWipe` (generation bumped on one box,
+> the other followed, then the reverse). Probes, now with real v2 attestations:
+> `g1-resolve-smoke` **57/57**, `backfill-smoke` **ALL CHECKS PASSED**.
 >
 > **2026-12-19, the relays rebuilt as two boxes** (`neuron-relay-1`/`-2`,
 > provisioned from `main` at `18c4803`; CLOUD.md → *Relay boxes*): only the
