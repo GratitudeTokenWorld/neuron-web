@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ProviderLedger, STORAGE_EPOCH_MS } from './provider-ledger.js';
+import { settlementPeriodMs, periodIndexAt } from './storage-settlement.js';
 import { receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, MIN_DISTINCT_READERS, type ReadReceipt } from './read-receipts.js';
 
 /** The flat cap removed 2026-09-22; kept here only to size the fixture. */
@@ -63,8 +64,14 @@ function block(type: Block['type'], ts: number, storage: Record<string, unknown>
   }, PROVIDER.priv, new AccountAccumulator());
 }
 
-function settleBlock(receipts: ReturnType<typeof signedReceipt>[], amount: bigint, periodIndex = 0): Block {
-  return block('storage-settle', DAY + STORAGE_EPOCH_MS, { periodIndex, receipts }, amount);
+const PERIOD = settlementPeriodMs(STORAGE_EPOCH_MS);
+
+/** A settle `periodOffset` periods after the first; its periodIndex is its timestamp's unless overridden. */
+function settleBlock(
+  receipts: ReturnType<typeof signedReceipt>[], amount: bigint, periodOffset = 0, extra: Record<string, unknown> = {},
+): Block {
+  const ts = DAY + STORAGE_EPOCH_MS + periodOffset * PERIOD;
+  return block('storage-settle', ts, { periodIndex: periodIndexAt(ts, PERIOD), receipts, ...extra }, amount);
 }
 
 describe('H-P10: two nodes with different history agree exactly', () => {
@@ -196,5 +203,60 @@ describe('block size is bounded', () => {
       () => signedReceipt(generateKeyPair(), 8 * 1024 * 1024));
     const pl = ledgerWithProvider();
     expect(pl.validate(settleBlock(exact, 1n))).toBeNull();
+  });
+});
+
+describe('R0: the settle bounds every node checks (DECISIONS.md 2026-12-19, D1)', () => {
+  const three = () => [generateKeyPair(), generateKeyPair(), generateKeyPair()].map(r => signedReceipt(r, GB));
+
+  it('refuses a provider that never registered, and one that deregistered', () => {
+    const blk = settleBlock(three(), BigInt(milli(3 * GB)));
+    expect(new ProviderLedger().validate(blk)).toMatch(/not a registered storage provider/);
+    const pl = ledgerWithProvider();
+    pl.apply(block('storage-deregister', DAY, {}));
+    expect(pl.validate(blk)).toMatch(/not a registered storage provider/);
+    expect(ledgerWithProvider().validate(blk)).toBeNull();
+  });
+
+  it('binds periodIndex to the period of the block\'s own timestamp — no earlier, no later', () => {
+    const ts = DAY + STORAGE_EPOCH_MS;
+    const own = periodIndexAt(ts, PERIOD);
+    const pl = ledgerWithProvider();
+    for (const wrong of [own - 1, own + 1, own + 1_000]) {
+      expect(pl.validate(settleBlock(three(), BigInt(milli(3 * GB)), 0, { periodIndex: wrong })))
+        .toMatch(/not the period of its timestamp/);
+    }
+    // So a second settle in the same real period has nowhere to go.
+    const first = settleBlock(three(), BigInt(milli(3 * GB)));
+    pl.apply(first);
+    expect(pl.validate(settleBlock(three(), BigInt(milli(3 * GB)), 0, { periodIndex: own + 1 })))
+      .toMatch(/not the period of its timestamp/);
+    expect(pl.validate(settleBlock(three(), BigInt(milli(3 * GB)), 1))).toBeNull();
+  });
+
+  it('refuses a periodIndex or storedBytes that is not a safe non-negative integer', () => {
+    const pl = ledgerWithProvider();
+    for (const periodIndex of [1.5, -1, '3', null]) {
+      expect(pl.validate(settleBlock(three(), 1n, 0, { periodIndex }))).toMatch(/periodIndex must be/);
+    }
+    for (const storedBytes of [0.5, -1, 2 ** 53, '0']) {
+      expect(pl.validate(settleBlock(three(), 1n, 0, { storedBytes }))).toMatch(/storedBytes must be/);
+    }
+  });
+
+  it('refuses the whole block over one receipt counter that is not exact', () => {
+    const pl = ledgerWithProvider();
+    const bad: Array<Partial<ReadReceipt>> = [
+      { bytesTotal: 2 ** 53 }, { bytesTotal: 1e300 }, { bytesTotal: 1.5 }, { bytesTotal: -1 },
+      { counter: 2 ** 53 }, { counter: 0.5 }, { readsTotal: -1 }, { readsTotal: 1e20 },
+    ];
+    for (const patch of bad) {
+      const reader = generateKeyPair();
+      const receipt = { ...signedReceipt(reader, GB).receipt, ...patch } as ReadReceipt;
+      // Validly signed by its reader: the signature covers whatever numbers it chose.
+      const env = { receipt, signature: sign(receiptPayload(receipt), reader.priv) };
+      expect(pl.validate(settleBlock([...three(), env], BigInt(milli(3 * GB)))))
+        .toMatch(/receipt counters must be safe non-negative integers/);
+    }
   });
 });

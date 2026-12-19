@@ -5,6 +5,7 @@ import {
   computeContentHash,
   verifyBlockSignature,
   type Block,
+  type BlockContent,
   type StoragePayload,
 } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
@@ -492,14 +493,15 @@ export class EngineLedger extends EventEmitter {
   ): { block?: Block; error?: string } {
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
-    const block = createBlock(
-      {
-        accountId: pub, index: head.index + 1, type, previousHash: head.hash, shard: head.shard,
-        timestamp, balance, storage, ...(amount !== undefined ? { amount } : {}),
-      },
-      keys.priv,
-      h.acc,
-    );
+    const content: BlockContent = {
+      accountId: pub, index: head.index + 1, type, previousHash: head.hash, shard: head.shard,
+      timestamp, balance, storage, ...(amount !== undefined ? { amount } : {}),
+    };
+    // The rules every peer applies in addBlock, checked BEFORE signing: a local
+    // commit skips addBlock, and a block peers refuse strands our chain behind it.
+    const err = this.providerLedger.validate(content as Block);
+    if (err) return { error: err };
+    const block = createBlock(content, keys.priv, h.acc);
     this.commitLocal(h, block, () => {
       this.providerLedger.apply(block);
       this.emitStorageEvent(block);

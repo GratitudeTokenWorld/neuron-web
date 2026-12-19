@@ -1,6 +1,6 @@
 import { creditFromSignedReceipts, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT } from './read-receipts.js';
 import { CustodyLiveness } from './custody-sampling.js';
-import { settlementOutcome, GB_BYTES } from './storage-settlement.js';
+import { settlementOutcome, settlementPeriodMs, periodIndexAt, GB_BYTES } from './storage-settlement.js';
 import { verify } from '../core/keys.js';
 import type { Block } from '../core/block.js';
 
@@ -109,6 +109,11 @@ export interface StorageProviderState {
    * not a measurement and must render as unknown (SCREENING.md §5).
    */
   discovered?: boolean;
+}
+
+/** A counter a validator does arithmetic on: exact (≤ 2⁵³ − 1) and never negative. */
+function isCount(n: unknown): n is number {
+  return Number.isSafeInteger(n) && (n as number) >= 0;
 }
 
 export class ProviderLedger {
@@ -247,16 +252,37 @@ export class ProviderLedger {
       case 'storage-settle': {
         const st = block.storage;
         if (!st) return 'storage-settle: missing storage payload';
-        if (typeof st.periodIndex !== 'number') return 'storage-settle: missing periodIndex';
+        // R0 (DECISIONS.md 2026-12-19, D1): without these three, 20 forged
+        // settles at one timestamp minted 12.6M UNIT (sim/mint-integrity.ts).
+        const p = this.providers.get(block.accountId);
+        if (!p || p.capacityGB <= 0) return 'storage-settle: not a registered storage provider';
+        if (!isCount(st.periodIndex)) return 'storage-settle: periodIndex must be a safe non-negative integer';
+        if (st.storedBytes !== undefined && !isCount(st.storedBytes)) {
+          return 'storage-settle: storedBytes must be a safe non-negative integer';
+        }
+        // One settlement per real period: the period is the block's own (T1-monotone) time.
+        const period = periodIndexAt(block.timestamp, settlementPeriodMs(STORAGE_EPOCH_MS));
+        if (st.periodIndex !== period) {
+          return `storage-settle: period ${st.periodIndex} is not the period of its timestamp (${period})`;
+        }
         const last = this.lastSettledPeriod.get(block.accountId) ?? -1;
         if (st.periodIndex <= last) {
           // A replayed period would pay twice for the same bytes.
           return `storage-settle: period ${st.periodIndex} is not after ${last}`;
         }
         const receipts = st.receipts ?? [];
+        if (!Array.isArray(receipts)) return 'storage-settle: receipts must be a list';
         if (receipts.length > MAX_RECEIPTS_PER_SETTLEMENT) {
           // Bounds block size; readers that do not fit settle next period.
           return `storage-settle: ${receipts.length} receipts exceeds ${MAX_RECEIPTS_PER_SETTLEMENT}`;
+        }
+        // Unbounded counters minted 5.6×10²⁹¹ milli-UNIT from one receipt, and
+        // past 2⁵³ the baseline arithmetic stops being exact.
+        for (const env of receipts) {
+          const r = env?.receipt;
+          if (!r || !isCount(r.counter) || !isCount(r.bytesTotal) || !isCount(r.readsTotal)) {
+            return 'storage-settle: receipt counters must be safe non-negative integers';
+          }
         }
         const derived = this.settlementCredit(block);
         if (derived.payableBytes <= 0) return `storage-settle: ${derived.reason}`;

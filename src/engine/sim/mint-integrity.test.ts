@@ -12,7 +12,7 @@ import { collusionCeilingBytes } from '../content/read-receipts.js';
  * Stream B findings, pinned. Each `it` names the hypothesis it tests and the
  * direction a change to the shipping rules would flip it. The forged blocks are
  * real P-256-signed objects run through the SHIPPING `ProviderLedger.validate`,
- * so a validator fix makes the H-B1 block below FAIL — which is the point.
+ * so a validator change flips the H-B1 block below — R0 flipped it (2026-12-19).
  */
 
 /** Signup grant in milli-UNIT: VERIFICATION_MINT_AMOUNT = 1,000,000 UNIT (literal; src/core is app-layer). */
@@ -20,27 +20,41 @@ const SIGNUP_GRANT_MILLI = 1_000_000 * 1000;
 const home = DEFAULT_FLEET.find(f => f.name === 'home server')!;
 const HOME_UNITS = creditToUnits(home.bytesServed);   // ASSUMED volume → 100 UNIT/period
 
-describe('H-B1 FALSIFIED: the shipping validator bounds the mint by nothing the attacker pays for', () => {
-  it('accepts 20 back-to-back settles at ONE timestamp, from an unregistered provider, attested by 3 bare keys', () => {
-    const r = forgeSettlements({ readerKeys: 3, blocks: 20, bytesPerReceiptPerBlock: Number.MAX_SAFE_INTEGER / 40 });
-    expect(r.firstError).toBeNull();
-    expect(r.accepted).toBe(20);                  // periodIndex is not tied to time
-    expect(r.providerRegistered).toBe(false);     // validate() never asks
-    // More than twelve signup grants, in blocks under 2 KB, with no human involved.
-    expect(r.mintedMilli).toBeGreaterThan(12 * SIGNUP_GRANT_MILLI);
-    expect(r.maxBlockBytes).toBeLessThan(2048);
+describe('H-B1 under R0: the forgery that minted 12.6M UNIT is refused (DECISIONS 2026-12-19, D1)', () => {
+  // Before R0 the first case was accepted 20 times and minted > 12 signup grants.
+  const SAFE_PER_BLOCK = Math.floor(Number.MAX_SAFE_INTEGER / 40);
+
+  it('refuses the 20 back-to-back settles from an unregistered provider at the first block', () => {
+    const r = forgeSettlements({ readerKeys: 3, blocks: 20, bytesPerReceiptPerBlock: SAFE_PER_BLOCK });
+    expect(r.providerRegistered).toBe(false);
+    expect(r.accepted).toBe(0);
+    expect(r.mintedMilli).toBe(0);
+    expect(r.firstError).toMatch(/not a registered storage provider/);
   });
 
-  it('has no upper bound at all — bytesTotal is only checked for being a number', () => {
-    const r = forgeSettlements({ readerKeys: 3, blocks: 1, bytesPerReceiptPerBlock: 1e300 });
+  it('registered, it settles ONE block per real period: the second at the same timestamp is refused', () => {
+    const r = forgeSettlements({ readerKeys: 3, blocks: 20, bytesPerReceiptPerBlock: SAFE_PER_BLOCK, register: true });
     expect(r.accepted).toBe(1);
-    expect(r.mintedMilli).toBeGreaterThan(1e290);
+    expect(r.firstError).toMatch(/not the period of its timestamp/);
+    expect(r.mintedMilli).toBeLessThan(SIGNUP_GRANT_MILLI);
   });
 
-  it('with two bare keys it is refused — the floor is the ONLY rule that binds, and it counts keys', () => {
-    const r = forgeSettlements({ readerKeys: 2, blocks: 1, bytesPerReceiptPerBlock: GB });
+  it('refuses a receipt counter past 2^53 — the 1e300 receipt that minted 5.6e291 milli-UNIT', () => {
+    const r = forgeSettlements({ readerKeys: 3, blocks: 1, bytesPerReceiptPerBlock: 1e300, register: true });
+    expect(r.accepted).toBe(0);
+    expect(r.firstError).toMatch(/safe non-negative integers/);
+  });
+
+  it('with two bare keys it is refused — the floor still counts keys, not humans (H-B2)', () => {
+    const r = forgeSettlements({ readerKeys: 2, blocks: 1, bytesPerReceiptPerBlock: GB, register: true });
     expect(r.accepted).toBe(0);
     expect(r.firstError).toMatch(/distinct reader/);
+  });
+
+  it('STILL OPEN until T5 (D0): a chain dated from 1970 walks one settle per past period', () => {
+    const r = forgeSettlements({ readerKeys: 3, blocks: 20, bytesPerReceiptPerBlock: GB, register: true, now: 0, stepPeriods: true });
+    expect(r.accepted).toBe(20);
+    expect(r.firstError).toBeNull();
   });
 });
 

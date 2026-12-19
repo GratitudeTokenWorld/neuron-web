@@ -14,8 +14,10 @@
  * - **H-B1** — without the cap, a colluding provider's mint is still bounded by
  *   something the attacker must pay for (humans, stored bytes, or periods).
  *   *Falsified if* the shipping `ProviderLedger.validate` accepts a settle block
- *   whose mint is not bounded by any of those. (It is falsified — see
- *   `forgeSettlements`.)
+ *   whose mint is not bounded by any of those. (Falsified — see
+ *   `forgeSettlements`. Since R0, 2026-12-19, the bound is one block per real
+ *   period with exact counters, plus the backdating walk until T5; the volume
+ *   in that block is still bounded by nothing the attacker pays for.)
  * - **H-B2** — wiring `distinctHumans` restores the mute. *Falsified if* a
  *   human-counted floor leaves the per-block mint unbounded. (Falsified: the
  *   floor prices ENTRY, not VOLUME.)
@@ -106,15 +108,20 @@ export interface ForgeResult {
  *
  * The attacker holds one provider key and `readerKeys` freshly generated key
  * pairs. No reader is an account, no human is involved, no byte is transferred,
- * the provider never registers, and every block claims `storedBytes = 0`.
- * All blocks share ONE timestamp, so "per period" is whatever the attacker
- * writes in `periodIndex`.
+ * and every block claims `storedBytes = 0`. The provider registers only when
+ * `register` is set. All blocks share ONE timestamp; block b claims the
+ * timestamp's own period + b − 1, so "per period" is whatever the attacker
+ * writes in `periodIndex`. Before R0 (2026-12-19) this minted 12.6M UNIT.
+ * `stepPeriods` instead dates block b one period after block b − 1 (from a
+ * backdated `now`): the walk R0 + T1 still allow until T5.
  */
 export function forgeSettlements(args: {
   readerKeys: number;
   blocks: number;
   bytesPerReceiptPerBlock: number;
   now?: number;
+  register?: boolean;
+  stepPeriods?: boolean;
 }): ForgeResult {
   const now = args.now ?? Date.UTC(2026, 8, 26);
   const provider = generateKeyPair();
@@ -130,22 +137,34 @@ export function forgeSettlements(args: {
   let minted = 0;
   let firstError: string | null = null;
   let maxBytes = 0;
+  if (args.register) {
+    head = createBlock({
+      accountId: provider.pub, index: 1, type: 'storage-register', previousHash: head.hash,
+      shard: head.shard, timestamp: now, balance: head.balance, storage: { capacityGB: 1 },
+    }, provider.priv, acc);
+    const err = ledger.validate(head);
+    if (err) throw new Error(err);
+    ledger.apply(head);
+  }
+  const period0 = periodIndexAt(now, PERIOD_MS);
   for (let b = 1; b <= args.blocks; b++) {
     const receipts = readers.map(r => signedReceipt(r, provider.pub, b, b * args.bytesPerReceiptPerBlock, now));
-    const storage = { periodIndex: b, receipts, storedBytes: 0 };
+    const timestamp = args.stepPeriods ? now + (b - 1) * PERIOD_MS : now;
+    const periodIndex = args.stepPeriods ? periodIndexAt(timestamp, PERIOD_MS) : period0 + b - 1;
+    const storage = { periodIndex, receipts, storedBytes: 0 };
     const probe = { accountId: provider.pub, storage } as unknown as Block;
     const credit = ledger.settlementCredit(probe);
     const outcome = settlementOutcome({
-      claim: { creditedBytes: credit.payableBytes, distinctReaders: credit.distinctReaders, storedBytes: 0, periodIndex: b },
+      claim: { creditedBytes: credit.payableBytes, distinctReaders: credit.distinctReaders, storedBytes: 0, periodIndex },
     });
     const amount = BigInt(Math.max(1, Math.floor(outcome.net)));
     const block = createBlock({
       accountId: provider.pub, index: head.index + 1, type: 'storage-settle', previousHash: head.hash,
-      shard: head.shard, timestamp: now, balance: head.balance + amount, storage, amount,
+      shard: head.shard, timestamp, balance: head.balance + amount, storage, amount,
     }, provider.priv, acc);
     maxBytes = Math.max(maxBytes, encodeBlock(block).length);
     const err = ledger.validate(block);
-    if (err) { firstError ??= err; break; }
+    if (err) { firstError = err; break; }
     ledger.apply(block);
     head = block;
     accepted++;
@@ -219,9 +238,9 @@ export interface YieldBound {
  *
  * `periodMultiplier` is how many settlement periods the attacker can claim per
  * real period. It is 1 only if periods are anchored to a trusted clock
- * (stream C). Without an anchor it is at least the backdating window, and
- * under the shipping validator (no link between `periodIndex` and
- * `timestamp`) it is unbounded.
+ * (stream C). R0 (2026-12-19) ties `periodIndex` to the block's timestamp, so
+ * without an anchor it is the backdating window (`backdatingMultiplier`, until
+ * T5 / D0); before R0 it was unbounded.
  */
 export function attackYieldPerPeriod(option: DefenceOption, a: Attacker, opts: {
   budgetBytes?: number;

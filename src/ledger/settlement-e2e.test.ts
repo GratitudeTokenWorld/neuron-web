@@ -1,10 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { EngineLedger } from './engine-ledger.js';
 import { generateKeyPair, sign } from '../engine/core/keys.js';
 import { createAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { ReaderReceiptBook, receiptPayload, type SignedReceipt } from '../engine/content/read-receipts.js';
 import { readCredit, DEFAULT_TAPER } from '../engine/content/read-credit.js';
+import { settlementPeriodMs, periodIndexAt } from '../engine/content/storage-settlement.js';
+import { STORAGE_EPOCH_MS } from '../engine/content/provider-ledger.js';
 
 /**
  * The round trip, end to end: readers read, sign receipts, the provider settles
@@ -49,6 +51,11 @@ function readerAttesting(provider: string, reads: number, bytes: number) {
  */
 const milliUnitFor = (bytes: number) => Math.floor((bytes * 1_000) / (1024 ** 3));
 
+/** A settle must name the period of its own timestamp (R0), so it is the clock's. */
+const PERIOD = settlementPeriodMs(STORAGE_EPOCH_MS);
+const nowPeriod = () => periodIndexAt(Date.now(), PERIOD);
+afterEach(() => { vi.useRealTimers(); });
+
 describe('readers attest, the provider settles, a stranger validates', () => {
   it('mints exactly what the receipts support', async () => {
     const ledger = new EngineLedger('testnet');
@@ -62,7 +69,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
     ];
     const envelopes = readers.map(r => r.envelope);
 
-    const settled = await ledger.createStorageSettle(provider.pub, provider, envelopes, 0);
+    const settled = await ledger.createStorageSettle(provider.pub, provider, envelopes, nowPeriod());
     expect(settled.error).toBeUndefined();
     expect(settled.block).toBeDefined();
 
@@ -97,7 +104,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
       readerAttesting(provider.pub, 5, 1_000_000).envelope,
       readerAttesting(provider.pub, 5, 1_000_000).envelope,
     ];
-    const settled = await ledger.createStorageSettle(provider.pub, provider, envelopes, 0);
+    const settled = await ledger.createStorageSettle(provider.pub, provider, envelopes, nowPeriod());
     expect(settled.block).toBeUndefined();
     expect(settled.error).toMatch(/Nothing payable/);
   });
@@ -116,7 +123,7 @@ describe('readers attest, the provider settles, a stranger validates', () => {
       const r = book.record({ provider: provider.pub, creditedBytes: 3_000_000, latencyMs: 10 })!;
       return { receipt: r, signature: sign(receiptPayload(r), keys.priv) };
     });
-    const first = await ledger.createStorageSettle(provider.pub, provider, sign1, 0);
+    const first = await ledger.createStorageSettle(provider.pub, provider, sign1, nowPeriod());
     expect(Number(first.block!.amount)).toBe(milliUnitFor(9 * 1_000_000));
 
     // Each reads another 1 MB: the cumulative total is 4 MB, the DELTA is 1 MB.
@@ -124,7 +131,8 @@ describe('readers attest, the provider settles, a stranger validates', () => {
       const r = book.record({ provider: provider.pub, creditedBytes: 1_000_000, latencyMs: 10 })!;
       return { receipt: r, signature: sign(receiptPayload(r), keys.priv) };
     });
-    const second = await ledger.createStorageSettle(provider.pub, provider, sign2, 1);
+    vi.useFakeTimers({ now: Date.now() + PERIOD, toFake: ['Date'] });
+    const second = await ledger.createStorageSettle(provider.pub, provider, sign2, nowPeriod());
     expect(Number(second.block!.amount)).toBe(milliUnitFor(3 * 1_000_000));
 
     // And the stranger still agrees about the balance after both.
@@ -141,9 +149,24 @@ describe('readers attest, the provider settles, a stranger validates', () => {
     await openProvider(ledger, provider, 'replayer');
     const envelopes = [0, 1, 2].map(() => readerAttesting(provider.pub, 2, 1_000_000).envelope);
 
-    expect((await ledger.createStorageSettle(provider.pub, provider, envelopes, 7)).error).toBeUndefined();
-    const replay = await ledger.createStorageSettle(provider.pub, provider, envelopes, 7);
+    expect((await ledger.createStorageSettle(provider.pub, provider, envelopes, nowPeriod())).error).toBeUndefined();
+    const replay = await ledger.createStorageSettle(provider.pub, provider, envelopes, nowPeriod());
     // Same receipts, same period: the baselines already moved past them.
     expect(replay.block).toBeUndefined();
+  });
+
+  it('refuses to issue a settle that names another period than its own timestamp\'s (R0)', async () => {
+    const ledger = new EngineLedger('testnet');
+    const provider = generateKeyPair();
+    await openProvider(ledger, provider, 'misdated');
+    const envelopes = [0, 1, 2].map(() => readerAttesting(provider.pub, 2, 1_000_000).envelope);
+    const head = ledger.getAccountHead(provider.pub)!;
+    const r = await ledger.createStorageSettle(provider.pub, provider, envelopes, nowPeriod() + 1);
+    expect(r.error).toMatch(/not the period of its timestamp/);
+    // Nothing was signed: the chain and its accumulator are where they were.
+    expect(ledger.getAccountHead(provider.pub)!.hash).toBe(head.hash);
+    expect((await ledger.createStorageSettle(provider.pub, provider, envelopes, nowPeriod())).error).toBeUndefined();
+    const stranger = new EngineLedger('testnet');
+    for (const block of ledger.getAccountChain(provider.pub)) expect(stranger.addBlock(block).success).toBe(true);
   });
 });

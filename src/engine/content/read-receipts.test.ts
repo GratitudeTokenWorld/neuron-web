@@ -106,6 +106,14 @@ describe('replace, do not append — the counter is the mechanism', () => {
     expect(l.record(receipt({ reader: 'r0', provider: 'P', counter: 2, bytesTotal: 10 * MB }), ok))
       .toContain('backwards');
   });
+
+  it('never holds a counter the settle validator would refuse the whole block over (R0)', () => {
+    const l = new ReceiptLedger();
+    for (const p of [{ bytesTotal: 2 ** 53 }, { bytesTotal: 1.5 }, { readsTotal: 1e300 }, { counter: 1.5 }]) {
+      expect(l.record(receipt({ reader: 'r0', provider: 'P', ...p }), ok)).toMatch(/safe/);
+    }
+    expect(l.record(receipt({ reader: 'r0', provider: 'P', bytesTotal: 2 ** 53 - 1 }), ok)).toBeNull();
+  });
 });
 
 describe('settlement cannot pay for the same bytes twice', () => {
