@@ -784,6 +784,12 @@ export class SmokeStore {
     await this.fs.write(`/cached/${cid}`, new Uint8Array(0));
   }
 
+  /** Are a block's bytes here (smoke FS or OPFS)? Reads none of them. */
+  async hasLocalBlock(cid: string): Promise<boolean> {
+    this.assertStarted();
+    return await this.fs.exists(`/blocks/${cid}`) || await this.opfs.exists(cid);
+  }
+
   /** Read a block from local storage only (smoke FS + OPFS); null if absent. */
   async getBlock(cid: string): Promise<Uint8Array | null> {
     this.assertStarted();

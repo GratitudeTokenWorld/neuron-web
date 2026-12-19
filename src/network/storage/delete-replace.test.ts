@@ -93,6 +93,7 @@ function node(
     setProviderClassifier: () => {},
     setBlockPushHandler: () => {},
     isCached: async (c: string) => held.has(c),
+    hasLocalBlock: async (c: string) => held.has(c),
     cache: async (c: string, _t: number, _addr?: string, owner?: Owner) => {
       if (opts.pullHangsFor && owner?.uploaderPub === opts.pullHangsFor) return new Promise<void>(() => {});
       if (opts.pullGate && !held.has(c)) { await opts.pullGate; throw new Error('pull failed'); }
@@ -905,6 +906,15 @@ describe('holder: pushed bytes nobody claimed are bounded, and go', () => {
     await new Promise(r => setTimeout(r, 0));
     expect(h.held.has('old')).toBe(false);
     expect(h.intake.unclaimedCount).toBe(0);
+  });
+
+  it('a push of bytes already here but not held for anyone (a read cache) is refused — they never expire as unclaimed', async () => {
+    const { store, files } = realStore(['read']);                       // retrieveWithSource wrote it; no /cached marker
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    if (await h.intake.admitPush('read', 1)) await h.push('read');      // as block-server.ts: received only once admitted
+    await h.intake.sweepUnclaimed(Date.now() + UNCLAIMED_TTL_MS);
+    expect(files.has('/blocks/read')).toBe(true);
+    expect(await store.isCached('read')).toBe(false);
   });
 
   it('a restarted holder adopts what no request claimed, so it expires too', async () => {

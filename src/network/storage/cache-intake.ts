@@ -170,7 +170,7 @@ export class CacheIntake {
   /**
    * May a push be stored (block-server.ts asks before writing)? Only on the
    * registered provider device; only if a request awaits it, it is held
-   * already, or it fits the unclaimed budget — the oldest unclaimed push makes
+   * already, or it is not here at all and fits the unclaimed budget — the oldest unclaimed push makes
    * room. A non-provider has no use for pushed bytes and refuses them.
    */
   async admitPush(cid: string, bytes: number): Promise<boolean> {
@@ -178,6 +178,9 @@ export class CacheIntake {
     if (this.deps.isOwnUpload(cid)) return false;          // here already, as our own
     if (this.awaitingBytes.has(cid) || this.unclaimed.has(cid)) return true;
     if (await this.deps.store.isCached(cid).catch(() => false)) return true;
+    // Here but not a held copy (a read cache, an API write): marked cached as an
+    // unclaimed push, it would be deleted once UNCLAIMED_TTL_MS passed.
+    if (await this.deps.store.hasLocalBlock(cid).catch(() => true)) return false;
     if (!(bytes >= 0) || bytes > MAX_UNCLAIMED_BYTES) return false;
     await this.sweepUnclaimed(Date.now());
     for (const old of [...this.unclaimed.keys()]) {
