@@ -510,7 +510,7 @@ export function profileDir(name: string): string {
 
 
 /** True while a PIN dialog whose text matches `title` is on screen. */
-function pinDialogUp(d: Device, title: RegExp): Promise<boolean> {
+export function pinDialogUp(d: Device, title: RegExp): Promise<boolean> {
   return d.page.evaluate((t: string) => {
     const overlay = [...document.querySelectorAll('div')].find((x) => x.style.zIndex === '9999');
     return !!overlay && new RegExp(t, 'i').test(overlay.textContent ?? '');
@@ -525,7 +525,7 @@ function pinDialogUp(d: Device, title: RegExp): Promise<boolean> {
  * the PIN has in fact been accepted, so the run fails on a step that worked.
  * The click stays only as a fallback for a dialog that did not self-submit.
  */
-async function enterPin(d: Device, pin: string, title: RegExp): Promise<void> {
+export async function enterPin(d: Device, pin: string, title: RegExp): Promise<void> {
   await d.page.waitForFunction(
     (t: string) => {
       const overlay = [...document.querySelectorAll('div')].find((x) => x.style.zIndex === '9999');
