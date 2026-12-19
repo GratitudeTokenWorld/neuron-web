@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { selectFileRecords, countLiveFiles } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import { networkParam } from './http-util.js';
+import { bytesToHex } from '../src/engine/core/hash.js';
 import { engineBlockStore } from './engine-blocks.js';
 import {
   selectProviderBlockHexes, buildHeadProof, buildTokenProof, findPendingSends,
@@ -28,7 +29,11 @@ export function handleProviders(req: IncomingMessage, res: ServerResponse) {
   const q = query(req);
   const network = networkParam(q);
   const limit = Math.min(Math.max(Number(q.get('limit')) || 20, 1), 50);
-  const blocks = selectProviderBlockHexes(engineBlockStore, network, limit, Date.now());
+  // T4: the asker's salt picks where its page starts on the ring; none given
+  // (an old client), a fresh one, so no fixed page exists to aim at.
+  const asked = q.get('salt');
+  const salt = asked && asked.length <= 128 ? asked : bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+  const blocks = selectProviderBlockHexes(engineBlockStore, network, limit, Date.now(), salt);
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
   res.end(JSON.stringify({ blocks }));
 }

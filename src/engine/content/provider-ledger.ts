@@ -153,7 +153,7 @@ export class ProviderLedger {
   isLive(pub: string, now: number): boolean {
     const p = this.get(pub);
     if (!p || p.capacityGB <= 0) return false;
-    this.liveness.noteRegistered(pub, p.registeredAt);
+    this.liveness.noteRegistered(pub, p.registeredAt, now);
     return this.liveness.isLive(pub, now, MAX_OFFLINE_MS);
   }
 
@@ -198,8 +198,10 @@ export class ProviderLedger {
   }
 
   /** Replace (not merge) what discovery knows, so a deregistered provider disappears. */
-  setDiscovered(records: readonly StorageProviderState[]): void {
+  /** `now`: when these records were first seen — the other bound of a stranger's grace (T4). */
+  setDiscovered(records: readonly StorageProviderState[], now: number = Date.now()): void {
     this.discovered = new Map(records.map(r => [r.pub, r]));
+    for (const r of records) this.liveness.noteRegistered(r.pub, r.registeredAt, now);
   }
 
   /** Is this provider one we hold the chain for, or only heard about? */

@@ -110,9 +110,15 @@ export class CustodyLiveness {
     this.failStreak.set(provider, ok ? 0 : (this.failStreak.get(provider) ?? 0) + 1);
   }
 
-  /** A provider we know exists but have not probed yet. */
-  noteRegistered(provider: string, at: number): void {
-    if (!this.firstSeen.has(provider)) this.firstSeen.set(provider, at);
+  /**
+   * A provider we know exists but have not probed yet. Its joining grace runs
+   * from the EARLIER of its claimed registration and when we first saw it (T4,
+   * D9): the claim is its signer's to write, so a future date buys nothing.
+   */
+  noteRegistered(provider: string, claimedAt: number, now: number = Date.now()): void {
+    if (this.firstSeen.has(provider)) return;
+    const start = Number.isFinite(claimedAt) ? Math.min(claimedAt, now) : now;
+    this.firstSeen.set(provider, start);
   }
 
   consecutiveFailures(provider: string): number {

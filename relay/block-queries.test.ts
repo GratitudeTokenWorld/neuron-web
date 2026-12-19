@@ -22,7 +22,7 @@ import { MAX_FUTURE_SKEW_MS } from './files.js';
 const tsKey = (ts: unknown) => { try { const t = Number(ts); return Number.isNaN(t) ? Infinity : t; } catch { return Infinity; } };
 
 const scan = {
-  providers(rows: Iterable<EngineRow>, network: string, limit: number, now: number) {
+  providers(rows: Iterable<EngineRow>, network: string, limit: number, now: number, salt = '', ringKey = '') {
     const blocks = [];
     for (const row of rows) {
       if (row.network !== network) continue;
@@ -30,7 +30,7 @@ const scan = {
       if (rowType !== 'storage-register' && rowType !== 'storage-deregister') continue;
       try { blocks.push(decodeBlock(hexToBytes(row.blockHex))); } catch { /* skip bad row */ }
     }
-    const served = selectDiscoveryBlocks(blocks, limit, now);
+    const served = selectDiscoveryBlocks(blocks, limit, now, { salt, ringKey });
     const regs = served.filter(b => b.type === 'storage-register');
     const tombs = served.filter(b => b.type === 'storage-deregister')
       .map((b, pos) => ({ b, pos, t: tsKey(b.timestamp) }))
@@ -176,8 +176,10 @@ function expectAgreement(store: EngineRowStore, chains: TestChain[]) {
   for (const network of ['testnet', 'mainnet']) {
     for (const limit of [0, 1, 2, 3, 50]) {
       for (const now of nows) {
-        expect(selectProviderBlockHexes(store, network, limit, now), `providers ${network} ${limit} ${now}`)
-          .toEqual(scan.providers(rows, network, limit, now));
+        for (const salt of ['', 'a', 'salt-2', 'ff'.repeat(16)]) {
+          expect(selectProviderBlockHexes(store, network, limit, now, salt), `providers ${network} ${limit} ${now} ${salt}`)
+            .toEqual(scan.providers(rows, network, limit, now, salt, store.discoveryRingKey));
+        }
       }
     }
     for (const pub of pubs) {

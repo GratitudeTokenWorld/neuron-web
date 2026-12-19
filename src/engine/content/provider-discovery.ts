@@ -1,4 +1,5 @@
 import { verifyBlock, type Block } from '../core/block.js';
+import { hashHex, utf8ToBytes } from '../core/hash.js';
 import { MAX_OFFLINE_MS, type StorageProviderState } from './provider-ledger.js';
 
 /**
@@ -15,9 +16,36 @@ import { MAX_OFFLINE_MS, type StorageProviderState } from './provider-ledger.js'
 
 /**
  * What an archive serves for discovery: per account the newest register and
- * deregister, `limit` PROVIDERS (unbounded = the firehose over HTTP), newest
- * registration first. Here, not in `relay/`, so it is tested.
+ * deregister, `limit` PROVIDERS (unbounded = the firehose over HTTP). Here, not
+ * in `relay/`, so it is tested.
+ *
+ * T4 (D9): the page is `limit` consecutive providers on a ring ordered by a
+ * keyed hash of the account id, starting where the ASKER's salt hashes to. No
+ * timestamp ranks it — a registration's date is its signer's to write, and
+ * "newest first" let 20 future-dated registrations take every slot (H8b,
+ * sim/liveness-evidence.ts). The archive's secret `ringKey` stops a registrant
+ * grinding its key onto one arc; the asker's salt stops the archive (or anyone)
+ * fixing the start. An attacker's expected share of a page is its share of
+ * providers, which one-human-one-account bounds. A ring, not a per-request
+ * salted sort, so the indexed archive answers in O(limit).
  */
+export interface DiscoveryOrder {
+  /** The asker's, fresh per request. */
+  salt?: string;
+  /** The archive's secret (per process); '' in the pure tests. */
+  ringKey?: string;
+}
+
+/** A provider's place on an archive's discovery ring. */
+export function discoveryRingPosition(accountId: string, ringKey = ''): string {
+  return hashHex(utf8ToBytes(`neuron-discovery-ring\u0000${ringKey}\u0000${accountId}`));
+}
+
+/** Where an asker's salt starts its page on the ring. */
+export function discoveryStart(salt = ''): string {
+  return hashHex(utf8ToBytes(`neuron-discovery-start\u0000${salt}`));
+}
+
 
 /** A register's capacity is usable only as a finite, positive number. */
 function validCapacity(c: unknown): c is number {
@@ -28,6 +56,7 @@ export function selectDiscoveryBlocks(
   blocks: readonly Block[],
   limit: number,
   now: number = Date.now(),
+  order: DiscoveryOrder = {},
 ): Block[] {
   const registers = new Map<string, Block>();
   const deregisters = new Map<string, Block>();
@@ -48,15 +77,19 @@ export function selectDiscoveryBlocks(
     return !reg || dr.index > reg.index;
   };
 
-  // Ranked by registration recency: a relay has no durable liveness signal;
-  // liveness is the asker's job, from observed service.
-  const ranked = [...registers.entries()]
+  // A relay has no durable liveness signal (liveness is the asker's job, from
+  // observed service), so the page is a slice of the ring, never a ranking.
+  const ring = [...registers.entries()]
     .filter(([pub, reg]) => validCapacity(reg.storage?.capacityGB) && !gone(pub))
-    .sort((a, b) => b[1].timestamp - a[1].timestamp)
-    .slice(0, Math.max(0, limit));
+    .map(([pub, reg]) => ({ pos: discoveryRingPosition(pub, order.ringKey), reg }))
+    .sort((a, b) => (a.pos < b.pos ? -1 : a.pos > b.pos ? 1 : 0));
+  const start = discoveryStart(order.salt);
+  let first = ring.findIndex(x => x.pos >= start);
+  if (first < 0) first = 0;
+  const take = Math.min(Math.max(0, Math.floor(limit)), ring.length);
 
   const out: Block[] = [];
-  for (const [, reg] of ranked) out.push(reg);
+  for (let k = 0; k < take; k++) out.push(ring[(first + k) % ring.length]!.reg);
 
   // Serve recent departures as tombstones: clients take the UNION across relays,
   // so one relay still serving the register would resurrect the provider.

@@ -57,6 +57,8 @@ import { MAX_FUTURE_SKEW_MS } from '../core/timestamps.js';
  * newest `timestamp` first, bounded by `limit`) can be filled entirely by
  * future-dated registrations, so every client asking that relay sees only the
  * attacker's providers. **Falsifier:** an honest provider survives in the page.
+ * Both confirmed 2026-09-26 and closed by T4 (D9, built 2026-12-20): grace from
+ * min(claimed, first seen), and the page a salted slice of a keyed ring.
  *
  * ## Inputs
  *
@@ -479,7 +481,7 @@ export function discoveredLiveAt(args: { firstSightAt: number; claimedRegistered
   ledger.setDiscovered([{
     pub: 'p', deviceId: '', registeredAt: args.claimedRegisteredAt, capacityGB: 10,
     lastActualStoredBytes: 0, avgLatencyMs: 0, spotCheckPassRate: 1, score: 0.5, discovered: true,
-  }]);
+  }], args.firstSightAt);
   return ledger.isLive('p', args.firstSightAt + args.probeAfterMs);
 }
 
@@ -509,8 +511,8 @@ export function measuredGraceMs(futureOffsetMs: number, firstSightAt = 1_000_000
  */
 export function discoveryPageCapture(args: {
   honest: number; attackers: number; limit: number; now: number; attackerFutureMs: number;
-  /** PROPOSED ranking instead of the shipping one, with the asker's salt. */
-  proposedSalt?: string;
+  /** The asker's salt (T4); the archive's ring key is '' here. */
+  salt?: string;
 }): { attackerSlots: number; honestSlots: number } {
   const blocks: Block[] = [];
   const mk = (id: string, ts: number, index: number): Block => ({
@@ -520,9 +522,7 @@ export function discoveryPageCapture(args: {
   // Honest providers registered over the past month.
   for (let i = 0; i < args.honest; i++) blocks.push(mk(`h${i}`, args.now - (i + 1) * HOUR, 1));
   for (let i = 0; i < args.attackers; i++) blocks.push(mk(`m${i}`, args.now + args.attackerFutureMs, 1));
-  const page = args.proposedSalt !== undefined
-    ? sampleDiscovery(blocks, args.limit, args.proposedSalt)
-    : selectDiscoveryBlocks(blocks, args.limit, args.now);
+  const page = selectDiscoveryBlocks(blocks, args.limit, args.now, { salt: args.salt });
   const attackerSlots = page.filter(b => b.type === 'storage-register' && b.accountId.startsWith('m')).length;
   return { attackerSlots, honestSlots: page.length - attackerSlots };
 }
@@ -607,33 +607,6 @@ export function ownerBoundWithdrawals(
   const out = new Set<string>();
   for (const [c, r] of newestByOwner) if (r.removed) out.add(c);
   return out;
-}
-
-/**
- * PROPOSED replacement for "newest registration first" in the relay's bounded
- * discovery page: rank by a salted hash of the account id, so the page is a
- * pseudo-random slice the registrant cannot steer. The salt is the ASKER's
- * (sent with the query), so a relay cannot pick it either, and asking several
- * relays with different salts widens the union. No timestamp is read.
- * An attacker's share of the page is then its share of registered providers —
- * which one-human-one-account bounds on mainnet — rather than 100 %.
- */
-export function sampleDiscovery(blocks: readonly Block[], limit: number, salt: string): Block[] {
-  const newest = new Map<string, Block>();
-  for (const b of blocks) {
-    if (b.type !== 'storage-register') continue;
-    const prev = newest.get(b.accountId);
-    if (!prev || b.index > prev.index) newest.set(b.accountId, b);    // chain index, never timestamp
-  }
-  const h = (s: string) => {
-    let x = 2166136261;
-    for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619) >>> 0; }
-    x ^= x >>> 15; x = Math.imul(x, 2246822507) >>> 0; x ^= x >>> 13;
-    return x >>> 0;
-  };
-  return [...newest.values()]
-    .sort((a, b) => h(`${salt}:${a.accountId}`) - h(`${salt}:${b.accountId}`))
-    .slice(0, Math.max(0, limit));
 }
 
 export { RELEASE_HYSTERESIS };

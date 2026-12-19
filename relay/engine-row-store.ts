@@ -13,8 +13,8 @@
 
 import { decodeBlock } from '../src/engine/core/block.js';
 import type { Block } from '../src/engine/core/block.js';
-import { hexToBytes } from '../src/engine/core/hash.js';
-import { selectDiscoveryBlocks } from '../src/engine/content/provider-discovery.js';
+import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
+import { selectDiscoveryBlocks, discoveryRingPosition, discoveryStart } from '../src/engine/content/provider-discovery.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { MAX_FUTURE_SKEW_MS } from './files.js';
 
@@ -74,6 +74,8 @@ function backfillRowFields(r: EngineRow): boolean {
 interface StorageRow { key: string; seq: number; register: boolean; index: number; timestamp: number; usable: boolean }
 
 interface ProviderState {
+  /** Its place on the discovery ring (T4) — a function of the account alone, so fixed. */
+  ring: string;
   rows: Map<string, StorageRow>;
   /** Newest register / deregister by chain index, first-archived on a tie (selectDiscoveryBlocks' fold). */
   reg?: StorageRow; dereg?: StorageRow;
@@ -99,8 +101,9 @@ function timestampKey(ts: unknown): number {
 const gone = (st: ProviderState) => !!st.dereg && (!st.reg || st.dereg.index > st.reg.index);
 /** Not subtraction: Infinity − Infinity is NaN. */
 const cmp = (x: number, y: number) => (x < y ? -1 : x > y ? 1 : 0);
+const cmpStr = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
 const rankOrder = (a: ProviderState, b: ProviderState) =>
-  cmp(b.reg!.timestamp, a.reg!.timestamp) || (a.firstReg! - b.firstReg!);
+  cmpStr(a.ring, b.ring) || (a.firstReg! - b.firstReg!);
 const departOrder = (a: ProviderState, b: ProviderState) =>
   cmp(a.dereg!.timestamp, b.dereg!.timestamp) || (a.firstDereg! - b.firstDereg!);
 
@@ -116,10 +119,11 @@ function partitionPoint<T>(arr: readonly T[], before: (x: T) => boolean): number
 
 /**
  * One network's provider-discovery state, kept in the shape selectDiscoveryBlocks
- * answers from: live registrations ranked newest-first, and departures sorted
- * by time so the recent ones (the tombstones it serves) are a binary search away.
+ * answers from: live registrations in ring order (T4), and departures sorted by
+ * time so the recent ones (the tombstones it serves) are a binary search away.
  */
 class ProviderIndex {
+  constructor(private readonly ringKey: string) {}
   readonly #accounts = new Map<string, ProviderState>();
   readonly #ranked: ProviderState[] = [];
   readonly #departed: ProviderState[] = [];
@@ -129,7 +133,7 @@ class ProviderIndex {
   /** `newest`: no row of this account was archived after it, so it folds in O(1). */
   add(account: string, row: StorageRow, newest: boolean) {
     let st = this.#accounts.get(account);
-    if (!st) this.#accounts.set(account, st = { rows: new Map(), placed: null });
+    if (!st) this.#accounts.set(account, st = { ring: discoveryRingPosition(account, this.ringKey), rows: new Map(), placed: null });
     this.#unplace(st);
     st.rows.set(row.key, row);
     if (newest) this.#fold(st, row); else this.#refold(st);
@@ -147,15 +151,21 @@ class ProviderIndex {
   }
 
   /**
-   * selectDiscoveryBlocks' answer, as keys: top `limit` registrations, then the
-   * recent departures — at most `limit` of them, the newest, none dated past
-   * `now` + MAX_FUTURE_SKEW_MS. A deregister needs no register and its signer
-   * picks its time: unbounded either way, fresh keys with junk or far-future
-   * times were served forever, every one verified by every client on every poll.
+   * selectDiscoveryBlocks' answer, as keys: `limit` registrations from where
+   * the asker's `salt` starts on the ring, then the recent departures — at most
+   * `limit` of them, the newest, none dated past `now` + MAX_FUTURE_SKEW_MS. A
+   * deregister needs no register and its signer picks its time: unbounded
+   * either way, fresh keys with junk or far-future times were served forever,
+   * every one verified by every client on every poll.
    */
-  select(limit: number, now: number): string[] {
+  select(limit: number, now: number, salt: string): string[] {
     const n = Math.max(0, Math.floor(limit));
-    const out = this.#ranked.slice(0, n).map(st => st.reg!.key);
+    const ring = this.#ranked;
+    const start = discoveryStart(salt);
+    let first = partitionPoint(ring, st => st.ring < start);
+    if (first >= ring.length) first = 0;
+    const out: string[] = [];
+    for (let k = 0; k < Math.min(n, ring.length); k++) out.push(ring[(first + k) % ring.length]!.reg!.key);
     // The scan's own test, so the served set is its own, boundary included;
     // it is monotone in the key, which is all the search needs.
     const stale = (st: ProviderState) => now - st.dereg!.timestamp > 2 * MAX_OFFLINE_MS;
@@ -228,6 +238,12 @@ function storageRow(key: string, seq: number, row: EngineRow): { account: string
  * the index fields exist.
  */
 export class EngineRowStore extends Map<string, EngineRow> {
+  /**
+   * The discovery ring's secret (T4): fresh per process, so no registrant can
+   * grind its key onto one arc of this archive's ring. The index is rebuilt at
+   * load, so a restart re-keys it.
+   */
+  readonly discoveryRingKey: string;
   readonly #filed = new Map<string, Filing>();
   #nextSeq = 0;
   /** `${network}\0${accountId}` → its keys, and the highest index among them. */
@@ -239,7 +255,10 @@ export class EngineRowStore extends Map<string, EngineRow> {
   readonly #providers = new Map<string, ProviderIndex>();
 
   /** `onBackfill`: a legacy row was filled in place — persist the store. */
-  constructor(private readonly onBackfill: () => void = () => {}) { super(); }
+  constructor(private readonly onBackfill: () => void = () => {}, ringKey?: string) {
+    super();
+    this.discoveryRingKey = ringKey ?? bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+  }
 
   override set(key: string, row: EngineRow): this {
     const prior = this.#filed.get(key);
@@ -295,8 +314,8 @@ export class EngineRowStore extends Map<string, EngineRow> {
   }
 
   /** The rows provider discovery serves (provider-discovery.ts → selectDiscoveryBlocks), in its order. */
-  providerRows(network: string, limit: number, now: number): EngineRow[] {
-    return (this.#providers.get(network)?.select(limit, now) ?? []).map(k => super.get(k)!);
+  providerRows(network: string, limit: number, now: number, salt = ''): EngineRow[] {
+    return (this.#providers.get(network)?.select(limit, now, salt) ?? []).map(k => super.get(k)!);
   }
 
   // ── Filing ────────────────────────────────────────────────────────────────
@@ -332,7 +351,7 @@ export class EngineRowStore extends Map<string, EngineRow> {
       if (s) {
         filing.provider = { network, account: s.account };
         let providers = this.#providers.get(network);
-        if (!providers) this.#providers.set(network, providers = new ProviderIndex());
+        if (!providers) this.#providers.set(network, providers = new ProviderIndex(this.discoveryRingKey));
         providers.add(s.account, s.row, seq === undefined);
       }
     }

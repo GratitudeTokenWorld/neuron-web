@@ -1,6 +1,6 @@
 import { verify as engineVerify } from '../engine/core/keys';
 import { decodeBlock, verifyBlock, type Block } from '../engine/core/block';
-import { hexToBytes, type Hex } from '../engine/core/hash';
+import { bytesToHex, hexToBytes, type Hex } from '../engine/core/hash';
 import type { CounterpartyPacket, MintProof } from '../engine/core/counterparty-proof';
 import type { FileRecord } from '../engine/content/file-index';
 
@@ -281,7 +281,10 @@ export async function fetchProviders(
   const results = await Promise.allSettled(
     bases.map(async (base) => {
       const res = await fetchFn(
-        `${base}/providers?network=${encodeURIComponent(network)}&limit=${encodeURIComponent(String(limit))}`,
+        // A fresh salt per relay per ask (T4): each page is a different slice of
+        // the relay's ring, so the union widens and no registrant owns the top.
+        `${base}/providers?network=${encodeURIComponent(network)}&limit=${encodeURIComponent(String(limit))}`
+          + `&salt=${bytesToHex(crypto.getRandomValues(new Uint8Array(16)))}`,
         { signal: AbortSignal.timeout(timeoutMs) },
       );
       if (!res.ok) throw new Error(`providers ${res.status}`);

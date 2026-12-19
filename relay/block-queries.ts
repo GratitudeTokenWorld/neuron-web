@@ -13,11 +13,11 @@ import type { EngineRow, EngineRowStore } from './engine-row-store.js';
 
 /**
  * Provider discovery (ARCHITECTURE.md §8.4): the PROVIDERS' own signed blocks,
- * hex-encoded, capped at `limit` — selectDiscoveryBlocks' answer, kept by the
- * store as rows arrive (settle blocks, tens of KB each, are never decoded here).
+ * hex-encoded, capped at `limit`, from the asker's `salt` on the ring (T4) —
+ * selectDiscoveryBlocks' answer, kept by the store as rows arrive (settle blocks, tens of KB each, are never decoded here).
  */
-export function selectProviderBlockHexes(store: EngineRowStore, network: string, limit: number, now: number) {
-  return store.providerRows(network, limit, now)
+export function selectProviderBlockHexes(store: EngineRowStore, network: string, limit: number, now: number, salt = '') {
+  return store.providerRows(network, limit, now, salt)
     .map(r => bytesToHex(encodeBlock(decodeBlock(hexToBytes(r.blockHex)))));
 }
 

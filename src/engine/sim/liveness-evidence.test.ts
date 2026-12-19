@@ -140,10 +140,11 @@ describe('Q8 — what a lying timestamp buys today (shipping code)', () => {
     expect(Math.abs(measuredGraceMs(0) - MAX_OFFLINE_MS)).toBeLessThan(2_000);
   });
 
-  it('H8a: a register dated a year ahead is live, unobserved, for a year', () => {
-    const g = measuredGraceMs(365 * DAY);
-    expect(g).toBeGreaterThan(365 * DAY);
-    expect(Math.abs(g - (365 * DAY + MAX_OFFLINE_MS))).toBeLessThan(2_000);
+  it('H8a closed (T4): a register dated a year ahead gets one lease from first sight, not a year', () => {
+    // Before T4 the measured grace was 365 days + MAX_OFFLINE_MS.
+    for (const future of [HOUR, 365 * DAY]) {
+      expect(Math.abs(measuredGraceMs(future) - MAX_OFFLINE_MS)).toBeLessThan(2_000);
+    }
   });
 
   it('re-registration: a held chain keeps its first date, a stranger sees a fresh grace', () => {
@@ -160,28 +161,29 @@ describe('Q8 — what a lying timestamp buys today (shipping code)', () => {
     expect(discoveredLiveAt({ firstSightAt: 30 * DAY, claimedRegisteredAt: 30 * DAY, probeAfterMs: HOUR })).toBe(true);
   });
 
-  it('H8b: future-dated registrations take every slot of the relay discovery page', () => {
-    const r = discoveryPageCapture({ honest: 200, attackers: 20, limit: 20, now: 1e12, attackerFutureMs: 365 * DAY });
-    expect(r.attackerSlots).toBe(20);
-    expect(r.honestSlots).toBe(0);
-  });
-
-  it('the admission bound alone does not fix H8b — re-registering at "now" still ranks first', () => {
-    const r = discoveryPageCapture({ honest: 200, attackers: 20, limit: 20, now: 1e12, attackerFutureMs: 0 });
-    expect(r.attackerSlots).toBe(20);
-  });
-
-  it('proposed salted sampling gives the attacker roughly its share, not the page', () => {
-    let attacker = 0;
-    const salts = 200;
-    for (let s = 0; s < salts; s++) {
-      attacker += discoveryPageCapture({
-        honest: 200, attackers: 20, limit: 20, now: 1e12, attackerFutureMs: 365 * DAY, proposedSalt: `q${s}`,
-      }).attackerSlots;
+  // H8b, before T4: 20 future-dated registrations took all 20 slots, and so did
+  // 20 dated "now" (the admission bound alone did not fix it).
+  it('H8b closed (T4): across askers the attacker gets its share of the page, whatever it dates', () => {
+    for (const attackerFutureMs of [0, 365 * DAY]) {
+      let attacker = 0;
+      let captured = 0;
+      const salts = 200;
+      for (let s = 0; s < salts; s++) {
+        const r = discoveryPageCapture({ honest: 200, attackers: 20, limit: 20, now: 1e12, attackerFutureMs, salt: `q${s}` });
+        attacker += r.attackerSlots;
+        if (r.attackerSlots === 20) captured++;
+      }
+      const share = attacker / (salts * 20);
+      expect(share).toBeGreaterThan(0.05);     // 20 of 220 = 9.1 %
+      expect(share).toBeLessThan(0.14);
+      expect(captured).toBe(0);                 // no asker sees only the attacker
     }
-    const share = attacker / (salts * 20);
-    expect(share).toBeGreaterThan(0.05);     // 20 of 220 = 9.1 %
-    expect(share).toBeLessThan(0.14);
+  });
+
+  it('T4: a page reads no timestamp — re-dating every registration changes nothing', () => {
+    const a = discoveryPageCapture({ honest: 50, attackers: 5, limit: 10, now: 1e12, attackerFutureMs: 0, salt: 'x' });
+    const b = discoveryPageCapture({ honest: 50, attackers: 5, limit: 10, now: 1e12, attackerFutureMs: 365 * DAY, salt: 'x' });
+    expect(b).toEqual(a);
   });
 
   it('file-index hijack: ANY key\'s tombstone withdraws another owner\'s CID, and future-dating makes it permanent', () => {
