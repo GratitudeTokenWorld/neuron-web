@@ -1,6 +1,7 @@
 import { GENESIS_PREV, type Block } from '../../engine/core/block.js';
 import { MINT } from './types.js';
 import { nftTokenId } from './nft-state.js';
+import { isBlockTimestamp } from '../../engine/core/timestamps.js';
 
 /** What the linked-block rules may consult beyond the account's own head. */
 export interface RuleContext {
@@ -20,6 +21,7 @@ export interface RuleContext {
 /** Shape rules for an index-0 block, independent of what we already hold. */
 export function checkGenesis(block: Block): string | undefined {
   if (block.type !== 'open' || block.previousHash !== GENESIS_PREV) return 'bad genesis';
+  if (!isBlockTimestamp(block.timestamp)) return 'timestamp must be a safe non-negative integer';
   // Balance conservation: an open mints EXACTLY the genesis amount, no more.
   if (block.balance !== MINT) return 'open must mint exactly the genesis amount';
   return undefined;
@@ -33,6 +35,10 @@ export function checkGenesis(block: Block): string | undefined {
  * accountId-then-index, so a recipient's chain may arrive first.
  */
 export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): string | undefined {
+  // T1 (D1): time never runs backwards within one chain. Deterministic — the
+  // parent is held — so it can never refuse what an honest author wrote.
+  if (!isBlockTimestamp(block.timestamp)) return 'timestamp must be a safe non-negative integer';
+  if (block.timestamp < head.timestamp) return 'timestamp before parent';
   if (block.type === 'update' && block.balance !== head.balance) {
     return 'update must preserve balance';
   }

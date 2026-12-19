@@ -87,10 +87,16 @@ const TODAY = Math.floor(Date.now() / STORAGE_EPOCH_MS);
 const DAY0 = (TODAY - 3) * STORAGE_EPOCH_MS;
 const DAY1 = (TODAY - 2) * STORAGE_EPOCH_MS;
 
+/** Opened before the crafted history, or T1 refuses every block after it. */
+async function openBefore(ledger: EngineLedger, keys: SignerKeys, name: string): Promise<Block> {
+  vi.useFakeTimers({ now: DAY0 - 60_000, toFake: ['Date'] });
+  try { return await openAcct(ledger, keys, name); } finally { vi.useRealTimers(); }
+}
+
 async function provider(capacityGB = 10) {
   const ledger = new EngineLedger('testnet');
   const keys = generateKeyPair();
-  const open = await openAcct(ledger, keys, 'human-provider');
+  const open = await openBefore(ledger, keys, 'human-provider');
   const chain = new Chain(keys, open);
   chain.push(ledger, 'storage-register', DAY0, { capacityGB, deviceId: 'dev-1' });
   return { ledger, keys, chain };
@@ -135,7 +141,7 @@ describe('storage blocks on the engine', () => {
   it('rejects storage blocks from an account that never registered', async () => {
     const ledger = new EngineLedger('testnet');
     const keys = generateKeyPair();
-    const open = await openAcct(ledger, keys, 'human-x');
+    const open = await openBefore(ledger, keys, 'human-x');
     const chain = new Chain(keys, open);
     expect(chain.push(ledger, 'storage-deregister', DAY0, {}).result.error).toMatch(/not a registered/);
     expect(chain.push(ledger, 'storage-register', DAY0, { capacityGB: 0 }).result.error).toMatch(/positive/);
@@ -147,7 +153,7 @@ describe('publish feasibility follows the lease, not the declaration', () => {
     const { ledger, chain } = await provider(10);
     // Register a second provider on the same ledger so `minCopies` is reachable.
     const ledger2Keys = generateKeyPair();
-    const open2 = await openAcct(ledger, ledger2Keys, 'human-provider-2');
+    const open2 = await openBefore(ledger, ledger2Keys, 'human-provider-2');
     const chain2 = new Chain(ledger2Keys, open2);
     chain2.push(ledger, 'storage-register', DAY0, { capacityGB: 10, deviceId: 'dev-2' });
 

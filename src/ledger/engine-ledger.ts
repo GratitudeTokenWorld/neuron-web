@@ -9,6 +9,7 @@ import {
   type StoragePayload,
 } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
+import { authorTimestamp } from '../engine/core/timestamps.js';
 import {
   buildPacketFromChain, verifyPacket, buildMintProofFromChain, verifyMintProof,
   type CounterpartyPacket, type MintProof,
@@ -244,7 +245,7 @@ export class EngineLedger extends EventEmitter {
         type: 'send',
         previousHash: head.hash,
         shard: head.shard,
-        timestamp: Date.now(),
+        timestamp: authorTimestamp(head.timestamp, Date.now()),
         balance: head.balance - amt,
         recipient: recipientPub,
         amount: amt,
@@ -274,7 +275,7 @@ export class EngineLedger extends EventEmitter {
         type: 'receive',
         previousHash: head.hash,
         shard: head.shard,
-        timestamp: Date.now(),
+        timestamp: authorTimestamp(head.timestamp, Date.now()),
         balance: head.balance + BigInt(Math.round(unclaimed.amount)),
         sourceHash: sendBlockHash,
         amount: BigInt(Math.round(unclaimed.amount)),
@@ -309,7 +310,7 @@ export class EngineLedger extends EventEmitter {
         type: 'update',
         previousHash: head.hash,
         shard: head.shard,
-        timestamp: Date.now(),
+        timestamp: authorTimestamp(head.timestamp, Date.now()),
         balance: head.balance, // updates never move balance
         updates,
       },
@@ -344,7 +345,7 @@ export class EngineLedger extends EventEmitter {
     const tokenId = nftTokenId(pub, index, contentRef);
     const block = createBlock(
       { accountId: pub, index, type: 'nft-mint', previousHash: head.hash, shard: head.shard,
-        timestamp: Date.now(), balance: head.balance, tokenId, contentRef, nftMeta: meta },
+        timestamp: authorTimestamp(head.timestamp, Date.now()), balance: head.balance, tokenId, contentRef, nftMeta: meta },
       keys.priv, h.acc,
     );
     this.commitLocal(h, block, () => this.applyNftMint(block));
@@ -361,7 +362,7 @@ export class EngineLedger extends EventEmitter {
     const h = this.held.get(pub)!;
     const block = createBlock(
       { accountId: pub, index: head.index + 1, type: 'nft-send', previousHash: head.hash, shard: head.shard,
-        timestamp: Date.now(), balance: head.balance, tokenId, recipient: recipientPub,
+        timestamp: authorTimestamp(head.timestamp, Date.now()), balance: head.balance, tokenId, recipient: recipientPub,
         recipientName: this.accountsByPub.get(recipientPub)?.username },
       keys.priv, h.acc,
     );
@@ -382,7 +383,7 @@ export class EngineLedger extends EventEmitter {
     const h = this.held.get(recipientPub)!;
     const block = createBlock(
       { accountId: recipientPub, index: head.index + 1, type: 'nft-receive', previousHash: head.hash, shard: head.shard,
-        timestamp: Date.now(), balance: head.balance, tokenId: unclaimed.tokenId, sourceHash: nftSendHash,
+        timestamp: authorTimestamp(head.timestamp, Date.now()), balance: head.balance, tokenId: unclaimed.tokenId, sourceHash: nftSendHash,
         senderPub: unclaimed.fromPub, senderName: this.accountsByPub.get(unclaimed.fromPub)?.username },
       keys.priv, h.acc,
     );
@@ -398,7 +399,7 @@ export class EngineLedger extends EventEmitter {
     const h = this.held.get(pub)!;
     const block = createBlock(
       { accountId: pub, index: head.index + 1, type: 'nft-burn', previousHash: head.hash, shard: head.shard,
-        timestamp: Date.now(), balance: head.balance, tokenId },
+        timestamp: authorTimestamp(head.timestamp, Date.now()), balance: head.balance, tokenId },
       keys.priv, h.acc,
     );
     this.commitLocal(h, block, () => this.applyNftBurn(block));
@@ -489,13 +490,13 @@ export class EngineLedger extends EventEmitter {
 
   private appendStorageBlock(
     pub: string, keys: SignerKeys, type: Block['type'], balance: bigint,
-    storage: StoragePayload, amount?: bigint, timestamp = Date.now(),
+    storage: StoragePayload, amount?: bigint,
   ): { block?: Block; error?: string } {
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
     const content: BlockContent = {
       accountId: pub, index: head.index + 1, type, previousHash: head.hash, shard: head.shard,
-      timestamp, balance, storage, ...(amount !== undefined ? { amount } : {}),
+      timestamp: authorTimestamp(head.timestamp, Date.now()), balance, storage, ...(amount !== undefined ? { amount } : {}),
     };
     // The rules every peer applies in addBlock, checked BEFORE signing: a local
     // commit skips addBlock, and a block peers refuse strands our chain behind it.

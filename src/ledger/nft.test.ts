@@ -110,7 +110,7 @@ describe('native NFTs', () => {
     const aliceHead = dst.getAccountHead(alice.pub)!;
     const forged = createBlock(
       { accountId: alice.pub, index: aliceHead.index + 1, type: 'nft-send', previousHash: aliceHead.hash,
-        shard: aliceHead.shard, timestamp: 9, balance: aliceHead.balance, tokenId, recipient: 'carol' },
+        shard: aliceHead.shard, timestamp: aliceHead.timestamp + 9, balance: aliceHead.balance, tokenId, recipient: 'carol' },
       alice.priv, acc,
     );
     // alice no longer owns it (bob does), so even alice-signed it must fail.
@@ -124,7 +124,7 @@ describe('native NFTs', () => {
     for (const b of ledger.getAccountChain(alice.pub)) acc.append(b.hash);
     const evil = createBlock(
       { accountId: alice.pub, index: head.index + 1, type: 'nft-mint', previousHash: head.hash, shard: head.shard,
-        timestamp: 9, balance: head.balance + 5n, tokenId: 'aa'.repeat(32), contentRef: 'cid', nftMeta: {} },
+        timestamp: head.timestamp + 9, balance: head.balance + 5n, tokenId: 'aa'.repeat(32), contentRef: 'cid', nftMeta: {} },
       alice.priv, acc,
     );
     expect(ledger.addBlock(evil).error).toBe('nft-mint must preserve balance');

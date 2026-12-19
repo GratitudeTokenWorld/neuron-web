@@ -76,7 +76,7 @@ describe('account-update block', () => {
     acc.append(open.hash);
     const evil = createBlock(
       { accountId: alice.pub, index: 1, type: 'update', previousHash: open.hash, shard: open.shard,
-        timestamp: 2, balance: open.balance + 999_999n, updates: { username: 'rich' } },
+        timestamp: open.timestamp + 2, balance: open.balance + 999_999n, updates: { username: 'rich' } },
       alice.priv,
       acc,
     );
@@ -99,7 +99,7 @@ describe('account-update block', () => {
       acc.append(open.hash);
       return createBlock(
         { accountId: alice.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
-          timestamp: ts, balance: open.balance - amount, recipient, amount },
+          timestamp: open.timestamp + ts, balance: open.balance - amount, recipient, amount },
         alice.priv, acc,
       );
     };

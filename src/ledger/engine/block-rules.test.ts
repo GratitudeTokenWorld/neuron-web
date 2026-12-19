@@ -31,6 +31,24 @@ describe('checkGenesis', () => {
   });
 });
 
+describe('T1: time never runs backwards within a chain (D1)', () => {
+  const at = (ts: number) => ({ ...head, timestamp: ts }) as Block;
+  it('refuses a block dated before its parent; equal or later passes', () => {
+    expect(checkLinkedBlock(blk({ timestamp: 999 }), at(1_000), ctx())).toBe('timestamp before parent');
+    expect(checkLinkedBlock(blk({ timestamp: 1_000 }), at(1_000), ctx())).toBeUndefined();
+    expect(checkLinkedBlock(blk({ timestamp: 1_001 }), at(1_000), ctx())).toBeUndefined();
+  });
+
+  it('refuses a timestamp no rule can compare — NaN compares false and would pass "<"', () => {
+    for (const timestamp of ['abc', NaN, null, 1.5, -1, 2 ** 53, Infinity]) {
+      expect(checkLinkedBlock(blk({ timestamp: timestamp as number }), at(0), ctx()))
+        .toBe('timestamp must be a safe non-negative integer');
+      expect(checkGenesis(blk({ index: 0, type: 'open', previousHash: GENESIS_PREV, balance: MINT, timestamp: timestamp as number })))
+        .toBe('timestamp must be a safe non-negative integer');
+    }
+  });
+});
+
 describe('checkLinkedBlock — balance conservation', () => {
   it('send / receive / update arithmetic', () => {
     expect(checkLinkedBlock(blk({ type: 'send', amount: 10n, balance: 90n }), head, ctx())).toBeUndefined();

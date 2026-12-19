@@ -34,7 +34,7 @@ function craft(keys: SignerKeys, open: Block, patch: Partial<Block>): Block {
   return createBlock(
     {
       accountId: keys.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
-      timestamp: 1, balance: MINT, ...patch,
+      timestamp: open.timestamp + 1, balance: MINT, ...patch,
     } as Block,
     keys.priv,
     acc,
@@ -114,7 +114,7 @@ describe('balance conservation', () => {
     acc.append(bobOpen.hash);
     const greedy = createBlock(
       { accountId: bob.pub, index: 1, type: 'receive', previousHash: bobOpen.hash, shard: bobOpen.shard,
-        timestamp: 2, balance: MINT + 1_000_000n, sourceHash: send.hash, amount: 1_000_000n },
+        timestamp: bobOpen.timestamp + 2, balance: MINT + 1_000_000n, sourceHash: send.hash, amount: 1_000_000n },
       bob.priv,
       acc,
     );

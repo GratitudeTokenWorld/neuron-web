@@ -49,7 +49,7 @@ function craftSend(keys: SignerKeys, open: Block, recipient: string, amount: big
   acc.append(open.hash);
   return createBlock(
     { accountId: keys.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
-      timestamp: ts, balance: MINT - amount, recipient, amount },
+      timestamp: open.timestamp + ts, balance: MINT - amount, recipient, amount },
     keys.priv,
     acc,
   );
