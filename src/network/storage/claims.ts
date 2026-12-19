@@ -53,11 +53,7 @@ export interface ClaimSet {
   pinned?: boolean;
 }
 
-/**
- * Read a persisted record. Also reads the pre-D18 single-owner record
- * (`{ uploaderPub, publishedAt }`) as a one-claim set, so copies held before
- * the change keep their owner. Unknown shapes read as no claim.
- */
+/** Read a persisted record; unknown shapes (incl. pre-D18 single-owner records — dev mode wipes) read as no claim. */
 export function parseClaimSet(raw: unknown): ClaimSet | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -67,12 +63,9 @@ export function parseClaimSet(raw: unknown): ClaimSet | null {
     const publishedAt = typeof o.publishedAt === 'number' && Number.isFinite(o.publishedAt) ? o.publishedAt : 0;
     return { uploaderPub: o.uploaderPub, publishedAt, ...(o.attested === true ? { attested: true } : {}) };
   };
-  if (Array.isArray(r.claims)) {
-    const claims = r.claims.map(claim).filter((c): c is Claim => !!c).slice(0, MAX_CLAIMANTS_PER_CID);
-    return { claims, ...(r.pinned === true ? { pinned: true } : {}) };
-  }
-  const legacy = claim(r);
-  return legacy ? { claims: [legacy] } : null;
+  if (!Array.isArray(r.claims)) return null;
+  const claims = r.claims.map(claim).filter((c): c is Claim => !!c).slice(0, MAX_CLAIMANTS_PER_CID);
+  return { claims, ...(r.pinned === true ? { pinned: true } : {}) };
 }
 
 export function claimOf(set: ClaimSet | null | undefined, owner: string): Claim | undefined {

@@ -81,12 +81,6 @@ describe('SmokeStore — who a held copy is held FOR', () => {
     expect((await store.getClaims('c'))?.pinned).toBe(true);
   });
 
-  it('reads the single-owner record a copy got before D18 as its one claimant', async () => {
-    const { store, files } = storeOverMemoryFs();
-    files.set('/cached-meta/c', new TextEncoder().encode(JSON.stringify({ uploaderPub: 'alice', publishedAt: 7 })));
-    expect(await claimsOf(store, 'c')).toEqual([{ uploaderPub: 'alice', publishedAt: 7 }]);
-  });
-
   it('the same owner\'s newer publish raises the persisted time; an older one never lowers it', async () => {
     const { store, files } = storeOverMemoryFs();
     files.set('/blocks/c', new Uint8Array([1]));

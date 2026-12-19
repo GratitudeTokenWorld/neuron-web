@@ -94,7 +94,7 @@ describe('the claimant set per held CID (D18)', () => {
   });
 
   it('reads the single-owner record of a copy held before D18 as a one-claim set', () => {
-    expect(parseClaimSet({ uploaderPub: 'alice', publishedAt: 7 })).toEqual({ claims: [{ uploaderPub: 'alice', publishedAt: 7 }] });
+    expect(parseClaimSet({ uploaderPub: 'alice', publishedAt: 7 })).toBeNull();
     expect(parseClaimSet({ claims: [{ uploaderPub: 'a', publishedAt: 1 }, { nope: 1 }], pinned: true }))
       .toEqual({ claims: [{ uploaderPub: 'a', publishedAt: 1 }], pinned: true });
     expect(parseClaimSet(null)).toBeNull();
