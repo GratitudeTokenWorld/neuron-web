@@ -371,10 +371,23 @@ peerId in each:
   `src/network/account-resolver.test.ts`, `src/network/smoke-store.test.ts`
   (relay-1's IP only), `src/engine/sim/presence-scope.ts` (relay-1's IP only)
 - docs: this file, `docs/TESTPLAN.md`
+- the box's **attester key** (a rebuild only): *Baked attester keys* below
 
 `git grep -n '<old IP>'` after the edit must find nothing outside
 `docs/HISTORY.md`. The env vars `PEER_RELAYS` + `BOOTSTRAP_ADDRS` override the
 baked values for a dev stack without any edit (`E2E_RELAYS` for the specs).
+
+### Baked attester keys
+
+Since D0 (2026-12-19) consensus trusts only the attester keys baked into
+`src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.183.95`)
+`02f5f79e…`, relay-2 (`185.104.183.196`) `0387dc38…`. Each relay's key lives in
+`.relay-data/.relay-attester-key.json` and survives wipes, so a redeploy keeps
+it; a **rebuilt** box gets a new key. After a rebuild: read the new key from
+`curl http://<IP>:9092/relay-info` (`attesterPub`) or the relay's startup log
+(`[Attester] personhood attester pub: …`), replace it in
+`trusted-attesters.ts`, ship a new client build, and wipe (every open attested
+by the old key stops validating). Never copy the key *file* anywhere.
 
 ## Teardown
 

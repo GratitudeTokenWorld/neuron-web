@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-19): **1,914 tests + 9 expected-fail known holes / 186 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-19, after D0): **1,943 tests + 2 expected-fail known holes / 187 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -179,7 +179,13 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
 
 **Identity**
 - Consensus weight is personhood: breaking one-human-one-account breaks
-  consensus. ⚠ Not yet enforced at consensus (S8, PROPOSALS D0).
+  consensus. Enforced since D0 by ONE open rule (`engine/core/open-identity.ts`
+  → `checkOpenBlock`) in `addBlock`, light verification and relay admission:
+  k = 2 distinct attesters from the BAKED set (`engine/core/trusted-attesters.ts`
+  — never operator-listed or learned at runtime: different sets fork consensus),
+  attestation v2 bound to account key, network and a ≤ 15-min window holding
+  the open's timestamp (T5). A new open check joins that function, not a copy.
+  A rebuilt relay box has a new attester key: rebake + wipe (CLOUD.md).
 - **Liveness thresholds come from measured `neuron_debug` traces, never
   intuition** (`localStorage.neuron_debug='1'`, read the `[face]` lines). Three
   recurring traps: a progress bar scaled by different terms than the pass
@@ -265,7 +271,8 @@ anyway before any shipped build. Verify against `dist/` after `npm run build`.
 | `STORAGE_TIMING=fast` (120× faster storage clock) | 6-min lease; consensus-visible settlement periods; switching needs a wipe | build bakes `'normal'` |
 | Synthetic face `TEST_FACE=1` (`core/test-face.ts`) | bypasses the camera = the liveness gate = one-human-one-account | `grep -r "neuron_test_face\|SYNTHETIC FACE" dist/` finds nothing |
 | Dev relay proxy (`network/dev-relay-proxy.ts`) | routes attestation through one origin, collapsing k-of-N to one server | `__DEV_RELAY_BASES__` bakes `{}`; `grep -r "/dev-relay/" dist/` finds nothing |
-| `REQUIRED_ATTESTERS` / `LOCAL_ONLY` lowering the quorum | a 1-attester client | a build floors at 2 (`requiredAttesters`) |
+| `REQUIRED_ATTESTERS` / `LOCAL_ONLY` lowering the quorum | a 1-attester client — and since D0 it is the client's CONSENSUS k | a build floors at 2 (`requiredAttesters`) |
+| Dev attester key (`__DEV_ATTESTERS__`, serve + `LOCAL_ONLY`) and the relay's LOCAL_ONLY self-trust at admission | trusts a key outside the baked set | a build throws if non-empty; never set `LOCAL_ONLY` on a relay box |
 
 The real fix for the proxy is TLS in front of the relays plus a real
 `faceVerifyUrl` in `/relay-info`.

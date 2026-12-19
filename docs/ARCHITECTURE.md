@@ -1293,9 +1293,12 @@ registry** that rejects reuse exists
 memory on the device that creates the account, used by
 [`src/ledger/engine-ledger.ts`](../src/ledger/engine-ledger.ts) `openAccount`
 alone. The `open` block carries the commitment and attestations, never the
-nullifier, so no validator can check the binding: "1 face → 1 account" is
-enforced by the attesters and the creating client, **not** at consensus (S8;
-measured 2026-12-19, [research/2026-12-19/d0-d14.md §2.2](research/2026-12-19/d0-d14.md)).
+nullifier (a public nullifier/registry is D0b, unbuilt). What consensus does
+check since D0 (2026-12-19) is that k trusted attesters vouched for **this**
+account key on **this** network at the open's time (§10.2) — so an open can no
+longer be self-attested, copied from another account, or replayed across
+networks; "1 face → 1 account" beyond that is still the attesters' face DBs
+(S6).
 
 `.relay-face-db.json` is a **per-relay, local** artifact (face → count), with
 **no cross-relay dedup**: run N independent relays and the same human gets N
@@ -1304,14 +1307,42 @@ engine only dedups a *given* nullifier. (Open finding S6, §13.)
 
 ### 10.2 Attester quorum
 
-Opening an account requires `REQUIRED_ATTESTERS` independent personhood
-attestations — 2 by default, 1 only for an isolated `LOCAL_ONLY` dev stack —
-enforced only on the creating device (`openAccount` → `checkQuorum`,
-`engine/core/attestation.ts`; `src/ledger/multi-attester.test.ts`) and in G2
-light verification — `addBlock` never counts attestations, so a validator
-accepts an open with none (S8). What remains is that the attesters are
-few, run by one operator, and do not share a face DB, so two failure modes are
-reduced rather than removed:
+**Attestation v2** (`engine/core/attestation.ts`, D0): an attester signs,
+length-prefixed, `("neuron-attest-v2", network, type, typeVersion, accountId,
+claimHash, issuedAt, expiresAt, attesterPub)`. Network and account are signed
+but never carried — the verifier supplies its own network and the block's
+`accountId` — so a copy onto another key or network fails the signature. The
+relay issues it from its own clock with a 15-min window
+(`MAX_ATTESTATION_TTL_MS` = the challenge TTL). v1 is not accepted anywhere.
+
+**One open rule** (`engine/core/open-identity.ts` → `checkOpenBlock`): genesis
+shape, exactly `MINT_AMOUNT`, ≤ 8 attestations, no repeated attester, and k
+distinct **trusted** attesters of `personhood` v1, each window (≤ 15 min)
+holding `open.timestamp` (T5). It runs in `EngineLedger.addBlock`
+(`checkGenesis`), in light verification (`verifyAccountHead`, so every G2
+packet and mint proof) and at relay admission (`archiveEngineBlock`, on ingest
+and on reload). It is pure in the block and a static policy, so replay order
+cannot change its answer, and it never reads the local clock. The author
+(`openAccount` → `authorOpenIdentity`) drops untrusted attestations and dates
+the open `clamp(now, max issuedAt, min expiresAt)`, so a slow PIN step or a
+skewed device clock still yields a valid open; it also means an attestation can
+be used late by backdating — T5 bounds the window, not the publication time.
+
+**Trusted set**: baked per network, flat, k = 2 as a network constant
+(`engine/core/trusted-attesters.ts`: the two cloudify relays' attester keys —
+CLOUD.md → *Baked attester keys*). Never operator-listed or read at runtime: a
+node with a different set or k would disagree on which opens exist. A dev
+server may lower k (`REQUIRED_ATTESTERS`) and, under `serve` + `LOCAL_ONLY`
+only, trust the local relay's key (`__DEV_ATTESTERS__`); a build floors k at 2
+and refuses a dev key. Changing the set = new build + wipe. Admission on the
+relays is defence in depth; each client's `addBlock` is the gate.
+
+**Slot binding (F1)**: a relay binds each face slot to the first account key it
+attested (`FaceEntry.bound`) and never re-issues it for another key; only that
+key may retry (same slot, same nullifier). Only a wipe clears it.
+
+The attesters are still few, run by one operator, and do not share a face DB,
+so two failure modes are reduced rather than removed:
 
 1. *Availability* — attesters down ⇒ no new accounts can be created (existing
    accounts and payments are unaffected; only onboarding stalls).
@@ -1795,10 +1826,10 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleGossipReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. **Still open:** *whose* testimony counts — any validly-signed receipt from any fresh key still marks a provider live and confirms a holder. | `src/network/storage-manager.ts` |
 | S3 | **`STORAGE_TIMING` was unguarded**: `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. | **FIXED 2026-09-23** — honoured only under `vite serve`, like `TEST_FACE` | `vite.config.ts` |
 | S16 | **`REQUIRED_ATTESTERS` / `LOCAL_ONLY` were honoured in a build** — either lowered a built bundle's attester quorum to 1. Same class as S3. | **FIXED 2026-10-17** — `requiredAttesters()`: a build never requires fewer than 2; only the dev server may go lower | `vite.config.ts` |
-| S6 | **Cross-relay face dedup does not exist.** Each relay keeps its own face DB, so a human who reaches disjoint sets of attesters can hold more than `FACE_MAX` accounts, all of which pass engine nullifier dedup. The client forwards an anchor nullifier to every attester (`src/ui/attestation.ts`), but every attester, the first included, accepts a client-chosen anchor (`relay/routes-identity.ts`), so it limits nothing. With per-attester face DBs the bound is ⌊N·F/k⌋ accounts per face (N attesters, F = `FACE_MAX`, quorum k; exhaustive search, research/2026-12-19/d0-d14.md §4.6) — F at today's N = k = 2. | **open** — the fix is the global commitment registry (§10.4); the bound is reproduced in `src/engine/sim/identity-dedup.ts` | `relay/face.ts` (`findMatchingFace`), `relay/config.ts` (`FACE_MAX`), `relay/routes-identity.ts` |
-| S8 | **Identity is not enforced at consensus.** `EngineLedger.addBlock` does not re-check an `open` block's attestation quorum; no `trustedAttesters` set is configured, so any key's attestation counts; and a validator cannot check that an attestation binds the account key. Anyone can self-open an account and take the 1M UNIT grant — one-human-one-account, and so consensus weight, rests on client honesty. | **open** — decision (PROPOSALS D0; researched 2026-12-19, [d0-d14.md](research/2026-12-19/d0-d14.md)); every measured hole pinned by `it.fails` in `src/ledger/identity-consensus.test.ts`, needs its own research on nullifier visibility | `src/ledger/engine-ledger.ts` (`addBlock`, `identityPolicy`), `engine/core/attestation.ts` |
+| S6 | **Cross-relay face dedup does not exist.** Each relay keeps its own face DB, so a human who reaches disjoint sets of attesters can hold more than `FACE_MAX` accounts, all of which pass engine nullifier dedup. The client forwards an anchor nullifier to every attester (`src/ui/attestation.ts`), but every attester, the first included, accepts a client-chosen anchor (`relay/routes-identity.ts`), so it limits nothing. With per-attester face DBs the bound is ⌊N·F/k⌋ accounts per face (N attesters, F = `FACE_MAX`, quorum k; exhaustive search, research/2026-12-19/d0-d14.md §4.6) — F at today's N = k = 2. | **open** — the fix is the global commitment registry (§10.4, D0b); the bound is reproduced in `src/engine/sim/identity-dedup.ts`. Narrowed 2026-12-19 (D0): an attestation now binds one account key and network, and each relay binds a face slot to the first key it attested (F1, `e7aebd1`), so a released slot no longer re-issues for a fresh key. Still open: the client-chosen anchor (d0-d14 §7 step 2), centroid drift on unconfirmed attempts | `relay/face.ts` (`findMatchingFace`), `relay/config.ts` (`FACE_MAX`), `relay/routes-identity.ts` |
+| S8 | **Identity was not enforced at consensus.** `addBlock` never counted an open's attestations, no trusted set was configured, and an attestation did not bind the account key, network or time: self-attested, copied, 1970-dated and cross-network opens each took the 1M UNIT grant (measured, research/2026-12-19/d0-d14.md §2.2). | **FIXED 2026-12-19** (D0, `dbdd4bb`): attestation v2 + one open rule (`checkOpenBlock`) in `addBlock`, light verification and relay admission, baked trusted set at k = 2 (§10.2); the former `it.fails` in `src/ledger/identity-consensus.test.ts` pass. **Still open:** a trusted attestation costs an IP and 128 client-supplied floats until D14; both attesters are one operator and one failure domain (§10.5); a set change needs a build + wipe; no public nullifier/registry (D0b), so cross-attester dedup is S6 | `engine/core/open-identity.ts`, `engine/core/attestation.ts`, `engine/core/trusted-attesters.ts` |
 | S9 | **The settle validator bounded nothing.** Readers need not be accounts, receipt counters were unbounded, `periodIndex` was not tied to time and registration was not required: 20 forged settles at one timestamp minted 12.6M UNIT, and one `bytesTotal = 1e300` receipt 5.6×10²⁹¹ milli-UNIT (`sim/mint-integrity.ts`). | **MITIGATED 2026-12-19** (R0, D1, `650b6ca`) — a settle needs a registered provider, safe non-negative integer counters, and `periodIndex` = the period of its own timestamp; the author runs the same check before signing, and receipt intake refuses counters the validator would refuse a block over. Both measured forgeries are now refused. **Residual:** readers still need not be accounts and the floor counts keys (S4), so one block per real period is bounded only by exact integers; and a chain backdated to 1970 settles once per past period (~691×) until T5 (D0) — pinned in the sim | `ProviderLedger.validate` (`content/provider-ledger.ts`), `sim/mint-integrity.test.ts` |
-| S10 | **Timestamps were unbounded.** Nothing enforced monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **PARTLY FIXED 2026-12-19** (D1/D9) — **T1** (`fbe29e0`): `checkLinkedBlock` refuses a block dated before its parent or not a safe non-negative integer (and `checkGenesis` the latter); authors write `max(now, head)`. **T2** (`fe61404`): a block dated > 5 min past the receiver's clock is deferred, unstored and unjudged, at the client's gossip ingest and the relay's `archiveEngineBlock` — never in `addBlock`, on replay or on archive reload (`engine/core/timestamps.ts`, `engine/net/future-deferrals.ts`). A future date now buys at most the skew. **Open:** T4 — discovery still ranks by the (now ≤ 5 min ahead) claimed time and grace starts at the claimed `registeredAt`; T5 (needs D0); proof-claimed (G2) blocks carry no T2 check | `block-rules.ts`, `node.ts` (`handleIncomingEngineBlock`), `relay/engine-blocks.ts`; open: `selectDiscoveryBlocks`, `CustodyLiveness.noteRegistered` |
+| S10 | **Timestamps were unbounded.** Nothing enforced monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **PARTLY FIXED 2026-12-19** (D1/D9) — **T1** (`fbe29e0`): `checkLinkedBlock` refuses a block dated before its parent or not a safe non-negative integer (and `checkGenesis` the latter); authors write `max(now, head)`. **T2** (`fe61404`): a block dated > 5 min past the receiver's clock is deferred, unstored and unjudged, at the client's gossip ingest and the relay's `archiveEngineBlock` — never in `addBlock`, on replay or on archive reload (`engine/core/timestamps.ts`, `engine/net/future-deferrals.ts`). A future date now buys at most the skew. **Open:** T4 — discovery still ranks by the (now ≤ 5 min ahead) claimed time and grace starts at the claimed `registeredAt`; T5 is built with D0 (`dbdd4bb`: each counted attestation's ≤ 15-min window must hold the open's timestamp, so an open dated 1970 or ten years ahead is refused); proof-claimed (G2) blocks carry no T2 check | `block-rules.ts`, `node.ts` (`handleIncomingEngineBlock`), `relay/engine-blocks.ts`; open: `selectDiscoveryBlocks`, `CustodyLiveness.noteRegistered` |
 | S11 | **Receipts from any key count as liveness evidence.** Measured: a laundering attack suppressed ALL repair (0 honest placements) and lost 13–40 of 40 objects in 90 days while the owner's screen read 10 live holders. | **open** — owner-only observation proposed (PROPOSALS D7) | `StorageManager.handleReceipt` |
 | S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnerOf`, fail closed; delete's bookkeeping (tracking, file index, signals, beacon re-broadcast) gated on the same proof 2026-10-17 (`711112e`) | `src/network/storage/ownership.ts`, `src/network/storage/delete-replace.ts` |
 | S13 | **Gossip could set a relay's signing key and face-verify URL**, redirecting enrolment and the raw face descriptor. | **FIXED 2026-09-26 / 2026-10-17** — keys and URLs only from the relay's own `/relay-info`; and since 2026-10-17 the raw descriptor, release proofs and Shamir shares go only to the baked attesters (`core/attester-candidates.ts`) — a self-announced relay had been a candidate, and share re-splitting, challenge fetch and the v3 share store all used every gossiped relay (an attacker announcing two relays collected the whole third factor) | `src/network/libp2p-network.ts`, `src/core/attester-candidates.ts`, `attesterCandidates` / `withAttesterKeys` / `pickRandomRelays` (`src/ui/attestation.ts`) |
