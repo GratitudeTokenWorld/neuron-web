@@ -718,6 +718,8 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > `smoke` + `storage-ui` + `provider-lifecycle` **13/13**, then `custody` (T9)
 > + `file-index` (T10) **10/10** in 18.5 min. Unit suite 1,860 pass + 9
 > expected-fail known holes (182 files); typecheck 0 on all four configs.
+> Both relays then updated to `cae5dbe` (with the review fixes): `g1-resolve-smoke`
+> **57/57**, `backfill-smoke` **ALL CHECKS PASSED**.
 >
 > **2026-12-19, the relays rebuilt as two boxes** (`neuron-relay-1`/`-2`,
 > provisioned from `main` at `18c4803`; CLOUD.md → *Relay boxes*): only the
