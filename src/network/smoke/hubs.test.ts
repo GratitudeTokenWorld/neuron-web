@@ -113,3 +113,12 @@ describe('RelayHub — proving its address to /smoke-hub', () => {
     expect(addrs[0]).not.toBe(addrs[1]);
   });
 });
+
+describe('the signal topic crosses the relays', () => {
+  it('is one the relay mirrors — since D8 deleted the peer dials it has no other path', async () => {
+    const { isMirrorable } = await import('../../../relay/topic-mirror');
+    const { PROTOCOL_VERSION } = await import('../p2p/topics');
+    expect(isMirrorable(webrtcSignalTopic('testnet', '12D3KooWAbc'), PROTOCOL_VERSION)).toBe(true);
+    expect(isMirrorable(webrtcSignalTopic('mainnet', '12D3KooWAbc'), PROTOCOL_VERSION)).toBe(true);
+  });
+});

@@ -24,6 +24,7 @@ import { archiveAccountRecord } from './accounts.js';
 import { archiveFileRecord } from './files.js';
 import { setPubsubRef } from './backfill.js';
 import { followPeerGenerations, handleResetMessage } from './generation.js';
+import { TopicMirror } from './topic-mirror.js';
 
 // gossipsub 14 is typed against @libp2p/interface 2.x, libp2p 3.x against 3.x;
 // applyGossipsubCompat bridges the runtime gap, this the type gap.
@@ -160,18 +161,17 @@ async function wireRelayNode(node: RelayNode) {
     setInterval(followPeerGenerations, 60_000);
   }
 
+  const fixedTopics = new Set<string>();
   for (const network of ['testnet', 'mainnet']) {
     const pfx = `neuronchain/${PROTOCOL_VERSION}/${network}`;
-    pubsub.subscribe(`${pfx}/accounts`);
-    pubsub.subscribe(`${pfx}/generation`);
-    pubsub.subscribe(`${pfx}/files`);
-    pubsub.subscribe(`${pfx}/relays`);
+    for (const name of ['accounts', 'generation', 'files', 'relays']) fixedTopics.add(`${pfx}/${name}`);
   }
+  for (const t of fixedTopics) pubsub.subscribe(t);
   // Storage requests, receipts and presence ride no topic since D8: they go
   // point to point, and presence is asked of GET /presence (presence.ts).
   // NOTE: dynamic topics (engine-blocks/{shard}, engine-delta-req/{shard},
-  // inbox/{pubShort}) are forwarded by the subscription-change mirror further
-  // below — the relay subscribes to whatever its peers subscribe to.
+  // inbox/{pubShort}, the smoke signal topics ws/{peerId}) are forwarded by
+  // the subscription-change mirror further below (topic-mirror.ts).
 
   // Serve an archived account's chain tail on a delta request.
   function serveEngineDeltaFromArchive(accountId: string, haveIndex: number, shard: number, network: string) {
@@ -232,12 +232,19 @@ async function wireRelayNode(node: RelayNode) {
     // client needs every peer's address (DECISIONS.md D8).
   });
 
-  // Mirror any neuronchain topic a peer subscribes to (dynamic shard and inbox topics).
+  // Mirror the per-peer topics peers subscribe to (topic-mirror.ts), and drop
+  // each once no peer subscribes — the mirror's remover.
+  const mirror = new TopicMirror(PROTOCOL_VERSION, fixedTopics);
   pubsub.addEventListener('subscription-change', (evt) => {
     for (const { topic, subscribe } of evt.detail.subscriptions) {
-      if (subscribe && topic.startsWith(`neuronchain/${PROTOCOL_VERSION}/`)) {
+      if (subscribe && mirror.add(topic)) {
         try { pubsub.subscribe(topic); } catch { /* already subscribed */ }
       }
     }
   });
+  setInterval(() => {
+    for (const t of mirror.sweep(topic => pubsub.getSubscribers(topic).length)) {
+      try { pubsub.unsubscribe(t); } catch { /* not subscribed */ }
+    }
+  }, 60_000);
 }
