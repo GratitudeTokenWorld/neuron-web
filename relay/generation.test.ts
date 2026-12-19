@@ -33,7 +33,7 @@ describe('performNetworkWipe', () => {
     for (const store of [accountStore, fileStore, keyBlobStore, recoveryShareStore, engineBlockStore, usernameRegistry, pendingFaceUses]) {
       expect(store.size).toBe(0);
     }
-    expect(faceDB()).toEqual([{ descriptor: new Array(128).fill(0.1), count: 0, network: 'testnet', nid: 'n' }]);
+    expect(faceDB()).toEqual([{ descriptor: new Array(128).fill(0.1), count: 0, network: 'testnet', nid: 'n', bound: {} }]);
     expect(getOperators()).toEqual([]);
   });
 
@@ -84,10 +84,10 @@ describe('handleResetMessage — wipe ONLY on an operator-signed testnet reset',
   });
 });
 
-describe('releaseStaleFaceUses — abandoned attempts must not burn a slot', () => {
+describe('releaseStaleFaceUses — an abandoned attempt gives back its name, never its slot (F1, D0)', () => {
   beforeEach(() => { performNetworkWipe(getGeneration() + 1, 'test'); });
 
-  it('after the TTL, gives back the face slot and the name — but only a name THIS attempt still holds', () => {
+  it('after the TTL, gives back the name — but only a name THIS attempt still holds — and keeps every slot', () => {
     setFaceDB([
       { descriptor: new Array(128).fill(0), count: 2, network: 'testnet', nid: 'n1' },
       { descriptor: new Array(128).fill(0), count: 1, network: 'testnet', nid: 'n2' },
@@ -101,15 +101,14 @@ describe('releaseStaleFaceUses — abandoned attempts must not burn a slot', () 
     releaseStaleFaceUses(FACE_USE_TTL_MS);
 
     expect([...pendingFaceUses.keys()]).toEqual(['acct-3']);
-    expect(faceDB().map(e => e.count)).toEqual([1, 0]);
+    expect(faceDB().map(e => e.count)).toEqual([2, 1]);
     expect(usernameRegistry.has('alice')).toBe(false);
     expect(usernameRegistry.get('bob')).toEqual({ accountId: 'acct-other', nid: 'n2' });
   });
 
-  it('never drives a face count below zero', () => {
-    setFaceDB([{ descriptor: new Array(128).fill(0), count: 0, network: 'testnet', nid: 'n1' }]);
-    pendingFaceUses.set('acct-1', { nid: 'n1', username: '', at: 0, network: 'testnet' });
-    releaseStaleFaceUses(FACE_USE_TTL_MS);
-    expect(faceDB()[0].count).toBe(0);
+  it('a wipe zeroes counts and bindings but keeps the human (descriptor + nid)', () => {
+    setFaceDB([{ descriptor: new Array(128).fill(0), count: 1, network: 'testnet', nid: 'n1', bound: { k: 0 } }]);
+    performNetworkWipe(getGeneration() + 1, 'test');
+    expect(faceDB()[0]).toMatchObject({ count: 0, bound: {}, nid: 'n1' });
   });
 });

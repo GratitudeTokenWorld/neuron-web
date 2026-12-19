@@ -55,7 +55,7 @@ export function performNetworkWipe(newGeneration: number, source: string) {
   clearUsernames();                                     // free the names
   clearAccounts();                                      // wipe the directory too
   clearFiles();                                         // and the file index
-  for (const e of faceDB()) e.count = 0;
+  for (const e of faceDB()) { e.count = 0; e.bound = {}; }
   pendingFaceUses.clear();                              // provisional holds are moot now
   saveFaceDB().catch(() => {});
   operators = []; atomicWrite(OPERATORS_FILE, JSON.stringify(operators));

@@ -28,6 +28,14 @@ import { appState, node } from './state';
 import { refreshTransfer } from './transfer-view';
 import { engineSigner, saveWallet } from './wallet';
 
+/**
+ * Relays bind a face slot to the first account key they attest (F1, D0), so a
+ * retry in this page reuses the keys of an attempt that never produced an open.
+ * Memory only (a private key at rest is not worth it): a reload spends a slot.
+ * Dropped the moment an open exists — a second open for one key is equivocation.
+ */
+let retryKeys: Awaited<ReturnType<typeof generateAccountKeys>> | null = null;
+
 /** Camera modal close button. Lives here (not capture.ts) because it restores the create button. */
 export function wireCameraModalClose(): void {
   $('#cameraModalClose').addEventListener('click', () => {
@@ -83,7 +91,8 @@ export function wireAccountCreate(): void {
 
       // Step 3: generate the account keys now (so we have the engine accountId the
       // attester binds the identity to), then collect engine personhood attestation(s).
-      const keys = await generateAccountKeys();
+      const keys = retryKeys ?? await generateAccountKeys();
+      retryKeys = keys;
       const engineKeys = engineKeysFromAppPrivate(keys.priv);
       const accountId = engineKeys.pub; // on-chain identity = the engine pubkey
 
@@ -98,7 +107,13 @@ export function wireAccountCreate(): void {
           // escHtml: the status carries the relay's own error text (attestation.ts).
           (msg) => { statusEl.innerHTML = `<span style="color:var(--accent)"><span class="spinner"></span> ${escHtml(msg)}</span>`; },
         );
-        attestations = result.attestations;
+        // Only the baked set counts at consensus (D0); a non-baked relay (the dev
+        // stack's local one) may answer but its attestation is dropped here.
+        const trusted = node.ledger.identityPolicy.trustedAttesters;
+        attestations = result.attestations.filter(a => trusted.has(a.attesterPub));
+        if (attestations.length < result.attestations.length) {
+          addLog(`FaceID: ignored ${result.attestations.length - attestations.length} attestation(s) from relays outside the trusted set`, 'info');
+        }
         nullifier = result.nullifier;
         faceLimitError = result.faceLimitError;
         usernameTakenError = result.usernameTakenError;
@@ -178,6 +193,7 @@ export function wireAccountCreate(): void {
 
       // Open the account on the engine (mints the genesis balance), attested + deduped by nullifier
       const openBlock = await node.ledger.openAccount(accountId, engineKeys, { nullifier, attestations });
+      retryKeys = null;
 
       // Submit through node (publishes to libp2p network)
       await node.submitBlock(openBlock);

@@ -15,11 +15,19 @@ import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
 export const FACE_MATCH_THRESHOLD = MATCH_THRESHOLD;
 
 /**
- * Persistent face DB: { descriptor: number[128], count, network, nid }, matched
+ * Persistent face DB: { descriptor: number[128], count, network, nid, bound }, matched
  * by distance (findMatchingFace). Never by hash: descriptors shift between
  * sessions, so the same face hashes differently.
  */
-export interface FaceEntry { descriptor: number[]; count: number; network: string; nid?: string }
+export interface FaceEntry {
+  descriptor: number[];
+  /** Slots spent. Never released (F1, D0): only a wipe zeroes it. */
+  count: number;
+  network: string;
+  nid?: string;
+  /** accountId → slot: the key each slot was first attested for (≤ FACE_MAX entries). */
+  bound?: Record<string, number>;
+}
 let faceDescriptorDB: FaceEntry[] = [];
 
 /** The live DB. Mutating an entry in place is how slots are spent and released. */

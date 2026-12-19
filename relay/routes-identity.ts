@@ -328,8 +328,12 @@ export async function handleFaceVerify(req: IncomingMessage, res: ServerResponse
   // Distance match, never hash (bins flip between sessions).
   const matchedFace = findMatchingFace(descriptor, network);
   const faceCount = matchedFace ? matchedFace.count : 0;
-  const slot = faceCount;
-  if (faceCount >= faceMax) {
+  // F1 (D0): a slot is bound to the first account key attested for it and never
+  // released to another — a released slot let one face stockpile attestations
+  // for fresh keys (d0-d14 §4.6). The same key retrying reuses its slot.
+  const boundSlot = matchedFace?.bound && Object.hasOwn(matchedFace.bound, accountId) ? matchedFace.bound[accountId] : undefined;
+  const slot = boundSlot ?? faceCount;
+  if (boundSlot === undefined && faceCount >= faceMax) {
     res.writeHead(429, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: `Face limit reached (${faceCount}/${faceMax} on ${network})` })); return;
   }
@@ -357,13 +361,16 @@ export async function handleFaceVerify(req: IncomingMessage, res: ServerResponse
   consumeChallenge(sessionKey);
   recordIpVerification(ip);
   if (matchedFace) {
-    matchedFace.count++;
+    if (boundSlot === undefined) {
+      matchedFace.count++;
+      matchedFace.bound = { ...matchedFace.bound, [accountId]: slot };
+    }
     // Drift the centroid toward the current face.
     for (let i = 0; i < 128; i++) {
       matchedFace.descriptor[i] = (matchedFace.descriptor[i] + descriptor[i]) / 2;
     }
   } else {
-    faceDB().push({ descriptor: Array.from(descriptor), count: 1, network, nid });
+    faceDB().push({ descriptor: Array.from(descriptor), count: 1, network, nid, bound: { [accountId]: 0 } });
   }
   await saveFaceDB();
 
@@ -384,7 +391,7 @@ export async function handleFaceVerify(req: IncomingMessage, res: ServerResponse
     type: PERSONHOOD, typeVersion: PERSONHOOD_VERSION, claimHash: commitment,
     issuedAt, expiresAt: issuedAt + MAX_ATTESTATION_TTL_MS,
   }, { pub: attester.pub, priv: attester.priv });
-  console.log(`[Attester] personhood attestation acct=${accountId.slice(0, 12)}… face=${slot + 1}/${faceMax} (${matchedFace ? 'matched' : 'new'})${anchor ? ' [countersigned anchor nullifier]' : ''}`);
+  console.log(`[Attester] personhood attestation acct=${accountId.slice(0, 12)}… face=${slot + 1}/${faceMax} (${matchedFace ? (boundSlot === undefined ? 'matched' : 'retry') : 'new'})${anchor ? ' [countersigned anchor nullifier]' : ''}`);
   pendingFaceUses.set(accountId, { nid, username, at: Date.now(), network });   // released if no open block follows
   if (username) { usernameRegistry.set(username, { accountId, nid }); markUsernamesDirty(); } // claim for this human
   recordOperator(accountId); // first OPERATOR_COUNT attested accounts become operators
