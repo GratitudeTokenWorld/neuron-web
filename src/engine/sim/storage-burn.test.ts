@@ -86,11 +86,10 @@ describe('H-A2 — the grant makes the burn non-binding (Q2)', () => {
     expect(grantCoverage(APP_GRANT_MILLI, 500 * GB).years).toBeGreaterThan(15);
   });
 
-  it('pinned finding: the engine MINT_AMOUNT is 1,000× smaller than the grant the ledger enforces', () => {
-    // If someone reconciles the two, this fails — update the report's H-A2 sensitivity.
-    expect(APP_GRANT_MILLI / ENGINE_MINT_AMOUNT_MILLI).toBe(1000n);
-    // at the engine figure the burn binds at 10 GB within a year
-    expect(grantCoverage(ENGINE_MINT_AMOUNT_MILLI, 10 * GB).periods).toBeLessThan(12);
+  it('the engine grant equals the grant the ledger enforces (D5, 2026-12-19)', () => {
+    // Was 1,000× smaller; at that figure the burn bound at 10 GB within a year.
+    expect(ENGINE_MINT_AMOUNT_MILLI).toBe(APP_GRANT_MILLI);
+    expect(grantCoverage(ENGINE_MINT_AMOUNT_MILLI, 10 * GB).periods).toBeGreaterThan(12);
   });
 });
 

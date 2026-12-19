@@ -384,9 +384,8 @@ voting weight. The weaknesses below were found in the legacy vote path (deleted
 
 - **Free-mint stake amplification.** Voting weight was balance on the legacy
   path; every account is minted 1,000,000 UNIT free on
-  open (`VERIFICATION_MINT_AMOUNT` in `dag-block.ts`, enforced by
-  `EngineLedger`; the engine's own `MINT_AMOUNT` in `engine/core/block.ts` is
-  `1_000_000n` milli = 1,000 UNIT and is not the mint the app checks). N Sybil
+  open (`MINT_AMOUNT` in `engine/core/block.ts`, the one definition since D5;
+  `VERIFICATION_MINT_AMOUNT` and `EngineLedger`'s `MINT` derive from it). N Sybil
   accounts = N×1M free
   voting power, so the per-relay-face-DB Sybil weakness converts directly into
   unbounded consensus weight. **Consensus security ≤ Sybil resistance, and they
@@ -415,10 +414,9 @@ identity layer (one human, one account) makes per-human weighting Sybil-safe.
 Voting weight per account:
 
 > **weight = saturating_activity_age × bonded(≤ CAP)**, with **CAP = 1M = the free
-> mint** by design. ⚠ As built the two disagree: `STAKE_CAP = MINT_AMOUNT`
-> (`weight.ts`) is 10⁶ milli (1,000 UNIT), while the bond cap
-> `ValidatorRegistry(MINT)` in `engine-ledger.ts` is 10⁹ milli (1M UNIT) — open,
-> PROPOSALS D5. Because the cap equals the mint, the stake term is ≈ flat for committed
+> mint** by design: `STAKE_CAP = MINT_AMOUNT` (`weight.ts`) and the bond cap
+> `ValidatorRegistry(MINT)` are both 10⁹ milli (1M UNIT) since D5 (2026-12-19).
+> Because the cap equals the mint, the stake term is ≈ flat for committed
 > validators (everyone bonds up to 1M), so **age is the real differentiator** and
 > the √-concave term is largely redundant (keep it only if CAP is ever raised
 > above the mint). Net effect: a capped, roughly-equal stake per human, scaled by

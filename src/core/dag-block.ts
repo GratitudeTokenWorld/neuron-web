@@ -3,9 +3,12 @@
  * shape that gave this file its name is gone; the engine's `Block`,
  * src/engine/core/block.ts, is the only block.) Nothing here is consensus.
  */
+import { MINT_AMOUNT } from '../engine/core/block';
+
 export const UNIT_DECIMALS = 3;
 export const UNIT_FACTOR = 1000;
-export const VERIFICATION_MINT_AMOUNT = 1_000_000 * UNIT_FACTOR;
+/** The signup grant, milli-UNIT (1M UNIT); defined once in the engine. */
+export const VERIFICATION_MINT_AMOUNT = Number(MINT_AMOUNT);
 
 export function formatUNIT(milliUnits: number | bigint): string {
   // Engine blocks carry bigint amounts; coerce so the same formatter works for both.

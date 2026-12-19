@@ -48,7 +48,7 @@
  * | settle threshold | 64 MiB | MEASURED — `MIN_SETTLE_BYTES` |
  * | settlement period | 30 × 24 h | MEASURED — `settlementPeriodMs(STORAGE_EPOCH_MS)` |
  * | signup grant (app) | 1,000,000,000 milli = 1M UNIT | MEASURED — ledger/engine/types.ts `MINT = VERIFICATION_MINT_AMOUNT` |
- * | signup grant (engine const) | 1,000,000 milli = 1,000 UNIT | MEASURED — block.ts `MINT_AMOUNT` (disagrees, see below) |
+ * | signup grant (engine const) | 1,000,000,000 milli = 1M UNIT | MEASURED — block.ts `MINT_AMOUNT` (aligned 2026-12-19, D5; was 1,000 UNIT) |
  * | per-user stored / served | scenario values | ASSUMED — illustrative, sensitivity shown |
  * | file counts per account | 10 … 100,000 | ASSUMED — nothing measures this yet |
  *
@@ -58,9 +58,8 @@
  *    provider pays `1/k` (k = periods for credit to exceed one burn); one that settles every K periods pays
  *    `1/K`; one that writes `storedBytes: 0` pays 0%.
  * 2. The app grant (1M UNIT) covers ~1,010 periods (84 years) of 100 GB. The
- *    burn does not bind below ~1 TB. The engine constant `MINT_AMOUNT` is 1,000×
- *    smaller than the grant the ledger actually enforces (a unit discrepancy;
- *    `STAKE_CAP` is derived from the smaller one).
+ *    burn does not bind below ~1 TB. (Until 2026-12-19 the engine constant
+ *    `MINT_AMOUNT` was 1,000× smaller; D5 aligned it, and `STAKE_CAP` with it.)
  * 3. Every Q1 option except a Merkle-sum commitment either needs a fetch at
  *    validation or grows with file count (~77 B/file inline, measured), and NONE binds
  *    the declaration unless custody depends on it.
@@ -89,7 +88,7 @@ export const PERIOD_MS = settlementPeriodMs(STORAGE_TIMING_PROFILES.normal!.epoc
  * against the engine constant so a change to either is noticed.
  */
 export const APP_GRANT_MILLI = 1_000_000n * 1_000n;
-/** The engine's own constant — 1,000 UNIT in milli. Disagrees with the above. */
+/** The engine's own constant — equal to the above since D5. */
 export const ENGINE_MINT_AMOUNT_MILLI = MINT_AMOUNT;
 
 // ── Q2: the shipping rules, driven over many periods ────────────────────────

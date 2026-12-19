@@ -14,10 +14,11 @@ import type { IdentityCommitment } from './identity.js';
 export const GENESIS_PREV: Hex = '0'.repeat(64);
 
 /**
- * Free mint per verified human on open. ⚠ 10⁶ milli (1,000 UNIT), while the ledger
- * grants 1M UNIT — open, PROPOSALS.md D5; `STAKE_CAP` derives from this.
+ * Free mint per verified human on open: 1M UNIT in milli-UNIT (DECISIONS #34,
+ * aligned 2026-12-19, D5). The one definition — the app's grant and `STAKE_CAP`
+ * derive from it.
  */
-export const MINT_AMOUNT = 1_000_000n;
+export const MINT_AMOUNT = 1_000_000_000n;
 
 export type BlockType =
   | 'open'

@@ -193,7 +193,7 @@ them. Every row was checked in the code, not recalled.
 | 30/B5 | two updateable objects | `publishRoot` (uploads) / `serviceRoot` (service) |
 | 31, 32 | auto-settle only, spread out | `settlementSlot`, minute granularity |
 | 33 | reward = size + reads, device-neutral | device class touches capacity only, never earnings |
-| 34, 35 | inflationary, activity-tied, **served** not declared | `storage-settlement.ts` → `settlementOutcome` (model: `sim/token-economy.ts`). ⚠ 34's 1M grant: the ledger mints 1M (`ledger/engine/types.ts` `MINT`) but `core/block.ts` `MINT_AMOUNT` says 1,000 — PROPOSALS D5. ⚠ The burn has no payer but a settling provider — PROPOSALS D2 |
+| 34, 35 | inflationary, activity-tied, **served** not declared | `storage-settlement.ts` → `settlementOutcome` (model: `sim/token-economy.ts`). ⚠ 34's 1M grant: one definition, `engine/core/block.ts` `MINT_AMOUNT` (D5, 2026-12-19). ⚠ The burn has no payer but a settling provider — D2 decided, not yet built |
 | 38 | per-file diminishing returns, reader-side | `read-credit.ts`, applied in `network/storage/economy.ts`; reporting is reader-signed. ("A chain object the provider can never alter" is not built: receipts are reader-signed but carried in the provider's settle block — PROPOSALS D3) |
 | 68 | free tier 1 GB | `FREE_TIER_BYTES` |
 | 69 | one paid read per file per cache window, network-wide | cache-gated credit (`network/storage/economy.ts` → `creditServingPeer`) + mesh-first fetch (`network/smoke/peer-fetch.ts`). ⚠ Found 2026-10-17: `StorageManager.retrieve`, the only path that credits, has **no app caller** — the UI reads through `store.retrieveAuto`. So 18/29/69 are built and tested but not exercised by the app (PROPOSALS D10) |
