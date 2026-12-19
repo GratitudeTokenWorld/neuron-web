@@ -10,14 +10,15 @@
 import { STREAM_CHUNK_SIZE } from '../smoke/manifest';
 
 /**
- * Largest file one request must name whole. ASSUMED, not measured: no upload
- * limit exists, but the upload path holds the file in one Uint8Array
- * (SmokeStore.storeWithMeta), which browsers cap at a few GiB.
+ * Largest file one request may name whole (decided 2026-12-19). The upload path
+ * holds the file in one Uint8Array (SmokeStore.storeWithMeta), which browsers
+ * cap at a few GiB, so today's real ceiling is lower.
  */
 export const MAX_REQUEST_FILE_BYTES = 16 * 1024 ** 3;
 
 /**
- * CIDs one request may name: DERIVED, the file's chunks plus its root (2,049).
+ * CIDs one request may name: the file's chunks plus its root (2,049) — decided
+ * by Lucian 2026-12-19 (DECISIONS.md).
  * Far under MAX_WITHDRAWAL_RECORDS, and every CID costs the holder a lookup.
  */
 export const MAX_REQUEST_CIDS = MAX_REQUEST_FILE_BYTES / STREAM_CHUNK_SIZE + 1;

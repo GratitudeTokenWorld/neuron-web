@@ -1884,9 +1884,7 @@ Not security findings, recorded so they are not lost:
   inner CIDs before `publishDelete` filters out those another own file still
   lists; a replace notes 'publish' for its new CIDs before taking them in; a
   delete that arrives after a failed pull whose push never landed is not
-  remembered (the archive sweep catches it). `MAX_REQUEST_CIDS` assumes a
-  16 GiB largest file — no product limit exists, so larger files cannot be
-  distributed until one is decided.
+  remembered (the archive sweep catches it).
 - `/smoke-hub` + `RelayHub` (the libp2p-less fallback) has no caller; anyone may
   subscribe to `neuronchain/<net>/ws/<peerId>` and read offers (SDP/ICE, i.e. IP
   addresses) — fixing that means encrypting signalling to the target's key.

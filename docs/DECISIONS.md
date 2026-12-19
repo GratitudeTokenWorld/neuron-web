@@ -114,6 +114,7 @@ are from the commit messages written at the time and are marked so.
 | **Ponytail plugin evaluated, not installed**; its one useful rule ("check for existing code before writing new") went into CLAUDE.md → Conventions | (commit record) | `99878f9` |
 | **Work paused; the three relay boxes deleted.** Rebuild: CLOUD.md → *Rebuild checklist* | (commit record: "Lucian paused the work") | `faf53d5` |
 | **2026-12-19: relays rebuilt as two boxes** at Lucian's instruction — the cheapest flavour, each with its own IPv4 and IPv6 address, nothing extra (CLOUD.md → *Relay boxes*) | "you can create 2 new vps servers, the cheapest ones available if you need to, they each get their own unique ipv4 address and ipv6 address. You don't need to add anything extra." | 72ba4f3 |
+| **2026-12-19: a storage request names at most 2,049 CIDs** — a 16 GiB file in 8 MiB chunks plus its root; holders refuse a longer request, so a larger file cannot be distributed (`MAX_REQUEST_CIDS`, `storage/payloads.ts`) | "2049 chunks is ok as a cap" | (this commit) |
 
 **Not decided on 2026-10-17, despite code landing:** anything in PROPOSALS
 D0–D12. The fixes of that day closed bugs that overlap D0, D7, D8 and D9 (baked
