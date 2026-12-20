@@ -145,6 +145,18 @@ $TLS_HOST {
 	handle_path /relay-ws* {
 		reverse_proxy 127.0.0.1:9090
 	}
+	# The built client (testnet convenience, docs/CLOUD.md → App): a path that
+	# names a file in /var/www/neuron-app is served from it; the rest is the API.
+	@app file {
+		root /var/www/neuron-app
+		try_files {path} {path}/index.html
+	}
+	handle @app {
+		header Cache-Control "no-cache"
+		root * /var/www/neuron-app
+		try_files {path} {path}/index.html
+		file_server
+	}
 	handle {
 		reverse_proxy 127.0.0.1:9092
 	}

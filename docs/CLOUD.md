@@ -127,6 +127,23 @@ certificates on both hostnames, a libp2p dial over wss to each, STUN/TURN
 answering from outside, both probes passing over https (TESTPLAN.md → *Result
 log*).
 
+**App (since 2026-12-20, testnet convenience).** Each box also serves the
+built client at `https://<host>/` from `/var/www/neuron-app` (Caddy serves a
+path only if it names a file there; everything else still goes to the API), so
+a phone or laptop can test from a link, with no dev server and no tunnel. It is
+a plain `npm run build` (none of the dev shortcuts; check `dist/` as CLAUDE.md
+says), and either box can be used — each origin keeps its own browser storage.
+Update it after a client change:
+
+```sh
+npm run build    # then, from the scratchpad: tar --force-local -czf app.tgz -C dist .
+scp -i ~/.ssh/neuron-ops app.tgz ubuntu@<IP>:/tmp/app.tgz
+ssh -i ~/.ssh/neuron-ops ubuntu@<IP> 'sudo rm -rf /var/www/neuron-app.new && sudo mkdir -p /var/www/neuron-app.new && sudo tar -xzf /tmp/app.tgz -C /var/www/neuron-app.new && sudo chmod -R a+rX /var/www/neuron-app.new && sudo rm -rf /var/www/neuron-app && sudo mv /var/www/neuron-app.new /var/www/neuron-app'
+```
+
+Any static host would do the same job: the client needs nothing from the box
+it is served from (it reaches both relays through the baked addresses).
+
 To run without them — a standalone stack, or while a box is down:
 `$env:LOCAL_ONLY='1'; $env:TEST_FACE='1'; npm run dev` and
 `$env:E2E_RELAYS='http://localhost:9092'`.

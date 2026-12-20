@@ -157,6 +157,20 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **The checkpoint chain is kept forever** (~1 KB per account per year) — the "concatenated record" | "Yes" | — |
 | **Only payments (send/receive) are pruned**; NFT, update, open and storage blocks are kept | "Only payments." | — |
 
+### 2026-12-20 — residuals, calibration, repeat reads
+
+| decision | his words | built |
+|---|---|---|
+| **D11 large-file half — build it**: a prober times a download of one of its own files that the provider holds (no hosted calibration file; stays `O(own)`) | "measure" (the file is my reading — he can correct it) | — |
+| **D11 — a provider that tops the ladder is credited at the top rung**, not treated as unmeasured | "confirm" | `fb6700b` |
+| **#69 enforced exactly: one paid read per file per reader per cache window** — a re-fetch inside the window earns nothing (was geometric ½, ≤ 2×) | "sure" | — |
+| **S39** — (a) a 3-account ring and (c) an unbound prober are accepted; **(b) fixed**: a relay keeps the per-provider results chosen by a keyed hash, not the freshest | "go with your recommendations" | — |
+| **S38** — **(f) fix now** (the ticket request signed by the account key); **(e) fix after T1** (an earlier no-face abort, cut-off from real traces); (a)/(b) wait for committee randomness; (c), (d), (g) accepted ceilings | "go with your recommendations" | — |
+| **D19 (S34) — closed by the yearly checkpoint** (balance + pending credit countersigned by holders that validated the prefix); accepted until it is built | "yes" | — |
+| **S37 — accepted residual**; the checkpoint bounds it (nothing can be dated before a signed checkpoint) | "go with recommendation" | — |
+| **The checkpoint is hashed and signed over its binary form** — the codec becomes consensus-critical for checkpoints | "your recommendation" | — |
+| **The built app is served from the relays' https hosts** (testnet convenience, so T1 runs from a link) | "yes" | CLOUD.md → *App* |
+
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 
 Paths are under `src/engine/content/` unless given. After the 2026-10-17
