@@ -1879,6 +1879,27 @@ offset and detector input size of every frame it analysed, plus which frames
 each stage was judged on, bound to network, account, `requestId`, the ticket set
 and the nullifier. Frames are held in memory only until analysed.
 
+*Presence on the judge* (2026-12-20, after the first real-camera T1 failed 6/6
+on it): one guard spans setup, actions and samples, but the relay analyses a
+frame every 365–572 ms (MEASURED), so the client's clock-only 1000 ms limit
+(~10 misses at the browser's ~90 ms) was 2–3 misses. The judge's guard breaks
+only after **1000 ms AND 10 consecutive analysed frames without a face**
+(stalls count), with a 6 s ceiling (`FACE_ABSENCE_LIMIT_FRAMES`,
+`FACE_ABSENCE_CEILING_MS`, `src/core/face/presence.ts`); the browser's guard is
+unchanged. The limit is anti-swap defence in depth, not what binds identity:
+the depth-sweep frames must be the sampled human at 0.45 on the judge and again
+on the checker, which also draws rest frames, so a face swapped in across a
+tolerated gap — after setup or between sweep legs — fails as `identity` (tests
+perform both at the relay frame rate, `relay/judge/judge.test.ts`). A frame with
+no face at the requested input size is looked at once more at the other size
+(320 ↔ 224) and recorded at the size that found it, which the checker replays.
+Setup framing (`calibration.ts`): start at frac ≤ 0.30 with ≥ 0.15 eye spans
+between the face outline and the frame edge, the "back" leg ends ≤ 0.30, and
+"closer" is never cued past 0.42 (`DETECT_MAX_FRAC`) or with the outline cut off
+— the detector's measured range (`scripts/judge-detect-rate.mts`, TESTPLAN T1
+log). Every `[Judge] check failed` line names the stage and the no-face run in
+ms and frames (`failureLine`, `session.ts`).
+
 *Checker* (`WS /judge/spot`): verifies the receipt (the picked judge's
 signature, the same request and ticket set, shape and bounds) and only then
 draws, with its own CSPRNG: one whole action segment, the depth-sweep frames,

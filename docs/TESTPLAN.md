@@ -129,14 +129,21 @@ Since v3 the judge and the checker also each receive a **Shamir share**
 
 **Before starting, on each box:** `pm2 logs neuron-relay --lines 0 | grep Judge`
 (leave it running). Every judged session ends in one line on the judge —
-`[Judge] judged acct=… frames=… faces=… maxgap=…ms sweepDist=…` or
-`[Judge] check failed: <kind>… frames=… faces=… misses=… maxgap=… size=…
-luma=… sweepDist=…` — and one on the checker: `[Judge] spot-checked … (N
+`[Judge] judged acct=… frames=… faces=… framegap=…ms sweepDist=… | <presence>` or
+`[Judge] check failed: <kind> stage=<setup:frame|setup:leg1-3|setup:baseline|action:X|rest:X|capture:N>
+frames=… faces=… noface=… multi=… undecodable=… stalls=… fallback=… framegap=…ms size=… luma=…
+frac=<last>/max<largest> [sweepDist=…] | faces=… first=…ms maxgap=…ms missrun=…f nowmiss=…f openGap=…ms
+limit=1000ms+10f ceiling=6000ms elapsed=…ms [lost]` — and one on the checker: `[Judge] spot-checked … (N
 frames, replayed <action>, sweepDist=… restDist=…)` or `spot-check failed:
 <reason>`. **Copy every one of those lines into the result log**, passes
 included: `sweepDist` / `restDist` are the distances the 0.45 identity gates
-saw, `frames` over the session length is the frame rate the thresholds ran
-at, `maxgap` is the worst stall. Also turn on the client trace
+saw, `frames` over `elapsed` is the frame rate the thresholds ran at,
+`framegap` the longest interval between two analysed frames, `maxgap` /
+`missrun` / `openGap` the longest no-face run in ms and in frames (the open one
+is the run that was still going when it ended), `stage` where it ended, `frac`
+the face size (eye span / square side: the sweep wants ≤ 0.30 at the start and
+≤ 0.42 at any time), `fallback` frames found only by the second look at the
+other input size. Also turn on the client trace
 (`localStorage.neuron_debug='1'`) and keep the `[face]` lines.
 
 1. Browser A → Create Account → username `alice` → face + PIN enrollment.
@@ -710,7 +717,7 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 
 | # | Test | Result | Notes |
 |---|------|--------|-------|
-| T1 | Account creation judged by the relays (D14) | ☐ **Lucian, real camera** | Rebuilt 2026-12-20: the session is judged on a relay and spot-checked by the other, so the old row no longer applies. Automated so far: the judge ↔ checker protocol over real sockets with a scripted face (`relay/judge/*.test.ts`), the browser → Vite → relay → worker stream with Chrome's synthetic camera (605 frames sent, 391 analysed in 60 s, failed `setup:timeout` with no face, as it must), and creation through the dev route (E2E transfer + custody). Never run: a real face through the judge — the thresholds and the sweep-frame gate are unconfirmed until it is. Last green of the old client-judged flow: 2026-08-15 |
+| T1 | Account creation judged by the relays (D14) | ☐ **Lucian, real camera** | **First real-camera run 2026-12-20 09:43–09:45 UTC, both relays: 6/6 failed `presence`** — relay-1: `frames=46 faces=38 maxgap=544ms luma=201` · `38/25 365ms 120` · `37/24 522ms 144` · `33/23 383ms 158`; relay-2: `30/25 572ms 125` · `29/21 436ms 162` (all 640×480, misses=0; `maxgap` was then the interval between analysed frames). **Causes (fixed the same day):** (1) the one presence guard was clock-only, 1000 ms, tuned at the browser's ~80–100 ms a sample (~10 misses); the relay analyses a frame every 365–572 ms, so it was 2–3 misses — the guard now needs 1000 ms AND 10 consecutive analysed frames without a face (6 s ceiling); the new relay-rate test fails on the old rule as T1 did (`presence stage=setup:frame … framegap=577ms … lost`); (2) the sweep drove faces past what the detector finds: measured on 18 real faces re-framed as the client's q85 640×480 frames through the relay's worker (`scripts/judge-detect-rate.mts`), hit rate at 320 holds ~16/18 from frac 0.25 to 0.42 and falls to 10/18 at 0.50, and falls hardest when the face outline is cut off by the frame edge (0.28 of frames at 320 when cut off by > 0.2 eye spans, 0.87 with ≥ 0.3 spans of room); input 224 finds 0.68 and 0.96 there. JPEG q85 vs q100 made no difference (±1/18). The old start limit (frac 0.341) made the first "closer" leg end at 0.427 — a face already filling the oval (frac ≈ 0.35, DERIVED from the oval and the measured eye-span/jaw 0.597) was told "closer" and left the frame (Lucian). **Changed:** start ≤ 0.30 and no closer than 0.15 eye spans to an edge ("Move back"), the "back" leg ends only ≤ 0.30, "closer" is never cued past 0.42 or with the outline cut off, a lost close face reads "Move back"; a frame with no face at one input size is looked at again at the other (recorded at the size used, so the checker replays it); setup keeps its instruction through 1–2 missed frames (no "Show your face" flicker: 700 ms AND 3 frames); every failure line names the stage, miss causes, face size and the no-face run in ms and frames. **Next attempt — look for:** no "Move closer" while the face already fills the oval; on a failure, `stage=` and `missrun=`/`openGap=` say where and for how long the face was lost, `frac=` whether it was too close, `noface`/`fallback` how often the detector missed. Rebuilt 2026-12-20: the session is judged on a relay and spot-checked by the other, so the old row no longer applies. Automated so far: the judge ↔ checker protocol over real sockets with a scripted face (`relay/judge/*.test.ts`), the browser → Vite → relay → worker stream with Chrome's synthetic camera (605 frames sent, 391 analysed in 60 s, failed `setup:timeout` with no face, as it must), and creation through the dev route (E2E transfer + custody). Never run: a real face through the judge — the thresholds and the sweep-frame gate are unconfirmed until it is. Last green of the old client-judged flow: 2026-08-15 |
 | T2 | Cross-relay account sync | ☑ (2026-08) | Through G1 `/resolve` (on-demand, not spontaneous). Cross-relay; unrun against rebuilt relays and since `/resolve` became registry-final |
 | T3 | Transfers + offline claim | ☑ (2026-08) | Through G2 `/head-proof` packets; offline **and** wiped-recipient variants. Step 2 automated (`e2e/transfer.spec.ts`, 1/1 on 2026-12-20, local-only, after D16); the offline and wiped variants not re-run since D15/D16 |
 | T4 | NFT mint/transfer/burn | ☑ | Re-verified 2026-08-10 incl. the A→B→A round trip: ownership sticks across refreshes and the claim lands without one. Discovery via inbox signal + `/pending-sends`; claims verify transfer packet + `/token` mint proof |

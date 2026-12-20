@@ -710,6 +710,27 @@ or messages — is the thing PROVEN the same thing that is KEPT? A liveness
 check on frame A and an identity read from frame B is two facts, not one.
 And every manual recipe that mirrors a code path: diff it against the code.
 
+### 24. A time limit moved to a slower clock (2026-12-20)
+
+The presence guard's 1000 ms was measured on the browser at ~80–100 ms a
+sample — about 10 tolerated misses. D14 moved the same module, unchanged, onto
+the relay, which analyses a frame every 365–572 ms: the identical constant now
+meant 2–3 misses, and every one of Lucian's six first real-camera sessions
+failed `presence`. Every unit test passed, because the scripted person never
+missed a frame and the fake detector took 0 ms. It is the "time-boxed window
+that silently needs a minimum frame rate" CLAUDE.md already named for
+`eye-hold.ts` — reintroduced by moving code, not by writing it. The same move
+hid a second one: setup's 8-frame windows and the depth sweep had been tuned on
+a detector that was never asked about faces cropped by the frame edge (it finds
+0.28 of them at input 320). **Fixed:** absence needs time AND a count of
+analysed frames; the relay tests run at 230 ms a frame with runs of misses, and
+the new test fails on the old rule the way T1 did.
+
+**Screen for:** any constant in ms that stands for "N events" — when the code
+that produces the events moves (browser → relay, phone → laptop, main thread →
+worker), the constant silently changes meaning. State it in both units, and
+test the consumer at the slowest rate it will really see, with misses.
+
 ---
 
 ## Stress-test for these
