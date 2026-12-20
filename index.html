@@ -1608,10 +1608,10 @@ function getCount() { return state.counter; }"></textarea>
         <!-- Earning formula -->
         <div style="background:var(--surface2);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px;font-size:13px;line-height:1.9;">
           <strong>Settlement (per 30-day period)</strong><br>
-          <code style="font-size:12px;">net = 1 UNIT &times; GB served &minus; 10 UNIT &times; GB you have published beyond 1 GB free</code><br>
+          <code style="font-size:12px;">minted = 1 UNIT &times; GB served</code><br>
           <span style="color:var(--text-muted);font-size:12px;">
             GB served = reader-signed receipts, from at least 3 distinct readers &nbsp;&bull;&nbsp;
-            a period that nets below zero settles at zero &nbsp;&bull;&nbsp;
+            what you store is paid separately, from your own balance (Your Storage, below) &nbsp;&bull;&nbsp;
             score (placement only, never pay) = latency_factor &times; spot_check_factor
           </span>
         </div>
@@ -1988,7 +1988,8 @@ function getCount() { return state.counter; }"></textarea>
               <tbody>
                 <tr><td class="mono">storage-register</td><td>Announces capacity in GB. Starts the provider's on-chain profile. Send again to update capacity.</td></tr>
                 <tr><td class="mono">storage-deregister</td><td>Removes the provider from the storage ledger entirely.</td></tr>
-                <tr><td class="mono">storage-settle</td><td>Issued automatically once per 30-day period, in a slot derived from the account id so the network does not settle all at once. Carries the reader-signed receipts it is paid for; every node recomputes the amount from them (1 UNIT per GB served, minus 10 UNIT per GB published beyond the 1 GB free tier) and rejects a block that claims more. A period cannot be settled twice.</td></tr>
+                <tr><td class="mono">storage-settle</td><td>Issued automatically once per 30-day period, in a slot derived from the account id so the network does not settle all at once. Carries the reader-signed receipts it is paid for; every node recomputes the amount from them (1 UNIT per GB served) and rejects a block that claims more. A period cannot be settled twice.</td></tr>
+                <tr><td class="mono">storage-commit</td><td>Written by the device that published or removed a file: the Merkle-sum root of the account's publish record, its file count and total bytes. Every later block of the account carries that total and pays the storage charge for the time since its parent.</td></tr>
               </tbody>
             </table>
             <br>
@@ -2244,14 +2245,16 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
               <li><strong>Settlement</strong> - once per 30-day period, in a slot derived from the account id, the node issues a <code>storage-settle</code> block carrying the reader-signed receipts for what it served. There is no manual claim, and a period whose credit is too small to be worth a block simply carries over.</li>
             </ol>
             <h3>Earning rate</h3>
-            <pre class="help-pre">net_per_period = minted &#8722; burned        (floored at 0 &#8212; there is no debt)
+            <pre class="help-pre">minted per period = 1 UNIT &#215; GB_served        (rounded down; the settle only mints)
 
-minted = 1 UNIT &#215; GB_served             (rounded down)
-burned = 10 UNIT &#215; max(0, GB_published &#8722; 1 GB free tier)   (rounded up)
+GB_served = bytes readers signed receipts for, from at least 3 distinct readers
+            (a provider's receipts for itself are ignored)</pre>
+            <h3>Storage charge (every account, provider or not)</h3>
+            <pre class="help-pre">charge = 10 UNIT &#215; max(0, GB_stored &#8722; 1 GB free) &#215; time since your last block / 30 days
+         (rounded up, capped at your balance, burned &#8212; nobody receives it)
 
-GB_served    = bytes readers signed receipts for, from at least 3 distinct readers
-               (a provider's receipts for itself are ignored)
-GB_published = what this account has published to the network</pre>
+GB_stored = what your latest storage-commit declares</pre>
+            <p>No block is written for time passing: your next block of any kind carries the charge since the one before. If your balance cannot cover it, nothing is owed and you can still send and receive; the free gigabyte stays covered (your oldest files first) and the rest are no longer repaired, though nothing is deleted.</p>
             <p>Every node recomputes the amount from the receipts inside the block and rejects a settlement that claims more. Only reads the cache mesh could not serve reach a registered provider, so only those are paid. Declared capacity, device class and uptime never enter the amount.</p>
             <h3>Score</h3>
             <pre class="help-pre">score            = latency_factor &#215; spotcheck_factor     (each floored at 0.1)
@@ -2778,7 +2781,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                   <tr><td>Contracts</td><td>None - no contract VM by design; NFTs are native block types</td></tr>
                   <tr><td>Balances</td><td>bigint milli-UNIT on-chain; the API returns a number (safe up to Number.MAX_SAFE_INTEGER milli-UNIT)</td></tr>
                 <tr><td>Storage settlement period</td><td>30 days (one <code>storage-settle</code> block per period, slot spread by account id)</td></tr>
-                <tr><td>Storage payment</td><td>1 UNIT minted per GB served; 10 UNIT burned per GB published beyond the 1 GB free tier</td></tr>
+                <tr><td>Storage payment</td><td>1 UNIT minted per GB served (settle); 10 UNIT per GB stored beyond the 1 GB free tier per 30 days, charged on the storer's own next block and burned</td></tr>
                 <tr><td>Storage lease</td><td>12 hours without observed service before a replica stops counting</td></tr>
               </tbody>
             </table>
