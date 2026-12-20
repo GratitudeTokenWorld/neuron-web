@@ -799,6 +799,21 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > provisional username released at 18:59 (FACE_USE_TTL) — a retry is not
 > blocked (a new key takes slot 2/3 on relay-2).
 >
+> **2026-12-20/21, Part B — D21, sub-accounts, manifests, pruning rule
+> (`f5bd16f`, `a58b605`, `fd65acd`, `bb7e5d3`; NOT deployed, needs a wipe):**
+> full `npm test` **2,476 pass + 1 expected-fail / 224 files**, typecheck 0
+> (four configs), build clean (dev strings absent from `dist/`; the recall
+> horizon bakes 360 days). On a wiped LOCAL_ONLY + TEST_FACE stack
+> (`RECALL_AFTER_MS=60000`, `STORAGE_TIMING=fast`): `e2e/transfer` 3/3 — an
+> unclaimed send recalled after the horizon (relay: `[Outcome] recall
+> cosigned`), a claimed one refused (`recall refused …: send already
+> claimed`); `e2e/devices` + smoke 6/6 (add a device as `home.<user>`, list,
+> revoke → "revoked at #0"); `e2e/read-economy` + `storage-charge` +
+> `recovery` 7/7; `e2e/custody` (T9) 4/4 (13.1 min). Not run: cross-relay
+> recall race on the two boxes (needs B deployed), a real phone adding a
+> device. `g1-resolve-smoke` gains `/outcome` and `/recall` checks that pass
+> only once B is deployed.
+>
 > **2026-12-20, a sign-up retry reuses its account key (`901e852`;
 > ARCHITECTURE §10.2 → *Face slots*):** unit tests for the attempt
 > (`src/ui/signup-attempt.test.ts` 8/8), the relay attacks (`relay/attest.test.ts`
