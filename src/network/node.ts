@@ -4,6 +4,7 @@ import type { QuorumPolicy } from '../engine/core/attestation';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
 import {
   resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords, fetchPresence, postPresence,
+  fetchCalibration, postCalibration,
 } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { verifyStorageMsg } from './storage-signing';
@@ -133,6 +134,12 @@ export class NeuronNode extends EventEmitter {
     this.storage.setPresenceTransport({
       post: (env) => postPresence(this.relayResolveBases(), this.ledger.network, env),
       fetch: (pubs) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
+        (base, ok) => this.reportRelayBase(base, ok)),
+    });
+    // Calibration results likewise (D11): posted by probers, asked about holders.
+    this.storage.setCalibrationTransport({
+      post: (body) => postCalibration(this.relayResolveBases(), this.ledger.network, body),
+      fetch: (providers) => fetchCalibration(this.relayResolveBases(), this.ledger.network, providers, undefined, undefined,
         (base, ok) => this.reportRelayBase(base, ok)),
     });
     this.storage.setArchiveProbe(async (cid: string, uploaderPub: string) => {

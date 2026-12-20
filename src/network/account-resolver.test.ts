@@ -11,6 +11,7 @@ import {
   resolveAccountDetailed,
   fetchPendingSends,
   fetchProviders, fetchPresence, postPresence, PRESENCE_QUERY_MAX,
+  fetchCalibration, postCalibration, CALIBRATION_QUERY_MAX,
   fetchFileRecords,
   type AccountRecord,
   type PendingSendHint,
@@ -446,5 +447,48 @@ describe('fetchPresence / postPresence — presence is asked, not gossiped (D8)'
     expect(posts.map(p => p.url)).toEqual(['https://r1/presence', 'https://bad/presence']);
     expect((posts[0].init.headers as Record<string, string>)['x-network']).toBe('testnet');
     expect(JSON.parse(String(posts[0].init.body))).toEqual({ beacon: { pub: 'a', ts: 1 }, signature: 's' });
+  });
+});
+
+describe('fetchCalibration / postCalibration — signed probe results are asked, not gossiped (D11)', () => {
+  const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+
+  it('asks every relay in pages, caps what a relay may answer, and keeps every relay\'s open per prober', async () => {
+    const urls: string[] = [];
+    const fetchFn = (async (url: string) => {
+      urls.push(url);
+      const named = new URL(url, 'http://x').searchParams.getAll('provider');
+      // A hostile relay answers far more than 8 per provider named.
+      return ok({ results: Array.from({ length: named.length * 100 }, (_, i) => ({ i })), opens: { pA: `${new URL(url).host}-open` } });
+    }) as unknown as typeof fetch;
+    const providers = Array.from({ length: CALIBRATION_QUERY_MAX + 1 }, (_, i) => `p${i}`);
+    const out = await fetchCalibration(['https://r1', 'https://r2'], 'testnet', providers, fetchFn, 1_000);
+    expect(urls).toHaveLength(4);                                   // 2 relays × 2 pages
+    expect(urls.every(u => new URL(u).searchParams.getAll('provider').length <= CALIBRATION_QUERY_MAX)).toBe(true);
+    expect(out.results).toHaveLength(2 * providers.length * 8);     // ≤ 8 per provider per relay
+    // One relay's open does not hide another's: the caller tries each.
+    expect(new Set(out.opens.get('pA'))).toEqual(new Set(['r1-open', 'r2-open']));
+  });
+
+  it('never throws: an unreachable relay is absent and reported', async () => {
+    const seen: Array<[string, boolean]> = [];
+    const fetchFn = (async (url: string) => {
+      if (url.startsWith('https://down')) throw new Error('offline');
+      return ok({ results: [{ r: 1 }], opens: {} });
+    }) as unknown as typeof fetch;
+    const out = await fetchCalibration(['https://down', 'https://up'], 'testnet', ['a'], fetchFn, 1_000, (b, o) => seen.push([b, o]));
+    expect(out.results).toEqual([{ r: 1 }]);
+    expect(seen.sort()).toEqual([['https://down', false], ['https://up', true]]);
+  });
+
+  it('posts the result and open to every relay with the network header, and counts who took it', async () => {
+    const posts: string[] = [];
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      posts.push(url);
+      expect((init.headers as Record<string, string>)['x-network']).toBe('testnet');
+      return url.startsWith('https://bad') ? new Response('{}', { status: 403 }) : ok({ ok: true });
+    }) as unknown as typeof fetch;
+    expect(await postCalibration(['https://r1', 'https://bad'], 'testnet', { result: {}, signature: 's', open: 'o' }, fetchFn, 1_000)).toBe(1);
+    expect(posts).toEqual(['https://r1/calibration', 'https://bad/calibration']);
   });
 });

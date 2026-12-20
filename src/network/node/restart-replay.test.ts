@@ -67,6 +67,7 @@ vi.mock('../storage-manager', async () => {
     StorageManager: class extends EventEmitter {
       setArchiveProbe() {}
       setPresenceTransport() {}
+      setCalibrationTransport() {}
       async refreshPresence() { return 0; }
       async start() { await h.duringStart?.(); }
       stop() {}

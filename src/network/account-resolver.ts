@@ -371,6 +371,75 @@ export async function postPresence(
   return results.filter(r => r.status === 'fulfilled').length;
 }
 
+/** Providers one /calibration GET may name — relay/calibration.ts → MAX_CALIBRATION_QUERY. */
+export const CALIBRATION_QUERY_MAX = 64;
+
+/**
+ * Signed calibration results about `providers` (GET /calibration), the union
+ * across relays, with the open block of each prober they name (DECISIONS.md
+ * D11). UNVERIFIED: the caller checks every signature and every open
+ * (storage/calibration-book.ts). Asked in pages of CALIBRATION_QUERY_MAX;
+ * never throws.
+ */
+export async function fetchCalibration(
+  bases: readonly string[],
+  network: string,
+  providers: readonly string[],
+  fetchFn: typeof fetch = (...args) => fetch(...args),
+  timeoutMs = 5_000,
+  onBaseResult?: BaseResultReporter,
+): Promise<{ results: unknown[]; opens: Map<string, unknown[]> }> {
+  const unique = [...new Set(providers)];
+  const pages: string[][] = [];
+  for (let i = 0; i < unique.length; i += CALIBRATION_QUERY_MAX) pages.push(unique.slice(i, i + CALIBRATION_QUERY_MAX));
+  const results: unknown[] = [];
+  // Every relay's candidate per prober, not the first: one relay serving a
+  // bogus open must not hide the real one another relay holds.
+  const opens = new Map<string, unknown[]>();
+  await Promise.all(bases.map(async (base) => {
+    let ok = pages.length === 0;
+    for (const page of pages) {
+      const params = new URLSearchParams({ network });
+      for (const p of page) params.append('provider', p);
+      try {
+        const res = await fetchFn(`${base}/calibration?${params.toString()}`, { signal: AbortSignal.timeout(timeoutMs) });
+        if (!res.ok) continue;
+        const body = (await res.json()) as { results?: unknown; opens?: unknown };
+        // A relay holds at most MAX_PROBERS_PER_PROVIDER (8) per provider; more is not an answer.
+        if (Array.isArray(body.results)) results.push(...body.results.slice(0, page.length * 8));
+        if (body.opens && typeof body.opens === 'object') {
+          for (const [k, v] of Object.entries(body.opens as Record<string, unknown>).slice(0, page.length * 8)) {
+            opens.set(k, [...(opens.get(k) ?? []), v]);
+          }
+        }
+        ok = true;
+      } catch { /* unreachable — absent from the union */ }
+    }
+    if (pages.length > 0) onBaseResult?.(base, ok);
+  }));
+  return { results, opens };
+}
+
+/** Hand a signed calibration result and the prober's open to every relay (POST /calibration). Returns how many took it; never throws. */
+export async function postCalibration(
+  bases: readonly string[],
+  network: string,
+  body: unknown,
+  fetchFn: typeof fetch = (...args) => fetch(...args),
+  timeoutMs = 5_000,
+): Promise<number> {
+  const results = await Promise.allSettled(bases.map(async (base) => {
+    const res = await fetchFn(`${base}/calibration`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-network': network },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`calibration ${res.status}`);
+  }));
+  return results.filter(r => r.status === 'fulfilled').length;
+}
+
 /**
  * File-record lookup (GET /files) — the union across relays (ARCHITECTURE.md
  * §8.5). Records are returned UNVERIFIED; `foldFileRecords` verifies them.

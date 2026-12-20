@@ -53,7 +53,7 @@ import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './stor
 import { blockToBase64 } from '../engine/core/block-codec';
 import { receiptScore } from './storage/receipts';
 import { FailureDomains } from './storage/domains';
-import { CalibrationBook } from './storage/calibration-book';
+import { CalibrationBook, type CalibrationTransport, type ProberIdentity } from './storage/calibration-book';
 import { ReadEconomy } from './storage/economy';
 import { ProviderPresence } from './storage/presence-routing';
 import { OwnFiles } from './storage/own-files';
@@ -227,6 +227,10 @@ export class StorageManager extends EventEmitter {
       providerOf: pub => this.providerOf(pub),
       store,
       proberId: () => this.localPubForProbes(),
+      network: () => this.ledger.network,
+      identityPolicy: () => this.ledger.identityPolicy,
+      prober: () => this.proberIdentity(),
+      transport: () => this.calibrationTransport,
     });
     this.files = new OwnFiles({ net, localKeys, emit, broadcastStorageStats });
     this.commits = new StorageCommits({ ledger, localKeys, filesOf: pub => this.files.filesOf(pub) });
@@ -301,7 +305,9 @@ export class StorageManager extends EventEmitter {
    */
   private sweepProviderState(): void {
     this.economy.rollReadWindow();
-    const dropped = this.calibration.sweep(this.ledger.storageProviders);
+    // Known = held or discovered (ProviderLedger.get): a holder of own content
+    // may be on a shard this node does not hold.
+    const dropped = this.calibration.sweep({ has: pub => !!this.providerOf(pub) });
     for (const pub of dropped) this.domains.forget(pub);
     if (dropped.length > 0) {
       // Say why, rather than returning silently (SCREENING.md §2).
@@ -389,6 +395,31 @@ export class StorageManager extends EventEmitter {
   /** Our identity as a prober, so samples carry who measured them. */
   private localPubForProbes(): string {
     return [...this.localKeys.keys()][0] ?? 'self';
+  }
+
+  /**
+   * The local account calibration results are signed as: the first with an
+   * open block — one per device, so one measurement is one result however many
+   * accounts share the device. Its results count only if that open is attested.
+   */
+  private proberIdentity(): ProberIdentity | undefined {
+    for (const [pub, keys] of this.localKeys) {
+      const open = this.ownerOpenOf(pub);
+      if (open) return { pub, open, sign: payload => signStorageMsg(payload, keys) };
+    }
+    return undefined;
+  }
+
+  private calibrationTransport: CalibrationTransport | undefined;
+
+  /** Wire calibration results to the relays (node.ts, DECISIONS.md D11). */
+  setCalibrationTransport(transport: CalibrationTransport): void {
+    this.calibrationTransport = transport;
+  }
+
+  /** What the held signed results say about a provider's capacity — prober count included (D11). */
+  calibrationOf(pub: string): ReturnType<CalibrationBook['sharedOf']> {
+    return this.calibration.sharedOf(pub);
   }
 
   /** Wire presence to the relays (node.ts). */
