@@ -156,7 +156,7 @@ describe('CalibrationBook — this node as a prober', () => {
       transport: { post: async body => { posted.push(body as SignedProbeResult); }, fetch: async () => ({ results: [], opens: new Map() }) } });
     await b.calibrate(provider.pub, 'cid', 4);   // no warm-up: the walk alone
     expect(posted).toHaveLength(1);
-    expect(posted[0]!.result).toMatchObject({ judged: 3, samples: 3 + 4 + 4 });
+    expect(posted[0]!.result).toMatchObject({ judged: 3, samples: 3 + 4 + 4 });   // the warm-up dial is not a sample
     expect(peak).toBe(4);                        // never more in flight than the rung
   });
 

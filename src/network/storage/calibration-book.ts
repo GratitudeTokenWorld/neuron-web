@@ -222,6 +222,10 @@ export class CalibrationBook {
     const provider = this.deps.providerOf(pub);
     if (!provider?.smokeAddr) return;
     this.calibratedAt.set(pub, Date.now());   // the attempt: a failing provider waits its turn again
+    // One untimed fetch first, so the dial is not a sample: a fresh dial took
+    // 1.9 s (TESTPLAN, 2026-12-20 T9 (f)), and inside rung 1 it reads as the
+    // rung degraded against its own median — the dial, not the serving.
+    await this.deps.store.fetchBlockFromProvider(provider.smokeAddr, cid, 8_000).catch(() => undefined);
     for (const level of LADDER) {
       if (level > maxLevel) break;
       // Batches of `level` concurrent fetches, one after another, until the rung
