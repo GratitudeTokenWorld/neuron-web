@@ -12,7 +12,7 @@ import { backfill } from './backfill-limiter.js';
 import { pendingFaceUses } from './face-slots.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import { FutureDeferrals } from '../src/engine/net/future-deferrals.js';
-import { checkOpenBlock } from '../src/engine/core/open-identity.js';
+import { attestedOpenText, checkOpenBlock } from '../src/engine/core/open-identity.js';
 import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
 import type { QuorumPolicy } from '../src/engine/core/attestation.js';
 
@@ -44,6 +44,15 @@ export function setConflictPublisher(fn: typeof publishConflict) { publishConfli
 // client would accept. LOCAL_ONLY dev adds this relay's key (server.ts); tests inject.
 let admissionPolicy: (network: string) => QuorumPolicy = identityPolicyFor;
 export function setOpenAdmissionPolicy(fn: (network: string) => QuorumPolicy) { admissionPolicy = fn; }
+
+/**
+ * Does `openText` (an open block, binary as base64) attest `accountId` under
+ * the policy admission applies — the same open rule, for a message that
+ * carries its signer's open (calibration.ts, D11).
+ */
+export function attestedOpenFor(openText: unknown, accountId: string, network: string): boolean {
+  return attestedOpenText(openText, accountId, admissionPolicy(network));
+}
 
 /** An index-0 block must pass the shared open rule for the network it is filed under. */
 function admissibleOpen(block: Block, network: string): boolean {

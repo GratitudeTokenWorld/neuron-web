@@ -1,8 +1,8 @@
 /**
  * Per-IP limiting: who the client is (getClientIp / isTrustedProxy), who is
  * exempt (isLoopbackIp), and the in-memory windows — attestation, recovery
- * release, recovery challenges, key-blob traffic (per day), presence (per
- * minute). Owns the IP-keyed maps.
+ * release, recovery challenges, key-blob traffic (per day), presence and
+ * calibration results (per minute). Owns the IP-keyed maps.
  *
  * In-memory: a relay restart resets every window.
  */
@@ -45,6 +45,13 @@ export const PRESENCE_IP_WINDOW_MS = 60 * 1000;
 export const PRESENCE_POST_IP_MAX = 30;
 export const PRESENCE_GET_IP_MAX = 120;
 
+// Calibration results (relay/calibration.ts, DECISIONS.md D11) ride the same
+// per-minute window as presence, which they mirror. ASSUMED, not measured: a
+// prober posts one result per calibration, one provider per spot-check sweep;
+// an asker names ≤ 64 providers per GET, about the holders of its own content.
+export const CALIBRATION_POST_IP_MAX = 30;
+export const CALIBRATION_GET_IP_MAX = 60;
+
 /** ip → { count, windowStart } */
 export const ipVerifyLog = new Map<string, WindowEntry>();
 export const ipReleaseLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
@@ -53,6 +60,8 @@ export const ipRecoveryChallengeLog = new Map<string, WindowEntry>();   // ip �
 export const ipJudgeTicketLog = new Map<string, WindowEntry>();   // ipBucket → { count, windowStart }
 export const ipPresencePostLog = new Map<string, WindowEntry>();   // per PRESENCE_IP_WINDOW_MS
 export const ipPresenceGetLog = new Map<string, WindowEntry>();    // per PRESENCE_IP_WINDOW_MS
+export const ipCalibrationPostLog = new Map<string, WindowEntry>(); // per PRESENCE_IP_WINDOW_MS
+export const ipCalibrationGetLog = new Map<string, WindowEntry>();  // per PRESENCE_IP_WINDOW_MS
 
 /**
  * Sweep the IP-keyed limiter maps: their size is a number the abuser picks
@@ -68,11 +77,13 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipRecoveryChallengeLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipJudgeTicketLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipPresencePostLog, PRESENCE_IP_WINDOW_MS)
-    + sweepExpiredWindows(ipPresenceGetLog, PRESENCE_IP_WINDOW_MS);
+    + sweepExpiredWindows(ipPresenceGetLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipCalibrationPostLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipCalibrationGetLog, PRESENCE_IP_WINDOW_MS);
   if (dropped > 0) {
     dlog(`[Limits] swept ${dropped} expired IP window(s) — `
       + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipRecoveryChallengeLog.size + ipJudgeTicketLog.size
-        + ipPresencePostLog.size + ipPresenceGetLog.size} live`);
+        + ipPresencePostLog.size + ipPresenceGetLog.size + ipCalibrationPostLog.size + ipCalibrationGetLog.size} live`);
   }
 }
 

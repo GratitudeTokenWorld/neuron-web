@@ -20,10 +20,10 @@
  *
  * Also covers /pending-sends, /head-proof, /token, the owner-signed v3 key-blob
  * store (unsigned and wrong-key blobs must be refused), the recovery-share
- * gates, and /files — the file index, including the inflated-size and
- * wrong-CID records its client-side fold must reject.
+ * gates, /files — the file index, including the inflated-size and
+ * wrong-CID records its client-side fold must reject — and /calibration (D11).
  *
- * 22 checks per relay in RELAYS + 17 network-wide (61 with two relays)
+ * 26 checks per relay in RELAYS + 17 network-wide (69 with two relays)
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` record in the relays' account archive —
@@ -46,6 +46,9 @@ import { verifyPacket, verifyMintProof } from '../src/engine/core/counterparty-p
 import { createBlock } from '../src/engine/core/block.js';
 import { hashHex, utf8ToBytes } from '../src/engine/core/hash.js';
 import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
+import { attestedOpenText } from '../src/engine/core/open-identity.js';
+import { blockToBase64 } from '../src/engine/core/block-codec.js';
+import { checkSignedProbeResult, probeResultPayload, calibrationWindowMs, type ProbeResult } from '../src/engine/content/probe-result.js';
 import { liveIdentity } from './probe-identity.mjs';
 
 const POLICY = identityPolicyFor('testnet');
@@ -125,7 +128,8 @@ check(missing === null, 'unknown username resolves to null');
 // device uses to find transfers it slept through.
 const recipient = generateKeyPair().pub;
 // Attested by every relay in RELAYS: archives admit only baked-attester opens (D0).
-const chain = buildSenderChain(4, 2, recipient, await liveIdentity(RELAYS.map((r) => r.ssh))); // open + 3 sends, index 2 → recipient
+const senderIdentity = await liveIdentity(RELAYS.map((r) => r.ssh));
+const chain = buildSenderChain(4, 2, recipient, senderIdentity); // open + 3 sends, index 2 → recipient
 const blockTopic = `neuronchain/v1/testnet/engine-blocks/${chain.blocks[0]!.shard}`;
 pubsub.subscribe(blockTopic);
 await sleep(2000);
@@ -152,6 +156,36 @@ check(none.sends.length === 0, 'an account with no inbound sends gets an empty p
 // before it may claim anything).
 const senderView = await fetchPendingSends(RELAYS.map((r) => r.http), chain.blocks[0]!.accountId, 'testnet');
 check(senderView.headIndex === chain.blocks.length - 1, 'archive reports the sender chain head index');
+
+// ── D11: signed calibration results (/calibration) ─────────────────────────
+// The sender's attested open makes it a prober that counts; a fresh key's does
+// not, and a forged signature is refused. Results are posted to every relay
+// (they are not gossiped), and each relay serves back exactly what was signed.
+{
+  const prober = senderIdentity.keys;
+  const open = blockToBase64(chain.blocks[0]!);
+  const provider = generateKeyPair().pub;
+  const result: ProbeResult = { network: 'testnet', prober: prober.pub, provider, size: 'small', knee: 4, ceiling: 16, judged: 3, samples: 12, ts: Date.now() };
+  for (const r of RELAYS) {
+    const send = (body: unknown) => fetch(`${r.http}/calibration`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' }, body: JSON.stringify(body),
+    });
+    const ok = await send({ result, signature: sign(probeResultPayload(result), prober.priv), open });
+    check(ok.status === 200, `${r.name} stores an attested prober's signed calibration result (${ok.status})`);
+    const forgedSig = await send({ result: { ...result, knee: 128, ceiling: 128 }, signature: sign(probeResultPayload(result), prober.priv), open });
+    check(forgedSig.status === 403, `${r.name} refuses a calibration result whose signature does not cover it (${forgedSig.status})`);
+    const stranger = generateKeyPair();
+    const r2 = { ...result, prober: stranger.pub };
+    const unattested = await send({ result: r2, signature: sign(probeResultPayload(r2), stranger.priv), open });
+    check(unattested.status === 403, `${r.name} refuses a result from a key with no attested open (${unattested.status})`);
+    const got = await (await fetch(`${r.http}/calibration?network=testnet&provider=${provider}`)).json() as { results?: unknown[]; opens?: Record<string, unknown> };
+    const verified = (got.results ?? []).filter((x) => 'ok' in checkSignedProbeResult(x, {
+      network: 'testnet', now: Date.now(), windowMs: calibrationWindowMs(), verify: (sig, payload, pub) => engineVerifySig(sig, payload, pub),
+    }));
+    check(verified.length === 1 && attestedOpenText(got.opens?.[prober.pub], prober.pub, POLICY),
+      `${r.name} serves the result back verifiable, with an open that attests its prober`);
+  }
+}
 
 // ── G2: counterparty proof packet (/head-proof) ─────────────────────────────
 // The recipient claims from a compact packet the archive builds — verified

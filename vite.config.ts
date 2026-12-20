@@ -132,6 +132,7 @@ export default defineConfig(({ command }) => {
       '/turn-credentials': { target: 'http://localhost:9092' },
       '/files': { target: 'http://localhost:9092' },
       '/presence': { target: 'http://localhost:9092' },
+      '/calibration': { target: 'http://localhost:9092' },
       '/pending-sends': { target: 'http://localhost:9092' },
       '/head-proof': { target: 'http://localhost:9092' },
       '/token': { target: 'http://localhost:9092' },
