@@ -721,6 +721,29 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
 >
+> **2026-12-20, retention step 1 — binary block codec (`375d461`, `1329baf`,
+> `8f6e0c8`, `2157494`):** unit suite **2,139 pass + 2 expected-fail** / 197
+> files (`engine/core/block-codec.test.ts`: every block type round-trips with
+> its hash unchanged, every decoder rejection, truncation / bit-flip / junk
+> fuzz). Typecheck 0 on all four configs, build clean (no test-face /
+> dev-relay strings in `dist/`). Local-only stack (`LOCAL_ONLY` + `TEST_FACE` +
+> **fast** clock, local relay data wiped except identity keys,
+> `E2E_RELAYS=http://localhost:9092`): `smoke` **5/5**, `transfer` **1/1**,
+> `storage-charge` **3/3**, `file-index` (T10) **6/6**, `read-economy` 0/1 then
+> **1/1** on a rerun (the first read found no reachable holder: "Content not
+> found"). `custody` (T9) **2/4**: step 1 and steps 5+6 failed on
+> browser-to-browser dials timing out (`Connection to '…:5891' timed out`, one
+> `Unknown body type` on push) — the pre-existing class reproduced at
+> `cfe1c1a`, not chased. Deployed to both relays and wiped (stored and wire
+> format changed): generation 4 → **5** by hand on relay-1 (archive, account
+> stores, keyblobs, usernames, recovery shares, operators and their `.bak`
+> removed, face counts and bindings zeroed); relay-2 followed (`WIPED by peer
+> relay … → generation 5`), its old `.relay-engine-blocks.json` removed. pm2
+> steady after 80 s (no restarts). Probes: `g1-resolve-smoke` **57/57**,
+> `backfill-smoke` **ALL CHECKS PASSED**; both relays write
+> `.relay-engine-blocks.bin` (`NEBA` v1, identical 4,544 B after the probes);
+> `/providers?salt=` 200 on both.
+>
 > **2026-12-20, D2 — storage is account state, charged on the storer's own
 > chain, burned (`bc213c3`, `54777f5`, `3b92c6c`):** unit suite **2,090 pass +
 > 2 expected-fail** / 196 files (`src/ledger/storage-charge.test.ts` holds the
