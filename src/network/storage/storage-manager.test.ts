@@ -383,6 +383,8 @@ describe('StorageManager — the confirmed-holder set of an own CID is bounded',
       },
       isProviderLive: (pub: string) => opts.live.has(pub),
       getStorageProviders: () => [...providers.values()],
+      // The owner's chain is not held here: its coverage is unknown, so repair goes on (D2).
+      storageStatus: () => null,
     };
     const saved: Array<{ cid: string; confirmedProviders: string[] }> = [];
     const net = { saveTrackedCid: (r: { cid: string; confirmedProviders: string[] }) => { saved.push(r); } };

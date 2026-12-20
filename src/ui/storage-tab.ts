@@ -6,7 +6,7 @@
 import { storageTiming } from '../engine/content/provider-ledger';
 import { loadContentLibrary } from './content-library';
 import { $, escHtml } from './dom';
-import { libraryRowHtml, myProviderStatsRowHtml, providerRowHtml, storageNetworkFigures, storageStatBarHtml } from './storage-view';
+import { libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, providerRowHtml, storageNetworkFigures, storageStatBarHtml } from './storage-view';
 import { appState, node } from './state';
 
 export function setStorageTypeFields(type: string): void {
@@ -107,6 +107,17 @@ export function refreshStorage() {
       live: node.ledger.isProviderLive(p.pub),
       measuredPerf: node.storage.getReceipts(p.pub).length > 0,
     })).join('');
+  }
+
+  // Your storage (D2): the account chosen to store content with, from its own chain.
+  const panel = document.getElementById('myStoragePanel');
+  if (panel) {
+    const pub = $<HTMLSelectElement>('#storageContentFrom').value || appState.localAccounts[0]?.pub;
+    const acc = appState.localAccounts.find(a => a.pub === pub);
+    const mine = acc ? node.storage.storageAccount(acc.pub) : null;
+    panel.innerHTML = acc && mine
+      ? myStorageHtml({ ...mine, username: acc.username })
+      : '<span style="color:var(--text-muted)">No account opened on this device</span>';
   }
 
   // Render content library

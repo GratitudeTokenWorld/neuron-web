@@ -16,6 +16,8 @@ export function wirePublishForm(): void {
   });
   setStorageTypeFields($<HTMLSelectElement>('#storageContentType').value);
 
+  // "Your Storage" shows the account chosen here.
+  $('#storageContentFrom')?.addEventListener('change', () => refreshStorage());
   $('#storageVisibility')?.addEventListener('change', updateVisibilityBadge);
   updateVisibilityBadge();
 

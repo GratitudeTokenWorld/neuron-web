@@ -66,6 +66,7 @@ import { GossipObservations } from './storage/gossip-observations';
 import { WithdrawalClock } from './storage/withdrawal-clock';
 import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
 import { Nominations, type Nomination } from './storage/nominations';
+import { StorageCommits } from './storage/storage-commits';
 
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
@@ -179,6 +180,8 @@ export class StorageManager extends EventEmitter {
   private readonly economy: ReadEconomy;
   private readonly presence: ProviderPresence;
   private readonly files: OwnFiles;
+  /** D2: the account's storage-commit, and whether a file is covered. */
+  private readonly commits: StorageCommits;
   private readonly intake: CacheIntake;
   private readonly withdrawal: WithdrawalDeps;
   private readonly spotCheckDeps: SpotCheckDeps;
@@ -226,6 +229,7 @@ export class StorageManager extends EventEmitter {
       proberId: () => this.localPubForProbes(),
     });
     this.files = new OwnFiles({ net, localKeys, emit, broadcastStorageStats });
+    this.commits = new StorageCommits({ ledger, localKeys, filesOf: pub => this.files.filesOf(pub) });
     this.economy = new ReadEconomy({
       localKeys, ledger, store,
       providerBySmokeAddr: addr => this.providerBySmokeAddr(addr),
@@ -536,6 +540,7 @@ export class StorageManager extends EventEmitter {
   }
 
   stop(): void {
+    this.commits.stop();
     if (!this.started) return;
     this.started = false;
     if (this.spotCheckTimer) { clearTimeout(this.spotCheckTimer); this.spotCheckTimer = null; }
@@ -920,6 +925,10 @@ export class StorageManager extends EventEmitter {
     if (this.liveCandidates().length === 0) return;
     const now = Date.now();
     for (const [cid, tracked] of this.trackedCids) {
+      // Custody follows coverage (D2): a file its owner's balance no longer pays
+      // for is neither repaired nor released — its holders keep it as an
+      // uncounted spare, and a top-up finds the copies still there.
+      if (!this.commits.isCovered(tracked.ownerPub, cid, now)) continue;
       // Durability counts LIVE leases only.
       const target = this.targetFor(cid, tracked.confirmedProviders, now);
       const live = this.liveHolderCount(tracked.confirmedProviders, now);
@@ -1588,13 +1597,39 @@ export class StorageManager extends EventEmitter {
   }
 
   async announceFile(cid: string, sizeBytes: number, mimeType: string | undefined, uploaderPub: string, keys: KeyPair): Promise<void> {
-    return this.files.announce(cid, sizeBytes, mimeType, uploaderPub, keys);
+    await this.files.announce(cid, sizeBytes, mimeType, uploaderPub, keys);
+    // This device changed the record, so this device commits it (D2).
+    this.commits.schedule(uploaderPub);
+  }
+
+  /**
+   * What `pub` stores and pays (D2), for the Storage tab: the chain's figures
+   * (`EngineLedger.storageStatus`) and the local record, which differs from the
+   * committed one only until the debounced commit lands.
+   */
+  storageAccount(pub: string, now = Date.now()): (NonNullable<ReturnType<EngineLedger['storageStatus']>> & {
+    localStoredBytes: number; uncoveredFiles: number;
+  }) | null {
+    const status = this.ledger.storageStatus(pub, now);
+    if (!status) return null;
+    const files = this.files.filesOf(pub);
+    return {
+      ...status,
+      localStoredBytes: this.commits.localStoredBytes(pub),
+      uncoveredFiles: files.filter(f => !this.commits.isCovered(pub, f.cid, now)).length,
+    };
+  }
+
+  /** Is this own file kept at full redundancy right now (custody follows coverage, D2)? */
+  isFileCovered(ownerPub: string, cid: string, now = Date.now()): boolean {
+    return this.commits.isCovered(ownerPub, cid, now);
   }
 
   async removeFileAnnouncement(cid: string, ownerPub: string, keys: KeyPair): Promise<void> {
     const timestamp = Date.now();
     const signature = this.signMsg(fileRemovePayload(cid, ownerPub, timestamp), keys);
     await this.files.forget(cid, timestamp);
+    this.commits.schedule(ownerPub);
     this.untrack(cid);
     this.observed.forgetCid(cid);
     const tombstone = { cid, uploaderPub: ownerPub, sizeBytes: 0, timestamp, removed: true, signature };

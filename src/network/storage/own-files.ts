@@ -151,6 +151,18 @@ export class OwnFiles {
   }
 
   /**
+   * One account's published files with their publish time — its priority
+   * order (oldest first holds the free gigabyte) and its storage commitment (D2).
+   */
+  filesOf(pub: string): Array<{ cid: string; sizeBytes: number; timestamp: number }> {
+    const out: Array<{ cid: string; sizeBytes: number; timestamp: number }> = [];
+    for (const rec of this.index.values()) {
+      if (rec.uploaderPub === pub) out.push({ cid: rec.cid, sizeBytes: rec.sizeBytes ?? 0, timestamp: rec.timestamp });
+    }
+    return out;
+  }
+
+  /**
    * Drop other accounts' file records from memory and IDB — the one-time
    * migration off the global index. Call after keys are registered: with
    * `localKeys` empty it would delete our own records.

@@ -226,3 +226,71 @@ export function libraryRowHtml(r: ContentRecord, holders: { live: number; ever: 
         </td>
       </tr>`;
 }
+
+/** What the Storage tab shows of one local account's own storage (D2) — all from its own chain and record. */
+export interface MyStorageView {
+  username: string;
+  /** Bytes the account's latest storage-commit declares (what is charged). */
+  storedBytes: number;
+  /** Bytes in this device's own record — differs from `storedBytes` only until the commit lands. */
+  localStoredBytes: number;
+  freeBytes: number;
+  chargeableBytes: number;
+  milliPerGBPeriod: number;
+  periodMs: number;
+  accruedMilli: bigint;
+  /** null = within the free tier, never charged. */
+  coveredUntil: number | null;
+  lapsed: boolean;
+  uncoveredFiles: number;
+}
+
+const GIB = 1024 * 1024 * 1024;
+
+/** Bytes as GB above a gigabyte, else as `fmtBytes` does. */
+export function fmtStoredBytes(n: number): string {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return '—';
+  return n >= GIB ? `${(n / GIB).toFixed(2)} GB` : fmtBytes(n);
+}
+
+/** A charge period as "30 days" or "6 h" (the dev `fast` clock). */
+export function fmtPeriod(ms: number): string {
+  const day = 24 * 3600_000;
+  return ms >= day ? `${+(ms / day).toFixed(1)} days` : `${+(ms / 3600_000).toFixed(1)} h`;
+}
+
+const unit = (milli: number | bigint) => (Number(milli) / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 });
+
+/**
+ * The "Your storage" panel: free tier, stored, rate, accrued, and covered-until
+ * or lapsed (custody follows coverage). The data-* attributes carry the raw
+ * figures for logical assertions (e2e/storage-charge).
+ */
+export function myStorageHtml(v: MyStorageView): string {
+  const perPeriodMilli = Math.ceil((v.chargeableBytes * v.milliPerGBPeriod) / GIB);
+  const pending = v.localStoredBytes !== v.storedBytes
+    ? ` <span style="color:var(--warning);font-size:11px" title="your record changed; the next storage-commit declares it">(commit pending: ${fmtStoredBytes(v.localStoredBytes)})</span>`
+    : '';
+  const status = v.coveredUntil === null
+    ? '<span style="color:var(--success)">Within your free gigabyte — never charged</span>'
+    : v.lapsed
+      ? `<span style="color:var(--danger)">Lapsed since ${escHtml(new Date(v.coveredUntil).toLocaleString())}</span>: `
+        + `only your first ${fmtStoredBytes(v.freeBytes)} (oldest uploads first) is kept at full redundancy; `
+        + `${v.uncoveredFiles} file(s) are no longer repaired — holders keep them as spares for now. `
+        + 'Delete files or receive UNIT to restore. Nothing is owed for the lapsed time, and you can still send and receive.'
+      : `<span style="color:var(--success)">Paid until ${escHtml(new Date(v.coveredUntil).toLocaleString())}</span>`;
+  const row = (label: string, value: string) =>
+    `<div style="display:flex;justify-content:space-between;gap:12px;padding:3px 0;"><span style="color:var(--text-dim)">${label}</span><span>${value}</span></div>`;
+  return `<div id="myStorageAccount" data-stored="${v.storedBytes}" data-local-stored="${v.localStoredBytes}"`
+    + ` data-free="${v.freeBytes}" data-milli-per-period="${perPeriodMilli}" data-accrued-milli="${v.accruedMilli}"`
+    + ` data-covered-until="${v.coveredUntil ?? ''}" data-lapsed="${v.lapsed}" style="font-size:13px;">`
+    + `<div style="font-weight:600;margin-bottom:6px;">${escHtml(v.username)}</div>`
+    + row('Stored (committed on your chain)', fmtStoredBytes(v.storedBytes) + pending)
+    + row('Free', fmtStoredBytes(v.freeBytes))
+    + row('Charged beyond the free gigabyte', v.chargeableBytes > 0
+      ? `${fmtStoredBytes(v.chargeableBytes)} × ${unit(v.milliPerGBPeriod)} UNIT per GB per ${fmtPeriod(v.periodMs)} = ${unit(perPeriodMilli)} UNIT per ${fmtPeriod(v.periodMs)}`
+      : 'nothing')
+    + row('Accrued since your last block', `${unit(v.accruedMilli)} UNIT <span style="color:var(--text-muted);font-size:11px">(burned by your next block — nobody receives it)</span>`)
+    + row('Storage', status)
+    + '</div>';
+}

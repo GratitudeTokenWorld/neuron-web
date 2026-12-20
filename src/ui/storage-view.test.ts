@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { ContentRecord } from './content-library';
 import {
   holdersCellHtml, librarySizeText, libraryRowHtml, myProviderStatsRowHtml, providerRowHtml,
-  storageNetworkFigures, storageStatBarHtml, type ProviderView,
+  storageNetworkFigures, storageStatBarHtml, myStorageHtml, type ProviderView,
 } from './storage-view.js';
 import { HOSTILE, callRecorder, handlersOf, hasInjectedMarkup, runHandler } from './test-html.js';
 
@@ -177,5 +177,45 @@ describe('content library rows', () => {
     const lost = holdersCellHtml({ live: 0, ever: 4 });
     expect(lost).toContain('0 live');
     expect(lost).toContain('(4 ever)');
+  });
+});
+
+describe('myStorageHtml — your storage (D2)', () => {
+  const GiB = 1024 ** 3;
+  const base = {
+    username: 'alice', storedBytes: 11 * GiB, localStoredBytes: 11 * GiB, freeBytes: GiB, chargeableBytes: 10 * GiB,
+    milliPerGBPeriod: 10_000, periodMs: 30 * 24 * 3600_000, accruedMilli: 1234n,
+    coveredUntil: Date.UTC(2100, 0, 1), lapsed: false, uncoveredFiles: 0,
+  };
+
+  it('states free tier, rate and covered-until, with the raw figures for assertions', () => {
+    const html = myStorageHtml(base);
+    expect(html).toContain('10.00 GB × 10 UNIT per GB per 30 days = 100 UNIT per 30 days');
+    expect(html).toContain('Paid until');
+    expect(html).toContain('data-milli-per-period="100000"');
+    expect(html).toContain('data-accrued-milli="1234"');
+    expect(html).toContain('data-lapsed="false"');
+  });
+
+  it('within the free tier: never charged, never a date', () => {
+    const html = myStorageHtml({ ...base, storedBytes: GiB / 2, localStoredBytes: GiB / 2, chargeableBytes: 0, coveredUntil: null, accruedMilli: 0n });
+    expect(html).toContain('never charged');
+    expect(html).toContain('data-covered-until=""');
+    expect(html).not.toContain('Paid until');
+  });
+
+  it('lapsed: says what is kept, what is not, and that nothing is owed', () => {
+    const html = myStorageHtml({ ...base, lapsed: true, uncoveredFiles: 3 });
+    expect(html).toContain('Lapsed since');
+    expect(html).toContain('3 file(s) are no longer repaired');
+    expect(html).toContain('Nothing is owed');
+  });
+
+  it('a record not yet committed is shown as pending, never as the charged figure', () => {
+    expect(myStorageHtml({ ...base, localStoredBytes: 12 * GiB })).toContain('commit pending: 12.00 GB');
+  });
+
+  it('escapes the username', () => {
+    expect(hasInjectedMarkup(myStorageHtml({ ...base, username: HOSTILE.tag }))).toBe(false);
   });
 });
