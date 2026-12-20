@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-20, after chain-retention step 2): **2,361 tests + 1 expected-fail known hole (S35) / 211 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-20, after the T1 post-judge deadlines): **2,379 tests + 1 expected-fail known hole (S35) / 213 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.

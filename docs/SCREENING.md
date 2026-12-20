@@ -765,6 +765,31 @@ Found building chain-retention step 2; **fixed** with ambient aliases to
 **Screen for:** a "clean" result from a chained command — read that every
 stage ran (here: four `tsc` invocations), not that the last line is quiet.
 
+### 27. An unbounded wait after a step that used to be warm (2026-12-20)
+
+The first real-camera session the judge PASSED (T1, relay-2 18:43:57) left the
+phone on "Captured" for good, and neither relay logged anything after it. The
+step behind the cue was `faceMapFromFrames` — the browser's first inference of
+the three nets. Before D14 the browser detected throughout the session, so by
+the time it computed the template every WebGL program was compiled; D14 moved
+detection to the relays and left this as a COLD first run, with no status, no
+deadline and no failure path: 6.1–7.8 s on a desktop GPU (MEASURED,
+`scripts/facemap-cold.mts`; 0.26–0.74 s warm), unmeasured and longer on a
+phone, unbounded if the GPU context is lost. The spot socket after it had no
+deadline either, and the checker logged refusals and verdicts but not an
+accepted hello, a stalled upload or a stuck analysis — a stall there would
+have been just as silent. **Fixed:** `loadModels` warms every net at every
+input size before the camera starts; each post-judge step names itself and has
+a deadline (`post-judge.ts`, `SPOT_DEADLINES`, `JUDGE_DEADLINES`) and comes
+back as a rendered failure; the relay logs every spot phase and bounds the
+analysis (`spotAnalyseMs`).
+
+**Screen for:** when work moves off a component (browser → relay), what was
+warm, cached or connected in it as a side effect of that work — the next step
+that still runs there now pays the cold cost. And every `await` on another
+machine or on the GPU needs a deadline and a sentence for the person waiting;
+the side that waits must log enough that a silence names its phase.
+
 ---
 
 ## Stress-test for these

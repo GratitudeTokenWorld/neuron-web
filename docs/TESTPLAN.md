@@ -714,7 +714,7 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 
 | # | Test | Result | Notes |
 |---|------|--------|-------|
-| T1 | Account creation judged by the relays (D14) | ☐ **Lucian, real camera** | **First real-camera run 2026-12-20 09:43–09:45 UTC, both relays: 6/6 failed `presence`** — relay-1: `frames=46 faces=38 maxgap=544ms luma=201` · `38/25 365ms 120` · `37/24 522ms 144` · `33/23 383ms 158`; relay-2: `30/25 572ms 125` · `29/21 436ms 162` (all 640×480, misses=0; `maxgap` was then the interval between analysed frames). Two later attempts failed the same way within setup: relay-2 10:07 `frames=8 faces=1 maxgap=293ms luma=170`, relay-1 10:29 `frames=7 faces=1 maxgap=340ms luma=186` — one face found, then 2–3 misses (consistent with a face too close to be found, which the old log could not show). Fix deployed to both boxes 10:45 UTC (`cf9dd11`). **Causes (fixed the same day):** (1) the one presence guard was clock-only, 1000 ms, tuned at the browser's ~80–100 ms a sample (~10 misses); the relay analyses a frame every 365–572 ms, so it was 2–3 misses — the guard now needs 1000 ms AND 10 consecutive analysed frames without a face (6 s ceiling); the new relay-rate test fails on the old rule as T1 did (`presence stage=setup:frame … framegap=577ms … lost`); (2) the sweep drove faces past what the detector finds: measured on 18 real faces re-framed as the client's q85 640×480 frames through the relay's worker (`scripts/judge-detect-rate.mts`), hit rate at 320 holds ~16/18 from frac 0.25 to 0.42 and falls to 10/18 at 0.50, and falls hardest when the face outline is cut off by the frame edge (0.28 of frames at 320 when cut off by > 0.2 eye spans, 0.87 with ≥ 0.3 spans of room); input 224 finds 0.68 and 0.96 there. JPEG q85 vs q100 made no difference (±1/18). The old start limit (frac 0.341) made the first "closer" leg end at 0.427 — a face already filling the oval (frac ≈ 0.35, DERIVED from the oval and the measured eye-span/jaw 0.597) was told "closer" and left the frame (Lucian). **Changed:** start ≤ 0.30 and no closer than 0.15 eye spans to an edge ("Move back"), the "back" leg ends only ≤ 0.30, "closer" is never cued past 0.42 or with the outline cut off, a lost close face reads "Move back"; a frame with no face at one input size is looked at again at the other (recorded at the size used, so the checker replays it); setup keeps its instruction through 1–2 missed frames (no "Show your face" flicker: 700 ms AND 3 frames); every failure line names the stage, miss causes, face size and the no-face run in ms and frames. **Next attempt — look for:** no "Move closer" while the face already fills the oval; on a failure, `stage=` and `missrun=`/`openGap=` say where and for how long the face was lost, `frac=` whether it was too close, `noface`/`fallback` how often the detector missed. Rebuilt 2026-12-20: the session is judged on a relay and spot-checked by the other, so the old row no longer applies. Automated so far: the judge ↔ checker protocol over real sockets with a scripted face (`relay/judge/*.test.ts`), the browser → Vite → relay → worker stream with Chrome's synthetic camera (605 frames sent, 391 analysed in 60 s, failed `setup:timeout` with no face, as it must), and creation through the dev route (E2E transfer + custody). Never run: a real face through the judge — the thresholds and the sweep-frame gate are unconfirmed until it is. Last green of the old client-judged flow: 2026-08-15 |
+| T1 | Account creation judged by the relays (D14) | ☐ **Lucian, real camera** | **2026-12-20 18:43: first judged PASS (relay-2), then stuck on "Captured" — a cold, unbounded template step on the phone; fixed, run log below the table.** **First real-camera run 2026-12-20 09:43–09:45 UTC, both relays: 6/6 failed `presence`** — relay-1: `frames=46 faces=38 maxgap=544ms luma=201` · `38/25 365ms 120` · `37/24 522ms 144` · `33/23 383ms 158`; relay-2: `30/25 572ms 125` · `29/21 436ms 162` (all 640×480, misses=0; `maxgap` was then the interval between analysed frames). Two later attempts failed the same way within setup: relay-2 10:07 `frames=8 faces=1 maxgap=293ms luma=170`, relay-1 10:29 `frames=7 faces=1 maxgap=340ms luma=186` — one face found, then 2–3 misses (consistent with a face too close to be found, which the old log could not show). Fix deployed to both boxes 10:45 UTC (`cf9dd11`). **Causes (fixed the same day):** (1) the one presence guard was clock-only, 1000 ms, tuned at the browser's ~80–100 ms a sample (~10 misses); the relay analyses a frame every 365–572 ms, so it was 2–3 misses — the guard now needs 1000 ms AND 10 consecutive analysed frames without a face (6 s ceiling); the new relay-rate test fails on the old rule as T1 did (`presence stage=setup:frame … framegap=577ms … lost`); (2) the sweep drove faces past what the detector finds: measured on 18 real faces re-framed as the client's q85 640×480 frames through the relay's worker (`scripts/judge-detect-rate.mts`), hit rate at 320 holds ~16/18 from frac 0.25 to 0.42 and falls to 10/18 at 0.50, and falls hardest when the face outline is cut off by the frame edge (0.28 of frames at 320 when cut off by > 0.2 eye spans, 0.87 with ≥ 0.3 spans of room); input 224 finds 0.68 and 0.96 there. JPEG q85 vs q100 made no difference (±1/18). The old start limit (frac 0.341) made the first "closer" leg end at 0.427 — a face already filling the oval (frac ≈ 0.35, DERIVED from the oval and the measured eye-span/jaw 0.597) was told "closer" and left the frame (Lucian). **Changed:** start ≤ 0.30 and no closer than 0.15 eye spans to an edge ("Move back"), the "back" leg ends only ≤ 0.30, "closer" is never cued past 0.42 or with the outline cut off, a lost close face reads "Move back"; a frame with no face at one input size is looked at again at the other (recorded at the size used, so the checker replays it); setup keeps its instruction through 1–2 missed frames (no "Show your face" flicker: 700 ms AND 3 frames); every failure line names the stage, miss causes, face size and the no-face run in ms and frames. **Next attempt — look for:** no "Move closer" while the face already fills the oval; on a failure, `stage=` and `missrun=`/`openGap=` say where and for how long the face was lost, `frac=` whether it was too close, `noface`/`fallback` how often the detector missed. Rebuilt 2026-12-20: the session is judged on a relay and spot-checked by the other, so the old row no longer applies. Automated so far: the judge ↔ checker protocol over real sockets with a scripted face (`relay/judge/*.test.ts`), the browser → Vite → relay → worker stream with Chrome's synthetic camera (605 frames sent, 391 analysed in 60 s, failed `setup:timeout` with no face, as it must), and creation through the dev route (E2E transfer + custody). Never run: a real face through the judge — the thresholds and the sweep-frame gate are unconfirmed until it is. Last green of the old client-judged flow: 2026-08-15 |
 | T2 | Cross-relay account sync | ☑ (2026-08) | Through G1 `/resolve` (on-demand, not spontaneous). Cross-relay; unrun against rebuilt relays and since `/resolve` became registry-final |
 | T3 | Transfers + offline claim | ☑ (2026-08) | Through G2 `/head-proof` packets; offline **and** wiped-recipient variants. Step 2 automated (`e2e/transfer.spec.ts`, 2/2 on 2026-12-20, local-only, after D19 — the second step passes received funds on through a cosigned checkpoint); the offline and wiped variants not re-run since D15/D16 |
 | T4 | NFT mint/transfer/burn | ☑ | Re-verified 2026-08-10 incl. the A→B→A round trip: ownership sticks across refreshes and the claim lands without one. Discovery via inbox signal + `/pending-sends`; claims verify transfer packet + `/token` mint proof |
@@ -740,6 +740,58 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > start nearer than `START_MAX_FRAC` (users told "Move back" first), and each
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
+>
+> **2026-12-20 18:40–18:44 UTC, T1 on a phone (served app, both relays) — the
+> first real-camera session the judge PASSED, then stuck on "Captured":**
+> ```
+> relay-2 18:40:42 [Judge] check failed: static stage=setup:frame frames=43 faces=7 noface=36 … fallback=1 framegap=501ms size=640x480 luma=68 frac=0.194/max0.286 | … first=5008ms maxgap=2867ms missrun=10f … lost
+> relay-1 18:43:03 [Judge] check failed: multi stage=action:look-left frames=105 faces=101 noface=0 multi=4 … framegap=703ms size=480x640 luma=121 frac=0.318/max0.441 | … elapsed=28260ms
+> relay-2 18:43:56 [Attester] personhood-judged acct=02148d2cdc0d… face=1/3 (new)
+> relay-2 18:43:57 [Judge] judged acct=02148d2cdc0d… frames=192 faces=192 framegap=695ms sweepDist=0.277 | … missrun=0f … elapsed=49972ms
+> relay-1: nothing after 18:43:03 (no spot hello, refusal or error)
+> ```
+> **Cause:** the cue line and the status line are one element (`#cameraStatus`),
+> so "Captured" still showing means the client never reached "Second relay
+> checking…" — it was inside `faceMapFromFrames`, the only await between them,
+> and relay-1's silence agrees (no spot socket opened). That was the browser's
+> FIRST inference of all three nets: since D14 nothing runs them during the
+> session, so it paid the whole WebGL compile with no status and no deadline —
+> **6.1–7.8 s cold vs 0.26–0.74 s warm on a desktop at 1–6× CPU throttle**
+> (MEASURED, `scripts/facemap-cold.mts`, sample2 ×3, headless Chrome; CPU
+> throttling does not slow the GPU process, so a phone GPU is slower by an
+> unmeasured factor), unbounded if the context is lost (SCREENING §27).
+> **Fixed:** `loadModels` warms every net at both input sizes before the camera
+> starts (7.5–9.1 s, under "Preparing face recognition…", 120 s deadline);
+> after a pass the client shows "Computing your face template…" (30 s
+> deadline, then a failure with a retry), then "Contacting the second
+> relay…" / "Sending N frames…" / "Second relay checking N frames…" with a
+> deadline on every phase (`SPOT_DEADLINES`, `JUDGE_DEADLINES`); the browser
+> analyses each sample at the input size the judge recorded it at; the checker
+> logs hello accepted, need sent, frames received (count, KB, ms), upload or
+> analysis timeout, and the verdict with upload/analysis times, and gives up
+> analysis after `spotAnalyseMs` (60 s). **Not changed — `static`:** 10
+> byte-identical frames from the client at the start of setup (first face at
+> 5 s, a 2.9 s gap between analysed frames, luma 68): the client re-encoded a
+> camera feed that had stopped updating — a frozen/starting phone camera, not
+> a photo; the person saw "The camera image stopped changing — a frozen camera,
+> or a still picture". Proposal (Lucian): send only new video frames
+> (`requestVideoFrameCallback`), so a short freeze becomes a stall the presence
+> guard already tolerates for 1 s/10 frames instead of a `static` abort; the
+> relay's rule stays. **Not changed — `multi`:** 4 of 105 frames during a
+> portrait look-left with a large face (frac max 0.441), after the worker's
+> merge of boxes overlapping > 50 %. Unknown whether a split head or a real
+> second face: the failure line now logs each runner-up box as
+> `second=[s<score>/ov<overlap>/sz<size>]`; decide from those, not from this
+> run. **Next attempt — look for:** "Preparing face recognition…" for a few
+> seconds before the camera; after "Captured", the template and second-relay
+> statuses in turn, and on relay-1/-2 the `[Judge] spot …` lines. Verified:
+> unit suite **2,379 pass + 1 expected-fail / 213 files** (new: a silent
+> checker/judge at every phase ends in an error within its deadline —
+> `relay/judge/client-deadlines.test.ts`; the checker's analysis and upload
+> timeouts and its phase logs — `service.test.ts`; a hung or throwing template
+> step is a rendered failure — `src/ui/post-judge.test.ts`), typecheck 0 on
+> all four, build clean (dev strings absent), `e2e/smoke` + `e2e/recovery`
+> 8/8 (LOCAL_ONLY + TEST_FACE). Not verifiable here: a phone GPU's warm-up time.
 >
 > **2026-12-20, D19 — the yearly per-account checkpoint (`a3977b1`;
 > ARCHITECTURE §4.6, §13 S34/S37):** unit suite **2,361 pass + 1
