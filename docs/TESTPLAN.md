@@ -792,6 +792,12 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > step is a rendered failure — `src/ui/post-judge.test.ts`), typecheck 0 on
 > all four, build clean (dev strings absent), `e2e/smoke` + `e2e/recovery`
 > 8/8 (LOCAL_ONLY + TEST_FACE). Not verifiable here: a phone GPU's warm-up time.
+> **Deployed** `db565c2` to both relays and both served apps 19:15 UTC, no
+> wipe (pm2 stable after 77 s, unstable 0); `g1-resolve-smoke` 77/77,
+> `backfill-smoke` all pass. Left by the stuck attempt: relay-2's face entry for
+> that face at count 1/3, bound to key `02148d2cdc0d…`; no open block, the
+> provisional username released at 18:59 (FACE_USE_TTL) — a retry is not
+> blocked (a new key takes slot 2/3 on relay-2).
 >
 > **2026-12-20, D19 — the yearly per-account checkpoint (`a3977b1`;
 > ARCHITECTURE §4.6, §13 S34/S37):** unit suite **2,361 pass + 1
