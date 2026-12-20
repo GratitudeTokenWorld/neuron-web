@@ -14,6 +14,12 @@
 > added `storedBytes`/`storageCharge`; attestations are v2), not because of the
 > codec — what is hashed and signed did not change.
 
+> **Update, 2026-12-20 — step 2 built.** The checkpoint is a `checkpoint`
+> block on the account's own chain, cosigned by the baked attester relays —
+> not the off-chain, committee-certified record of §6 (why: HISTORY.md → G2).
+> MEASURED 583 B binary with two cosignatures. Pruning and return-to-sender are
+> not built. Current design: ARCHITECTURE.md §4.6.
+
 Lucian's idea: don't keep financial transactions forever. Keep each account's
 history for 1 year, rotated into "a concatenated record of some kind that
 tracks every update/change". Question: what does that buy, can we keep 10 years

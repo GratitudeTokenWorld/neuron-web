@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-20, after the D14 recovery step): **2,328 tests + 2 expected-fail known holes (S34, S35) / 207 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-20, after chain-retention step 2): **2,361 tests + 1 expected-fail known hole (S35) / 211 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -244,6 +244,11 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   check runs the holder's step rule (`chain-step.ts`), never a weaker copy.
 - A timestamp orders only its own signer's records — never rank or grant
   anything across signers by it (T3; the audit of what remains: ARCHITECTURE §4.5).
+- A checkpoint (ARCHITECTURE §4.6) is valid on the block, its parent, the
+  chain's previous checkpoint and the STATIC cosigner set alone — never on a
+  node's own D16 view; its record is hashed and signed as bytes, so the codec
+  accepts one encoding. A light claim counts every balance rise since the
+  anchor as unshown. Cosigners state only what their own replay computes.
 - A valid signature proves who signed, not that they may act: ownership,
   attester status and relay identity need their own proof.
 - Storage is paid on the storer's own chain (D2): every linked block carries

@@ -393,9 +393,12 @@ are in HISTORY.md → *G2*):
   sends. Refused at validation only when known-invalid: a held source that
   does not match, or a receive naming no source.
 - **A light claim checks the transfer's own step** (D15). The G2 packet
-  carries the send's parent (authenticated by `previousHash`); `verifyPacket`
-  runs `engine/core/chain-step.ts`, the same rule `checkLinkedBlock` runs. It
-  does not see blocks before the parent: §13 S34.
+  carries the sender's chain from its latest checkpoint (or its open) through
+  the send's parent, each authenticated by its successor's `previousHash`;
+  `verifyPacket` runs `engine/core/chain-step.ts` — the rule `checkLinkedBlock`
+  runs — on every step, and asks the send be covered by what the anchor's
+  cosigners vouched for (D19, §4.6). Blocks before the anchor are what k
+  cosigners replayed.
 
 ### 4.4 Node views are partial by design
 
@@ -421,6 +424,7 @@ A block or record timestamp is whatever its signer wrote. Built rules:
 | T3 (usage) | a timestamp orders only its own signer's records; it never ranks or grants anything across signers | audit below |
 | T4 | a stranger's joining grace starts at `min(claimed, first seen)`; a discovery page is a salted slice of a keyed ring, reading no timestamp | `CustodyLiveness.noteRegistered`, `ProviderLedger.setDiscovered`; `selectDiscoveryBlocks`, `relay/engine-row-store.ts` `ProviderIndex` |
 | T5 | an open's timestamp lies inside each counted attestation's ≤ 15-min window | `engine/core/open-identity.ts` |
+| T6 | a checkpoint block's timestamp lies inside each counted cosignature's ≤ 15-min window (§4.6) | `engine/core/checkpoint.ts` (`cosignaturesError`) |
 
 **T3 audit (2026-12-20).** Every comparison or sort of a signer-written time
 outside tests, by grep (`git grep` for `timestamp`/`ts`/`publishedAt`/
@@ -445,6 +449,135 @@ shares (per owner), `recovery-share.ts` (one account's shares),
 | `EngineLedger.getAllBlocks` / `getRecentBlocks` sort held blocks by time | **justified** — explorer display of held chains; grants nothing; skew-capped |
 | `FutureDeferrals` evicts the furthest-future block first and judges due blocks oldest-first | **justified** — a later claim only hurts its claimant; cross-chain order does not change any verdict |
 | `p2p/store.ts` `newestKeyBlobByUsername` | **justified** — this device's own blobs |
+
+### 4.6 Checkpoints — chain retention step 2 (D19, built 2026-12-20)
+
+DECISIONS.md → *chain retention* and *residuals* (2026-12-19/20). What is built:
+the checkpoint, the D19 closure, the S37 bound. **Pruning and return-to-sender
+are not built** (plan below).
+
+**The record** (`engine/core/checkpoint.ts`). A `checkpoint` block (codec tag
+12) on the account's OWN chain, written by the account, carrying a record
+about its parent:
+
+| part | binary (hashed and signed in this form) |
+|---|---|
+| statement | `u8 version (1)`, `str network`, `accountId 33`, `uv seq` (1, 2, …), `prev 32` (previous checkpoint block, or the open for seq 1), `uv throughIndex`, `throughHash 32`, `throughRoot 32`, `ubig balance` (the parent's WRITTEN balance), `ubig pending` (D16 credit through `throughIndex`) |
+| cosignatures | `uv n` (1..8), then per signer, strictly ascending: `signer 33`, `uv issuedAt`, `uv expiresAt`, `sig 64` over `str "neuron-checkpoint-v1" ‖ uv len ‖ statement ‖ uv issuedAt ‖ uv expiresAt ‖ signer` |
+
+The block carries the record's exact bytes (`checkpoint`, hex in the block
+object, length-prefixed bytes in the codec); the block itself is hashed and
+signed like every block. The decoder accepts one encoding per record: unknown
+version, non-minimal varint, unsorted or repeated signer, a count outside 1..8,
+truncation and trailing bytes are refused. MEASURED (`sim/chain-retention.ts`,
+`measureBuiltCheckpoint`): record 366 B, block **583 B** binary, 595 B as a
+relay record, 771 B as an IndexedDB row — under the decided ~1 KB per account
+per year.
+
+**The block rule** (`checkpointBlockError`, from `checkLinkedBlock`):
+deterministic in the block, its parent, the chain's previous anchor and a
+static policy — never a node's own D16 view, which differs by node and replay
+order. The statement must describe exactly the parent (index, hash, root, the
+written balance — a spendable balance with pending omitted is refused), follow
+the previous checkpoint (`seq`, `prev`), and carry k valid cosignatures from
+the designated set, each with a window ≤ 15 min holding the block's timestamp
+(T6). The block preserves the balance and pays its storage charge (D2) like
+every linked block.
+
+**Who cosigns, and why the signature means "validated".** The designated set
+is the **baked attester set at the identity k** (`checkpointPolicyFrom` over
+the identity policy; 2 cloud relays today) — no validator population exists
+(§5), and these keys already vouch for every open, so a checkpoint adds no
+party and no power they do not already hold. A relay cosigns only what its
+OWN replay of its archive computes (`relay/checkpoints.ts`: `EngineLedger.
+replayPersisted` — the full holder rules, D16 included — never a client value),
+only over the head it archived (a checkpoint over an older block would fork its
+author), and the client combines only identical statements. A signature
+proves who signed, not that the content is right: what makes it a claim of
+validation is that `pending` is D16's least fixpoint — the same on every
+holder with the same evidence, in any replay order — so any other holder of
+the prefix can recompute it. What it cannot be is *proven* false: an
+understated `pending` asserts a source exists, and non-existence has no proof.
+- **One cosigner** (of k = 2) can refuse (liveness: light claims of credit
+  received since the last checkpoint wait; held-path claims still work) and
+  can sign lies the other will not co-sign. It cannot produce a checkpoint.
+- **k − 1 = 1**: the same.
+- **All k** can certify forged credit as backed (S34 reopened for accounts they
+  collude with) — exactly the power they already have to attest Sybil opens.
+  Both relays are one failure domain (§10.5), so today that is one operator.
+
+**The light claim (D19, `verifyPacket`).** The packet's `history` runs from the
+anchor (latest checkpoint before the send, else the open) to the send's parent,
+plus the checkpoint's parent. Every step is step-checked; the checkpoint is
+checked by the block rule without the seq/prev link (the claimer does not hold
+the prefix: the cosignatures cover it). Then `lightBackingError`: every step
+that *raises* the balance since the anchor — a receive, a settle, anything — is
+unshown, so the send is covered iff `send.balance ≥ anchor.pending + Σ rises`.
+That is D16's `isBacked` with less evidence, never more permissive. A packet's
+history is capped at `MAX_PACKET_HISTORY` = 1,024 blocks (the relay answers
+409 past it). MEASURED: the S34 forgery (1,000 × MINT) is refused with or
+without a checkpoint after it; an honest pass-through payment is refused until
+a checkpoint after its receive, then claims with a 1-block history.
+**The cost: G2 is no longer flat in the chain.** A packet is O(log n) +
+O(blocks since the anchor) — what the decision ("the prefix since the
+checkpoint") buys soundness with. MEASURED (`sim/counterparty.ts`, canonical
+JSON bytes): a sender that never checkpoints ships 24 / 84 / 324 KB at 64 /
+256 / 1,024 blocks; with a checkpoint every 16 blocks the packet barely moves
+(< 1.5× over the sweep); an honest client's 256-block segment bounds it at
+≈ 66 KB binary. A checkpoint right before the send adds 841 B (it and its parent).
+
+**When a checkpoint is written** (`network/node/checkpoints.ts`): only as the
+prelude to this device's own send (an automatic writer on a timer would be a
+second writer of the chain and could fork it), and only when due — (a) the
+head is in a later period than the anchor, by the account's OWN timestamps
+from its open (`periodOf`; a year, one hour under `STORAGE_TIMING=fast`), (b)
+256 blocks since the anchor, or (c) the send would not be light-covered. Best
+effort: no cosigners, no checkpoint, the send goes anyway. **Offline across a
+year boundary** changes nothing until the account's next send: nothing is due,
+refused or lost; the first send back writes the checkpoint, and that block's
+storage charge covers the idle time (D2).
+
+**S37 bounded.** The checkpoint's timestamp is inside k cosigners' windows,
+so it is about real time; T1 then forbids any later block to date before it,
+and its own storage charge is the accrual up to it. A back-dated delete can
+skip accrual only since the account's last checkpoint (MEASURED: six idle
+periods over 10 GiB charged 600,000 milli-UNIT on the checkpoint block; a
+delete dated before it is refused). An account that never checkpoints keeps
+S37's old bound — and its sends are not light-claimable past a year.
+
+**What a fresh node downloads per account** (DERIVED, `freshNodeBytes`): the
+open, one checkpoint per year, and ≤ 1 year of blocks since the latest. At age
+10: idle 9.7 KB, typical 312 KB, heavy 10 MB, a 1 tx/min machine 143 MB.
+Over the ASSUMED human mix (40/55/5) ≈ 690 KB per account, **≈ 6.2 PB for
+10¹⁰ accounts** — a tenth of the 62 PB of ten retained years (research
+2026-12-19 §4). The year since the checkpoint dominates; 10 checkpoints are
+under 6 KB.
+
+**Not built — the plan, precisely.**
+1. *Pruning* (consensus-visible): a payment (send/receive) at index i may be
+   dropped by a holder once the chain has a checkpoint whose own timestamp is
+   ≥ 10 periods after block i's (`PAYMENT_RETENTION_PERIODS`, the account's
+   own clock). Needs: (i) a checkpoint-rooted accumulator (leaf 0 of a segment
+   = the checkpoint) so head proofs and `buildHeadProof` stop needing index 0
+   contiguous — today `/head-proof` and `AccountStore` require genesis-forward
+   chains; (ii) `addBlock`/`replayPersisted` entry "apply from a checkpoint";
+   (iii) the relay height index and `claimedSends` bounded by the window.
+2. *Return-to-sender with a claim window* — the open problem is ordering two
+   chains without a cross-signer timestamp (T3). Proposed rule: a send's
+   window closes at the **sender's** k-th checkpoint after it (its own chain,
+   so every holder agrees); the return is a `send-return` block on the
+   sender's chain naming the send, cosigned by the checkpoint cosigners, who
+   cosign it only if the recipient's chain they hold has no receive of it —
+   and from then refuse to cosign a recipient checkpoint containing a late
+   receive of it. A late receive is then never refused (honest jitter rule)
+   but its credit stays pending forever under D16 (a returned source is never
+   "shown"), which is monotone; the return credits the sender. The test to
+   write first: "return and late claim never both credit", in all replay
+   orders. This leans on the cosigners as the serialisation point for one
+   send — a decision for Lucian (PROPOSALS D21). **Unsolved:** D16 releases
+   a receive whose source is held and backed; a return arriving later would
+   have to undo that release, which breaks the monotonicity every replay
+   order relies on. That is why it is not half-built.
 
 ## 5. Consensus — fraud-proof safety, VRF committees, weight, slashing
 
@@ -790,7 +923,7 @@ block-store scans `relay/block-queries.ts`.
 |---|---|---|---|---|
 | `GET /resolve?username=\|pub=` | one account record | record self-signature `account:{pub}:{username}:{createdAt}:{faceMapHash}` (`account-resolver.ts`) | `O(contacts resolved)` | keyed by pub; by username via the attested registry, else a linear scan that answers only when exactly one account claims the name (`relay/accounts.ts`, S15); miss → backfill |
 | `GET /pending-sends?pub=` | which senders have sends/`nft-send`s for `pub`, plus `headIndex` of `pub`'s own chain | nothing — a **hint**; each send is then proven via `/head-proof` | `O(own inbound)` | ⚠ linear, uncapped scan of the whole block archive (S5); per-sender-share cap unbuilt (§11.1) |
-| `GET /head-proof?pub=&send=` | `{open, head, send, prev}` + two RFC-6962 audit paths | verified-human genesis, signed head, send inclusion, and the send's arithmetic against `prev` (D15; `engine/core/counterparty-proof.ts` → `EngineLedger.registerVerifiedSend`) | 4,554 B at 1,024 blocks with the parent (MEASURED 2026-12-20, `sim/counterparty.ts`; 129× under the chain), `O(log n)` vs `O(chain)` | filters the whole archive for the account; miss → chain backfill |
+| `GET /head-proof?pub=&send=` | `{open, head, send, history, anchorParent?}` + two RFC-6962 audit paths; 409 when the history since the last checkpoint exceeds 1,024 blocks | verified-human genesis, signed head, send inclusion, every step since the anchor (D15) and the send covered by the anchor's cosigned credit (D19, §4.6; `engine/core/counterparty-proof.ts` → `EngineLedger.registerVerifiedSend`) | `O(log n)` + O(blocks since the sender's last checkpoint): ≤ ≈ 66 KB binary for an honest client (256-block segment); 324 KB canonical for a 1,024-block sender that never checkpointed (MEASURED, `sim/counterparty.ts`). Was 4,554 B flat before D19 | filters the whole archive for the account; miss → chain backfill |
 | `GET /token?id=` | NFT mint proof against the **minter's** chain | `verifyMintProof` (shares `verifyChainInclusion` with the send proof) | flat | linear scan for the mint |
 | `GET /block?hash=` | one block, display-only | content hash + signature; never applied to the ledger | one block | keyed |
 | `GET /providers?limit=&salt=` | providers' own signed register/deregister blocks, `limit` from the asker's salt on the relay's keyed ring (T4) of **listed** providers — open archived here, a beacon heard within `DISCOVERY_LISTED_MS` (§8.4) | signatures (`engine/content/provider-discovery.ts`); held separately from chain state (`isAuthoritative`) — feeds selection, never settlement validation | `limit` default 20, cap 50 | indexed (`relay/engine-row-store.ts`): O(limit); the ring's remover is the presence sweep |
@@ -2348,10 +2481,10 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S31 | **Relays speak plain HTTP.** The face-map input (one of v3 custody's three factors) and the Shamir share *store* cross the network in plaintext; only release is ECDH-wrapped. An on-path observer at account creation collects the face factor and both shares, leaving the PIN. | **FIXED 2026-12-19** — Caddy terminates TLS on both relays and every baked address is `https`/`wss` (SUPERNODE.md → *TLS termination*); since D14 no descriptor is uploaded at all — camera frames travel over `wss` to the judge and checker. Residual: a raw-IP `BOOTSTRAP_ADDRS` override is still plain HTTP | `src/ui/account-create.ts`, `src/network/recovery-share.ts`, `relay/recovery.ts` |
 | S32 | **Payload-claimed identities keyed gossip state.** The relay's peer-addrs cache trusted the payload `peerId`, clients took anyone's peer-addrs, the smoke GossipSub hub trusted a signal's claimed `from`, and smoke-hub addresses were first-come. | **FIXED 2026-12-19** — (the peer-addrs half is moot since D8 deleted the topic and the relay cache, `145b2aa`) keyed by the authenticated (StrictSign) sender; clients accept a peer's addrs from that peer or a pinned relay's replay, rewritten to the bare `/p2p/<hop>/p2p-circuit/p2p/<peer>` form, so the sender's transport prefix can never aim a dialer at a host it chose (a hop is reachable only through addresses the receiver already holds: its pinned relays and identify); a smoke-hub register is signed by the address key over a per-socket nonce. Owner-signed own-file announcements, and fresher than any held record or tombstone. | `relay/peer-addr-cache.ts`, `src/network/p2p/gossip.ts`, `relay/smoke-hub.ts`, `src/network/smoke/hubs.ts`, `storage/own-files.ts` |
 | S33 | **A send could be received twice.** `checkLinkedBlock` checked that a receive matched its held source, never that the source was unclaimed, so a hand-signed second receive of the same send credited again (and an `nft-receive` re-took a token already sent on). Only the honest author path (`createReceive`) consulted the claimed set. Found by the chain-retention research. | **FIXED 2026-12-19** — a receive (and an `nft-receive`) is refused when its source is already claimed; checked against the claims, not the held send, so it holds when the recipient replays first | `src/ledger/engine/block-rules.ts`, `src/ledger/engine-ledger.ts` (`sendClaimed`), `src/ledger/identity-consensus.test.ts` |
-| S34 | **A light (G2) claim trusts the sender's balance before the send.** The packet shows the send and its parent; a forged credit earlier in the sender's chain (an S30 receive) is invisible to it. Holders of the sender's chain hold that credit pending and do not offer the send (D16), but a recipient claiming by proof credits it, and its own later sends then pass a light check too. MEASURED: an attested sender forges a receive of 1,000 × MINT, sends it; the accomplice's proof claim credits 1,000 × MINT. No bounded packet can see the prefix; closing it needs someone who validated the prefix to vouch (the decided yearly per-account checkpoint, chain retention; or committee finality once validators are live) | **open** — needs Lucian. Pinned by `it.fails` | `engine/core/counterparty-proof.ts`, `src/ledger/pending-credits.test.ts` |
+| S34 | ~~**A light (G2) claim trusts the sender's balance before the send.**~~ The packet shows the send and its parent; a forged credit earlier in the sender's chain (an S30 receive) is invisible to it. Holders of the sender's chain hold that credit pending and do not offer the send (D16), but a recipient claiming by proof credits it, and its own later sends then pass a light check too. MEASURED: an attested sender forges a receive of 1,000 × MINT, sends it; the accomplice's proof claim credits 1,000 × MINT. No bounded packet can see the prefix; closing it needs someone who validated the prefix to vouch (the decided yearly per-account checkpoint, chain retention; or committee finality once validators are live) | **CLOSED 2026-12-20** (D19, §4.6): the packet carries the history since the sender's latest k-cosigned checkpoint (or open); every rise since it is unshown, so the forged 1,000 × MINT is refused, with or without a checkpoint after it. Residuals: k colluding cosigners (= the attester set, one failure domain) can certify forged credit; the cosigner replays its whole archive (O(N), testnet only — at scale the k archive holders of the account, unbuilt) | `engine/core/checkpoint.ts`, `engine/core/counterparty-proof.ts`, `relay/checkpoints.ts`, `src/ledger/checkpoint.test.ts`, `src/ledger/pending-credits.test.ts` |
 | S35 | **A smoke address is not bound to the provider key that claims it.** A presence beacon is signed by the provider, but the address in it is whatever the provider writes, and beacons are public. Since D10 a reader credits the provider behind the serving address (`ProviderLedger.providerAt`, held or discovered, first match): an impostor provider that beacons an honest provider's address can be matched instead, so the receipt names the impostor but goes to the honest peer, which refuses it (not its account). **Nobody mints** — the honest provider loses that credit (griefing). Also classes a cache peer whose address is claimed as custody (mesh-first order only). Cost: one registered provider — one human under D0 — and a beacon. MEASURED as an expected-fail test | **OPEN** (found 2026-12-20 attacking D10). Fix: the server proves its key on the read (e.g. signs the CID and a reader nonce in the block response), or the hub binds an address to the key that registered it; until then ambiguity cannot be resolved reader-side | `network/storage/app-reads.test.ts` (known hole), `engine/content/presence.ts`, `ProviderLedger.providerAt` |
 | S36 | **Custody is not gated on the storage commitment.** The committed `storedBytes` is the owner's declaration; holders still take in any signed cache request, so a modified client can commit 0 (or stay under the free gigabyte) and have more kept, unpaid — and can keep requesting repair after its coverage lapses. Nobody mints from it; the cost is fleet space. The honest client commits its real record and stops repairing uncovered files. The fix is designed and its consensus half is in place (the Merkle-sum root is on-chain, so no wipe is needed to add it): the cache request carries the leaf + inclusion proof against the owner's latest commit, the holder checks the proof, the manifest size and the owner's coverage from its verified head (`verifySumProof`, research A (c′)). Open sub-questions: head freshness (an older head shows more balance), proof refresh cost on frequent re-commits (unmeasured), and coverage from a head whose balance includes D16 pending credit | **OPEN** (2026-12-20, D2) | `network/storage/cache-intake.ts`, `content/publish-commitment.ts` |
-| S37 | **A back-dated delete skips accrual.** Consensus has no "now" (T2 bounds only the future), so a `storage-commit` that lowers `storedBytes` may claim its parent's millisecond and skip the accrual on the deleted bytes since the account's previous block. Bounded by that one interval × the bytes deleted; needs a modified client; the bytes leave the record. MEASURED: 10 GB over the tier, six periods idle → 600,000 milli-UNIT (600 UNIT) not burned | **open** — accepted residual unless Lucian wants it narrowed (e.g. a relay-observed first-seen floor at admission) | `src/ledger/storage-charge.test.ts` (*KNOWN RESIDUAL (S37)*) |
+| S37 | **A back-dated delete skips accrual.** Consensus has no "now" (T2 bounds only the future), so a `storage-commit` that lowers `storedBytes` may claim its parent's millisecond and skip the accrual on the deleted bytes since the account's previous block. Bounded by that one interval × the bytes deleted; needs a modified client; the bytes leave the record. MEASURED: 10 GB over the tier, six periods idle → 600,000 milli-UNIT (600 UNIT) not burned | **accepted residual, BOUNDED 2026-12-20** (§4.6): a checkpoint is dated inside k cosigners' windows (T6) and charges accrual up to itself; T1 forbids dating after it earlier. The skip is bounded by the time since the account's last checkpoint (written at least yearly by an honest client) | `src/ledger/storage-charge.test.ts` (*KNOWN RESIDUAL (S37)*), `src/ledger/checkpoint.test.ts` (*S37 bounded*) |
 | S38 | **D14's ceilings (relay-judged liveness, 2026-12-20).** Attacked before and after building (black-hat-review). Closed: a client-supplied descriptor (no endpoint takes one); a looped still (static abort); a picture for the identity behind a live head (sweep-frame identity gate on both relays — a test performs the splice); judge receipts and tickets replayed across accounts, requests, ticket sets or roles (all bound and spent once); frame substitution at the checker (hashes fixed by the judge before the draw); a client steering the pick by `requestId` (commit before nonces). Open, priced: **(a)** judge shopping — a client can discard tickets and ask again, bounded by 40 tickets per address per day, and with two identical relays it only matters if one is hostile; **(b)** a colluding relay can choose its nonce after seeing the other ticket, so it can make itself judge; **(c)** a rogue judge plus recorded video of a real stranger (walking toward a camera, acting) passes the checker, which proves only that the drawn frames are consistent, not that they were live or when — its 1:N gate still caps that stranger at `FACE_MAX`; **(d)** a virtual camera fed a real-time face puppet or deepfake passes both relays (no sensor attestation exists); **(e)** onboarding DoS: one worker per box, a no-face stream holds it until the 60-s setup deadline, so ~36–72 addresses (or /64s) cycling tickets hold one relay's judge all day (40 sessions × 60 s per address per day; half the picks name the other judge); **(f) FIXED 2026-12-20** (`bab0f69`): the ticket request is signed by the account's engine key over (network, account, requestCommit, ts ±2 min) and verified before a ticket is issued, so only the key's holder can replace a live ticket; a replay inside the window returns the same ticket (was: a stranger who learned an account key before its open could replace its live ticket, failing that creation once — d0-d14 §7 step 1.6); **(g)** both relays see the face video (judge: every analysed frame; checker: 30–60), linked to IP, account and username — kept in memory only, logged as counts only | **OPEN** — (a)/(b) need the committee's finalised block in the seed; (c) needs a checker in another failure domain (§10.5) and sensor attestation; (d) has no fix in sight; (e) an earlier no-face abort, cut-off from real T1 traces (decided 2026-12-20: after T1); (f) fixed | `relay/judge/`, `src/core/judge-protocol.ts`, `src/network/judge-client.ts` |
 | S39 | **Shared calibration's price (D11, 2026-12-20).** Signed probe results counted once per attested account, the 3rd-highest knee credited (§8.3). Closed: one local prober counting as three; forged, unattested, self-measured, other-network and replayed-past-the-window results (tests); one attested account filling a relay's store with made-up provider keys (≤ 512 per prober); and, found building it, the ladder never running against a spot-checked holder (every spot-check sample reset the walk's due time, so no holder was ever calibrated — `calibratedAt` now records walks only), and a walk too thin to judge (one batch per rung gave rungs 1 and 2 fewer than `MIN_SAMPLES_PER_LEVEL` = 3 samples; each rung now runs batches of its concurrency until it has 3). Open, priced: **(a)** a ring of 3 attested accounts sets any capacity for a provider — it lowers that provider's copies above the floor, never below 10, never earnings; **(b) FIXED 2026-12-20** (`187afc7`): which ≤ 8 results a relay (and a client book, over its union of relays) keeps per provider is the lowest `H(salt ‖ provider ‖ prober)`, one per prober (its newest replaces its own), under the holder's own secret random salt — posting order, freshness and a key ground before its open buy nothing, so an attacker's expected share of a provider's slots ≈ its share of the attested probers of that provider reaching that holder; the expiry window, the 512-per-prober and 50,000-in-all caps still remove (was: 8 attested accounts posting fresh results crowded honest probers out); **(c)** a prober is not bound to having fetched anything: an attested human may sign a result for a provider it never probed (the 3-human bound is the only bound); **(d) BUILT 2026-12-20**: the throughput half — a prober times 3 × 1 MiB ranged reads of one of its own blocks the provider holds, from the first byte back, signed on the same result and counted by the same rules (§8.3); it only lowers a capacity (`min(knee, throughput × W / S)`), so a 3-account ring inflating it buys nothing, and deflating it costs what (a) costs; **(e) new, priced**: a prober skips its throughput leg once 8 probers already carry a rate for that provider (the fan-in bound), so 8 attested accounts keeping 8 low rates in front of a selector suppress honest legs and set that provider's large-file capacity low — more copies of read-demanded large files it holds, never above 30, never earnings | **open** — (a), (c) accepted (DECISIONS 2026-12-20), (b) fixed, (d) built; (e) for Lucian | `engine/content/probe-result.ts`, `network/storage/calibration-book.ts`, `relay/calibration.ts` |
 | S40 | **The account directory and the presence gate cost a keypair, not a human.** `archiveAccountRecord` admits any self-signed record, and `acceptPresence` gated beacons on that directory; its comments claimed an attested open. The archive likewise admits a `storage-register` at index ≥ 1 whose open it never saw. So keypair Sybils could (a) fill the presence store — `MAX_PRESENCE` 100,000, oldest-update-first eviction, at `PRESENCE_POST_IP_MAX` 30/min per IP: ~3,300 IP-minutes, DERIVED — evicting honest beacons (addresses) between their 30-min re-posts; (b) until 2026-12-20, take discovery slots. Read from code, not attacked | **(a), (b) FIXED 2026-12-20; (c) open.** (b): `/providers` lists only accounts whose attested open is archived (§8.4). (a): `POST /presence` holds a beacon only when the poster's open (an index-0 row, admitted only through `checkOpenBlock`) is archived on that relay — `EngineRowStore.hasOpen`, the listing's own test (`f4fae1c`). **Bound (DERIVED):** each held beacon is one attested human, so evicting an honest beacon by flooding needs > 100,000 − (honest held) attested opens on that relay, where it needed keypairs and ~3,300 IP-minutes. The race (a beacon before its open) is a distinct 404 `no-attested-open`; the client re-posts the same envelope to that relay at 15 s / 60 s / 5 min, and a relay holding the directory record but not the open asks peers for the chain (one limiter). Tests: `relay/presence.test.ts` → *S40* (directory-only keypairs refused — fails on the old gate; a register without its open refused; the race; a keypair flood evicts nothing). **(c) the directory itself** still admits any self-signed record: it is persisted with no cap (growth at gossip rate per keypair), its unattested `/resolve` fallback answers nothing when two pubs claim a name (S15) — so a keypair can blank an unregistered name — and it guards the inbound and presence backfill triggers (both through the backfill limiter). Not gated with (a): the owner publishes its record right after its open on a different topic, so a gated directory drops a record that wins the race until the owner's 20-s republish (lost if it goes offline first), the `/resolve`-miss backfill heals only records the gate would now refuse, and boot loads it unconditionally — a change of its own (a bounded pending-open set), awaiting Lucian | `relay/presence.ts`, `relay/accounts.ts`, `relay/engine-blocks.ts` |

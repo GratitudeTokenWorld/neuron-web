@@ -752,6 +752,19 @@ the attacks. Residual: a rogue custodian with kept frames (ARCHITECTURE §13 S41
 descriptor"), list every endpoint that makes the same decision under another
 name — attest, release, bind, rebind — and close them together.
 
+### 26. A verification chain that stops at its first failure (2026-12-20)
+
+`npm run typecheck` runs four `tsc` configs joined by `&&`. The relay config
+was failing at `46b5871` (`src/network/recovery-share.ts`, last changed in `fd0669b`, reached from
+`relay/judge/recovery.test.ts`, names WebCrypto's DOM types, which the relay's
+Node lib lacks) while CLAUDE.md recorded "0 on all four" — and because the
+chain stops there, the app config after it was not being checked at all.
+Found building chain-retention step 2; **fixed** with ambient aliases to
+`crypto.webcrypto` types in `relay/ambient.d.ts`.
+
+**Screen for:** a "clean" result from a chained command — read that every
+stage ran (here: four `tsc` invocations), not that the last line is quiet.
+
 ---
 
 ## Stress-test for these

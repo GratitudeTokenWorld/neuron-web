@@ -24,7 +24,7 @@
  * release endpoints gone), /files — the file index, including the inflated-size and
  * wrong-CID records its client-side fold must reject — and /calibration (D11).
  *
- * 27 checks per relay in RELAYS + 19 network-wide (73 with two relays)
+ * 29 checks per relay in RELAYS + 19 network-wide (77 with two relays)
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` record in the relays' account archive —

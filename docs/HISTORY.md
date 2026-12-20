@@ -425,6 +425,28 @@ relays, 5% concurrent:
 The consequence — node views are partial by design — is current and lives in
 ARCHITECTURE.md → §4.4; the two replay rules are ARCHITECTURE.md → §4.3.
 
+**The flat packet, given up for soundness (2026-12-20, D19).** From 2026-08-09
+a packet was {open, head, send} + two audit paths, ~3.4 KB flat; D15 added the
+send's parent (4,554 B at 1,024 blocks). It trusted the sender's balance before
+the parent, so a forged credit earlier in the chain was light-claimable
+(S34, MEASURED 1,000 × MINT). Since D19 the packet carries every block since
+the sender's latest k-cosigned checkpoint (or its open) — O(log n) + O(blocks
+since the checkpoint), bounded in practice by the client checkpointing every
+256 blocks (ARCHITECTURE §4.6).
+
+**The checkpoint as first proposed (research 2026-12-19 §6), superseded by
+what was built.** The research sketched an account-signed record outside the
+chain, certified by the shard committee's finality votes (a worst case of
+43 × 500 B votes, 22.5 KB per certificate) and carrying roots of storage
+baselines, NFT custody, the profile and claimed sends so that every block type
+could be pruned. Built instead (2026-12-20): a `checkpoint` BLOCK on the
+account's own chain — so every holder sees it in one total order, T1 bounds
+everything after it, equivocation is ordinary fork evidence and replay order
+cannot matter — cosigned by the k baked attester relays (no validator
+population exists to vote), stating the balance and D16 pending credit only;
+only payments are to be pruned (Lucian, 2026-12-19), so the other roots are not
+needed. 583 B instead of ~1 KB + certificate.
+
 ### 2.4 G3 — the global `keyblobs` topic (found and closed 2026-08-15)
 
 Found and closed with the v3 custody rework. Same shape as G1 and missed by the
