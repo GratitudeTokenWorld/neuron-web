@@ -12,7 +12,7 @@ import type { EngineLedger } from '../../ledger/engine-ledger';
 import { sign } from '../../engine/core/keys';
 import type { CheckpointPolicy, Cosignature } from '../../engine/core/checkpoint';
 import {
-  outcomeAnswerValid, outcomeQuorumError, recallRequestPayload, OUTCOME_RECALL, type OutcomeRecord,
+  outcomeAnswerValid, outcomeQuorumError, recallRequestPayload, OUTCOME_RECALL, type OutcomeAnswer, type OutcomeRecord,
 } from '../../engine/core/send-outcome';
 
 export interface RecallAttempt { block?: Block; error?: string; eligibleAt?: number; claimed?: boolean }
@@ -67,10 +67,26 @@ export async function refereesVoided(
   bases: readonly string[], network: string, sendHash: string, policy: Pick<CheckpointPolicy, 'cosigners'>,
   fetchFn: typeof fetch = (...a) => fetch(...a), timeoutMs = 5_000,
 ): Promise<boolean> {
+  const answers = await fetchOutcomeAnswers(bases, network, sendHash, policy, fetchFn, timeoutMs);
+  return answers.some(a => a.kind === 'recall' || a.kind === 'pool');
+}
+
+/**
+ * Every referee's signed answer about one send (`GET /outcome`), verified:
+ * designated signer, this send, signature over the rebuilt payload. One round
+ * trip per base; an unreachable or lying relay contributes nothing.
+ */
+export async function fetchOutcomeAnswers(
+  bases: readonly string[], network: string, sendHash: string, policy: Pick<CheckpointPolicy, 'cosigners'>,
+  fetchFn: typeof fetch = (...a) => fetch(...a), timeoutMs = 5_000,
+): Promise<OutcomeAnswer[]> {
   const answers = await Promise.allSettled(bases.map(async (base) => {
     const res = await fetchFn(`${base}/outcome?network=${encodeURIComponent(network)}&send=${encodeURIComponent(sendHash)}`, { signal: AbortSignal.timeout(timeoutMs) });
     return res.ok ? res.json() : null;
   }));
-  return answers.some(a => a.status === 'fulfilled' && outcomeAnswerValid(a.value, network, sendHash, policy.cosigners)
-    && (a.value.kind === 'recall' || a.value.kind === 'pool'));
+  const out: OutcomeAnswer[] = [];
+  for (const a of answers) {
+    if (a.status === 'fulfilled' && outcomeAnswerValid(a.value, network, sendHash, policy.cosigners)) out.push(a.value);
+  }
+  return out;
 }

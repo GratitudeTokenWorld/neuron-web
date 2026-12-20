@@ -27,6 +27,7 @@ import {
   sweepWithdrawn, requireAnswer, WITHDRAWAL_FULL_CHECK_KEY, PER_CID_RECORD_LIMIT, RECENT_WITHDRAWALS_LIMIT,
 } from './node/withdrawal-sweep';
 import { Claims } from './node/claims';
+import { ClaimEvidence } from './node/claim-evidence';
 import { checkpointBeforeSend } from './node/checkpoints';
 import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './node/recall';
 import type { SignerKeys } from '../ledger/engine/types';
@@ -55,6 +56,7 @@ export class NeuronNode extends EventEmitter {
   private readonly relays: RelayBases;
   /** Every claim path behind the own-head safety gate (node/claims.ts). */
   private readonly claims: Claims;
+  private readonly claimEvidence: ClaimEvidence;
 
   private status: 'stopped' | 'running' | 'validating' = 'stopped';
   private startTime: number | null = null;
@@ -132,6 +134,13 @@ export class NeuronNode extends EventEmitter {
         if (!send || Date.now() < recallableAt(send, this.ledger.checkpointPolicy)) return false;
         return refereesVoided(this.relayResolveBases(), this.ledger.network, sendHash, this.ledger.checkpointPolicy);
       },
+    });
+    // S42: a receive of a send already past its recall horizon waits for the referees' `claim`.
+    this.claimEvidence = new ClaimEvidence({
+      ledger: this.ledger,
+      bases: () => this.relayResolveBases(),
+      markShown: (hash) => this.net.markEngineClaimShown(hash),
+      republish: (block) => { try { this.net.publishEngineBlock(block); } catch { /* best-effort */ } },
     });
     this.storage = new StorageManager(this.ledger, this.net, this.store, this.localKeys);
     // Only the archives can CONFIRM a file announcement landed; StorageManager
@@ -302,9 +311,10 @@ export class NeuronNode extends EventEmitter {
       this.net.forgetEngineBlock(block.hash);
       return;
     }
-    const result = this.ledger.addBlock(block);
+    const seenAt = Date.now();
+    const result = this.ledger.addBlock(block, seenAt);
     if (result.success) {
-      await this.net.saveEngineBlock(block).catch(() => {});
+      await this.net.saveEngineBlock(block, seenAt).catch(() => {});
       this.dirtyAccounts.add(block.accountId);
       this.emit('engineblock:received', block);
       await this.claims.autoReceiveEngine(block);
@@ -432,7 +442,8 @@ export class NeuronNode extends EventEmitter {
     // (EngineLedger.replayPersisted). Idempotent vs the per-wallet open replay.
     // The store holds only what this ledger holds (accepted, own, proof-claimed,
     // or a fork sibling kept as evidence) — the publish loop writes allBlocks.
-    this.ledger.replayPersisted(await this.net.loadAllEngineBlocks());
+    const meta = await this.net.loadEngineBlockMeta();
+    this.ledger.replayPersisted(await this.net.loadAllEngineBlocks(), (hash) => meta.get(hash));
     // Then what was gossiped meanwhile, through the live ingest (it persists on accept).
     const early = this.preReplayBlocks ?? [];
     this.preReplayBlocks = null;
@@ -453,6 +464,7 @@ export class NeuronNode extends EventEmitter {
     this.publishInterval = setInterval(() => {
       this.publishLocalData(false);
       this.claims.sweepUnclaimedReceives();
+      void this.claimEvidence.sweep().catch(() => {});
       void this.releaseDeferredBlocks();
     }, 20_000);
 

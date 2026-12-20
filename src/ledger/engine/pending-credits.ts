@@ -38,6 +38,15 @@ export interface CreditContext {
    */
   subParentOf?(accountId: string): string | undefined;
   cutOff?(accountId: string): { index: number; hash: string } | undefined;
+  /**
+   * S42: this receive reached the holder when its source was already past the
+   * recall horizon, so a recall may exist that the holder has not seen. Fixed
+   * per receive (the holder's first sight is persisted), so the gate is the
+   * same in every replay order. It then releases only once `claimShown`.
+   */
+  needsClaimEvidence?(receiveHash: string, send: Block): boolean;
+  /** k referees answered `claim` for this send (noted as evidence, like a G2 proof — never fetched here). */
+  claimShown?(sendHash: string): boolean;
 }
 
 /** #bySource key prefix for a sub-account sweep waiting on its cut block. */
@@ -95,7 +104,7 @@ export class PendingCredits {
   noteReceive(r: Block): void {
     if (!r.sourceHash || r.amount === undefined) return;
     const sweep = r.type === 'sub-revoke';
-    if (this.#releasable(r.accountId, r.sourceHash, r.amount, sweep)) {
+    if (this.#releasable(r.accountId, r.sourceHash, r.amount, sweep, r.hash)) {
       if (!sweep) this.#proven.delete(r.sourceHash);   // consumed (a sweep consumes no proof)
       return;
     }
@@ -125,6 +134,16 @@ export class PendingCredits {
     this.#resolve([s.hash]);
   }
 
+  /** New evidence about `sendHash` (S42: its claim was shown): release what waits on it. */
+  recheck(sendHash: string): void {
+    this.#resolve([sendHash]);
+  }
+
+  /** Pending receives (not sweeps) with the send each waits on — what a holder may still need evidence for. */
+  *pendingReceives(): IterableIterator<{ hash: string; accountId: string; sourceHash: string }> {
+    for (const p of this.#pending.values()) if (!p.sweep) yield { hash: p.hash, accountId: p.accountId, sourceHash: p.sourceHash };
+  }
+
   /** A frozen account's held sends will never be offered. */
   dropUnbacked(accountId: string): void {
     this.#unbacked.delete(accountId);
@@ -149,11 +168,13 @@ export class PendingCredits {
     return sum;
   }
 
-  #releasable(recipient: string, sourceHash: string, amount: bigint, sweep = false): boolean {
+  #releasable(recipient: string, sourceHash: string, amount: bigint, sweep: boolean, receiveHash: string): boolean {
     const src = this.ctx.getBlock(sourceHash);
     if (sweep) return !!src && this.#sweepShown(src, recipient, amount);
     if (!src || src.type !== 'send' || src.recipient !== recipient || src.amount !== amount) return false;
     if (this.ctx.isFrozen(src.accountId) || this.ctx.isVoided?.(src.hash)) return false;
+    // S42: an old send may have been recalled where this holder cannot see it yet.
+    if (this.ctx.needsClaimEvidence?.(receiveHash, src) && !this.ctx.claimShown?.(src.hash)) return false;
     if (this.#proven.has(src.hash)) return true;
     return this.ctx.isHeld(src) && this.isBacked(src);
   }
@@ -191,7 +212,7 @@ export class PendingCredits {
     while (queue.length) {
       const rh = this.#bySource.get(queue.pop()!);
       const p = rh ? this.#pending.get(rh) : undefined;
-      if (!p || !this.#releasable(p.accountId, p.sourceHash, p.amount, p.sweep)) continue;
+      if (!p || !this.#releasable(p.accountId, p.sourceHash, p.amount, p.sweep, p.hash)) continue;
       this.#remove(p.hash);
       if (!p.sweep) this.#proven.delete(p.sourceHash);
       // A sweep of this chain's cut waits on this chain's pending credit.

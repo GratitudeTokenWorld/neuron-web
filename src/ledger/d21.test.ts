@@ -165,7 +165,9 @@ describe('claim vs recall — the receive of a recalled send stays in its chain,
     const before = alice.blocks.length;
     recall(alice, s);
     const l = ledger();
-    expect(l.replayPersisted([...alice.blocks.slice(0, before), ...bob.blocks]).failed).toBe(0);
+    // Seen while the send was young (S42): a holder that first sees it past the horizon waits for the referees instead.
+    const seenWhenWritten = (h: string) => ({ seenAt: bob.blocks.find(b => b.hash === h)?.timestamp });
+    expect(l.replayPersisted([...alice.blocks.slice(0, before), ...bob.blocks], seenWhenWritten).failed).toBe(0);
     expect(l.getPendingCredit(pub(bob))).toBe(0);    // released: its source was held and backed
     expect(l.addBlock(alice.blocks[before]!).success).toBe(true);
     expect(l.getPendingCredit(pub(bob))).toBe(400);  // the recall voided it

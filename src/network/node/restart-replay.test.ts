@@ -27,7 +27,7 @@ vi.mock('../gossipsub-compat.js', () => ({ applyGossipsubCompat: () => {} }));
 
 vi.mock('../p2p/store', async () => {
   const { encodeBlock, decodeBlock } = await import('../../engine/core/block');
-  type Row = { hash: string; accountId: string; index: number; block: Uint8Array };
+  type Row = { hash: string; accountId: string; index: number; block: Uint8Array; seenAt?: number; claimShown?: boolean };
   const decodeSorted = (rows: Row[]) => rows
     .sort((a, b) => a.accountId === b.accountId ? a.index - b.index : (a.accountId < b.accountId ? -1 : 1))
     .map(r => decodeBlock(r.block));
@@ -39,10 +39,18 @@ vi.mock('../p2p/store', async () => {
       async loadAccounts() { return new Map(); }
       async loadChangedAccounts() { return new Map(); }
       putOwnAccount(r: Record<string, unknown>) { return r; }
-      async saveEngineBlock(b: Parameters<typeof encodeBlock>[0]) {
+      async saveEngineBlock(b: Parameters<typeof encodeBlock>[0], seenAt = Date.now()) {
         h.version++;
-        h.rows.set(b.hash, { hash: b.hash, accountId: b.accountId, index: b.index, block: encodeBlock(b) });
+        const prior = h.rows.get(b.hash) as Row | undefined;
+        h.rows.set(b.hash, {
+          hash: b.hash, accountId: b.accountId, index: b.index, block: encodeBlock(b),
+          ...(b.type === 'receive' ? { seenAt: prior?.seenAt ?? seenAt } : {}), ...(prior?.claimShown ? { claimShown: true } : {}),
+        });
       }
+      async loadEngineBlockMeta() {
+        return new Map([...(h.rows.values() as Iterable<Row>)].filter(r => r.seenAt !== undefined).map(r => [r.hash, { seenAt: r.seenAt, claimShown: r.claimShown }]));
+      }
+      async markEngineClaimShown(hash: string) { const r = h.rows.get(hash) as Row | undefined; if (r) r.claimShown = true; }
       async loadAllEngineBlocks() { return decodeSorted([...h.rows.values()]); }
       async loadEngineBlocksSince() { return []; }
       async engineBlockBytesAfter() { return []; }

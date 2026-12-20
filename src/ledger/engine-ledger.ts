@@ -48,15 +48,23 @@ import type { PublishCommitment } from '../engine/content/publish-commitment.js'
 import { EpochWeights, snapshotWeights } from './engine/epoch-weights.js';
 import { classifyBlockStatus, countBlockStatuses } from './engine/status.js';
 import {
-  anchorBefore, checkpointFromHex, checkpointPolicyFrom, checkpointToHex, cosignaturesError,
+  anchorBefore, checkpointFromHex, checkpointPolicyFrom, checkpointToHex, cosignaturesError, refereeQuorumError,
   type CheckpointPolicy, type CheckpointStatement, type Cosignature, type OwnChainView,
 } from '../engine/core/checkpoint.js';
-import { outcomeToHex, type OutcomeRecord } from '../engine/core/send-outcome.js';
+import { outcomeAnswerValid, outcomeToHex, type OutcomeRecord } from '../engine/core/send-outcome.js';
+import { MAX_ATTESTATION_TTL_MS } from '../engine/core/attestation.js';
 
 export {
   CHALLENGE_WINDOW_MS, REQUIRED_ATTESTERS,
   type SignerKeys, type LedgerAccount, type OpenIdentity,
 } from './engine/types.js';
+
+/**
+ * S42's clock margin: a receive counts as seen "young" only this far before
+ * its source's recall horizon. ASSUMED = the cosigner-window bound: a node
+ * whose clock is further off cannot open an account or checkpoint either.
+ */
+export const CLAIM_EVIDENCE_MARGIN_MS = MAX_ATTESTATION_TTL_MS;
 
 /**
  * EngineLedger — the app-facing ledger on the engine: identity-attested,
@@ -86,7 +94,27 @@ export class EngineLedger extends EventEmitter {
     isVoided: (hash) => this.isSendVoided(hash),
     subParentOf: (pub) => this.subParentOf(pub),
     cutOff: (pub) => this.cutOffOf(pub),
+    needsClaimEvidence: (receiveHash, send) => this.claimEvidenceRequired && this.seenLate(receiveHash, send),
+    claimShown: (hash) => this.#claimShown.has(hash),
   }, (send) => this.offerSend(send));
+  /**
+   * S42 (ARCHITECTURE §13): a receive that reached this node when its source
+   * was already past the recall horizon releases only on k referees' signed
+   * `claim` answers — a recall may exist that has not reached us. On by
+   * default; only a referee turns it off, since its own commitment table
+   * already voids what it recalled or pooled (relay/checkpoints.ts).
+   */
+  claimEvidenceRequired = true;
+  /**
+   * receive hash → this node's clock at first sight, kept only until its source
+   * is known and the receive is judged young or late. Leaves on that
+   * judgement, purge and reset; bounded by receives whose source is unknown.
+   */
+  readonly #firstSeen = new Map<string, number>();
+  /** Receives judged late (first seen past their source's recall horizon). Leaves on purge and reset. */
+  readonly #late = new Set<string>();
+  /** Sends k referees answered `claim` for. Leaves on purge of the claiming chain and reset. */
+  readonly #claimShown = new Set<string>();
   /** Sub-account revocations on held MAIN chains: sub → each revoker's cut (stratum 1; only the sub's own parent's counts). */
   private readonly subRevokes = new Map<string, Array<{ main: string; cutIndex: number; cutHash: string }>>();
   /** main → its sub-accounts whose genesis is held here. Entries leave with their chain (purge, reset). */
@@ -277,6 +305,66 @@ export class EngineLedger extends EventEmitter {
   /** Who may cosign a checkpoint here: the identity policy's attesters at its k (static, so every node agrees). */
   get checkpointPolicy(): CheckpointPolicy {
     return this.#checkpointPolicy ??= checkpointPolicyFrom(this.identityPolicy, DEV_RECALL_AFTER_MS !== undefined ? { recallAfterMs: DEV_RECALL_AFTER_MS } : {});
+  }
+
+  /**
+   * S42: did `receiveHash` first reach this node at or past its source's
+   * recall horizon? Judged once, from the persisted first sight, so replay
+   * order and reloads cannot change it. The margin is the clock agreement a
+   * cosigner window already assumes (≤ 15 min), capped at half the horizon so
+   * a dev horizon of minutes still leaves a young window.
+   */
+  private seenLate(receiveHash: string, send: Block): boolean {
+    const seen = this.#firstSeen.get(receiveHash);
+    if (seen === undefined) return this.#late.has(receiveHash);
+    const horizon = this.checkpointPolicy.recallAfterMs;
+    const late = seen >= send.timestamp + horizon - Math.min(CLAIM_EVIDENCE_MARGIN_MS, horizon / 2);
+    this.#firstSeen.delete(receiveHash);
+    if (late) this.#late.add(receiveHash);
+    return late;
+  }
+
+  /**
+   * S42: note k distinct referees' signed `claim` answers for `sendHash`
+   * (`GET /outcome`). With 2k > n no recall or pool of it can then reach k, so
+   * a receive of it may release. Verified here; returns whether it counted.
+   */
+  noteClaimEvidence(sendHash: string, answers: readonly unknown[]): boolean {
+    const policy = this.checkpointPolicy;
+    if (refereeQuorumError(policy)) return false;
+    const signers = new Set<string>();
+    for (const a of answers) {
+      if (outcomeAnswerValid(a, this.network, sendHash, policy.cosigners) && a.kind === 'claim') signers.add(a.signer);
+    }
+    if (signers.size < policy.k) return false;
+    this.restoreClaimShown(sendHash);
+    return true;
+  }
+
+  /** Re-seat claim evidence this node verified in an earlier session (its own store; like a restored proven send). */
+  restoreClaimShown(sendHash: string): void {
+    if (this.#claimShown.has(sendHash)) return;
+    this.#claimShown.add(sendHash);
+    this.credits.recheck(sendHash);
+  }
+
+  /**
+   * Receives held back for want of claim evidence (S42), at most `limit`: what
+   * the node asks the referees about — one bounded query per such send, never
+   * a chain pull.
+   */
+  receivesAwaitingClaimEvidence(limit = 16, skip?: (sendHash: string) => boolean): Array<{ receive: Block; sendHash: string }> {
+    const out: Array<{ receive: Block; sendHash: string }> = [];
+    if (!this.claimEvidenceRequired) return out;
+    for (const p of this.credits.pendingReceives()) {
+      if (out.length >= limit) break;
+      if (skip?.(p.sourceHash)) continue;
+      const src = this.allBlocks.get(p.sourceHash);
+      const receive = this.allBlocks.get(p.hash);
+      if (!src || !receive || src.type !== 'send' || this.#claimShown.has(src.hash) || this.isSendVoided(src.hash)) continue;
+      if (this.seenLate(p.hash, src)) out.push({ receive, sendHash: src.hash });
+    }
+    return out;
   }
 
   /** Override D21's clocks (tests; the relay's dev stack). Call before any block is applied. */
@@ -534,6 +622,7 @@ export class EngineLedger extends EventEmitter {
   private commitLocal(h: Held, block: Block, apply?: () => void): void {
     h.chain.push(block);
     this.allBlocks.set(block.hash, block);
+    if (block.type === 'receive') this.#firstSeen.set(block.hash, Date.now());
     apply?.();
     this.emit('block:added', block);
     this.emit('block:confirmed', block);
@@ -960,7 +1049,7 @@ export class EngineLedger extends EventEmitter {
    * index/previousHash linkage, accumulator root) then optimistic confirmation.
    * Per-type rules: engine/block-rules.ts.
    */
-  addBlock(block: Block): { success: boolean; error?: string } {
+  addBlock(block: Block, seenAt = Date.now()): { success: boolean; error?: string } {
     if (computeContentHash(block) !== block.hash) return { success: false, error: 'content hash mismatch' };
     if (!verifyBlockSignature(block)) return { success: false, error: 'invalid signature' };
     // Frozen: an equivocating account's chain is rejected outright.
@@ -1005,6 +1094,7 @@ export class EngineLedger extends EventEmitter {
     if (block.type === 'send' && block.recipient && block.amount !== undefined) {
       this.credits.noteSend(block);   // offered once backed (D16)
     } else if (block.type === 'receive' && block.sourceHash) {
+      this.#firstSeen.set(block.hash, seenAt);   // S42: judged against its source's horizon once that is known
       this.applyReceive(block);
     } else if (block.type === 'update' && block.updates) {
       this.applyAccountUpdate(block.accountId, block.updates);
@@ -1136,16 +1226,21 @@ export class EngineLedger extends EventEmitter {
    * §2.3). A restore is only for a block no held chain contradicts.
    * Cost: one pass per round, rounds bounded by progress.
    */
-  replayPersisted(blocks: Iterable<Block>): { applied: number; restored: number; failed: number } {
+  replayPersisted(
+    blocks: Iterable<Block>, meta?: (hash: string) => { seenAt?: number; claimShown?: boolean } | undefined,
+  ): { applied: number; restored: number; failed: number } {
     let pending = [...blocks];
     let applied = 0;
     let restored = 0;
+    // S42: claim evidence verified in an earlier session, before the receives that wait on it are re-noted.
+    if (meta) for (const b of pending) if (b.type === 'receive' && b.sourceHash && meta(b.hash)?.claimShown) this.#claimShown.add(b.sourceHash);
     for (;;) {
       // 1. Extend chains until nothing more links.
       for (;;) {
         const next: Block[] = [];
         for (const b of pending) {
-          if (this.addBlock(b).success) applied++;
+          // A row without a first sight is judged as seen now: late for an old source, never young by default.
+          if (this.addBlock(b, meta?.(b.hash)?.seenAt).success) applied++;
           else next.push(b);
         }
         const progressed = next.length < pending.length;
@@ -1499,6 +1594,11 @@ export class EngineLedger extends EventEmitter {
     );
   }
   purgeAccount(pub: string): void {
+    for (const b of this.held.get(pub)?.chain ?? []) {
+      if (b.type !== 'receive') continue;
+      this.#firstSeen.delete(b.hash); this.#late.delete(b.hash);
+      if (b.sourceHash) this.#claimShown.delete(b.sourceHash);
+    }
     this.held.delete(pub);
     this.credits.forgetAccount(pub);
     for (const [h, r] of this.resolvedSends) if (r.accountId === pub) this.resolvedSends.delete(h);
@@ -1522,6 +1622,7 @@ export class EngineLedger extends EventEmitter {
     this.credits.clear();
     this.resolvedSends.clear();
     this.provenSends.clear();
+    this.#firstSeen.clear(); this.#late.clear(); this.#claimShown.clear();
     this.subRevokes.clear();
     this.subsByParent.clear();
     this.nfts.clear();

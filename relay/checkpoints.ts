@@ -69,6 +69,9 @@ export function cosignerView(network: 'testnet' | 'mainnet', store: EngineRowSto
   const policy = relayCheckpointPolicy(network);
   ledger.setCheckpointPolicy(policy);
   ledger.setVoidOverlay(h => isVoidedHere(network, h));
+  // S42's gate is for holders that are NOT referees: this view already voids what this relay recalled or
+  // pooled (the overlay), and a receive archived here committed `claim` unless one of those came first.
+  ledger.claimEvidenceRequired = false;
   const blocks: Block[] = [];
   for (const row of store.values()) {
     if (row.network !== network) continue;

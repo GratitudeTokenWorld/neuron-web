@@ -800,7 +800,11 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   /** Persist an engine block (binary) to IDB; the store owns the _engVersion watermark. */
-  saveEngineBlock(block: EngineBlock): Promise<void> { return this.store.saveEngineBlock(block); }
+  saveEngineBlock(block: EngineBlock, seenAt?: number): Promise<void> { return this.store.saveEngineBlock(block, seenAt); }
+
+  /** S42: what this node recorded about stored receives (first sight, claim evidence). */
+  loadEngineBlockMeta(): Promise<Map<string, { seenAt?: number; claimShown?: boolean }>> { return this.store.loadEngineBlockMeta(); }
+  markEngineClaimShown(receiveHash: string): Promise<void> { return this.store.markEngineClaimShown(receiveHash); }
 
   /** All persisted engine blocks, decoded, sorted by (accountId, index) so opens precede dependents. */
   loadAllEngineBlocks(): Promise<EngineBlock[]> { return this.store.loadAllEngineBlocks(); }
