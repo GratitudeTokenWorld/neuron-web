@@ -19,7 +19,7 @@ import { clearAccounts } from './accounts.js';
 import { clearFiles } from './files.js';
 import { clearPresence } from './presence.js';
 import { clearProbeResults } from './calibration.js';
-import { faceDB, saveFaceDB } from './face.js';
+import { faceDB, reindexFaceDB, saveFaceDB } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { clearTickets } from './judge/tickets.js';
 
@@ -62,7 +62,8 @@ export function performNetworkWipe(newGeneration: number, source: string) {
   clearFiles();                                         // and the file index
   clearPresence();                                      // beacons name accounts that no longer exist
   clearProbeResults();                                  // so do calibration results and their opens
-  for (const e of faceDB()) { e.count = 0; e.bound = {}; }
+  for (const e of faceDB()) { e.count = 0; e.bound = {}; delete e.meta; delete e.released; delete e.releasedAt; }
+  reindexFaceDB();
   pendingFaceUses.clear();                              // provisional holds are moot now
   clearTickets();                                       // D14 picks name destroyed accounts
   saveFaceDB().catch(() => {});

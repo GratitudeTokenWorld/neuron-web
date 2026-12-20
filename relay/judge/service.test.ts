@@ -11,7 +11,7 @@ import {
 } from '../../src/core/judge-protocol.js';
 import { tickets as liveTickets } from './tickets.js';
 import { setFaceDB } from '../face.js';
-import { pendingFaceUses } from '../face-slots.js';
+import { pendingFaceUses, verifyHeld, type HeldAnswer } from '../face-slots.js';
 import { ipJudgeTicketLog, ipVerifyLog } from '../rate-limit.js';
 import { usernameRegistry } from '../usernames.js';
 import { createJudgeService, devRouteAllowed, LIMITS, type JudgeService } from './service.js';
@@ -56,6 +56,11 @@ beforeEach(() => {
 });
 
 type Keys = ReturnType<typeof generateKeyPair>;
+
+async function held(r: Relay, accountId: string): Promise<HeldAnswer> {
+  const res = await fetch(`http://${r.base}/judge/held?account=${accountId}`, { headers: { 'x-network': NET } });
+  return await res.json() as HeldAnswer;
+}
 
 /** POST a raw ticket request body. */
 async function postTicket(r: Relay, body: object, from?: string): Promise<{ status: number; body: JudgeTicket & { error?: string } }> {
@@ -159,8 +164,20 @@ describe('judge service over sockets, driven by the real client (network/judge-c
 
   it('the picked checker spot-checks it from the kept frames, over the same nullifier', async () => {
     if (!judged.ok) throw new Error(judged.error);
-    const out = await spotCheck(t, 'alice', judged.receipt, judged.frames, () => {});
+    const checker = relays.find(r => r.key.pub === t.pick.checker)!;
+    // /judge/held (face-slots.ts): what a peer reads before giving its judge slot back.
+    const before = await held(checker, t.accountId);
+    expect(before).toMatchObject({ spotcheck: false, inflight: false, attesterPub: checker.key.pub });
+    expect(verifyHeld(before)).toBe(true);
+    let during: Promise<HeldAnswer> | undefined;
+    const out = await spotCheck(t, 'alice', judged.receipt, judged.frames, (s) => {
+      if (!during && s.startsWith('Sending')) during = held(checker, t.accountId);
+    });
+    // Admitted and not yet closed: its verdict may still attest, so "no spotcheck" is not final.
+    expect(await during).toMatchObject({ inflight: true });
     if (!out.ok) throw new Error(out.error);
+    await new Promise(r => setTimeout(r, 200));     // the socket's close is what clears it
+    expect(await held(checker, t.accountId)).toMatchObject({ spotcheck: true, inflight: false });
     expect(out.attestation!.type).toBe(PERSONHOOD_SPOTCHECK);
     expect(out.attestation!.attesterPub).toBe(t.pick.checker);
     expect(out.nullifier).toBe(judged.nullifier);

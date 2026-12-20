@@ -8,10 +8,10 @@
  * the username-per-human rule. Nothing is committed until all have passed.
  */
 import { randomUUID } from 'crypto';
-import { createAttestation, MAX_ATTESTATION_TTL_MS, type TypedAttestation } from '../src/engine/core/attestation.js';
+import { createAttestation, MAX_ATTESTATION_TTL_MS, PERSONHOOD_SPOTCHECK, type TypedAttestation } from '../src/engine/core/attestation.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
 import { FACE_MAX } from './config.js';
-import { faceDB, findMatchingFace, saveFaceDB, validateDescriptor } from './face.js';
+import { bindSlot, faceDB, findMatchingFace, freeSlotIndex, saveFaceDB, slotMeta, validateDescriptor, type FaceEntry } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry, markUsernamesDirty } from './usernames.js';
 import { recordOperator } from './generation.js';
@@ -46,12 +46,15 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
   const faceMax = FACE_MAX[network];
   // Distance match, never hash (bins flip between sessions).
   const matchedFace = findMatchingFace(descriptor, network);
-  const faceCount = matchedFace ? matchedFace.count : 0;
-  // F1 (D0): the same key retrying reuses its slot; a new key needs a free one.
+  const faceCount = matchedFace ? Object.keys(matchedFace.bound ?? {}).length : 0;
+  // F1 (D0): the same key retrying reuses its slot; a new key needs a free one. A slot is
+  // free only once no key holds it — a provisional one is given back only when its pair
+  // provably never completed (face-slots.ts → releaseUnopenedSlots), never on a clock alone.
   const boundSlot = matchedFace?.bound && Object.hasOwn(matchedFace.bound, accountId) ? matchedFace.bound[accountId] : undefined;
-  const slot = boundSlot ?? faceCount;
+  const slot = boundSlot ?? (matchedFace ? freeSlotIndex(matchedFace) : 0);
   if (boundSlot === undefined && faceCount >= faceMax) {
-    return { ok: false, status: 429, error: `Face limit reached (${faceCount}/${faceMax} on ${network})`, refusal: 'face-limit' };
+    const pending = matchedFace ? pendingNote(matchedFace) : '';
+    return { ok: false, status: 429, error: `Face limit reached (${faceCount}/${faceMax} on ${network})${pending}`, refusal: 'face-limit' };
   }
   const nid = matchedFace ? (matchedFace.nid ??= randomUUID()) : randomUUID();
   const username = req.username.trim().toLowerCase();
@@ -62,19 +65,23 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
 
   // Every gate passed — commit.
   recordIpVerification(req.ip);
+  const issuedAt = Date.now();
+  // The checker signs the SECOND half of a pair (it holds the judge's signed receipt): held for good.
+  const role = req.type === PERSONHOOD_SPOTCHECK ? 'checker' : 'judge';
+  let face: FaceEntry;
   if (matchedFace) {
-    if (boundSlot === undefined) {
-      matchedFace.count++;
-      matchedFace.bound = { ...matchedFace.bound, [accountId]: slot };
-    }
+    face = matchedFace;
     for (let i = 0; i < 128; i++) matchedFace.descriptor[i] = (matchedFace.descriptor[i]! + descriptor[i]!) / 2;
   } else {
-    faceDB().push({ descriptor: Array.from(descriptor), count: 1, network, nid, bound: { [accountId]: 0 } });
+    face = { descriptor: Array.from(descriptor), count: 0, network, nid };
+    faceDB().push(face);
   }
+  // Dated by the attestation it records: the release waits out THIS window (a retry re-dates it).
+  bindSlot(face, accountId, slot, role, issuedAt);
+  // Persisted before the attestation leaves: a crash after it must not forget the binding.
   await saveFaceDB();
 
   const nullifier = req.anchor ?? `${nid}#${slot}`;
-  const issuedAt = Date.now();
   const attestation = createAttestation({ network, accountId }, {
     type: req.type, typeVersion: req.typeVersion, claimHash: deriveCommitment(nullifier, accountId),
     issuedAt, expiresAt: issuedAt + MAX_ATTESTATION_TTL_MS,
@@ -85,4 +92,12 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
   const matched = matchedFace ? (boundSlot === undefined ? 'matched' : 'retry') : 'new';
   console.log(`[Attester] ${req.type} acct=${accountId.slice(0, 12)}… face=${slot + 1}/${faceMax} (${matched})`);
   return { ok: true, nullifier, attestation, slot, faceMax, matched };
+}
+
+/** Why a full face may free up: its provisional (judge-only) slots, if any. */
+function pendingNote(face: FaceEntry): string {
+  const provisional = Object.keys(face.bound ?? {}).filter(a => slotMeta(face, a).role === 'judge' || slotMeta(face, a).role === undefined);
+  return provisional.length
+    ? ` — ${provisional.length} from an attempt that has not become an account; a slot whose second relay never checked it is freed about ${Math.round(MAX_ATTESTATION_TTL_MS / 60_000) + 1} min after it was judged`
+    : '';
 }

@@ -23,6 +23,7 @@ import {
   buildHeadProof, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous,
 } from './block-queries.js';
 import { pendingFaceUses } from './face-slots.js';
+import { faceDB, provisionalBindings, setFaceDB } from './face.js';
 import { attestAt } from '../src/engine/core/test-identity.js';
 
 const bin = (b: Block) => encodeBlock(b);
@@ -124,6 +125,16 @@ describe('archiveEngineBlock', () => {
     expect(pendingFaceUses.has(c.kp.pub)).toBe(true);
     archiveEngineBlock(bin(c.blocks[0]), 'testnet');
     expect(pendingFaceUses.has(c.kp.pub)).toBe(false);
+  });
+
+  it('an archived open holds its judge-only face binding for good (never a release candidate)', () => {
+    const c = chain();
+    setFaceDB([{ descriptor: new Array(128).fill(0), count: 1, network: 'testnet', nid: 'n',
+      bound: { [c.kp.pub]: 0 }, meta: { [c.kp.pub]: { at: 0, role: 'judge' } } }]);
+    expect(provisionalBindings().map(([a]) => a)).toEqual([c.kp.pub]);
+    archiveEngineBlock(bin(c.blocks[0]), 'testnet');
+    expect(provisionalBindings()).toEqual([]);
+    expect(faceDB()[0]!.meta![c.kp.pub]!.role).toBe('complete');
   });
 
   it('publishes fork evidence ONCE per forked height, with both siblings', () => {

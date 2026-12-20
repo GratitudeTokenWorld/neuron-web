@@ -9,7 +9,7 @@ import { decodeBlock, verifyBlock, type Block } from '../src/engine/core/block.j
 import { ARCHIVE_ENABLED, ENGINE_BLOCKS_FILE, dlog } from './config.js';
 import { atomicWrite } from './persist.js';
 import { backfill } from './backfill-limiter.js';
-import { pendingFaceUses } from './face-slots.js';
+import { noteOpenArchived, pendingFaceUses } from './face-slots.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import { isListedForDiscovery, onDiscoveryListingChange, setPresenceGate } from './presence.js';
 import { FutureDeferrals } from '../src/engine/net/future-deferrals.js';
@@ -171,6 +171,7 @@ export async function loadEngineBlocks() {
       engineBlockStore.set(row.hash, row);
       indexEngineRow(row);
       archiveVersion++;
+      if (block.index === 0) noteOpenArchived(r.network, block.accountId);
     } catch { dropped++; continue; }
   }
   console.log(`[Archive] Loaded ${engineBlockStore.size} engine block(s)${dropped ? ` (dropped ${dropped} invalid)` : ''}`
@@ -203,8 +204,8 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   archiveVersion++;
   // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);
-  // The account exists — its face slot is now permanent.
-  if (block.type === 'open') pendingFaceUses.delete(block.accountId);
+  // The account exists — its face slot is now held for good (face-slots.ts).
+  if (block.index === 0) { pendingFaceUses.delete(block.accountId); noteOpenArchived(network, block.accountId); }
   dlog(`[Archive] Stored ${block.type} acct=${block.accountId.slice(0, 12)}… idx=${block.index} shard=${block.shard}`);
 }
 

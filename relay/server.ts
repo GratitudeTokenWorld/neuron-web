@@ -15,7 +15,7 @@
  *   rate-limit.ts      client IP, loopback exemption, per-IP windows
  *   challenges.ts      single-use attestation + recovery sessions
  *   face.ts            face DB + the raw-descriptor match gate
- *   face-slots.ts      provisional face slots (pendingFaceUses)
+ *   face-slots.ts      provisional face slots (pendingFaceUses) and when one is given back
  *   usernames.ts       attested username registry
  *   recovery.ts        recovery shares, release backoff, share wrapping
  *   keyblobs.ts        key-blob archive
@@ -42,12 +42,14 @@
 import { promises as fs } from 'fs';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { applyGossipsubCompat } from '../src/network/gossipsub-compat.js';
-import { ARCHIVE_ENABLED, DATA_DIR, JUDGE_ENABLED, JUDGE_QUEUE_MAX, JUDGE_WORKERS, PORT } from './config.js';
+import { ARCHIVE_ENABLED, DATA_DIR, JUDGE_ENABLED, JUDGE_QUEUE_MAX, JUDGE_WORKERS, PEER_RELAYS, PORT } from './config.js';
 import { JudgePool } from './judge/pool.js';
 import { createJudgeService } from './judge/service.js';
 import { loadOrCreateAttesterKey, loadOrCreatePrivKey, loadOrCreateSigningKey } from './identity-keys.js';
 import { loadFaceDB } from './face.js';
-import { releaseStaleFaceUses } from './face-slots.js';
+import { peerHeldAsker, releaseStaleFaceUses, releaseUnopenedSlots } from './face-slots.js';
+import { pickSet } from './judge/tickets.js';
+import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { loadUsernames, saveUsernames } from './usernames.js';
 import { loadGeneration, loadOperators } from './generation.js';
 import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
@@ -150,6 +152,15 @@ async function main() {
     judge,
   });
   attachSmokeHub(httpServer, judge.handleUpgrade);
+  // Give back a face slot whose attempt provably never became an account (face-slots.ts).
+  const askHeld = peerHeldAsker(PEER_RELAYS.map(peerRelayHttpBase).filter((b): b is string => !!b));
+  setInterval(() => {
+    releaseUnopenedSlots({
+      others: (n) => pickSet(n, attester.pub, devSelfOnly).filter(p => p !== attester.pub),
+      ask: askHeld,
+      hasOpen: (n, a) => engineBlockStore.hasOpen(n, a),
+    }).catch((e) => console.error('[Attester] slot release sweep failed:', e));
+  }, 60_000).unref?.();
   // A bind failure here is fatal and logged (http.ts → listenOrExit explains why).
   listenOrExit(httpServer, PORT + 2, () => console.log(`[Relay] HTTP/face-verify server listening on port ${PORT + 2}`));
 

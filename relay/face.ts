@@ -21,26 +21,129 @@ export const FACE_MATCH_THRESHOLD = MATCH_THRESHOLD;
  */
 export interface FaceEntry {
   descriptor: number[];
-  /** Slots spent. Never released (F1, D0): only a wipe zeroes it. */
+  /** Slots held = the keys of `bound` (kept equal by bindSlot/unbindSlot; a wipe zeroes both). */
   count: number;
   network: string;
   nid?: string;
   /** accountId → slot: the key each slot was first attested for (≤ FACE_MAX entries). */
   bound?: Record<string, number>;
+  /**
+   * accountId → how its binding was earned (face-slots.ts → releaseUnopenedSlots). Absent on a
+   * binding written before 2026-12-20: treated as unknown role, dated at load.
+   */
+  meta?: Record<string, SlotMeta>;
+  /** When this face last gave a slot back — at most one per FACE_RELEASE_SPACING_MS. */
+  releasedAt?: number;
+  /** The last few keys whose slot was given back: an open for one later is a peer's lie (face-slots.ts). */
+  released?: string[];
 }
+
+/**
+ * `judge`: this relay issued only the judged half — provisional until the checker says it never
+ * completed the pair. `checker`/`complete`: a usable pair exists (this relay signed the second half,
+ * a peer signed the other, or the open is archived) — held for good: T5 bounds the window, not when
+ * an open is published (ARCHITECTURE.md §10.2).
+ */
+export interface SlotMeta { at: number; role: 'judge' | 'checker' | 'complete' }
+
 let faceDescriptorDB: FaceEntry[] = [];
+/** When the DB was loaded: the conservative date of a binding with no `meta` (all were issued before). */
+let loadedAt = Date.now();
+
+/** `${network}:${accountId}` → its face: every binding, and the bindings that may still be given back. */
+const boundIndex = new Map<string, FaceEntry>();
+const provisionalIndex = new Map<string, FaceEntry>();
+const releasedIndex = new Map<string, FaceEntry>();
+const ikey = (network: string, accountId: string) => `${network}:${accountId}`;
 
 /** The live DB. Mutating an entry in place is how slots are spent and released. */
 export function faceDB(): FaceEntry[] { return faceDescriptorDB; }
 
 /** Replace the DB wholesale (tests; loadFaceDB). */
-export function setFaceDB(entries: FaceEntry[]) { faceDescriptorDB = entries; }
+export function setFaceDB(entries: FaceEntry[], now = Date.now()) { faceDescriptorDB = entries; loadedAt = now; reindexFaceDB(); }
+
+/** Rebuild the account indexes — after the DB is replaced or a wipe rewrote its bindings. */
+export function reindexFaceDB() {
+  boundIndex.clear(); provisionalIndex.clear(); releasedIndex.clear();
+  for (const e of faceDescriptorDB) {
+    for (const acct of Object.keys(e.bound ?? {})) {
+      boundIndex.set(ikey(e.network, acct), e);
+      if (isProvisional(slotMeta(e, acct))) provisionalIndex.set(ikey(e.network, acct), e);
+    }
+    for (const acct of e.released ?? []) releasedIndex.set(ikey(e.network, acct), e);
+  }
+}
+
+/** A binding's meta; one written before meta existed is unknown-role, dated at load. */
+export function slotMeta(e: FaceEntry, accountId: string): { at: number; role?: SlotMeta['role'] } {
+  return e.meta?.[accountId] ?? { at: loadedAt };
+}
+const isProvisional = (m: { role?: SlotMeta['role'] }) => m.role !== 'checker' && m.role !== 'complete';
+
+export function faceForAccount(network: string, accountId: string): FaceEntry | undefined { return boundIndex.get(ikey(network, accountId)); }
+export function releasedFaceForAccount(network: string, accountId: string): FaceEntry | undefined { return releasedIndex.get(ikey(network, accountId)); }
+/** The bindings that may still be given back: `[accountId, face]`. */
+export function provisionalBindings(): [string, FaceEntry][] {
+  return [...provisionalIndex].map(([k, e]) => [k.slice(e.network.length + 1), e]);
+}
+
+/** The lowest slot index no key holds: a released slot's index (and nullifier `nid#i`) is reused. */
+export function freeSlotIndex(e: FaceEntry): number {
+  const used = new Set(Object.values(e.bound ?? {}));
+  let i = 0;
+  while (used.has(i)) i++;
+  return i;
+}
+
+/**
+ * Bind (or re-date) `accountId` on `e`. A role only moves towards held-for-good:
+ * a judge re-attest never demotes a checker or complete binding.
+ */
+export function bindSlot(e: FaceEntry, accountId: string, slot: number, role: 'judge' | 'checker' | 'complete', at: number, keepReleased = false) {
+  e.bound = { ...e.bound, [accountId]: slot };
+  const prev = e.meta?.[accountId];
+  const kept = prev && prev.role !== 'judge' ? prev.role : role;
+  e.meta = { ...e.meta, [accountId]: { at: Math.max(at, prev?.at ?? 0), role: kept } };
+  e.count = Object.keys(e.bound).length;
+  boundIndex.set(ikey(e.network, accountId), e);
+  if (isProvisional(e.meta[accountId]!)) provisionalIndex.set(ikey(e.network, accountId), e);
+  else provisionalIndex.delete(ikey(e.network, accountId));
+  if (keepReleased) return;
+  if (e.released?.includes(accountId)) e.released = e.released.filter(a => a !== accountId);
+  releasedIndex.delete(ikey(e.network, accountId));
+}
+
+/** Held for good from now on (a usable pair exists, or the open is archived). */
+export function markSlotComplete(e: FaceEntry, accountId: string) {
+  if (!e.bound || !Object.hasOwn(e.bound, accountId)) return;
+  e.meta = { ...e.meta, [accountId]: { at: slotMeta(e, accountId).at, role: 'complete' } };
+  provisionalIndex.delete(ikey(e.network, accountId));
+}
+
+/** Keys remembered per face after their slot was given back. */
+export const RELEASED_KEPT = 8;
+
+/** Give `accountId`'s slot back (face-slots.ts decides when). */
+export function unbindSlot(e: FaceEntry, accountId: string, now: number) {
+  if (!e.bound || !Object.hasOwn(e.bound, accountId)) return;
+  const { [accountId]: _slot, ...rest } = e.bound;
+  e.bound = rest;
+  if (e.meta) { const { [accountId]: _m, ...m } = e.meta; e.meta = m; }
+  e.count = Object.keys(rest).length;
+  e.releasedAt = now;
+  const kept = [...(e.released ?? []), accountId];
+  for (const old of kept.splice(0, Math.max(0, kept.length - RELEASED_KEPT))) releasedIndex.delete(ikey(e.network, old));
+  e.released = kept;
+  boundIndex.delete(ikey(e.network, accountId));
+  provisionalIndex.delete(ikey(e.network, accountId));
+  releasedIndex.set(ikey(e.network, accountId), e);
+}
 
 export async function loadFaceDB() {
   try {
-    faceDescriptorDB = JSON.parse(await fs.readFile(FACE_DB_FILE, 'utf8'));
+    setFaceDB(JSON.parse(await fs.readFile(FACE_DB_FILE, 'utf8')));
     console.log(`[FaceVerify] Loaded face DB: ${faceDescriptorDB.length} enrolled face(s)`);
-  } catch { faceDescriptorDB = []; }
+  } catch { setFaceDB([]); }
 }
 
 export async function saveFaceDB() {
