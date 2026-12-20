@@ -24,14 +24,44 @@ export function webrtcSignalTopic(networkId: string, targetPeerId: string): stri
 const enc2 = new TextEncoder();
 const dec2 = new TextDecoder();
 
+/**
+ * How long a sender's later signals wait for a missing earlier one before
+ * they are handed on without it. Gossip does not keep one sender's order: the
+ * relay validates messages concurrently and IHAVE/IWANT recovery returns them
+ * in any order, so a candidate overtook its description (MEASURED in T9 traces,
+ * 2026-12-20: both arrived in the same millisecond, ~1 s after sending). A gap
+ * a gossip heartbeat (1 s) cannot fill is a lost signal; this bounds the stall
+ * it causes well inside smoke's 4 s dial window. ASSUMED, not tuned.
+ */
+export const SIGNAL_GAP_MS = 1_500;
+
+/** Senders whose order is tracked (LRU — the remover; an evicted one restarts at seq 0). */
+export const MAX_ORDERED_SENDERS = 1_024;
+
+/** Signals held back across all senders; past it, arrivals are handed on as they come. */
+export const MAX_HELD_SIGNALS = 256;
+
+type Signal = { to: string; from: string; data: unknown };
+type Envelope = Signal & { sid?: unknown; seq?: unknown };
+
+/** One sender's place in its own sequence: the next seq due, and what arrived early. */
+interface SenderOrder { sid: string; next: number; held: Map<number, Signal>; timer?: ReturnType<typeof setTimeout> }
+
 export class GossipSubHub {
   #adapter: GossipSubAdapter;
   #myTopic: string;
   #msgListener: EventListener | null = null;
   /** Sender → the tail of its in-order delivery chain (removed when drained). */
   readonly #chains = new Map<string, Promise<unknown>>();
+  /** This hub's incarnation: a receiver restarts its count for a new one. */
+  readonly #sid = Math.random().toString(36).slice(2, 10);
+  /** Target → the next seq to stamp (LRU like #order; an evicted target restarts at 0 and is handed on as it arrives). */
+  readonly #sendSeq = new Map<string, number>();
+  /** Sender → its ordering state (LRU, MAX_ORDERED_SENDERS). */
+  readonly #order = new Map<string, SenderOrder>();
+  #held = 0;
 
-  constructor(adapter: GossipSubAdapter) {
+  constructor(adapter: GossipSubAdapter, private readonly gapMs = SIGNAL_GAP_MS) {
     this.#adapter = adapter;
     this.#myTopic = webrtcSignalTopic(adapter.networkId, adapter.peerId);
     try { adapter.subscribe(this.#myTopic); } catch { /* ignore */ }
@@ -46,25 +76,33 @@ export class GossipSubHub {
   /** Senders with signals still being handed on. */
   get pendingSenders(): number { return this.#chains.size; }
 
+  /** Signals held back waiting for an earlier one. */
+  get heldSignals(): number { return this.#held; }
+
   send(message: { to: string; data: unknown }): void {
     const topic = webrtcSignalTopic(this.#adapter.networkId, message.to);
-    const payload = enc2.encode(JSON.stringify({ from: this.#adapter.peerId, to: message.to, data: message.data }));
+    const seq = this.#sendSeq.get(message.to) ?? 0;
+    this.#sendSeq.delete(message.to);
+    this.#sendSeq.set(message.to, seq + 1);
+    if (this.#sendSeq.size > MAX_ORDERED_SENDERS) this.#sendSeq.delete(this.#sendSeq.keys().next().value as string);
+    const payload = enc2.encode(JSON.stringify({ from: this.#adapter.peerId, to: message.to, sid: this.#sid, seq, data: message.data }));
     try {
       const r = this.#adapter.publish(topic, payload);
       if (r instanceof Promise) r.catch(() => {});
     } catch { /* ignore */ }
   }
 
-  receive(callback: (message: { to: string; from: string; data: unknown }) => unknown): void {
+  receive(callback: (message: Signal) => unknown): void {
     const myTopic = this.#myTopic;
     const myPeerId = this.#adapter.peerId;
-    // One sender's signals are handed on in order, each after the last has
-    // settled. smoke applies a candidate at once but a description only after
-    // an async setRemoteDescription, so a burst — what the relay delivers
-    // since D8 — lost every candidate to "remote description was null", and
-    // the dial timed out. The entry goes when its chain drains.
+    // Handed on in the SENDER's order (sid/seq), each after the last settled.
+    // smoke applies a candidate at once but a description only after an async
+    // setRemoteDescription, and gossip reorders on the way: a candidate handed
+    // on before its description fails "remote description was null", and with
+    // both sides' candidates lost the RTCPeerConnection never connects — which
+    // smoke then keeps (SmokeStore.dial). The chain entry goes when it drains.
     const chains = this.#chains;
-    const deliver = (msg: { to: string; from: string; data: unknown }) => {
+    const settle = (msg: Signal) => {
       const prev = chains.get(msg.from) ?? Promise.resolve();
       const next = prev.then(() => callback(msg)).catch(() => { /* smoke's own error; the dial retries */ });
       chains.set(msg.from, next);
@@ -74,14 +112,63 @@ export class GossipSubHub {
       const detail = (evt as CustomEvent<{ topic: string; data: Uint8Array; from?: { toString(): string } }>).detail;
       if (detail.topic !== myTopic) return;
       try {
-        const parsed = JSON.parse(dec2.decode(detail.data)) as { from: string; to: string; data: unknown };
+        const parsed = JSON.parse(dec2.decode(detail.data)) as Envelope;
         // `from` is where the answer goes: it must be the publisher gossipsub
         // authenticated (StrictSign), or anyone subscribed to this topic could
         // answer an offer in the provider's name.
-        if (parsed.to === myPeerId && detail.from !== undefined && parsed.from === detail.from.toString()) deliver(parsed);
+        if (parsed.to !== myPeerId || detail.from === undefined || parsed.from !== detail.from.toString()) return;
+        const { sid, seq, ...msg } = parsed;
+        if (typeof sid !== 'string' || sid.length > 16 || !Number.isSafeInteger(seq) || (seq as number) < 0) { settle(msg); return; }
+        this.#ordered(msg, sid, seq as number, settle);
       } catch { /* ignore malformed */ }
     }) as EventListener;
     this.#adapter.addEventListener('message', this.#msgListener);
+  }
+
+  /** Hand `msg` on once every earlier seq from its sender has been, or the gap expired. */
+  #ordered(msg: Signal, sid: string, seq: number, settle: (m: Signal) => void): void {
+    let o = this.#order.get(msg.from);
+    if (o && o.sid !== sid) { this.#flush(o, settle); o = undefined; }   // the sender restarted
+    if (!o) o = { sid, next: 0, held: new Map() };
+    this.#order.delete(msg.from);
+    this.#order.set(msg.from, o);
+    if (this.#order.size > MAX_ORDERED_SENDERS) {
+      const [oldest, state] = this.#order.entries().next().value as [string, SenderOrder];
+      this.#flush(state, settle);
+      this.#order.delete(oldest);
+    }
+    // Late (its gap already given up on) or the hold is full: as it comes.
+    if (seq < o.next || (seq > o.next && this.#held >= MAX_HELD_SIGNALS)) { settle(msg); return; }
+    if (seq > o.next) {
+      if (!o.held.has(seq)) { o.held.set(seq, msg); this.#held++; }
+      const state = o;
+      state.timer ??= setTimeout(() => {
+        state.timer = undefined;
+        console.warn(`[SmokeHub] signal ${state.next} from ${msg.from.slice(0, 12)}… never arrived — `
+          + `handing on ${state.held.size} later one(s) without it`);
+        this.#flush(state, settle);
+      }, this.gapMs);
+      return;
+    }
+    settle(msg);
+    o.next = seq + 1;
+    for (let m = o.held.get(o.next); m; m = o.held.get(o.next)) {
+      o.held.delete(o.next); this.#held--;
+      settle(m);
+      o.next++;
+    }
+    if (o.held.size === 0 && o.timer) { clearTimeout(o.timer); o.timer = undefined; }
+  }
+
+  /** Hand on everything `o` holds, in seq order, and move past it. */
+  #flush(o: SenderOrder, settle: (m: Signal) => void): void {
+    if (o.timer) { clearTimeout(o.timer); o.timer = undefined; }
+    for (const seq of [...o.held.keys()].sort((a, b) => a - b)) {
+      settle(o.held.get(seq)!);
+      o.next = seq + 1;
+    }
+    this.#held -= o.held.size;
+    o.held.clear();
   }
 
   dispose(): void {
@@ -89,6 +176,9 @@ export class GossipSubHub {
       this.#adapter.removeEventListener('message', this.#msgListener);
       this.#msgListener = null;
     }
+    for (const o of this.#order.values()) if (o.timer) clearTimeout(o.timer);
+    this.#order.clear();
+    this.#held = 0;
   }
 }
 

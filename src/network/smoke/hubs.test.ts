@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { GossipSubHub, RelayHub, webrtcSignalTopic, type GossipSubAdapter } from './hubs';
+import { GossipSubHub, RelayHub, webrtcSignalTopic, SIGNAL_GAP_MS, MAX_HELD_SIGNALS, type GossipSubAdapter } from './hubs';
 import { verifyHubRegister } from './hub-register';
 
 function fakeAdapter(peerId: string) {
@@ -29,7 +29,7 @@ describe('GossipSubHub signalling', () => {
     expect(subscribed).toEqual([webrtcSignalTopic('testnet', 'me')]);
     hub.send({ to: 'them', data: { sdp: 1 } });
     expect(published[0].topic).toBe('neuronchain/testnet/ws/them');
-    expect(JSON.parse(new TextDecoder().decode(published[0].data))).toEqual({ from: 'me', to: 'them', data: { sdp: 1 } });
+    expect(JSON.parse(new TextDecoder().decode(published[0].data))).toMatchObject({ from: 'me', to: 'them', seq: 0, data: { sdp: 1 } });
   });
 
   it('delivers only messages on its topic addressed to it, and stops after dispose', async () => {
@@ -91,6 +91,108 @@ describe('GossipSubHub signalling', () => {
     await flush();
     expect(events.slice(-2)).toEqual(['start a:candidate', 'end a:candidate']);
     expect(hub.pendingSenders).toBe(0);   // drained chains are removed
+  });
+});
+
+describe('GossipSubHub — the sender\'s order survives gossip reordering', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** What `sender` published to `me`, as the envelopes it put on the wire. */
+  function sentBy(sender: string, me: string, signals: unknown[]) {
+    const { adapter, published } = fakeAdapter(sender);
+    const hub = new GossipSubHub(adapter);
+    for (const data of signals) hub.send({ to: me, data });
+    return published.map(p => JSON.parse(new TextDecoder().decode(p.data)) as Record<string, unknown>);
+  }
+
+  it('a candidate that overtakes its description on the wire is still handed on after it', async () => {
+    // MEASURED in T9 (2026-12-20): through the relay the answer and the
+    // candidate behind it arrived in the same millisecond, candidate first, and
+    // smoke dropped the candidate ("remote description was null").
+    const wire = sentBy('a', 'me', [{ type: 'description' }, { type: 'candidate', n: 1 }, { type: 'candidate', n: 2 }]);
+    const { adapter, deliver } = fakeAdapter('me');
+    const hub = new GossipSubHub(adapter);
+    const got: unknown[] = [];
+    hub.receive(m => { got.push(m.data); });
+    const mine = webrtcSignalTopic('testnet', 'me');
+    deliver(mine, wire[2], 'a');
+    deliver(mine, wire[1], 'a');
+    await flush();
+    expect(got).toEqual([]);                       // nothing may go before the description
+    expect(hub.heldSignals).toBe(2);
+    deliver(mine, wire[0], 'a');
+    await flush();
+    expect(got).toEqual([{ type: 'description' }, { type: 'candidate', n: 1 }, { type: 'candidate', n: 2 }]);
+    expect(hub.heldSignals).toBe(0);
+    // The envelope fields are the hub's: smoke never sees them.
+    expect(Object.keys(wire[0]).sort()).toEqual(['data', 'from', 'seq', 'sid', 'to']);
+  });
+
+  it('a signal that never arrives holds the rest back for SIGNAL_GAP_MS, not forever; a straggler still goes', async () => {
+    vi.useFakeTimers();
+    const wire = sentBy('a', 'me', ['lost', 'b', 'c', 'd']);
+    const { adapter, deliver } = fakeAdapter('me');
+    const hub = new GossipSubHub(adapter);
+    const got: unknown[] = [];
+    hub.receive(m => { got.push(m.data); });
+    const mine = webrtcSignalTopic('testnet', 'me');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    deliver(mine, wire[2], 'a');
+    deliver(mine, wire[1], 'a');
+    await vi.advanceTimersByTimeAsync(SIGNAL_GAP_MS - 1);
+    expect(got).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(got).toEqual(['b', 'c']);
+    expect(warn).toHaveBeenCalledTimes(1);
+    deliver(mine, wire[3], 'a');                    // in order after the gap: at once
+    await vi.advanceTimersByTimeAsync(0);
+    expect(got).toEqual(['b', 'c', 'd']);
+    deliver(mine, wire[0], 'a');                    // the lost one, late: handed on, not dropped
+    await vi.advanceTimersByTimeAsync(0);
+    expect(got).toEqual(['b', 'c', 'd', 'lost']);
+    warn.mockRestore();
+  });
+
+  it('a restarted sender (new sid) starts its count again; unsequenced signals go as they come; senders do not wait on each other', async () => {
+    const first = sentBy('a', 'me', ['a0', 'a1']);
+    const restarted = sentBy('a', 'me', ['r0', 'r1']);
+    const fromB = sentBy('b', 'me', ['b0', 'b1']);
+    const { adapter, deliver } = fakeAdapter('me');
+    const hub = new GossipSubHub(adapter);
+    const got: unknown[] = [];
+    hub.receive(m => { got.push(m.data); });
+    const mine = webrtcSignalTopic('testnet', 'me');
+    deliver(mine, first[0], 'a');
+    deliver(mine, first[1], 'a');
+    deliver(mine, fromB[1], 'b');                   // held: b0 not here yet
+    deliver(mine, restarted[1], 'a');               // a's new incarnation: held behind r0
+    deliver(mine, { from: 'a', to: 'me', data: 'legacy' }, 'a');
+    await flush();
+    expect(got).toEqual(['a0', 'a1', 'legacy']);
+    deliver(mine, restarted[0], 'a');
+    deliver(mine, fromB[0], 'b');
+    await flush();
+    // Each sender in its own order; two senders' chains may interleave.
+    expect(got.filter(x => String(x).startsWith('r'))).toEqual(['r0', 'r1']);
+    expect(got.filter(x => String(x).startsWith('b'))).toEqual(['b0', 'b1']);
+    expect(got).toHaveLength(7);
+  });
+
+  it('a sender cannot make the hub hold without bound: past MAX_HELD_SIGNALS arrivals go as they come', async () => {
+    vi.useFakeTimers();
+    const { adapter, deliver } = fakeAdapter('me');
+    const hub = new GossipSubHub(adapter);
+    const got: unknown[] = [];
+    hub.receive(m => { got.push(m.data); });
+    const mine = webrtcSignalTopic('testnet', 'me');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let i = 1; i <= MAX_HELD_SIGNALS + 10; i++) deliver(mine, { from: 'm', to: 'me', sid: 'x', seq: i, data: i }, 'm');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.heldSignals).toBe(MAX_HELD_SIGNALS);
+    expect(got).toHaveLength(10);
+    await vi.advanceTimersByTimeAsync(SIGNAL_GAP_MS);
+    expect(hub.heldSignals).toBe(0);
+    expect(got).toHaveLength(MAX_HELD_SIGNALS + 10);
   });
 });
 
