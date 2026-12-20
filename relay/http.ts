@@ -16,7 +16,7 @@ import {
   handleProviders, handleFiles, handleResolve, handleBlock, handleHeadProof, handleToken, handlePendingSends,
 } from './routes-archive.js';
 import {
-  handleRecoveryShareStore, handleRecoveryShareStatus, handleRecoveryChallenge, handleRecoveryRelease,
+  handleRecoveryShareStore, handleRecoveryShareStatus,
   handleKeyBlobPost, handleKeyBlobGet,
 } from './routes-identity.js';
 import type { JudgeService } from './judge/service.js';
@@ -96,8 +96,8 @@ function handleLogReload(req: IncomingMessage, res: ServerResponse) {
 
 export function createRelayHttpServer(ctx: RelayHttpContext) {
   return createServer(async (req, res) => {
-    // CORS preflight for the JSON-POST endpoints (face-verify, recovery-share,
-    // keyblob). GET endpoints stay preflight-free by using query params only.
+    // CORS preflight for the JSON-POST endpoints (recovery-share, keyblob, …;
+    // the judge's are its own). GET endpoints stay preflight-free by using query params only.
     if (req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')
       || req.url?.startsWith('/presence') || req.url?.startsWith('/calibration')) {
       res.setHeader('Access-Control-Allow-Origin', '*');
@@ -126,8 +126,6 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.method === 'POST' && req.url === '/log-reload') handleLogReload(req, res);
       else if (req.method === 'POST' && req.url === '/recovery-share') await handleRecoveryShareStore(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/recovery-share/status?')) handleRecoveryShareStatus(req, res);
-      else if (req.method === 'POST' && req.url === '/recovery-share/challenge') handleRecoveryChallenge(req, res);
-      else if (req.method === 'POST' && req.url === '/recovery-share/release') await handleRecoveryRelease(req, res);
       else if (req.method === 'POST' && req.url === '/keyblob') await handleKeyBlobPost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/keyblob?')) handleKeyBlobGet(req, res);
       else {

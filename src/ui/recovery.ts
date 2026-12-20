@@ -7,14 +7,14 @@ import { AccountWithKeys, buildAccount } from '../core/account';
 import { EncryptedKeyBlob, createEncryptedKeyBlob, generateRecoveryShare, recoverKeysWithFace, updateAttemptStateInBlob, verifyKeyBlobHash } from '../core/face-store';
 import { type FaceMap, loadModels, startCamera } from '../core/face-verify';
 import { cacheRecoveryShare, derivePinRawBits, getCachedRecoveryShare, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
-import type { TrajectoryProof } from '../core/recovery-challenge';
 import { writeReloadLog } from '../core/reload-monitor';
 import { REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
 import { engineAccountId, engineKeysFromAppPrivate } from '../ledger/key-bridge';
-import { type RelayRecoveryChallenge, fetchRecoveryChallenges, releaseRecoveryShare, storeRecoveryShare } from '../network/recovery-share';
+import { requestRecoveryTickets } from '../network/judge-client';
+import { combineReleasedShares, storeRecoveryShare } from '../network/recovery-share';
 import { refreshAccount } from './account-tab';
 import { attesterHttpBases } from './attestation';
-import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, recoveryProofCapture, setCameraStatus, showCameraModal } from './capture';
+import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, judgedRecoveryCapture, setCameraStatus, showCameraModal } from './capture';
 import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
@@ -114,53 +114,63 @@ export function wireFaceRecovery(): void {
       setCameraStatus('<span class="spinner"></span> Starting camera...');
       appState.cameraStream = await startCamera(video);
 
-      // Recovery gets the SAME anti-spoofing as enrollment: the blob is public
-      // (/keyblob), so without it a leaked PIN plus a photo would suffice. The
-      // live scan is only a GATE (never key input for pinVersion ≥ 1), and a
-      // 3-sample mean spends less match budget than one frame. v3: the share is
-      // cached on a proven device, else two relays release it after each verifies
-      // ITS OWN drawn sequence (fetched BEFORE the camera runs) in one session.
+      // v3 without a cached share: the share is released by the relays, each
+      // custodian on ITS OWN judgement of this live session (D14: the picked
+      // judge on the whole session, the picked checker on its own draw), each
+      // matching the face IT computed against the account's bound human. The
+      // blob is public (/keyblob), so this gate is what stands between a leaked
+      // PIN and the account. A device with the share cached (or a legacy blob)
+      // involves no relay: its local check is this device's own policy.
       let recoveryShare: Uint8Array | undefined;
-      let challenges: RelayRecoveryChallenge[] = [];
       const needsRelease = blob.pinVersion === 3 && !(recoveryShare = (await getCachedRecoveryShare(blob.pub)) ?? undefined);
       // Say which path is taken and WHY — "why did I get the short sequence?" is
       // otherwise invisible, and the answer (cached share vs legacy blob) decides
       // whether the relay gate was exercised at all.
       addLog(
         needsRelease
-          ? `Recovery: v3 blob, no cached share on this device → relay release required`
+          ? `Recovery: v3 blob, no cached share on this device → judged release by the relays`
           : `Recovery: ${blob.pinVersion === 3 ? 'share already cached on this device' : `legacy blob (pinVersion=${blob.pinVersion})`} → no relay release`,
         'info',
       );
-      if (needsRelease) {
-        setCameraStatus('<span class="spinner"></span> Asking relays for recovery challenges...');
-        challenges = await fetchRecoveryChallenges(attesterHttpBases(), node.ledger.network);
-        if (!challenges.length) {
-          hideCameraModal();
-          addLog('Recovery: no relay issued a recovery challenge', 'error');
-          toast('No relay is reachable for recovery', 'error');
-          statusEl.innerHTML = '<span style="color:var(--danger)">No relay issued a recovery challenge — the network is unreachable, or these relays predate the recovery-share release endpoint. Check connectivity and retry.</span>';
-          finishRecovery(); $('#btnRecoverFace').removeAttribute('disabled'); return;
-        }
-        addLog(`Recovery: ${challenges.length} relay challenge(s): ${challenges.map(c => c.sequence.join('→')).join(' | ')}`, 'info');
-      }
+      const fail = (html: string) => {
+        statusEl.innerHTML = `<span style="color:var(--danger)">${html}</span>`;
+        finishRecovery(); $('#btnRecoverFace').removeAttribute('disabled');
+      };
+      const lockNote = (s?: number) => (s ? ` The relay has locked further attempts for ${s}s (server-side backoff — clearing browser data does not reset it).` : '');
 
-      // The two capture helpers return different success shapes, so the proofs
-      // are pulled out where each call site knows its own type — narrowing a
-      // union of the two afterwards degrades `proofs` to `{}`.
-      let captureProofs: Map<string, TrajectoryProof> | null = null;
       let faceMap: FaceMap;
       if (needsRelease) {
-        const r = await recoveryProofCapture(video, challenges);
+        setCameraStatus('<span class="spinner"></span> Contacting the relays that hold your recovery share...');
+        const trusted = node.ledger.identityPolicy.trustedAttesters;
+        const tickets = await requestRecoveryTickets(attesterHttpBases(), node.ledger.network, blob.pub, trusted, REQUIRED_ATTESTERS);
+        if ('error' in tickets) {
+          hideCameraModal();
+          addLog(`Recovery: ${tickets.error}`, 'error');
+          toast('The relays holding your share are not reachable', 'error');
+          fail(`Recovery needs <strong>${REQUIRED_ATTESTERS} relays holding your share</strong> (one judges the camera session, another checks it): ${escHtml(tickets.error)}.`);
+          return;
+        }
+        setCameraStatus('');
+        const r = await judgedRecoveryCapture(video, tickets);
         hideCameraModal();
         if ('failure' in r) {
-          toast(r.failure.kind === 'presence' ? 'Out of frame / Too dark!'
+          addLog(`Recovery: judged session refused — ${JSON.stringify(r.failure)}${r.refusal ? ` (${r.refusal})` : ''}`, 'error');
+          toast(r.refusal === 'face' ? 'Face does not match this account' : r.failure.kind === 'presence' ? 'Out of frame / Too dark!'
             : r.failure.kind === 'quality' ? 'Not enough light — face not captured cleanly' : 'Face check failed', 'error');
           statusEl.innerHTML = faceCaptureErrorHtml(r.failure);
+          if (r.retryAfterS) statusEl.innerHTML += `<span style="color:var(--danger)">${lockNote(r.retryAfterS)}</span>`;
           finishRecovery(); $('#btnRecoverFace').removeAttribute('disabled'); return;
         }
-        captureProofs = r.proofs;
         faceMap = r.faceMap;
+        statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Opening the released recovery shares...</span>';
+        const released = await combineReleasedShares(r.shares, tickets.eph!);
+        if (!released.ok) {
+          addLog(`Recovery: share release incomplete — ${released.reason}`, 'error');
+          toast('The relays did not release enough of the recovery share', 'error');
+          fail(`No usable recovery share: ${escHtml(released.reason)}.`);
+          return;
+        }
+        recoveryShare = released.secret;
       } else {
         const r = await challengeAndCapture(video);
         hideCameraModal();
@@ -171,23 +181,6 @@ export function wireFaceRecovery(): void {
           finishRecovery(); $('#btnRecoverFace').removeAttribute('disabled'); return;
         }
         faceMap = r.faceMap;
-      }
-
-      if (needsRelease && captureProofs) {
-        statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Requesting recovery share from relays...</span>';
-        const released = await releaseRecoveryShare(
-          challenges, captureProofs, blob.pub, node.ledger.network,
-        );
-        if (!released.ok) {
-          const lockMsg = released.retryAfterS
-            ? ` The relay has locked further attempts for ${released.retryAfterS}s (server-side backoff — clearing browser data does not reset it).`
-            : '';
-          addLog(`Recovery: share release refused — ${released.reason}`, 'error');
-          toast('Relays refused to release the recovery share', 'error');
-          statusEl.innerHTML = `<span style="color:var(--danger)">No relay released the recovery share: ${escHtml(released.reason)}.${lockMsg}</span>`;
-          finishRecovery(); $('#btnRecoverFace').removeAttribute('disabled'); return;
-        }
-        recoveryShare = released.secret;
       }
 
       statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Decrypting keys with face + PIN...</span>';
@@ -217,7 +210,7 @@ export function wireFaceRecovery(): void {
         await cacheRecoveryShare(blob.pub, shareToHex(recoveryShare));
         // A recovery is the strongest moment to repair custody: the secret is in
         // hand and the relay set was just probed for real.
-        repairShareRedundancy(blob.pub, recoveryShare, engineKeysFromAppPrivate(keys.priv).priv, faceMap.canonical);
+        repairShareRedundancy(blob.pub, recoveryShare, engineKeysFromAppPrivate(keys.priv).priv);
       }
 
       // Reset attempt counter on successful recovery

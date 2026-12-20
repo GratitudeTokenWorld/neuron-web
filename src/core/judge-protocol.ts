@@ -40,9 +40,22 @@ export const TICKET_TTL_MS = 30 * 60 * 1000;
 const HEX64 = /^[0-9a-f]{64}$/;
 const HEX32 = /^[0-9a-f]{32}$/;
 const PUB = /^0[23][0-9a-f]{64}$/;
+/** An uncompressed P-256 point: the client's ECDH key a released share is wrapped to. */
+const EPH = /^04[0-9a-f]{128}$/;
+
+/**
+ * What a judged session is FOR — signed into every ticket and receipt, so a
+ * session judged for one purpose can never be spent on the other.
+ * `open`: personhood attestations for a new account (judge + checker attest).
+ * `recovery`: each custodian among the judge and checker releases ITS OWN
+ * Shamir share on its own judgement (relay/recovery.ts → releaseOnJudgement).
+ */
+export type JudgePurpose = 'open' | 'recovery';
+export const isPurpose = (x: unknown): x is JudgePurpose => x === 'open' || x === 'recovery';
 
 export interface JudgeTicket {
   attesterPub: Hex;
+  purpose: JudgePurpose;
   network: string;
   accountId: Hex;
   /** sha256(requestId), hex. */
@@ -51,14 +64,21 @@ export interface JudgeTicket {
   nonce: Hex;
   issuedAt: number;
   expiresAt: number;
+  /**
+   * Recovery only ('' for open): the client's ephemeral P-256 key, fixed
+   * before the session. This relay wraps its share to THIS key, read from its
+   * own stored ticket — so whoever replays the session's receipt and frames
+   * cannot have the share wrapped to themselves.
+   */
+  ephPub: string;
   sig: Hex;
 }
 
 type TicketFields = Omit<JudgeTicket, 'sig'>;
 
 function ticketMessage(t: TicketFields): Uint8Array {
-  return lengthPrefixed([TICKET_DOMAIN, t.network, t.accountId, t.requestCommit, t.nonce,
-    String(t.issuedAt), String(t.expiresAt), t.attesterPub]);
+  return lengthPrefixed([TICKET_DOMAIN, t.purpose, t.network, t.accountId, t.requestCommit, t.nonce,
+    String(t.issuedAt), String(t.expiresAt), t.attesterPub, t.ephPub]);
 }
 
 export function signTicket(t: TicketFields, priv: Hex): JudgeTicket {
@@ -66,9 +86,10 @@ export function signTicket(t: TicketFields, priv: Hex): JudgeTicket {
 }
 
 /** Shape, binding and signature; the window is the caller's (it owns the clock). */
-export function verifyTicket(t: unknown, network: string, accountId: Hex, requestCommit: Hex): t is JudgeTicket {
+export function verifyTicket(t: unknown, network: string, accountId: Hex, requestCommit: Hex, purpose: JudgePurpose = 'open'): t is JudgeTicket {
   if (!t || typeof t !== 'object') return false;
   const x = t as Record<string, unknown>;
+  if (x.purpose !== purpose || typeof x.ephPub !== 'string' || (purpose === 'recovery' ? !EPH.test(x.ephPub) : x.ephPub !== '')) return false;
   if (typeof x.attesterPub !== 'string' || !PUB.test(x.attesterPub) || x.network !== network
     || x.accountId !== accountId || x.requestCommit !== requestCommit
     || typeof x.nonce !== 'string' || !HEX32.test(x.nonce) || typeof x.sig !== 'string'
@@ -117,6 +138,30 @@ export function checkTicketRequest(x: unknown, network: string, now = Date.now()
     return { ok: false, status: 403, error: 'ticket request must be signed by the account key' };
   }
   return { ok: true, request: { accountId: b.accountId, requestCommit: b.requestCommit, ts: b.ts as number, sig: b.sig } };
+}
+
+/**
+ * A RECOVERY ticket request. Unsigned: the person recovering holds no key
+ * yet. It can therefore displace nothing — recovery tickets are keyed by
+ * (account, requestCommit), never one-per-account — and a relay issues one
+ * only for an account it holds a share for, not locked out (service.ts).
+ */
+export interface RecoveryTicketRequest {
+  purpose: 'recovery';
+  accountId: Hex;
+  requestCommit: Hex;
+  ephPub: string;
+}
+
+export type RecoveryTicketRequestCheck = { ok: true; request: RecoveryTicketRequest } | { ok: false; status: 400; error: string };
+
+export function checkRecoveryTicketRequest(x: unknown): RecoveryTicketRequestCheck {
+  const b = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+  if (b.purpose !== 'recovery' || typeof b.accountId !== 'string' || !PUB.test(b.accountId)
+    || typeof b.requestCommit !== 'string' || !HEX64.test(b.requestCommit) || typeof b.ephPub !== 'string' || !EPH.test(b.ephPub)) {
+    return { ok: false, status: 400, error: 'purpose \'recovery\', accountId (engine key), requestCommit (sha256 hex) and ephPub (uncompressed P-256 hex) required' };
+  }
+  return { ok: true, request: { purpose: 'recovery', accountId: b.accountId, requestCommit: b.requestCommit, ephPub: b.ephPub } };
 }
 
 export function requestCommitOf(requestId: Hex): Hex {
@@ -217,11 +262,16 @@ export interface JudgeSegments {
 }
 
 export interface JudgeReceipt {
+  /** Signed: a recovery receipt is never a creation receipt, nor the reverse. */
+  purpose: JudgePurpose;
   network: string;
   accountId: Hex;
   requestId: Hex;
   ticketsDigest: Hex;
-  /** The anchor nullifier the judged attestation commits to — signed here, so a checker never takes it from the client. */
+  /**
+   * open: the anchor nullifier the judged attestation commits to — signed here, so a checker never takes it from
+   * the client. recovery: '' (nothing is attested; each custodian matches the account's own binding).
+   */
   nullifier: string;
   frames: FrameRecord[];
   segments: JudgeSegments;
@@ -237,7 +287,7 @@ export function transcriptHash(frames: readonly FrameRecord[], segments: JudgeSe
 }
 
 function receiptMessage(r: ReceiptFields): Uint8Array {
-  return lengthPrefixed([RECEIPT_DOMAIN, r.network, r.accountId, r.requestId, r.ticketsDigest, r.nullifier,
+  return lengthPrefixed([RECEIPT_DOMAIN, r.purpose, r.network, r.accountId, r.requestId, r.ticketsDigest, r.nullifier,
     transcriptHash(r.frames, r.segments), String(r.issuedAt), r.judgePub]);
 }
 
@@ -269,7 +319,8 @@ export function receiptProblem(r: unknown, rules: TranscriptRules): string | und
     if (typeof x[k] !== 'string') return `receipt.${k} missing`;
   }
   if (!PUB.test(x.judgePub as string) || !HEX64.test(x.ticketsDigest as string) || !HEX32.test(x.requestId as string)) return 'receipt keys malformed';
-  if (!/^[0-9a-f-]{1,64}#\d{1,4}$/i.test(x.nullifier as string)) return 'receipt nullifier malformed';
+  if (!isPurpose(x.purpose)) return 'receipt purpose malformed';
+  if (x.purpose === 'open' ? !/^[0-9a-f-]{1,64}#\d{1,4}$/i.test(x.nullifier as string) : x.nullifier !== '') return 'receipt nullifier malformed';
   if (!Number.isSafeInteger(x.issuedAt)) return 'receipt.issuedAt malformed';
   const frames = x.frames;
   if (!Array.isArray(frames) || frames.length === 0 || frames.length > rules.maxFrames) return 'receipt frame count out of range';

@@ -5,7 +5,6 @@
  */
 
 import type { IncomingMessage } from 'http';
-import type { TrajectoryProof } from '../src/core/recovery-challenge.js';
 
 /** Bodies past this are refused (and the rest dropped unread). */
 export const MAX_JSON_BODY = 65536;
@@ -46,12 +45,8 @@ export function networkHeader(req: Pick<IncomingMessage, 'headers'>) {
 }
 
 export interface ShareStoreRequest {
-  accountId?: unknown; share?: unknown; ts?: unknown; sig?: unknown; descriptor?: unknown;
+  accountId?: unknown; share?: unknown; ts?: unknown; sig?: unknown;
   x?: number;   // integer-checked before it is compared
-}
-export interface ShareReleaseRequest {
-  accountId?: unknown; challengeId?: unknown; ephPub?: unknown;
-  proof: TrajectoryProof;   // unchecked until verifyTrajectory passes (it handles absence too)
 }
 export interface KeyBlobPostRequest { blob?: Record<string, unknown> | null }
 export interface FaceVerifyRequest {

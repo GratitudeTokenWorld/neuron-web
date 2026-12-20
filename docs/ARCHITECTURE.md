@@ -1700,16 +1700,15 @@ operators + federation + global dedup before production. History: HISTORY.md →
 
 **Keys are sealed under `XOR(faceBytes, pinBytes, shareBytes)`** (`pinVersion=3`,
 2026-08-15), with the 32-byte recovery share held ONLY by the attester relays,
-nid-bound, released to a live relay-matched face under server-side exponential
-backoff (`/recovery-share/release` — SUPERNODE.md). The share is Shamir 2-of-n
-across the attesters (`src/core/shamir.ts`); release requires a relay-verified
-action-sequence trajectory (`recovery-challenge.ts`), which raises cost but does
-not prove personhood — the numbers are client-computed. Devices cache the share
-after proving themselves, so relays are needed for fresh-device recovery only.
-Key blobs move over targeted `POST`/`GET /keyblob` only (§7) and are signed by
-the account's engine key, so only the owner can replace one (S25). The relay side
-is `relay/recovery.ts`, `relay/challenges.ts`, `relay/keyblobs.ts` and
-`relay/routes-identity.ts`;
+nid-bound, under server-side exponential backoff. The share is Shamir 2-of-n
+across the attesters (`src/core/shamir.ts`); since 2026-12-20 **each custodian
+releases its share only on its own judgement of a live session** (D14 recovery
+step, *Recovery release* below) — no endpoint takes a client descriptor. Devices
+cache the share after proving themselves, so relays are needed for fresh-device
+recovery only. Key blobs move over targeted `POST`/`GET /keyblob` only (§7) and
+are signed by the account's engine key, so only the owner can replace one (S25).
+The relay side is `relay/recovery.ts` (store, gate, `releaseOnJudgement`),
+`relay/judge/` (the sessions), `relay/keyblobs.ts` and `relay/routes-identity.ts`;
 CLAUDE.md → *Identity* keeps the one-line rules.
 
 **Accepted risk: the device's share cache is plain IndexedDB**
@@ -1873,28 +1872,57 @@ toward `ENROLL_SPREAD_WARN` would reject the good enrollment first. `DARK_LUMA`
 is wording-only. Reason from `matchOrLog`'s
 `[face] recovery match distance=… margin=… PASS/FAIL`, logged on passes too.
 
-**Recovery release** (`src/core/recovery-challenge.ts`, pure, imported by both
-sides: `relay/challenges.ts` draws and holds the sequence,
-`relay/routes-identity.ts` runs `verifyTrajectory`): the relay draws an ordered 3-of-5 action
-sequence per attempt; the client submits its detector's peak ratios,
-timestamps and a per-action descriptor; the relay checks order, ratio floor,
-human pacing, and that every descriptor matches the account's nid. This kills
-the still-photo attack and stolen-session replay. Ceiling: the numbers are
-client-computed, so tooling around a photo-derived descriptor can fabricate
-them; closing that needs trusted sensor data.
+**Recovery release (D14 recovery step, 2026-12-20).** A fresh device asks every
+attester relay for a RECOVERY ticket (`POST /judge/ticket`, `purpose:
+'recovery'`): unsigned — the person holds no key yet — and carrying a fresh
+ephemeral P-256 key (`ephPub`) that each relay signs into its ticket. A relay
+issues one only for an account it holds a share for and has not locked;
+recovery tickets are keyed by (account, requestCommit), so an unsigned request
+can displace neither the account's open ticket nor another person's recovery.
+The pick, the judged session and the spot-check are creation's, unchanged
+(below), with `purpose` signed into every ticket and receipt so a session can
+never be spent on the other purpose. Nothing is attested. Instead:
 
-Each action's descriptor is **captured at rest, not at the action peak**
-(`recoveryProofCapture`, `src/ui/capture.ts`). face-api's descriptor is only partly
-expression-invariant and barely pose-invariant: measured on a real run, a
-mid-action descriptor and one taken during a head turn — same person, session
-and lighting — were **0.501** apart, past the 0.45 that separates two people,
-so peak capture false-rejected the owner at both the client and the relay's
-nid match. The relax hold after each action is back at neutral, so identity is
-taken there; the peak ratio still attests the action, and one presence guard
-ties both frames to the same continuously visible face.
+- the **judge**, on a passed session, matches ITS OWN descriptor (the sample
+  average) 1:N against its face DB (`findMatchingFace`, RAW at 0.45) and
+  releases its share only if the match is the `nid` the share was bound to;
+- the **checker**, after its own draw, detector and re-judgement, matches ITS
+  OWN canonical the same way and releases its own share.
 
-**Liveness is judged on the relays (D14, built 2026-12-20, account creation
-only).** Until then `/face-verify/verify` took a client-supplied descriptor and
+Each share is ECDH-wrapped to the `ephPub` in that relay's own stored ticket,
+so a party replaying the session's receipt and frames receives a share it cannot
+open. A mismatch, or a checker's refused spot-check, is one step of the
+per-account backoff (3 free, 30 s·4ⁿ⁻⁴, 24 h cap), checked at ticket, hello and
+release; 30 release decisions per IP per day. The client unwraps both shares and
+combines them only within one split (same `ts`, distinct x). The local
+canonical used by `recoverKeysWithFace`'s client-side match comes from the
+judge's own sample frames (`faceMapFromFrames`), as at creation. Code:
+`relay/recovery.ts` (`releaseGate`, `releaseOnJudgement`), `relay/judge/service.ts`,
+`src/network/judge-client.ts` (`requestRecoveryTickets`),
+`src/network/recovery-share.ts` (`combineReleasedShares`), `src/ui/capture.ts`
+(`judgedRecoveryCapture`). Attacks performed as tests:
+`relay/judge/recovery.test.ts`; residuals: §13 S41.
+
+The client-computed trajectory proof that preceded it
+(`recovery-challenge.ts`, `/recovery-share/challenge|release`) is deleted, and
+so is the store's "bind a nid from a live client descriptor" path: a relay that
+did not attest an account's open cannot become its custodian. Descriptors are
+compared at rest, never at an action peak (one person measured 0.501 apart
+mid-action, past the 0.45 gate) — the judge's samples and rest frames are
+taken in holds for that reason.
+
+**Change-face is not judged, and differs** (`update-face.ts`): no relay decides
+anything in it. The person already holds the keys, the PIN and the cached
+share; the operation re-seals their own blob under a new canonical. The
+relays' binding (`nid`, face DB entry) is untouched, so a change-face to
+another human cannot move what the shares release to — it only makes the
+account unrecoverable by relay until that human is the enrolled one again. Its
+local liveness check is this device's own policy, protecting nothing that key
+possession does not already grant. What would need judging is a *relay-side*
+rebind (updating the bound face as a person ages); that does not exist (§13 S41).
+
+**Liveness is judged on the relays (D14, built 2026-12-20: account creation,
+and since the same day recovery's share release — above).** Until then `/face-verify/verify` took a client-supplied descriptor and
 never saw a camera; that endpoint is gone. Code: `relay/judge/` (service,
 session, spot-check, tickets, detector pool), `src/core/judge-protocol.ts` (every
 rule both sides compute), `src/network/judge-client.ts` (the browser half).
@@ -2006,14 +2034,14 @@ address (/64); hello 10 s, idle 5 s, setup 70 s, actions 135 s, spot upload
 or addons) with an empty environment, so a decoder exploit cannot read the
 relay's keys, shares or face DB.
 
-*Not yet judged:* recovery still releases shares on the client-computed
-trajectory proof above; each custodian releasing only on its own judgement is
-the next step. Change-face (`update-face.ts`) is a local operation and still
-runs the local capture.
+*Not judged:* change-face (`update-face.ts`) and recovery on a device that
+already holds its share — local operations no relay takes part in (above).
 
 *Dev:* the synthetic face (`src/core/test-face.ts`) cannot stream a camera, so
 a `LOCAL_ONLY` + `TEST_FACE=1` relay exposes `POST /judge/dev-synthetic`, which
-attests a synthetic descriptor through the same `attestFace` gates; it exists
+attests a synthetic descriptor through the same `attestFace` gates (or, with
+recovery tickets, releases a share through the same `releaseOnJudgement`
+match); it exists
 only when the relay's key is outside every baked set and answers only a raw
 loopback socket without `X-Forwarded-For` (Caddy's proxy also arrives from
 loopback). Nothing of it is in `dist/` (CLAUDE.md → *Remove before production*).
@@ -2327,6 +2355,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S38 | **D14's ceilings (relay-judged liveness, 2026-12-20).** Attacked before and after building (black-hat-review). Closed: a client-supplied descriptor (no endpoint takes one); a looped still (static abort); a picture for the identity behind a live head (sweep-frame identity gate on both relays — a test performs the splice); judge receipts and tickets replayed across accounts, requests, ticket sets or roles (all bound and spent once); frame substitution at the checker (hashes fixed by the judge before the draw); a client steering the pick by `requestId` (commit before nonces). Open, priced: **(a)** judge shopping — a client can discard tickets and ask again, bounded by 40 tickets per address per day, and with two identical relays it only matters if one is hostile; **(b)** a colluding relay can choose its nonce after seeing the other ticket, so it can make itself judge; **(c)** a rogue judge plus recorded video of a real stranger (walking toward a camera, acting) passes the checker, which proves only that the drawn frames are consistent, not that they were live or when — its 1:N gate still caps that stranger at `FACE_MAX`; **(d)** a virtual camera fed a real-time face puppet or deepfake passes both relays (no sensor attestation exists); **(e)** onboarding DoS: one worker per box, a no-face stream holds it until the 60-s setup deadline, so ~36–72 addresses (or /64s) cycling tickets hold one relay's judge all day (40 sessions × 60 s per address per day; half the picks name the other judge); **(f) FIXED 2026-12-20** (`bab0f69`): the ticket request is signed by the account's engine key over (network, account, requestCommit, ts ±2 min) and verified before a ticket is issued, so only the key's holder can replace a live ticket; a replay inside the window returns the same ticket (was: a stranger who learned an account key before its open could replace its live ticket, failing that creation once — d0-d14 §7 step 1.6); **(g)** both relays see the face video (judge: every analysed frame; checker: 30–60), linked to IP, account and username — kept in memory only, logged as counts only | **OPEN** — (a)/(b) need the committee's finalised block in the seed; (c) needs a checker in another failure domain (§10.5) and sensor attestation; (d) has no fix in sight; (e) an earlier no-face abort, cut-off from real T1 traces (decided 2026-12-20: after T1); (f) fixed | `relay/judge/`, `src/core/judge-protocol.ts`, `src/network/judge-client.ts` |
 | S39 | **Shared calibration's price (D11, 2026-12-20).** Signed probe results counted once per attested account, the 3rd-highest knee credited (§8.3). Closed: one local prober counting as three; forged, unattested, self-measured, other-network and replayed-past-the-window results (tests); one attested account filling a relay's store with made-up provider keys (≤ 512 per prober); and, found building it, the ladder never running against a spot-checked holder (every spot-check sample reset the walk's due time, so no holder was ever calibrated — `calibratedAt` now records walks only), and a walk too thin to judge (one batch per rung gave rungs 1 and 2 fewer than `MIN_SAMPLES_PER_LEVEL` = 3 samples; each rung now runs batches of its concurrency until it has 3). Open, priced: **(a)** a ring of 3 attested accounts sets any capacity for a provider — it lowers that provider's copies above the floor, never below 10, never earnings; **(b) FIXED 2026-12-20** (`187afc7`): which ≤ 8 results a relay (and a client book, over its union of relays) keeps per provider is the lowest `H(salt ‖ provider ‖ prober)`, one per prober (its newest replaces its own), under the holder's own secret random salt — posting order, freshness and a key ground before its open buy nothing, so an attacker's expected share of a provider's slots ≈ its share of the attested probers of that provider reaching that holder; the expiry window, the 512-per-prober and 50,000-in-all caps still remove (was: 8 attested accounts posting fresh results crowded honest probers out); **(c)** a prober is not bound to having fetched anything: an attested human may sign a result for a provider it never probed (the 3-human bound is the only bound); **(d) BUILT 2026-12-20**: the throughput half — a prober times 3 × 1 MiB ranged reads of one of its own blocks the provider holds, from the first byte back, signed on the same result and counted by the same rules (§8.3); it only lowers a capacity (`min(knee, throughput × W / S)`), so a 3-account ring inflating it buys nothing, and deflating it costs what (a) costs; **(e) new, priced**: a prober skips its throughput leg once 8 probers already carry a rate for that provider (the fan-in bound), so 8 attested accounts keeping 8 low rates in front of a selector suppress honest legs and set that provider's large-file capacity low — more copies of read-demanded large files it holds, never above 30, never earnings | **open** — (a), (c) accepted (DECISIONS 2026-12-20), (b) fixed, (d) built; (e) for Lucian | `engine/content/probe-result.ts`, `network/storage/calibration-book.ts`, `relay/calibration.ts` |
 | S40 | **The account directory and the presence gate cost a keypair, not a human.** `archiveAccountRecord` admits any self-signed record, and `acceptPresence` gated beacons on that directory; its comments claimed an attested open. The archive likewise admits a `storage-register` at index ≥ 1 whose open it never saw. So keypair Sybils could (a) fill the presence store — `MAX_PRESENCE` 100,000, oldest-update-first eviction, at `PRESENCE_POST_IP_MAX` 30/min per IP: ~3,300 IP-minutes, DERIVED — evicting honest beacons (addresses) between their 30-min re-posts; (b) until 2026-12-20, take discovery slots. Read from code, not attacked | **(a), (b) FIXED 2026-12-20; (c) open.** (b): `/providers` lists only accounts whose attested open is archived (§8.4). (a): `POST /presence` holds a beacon only when the poster's open (an index-0 row, admitted only through `checkOpenBlock`) is archived on that relay — `EngineRowStore.hasOpen`, the listing's own test (`f4fae1c`). **Bound (DERIVED):** each held beacon is one attested human, so evicting an honest beacon by flooding needs > 100,000 − (honest held) attested opens on that relay, where it needed keypairs and ~3,300 IP-minutes. The race (a beacon before its open) is a distinct 404 `no-attested-open`; the client re-posts the same envelope to that relay at 15 s / 60 s / 5 min, and a relay holding the directory record but not the open asks peers for the chain (one limiter). Tests: `relay/presence.test.ts` → *S40* (directory-only keypairs refused — fails on the old gate; a register without its open refused; the race; a keypair flood evicts nothing). **(c) the directory itself** still admits any self-signed record: it is persisted with no cap (growth at gossip rate per keypair), its unattested `/resolve` fallback answers nothing when two pubs claim a name (S15) — so a keypair can blank an unregistered name — and it guards the inbound and presence backfill triggers (both through the backfill limiter). Not gated with (a): the owner publishes its record right after its open on a different topic, so a gated directory drops a record that wins the race until the owner's 20-s republish (lost if it goes offline first), the `/resolve`-miss backfill heals only records the gate would now refuse, and boot loads it unconditionally — a change of its own (a bounded pending-open set), awaiting Lucian | `relay/presence.ts`, `relay/accounts.ts`, `relay/engine-blocks.ts` |
+| S41 | **The D14 recovery step's ceilings (2026-12-20).** Attacked before and after building (black-hat-review; `relay/judge/recovery.test.ts` performs each closed attack). Closed: a client-supplied descriptor (no release takes one; the trajectory endpoints are gone); a session judged for account A releasing B's share (A's live face misses B's `nid`, one backoff step for B); tickets or receipts replayed across requests, roles or purposes (`purpose` signed into tickets and receipts, single spend per role); a stranger replaying the victim's receipt and frames to the checker (the share is wrapped to the `ephPub` in the checker's own ticket — the stranger cannot open it); one relay acting as both judge and checker; a photo (depth sweep), a looped still (static abort), a live head lending its sweep to the victim's picture (sweep identity gate). Open, priced: **(a)** a **rogue custodian** that judged or checked the victim's creation can have kept those frames; picked as judge (½ per ticket set, retried within ticket caps and the backoff), it signs a receipt over them and the honest checker — which re-judges frames, not their liveness or timing (S38 (c)) — releases its share; with its own share and the victim's PIN (600k-iteration PBKDF2 per guess, offline against the public blob's verifier) the account opens. Needs a relay key, the victim's PIN, and recorded frames. Two full sessions (each custodian judging live) would raise this to S38 (d)-class injection — a decision, not built; **(b)** **lockout DoS:** anyone may run a session naming a victim account and fail the match; each failure is a backoff step for the owner (24 h cap). It now costs a full camera session per step (was: one HTTP POST), bounded by 30 release decisions per IP per day; **(c)** recovery tickets are unsigned: they fill the shared 10,000-ticket ceiling at 40 per address /64 per day, as open tickets from throwaway keys already can (S38 (e) class); **(d)** **heal path removed:** a relay that did not attest an account's open cannot become its custodian (the client-descriptor binding was the only way); with every account attested by both baked relays this changes nothing today, and a third attester added later starts with no custodies until a wipe; **(e)** change-face is not judged and has no relay-side rebind: as a face ages away from the bound one, relay recovery degrades and only a new account fixes it | **OPEN** — (a) needs Lucian's call (two judged sessions vs. accept), and in the end sensor attestation; (b) accepted at the current cost; (c) as S38 (e); (d)/(e) a judged, account-signed rebind if wanted | `relay/recovery.ts`, `relay/judge/service.ts`, `relay/judge/tickets.ts`, `src/network/judge-client.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |

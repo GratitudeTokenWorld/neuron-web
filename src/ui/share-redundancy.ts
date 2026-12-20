@@ -23,10 +23,10 @@ const shareRefreshChecked = new Set<string>();
  * fixed at creation, so an account made while a relay was down stays one
  * custodian loss from unrecoverable. Fire-and-forget; never delays a user action.
  */
-export function repairShareRedundancy(accountId: string, secret: Uint8Array, enginePriv: string, descriptor?: number[]): void {
+export function repairShareRedundancy(accountId: string, secret: Uint8Array, enginePriv: string): void {
   if (shareRefreshChecked.has(accountId)) return;
   shareRefreshChecked.add(accountId);
-  void refreshShareRedundancy(attesterHttpBases(), accountId, node.ledger.network, secret, enginePriv, descriptor)
+  void refreshShareRedundancy(attesterHttpBases(), accountId, node.ledger.network, secret, enginePriv)
     .then(r => {
       if (r.refreshed) addLog(`Recovery: share redundancy repaired — ${r.reason}`, 'success');
       else if (r.custodians === 0) addLog(`Recovery: share redundancy NOT repaired — ${r.reason}`, 'error');

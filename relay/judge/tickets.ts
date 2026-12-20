@@ -10,14 +10,18 @@
  * checkTicketRequest), so only the key's holder can replace a live ticket
  * (S38 (f)); a repeat for the same live requestCommit returns the same ticket.
  *
- * Bounded: one live ticket per account key (a new one replaces it), a global
+ * Recovery tickets (purpose 'recovery') are unsigned — the person recovering
+ * holds no key — so they replace nothing: keyed by (account, requestCommit),
+ * issued only for an account this relay holds a share for (service.ts).
+ *
+ * Bounded: one live open ticket per account key (a new one replaces it), a global
  * ceiling (refuse new at capacity, never evict a live one — a person may be
  * mid-session), a per-IP (/64) daily cap, and expiry as the remover.
  * Owns `tickets`.
  */
 import { randomBytes } from 'crypto';
 import {
-  pickRoles, requestCommitOf, sameSet, signTicket, verifyTicket, TICKET_TTL_MS, type JudgePick, type JudgeTicket,
+  pickRoles, requestCommitOf, sameSet, signTicket, verifyTicket, TICKET_TTL_MS, type JudgePick, type JudgePurpose, type JudgeTicket,
 } from '../../src/core/judge-protocol.js';
 import { BAKED_ATTESTERS } from '../../src/engine/core/trusted-attesters.js';
 import type { AttesterKey } from '../identity-keys.js';
@@ -27,8 +31,16 @@ export const MAX_TICKETS = 10_000;
 
 interface Stored { ticket: JudgeTicket; usedAsJudge: boolean; usedAsChecker: boolean }
 
-/** `${relay key}:${network}:${accountId}` → the account's one live ticket (keyed by relay too: tests run two in one process). Insertion order = issue order (one TTL), so expiry is a prefix. */
+/**
+ * `${relay key}:${network}:${accountId}` → the account's one live open ticket; recovery tickets under
+ * `${relay key}:${network}:recovery:${accountId}:${requestCommit}` (keyed by relay too: tests run two in one
+ * process). Insertion order = issue order (one TTL), so expiry is a prefix.
+ */
 export const tickets = new Map<string, Stored>();
+
+export function ticketKey(self: string, network: string, accountId: string, purpose: JudgePurpose, requestCommit: string): string {
+  return purpose === 'open' ? `${self}:${network}:${accountId}` : `${self}:${network}:recovery:${accountId}:${requestCommit}`;
+}
 
 function prune(now: number): void {
   for (const [k, s] of tickets) {
@@ -50,15 +62,16 @@ export function pickSet(network: string, self: string, devSelfOnly: boolean): st
 
 export function issueTicket(
   network: string, accountId: string, requestCommit: string, attester: AttesterKey, now = Date.now(),
+  purpose: JudgePurpose = 'open', ephPub = '',
 ): JudgeTicket | null {
   prune(now);
-  const key = `${attester.pub}:${network}:${accountId}`;
+  const key = ticketKey(attester.pub, network, accountId, purpose, requestCommit);
   // A replayed (or repeated: two bases, one relay) request: the same ticket, no new nonce.
   const live = tickets.get(key);
   if (live && live.ticket.requestCommit === requestCommit && live.ticket.expiresAt >= now) return live.ticket;
   if (!live && tickets.size >= MAX_TICKETS) return null;
   const ticket = signTicket({
-    attesterPub: attester.pub, network, accountId, requestCommit,
+    attesterPub: attester.pub, purpose, ephPub, network, accountId, requestCommit,
     nonce: randomBytes(16).toString('hex'), issuedAt: now, expiresAt: now + TICKET_TTL_MS,
   }, attester.priv);
   tickets.delete(key);   // re-insert at the end: keeps the map in expiry order
@@ -67,13 +80,16 @@ export function issueTicket(
 }
 
 export interface Hello {
+  /** Absent = 'open' (service.ts normalises it before admitHello). */
+  purpose?: JudgePurpose;
   network: string;
   accountId: string;
   requestId: string;
   tickets: unknown[];
 }
 
-export type HelloCheck = { ok: true; pick: JudgePick } | { ok: false; error: string };
+/** `ephPub`: from THIS relay's stored ticket, never from the hello. */
+export type HelloCheck = { ok: true; pick: JudgePick; ephPub: string } | { ok: false; error: string };
 
 /**
  * Admit a session in `role` on this relay: every ticket genuine and for this
@@ -86,14 +102,15 @@ export function admitHello(
   if (typeof h.accountId !== 'string' || !/^0[23][0-9a-f]{64}$/.test(h.accountId)) return { ok: false, error: 'accountId malformed' };
   if (typeof h.requestId !== 'string' || !/^[0-9a-f]{32}$/.test(h.requestId)) return { ok: false, error: 'requestId malformed' };
   if (!Array.isArray(h.tickets) || h.tickets.length > 16) return { ok: false, error: 'tickets malformed' };
+  const purpose = h.purpose ?? 'open';
   const commit = requestCommitOf(h.requestId);
   const ts: JudgeTicket[] = [];
   for (const t of h.tickets) {
-    if (!verifyTicket(t, h.network, h.accountId, commit)) return { ok: false, error: 'a ticket does not verify for this request' };
+    if (!verifyTicket(t, h.network, h.accountId, commit, purpose)) return { ok: false, error: 'a ticket does not verify for this request' };
     ts.push(t);
   }
   if (!sameSet(ts.map(t => t.attesterPub), set)) return { ok: false, error: 'tickets are not exactly the pick set' };
-  const stored = tickets.get(`${self}:${h.network}:${h.accountId}`);
+  const stored = tickets.get(ticketKey(self, h.network, h.accountId, purpose, commit));
   const mine = ts.find(t => t.attesterPub === self);
   if (!stored || !mine || stored.ticket.nonce !== mine.nonce || stored.ticket.requestCommit !== commit) {
     return { ok: false, error: 'not the ticket this relay issued for this account' };
@@ -104,7 +121,7 @@ export function admitHello(
   try { pick = pickRoles(h.network, h.accountId, h.requestId, ts); } catch (e) { return { ok: false, error: (e as Error).message }; }
   if ((role === 'judge' ? pick.judge : pick.checker) !== self) return { ok: false, error: `this relay is not the picked ${role}` };
   if (role === 'judge') stored.usedAsJudge = true; else stored.usedAsChecker = true;
-  return { ok: true, pick };
+  return { ok: true, pick, ephPub: stored.ticket.ephPub };
 }
 
 /** Wipe (generation.ts): tickets name accounts the wipe destroyed. */

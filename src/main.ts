@@ -8,7 +8,7 @@
  */
 // Library modules first, in the order the single-script main.ts imported them,
 // so module evaluation order is unchanged by the split. (Its type-only imports —
-// core/dag-ledger, engine/core/attestation, core/recovery-challenge — were
+// core/dag-ledger, engine/core/attestation, core/recovery-challenge (deleted with D14 recovery) — were
 // elided by the compiler and are deliberately absent here.)
 import './network/node';
 import './core/account';

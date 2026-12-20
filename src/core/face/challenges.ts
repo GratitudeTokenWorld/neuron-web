@@ -96,7 +96,7 @@ export const HOLD_FRACTION = 0.75;
 export type ChallengeStep =
   /** Fallback calibration frame (no caller neutral): show cue, poll again soon. */
   | { kind: 'calibrating'; cue: CaptureCue }
-  /** Passed: show cue, report `peakRatio` to the recovery proof, stop. */
+  /** Passed: show cue, stop. `peakRatio`: the weakest signal's peak over its threshold (≥ 1 on a pass) — for the debug trace and tests. */
   | { kind: 'pass'; cue: CaptureCue; peakRatio: number }
   /**
    * Not yet. `progress` is the unclamped fraction the bar is drawn from (the

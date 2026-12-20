@@ -145,9 +145,10 @@ describe('judge service over sockets, driven by the real client (network/judge-c
 
   it('the picked judge judges the session and signs a judged attestation and a receipt', () => {
     if (!judged.ok) throw new Error(judged.error);
-    expect(judged.attestation.type).toBe(PERSONHOOD_JUDGED);
-    expect(judged.attestation.attesterPub).toBe(t.pick.judge);
-    expect(verifyAttestation(judged.attestation, { network: NET, accountId: t.accountId }, deriveCommitment(judged.nullifier, t.accountId))).toBe(true);
+    expect(judged.attestation!.type).toBe(PERSONHOOD_JUDGED);
+    expect(judged.attestation!.attesterPub).toBe(t.pick.judge);
+    expect(verifyAttestation(judged.attestation!, { network: NET, accountId: t.accountId }, deriveCommitment(judged.nullifier!, t.accountId))).toBe(true);
+    expect(judged.share).toBeUndefined();
     // The client keeps only frames a checker could draw — never more than the judge analysed.
     expect(judged.frames.size).toBeLessThanOrEqual(judged.receipt.frames.length);
   });
@@ -156,8 +157,8 @@ describe('judge service over sockets, driven by the real client (network/judge-c
     if (!judged.ok) throw new Error(judged.error);
     const out = await spotCheck(t, 'alice', judged.receipt, judged.frames, () => {});
     if (!out.ok) throw new Error(out.error);
-    expect(out.attestation.type).toBe(PERSONHOOD_SPOTCHECK);
-    expect(out.attestation.attesterPub).toBe(t.pick.checker);
+    expect(out.attestation!.type).toBe(PERSONHOOD_SPOTCHECK);
+    expect(out.attestation!.attesterPub).toBe(t.pick.checker);
     expect(out.nullifier).toBe(judged.nullifier);
   });
 

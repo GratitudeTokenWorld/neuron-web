@@ -1,17 +1,19 @@
 /**
- * Camera modal, capture audio + cue, and the two face-capture flows
- * (challengeAndCapture for enrollment/change-face, recoveryProofCapture for recovery).
+ * Camera modal, capture audio + cue, and the face-capture flows: judged on the
+ * relays (D14) for enrollment (judgedCapture) and share release
+ * (judgedRecoveryCapture); local (challengeAndCapture) only where no relay
+ * decides anything — change-face and a device that already holds its share.
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { CHALLENGE_EXPRESSIONS, type ChallengeAction, EXPRESSIONS_PER_RUN, calibrateNeutral, captureFaceDescriptor, detectChallenge, enrollFace, faceMapFromFrames, holdPresence, jpegFrame, newPresenceGuard, stopCamera, type FaceMap } from '../core/face-verify';
+import { CHALLENGE_EXPRESSIONS, type ChallengeAction, EXPRESSIONS_PER_RUN, calibrateNeutral, detectChallenge, enrollFace, faceMapFromFrames, holdPresence, jpegFrame, newPresenceGuard, stopCamera, type FaceMap } from '../core/face-verify';
 import { TEST_FACE_BUILD, testFaceSeed } from '../core/test-face';
 import type { TypedAttestation } from '../engine/core/attestation';
-import { devSyntheticJudgement, judgeSession, spotCheck, type JudgeFailure, type JudgeTickets } from '../network/judge-client';
+import {
+  devSyntheticJudgement, judgeSession, spotCheck, type JudgeFailure, type JudgeOutcome, type JudgeTickets, type SpotOutcome, type WrappedShare,
+} from '../network/judge-client';
 import { presenceSummary } from '../core/face/presence';
 import type { CaptureCue } from '../core/face/cues';
-import type { ActionProof, TrajectoryProof } from '../core/recovery-challenge';
-import type { RelayRecoveryChallenge } from '../network/recovery-share';
 import { $, escHtml } from './dom';
 import { addLog } from './log';
 import { appState } from './state';
@@ -329,6 +331,11 @@ export type JudgedCapture =
   | { faceMap: FaceMap; attestations: TypedAttestation[]; nullifier: string }
   | { failure: FaceCaptureFailure; refusal?: string };
 
+/** A recovery session's yield: the local canonical (from the judge's own sample frames) and every share released. */
+export type JudgedRecovery =
+  | { faceMap: FaceMap; shares: WrappedShare[] }
+  | { failure: FaceCaptureFailure; refusal?: string; retryAfterS?: number };
+
 function fromJudge(f: JudgeFailure | undefined, error: string): FaceCaptureFailure {
   switch (f?.kind) {
     case 'presence': case 'capture': case 'quality': case 'multi': case 'static': case 'identity': return { kind: f.kind };
@@ -339,25 +346,20 @@ function fromJudge(f: JudgeFailure | undefined, error: string): FaceCaptureFailu
   }
 }
 
+type Refused = { failure: FaceCaptureFailure; refusal?: string; retryAfterS?: number };
+const refused = (o: { failure?: JudgeFailure; error: string; refusal?: string; retryAfterS?: number }): Refused =>
+  ({ failure: fromJudge(o.failure, o.error), refusal: o.refusal, ...(o.retryAfterS !== undefined ? { retryAfterS: o.retryAfterS } : {}) });
+
 /**
- * D14 enrollment: the camera session is judged by the picked relay, not here —
- * frames go up, cues come back and are drawn as-is — then the picked second
- * relay re-judges the frames it draws. The custody canonical is computed on
- * this device from the judge's own sample frames (faceMapFromFrames), so the
- * face that unlocks the key blob is the face that was judged.
+ * D14: the camera session is judged by the picked relay, not here — frames go
+ * up, cues come back and are drawn as-is — then the picked second relay
+ * re-judges the frames it draws. The canonical is computed on this device
+ * from the judge's own sample frames (faceMapFromFrames), so the face that
+ * seals (or unlocks) the key blob is the face that was judged. Shared by
+ * enrollment and recovery: `t.purpose` decides what the relays hand back.
  */
-export async function judgedCapture(video: HTMLVideoElement, t: JudgeTickets, username: string): Promise<JudgedCapture> {
-  // ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION: synthetic face, no camera judged (CLAUDE.md table).
-  if (TEST_FACE_BUILD) {
-    const seed = testFaceSeed();
-    if (seed) {
-      const faceMap = await enrollFace(video, () => {});
-      if (!faceMap || faceMap === 'low-quality') return { failure: { kind: 'capture' } };
-      const r = await devSyntheticJudgement(t, username, faceMap.canonical);
-      if (!r.ok) return { failure: { kind: 'judge', error: r.error }, refusal: r.refusal };
-      return { faceMap, attestations: [r.attestation], nullifier: r.nullifier };
-    }
-  }
+async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: string):
+  Promise<{ faceMap: FaceMap; judged: JudgeOutcome & { ok: true }; spot: (SpotOutcome & { ok: true }) | null } | Refused> {
   let stepTotal = 0;
   const judged = await judgeSession(t, username, {
     status: (text) => setCameraStatus(text ? `<span class="spinner"></span> ${escHtml(text)}` : ''),
@@ -370,7 +372,7 @@ export async function judgedCapture(video: HTMLVideoElement, t: JudgeTickets, us
   });
   if (!judged.ok) {
     addLog(`FaceID: judge refused — ${judged.error}${judged.failure ? ` (${JSON.stringify(judged.failure)})` : ''}`, 'error');
-    return { failure: fromJudge(judged.failure, judged.error), refusal: judged.refusal };
+    return refused(judged);
   }
   addLog(`FaceID: judged by ${t.pick.judge.slice(0, 10)}… on ${judged.receipt.frames.length} frames`, 'info');
 
@@ -379,100 +381,57 @@ export async function judgedCapture(video: HTMLVideoElement, t: JudgeTickets, us
   if (faceMap === 'multi') return { failure: { kind: 'multi' } };
   if (!faceMap) return { failure: { kind: 'capture' } };
 
-  if (!t.pick.checker) return { faceMap, attestations: [judged.attestation], nullifier: judged.nullifier };
+  if (!t.pick.checker) return { faceMap, judged, spot: null };
   setCameraStatus('<span class="spinner"></span> Second relay checking…');
   const spot = await spotCheck(t, username, judged.receipt, judged.frames, (text) => setCameraStatus(`<span class="spinner"></span> ${escHtml(text)}`));
   judged.frames.clear();
   if (!spot.ok) {
     addLog(`FaceID: spot-check refused — ${spot.error}${spot.failure ? ` (${JSON.stringify(spot.failure)})` : ''}`, 'error');
-    return { failure: fromJudge(spot.failure, spot.error), refusal: spot.refusal };
+    return refused(spot);
   }
   setCaptureSteps(stepTotal);
   await new Promise(resolve => setTimeout(resolve, CAPTURE_DONE_DWELL_MS));
-  return { faceMap, attestations: [judged.attestation, spot.attestation], nullifier: judged.nullifier };
+  return { faceMap, judged, spot };
+}
+
+/** D14 enrollment: a judged attestation from the judge and a spot-check attestation from the checker. */
+export async function judgedCapture(video: HTMLVideoElement, t: JudgeTickets, username: string): Promise<JudgedCapture> {
+  // ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION: synthetic face, no camera judged (CLAUDE.md table).
+  if (TEST_FACE_BUILD) {
+    const seed = testFaceSeed();
+    if (seed) {
+      const faceMap = await enrollFace(video, () => {});
+      if (!faceMap || faceMap === 'low-quality') return { failure: { kind: 'capture' } };
+      const r = await devSyntheticJudgement(t, username, faceMap.canonical);
+      if (!r.ok || !r.attestation || !r.nullifier) return { failure: { kind: 'judge', error: r.ok ? 'no attestation' : r.error }, refusal: r.ok ? undefined : r.refusal };
+      return { faceMap, attestations: [r.attestation], nullifier: r.nullifier };
+    }
+  }
+  const r = await judgedRun(video, t, username);
+  if ('failure' in r) return r;
+  const { judged, spot } = r;
+  if (!judged.attestation || !judged.nullifier || (spot && !spot.attestation)) return { failure: { kind: 'judge', error: 'the relays answered without an attestation' } };
+  return { faceMap: r.faceMap, attestations: [judged.attestation, ...(spot?.attestation ? [spot.attestation] : [])], nullifier: judged.nullifier };
 }
 
 /**
- * Recovery capture with per-relay trajectory proofs: the sequences are DICTATED
- * BY THE RELAYS, and each action's detector numbers + a descriptor are recorded
- * for that relay to verify (recovery-challenge.ts). Every relay's sequence runs
- * in ONE session under ONE presence guard, so there are no separate runs to
- * splice. Setup runs first, as in enrollment, and yields the neutral descriptor.
+ * D14 recovery: the same judged session, purpose 'recovery'. The judge and the
+ * checker each release THEIR OWN share on their own judgement (and their own
+ * 1:N match against the account's bound face); nothing here can ask for one.
  */
-export async function recoveryProofCapture(
-  video: HTMLVideoElement,
-  challenges: readonly RelayRecoveryChallenge[],
-): Promise<{ proofs: Map<string, TrajectoryProof>; faceMap: FaceMap } | { failure: FaceCaptureFailure }> {
-  const presence = newPresenceGuard(undefined, undefined, false);   // armed by the first face
-  const totalSteps = challenges.reduce((n, c) => n + c.sequence.length, 0) + 2; // setup + actions + capture
-  setCaptureStepCount(totalSteps);
-
-  setCaptureSteps(0, 0);
-  const setup = await calibrateNeutral(video, cue => renderCaptureCue(cue), presence);
-  if (!setup.ok) {
-    addLog(`FaceID: setup failed (${setup.reason}) [${presenceSummary(presence)}]`, 'error');
-    return { failure: setup.reason === 'presence' ? { kind: 'presence' } : { kind: 'setup', reason: setup.reason } };
-  }
-  setCaptureSteps(1, 1);
-
-  // Neutral descriptor: the relaxed-face anchor every relay compares against.
-  const neutralShot = await captureFaceDescriptor(video);
-  if (neutralShot === 'multi' || !neutralShot) {
-    addLog(`FaceID: could not capture the neutral reference [${presenceSummary(presence)}]`, 'error');
-    return { failure: neutralShot === 'multi' ? { kind: 'setup', reason: 'multi-face' } : { kind: 'capture' } };
-  }
-
-  const proofs = new Map<string, TrajectoryProof>();
-  let step = 1;
-  for (const ch of challenges) {
-    const actions: ActionProof[] = [];
-    for (const action of ch.sequence) {
-      let peak = 0;
-      const done = await detectChallenge(
-        video, action as unknown as ChallengeAction, undefined,
-        cue => renderCaptureCue(cue), presence, setup.neutral,
-        (ratio) => { peak = ratio; },
-      );
-      if (!done) {
-        addLog(`FaceID: ${presence.lost ? 'out of frame or too dark' : `challenge "${action}" not detected`} [${presenceSummary(presence)}]`, 'error');
-        return { failure: presence.lost ? { kind: 'presence' } : { kind: 'challenge', action } };
-      }
-      // `t` is the PASS moment (what the pacing check judges); the descriptor
-      // is taken a beat later, at rest — see below.
-      const passedAt = Date.now();
-      setCaptureSteps(++step, step);
-      renderCaptureCue({ label: 'Relax your face', guide: 'hold', left: 0, right: 0 });
-      if (!await holdPresence(video, 1000, presence, cue => renderCaptureCue(cue))) {
-        addLog(`FaceID: out of frame or too dark between checks [${presenceSummary(presence)}]`, 'error');
-        return { failure: { kind: 'presence' } };
-      }
-
-      // DESCRIPTOR AT REST, NOT AT THE ACTION PEAK: one person measured 0.501
-      // apart mid-action vs mid-turn (> the 0.45 gate), false-rejecting the
-      // owner here and at the relay's nid match. The ratio still proves the
-      // action and the presence guard ties this frame to the same face
-      // (recovery-challenge.ts DESCRIPTOR_MAX_PAIRWISE).
-      const shot = await captureFaceDescriptor(video);
-      if (shot === 'multi') return { failure: { kind: 'setup', reason: 'multi-face' } };
-      if (!shot) return { failure: { kind: 'capture' } };
-      actions.push({ action, ratio: peak, t: passedAt, descriptor: shot.data });
+export async function judgedRecoveryCapture(video: HTMLVideoElement, t: JudgeTickets): Promise<JudgedRecovery> {
+  // ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION: synthetic face, no camera judged (CLAUDE.md table).
+  if (TEST_FACE_BUILD) {
+    const seed = testFaceSeed();
+    if (seed) {
+      const faceMap = await enrollFace(video, () => {});
+      if (!faceMap || faceMap === 'low-quality') return { failure: { kind: 'capture' } };
+      const r = await devSyntheticJudgement(t, '', faceMap.canonical);
+      if (!r.ok) return refused(r);
+      return { faceMap, shares: r.share ? [r.share] : [] };
     }
-    proofs.set(ch.base, { neutralDescriptor: neutralShot.data, actions });
   }
-
-  // Finally the 3-sample enrollment capture: this is the descriptor that
-  // unlocks the blob locally (the biometric gate in recoverKeysWithFace).
-  const faceMap = await enrollFace(video, (_s, _t, cue) => renderCaptureCue(cue), presence);
-  if (faceMap === 'low-quality') {
-    addLog(`FaceID: capture quality too poor (samples disagree — add light, hold still) [${presenceSummary(presence)}]`, 'error');
-    return { failure: { kind: 'quality' } };
-  }
-  if (!faceMap) {
-    addLog(`FaceID: ${presence.lost ? 'out of frame or too dark during capture' : 'capture failed'} [${presenceSummary(presence)}]`, 'error');
-    return { failure: presence.lost ? { kind: 'presence' } : { kind: 'capture' } };
-  }
-  setCaptureSteps(totalSteps);
-  addLog(`FaceID: passed [${presenceSummary(presence)}]`, 'info');
-  await new Promise(resolve => setTimeout(resolve, CAPTURE_DONE_DWELL_MS));
-  return { proofs, faceMap };
+  const r = await judgedRun(video, t, '');
+  if ('failure' in r) return r;
+  return { faceMap: r.faceMap, shares: [r.judged.share, r.spot?.share].filter((x): x is WrappedShare => !!x) };
 }

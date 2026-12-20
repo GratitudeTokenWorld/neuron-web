@@ -7,17 +7,20 @@
  *
  * The client never decides liveness and never sends a descriptor: what it
  * holds afterwards are two attestations, the judge-minted nullifier, and the
- * frames the judge acknowledged as analysed (only those can be asked for).
+ * frames the judge acknowledged as analysed (only those can be asked for) —
+ * or, for a RECOVERY session, the share each custodian released on its own
+ * judgement, wrapped to this attempt's ephemeral key.
  */
 import type { TypedAttestation } from '../engine/core/attestation';
 import type { Hex } from '../engine/core/hash';
 import {
   newRequestId, pickRoles, requestCommitOf, signTicketRequest, verifyTicket,
-  type JudgePick, type JudgeReceipt, type JudgeTicket,
+  type JudgePick, type JudgePurpose, type JudgeReceipt, type JudgeTicket,
 } from '../core/judge-protocol';
 import type { CaptureCue } from '../core/face/cues';
 
 export interface JudgeTickets {
+  purpose: JudgePurpose;
   network: string;
   accountId: Hex;
   requestId: Hex;
@@ -25,7 +28,15 @@ export interface JudgeTickets {
   pick: JudgePick;
   /** attesterPub → the HTTP base its ticket came from ('' = same origin). */
   baseOf: Map<Hex, string>;
+  /** Recovery: the ECDH key every released share is wrapped to (private half non-extractable). */
+  eph?: EphKeys;
 }
+
+/** An ECDH key pair, typed without the DOM lib (the relay's tsconfig has none). */
+export type EphKeys = Extract<Awaited<ReturnType<typeof crypto.subtle.generateKey>>, { privateKey: unknown }>;
+
+/** A share as a custodian released it (relay/recovery.ts → releaseOnJudgement). */
+export interface WrappedShare { ephPub: string; iv: string; ct: string; x?: number; ts: number }
 
 /**
  * One ticket from each relay in `bases` whose key is in `trusted`, each request
@@ -37,10 +48,35 @@ export async function requestTickets(
   bases: readonly string[], network: string, account: { pub: Hex; priv: Hex }, trusted: ReadonlySet<Hex>, required: number,
   fetchFn: typeof fetch = fetch,
 ): Promise<JudgeTickets | { error: string }> {
-  const accountId = account.pub;
   const requestId = newRequestId();
+  const request = signTicketRequest(network, account, requestCommitOf(requestId));
+  return collectTickets(bases, network, account.pub, requestId, 'open', request, trusted, required, fetchFn);
+}
+
+/**
+ * RECOVERY tickets for `accountId`, whose key the caller does not hold: the
+ * request is unsigned and carries a fresh ephemeral ECDH key, signed into each
+ * ticket — every custodian wraps its share to it and to nothing else.
+ */
+export async function requestRecoveryTickets(
+  bases: readonly string[], network: string, accountId: Hex, trusted: ReadonlySet<Hex>, required: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<JudgeTickets | { error: string }> {
+  const eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']) as EphKeys;
+  const ephPub = toHex(new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey)));
+  const requestId = newRequestId();
+  const request = { purpose: 'recovery', accountId, requestCommit: requestCommitOf(requestId), ephPub };
+  const got = await collectTickets(bases, network, accountId, requestId, 'recovery', request, trusted, required, fetchFn);
+  return 'error' in got ? got : { ...got, eph };
+}
+
+const toHex = (b: Uint8Array): string => Array.from(b).map(x => x.toString(16).padStart(2, '0')).join('');
+
+async function collectTickets(
+  bases: readonly string[], network: string, accountId: Hex, requestId: Hex, purpose: JudgePurpose, request: object,
+  trusted: ReadonlySet<Hex>, required: number, fetchFn: typeof fetch,
+): Promise<JudgeTickets | { error: string }> {
   const requestCommit = requestCommitOf(requestId);
-  const request = signTicketRequest(network, account, requestCommit);
   const byPub = new Map<Hex, JudgeTicket>();
   const baseOf = new Map<Hex, string>();
   const refusals: string[] = [];
@@ -52,7 +88,7 @@ export async function requestTickets(
       });
       const body = await res.json().catch(() => ({})) as JudgeTicket & { error?: string };
       if (!res.ok) { refusals.push(body.error ?? `HTTP ${res.status}`); continue; }
-      if (!verifyTicket(body, network, accountId, requestCommit) || !trusted.has(body.attesterPub)) continue;
+      if (!verifyTicket(body, network, accountId, requestCommit, purpose) || !trusted.has(body.attesterPub)) continue;
       byPub.set(body.attesterPub, body);
       if (!baseOf.has(body.attesterPub)) baseOf.set(body.attesterPub, base);
     } catch { /* unreachable — counted below */ }
@@ -61,7 +97,7 @@ export async function requestTickets(
   if (tickets.length < required) {
     return { error: `Reached ${tickets.length} of the ${required} attester relays needed${refusals.length ? ` (${refusals[0]})` : ''}` };
   }
-  return { network, accountId, requestId, tickets, pick: pickRoles(network, accountId, requestId, tickets), baseOf };
+  return { purpose, network, accountId, requestId, tickets, pick: pickRoles(network, accountId, requestId, tickets), baseOf };
 }
 
 export interface JudgeUi {
@@ -75,13 +111,14 @@ export interface JudgeUi {
 
 export type JudgeFailure = { kind: string; reason?: string; action?: string };
 
+/** open: `attestation` + `nullifier`; recovery: `share`. */
 export type JudgeOutcome =
-  | { ok: true; attestation: TypedAttestation; nullifier: string; receipt: JudgeReceipt; frames: Map<number, Uint8Array> }
-  | { ok: false; failure?: JudgeFailure; refusal?: string; error: string };
+  | { ok: true; attestation?: TypedAttestation; nullifier?: string; share?: WrappedShare; receipt: JudgeReceipt; frames: Map<number, Uint8Array> }
+  | { ok: false; failure?: JudgeFailure; refusal?: string; error: string; retryAfterS?: number };
 
 export type SpotOutcome =
-  | { ok: true; attestation: TypedAttestation; nullifier: string }
-  | { ok: false; failure?: JudgeFailure; refusal?: string; error: string };
+  | { ok: true; attestation?: TypedAttestation; nullifier?: string; share?: WrappedShare }
+  | { ok: false; failure?: JudgeFailure; refusal?: string; error: string; retryAfterS?: number };
 
 /** The relay's websocket URL for `path`, from its HTTP base ('' = same origin). */
 export function wsUrl(base: string, path: string): string {
@@ -104,7 +141,7 @@ const CLOSED: Record<number, string> = {
 };
 
 const hello = (t: JudgeTickets, username: string) =>
-  ({ type: 'hello', network: t.network, accountId: t.accountId, requestId: t.requestId, tickets: t.tickets, username });
+  ({ type: 'hello', purpose: t.purpose, network: t.network, accountId: t.accountId, requestId: t.requestId, tickets: t.tickets, username });
 
 /** No more often than this, even with a free slot: ~15 fps, above the ~8 fps one worker analyses (d0-d14 §3.2). */
 const MIN_FRAME_GAP_MS = 66;
@@ -155,9 +192,12 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi): Pr
           break;
         }
         case 'result': {
-          if (!m.ok) { finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The judge refused the check') }); break; }
+          if (!m.ok) { finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The judge refused the check'), ...retry(m) }); break; }
           const receipt = m.receipt as JudgeReceipt;
-          finish({ ok: true, attestation: m.attestation as TypedAttestation, nullifier: String(m.nullifier), receipt, frames: drawable(receipt, used) });
+          finish({
+            ok: true, attestation: m.attestation as TypedAttestation | undefined, nullifier: m.nullifier as string | undefined,
+            share: m.share as WrappedShare | undefined, receipt, frames: drawable(receipt, used),
+          });
           break;
         }
       }
@@ -166,6 +206,8 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi): Pr
     ws.onerror = () => { /* onclose follows */ };
   });
 }
+
+const retry = (m: Record<string, unknown>) => (typeof m.retryAfterS === 'number' ? { retryAfterS: m.retryAfterS } : {});
 
 /** The frames a checker could draw (judge-protocol.ts → drawSpotCheck), by transcript index. */
 function drawable(receipt: JudgeReceipt, used: readonly Uint8Array[]): Map<number, Uint8Array> {
@@ -195,8 +237,8 @@ export function spotCheck(t: JudgeTickets, username: string, receipt: JudgeRecei
         if (missing !== undefined) { finish({ ok: false, error: 'The second check asked for a frame this device no longer has' }); return; }
         for (const i of indices) ws.send(frames.get(i)! as Uint8Array<ArrayBuffer>);
       } else if (m.type === 'result') {
-        if (m.ok) finish({ ok: true, attestation: m.attestation as TypedAttestation, nullifier: String(m.nullifier) });
-        else finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The second check failed') });
+        if (m.ok) finish({ ok: true, attestation: m.attestation as TypedAttestation | undefined, nullifier: m.nullifier as string | undefined, share: m.share as WrappedShare | undefined });
+        else finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The second check failed'), ...retry(m) });
       }
     };
     ws.onclose = (ev) => finish({ ok: false, error: CLOSED[ev.code] ?? 'Lost the connection to the second relay' });
@@ -206,8 +248,8 @@ export function spotCheck(t: JudgeTickets, username: string, receipt: JudgeRecei
 
 /**
  * ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION (CLAUDE.md table). A judged
- * attestation for a synthetic descriptor from a LOCAL_ONLY + TEST_FACE relay;
- * every other relay answers 404. Callers reach it only under TEST_FACE_BUILD.
+ * attestation — or, for recovery tickets, a released share — for a synthetic
+ * descriptor from a LOCAL_ONLY + TEST_FACE relay; every other relay answers 404. Callers reach it only under TEST_FACE_BUILD.
  */
 export async function devSyntheticJudgement(
   t: JudgeTickets, username: string, descriptor: number[], fetchFn: typeof fetch = fetch,
@@ -217,7 +259,8 @@ export async function devSyntheticJudgement(
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': t.network },
     body: JSON.stringify({ ...hello(t, username), descriptor }),
   });
-  const body = await res.json().catch(() => ({})) as { attestation?: TypedAttestation; nullifier?: string; error?: string; refusal?: string };
-  if (!res.ok || !body.attestation || !body.nullifier) return { ok: false, refusal: body.refusal, error: body.error ?? `HTTP ${res.status}` };
+  const body = await res.json().catch(() => ({})) as { attestation?: TypedAttestation; nullifier?: string; share?: WrappedShare; error?: string; refusal?: string; retryAfterS?: number };
+  if (res.ok && t.purpose === 'recovery' && body.share) return { ok: true, share: body.share };
+  if (!res.ok || !body.attestation || !body.nullifier) return { ok: false, refusal: body.refusal, error: body.error ?? `HTTP ${res.status}`, ...retry(body) };
   return { ok: true, attestation: body.attestation, nullifier: body.nullifier };
 }

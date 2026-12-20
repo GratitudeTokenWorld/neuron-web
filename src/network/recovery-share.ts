@@ -1,21 +1,20 @@
 import { sign as engineSign } from '../engine/core/keys';
 import { keyBlobTs, verifyKeyBlobSig } from '../engine/core/key-blob-sig';
 import { shamirSplit, shamirCombine } from '../core/shamir';
-import type { TrajectoryProof, RecoveryAction } from '../core/recovery-challenge';
+import type { WrappedShare } from './judge-client';
 
 /**
  * Client side of the pinVersion=3 custody split (ARCHITECTURE.md §10.3,
  * SUPERNODE.md). With ≥2 attesters the secret is Shamir 2-of-n split, so no
  * single relay holds the third key factor; with one (LOCAL_ONLY) it falls back
- * to a legacy full-secret record. Release needs a per-relay trajectory proof
- * (recovery-challenge.ts).
+ * to a legacy full-secret record. Release (D14): each custodian releases its
+ * share only on its own judgement of a live session (relay/judge/, purpose
+ * 'recovery'), wrapped to the attempt's ephemeral key; this module unwraps
+ * and combines (combineReleasedShares).
  *
  * The share/secret is radioactive: never logged, never persisted outside
  * pin-crypto's device cache, ECDH-wrapped on the wire.
  */
-
-/** What a relay returns from /recovery-share/release. */
-interface WrappedShare { ephPub: string; iv: string; ct: string; x?: number; ts?: number }
 
 const hex = (b: Uint8Array): string => Array.from(b).map(x => x.toString(16).padStart(2, '0')).join('');
 const unhex = (s: string): Uint8Array => Uint8Array.from(s.match(/.{2}/g)!.map(x => parseInt(x, 16)));
@@ -39,14 +38,6 @@ async function storeOnRelay(
   enginePriv: string,
   ts: number,
   timeoutMs: number,
-  /**
-   * Optional live descriptor, letting a relay that never attested this account
-   * derive the nid from its OWN face DB and become a custodian (how an account
-   * heals onto a relay that was down at creation). Unsigned by design: tampering
-   * can only mis-bind or be refused on a relay holding nothing yet, and an
-   * existing binding is never overwritten.
-   */
-  descriptor?: number[],
 ): Promise<boolean> {
   try {
     // x rides inside the signed payload — a MITM must not be able to strip or
@@ -58,7 +49,6 @@ async function storeOnRelay(
     const res = await postJson(base, '/recovery-share', network, {
       accountId, share: shareHex, ts, sig,
       ...(x !== undefined ? { x } : {}),
-      ...(descriptor ? { descriptor } : {}),
     }, timeoutMs);
     return res.ok;
   } catch {
@@ -201,8 +191,8 @@ export function orderRefreshTargets(
  *  1. Non-holders first (nothing to lose); if NONE accepts, abort untouched.
  *  2. Then convert holders one at a time — all of them, so the next session
  *     sees one consistent generation.
- * A relay that never attested the account refuses (409) unless a live
- * descriptor is passed, so only creation/recovery can extend custody onto it.
+ * A relay that never attested the account refuses (409): custody extends only
+ * onto relays that judged or checked its open (no client descriptor binds one).
  */
 export async function refreshShareRedundancy(
   bases: readonly string[],
@@ -210,7 +200,6 @@ export async function refreshShareRedundancy(
   network: string,
   secret: Uint8Array,
   enginePriv: string,
-  descriptor?: number[],
   timeoutMs = 6_000,
 ): Promise<RefreshResult> {
   const statuses = await fetchShareStatuses(bases, accountId, network, timeoutMs);
@@ -225,7 +214,7 @@ export async function refreshShareRedundancy(
   const shareFor = new Map(targets.map((b, i) => [b, shares[i]]));
   const write = (base: string) => {
     const s = shareFor.get(base)!;
-    return storeOnRelay(base, accountId, network, hex(s.data), s.x, enginePriv, ts, timeoutMs, descriptor);
+    return storeOnRelay(base, accountId, network, hex(s.data), s.x, enginePriv, ts, timeoutMs);
   };
 
   // ── phase 1: relays with nothing to lose ──
@@ -249,41 +238,10 @@ export async function refreshShareRedundancy(
   return { refreshed: true, custodians: newGen, reason: `re-split across ${newGen} of ${targets.length} relays` };
 }
 
-/** A relay's drawn recovery challenge, kept with the base that issued it. */
-export interface RelayRecoveryChallenge {
-  base: string;
-  challengeId: string;
-  sequence: RecoveryAction[];
-}
-
-/**
- * Fetch a release challenge from each base, keeping relay↔challenge pairing.
- * `want` caps how many relays we will perform for (2 covers Shamir k=2; a
- * legacy full-share account completes after the first release anyway).
- */
-export async function fetchRecoveryChallenges(
-  bases: readonly string[],
-  network: string,
-  want = 2,
-  timeoutMs = 6_000,
-): Promise<RelayRecoveryChallenge[]> {
-  const out: RelayRecoveryChallenge[] = [];
-  for (const base of bases) {
-    if (out.length >= want) break;
-    try {
-      const res = await postJson(base, '/recovery-share/challenge', network, {}, timeoutMs);
-      if (!res.ok) continue;
-      const { challengeId, sequence } = await res.json() as { challengeId?: string; sequence?: RecoveryAction[] };
-      if (challengeId && Array.isArray(sequence) && sequence.length) out.push({ base, challengeId, sequence });
-    } catch { /* relay unreachable — try the next */ }
-  }
-  return out;
-}
-
 export interface ReleaseFailure {
   /** Longest server-side lockout seen across relays, if any said "locked". */
   retryAfterS?: number;
-  /** Human-readable reason from the last relay that answered. */
+  /** Human-readable reason. */
   reason: string;
 }
 
@@ -291,73 +249,42 @@ export type ReleaseResult =
   | { ok: true; secret: Uint8Array }
   | ({ ok: false } & ReleaseFailure);
 
+/** Open one released share with the attempt's ephemeral key — mirrors relay/recovery.ts wrapShareForClient. */
+export async function unwrapShare(w: WrappedShare, eph: { privateKey: CryptoKey }): Promise<Uint8Array | null> {
+  try {
+    const relayPub = await crypto.subtle.importKey(
+      'raw', unhex(w.ephPub) as unknown as BufferSource, { name: 'ECDH', namedCurve: 'P-256' }, false, [],
+    );
+    const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: relayPub }, eph.privateKey, 256);
+    // SHA-256 of the ECDH x-coordinate.
+    const aes = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', bits), { name: 'AES-GCM' }, false, ['decrypt']);
+    const plain = new Uint8Array(await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: unhex(w.iv) as unknown as BufferSource }, aes, unhex(w.ct) as unknown as BufferSource,
+    ));
+    return plain.length === 32 ? plain : null;
+  } catch { return null; }
+}
+
 /**
- * Release the recovery secret using per-relay trajectory proofs.
- *
- * `proofs` maps each challenged relay's base to the proof for ITS sequence —
- * one camera session performs the concatenation, the caller slices it up.
- * Completes on the first legacy full-secret release, or on two same-generation
- * Shamir shares with distinct x (mixing generations is refused — combining
- * across splits yields silent garbage, which is worse than failing).
+ * The recovery secret from the shares the custodians released (judge first,
+ * then checker). A legacy full-secret record (no x) completes alone; Shamir
+ * shares need two of one split — same `ts`, distinct x — because shares from
+ * different splits combine into silent garbage, worse than failing.
  */
-export async function releaseRecoveryShare(
-  challenges: readonly RelayRecoveryChallenge[],
-  proofs: ReadonlyMap<string, TrajectoryProof>,
-  accountId: string,
-  network: string,
-  timeoutMs = 8_000,
-): Promise<ReleaseResult> {
-  let lastReason = 'no relay reachable';
-  let retryAfterS: number | undefined;
+export async function combineReleasedShares(released: readonly WrappedShare[], eph: { privateKey: CryptoKey }): Promise<ReleaseResult> {
   const shares: { x: number; data: Uint8Array; ts: number }[] = [];
-
-  for (const ch of challenges) {
-    const proof = proofs.get(ch.base);
-    if (!proof) continue;
-    try {
-      // Fresh ephemeral per relay — reusing one across relays would let a
-      // malicious relay correlate attempts, and keys are cheap.
-      const eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
-      const ephPubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
-
-      const res = await postJson(ch.base, '/recovery-share/release', network, {
-        accountId, challengeId: ch.challengeId, proof, ephPub: hex(ephPubRaw),
-      }, timeoutMs);
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({})) as { error?: string; retryAfterS?: number };
-        lastReason = err.error || `release ${res.status}`;
-        if (typeof err.retryAfterS === 'number') retryAfterS = Math.max(retryAfterS ?? 0, err.retryAfterS);
-        continue;
-      }
-
-      const wrapped = await res.json() as WrappedShare;
-      if (!wrapped?.ephPub || !wrapped.iv || !wrapped.ct) { lastReason = 'malformed release response'; continue; }
-      const relayPub = await crypto.subtle.importKey(
-        'raw', unhex(wrapped.ephPub) as unknown as BufferSource, { name: 'ECDH', namedCurve: 'P-256' }, false, [],
-      );
-      const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: relayPub }, eph.privateKey, 256);
-      // SHA-256 of the ECDH x-coordinate — must mirror wrapShareForClient exactly.
-      const aesRaw = await crypto.subtle.digest('SHA-256', bits);
-      const aes = await crypto.subtle.importKey('raw', aesRaw, { name: 'AES-GCM' }, false, ['decrypt']);
-      const plain = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: unhex(wrapped.iv) as unknown as BufferSource }, aes, unhex(wrapped.ct) as unknown as BufferSource,
-      );
-      const data = new Uint8Array(plain);
-      if (data.length !== 32) { lastReason = 'bad share length'; continue; }
-
-      if (!wrapped.x) return { ok: true, secret: data };   // legacy full-secret record
-
-      shares.push({ x: wrapped.x, data, ts: wrapped.ts ?? 0 });
-      const partner = shares.find(s => s.x !== wrapped.x && s.ts === (wrapped.ts ?? 0));
-      if (partner) {
-        return { ok: true, secret: shamirCombine({ x: partner.x, data: partner.data }, { x: wrapped.x, data }) };
-      }
-      lastReason = 'one share obtained — need a second relay';
-    } catch (e) {
-      lastReason = (e as Error).message || 'relay unreachable';
-    }
+  let reason = released.length ? 'one share obtained — need a second custodian' : 'no custodian released a share';
+  for (const w of released) {
+    if (!w?.ephPub || !w.iv || !w.ct) { reason = 'malformed release'; continue; }
+    const data = await unwrapShare(w, eph);
+    if (!data) { reason = 'a released share did not open with this attempt\'s key'; continue; }
+    if (!w.x) return { ok: true, secret: data };
+    const partner = shares.find(s => s.x !== w.x && s.ts === w.ts);
+    if (partner) return { ok: true, secret: shamirCombine({ x: partner.x, data: partner.data }, { x: w.x, data }) };
+    if (shares.some(s => s.x !== w.x)) reason = 'the shares are from different splits (a refresh was interrupted) — retry';
+    shares.push({ x: w.x, data, ts: w.ts });
   }
-  return { ok: false, reason: lastReason, retryAfterS };
+  return { ok: false, reason };
 }
 
 /**

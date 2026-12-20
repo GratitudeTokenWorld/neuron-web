@@ -51,9 +51,9 @@ The targets, roughly by what an attacker gains:
   its own detector and 1:N gate (`relay/judge/`). Known ceilings (§13 S38): a
   deepfake on a virtual camera, a rogue judge with a stranger's recorded video,
   judge shopping within ticket caps, onboarding DoS on one worker per relay.
-  Recovery still uses the client-computed trajectory proof. Identity is enforced
-  at consensus by `checkOpenBlock` (D0).
-  Do not describe the trajectory proof as liveness-proof.
+  Recovery's share release runs on the same sessions: each custodian releases
+  only on its own judgement (§13 S41 — attack the rogue-custodian and lockout
+  paths). Identity is enforced at consensus by `checkOpenBlock` (D0).
 - **Rewards.** Anything self-reported that meters a payout. Ask: who says how
   many bytes are held, and what would a lie be worth?
 - **Custody.** Getting paid for bytes you do not hold; making someone else

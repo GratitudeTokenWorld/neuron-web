@@ -30,7 +30,7 @@ async function judged(person: ScriptedPerson, det = new FakeAnalyzer()) {
 
 function receiptFor(s: JudgedSession, over: Partial<JudgeReceipt> = {}): JudgeReceipt {
   return signReceipt({
-    network: 'testnet', accountId: '02' + 'a'.repeat(64), requestId: 'b'.repeat(32), ticketsDigest: 'c'.repeat(64),
+    purpose: 'open', network: 'testnet', accountId: '02' + 'a'.repeat(64), requestId: 'b'.repeat(32), ticketsDigest: 'c'.repeat(64),
     nullifier: 'ab12cd#0', frames: s.frames, segments: s.segments, issuedAt: Date.now(), judgePub: judgeKey.pub, ...over,
   }, judgeKey.priv);
 }

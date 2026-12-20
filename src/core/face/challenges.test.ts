@@ -47,7 +47,7 @@ describe('a live person passes every action — at laptop AND phone frame rates'
       it(`${type} @ ${fps} fps`, () => {
         const r = drive(detector(type), fps, LIVE[type]);
         expect(r.passed).toBe(true);
-        // The relay's trajectory check floors peak ratios at 1 (recovery-challenge.ts).
+        // A pass means every signal reached its threshold.
         expect(r.peakRatio).toBeGreaterThanOrEqual(1);
         expect(r.steps.at(-1)!.s.cue.state).toBe('ok');
         expect(r.steps.at(-1)!.s.cue.left).toBe(100);

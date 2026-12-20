@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-20, after D11's throughput half): **2,330 tests + 2 expected-fail known holes (S34, S35) / 208 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-20, after the D14 recovery step): **2,328 tests + 2 expected-fail known holes (S34, S35) / 207 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -125,7 +125,7 @@ src/ui/           the browser UI, one module per area; shared state has ONE owne
 src/api/          neuronchain-api.ts — app-facing API
 src/core/         legacy app core + identity: face-verify (I/O) + face/ (pure liveness and
                   matching decisions, tested at frame rates), face-store,
-                  pin-crypto, shamir, recovery-challenge, eye-hold, test-face (dev only)
+                  pin-crypto, shamir, eye-hold, test-face (dev only)
 src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-store + smoke/,
                   storage-manager (façade) +
                   storage/ (selection, ownership, economy, spot checks, … — one owner per state),
@@ -200,26 +200,32 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   these gates kept in agreement: `compareFaces` (recovery; and on the relays,
   D14: sweep frames vs the sampled canonical on judge and checker, drawn rest
   frames on the checker — `relay/judge/session.ts`, `spot.ts`) and
-  `findMatchingFace` (relay, Sybil, judge and checker). Never quantize before
+  `findMatchingFace` (relay, Sybil, judge and checker; and the recovery
+  release, `relay/recovery.ts` → `releaseOnJudgement`, on the judge's and the
+  checker's OWN descriptors vs the share's bound nid). Never quantize before
   comparing (`quantizeDescriptor` is for key derivation only). A new gate joins
   this list.
 - **Liveness is judged on the relays (D14, `relay/judge/`)**: no endpoint may
-  attest a client-supplied descriptor. The checker's evidence stays independent
+  attest — or release a recovery share on — a client-supplied descriptor. The checker's evidence stays independent
   — its own draw after the receipt is fixed, own detector, own descriptor, own
   1:N gate — never a countersignature or a detector-only sample (both collapse
   2-of-N to 1-of-N). Identity is checked on the frames that proved liveness
   (SCREENING §23).
 - Nothing may key off a live scan — a fresh frame can't reproduce a bin vector.
 - **Key custody v3:** keys under `XOR(face, PIN, relay-held share)`; the share is
-  Shamir 2-of-n across attesters, released only to a relay-matched live face
-  under server-side backoff. N factors sealed in one public object are worth the
+  Shamir 2-of-n across attesters; each custodian releases its share only on
+  its OWN judgement of a live session (judge or checker, `purpose` 'recovery'
+  signed into tickets and receipts), wrapped to the ephemeral key in its own
+  ticket, under server-side backoff. N factors sealed in one public object are worth the
   weakest one — never put the biometric in a public record under one factor,
   never create v2 blobs. Shares from different splits combine into silent
   garbage (same-`ts` guard).
 - Custody repair loops (`recovery-share.ts`, and content repair after it) are
   expand-only, generation-aware, and never trust a partial write — reuse that shape.
-- The recovery trajectory proof raises cost; it does **not** prove liveness
-  (the numbers are client-computed). Don't describe it as liveness-proof.
+- A rogue custodian picked as judge can sign a receipt over frames it kept
+  from the victim's earlier session; the honest checker re-judges frames, not
+  their liveness (ARCHITECTURE §13 S41 (a)). Don't describe the recovery step
+  as proof against a hostile relay.
 - Enrollment spread measures stability, not fidelity; neither spread nor luma
   gates lighting. Reason from `matchOrLog`'s logged distances.
 
@@ -298,7 +304,7 @@ anyway before any shipped build. Verify against `dist/` after `npm run build`.
 | Dev relay proxy (`network/dev-relay-proxy.ts`) | routes attestation through one origin, collapsing k-of-N to one server | `__DEV_RELAY_BASES__` bakes `{}`; `grep -r "/dev-relay/" dist/` finds nothing |
 | `REQUIRED_ATTESTERS` / `LOCAL_ONLY` lowering the quorum | a 1-attester client — and since D0 it is the client's CONSENSUS k | a build floors at 2 (`requiredAttesters`) |
 | Dev attester key (`__DEV_ATTESTERS__`, serve + `LOCAL_ONLY`) and the relay's LOCAL_ONLY self-trust at admission | trusts a key outside the baked set | a build throws if non-empty; never set `LOCAL_ONLY` on a relay box |
-| Relay dev route `POST /judge/dev-synthetic` (`relay/judge/service.ts`; LOCAL_ONLY + TEST_FACE=1, unbaked key, raw loopback) and the client's `devSyntheticJudgement` | attests a synthetic descriptor — no liveness judged | `grep -r "dev-synthetic" dist/` finds nothing; `g1-resolve-smoke` checks it is 404 on every box |
+| Relay dev route `POST /judge/dev-synthetic` (`relay/judge/service.ts`; LOCAL_ONLY + TEST_FACE=1, unbaked key, raw loopback) and the client's `devSyntheticJudgement` | attests a synthetic descriptor, or releases a recovery share on one — no liveness judged | `grep -r "dev-synthetic" dist/` finds nothing; `g1-resolve-smoke` checks it is 404 on every box |
 
 TLS is in front of the relays (2026-12-19) and every baked relay is a `/dns4/`
 wss address, so the proxy derives no routes even on the dev server — an https

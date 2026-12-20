@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from '../engine/core/keys';
 import {
-  signTicket, verifyTicket, requestCommitOf, newRequestId, pickRoles, sameSet, signReceipt, verifyReceipt,
+  signTicket, verifyTicket, checkRecoveryTicketRequest, requestCommitOf, newRequestId, pickRoles, sameSet, signReceipt, verifyReceipt,
   receiptProblem, drawSpotCheck, MAX_SEGMENT_FRAMES, SPOT_REST_FRAMES, TICKET_TTL_MS,
   type JudgeTicket, type JudgeSegments, type TranscriptRules,
 } from './judge-protocol';
@@ -14,7 +14,7 @@ const nonceHex = () => newRequestId();
 function ticketsFor(requestId: string, keys = relays, account = ACCT): JudgeTicket[] {
   const now = Date.now();
   return keys.map(k => signTicket({
-    attesterPub: k.pub, network: NET, accountId: account, requestCommit: requestCommitOf(requestId),
+    attesterPub: k.pub, purpose: 'open', ephPub: '', network: NET, accountId: account, requestCommit: requestCommitOf(requestId),
     nonce: nonceHex(), issuedAt: now, expiresAt: now + TICKET_TTL_MS,
   }, k.priv));
 }
@@ -31,6 +31,32 @@ describe('tickets', () => {
     expect(verifyTicket({ ...t!, nonce: nonceHex() }, NET, ACCT, c)).toBe(false);
     expect(verifyTicket({ ...t!, expiresAt: t!.expiresAt + 1 }, NET, ACCT, c)).toBe(false);
     expect(verifyTicket(null, NET, ACCT, c)).toBe(false);
+  });
+
+  it('are bound to their purpose and, for recovery, to the client\'s ephemeral key', () => {
+    const rid = newRequestId();
+    const c = requestCommitOf(rid);
+    const k = relays[0]!;
+    const now = Date.now();
+    const eph = '04' + 'ab'.repeat(64);
+    const rec = signTicket({ attesterPub: k.pub, purpose: 'recovery', ephPub: eph, network: NET, accountId: ACCT, requestCommit: c,
+      nonce: nonceHex(), issuedAt: now, expiresAt: now + TICKET_TTL_MS }, k.priv);
+    expect(verifyTicket(rec, NET, ACCT, c, 'recovery')).toBe(true);
+    // A recovery ticket is no open ticket, and the reverse; relabelling breaks the signature.
+    expect(verifyTicket(rec, NET, ACCT, c)).toBe(false);
+    expect(verifyTicket({ ...rec, purpose: 'open', ephPub: '' }, NET, ACCT, c)).toBe(false);
+    const [open] = ticketsFor(rid);
+    expect(verifyTicket(open, NET, ACCT, c, 'recovery')).toBe(false);
+    // Swapping in another ephemeral key (to have the share wrapped to oneself) breaks it.
+    expect(verifyTicket({ ...rec, ephPub: '04' + 'cd'.repeat(64) }, NET, ACCT, c, 'recovery')).toBe(false);
+  });
+
+  it('a recovery ticket request needs an account, a commit and an uncompressed P-256 key', () => {
+    const ok = { purpose: 'recovery', accountId: ACCT, requestCommit: 'a'.repeat(64), ephPub: '04' + 'ab'.repeat(64) };
+    expect(checkRecoveryTicketRequest(ok).ok).toBe(true);
+    for (const bad of [{ ...ok, purpose: 'open' }, { ...ok, ephPub: '02' + 'ab'.repeat(32) }, { ...ok, accountId: 'x' }, { ...ok, requestCommit: 'z' }]) {
+      expect(checkRecoveryTicketRequest(bad).ok).toBe(false);
+    }
   });
 
   it('the commit hides the request id', () => {
@@ -115,7 +141,7 @@ function receipt() {
   const judge = relays[0]!;
   const frames = Array.from({ length: 38 }, (_, i) => ({ h: (i % 16).toString(16).repeat(64), t: i * 70, s: 320 }));
   return signReceipt({
-    network: NET, accountId: ACCT, requestId: newRequestId(), ticketsDigest: 'a'.repeat(64), nullifier: 'ab-12#0',
+    purpose: 'open', network: NET, accountId: ACCT, requestId: newRequestId(), ticketsDigest: 'a'.repeat(64), nullifier: 'ab-12#0',
     frames, segments: segments(), issuedAt: Date.now(), judgePub: judge.pub,
   }, judge.priv);
 }
@@ -131,7 +157,7 @@ describe('receipts', () => {
     const r = receipt();
     for (const edit of [
       { accountId: '02' + '3'.repeat(64) }, { requestId: newRequestId() }, { ticketsDigest: 'b'.repeat(64) },
-      { nullifier: 'ab-13#0' }, { issuedAt: r.issuedAt + 1 }, { network: 'mainnet' }, { judgePub: relays[1]!.pub },
+      { nullifier: 'ab-13#0' }, { purpose: 'recovery' as const }, { issuedAt: r.issuedAt + 1 }, { network: 'mainnet' }, { judgePub: relays[1]!.pub },
       { segments: { ...r.segments, rests: [31, 32, 33] } },
       { frames: r.frames.map((f, i) => (i === 5 ? { ...f, s: 224 } : f)) },
     ]) expect(verifyReceipt({ ...r, ...edit }), JSON.stringify(Object.keys(edit))).toBe(false);
@@ -151,8 +177,13 @@ describe('receipts', () => {
       ['pass before from', { ...r, segments: { ...r.segments, actions: [{ action: 'smile', from: 20, pass: 12 }, r.segments.actions[1]] } }],
       ['no rests', { ...r, segments: { ...r.segments, rests: [] } }],
       ['bad nullifier', { ...r, nullifier: 'x y' }],
+      ['no purpose', { ...r, purpose: undefined }],
+      ['unknown purpose', { ...r, purpose: 'rebind' }],
+      // A recovery receipt names no nullifier: nothing was attested.
+      ['recovery receipt with a nullifier', { ...r, purpose: 'recovery' }],
     ];
     for (const [why, x] of bad) expect(receiptProblem(x, RULES), why).toBeDefined();
+    expect(receiptProblem({ ...r, purpose: 'recovery', nullifier: '' }, RULES)).toBeUndefined();
   });
 });
 

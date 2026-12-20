@@ -1184,10 +1184,9 @@
         <button class="camera-modal-close" id="cameraModalClose">&times;</button>
       </div>
       <!-- Step tracker. Boxes are rendered by setCaptureStepCount() because the
-           count VARIES: enrollment is 7 (setup + 5 actions + capture) while a
-           fresh-device v3 recovery is 2 + however many actions the relays
-           demand between them. These are the enrollment default, replaced on
-           each run. -->
+           count is the judge's (setup + every action it draws + capture), the
+           same for enrollment and recovery, and a device-local check draws
+           its own. These are the default, replaced on each run. -->
       <div class="capture-steps" id="captureSteps">
         <i>0</i><i>1</i><i>2</i><i>3</i><i>4</i><i>5</i><i>6</i>
       </div>
@@ -2005,7 +2004,7 @@ function getCount() { return state.counter; }"></textarea>
             <ol>
               <li><strong>Face:</strong> stored canonical face descriptor &#8594; quantize to 0.1 bins &#8594; PBKDF2-SHA-256 (100K iterations, salted per account) &#8594; 32 bytes</li>
               <li><strong>PIN:</strong> 4-digit PIN + 32-byte random salt &#8594; PBKDF2-SHA-512 (600K iterations, OWASP 2024) &#8594; 32 bytes</li>
-              <li><strong>Recovery share:</strong> 32 random bytes that are never written into the key blob. They are split across the relays (Shamir, any 2 pieces rebuild it), and a relay releases its piece only to a live face matching the one it attested, under server-side backoff. A device that has already unlocked the account keeps a local copy.</li>
+              <li><strong>Recovery share:</strong> 32 random bytes that are never written into the key blob. They are split across the relays (Shamir, any 2 pieces rebuild it), and a relay releases its piece only on its own judgement of a live session (one relay judges the whole camera session, the other re-checks frames it draws) whose face matches the one it attested, under server-side backoff. A device that has already unlocked the account keeps a local copy.</li>
             </ol>
             <p><code>encryptedKeys = AES-256-GCM(face &#8853; PIN &#8853; share, keys)</code>. The key blob plus the PIN opens nothing, and a relay holding a share still needs your face and your PIN.</p>
             <h3>Face enrollment</h3>
@@ -2031,7 +2030,7 @@ function getCount() { return state.counter; }"></textarea>
           <div class="help-section" id="help-recovery">
             <h2>Account Recovery</h2>
             <h3>FaceID + PIN (primary)</h3>
-            <p>Enter username &#8594; the key blob is fetched and its <code>linkedAnchor</code> checked against the account record &#8594; PIN prompt &#8594; face scan with prompted actions &#8594; the relays release the recovery share to the matching live face &#8594; keys decrypted with all three factors. Works from any device. Failed attempts are backed off by the relays, so clearing browser data does not reset them. The match tolerates normal changes in lighting and angle; very dim light can fail the capture.</p>
+            <p>Enter username &#8594; the key blob is fetched and its <code>linkedAnchor</code> checked against the account record &#8594; PIN prompt &#8594; face scan with prompted actions, judged by one relay and checked by another &#8594; each releases its piece of the recovery share if the face it saw matches the account &#8594; keys decrypted with all three factors. Works from any device. Failed attempts are backed off by the relays, so clearing browser data does not reset them. The match tolerates normal changes in lighting and angle; very dim light can fail the capture.</p>
             <h3>Backup secret key</h3>
             <p>Click <strong>Recover with Key Pair</strong> and paste the Base58 code saved at creation (~263 characters). Restores signing and encryption keys without a camera or PIN. The account's PIN requirement is restored from the blob automatically.</p>
             <h3>Re-enrolling your face</h3>

@@ -3,10 +3,13 @@
  * `${network}:${accountId}` → { accountId, nid, network, shareHex, ts, x?,
  *                               fails, lockedUntil }
  *
- * The third key factor (src/core/face-store.ts). Released ONLY to a live face
- * whose nid matches the store-time binding, under a backoff no client can reset
- * (the browser lockout is cleared with site data). Backoff state persists in the
- * record. Owns the share store and its dirty bit.
+ * The third key factor (src/core/face-store.ts). Released ONLY on THIS
+ * relay's own judgement of a live session (D14: as the judge of the whole
+ * session or the checker of its own draw — relay/judge/service.ts), when the
+ * descriptor IT computed matches the store-time nid binding, under a backoff no
+ * client can reset (the browser lockout is cleared with site data). No endpoint
+ * takes a descriptor from the client. Backoff state persists in the record.
+ * Owns the share store and its dirty bit.
  */
 
 import { promises as fs } from 'fs';
@@ -15,6 +18,8 @@ import { RECOVERY_SHARES_FILE } from './config.js';
 import { atomicWrite } from './persist.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry } from './usernames.js';
+import { findMatchingFace } from './face.js';
+import { checkAndRecordIp, ipReleaseLog, RELEASE_IP_MAX_PER_DAY } from './rate-limit.js';
 
 export interface RecoveryShareRecord {
   accountId: string; nid: string; network: string; shareHex: string; ts: number;
@@ -96,4 +101,67 @@ export async function wrapShareForClient(shareHex: string, clientEphPubHex: stri
   const ct = await subtle.encrypt({ name: 'AES-GCM', iv }, aes, hexToBytes(shareHex));
   const ephRaw = new Uint8Array(await subtle.exportKey('raw', eph.publicKey));
   return { ephPub: bytesToHex(ephRaw), iv: bytesToHex(iv), ct: bytesToHex(new Uint8Array(ct)) };
+}
+
+export interface WrappedShare { ephPub: string; iv: string; ct: string; x?: number; ts: number }
+
+export type ReleaseGate = { ok: true } | { ok: false; error: string; retryAfterS?: number };
+
+/**
+ * May a recovery session for `accountId` start here? Asked at ticket, hello
+ * and release time: a locked or absent share must not cost a person a whole
+ * camera session to find out.
+ */
+export function releaseGate(accountId: string, network: string, now = Date.now()): ReleaseGate {
+  const record = recoveryShareStore.get(`${network}:${accountId}`);
+  if (!record) return { ok: false, error: 'no share for this account on this relay' };
+  if (record.lockedUntil > now) {
+    const retryAfterS = Math.ceil((record.lockedUntil - now) / 1000);
+    return { ok: false, error: `locked - try again in ${retryAfterS}s`, retryAfterS };
+  }
+  return { ok: true };
+}
+
+/** A failed recovery judgement: one step up the backoff. Logged, so a refused owner can be told why. */
+export function recordReleaseFailure(accountId: string, network: string, why: string, ip: string): void {
+  const record = recoveryShareStore.get(`${network}:${accountId}`);
+  if (!record) return;
+  record.fails = (record.fails || 0) + 1;
+  record.lockedUntil = Date.now() + releaseBackoffMs(record.fails);
+  markRecoverySharesDirty();
+  console.log(`[Recovery] release DENIED acct=${accountId.slice(0, 12)}… ip=${ip} fails=${record.fails} (${why})`);
+}
+
+export type ReleaseOutcome = { ok: true; share: WrappedShare } | { ok: false; error: string; retryAfterS?: number; refusal: 'gate' | 'rate' | 'face' };
+
+/**
+ * THE release gate (D14 recovery). `descriptor` is one THIS relay computed
+ * from frames it analysed — the judge's sample average or the checker's own
+ * canonical — never a client's. It must match, 1:N on RAW descriptors at
+ * MATCH_THRESHOLD (findMatchingFace, CLAUDE.md gate list), the human this
+ * share was bound to at store time. `ephPub` is the one in this relay's own
+ * stored ticket. A mismatch steps the backoff.
+ */
+export async function releaseOnJudgement(o: {
+  accountId: string; network: string; descriptor: number[]; ephPub: string; ip: string; role: string;
+}): Promise<ReleaseOutcome> {
+  const gate = releaseGate(o.accountId, o.network);
+  if (!gate.ok) return { ...gate, refusal: 'gate' };
+  if (!checkAndRecordIp(ipReleaseLog, o.ip, RELEASE_IP_MAX_PER_DAY)) {
+    return { ok: false, error: `Rate limit: max ${RELEASE_IP_MAX_PER_DAY} release attempts per IP per 24h`, refusal: 'rate' };
+  }
+  const record = recoveryShareStore.get(`${o.network}:${o.accountId}`)!;
+  const matched = findMatchingFace(o.descriptor, o.network);
+  if (!matched?.nid || matched.nid !== record.nid) {
+    recordReleaseFailure(o.accountId, o.network, `${o.role}: face does not match this account`, o.ip);
+    return { ok: false, error: 'face does not match this account', refusal: 'face' };
+  }
+  record.fails = 0;
+  record.lockedUntil = 0;
+  markRecoverySharesDirty();
+  // toLowerCase: @noble hexToBytes rejects uppercase hex.
+  const wrapped = await wrapShareForClient(record.shareHex, o.ephPub.toLowerCase());
+  console.log(`[Recovery] share released by ${o.role} acct=${o.accountId.slice(0, 12)}… ip=${o.ip}${record.x ? ` x=${record.x}` : ' (legacy full share)'}`);
+  // x + ts: the client combines only same-split shares (mixing yields garbage).
+  return { ok: true, share: { ...wrapped, ...(record.x ? { x: record.x } : {}), ts: record.ts } };
 }

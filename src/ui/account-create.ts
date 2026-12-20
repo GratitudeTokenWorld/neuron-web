@@ -154,7 +154,7 @@ export function wireAccountCreate(): void {
       // If some attester was unreachable just now, this account is narrower than
       // the relay fleet — heal it as soon as the missing relay is back, rather
       // than leaving it one custodian loss from unrecoverable.
-      repairShareRedundancy(accountId, recoveryShare, engineKeys.priv, faceMap.canonical);
+      repairShareRedundancy(accountId, recoveryShare, engineKeys.priv);
 
       const pinSalt = keyBlob.pinSalt!;
       const saltBytes = Uint8Array.from(atob(pinSalt), c => c.charCodeAt(0));

@@ -2,12 +2,14 @@
  * The judge service (D14) on the relay's HTTP server, behind Caddy's wss:
  *
  *   POST /judge/ticket   {accountId, requestCommit, ts, sig} (x-network; sig = the account key's) → JudgeTicket
+ *                        {purpose:'recovery', accountId, requestCommit, ephPub} → a RECOVERY ticket, only
+ *                        for an account whose share this relay holds and has not locked
  *   GET  /judge/status   → {slots, running, waiting, frameMs}     (ops)
  *   WS   /judge/session  the picked JUDGE: the whole camera session
  *   WS   /judge/spot     the picked CHECKER: frames it draws from that session
  *   POST /judge/dev-synthetic  ⚠ DEV ONLY (LOCAL_ONLY + TEST_FACE, loopback, never a baked key)
  *
- * Session socket: client → `{type:'hello', network, accountId, requestId,
+ * Session socket: client → `{type:'hello', purpose?, network, accountId, requestId,
  * tickets, username}`; relay → `{type:'queue', ahead}` while every slot is
  * busy, then `{type:'start', inFlight}`; client → binary JPEG frames; relay →
  * exactly one `{type:'got', seq, used}` per frame (`used` = analysed and in the
@@ -17,6 +19,13 @@
  * Spot socket: hello also carries the judge's `receipt`; after `start` the
  * relay sends `{type:'need', indices}`, the client sends those frames in that
  * order, and the relay answers `result`.
+ *
+ * Purpose 'recovery' (D14 recovery step): the same session and spot-check,
+ * but nothing is attested — each of the two, on ITS OWN judgement (the judge's
+ * whole session; the checker's own draw, detector, descriptor), releases its
+ * own Shamir share if its descriptor matches the account's bound human
+ * (recovery.ts → releaseOnJudgement); `result` carries `share` (wrapped to the
+ * ephPub in this relay's own ticket) instead of an attestation.
  *
  * Bounds (d0-d14 §5, §8): slots = worker processes; a queue with each client's
  * place and a TTL; one live check per address (/64); a hello deadline, an idle
@@ -33,6 +42,7 @@ import { runSpotCheck } from './spot.js';
 import { admitHello, issueTicket, pickSet, type Hello } from './tickets.js';
 import type { Analyzer } from './analyzer.js';
 import { attestFace } from '../attest.js';
+import { recordReleaseFailure, releaseGate, releaseOnJudgement } from '../recovery.js';
 import { readJsonBody, networkHeader } from '../http-util.js';
 import {
   checkAndRecordIp, checkIpLimit, getClientIp, ipBucket, ipJudgeTicketLog, isLoopbackIp,
@@ -44,7 +54,8 @@ import {
 } from '../../src/engine/core/attestation.js';
 import { BAKED_ATTESTERS } from '../../src/engine/core/trusted-attesters.js';
 import {
-  checkTicketRequest, drawSpotCheck, receiptProblem, signReceipt, verifyReceipt, type JudgeReceipt, type TranscriptRules,
+  checkRecoveryTicketRequest, checkTicketRequest, drawSpotCheck, isPurpose, receiptProblem, signReceipt, verifyReceipt,
+  type JudgePurpose, type JudgeReceipt, type TranscriptRules,
 } from '../../src/core/judge-protocol.js';
 import { averageDescriptors, ENROLLMENT_SAMPLES } from '../../src/core/face/matching.js';
 import { FRAMES, LEGS } from '../../src/core/face/calibration.js';
@@ -104,6 +115,10 @@ export interface JudgeServiceOptions {
 }
 
 type Role = 'judge' | 'checker';
+/** What a socket's run needs from its admitted hello. `ephPub` comes from this relay's own ticket ('' for open). */
+interface Session {
+  ip: string; network: 'testnet' | 'mainnet'; purpose: JudgePurpose; accountId: string; requestId: string; username: string; ephPub: string;
+}
 interface Entry { ws: WebSocket; bucket: string; role: Role; run: () => Promise<void>; timer: NodeJS.Timeout }
 
 const json = (res: ServerResponse, code: number, body: unknown) => {
@@ -181,6 +196,9 @@ export function createJudgeService(o: JudgeServiceOptions) {
       if (!h || (h as { type?: unknown }).type !== 'hello') { ws.close(4400, 'hello expected'); return; }
       const network = h.network === 'mainnet' ? 'mainnet' : 'testnet';
       h.network = network;
+      if (h.purpose !== undefined && !isPurpose(h.purpose)) { ws.close(4400, 'purpose unknown'); return; }
+      const purpose: JudgePurpose = h.purpose ?? 'open';
+      h.purpose = purpose;
       if (!checkIpLimit(ip, network)) {
         send(ws, { type: 'result', ok: false, refusal: 'rate', error: `Rate limit: max ${IP_MAX_PER_DAY[network]} verifications per IP per 24h` });
         ws.close(4429, 'rate'); return;
@@ -192,12 +210,24 @@ export function createJudgeService(o: JudgeServiceOptions) {
         send(ws, { type: 'result', ok: false, error: admitted.error });
         ws.close(4403, 'refused'); return;
       }
+      // Recovery: a share this relay holds and has not locked — or no session to sit through.
+      if (purpose === 'recovery') {
+        const gate = releaseGate(h.accountId, network);
+        if (!gate.ok) {
+          log(`[Judge] recovery ${role} hello refused: ${gate.error}`);
+          release(bucket, ws);
+          send(ws, { type: 'result', ok: false, error: gate.error, retryAfterS: gate.retryAfterS });
+          ws.close(4403, 'refused'); return;
+        }
+      }
       const username = typeof h.username === 'string' ? h.username.slice(0, 64) : '';
+      const s: Session = { ip, network, purpose, accountId: h.accountId, requestId: h.requestId, username, ephPub: admitted.ephPub };
       if (role === 'judge') {
-        enqueue({ ws, bucket, role, timer: undefined!, run: () => runJudge(ws, ip, network, h.accountId, h.requestId, username, admitted.pick.ticketsDigest) });
+        enqueue({ ws, bucket, role, timer: undefined!, run: () => runJudge(ws, s, admitted.pick.ticketsDigest) });
       } else {
         const r = h.receipt as JudgeReceipt;
         const why = receiptProblem(r, TRANSCRIPT_RULES)
+          ?? (r.purpose !== purpose ? 'receipt is for another purpose' : undefined)
           ?? (r.network !== network || r.accountId !== h.accountId || r.requestId !== h.requestId ? 'receipt is for another request' : undefined)
           ?? (r.ticketsDigest !== admitted.pick.ticketsDigest ? 'receipt is for another ticket set' : undefined)
           ?? (r.judgePub !== admitted.pick.judge ? 'receipt is not from the picked judge' : undefined)
@@ -210,12 +240,13 @@ export function createJudgeService(o: JudgeServiceOptions) {
           send(ws, { type: 'result', ok: false, error: why });
           ws.close(4403, 'refused'); return;
         }
-        enqueue({ ws, bucket, role, timer: undefined!, run: () => runSpot(ws, ip, network, username, r) });
+        enqueue({ ws, bucket, role, timer: undefined!, run: () => runSpot(ws, s, r) });
       }
     });
   }
 
-  async function runJudge(ws: WebSocket, ip: string, network: 'testnet' | 'mainnet', accountId: string, requestId: string, username: string, ticketsDigest: string) {
+  async function runJudge(ws: WebSocket, sess: Session, ticketsDigest: string) {
+    const { ip, network, accountId, requestId, username } = sess;
     if (ws.readyState !== 1) return;
     let seq = 0;
     const frames = new SocketFrames(
@@ -252,13 +283,25 @@ export function createJudgeService(o: JudgeServiceOptions) {
         send(ws, { type: 'result', ok: false, failure: r.failure });
         return;
       }
+      if (sess.purpose === 'recovery') {
+        // This relay's own descriptor of the face that passed — the release gate's only input.
+        const rel = await releaseOnJudgement({ accountId, network, descriptor: averageDescriptors(r.descriptors), ephPub: sess.ephPub, ip, role: 'judge' });
+        log(`[Judge] recovery judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} sweepDist=${stats.sweepMax.toFixed(3)} release=${rel.ok ? 'yes' : rel.refusal} | ${stats.presence}`);
+        if (!rel.ok) { send(ws, { type: 'result', ok: false, refusal: rel.refusal, error: rel.error, retryAfterS: rel.retryAfterS }); return; }
+        const receipt = signReceipt({
+          purpose: 'recovery', network, accountId, requestId, ticketsDigest, nullifier: '', frames: r.frames, segments: r.segments,
+          issuedAt: Date.now(), judgePub: self,
+        }, o.attester.priv);
+        send(ws, { type: 'result', ok: true, receipt, share: rel.share });
+        return;
+      }
       const out = await attestFace({
         descriptor: averageDescriptors(r.descriptors), accountId, username, network, ip,
         type: PERSONHOOD_JUDGED, typeVersion: PERSONHOOD_JUDGED_VERSION,
       }, o.attester);
       if (!out.ok) { send(ws, { type: 'result', ok: false, refusal: out.refusal, error: out.error }); return; }
       const receipt = signReceipt({
-        network, accountId, requestId, ticketsDigest, nullifier: out.nullifier, frames: r.frames, segments: r.segments,
+        purpose: 'open', network, accountId, requestId, ticketsDigest, nullifier: out.nullifier, frames: r.frames, segments: r.segments,
         issuedAt: out.attestation.issuedAt, judgePub: self,
       }, o.attester.priv);
       log(`[Judge] judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} framegap=${stats.maxGapMs}ms sweepDist=${stats.sweepMax.toFixed(3)} | ${stats.presence}`);
@@ -270,7 +313,8 @@ export function createJudgeService(o: JudgeServiceOptions) {
     }
   }
 
-  async function runSpot(ws: WebSocket, ip: string, network: 'testnet' | 'mainnet', username: string, receipt: JudgeReceipt) {
+  async function runSpot(ws: WebSocket, s: Session, receipt: JudgeReceipt) {
+    const { ip, network, username } = s;
     if (ws.readyState !== 1) return;
     const draw = drawSpotCheck(receipt.segments, (n) => crypto.getRandomValues(new Uint32Array(1))[0]! % n);
     if (!draw) { send(ws, { type: 'result', ok: false, error: 'no replayable action segment' }); return; }
@@ -292,7 +336,17 @@ export function createJudgeService(o: JudgeServiceOptions) {
     if (!r.ok) {
       log(`[Judge] spot-check failed: ${r.reason} (drew ${draw.indices.length} frames, replayed ${draw.action.action}`
         + `${r.sweepMax !== undefined ? `, sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax!.toFixed(3)}` : ''})`);
+      // A recovery session the judge passed and this relay's re-judgement refused is evidence against it.
+      if (s.purpose === 'recovery') recordReleaseFailure(receipt.accountId, network, `checker: ${r.reason}`, ip);
       send(ws, { type: 'result', ok: false, failure: { kind: 'spot', reason: r.reason } });
+      return;
+    }
+    if (s.purpose === 'recovery') {
+      const rel = await releaseOnJudgement({ accountId: receipt.accountId, network, descriptor: r.descriptor, ephPub: s.ephPub, ip, role: 'checker' });
+      log(`[Judge] recovery spot-checked acct=${receipt.accountId.slice(0, 12)}… (${draw.indices.length} frames, replayed ${draw.action.action}, `
+        + `sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax.toFixed(3)}) release=${rel.ok ? 'yes' : rel.refusal}`);
+      if (!rel.ok) { send(ws, { type: 'result', ok: false, refusal: rel.refusal, error: rel.error, retryAfterS: rel.retryAfterS }); return; }
+      send(ws, { type: 'result', ok: true, share: rel.share });
       return;
     }
     const out = await attestFace({
@@ -315,18 +369,28 @@ export function createJudgeService(o: JudgeServiceOptions) {
     }
     let body: unknown;
     try { body = await readJsonBody(req); } catch (e) { json(res, 400, { error: (e as Error).message }); return; }
-    // Only the account key's holder may issue — and so replace — its live ticket (S38 (f)).
-    const checked = checkTicketRequest(body, network);
-    if (!checked.ok) { json(res, checked.status, { error: checked.error }); return; }
-    const t = issueTicket(network, checked.request.accountId, checked.request.requestCommit, o.attester);
+    let t;
+    if ((body as { purpose?: unknown } | null)?.purpose === 'recovery') {
+      // Unsigned (no key yet), so it replaces nothing (tickets.ts); only for a share held here and not locked.
+      const checked = checkRecoveryTicketRequest(body);
+      if (!checked.ok) { json(res, checked.status, { error: checked.error }); return; }
+      const gate = releaseGate(checked.request.accountId, network);
+      if (!gate.ok) { json(res, gate.retryAfterS ? 429 : 404, { error: gate.error, retryAfterS: gate.retryAfterS }); return; }
+      t = issueTicket(network, checked.request.accountId, checked.request.requestCommit, o.attester, Date.now(), 'recovery', checked.request.ephPub);
+    } else {
+      // Only the account key's holder may issue — and so replace — its live ticket (S38 (f)).
+      const checked = checkTicketRequest(body, network);
+      if (!checked.ok) { json(res, checked.status, { error: checked.error }); return; }
+      t = issueTicket(network, checked.request.accountId, checked.request.requestCommit, o.attester);
+    }
     if (!t) { res.setHeader('Retry-After', '60'); json(res, 503, { error: 'too many open judge tickets on this relay - retry shortly' }); return; }
     json(res, 200, t);
   }
 
   /**
    * ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION (CLAUDE.md table). A judged
-   * attestation for a SYNTHETIC descriptor, so E2E can create accounts with no
-   * camera. Exists only on a LOCAL_ONLY + TEST_FACE relay whose key is not
+   * attestation (or, purpose 'recovery', a share release) for a SYNTHETIC
+   * descriptor, so E2E can create and recover accounts with no camera. Exists only on a LOCAL_ONLY + TEST_FACE relay whose key is not
    * baked (devRouteAllowed), and answers only a direct loopback socket — not
    * a forwarded one: behind Caddy every request arrives from 127.0.0.1.
    */
@@ -339,8 +403,19 @@ export function createJudgeService(o: JudgeServiceOptions) {
     try { body = await readJsonBody(req) as typeof body; } catch (e) { json(res, 400, { error: (e as Error).message }); return; }
     const network = networkHeader(req);
     body.network = network;
+    if (body.purpose !== undefined && !isPurpose(body.purpose)) { json(res, 400, { error: 'purpose unknown' }); return; }
     const admitted = admitHello(body, 'judge', self, setFor(network));
     if (!admitted.ok) { json(res, 403, { error: admitted.error }); return; }
+    if (body.purpose === 'recovery') {
+      if (!Array.isArray(body.descriptor)) { json(res, 400, { error: 'descriptor required' }); return; }
+      const rel = await releaseOnJudgement({
+        accountId: body.accountId, network, descriptor: body.descriptor as number[], ephPub: admitted.ephPub, ip: getClientIp(req), role: 'dev-synthetic',
+      });
+      console.warn(`[Judge] ⚠ DEV synthetic recovery release acct=${body.accountId.slice(0, 12)}… ${rel.ok ? 'released' : rel.refusal} — no camera was judged`);
+      if (!rel.ok) { json(res, rel.refusal === 'face' ? 403 : 429, { error: rel.error, refusal: rel.refusal, retryAfterS: rel.retryAfterS }); return; }
+      json(res, 200, { share: rel.share });
+      return;
+    }
     const out = await attestFace({
       descriptor: body.descriptor as number[], accountId: body.accountId, username: typeof body.username === 'string' ? body.username : '',
       network, ip: getClientIp(req), type: PERSONHOOD_JUDGED, typeVersion: PERSONHOOD_JUDGED_VERSION,

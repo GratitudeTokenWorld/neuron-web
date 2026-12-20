@@ -7,8 +7,10 @@ cross-relay federation, the camera/liveness pipeline, and multi-browser sync.
 dev-only synthetic face (`src/core/test-face.ts`), so T8–T10 run unattended
 through Playwright — see `.claude/skills/e2e-browser-test/SKILL.md`. What still
 needs a human is anything requiring a REAL face through the camera: T1's live
-capture, T5/T5.3 recovery (the synthetic path produces no trajectory proof, by
-design), and any judgement about how the capture UI actually looks and feels.
+capture, T5/T5.3 recovery through a judged session (the synthetic path
+replaces the session with the dev route — `e2e/recovery.spec.ts` covers the
+plumbing and the release match only), and any judgement about how the capture
+UI actually looks and feels.
 
 **What each row needs, and where it stands:**
 
@@ -319,50 +321,45 @@ variants are whichever archives the client can reach.
 
 ## T5 — Recovery after wipe (redundant durability)
 
-> **Needs a real camera and ≥2 relays; unrun against rebuilt relays.**
-> Accounts are sealed under face+PIN+**recovery share**; the share is
-> **Shamir 2-of-n across the attesters**, so recovery must satisfy **two**
-> relays (an account made on `LOCAL_ONLY` holds one unsplit share on the local
-> relay, which exercises the release gate but not the split). Each draws its OWN ordered action sequence
-> (`POST /recovery-share/challenge`) and the capture performs both back to back
-> in one presence-guarded session — so on a fresh device expect a **longer
-> sequence than enrollment** (setup + 3 actions per relay + 3 capture samples),
-> with the drawn sequences written to the app log. The blob arrives via
-> `GET /keyblob`. Watch the relay logs — expect `[Recovery] challenge drawn …`,
-> `[Recovery] share released acct=… x=N` on at least two relays, and
-> `[Recovery] release DENIED … (trajectory rejected: …)` on a refused attempt.
+> **Needs a real camera and ≥2 relays.** Since 2026-12-20 recovery is the D14
+> recovery step: the share is **Shamir 2-of-n across the attesters**, and each
+> custodian releases its piece only on ITS OWN judgement of the live session —
+> the picked judge on the whole session, the picked checker on frames it draws
+> — when the face IT computed matches the account's bound face. One session,
+> the same as enrollment (setup + every expression + one turn + 3 samples),
+> then "Second relay checking…". Watch the relay logs — expect on the judge
+> `[Judge] recovery judged acct=… sweepDist=… release=yes` and
+> `[Recovery] share released by judge acct=… x=N`, on the checker
+> `[Judge] recovery spot-checked acct=… release=yes` and
+> `[Recovery] share released by checker …`; on a refusal
+> `[Recovery] release DENIED acct=… (judge|checker: face does not match this account)`.
+> Headless (synthetic face, LOCAL_ONLY, one relay, judge replaced by the dev
+> route): `npx playwright test e2e/recovery.spec.ts` — the owner recovers, a
+> stranger is refused by the relay's match. What only a real camera tests is
+> everything below.
 
 1. Browser B: note bob's balance. Wipe site data completely (DevTools → Application
    → Clear storage), or use a third profile.
-2. Recover bob: username + face + PIN. **Pass:** account restores with full balance
-   and history — key-blob via `GET /keyblob`, share released after the relay-side
-   face match, chain from the delta archive. Do this once with relay #1 stopped
-   (`pm2 stop neuron-relay`) to prove recovery survives losing a custodian;
-   restart afterwards. Each relay holds a **Shamir fragment**, not the share
-   (`src/core/shamir.ts`, 2-of-n — 2-of-3 on the full dev stack: two cloud
-   relays + the local dev relay), so "relay #2 alone" is not enough — with #1
-   down, relay #2 and the local dev relay must both release. A production build
-   has no local relay, so there losing either cloud relay blocks fresh-device
-   recovery. A single reachable relay recovers only accounts
-   whose split fell back to the legacy full-secret record.
-   **New negative checks, run deliberately:**
-   - Wrong-face release: have a second person attempt bob's recovery with the
-     right username + PIN. **Pass:** "No relay released the recovery share:
-     face does not match this account", relay logs `release DENIED`, and after
-     3+ attempts the relay answers with a lockout (`locked - try again in Ns`) —
-     wiping the browser must NOT reset that timer (it lives on the relay).
-     Each attempt spends one challenge per relay (a challenge is single-use:
-     replaying its id answers 400 `invalid, used or expired recovery
-     challengeId`).
-   - **Photo release (the attack the trajectory gate closes):** hold a printed
-     or on-screen photo of bob and attempt recovery with the right PIN. It should
-     fail at the capture stage (the depth sweep or an expression it cannot
-     perform); if a photo ever gets past the client, the relay must still refuse
-     with `trajectory rejected: …`. **Pass:** no share released, either way.
-   - **One relay down still recovers** (Shamir any-2-of-3: two cloud relays +
-     the local dev relay): stop one cloud relay, recover — the surviving cloud
-     relay + the local dev relay must both release.
-     **Pass:** recovery completes.
+2. Recover bob: username + PIN + the judged session. **Pass:** account restores
+   with full balance and history — key-blob via `GET /keyblob`, BOTH relays log
+   `share released`, chain from the delta archive. With two relays and k = 2
+   both must be up: losing either blocks fresh-device recovery (a device with
+   the share cached needs no relay).
+   **Negative checks, run deliberately:**
+   - **Wrong face:** a second person attempts bob's recovery with the right
+     username + PIN. **Pass:** the judge passes the session (they are live) and
+     refuses the release — "face does not match this account", relay log
+     `release DENIED … judge: face does not match`; after 3 such attempts the
+     relays refuse the next ticket and hello with `locked - try again in Ns`,
+     and wiping the browser does NOT reset that timer.
+   - **Photo:** hold a printed or on-screen photo of bob. **Pass:** the session
+     fails at setup (the depth sweep) or an action — no `share released` line.
+   - **Splice:** bob does the setup sweep, then someone else (or a photo of
+     someone else) takes over for the actions and samples. **Pass:**
+     `[Judge] check failed: identity …`, no release.
+   - **Record what the session measured:** the `sweepDist=` on the judge's
+     `recovery judged` line and `sweepDist=/restDist=` on the checker's, for
+     every passing recovery (they set the identity gate's real margin).
    - PIN-only offline attack is dead by construction (pinned by the v2-control
      test in `src/core/face-match.test.ts`) — nothing to test manually.
 3. **PIN change / face change on a fresh device** (v3): both require the cached
@@ -721,7 +718,7 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 | T2 | Cross-relay account sync | ☑ (2026-08) | Through G1 `/resolve` (on-demand, not spontaneous). Cross-relay; unrun against rebuilt relays and since `/resolve` became registry-final |
 | T3 | Transfers + offline claim | ☑ (2026-08) | Through G2 `/head-proof` packets; offline **and** wiped-recipient variants. Step 2 automated (`e2e/transfer.spec.ts`, 1/1 on 2026-12-20, local-only, after D16); the offline and wiped variants not re-run since D15/D16 |
 | T4 | NFT mint/transfer/burn | ☑ | Re-verified 2026-08-10 incl. the A→B→A round trip: ownership sticks across refreshes and the claim lands without one. Discovery via inbox signal + `/pending-sends`; claims verify transfer packet + `/token` mint proof |
-| T5 | Recovery after wipe (1 relay down) | ☑ | **Fully green on v3, 2026-08-15**, all four sub-checks. (a) Fresh-device recovery via the face-gated release with all three custodians up — used local x=1 + cloud x=2 and never contacted the third, proving any-2-of-3. (b) Same with relay-2 stopped: `distance=0.158 margin=0.292 PASS`. (c) Photo attempt fails at the action steps before the relay gate is reached; a scripted motionless proof is refused server-side with `ratio 0.02 below 0.9`. (d) **Lockout survives a browser wipe:** 5 scripted bad releases armed a 2-min per-account backoff on all three relays; a completely wiped profile then performed both relay-drawn sequences correctly and was still refused with `locked - try again in 27s`. Note hammering during a lockout does NOT extend it (429 returns before the counter), so escalation costs the attacker real waiting: 3 free, then 30s, 2m, 8m, 32m… to 24h |
+| T5 | Recovery after wipe — judged release (D14) | ☐ **Lucian, real camera** | **Rebuilt 2026-12-20** (D14 recovery step): each custodian releases on its own judgement of the session; the trajectory release below no longer exists, so its green does not carry over. Automated: the attacks over real sockets with a scripted face (`relay/judge/recovery.test.ts`, 15/15), and the headless plumbing (`e2e/recovery.spec.ts`: 3/3 on 2026-12-20, LOCAL_ONLY + TEST_FACE — creation, a stranger refused by the relay's match (`release DENIED … fails=1`), the owner recovered from a wiped profile (`share released by dev-synthetic … legacy full share`); smoke 5/5 in the same run). Never run: a real face through a judged recovery on the two relays. Before 2026-12-20, old flow: **Fully green on v3, 2026-08-15**, all four sub-checks. (a) Fresh-device recovery via the face-gated release with all three custodians up — used local x=1 + cloud x=2 and never contacted the third, proving any-2-of-3. (b) Same with relay-2 stopped: `distance=0.158 margin=0.292 PASS`. (c) Photo attempt fails at the action steps before the relay gate is reached; a scripted motionless proof is refused server-side with `ratio 0.02 below 0.9`. (d) **Lockout survives a browser wipe:** 5 scripted bad releases armed a 2-min per-account backoff on all three relays; a completely wiped profile then performed both relay-drawn sequences correctly and was still refused with `locked - try again in 27s`. Note hammering during a lockout does NOT extend it (429 returns before the counter), so escalation costs the attacker real waiting: 3 free, then 30s, 2m, 8m, 32m… to 24h |
 | T5.3 | Recovery across a lighting change | ☑ | Both directions verified 2026-08-15: dim→light `0.295`, bright→dim `0.285`, threshold `0.45` (~0.51 quantized — both would have failed before the fix). Pre-v3 run, but the biometric gate it measured is unchanged by v3 |
 | T6 | Username uniqueness + face limit | ☑ (2026-08) | Slot counts zero on an operator reset, `nid` preserved. Real camera (two humans for the username half) |
 | T7 | Operator-gated reset | ☑ (2026-09) | Exercised repeatedly in dev (epoch propagates relay→relay in ~60 s); the propagation half is cross-relay, unrun against rebuilt relays |

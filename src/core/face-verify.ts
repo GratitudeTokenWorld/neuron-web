@@ -477,12 +477,6 @@ export async function detectChallenge(
   onStatus?: (cue: CaptureCue) => void,
   guard?: PresenceGuard,
   neutral?: NeutralBaseline,
-  /**
-   * Recovery-proof hook, called once at the pass with the PEAK weakest-signal
-   * ratio (delta / this detector's threshold, ≥ 1). The relay verifies these
-   * (recovery-challenge.ts), so they must be the detector's own numbers.
-   */
-  onPass?: (peakRatio: number) => void,
 ): Promise<boolean> {
   // ⚠ The liveness gate reported as passed — the reason a synthetic face must never ship.
   if (testFaceSeed()) return true;
@@ -512,7 +506,6 @@ export async function detectChallenge(
     const step = detector.step(metricsOf(solo.pts, video), Date.now());
     onStatus?.(step.cue);
     if (step.kind === 'pass') {
-      onPass?.(step.peakRatio);
       return true;
     }
     await sleep(step.kind === 'calibrating' ? 30 : detector.pollMs);

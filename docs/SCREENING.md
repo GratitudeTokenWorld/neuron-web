@@ -731,6 +731,27 @@ that produces the events moves (browser → relay, phone → laptop, main thread
 worker), the constant silently changes meaning. State it in both units, and
 test the consumer at the slowest rate it will really see, with misses.
 
+### 25. A secret released on evidence the client computed (2026-12-20)
+
+D14 moved account creation's liveness onto the relays and deleted the endpoint
+that attested a client-supplied descriptor — but recovery, which releases the
+third key factor, still took one: `/recovery-share/release` matched
+client-sent descriptors and a client-computed trajectory (peak ratios, times)
+against the account's face. Anyone holding a victim's descriptor (every relay's
+face DB, any past session's traffic, a photo through face-api) could build the
+proof; it was the same hole as creation's, one door over, and the store kept a
+second copy of it (`descriptor` binding a new custodian). **Fixed:** each
+custodian releases its share only on its own judgement of a live session
+(judge or checker, `purpose: 'recovery'` signed into tickets and receipts),
+matching a descriptor it computed itself; the share is wrapped to the
+ephemeral key in the relay's own ticket; both client-descriptor paths and
+`recovery-challenge.ts` are deleted. `relay/judge/recovery.test.ts` performs
+the attacks. Residual: a rogue custodian with kept frames (ARCHITECTURE §13 S41).
+
+**Screen for:** when a rule closes a door ("no endpoint may attest a client
+descriptor"), list every endpoint that makes the same decision under another
+name — attest, release, bind, rebind — and close them together.
+
 ---
 
 ## Stress-test for these
