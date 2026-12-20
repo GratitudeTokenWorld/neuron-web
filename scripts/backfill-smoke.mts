@@ -46,7 +46,7 @@ import { identify } from '@libp2p/identify';
 import { multiaddr } from '@multiformats/multiaddr';
 import { applyGossipsubCompat } from '../src/network/gossipsub-compat.js';
 import { encodeBlock } from '../src/engine/core/block.js';
-import { bytesToHex } from '../src/engine/core/hash.js';
+import { encodeBlockMessage } from '../src/engine/core/block-codec.js';
 import { buildSenderChain } from '../src/engine/sim/counterparty.js';
 import { generateKeyPair } from '../src/engine/core/keys.js';
 import { fetchHeadProof } from '../src/network/account-resolver.js';
@@ -132,7 +132,7 @@ const blockTopic = `neuronchain/v1/testnet/engine-blocks/${chain.blocks[0]!.shar
 pubsub.subscribe(blockTopic);
 await sleep(4_000);                      // let the mesh form (1–3 heartbeats)
 for (const b of chain.blocks) {
-  await pubsub.publish(blockTopic, new TextEncoder().encode(JSON.stringify({ blockHex: bytesToHex(encodeBlock(b)) })));
+  await pubsub.publish(blockTopic, encodeBlockMessage(0, encodeBlock(b)));
 }
 console.log(`published a ${chain.blocks.length}-block chain for ${senderId.slice(0, 12)}… to ${RELAYS.keep.name} only`);
 await sleep(3_000);

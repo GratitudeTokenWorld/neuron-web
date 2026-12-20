@@ -1,6 +1,7 @@
 import { verify as engineVerify } from '../engine/core/keys';
-import { decodeBlock, verifyBlock, type Block } from '../engine/core/block';
-import { bytesToHex, hexToBytes, type Hex } from '../engine/core/hash';
+import { verifyBlock, type Block } from '../engine/core/block';
+import { blockFromBase64 } from '../engine/core/block-codec';
+import { bytesToHex, type Hex } from '../engine/core/hash';
 import type { CounterpartyPacket, MintProof } from '../engine/core/counterparty-proof';
 import type { FileRecord } from '../engine/content/file-index';
 
@@ -295,9 +296,9 @@ export async function fetchProviders(
   for (const [i, r] of results.entries()) {
     onBaseResult?.(bases[i]!, r.status === 'fulfilled');
     if (r.status !== 'fulfilled') continue;
-    for (const hex of r.value?.blocks ?? []) {
+    for (const b64 of r.value?.blocks ?? []) {
       try {
-        const block = decodeBlock(hexToBytes(hex));
+        const block = blockFromBase64(b64);
         byHash.set(block.hash, block);   // union across relays, deduped
       } catch { /* undecodable row — the fold would reject it anyway */ }
     }
@@ -457,21 +458,21 @@ export async function fetchHeadProof(
       );
       if (!res.ok) throw new Error(`head-proof ${res.status}`);
       return (await res.json()) as {
-        openHex?: string; headHex?: string; sendHex?: string; prevHex?: string; openProof?: Hex[]; sendProof?: Hex[];
+        open?: string; head?: string; send?: string; prev?: string; openProof?: Hex[]; sendProof?: Hex[];
       };
     }),
   );
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
     const p = r.value;
-    if (!p?.openHex || !p.headHex || !p.sendHex || !p.prevHex
+    if (!p?.open || !p.head || !p.send || !p.prev
       || !Array.isArray(p.openProof) || !Array.isArray(p.sendProof)) continue;
     try {
       return {
-        openBlock: decodeBlock(hexToBytes(p.openHex)),
-        headBlock: decodeBlock(hexToBytes(p.headHex)),
-        sendBlock: decodeBlock(hexToBytes(p.sendHex)),
-        prevBlock: decodeBlock(hexToBytes(p.prevHex)),
+        openBlock: blockFromBase64(p.open),
+        headBlock: blockFromBase64(p.head),
+        sendBlock: blockFromBase64(p.send),
+        prevBlock: blockFromBase64(p.prev),
         openInclusionProof: p.openProof,
         sendInclusionProof: p.sendProof,
       };
@@ -500,19 +501,19 @@ export async function fetchMintProof(
       );
       if (!res.ok) throw new Error(`token ${res.status}`);
       return (await res.json()) as {
-        openHex?: string; headHex?: string; mintHex?: string; openProof?: Hex[]; mintProof?: Hex[];
+        open?: string; head?: string; mint?: string; openProof?: Hex[]; mintProof?: Hex[];
       };
     }),
   );
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
     const p = r.value;
-    if (!p?.openHex || !p.headHex || !p.mintHex || !Array.isArray(p.openProof) || !Array.isArray(p.mintProof)) continue;
+    if (!p?.open || !p.head || !p.mint || !Array.isArray(p.openProof) || !Array.isArray(p.mintProof)) continue;
     try {
       return {
-        openBlock: decodeBlock(hexToBytes(p.openHex)),
-        headBlock: decodeBlock(hexToBytes(p.headHex)),
-        mintBlock: decodeBlock(hexToBytes(p.mintHex)),
+        openBlock: blockFromBase64(p.open),
+        headBlock: blockFromBase64(p.head),
+        mintBlock: blockFromBase64(p.mint),
         openInclusionProof: p.openProof,
         mintInclusionProof: p.mintProof,
       };
@@ -538,13 +539,13 @@ export async function fetchBlockByHash(
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`block ${res.status}`);
-      return (await res.json()) as { blockHex?: string };
+      return (await res.json()) as { block?: string };
     }),
   );
   for (const r of results) {
-    if (r.status !== 'fulfilled' || !r.value?.blockHex) continue;
+    if (r.status !== 'fulfilled' || typeof r.value?.block !== 'string') continue;
     try {
-      const block = decodeBlock(hexToBytes(r.value.blockHex));
+      const block = blockFromBase64(r.value.block);
       if (block.hash === hash && verifyBlock(block)) return block;
     } catch { /* malformed — try the next relay */ }
   }

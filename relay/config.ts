@@ -18,7 +18,7 @@ export const FACE_DB_FILE = process.env.FACE_DB_FILE || inData('.relay-face-db.j
 export const ATTESTER_KEY_FILE = process.env.ATTESTER_KEY_FILE || inData('.relay-attester-key.json');
 // Engine-block archive; ARCHIVE=0 disables it (pure relay). A JSON file is a
 // testnet stopgap — swap for LevelDB/SQLite as chains grow (docs/SUPERNODE.md).
-export const ENGINE_BLOCKS_FILE = process.env.ENGINE_BLOCKS_FILE || inData('.relay-engine-blocks.json');
+export const ENGINE_BLOCKS_FILE = process.env.ENGINE_BLOCKS_FILE || inData('.relay-engine-blocks.bin');
 // Key-blob archive, so a wiped device can recover with no peer online. Safe to
 // serve: a v3 blob needs face+PIN+share, and the share is never in it. HTTP only,
 // per-IP limited (G3: the keyblobs gossip topic is gone).

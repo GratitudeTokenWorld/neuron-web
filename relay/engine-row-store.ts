@@ -13,13 +13,16 @@
 
 import { decodeBlock } from '../src/engine/core/block.js';
 import type { Block } from '../src/engine/core/block.js';
-import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
+import { bytesToHex } from '../src/engine/core/hash.js';
 import { selectDiscoveryBlocks, discoveryRingPosition, discoveryStart } from '../src/engine/content/provider-discovery.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { MAX_FUTURE_SKEW_MS } from './files.js';
 
 export interface EngineRow {
-  hash: string; accountId: string; index: number; shard: number; network: string; blockHex: string;
+  hash: string; accountId: string; index: number; shard: number; network: string;
+  /** The block's binary encoding (block-codec.ts): what is persisted and served, never re-encoded. */
+  block: Uint8Array;
+  /** Denormalized from the block when archived, so the indexes file it without decoding. */
   type?: string; recipient?: string; tokenId?: string;
 }
 
@@ -58,15 +61,6 @@ function unfileFrom(index: Map<string, Bucket>, bucket: Bucket, key: string) {
   if (bucket.keys.size === 0) index.delete(bucket.id);
 }
 const newBucket = (id: string): Bucket => ({ id, keys: new Set() });
-
-/** Fill a row that predates the denormalized fields from its block; false if it does not decode. */
-function backfillRowFields(r: EngineRow): boolean {
-  try {
-    const b = decodeBlock(hexToBytes(r.blockHex));
-    r.type = b.type; r.recipient = b.recipient; r.tokenId = b.tokenId;
-    return true;
-  } catch { return false; }
-}
 
 // ── Provider discovery ──────────────────────────────────────────────────────
 
@@ -217,7 +211,7 @@ class ProviderIndex {
 /** The fields discovery folds, from the block itself (what the scan decoded per request). */
 function storageRow(key: string, seq: number, row: EngineRow): { account: string; row: StorageRow } | null {
   let b: Block;
-  try { b = decodeBlock(hexToBytes(row.blockHex)); } catch { return null; }
+  try { b = decodeBlock(row.block); } catch { return null; }
   if (b.type !== 'storage-register' && b.type !== 'storage-deregister') return null;
   // The fold compares indexes: one no number can be made of would throw mid-filing.
   if (!isIndex(b.index) || typeof b.accountId !== 'string') return null;
@@ -254,8 +248,7 @@ export class EngineRowStore extends Map<string, EngineRow> {
   readonly #mints = new Map<string, Bucket>();
   readonly #providers = new Map<string, ProviderIndex>();
 
-  /** `onBackfill`: a legacy row was filled in place — persist the store. */
-  constructor(private readonly onBackfill: () => void = () => {}, ringKey?: string) {
+  constructor(ringKey?: string) {
     super();
     this.discoveryRingKey = ringKey ?? bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   }
@@ -330,8 +323,6 @@ export class EngineRowStore extends Map<string, EngineRow> {
   #file(key: string, row: EngineRow, seq?: number) {
     const filing: Filing = { seq: seq ?? this.#nextSeq++ };
     this.#filed.set(key, filing);
-    // Decoded once, here, rather than on every query that would have needed it.
-    if (row.type === undefined && backfillRowFields(row)) this.onBackfill();
     const network = row.network;
     if (!isStr(network)) return;
 

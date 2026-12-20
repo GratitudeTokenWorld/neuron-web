@@ -7,7 +7,6 @@
 import { openDB, IDBPDatabase } from 'idb';
 import { writeReloadLog } from '../../core/reload-monitor';
 import { encodeBlock, decodeBlock, type Block as EngineBlock } from '../../engine/core/block';
-import { bytesToHex, hexToBytes } from '../../engine/core/hash';
 import type { KnownRelayRecord } from './known-relays';
 
 export interface TrackedCidRecord {
@@ -45,7 +44,8 @@ export interface NeuronDB {
   knownRelays: KnownRelayRecord;
   fileIndex: FileIndexRecord;
   // Engine blocks (hex-encoded, bigint-safe) keyed by content hash.
-  engineblocks: { hash: string; accountId: string; index: number; blockHex: string; _engVersion?: number };
+  /** `block`: the binary encoding (block-codec.ts) — IndexedDB stores the bytes as they are. */
+  engineblocks: { hash: string; accountId: string; index: number; block: Uint8Array; _engVersion?: number };
 }
 
 /** Every store a reset wipes (key-blobs too). knownRelays survives. */
@@ -126,6 +126,21 @@ export async function openNeuronDB(network: string): Promise<IDBPDatabase<Neuron
       }
     },
   });
+}
+
+/**
+ * Decode stored rows one by one: a row that does not decode (corrupt, or an
+ * older format before a reset wipes it) is skipped and counted, never allowed
+ * to empty the whole load.
+ */
+function decodeRows(rows: readonly NeuronDB['engineblocks'][]): EngineBlock[] {
+  const out: EngineBlock[] = [];
+  let bad = 0;
+  for (const r of rows) {
+    try { out.push(decodeBlock(r.block)); } catch { bad++; }
+  }
+  if (bad) console.warn(`[Store] ${bad} stored engine block(s) did not decode and were skipped`);
+  return out;
 }
 
 /**
@@ -294,15 +309,14 @@ export class NeuronStore {
       this.engineBlockVersion.save();
       await this.db.put('engineblocks', {
         hash: block.hash, accountId: block.accountId, index: block.index,
-        blockHex: bytesToHex(encodeBlock(block)), _engVersion: this.engineBlockVersion.value,
+        block: encodeBlock(block), _engVersion: this.engineBlockVersion.value,
       });
     } catch { /* best-effort local persistence */ }
   }
 
   async loadAllEngineBlocks(): Promise<EngineBlock[]> {
     try {
-      const rows = await this.db.getAll('engineblocks');
-      return sortEngineBlocks(rows.map(r => decodeBlock(hexToBytes(r.blockHex))));
+      return sortEngineBlocks(decodeRows(await this.db.getAll('engineblocks')));
     } catch { return []; }
   }
 
@@ -312,15 +326,16 @@ export class NeuronStore {
       const rows = await (this.db as AnyDB).getAllFromIndex(
         'engineblocks', 'byEngVersion', IDBKeyRange.lowerBound(sinceVersion, true),
       );
-      return sortEngineBlocks((rows as NeuronDB['engineblocks'][]).map(r => decodeBlock(hexToBytes(r.blockHex))));
+      return sortEngineBlocks(decodeRows(rows as NeuronDB['engineblocks'][]));
     } catch { return []; }
   }
 
-  /** Held hex blocks of `accountId` after `haveIndex`, in index order. */
-  async engineBlockHexAfter(accountId: string, haveIndex: number): Promise<string[]> {
+  /** Held blocks (binary) of `accountId` after `haveIndex`, in index order. */
+  async engineBlockBytesAfter(accountId: string, haveIndex: number): Promise<Uint8Array[]> {
     try {
       const rows = await (this.db as AnyDB).getAllFromIndex('engineblocks', 'byAccount', accountId) as NeuronDB['engineblocks'][];
-      return rows.filter(r => r.index > haveIndex).sort((a, b) => a.index - b.index).map(r => r.blockHex);
+      return rows.filter(r => r.index > haveIndex && r.block instanceof Uint8Array)
+        .sort((a, b) => a.index - b.index).map(r => r.block);
     } catch { return []; }
   }
 

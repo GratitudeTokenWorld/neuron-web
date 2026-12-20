@@ -167,26 +167,24 @@ describe('G1 — on-demand account resolution', () => {
 
   it('block lookup: verifies the served block and rejects forgeries', async () => {
     const { buildSenderChain } = await import('../engine/sim/counterparty.js');
-    const { encodeBlock } = await import('../engine/core/block.js');
-    const { bytesToHex } = await import('../engine/core/hash.js');
+    const { blockToBase64 } = await import('../engine/core/block-codec.js');
     const { fetchBlockByHash } = await import('./account-resolver.js');
-    const chain = buildSenderChain(4, 2, 'cafe01');
+    const recipient = '03' + 'cafe01'.repeat(10) + 'cafe';
+    const chain = buildSenderChain(4, 2, recipient);
     const target = chain.blocks[2]!;
-    const hex = bytesToHex(encodeBlock(target));
+    const served = (block: string | object) => fakeFetch({ 'http://r1:9092': () => ({ status: 200, body: { block } }) });
 
-    const ok = await fetchBlockByHash(['http://r1:9092'], target.hash, 'testnet',
-      fakeFetch({ 'http://r1:9092': () => ({ status: 200, body: { blockHex: hex } }) }));
+    const ok = await fetchBlockByHash(['http://r1:9092'], target.hash, 'testnet', served(blockToBase64(target)));
     expect(ok?.hash).toBe(target.hash);
-    expect(ok?.recipient).toBe('cafe01');
+    expect(ok?.recipient).toBe(recipient);
 
     // Wrong block served for the asked hash → rejected.
-    const other = bytesToHex(encodeBlock(chain.blocks[1]!));
-    expect(await fetchBlockByHash(['http://r1:9092'], target.hash, 'testnet',
-      fakeFetch({ 'http://r1:9092': () => ({ status: 200, body: { blockHex: other } }) }))).toBeNull();
+    expect(await fetchBlockByHash(['http://r1:9092'], target.hash, 'testnet', served(blockToBase64(chain.blocks[1]!)))).toBeNull();
     // Tampered payload → content hash breaks → rejected.
-    const tampered = bytesToHex(encodeBlock({ ...target, amount: 999n }));
-    expect(await fetchBlockByHash(['http://r1:9092'], target.hash, 'testnet',
-      fakeFetch({ 'http://r1:9092': () => ({ status: 200, body: { blockHex: tampered } }) }))).toBeNull();
+    expect(await fetchBlockByHash(['http://r1:9092'], target.hash, 'testnet', served(blockToBase64({ ...target, amount: 999n })))).toBeNull();
+    // Not base64 of a block, or not a string at all → rejected, never thrown.
+    expect(await fetchBlockByHash(['http://r1:9092'], target.hash, 'testnet', served('AAAA'))).toBeNull();
+    expect(await fetchBlockByHash(['http://r1:9092'], target.hash, 'testnet', served({ toString: 1 }))).toBeNull();
     // 404 / dead relay → null.
     expect(await fetchBlockByHash(['http://dead:9092'], target.hash, 'testnet', fakeFetch({}))).toBeNull();
   });

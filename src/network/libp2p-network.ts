@@ -33,7 +33,7 @@ import { EventEmitter } from '../core/events';
 // Engine blocks carry bigints, so they cannot travel as plain JSON: they go as
 // hex via the bigint-safe codec.
 import { encodeBlock, type Block as EngineBlock } from '../engine/core/block';
-import { bytesToHex } from '../engine/core/hash';
+import { encodeBlockMessage, encodeBlockPair } from '../engine/core/block-codec';
 import { sign as engineSign } from '../engine/core/keys';
 import { signKeyBlob } from '../engine/core/key-blob-sig';
 import type { CommitteeVote } from '../engine/consensus/finality';
@@ -527,7 +527,7 @@ export class Libp2pNetwork extends EventEmitter {
       }
 
       case 'engine-blocks': {
-        const block = parseEngineBlockMessage(decode<{ blockHex?: string; _gen?: number }>(data), this.generation);
+        const block = parseEngineBlockMessage(data, this.generation);
         if (!block) return;
         if (this.processedEngineBlocks.has(block.hash)) return;
         this.processedEngineBlocks.add(block.hash);
@@ -547,7 +547,7 @@ export class Libp2pNetwork extends EventEmitter {
       }
 
       case 'engine-conflict': {
-        const pair = parseConflictMessage(decode<{ a?: string; b?: string }>(data));
+        const pair = parseConflictMessage(data);
         if (pair) this.emit('engineconflict:received', pair);
         return;
       }
@@ -604,19 +604,19 @@ export class Libp2pNetwork extends EventEmitter {
     for (const topic of engineShardTopics(this.network, shard)) pubsub.subscribe(topic);
   }
 
-  /** Gossip an engine block (hex) on its shard topic and persist it. */
+  /** Gossip an engine block (binary, stamped with our epoch) on its shard topic and persist it. */
   publishEngineBlock(block: EngineBlock): void {
     if (!this.running) return;
     this.processedEngineBlocks.add(block.hash);
     capSet(this.processedEngineBlocks);
-    this.publish(topicEngineBlocks(this.network, block.shard), { blockHex: bytesToHex(encodeBlock(block)), _gen: this.generation });
+    this.publishBytes(topicEngineBlocks(this.network, block.shard), encodeBlockMessage(this.generation, encodeBlock(block)));
     this.saveEngineBlock(block).catch(() => {});
   }
 
   /** Gossip double-spend evidence (two conflicting blocks) on the equivocator's shard. */
   publishEngineConflict(shard: number, a: EngineBlock, b: EngineBlock): void {
     if (!this.running) return;
-    this.publish(topicEngineConflict(this.network, shard), { a: bytesToHex(encodeBlock(a)), b: bytesToHex(encodeBlock(b)) });
+    this.publishBytes(topicEngineConflict(this.network, shard), encodeBlockPair(encodeBlock(a), encodeBlock(b)));
   }
 
   /** Gossip a committee finality vote on its block's shard. */
@@ -778,9 +778,14 @@ export class Libp2pNetwork extends EventEmitter {
   }
 
   private publish(topic: string, obj: unknown): void {
+    this.publishBytes(topic, encode(obj));
+  }
+
+  /** Publish a payload as is — the engine topics are binary (block-codec.ts). */
+  private publishBytes(topic: string, data: Uint8Array): void {
     if (!this.running) return;
     const pubsub = this.libp2p.services.pubsub as unknown as GossipSub;
-    pubsub.publish(topic, encode(obj)).then(() => { /* ok */ }).catch((e: unknown) => {
+    pubsub.publish(topic, data).then(() => { /* ok */ }).catch((e: unknown) => {
       // "not enough peers" is expected when offline.
       const msg = e instanceof Error ? e.message : String(e);
       if (!msg.includes('not enough peers') && !msg.includes('no peers')) {
@@ -794,7 +799,7 @@ export class Libp2pNetwork extends EventEmitter {
     this.processedEngineBlocks.delete(hash);
   }
 
-  /** Persist an engine block (hex-encoded) to IDB; the store owns the _engVersion watermark. */
+  /** Persist an engine block (binary) to IDB; the store owns the _engVersion watermark. */
   saveEngineBlock(block: EngineBlock): Promise<void> { return this.store.saveEngineBlock(block); }
 
   /** All persisted engine blocks, decoded, sorted by (accountId, index) so opens precede dependents. */
@@ -812,8 +817,8 @@ export class Libp2pNetwork extends EventEmitter {
   /** Serve a delta request: re-broadcast held blocks of `accountId` after `haveIndex`, in order. */
   async serveEngineDelta(accountId: string, haveIndex: number, shard: number): Promise<void> {
     if (!this.running) return;
-    const hexes = await this.store.engineBlockHexAfter(accountId, haveIndex);
-    for (const blockHex of hexes) this.publish(topicEngineBlocks(this.network, shard), { blockHex, _gen: this.generation });
+    const held = await this.store.engineBlockBytesAfter(accountId, haveIndex);
+    for (const bytes of held) this.publishBytes(topicEngineBlocks(this.network, shard), encodeBlockMessage(this.generation, bytes));
   }
 
   /**

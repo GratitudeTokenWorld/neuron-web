@@ -13,8 +13,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  /** The fake `engineblocks` store: hash → hex row, shared by every node instance. */
-  rows: new Map<string, { hash: string; accountId: string; index: number; blockHex: string }>(),
+  /** The fake `engineblocks` store: hash → binary row (as IndexedDB holds it), shared by every node instance. */
+  rows: new Map<string, { hash: string; accountId: string; index: number; block: Uint8Array }>(),
   version: 0,
   /** Runs inside NeuronNode.start(), before its replay (the early-gossip window). */
   duringStart: null as null | (() => Promise<void>),
@@ -27,11 +27,10 @@ vi.mock('../gossipsub-compat.js', () => ({ applyGossipsubCompat: () => {} }));
 
 vi.mock('../p2p/store', async () => {
   const { encodeBlock, decodeBlock } = await import('../../engine/core/block');
-  const { bytesToHex, hexToBytes } = await import('../../engine/core/hash');
-  type Row = { hash: string; accountId: string; index: number; blockHex: string };
+  type Row = { hash: string; accountId: string; index: number; block: Uint8Array };
   const decodeSorted = (rows: Row[]) => rows
     .sort((a, b) => a.accountId === b.accountId ? a.index - b.index : (a.accountId < b.accountId ? -1 : 1))
-    .map(r => decodeBlock(hexToBytes(r.blockHex)));
+    .map(r => decodeBlock(r.block));
   return {
     NeuronStore: class {
       async open() {}
@@ -42,11 +41,11 @@ vi.mock('../p2p/store', async () => {
       putOwnAccount(r: Record<string, unknown>) { return r; }
       async saveEngineBlock(b: Parameters<typeof encodeBlock>[0]) {
         h.version++;
-        h.rows.set(b.hash, { hash: b.hash, accountId: b.accountId, index: b.index, blockHex: bytesToHex(encodeBlock(b)) });
+        h.rows.set(b.hash, { hash: b.hash, accountId: b.accountId, index: b.index, block: encodeBlock(b) });
       }
       async loadAllEngineBlocks() { return decodeSorted([...h.rows.values()]); }
       async loadEngineBlocksSince() { return []; }
-      async engineBlockHexAfter() { return []; }
+      async engineBlockBytesAfter() { return []; }
       async clearForReset() { h.rows.clear(); }
     },
   };
@@ -86,7 +85,6 @@ vi.mock('../account-resolver', async (importOriginal) => ({
 import { NeuronNode } from '../node';
 import { Libp2pNetwork } from '../libp2p-network';
 import { topicEngineBlocks } from '../p2p/topics';
-import { encode } from '../p2p/gossip';
 import { EngineLedger } from '../../ledger/engine-ledger';
 import { MINT } from '../../ledger/engine/types';
 import { generateKeyPair, type KeyPair } from '../../engine/core/keys';
@@ -94,9 +92,9 @@ import { testIdentity, testIdentityPolicy } from '../../engine/core/test-identit
 import { testLedger } from '../../ledger/test-ledger';
 import { deriveCommitment } from '../../engine/core/identity';
 import { createOpenBlock, createBlock, encodeBlock, type Block } from '../../engine/core/block';
+import { encodeBlockMessage } from '../../engine/core/block-codec';
 import { AccountAccumulator } from '../../engine/core/accumulator';
 import { buildPacketFromChain } from '../../engine/core/counterparty-proof';
-import { bytesToHex } from '../../engine/core/hash';
 
 const fakeLibp2p = {
   peerId: { toString: () => '12D3KooWSelf' },
@@ -142,7 +140,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 /** Deliver `block` the way a peer's gossip does, through the real handler. */
 async function gossip(node: NeuronNode, block: Block): Promise<void> {
   const net = node.net as unknown as { handleMessage(topic: string, data: Uint8Array, from?: string): Promise<void> };
-  await net.handleMessage(topicEngineBlocks('testnet', block.shard), encode({ blockHex: bytesToHex(encodeBlock(block)) }), '');
+  await net.handleMessage(topicEngineBlocks('testnet', block.shard), encodeBlockMessage(0, encodeBlock(block)), '');
   await settle();
 }
 
@@ -320,7 +318,7 @@ describe('what addBlock retained is written only when it is evidence', () => {
     const s1 = (await src.createSend(mal.pub, bob.pub, 1, mal)).block!;
     const [open] = src.getAccountChain(mal.pub);
     // Same index as s1, a previousHash that is not s1's: no double-spend evidence, so no freeze.
-    const y = signSend([open!], mal, bob.pub, 1000n * MINT, 'ab'.repeat(32));
+    const y = signSend([open!], mal, bob.pub, MINT, 'ab'.repeat(32));
     expect(y.index).toBe(s1.index);
 
     const node = await startNode();

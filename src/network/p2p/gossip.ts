@@ -8,7 +8,7 @@
 
 import { verifySignature } from '../../core/crypto';
 import { decodeBlock, verifyBlock, type Block as EngineBlock } from '../../engine/core/block';
-import { hexToBytes } from '../../engine/core/hash';
+import { decodeBlockMessage, decodeBlockPair } from '../../engine/core/block-codec';
 import { verify as engineVerify } from '../../engine/core/keys';
 import type { CommitteeVote } from '../../engine/consensus/finality';
 import { relayPeerIdFromAddr } from './known-relays';
@@ -49,12 +49,17 @@ export function acceptReset(
 
 // ── Engine topics ───────────────────────────────────────────────────────────
 
-/** Engine block `{ blockHex, _gen }`: decoded and verified (hash + signature) BEFORE persisting. */
-export function parseEngineBlockMessage(raw: { blockHex?: string; _gen?: number }, generation: number): EngineBlock | null {
-  if (typeof raw._gen === 'number' && raw._gen < generation) return null;
-  if (!raw.blockHex) return null;
+/**
+ * Engine block message (binary: `uv generation | block`, block-codec.ts):
+ * decoded and verified (hash + signature) BEFORE persisting; an older epoch's is dropped.
+ */
+export function parseEngineBlockMessage(data: Uint8Array, generation: number): EngineBlock | null {
   let block: EngineBlock;
-  try { block = decodeBlock(hexToBytes(raw.blockHex)); } catch { return null; }
+  try {
+    const msg = decodeBlockMessage(data);
+    if (msg.generation < generation) return null;
+    block = decodeBlock(msg.block);
+  } catch { return null; }
   return verifyBlock(block) ? block : null;
 }
 
@@ -64,11 +69,11 @@ export function parseDeltaRequest(req: { accountId?: string; haveIndex?: number;
   return { accountId: req.accountId, haveIndex: typeof req.haveIndex === 'number' ? req.haveIndex : -1, shard: req.shard };
 }
 
-/** Double-spend evidence; the ledger re-verifies before freezing anything. */
-export function parseConflictMessage(raw: { a?: string; b?: string }): { a: EngineBlock; b: EngineBlock } | null {
-  if (!raw.a || !raw.b) return null;
+/** Double-spend evidence (two length-prefixed binary blocks); the ledger re-verifies before freezing anything. */
+export function parseConflictMessage(data: Uint8Array): { a: EngineBlock; b: EngineBlock } | null {
   try {
-    return { a: decodeBlock(hexToBytes(raw.a)), b: decodeBlock(hexToBytes(raw.b)) };
+    const pair = decodeBlockPair(data);
+    return { a: decodeBlock(pair.a), b: decodeBlock(pair.b) };
   } catch { return null; }
 }
 

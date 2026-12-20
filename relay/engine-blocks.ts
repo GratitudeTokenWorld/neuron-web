@@ -6,7 +6,6 @@
 
 import { promises as fs } from 'fs';
 import { decodeBlock, verifyBlock, type Block } from '../src/engine/core/block.js';
-import { hexToBytes } from '../src/engine/core/hash.js';
 import { ARCHIVE_ENABLED, ENGINE_BLOCKS_FILE, dlog } from './config.js';
 import { atomicWrite } from './persist.js';
 import { backfill } from './backfill-limiter.js';
@@ -20,16 +19,15 @@ import type { QuorumPolicy } from '../src/engine/core/attestation.js';
 export type { EngineRow };
 
 let engineStoreDirty = false;
-// hash → { accountId, index, shard, network, blockHex, type?, recipient?, tokenId? },
-// indexed for the archive queries (engine-row-store.ts). A legacy row filled in
-// place on load is flushed on the next timer.
-export const engineBlockStore = new EngineRowStore(() => { engineStoreDirty = true; });
+// hash → { accountId, index, shard, network, block (binary), type?, recipient?, tokenId? },
+// indexed for the archive queries (engine-row-store.ts).
+export const engineBlockStore = new EngineRowStore();
 // `${network}:${accountId}:${index}` → hash. Two hashes at one height = a
 // double-spend. Since G2 recipients hold no sender chains, so forks are noticed
 // HERE and both blocks gossiped on the shard's conflict topic (clients verify, fraud.ts).
 const engineHeightIndex = new Map<string, string>();
 // Set once pubsub exists (p2p.ts).
-let publishConflict: ((network: string, shard: number, aHex: string, bHex: string) => void) | null = null;
+let publishConflict: ((network: string, shard: number, a: Uint8Array, b: Uint8Array) => void) | null = null;
 
 // One evidence publish per forked height, not per sibling (the first pair
 // freezes the account everywhere). Cleared with the archive on a wipe.
@@ -37,7 +35,7 @@ const conflictAnnounced = new Set<string>();
 
 // T2 (D1): blocks dated past our clock + skew, archived once due. Memory only —
 // a restart drops them and a re-broadcast or backfill brings them back.
-const deferredBlocks = new FutureDeferrals<{ hash: string; timestamp: number; blockHex: string; network: string }>();
+const deferredBlocks = new FutureDeferrals<{ hash: string; timestamp: number; bytes: Uint8Array; network: string }>();
 
 export function setConflictPublisher(fn: typeof publishConflict) { publishConflict = fn; }
 
@@ -53,11 +51,11 @@ function admissibleOpen(block: Block, network: string): boolean {
 }
 
 /**
- * The fields the archive files and sorts by, as numbers it can compare. A
- * signature covers whatever JSON its signer chose: an `index` like
- * `{"toString":1}` verifies, then throws on every comparison — mid-`set` it
- * orphaned an index entry, and on reload it aborted the load and the next save
- * truncated the archive.
+ * The fields the archive files and sorts by, as numbers it can compare. Under
+ * the JSON encoding a signature covered whatever its signer chose (an `index`
+ * like `{"toString":1}` verified, then threw mid-`set`, orphaning an index
+ * entry); the binary decoder now types every field, and this stays as the
+ * archive's own check of what it relies on.
  */
 export function wellFormedForArchive(b: { accountId: unknown; index: unknown; shard: unknown; timestamp: unknown }): boolean {
   return typeof b.accountId === 'string'
@@ -75,57 +73,108 @@ function indexEngineRow(row: EngineRow) {
     conflictAnnounced.add(hkey);
     const sibling = engineBlockStore.get(prior);
     console.log(`[Archive] CONFLICT acct=${row.accountId.slice(0, 12)}… idx=${row.index} — publishing evidence`);
-    if (sibling && publishConflict) publishConflict(row.network, row.shard, sibling.blockHex, row.blockHex);
+    if (sibling && publishConflict) publishConflict(row.network, row.shard, sibling.block, row.block);
     return;
   }
   engineHeightIndex.set(hkey, row.hash);
 }
 
+/**
+ * The archive file: `"NEBA" | u8 version`, then per row `u8 network length |
+ * network | u32 BE block length | block` (block-codec.ts). Every other row field
+ * is derived from the block on load, so a row can never disagree with its block.
+ */
+const ARCHIVE_MAGIC = [0x4e, 0x45, 0x42, 0x41]; // "NEBA"
+const ARCHIVE_FILE_VERSION = 1;
+
+export function encodeArchiveFile(rows: Iterable<EngineRow>): Uint8Array {
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [Uint8Array.of(...ARCHIVE_MAGIC, ARCHIVE_FILE_VERSION)];
+  for (const r of rows) {
+    const net = enc.encode(r.network);
+    if (net.length > 255) continue; // networkParam never yields one; never write a row that cannot load
+    const head = new Uint8Array(1 + net.length + 4);
+    head[0] = net.length;
+    head.set(net, 1);
+    new DataView(head.buffer).setUint32(1 + net.length, r.block.length);
+    parts.push(head, r.block);
+  }
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+/** The (network, block bytes) records of an archive file; a truncated tail ends the list. */
+export function decodeArchiveFile(buf: Uint8Array): { records: { network: string; bytes: Uint8Array }[]; truncated: boolean } {
+  const records: { network: string; bytes: Uint8Array }[] = [];
+  if (buf.length < 5 || ARCHIVE_MAGIC.some((m, i) => buf[i] !== m) || buf[4] !== ARCHIVE_FILE_VERSION) {
+    return { records, truncated: buf.length > 0 };
+  }
+  const dec = new TextDecoder();
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let o = 5;
+  while (o < buf.length) {
+    const netLen = buf[o]!;
+    if (o + 1 + netLen + 4 > buf.length) return { records, truncated: true };
+    const network = dec.decode(buf.subarray(o + 1, o + 1 + netLen));
+    const len = view.getUint32(o + 1 + netLen);
+    const start = o + 1 + netLen + 4;
+    if (start + len > buf.length) return { records, truncated: true };
+    records.push({ network, bytes: buf.slice(start, start + len) });
+    o = start + len;
+  }
+  return { records, truncated: false };
+}
+
+/** A verified block as the row the store files: every field from the block itself. */
+function rowOf(block: Block, bytes: Uint8Array, network: string): EngineRow {
+  return {
+    hash: block.hash, accountId: block.accountId, index: block.index, shard: block.shard, network, block: bytes,
+    type: block.type, recipient: block.recipient, tokenId: block.tokenId,
+  };
+}
+
 export async function loadEngineBlocks() {
-  try {
-    const rows = JSON.parse(await fs.readFile(ENGINE_BLOCKS_FILE, 'utf8'));
-    let dropped = 0;
-    for (const r of rows) {
-      // Re-verify on load: a tampered, corrupt or ill-formed entry is dropped,
-      // never served — and one bad row never stops the rows after it loading.
-      try {
-        const block = decodeBlock(hexToBytes(r.blockHex));
-        // The row's own fields are what the indexes file — they must be the block's.
-        if (block.hash !== r.hash || !verifyBlock(block) || !wellFormedForArchive(block)
-          || !admissibleOpen(block, r.network)
-          || r.accountId !== block.accountId || r.index !== block.index || r.shard !== block.shard) { dropped++; continue; }
-        engineBlockStore.set(r.hash, r);
-        indexEngineRow(r);
-      } catch { dropped++; continue; }
-    }
-    console.log(`[Archive] Loaded ${engineBlockStore.size} engine block(s)${dropped ? ` (dropped ${dropped} invalid)` : ''}`);
-  } catch { /* no archive yet */ }
+  let buf: Uint8Array;
+  try { buf = new Uint8Array(await fs.readFile(ENGINE_BLOCKS_FILE)); } catch { return; /* no archive yet */ }
+  const { records, truncated } = decodeArchiveFile(buf);
+  let dropped = 0;
+  for (const r of records) {
+    // Re-verify on load: a tampered, corrupt or ill-formed entry is dropped,
+    // never served — and one bad row never stops the rows after it loading.
+    try {
+      const block = decodeBlock(r.bytes);
+      if (!verifyBlock(block) || !wellFormedForArchive(block) || !admissibleOpen(block, r.network)) { dropped++; continue; }
+      const row = rowOf(block, r.bytes, r.network);
+      engineBlockStore.set(row.hash, row);
+      indexEngineRow(row);
+    } catch { dropped++; continue; }
+  }
+  console.log(`[Archive] Loaded ${engineBlockStore.size} engine block(s)${dropped ? ` (dropped ${dropped} invalid)` : ''}`
+    + `${truncated ? ' — the file was truncated or not a v1 archive; the rest re-fills from gossip and backfill' : ''}`);
 }
 
 export async function saveEngineBlocks() {
   if (!engineStoreDirty) return;
   engineStoreDirty = false;
-  await atomicWrite(ENGINE_BLOCKS_FILE, JSON.stringify([...engineBlockStore.values()]));
+  await atomicWrite(ENGINE_BLOCKS_FILE, encodeArchiveFile(engineBlockStore.values()));
 }
 
-export function archiveEngineBlock(blockHex: string, network: string, now = Date.now()) {
-  if (!ARCHIVE_ENABLED || !blockHex) return;
+/** Archive one block from its binary encoding (gossip or backfill). */
+export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Date.now()) {
+  if (!ARCHIVE_ENABLED || !bytes?.length) return;
   let block;
-  try { block = decodeBlock(hexToBytes(blockHex)); } catch { return; }
+  try { block = decodeBlock(bytes); } catch { return; }
   if (!verifyBlock(block) || !wellFormedForArchive(block)) return;
   if (engineBlockStore.has(block.hash)) return;
   if (!admissibleOpen(block, network)) return;
   // T2 at first sight only — loadEngineBlocks never applies it, so a reload
   // cannot drop what was admitted. A far-future block would otherwise be
   // served to every asker as current history.
-  if (!deferredBlocks.admit({ hash: block.hash, timestamp: block.timestamp, blockHex, network }, now)) return;
-  const row = {
-    hash: block.hash, accountId: block.accountId, index: block.index,
-    shard: block.shard, network, blockHex,
-    // Denormalized so the store indexes them without decoding; a row lacking
-    // them (older archive) is decoded once when indexed.
-    type: block.type, recipient: block.recipient, tokenId: block.tokenId,
-  };
+  if (!deferredBlocks.admit({ hash: block.hash, timestamp: block.timestamp, bytes, network }, now)) return;
+  // A copy: `bytes` may be a view into a larger gossip message.
+  const row = rowOf(block, bytes.slice(), network);
   engineBlockStore.set(block.hash, row);
   indexEngineRow(row);
   engineStoreDirty = true;
@@ -138,7 +187,7 @@ export function archiveEngineBlock(blockHex: string, network: string, now = Date
 
 /** Archive the T2-deferred blocks that have come due (a timer in server.ts). */
 export function releaseDeferredEngineBlocks(now = Date.now()) {
-  for (const d of deferredBlocks.takeDue(now)) archiveEngineBlock(d.blockHex, d.network, now);
+  for (const d of deferredBlocks.takeDue(now)) archiveEngineBlock(d.bytes, d.network, now);
 }
 
 /** Held, not yet archived (tests, diagnostics). */

@@ -3,7 +3,7 @@ import { generateKeyPair, sign } from '../../engine/core/keys';
 import { AccountAccumulator } from '../../engine/core/accumulator';
 import { createOpenBlock, encodeBlock } from '../../engine/core/block';
 import { deriveCommitment } from '../../engine/core/identity';
-import { bytesToHex } from '../../engine/core/hash';
+import { encodeBlockMessage, encodeBlockPair } from '../../engine/core/block-codec';
 import {
   acceptReset, resetPayload, RESET_FRESH_MS, acceptRelayAnnouncement, relayAnnouncePayload, RELAY_ANNOUNCE_SKEW_MS,
   parseEngineBlockMessage, parseDeltaRequest, parseConflictMessage, isCommitteeVoteMessage,
@@ -131,14 +131,17 @@ describe('engine gossip parsing', () => {
 
   it('accepts a verified block and drops older generations, garbage and tampering', () => {
     const block = openBlock();
-    const blockHex = bytesToHex(encodeBlock(block));
-    expect(parseEngineBlockMessage({ blockHex, _gen: 2 }, 2)?.hash).toBe(block.hash);
-    expect(parseEngineBlockMessage({ blockHex }, 2)?.hash).toBe(block.hash); // unstamped = current
-    expect(parseEngineBlockMessage({ blockHex, _gen: 1 }, 2)).toBeNull();
-    expect(parseEngineBlockMessage({}, 0)).toBeNull();
-    expect(parseEngineBlockMessage({ blockHex: 'zz' }, 0)).toBeNull();
-    const tampered = bytesToHex(encodeBlock({ ...block, balance: block.balance + 1n }));
-    expect(parseEngineBlockMessage({ blockHex: tampered }, 0)).toBeNull();
+    const bytes = encodeBlock(block);
+    expect(parseEngineBlockMessage(encodeBlockMessage(2, bytes), 2)?.hash).toBe(block.hash);
+    expect(parseEngineBlockMessage(encodeBlockMessage(3, bytes), 2)?.hash).toBe(block.hash);
+    expect(parseEngineBlockMessage(encodeBlockMessage(1, bytes), 2)).toBeNull();
+    expect(parseEngineBlockMessage(new Uint8Array(0), 0)).toBeNull();
+    expect(parseEngineBlockMessage(Uint8Array.of(0, 1, 2), 0)).toBeNull();
+    expect(parseEngineBlockMessage(Uint8Array.of(0, ...bytes, 0), 0)).toBeNull();        // trailing byte
+    // The JSON message of before is refused, not misread.
+    expect(parseEngineBlockMessage(encode({ blockHex: 'ab', _gen: 0 }), 0)).toBeNull();
+    const tampered = encodeBlock({ ...block, balance: block.balance + 1n });
+    expect(parseEngineBlockMessage(encodeBlockMessage(0, tampered), 0)).toBeNull();
   });
 
   it('delta requests need an account and a numeric shard; haveIndex defaults to -1', () => {
@@ -149,10 +152,11 @@ describe('engine gossip parsing', () => {
   });
 
   it('conflict evidence needs two decodable blocks', () => {
-    const hex = bytesToHex(encodeBlock(openBlock()));
-    expect(parseConflictMessage({ a: hex, b: hex })).not.toBeNull();
-    expect(parseConflictMessage({ a: hex })).toBeNull();
-    expect(parseConflictMessage({ a: hex, b: 'nothex' })).toBeNull();
+    const bytes = encodeBlock(openBlock());
+    expect(parseConflictMessage(encodeBlockPair(bytes, bytes))).not.toBeNull();
+    expect(parseConflictMessage(encodeBlockPair(bytes, Uint8Array.of(1, 2)))).toBeNull();
+    expect(parseConflictMessage(Uint8Array.of(...encodeBlockPair(bytes, bytes), 0))).toBeNull();
+    expect(parseConflictMessage(encode({ a: 'ab', b: 'cd' }))).toBeNull();
   });
 
   it('committee votes need every field, with numeric seats', () => {

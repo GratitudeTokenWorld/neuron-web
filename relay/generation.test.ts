@@ -19,7 +19,7 @@ function seedEverything() {
   fileStore.set('testnet:c:a', { cid: 'c', sizeBytes: 1, timestamp: 1, uploaderPub: 'a', signature: 's', network: 'testnet' });
   keyBlobStore.set('testnet:a', { pub: 'a', network: 'testnet' });
   recoveryShareStore.set('testnet:a', { accountId: 'a', nid: 'n', network: 'testnet', shareHex: '00', ts: 1, fails: 0, lockedUntil: 0 });
-  engineBlockStore.set('h', { hash: 'h', accountId: 'a', index: 0, shard: 0, network: 'testnet', blockHex: '' });
+  engineBlockStore.set('h', { hash: 'h', accountId: 'a', index: 0, shard: 0, network: 'testnet', block: new Uint8Array(0) });
   usernameRegistry.set('alice', { accountId: 'a', nid: 'n' });
   pendingFaceUses.set('a', { nid: 'n', username: 'alice', at: 0, network: 'testnet' });
   setFaceDB([{ descriptor: new Array(128).fill(0.1), count: 2, network: 'testnet', nid: 'n' }]);

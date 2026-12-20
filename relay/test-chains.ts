@@ -8,14 +8,15 @@ import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { createBlock, createOpenBlock, encodeBlock } from '../src/engine/core/block.js';
 import type { Block, BlockContent, BlockType } from '../src/engine/core/block.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
-import { bytesToHex } from '../src/engine/core/hash.js';
+import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { setOpenAdmissionPolicy } from './engine-blocks.js';
 import { attestAt, testIdentityPolicy } from '../src/engine/core/test-identity.js';
 
 // The archive admits only attested opens (D0): trust the test attesters.
 setOpenAdmissionPolicy((network) => testIdentityPolicy(network));
 
-export const hexOf = (b: Block) => bytesToHex(encodeBlock(b));
+/** A block as the archive answers carry it: binary, base64. */
+export const b64Of = (b: Block) => bytesToBase64(encodeBlock(b));
 
 export class TestChain {
   readonly kp = generateKeyPair();
@@ -50,7 +51,8 @@ export class TestChain {
     for (let i = 0; i < index; i++) acc.append(this.blocks[i].hash);
     return createBlock({
       accountId: this.kp.pub, index, type, previousHash: prev.hash, shard: prev.shard,
-      timestamp: 9_999 + index, balance: prev.balance - 2n, recipient: '02' + '11'.repeat(32), amount: 2n, ...extra,
+      timestamp: 9_999 + index, balance: prev.balance - 2n,
+      ...(type === 'send' ? { recipient: '02' + '11'.repeat(32), amount: 2n } : {}), ...extra,
     }, this.kp.priv, acc);
   }
 }

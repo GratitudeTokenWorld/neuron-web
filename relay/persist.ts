@@ -11,7 +11,7 @@ import { promises as fs } from 'fs';
  * (nids) and key blobs were world-readable under the old 0o644 default, and no
  * relay state needs another user to read it. Failures are logged, never swallowed.
  */
-export async function atomicWrite(file: string, data: string, mode = 0o600) {
+export async function atomicWrite(file: string, data: string | Uint8Array, mode = 0o600) {
   const tmp = `${file}.tmp`;
   try {
     const fh = await fs.open(tmp, 'w', mode);

@@ -62,7 +62,7 @@ import { MAX_CANDIDATE_RELAYS, NEW_RELAY_DIALS_PER_WINDOW } from './p2p/known-re
 import { generateKeyPair } from '../engine/core/keys';
 import { AccountAccumulator } from '../engine/core/accumulator';
 import { createOpenBlock, encodeBlock } from '../engine/core/block';
-import { bytesToHex } from '../engine/core/hash';
+import { encodeBlockMessage } from '../engine/core/block-codec';
 import { deriveCommitment } from '../engine/core/identity';
 import { attestAt } from '../engine/core/test-identity';
 
@@ -136,7 +136,7 @@ describe('Libp2pNetwork engine-block gossip', () => {
       account.priv, new AccountAccumulator(),
     );
     await internals(net).handleMessage(
-      topicEngineBlocks('testnet', block.shard), encode({ blockHex: bytesToHex(encodeBlock(block)) }), '');
+      topicEngineBlocks('testnet', block.shard), encodeBlockMessage(0, encodeBlock(block)), '');
     expect(received).toEqual([block.hash]);
     expect(h.savedEngineBlocks).toEqual([]);
     await net.stop();

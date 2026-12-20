@@ -4,12 +4,13 @@ import { generateKeyPair } from '../src/engine/core/keys.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { createBlock, createOpenBlock, encodeBlock } from '../src/engine/core/block.js';
 import type { Block } from '../src/engine/core/block.js';
+import { BlockCodecError, bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
-import { bytesToHex } from '../src/engine/core/hash.js';
+import { hashHex, utf8ToBytes } from '../src/engine/core/hash.js';
 import { promises as fsp } from 'fs';
 import {
   archiveEngineBlock, clearEngineBlocks, engineBlockStore, loadEngineBlocks, setConflictPublisher,
-  releaseDeferredEngineBlocks, deferredEngineBlockCount, saveEngineBlocks,
+  releaseDeferredEngineBlocks, deferredEngineBlockCount, saveEngineBlocks, encodeArchiveFile, decodeArchiveFile,
 } from './engine-blocks.js';
 import { MAX_FUTURE_SKEW_MS } from '../src/engine/core/timestamps.js';
 import { ENGINE_BLOCKS_FILE } from './config.js';
@@ -22,7 +23,11 @@ import {
 import { pendingFaceUses } from './face-slots.js';
 import { attestAt } from '../src/engine/core/test-identity.js';
 
-const hex = (b: Block) => bytesToHex(encodeBlock(b));
+const bin = (b: Block) => encodeBlock(b);
+/** A row as the archive file holds it: only the network and the bytes are stored. */
+const fileRow = (b: Block, network = 'testnet'): EngineRow => ({
+  hash: b.hash, accountId: b.accountId, index: b.index, shard: b.shard, network, block: bin(b),
+});
 
 /** A real, signed chain: open → send(s), with the accumulator each block commits to. */
 function chain(sendsTo: string[] = []) {
@@ -56,7 +61,7 @@ function forkAt(c: ReturnType<typeof chain>, index: number, timestamp = 9_999) {
   }, c.kp.priv, acc);
 }
 
-const conflicts: Array<{ network: string; shard: number; a: string; b: string }> = [];
+const conflicts: Array<{ network: string; shard: number; a: Uint8Array; b: Uint8Array }> = [];
 beforeEach(() => {
   clearEngineBlocks();
   pendingFaceUses.clear();
@@ -67,7 +72,7 @@ beforeEach(() => {
 describe('archiveEngineBlock', () => {
   it('stores a verified block with its denormalized fields', () => {
     const c = chain(['02' + 'aa'.repeat(32)]);
-    for (const b of c.blocks) archiveEngineBlock(hex(b), 'testnet');
+    for (const b of c.blocks) archiveEngineBlock(bin(b), 'testnet');
     expect(engineBlockStore.size).toBe(2);
     expect(engineBlockStore.get(c.blocks[1].hash)).toMatchObject({
       accountId: c.kp.pub, index: 1, type: 'send', recipient: '02' + 'aa'.repeat(32), network: 'testnet',
@@ -76,12 +81,13 @@ describe('archiveEngineBlock', () => {
 
   it('drops garbage, a tampered block and a duplicate', () => {
     const c = chain();
-    archiveEngineBlock('', 'testnet');
-    archiveEngineBlock('zz', 'testnet');
-    archiveEngineBlock(hex({ ...c.blocks[0], balance: c.blocks[0].balance + 1n }), 'testnet');
+    archiveEngineBlock(new Uint8Array(0), 'testnet');
+    archiveEngineBlock(Uint8Array.of(1, 2, 3), 'testnet');
+    archiveEngineBlock(Uint8Array.of(...bin(c.blocks[0]), 0), 'testnet');   // trailing byte
+    archiveEngineBlock(bin({ ...c.blocks[0], balance: c.blocks[0].balance + 1n }), 'testnet');
     expect(engineBlockStore.size).toBe(0);
-    archiveEngineBlock(hex(c.blocks[0]), 'testnet');
-    archiveEngineBlock(hex(c.blocks[0]), 'testnet');
+    archiveEngineBlock(bin(c.blocks[0]), 'testnet');
+    archiveEngineBlock(bin(c.blocks[0]), 'testnet');
     expect(engineBlockStore.size).toBe(1);
   });
 
@@ -89,22 +95,21 @@ describe('archiveEngineBlock', () => {
     const kp = generateKeyPair();
     const c = deriveCommitment('n#0', kp.pub);
     const bare = createOpenBlock({ accountId: kp.pub, identityCommitment: c, attestations: [], timestamp: 1_000 }, kp.priv, new AccountAccumulator());
-    archiveEngineBlock(hex(bare), 'testnet');
+    archiveEngineBlock(bin(bare), 'testnet');
     const untrusted = createOpenBlock({ accountId: kp.pub, identityCommitment: c, attestations: attestAt(kp.pub, c, 1_000, { attesters: [generateKeyPair(), generateKeyPair()] }), timestamp: 1_000 }, kp.priv, new AccountAccumulator());
-    archiveEngineBlock(hex(untrusted), 'testnet');
+    archiveEngineBlock(bin(untrusted), 'testnet');
     const honest = chain().blocks[0]!;
-    archiveEngineBlock(hex(honest), 'mainnet');           // attested for testnet
+    archiveEngineBlock(bin(honest), 'mainnet');           // attested for testnet
     expect(engineBlockStore.size).toBe(0);
-    archiveEngineBlock(hex(honest), 'testnet');
+    archiveEngineBlock(bin(honest), 'testnet');
     expect(engineBlockStore.has(honest.hash)).toBe(true);
   });
 
   it('drops an unattested open from the archive file on load', async () => {
     const kp = generateKeyPair();
-    const bare = createOpenBlock({ accountId: kp.pub, identityCommitment: 'c', attestations: [], timestamp: 1_000 }, kp.priv, new AccountAccumulator());
+    const bare = createOpenBlock({ accountId: kp.pub, identityCommitment: hashHex(utf8ToBytes('c')), attestations: [], timestamp: 1_000 }, kp.priv, new AccountAccumulator());
     const good = chain().blocks[0]!;
-    const row = (b: Block) => ({ hash: b.hash, accountId: b.accountId, index: 0, shard: b.shard, network: 'testnet', blockHex: hex(b), type: 'open' });
-    await fsp.writeFile(ENGINE_BLOCKS_FILE, JSON.stringify([row(bare), row(good)]));
+    await fsp.writeFile(ENGINE_BLOCKS_FILE, encodeArchiveFile([fileRow(bare), fileRow(good)]));
     await loadEngineBlocks();
     expect(engineBlockStore.has(good.hash)).toBe(true);
     expect(engineBlockStore.has(bare.hash)).toBe(false);
@@ -113,73 +118,85 @@ describe('archiveEngineBlock', () => {
   it('makes a provisional face slot permanent when the account\'s OPEN block lands', () => {
     const c = chain(['02' + 'aa'.repeat(32)]);
     pendingFaceUses.set(c.kp.pub, { nid: 'n', username: 'u', at: 0, network: 'testnet' });
-    archiveEngineBlock(hex(c.blocks[1]), 'testnet');   // a send does not
+    archiveEngineBlock(bin(c.blocks[1]), 'testnet');   // a send does not
     expect(pendingFaceUses.has(c.kp.pub)).toBe(true);
-    archiveEngineBlock(hex(c.blocks[0]), 'testnet');
+    archiveEngineBlock(bin(c.blocks[0]), 'testnet');
     expect(pendingFaceUses.has(c.kp.pub)).toBe(false);
   });
 
   it('publishes fork evidence ONCE per forked height, with both siblings', () => {
     const c = chain(['02' + 'aa'.repeat(32)]);
-    for (const b of c.blocks) archiveEngineBlock(hex(b), 'testnet');
+    for (const b of c.blocks) archiveEngineBlock(bin(b), 'testnet');
     const fork1 = forkAt(c, 1);
-    archiveEngineBlock(hex(fork1), 'testnet');
-    expect(conflicts).toEqual([{ network: 'testnet', shard: c.blocks[1].shard, a: hex(c.blocks[1]), b: hex(fork1) }]);
+    archiveEngineBlock(bin(fork1), 'testnet');
+    expect(conflicts).toEqual([{ network: 'testnet', shard: c.blocks[1].shard, a: bin(c.blocks[1]), b: bin(fork1) }]);
     // A third sibling at the same height: archived, but no second publish.
     const fork2 = forkAt(c, 1, 12_345);
-    archiveEngineBlock(hex(fork2), 'testnet');
+    archiveEngineBlock(bin(fork2), 'testnet');
     expect(conflicts.length).toBe(1);
     expect(engineBlockStore.size).toBe(4);
   });
 
-  it('refuses a validly signed block whose index or timestamp is not a number it can file', () => {
-    // The signature covers whatever JSON its signer chose — `{"toString":1}`
-    // verifies, then throws on every comparison the indexes make.
-    const evil = new TestChain();
-    const badIndex = evil.append('send', { recipient: '02' + '11'.repeat(32), amount: 1n, index: JSON.parse('{"toString":1}') });
-    const badTime = new TestChain().append('send', { recipient: '02' + '11'.repeat(32), amount: 1n, timestamp: 'x' as unknown as number });
-    const honest = chain(['02' + 'aa'.repeat(32)]);
-    expect(() => archiveEngineBlock(hex(badIndex), 'testnet')).not.toThrow();
-    archiveEngineBlock(hex(badTime), 'testnet');
-    expect(engineBlockStore.has(badIndex.hash)).toBe(false);
-    expect(engineBlockStore.has(badTime.hash)).toBe(false);
-    for (const b of honest.blocks) archiveEngineBlock(hex(b), 'testnet');
-    expect(engineBlockStore.chain('testnet', honest.kp.pub)).toHaveLength(2);
+  it('a block with an index or timestamp it could not file cannot be signed or decoded at all', () => {
+    // Under JSON a signature covered whatever its signer chose (`{"toString":1}`
+    // verified, then threw on every comparison the indexes make). The codec
+    // types every field: such a block is refused before it is signed.
+    expect(() => new TestChain().append('send', { recipient: '02' + '11'.repeat(32), amount: 1n, index: JSON.parse('{"toString":1}') }))
+      .toThrow(BlockCodecError);
+    expect(() => new TestChain().append('send', { recipient: '02' + '11'.repeat(32), amount: 1n, timestamp: 'x' as unknown as number }))
+      .toThrow(BlockCodecError);
   });
 
-  it('one ill-formed row in the saved archive is dropped on load — every row after it still loads', async () => {
+  it('one bad record in the saved archive is dropped on load — every record after it still loads', async () => {
     const evil = new TestChain();
-    const poison = evil.append('send', { recipient: '02' + '11'.repeat(32), amount: 1n, index: JSON.parse('{"toString":1}') });
+    const forged = { ...evil.append('send', { recipient: '02' + '11'.repeat(32), amount: 1n }), amount: 5n };
     const honest = chain(['02' + 'aa'.repeat(32)]);
-    const rowOf = (b: Block): EngineRow => ({
-      hash: b.hash, accountId: b.accountId, index: b.index, shard: b.shard, network: 'testnet',
-      blockHex: hex(b), type: b.type, recipient: b.recipient, tokenId: b.tokenId,
-    });
-    // As a pre-fix relay persisted it: the poison row archived BEFORE the honest chain.
-    await fsp.writeFile(ENGINE_BLOCKS_FILE, JSON.stringify([...evil.blocks, ...honest.blocks].map(rowOf)));
+    const junk: EngineRow = { ...fileRow(honest.blocks[0]!), block: Uint8Array.of(1, 99, 0) };
+    await fsp.writeFile(ENGINE_BLOCKS_FILE, encodeArchiveFile([fileRow(evil.blocks[0]!), fileRow(forged), junk, ...honest.blocks.map(b => fileRow(b))]));
     await loadEngineBlocks();
-    expect(engineBlockStore.has(poison.hash)).toBe(false);
+    expect(engineBlockStore.has(forged.hash)).toBe(false);
     expect(engineBlockStore.chain('testnet', honest.kp.pub)).toHaveLength(2);
     expect(engineBlockStore.size).toBe(3);   // evil's open, and the honest chain
   });
 
+  it('the archive file round-trips, keeps the exact bytes, and a truncated or foreign file loads what it can without throwing', async () => {
+    const c = chain(['02' + 'aa'.repeat(32), '02' + 'bb'.repeat(32)]);
+    for (const b of c.blocks) archiveEngineBlock(bin(b), 'testnet');
+    await saveEngineBlocks();
+    const file = new Uint8Array(await fsp.readFile(ENGINE_BLOCKS_FILE));
+    expect([...file.subarray(0, 5)]).toEqual([0x4e, 0x45, 0x42, 0x41, 1]);
+    clearEngineBlocks();
+    await loadEngineBlocks();
+    for (const b of c.blocks) expect(engineBlockStore.get(b.hash)!.block).toEqual(bin(b));
+    expect(engineBlockStore.chain('testnet', c.kp.pub).map(r => r.index)).toEqual([0, 1, 2]);
+    // Cut mid-record: the whole records before the cut load.
+    const cut = decodeArchiveFile(file.subarray(0, file.length - 10));
+    expect(cut.truncated).toBe(true);
+    expect(cut.records).toHaveLength(2);
+    // The JSON archive of before: nothing loads, nothing throws.
+    clearEngineBlocks();
+    await fsp.writeFile(ENGINE_BLOCKS_FILE, JSON.stringify([{ blockHex: '00' }]));
+    await loadEngineBlocks();
+    expect(engineBlockStore.size).toBe(0);
+  });
+
   it('the row store files a row it cannot index by position without throwing, and leaves nothing behind it', () => {
+    // Rows are built from decoded blocks; a test (or a future caller) can still hand the store anything.
     const store = new EngineRowStore();
-    const poison = new TestChain().append('storage-deregister', { storage: {}, index: JSON.parse('{"toString":1}') });
     const row: EngineRow = {
-      hash: poison.hash, accountId: poison.accountId, index: poison.index, shard: poison.shard, network: 'testnet',
-      blockHex: hex(poison), type: poison.type,
+      hash: 'h', accountId: 'a', index: JSON.parse('{"toString":1}'), shard: 0, network: 'testnet',
+      block: Uint8Array.of(1, 9), type: 'storage-deregister',
     };
     expect(() => store.set(row.hash, row)).not.toThrow();
-    expect(store.chain('testnet', poison.accountId)).toEqual([]);
+    expect(store.chain('testnet', 'a')).toEqual([]);
     store.delete(row.hash);
     expect(store.indexEntries).toBe(0);
   });
 
   it('does not treat the same height on another network as a fork', () => {
     const c = chain(['02' + 'aa'.repeat(32)]);
-    archiveEngineBlock(hex(c.blocks[1]), 'testnet');
-    archiveEngineBlock(hex(forkAt(c, 1)), 'mainnet');
+    archiveEngineBlock(bin(c.blocks[1]), 'testnet');
+    archiveEngineBlock(bin(forkAt(c, 1)), 'mainnet');
     expect(conflicts).toEqual([]);
   });
 });
@@ -190,24 +207,24 @@ describe('block queries', () => {
   it('head-proof: serves a contiguous chain that contains the send', () => {
     const recipient = '02' + 'aa'.repeat(32);
     const c = chain([recipient, recipient]);
-    for (const b of c.blocks) archiveEngineBlock(hex(b), 'testnet');
+    for (const b of c.blocks) archiveEngineBlock(bin(b), 'testnet');
     const p = buildHeadProof(rows(), 'testnet', c.kp.pub, c.blocks[1].hash);
     expect(p.ok).toBe(true);
     if (p.ok) {
-      expect(p.body.openHex).toBe(hex(c.blocks[0]));
-      expect(p.body.headHex).toBe(hex(c.blocks[2]));
-      expect(p.body.sendHex).toBe(hex(c.blocks[1]));
-      expect(p.body.prevHex).toBe(hex(c.blocks[0]));   // D15: the parent the arithmetic is checked against
+      expect(p.body.open).toBe(bytesToBase64(bin(c.blocks[0])));
+      expect(p.body.head).toBe(bytesToBase64(bin(c.blocks[2])));
+      expect(p.body.send).toBe(bytesToBase64(bin(c.blocks[1])));
+      expect(p.body.prev).toBe(bytesToBase64(bin(c.blocks[0])));   // D15: the parent the arithmetic is checked against
     }
   });
 
   it('head-proof: refuses a gappy chain (haveIndex −1) or an unknown send (haveIndex = our head)', () => {
     const r = '02' + 'aa'.repeat(32);
     const c = chain([r, r]);
-    archiveEngineBlock(hex(c.blocks[0]), 'testnet');
-    archiveEngineBlock(hex(c.blocks[2]), 'testnet');   // index 1 missing
+    archiveEngineBlock(bin(c.blocks[0]), 'testnet');
+    archiveEngineBlock(bin(c.blocks[2]), 'testnet');   // index 1 missing
     expect(buildHeadProof(rows(), 'testnet', c.kp.pub, c.blocks[2].hash)).toEqual({ ok: false, haveIndex: -1 });
-    archiveEngineBlock(hex(c.blocks[1]), 'testnet');
+    archiveEngineBlock(bin(c.blocks[1]), 'testnet');
     expect(buildHeadProof(rows(), 'testnet', c.kp.pub, 'f'.repeat(64))).toEqual({ ok: false, haveIndex: 2 });
     expect(buildHeadProof(rows(), 'mainnet', c.kp.pub, c.blocks[1].hash)).toEqual({ ok: false, haveIndex: -1 });
   });
@@ -215,38 +232,23 @@ describe('block queries', () => {
   it('pending-sends: lists sends addressed to pub, and the asker\'s own head', () => {
     const me = chain();
     const sender = chain([me.kp.pub, '02' + 'bb'.repeat(32), me.kp.pub]);
-    for (const b of [...me.blocks, ...sender.blocks]) archiveEngineBlock(hex(b), 'testnet');
+    for (const b of [...me.blocks, ...sender.blocks]) archiveEngineBlock(bin(b), 'testnet');
     const { headIndex, sends } = findPendingSends(rows(), 'testnet', me.kp.pub);
     expect(headIndex).toBe(0);
     expect(sends.map(s => s.blockHash).sort()).toEqual([sender.blocks[1].hash, sender.blocks[3].hash].sort());
     expect(sends.every(s => s.sender === sender.kp.pub && s.type === 'send')).toBe(true);
   });
 
-  it('pending-sends: a row that predates the denormalized fields is decoded once, when indexed, and the store marked dirty', () => {
-    const me = chain();
-    const sender = chain([me.kp.pub]);
-    const b = sender.blocks[1];
-    const legacy: EngineRow = { hash: b.hash, accountId: b.accountId, index: b.index, shard: b.shard, network: 'testnet', blockHex: hex(b) };
-    let dirty = 0;
-    const store = new EngineRowStore(() => { dirty++; });
-    store.set(b.hash, legacy);
-    expect(legacy.type).toBe('send');
-    expect(dirty).toBe(1);
-    expect(findPendingSends(store, 'testnet', me.kp.pub).sends.length).toBe(1);
-    findPendingSends(store, 'testnet', me.kp.pub);
-    expect(dirty).toBe(1);
-  });
-
   it('token: no mint known → null', () => {
     const c = chain();
-    archiveEngineBlock(hex(c.blocks[0]), 'testnet');
+    archiveEngineBlock(bin(c.blocks[0]), 'testnet');
     expect(buildTokenProof(engineBlockStore, 'testnet', 'f'.repeat(64))).toBeNull();
   });
 
   it('delta / highestIndex / isContiguous', () => {
     const r = '02' + 'aa'.repeat(32);
     const c = chain([r, r, r]);
-    for (const b of c.blocks) archiveEngineBlock(hex(b), 'testnet');
+    for (const b of c.blocks) archiveEngineBlock(bin(b), 'testnet');
     expect(deltaRows(rows(), c.kp.pub, 'testnet', 1).map(x => x.index)).toEqual([2, 3]);
     expect(deltaRows(rows(), c.kp.pub, 'mainnet', -1)).toEqual([]);
     expect(highestIndex(rows(), 'testnet', c.kp.pub)).toBe(3);
@@ -261,7 +263,7 @@ describe('T2 at the archive: a future-dated block is deferred at first sight, ne
 
   it('holds a block dated past now + 5 min unarchived, then archives it once due', () => {
     const c = new TestChain(NOW + 10 * 60_000);
-    archiveEngineBlock(hex(c.blocks[0]), 'testnet', NOW);
+    archiveEngineBlock(bin(c.blocks[0]), 'testnet', NOW);
     expect(engineBlockStore.has(c.blocks[0].hash)).toBe(false);
     expect(deferredEngineBlockCount()).toBe(1);
     releaseDeferredEngineBlocks(NOW + 4 * 60_000);
@@ -274,15 +276,15 @@ describe('T2 at the archive: a future-dated block is deferred at first sight, ne
   it('admits at exactly the bound, and a far-future block never reaches the archive early', () => {
     const edge = new TestChain(NOW + MAX_FUTURE_SKEW_MS);
     const far = new TestChain(NOW + 365 * 24 * 3_600_000);
-    archiveEngineBlock(hex(edge.blocks[0]), 'testnet', NOW);
-    archiveEngineBlock(hex(far.blocks[0]), 'testnet', NOW);
+    archiveEngineBlock(bin(edge.blocks[0]), 'testnet', NOW);
+    archiveEngineBlock(bin(far.blocks[0]), 'testnet', NOW);
     expect(engineBlockStore.has(edge.blocks[0].hash)).toBe(true);
     expect(engineBlockStore.has(far.blocks[0].hash)).toBe(false);
   });
 
   it('a reload keeps what was admitted, whatever the clock reads now — the check is one-sided', async () => {
     const c = new TestChain(Date.now() + 4 * 60_000);    // admissible now
-    archiveEngineBlock(hex(c.blocks[0]), 'testnet');
+    archiveEngineBlock(bin(c.blocks[0]), 'testnet');
     expect(engineBlockStore.has(c.blocks[0].hash)).toBe(true);
     await saveEngineBlocks();
     clearEngineBlocks();
@@ -292,7 +294,7 @@ describe('T2 at the archive: a future-dated block is deferred at first sight, ne
   });
 
   it('a wipe drops what is deferred', () => {
-    archiveEngineBlock(hex(new TestChain(NOW + 60 * 60_000).blocks[0]), 'testnet', NOW);
+    archiveEngineBlock(bin(new TestChain(NOW + 60 * 60_000).blocks[0]), 'testnet', NOW);
     clearEngineBlocks();
     expect(deferredEngineBlockCount()).toBe(0);
   });

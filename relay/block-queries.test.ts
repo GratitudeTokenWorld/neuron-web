@@ -2,15 +2,15 @@ import './test-data-dir.js';
 import { describe, it, expect } from 'vitest';
 import { decodeBlock, encodeBlock } from '../src/engine/core/block.js';
 import type { Block } from '../src/engine/core/block.js';
-import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
+import { BlockCodecError, bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { selectDiscoveryBlocks } from '../src/engine/content/provider-discovery.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import {
-  buildHeadProof, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous, selectProviderBlockHexes,
+  buildHeadProof, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous, selectProviderBlocks,
 } from './block-queries.js';
-import { TestChain, hexOf } from './test-chains.js';
+import { TestChain, b64Of } from './test-chains.js';
 import { MAX_FUTURE_SKEW_MS } from './files.js';
 
 // ── The oracle: the per-request scans the indexes replaced, as they were ──────
@@ -28,7 +28,7 @@ const scan = {
       if (row.network !== network) continue;
       const rowType = String(row.type || '');
       if (rowType !== 'storage-register' && rowType !== 'storage-deregister') continue;
-      try { blocks.push(decodeBlock(hexToBytes(row.blockHex))); } catch { /* skip bad row */ }
+      try { blocks.push(decodeBlock(row.block)); } catch { /* skip bad row */ }
     }
     const served = selectDiscoveryBlocks(blocks, limit, now, { salt, ringKey });
     const regs = served.filter(b => b.type === 'storage-register');
@@ -39,7 +39,7 @@ const scan = {
       .slice(-Math.max(0, limit) || Infinity)
       .sort((x, y) => x.pos - y.pos)
       .map(x => x.b);
-    return [...regs, ...(limit > 0 ? tombs : [])].map(b => bytesToHex(encodeBlock(b)));
+    return [...regs, ...(limit > 0 ? tombs : [])].map(b => bytesToBase64(encodeBlock(b)));
   },
   chain(rows: Iterable<EngineRow>, accountId: string, network: string) {
     return [...rows].filter(r => r.accountId === accountId && r.network === network).sort((a, b) => a.index - b.index);
@@ -54,8 +54,8 @@ const scan = {
     const acc = new AccountAccumulator();
     for (const r of chain) acc.append(r.hash);
     return { ok: true, body: {
-      openHex: chain[0].blockHex, headHex: chain[chain.length - 1].blockHex, sendHex: sendRow.blockHex,
-      prevHex: chain[sendRow.index - 1].blockHex,
+      open: bytesToBase64(chain[0].block), head: bytesToBase64(chain[chain.length - 1].block), send: bytesToBase64(sendRow.block),
+      prev: bytesToBase64(chain[sendRow.index - 1].block),
       openProof: acc.proofHex(0), sendProof: acc.proofHex(sendRow.index),
     } };
   },
@@ -70,7 +70,7 @@ const scan = {
     const acc = new AccountAccumulator();
     for (const r of chain) acc.append(r.hash);
     return {
-      openHex: chain[0].blockHex, headHex: chain[chain.length - 1].blockHex, mintHex: mintRow.blockHex,
+      open: bytesToBase64(chain[0].block), head: bytesToBase64(chain[chain.length - 1].block), mint: bytesToBase64(mintRow.block),
       openProof: acc.proofHex(0), mintProof: acc.proofHex(mintRow.index),
     };
   },
@@ -97,7 +97,7 @@ const scan = {
 const OUTSIDER = '02' + 'a1'.repeat(32);
 const T1 = 'aa'.repeat(32);
 const T2 = 'bb'.repeat(32);
-const NOW = 50_000_000;
+const NOW = 50_000_000 + 3 * MAX_OFFLINE_MS;      // so STALE is a timestamp a block can carry (≥ 0)
 const RECENT = NOW - MAX_OFFLINE_MS;            // inside the tombstone window
 const STALE = NOW - 3 * MAX_OFFLINE_MS;         // past it
 
@@ -123,9 +123,8 @@ function buildArchive() {
   const [a, b, c, d, e, f, m] = Array.from({ length: 7 }, (_, i) => new TestChain(1_000 + i));
   const reg = (ch: TestChain, capacityGB: unknown, timestamp: number) =>
     ch.append('storage-register', { storage: { capacityGB: capacityGB as number, deviceId: 'dev' }, timestamp });
-  // `unknown`: a signed block carries whatever JSON its signer chose.
-  const dereg = (ch: TestChain, timestamp: unknown) =>
-    ch.append('storage-deregister', { storage: {}, timestamp: timestamp as number });
+  const dereg = (ch: TestChain, timestamp: number) =>
+    ch.append('storage-deregister', { storage: {}, timestamp });
 
   a.append('send', { recipient: b.pub, amount: 1n });
   a.append('send', { recipient: OUTSIDER, amount: 1n });
@@ -139,17 +138,16 @@ function buildArchive() {
   reg(c, 3, 20_000);                                             // ties a's newest register on time
   reg(d, 4, 15_000); dereg(d, RECENT + 1);                       // departed, recently
   dereg(e, STALE);                                               // departed long ago, never registered
-  reg(f, '7', 25_000); reg(f, -1, 26_000); reg(f, 6, 27_000);    // junk capacities, then a real one
+  reg(f, -7, 25_000); reg(f, -1, 26_000); reg(f, 6, 27_000);     // junk capacities, then a real one
   m.append('send', { recipient: a.pub, amount: 1n });            // mainnet only
   reg(m, 9, 40_000);
   // An honest recent departure, then deregisters from fresh keys with junk
-  // timestamps archived after it: a non-numeric one sorted by archive order
-  // alone, so later old ones landed behind the honest tombstone and the cutoff
-  // search dropped it. NaN stays off the register side: the old sort's order
-  // under a NaN comparator is implementation-defined, so it is no oracle.
+  // timestamps archived after it, which must not land in front of the honest
+  // tombstone. (A non-numeric timestamp can no longer be signed: the block
+  // codec types it — block-codec.ts.)
   const [h, ...junk] = Array.from({ length: 9 }, (_, i) => new TestChain(2_000 + i));
   dereg(h, RECENT + 2);
-  ['x', STALE, STALE, undefined, null, '5', 0, 0].forEach((ts, i) => dereg(junk[i], ts));
+  [Number.MAX_SAFE_INTEGER, STALE, STALE, 0, 0, 5, 0, 0].forEach((ts, i) => dereg(junk[i], ts));
 
   const forks = [
     b.fork(1),                                                    // a forked chain is not contiguous
@@ -164,7 +162,7 @@ function buildArchive() {
 
 const rowOf = (block: Block, network: string): EngineRow => ({
   hash: block.hash, accountId: block.accountId, index: block.index, shard: block.shard, network,
-  blockHex: hexOf(block), type: block.type, recipient: block.recipient, tokenId: block.tokenId,
+  block: encodeBlock(block), type: block.type, recipient: block.recipient, tokenId: block.tokenId,
 });
 
 function expectAgreement(store: EngineRowStore, chains: TestChain[]) {
@@ -177,7 +175,7 @@ function expectAgreement(store: EngineRowStore, chains: TestChain[]) {
     for (const limit of [0, 1, 2, 3, 50]) {
       for (const now of nows) {
         for (const salt of ['', 'a', 'salt-2', 'ff'.repeat(16)]) {
-          expect(selectProviderBlockHexes(store, network, limit, now, salt), `providers ${network} ${limit} ${now} ${salt}`)
+          expect(selectProviderBlocks(store, network, limit, now, salt), `providers ${network} ${limit} ${now} ${salt}`)
             .toEqual(scan.providers(rows, network, limit, now, salt, store.discoveryRingKey));
         }
       }
@@ -214,9 +212,9 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
   it('the fixture exercises what it claims (so agreement is not vacuous)', () => {
     const store = new EngineRowStore();
     for (const { block, network } of rows) store.set(block.hash, rowOf(block, network));
-    expect(selectProviderBlockHexes(store, 'testnet', 50, NOW).length).toBeGreaterThan(3);   // ranked + a tombstone
-    expect(selectProviderBlockHexes(store, 'mainnet', 50, NOW).length).toBe(1);
-    expect(selectProviderBlockHexes(store, 'testnet', 50, NOW)).toContain(hexOf(honestDeparture));   // what the junk must not hide
+    expect(selectProviderBlocks(store, 'testnet', 50, NOW).length).toBeGreaterThan(3);   // ranked + a tombstone
+    expect(selectProviderBlocks(store, 'mainnet', 50, NOW).length).toBe(1);
+    expect(selectProviderBlocks(store, 'testnet', 50, NOW)).toContain(b64Of(honestDeparture));   // what the junk must not hide
     expect(findPendingSends(store, 'testnet', chains[0].pub).sends.length).toBe(1);
     expect(buildTokenProof(store, 'testnet', T1)).not.toBeNull();
     expect(buildHeadProof(store, 'testnet', chains[0].pub, chains[0].blocks[1].hash).ok).toBe(true);
@@ -262,32 +260,26 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
     expectAgreement(store, chains);
   });
 
-  it('a timestamp no number can be made of neither throws on archiving nor hides a departure — nor is it served', () => {
-    // `now - ts` throws on it (the old scan failed the whole request), so it
-    // has no oracle; like any time past the skew bound, it is never served.
+  it('a timestamp no number can be made of cannot be signed, so it can never reach the archive', () => {
+    // Under JSON `now - ts` threw on it (the old scan failed the whole request).
     const unconvertible = JSON.parse('{"toString":1}') as unknown as number;
-    const store = new EngineRowStore();
-    const honest = new TestChain().append('storage-deregister', { storage: {}, timestamp: NOW });
-    const junk = [unconvertible, STALE, STALE].map(timestamp =>
-      new TestChain().append('storage-deregister', { storage: {}, timestamp }));
-    for (const b of [honest, ...junk]) expect(() => store.set(b.hash, rowOf(b, 'testnet'))).not.toThrow();
-    expect(selectProviderBlockHexes(store, 'testnet', 5, NOW)).toEqual([hexOf(honest)]);
+    expect(() => new TestChain().append('storage-deregister', { storage: {}, timestamp: unconvertible })).toThrow(BlockCodecError);
   });
 
   it('tombstones are bounded: none dated past the skew, at most `limit`, the newest kept', () => {
     const store = new EngineRowStore();
     // Fresh keys, no register needed: each one a deregister its signer dated.
-    const far = ['x', null, 1e300, NOW + MAX_FUTURE_SKEW_MS + 1].map(timestamp =>
-      new TestChain().append('storage-deregister', { storage: {}, timestamp: timestamp as number }));
+    const far = [Number.MAX_SAFE_INTEGER, 2 ** 52, NOW + MAX_FUTURE_SKEW_MS + 1].map(timestamp =>
+      new TestChain().append('storage-deregister', { storage: {}, timestamp }));
     const edge = new TestChain().append('storage-deregister', { storage: {}, timestamp: NOW + MAX_FUTURE_SKEW_MS });
     const recent = Array.from({ length: 30 }, (_, i) =>
       new TestChain().append('storage-deregister', { storage: {}, timestamp: NOW - 1_000 * (30 - i) }));
     for (const b of [...far, edge, ...recent]) store.set(b.hash, rowOf(b, 'testnet'));
-    const served = selectProviderBlockHexes(store, 'testnet', 5, NOW);
+    const served = selectProviderBlocks(store, 'testnet', 5, NOW);
     expect(served).toHaveLength(5);
-    for (const b of far) expect(served).not.toContain(hexOf(b));
-    expect(served).toEqual([edge, ...recent.slice(-4)].map(hexOf));   // the newest five, in archive order
-    expect(selectProviderBlockHexes(store, 'testnet', 0, NOW)).toEqual([]);
+    for (const b of far) expect(served).not.toContain(b64Of(b));
+    expect(served).toEqual([edge, ...recent.slice(-4)].map(b64Of));   // the newest five, in archive order
+    expect(selectProviderBlocks(store, 'testnet', 0, NOW)).toEqual([]);
   });
 
   it('the newest register leaving re-ranks the provider on the one before it', () => {
@@ -296,8 +288,8 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
     const r1 = p.append('storage-register', { storage: { capacityGB: 2 }, timestamp: 100 });
     const r2 = p.append('storage-register', { storage: { capacityGB: 0 }, timestamp: 200 });   // unusable
     for (const b of p.blocks) store.set(b.hash, rowOf(b, 'testnet'));
-    expect(selectProviderBlockHexes(store, 'testnet', 5, 0)).toEqual([]);
+    expect(selectProviderBlocks(store, 'testnet', 5, 0)).toEqual([]);
     store.delete(r2.hash);
-    expect(selectProviderBlockHexes(store, 'testnet', 5, 0)).toEqual([hexOf(r1)]);
+    expect(selectProviderBlocks(store, 'testnet', 5, 0)).toEqual([b64Of(r1)]);
   });
 });

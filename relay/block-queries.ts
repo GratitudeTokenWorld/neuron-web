@@ -6,19 +6,20 @@
  * testable without a server.
  */
 
-import { decodeBlock, encodeBlock } from '../src/engine/core/block.js';
-import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
+import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import type { EngineRow, EngineRowStore } from './engine-row-store.js';
 
+/** A stored block as JSON answers carry it: its binary encoding, base64. */
+const b64 = (r: EngineRow) => bytesToBase64(r.block);
+
 /**
  * Provider discovery (ARCHITECTURE.md §8.4): the PROVIDERS' own signed blocks,
- * hex-encoded, capped at `limit`, from the asker's `salt` on the ring (T4) —
- * selectDiscoveryBlocks' answer, kept by the store as rows arrive (settle blocks, tens of KB each, are never decoded here).
+ * base64 binary, capped at `limit`, from the asker's `salt` on the ring (T4) —
+ * selectDiscoveryBlocks' answer, kept by the store as rows arrive (settle blocks are never decoded here).
  */
-export function selectProviderBlockHexes(store: EngineRowStore, network: string, limit: number, now: number, salt = '') {
-  return store.providerRows(network, limit, now, salt)
-    .map(r => bytesToHex(encodeBlock(decodeBlock(hexToBytes(r.blockHex)))));
+export function selectProviderBlocks(store: EngineRowStore, network: string, limit: number, now: number, salt = '') {
+  return store.providerRows(network, limit, now, salt).map(b64);
 }
 
 /** The accumulator commits every leaf, so a gappy/forked chain refuses. */
@@ -27,7 +28,7 @@ export function isContiguous(rows: EngineRow[]) {
 }
 
 export type HeadProofResult =
-  | { ok: true; body: { openHex: string; headHex: string; sendHex: string; prevHex: string; openProof: unknown; sendProof: unknown } }
+  | { ok: true; body: { open: string; head: string; send: string; prev: string; openProof: unknown; sendProof: unknown } }
   | { ok: false; haveIndex: number };
 
 /**
@@ -51,10 +52,10 @@ export function buildHeadProof(store: EngineRowStore, network: string, pub: stri
   return {
     ok: true,
     body: {
-      openHex: chain[0].blockHex,
-      headHex: chain[chain.length - 1].blockHex,
-      sendHex: sendRow.blockHex,
-      prevHex: chain[sendRow.index - 1].blockHex,
+      open: b64(chain[0]),
+      head: b64(chain[chain.length - 1]),
+      send: b64(sendRow),
+      prev: b64(chain[sendRow.index - 1]),
       openProof: acc.proofHex(0),
       sendProof: acc.proofHex(sendRow.index),
     },
@@ -73,9 +74,9 @@ export function buildTokenProof(store: EngineRowStore, network: string, tokenId:
   const acc = new AccountAccumulator();
   for (const r of chain) acc.append(r.hash);
   return {
-    openHex: chain[0].blockHex,
-    headHex: chain[chain.length - 1].blockHex,
-    mintHex: mintRow.blockHex,
+    open: b64(chain[0]),
+    head: b64(chain[chain.length - 1]),
+    mint: b64(mintRow),
     openProof: acc.proofHex(0),
     mintProof: acc.proofHex(mintRow.index),
   };

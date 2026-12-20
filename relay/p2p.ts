@@ -23,7 +23,8 @@ import { deltaRows } from './block-queries.js';
 import { archiveAccountRecord } from './accounts.js';
 import { archiveFileRecord } from './files.js';
 import { setPubsubRef } from './backfill.js';
-import { followPeerGenerations, handleResetMessage } from './generation.js';
+import { followPeerGenerations, getGeneration, handleResetMessage } from './generation.js';
+import { decodeBlockMessage, encodeBlockMessage, encodeBlockPair } from '../src/engine/core/block-codec.js';
 import { TopicMirror } from './topic-mirror.js';
 
 // gossipsub 14 is typed against @libp2p/interface 2.x, libp2p 3.x against 3.x;
@@ -150,9 +151,9 @@ async function wireRelayNode(node: RelayNode) {
   setPubsubRef(pubsub);   // see requestArchiveBackfill — HTTP handlers run outside this closure
 
   // Arm the conflict publisher (see engine-blocks.ts → indexEngineRow).
-  setConflictPublisher((network, shard, aHex, bHex) => {
+  setConflictPublisher((network, shard, a, b) => {
     const topic = `neuronchain/${PROTOCOL_VERSION}/${network}/engine-conflict/${shard}`;
-    pubsub.publish(topic, new TextEncoder().encode(JSON.stringify({ a: aHex, b: bHex }))).catch(() => {});
+    pubsub.publish(topic, encodeBlockPair(a, b)).catch(() => {});
   });
 
   // ── Generation follower: converge on peer relays' reset epoch ──────────────
@@ -178,8 +179,9 @@ async function wireRelayNode(node: RelayNode) {
     if (!ARCHIVE_ENABLED) return;
     const topic = `neuronchain/${PROTOCOL_VERSION}/${network}/engine-blocks/${shard}`;
     const matches = deltaRows(engineBlockStore, accountId, network, haveIndex);
+    // Stamped with this relay's epoch: a client past it drops what a stale archive serves.
     for (const r of matches) {
-      pubsub.publish(topic, new TextEncoder().encode(JSON.stringify({ blockHex: r.blockHex }))).catch(() => {});
+      pubsub.publish(topic, encodeBlockMessage(getGeneration(), r.block)).catch(() => {});
     }
     // A served heal is always logged (the evidence the backfill loop closes);
     // the constant "nothing for that account" case only under DEBUG_ARCHIVE.
@@ -192,9 +194,9 @@ async function wireRelayNode(node: RelayNode) {
     const msg = evt.detail;
     const topic = msg.topic;
 
-    // Archive every engine block we see.
+    // Archive every engine block we see (binary: block-codec.ts → encodeBlockMessage).
     if (topic.includes('/engine-blocks/')) {
-      try { archiveEngineBlock(JSON.parse(new TextDecoder().decode(msg.data)).blockHex, networkFromTopic(topic)); } catch { /* malformed */ }
+      try { archiveEngineBlock(decodeBlockMessage(msg.data).block, networkFromTopic(topic)); } catch { /* malformed */ }
       return;
     }
     // G1 directory tier (/resolve).

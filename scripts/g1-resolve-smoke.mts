@@ -39,7 +39,7 @@ import { multiaddr } from '@multiformats/multiaddr';
 import { applyGossipsubCompat } from '../src/network/gossipsub-compat.js';
 import { generateKeyPair, sign, verify as engineVerifySig } from '../src/engine/core/keys.js';
 import { encodeBlock } from '../src/engine/core/block.js';
-import { bytesToHex } from '../src/engine/core/hash.js';
+import { encodeBlockMessage } from '../src/engine/core/block-codec.js';
 import { buildSenderChain } from '../src/engine/sim/counterparty.js';
 import { accountRecordPayload, resolveAccountFromRelays, verifyAccountRecordSig, fetchPendingSends, fetchHeadProof, fetchMintProof, type AccountRecord } from '../src/network/account-resolver.js';
 import { verifyPacket, verifyMintProof } from '../src/engine/core/counterparty-proof.js';
@@ -130,7 +130,7 @@ const blockTopic = `neuronchain/v1/testnet/engine-blocks/${chain.blocks[0]!.shar
 pubsub.subscribe(blockTopic);
 await sleep(2000);
 for (const b of chain.blocks) {
-  await pubsub.publish(blockTopic, new TextEncoder().encode(JSON.stringify({ blockHex: bytesToHex(encodeBlock(b)) })));
+  await pubsub.publish(blockTopic, encodeBlockMessage(0, encodeBlock(b)));
 }
 console.log(`published ${chain.blocks.length}-block sender chain (send @2 → offline recipient)`);
 await sleep(3000); // relay ingest + federation
@@ -190,7 +190,7 @@ const mintBlock = createBlock(
   chain.keys.priv,
   chain.accumulator,
 );
-await pubsub.publish(blockTopic, new TextEncoder().encode(JSON.stringify({ blockHex: bytesToHex(encodeBlock(mintBlock)) })));
+await pubsub.publish(blockTopic, encodeBlockMessage(0, encodeBlock(mintBlock)));
 console.log('published an nft-mint block');
 await sleep(3000);
 

@@ -10,9 +10,10 @@ import { selectFileRecords, countLiveFiles } from '../src/engine/content/file-in
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import { networkParam } from './http-util.js';
 import { bytesToHex } from '../src/engine/core/hash.js';
+import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { engineBlockStore } from './engine-blocks.js';
 import {
-  selectProviderBlockHexes, buildHeadProof, buildTokenProof, findPendingSends,
+  selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends,
 } from './block-queries.js';
 import { fileStore } from './files.js';
 import { accountStore, resolveAccount } from './accounts.js';
@@ -33,7 +34,7 @@ export function handleProviders(req: IncomingMessage, res: ServerResponse) {
   // (an old client), a fresh one, so no fixed page exists to aim at.
   const asked = q.get('salt');
   const salt = asked && asked.length <= 128 ? asked : bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-  const blocks = selectProviderBlockHexes(engineBlockStore, network, limit, Date.now(), salt);
+  const blocks = selectProviderBlocks(engineBlockStore, network, limit, Date.now(), salt);
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
   res.end(JSON.stringify({ blocks }));
 }
@@ -99,7 +100,7 @@ export function handleBlock(req: IncomingMessage, res: ServerResponse) {
   const row = engineBlockStore.get(String(q.get('hash') || ''));
   const found = row && row.network === network;
   res.writeHead(found ? 200 : 404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-  res.end(JSON.stringify(found ? { blockHex: row.blockHex } : { error: 'not found' }));
+  res.end(JSON.stringify(found ? { block: bytesToBase64(row.block) } : { error: 'not found' }));
 }
 
 export function handleHeadProof(req: IncomingMessage, res: ServerResponse) {
