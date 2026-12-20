@@ -30,12 +30,14 @@
  * with the same fields `EngineLedger`'s creators write (src/ledger/engine-ledger.ts
  * createSend/createReceive/createUpdate/createMintNft/…/createStorageSettle),
  * validated by the engine's own `AccountStore` (signature, linkage, accumulator
- * root) and, for storage blocks, `ProviderLedger.validate`. The four encodings
- * are the shipping ones: canonical JSON (`encodeBlock`, the BlockArchive/CID
- * bytes), the client IndexedDB row (network/p2p/store.ts `saveEngineBlock`), the
- * gossip message (libp2p-network.ts `publishEngineBlock`) and the relay archive
- * row (relay/engine-row-store.ts `EngineRow`). Accumulator timings are this
- * machine's. ASSUMED — activity profiles, population mixes, device budgets,
+ * root) and, for storage blocks, `ProviderLedger.validate`. Encodings: the
+ * shipping binary one (core/block-codec.ts, since chain-retention step 1) as
+ * the client IndexedDB row (network/p2p/store.ts `saveEngineBlock`), the gossip
+ * message (libp2p-network.ts `publishEngineBlock`) and the relay archive file
+ * record (relay/engine-blocks.ts `encodeArchiveFile`); canonical JSON (what the
+ * hash covers); and, for comparison, the hex-in-JSON forms those three used
+ * before (re-measured on the same blocks). Accumulator and codec timings are
+ * this machine's. ASSUMED — activity profiles, population mixes, device budgets,
  * archive redundancy K and node capacities: every one is a parameter. DERIVED —
  * everything per year, per window, per N.
  *
@@ -49,7 +51,8 @@
 
 import { generateKeyPair, sign, type KeyPair } from '../core/keys.js';
 import { AccountAccumulator } from '../core/accumulator.js';
-import { createBlock, createOpenBlock, encodeBlock, type Block, type BlockContent, type StoragePayload } from '../core/block.js';
+import { createBlock, createOpenBlock, encodeBlock, decodeBlock, computeContentHash, type Block, type BlockContent, type StoragePayload } from '../core/block.js';
+import { encodeBlockMessage } from '../core/block-codec.js';
 import { deriveCommitment } from '../core/identity.js';
 import { bytesToHex, canonicalJson, hashHex, hashJson, utf8ToBytes, type Hex } from '../core/hash.js';
 import { buildPacketFromChain, verifyPacket } from '../core/counterparty-proof.js';
@@ -80,6 +83,9 @@ const NFT_NAME = 'Sunset over the lake';
 const DEVICE_ID = '3f2b8c1e-9a4d-4e7b-b6a2-5c0d8e1f2a3b';
 /** ASSUMED typical amount (12.5 UNIT in milli-UNIT) — digits only change a few bytes. */
 const AMOUNT = 12_500n;
+/** ASSUMED storer state for the D2 blocks: 3 GB declared, a month's charge (AccountStore does not run the charge rule). */
+const STORED_BYTES = 3 * 1024 ** 3;
+const STORAGE_CHARGE = 166_667n;
 
 // ── 1. Block sizes (MEASURED) ──────────────────────────────────────────────────
 
@@ -87,17 +93,23 @@ export interface BlockSize {
   /** Block type, plus the receipt count for settles. */
   label: string;
   type: Block['type'];
-  /** canonicalJson bytes — `encodeBlock`: BlockArchive, CID, what the hash covers (+3 derived fields). */
+  /** canonicalJson bytes — what the hash covers (+ the three envelope fields). */
   canonical: number;
-  /** One client IndexedDB `engineblocks` row as JSON (hex doubles the block). */
+  /** The binary encoding (core/block-codec.ts): what is stored and sent. */
+  binary: number;
+  /** One client IndexedDB `engineblocks` row: key fields as text + the bytes (a proxy: IDB's own overhead is engine-specific). */
   idbRow: number;
-  /** The gossip payload `{ blockHex, _gen }` before libp2p framing. */
+  /** The engine-blocks gossip message `uv generation | block`, before libp2p framing. */
   gossip: number;
-  /** One relay archive row (`EngineRow`) as the relay serialises it to disk. */
+  /** One relay archive file record: `u8 len | network | u32 len | block`. */
   relayRow: number;
-  /** DERIVED: schema-positional binary, hex as raw bytes, hash omitted (recomputable). Not shipping. */
-  binaryEstimate: number;
-  /** canonical bytes of accumulatorRoot + hash + signature (the per-block proof envelope). */
+  /** BEFORE step 1: the IndexedDB row with `blockHex` = hex of the canonical bytes. */
+  idbRowJson: number;
+  /** BEFORE step 1: the gossip payload `{ blockHex, _gen }`. */
+  gossipJson: number;
+  /** BEFORE step 1: the relay archive row (`EngineRow` with `blockHex`) as serialised to disk. */
+  relayRowJson: number;
+  /** Binary bytes of accumulatorRoot + hash + signature (the per-block proof envelope). */
   envelope: number;
 }
 
@@ -105,51 +117,67 @@ function json(v: unknown): number {
   return utf8ToBytes(JSON.stringify(v)).length;
 }
 
-/** Hex strings of ≥ 8 bytes count as raw bytes; other strings length-prefixed. */
-function binValue(v: unknown, keyed: boolean): number {
-  if (v === undefined || v === null) return 0;
-  if (typeof v === 'bigint') return 16;
-  if (typeof v === 'number') return 8;
-  if (typeof v === 'boolean') return 1;
-  if (typeof v === 'string') {
-    return /^(?:[0-9a-f]{2}){8,}$/.test(v) ? v.length / 2 : utf8ToBytes(v).length + 1;
-  }
-  if (Array.isArray(v)) return 2 + v.reduce((s: number, x) => s + binValue(x, false), 0);
-  let s = 1;
-  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-    // Maps (updates, nftMeta) carry their keys as data; schema objects do not.
-    if (keyed) s += utf8ToBytes(k).length + 1;
-    s += binValue(x, k === 'updates' || k === 'nftMeta');
-  }
-  return s;
-}
-
-export function binaryEstimate(block: Block): number {
-  const { hash: _derived, type: _type, ...rest } = block;
-  void _derived; void _type;
-  return binValue(rest, false) + 1; // + a one-byte type tag
-}
+/** The binary proof envelope: accumulatorRoot 32 + hash 32 + signature 64. */
+export const BINARY_ENVELOPE = 32 + 32 + 64;
+/** The network name every row carries (relay archive record, previous relay row). */
+const NETWORK = 'testnet';
 
 export function measureBlock(block: Block, label: string = block.type): BlockSize {
-  const canonical = encodeBlock(block).length;
-  const blockHex = bytesToHex(encodeBlock(block));
-  const { accumulatorRoot: _r, hash: _h, signature: _s, ...content } = block;
-  void _r; void _h; void _s;
+  const canonicalBytes = utf8ToBytes(canonicalJson(block));
+  const binary = encodeBlock(block).length;
+  const blockHex = bytesToHex(canonicalBytes);
   return {
     label,
     type: block.type,
-    canonical,
-    idbRow: json({ hash: block.hash, accountId: block.accountId, index: block.index, blockHex, _engVersion: 123_456 }),
-    gossip: json({ blockHex, _gen: 1 }),
-    relayRow: json({
+    canonical: canonicalBytes.length,
+    binary,
+    idbRow: json({ hash: block.hash, accountId: block.accountId, index: block.index, _engVersion: 123_456 }) + binary,
+    gossip: encodeBlockMessage(4, encodeBlock(block)).length,
+    relayRow: 1 + NETWORK.length + 4 + binary,
+    idbRowJson: json({ hash: block.hash, accountId: block.accountId, index: block.index, blockHex, _engVersion: 123_456 }),
+    gossipJson: json({ blockHex, _gen: 1 }),
+    relayRowJson: json({
       hash: block.hash, accountId: block.accountId, index: block.index, shard: block.shard,
-      network: 'testnet', blockHex, type: block.type,
+      network: NETWORK, blockHex, type: block.type,
       ...(block.recipient ? { recipient: block.recipient } : {}),
       ...(block.tokenId ? { tokenId: block.tokenId } : {}),
     }),
-    binaryEstimate: binaryEstimate(block),
-    envelope: canonical - utf8ToBytes(canonicalJson(content)).length,
+    envelope: BINARY_ENVELOPE,
   };
+}
+
+export interface CodecTiming {
+  label: string;
+  /** µs per encodeBlock (median of `rounds` rounds of `reps`). */
+  encodeUs: number;
+  /** µs per decodeBlock. */
+  decodeUs: number;
+  /** µs per computeContentHash (canonicalJson + SHA-256) — what verifying a decoded block adds, before the signature. */
+  hashUs: number;
+}
+
+/** MEASURED on this machine: codec cost per block, by type. */
+export function measureCodecTiming(blocks: readonly { label: string; block: Block }[], reps = 200, rounds = 5): CodecTiming[] {
+  const median = (xs: number[]) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
+  const time = (f: () => void) => {
+    const per: number[] = [];
+    f(); // warm
+    for (let r = 0; r < rounds; r++) {
+      const t0 = performance.now();
+      for (let i = 0; i < reps; i++) f();
+      per.push(((performance.now() - t0) * 1000) / reps);
+    }
+    return median(per);
+  };
+  return blocks.map(({ label, block }) => {
+    const bytes = encodeBlock(block);
+    let sink = 0;
+    const encodeUs = time(() => { sink += encodeBlock(block).length; });
+    const decodeUs = time(() => { sink += decodeBlock(bytes).index; });
+    const hashUs = time(() => { sink += computeContentHash(block).length; });
+    void sink;
+    return { label, encodeUs, decodeUs, hashUs };
+  });
 }
 
 interface Chain {
@@ -223,11 +251,13 @@ export function buildSettleChain(receipts: number, attesters: KeyPair[], ts: num
 }
 
 export interface MeasuredChains {
-  /** Account A: open, update, send, receive, nft-mint, nft-send, nft-receive, nft-burn, storage-register. */
+  /** Account A: open, update, send, receive, nft-mint, nft-send, nft-receive, nft-burn, storage-register, storage-commit. */
   a: Chain;
   /** Account B, the counterparty. */
   b: Chain;
   sizes: BlockSize[];
+  /** The measured blocks themselves, by label (for timing). */
+  blocks: { label: string; block: Block }[];
   /** Every block passed `AccountStore.apply` (signature, linkage, accumulator root). */
   allValid: boolean;
 }
@@ -281,18 +311,31 @@ export function measureBlockSizes(ts = Date.UTC(2026, 11, 19)): MeasuredChains {
   append(a, {
     type: 'storage-register', timestamp: ++t, balance: head(a).balance, storage: { capacityGB: 100, deviceId: DEVICE_ID },
   });
+  // D2: a storage commit (Merkle-sum root of the publish record + file count), and the
+  // block after it, which carries storedBytes and the storage charge every linked block signs.
+  append(a, {
+    type: 'storage-commit', timestamp: ++t, balance: head(a).balance, storedBytes: STORED_BYTES,
+    storage: { publishRoot: hashHex(utf8ToBytes('publish record')), fileCount: 12 },
+  });
+  const charged = append(a, {
+    type: 'send', timestamp: t + YEAR_MS / 12, balance: head(a).balance - AMOUNT - STORAGE_CHARGE,
+    recipient: b.keys.pub, amount: AMOUNT, recipientName: USERNAME_B, storedBytes: STORED_BYTES, storageCharge: STORAGE_CHARGE,
+  });
 
   const store = new AccountStore(true);
   let allValid = true;
   for (const blk of [...a.blocks, ...b.blocks]) if (!store.apply(blk).ok) allValid = false;
 
-  const sizes = a.blocks.map((blk) => measureBlock(blk));
+  const labelled = a.blocks.map((blk) => ({ label: blk === charged ? 'send (storing, charged)' : blk.type, block: blk }));
   for (const n of [3, 16, 256]) {
     const p = buildSettleChain(n, attesters, ts);
     for (const blk of p.blocks) if (!store.apply(blk).ok) allValid = false;
-    sizes.push(measureBlock(head(p), `storage-settle (${n} receipts)`));
+    labelled.push({ label: `storage-settle (${n} receipts)`, block: head(p) });
   }
-  return { a, b, sizes, allValid };
+  // Labels are unique: the first send/receive is the plain one.
+  const seen = new Set<string>();
+  const blocks = labelled.filter((x) => !seen.has(x.label) && seen.add(x.label));
+  return { a, b, sizes: blocks.map((x) => measureBlock(x.block, x.label)), blocks, allValid };
 }
 
 export function sizeOf(sizes: readonly BlockSize[], label: string): BlockSize {
@@ -325,11 +368,11 @@ export const PROFILES: Record<'idle' | 'typical' | 'heavy' | 'machine' | 'provid
 export interface YearlyCost {
   profile: ActivityProfile;
   blocksPerYear: number;
-  /** Own chain, canonical bytes — what a BlockArchive holder stores. */
+  /** Own chain, canonical JSON bytes — the hashed form, and what was stored before step 1. */
   canonical: number;
-  /** Own chain as relay archive rows — what the shipping relay holds (RAM + JSON file). */
+  /** Own chain as relay archive file records — what the shipping relay holds on disk (binary). */
   relayRow: number;
-  /** DERIVED binary encoding — the lever, not shipping. */
+  /** Own chain, binary encoding — what a BlockArchive holder stores. */
   binary: number;
   /**
    * The device: own blocks as IndexedDB rows + the proven foreign send each
@@ -337,6 +380,10 @@ export interface YearlyCost {
    * must be persisted").
    */
   device: number;
+  /** The same device bytes in the hex-in-JSON rows of before step 1. */
+  deviceJson: number;
+  /** Relay rows before step 1 (JSON, hex). */
+  relayRowJson: number;
   /** 32-byte leaf hashes only — the accumulator's floor if bodies are pruned but leaves kept. */
   leaves: number;
 }
@@ -354,8 +401,10 @@ export function yearlyCost(p: ActivityProfile, sizes: readonly BlockSize[]): Yea
     blocksPerYear,
     canonical: per((s) => s.canonical),
     relayRow: per((s) => s.relayRow),
-    binary: per((s) => s.binaryEstimate),
+    binary: per((s) => s.binary),
     device: per((s) => s.idbRow) + recvs * send.idbRow,
+    deviceJson: per((s) => s.idbRowJson) + recvs * send.idbRowJson,
+    relayRowJson: per((s) => s.relayRowJson),
     leaves: blocksPerYear * 32,
   };
 }
@@ -410,6 +459,12 @@ export function buildCheckpointCandidate(chain: readonly Block[], seq: number, p
 export interface CheckpointCost {
   /** Canonical bytes of one account-signed checkpoint. */
   checkpointBytes: number;
+  /**
+   * DERIVED: the same record in the block codec's primitives — 33-byte key, 32-byte
+   * hashes and roots raw, minimal varints for seq / index / balance / time /
+   * period, a 64-byte signature, version + type bytes. Not an encoding that exists yet (step 2).
+   */
+  checkpointBinaryDerived: number;
   /** One committee vote (VRF proof + signature) — MEASURED from castCommitteeVote. */
   voteBytes: number;
   /** ⌈2/3 × 64⌉ seats; worst case one vote per seat. */
@@ -421,6 +476,9 @@ export interface CheckpointCost {
 export function measureCheckpoint(chains: MeasuredChains): CheckpointCost {
   const cp = buildCheckpointCandidate(chains.a.blocks, 1, hashHex(utf8ToBytes('prev')), chains.a.keys.priv);
   const checkpointBytes = utf8ToBytes(canonicalJson(cp)).length;
+  const uvLen = (n: bigint | number) => { let v = BigInt(n), k = 1; while (v >= 128n) { v >>= 7n; k++; } return k; };
+  const checkpointBinaryDerived = 2 + 33 + uvLen(cp.seq) + 32 + 32 + uvLen(cp.throughIndex) + 32 + 32
+    + uvLen(BigInt(cp.balance)) + uvLen(cp.timestamp) + uvLen(cp.lastSettledPeriod) + 32 * 4 + 64;
   const voter = generateKeyPair();
   const blk = chains.a.blocks[chains.a.blocks.length - 1]!;
   // Weight = total weight → the voter wins seats, so a real vote is produced.
@@ -428,7 +486,7 @@ export function measureCheckpoint(chains: MeasuredChains): CheckpointCost {
   if (!vote) throw new Error('expected a committee vote');
   const voteBytes = utf8ToBytes(canonicalJson(vote)).length;
   const quorumVotes = seatQuorum({ committeeSize: 64 });
-  return { checkpointBytes, voteBytes, quorumVotes, certifiedBytes: checkpointBytes + quorumVotes * voteBytes };
+  return { checkpointBytes, checkpointBinaryDerived, voteBytes, quorumVotes, certifiedBytes: checkpointBytes + quorumVotes * voteBytes };
 }
 
 // ── 4. Retention windows: device and archive ─────────────────────────────────
@@ -561,6 +619,9 @@ export interface PruningProbe {
  * Build a `length`-block chain with a send at `sendIndex`, prune everything
  * before `keepFrom`, and ask the shipping verifiers what still works.
  */
+/** A well-formed key nobody holds: the codec refuses a malformed recipient. */
+const FILLER_RECIPIENT = '02' + '00'.repeat(32);
+
 export function probePruning(length: number, keepFrom: number, sendIndex: number): PruningProbe {
   const attester = generateKeyPair();
   const policy = identityPolicy('testnet', [attester.pub], 1);
@@ -569,7 +630,7 @@ export function probePruning(length: number, keepFrom: number, sendIndex: number
   for (let i = 1; i < length; i++) {
     append(c, {
       type: 'send', timestamp: Date.UTC(2026, 0, 1) + i, balance: head(c).balance - 1n,
-      recipient: i === sendIndex ? recipient : '00', amount: 1n,
+      recipient: i === sendIndex ? recipient : FILLER_RECIPIENT, amount: 1n,
     });
   }
   const send = c.blocks[sendIndex]!;

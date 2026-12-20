@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  measureBlockSizes, measureCheckpoint, sizeOf, yearlyCost, heldBytes, deviceYearsFit, mixPerYear,
+  measureBlockSizes, measureCheckpoint, measureCodecTiming, sizeOf, yearlyCost, BINARY_ENVELOPE, heldBytes, deviceYearsFit, mixPerYear,
   projectArchive, measuredArchiveBalance, shardSubscriptionBytesPerYear, measureAccumulator,
   secondsPerBlockAt, probePruning,
   PROFILES, WINDOWS, FOREVER_HORIZON_YEARS, DEVICE_BUDGETS, MIXES, KB, MB, GB, TB,
@@ -40,35 +40,47 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
   };
 
   it('MEASURED: bytes per block, as stored and as gossiped (real signed engine blocks)', () => {
-    console.log('\n  block                          canonical  idb-row  gossip  relay-row  binary*  envelope');
+    console.log('\n  block                          canonical  binary  idb-row  gossip  relay-rec │ before: idb-row  gossip  relay-row');
     for (const s of m.sizes) {
-      console.log(`  ${s.label.padEnd(30)} ${String(s.canonical).padStart(9)} ${String(s.idbRow).padStart(8)} ${String(s.gossip).padStart(7)} ${String(s.relayRow).padStart(10)} ${String(s.binaryEstimate).padStart(8)} ${String(s.envelope).padStart(9)}`);
+      console.log(`  ${s.label.padEnd(30)} ${String(s.canonical).padStart(9)} ${String(s.binary).padStart(7)} ${String(s.idbRow).padStart(8)} ${String(s.gossip).padStart(7)} ${String(s.relayRow).padStart(10)} │ ${String(s.idbRowJson).padStart(15)} ${String(s.gossipJson).padStart(7)} ${String(s.relayRowJson).padStart(10)}`);
     }
-    console.log('  * DERIVED schema-positional binary estimate (not shipping)');
-    console.log(`  checkpoint candidate: ${cp.checkpointBytes} B; committee vote ${cp.voteBytes} B × ${cp.quorumVotes} = certified ${cp.certifiedBytes} B`);
+    console.log(`  checkpoint candidate: ${cp.checkpointBytes} B canonical, ~${cp.checkpointBinaryDerived} B binary (DERIVED); committee vote ${cp.voteBytes} B × ${cp.quorumVotes} = certified ${cp.certifiedBytes} B`);
 
     // Every measured block is one the engine accepts (signature, linkage, accumulator root).
     expect(m.allValid).toBe(true);
     for (const s of m.sizes) {
-      // Hex doubles the canonical bytes in every shipping store and on the wire.
-      expect(s.idbRow).toBeGreaterThan(2 * s.canonical);
-      expect(s.gossip).toBeGreaterThan(2 * s.canonical);
-      expect(s.relayRow).toBeGreaterThan(2 * s.canonical);
-      expect(s.binaryEstimate).toBeLessThan(s.canonical);
-      // hash (64 hex) + root (64 hex) + signature + keys: every block pays it.
-      expect(s.envelope).toBeGreaterThan(250);
+      // The binary form is what is stored and sent; it is under half the hashed JSON …
+      expect(s.binary).toBeLessThan(s.canonical / 2);
+      // … the wire and the relay file shrank more than 4× (hex-in-JSON doubled the JSON); the
+      // IndexedDB row more than 3×, since it keeps hash and accountId as hex index keys.
+      expect(s.idbRow).toBeLessThan(s.idbRowJson / 3);
+      expect(s.gossip).toBeLessThan(s.gossipJson / 4);
+      expect(s.relayRow).toBeLessThan(s.relayRowJson / 4);
+      expect(s.envelope).toBe(BINARY_ENVELOPE);
     }
+    // A send is under 270 B: the ~265 B the 2026-12-19 estimate promised is real.
+    expect(sizeOf(m.sizes, 'send').binary).toBeLessThan(270);
     // A settle at the receipt cap is the largest block the protocol allows by orders of magnitude.
-    expect(sizeOf(m.sizes, 'storage-settle (256 receipts)').canonical).toBeGreaterThan(50 * sizeOf(m.sizes, 'send').canonical);
+    expect(sizeOf(m.sizes, 'storage-settle (256 receipts)').binary).toBeGreaterThan(50 * sizeOf(m.sizes, 'send').binary);
   });
 
+  it('MEASURED: codec time per block on this machine', () => {
+    const t = measureCodecTiming(m.blocks);
+    console.log('\n  block                          encode µs  decode µs  content-hash µs');
+    for (const r of t) console.log(`  ${r.label.padEnd(30)} ${r.encodeUs.toFixed(1).padStart(9)} ${r.decodeUs.toFixed(1).padStart(10)} ${r.hashUs.toFixed(1).padStart(16)}`);
+    // Sanity only (timings are this machine's, and the suite runs under load):
+    // decoding a send is cheaper than re-hashing it, which every verify does anyway.
+    const send = t.find((r) => r.label === 'send')!;
+    expect(send.decodeUs).toBeLessThan(send.hashUs * 3);
+  }, 60_000);
+
   it('DERIVED: bytes per account per year, per ASSUMED activity profile', () => {
-    console.log('\n  profile                               blocks/yr   canonical   relay-row   device(idb)   leaves-only   binary*');
+    console.log('\n  profile                               blocks/yr   canonical      binary   relay-rec   device(idb)  │ before: device   relay-row   leaves-only');
     for (const c of Object.values(costs) as YearlyCost[]) {
-      console.log(`  ${c.profile.name.padEnd(37)} ${String(c.blocksPerYear).padStart(9)} ${fmt(c.canonical).padStart(11)} ${fmt(c.relayRow).padStart(11)} ${fmt(c.device).padStart(13)} ${fmt(c.leaves).padStart(13)} ${fmt(c.binary).padStart(9)}`);
+      console.log(`  ${c.profile.name.padEnd(37)} ${String(c.blocksPerYear).padStart(9)} ${fmt(c.canonical).padStart(11)} ${fmt(c.binary).padStart(11)} ${fmt(c.relayRow).padStart(11)} ${fmt(c.device).padStart(13)}  │ ${fmt(c.deviceJson).padStart(14)} ${fmt(c.relayRowJson).padStart(11)} ${fmt(c.leaves).padStart(13)}`);
     }
     // Linear in activity: the machine profile is 1440/3 the typical one.
-    expect(costs.machine.canonical / costs.typical.canonical).toBeCloseTo(480, 0);
+    expect(costs.machine.binary / costs.typical.binary).toBeCloseTo(480, 0);
   });
 
   it('H-R1 / H-R2: what one device holds per window, and what fits on what', () => {
@@ -92,19 +104,23 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     expect(deviceYearsFit(costs.heavy, DEVICE_BUDGETS.pi32.bytes, perm)).toBeGreaterThan(10);
     // H-R2: a 1 tx/min machine cannot hold one year on an IoT budget, under ANY window.
     expect(deviceYearsFit(costs.machine, DEVICE_BUDGETS.iot.bytes, perm)).toBeLessThan(1);
-    // … nor one year on a phone budget; a 32 GB Pi holds ten (the machine needs Pi-class storage).
-    expect(deviceYearsFit(costs.machine, DEVICE_BUDGETS.phone.bytes, perm)).toBeLessThan(1);
+    // Binary changed the phone verdict: a machine now keeps a few years on a phone budget
+    // (it kept under one in hex-in-JSON), not ten; a 32 GB Pi holds far more than ten.
+    expect(deviceYearsFit(costs.machine, DEVICE_BUDGETS.phone.bytes, perm)).toBeGreaterThan(1);
+    expect(deviceYearsFit(costs.machine, DEVICE_BUDGETS.phone.bytes, perm)).toBeLessThan(10);
     expect(deviceYearsFit(costs.machine, DEVICE_BUDGETS.pi32.bytes, perm)).toBeGreaterThan(10);
+    // And the typical human now keeps 10 years in under 10 MB.
+    expect(heldBytes(costs.typical.device, 10, 10, permanent)).toBeLessThan(10 * MB);
   });
 
   it('H-R3: archive tier — fleet ∝ window; per node fixed by capacity; full mirror per window', () => {
     const K = 4; // ASSUMED, as archival.test.ts
     const balance = measuredArchiveBalance(K);
     const capacity = 100 * GB; // ASSUMED: one Raspberry Pi archive node (128 GB card)
-    const perm = open.canonical; // + checkpoints, added per window below
-    console.log(`\n  ARCHIVE (canonical bytes; K=${K}; HRW max/avg MEASURED ${balance.toFixed(2)}; node capacity ${fmt(capacity)})`);
+    const perm = open.relayRow; // + checkpoints, added per window below
+    console.log(`\n  ARCHIVE (relay archive records, binary; K=${K}; HRW max/avg MEASURED ${balance.toFixed(2)}; node capacity ${fmt(capacity)})`);
     for (const [mixName, mix] of Object.entries(MIXES)) {
-      const perYear = mixPerYear(mix, costs, (c) => c.canonical);
+      const perYear = mixPerYear(mix, costs, (c) => c.relayRow);
       console.log(`  mix '${mixName}': ${fmt(perYear)} per account-year (avg)`);
       console.log(`  N        ${WINDOWS.map((w) => wname(w).padStart(26)).join('')}`);
       for (const N of [1e6, 1e8, 1e10]) {
@@ -122,7 +138,7 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     }
 
     // H-R3: at fixed N the fleet scales linearly with the window (permanent part aside).
-    const perYear = mixPerYear(MIXES.humans, costs, (c) => c.canonical);
+    const perYear = mixPerYear(MIXES.humans, costs, (c) => c.relayRow);
     const at = (w: number) => projectArchive({
       accounts: 1e8, perAccountPerYear: perYear, window: w, horizonYears: FOREVER_HORIZON_YEARS,
       permanentPerAccount: 0, redundancy: K, capacity, balance,
