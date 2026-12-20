@@ -34,7 +34,9 @@ export type BlockType =
   // is observed service, never a block.
   | 'storage-register'
   | 'storage-deregister'
-  | 'storage-settle';
+  | 'storage-settle'
+  // D2: the account declares what it asks the network to keep (content/storage-charge.ts).
+  | 'storage-commit';
 
 /** The receipt shape as it appears on the wire (mirrors `content/read-receipts.ts`). */
 export interface ReadReceiptWire {
@@ -68,15 +70,15 @@ export interface StoragePayload {
   receipts?: ReadonlyArray<{ receipt: ReadReceiptWire; signature: string }>;
   /** settle: the settlement period, strictly increasing per account. */
   periodIndex?: number;
-  /** settle: roots of the off-chain publish and service records. */
-  publishRoot?: string;
+  /** settle: root of the off-chain service record (what it served). */
   serviceRoot?: string;
   /**
-   * Logical bytes this account stores — the BURN input, so under-reporting pays.
-   * ⚠ OPEN: taken as given at consensus (the publish record is off-chain), so a
-   * settle claiming 0 burns nothing. ARCHITECTURE.md §13, finding S2.
+   * commit: Merkle-sum root of the publish record (`content/publish-commitment.ts`),
+   * whose total is the block's `storedBytes`.
    */
-  storedBytes?: number;
+  publishRoot?: string;
+  /** commit: how many files the publish record lists. */
+  fileCount?: number;
 }
 
 /** The signed content of a block (everything except the derived root/hash/sig). */
@@ -110,6 +112,15 @@ export interface BlockContent {
   senderName?: string;
   // storage-*: provider payload. On storage-settle, `amount` is the minted milli-UNIT.
   storage?: StoragePayload;
+  /**
+   * Every linked block (D2, content/storage-charge.ts): `storedBytes` is the
+   * account's storage state after this block — carried unchanged from the
+   * parent, set only by a `storage-commit` (absent = 0); `storageCharge` is the
+   * milli-UNIT BURNED for holding the parent's `storedBytes` from the parent's
+   * timestamp to this one (absent = 0). An open block carries neither.
+   */
+  storedBytes?: number;
+  storageCharge?: bigint;
 }
 
 export interface Block extends BlockContent {
@@ -170,6 +181,14 @@ function canonicalContent(c: BlockContent): Record<string, unknown> {
     // from the receipts and compares it with what the signer committed to.
     out.storage = c.storage;
     out.amount = c.amount?.toString();
+  } else if (c.type === 'storage-commit') {
+    out.storage = c.storage;
+  }
+  if (c.type !== 'open') {
+    // Signed on every linked block: unsigned, a relay could restate an account's
+    // storage state or charge in transit.
+    out.storedBytes = c.storedBytes;
+    out.storageCharge = c.storageCharge?.toString();
   }
   return out;
 }
@@ -224,6 +243,7 @@ export function decodeBlock(bytes: Uint8Array): Block {
   const raw = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
   const block = { ...raw, balance: BigInt(raw.balance as string) } as unknown as Block;
   if (raw.amount !== undefined) block.amount = BigInt(raw.amount as string);
+  if (raw.storageCharge !== undefined) block.storageCharge = BigInt(raw.storageCharge as string);
   return block;
 }
 

@@ -229,7 +229,6 @@ export class StorageManager extends EventEmitter {
     this.economy = new ReadEconomy({
       localKeys, ledger, store,
       providerBySmokeAddr: addr => this.providerBySmokeAddr(addr),
-      ownFileRecords: () => this.files.ownRecords(),
     });
     this.presence = new ProviderPresence({
       ledger, net, store,

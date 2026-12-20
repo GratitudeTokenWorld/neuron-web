@@ -275,9 +275,6 @@ export class ProviderLedger {
         const p = this.providers.get(block.accountId);
         if (!p || p.capacityGB <= 0) return 'storage-settle: not a registered storage provider';
         if (!isCount(st.periodIndex)) return 'storage-settle: periodIndex must be a safe non-negative integer';
-        if (st.storedBytes !== undefined && !isCount(st.storedBytes)) {
-          return 'storage-settle: storedBytes must be a safe non-negative integer';
-        }
         // One settlement per real period: the period is the block's own (T1-monotone) time.
         const period = periodIndexAt(block.timestamp, settlementPeriodMs(STORAGE_EPOCH_MS));
         if (st.periodIndex !== period) {
@@ -305,19 +302,16 @@ export class ProviderLedger {
         const derived = this.settlementCredit(block);
         if (derived.payableBytes <= 0) return `storage-settle: ${derived.reason}`;
 
-        // Bytes are not currency: `settlementOutcome` converts to milli-UNIT and
-        // derives mint and burn together (DECISIONS.md D7 — the 10⁶ unit error).
-        const outcome = settlementOutcome({
+        // Bytes are not currency: `settlementOutcome` converts to milli-UNIT
+        // (DECISIONS.md D7 — the 10⁶ unit error). A settle only mints: storage
+        // is charged on the storer's own chain (D2, storage-charge.ts).
+        const payable = settlementOutcome({
           claim: {
             creditedBytes: derived.payableBytes,
             distinctReaders: derived.distinctReaders,
-            // ⚠ Taken as given (`StoragePayload.storedBytes`): the burn is only
-            // as honest as the provider until validated against publish records.
-            storedBytes: Math.max(0, Number(st.storedBytes ?? 0)),
             periodIndex: st.periodIndex,
           },
-        });
-        const payable = Math.max(0, outcome.net);
+        }).minted;
         const claimed = Number(block.amount ?? 0n);
         if (!(claimed > 0)) return 'storage-settle: amount must be positive';
         if (claimed > payable) {

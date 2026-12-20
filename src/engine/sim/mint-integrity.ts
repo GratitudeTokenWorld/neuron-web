@@ -151,13 +151,13 @@ export function forgeSettlements(args: {
     const receipts = readers.map(r => signedReceipt(r, provider.pub, b, b * args.bytesPerReceiptPerBlock, now));
     const timestamp = args.stepPeriods ? now + (b - 1) * PERIOD_MS : now;
     const periodIndex = args.stepPeriods ? periodIndexAt(timestamp, PERIOD_MS) : period0 + b - 1;
-    const storage = { periodIndex, receipts, storedBytes: 0 };
+    const storage = { periodIndex, receipts };
     const probe = { accountId: provider.pub, storage } as unknown as Block;
     const credit = ledger.settlementCredit(probe);
     const outcome = settlementOutcome({
-      claim: { creditedBytes: credit.payableBytes, distinctReaders: credit.distinctReaders, storedBytes: 0, periodIndex },
+      claim: { creditedBytes: credit.payableBytes, distinctReaders: credit.distinctReaders, periodIndex },
     });
-    const amount = BigInt(Math.max(1, Math.floor(outcome.net)));
+    const amount = BigInt(Math.max(1, outcome.minted));
     const block = createBlock({
       accountId: provider.pub, index: head.index + 1, type: 'storage-settle', previousHash: head.hash,
       shard: head.shard, timestamp, balance: head.balance + amount, storage, amount,
@@ -298,7 +298,7 @@ export function attackYieldPerPeriod(option: DefenceOption, a: Attacker, opts: {
 export function creditToUnits(bytes: number): number {
   if (!Number.isFinite(bytes)) return Infinity;
   return units(settlementOutcome({
-    claim: { creditedBytes: bytes, distinctReaders: 3, storedBytes: 0, periodIndex: 0 },
+    claim: { creditedBytes: bytes, distinctReaders: 3, periodIndex: 0 },
   }).minted);
 }
 
@@ -369,7 +369,7 @@ export function measureEvidence(): EvidenceSizes {
   const settle = createBlock({
     accountId: provider.pub, index: 1, type: 'storage-settle', previousHash: pOpen.hash, shard: pOpen.shard,
     timestamp: now, balance: pOpen.balance + 1000n, amount: 1000n,
-    storage: { periodIndex: 1, receipts, storedBytes: 0, publishRoot: 'ab'.repeat(32), serviceRoot: 'cd'.repeat(32) },
+    storage: { periodIndex: 1, receipts, serviceRoot: 'cd'.repeat(32) },
   }, provider.priv, pAcc);
 
   const cid = hashHex(utf8ToBytes('x'));

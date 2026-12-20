@@ -162,7 +162,6 @@ function providerEconomy(p: Acct, ledger: EngineLedger, own: Peer): ReadEconomy 
     ledger,
     store: { sendReadReceipt: async () => undefined },
     providerBySmokeAddr: () => undefined,
-    ownFileRecords: () => [],
   });
   own.onReceipt = (env) => e.acceptReadReceipt(env);
   return e;

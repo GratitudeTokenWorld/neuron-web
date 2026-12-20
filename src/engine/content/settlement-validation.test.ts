@@ -234,13 +234,12 @@ describe('R0: the settle bounds every node checks (DECISIONS.md 2026-12-19, D1)'
     expect(pl.validate(settleBlock(three(), BigInt(milli(3 * GB)), 1))).toBeNull();
   });
 
-  it('refuses a periodIndex or storedBytes that is not a safe non-negative integer', () => {
+  it('refuses a periodIndex that is not a safe non-negative integer', () => {
+    // (The settle carried a self-declared storedBytes until D2; storage is now
+    // the storer's chain state, checked by chainStepError on every block.)
     const pl = ledgerWithProvider();
     for (const periodIndex of [1.5, -1, '3', null]) {
       expect(pl.validate(settleBlock(three(), 1n, 0, { periodIndex }))).toMatch(/periodIndex must be/);
-    }
-    for (const storedBytes of [0.5, -1, 2 ** 53, '0']) {
-      expect(pl.validate(settleBlock(three(), 1n, 0, { storedBytes }))).toMatch(/storedBytes must be/);
     }
   });
 

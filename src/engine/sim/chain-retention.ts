@@ -208,16 +208,12 @@ export function buildSettleChain(receipts: number, attesters: KeyPair[], ts: num
 
   const periodIndex = periodIndexAt(ts, settlementPeriodMs(STORAGE_EPOCH_MS));
   const env = Array.from({ length: receipts }, () => signedReceipt(generateKeyPair(), c.keys.pub, GB_BYTES, ts));
-  const storage: StoragePayload = {
-    periodIndex, receipts: env,
-    publishRoot: hashHex(utf8ToBytes('publish')), serviceRoot: hashHex(utf8ToBytes('service')),
-    storedBytes: GB_BYTES, // the free tier, so the burn does not exceed the mint
-  };
+  const storage: StoragePayload = { periodIndex, receipts: env, serviceRoot: hashHex(utf8ToBytes('service')) };
   const credit = ledger.settlementCredit({ accountId: c.keys.pub, storage } as unknown as Block);
   const outcome = settlementOutcome({
-    claim: { creditedBytes: credit.payableBytes, distinctReaders: credit.distinctReaders, storedBytes: storage.storedBytes!, periodIndex },
+    claim: { creditedBytes: credit.payableBytes, distinctReaders: credit.distinctReaders, periodIndex },
   });
-  const amount = BigInt(Math.max(1, Math.floor(outcome.net)));
+  const amount = BigInt(Math.max(1, outcome.minted));
   const settle = append(c, {
     type: 'storage-settle', timestamp: ts, balance: head(c).balance + amount, storage, amount,
   });

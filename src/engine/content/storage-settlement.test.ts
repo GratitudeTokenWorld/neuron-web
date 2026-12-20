@@ -1,19 +1,19 @@
 import { describe, it, expect } from 'vitest';
 import {
   settlementSlot, settlementDue, settlementPeriodMs, periodIndexAt,
-  publishRecordRoot, serviceRecordRoot, storedBytesOf, MIN_SETTLE_BYTES,
-  settlementOutcome, GB_BYTES, FREE_TIER_BYTES, STORE_SERVE_RATIO,
+  serviceRecordRoot, MIN_SETTLE_BYTES, settlementOutcome, GB_BYTES,
   type SettlementClaim,
 } from './storage-settlement.js';
 import { MIN_DISTINCT_READERS } from './read-receipts.js';
 
 /**
- * Scheduling and the two record roots.
+ * Scheduling and the service record root.
  *
  * The scheduling claim: settlements spread across the period with no
  * coordination, never settle a period twice, and never write a block to move
  * nothing. The root claim: two nodes holding the same data compute the same
- * commitment.
+ * commitment. (The publish record is a Merkle-sum commitment since D2:
+ * publish-commitment.test.ts; the storage charge: storage-charge.test.ts.)
  */
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -86,41 +86,12 @@ describe('settlementDue', () => {
   });
 });
 
-describe('the two record roots', () => {
-  const files = [
-    { cid: 'bbb', sizeBytes: 200 },
-    { cid: 'aaa', sizeBytes: 100 },
-    { cid: 'ccc', sizeBytes: 300 },
-  ];
-
-  it('does not depend on iteration order', () => {
-    // Two nodes holding the same files must commit to the same root. An
-    // unordered hash would only disagree once two implementations differed.
-    const shuffled = [files[2]!, files[0]!, files[1]!];
-    expect(publishRecordRoot(files)).toBe(publishRecordRoot(shuffled));
-  });
-
-  it('changes when the content changes', () => {
-    expect(publishRecordRoot(files))
-      .not.toBe(publishRecordRoot([...files, { cid: 'ddd', sizeBytes: 1 }]));
-  });
-
+describe('the service record root', () => {
   it('commits the service record from SETTLED baselines, order-independently', () => {
     const a = new Map([['r1', 100], ['r2', 200]]);
     const b = new Map([['r2', 200], ['r1', 100]]);
     expect(serviceRecordRoot(a)).toBe(serviceRecordRoot(b));
     expect(serviceRecordRoot(a)).not.toBe(serviceRecordRoot(new Map([['r1', 101], ['r2', 200]])));
-  });
-
-  it('totals stored bytes for the burn side', () => {
-    expect(storedBytesOf(files)).toBe(600);
-  });
-
-  it('gives an empty account a stable root rather than nothing', () => {
-    // A new account still commits to "I store nothing", which is a different
-    // statement from having no commitment at all.
-    expect(publishRecordRoot([])).toBe(publishRecordRoot([]));
-    expect(publishRecordRoot([])).not.toBe(publishRecordRoot(files));
   });
 });
 
@@ -132,58 +103,35 @@ describe('the two record roots', () => {
  * Disproved by: a fractional amount reaching a block, or a claim whose minted
  * total rounds up.
  */
-describe('H-D1: denomination and the free tier', () => {
-  const claim = (creditedBytes: number, storedBytes: number): SettlementClaim => ({
-    creditedBytes, storedBytes, distinctReaders: MIN_DISTINCT_READERS,
-    periodIndex: 1, publishRoot: '', serviceRoot: '',
+describe('H-D1: denomination', () => {
+  const claim = (creditedBytes: number): SettlementClaim => ({
+    creditedBytes, distinctReaders: MIN_DISTINCT_READERS, periodIndex: 1, serviceRoot: '',
   });
 
   it('pays 1 UNIT per GB served, in whole milli-UNIT', () => {
     // The rate that was already chosen, now measured on served bytes.
-    const o = settlementOutcome({ claim: claim(GB_BYTES, 0) });
+    const o = settlementOutcome({ claim: claim(GB_BYTES) });
     expect(o.minted).toBe(1_000);
     expect(Number.isInteger(o.minted)).toBe(true);
   });
 
-  it('charges nothing for the first gigabyte stored', () => {
-    const o = settlementOutcome({ claim: claim(0, FREE_TIER_BYTES) });
-    expect(o.burned).toBe(0);
+  it('only mints: what the account stores never reduces a settlement (D2)', () => {
+    // The burn moved to the storer's own chain (storage-charge.ts): a settle
+    // has no storage input left to lie about, and never nets negative.
+    expect(Object.keys(settlementOutcome({ claim: claim(GB_BYTES) }))).toEqual(['minted']);
   });
 
-  it('charges ten times the serve rate beyond it', () => {
-    // 1 GB over the tier costs what 10 GB of service earns — the whole rule.
-    const o = settlementOutcome({ claim: claim(0, FREE_TIER_BYTES + GB_BYTES) });
-    expect(o.burned).toBe(10_000);
-    expect(o.burned).toBe(settlementOutcome({ claim: claim(10 * GB_BYTES, 0) }).minted);
-  });
-
-  it('is self-paying at exactly ten reads per byte stored', () => {
-    // The break-even the design rests on, stated as a number rather than a claim.
-    const stored = FREE_TIER_BYTES + 100 * GB_BYTES;
-    const o = settlementOutcome({ claim: claim(100 * GB_BYTES * STORE_SERVE_RATIO, stored) });
-    expect(o.net).toBe(0);
-  });
-
-  it('rounds mint DOWN and burn UP', () => {
+  it('rounds mint DOWN', () => {
     // Dust in the claimant's favour is free money at scale: a quantum per
-    // account per period across 10B accounts is 10M UNITS a period from
-    // nothing. So both roundings go against whoever is claiming.
-    const dust = settlementOutcome({ claim: claim(GB_BYTES / 2_000, 0) });
-    expect(dust.minted).toBe(0);                       // half a milli-UNIT, not one
-
-    const overByAByte = settlementOutcome({ claim: claim(0, FREE_TIER_BYTES + 1) });
-    expect(overByAByte.burned).toBe(1);                // one byte over still costs
+    // account per period across 10B accounts is 10M UNITS a period from nothing.
+    expect(settlementOutcome({ claim: claim(GB_BYTES / 2_000) }).minted).toBe(0);   // half a milli-UNIT, not one
   });
 
   it('never returns a fraction, at any input', () => {
     // A float would let two honest nodes disagree in the last bit and reject
     // each other's block mid-chain — the failure mode that strands a chain.
     for (const served of [0, 1, 7, 1_048_576, 3 * GB_BYTES + 12345]) {
-      for (const stored of [0, 1, FREE_TIER_BYTES - 1, FREE_TIER_BYTES + 99]) {
-        const o = settlementOutcome({ claim: claim(served, stored) });
-        expect(Number.isInteger(o.minted), `${served}/${stored} minted`).toBe(true);
-        expect(Number.isInteger(o.burned), `${served}/${stored} burned`).toBe(true);
-      }
+      expect(Number.isInteger(settlementOutcome({ claim: claim(served) }).minted), `${served}`).toBe(true);
     }
   });
 

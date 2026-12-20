@@ -17,8 +17,7 @@ import {
 } from '../../engine/content/read-receipts';
 import { readCredit, DEFAULT_TAPER, readCreditWindowMs } from '../../engine/content/read-credit';
 import {
-  settlementDue, settlementPeriodMs, publishRecordRoot, serviceRecordRoot, STORE_SERVE_RATIO,
-  storedBytesOf, MIN_SETTLE_BYTES,
+  settlementDue, settlementPeriodMs, serviceRecordRoot, STORE_SERVE_RATIO, MIN_SETTLE_BYTES,
 } from '../../engine/content/storage-settlement';
 
 /**
@@ -35,8 +34,6 @@ export interface EconomyDeps {
   store: Pick<SmokeStore, 'sendReadReceipt'>;
   /** Which registered provider is behind a smoke address. */
   providerBySmokeAddr: (addr: string) => string | undefined;
-  /** This node's own published files, for the publish record. */
-  ownFileRecords: () => Array<{ cid: string; sizeBytes: number }>;
   /** Override `MAX_PENDING_RECEIPTS_PER_PROVIDER` (tests). */
   pendingCapPerProvider?: number;
 }
@@ -288,16 +285,9 @@ export class ReadEconomy {
       });
       if (!due.due) continue;
 
-      // Roots committing to off-chain records (what we store, what we served),
-      // so the block stays one block whatever they contain.
-      const own = this.deps.ownFileRecords();
-      const roots = {
-        publishRoot: publishRecordRoot(own),
-        serviceRoot: serviceRecordRoot(ledger.providerLedger.settledFor(pub)),
-        // What the settlement burns — from the same records publishRoot commits
-        // to, so a validator re-derives the signed figure.
-        storedBytes: storedBytesOf(own),
-      };
+      // A root committing to the off-chain service record, so the block stays
+      // one block whatever it contains. Storage is not charged here (D2).
+      const roots = { serviceRoot: serviceRecordRoot(ledger.providerLedger.settledFor(pub)) };
 
       // Blocks are signed with the ENGINE key; the app keypair is a JWK (key-bridge.ts).
       const res = await ledger.createStorageSettle(pub, engineKeysFromAppPrivate(keys.priv), envelopes, due.periodIndex, roots);

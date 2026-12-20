@@ -1,7 +1,7 @@
 import type { Block, StoragePayload } from '../../engine/core/block.js';
 import { settlementOutcome } from '../../engine/content/storage-settlement.js';
 
-export interface SettleRoots { publishRoot?: string; serviceRoot?: string; storedBytes?: number }
+export interface SettleRoots { serviceRoot?: string }
 
 /** The settle payload: receipts + roots ride IN the block so every peer re-derives the same figure. */
 export function buildSettlePayload(
@@ -12,41 +12,28 @@ export function buildSettlePayload(
   return {
     periodIndex,
     receipts: receipts as never,
-    ...(roots?.publishRoot ? { publishRoot: roots.publishRoot } : {}),
     ...(roots?.serviceRoot ? { serviceRoot: roots.serviceRoot } : {}),
-    // What this account stores, hence BURNS — in the block so every validator
-    // subtracts the same figure. ⚠ OPEN: self-reported (SCREENING.md §11, S2).
-    storedBytes: Math.max(0, Math.floor(roots?.storedBytes ?? 0)),
   } as StoragePayload;
 }
 
 /**
  * The settle amount from the validator's own credit figure, never caller
  * arithmetic: their agreeing is the security argument. Bytes are not currency:
- * `settlementOutcome` converts at 1 UNIT per GB served minus the burn above the
- * free tier, in milli-UNIT (minting bytes paid ~10⁶× too much).
+ * `settlementOutcome` converts at 1 UNIT per GB served, in milli-UNIT (minting
+ * bytes paid ~10⁶× too much). Mint only — storage is charged on the storer's
+ * chain (D2), so a settle never nets negative.
  */
 export function settlePayable(
   credit: { payableBytes: number; distinctReaders: number; reason: string },
-  storage: StoragePayload,
   periodIndex: number,
 ): { amount: bigint } | { error: string } {
   if (credit.payableBytes <= 0) return { error: `Nothing payable: ${credit.reason}` };
-  const outcome = settlementOutcome({
-    claim: {
-      creditedBytes: credit.payableBytes,
-      distinctReaders: credit.distinctReaders,
-      storedBytes: storage.storedBytes ?? 0,
-      periodIndex,
-    },
+  const { minted } = settlementOutcome({
+    claim: { creditedBytes: credit.payableBytes, distinctReaders: credit.distinctReaders, periodIndex },
   });
-  // Burn > mint: no block is written and that period's burn is never charged —
-  // there is no debt primitive (ARCHITECTURE.md §13 R10, PROPOSALS D2).
-  const payable = Math.max(0, outcome.net);
-  if (payable <= 0) {
-    return { error: `Nothing payable: storage burn ${outcome.burned} exceeds service credit ${outcome.minted}` };
-  }
-  return { amount: BigInt(payable) };
+  // Under 1 milli-UNIT of credit: nothing to write yet; receipts are cumulative, so it carries forward.
+  if (minted <= 0) return { error: `Nothing payable: ${credit.payableBytes} credited byte(s) mint under 1 milli-UNIT` };
+  return { amount: BigInt(minted) };
 }
 
 /** The storage event StorageManager listens for, if this block raises one. */
@@ -56,6 +43,8 @@ export function storageEventFor(block: Block): [string, Record<string, unknown>]
       return ['storage:registered', { pub: block.accountId, capacityGB: block.storage?.capacityGB ?? 0 }];
     case 'storage-deregister':
       return ['storage:deregistered', { pub: block.accountId }];
+    case 'storage-commit':
+      return ['storage:committed', { pub: block.accountId, storedBytes: block.storedBytes ?? 0 }];
     case 'storage-settle':
       return ['storage:settled', {
         pub: block.accountId,

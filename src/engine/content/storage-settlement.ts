@@ -1,26 +1,24 @@
 /**
- * Storage settlement: one `storage-settle` block per account per period,
- * carrying the roots of two off-chain records — `publishRoot` (own file index:
- * what it stores, so what it burns) and `serviceRoot` (what it served, so what
- * it is owed). Two roots because the authors differ: the publish record is
- * self-authored, the service record is credible only from receipts OTHER
- * people signed; one signature must never cover both.
+ * Storage settlement: one `storage-settle` block per provider per period,
+ * carrying reader-signed receipts and the root of its service record
+ * (`serviceRoot`: what it served, so what it is owed).
+ *
+ * A settle only MINTS. Since D2 (DECISIONS.md 2026-12-19) storing is paid on
+ * the storer's own chain by every block it writes (`storage-charge.ts`), so a
+ * provider no longer pays a burn it cannot control, a settle never nets
+ * negative, and a period is never refused for storing more than serving.
  *
  * The provider signs the block but cannot choose the amount: consensus
- * (`ProviderLedger.validate`) re-derives credit from the reader-signed
- * receipts the block carries and converts it with `settlementOutcome`
- * (ARCHITECTURE.md §9). ⚠ The roots and `storedBytes` are not checked at
- * consensus (`StoragePayload.storedBytes` in core/block.ts).
+ * (`ProviderLedger.validate`) re-derives credit from the receipts the block
+ * carries and converts it with `settlementOutcome` (ARCHITECTURE.md §9).
  */
 
 import type { ReceiptLedger } from './read-receipts.js';
 import { MIN_DISTINCT_READERS } from './read-receipts.js';
 import { hashJson } from '../core/hash.js';
 
-/** Account fields the settlement replaces. Both are hashes of off-chain records. */
+/** Account fields the settlement replaces: a hash of the off-chain service record. */
 export interface StorageRoots {
-  /** Commits to the uploader's file index — what it stores, and so what it burns. */
-  publishRoot?: string;
   /** Commits to the provider's service record — what it served, and so what it is owed. */
   serviceRoot?: string;
 }
@@ -34,8 +32,6 @@ export interface SettlementClaim extends StorageRoots {
   creditedBytes: number;
   /** Distinct readers who attested (per HUMAN only where a `rootOf` collapse was applied). */
   distinctReaders: number;
-  /** Logical bytes the account stores, from its own publish record. */
-  storedBytes: number;
   /** The settlement period this covers. */
   periodIndex: number;
 }
@@ -46,9 +42,6 @@ export interface SettlementOutcome {
    * float could make two correct nodes reject each other's block mid-chain.
    */
   minted: number;
-  /** Milli-UNIT burned for storage. Integer, same reason. */
-  burned: number;
-  net: number;
 }
 
 /**
@@ -60,7 +53,6 @@ export interface SettlementOutcome {
 export function settlementFromReceipts(args: {
   provider: string;
   receipts: ReceiptLedger;
-  storedBytes: number;
   periodIndex: number;
   roots: StorageRoots;
   /** Collapses sub-account keys to their human. */
@@ -71,23 +63,19 @@ export function settlementFromReceipts(args: {
     ...args.roots,
     creditedBytes: e.payableBytes,
     distinctReaders: e.distinctReaders,
-    storedBytes: args.storedBytes,
     periodIndex: args.periodIndex,
   };
 }
 
 /**
  * Re-derive the claim from a `ReceiptLedger` and reject any disagreement.
- * Returns why, or null (SCREENING.md §2). ⚠ Not on the consensus path —
- * `ProviderLedger.validate` does not call it, so its `storedBytes` check is
- * not enforced anywhere.
+ * Returns why, or null (SCREENING.md §2). Not on the consensus path —
+ * `ProviderLedger.validate` re-derives from the receipts in the block.
  */
 export function validateSettlement(args: {
   claim: SettlementClaim;
   provider: string;
   receipts: ReceiptLedger;
-  /** The stored figure the validator computes from the account's publish record. */
-  expectedStoredBytes: number;
   previousPeriodIndex: number;
 }): string | null {
   const { claim } = args;
@@ -109,10 +97,6 @@ export function validateSettlement(args: {
   if (derived.distinctReaders < MIN_DISTINCT_READERS && claim.creditedBytes > 0) {
     return `only ${derived.distinctReaders} distinct reader(s) — below the floor of ${MIN_DISTINCT_READERS}`;
   }
-  if (claim.storedBytes !== args.expectedStoredBytes) {
-    // Storage is what gets BURNED, so under-reporting it is the profitable lie.
-    return `claimed ${claim.storedBytes} stored bytes, publish record shows ${args.expectedStoredBytes}`;
-  }
   return null;
 }
 
@@ -129,7 +113,8 @@ export const MINT_MILLI_PER_GB_SERVED = 1_000;
 /**
  * Storing one byte beyond the free tier costs what serving ten earns. Mirrors
  * `sim/token-economy.ts` → `COST_RATIO` and equals `REDUNDANCY_TARGET`: a
- * stored byte occupies ten bytes of fleet (DECISIONS.md #35).
+ * stored byte occupies ten bytes of fleet (DECISIONS.md #35). Charged on the
+ * storer's chain (`storage-charge.ts`).
  */
 export const STORE_SERVE_RATIO = 10;
 
@@ -142,27 +127,17 @@ export const STORE_SERVE_RATIO = 10;
 export const FREE_TIER_BYTES = 1 * GB_BYTES;
 
 /**
- * Mint and burn for one settlement, derived together so they cannot drift; a
- * provider storing more than it serves settles negative.
+ * What one settlement mints: 1 UNIT per credited GB, rounded DOWN — dust never
+ * favours the claimant (at 10B accounts one quantum each is 10M UNIT a period
+ * from nothing). Storage is not charged here (D2: `storage-charge.ts`).
  */
 export function settlementOutcome(args: {
   claim: SettlementClaim;
   /** Milli-UNIT minted per GB served. Defaults to the network rate. */
   mintMilliPerGB?: number;
-  costRatio?: number;
-  /** Bytes the account stores for free, not charged. Defaults to the free tier. */
-  freeBytes?: number;
 }): SettlementOutcome {
   const rate = args.mintMilliPerGB ?? MINT_MILLI_PER_GB_SERVED;
-  const ratio = args.costRatio ?? STORE_SERVE_RATIO;
-  const free = args.freeBytes ?? FREE_TIER_BYTES;
-
-  // Mint rounds DOWN, burn rounds UP: dust never favours the claimant — at 10B
-  // accounts one quantum each is 10M UNITS a period from nothing.
-  const minted = Math.floor((args.claim.creditedBytes * rate) / GB_BYTES);
-  const chargeable = Math.max(0, args.claim.storedBytes - free);
-  const burned = Math.ceil((chargeable * rate * ratio) / GB_BYTES);
-  return { minted, burned, net: minted - burned };
+  return { minted: Math.floor((args.claim.creditedBytes * rate) / GB_BYTES) };
 }
 
 /** Settlement period: 30 epochs (30 days at production timing). */
@@ -230,19 +205,6 @@ export function settlementDue(args: {
 }
 
 /**
- * Root of the publish record (what this account has put on the network).
- * Sorted by CID so the root is independent of iteration order.
- */
-export function publishRecordRoot(files: ReadonlyArray<{ cid: string; sizeBytes: number }>): string {
-  const sorted = [...files].sort((a, b) => (a.cid < b.cid ? -1 : a.cid > b.cid ? 1 : 0));
-  return hashJson({
-    v: 1,
-    files: sorted.map(f => [f.cid, f.sizeBytes]),
-    totalBytes: sorted.reduce((sum, f) => sum + f.sizeBytes, 0),
-  });
-}
-
-/**
  * Root of the service record (served bytes per counterparty), built from
  * SETTLED baselines so it commits to what the chain already accepted.
  */
@@ -253,8 +215,4 @@ export function serviceRecordRoot(settled: ReadonlyMap<string, number>): string 
     readers: entries,
     totalBytes: entries.reduce((sum, [, bytes]) => sum + bytes, 0),
   });
-}
-
-export function storedBytesOf(files: ReadonlyArray<{ sizeBytes: number }>): number {
-  return files.reduce((sum, f) => sum + f.sizeBytes, 0);
 }

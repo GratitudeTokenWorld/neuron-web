@@ -37,6 +37,12 @@ import { NftState, nftTokenId } from './engine/nft-state.js';
 import { checkGenesis, checkLinkedBlock, type RuleContext } from './engine/block-rules.js';
 import { PendingCredits } from './engine/pending-credits.js';
 import { buildSettlePayload, settlePayable, storageEventFor, publishFeasibility, type SettleRoots } from './engine/storage-blocks.js';
+import {
+  accruedStorageCharge, chargeableBytes, coveredUntil, storageChargeAt, storageChargePeriodMs, storedBytesOf,
+  STORAGE_CHARGE_MILLI_PER_GB_PERIOD,
+} from '../engine/content/storage-charge.js';
+import { FREE_TIER_BYTES } from '../engine/content/storage-settlement.js';
+import type { PublishCommitment } from '../engine/content/publish-commitment.js';
 import { EpochWeights, snapshotWeights } from './engine/epoch-weights.js';
 import { classifyBlockStatus, countBlockStatuses } from './engine/status.js';
 
@@ -181,15 +187,70 @@ export class EngineLedger extends EventEmitter {
   }
 
   /**
-   * The balance this node can vouch for: the chain's balance minus credit still
-   * pending (D16) — a receive whose source is neither held and backed nor
-   * proven counts for nothing yet. Floored at 0 (a chain that spent pending
-   * credit is overdrawn by it).
+   * The balance this node can vouch for, spendable now: the chain's balance
+   * minus credit still pending (D16) — a receive whose source is neither held
+   * and backed nor proven counts for nothing yet — minus the storage charge
+   * accrued since the head, which the account's next block burns (D2). Floored
+   * at 0 (a chain that spent pending credit is overdrawn by it).
    */
-  getAccountBalance(pub: string): number {
+  getAccountBalance(pub: string, now = Date.now()): number {
     if (this.equivocated.has(pub)) return 0;  // frozen: balance void
-    const v = this.verifiedBalance(pub);
+    const head = this.getAccountHead(pub);
+    const v = this.verifiedBalance(pub) - (head ? this.chargeAt(head, now) : 0n);
     return v > 0n ? Number(v) : 0;
+  }
+
+  /**
+   * The account's storage, as its own chain states it (D2): what it committed,
+   * what that costs, what has accrued since its last block, and until when its
+   * spendable balance pays for it. `coveredUntil` null = within the free tier,
+   * never charged; a time in the past = lapsed (custody follows coverage:
+   * only the free prefix is kept at full redundancy).
+   */
+  storageStatus(pub: string, now = Date.now()): {
+    storedBytes: number; freeBytes: number; chargeableBytes: number;
+    milliPerGBPeriod: number; periodMs: number; accruedMilli: bigint;
+    coveredUntil: number | null; lapsed: boolean;
+  } | null {
+    const head = this.getAccountHead(pub);
+    if (!head) return null;
+    const stored = storedBytesOf(head);
+    const accrued = accruedStorageCharge({ storedBytes: stored, fromTs: head.timestamp, toTs: now });
+    // From the SPENDABLE balance at the head: pending credit (D16) pays for nothing.
+    const spendable = this.equivocated.has(pub) ? 0n : this.verifiedBalance(pub);
+    const until = coveredUntil({ balance: spendable, ts: head.timestamp, storedBytes: stored });
+    return {
+      storedBytes: stored, freeBytes: FREE_TIER_BYTES, chargeableBytes: chargeableBytes(stored),
+      milliPerGBPeriod: STORAGE_CHARGE_MILLI_PER_GB_PERIOD, periodMs: storageChargePeriodMs(),
+      accruedMilli: accrued, coveredUntil: until, lapsed: until !== null && now > until,
+    };
+  }
+
+  /** The charge a block written at `now` over `head` would carry — the rule every peer applies. */
+  private chargeAt(head: Block, now: number): bigint {
+    return storageChargeAt(head, authorTimestamp(head.timestamp, now));
+  }
+
+  /**
+   * The linked-block fields every author writes: T1 time, the storage state
+   * carried from the head, and the storage charge since it (D2). `base` is the
+   * head's balance less that charge — what the block's own arithmetic starts from.
+   */
+  private linkedFields(head: Block, now = Date.now()): {
+    fields: Pick<BlockContent, 'accountId' | 'index' | 'previousHash' | 'shard' | 'timestamp' | 'storedBytes' | 'storageCharge'>;
+    base: bigint;
+  } {
+    const timestamp = authorTimestamp(head.timestamp, now);
+    const charge = storageChargeAt(head, timestamp);
+    const stored = storedBytesOf(head);
+    return {
+      fields: {
+        accountId: head.accountId, index: head.index + 1, previousHash: head.hash, shard: head.shard, timestamp,
+        ...(stored > 0 ? { storedBytes: stored } : {}),
+        ...(charge > 0n ? { storageCharge: charge } : {}),
+      },
+      base: head.balance - charge,
+    };
   }
 
   /** Credit on `pub`'s chain whose source is not yet shown (D16); not spendable. */
@@ -273,20 +334,19 @@ export class EngineLedger extends EventEmitter {
     if (!head) return { error: 'Account not opened' };
     if (amount <= 0) return { error: 'Amount must be positive' };
     const amt = BigInt(Math.round(amount));
-    // Bonded stake is locked and pending credit unproven (D16): neither is spendable.
-    const available = this.verifiedBalance(senderPub) - this.validatorRegistry.bondedOf(senderPub);
+    const { fields, base } = this.linkedFields(head);
+    // Bonded stake is locked and pending credit unproven (D16): neither is
+    // spendable; nor is the storage charge this block burns first (D2).
+    const charge = head.balance - base;
+    const available = this.verifiedBalance(senderPub) - this.validatorRegistry.bondedOf(senderPub) - charge;
     if (available < amt) return { error: 'Insufficient balance' };
 
     const h = this.held.get(senderPub)!;
     const block = createBlock(
       {
-        accountId: senderPub,
-        index: head.index + 1,
+        ...fields,
         type: 'send',
-        previousHash: head.hash,
-        shard: head.shard,
-        timestamp: authorTimestamp(head.timestamp, Date.now()),
-        balance: head.balance - amt,
+        balance: base - amt,
         recipient: recipientPub,
         amount: amt,
         recipientName: this.accountsByPub.get(recipientPub)?.username,
@@ -306,15 +366,12 @@ export class EngineLedger extends EventEmitter {
     if (!head) return { error: 'Account not opened' };
 
     const h = this.held.get(recipientPub)!;
+    const { fields, base } = this.linkedFields(head);
     const block = createBlock(
       {
-        accountId: recipientPub,
-        index: head.index + 1,
+        ...fields,
         type: 'receive',
-        previousHash: head.hash,
-        shard: head.shard,
-        timestamp: authorTimestamp(head.timestamp, Date.now()),
-        balance: head.balance + BigInt(Math.round(unclaimed.amount)),
+        balance: base + BigInt(Math.round(unclaimed.amount)),
         sourceHash: sendBlockHash,
         amount: BigInt(Math.round(unclaimed.amount)),
         senderPub: unclaimed.fromPub,
@@ -338,15 +395,12 @@ export class EngineLedger extends EventEmitter {
     if (!updates || Object.keys(updates).length === 0) return { error: 'No updates provided' };
 
     const h = this.held.get(pub)!;
+    const { fields, base } = this.linkedFields(head);
     const block = createBlock(
       {
-        accountId: pub,
-        index: head.index + 1,
+        ...fields,
         type: 'update',
-        previousHash: head.hash,
-        shard: head.shard,
-        timestamp: authorTimestamp(head.timestamp, Date.now()),
-        balance: head.balance, // updates never move balance
+        balance: base, // an update moves nothing but the storage charge
         updates,
       },
       keys.priv,
@@ -376,11 +430,10 @@ export class EngineLedger extends EventEmitter {
     if (this.equivocated.has(pub)) return { error: 'Account frozen' };
     if (!contentRef) return { error: 'contentRef required' };
     const h = this.held.get(pub)!;
-    const index = head.index + 1;
-    const tokenId = nftTokenId(pub, index, contentRef);
+    const { fields, base } = this.linkedFields(head);
+    const tokenId = nftTokenId(pub, fields.index, contentRef);
     const block = createBlock(
-      { accountId: pub, index, type: 'nft-mint', previousHash: head.hash, shard: head.shard,
-        timestamp: authorTimestamp(head.timestamp, Date.now()), balance: head.balance, tokenId, contentRef, nftMeta: meta },
+      { ...fields, type: 'nft-mint', balance: base, tokenId, contentRef, nftMeta: meta },
       keys.priv, h.acc,
     );
     this.commitLocal(h, block, () => this.applyNftMint(block));
@@ -395,9 +448,9 @@ export class EngineLedger extends EventEmitter {
     if (this.nfts.owner.get(tokenId) !== pub) return { error: 'You do not own this NFT' };
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
+    const { fields, base } = this.linkedFields(head);
     const block = createBlock(
-      { accountId: pub, index: head.index + 1, type: 'nft-send', previousHash: head.hash, shard: head.shard,
-        timestamp: authorTimestamp(head.timestamp, Date.now()), balance: head.balance, tokenId, recipient: recipientPub,
+      { ...fields, type: 'nft-send', balance: base, tokenId, recipient: recipientPub,
         recipientName: this.accountsByPub.get(recipientPub)?.username },
       keys.priv, h.acc,
     );
@@ -416,9 +469,9 @@ export class EngineLedger extends EventEmitter {
     const head = this.getAccountHead(recipientPub);
     if (!head) return { error: 'Account not opened' };
     const h = this.held.get(recipientPub)!;
+    const { fields, base } = this.linkedFields(head);
     const block = createBlock(
-      { accountId: recipientPub, index: head.index + 1, type: 'nft-receive', previousHash: head.hash, shard: head.shard,
-        timestamp: authorTimestamp(head.timestamp, Date.now()), balance: head.balance, tokenId: unclaimed.tokenId, sourceHash: nftSendHash,
+      { ...fields, type: 'nft-receive', balance: base, tokenId: unclaimed.tokenId, sourceHash: nftSendHash,
         senderPub: unclaimed.fromPub, senderName: this.accountsByPub.get(unclaimed.fromPub)?.username },
       keys.priv, h.acc,
     );
@@ -432,9 +485,9 @@ export class EngineLedger extends EventEmitter {
     if (this.nfts.owner.get(tokenId) !== pub) return { error: 'You do not own this NFT' };
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
+    const { fields, base } = this.linkedFields(head);
     const block = createBlock(
-      { accountId: pub, index: head.index + 1, type: 'nft-burn', previousHash: head.hash, shard: head.shard,
-        timestamp: authorTimestamp(head.timestamp, Date.now()), balance: head.balance, tokenId },
+      { ...fields, type: 'nft-burn', balance: base, tokenId },
       keys.priv, h.acc,
     );
     this.commitLocal(h, block, () => this.applyNftBurn(block));
@@ -481,7 +534,7 @@ export class EngineLedger extends EventEmitter {
     if (!head) return { error: 'Account not opened' };
     if (this.equivocated.has(pub)) return { error: 'Account frozen' };
     if (!Number.isFinite(capacityGB) || capacityGB <= 0) return { error: 'capacityGB must be a positive number' };
-    return this.appendStorageBlock(pub, keys, 'storage-register', head.balance, {
+    return this.appendStorageBlock(pub, keys, 'storage-register', {
       capacityGB,
       ...(deviceId ? { deviceId } : {}),
     });
@@ -493,7 +546,7 @@ export class EngineLedger extends EventEmitter {
     if (!head) return { error: 'Account not opened' };
     const provider = this.providerLedger.providers.get(pub);
     if (!provider || provider.capacityGB <= 0) return { error: 'Not a registered storage provider' };
-    return this.appendStorageBlock(pub, keys, 'storage-deregister', head.balance, {
+    return this.appendStorageBlock(pub, keys, 'storage-deregister', {
       capacityGB: provider.capacityGB,
     });
   }
@@ -516,27 +569,43 @@ export class EngineLedger extends EventEmitter {
 
     const storage = buildSettlePayload(receipts, periodIndex, roots);
     const probe = { accountId: pub, storage } as unknown as Block;
-    const r = settlePayable(this.providerLedger.settlementCredit(probe), storage, periodIndex);
+    const r = settlePayable(this.providerLedger.settlementCredit(probe), periodIndex);
     if ('error' in r) return { error: r.error };
-    return this.appendStorageBlock(
-      pub, keys, 'storage-settle', head.balance + r.amount, storage, r.amount,
-    );
+    return this.appendStorageBlock(pub, keys, 'storage-settle', storage, { amount: r.amount });
+  }
+
+  /**
+   * Declare what this account asks the network to keep (D2): the publish
+   * record's Merkle-sum root and total. The new `storedBytes` is charged from
+   * this block on; this block pays for the old one up to now. Written by the
+   * device that changed the record, as a user action is (a second writer forks
+   * the chain).
+   */
+  async createStorageCommit(pub: string, keys: SignerKeys, c: PublishCommitment): Promise<{ block?: Block; error?: string }> {
+    const head = this.getAccountHead(pub);
+    if (!head) return { error: 'Account not opened' };
+    if (this.equivocated.has(pub)) return { error: 'Account frozen' };
+    return this.appendStorageBlock(pub, keys, 'storage-commit',
+      { publishRoot: c.publishRoot, fileCount: c.fileCount }, { storedBytes: c.storedBytes });
   }
 
   private appendStorageBlock(
-    pub: string, keys: SignerKeys, type: Block['type'], balance: bigint,
-    storage: StoragePayload, amount?: bigint,
+    pub: string, keys: SignerKeys, type: Block['type'],
+    storage: StoragePayload, opts: { amount?: bigint; storedBytes?: number } = {},
   ): { block?: Block; error?: string } {
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
+    const { fields, base } = this.linkedFields(head);
     const content: BlockContent = {
-      accountId: pub, index: head.index + 1, type, previousHash: head.hash, shard: head.shard,
-      timestamp: authorTimestamp(head.timestamp, Date.now()), balance, storage, ...(amount !== undefined ? { amount } : {}),
+      ...fields, type, balance: base + (opts.amount ?? 0n), storage,
+      ...(opts.amount !== undefined ? { amount: opts.amount } : {}),
+      ...(opts.storedBytes !== undefined ? { storedBytes: opts.storedBytes } : {}),
     };
-    // The rules every peer applies in addBlock, checked BEFORE signing: a local
-    // commit skips addBlock, and a block peers refuse strands our chain behind it.
-    const err = this.providerLedger.validate(content as Block);
-    if (err) return { error: err };
+    // The rules every peer applies in addBlock (the provider rules among them),
+    // checked BEFORE signing: a local commit skips addBlock, and a block peers
+    // refuse strands our chain behind it.
+    const stepErr = checkLinkedBlock(content as Block, head, this.ruleCtx);
+    if (stepErr) return { error: stepErr };
     const block = createBlock(content, keys.priv, h.acc);
     this.commitLocal(h, block, () => {
       this.providerLedger.apply(block);

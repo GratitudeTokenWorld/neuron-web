@@ -57,7 +57,6 @@ function economy(opts: {
     },
     store: { sendReadReceipt: async () => undefined },
     providerBySmokeAddr: () => undefined,
-    ownFileRecords: () => [],
     pendingCapPerProvider: opts.cap,
   } as unknown as EconomyDeps;
   return { e: new ReadEconomy(deps), settle };
@@ -201,7 +200,6 @@ describe('ReadEconomy.creditServingPeer — attribution is per read', () => {
         },
       },
       providerBySmokeAddr: (addr: string) => (addr === 'addr-1' ? P1.pub : addr === 'addr-2' ? P2.pub : undefined),
-      ownFileRecords: () => [],
     } as unknown as EconomyDeps;
     const e = new ReadEconomy(deps);
     await Promise.all([
@@ -220,7 +218,6 @@ describe('ReadEconomy.creditServingPeer — attribution is per read', () => {
       ledger: { providerLedger: { liveness: { record: () => {} } } },
       store: { sendReadReceipt: send },
       providerBySmokeAddr: () => honest[0]!.pub,
-      ownFileRecords: () => [],
     } as unknown as EconomyDeps);
     await e.creditServingPeer('cid', 1000, 5, undefined);
     expect(send).not.toHaveBeenCalled();

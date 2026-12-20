@@ -9,14 +9,17 @@
  *
  * ## Hypotheses, and what would disprove them
  *
- * - **H-A1 (Q2).** Under the SHIPPING rules the burn is collected almost never:
+ * - **H-A1 (Q2).** Under the rules that SHIPPED UNTIL D2 (2026-12-20: the burn
+ *   lived in a provider's settle block) the burn is collected almost never:
  *   only from a registered provider, only in a period it settles, only up to
  *   what it minted, and only once however many periods it skipped.
  *   *Disproved by:* any account collecting more than `min(1, served/burn)` of
  *   its intended burn while settling every period, or a non-provider paying
  *   anything at all. (Measured: it is a step BELOW that — `1/k`, where k is the
  *   fewest periods whose credit strictly exceeds one burn.) `simulateToday` drives the shipping `settlementOutcome`
- *   and `settlementDue` to find out.
+ *   and `settlementDue` to find out (the
+ *   burn half of that rule is restated here, `preD2SettleBurnMilli`, since the
+ *   settle only mints now).
  *
  * - **H-A2 (Q2).** At today's signup grant the burn is not economically
  *   binding for any plausible personal storage. *Disproved by:* the grant
@@ -38,6 +41,19 @@
  *   per-period burn by more than rounding, or any story where a balance or a
  *   record grows with offline time. `accruedChargeMilli`, `runStory`.
  *
+ * - **H-A5 (D2 as built).** The shipping consensus rule (`chainStepError` →
+ *   `storageChargeAt`) collects the full burn from every account above the free
+ *   tier — provider or not, however rarely it writes blocks — to within one
+ *   milli-UNIT per block, and never more than its balance. *Disproved by:* any
+ *   account in `simulateBuilt` paying less than the continuous accrual while
+ *   its balance covers it, or a chain the rule refuses. `simulateBuilt`.
+ *
+ * - **H-A6 (supply).** Created (grants + read mints) and destroyed (storage
+ *   charge) are both visible per period, and the burn is a sink that never
+ *   exceeds what accounts hold. *Disproved by:* destroyed > created + supply.
+ *   `supplyFlow`; the population is ASSUMED (below), so the RATIO is a
+ *   projection, never a measurement.
+ *
  * ## Inputs
  *
  * | input | value | kind |
@@ -51,10 +67,12 @@
  * | signup grant (engine const) | 1,000,000,000 milli = 1M UNIT | MEASURED — block.ts `MINT_AMOUNT` (aligned 2026-12-19, D5; was 1,000 UNIT) |
  * | per-user stored / served | scenario values | ASSUMED — illustrative, sensitivity shown |
  * | file counts per account | 10 … 100,000 | ASSUMED — nothing measures this yet |
+ * | storage charge | 10,000 milli/GiB/period over the free tier | MEASURED — `STORAGE_CHARGE_MILLI_PER_GB_PERIOD` |
+ * | stored-bytes mix, reads per human (`SUPPLY_MIX`) | see the table | ASSUMED — no testnet population yet |
  *
  * ## Findings (pinned in storage-burn.test.ts)
  *
- * 1. A non-provider pays **0%** of its intended burn, for ever. An honest
+ * 1. (Pre-D2 rule.) A non-provider pays **0%** of its intended burn, for ever. An honest
  *    provider pays `1/k` (k = periods for credit to exceed one burn); one that settles every K periods pays
  *    `1/K`; one that writes `storedBytes: 0` pays 0%.
  * 2. The app grant (1M UNIT) covers ~1,010 periods (84 years) of 100 GB. The
@@ -66,16 +84,25 @@
  * 4. The lazy charge equals the per-period burn to the milli, and writes no
  *    block for time passing; a per-period charge block costs every account over
  *    the free tier 12 blocks a year whether or not it does anything.
+ * 5. (D2 as built.) Alice, Carol, Evan and the declare-0 provider all pay
+ *    100% of the continuous accrual (± ceil dust ≤ 1 milli per block), on the
+ *    shipping consensus rule.
  */
 
 import {
   settlementOutcome, settlementDue, settlementPeriodMs,
-  FREE_TIER_BYTES, GB_BYTES, MINT_MILLI_PER_GB_SERVED, STORE_SERVE_RATIO,
+  FREE_TIER_BYTES, GB_BYTES, MINT_MILLI_PER_GB_SERVED,
 } from '../content/storage-settlement.js';
 import { STORAGE_TIMING_PROFILES } from '../content/provider-ledger.js';
-import { MINT_AMOUNT } from '../core/block.js';
+import { MINT_AMOUNT, type BlockContent } from '../core/block.js';
 import { hashHex, utf8ToBytes, canonicalJson } from '../core/hash.js';
 import { verifyManifest, type Manifest } from '../content/chunking.js';
+import { accruedStorageCharge, storageChargeAt, coveredUntil, STORAGE_CHARGE_MILLI_PER_GB_PERIOD } from '../content/storage-charge.js';
+import { chainStepError } from '../core/chain-step.js';
+import { MerkleSumTree, verifySumProof, type FileLeaf, type SumProofStep } from '../content/publish-commitment.js';
+
+export { MerkleSumTree, verifySumProof, type FileLeaf };
+export type ProofStep = SumProofStep;
 
 export const GB = GB_BYTES;
 /** Production settlement period: 30 × the 24 h storage epoch. */
@@ -93,11 +120,22 @@ export const ENGINE_MINT_AMOUNT_MILLI = MINT_AMOUNT;
 
 // ── Q2: the shipping rules, driven over many periods ────────────────────────
 
-/** Burn the design intends for one period of `storedBytes` (shipping function). */
+/**
+ * Burn the design intends for one period of `storedBytes`: one period of the
+ * shipping charge (`accruedStorageCharge`), 10 UNIT per GiB over the free tier.
+ */
 export function intendedBurnPerPeriodMilli(storedBytes: number): number {
-  return settlementOutcome({
-    claim: { creditedBytes: 0, distinctReaders: 0, storedBytes, periodIndex: 0 },
-  }).burned;
+  return Number(accruedStorageCharge({ storedBytes, fromTs: 0, toTs: PERIOD_MS, periodMs: PERIOD_MS }));
+}
+
+/**
+ * The settle block's burn as it shipped until D2 (restated: the settle only
+ * mints now) — `ceil(chargeable × 10,000 / GiB)` once per SETTLEMENT, whatever
+ * time had passed.
+ */
+export function preD2SettleBurnMilli(storedBytes: number): number {
+  const chargeable = Math.max(0, storedBytes - FREE_TIER_BYTES);
+  return Math.ceil((chargeable * STORAGE_CHARGE_MILLI_PER_GB_PERIOD) / GB_BYTES);
 }
 
 export interface TodayAccount {
@@ -124,14 +162,14 @@ export interface TodayResult {
 }
 
 /**
- * Replays `storage-manager.settleIfDue` → `createStorageSettle` period by period.
+ * Replays the PRE-D2 `settleIfDue` → `createStorageSettle` period by period.
  *
  * Receipts are cumulative and baselines move only on a settlement, so credit
  * that was not settled simply carries forward (read-receipts.ts). A net ≤ 0
- * settlement is REFUSED — no block, no burn, baselines unmoved
- * (engine-ledger.ts `createStorageSettle`). Nothing else ever burns.
+ * settlement was REFUSED — no block, no burn, baselines unmoved. Nothing else
+ * ever burned. Kept as the baseline D2 is measured against.
  */
-export function simulateToday(a: TodayAccount, periods: number): TodayResult {
+export function simulatePreD2(a: TodayAccount, periods: number): TodayResult {
   const base = 1_000;                                  // any period index; slot arithmetic only
   const every = Math.max(1, a.settleEvery ?? 1);
   const declared = a.declaredStoredBytes ?? a.storedBytes;
@@ -150,12 +188,11 @@ export function simulateToday(a: TodayAccount, periods: number): TodayResult {
       lastSettledPeriod: last, pendingBytes: pending,
     });
     if (!due.due) continue;
-    const out = settlementOutcome({
-      claim: { creditedBytes: pending, distinctReaders: 3, storedBytes: declared, periodIndex: idx },
-    });
-    if (out.net <= 0) { refusals++; continue; }         // refused: nothing written
-    minted += out.minted;
-    collected += out.burned;
+    const mint = settlementOutcome({ claim: { creditedBytes: pending, distinctReaders: 3, periodIndex: idx } }).minted;
+    const burn = preD2SettleBurnMilli(declared);
+    if (mint - burn <= 0) { refusals++; continue; }     // refused: nothing written
+    minted += mint;
+    collected += burn;
     settlements++;
     pending = 0;
     last = idx;
@@ -194,78 +231,6 @@ export function inlineRecordBytes(fileCount: number, meanSize = 3 * 1024 * 1024)
 
 // ── The Merkle-SUM commitment (option c′) ────────────────────────────────────
 
-export interface SumNode { hash: string; sum: number }
-export interface ProofStep { hash: string; sum: number; side: 'L' | 'R' }
-export interface FileLeaf { cid: string; sizeBytes: number }
-
-function leafHash(l: FileLeaf): string {
-  return hashHex(utf8ToBytes(`leaf|${l.cid}|${l.sizeBytes}`));
-}
-/** A parent commits to BOTH child sums, so a sibling's sum cannot be restated. */
-function parent(l: SumNode, r: SumNode): SumNode {
-  return { hash: hashHex(utf8ToBytes(`node|${l.hash}|${l.sum}|${r.hash}|${r.sum}`)), sum: l.sum + r.sum };
-}
-const EMPTY: SumNode = { hash: hashHex(utf8ToBytes('empty')), sum: 0 };
-
-/**
- * The publish record as a Merkle-SUM tree, leaves in the OWNER's priority order.
- *
- * Order is meaningful: the cumulative offset of a leaf (sum of everything left
- * of it, provable from its inclusion path) decides whether it sits inside the
- * free tier. So the owner chooses what "my free gigabyte" is, and a holder can
- * check it from one proof without seeing the rest of the record.
- */
-export class MerkleSumTree {
-  readonly levels: SumNode[][];
-  constructor(readonly leaves: readonly FileLeaf[]) {
-    let level: SumNode[] = leaves.map(l => ({ hash: leafHash(l), sum: l.sizeBytes }));
-    if (level.length === 0) level = [EMPTY];
-    this.levels = [level];
-    while (level.length > 1) {
-      const next: SumNode[] = [];
-      for (let i = 0; i < level.length; i += 2) next.push(parent(level[i]!, level[i + 1] ?? EMPTY));
-      this.levels.push(next);
-      level = next;
-    }
-  }
-  get root(): SumNode { return this.levels[this.levels.length - 1]![0]!; }
-  proof(index: number): ProofStep[] {
-    const out: ProofStep[] = [];
-    let i = index;
-    for (let d = 0; d < this.levels.length - 1; d++) {
-      const lvl = this.levels[d]!;
-      const isRight = i % 2 === 1;
-      const sib = lvl[isRight ? i - 1 : i + 1] ?? EMPTY;
-      out.push({ hash: sib.hash, sum: sib.sum, side: isRight ? 'L' : 'R' });
-      i = Math.floor(i / 2);
-    }
-    return out;
-  }
-}
-
-/**
- * What a holder checks before admitting a file into custody for its owner.
- *
- * Sums are RECOMPUTED on the way up, never taken from the prover, and sibling
- * sums must be non-negative integers — so the committed total bounds from
- * above every set of leaves that verifies. Returns the leaf's cumulative
- * offset (its position in the owner's priority order), or null.
- */
-export function verifySumProof(args: {
-  root: string; total: number; leaf: FileLeaf; proof: readonly ProofStep[];
-}): { offset: number } | null {
-  if (!Number.isSafeInteger(args.leaf.sizeBytes) || args.leaf.sizeBytes < 0) return null;
-  let cur: SumNode = { hash: leafHash(args.leaf), sum: args.leaf.sizeBytes };
-  let offset = 0;
-  for (const s of args.proof) {
-    if (!Number.isSafeInteger(s.sum) || s.sum < 0) return null;
-    if (s.side === 'L') { offset += s.sum; cur = parent({ hash: s.hash, sum: s.sum }, cur); }
-    else cur = parent(cur, { hash: s.hash, sum: s.sum });
-  }
-  if (cur.hash !== args.root || cur.sum !== args.total) return null;
-  return { offset };
-}
-
 /** Bytes of one inclusion proof on the wire: 32 B hash + 8 B sum + 1 B side per level. */
 export function proofWireBytes(fileCount: number): number {
   return Math.ceil(Math.log2(Math.max(2, fileCount))) * 41;
@@ -298,13 +263,8 @@ export function inFreePrefix(offset: number, sizeBytes: number, freeBytes = FREE
 export function accruedChargeMilli(args: {
   storedBytes: number; freeBytes?: number; fromTs: number; toTs: number; periodMs?: number;
 }): bigint {
-  const free = args.freeBytes ?? FREE_TIER_BYTES;
-  const chargeable = BigInt(Math.max(0, Math.floor(args.storedBytes - free)));
-  const dt = BigInt(Math.max(0, Math.floor(args.toTs - args.fromTs)));
-  if (chargeable === 0n || dt === 0n) return 0n;
-  const num = chargeable * BigInt(MINT_MILLI_PER_GB_SERVED * STORE_SERVE_RATIO) * dt;
-  const den = BigInt(GB_BYTES) * BigInt(args.periodMs ?? PERIOD_MS);
-  return (num + den - 1n) / den;
+  // The shipping function (D2), at the production period unless told otherwise.
+  return accruedStorageCharge({ ...args, periodMs: args.periodMs ?? PERIOD_MS });
 }
 
 export interface ChainState {
@@ -325,7 +285,10 @@ export function blockCharge(prev: ChainState, ts: number): { charge: bigint; lap
   const accrued = accruedChargeMilli({
     storedBytes: prev.storedBytes, freeBytes: prev.freeBytes, fromTs: prev.ts, toTs: ts,
   });
-  const charge = accrued < prev.balance ? accrued : prev.balance;
+  // The shipping consensus rule, when the free tier is the network's.
+  const charge = prev.freeBytes === undefined
+    ? storageChargeAt({ type: 'update', timestamp: prev.ts, balance: prev.balance, storedBytes: prev.storedBytes }, ts)
+    : (accrued < prev.balance ? accrued : prev.balance);
   return { charge, lapsed: charge < accrued };
 }
 
@@ -338,11 +301,8 @@ export function blockCharge(prev: ChainState, ts: number): { charge: bigint; lap
  * back-dating a charge-only block buys no coverage.
  */
 export function coverageEnd(s: ChainState): number {
-  const free = s.freeBytes ?? FREE_TIER_BYTES;
-  const chargeable = Math.max(0, s.storedBytes - free);
-  if (chargeable === 0) return Infinity;
-  const perMs = (chargeable * MINT_MILLI_PER_GB_SERVED * STORE_SERVE_RATIO) / (GB_BYTES * PERIOD_MS);
-  return s.ts + Number(s.balance) / perMs;
+  // The shipping function (exact integer arithmetic); null = never charged.
+  return coveredUntil({ balance: s.balance, ts: s.ts, storedBytes: s.storedBytes, freeBytes: s.freeBytes }) ?? Infinity;
 }
 
 /** Bytes the network keeps at full replica target for this owner right now. */
@@ -358,7 +318,7 @@ export function effectiveBalance(s: ChainState, now: number): bigint {
 
 // ── User stories under the five Q7 options ───────────────────────────────────
 
-export type Q7Option = 'i-today' | 'ii-debt' | 'iii-cap-drop' | 'iv-cap-withdraw' | 'v-lazy';
+export type Q7Option = 'i-pre-d2' | 'ii-debt' | 'iii-cap-drop' | 'iv-cap-withdraw' | 'v-lazy';
 
 export interface StoryUser {
   grantMilli: bigint;
@@ -399,7 +359,7 @@ export function runStory(u: StoryUser, option: Q7Option, months: number): StoryR
     let timeDriven = 0;
     let covered = u.storedBytes;
     switch (option) {
-      case 'i-today': {
+      case 'i-pre-d2': {
         // Only a provider's positive settlement moves anything. Offline: nothing.
         if (online) pendingMint += mint;
         if (online && mint > 0n && pendingMint > burn) { bal += pendingMint - burn; pendingMint = 0n; }
@@ -455,4 +415,142 @@ export function freeTierReach(children: number, rule: 'perKey' | 'allocated'): n
 /** Blocks per year the network carries for time alone, per account over the free tier. */
 export function timeDrivenBlocksPerYear(rule: 'per-period-charge' | 'lazy'): number {
   return rule === 'lazy' ? 0 : Math.round((365 * 24 * 3600_000) / PERIOD_MS);
+}
+
+// ── H-A5: D2 as built — the shipping consensus rule, block by block ─────────
+
+export interface BuiltAccount {
+  grantMilli: bigint;
+  storedBytes: number;
+  /** Own blocks written per period while online (sends, receives, settles…); ≥ 0. */
+  blocksPerPeriod: number;
+  /** Credited bytes served per period, minted into its settle blocks (0 = not a provider). */
+  servedPerPeriod?: number;
+  /** Periods (1-based) the account is offline and writes nothing. */
+  offline?: (period: number) => boolean;
+}
+
+export interface BuiltResult {
+  /** Milli-UNIT the chain's `storageCharge` fields burned. */
+  burnedMilli: bigint;
+  /** Continuous accrual over the same span from the first block to the last, uncapped. */
+  continuousMilli: bigint;
+  mintedMilli: bigint;
+  blocks: number;
+  /** First consensus refusal, if any — a built chain must have none. */
+  refusal?: string;
+  finalBalance: bigint;
+}
+
+/**
+ * Write the account's chain with the SHIPPING rule: each block carries
+ * `storageChargeAt(parent, ts)` and is checked by `chainStepError` (what every
+ * holder and light claim runs). Blocks are `update`s, or `storage-settle`
+ * balance moves when it serves (the provider rules are not the subject here).
+ */
+export function simulateBuilt(a: BuiltAccount, periods: number): BuiltResult {
+  let parent: BlockContent = {
+    accountId: 'acct', index: 0, type: 'open', previousHash: '0', shard: 0, timestamp: 0, balance: a.grantMilli,
+  };
+  // The account's storage is declared at t = 0 by a commit (charging nothing yet).
+  const commit: BlockContent = {
+    ...parent, index: 1, type: 'storage-commit', previousHash: 'h0', storedBytes: a.storedBytes,
+    storage: { publishRoot: '0'.repeat(64), fileCount: a.storedBytes > 0 ? 1 : 0 },
+  };
+  let refusal = chainStepError(commit, parent);
+  parent = commit;
+  let burned = 0n, minted = 0n, blocks = 1;
+  const mintPerBlock = (a.servedPerPeriod ?? 0) > 0 && a.blocksPerPeriod > 0
+    ? BigInt(settlementOutcome({ claim: { creditedBytes: a.servedPerPeriod!, distinctReaders: 3, periodIndex: 0 } }).minted)
+      / BigInt(a.blocksPerPeriod)
+    : 0n;
+  for (let p = 1; p <= periods && !refusal; p++) {
+    if (a.offline?.(p) || a.blocksPerPeriod <= 0) continue;
+    for (let k = 1; k <= a.blocksPerPeriod && !refusal; k++) {
+      const ts = Math.floor((p - 1) * PERIOD_MS + (k * PERIOD_MS) / a.blocksPerPeriod);
+      const charge = storageChargeAt(parent, ts);
+      const block: BlockContent = {
+        accountId: 'acct', index: parent.index + 1, type: 'update', previousHash: `h${parent.index}`, shard: 0,
+        timestamp: ts, balance: parent.balance - charge + mintPerBlock, storedBytes: a.storedBytes,
+        ...(charge > 0n ? { storageCharge: charge } : {}),
+      };
+      // An update keeps its base; a mint rides a settle, which adds its amount.
+      if (mintPerBlock > 0n) { block.type = 'storage-settle'; block.amount = mintPerBlock; }
+      refusal = chainStepError(block, parent);
+      burned += charge;
+      minted += mintPerBlock;
+      parent = block;
+      blocks++;
+    }
+  }
+  return {
+    burnedMilli: burned, mintedMilli: minted, blocks, refusal, finalBalance: parent.balance,
+    continuousMilli: accruedChargeMilli({ storedBytes: a.storedBytes, fromTs: 0, toTs: parent.timestamp }),
+  };
+}
+
+// ── H-A6: supply — created vs destroyed ──────────────────────────────────────
+
+/**
+ * ASSUMED population (no testnet population exists to measure): what share of
+ * humans stores how much, and how much reading each credits to providers per
+ * period. Every output of `supplyFlow` inherits these labels — a projection.
+ */
+export const SUPPLY_MIX: ReadonlyArray<{ share: number; storedBytes: number; creditedPerPeriod: number }> = [
+  { share: 0.60, storedBytes: 0.5 * GB_BYTES, creditedPerPeriod: 5 * GB_BYTES },
+  { share: 0.25, storedBytes: 5 * GB_BYTES, creditedPerPeriod: 10 * GB_BYTES },
+  { share: 0.10, storedBytes: 50 * GB_BYTES, creditedPerPeriod: 20 * GB_BYTES },
+  { share: 0.04, storedBytes: 200 * GB_BYTES, creditedPerPeriod: 50 * GB_BYTES },
+  { share: 0.01, storedBytes: 2048 * GB_BYTES, creditedPerPeriod: 100 * GB_BYTES },
+];
+
+export interface SupplyRow {
+  period: number;
+  /** Grants to humans who joined this period (milli-UNIT). */
+  grantsMilli: bigint;
+  /** Read mints: every credited byte read this period (milli-UNIT). */
+  mintedMilli: bigint;
+  /** Storage charges realised this period (milli-UNIT). */
+  burnedMilli: bigint;
+  /** Circulating supply at the end of the period. */
+  supplyMilli: bigint;
+}
+
+/**
+ * Created vs destroyed per period for `humans` humans who all join at period 1
+ * and `joinPerPeriod` more each period after, under `SUPPLY_MIX`. Each class
+ * is ONE representative chain driven through the shipping charge rule (one own
+ * block per period — the charge is the same however many: lazy accrual),
+ * scaled by its head-count. Mints go to the providers, who store like anyone.
+ */
+export function supplyFlow(args: { humans: number; joinPerPeriod: number; periods: number }): SupplyRow[] {
+  const rows: SupplyRow[] = [];
+  let supply = 0n;
+  // cohorts[c] = chains per class for the cohort that joined at period c+1
+  const cohorts: Array<{ joined: number; count: number; heads: Array<{ balance: bigint; ts: number }> }> = [];
+  for (let p = 1; p <= args.periods; p++) {
+    const joining = p === 1 ? args.humans : args.joinPerPeriod;
+    if (joining > 0) {
+      cohorts.push({ joined: p, count: joining, heads: SUPPLY_MIX.map(() => ({ balance: MINT_AMOUNT, ts: (p - 1) * PERIOD_MS })) });
+    }
+    const grants = MINT_AMOUNT * BigInt(joining);
+    let minted = 0n, burned = 0n;
+    for (const c of cohorts) {
+      SUPPLY_MIX.forEach((cls, i) => {
+        const n = BigInt(Math.round(c.count * cls.share));
+        if (n === 0n) return;
+        const head = c.heads[i]!;
+        const ts = p * PERIOD_MS;
+        const charge = storageChargeAt({ type: 'update', timestamp: head.ts, balance: head.balance, storedBytes: cls.storedBytes }, ts);
+        // Read mints land on providers; modelled as returning to the same population.
+        const mint = BigInt(settlementOutcome({ claim: { creditedBytes: cls.creditedPerPeriod, distinctReaders: 3, periodIndex: p } }).minted);
+        c.heads[i] = { balance: head.balance - charge + mint, ts };
+        burned += charge * n;
+        minted += mint * n;
+      });
+    }
+    supply += grants + minted - burned;
+    rows.push({ period: p, grantsMilli: grants, mintedMilli: minted, burnedMilli: burned, supplyMilli: supply });
+  }
+  return rows;
 }

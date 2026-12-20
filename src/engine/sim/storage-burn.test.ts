@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
   GB, PERIOD_MS, APP_GRANT_MILLI, ENGINE_MINT_AMOUNT_MILLI,
-  intendedBurnPerPeriodMilli, simulateToday, grantCoverage,
+  intendedBurnPerPeriodMilli, simulatePreD2, grantCoverage,
   inlineRecordBytes, MerkleSumTree, verifySumProof, admitLeaf, proofWireBytes, inFreePrefix, syntheticCid,
   accruedChargeMilli, blockCharge, coverageEnd, coveredBytes, effectiveBalance,
   runStory, freeTierReach, timeDrivenBlocksPerYear, type ChainState,
+  preD2SettleBurnMilli, simulateBuilt, supplyFlow, SUPPLY_MIX,
 } from './storage-burn.js';
-import { settlementOutcome, FREE_TIER_BYTES } from '../content/storage-settlement.js';
+import { FREE_TIER_BYTES } from '../content/storage-settlement.js';
+import { MINT_AMOUNT } from '../core/block.js';
 import { chunkContent } from '../content/chunking.js';
 
 /**
@@ -22,22 +24,22 @@ import { chunkContent } from '../content/chunking.js';
 
 const YEARS_10 = 120;
 
-describe('H-A1 — today the burn is collected almost never (Q2)', () => {
+describe('H-A1 — before D2 the burn was collected almost never (Q2)', () => {
   it('Alice (non-provider, 50 GB) pays nothing, ever', () => {
-    const r = simulateToday({ storedBytes: 50 * GB, creditedPerPeriod: 0, provider: false }, YEARS_10);
+    const r = simulatePreD2({ storedBytes: 50 * GB, creditedPerPeriod: 0, provider: false }, YEARS_10);
     expect(r.intendedBurnMilli).toBe(120 * 490_000);   // 10 UNIT × 49 GB × 120 periods
     expect(r.collectedBurnMilli).toBe(0);
     expect(r.settlements).toBe(0);
   });
 
   it('Bob (serves 50× his storage) pays exactly what was intended', () => {
-    const r = simulateToday({ storedBytes: 20 * GB, creditedPerPeriod: 1000 * GB, provider: true }, YEARS_10);
+    const r = simulatePreD2({ storedBytes: 20 * GB, creditedPerPeriod: 1000 * GB, provider: true }, YEARS_10);
     expect(r.collectedFraction).toBe(1);
     expect(r.settlements).toBe(YEARS_10);
   });
 
   it('Carol (serves 5 GB, stores 50 GB) settles once in ~8 years and pays ~1% of the burn', () => {
-    const r = simulateToday({ storedBytes: 50 * GB, creditedPerPeriod: 5 * GB, provider: true }, YEARS_10);
+    const r = simulatePreD2({ storedBytes: 50 * GB, creditedPerPeriod: 5 * GB, provider: true }, YEARS_10);
     expect(r.settlements).toBe(1);
     // 98 refused months, one settlement in month 99, then 21 more refused:
     // every refused month is a forgiven burn, not a deferred one
@@ -51,7 +53,7 @@ describe('H-A1 — today the burn is collected almost never (Q2)', () => {
     // Net must be strictly positive, so k is the smallest integer with k×served > burn.
     // Hypothesis was min(1, served/burn); the measurement is a step below it.
     for (const servedGB of [49, 98, 245, 490, 491, 980]) {
-      const r = simulateToday({ storedBytes: 50 * GB, creditedPerPeriod: servedGB * GB, provider: true }, YEARS_10);
+      const r = simulatePreD2({ storedBytes: 50 * GB, creditedPerPeriod: servedGB * GB, provider: true }, YEARS_10);
       const k = Math.floor(490 / servedGB) + 1;
       const predicted = servedGB > 490 ? 1 : 1 / k;
       // tolerance: a trailing partial cycle inside the 120-period horizon
@@ -60,15 +62,15 @@ describe('H-A1 — today the burn is collected almost never (Q2)', () => {
   });
 
   it('settling every K periods divides the burn by K (Bob, modified client)', () => {
-    const yearly = simulateToday({ storedBytes: 20 * GB, creditedPerPeriod: 1000 * GB, provider: true, settleEvery: 12 }, YEARS_10);
+    const yearly = simulatePreD2({ storedBytes: 20 * GB, creditedPerPeriod: 1000 * GB, provider: true, settleEvery: 12 }, YEARS_10);
     expect(yearly.collectedFraction).toBeCloseTo(1 / 12, 5);
     // …and he loses no mint by waiting: receipts are cumulative
-    const monthly = simulateToday({ storedBytes: 20 * GB, creditedPerPeriod: 1000 * GB, provider: true }, YEARS_10);
+    const monthly = simulatePreD2({ storedBytes: 20 * GB, creditedPerPeriod: 1000 * GB, provider: true }, YEARS_10);
     expect(yearly.mintedMilli).toBe(monthly.mintedMilli);
   });
 
   it('declaring storedBytes: 0 is accepted and burns nothing (Q1, S2)', () => {
-    const r = simulateToday({ storedBytes: 20 * GB, creditedPerPeriod: 1000 * GB, provider: true, declaredStoredBytes: 0 }, YEARS_10);
+    const r = simulatePreD2({ storedBytes: 20 * GB, creditedPerPeriod: 1000 * GB, provider: true, declaredStoredBytes: 0 }, YEARS_10);
     expect(r.collectedBurnMilli).toBe(0);
     expect(r.settlements).toBe(YEARS_10);
   });
@@ -171,13 +173,10 @@ describe('H-A3 — a Merkle-sum commitment binds the declared total (Q1)', () =>
 });
 
 describe('H-A4 — lazy, capped, custody-coupled charge (Q7)', () => {
-  it('one period of accrual equals the shipping per-period burn to the milli', () => {
+  it('one period of accrual equals the per-period settle burn it replaced, to the milli', () => {
     for (const gb of [1.5, 2, 20, 50, 1000]) {
       const lazy = accruedChargeMilli({ storedBytes: gb * GB, fromTs: 0, toTs: PERIOD_MS });
-      const shipping = settlementOutcome({
-        claim: { creditedBytes: 0, distinctReaders: 0, storedBytes: gb * GB, periodIndex: 0 },
-      }).burned;
-      expect(Number(lazy)).toBe(shipping);
+      expect(Number(lazy)).toBe(preD2SettleBurnMilli(gb * GB));
     }
   });
 
@@ -227,11 +226,11 @@ describe('H-A4 — lazy, capped, custody-coupled charge (Q7)', () => {
     const iv = runStory(u, 'iv-cap-withdraw', 13);
     expect(iv[11]!.balanceMilli).toBe(v[11]!.balanceMilli);
     expect(iv.reduce((s, r) => s + r.timeDrivenBlocks, 0)).toBe(13);
-    // …and today he pays nothing
-    expect(runStory(u, 'i-today', 13)[11]!.balanceMilli).toBe(APP_GRANT_MILLI);
+    // …and before D2 he paid nothing
+    expect(runStory(u, 'i-pre-d2', 13)[11]!.balanceMilli).toBe(APP_GRANT_MILLI);
   });
 
-  it('Faye (500 GB, never serves) runs her grant down over ~16.7 years; today she never pays', () => {
+  it('Faye (500 GB, never serves) runs her grant down over ~16.7 years; before D2 she never paid', () => {
     const u = { grantMilli: APP_GRANT_MILLI, storedBytes: 500 * GB, servedPerPeriod: 0 };
     const v = runStory(u, 'v-lazy', 240);
     const lastCovered = v.filter(r => r.coveredBytes === 500 * GB).at(-1)!.month;
@@ -239,7 +238,7 @@ describe('H-A4 — lazy, capped, custody-coupled charge (Q7)', () => {
     expect(lastCovered).toBeLessThan(202);
     expect(v.at(-1)!.coveredBytes).toBe(FREE_TIER_BYTES);
     expect(v.at(-1)!.balanceMilli).toBe(0n);
-    expect(runStory(u, 'i-today', 240).at(-1)!.balanceMilli).toBe(APP_GRANT_MILLI);
+    expect(runStory(u, 'i-pre-d2', 240).at(-1)!.balanceMilli).toBe(APP_GRANT_MILLI);
   });
 
   it('Dana (1,000 UNIT left, 21 GB) runs out at the end of month 5 and keeps her free gigabyte', () => {
@@ -284,5 +283,101 @@ describe('identity and time', () => {
 
   it('the per-period burn this all rests on is 10 UNIT per GB over the free tier', () => {
     expect(intendedBurnPerPeriodMilli(11 * GB)).toBe(100_000);
+  });
+});
+
+/**
+ * H-A5 — the shipping consensus rule, block by block (`simulateBuilt` writes
+ * each block with `storageChargeAt` and checks it with `chainStepError`). The
+ * same people as H-A1, now under D2.
+ */
+describe('H-A5 — D2 as built: every account above the free tier pays (Q2 closed)', () => {
+  const within = (r: { burnedMilli: bigint; continuousMilli: bigint; blocks: number }) => {
+    // Ceil per block: never under the continuous accrual, over it by < 1 milli per block.
+    expect(r.burnedMilli).toBeGreaterThanOrEqual(r.continuousMilli);
+    expect(r.burnedMilli - r.continuousMilli).toBeLessThan(BigInt(r.blocks));
+  };
+
+  it('Alice (non-provider, 50 GB, one block a month) pays the full burn', () => {
+    const r = simulateBuilt({ grantMilli: APP_GRANT_MILLI, storedBytes: 50 * GB, blocksPerPeriod: 1 }, YEARS_10);
+    expect(r.refusal).toBeUndefined();
+    within(r);
+    expect(r.burnedMilli).toBe(BigInt(YEARS_10 * 490_000));      // = H-A1's intended burn, collected
+  });
+
+  it('Carol (serves 5 GB, stores 50 GB) pays the full burn; her settles are never refused', () => {
+    const r = simulateBuilt({ grantMilli: APP_GRANT_MILLI, storedBytes: 50 * GB, blocksPerPeriod: 1, servedPerPeriod: 5 * GB }, YEARS_10);
+    expect(r.refusal).toBeUndefined();
+    within(r);
+    expect(r.mintedMilli).toBe(BigInt(YEARS_10 * 5_000));         // every month's mint paid
+  });
+
+  it('settling rarely, or writing many blocks, changes nothing but ceil dust', () => {
+    const yearly = simulateBuilt({ grantMilli: APP_GRANT_MILLI, storedBytes: 20 * GB, blocksPerPeriod: 1, offline: p => p % 12 !== 0 }, YEARS_10);
+    const busy = simulateBuilt({ grantMilli: APP_GRANT_MILLI, storedBytes: 20 * GB, blocksPerPeriod: 30 }, YEARS_10);
+    within(yearly);
+    within(busy);
+    expect(yearly.burnedMilli).toBe(BigInt(YEARS_10 * 190_000));
+    expect(busy.burnedMilli - yearly.burnedMilli).toBeLessThan(BigInt(busy.blocks));
+  });
+
+  it('Evan writes nothing for a year and his first block carries the year', () => {
+    const r = simulateBuilt({ grantMilli: APP_GRANT_MILLI, storedBytes: 30 * GB, blocksPerPeriod: 1, offline: p => p <= 12 }, 13);
+    expect(r.blocks).toBe(2);                                     // the commit, then one block at month 13
+    expect(r.burnedMilli).toBe(13n * 290_000n);
+  });
+
+  it('the burn is capped at the balance: Dana is never in debt', () => {
+    const r = simulateBuilt({ grantMilli: 1_000_000n, storedBytes: 21 * GB, blocksPerPeriod: 1 }, 12);
+    expect(r.refusal).toBeUndefined();
+    expect(r.burnedMilli).toBe(1_000_000n);
+    expect(r.finalBalance).toBe(0n);
+  });
+
+  it('within the free tier nothing is ever charged', () => {
+    const r = simulateBuilt({ grantMilli: APP_GRANT_MILLI, storedBytes: FREE_TIER_BYTES, blocksPerPeriod: 4 }, YEARS_10);
+    expect(r.burnedMilli).toBe(0n);
+    expect(r.finalBalance).toBe(APP_GRANT_MILLI);
+  });
+});
+
+/**
+ * H-A6 — created vs destroyed. The population is ASSUMED (`SUPPLY_MIX`), so
+ * these are projections of the shipping rules, not measurements; what IS
+ * checked is the accounting: every period's supply = grants + mints − burns,
+ * and the burn never exceeds what accounts hold.
+ */
+describe('H-A6 — supply: created vs destroyed (projection over an ASSUMED population)', () => {
+  const rows = supplyFlow({ humans: 1_000_000, joinPerPeriod: 10_000, periods: 120 });
+
+  it('the books balance every period', () => {
+    let supply = 0n;
+    for (const r of rows) {
+      supply += r.grantsMilli + r.mintedMilli - r.burnedMilli;
+      expect(r.supplyMilli).toBe(supply);
+      expect(r.burnedMilli).toBeGreaterThanOrEqual(0n);
+    }
+  });
+
+  it('the population mix sums to everyone', () => {
+    expect(SUPPLY_MIX.reduce((s, c) => s + c.share, 0)).toBeCloseTo(1, 10);
+  });
+
+  it('the burn is a visible sink — DERIVED figures, pinned so a rule change is noticed', () => {
+    const year = (y: number) => {
+      const yr = rows.slice((y - 1) * 12, y * 12);
+      const sum = (k: 'grantsMilli' | 'mintedMilli' | 'burnedMilli') => yr.reduce((s, r) => s + r[k], 0n);
+      return { grants: sum('grantsMilli'), minted: sum('mintedMilli'), burned: sum('burnedMilli') };
+    };
+    const y1 = year(1);
+    // Year 1 (UNIT): grants 1.11e12, read mint 1.33e8, burn 4.35e9.
+    expect(y1.grants).toBe(MINT_AMOUNT * 1_110_000n);
+    const burnShare = Number(y1.burned) / Number(y1.grants + y1.minted);
+    expect(burnShare).toBeGreaterThan(0.003);        // ~0.39% of what was created
+    expect(burnShare).toBeLessThan(0.005);
+    // Under this mix storage outweighs reading ~33×: the 1% storing 2 TB pay most of it.
+    expect(Number(y1.burned) / Number(y1.minted)).toBeGreaterThan(20);
+    // …until their grants run out (~49 months at 2 TB): the sink shrinks as they lapse.
+    expect(year(5).burned).toBeLessThan(y1.burned);
   });
 });

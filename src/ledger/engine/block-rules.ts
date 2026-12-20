@@ -2,7 +2,7 @@ import type { Block } from '../../engine/core/block.js';
 import type { QuorumPolicy } from '../../engine/core/attestation.js';
 import { checkOpenBlock } from '../../engine/core/open-identity.js';
 import { nftTokenId } from './nft-state.js';
-import { chainStepError } from '../../engine/core/chain-step.js';
+import { balanceBase, chainStepError } from '../../engine/core/chain-step.js';
 
 /** What the linked-block rules may consult beyond the account's own head. */
 export interface RuleContext {
@@ -38,17 +38,20 @@ export function checkGenesis(block: Block, identityPolicy: QuorumPolicy): string
  * of an unheld source may credit is the ledger's pending rule (D16), never this.
  */
 export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): string | undefined {
-  // T1 and a transfer's arithmetic — the step a light (G2) claim checks too.
-  // Deterministic (the parent is held), so it never refuses an honest author.
+  // T1, the storage charge (D2) and a transfer's arithmetic — the step a light
+  // (G2) claim checks too. Deterministic (the parent is held), so it never
+  // refuses an honest author.
   const stepErr = chainStepError(block, head);
   if (stepErr) return stepErr;
-  if (block.type === 'update' && block.balance !== head.balance) {
+  // The head's balance less this block's storage charge: every rule below starts here.
+  const base = balanceBase(block, head);
+  if (block.type === 'update' && block.balance !== base) {
     return 'update must preserve balance';
   }
   if (block.type === 'receive') {
     if (block.amount === undefined || block.amount <= 0n) return 'receive amount must be positive';
     if (!block.sourceHash) return 'receive missing source';
-    if (block.balance !== head.balance + block.amount) return 'receive balance inconsistent';
+    if (block.balance !== base + block.amount) return 'receive balance inconsistent';
     // A send credits once. Checked against the claims, not the held source, so it
     // holds when the recipient replays before the sender.
     if (ctx.sendClaimed(block.sourceHash)) return 'source send already received';
@@ -62,7 +65,7 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
   }
   // NFT blocks never move balance, and each has its own ownership invariant.
   if (block.type === 'nft-mint') {
-    if (block.balance !== head.balance) return 'nft-mint must preserve balance';
+    if (block.balance !== base) return 'nft-mint must preserve balance';
     if (!block.tokenId || !block.contentRef) return 'nft-mint missing token/content';
     // Uniqueness from mint/burn records, NOT ownership: a receive replayed first
     // sets an owner before the mint, and rejecting the genuine mint truncated
@@ -84,7 +87,7 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     }
   }
   if (block.type === 'nft-receive') {
-    if (block.balance !== head.balance) return 'nft-receive must preserve balance';
+    if (block.balance !== base) return 'nft-receive must preserve balance';
     if (!block.tokenId || !block.sourceHash) return 'nft-receive missing token/source';
     if (ctx.nftTransferClaimed(block.sourceHash)) return 'source nft-send already received';
     // Check the source nft-send when held; if absent (replay order), apply
@@ -95,24 +98,50 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     }
   }
   if (block.type === 'nft-burn') {
-    if (block.balance !== head.balance) return 'nft-burn must preserve balance';
+    if (block.balance !== base) return 'nft-burn must preserve balance';
     if (!block.tokenId) return 'nft-burn missing token';
     if (ctx.nftOwner(block.tokenId) !== block.accountId) return 'nft-burn: not the owner';
   }
   // Storage: balance conservation FIRST, separately from the provider rules —
   // settle is the one minting type, and nothing else in the stack catches a
   // validly-signed settle naming any balance it likes.
-  if (block.type === 'storage-register' || block.type === 'storage-deregister') {
-    if (block.balance !== head.balance) return `${block.type} must preserve balance`;
+  if (block.type === 'storage-register' || block.type === 'storage-deregister' || block.type === 'storage-commit') {
+    if (block.balance !== base) return `${block.type} must preserve balance`;
+  }
+  if (block.type === 'storage-commit') {
+    const err = storageCommitError(block);
+    if (err) return err;
   }
   if (block.type === 'storage-settle') {
     // Amount must equal the balance movement, so what is validated is what is paid.
     if (block.amount === undefined || block.amount <= 0n) return 'storage-settle amount must be positive';
-    if (block.balance !== head.balance + block.amount) return 'storage-settle balance inconsistent';
+    if (block.balance !== base + block.amount) return 'storage-settle balance inconsistent';
   }
   if (block.type.startsWith('storage-')) {
     const err = ctx.validateStorage(block);
     if (err) return err;
   }
+  return undefined;
+}
+
+/**
+ * A `storage-commit` declares the publish record (D2): a Merkle-sum root whose
+ * total is the block's `storedBytes` (`content/publish-commitment.ts`). Any
+ * account may write one — the storer is whoever asks the network to keep
+ * bytes. Checked for shape only: the root's total cannot be recomputed here
+ * without the record, which is what custody proofs are for (§13 S36).
+ */
+function storageCommitError(block: Block): string | undefined {
+  const st = block.storage;
+  if (!st || typeof st.publishRoot !== 'string' || !/^[0-9a-f]{64}$/.test(st.publishRoot)) {
+    return 'storage-commit: publishRoot must be a 64-hex root';
+  }
+  if (!Number.isSafeInteger(st.fileCount) || (st.fileCount as number) < 0) {
+    return 'storage-commit: fileCount must be a safe non-negative integer';
+  }
+  if (!Number.isSafeInteger(block.storedBytes) || (block.storedBytes as number) < 0) {
+    return 'storage-commit: storedBytes must be a safe non-negative integer';
+  }
+  if (st.fileCount === 0 && block.storedBytes !== 0) return 'storage-commit: no files cannot store bytes';
   return undefined;
 }

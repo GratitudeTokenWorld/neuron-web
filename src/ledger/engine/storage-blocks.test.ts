@@ -1,32 +1,30 @@
 import { describe, it, expect } from 'vitest';
 import type { Block } from '../../engine/core/block.js';
-import { GB_BYTES, FREE_TIER_BYTES } from '../../engine/content/storage-settlement.js';
+import { GB_BYTES } from '../../engine/content/storage-settlement.js';
 import { buildSettlePayload, settlePayable, storageEventFor, publishFeasibility } from './storage-blocks.js';
 
 const credit = (payableBytes: number) => ({ payableBytes, distinctReaders: 3, reason: 'r' });
 
 describe('buildSettlePayload', () => {
-  it('clamps and floors storedBytes, omits empty roots', () => {
-    const p = buildSettlePayload([], 7, { storedBytes: -5.5, publishRoot: '' });
-    expect(p).toEqual({ periodIndex: 7, receipts: [], storedBytes: 0 });
-    expect(buildSettlePayload([], 1, { storedBytes: 10.9, serviceRoot: 's' })).toEqual(
-      { periodIndex: 1, receipts: [], serviceRoot: 's', storedBytes: 10 });
+  it('carries receipts and the service root, and no storage figure (D2: charged on the storer\'s chain)', () => {
+    expect(buildSettlePayload([], 7)).toEqual({ periodIndex: 7, receipts: [] });
+    expect(buildSettlePayload([], 1, { serviceRoot: 's' })).toEqual({ periodIndex: 1, receipts: [], serviceRoot: 's' });
   });
 });
 
 describe('settlePayable', () => {
   it('nothing credited → the credit reason', () => {
-    expect(settlePayable({ payableBytes: 0, distinctReaders: 0, reason: 'no readers' }, buildSettlePayload([], 0), 0))
+    expect(settlePayable({ payableBytes: 0, distinctReaders: 0, reason: 'no readers' }, 0))
       .toEqual({ error: 'Nothing payable: no readers' });
   });
 
   it('pays milli-UNIT per GB, never bytes', () => {
-    expect(settlePayable(credit(GB_BYTES), buildSettlePayload([], 0), 0)).toEqual({ amount: 1000n });
+    expect(settlePayable(credit(GB_BYTES), 0)).toEqual({ amount: 1000n });
   });
 
-  it('burn above the free tier exceeding the mint writes nothing', () => {
-    const r = settlePayable(credit(GB_BYTES), buildSettlePayload([], 0, { storedBytes: FREE_TIER_BYTES + GB_BYTES }), 0);
-    expect(r).toEqual({ error: 'Nothing payable: storage burn 10000 exceeds service credit 1000' });
+  it('credit worth under 1 milli-UNIT writes nothing (it carries forward)', () => {
+    expect(settlePayable(credit(GB_BYTES / 2_000), 0)).toEqual(
+      { error: `Nothing payable: ${GB_BYTES / 2_000} credited byte(s) mint under 1 milli-UNIT` });
   });
 });
 
@@ -38,6 +36,8 @@ describe('storageEventFor', () => {
     expect(storageEventFor(b({ type: 'storage-deregister' }))).toEqual(['storage:deregistered', { pub: 'p' }]);
     expect(storageEventFor(b({ type: 'storage-settle', amount: 9n, storage: { periodIndex: 2, receipts: [1, 2] } as never })))
       .toEqual(['storage:settled', { pub: 'p', amount: 9, periodIndex: 2, readers: 2 }]);
+    expect(storageEventFor(b({ type: 'storage-commit', storedBytes: 5 })))
+      .toEqual(['storage:committed', { pub: 'p', storedBytes: 5 }]);
     expect(storageEventFor(b({ type: 'send' }))).toBeNull();
   });
 });

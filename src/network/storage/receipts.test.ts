@@ -90,7 +90,6 @@ describe('ReadEconomy.acceptReadReceipt — receipts others hand us', () => {
       },
       store: {},
       providerBySmokeAddr: () => undefined,
-      ownFileRecords: () => [],
     } as unknown as EconomyDeps;
     return new ReadEconomy(deps);
   }
