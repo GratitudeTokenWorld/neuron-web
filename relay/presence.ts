@@ -7,11 +7,13 @@
  * forge one: the client re-verifies each (storage/presence-routing.ts), and
  * asks every relay it knows.
  *
- * Bounded (SCREENING.md §1): one beacon per account this relay's directory
- * holds, dropped one lease after it was signed, and capped at MAX_PRESENCE
- * besides. A directory record is self-signed (accounts.ts), so that gate costs
- * a keypair, not a human (ARCHITECTURE §13 S40). In memory: a restart empties
- * it, and holders re-post every stats period (StorageManager.refreshPresence).
+ * Bounded (SCREENING.md §1): one beacon per account whose ATTESTED OPEN this
+ * relay has archived (engine-blocks.ts → setPresenceGate), dropped one lease
+ * after it was signed, and capped at MAX_PRESENCE besides. So a held beacon
+ * costs a judged human, not a keypair (ARCHITECTURE §13 S40). A beacon that
+ * beats its open here is refused with a distinct 404 the client retries
+ * (account-resolver.ts → postPresence). In memory: a restart empties it, and
+ * holders re-post every stats period (StorageManager.repostPresence).
  *
  * The same beacons decide which registered providers `/providers` LISTS
  * (engine-row-store.ts): one heard within DISCOVERY_LISTED_MS. Self-posted, so
@@ -25,6 +27,7 @@ import {
   presencePayload, presenceRepostMs, MAX_REGION_HINT_LENGTH, PRESENCE_MAX_SKEW_MS, type PresenceBeacon, type SignedPresence,
 } from '../src/engine/content/presence.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
+import { formatGapSummary, summarizeGaps } from '../src/engine/sim/presence-repost-gaps.js';
 import { accountStore } from './accounts.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
 import {
@@ -34,8 +37,8 @@ import {
 
 /**
  * Beacons held at once, all networks. ASSUMED: far above the accounts one relay
- * directory holds today. The directory gate costs only a keypair, so this cap
- * is what bounds memory (S40).
+ * archives today. Since the open gate (S40) an attacker needs one attested open
+ * per held beacon, so eviction by flooding costs 100,000 judged humans.
  */
 export const MAX_PRESENCE = 100_000;
 /** Accounts one GET may name: a discovery page is ≤ 50 providers (/providers). */
@@ -89,7 +92,40 @@ export function isListedForDiscovery(network: string, pub: string): boolean {
 }
 
 export type PresenceResult =
-  | 'stored' | 'stale' | 'malformed' | 'future' | 'expired' | 'bad-signature' | 'unknown-account';
+  | 'stored' | 'stale' | 'malformed' | 'future' | 'expired' | 'bad-signature' | 'no-attested-open';
+
+type OpenGate = (network: string, pub: string) => boolean;
+/** Unset: no open is archived, so nothing is admitted (fail closed). */
+let openArchived: OpenGate = () => false;
+/**
+ * Is `pub`'s open — an index-0 row, which the archive admits only through the
+ * attested-open rule (checkOpenBlock) — archived here. Set by engine-blocks.ts;
+ * the same test that gates the `/providers` listing (engine-row-store.ts).
+ */
+export function setPresenceGate(fn: OpenGate) { openArchived = fn; }
+
+let openMissing: (network: string, pub: string) => void = () => {};
+/**
+ * Told when a beacon is refused for lack of its open while the account's
+ * directory record IS here — the relay likely missed the open's gossip, so
+ * server.ts asks peers for the chain (backfill.ts, its limiter). Records-only,
+ * as requestInboundBackfill: a bare keypair asks nobody for anything.
+ */
+export function onPresenceOpenMissing(fn: (network: string, pub: string) => void) { openMissing = fn; }
+
+/**
+ * Since the last sweep: each result's count, and each stored beacon's gap from
+ * the one it replaced (in re-post periods) — the DISCOVERY_LISTED_MS
+ * measurement (sim/presence-repost-gaps.ts). Counts only, never a key; both
+ * emptied by the sweep that logs them, and the gaps capped besides.
+ */
+const resultCounts = new Map<PresenceResult, number>();
+const repostGaps: number[] = [];
+const MAX_GAPS_PER_SWEEP = 10_000;
+function count(result: PresenceResult): PresenceResult {
+  resultCounts.set(result, (resultCounts.get(result) ?? 0) + 1);
+  return result;
+}
 
 const isShortString = (v: unknown, max = MAX_FIELD_LENGTH) => typeof v === 'string' && v.length > 0 && v.length <= max;
 const isOptionalCount = (v: unknown) => v === undefined || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
@@ -111,11 +147,15 @@ function wellFormed(raw: unknown): SignedPresence | null {
   return { beacon, signature: env!.signature as string };
 }
 
-/** Admit a beacon (the rules above); `known` = is this account in the directory. */
+/** Admit a beacon (the rules above); `opened` = has this relay archived the account's attested open. */
 export function acceptPresence(
   raw: unknown, network: string, now = Date.now(),
-  known: (network: string, pub: string) => boolean = (n, p) => accountStore.has(keyOf(n, p)),
+  opened: OpenGate = openArchived,
 ): PresenceResult {
+  return count(admit(raw, network, now, opened));
+}
+
+function admit(raw: unknown, network: string, now: number, opened: OpenGate): PresenceResult {
   const env = wellFormed(raw);
   if (!env) return 'malformed';
   const { beacon } = env;
@@ -124,13 +164,18 @@ export function acceptPresence(
   let ok = false;
   try { ok = engineVerify(env.signature, presencePayload(beacon), beacon.pub); } catch { ok = false; }
   if (!ok) return 'bad-signature';
-  // After the signature, so junk costs a verify only. The directory record is
-  // self-signed too: this gate costs a keypair (S40). Who is LISTED for
-  // discovery is bounded by the archived open instead (engine-row-store.ts).
-  if (!known(network, beacon.pub)) return 'unknown-account';
+  // After the signature, so junk costs a verify only. The open, not the
+  // self-signed directory record (S40): a keypair could cycle MAX_PRESENCE.
   const key = keyOf(network, beacon.pub);
+  if (!opened(network, beacon.pub)) {
+    if (accountStore.has(key)) openMissing(network, beacon.pub);
+    return 'no-attested-open';
+  }
   const prev = presenceStore.get(key);
   if (prev && prev.env.beacon.ts >= beacon.ts) return 'stale';   // T3: orders this signer's own beacons only
+  if (prev && repostGaps.length < MAX_GAPS_PER_SWEEP) {
+    repostGaps.push((now - Math.min(prev.env.beacon.ts, prev.heardAt)) / presenceRepostMs());
+  }
   presenceStore.delete(key);                                      // re-insert: the map stays oldest-update first
   const held: HeldPresence = { network, env, heardAt: now, listed: false };
   held.listed = listedAt(held, now);   // a beacon signed long ago routes, but does not list
@@ -162,6 +207,7 @@ export function lookupPresence(network: string, pubs: readonly string[], now = D
  * never per request.
  */
 export function sweepPresence(now = Date.now()): number {
+  logPresenceCounts();
   let dropped = 0;
   for (const [key, held] of [...presenceStore]) {
     const expired = now - held.env.beacon.ts > PRESENCE_TTL_MS;
@@ -171,6 +217,15 @@ export function sweepPresence(now = Date.now()): number {
     if (unlist) listingChanged(held);
   }
   return dropped;
+}
+
+/** The counts since the last call, one log line (nothing when nothing was posted); then reset. */
+export function logPresenceCounts(log: (line: string) => void = console.log): void {
+  if (resultCounts.size === 0) return;
+  const results = [...resultCounts].map(([r, c]) => `${r} ${c}`).join(', ');
+  log(`[Presence] posts: ${results} | held ${presenceStore.size} | re-post gaps (periods): ${formatGapSummary(summarizeGaps(repostGaps))}`);
+  resultCounts.clear();
+  repostGaps.length = 0;
 }
 
 /** Wipe: every listing goes with its beacon. */
@@ -187,7 +242,8 @@ const REPLY: Record<PresenceResult, [number, string?]> = {
   future: [400, 'beacon timestamp is in the future'],
   expired: [400, 'beacon is older than one lease'],
   'bad-signature': [403, 'signature must be the account key\'s over the beacon'],
-  'unknown-account': [404, 'no account record for this key here yet — retry after the account is archived'],
+  // 404 is this endpoint's "not yet": the client retries it (postPresence).
+  'no-attested-open': [404, 'no attested open archived here for this key yet — retry after it is'],
 };
 
 const json = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' };
@@ -206,7 +262,7 @@ export async function handlePresencePost(req: IncomingMessage, res: ServerRespon
   const result = acceptPresence(body, networkHeader(req));
   const [status, error] = REPLY[result];
   res.writeHead(status, json);
-  res.end(JSON.stringify(error ? { error } : { ok: true, stored: result === 'stored' }));
+  res.end(JSON.stringify(error ? { error, code: result } : { ok: true, stored: result === 'stored' }));
 }
 
 /** GET /presence?network=<n>&pub=<a>&pub=<b>… — at most MAX_PRESENCE_QUERY accounts. */

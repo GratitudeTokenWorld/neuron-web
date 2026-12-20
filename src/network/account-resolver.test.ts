@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { generateKeyPair, sign } from '../engine/core/keys';
 import {
   accountRecordPayload,
@@ -10,13 +10,14 @@ import {
   resolveAccountFromRelays,
   resolveAccountDetailed,
   fetchPendingSends,
-  fetchProviders, fetchPresence, postPresence, PRESENCE_QUERY_MAX,
+  fetchProviders, fetchPresence, postPresence, PRESENCE_QUERY_MAX, PRESENCE_NOT_YET_RETRY_MS,
   fetchCalibration, postCalibration, CALIBRATION_QUERY_MAX,
   fetchFileRecords,
   type AccountRecord,
   type PendingSendHint,
 } from './account-resolver';
 import { verifiedWithdrawals, foldFileRecords, type FileRecord } from '../engine/content/file-index';
+import { presenceRepostMs } from '../engine/content/presence';
 
 /** A well-formed, engine-signed account record for tests. */
 function signedRecord(overrides: Partial<AccountRecord> = {}): AccountRecord {
@@ -447,6 +448,45 @@ describe('fetchPresence / postPresence — presence is asked, not gossiped (D8)'
     expect(posts.map(p => p.url)).toEqual(['https://r1/presence', 'https://bad/presence']);
     expect((posts[0].init.headers as Record<string, string>)['x-network']).toBe('testnet');
     expect(JSON.parse(String(posts[0].init.body))).toEqual({ beacon: { pub: 'a', ts: 1 }, signature: 's' });
+  });
+  it('a relay that has not archived the open yet (404) is retried on the delays, alone, until it takes the beacon', async () => {
+    vi.useFakeTimers();
+    try {
+      let openArrived = false;
+      const urls: string[] = [];
+      const fetchFn = (async (url: string) => {
+        urls.push(url);
+        if (url.startsWith('https://late') && !openArrived) return new Response('{"code":"no-attested-open"}', { status: 404 });
+        if (url.startsWith('https://bad')) return new Response('{}', { status: 403 });
+        return ok({ ok: true, stored: true });
+      }) as unknown as typeof fetch;
+      const env = { beacon: { pub: 'a', ts: 1 }, signature: 's' };
+      expect(await postPresence(['https://r1', 'https://late', 'https://bad'], 'testnet', env, fetchFn, 1_000, [100, 200, 400])).toBe(1);
+      expect(urls).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(urls.slice(3)).toEqual(['https://late/presence']);         // only the not-yet relay; a 403 is final
+      openArrived = true;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(urls.slice(3)).toEqual(['https://late/presence', 'https://late/presence']);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(urls).toHaveLength(5);                                    // taken: no third retry
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('gives up after the last delay — the next period\'s beacon takes over', async () => {
+    vi.useFakeTimers();
+    try {
+      let n = 0;
+      const fetchFn = (async () => { n++; return new Response('{}', { status: 404 }); }) as unknown as typeof fetch;
+      expect(await postPresence(['https://late'], 'testnet', {}, fetchFn, 1_000, [10, 10])).toBe(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(n).toBe(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('by default retries only inside one re-post period', () => {
+    expect(PRESENCE_NOT_YET_RETRY_MS.every(d => d > 0)).toBe(true);
+    expect(Math.max(...PRESENCE_NOT_YET_RETRY_MS)).toBeLessThan(presenceRepostMs());
   });
 });
 

@@ -347,6 +347,11 @@ export class EngineRowStore extends Map<string, EngineRow> {
     return this.#providers.get(network)?.listedCount ?? 0;
   }
 
+  /** Is `account`'s attested open archived here — the presence gate (relay/presence.ts, S40) and the listing's. O(1). */
+  hasOpen(network: string, account: string): boolean {
+    return this.#opened(network, account);
+  }
+
   /** `account`'s presence listing changed (relay/presence.ts): move it on or off the ring. O(log n + ring splice). */
   relistProvider(network: string, account: string) {
     this.#providers.get(network)?.relist(account);

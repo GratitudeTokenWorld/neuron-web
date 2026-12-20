@@ -4,6 +4,7 @@ import { blockFromBase64 } from '../engine/core/block-codec';
 import { bytesToHex, type Hex } from '../engine/core/hash';
 import type { CounterpartyPacket, MintProof } from '../engine/core/counterparty-proof';
 import type { FileRecord } from '../engine/content/file-index';
+import { presenceRepostMs } from '../engine/content/presence';
 
 /**
  * Verified archive queries (client side) — the G1/G2/G3/file-index replacement
@@ -348,8 +349,19 @@ export async function fetchPresence(
 }
 
 /**
+ * When a relay answers 404 — it has not archived this account's attested open
+ * yet (relay/presence.ts, S40) — the same envelope is re-posted to THAT relay
+ * after each of these delays, until one is taken. ASSUMED: an open's gossip or
+ * the relay's peer backfill lands within seconds; the last retry leaves well
+ * inside one re-post period, after which the next period's beacon takes over.
+ */
+export const PRESENCE_NOT_YET_RETRY_MS: readonly number[] = [15_000, 60_000, 5 * 60_000];
+
+/**
  * Hand this account's signed beacon to every relay (POST /presence), where
- * askers find it. Returns how many relays stored it; never throws.
+ * askers find it. Returns how many relays took it now; a relay that answered
+ * "no attested open here yet" (404) is retried in the background on
+ * `retryDelaysMs` (only those shorter than a re-post period). Never throws.
  */
 export async function postPresence(
   bases: readonly string[],
@@ -357,18 +369,30 @@ export async function postPresence(
   envelope: unknown,
   fetchFn: typeof fetch = (...args) => fetch(...args),
   timeoutMs = 5_000,
+  retryDelaysMs: readonly number[] = PRESENCE_NOT_YET_RETRY_MS.filter(d => d < presenceRepostMs()),
 ): Promise<number> {
-  const results = await Promise.allSettled(bases.map(async (base) => {
-    const res = await fetchFn(`${base}/presence`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-network': network },
-      body: JSON.stringify(envelope),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) throw new Error(`presence ${res.status}`);
-    return (await res.json()) as { stored?: boolean };
-  }));
-  return results.filter(r => r.status === 'fulfilled').length;
+  const post = async (base: string): Promise<'taken' | 'not-yet' | 'failed'> => {
+    try {
+      const res = await fetchFn(`${base}/presence`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-network': network },
+        body: JSON.stringify(envelope),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status === 404) return 'not-yet';
+      return res.ok ? 'taken' : 'failed';
+    } catch { return 'failed'; }
+  };
+  const retry = (base: string, attempt: number) => {
+    if (attempt >= retryDelaysMs.length) return;
+    const t = setTimeout(() => {
+      void post(base).then(r => { if (r === 'not-yet') retry(base, attempt + 1); });
+    }, retryDelaysMs[attempt]);
+    (t as { unref?: () => void }).unref?.();
+  };
+  const results = await Promise.all(bases.map(post));
+  results.forEach((r, i) => { if (r === 'not-yet') retry(bases[i], 0); });
+  return results.filter(r => r === 'taken').length;
 }
 
 /** Providers one /calibration GET may name — relay/calibration.ts → MAX_CALIBRATION_QUERY. */

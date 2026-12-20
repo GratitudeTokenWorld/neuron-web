@@ -51,13 +51,14 @@ import { releaseStaleFaceUses } from './face-slots.js';
 import { loadUsernames, saveUsernames } from './usernames.js';
 import { loadGeneration, loadOperators } from './generation.js';
 import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
-import { loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy } from './engine-blocks.js';
+import { engineBlockStore, loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy } from './engine-blocks.js';
+import { requestArchiveBackfill } from './backfill.js';
 import { BAKED_ATTESTERS, identityPolicy } from '../src/engine/core/trusted-attesters.js';
 import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
 import { loadAccounts, saveAccounts } from './accounts.js';
 import { TOMBSTONE_SWEEP_MS, loadFiles, retireExpiredTombstones, saveFiles } from './files.js';
 import { IP_LOG_SWEEP_MS, sweepIpLogs } from './rate-limit.js';
-import { sweepPresence } from './presence.js';
+import { onPresenceOpenMissing, sweepPresence } from './presence.js';
 import { sweepProbeResults } from './calibration.js';
 import { createRelayHttpServer, listenOrExit } from './http.js';
 import { attachSmokeHub } from './smoke-hub.js';
@@ -114,6 +115,9 @@ async function main() {
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
   if (ARCHIVE_ENABLED) retireExpiredTombstones();
+  // A beacon from a directory-known account whose open we lack: we probably
+  // missed its gossip, so ask peers (through the one limiter) — S40's race.
+  onPresenceOpenMissing((network, pub) => requestArchiveBackfill(pub, network, engineBlockStore.head(network, pub)));
 
   // D14: the judge's worker processes, before HTTP so /judge never answers
   // without them. A pool that cannot start leaves a relay that cannot attest —

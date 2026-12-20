@@ -7,8 +7,13 @@ import { presencePayload, PRESENCE_MAX_SKEW_MS, type PresenceBeacon } from '../s
 import {
   acceptPresence, lookupPresence, sweepPresence, clearPresence, presenceStore, handlePresenceGet, handlePresencePost,
   MAX_PRESENCE, MAX_PRESENCE_QUERY, PRESENCE_TTL_MS, DISCOVERY_LISTED_MS, isListedForDiscovery, onDiscoveryListingChange,
+  onPresenceOpenMissing, logPresenceCounts,
 } from './presence.js';
+import { presenceRepostMs } from '../src/engine/content/presence.js';
 import { accountStore } from './accounts.js';
+import { archiveEngineBlock, clearEngineBlocks } from './engine-blocks.js';
+import { TestChain } from './test-chains.js';
+import { encodeBlock } from '../src/engine/core/block.js';
 import { ipPresenceGetLog, ipPresencePostLog, PRESENCE_GET_IP_MAX, PRESENCE_POST_IP_MAX } from './rate-limit.js';
 
 const NOW = 1_800_000_000_000;
@@ -24,7 +29,15 @@ function beacon(kp: KeyPair, ts: number, extra: Partial<PresenceBeacon> = {}, si
 const told: string[] = [];
 onDiscoveryListingChange((network, pub) => told.push(`${network}:${pub === alice.pub ? 'alice' : pub}`));
 
-beforeEach(() => { clearPresence(); told.length = 0; accountStore.clear(); ipPresenceGetLog.clear(); ipPresencePostLog.clear(); });
+const missing: string[] = [];
+onPresenceOpenMissing((network, pub) => missing.push(`${network}:${pub}`));
+const archive = (...blocks: Parameters<typeof encodeBlock>[0][]) => { for (const b of blocks) archiveEngineBlock(encodeBlock(b), 'testnet'); };
+const directoryRecord = (pub: string) => accountStore.set(`testnet:${pub}`, { pub, username: `u${pub.slice(0, 6)}`, network: 'testnet' });
+
+beforeEach(() => {
+  clearPresence(); logPresenceCounts(() => {}); told.length = 0; missing.length = 0; accountStore.clear(); clearEngineBlocks();
+  ipPresenceGetLog.clear(); ipPresencePostLog.clear();
+});
 
 describe('relay presence — a beacon is held only as its signer wrote it (D8)', () => {
   it('stores a signed beacon of a known account and serves it unchanged', () => {
@@ -38,8 +51,8 @@ describe('relay presence — a beacon is held only as its signer wrote it (D8)',
     expect(acceptPresence(beacon(alice, NOW, {}, mallory), 'testnet', NOW, known(alice))).toBe('bad-signature');
     const env = beacon(alice, NOW);
     expect(acceptPresence({ ...env, beacon: { ...env.beacon, smokeAddr: 'attacker' } }, 'testnet', NOW, known(alice))).toBe('bad-signature');
-    // A keypair is free; a directory entry costs an attested open.
-    expect(acceptPresence(beacon(mallory, NOW), 'testnet', NOW, known(alice))).toBe('unknown-account');
+    // A keypair is free; a held beacon costs an attested open.
+    expect(acceptPresence(beacon(mallory, NOW), 'testnet', NOW, known(alice))).toBe('no-attested-open');
     expect(presenceStore.size).toBe(0);
   });
 
@@ -103,18 +116,22 @@ describe('POST/GET /presence — what a client sees', () => {
   };
 
   it('a new user asks for a provider\'s beacon and gets the signed original', async () => {
-    accountStore.set(`testnet:${alice.pub}`, { pub: alice.pub, username: 'alice', network: 'testnet' });
-    const env = beacon(alice, Date.now());
+    const provider = new TestChain();
+    archive(provider.blocks[0]);
+    const env = beacon(provider.kp, Date.now());
     expect((await post(env)).status).toBe(200);
-    const got = get(`/presence?network=testnet&pub=${alice.pub}&pub=${mallory.pub}`);
+    const got = get(`/presence?network=testnet&pub=${provider.pub}&pub=${mallory.pub}`);
     expect(got.status).toBe(200);
     expect(JSON.parse(got.body)).toEqual({ beacons: [env] });
   });
 
-  it('status codes: forged → 403, unknown account → 404, malformed → 400', async () => {
-    accountStore.set(`testnet:${alice.pub}`, { pub: alice.pub, username: 'alice', network: 'testnet' });
-    expect((await post(beacon(alice, Date.now(), {}, mallory))).status).toBe(403);
-    expect((await post(beacon(mallory, Date.now()))).status).toBe(404);
+  it('status codes: forged → 403, no attested open → 404 with its code, malformed → 400', async () => {
+    const provider = new TestChain();
+    archive(provider.blocks[0]);
+    expect((await post(beacon(provider.kp, Date.now(), {}, mallory))).status).toBe(403);
+    const r = await post(beacon(mallory, Date.now()));
+    expect(r.status).toBe(404);
+    expect(JSON.parse(r.body).code).toBe('no-attested-open');
     expect((await post({ nope: 1 })).status).toBe(400);
   });
 
@@ -169,5 +186,88 @@ describe('relay presence — the discovery listing it drives', () => {
     acceptPresence(beacon(alice, NOW), 'testnet', NOW, known(alice));
     expect(sweepPresence(NOW + PRESENCE_TTL_MS + 1)).toBe(1);
     expect(told).toEqual(['testnet:alice', 'testnet:alice']);
+  });
+});
+
+describe('S40 — a held beacon costs an attested open, not a keypair', () => {
+  const postAt = async (body: unknown) => {
+    const r = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;
+    Object.assign(r, { socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-network': 'testnet' }, url: '/presence', method: 'POST' });
+    const out = { status: 0, body: '', writeHead(c: number) { out.status = c; return out; }, end(b?: string) { out.body = b ?? ''; return out; } };
+    await handlePresencePost(r, out as unknown as ServerResponse);
+    return out;
+  };
+
+  it('refuses a keypair that holds only a self-signed directory record (the old gate admitted it)', async () => {
+    const sybils = Array.from({ length: 20 }, () => generateKeyPair());
+    for (const kp of sybils) {
+      directoryRecord(kp.pub);
+      expect((await postAt(beacon(kp, Date.now()))).status).toBe(404);
+    }
+    expect(presenceStore.size).toBe(0);
+  });
+
+  it('refuses a keypair whose chain the archive holds WITHOUT its open (a bare register at index ≥ 1)', async () => {
+    const provider = new TestChain();
+    const reg = provider.append('storage-register', { storage: { capacityGB: 5, deviceId: 'dev' } });
+    archive(reg);                                     // the archive admits it; its open never arrived
+    expect((await postAt(beacon(provider.kp, Date.now()))).status).toBe(404);
+    expect(presenceStore.size).toBe(0);
+  });
+
+  it('admits an account whose attested open is archived', async () => {
+    const honest = new TestChain();
+    archive(honest.blocks[0]);
+    expect((await postAt(beacon(honest.kp, Date.now()))).status).toBe(200);
+    expect(presenceStore.size).toBe(1);
+  });
+
+  it('the race: a beacon that beats its open is refused distinctly, and the same envelope is taken once the open lands', async () => {
+    const fresh = new TestChain();
+    directoryRecord(fresh.pub);                       // the record usually arrives with the open
+    const env = beacon(fresh.kp, Date.now());
+    const early = await postAt(env);
+    expect(early.status).toBe(404);
+    expect(JSON.parse(early.body).code).toBe('no-attested-open');
+    expect(missing).toEqual([`testnet:${fresh.pub}`]); // the relay asks peers for the chain
+    archive(fresh.blocks[0]);
+    expect((await postAt(env)).status).toBe(200);     // the client's retry: same envelope
+    expect(lookupPresence('testnet', [fresh.pub])).toEqual([env]);
+    expect(isListedForDiscovery('testnet', fresh.pub)).toBe(true);
+  });
+
+  it('a bare keypair (no directory record) triggers no peer backfill', async () => {
+    expect((await postAt(beacon(mallory, Date.now()))).status).toBe(404);
+    expect(missing).toEqual([]);
+  });
+
+  it('a held beacon stays an attested human per entry, so a keypair flood cannot evict one', async () => {
+    const honest = new TestChain();
+    archive(honest.blocks[0]);
+    const env = beacon(honest.kp, Date.now());
+    expect((await postAt(env)).status).toBe(200);
+    for (let i = 0; i < 50; i++) await postAt(beacon(generateKeyPair(), Date.now()));
+    expect(presenceStore.size).toBe(1);
+    expect(lookupPresence('testnet', [honest.pub])).toEqual([env]);
+  });
+});
+
+describe('the listing-window measurement the relay logs (counts only)', () => {
+  it('logs each result\'s count and each re-post\'s gap in periods, then resets; silent when nothing came', () => {
+    const P = presenceRepostMs();
+    acceptPresence(beacon(alice, NOW), 'testnet', NOW, known(alice));
+    acceptPresence(beacon(alice, NOW + P), 'testnet', NOW + P, known(alice));            // on time
+    acceptPresence(beacon(alice, NOW + 3 * P), 'testnet', NOW + 3 * P, known(alice));    // one post lost
+    acceptPresence(beacon(mallory, NOW), 'testnet', NOW, known(alice));
+    const lines: string[] = [];
+    logPresenceCounts(l => lines.push(l));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('stored 3');
+    expect(lines[0]).toContain('no-attested-open 1');
+    expect(lines[0]).toContain('n=2 p50=1.00');
+    expect(lines[0]).toContain('max=2.00');
+    expect(lines[0]).not.toContain(alice.pub.slice(0, 12));
+    logPresenceCounts(l => lines.push(l));
+    expect(lines).toHaveLength(1);
   });
 });
