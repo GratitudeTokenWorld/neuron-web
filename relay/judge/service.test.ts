@@ -20,6 +20,8 @@ import { sha256Hex } from './frames.js';
 import { requestTickets, judgeSession, spotCheck, type JudgeOutcome, type JudgeTickets } from '../../src/network/judge-client.js';
 import { FakeAnalyzer, ScriptedPerson, frameOf, REST } from './judge-fixtures.test-util.js';
 import type { CaptureCue } from '../../src/core/face/cues.js';
+import { FrameGate } from '../../src/core/face/frame-gate.js';
+import { STATIC_RUN } from './session.js';
 
 /**
  * The judge and the checker over real sockets: two relays, tickets from both,
@@ -198,6 +200,53 @@ describe('judge service over sockets, driven by the real client (network/judge-c
     const got = await requestTickets(bases(), NET, generateKeyPair(), new Set([relays[0]!.key.pub]), 2);
     expect('error' in got).toBe(true);
   });
+});
+
+describe('a stalled camera (T1 2026-12-20 18:40): the client sends only new frames', () => {
+  const trusted = () => new Set(relays.map(r => r.key.pub));
+  const bases = () => relays.map(r => `http://${r.base}`);
+
+  /** A camera that freezes on one image for `freezeFor` reads after `freezeAt` — what a phone did at start-up. */
+  function frozenCamera(person: ScriptedPerson, freezeAt = 4, freezeFor = 14) {
+    let reads = 0;
+    let last: Uint8Array | null = null;
+    return async (): Promise<Uint8Array | null> => {
+      reads++;
+      if (last && reads > freezeAt && reads <= freezeAt + freezeFor) { await new Promise(r => setTimeout(r, 5)); return last; }
+      last = (await person.next())?.bytes ?? null;
+      return last;
+    };
+  }
+
+  async function session(frame: (cam: () => Promise<Uint8Array | null>) => () => Promise<Uint8Array | null>) {
+    const got = await requestTickets(bases(), NET, generateKeyPair(), trusted(), 2);
+    if ('error' in got) throw new Error(got.error);
+    const person = new ScriptedPerson();
+    const sent: Uint8Array[] = [];
+    const cam = frame(frozenCamera(person));
+    const out = await judgeSession(got, 'stall', {
+      status: () => {}, steps: () => {}, cue: (c) => person.onCue(c),
+      frame: async () => { const f = await cam(); if (f) sent.push(f); return f; },
+    });
+    return { out, sent };
+  }
+  const sameAsPrevious = (sent: Uint8Array[]) => sent.filter((f, i) => i > 0 && sha256Hex(f) === sha256Hex(sent[i - 1]!)).length;
+
+  it('re-encoding the frozen image (the old client) ends as static — the relay rule is unchanged', async () => {
+    const { out, sent } = await session((cam) => cam);
+    expect(sameAsPrevious(sent)).toBeGreaterThanOrEqual(STATIC_RUN - 1);   // + the live original = a run of STATIC_RUN
+    expect(out).toMatchObject({ ok: false, failure: { kind: 'static' } });
+  }, 60_000);
+
+  it('gated on new frames, the freeze is a gap: nothing repeated is sent and the session passes', async () => {
+    const { out, sent } = await session((cam) => {
+      const gate = new FrameGate(false);
+      return async () => { const f = await cam(); if (!f) return null; gate.begin(); return gate.accept(f) ? f : null; };
+    });
+    expect(sameAsPrevious(sent)).toBe(0);
+    if (!out.ok) throw new Error(out.error);
+    expect(out.attestation?.type).toBe(PERSONHOOD_JUDGED);
+  }, 90_000);
 });
 
 describe('admission', () => {

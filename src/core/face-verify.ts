@@ -8,6 +8,7 @@
 // there. The UI imports from here; pure callers (face-store, tests) import ./face/ directly.
 import * as faceapi from '@vladmandic/face-api';
 import { testFaceSeed, syntheticDescriptor, TEST_FACE_BUILD } from './test-face';
+import { FrameGate } from './face/frame-gate';
 import type { CaptureCue, ChallengeAction } from './face/cues';
 import { noFaceMessage, DARK_LUMA } from './face/cues';
 import { debugMetrics, debugFrames, CONSOLE_LOG } from './face/debug';
@@ -359,16 +360,43 @@ const STREAM_WIDTH = 640;
 const STREAM_QUALITY = 0.85;
 let streamCanvas: HTMLCanvasElement | null = null;
 
-/** The current camera frame as JPEG bytes for the judge, or null when the feed has no frame yet. */
+/** One gate per video element: a new camera stream is a new element or a fresh srcObject on it. */
+const frameGates = new WeakMap<HTMLVideoElement, FrameGate>();
+type FrameCallbackVideo = HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
+
+function gateFor(video: HTMLVideoElement): FrameGate {
+  let g = frameGates.get(video);
+  if (g) return g;
+  const v = video as FrameCallbackVideo;
+  g = new FrameGate(typeof v.requestVideoFrameCallback === 'function');
+  frameGates.set(video, g);
+  if (g.callbackDriven) {
+    const gate = g;
+    const tick = () => { gate.presentedFrame(); v.requestVideoFrameCallback!(tick); };
+    v.requestVideoFrameCallback!(tick);
+  }
+  return g;
+}
+
+/**
+ * The camera's next NEW frame as JPEG bytes for the judge, or null — no frame
+ * yet, or none since the last one sent (a stalled camera; core/face/frame-gate.ts).
+ * The judge client waits and asks again on null.
+ */
 export async function jpegFrame(video: HTMLVideoElement): Promise<Uint8Array | null> {
   if (!video.videoWidth || !video.videoHeight) return null;
+  const gate = gateFor(video);
+  if (!gate.hasNew()) return null;
+  gate.begin();
   const scale = Math.min(1, STREAM_WIDTH / video.videoWidth);
   if (!streamCanvas) streamCanvas = document.createElement('canvas');
   streamCanvas.width = Math.round(video.videoWidth * scale);
   streamCanvas.height = Math.round(video.videoHeight * scale);
   streamCanvas.getContext('2d')!.drawImage(video, 0, 0, streamCanvas.width, streamCanvas.height);
   const blob = await new Promise<Blob | null>(r => streamCanvas!.toBlob(r, 'image/jpeg', STREAM_QUALITY));
-  return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+  if (!blob) return null;
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  return gate.accept(bytes) ? bytes : null;
 }
 
 // ──── Detection I/O ────
