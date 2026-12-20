@@ -170,6 +170,8 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **S37 — accepted residual**; the checkpoint bounds it (nothing can be dated before a signed checkpoint) | "go with recommendation" | — |
 | **The checkpoint is hashed and signed over its binary form** — the codec becomes consensus-critical for checkpoints | "your recommendation" | — |
 | **The built app is served from the relays' https hosts** (testnet convenience, so T1 runs from a link) | "yes" | CLOUD.md → *App* |
+| **S40 — gate `POST /presence` on an archived attested open** (not the self-signed directory record); the race (a beacon before its open) is a distinct refusal the client retries. The directory itself is NOT gated in the same change (reasons: ARCHITECTURE §13 S40 (c)) | "go with recommendation" | `f4fae1c` (ARCHITECTURE §13 S40, SUPERNODE `POST /presence`) |
+| **`DISCOVERY_LISTED_MS` — measure it** (3 re-post periods, 90 min, set by assumption) and set it from the measured tail if the data allows | "measure if you can" | **Measured, kept at 90 min** — the data cannot set it yet. Local stack (fast clock, loopback, 3 foreground providers, 40 min): **n = 492** re-post gaps, p50 = period + 9 ms, p99 = + 24 ms, max = + 47 ms, none lost — the client's timer adds nothing, but loopback loses nothing and Playwright cannot hide a page (background throttling not simulated). The boxes never logged presence; they now log counts + gap quantiles per sweep (`[Presence]`). Rule (`sim/presence-repost-gaps.ts`): set k periods from P(gap > k) ≤ target once n ≥ 3/target (3,000 field gaps for 0.1 %); ARCHITECTURE §8.4 |
 
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 

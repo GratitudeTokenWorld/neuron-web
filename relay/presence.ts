@@ -55,6 +55,10 @@ export const PRESENCE_TTL_MS = MAX_OFFLINE_MS;
  * two lost posts do not drop it. Measured from the EARLIER of the beacon's own
  * time and its arrival, so neither a replay nor the signer's clock extends it.
  * Precision: the sweep that unlists runs every IP_LOG_SWEEP_MS.
+ * Still ASSUMED for field loss. MEASURED 2026-12-20 for the client's own timer
+ * (scripts/presence-gaps.mts, loopback, foreground): 492 gaps, p99 = period +
+ * 24 ms, max + 47 ms — too few, and the wrong place, to set the window
+ * (sim/presence-repost-gaps.ts); the boxes' [Presence] line measures the field.
  */
 export const DISCOVERY_LISTED_MS = 3 * presenceRepostMs();
 /** An engine account id and a smoke address are both far shorter. */
@@ -223,7 +227,7 @@ export function sweepPresence(now = Date.now()): number {
 export function logPresenceCounts(log: (line: string) => void = console.log): void {
   if (resultCounts.size === 0) return;
   const results = [...resultCounts].map(([r, c]) => `${r} ${c}`).join(', ');
-  log(`[Presence] posts: ${results} | held ${presenceStore.size} | re-post gaps (periods): ${formatGapSummary(summarizeGaps(repostGaps))}`);
+  log(`[Presence] posts: ${results} | held ${presenceStore.size} | re-post gaps (periods of ${presenceRepostMs() / 1000} s): ${formatGapSummary(summarizeGaps(repostGaps))}`);
   resultCounts.clear();
   repostGaps.length = 0;
 }

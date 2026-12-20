@@ -31,8 +31,8 @@
 export interface GapSummary {
   n: number;
   p50: number; p90: number; p99: number; max: number;
-  /** How many gaps exceed each threshold (in periods). */
-  over: Record<string, number>;
+  /** How many gaps exceed each threshold (in periods), in threshold order. */
+  over: Array<[threshold: number, count: number]>;
 }
 
 /** Nearest-rank quantile of an ascending array; NaN when empty. */
@@ -46,8 +46,7 @@ export const GAP_THRESHOLDS: readonly number[] = [1.5, 2, 3];
 
 export function summarizeGaps(gapsInPeriods: readonly number[], thresholds: readonly number[] = GAP_THRESHOLDS): GapSummary {
   const s = [...gapsInPeriods].filter(Number.isFinite).sort((a, b) => a - b);
-  const over: Record<string, number> = {};
-  for (const t of thresholds) over[String(t)] = s.filter(g => g > t).length;
+  const over = thresholds.map((t): [number, number] => [t, s.filter(g => g > t).length]);
   return { n: s.length, p50: quantile(s, 0.5), p90: quantile(s, 0.9), p99: quantile(s, 0.99), max: s.length ? s[s.length - 1]! : NaN, over };
 }
 
@@ -76,6 +75,6 @@ export function chooseListingWindow(
 /** One line for a log: counts and quantiles only, never an identifier. */
 export function formatGapSummary(s: GapSummary): string {
   const f = (x: number) => (Number.isFinite(x) ? x.toFixed(2) : '—');
-  const over = Object.entries(s.over).map(([t, c]) => `>${t}: ${c}`).join(' ');
+  const over = s.over.map(([t, c]) => `>${t}: ${c}`).join(' ');
   return `n=${s.n} p50=${f(s.p50)} p90=${f(s.p90)} p99=${f(s.p99)} max=${f(s.max)} ${over}`;
 }

@@ -744,6 +744,27 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
 >
+> **2026-12-20, S40 presence gate + the listing-window measurement (`f4fae1c`;
+> ARCHITECTURE §8.4, §13 S40):** `POST /presence` holds a beacon only for an
+> account whose attested open is archived on that relay (404 `no-attested-open`
+> otherwise; the client retries that relay at 15 s / 60 s / 5 min). Unit suite
+> **2,300 pass + 2 expected-fail / 208 files**, typecheck 0 (four configs),
+> build clean (no test-face / dev-relay / dev-synthetic strings in `dist/`).
+> Local-only stack (fast clock, relay data not wiped, restarted before the
+> E2E runs): `smoke` + `storage-ui` **9/9 + 1 skipped** ("a provider we hold no
+> chain for" — fresh restart, nothing listed), `custody` (T9) **4/4** (13.5 min).
+> The relay's new `[Presence]` line over these runs: `stored 40`, no
+> `no-attested-open` (every open was archived before its first beacon).
+> **Measurement** (`scripts/presence-gaps.mts 3 40`, fast clock, 3 fresh
+> foreground providers, 40 min): 495 posts, all 200; **492 re-post gaps**,
+> p50 = period + 9 ms, p90 + 16 ms, p99 + 24 ms, max + 47 ms (period 15 s);
+> none > 1.5 periods. Loopback loses nothing, and Playwright keeps every page
+> `visible` with unthrottled timers (headless, headed, minimised, behind a
+> second page, and a plain Chrome over CDP all tried), so neither field loss
+> nor background throttling is in it — `DISCOVERY_LISTED_MS` stays 90 min.
+> Neither box had logged a single presence post (no relay line, no Caddy
+> access log); the `[Presence]` line now does, per 10-min sweep.
+>
 > **2026-12-20, T9 flakiness — root causes (SCREENING.md §22, ARCHITECTURE
 > §13 R13):** read off both ends of every dial with the new harness switches
 > (`E2E_LOG_DIR`: each device's whole console on close; `E2E_RTC_TRACE=1`:

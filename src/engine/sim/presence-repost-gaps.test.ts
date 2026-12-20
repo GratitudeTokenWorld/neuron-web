@@ -8,7 +8,8 @@ describe('presence re-post gaps — the summary and the window rule', () => {
     expect(quantile([], 0.5)).toBeNaN();
     const s = summarizeGaps([1, 1, 1, 2.1, 3.5]);
     expect(s.n).toBe(5);
-    expect(s.over).toEqual({ '1.5': 2, '2': 2, '3': 1 });
+    expect(s.over).toEqual([[1.5, 2], [2, 2], [3, 1]]);
+    expect(formatGapSummary(s)).toMatch(/>1\.5: 2 >2: 2 >3: 1$/);
     expect(formatGapSummary(s)).toContain('>3: 1');
     expect(summarizeGaps([]).n).toBe(0);
   });
