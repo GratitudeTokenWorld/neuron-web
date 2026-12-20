@@ -799,6 +799,24 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > provisional username released at 18:59 (FACE_USE_TTL) — a retry is not
 > blocked (a new key takes slot 2/3 on relay-2).
 >
+> **2026-12-20, a sign-up retry reuses its account key (`901e852`;
+> ARCHITECTURE §10.2 → *Face slots*):** unit tests for the attempt
+> (`src/ui/signup-attempt.test.ts` 8/8), the relay attacks (`relay/attest.test.ts`
+> 10/10: a full face retrying its bound key keeps its slots and one nullifier;
+> a key bound to one face carries no slot to another) and a second open for one
+> key (`identity-consensus.test.ts`); typecheck 0, build clean (dev strings
+> absent); `e2e/signup-retry` 2/2 + smoke 5/5 (LOCAL_ONLY + TEST_FACE): a
+> same-page retry after a cancelled PIN reuses key and attestations (one
+> judged session; relay logs one `(new)`), a retry after a reload reuses the
+> key and the relay logs `(retry)` on the same slot. **Deployed** to both
+> relays and served apps 20:33 UTC, no wipe, after 14 min with no
+> `[Judge]`/`[Recovery]` activity: `g1-resolve-smoke` and `backfill-smoke` all
+> pass; restart counts steady 60 s after the probes (relay-2's extra restart is
+> `backfill-smoke` stopping and starting it, by design). **Lucian, real
+> camera:** cancel the PIN once, retry — the log should say "reusing 2
+> attestation(s)", with no second camera session; or reload mid-flow and
+> retry — the relays should log `(retry)`, not a new slot.
+>
 > **2026-12-20, face slots given back, the frame gate, S40 (c), one-line
 > camera header (`424e36b`, `e530729`, `d50ba19`, `81a25e8`; ARCHITECTURE
 > §10.2, §13 S40):** full `npm test` **2,410 pass + 1 expected-fail / 215
