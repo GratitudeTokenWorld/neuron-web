@@ -51,8 +51,8 @@ export async function pushBlocksToProviders(
   providers: StorageProvider[],
   perBlockTimeoutMs = 20_000,
 ): Promise<void> {
-  // Smoke HTTP POST times out on large payloads, so only small blocks are
-  // pushed (and accepted: block-server.ts); 8 MB chunks are pulled.
+  // Only small blocks are pushed (and accepted: block-server.ts →
+  // MAX_PUSH_BYTES); 8 MB chunks are pulled.
   const allCids = [cid, ...additionalCids];
   await Promise.allSettled(providers.map(async provider => {
     if (!provider.smokeAddr) return;

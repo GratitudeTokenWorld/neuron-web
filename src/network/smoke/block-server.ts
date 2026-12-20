@@ -13,9 +13,10 @@ import type { OpfsBlocks } from './opfs';
 export const SMOKE_BLOCK_PORT = 5891;
 
 /**
- * Largest block an uploader pushes, and so the largest push accepted.
- * MEASURED (as recorded in handoff.ts): smoke HTTP POST times out on larger
- * payloads (~4 s internal limit), so 8 MB chunks are pulled, never pushed.
+ * Largest block an uploader pushes, and so the largest push accepted. 8 MB
+ * chunks are pulled, never pushed. UNMEASURED: the "POST times out on larger
+ * payloads" once recorded here was every push failing on its body type
+ * (SCREENING.md §22); re-measure before raising it.
  */
 export const MAX_PUSH_BYTES = 1 * 1024 * 1024;
 
@@ -37,6 +38,8 @@ export interface BlockServerDeps {
   onReadReceipt: () => ((envelope: unknown) => unknown) | undefined;
   /** None set: pushes are refused. */
   onBlockPush: () => BlockPushHandler | undefined;
+  /** How a pushed block is written — serialised per path with the store's own writes (path-writes.ts). */
+  write?: (path: string, data: Uint8Array) => Promise<void>;
 }
 
 /** The request body, or null once it passes `max` bytes — read no further than that. */
@@ -111,7 +114,7 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
         if (data.byteLength >= OPFS_WRITE_THRESHOLD) {
           await opfs.write(cid, data);
         } else {
-          await fs.write(`/blocks/${cid}`, data);
+          await (deps.write ?? ((p, d) => fs.write(p, d)))(`/blocks/${cid}`, data);
         }
         console.log(`[SmokeStore] push-receive: stored ${(data.byteLength / 1_048_576).toFixed(2)} MB for ${cid.slice(0, 20)}…`);
         onPush.received(cid, data.byteLength);

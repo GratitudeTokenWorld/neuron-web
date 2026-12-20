@@ -24,6 +24,8 @@ import {
 import { GossipSubAdapter, GossipSubHub, RelayHub } from './smoke/hubs';
 import { withStorageChannel, storageSignal, type SignalHub } from './smoke/storage-channel';
 import { PeerFallbacks, planFetch, fetchInStages } from './smoke/peer-fetch';
+import { DialHealth, isDialTimeout } from './smoke/dial-health';
+import { PathWrites } from './smoke/path-writes';
 import { OpfsBlocks } from './smoke/opfs';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 import { admitClaim, withdrawClaim, claimOf, coveredBy, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
@@ -102,6 +104,12 @@ export class SmokeStore {
   /** Set by StorageManager: storage messages sent to this node (smoke/storage-channel.ts). */
   onStorageMessage?: (kind: string, msg: unknown) => void;
 
+  /** Every smoke-FS write, one per path at a time: a push and a pull of one block land together (smoke/path-writes.ts). */
+  private writes = new PathWrites({ write: (p, d) => this.fs.write(p, d) });
+
+  /** Which peers' WebRTC connections never opened (smoke/dial-health.ts). */
+  private dials = new DialHealth();
+
   /** Bounded LRU of peers that might hold a block (smoke/peer-fetch.ts). */
   private peerFallbacks = new PeerFallbacks();
 
@@ -154,6 +162,7 @@ export class SmokeStore {
       opfs: this.opfs,
       onReadReceipt: () => this.onReadReceipt,
       onBlockPush: () => this.blockPushHandler,
+      write: (p, d) => this.writes.write(p, d),
     }));
 
     this.started = true;
@@ -174,12 +183,34 @@ export class SmokeStore {
   }
 
   /**
+   * Every HTTP-over-WebRTC request to `peer`. A dial that keeps timing out
+   * means smoke is holding a connection that will never open; drop it so the
+   * next dial negotiates afresh (smoke/dial-health.ts).
+   */
+  private async peerFetch(peer: string, url: string, init?: RequestInit): Promise<Response> {
+    const startedAt = Date.now();
+    try {
+      const res = await this.network.Http.fetch(url, init);
+      this.dials.opened(peer);
+      return res;
+    } catch (e) {
+      if (!isDialTimeout(e)) this.dials.opened(peer);   // it failed on an open channel
+      else if (this.dials.timedOut(peer, startedAt, Date.now())) {
+        console.warn(`[SmokeStore] no channel to ${peer.slice(0, 12)} opened in two dial windows — `
+          + 'dropping that connection so the next dial negotiates afresh');
+        this.network.WebRtc.terminate(peer).catch(() => { /* already gone */ });
+      }
+      throw e;
+    }
+  }
+
+  /**
    * Hand a signed read receipt to the peer that served us. Best-effort, unawaited:
    * receipts are cumulative, so the next one recovers a loss, and retrying would
    * put work on the read path.
    */
   async sendReadReceipt(peer: string, envelope: unknown): Promise<unknown> {
-    const res = await this.network.Http.fetch(`http://${peer}:${SMOKE_BLOCK_PORT}/receipt`, {
+    const res = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/receipt`, {
       method: 'POST', body: JSON.stringify(envelope),
     });
     // The provider's reply is untrusted: the caller verifies anything it uses.
@@ -214,7 +245,7 @@ export class SmokeStore {
   /** Persist the list of chunk CIDs for a manifest so deleteBlock can clean up OPFS. */
   private async saveChunkIndex(metaCid: string, chunkCids: string[]): Promise<void> {
     const before = await this.reachedBy(metaCid);
-    await this.fs.write(`/chunk-index/${metaCid}`,
+    await this.writes.write(`/chunk-index/${metaCid}`,
       new TextEncoder().encode(JSON.stringify(chunkCids)));
     await this.relist(metaCid, before);
   }
@@ -238,7 +269,7 @@ export class SmokeStore {
     // Merged, not replaced: a root has several claimants (D18), and one's
     // request must not drop what another's listed. Capped at one request's size.
     const group = [...new Set([...(await this.loadCacheGroup(rootCid) ?? []), ...subCids])].slice(0, MAX_REQUEST_CIDS);
-    await this.fs.write(`/cache-groups/${rootCid}`,
+    await this.writes.write(`/cache-groups/${rootCid}`,
       new TextEncoder().encode(JSON.stringify(group)));
     await this.relist(rootCid, before);
   }
@@ -264,7 +295,7 @@ export class SmokeStore {
 
   private async writeListingRoots(member: string, roots: string[]): Promise<void> {
     if (roots.length === 0) { try { await this.fs.delete(`/listed-by/${member}`); } catch { /* none */ } return; }
-    await this.fs.write(`/listed-by/${member}`, new TextEncoder().encode(JSON.stringify(roots)));
+    await this.writes.write(`/listed-by/${member}`, new TextEncoder().encode(JSON.stringify(roots)));
   }
 
   /** After `root`'s indexes changed from `before`: file it under each member it now lists, and only those. */
@@ -314,7 +345,7 @@ export class SmokeStore {
     const cid = await computeCID(data);
     console.log(`[SmokeStore] store: CID=${cid.slice(0, 20)}… writing to IDB (${mb} MB)`);
     try {
-      await this.fs.write(`/blocks/${cid}`, data);
+      await this.writes.write(`/blocks/${cid}`, data);
       console.log(`[SmokeStore] store: IDB write done in ${(performance.now() - t0).toFixed(0)} ms`);
     } catch (err) {
       console.error(`[SmokeStore] store: IDB write FAILED for ${mb} MB block`, err);
@@ -398,7 +429,7 @@ export class SmokeStore {
       const url = `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cidStr}`;
       console.log(`[SmokeStore] retrieve: fetching ${shortCid}… from ${peer.slice(0, 12)}`);
       const t0 = performance.now();
-      const resp = await this.network.Http.fetch(url);
+      const resp = await this.peerFetch(peer, url);
       if (!resp.ok) throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`);
       const data = new Uint8Array(await resp.arrayBuffer());
       // Content addressing is the only integrity check a peer cannot fake: a
@@ -412,7 +443,7 @@ export class SmokeStore {
         await this.opfs.write(cidStr, data);
       } else {
         try {
-          await this.fs.write(path, data);
+          await this.writes.write(path, data);
         } catch (err) {
           console.error(`[SmokeStore] retrieve: IDB write FAILED for ${mb} MB`, err);
           throw err;
@@ -827,7 +858,7 @@ export class SmokeStore {
         const t0 = performance.now();
         let resp: Response;
         try {
-          resp = await this.network.Http.fetch(url);
+          resp = await this.peerFetch(peer, url);
         } catch (e) {
           console.warn(`[SmokeStore] cache: fetch failed from ${peer.slice(0, 12)} —`, smokeErrStr(e));
           throw new Error(`peer ${peer.slice(0, 8)}: ${smokeErrStr(e)}`);
@@ -851,11 +882,11 @@ export class SmokeStore {
       if (data.byteLength >= OPFS_WRITE_THRESHOLD) {
         await this.opfs.write(cidStr, data);
       } else {
-        await this.fs.write(blockPath, data);
+        await this.writes.write(blockPath, data);
       }
     }
 
-    await this.fs.write(`/cached/${cidStr}`, new Uint8Array(0));
+    await this.writes.write(`/cached/${cidStr}`, new Uint8Array(0));
     if (owner) await this.recordOwner(cidStr, owner);
   }
 
@@ -878,7 +909,7 @@ export class SmokeStore {
     this.assertStarted();
     const r = admitClaim(await this.getClaims(cid), owner);
     if (r.outcome === 'kept' || r.outcome === 'full') return r.outcome;
-    await this.fs.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
+    await this.writes.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
     if (r.displaced) {
       console.warn(`[SmokeStore] ${cid.slice(0, 16)}…: claimant set full — attested ${owner.uploaderPub.slice(0, 12)}… `
         + `displaced unattested ${r.displaced.slice(0, 12)}…; the copy is pinned (no withdrawal deletes it) (DECISIONS.md D18)`);
@@ -897,7 +928,7 @@ export class SmokeStore {
     const r = withdrawClaim(prev, owner);
     if (!r.removed) return false;
     if (!r.bytesGo) {
-      await this.fs.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
+      await this.writes.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
     }
     return r.bytesGo;
   }
@@ -910,7 +941,7 @@ export class SmokeStore {
   /** Write the /cached/ marker after a push-receive, without fetching. Records no owner (see CachedOwner). */
   async markCached(cid: string): Promise<void> {
     this.assertStarted();
-    await this.fs.write(`/cached/${cid}`, new Uint8Array(0));
+    await this.writes.write(`/cached/${cid}`, new Uint8Array(0));
   }
 
   /** Are a block's bytes here (smoke FS or OPFS)? Reads none of them. */
@@ -939,10 +970,10 @@ export class SmokeStore {
     const push = async (): Promise<void> => {
       let resp: Response;
       try {
-        resp = await this.network.Http.fetch(url, {
-          method: 'POST',
-          body: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer,
-        });
+        // A Uint8Array: smoke's fetch sends string, Uint8Array or stream bodies
+        // and throws "Unknown body type" on an ArrayBuffer — after the headers,
+        // so the peer waited for a body that never came and every push timed out.
+        resp = await this.peerFetch(peerSmokeAddr, url, { method: 'POST', body: new Uint8Array(data) });
       } catch (e) {
         throw new Error(`push ${peerSmokeAddr.slice(0, 8)}: ${smokeErrStr(e)}`);
       }
@@ -958,7 +989,7 @@ export class SmokeStore {
       setTimeout(() => reject(new Error(`spot-check timeout after ${timeoutMs}ms`)), timeoutMs));
     const fetch = async (): Promise<Uint8Array> => {
       let resp: Response;
-      try { resp = await this.network.Http.fetch(url); }
+      try { resp = await this.peerFetch(smokeAddr, url); }
       catch (e) { throw new Error(`spot-check peer ${smokeAddr.slice(0, 8)}: ${smokeErrStr(e)}`); }
       if (!resp.ok) throw new Error(`spot-check peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`);
       return new Uint8Array(await resp.arrayBuffer());

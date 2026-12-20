@@ -1,7 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { SmokeStore, stunServersFromBootstrap } from './smoke-store';
 import { MAX_CLAIMANTS_PER_CID } from './storage/claims';
 import { parseStorageSignal, MAX_STORAGE_MSG_BYTES } from './smoke/storage-channel';
+import { DIAL_TIMEOUT_MS } from './smoke/dial-health';
 
 const claimsOf = async (store: SmokeStore, cid: string) => (await store.getClaims(cid))?.claims;
 
@@ -202,5 +203,59 @@ describe('SmokeStore.sendStorageMessage — to the party, on the signalling chan
     const idle = sender(false);
     expect(await idle.store.sendStorageMessage('p', 'cache', {})).toBe(false);
     expect(idle.sent).toEqual([]);
+  });
+});
+
+/** A started store whose smoke network is `http` + a terminate spy — no WebRTC. */
+function storeWith(fetch: (url: string, init?: RequestInit) => Promise<Response>) {
+  const store = new SmokeStore('ws://unused');
+  const terminate = vi.fn(async (_peer: string) => {});
+  const fake = store as unknown as { network: unknown; started: boolean };
+  fake.network = { Http: { fetch }, WebRtc: { terminate } };
+  fake.started = true;
+  return { store, terminate };
+}
+
+describe('SmokeStore — what it hands smoke', () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('pushes a body smoke can send: a Uint8Array of exactly the block, never an ArrayBuffer', async () => {
+    // smoke's fetch throws "Unknown body type" on an ArrayBuffer after the
+    // headers went out; the peer then waits for a body and every push timed
+    // out ("A timeout occured reading the http response signal", T9 2026-12-20).
+    const bodies: unknown[] = [];
+    const { store } = storeWith(async (_url, init) => { bodies.push(init?.body); return new Response('OK'); });
+    const backing = new Uint8Array([9, 9, 1, 2, 3, 9]);
+    await store.pushBlock('peer', 'bafkcid', backing.subarray(2, 5));
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toBeInstanceOf(Uint8Array);
+    expect([...(bodies[0] as Uint8Array)]).toEqual([1, 2, 3]);
+  });
+
+  it('drops a connection that never opens across two dial windows, and only that', async () => {
+    vi.useFakeTimers({ now: 0 });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const dead = async (url: string): Promise<Response> => {
+      throw new Error(`Connection to '${new URL(url).hostname}:5891' timed out`);
+    };
+    const { store, terminate } = storeWith(dead);
+    const probe = () => store.fetchBlockFromProvider('deadpeer', 'bafkcid').catch(() => {});
+    await probe();
+    await probe();                               // same window: one negotiation
+    expect(terminate).not.toHaveBeenCalled();
+    vi.setSystemTime(DIAL_TIMEOUT_MS);
+    await probe();                               // a window later, still nothing
+    expect(terminate).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledWith('deadpeer');
+  });
+
+  it('never drops a connection whose channel opened, however its request ended', async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { store, terminate } = storeWith(async () => { throw new Error('A timeout occured reading the http response signal'); });
+    for (let i = 0; i < 4; i++) {
+      vi.setSystemTime(i * DIAL_TIMEOUT_MS);
+      await store.fetchBlockFromProvider('slowpeer', 'bafkcid').catch(() => {});
+    }
+    expect(terminate).not.toHaveBeenCalled();
   });
 });
