@@ -1165,6 +1165,37 @@ service:
   interval. The timings are ours; the provider is never asked about its own
   speed.
 
+**Probe results are shared, signed and counted per human** (D11 option a,
+`content/probe-result.ts`). A node's own probes alone can never reach
+`MIN_DISTINCT_PROBERS` (3), so after each ladder walk the prober signs one
+result — network, prober, provider, file size (`small`; `large` reserved),
+knee, its own ceiling, rungs judged, samples, its own timestamp — with its
+engine key and `POST`s it to the relays with its open block (`relay/calibration.ts`,
+in memory, ≤ 8 probers per provider, newest by each prober's clock, ≤ 512
+results per prober, dropped one window after signing). A node weighing holders of its own content asks
+`GET /calibration?provider=…` (≤ 64 per request, at most once per quarter
+tick) and re-verifies everything: each signature, each prober's open under
+the consensus rule (`attestedOpenText`, the D18 shape), the window
+(`calibrationWindowMs` = 6 ticks), skew, network, and that no provider measured
+itself. The capacity credited is the **3rd-highest knee among distinct
+attested probers**, one result each (their newest). Its own result counts like
+anyone's, signed as ONE local account per device. Bounds:
+
+- **Inflation costs 3 humans.** Fewer than 3 colluding attested accounts
+  cannot raise a provider above the highest honest measurement; a ring of 3
+  sets any value. What that buys is planning, never money: capacity feeds
+  `planBySaturation` (fewer copies above the floor of 10), never earnings (#33).
+- **Withholding degrades, never trusts.** A relay can drop results, not forge
+  them; with fewer than 3 attested probers the provider gets the smallest rung
+  whatever it declared.
+- A knee at the prober's own ceiling (`PROBER_CEILING` = 16) is signed as such
+  and aggregates as `proberBound`/`lowerBoundOnly` — still credited, because
+  planning against a lower bound only over-replicates; never rendered as a
+  maximum.
+- **Not built:** the large-file (throughput) half — no provider hosts a
+  calibration file and nothing says which CID a prober should fetch; the record
+  reserves `size: 'large'` and refuses it until that is specified.
+
 ### 8.4 Presence and provider discovery
 
 - **Presence** (`content/presence.ts`): a signed, **off-chain** beacon carrying
@@ -2191,6 +2222,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S36 | **Custody is not gated on the storage commitment.** The committed `storedBytes` is the owner's declaration; holders still take in any signed cache request, so a modified client can commit 0 (or stay under the free gigabyte) and have more kept, unpaid — and can keep requesting repair after its coverage lapses. Nobody mints from it; the cost is fleet space. The honest client commits its real record and stops repairing uncovered files. The fix is designed and its consensus half is in place (the Merkle-sum root is on-chain, so no wipe is needed to add it): the cache request carries the leaf + inclusion proof against the owner's latest commit, the holder checks the proof, the manifest size and the owner's coverage from its verified head (`verifySumProof`, research A (c′)). Open sub-questions: head freshness (an older head shows more balance), proof refresh cost on frequent re-commits (unmeasured), and coverage from a head whose balance includes D16 pending credit | **OPEN** (2026-12-20, D2) | `network/storage/cache-intake.ts`, `content/publish-commitment.ts` |
 | S37 | **A back-dated delete skips accrual.** Consensus has no "now" (T2 bounds only the future), so a `storage-commit` that lowers `storedBytes` may claim its parent's millisecond and skip the accrual on the deleted bytes since the account's previous block. Bounded by that one interval × the bytes deleted; needs a modified client; the bytes leave the record. MEASURED: 10 GB over the tier, six periods idle → 600,000 milli-UNIT (600 UNIT) not burned | **open** — accepted residual unless Lucian wants it narrowed (e.g. a relay-observed first-seen floor at admission) | `src/ledger/storage-charge.test.ts` (*KNOWN RESIDUAL (S37)*) |
 | S38 | **D14's ceilings (relay-judged liveness, 2026-12-20).** Attacked before and after building (black-hat-review). Closed: a client-supplied descriptor (no endpoint takes one); a looped still (static abort); a picture for the identity behind a live head (sweep-frame identity gate on both relays — a test performs the splice); judge receipts and tickets replayed across accounts, requests, ticket sets or roles (all bound and spent once); frame substitution at the checker (hashes fixed by the judge before the draw); a client steering the pick by `requestId` (commit before nonces). Open, priced: **(a)** judge shopping — a client can discard tickets and ask again, bounded by 40 tickets per address per day, and with two identical relays it only matters if one is hostile; **(b)** a colluding relay can choose its nonce after seeing the other ticket, so it can make itself judge; **(c)** a rogue judge plus recorded video of a real stranger (walking toward a camera, acting) passes the checker, which proves only that the drawn frames are consistent, not that they were live or when — its 1:N gate still caps that stranger at `FACE_MAX`; **(d)** a virtual camera fed a real-time face puppet or deepfake passes both relays (no sensor attestation exists); **(e)** onboarding DoS: one worker per box, a no-face stream holds it until the 60-s setup deadline, so ~36–72 addresses (or /64s) cycling tickets hold one relay's judge all day (40 sessions × 60 s per address per day; half the picks name the other judge); **(f)** a stranger who learns an account key before its open can replace its live ticket (the request carries no key signature — d0-d14 §7 step 1.6), failing that creation once; **(g)** both relays see the face video (judge: every analysed frame; checker: 30–60), linked to IP, account and username — kept in memory only, logged as counts only | **OPEN** — (a)/(b) need the committee's finalised block in the seed; (c) needs a checker in another failure domain (§10.5) and sensor attestation; (d) has no fix in sight; (e) proof-of-work or account-signed tickets, or a no-face abort sooner than 60 s (would need honest traces); (f) an account-key signature on the ticket request | `relay/judge/`, `src/core/judge-protocol.ts`, `src/network/judge-client.ts` |
+| S39 | **Shared calibration's price (D11, 2026-12-20).** Signed probe results counted once per attested account, the 3rd-highest knee credited (§8.3). Closed: one local prober counting as three; forged, unattested, self-measured, other-network and replayed-past-the-window results (tests); one attested account filling a relay's store with made-up provider keys (≤ 512 per prober); and, found building it, the ladder never running against a spot-checked holder (every spot-check sample reset the walk's due time, so no holder was ever calibrated — `calibratedAt` now records walks only), and a walk too thin to judge (one batch per rung gave rungs 1 and 2 fewer than `MIN_SAMPLES_PER_LEVEL` = 3 samples; each rung now runs batches of its concurrency until it has 3). Open, priced: **(a)** a ring of 3 attested accounts sets any capacity for a provider — it lowers that provider's copies above the floor, never below 10, never earnings; **(b)** 8 attested accounts posting fresh results crowd honest probers out of a relay's per-provider slots — the provider falls to the smallest rung (more copies), and the client unions every relay; **(c)** a prober is not bound to having fetched anything: an attested human may sign a result for a provider it never probed (the 3-human bound is the only bound); **(d)** the throughput half is unbuilt | **open** — (a)–(c) are the decided bound; (d) needs a spec | `engine/content/probe-result.ts`, `network/storage/calibration-book.ts`, `relay/calibration.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
@@ -2251,7 +2283,6 @@ Not security findings, recorded so they are not lost:
   `X-Forwarded-For`, measured). Fix before mainnet: a per-source-IP limit in
   front of 443, or TLS in the relay's own WebSocket listener (SUPERNODE.md →
   *TLS termination*).
-- Calibration: PROPOSALS D11. (The read economy is connected since D10, 2026-12-20.)
 - **Storage, left open 2026-12-19** (from the adversarial review of the S26/S27
   fixes; design or low impact): withdrawal times are not persisted (S26); a holder applying a delete stamps
   its own-files withdrawal with its own clock rather than the delete's signed

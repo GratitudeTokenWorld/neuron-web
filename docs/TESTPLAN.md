@@ -776,6 +776,29 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > files, typecheck 0 (four configs), build clean (no test-face / dev-relay
 > strings in `dist/`). Client only; no relay change, no deploy, no wipe.
 >
+> **2026-12-20, D11 — shared calibration results (`fb6700b`, `2785208`,
+> `90d100f`, `6d1afa9`):** local-only stack (fast clock, relay data NOT
+> wiped; 50+ provider registrations accumulated). Run 1 (before the walk
+> fixes): `custody` 4/4 + `smoke` 5/5 + `storage-ui` 5/5 — but the device
+> logs held **no** `Calibrated` line in 16 min: spot-check samples reset the
+> walk's due time, so no holder was ever walked (fixed, `90d100f`). Run 2
+> (walks running): 12/14 — T9 steps 1 and 2 failed at upload on
+> `selectProviders: … 0 remote candidates` (the new providers not yet in the
+> salted discovery page — before any calibration ran, so not D11; class (e)
+> above with > 50 registrations). The walks that ran judged nothing (rungs 1
+> and 2 under 3 samples — fixed, `90d100f`). Run 3 (final client code
+> except the warm-up fetch, `6d1afa9`): **`custody` 4/4 + `smoke` 5/5**;
+> alice walked both holders and **signed and posted** each result (`degraded
+> at 1 concurrent — capacity 0`, then `stopped at 16 … the prober's own
+> ceiling`), and the local relay's `GET /calibration` served each back with
+> the prober's open; with one prober each, both stayed at the smallest rung
+> (correct: 3 are needed). The rung-1 degradation is what `6d1afa9`
+> addresses (the dial inside rung 1). Unit suite **2,245 pass + 2
+> expected-fail / 207 files**, typecheck 0 (four configs), build clean (no
+> test-face / dev-relay strings in `dist/`). Relay deployed to both boxes
+> (no wipe), pm2 online at 60 s; `g1-resolve-smoke` ALL CHECKS PASSED
+> (incl. the 8 new `/calibration` checks), `backfill-smoke` 7/7.
+>
 > **2026-12-20, retention step 1 — binary block codec (`375d461`, `1329baf`,
 > `8f6e0c8`, `2157494`):** unit suite **2,139 pass + 2 expected-fail** / 197
 > files (`engine/core/block-codec.test.ts`: every block type round-trips with
