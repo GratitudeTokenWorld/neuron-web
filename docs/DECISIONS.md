@@ -181,7 +181,7 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **S41 (a) — accepted**: a rogue custodian picked as judge can replay frames kept from an earlier session; opening the account still needs the PIN | "GO with your recommendations" | — |
 | **S41 (d)/(e) — a relay-side face rebind**: a live judged session + an account-key signature + the PIN, and the new face must still match the bound face (gradual ageing passes; a thief holding key + PIN cannot swap in their own face) | ditto | — |
 | **S39 (e) — keep the 8-prober cap** on throughput legs; the residual (8 attested accounts keep a provider's large-file figure low → more copies, never below the floor, never earnings) is accepted | ditto | `be87feb` |
-| **S40 (c) — gate the account directory on an attested open**, with a bounded holding area for records that arrive before their open | ditto | — |
+| **S40 (c) — gate the account directory on an attested open**, with a bounded holding area for records that arrive before their open | ditto | this commit (ARCHITECTURE §13 S40 (c), SUPERNODE `/resolve` and limits) |
 | **Checkpoint cosigners = the two baked relays, one failure domain — accepted for testnet only**; must change before mainnet (the scale-correct version: the account's k archive holders cosign; exclusivity for D21 needs k > n/2) | ditto | — |
 | **D21 — not yet decided.** Lucian asked for projections of a short (24 h) vs long (10 y) return window and raised streaming payments; proposed: claimable until claimed, sender may recall after 30 days, automatic return at 10 years as the pruning backstop, cosigners referee claim-vs-return | "D21 is an important question indeed … let's make some projections here" | — |
 

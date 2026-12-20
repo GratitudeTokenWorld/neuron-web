@@ -201,7 +201,9 @@ async function wireRelayNode(node: RelayNode) {
     }
     // G1 directory tier (/resolve).
     if (topic.endsWith('/accounts')) {
-      try { archiveAccountRecord(JSON.parse(new TextDecoder().decode(msg.data)), networkFromTopic(topic)); } catch { /* malformed */ }
+      // Source = the originating peer: its share of the pending set (accounts.ts, S40 (c)).
+      const source = msg.type === 'signed' ? `gossip:${msg.from.toString()}` : 'gossip:unsigned';
+      try { archiveAccountRecord(JSON.parse(new TextDecoder().decode(msg.data)), networkFromTopic(topic), source); } catch { /* malformed */ }
       return;
     }
     // File index: archiveFileRecord is async and not awaited; a failed verify just drops the record.

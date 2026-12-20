@@ -11,7 +11,7 @@ import { getShard } from '../src/engine/core/partition.js';
 import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { ARCHIVE_ENABLED, PEER_RELAYS, PROTOCOL_VERSION, dlog } from './config.js';
 import { backfill } from './backfill-limiter.js';
-import { accountStore, archiveAccountRecord } from './accounts.js';
+import { accountStore, archiveAccountRecord, hasPendingAccount } from './accounts.js';
 import { archiveFileRecord } from './files.js';
 import { engineBlockStore } from './engine-blocks.js';
 import { highestIndex } from './block-queries.js';
@@ -61,9 +61,12 @@ export function requestRecordBackfill(kind: 'account' | 'file', query: string, n
       // Settle only on a record the archive accepted (it re-verifies the
       // owner's signature): a peer answering with garbage must not switch
       // backfill off for this key.
-      if (rec && rec.pub && archiveAccountRecord(rec, network)) {
+      if (rec && rec.pub && archiveAccountRecord(rec, network, 'peer-backfill')) {
         backfill.settle(key);
         console.log(`[Backfill] healed account ${String(rec.pub).slice(0, 12)}… from a peer`);
+      } else if (rec && typeof rec.pub === 'string' && hasPendingAccount(network, rec.pub)) {
+        // Held: the directory admits it once its open is here (S40 (c)) — so fetch the chain too.
+        requestArchiveBackfill(rec.pub, network, highestIndex(engineBlockStore, network, rec.pub));
       }
     } else if (kind === 'file') {
       const body = await fetchFromPeers(`/files?${query}&network=${network}`);

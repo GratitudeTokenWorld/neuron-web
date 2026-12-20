@@ -57,7 +57,7 @@ import { engineBlockStore, loadEngineBlocks, releaseDeferredEngineBlocks, saveEn
 import { requestArchiveBackfill } from './backfill.js';
 import { BAKED_ATTESTERS, identityPolicy } from '../src/engine/core/trusted-attesters.js';
 import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
-import { loadAccounts, saveAccounts } from './accounts.js';
+import { loadAccounts, saveAccounts, sweepPendingAccounts } from './accounts.js';
 import { TOMBSTONE_SWEEP_MS, loadFiles, retireExpiredTombstones, saveFiles } from './files.js';
 import { IP_LOG_SWEEP_MS, sweepIpLogs } from './rate-limit.js';
 import { onPresenceOpenMissing, sweepPresence } from './presence.js';
@@ -85,6 +85,7 @@ function startTimers() {
   setInterval(sweepPresence, IP_LOG_SWEEP_MS).unref?.();
   setInterval(sweepProbeResults, IP_LOG_SWEEP_MS).unref?.();
   setInterval(() => { saveAccounts().catch(() => {}); }, 5_000);
+  setInterval(() => { sweepPendingAccounts(); }, 60_000).unref?.();
   setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
   setInterval(retireExpiredTombstones, TOMBSTONE_SWEEP_MS).unref?.();
   setInterval(() => { saveUsernames().catch(() => {}); }, 5_000);
@@ -113,6 +114,7 @@ async function main() {
   await loadGeneration();
   // Not gated on ARCHIVE_ENABLED: shares are identity infrastructure, not archival.
   await loadRecoveryShares();
+  // The engine archive first: the directory admits a record only for an account whose open it holds (S40 (c)).
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); }
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.

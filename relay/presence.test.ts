@@ -10,7 +10,8 @@ import {
   onPresenceOpenMissing, logPresenceCounts,
 } from './presence.js';
 import { presenceRepostMs } from '../src/engine/content/presence.js';
-import { accountStore } from './accounts.js';
+import { accountStore, archiveAccountRecord, clearAccounts } from './accounts.js';
+import { accountRecordPayload } from '../src/network/account-resolver.js';
 import { archiveEngineBlock, clearEngineBlocks } from './engine-blocks.js';
 import { TestChain } from './test-chains.js';
 import { encodeBlock } from '../src/engine/core/block.js';
@@ -33,9 +34,14 @@ const missing: string[] = [];
 onPresenceOpenMissing((network, pub) => missing.push(`${network}:${pub}`));
 const archive = (...blocks: Parameters<typeof encodeBlock>[0][]) => { for (const b of blocks) archiveEngineBlock(encodeBlock(b), 'testnet'); };
 const directoryRecord = (pub: string) => accountStore.set(`testnet:${pub}`, { pub, username: `u${pub.slice(0, 6)}`, network: 'testnet' });
+/** A record exactly as the client signs it (account-resolver.ts → accountRecordPayload). */
+function signedRecord(c: TestChain) {
+  const rec = { pub: c.pub, username: `u${c.pub.slice(2, 8)}`, createdAt: 1, faceMapHash: 'ab'.repeat(32) };
+  return { ...rec, _sig: sign(accountRecordPayload(rec as Parameters<typeof accountRecordPayload>[0]), c.kp.priv) };
+}
 
 beforeEach(() => {
-  clearPresence(); logPresenceCounts(() => {}); told.length = 0; missing.length = 0; accountStore.clear(); clearEngineBlocks();
+  clearPresence(); logPresenceCounts(() => {}); told.length = 0; missing.length = 0; clearAccounts(); clearEngineBlocks();
   ipPresenceGetLog.clear(); ipPresencePostLog.clear();
 });
 
@@ -224,7 +230,9 @@ describe('S40 — a held beacon costs an attested open, not a keypair', () => {
 
   it('the race: a beacon that beats its open is refused distinctly, and the same envelope is taken once the open lands', async () => {
     const fresh = new TestChain();
-    directoryRecord(fresh.pub);                       // the record usually arrives with the open
+    // The record usually arrives with the open; since S40 (c) the directory holds it pending until the open lands.
+    expect(archiveAccountRecord(signedRecord(fresh), 'testnet', 'gossip:p')).toBe(false);
+    expect(accountStore.has(`testnet:${fresh.pub}`)).toBe(false);
     const env = beacon(fresh.kp, Date.now());
     const early = await postAt(env);
     expect(early.status).toBe(404);
@@ -234,6 +242,7 @@ describe('S40 — a held beacon costs an attested open, not a keypair', () => {
     expect((await postAt(env)).status).toBe(200);     // the client's retry: same envelope
     expect(lookupPresence('testnet', [fresh.pub])).toEqual([env]);
     expect(isListedForDiscovery('testnet', fresh.pub)).toBe(true);
+    expect(accountStore.has(`testnet:${fresh.pub}`)).toBe(true);   // the waiting record came in with the open
   });
 
   it('a bare keypair (no directory record) triggers no peer backfill', async () => {

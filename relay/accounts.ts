@@ -2,7 +2,11 @@
  * Account-record archive (G1 directory tier, `/resolve`).
  * `${network}:${pub}` → record. Only ENGINE-VERIFIED records (self-signed
  * `account:{pub}:{username}:{createdAt}:{faceMapHash}`), so a forgery cannot
- * evict a real one. Owns the store and its dirty bit.
+ * evict a real one — and since S40 (c) only for an account whose ATTESTED OPEN
+ * this relay has archived, so a directory entry costs a human, not a keypair.
+ * A record that arrives before its open (the client publishes both at once, on
+ * different topics) waits in a bounded pending set until the open lands.
+ * Owns the store, the pending set and their dirty bit.
  */
 
 import { promises as fs } from 'fs';
@@ -72,12 +76,98 @@ export class AccountStore extends Map<string, AccountRecord> {
 export const accountStore = new AccountStore();
 let accountsDirty = false;
 
-export async function loadAccounts() {
+/** Is `pub`'s attested open archived here (engine-blocks.ts sets it: `EngineRowStore.hasOpen`). Unset: nothing is. */
+let openArchived: (network: string, pub: string) => boolean = () => false;
+export function setAccountOpenGate(fn: (network: string, pub: string) => boolean) { openArchived = fn; }
+
+/** A record's JSON: 420 B (probe) to 4,790 B on the live relays (MEASURED 2026-12-20, 4 records each); 3× headroom. */
+export const MAX_ACCOUNT_RECORD_BYTES = 16 * 1024;
+/**
+ * The pending set (records whose open is not archived here yet). Its removers: the open arriving (admitted),
+ * `ttlMs` (expired — the owner republishes every 20 s, so a real account's record comes back),
+ * a wipe. A full set refuses new entries and never evicts: once an open is archived its record bypasses the
+ * set, so a flood can delay no honest record past its open. Memory only.
+ */
+export const PENDING_ACCOUNTS = {
+  ttlMs: 5 * 60_000,
+  /** ≤ 10,000 × 16 KB = 160 MB at the size cap; 48 MB at the largest record measured. */
+  max: 10_000,
+  /**
+   * Per source: the originating gossip peer (a libp2p key — free to mint, so `max` is the real bound), a
+   * peer relay's backfill, or boot. Records carry no client IP: browsers reach the relay through Caddy.
+   */
+  perSource: 32,
+};
+
+interface PendingRecord { rec: AccountRecord; at: number; source: string }
+/** key → pending record; insertion order = age (a replacement is re-inserted), so expiry is a prefix. */
+const pendingAccounts = new Map<string, PendingRecord>();
+const pendingPerSource = new Map<string, number>();
+let pendingRefused = 0;
+
+function dropPending(key: string) {
+  const p = pendingAccounts.get(key);
+  if (!p) return;
+  pendingAccounts.delete(key);
+  const n = (pendingPerSource.get(p.source) ?? 1) - 1;
+  if (n > 0) pendingPerSource.set(p.source, n); else pendingPerSource.delete(p.source);
+}
+
+/** Drop expired pending records (on every hold and on a timer, server.ts). */
+export function sweepPendingAccounts(now = Date.now()) {
+  for (const [key, p] of pendingAccounts) {
+    if (now - p.at < PENDING_ACCOUNTS.ttlMs) break;
+    dropPending(key);
+  }
+  if (pendingRefused > 0) {
+    console.log(`[Archive] pending directory at its cap: refused ${pendingRefused} record(s) whose open is not archived here`);
+    pendingRefused = 0;
+  }
+}
+
+function holdPending(key: string, rec: AccountRecord, source: string, now: number) {
+  sweepPendingAccounts(now);
+  const prev = pendingAccounts.get(key);
+  if (prev && Number(rec._version ?? 0) < Number(prev.rec._version ?? 0)) return;
+  const sameSource = prev?.source === source;
+  if (!sameSource && (pendingPerSource.get(source) ?? 0) >= PENDING_ACCOUNTS.perSource) { pendingRefused++; return; }
+  if (!prev && pendingAccounts.size >= PENDING_ACCOUNTS.max) { pendingRefused++; return; }
+  dropPending(key);
+  pendingAccounts.set(key, { rec, at: now, source });
+  pendingPerSource.set(source, (pendingPerSource.get(source) ?? 0) + 1);
+  dlog(`[Archive] holding account record user=${String(rec.username)} acct=${String(rec.pub).slice(0, 12)}… until its open is archived`);
+}
+
+/** A record for `pub` is waiting for its open here — the presence and `/resolve` backfill triggers. */
+export function hasPendingAccount(network: string, pub: string, now = Date.now()): boolean {
+  const p = pendingAccounts.get(`${network}:${pub}`);
+  return !!p && now - p.at < PENDING_ACCOUNTS.ttlMs;
+}
+
+/** Pending records (tests, diagnostics). */
+export function pendingAccountCount(): number { return pendingAccounts.size; }
+
+/** `pub`'s attested open was just archived: its waiting record, if any, enters the directory. */
+export function admitPendingAccount(network: string, pub: string, now = Date.now()) {
+  const key = `${network}:${pub}`;
+  const p = pendingAccounts.get(key);
+  if (!p) return;
+  dropPending(key);
+  if (now - p.at >= PENDING_ACCOUNTS.ttlMs) return;
+  if (storeRecord(key, p.rec)) dlog(`[Archive] admitted held account record acct=${pub.slice(0, 12)}… (its open arrived)`);
+}
+
+export async function loadAccounts(now = Date.now()) {
+  let held = 0;
   try {
     for (const r of JSON.parse(await fs.readFile(ACCOUNTS_FILE, 'utf8'))) {
-      if (r && r.pub && r.network) accountStore.set(`${r.network}:${r.pub}`, r);
+      if (!r || !r.pub || !r.network) continue;
+      // The same gate as ingest: the file is this relay's own, but it was written before the gate existed and
+      // after a crash may name an open that never reached the archive. Load after the engine archive (server.ts).
+      if (openArchived(r.network, String(r.pub))) accountStore.set(`${r.network}:${r.pub}`, r);
+      else { holdPending(`${r.network}:${r.pub}`, r, 'boot', now); held++; }
     }
-    console.log(`[Archive] Loaded ${accountStore.size} account record(s)`);
+    console.log(`[Archive] Loaded ${accountStore.size} account record(s)${held ? ` (${held} without an archived open held as pending)` : ''}`);
   } catch { /* none yet */ }
 }
 export async function saveAccounts() {
@@ -86,23 +176,41 @@ export async function saveAccounts() {
   await atomicWrite(ACCOUNTS_FILE, JSON.stringify([...accountStore.values()]));
 }
 
-/** Wipe the directory. */
-export function clearAccounts() { accountStore.clear(); accountsDirty = true; }
+/** Wipe the directory and what waits for it. */
+export function clearAccounts() {
+  accountStore.clear(); accountsDirty = true;
+  pendingAccounts.clear(); pendingPerSource.clear(); pendingRefused = 0;
+}
 
-/** Archive an account record (verified, newest wins); true iff it was stored. */
-export function archiveAccountRecord(acc: Record<string, unknown> | null | undefined, network: string): boolean {
-  if (!ARCHIVE_ENABLED || !acc || !acc.pub || !acc.username) return false;
+/**
+ * Archive an account record: verified, bounded, newest wins — and stored only
+ * if the account's attested open is archived here (S40 (c)); otherwise held
+ * pending (`source` keys its share of the pending set). True iff it was stored.
+ */
+export function archiveAccountRecord(
+  acc: Record<string, unknown> | null | undefined, network: string, source = 'local', now = Date.now(),
+): boolean {
+  if (!ARCHIVE_ENABLED || !acc || typeof acc !== 'object' || !acc.pub || !acc.username) return false;
+  let size: number;
+  try { size = JSON.stringify(acc).length; } catch { return false; }
+  if (size > MAX_ACCOUNT_RECORD_BYTES) return false;
   const payload = accountRecordPayload(acc as SignedAccountRecord);
   try {
     if (!acc._sig || !engineVerify(String(acc._sig), payload, String(acc.pub))) return false;
   } catch { return false; }
   const key = `${network}:${acc.pub}`;
+  const rec = { ...acc, network };
+  if (!openArchived(network, String(acc.pub))) { holdPending(key, rec, source, now); return false; }
+  return storeRecord(key, rec);
+}
+
+function storeRecord(key: string, rec: AccountRecord): boolean {
   const existing = accountStore.get(key);
   // Owner-only publishing + per-publisher monotonic _version ⇒ newest wins.
-  if (existing && Number(acc._version ?? 0) < Number(existing._version ?? 0)) return false;
-  accountStore.set(key, { ...acc, network });
+  if (existing && Number(rec._version ?? 0) < Number(existing._version ?? 0)) return false;
+  accountStore.set(key, rec);
   accountsDirty = true;
-  dlog(`[Archive] Stored account record user=${acc.username} acct=${String(acc.pub).slice(0, 12)}…`);
+  dlog(`[Archive] Stored account record user=${String(rec.username)} acct=${String(rec.pub).slice(0, 12)}…`);
   return true;
 }
 

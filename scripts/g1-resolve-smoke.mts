@@ -7,14 +7,15 @@
  * Baked addresses).
  *
  * Acts as a headless client: dials the first relay in RELAYS (relay-1) over
- * raw TCP (port 9091), publishes an ENGINE-SIGNED account record on the global
+ * raw TCP (port 9091), publishes ENGINE-SIGNED account records on the global
  * `accounts` topic (exactly what a browser's publish tick does), then queries
  * EVERY relay in RELAYS over HTTPS (through the TLS proxy, as a browser does)
  * to exercise the full G1 resolution path:
  *
- *   1. every relay archives the record (`[Archive] Stored account record …`,
- *      logged only when the relay runs with DEBUG_ARCHIVE=1)
- *   2. cross-relay federation carries it to the relays we did NOT publish to
+ *   1. a bare keypair's record is never served (S40 (c): the directory admits
+ *      a record only for an account whose attested open it has archived)
+ *   2. the probe identity's record, published BEFORE its open, is not served
+ *      until the open lands, then is — on the relays we did NOT publish to too
  *   3. GET /resolve serves it, and the client-side verifier accepts it
  *   4. a FORGED record (bad signature, higher _version) must NOT evict it
  *
@@ -24,11 +25,11 @@
  * release endpoints gone), /files — the file index, including the inflated-size and
  * wrong-CID records its client-side fold must reject — and /calibration (D11).
  *
- * 29 checks per relay in RELAYS + 19 network-wide (77 with two relays)
+ * 31 checks per relay in RELAYS + 19 network-wide (81 with two relays)
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
- * Leaves one throwaway `g1smoke…` record in the relays' account archive —
- * dev-mode data, wiped with the next reset.
+ * Leaves one throwaway `g1smoke…` account (open, sends, directory record) in
+ * the relays' archives — dev-mode data, wiped with the next reset.
  */
 import { createLibp2p } from 'libp2p';
 import { tcp } from '@libp2p/tcp';
@@ -70,14 +71,24 @@ const check = (ok: boolean, label: string) => {
 };
 
 // ── The record a browser's publish tick would emit, engine-signed ────────────
-const keys = generateKeyPair();
-const username = `g1smoke${Date.now().toString(36)}`;
-const record: AccountRecord = {
-  username, pub: keys.pub, balance: 1_000_000, nonce: 0,
-  createdAt: Date.now(), faceMapHash: 'a'.repeat(64),
-  _gen: 0, _version: 1,
+// For the probe's attested identity (its open is published further down), and for a bare keypair.
+// Attested by every relay in RELAYS: archives admit only baked-attester opens (D0).
+const senderIdentity = await liveIdentity(RELAYS.map((r) => r.ssh));
+const keys = senderIdentity.keys;
+const signedRecord = (kp: { pub: string; priv: string }, name: string): AccountRecord => {
+  const rec: AccountRecord = {
+    username: name, pub: kp.pub, balance: 1_000_000, nonce: 0,
+    createdAt: Date.now(), faceMapHash: 'a'.repeat(64),
+    _gen: 0, _version: 1,
+  };
+  rec._sig = sign(accountRecordPayload(rec), kp.priv);
+  return rec;
 };
-record._sig = sign(accountRecordPayload(record), keys.priv);
+const username = `g1smoke${Date.now().toString(36)}`;
+const record = signedRecord(keys, username);
+const bare = generateKeyPair();
+const bareName = `g1bare${Date.now().toString(36)}`;
+const bareRecord = signedRecord(bare, bareName);
 
 // A forgery a malicious peer might gossip: same username, higher version,
 // attacker-controlled fields — but it cannot produce the owner's signature.
@@ -102,12 +113,35 @@ pubsub.subscribe(TOPIC);
 await sleep(4000); // let the gossipsub mesh form (1–3 heartbeats)
 
 await pubsub.publish(TOPIC, new TextEncoder().encode(JSON.stringify(record)));
-console.log(`published signed record username=${username}`);
+console.log(`published signed record username=${username} (its open not yet published)`);
+await pubsub.publish(TOPIC, new TextEncoder().encode(JSON.stringify(bareRecord)));
+console.log(`published a bare keypair's signed record username=${bareName}`);
 await pubsub.publish(TOPIC, new TextEncoder().encode(JSON.stringify(forged)));
 console.log('published forged record (must be dropped by relays)');
 await sleep(3000); // relay ingest + federation hop
 
-// ── Resolve from each relay directly ─────────────────────────────────────────
+// ── S40 (c): no attested open archived, no directory entry ──────────────────
+for (const r of RELAYS) {
+  const early = await resolveAccountFromRelays([r.http], { pub: keys.pub }, 'testnet');
+  check(early === null, `${r.name} holds a record back until its account's open is archived`);
+  const viaBare = await resolveAccountFromRelays([r.http], { username: bareName }, 'testnet');
+  const viaBarePub = await resolveAccountFromRelays([r.http], { pub: bare.pub }, 'testnet');
+  check(viaBare === null && viaBarePub === null, `${r.name} never serves a bare keypair's record`);
+}
+
+// The open (and the rest of the chain, used by the /pending-sends checks below).
+const recipient = generateKeyPair().pub;
+const chain = buildSenderChain(4, 2, recipient, senderIdentity); // open + 3 sends, index 2 → recipient
+const blockTopic = `neuronchain/v1/testnet/engine-blocks/${chain.blocks[0]!.shard}`;
+pubsub.subscribe(blockTopic);
+await sleep(2000);
+for (const b of chain.blocks) {
+  await pubsub.publish(blockTopic, encodeBlockMessage(0, encodeBlock(b)));
+}
+console.log(`published ${chain.blocks.length}-block sender chain (send @2 → offline recipient)`);
+await sleep(3000); // relay ingest + federation
+
+// ── Resolve from each relay directly: the held record came in with its open ─
 for (const r of RELAYS) {
   const viaName = await resolveAccountFromRelays([r.http], { username }, 'testnet');
   check(!!viaName && viaName.pub === keys.pub, `${r.name} resolves username → verified record`);
@@ -126,22 +160,10 @@ const missing = await resolveAccountFromRelays(RELAYS.map((r) => r.http), { user
 check(missing === null, 'unknown username resolves to null');
 
 // ── Offline-transfer discovery (/pending-sends) ──────────────────────────────
-// Publish a real signed sender chain whose send is addressed to a recipient
-// that is NOT online: the relays must archive the blocks and then answer
-// "what is addressed to <recipient>?" — the query a wiped-and-recovered
-// device uses to find transfers it slept through.
-const recipient = generateKeyPair().pub;
-// Attested by every relay in RELAYS: archives admit only baked-attester opens (D0).
-const senderIdentity = await liveIdentity(RELAYS.map((r) => r.ssh));
-const chain = buildSenderChain(4, 2, recipient, senderIdentity); // open + 3 sends, index 2 → recipient
-const blockTopic = `neuronchain/v1/testnet/engine-blocks/${chain.blocks[0]!.shard}`;
-pubsub.subscribe(blockTopic);
-await sleep(2000);
-for (const b of chain.blocks) {
-  await pubsub.publish(blockTopic, encodeBlockMessage(0, encodeBlock(b)));
-}
-console.log(`published ${chain.blocks.length}-block sender chain (send @2 → offline recipient)`);
-await sleep(3000); // relay ingest + federation
+// The sender chain published above has a send addressed to a recipient that
+// is NOT online: the relays must archive the blocks and then answer "what is
+// addressed to <recipient>?" — the query a wiped-and-recovered device uses to
+// find transfers it slept through.
 
 for (const r of RELAYS) {
   const { headIndex, sends } = await fetchPendingSends([r.http], recipient, 'testnet');
@@ -274,12 +296,12 @@ check(
   const blobUser = `g3smoke${Date.now().toString(36)}`;
   const { signKeyBlob } = await import('../src/engine/core/key-blob-sig.js');
   const unsignedBlob = {
-    pub: keys.pub, username: blobUser, encryptedKeys: 'ff'.repeat(24),
+    pub: bare.pub, username: blobUser, encryptedKeys: 'ff'.repeat(24),
     faceMapHash: 'a'.repeat(64), createdAt: Date.now(), updatedAt: Date.now(), pinVersion: 3,
   };
   // Unsigned first, so a relay that stored it would fail the round trip below.
   check((await storeKeyBlobOnRelays(bases, unsignedBlob, 'testnet')) === 0, 'POST /keyblob refuses an unsigned blob on every relay');
-  const fakeBlob = { ...unsignedBlob, sig: signKeyBlob(unsignedBlob, 'testnet', keys.priv) };
+  const fakeBlob = { ...unsignedBlob, sig: signKeyBlob(unsignedBlob, 'testnet', bare.priv) };
   const stored = await storeKeyBlobOnRelays(bases, fakeBlob, 'testnet');
   check(stored === RELAYS.length, `POST /keyblob accepted by ${stored}/${RELAYS.length} relays`);
   // A stranger's newer blob for the same pub (its own signature) must not replace it.
@@ -287,7 +309,7 @@ check(
   check((await storeKeyBlobOnRelays(bases, { ...forged, sig: signKeyBlob(forged, 'testnet', generateKeyPair().priv) }, 'testnet')) === 0,
     'POST /keyblob refuses a blob signed by another key');
   const fetched = await fetchKeyBlobFromRelays(bases, { username: blobUser }, 'testnet');
-  check(!!fetched && fetched.pub === keys.pub && fetched.encryptedKeys === fakeBlob.encryptedKeys,
+  check(!!fetched && fetched.pub === bare.pub && fetched.encryptedKeys === fakeBlob.encryptedKeys,
     'GET /keyblob round-trips the stored blob');
   check((await fetchKeyBlobFromRelays(bases, { username: `nosuch${Date.now().toString(36)}` }, 'testnet')) === null,
     'GET /keyblob for an unknown username yields null');
@@ -296,29 +318,29 @@ check(
     // Share store without an attested identity must be refused (this throwaway
     // account never went through face attestation on the relays).
     const ts = Date.now();
-    const payload = `recovery-share:${keys.pub}:testnet:${'ab'.repeat(32)}:${ts}`;
+    const payload = `recovery-share:${bare.pub}:testnet:${'ab'.repeat(32)}:${ts}`;
     const res = await fetch(`${r.http}/recovery-share`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
-      body: JSON.stringify({ accountId: keys.pub, share: 'ab'.repeat(32), ts, sig: sign(payload, keys.priv) }),
+      body: JSON.stringify({ accountId: bare.pub, share: 'ab'.repeat(32), ts, sig: sign(payload, bare.priv) }),
     });
     check(res.status === 409, `${r.name} refuses a share for an un-attested account (409, got ${res.status})`);
     // A forged store signature must be refused outright.
     const badSig = await fetch(`${r.http}/recovery-share`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
-      body: JSON.stringify({ accountId: keys.pub, share: 'ab'.repeat(32), ts: ts + 1, sig: 'cd'.repeat(32) }),
+      body: JSON.stringify({ accountId: bare.pub, share: 'ab'.repeat(32), ts: ts + 1, sig: 'cd'.repeat(32) }),
     });
     check(badSig.status === 403, `${r.name} refuses a forged share-store signature (403, got ${badSig.status})`);
     // D14 recovery step: no endpoint releases a share on client-supplied evidence — the trajectory release is gone.
     const rel = await fetch(`${r.http}/recovery-share/release`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
-      body: JSON.stringify({ accountId: keys.pub, challengeId: 'bogus', proof: {}, ephPub: '04' + 'ab'.repeat(64) }),
+      body: JSON.stringify({ accountId: bare.pub, challengeId: 'bogus', proof: {}, ephPub: '04' + 'ab'.repeat(64) }),
     });
     check(rel.status === 404, `${r.name} has no client-evidence share release (404, got ${rel.status})`);
 
     // Share status: reports holding without leaking secret material, and must
     // answer for an unknown account (the client's refresh planner treats an
     // error as "unreachable", which would wrongly suppress a repair).
-    const stRes = await fetch(`${r.http}/recovery-share/status?accountId=${keys.pub}&network=testnet`);
+    const stRes = await fetch(`${r.http}/recovery-share/status?accountId=${bare.pub}&network=testnet`);
     const st = stRes.ok ? await stRes.json() as Record<string, unknown> : {};
     check(
       stRes.status === 200 && st.has === false && st.shareHex === undefined,
@@ -333,7 +355,7 @@ check(
     // old one, and not the dev-only synthetic route, which must never exist on a box.
     const legacy = await fetch(`${r.http}/face-verify/verify`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
-      body: JSON.stringify({ accountId: keys.pub, challengeId: 'x', descriptor: new Array(128).fill(0.01), faceMapHash: 'x' }),
+      body: JSON.stringify({ accountId: bare.pub, challengeId: 'x', descriptor: new Array(128).fill(0.01), faceMapHash: 'x' }),
     });
     check(legacy.status === 404, `${r.name} has no client-descriptor attestation endpoint (404, got ${legacy.status})`);
     const dev = await fetch(`${r.http}/judge/dev-synthetic`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -343,14 +365,14 @@ check(
     const ticketReq = (body: unknown) => fetch(`${r.http}/judge/ticket`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' }, body: JSON.stringify(body),
     });
-    const unsigned = await ticketReq({ accountId: keys.pub, requestCommit: commit });
+    const unsigned = await ticketReq({ accountId: bare.pub, requestCommit: commit });
     check(unsigned.status === 400, `${r.name} refuses an unsigned judge-ticket request (400, got ${unsigned.status})`);
-    const forgedTicket = await ticketReq({ ...signTicketRequest('testnet', generateKeyPair(), commit), accountId: keys.pub });
+    const forgedTicket = await ticketReq({ ...signTicketRequest('testnet', generateKeyPair(), commit), accountId: bare.pub });
     check(forgedTicket.status === 403, `${r.name} refuses a judge-ticket request signed by another key (403, got ${forgedTicket.status})`);
     const js = await fetch(`${r.http}/judge/status`).then(x => x.json()).catch(() => ({})) as { judging?: boolean; slots?: number };
     check(js.judging === true && (js.slots ?? 0) >= 1, `${r.name} judges (slots=${js.slots ?? 'none'})`);
     // A recovery ticket (the only way to a judged release) is issued only for an account whose share is held here.
-    const recTicket = await ticketReq({ purpose: 'recovery', accountId: keys.pub, requestCommit: commit, ephPub: '04' + 'ab'.repeat(64) });
+    const recTicket = await ticketReq({ purpose: 'recovery', accountId: bare.pub, requestCommit: commit, ephPub: '04' + 'ab'.repeat(64) });
     check(recTicket.status === 404, `${r.name} issues no recovery ticket for an account it holds no share for (404, got ${recTicket.status})`);
   }
 }

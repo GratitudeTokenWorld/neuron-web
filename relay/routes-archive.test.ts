@@ -1,7 +1,7 @@
 import './test-data-dir.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'http';
-import { generateKeyPair, sign } from '../src/engine/core/keys.js';
+import { sign } from '../src/engine/core/keys.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { accountStore, archiveAccountRecord, clearAccounts } from './accounts.js';
 import { handleBlock, handleHeadProof, handlePendingSends, handleProviders, handleResolve, handleToken } from './routes-archive.js';
@@ -37,8 +37,11 @@ function allowScans(store: Map<string, unknown>) {
   for (const m of ITERATORS) delete (store as unknown as Record<PropertyKey, unknown>)[m];
 }
 
+/** A signed record for an account whose attested open is archived (the directory admits no other — S40 (c)). */
 function accountRecord(username: string) {
-  const kp = generateKeyPair();
+  const c = new TestChain();
+  archiveEngineBlock(encodeBlock(c.blocks[0]!), 'testnet');
+  const kp = c.kp;
   const createdAt = 1_700_000_000_000;
   const faceMapHash = 'ab'.repeat(32);
   const _sig = sign(`account:${kp.pub}:${username}:${createdAt}:${faceMapHash}`, kp.priv);

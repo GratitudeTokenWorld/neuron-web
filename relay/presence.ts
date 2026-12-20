@@ -28,7 +28,7 @@ import {
 } from '../src/engine/content/presence.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { formatGapSummary, summarizeGaps } from '../src/engine/sim/presence-repost-gaps.js';
-import { accountStore } from './accounts.js';
+import { accountStore, hasPendingAccount } from './accounts.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
 import {
   checkAndRecordIp, getClientIp, ipPresenceGetLog, ipPresencePostLog,
@@ -172,7 +172,8 @@ function admit(raw: unknown, network: string, now: number, opened: OpenGate): Pr
   // self-signed directory record (S40): a keypair could cycle MAX_PRESENCE.
   const key = keyOf(network, beacon.pub);
   if (!opened(network, beacon.pub)) {
-    if (accountStore.has(key)) openMissing(network, beacon.pub);
+    // A record waiting for this open (accounts.ts, S40 (c)) says the account exists: we probably missed its gossip.
+    if (accountStore.has(key) || hasPendingAccount(network, beacon.pub, now)) openMissing(network, beacon.pub);
     return 'no-attested-open';
   }
   const prev = presenceStore.get(key);

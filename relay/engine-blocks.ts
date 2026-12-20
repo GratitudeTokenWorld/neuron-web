@@ -10,6 +10,7 @@ import { ARCHIVE_ENABLED, ENGINE_BLOCKS_FILE, dlog } from './config.js';
 import { atomicWrite } from './persist.js';
 import { backfill } from './backfill-limiter.js';
 import { noteOpenArchived, pendingFaceUses } from './face-slots.js';
+import { admitPendingAccount, setAccountOpenGate } from './accounts.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import { isListedForDiscovery, onDiscoveryListingChange, setPresenceGate } from './presence.js';
 import { FutureDeferrals } from '../src/engine/net/future-deferrals.js';
@@ -29,8 +30,9 @@ export function engineArchiveVersion(): number { return archiveVersion; }
 // (presence.ts → DISCOVERY_LISTED_MS); the presence sweep is that ring's remover.
 export const engineBlockStore = new EngineRowStore(isListedForDiscovery);
 onDiscoveryListingChange((network, pub) => engineBlockStore.relistProvider(network, pub));
-// A beacon is held only for an account whose attested open is archived (S40).
+// A beacon is held — and a directory record stored — only for an account whose attested open is archived (S40).
 setPresenceGate((network, pub) => engineBlockStore.hasOpen(network, pub));
+setAccountOpenGate((network, pub) => engineBlockStore.hasOpen(network, pub));
 // `${network}:${accountId}:${index}` → hash. Two hashes at one height = a
 // double-spend. Since G2 recipients hold no sender chains, so forks are noticed
 // HERE and both blocks gossiped on the shard's conflict topic (clients verify, fraud.ts).
@@ -205,7 +207,11 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);
   // The account exists — its face slot is now held for good (face-slots.ts).
-  if (block.index === 0) { pendingFaceUses.delete(block.accountId); noteOpenArchived(network, block.accountId); }
+  if (block.index === 0) {
+    pendingFaceUses.delete(block.accountId);
+    noteOpenArchived(network, block.accountId);
+    admitPendingAccount(network, block.accountId);   // its directory record may have won the race (S40 (c))
+  }
   dlog(`[Archive] Stored ${block.type} acct=${block.accountId.slice(0, 12)}… idx=${block.index} shard=${block.shard}`);
 }
 
