@@ -454,7 +454,7 @@ shares (per owner), `recovery-share.ts` (one account's shares),
 
 DECISIONS.md → *chain retention* and *residuals* (2026-12-19/20). What is built:
 the checkpoint, the D19 closure, the S37 bound, and D21 (wait / recall after
-360 days / 10-year UBI pot — *D21* below). **Pruning is not built** (plan below).
+360 days / 10-year UBI pot — *D21* below). **Pruning: the rule and its measurement are built; no store deletes yet** (below).
 
 **The record** (`engine/core/checkpoint.ts`). A `checkpoint` block (codec tag
 12) on the account's OWN chain, written by the account, carrying a record
@@ -554,16 +554,51 @@ Over the ASSUMED human mix (40/55/5) ≈ 690 KB per account, **≈ 6.2 PB for
 2026-12-19 §4). The year since the checkpoint dominates; 10 checkpoints are
 under 6 KB.
 
-**Not built — the plan, precisely.**
-1. *Pruning* (consensus-visible): a payment (send/receive) at index i may be
-   dropped by a holder once the chain has a checkpoint whose own timestamp is
-   ≥ 10 periods after block i's (`PAYMENT_RETENTION_PERIODS`, the account's
-   own clock). Needs: (i) a checkpoint-rooted accumulator (leaf 0 of a segment
-   = the checkpoint) so head proofs and `buildHeadProof` stop needing index 0
-   contiguous — today `/head-proof` and `AccountStore` require genesis-forward
-   chains; (ii) `addBlock`/`replayPersisted` entry "apply from a checkpoint";
-   (iii) the relay height index and `claimedSends` bounded by the window.
-2. *Return-to-sender with a claim window* — the open problem is ordering two
+**Pruning — the rule is built, no store deletes yet (2026-12-20).**
+`engine/core/pruning.ts` → `prunePlan(chain, view)`: a `send`/`receive` goes
+once it is resolved (send claimed / recalled / pooled; receive released or
+its source voided) and a checkpoint at a LATER index is ≥ 10 whole periods
+after it (the account's own clock, T3 — a back-dated payment after a
+checkpoint is never covered); of the checkpoints, the first of each period is
+kept forever and later ones go under the same rule (D20); the genesis, the
+head, the latest checkpoint and its parent are never dropped; every other
+type is kept. MEASURED (`sim/chain-retention.ts measurePruning`, a real
+25-period account, 24 payments a period, every block `AccountStore`-valid):
+360 of 625 blocks go, binary 175 → 79 KB, relay records 183 → 82 KB,
+IndexedDB rows 290 → 128 KB (+ 11 KB of 32-B leaves while the accumulator is
+one tree). DERIVED per account at age 50, relay records: idle 197 → 66 KB,
+typical 15.0 → 3.3 MB, heavy 498 → 110 MB, machine 7.0 → 1.5 GB; a pruned
+account then grows by one checkpoint (~595 B) a period. Over the ASSUMED
+human mix: **33 MB → 7.3 MB per account, 309 PB → 68 PB for 10¹⁰ accounts per
+copy** (95 PB if leaves stay). A provider keeps its settles (only payments
+are pruned): 36 → 25 MB at 50 years and still growing ~0.25 MB a year at the
+256-receipt cap — a question for Lucian.
+
+**Why nothing deletes yet — what deletion needs, in order.** Every store
+replays genesis-forward today (`replayPersisted`, the relay's archive load and
+the cosigner view, `AccountStore`), so a gap truncates the chain behind it:
+wiring `prunePlan` into a delete before (1)–(4) would destroy accounts.
+1. A checkpoint-rooted accumulator (leaf 0 of a segment = the checkpoint) so
+   head proofs and `buildHeadProof` stop needing index 0 contiguous — today
+   `/head-proof` and `AccountStore` require genesis-forward chains. Until then
+   a holder must keep 32 B per dropped block to validate the next root.
+2. An `addBlock`/`replayPersisted` entry "apply from a checkpoint" (balance,
+   `storedBytes` and `pending` from the cosigned statement; kept older blocks —
+   NFT, update, storage — restored by inclusion, not by step).
+3. The relay height index, `claimedSends` and the referee table
+   (`forgetSends`) bounded by the window.
+4. **A stale-source rule before any receive is dropped.** Dropping a receive
+   drops its source from `claimedSends` (S33's guard): a second receive of
+   that send is then shown by any holder or G2 packet that still has the send
+   (an unpruned mirror). Proposed: a send covered by a sender checkpoint
+   ≥ 10 periods later never backs a receive — deterministic in the sender's
+   held chain, and D21 has pooled an unclaimed one by then anyway.
+5. Dropping non-first checkpoints breaks the `seq`/`prev` links of the
+   kept-forever record: each kept checkpoint still stands on its own
+   cosignatures, but continuity then needs the leaves or a segment root.
+
+**Superseded plan, kept for the record:**
+- *Return-to-sender with a claim window* — the open problem is ordering two
    chains without a cross-signer timestamp (T3). Proposed rule: a send's
    window closes at the **sender's** k-th checkpoint after it (its own chain,
    so every holder agrees); the return is a `send-return` block on the
@@ -2571,7 +2606,7 @@ baseline*).
 | `liveness-evidence.ts` | receipts from any key launder liveness — 0 honest repair placements, 13–40 of 40 objects lost in 90 days; self-reported clocks are unbounded (S10, S11; PROPOSALS D7, D9, research C) | 2026-09-26 |
 | `presence-scope.ts` | presence on the global topic is `O(providers)` per node, and every other gossip topic inventoried by scope and need (S5; research D) | 2026-09-26 |
 | `presence-repost-gaps.ts` | a live provider's presence re-post gaps vs `DISCOVERY_LISTED_MS`: summary + the rule that sets the window once n ≥ 3 / target; local run (`scripts/presence-gaps.mts`): 492 gaps, max period + 47 ms — too few and loss-free, window kept (§8.4) | 2026-12-20 |
-| `chain-retention.ts` | retention windows from real signed blocks: a send is 679 B canonical, 258 B binary (it was a 1,559 B hex IndexedDB row before the codec, now 445 B); encode/decode µs per block; a typical account (3 tx/day) costs its device 731 KB/yr (ten years fit a phone), a 1 tx/min machine 343 MB/yr; at 10¹⁰ humans each retained year is ~6.6 PB of archive (×K). Pruning bodies breaks G2 head proofs and delta sync unless a checkpoint replaces the prefix; the reference accumulator costs O(chain) per block. Also found: clients persist whole subscribed shards (O(N/4096)) and a held send can be received twice (docs/research/2026-12-19/chain-retention.md) | 2026-12-19 |
+| `chain-retention.ts` | retention windows from real signed blocks: a send is 679 B canonical, 258 B binary (it was a 1,559 B hex IndexedDB row before the codec, now 445 B); encode/decode µs per block; a typical account (3 tx/day) costs its device 731 KB/yr (ten years fit a phone), a 1 tx/min machine 343 MB/yr; at 10¹⁰ humans each retained year is ~6.6 PB of archive (×K). Pruning bodies breaks G2 head proofs and delta sync unless a checkpoint replaces the prefix; the reference accumulator costs O(chain) per block. Also found: clients persist whole subscribed shards (O(N/4096)) and a held send can be received twice (docs/research/2026-12-19/chain-retention.md). Step 3 (`measurePruning`, `prunedSteadyState`): the decided pruning rule on a real 25-period chain drops 360 of 625 blocks (binary 175 → 79 KB); DERIVED at age 50 over the human mix 33 → 7.3 MB per account, 309 → 68 PB per copy at 10¹⁰ (§4.6) | 2026-12-19, step 3 2026-12-20 |
 
 ---
 

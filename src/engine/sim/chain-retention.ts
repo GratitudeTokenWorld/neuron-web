@@ -67,6 +67,7 @@ import { attestAt } from '../core/test-identity.js';
 import { identityPolicy } from '../core/trusted-attesters.js';
 import { cosign, checkpointToHex, type CheckpointStatement } from '../core/checkpoint.js';
 import { MAX_ATTESTATION_TTL_MS } from '../core/attestation.js';
+import { prunePlan } from '../core/pruning.js';
 
 export const KB = 1024;
 export const MB = 1024 * KB;
@@ -716,4 +717,107 @@ export function probePruning(length: number, keepFrom: number, sendIndex: number
     tailApplyOk: tailApply.ok,
     tailApplyReason: tailApply.reason,
   };
+}
+
+// ── 7. Pruning (step 3): bytes per account before / after the decided rule ────
+
+export interface PruningMeasurement {
+  years: number;
+  paymentsPerYear: number;
+  blocks: number;
+  /** Every block of the built chain passed `AccountStore.apply`. */
+  allValid: boolean;
+  dropped: number;
+  permanentCheckpoints: number;
+  /** Encoded bytes of the chain as held: binary (archive), relay records, IndexedDB rows. */
+  before: { binary: number; relayRow: number; idbRow: number };
+  after: { binary: number; relayRow: number; idbRow: number };
+  /** 32 B per dropped block: what a holder still keeps while the accumulator is one tree over all leaves. */
+  leafBytes: number;
+}
+
+/**
+ * MEASURED: build one real account over `years` periods — the open, a
+ * cosigned checkpoint at the start of every period from the second, and
+ * `paymentsPerYear` payments (alternating send / receive) spread over each
+ * period — every block checked by the shipping `AccountStore`; then ask the
+ * shipping rule (`core/pruning.ts prunePlan`) what may go with every payment
+ * resolved, and measure the chain in each stored encoding before and after.
+ * Builds are O(n²) in hashing (the reference accumulator), so the activity
+ * here is small; heavier profiles are DERIVED from per-block sizes.
+ */
+export function measurePruning(years: number, paymentsPerYear: number, ts0 = Date.UTC(2026, 0, 1)): PruningMeasurement {
+  const attesters = Array.from({ length: OPEN_ATTESTERS }, () => generateKeyPair());
+  const cosigners = [generateKeyPair(), generateKeyPair()];
+  const a = openChain(attesters, ts0);
+  const other = generateKeyPair().pub;
+  let prevCp = a.blocks[0]!.hash;
+  let seq = 0;
+  for (let y = 0; y < years; y++) {
+    const start = ts0 + y * YEAR_MS;
+    if (y > 0) {
+      const h = head(a);
+      const statement: CheckpointStatement = {
+        network: 'testnet', accountId: a.keys.pub, seq: ++seq, prev: prevCp,
+        throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
+        balance: h.balance, pending: 0n, ubiThrough: 0, ubi: 0n, pooled: [],
+      };
+      const t = start + 1;
+      const cosigs = cosigners.map(k => cosign(statement, k, t, t + MAX_ATTESTATION_TTL_MS));
+      prevCp = append(a, { type: 'checkpoint', timestamp: t, balance: h.balance, checkpoint: checkpointToHex({ statement, cosigs }) }).hash;
+    }
+    for (let i = 0; i < paymentsPerYear; i++) {
+      const t = start + 2 + Math.floor(((i + 1) * (YEAR_MS - 4)) / (paymentsPerYear + 1));
+      if (i % 2 === 0) {
+        append(a, { type: 'send', timestamp: t, balance: head(a).balance - AMOUNT, recipient: other, amount: AMOUNT, recipientName: USERNAME_B });
+      } else {
+        append(a, {
+          type: 'receive', timestamp: t, balance: head(a).balance + AMOUNT, sourceHash: hashHex(utf8ToBytes(`src ${y} ${i}`)),
+          amount: AMOUNT, senderPub: other, senderName: USERNAME_B,
+        });
+      }
+    }
+  }
+  const store = new AccountStore(true);
+  let allValid = true;
+  for (const b of a.blocks) if (!store.apply(b).ok) allValid = false;
+
+  const plan = prunePlan(a.blocks, { sendResolved: () => true, receiveSettled: () => true }, YEAR_MS);
+  const dropped = new Set(plan.drop);
+  const sum = (blocks: readonly Block[]) => blocks.reduce((s, b) => {
+    const m = measureBlock(b);
+    return { binary: s.binary + m.binary, relayRow: s.relayRow + m.relayRow, idbRow: s.idbRow + m.idbRow };
+  }, { binary: 0, relayRow: 0, idbRow: 0 });
+  return {
+    years, paymentsPerYear, blocks: a.blocks.length, allValid,
+    dropped: dropped.size, permanentCheckpoints: plan.permanentCheckpoints.length,
+    before: sum(a.blocks),
+    after: sum(a.blocks.filter(b => !dropped.has(b.index))),
+    leafBytes: dropped.size * 32,
+  };
+}
+
+/**
+ * DERIVED steady state of one account at `ageYears` under the rule, from
+ * per-block sizes: before = everything since the open; after = the open, one
+ * permanent checkpoint per period, and the payments of the last
+ * `retention + 1` periods (a period-p payment goes once a checkpoint in
+ * period ≥ p + retention exists — written before the first send of that
+ * period, so up to one extra period is held). `leaves` adds 32 B per dropped
+ * block, the floor while the accumulator stays one tree over every leaf.
+ */
+export function prunedSteadyState(args: {
+  perYear: number; blocksPerYear: number; ageYears: number; open: number; checkpoint: number; retention?: number;
+  /** Bytes and blocks per year that are never pruned (storage settles: only payments go). */
+  keptPerYear?: number; keptBlocksPerYear?: number;
+}): { before: number; after: number; afterWithLeaves: number } {
+  const retention = args.retention ?? 10;
+  const years = Math.ceil(args.ageYears);
+  const kept = args.keptPerYear ?? 0;
+  const payments = args.perYear - kept;
+  const before = args.open + args.ageYears * args.perYear + Math.max(0, years - 1) * args.checkpoint;
+  const keptYears = Math.min(args.ageYears, retention + 1);
+  const after = args.open + args.ageYears * kept + keptYears * payments + Math.max(0, years - 1) * args.checkpoint;
+  const droppedBlocks = Math.max(0, args.ageYears - keptYears) * (args.blocksPerYear - (args.keptBlocksPerYear ?? 0));
+  return { before, after, afterWithLeaves: after + droppedBlocks * 32 };
 }

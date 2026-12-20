@@ -3,7 +3,7 @@ import {
   measureBuiltCheckpoint, freshNodeBytes,
   measureBlockSizes, measureCheckpoint, measureCodecTiming, sizeOf, yearlyCost, BINARY_ENVELOPE, heldBytes, deviceYearsFit, mixPerYear,
   projectArchive, measuredArchiveBalance, shardSubscriptionBytesPerYear, measureAccumulator,
-  secondsPerBlockAt, probePruning,
+  secondsPerBlockAt, probePruning, measurePruning, prunedSteadyState,
   PROFILES, WINDOWS, FOREVER_HORIZON_YEARS, DEVICE_BUDGETS, MIXES, KB, MB, GB, TB,
   type YearlyCost,
 } from './chain-retention.js';
@@ -205,4 +205,46 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     // A node that never saw the genesis cannot take a chain tail (delta sync, snapshot-less bootstrap).
     expect(p.tailApplyOk).toBe(false);
   }, 60_000);
+  it('step 3: the decided pruning rule on a real chain, and per account at 10^10 (DERIVED)', () => {
+    // MEASURED: a real 25-period account, 24 payments a period, every block AccountStore-valid.
+    const r = measurePruning(25, 24);
+    const pct = (a: number, b: number) => `${(100 * (1 - a / b)).toFixed(0)} %`;
+    console.log(`\n  real chain, 25 periods × 24 payments (${r.blocks} blocks): dropped ${r.dropped}, permanent checkpoints ${r.permanentCheckpoints}`);
+    console.log(`    binary ${fmt(r.before.binary)} → ${fmt(r.after.binary)} (−${pct(r.after.binary, r.before.binary)}); ` +
+      `relay ${fmt(r.before.relayRow)} → ${fmt(r.after.relayRow)}; IndexedDB ${fmt(r.before.idbRow)} → ${fmt(r.after.idbRow)}; ` +
+      `+ ${fmt(r.leafBytes)} of leaves while the accumulator is one tree`);
+    expect(r.allValid).toBe(true);
+    // 24 checkpoints (periods 1..24), all first-of-period, all kept.
+    expect(r.permanentCheckpoints).toBe(24);
+    // The period-24 checkpoint is the latest: periods 0..14 (24 − 10) go, 15..24 stay — 11 periods held.
+    expect(r.dropped).toBe(15 * 24);
+    expect(r.after.binary).toBeLessThan(r.before.binary * 0.5);
+
+    // DERIVED per profile, relay records (what an archive holds per copy), at 20 and 50 years.
+    const ck = measureBuiltCheckpoint(m).block.relayRow;
+    const rows: string[] = [];
+    let mixBefore = 0; let mixAfter = 0; let mixLeaves = 0;
+    for (const [name, c] of Object.entries(costs)) {
+      for (const age of [20, 50]) {
+        const settles = c.profile.settlesPerYear;
+        const s = prunedSteadyState({
+          perYear: c.relayRow, blocksPerYear: c.blocksPerYear, ageYears: age, open: open.relayRow, checkpoint: ck,
+          keptPerYear: settles * sizeOf(m.sizes, 'storage-settle (256 receipts)').relayRow, keptBlocksPerYear: settles,
+        });
+        rows.push(`  ${name.padEnd(8)} age ${age}: ${fmt(s.before)} → ${fmt(s.after)} (with leaves ${fmt(s.afterWithLeaves)})`);
+        if (age === 50 && name in MIXES.humans) {
+          const w = MIXES.humans[name as keyof typeof MIXES.humans];
+          mixBefore += w * s.before; mixAfter += w * s.after; mixLeaves += w * s.afterWithLeaves;
+        }
+      }
+    }
+    console.log(rows.join('\n'));
+    console.log(`  human mix at 50 y, ×10^10 accounts, one copy: ${fmt(mixBefore * 1e10)} → ${fmt(mixAfter * 1e10)} ` +
+      `(with leaves ${fmt(mixLeaves * 1e10)}); per account ${fmt(mixBefore)} → ${fmt(mixAfter)}`);
+    // The pruned account stops growing but for one checkpoint a period.
+    const t = costs.typical;
+    const at = (age: number) => prunedSteadyState({ perYear: t.relayRow, blocksPerYear: t.blocksPerYear, ageYears: age, open: open.relayRow, checkpoint: ck }).after;
+    expect(at(50) - at(20)).toBe(30 * ck);
+    expect(mixAfter).toBeLessThan(mixBefore / 4);
+  }, 120_000);
 });
