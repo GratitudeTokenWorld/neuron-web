@@ -1,40 +1,39 @@
 /**
  * Deploy probes only: a real, relay-attested identity for a throwaway account.
  * Since D0 an archive admits an open only with k = 2 attestations from the
- * baked attesters, bound to the account key and network, so a probe can no
- * longer publish a self-made open. It asks each relay to attest a random
- * synthetic descriptor, exactly as the TEST_FACE dev path does.
+ * baked attesters, bound to the account key and network; since D14 a relay
+ * attests only a camera session it judged itself. So the probe asks each box
+ * over ssh to sign with its own attester key (scripts/probe-attest.mts) —
+ * relay 1 as judge, the rest as spot-checkers — which only the operator can do.
  *
- * Cost per run, per relay: one face-DB entry (no remover — dev data, gone only
- * with the relay's data dir) and one of the per-IP daily attestations (24 on testnet).
+ * Needs the ops key: PROBE_SSH_KEY (default ~/.ssh/neuron-ops). Costs nothing
+ * a person needs: no face-DB entry, no per-IP attestation.
  */
+import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { generateKeyPair, type KeyPair } from '../src/engine/core/keys.js';
-import type { TypedAttestation } from '../src/engine/core/attestation.js';
-import { computeFaceMapHash } from '../relay/face.js';
+import { PERSONHOOD_JUDGED, PERSONHOOD_SPOTCHECK, type TypedAttestation } from '../src/engine/core/attestation.js';
+import { deriveCommitment } from '../src/engine/core/identity.js';
 
-export async function liveIdentity(httpBases: readonly string[]): Promise<{
+const SSH_KEY = process.env.PROBE_SSH_KEY || join(homedir(), '.ssh', 'neuron-ops');
+
+/** `boxes`: ssh targets (`ubuntu@<ip>`) of the attester relays, the judge first. */
+export async function liveIdentity(boxes: readonly string[], network = 'testnet'): Promise<{
   keys: KeyPair; nullifier: string; attestations: TypedAttestation[]; timestamp: number;
 }> {
   const keys = generateKeyPair();
-  const descriptor = Array.from({ length: 128 }, () => Math.random() - 0.5);
-  const faceMapHash = await computeFaceMapHash(descriptor);
-  const headers = { 'Content-Type': 'application/json', 'x-network': 'testnet' };
-  let nullifier: string | undefined;
-  const attestations: TypedAttestation[] = [];
-  for (const base of httpBases) {
-    const ch = await fetch(`${base}/face-verify/challenge`, { method: 'POST', headers, body: '{}' });
-    if (!ch.ok) throw new Error(`${base} challenge: ${ch.status} ${await ch.text()}`);
-    const { challengeId } = await ch.json() as { challengeId: string };
-    // The first relay's nullifier is the anchor the others countersign (one commitment).
-    const res = await fetch(`${base}/face-verify/verify`, {
-      method: 'POST', headers,
-      body: JSON.stringify({ descriptor, faceMapHash, accountId: keys.pub, username: '', challengeId, nullifier }),
-    });
-    if (!res.ok) throw new Error(`${base} verify: ${res.status} ${await res.text()}`);
-    const data = await res.json() as { nullifier: string; attestation: TypedAttestation };
-    nullifier ??= data.nullifier;
-    attestations.push(data.attestation);
-  }
+  const nullifier = `probe-${randomBytes(8).toString('hex')}#0`;
+  const claim = deriveCommitment(nullifier, keys.pub);
+  const attestations = boxes.map((box, i) => {
+    const type = i === 0 ? PERSONHOOD_JUDGED : PERSONHOOD_SPOTCHECK;
+    const out = execFileSync('ssh', ['-i', SSH_KEY, '-o', 'BatchMode=yes', box,
+      `cd ~/neuron-web && . ~/.relay-env && npx tsx scripts/probe-attest.mts ${network} ${keys.pub} ${claim} ${type}`,
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
+    const line = out.trim().split('\n').pop() ?? '';
+    return JSON.parse(line) as TypedAttestation;
+  });
   const timestamp = Math.max(...attestations.map(a => a.issuedAt));
-  return { keys, nullifier: nullifier!, attestations, timestamp };
+  return { keys, nullifier, attestations, timestamp };
 }

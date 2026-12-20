@@ -102,7 +102,7 @@ async function waitFor(fn: () => Promise<boolean>, ms: number): Promise<boolean>
 // ── 0. An attested identity, while BOTH relays are up ───────────────────────
 // Archives admit only opens attested by the baked pair (D0), and the target
 // re-checks the open when it backfills it.
-const identity = await liveIdentity([RELAYS.keep.http, RELAYS.target.http]);
+const identity = await liveIdentity([`ubuntu@${RELAYS.keep.ip}`, `ubuntu@${RELAYS.target.ip}`]);
 
 // ── 1. Open the gap ──────────────────────────────────────────────────────────
 console.log(`stopping ${RELAYS.target.name} to create a real outage window…`);

@@ -51,8 +51,8 @@ import { liveIdentity } from './probe-identity.mjs';
 const POLICY = identityPolicyFor('testnet');
 
 const RELAYS = [
-  { name: 'relay-1', dial: '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU', http: 'https://185-104-183-95.nip.io' },
-  { name: 'relay-2', dial: '/ip4/185.104.183.196/tcp/9091/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP', http: 'https://185-104-183-196.nip.io' },
+  { name: 'relay-1', ssh: 'ubuntu@185.104.183.95', dial: '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU', http: 'https://185-104-183-95.nip.io' },
+  { name: 'relay-2', ssh: 'ubuntu@185.104.183.196', dial: '/ip4/185.104.183.196/tcp/9091/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP', http: 'https://185-104-183-196.nip.io' },
 ];
 const TOPIC = 'neuronchain/v1/testnet/accounts';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -125,7 +125,7 @@ check(missing === null, 'unknown username resolves to null');
 // device uses to find transfers it slept through.
 const recipient = generateKeyPair().pub;
 // Attested by every relay in RELAYS: archives admit only baked-attester opens (D0).
-const chain = buildSenderChain(4, 2, recipient, await liveIdentity(RELAYS.map((r) => r.http))); // open + 3 sends, index 2 → recipient
+const chain = buildSenderChain(4, 2, recipient, await liveIdentity(RELAYS.map((r) => r.ssh))); // open + 3 sends, index 2 → recipient
 const blockTopic = `neuronchain/v1/testnet/engine-blocks/${chain.blocks[0]!.shard}`;
 pubsub.subscribe(blockTopic);
 await sleep(2000);
@@ -277,13 +277,17 @@ check(
       !!ch.challengeId && Array.isArray(ch.sequence) && ch.sequence.length === 3 && new Set(ch.sequence).size === 3,
       `${r.name} draws a 3-action recovery challenge (${ch.sequence?.join('→') ?? 'none'})`,
     );
-    // A recovery challenge must NOT be spendable on the attestation endpoint
-    // (it is issued without the enrolment IP cap — an unmetered side door).
-    const misuse = await fetch(`${r.http}/face-verify/verify`, {
+    // D14: no endpoint attests a client-supplied descriptor any more — not the
+    // old one, and not the dev-only synthetic route, which must never exist on a box.
+    const legacy = await fetch(`${r.http}/face-verify/verify`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
       body: JSON.stringify({ accountId: keys.pub, challengeId: ch.challengeId, descriptor: new Array(128).fill(0.01), faceMapHash: 'x' }),
     });
-    check(misuse.status === 400, `${r.name} refuses a recovery challenge for attestation (400, got ${misuse.status})`);
+    check(legacy.status === 404, `${r.name} has no client-descriptor attestation endpoint (404, got ${legacy.status})`);
+    const dev = await fetch(`${r.http}/judge/dev-synthetic`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    check(dev.status === 404, `${r.name} has no dev synthetic-face route (404, got ${dev.status})`);
+    const js = await fetch(`${r.http}/judge/status`).then(x => x.json()).catch(() => ({})) as { judging?: boolean; slots?: number };
+    check(js.judging === true && (js.slots ?? 0) >= 1, `${r.name} judges (slots=${js.slots ?? 'none'})`);
     // A photo-style proof (no expression movement) must be refused by the
     // trajectory gate — this is the attack the challenge sequence closes.
     if (ch.challengeId && ch.sequence) {
