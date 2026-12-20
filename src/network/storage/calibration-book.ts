@@ -13,7 +13,7 @@ import { STORAGE_TICK_MS, type StorageProviderState as StorageProvider } from '.
 import { DEFAULT_CONCURRENCY, type DeviceClass } from '../../engine/content/device-capacity';
 import { CalibrationRun, effectiveCapacity, LADDER, MIN_SAMPLES_PER_LEVEL } from '../../engine/content/calibration';
 import {
-  aggregateProbeResults, calibrationWindowMs, checkSignedProbeResult, MAX_PROBERS_PER_PROVIDER, probeResultPayload,
+  aggregateProbeResults, calibrationWindowMs, checkSignedProbeResult, probeResultPayload, probeSlotFor, probeSlotRank,
   type ProbeResult, type SharedCalibration, type SignedProbeResult,
 } from '../../engine/content/probe-result';
 import { attestedOpenText } from '../../engine/core/open-identity';
@@ -60,7 +60,9 @@ export class CalibrationBook {
 
   /**
    * Verified results inside the window, provider → prober → its newest, at
-   * most MAX_PROBERS_PER_PROVIDER per provider. Only providers this node asked
+   * most MAX_PROBERS_PER_PROVIDER per provider — the lowest-ranked under this
+   * book's own salt, so whichever relay answers, and however fresh, the
+   * union keeps the same probers (S39 (b)). Only providers this node asked
    * about or measured; swept with them, and pruned by the window (`sweep`).
    */
   private readonly shared = new Map<string, Map<string, ProbeResult>>();
@@ -79,7 +81,13 @@ export class CalibrationBook {
     /** The attested local account results are signed as; none ⇒ we measure but publish nothing. */
     prober: () => ProberIdentity | undefined;
     transport: () => CalibrationTransport | undefined;
-  }) {}
+    /** Secret salt for `probeSlotRank`; random per book unless a test pins it. */
+    slotSalt?: Uint8Array;
+  }) {
+    this.slotSalt = deps.slotSalt ?? crypto.getRandomValues(new Uint8Array(32));
+  }
+
+  private readonly slotSalt: Uint8Array;
 
   /**
    * How long a calibration stands, and the window a prober counts once in —
@@ -151,16 +159,15 @@ export class CalibrationBook {
     return kept;
   }
 
-  /** Hold `r` as its prober's newest; when the provider is full, a newer result displaces the oldest. */
+  /** Hold `r` as its prober's newest; when the provider is full, a better-ranked prober displaces the worst (never a fresher one). */
   private keep(r: ProbeResult): boolean {
     const held = this.shared.get(r.provider) ?? new Map<string, ProbeResult>();
     const prev = held.get(r.prober);
     if (prev && prev.ts >= r.ts) return false;   // T3: its own clock only
-    if (!prev && held.size >= MAX_PROBERS_PER_PROVIDER) {
-      let oldest: ProbeResult | undefined;
-      for (const h of held.values()) if (!oldest || h.ts < oldest.ts) oldest = h;
-      if (!oldest || oldest.ts >= r.ts) return false;
-      held.delete(oldest.prober);
+    if (!prev) {
+      const slot = probeSlotFor(held.keys(), r.prober, p => probeSlotRank(this.slotSalt, r.provider, p));
+      if (slot === 'crowded') return false;
+      if ('evict' in slot) held.delete(slot.evict);
     }
     held.set(r.prober, r);
     this.shared.set(r.provider, held);

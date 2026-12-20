@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { generateKeyPair, sign, verify, type KeyPair } from '../core/keys.js';
 import {
   aggregateProbeResults, calibrationWindowMs, checkSignedProbeResult, parseSignedProbeResult, probeResultPayload,
-  PROBE_RESULT_MAX_SKEW_MS, type ProbeResult, type SignedProbeResult,
+  PROBE_RESULT_MAX_SKEW_MS, MAX_PROBERS_PER_PROVIDER, probeSlotFor, probeSlotRank, type ProbeResult, type SignedProbeResult,
 } from './probe-result.js';
 import { effectiveCapacity, MIN_DISTINCT_PROBERS } from './calibration.js';
 
@@ -163,5 +163,25 @@ describe('counting results — distinct ATTESTED accounts, once each (D11 option
     const other = generateKeyPair();
     const a = agg([r(probers[0]!, { provider: other.pub }), r(probers[1]!, { network: 'mainnet' }), r(probers[2]!)]);
     expect(a.distinctProbers).toBe(1);
+  });
+});
+
+describe('probe slots: chosen by a keyed rank, never by freshness (S39 (b))', () => {
+  const rank = (p: string) => p;   // identity rank: the names order the probers
+  const eight = Array.from({ length: MAX_PROBERS_PER_PROVIDER }, (_, i) => `p${i}`);
+
+  it('takes a prober while there is room, then displaces only the worst-ranked, and only for a better rank', () => {
+    expect(probeSlotFor(eight.slice(1), 'p9', rank)).toEqual({ room: true });
+    expect(probeSlotFor(eight, 'p0a', rank)).toEqual({ evict: 'p7' });
+    expect(probeSlotFor(eight, 'p9', rank)).toBe('crowded');
+  });
+
+  it('ranks by the holder\'s salt: same inputs agree, another salt reorders', () => {
+    const a = new Uint8Array(32).fill(1);
+    const b = new Uint8Array(32).fill(2);
+    const pr = generateKeyPair().pub;
+    expect(probeSlotRank(a, provider.pub, pr)).toBe(probeSlotRank(a.slice(), provider.pub, pr));
+    expect(probeSlotRank(a, provider.pub, pr)).not.toBe(probeSlotRank(b, provider.pub, pr));
+    expect(probeSlotRank(a, provider.pub, pr)).not.toBe(probeSlotRank(a, generateKeyPair().pub, pr));
   });
 });

@@ -8,6 +8,8 @@ import { deriveCommitment } from '../../engine/core/identity';
 import { attestAt, testIdentityPolicy } from '../../engine/core/test-identity';
 import { probeResultPayload, calibrationWindowMs, type ProbeResult, type SignedProbeResult } from '../../engine/content/probe-result';
 import { MIN_DISTINCT_PROBERS } from '../../engine/content/calibration';
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import type { StorageProviderState } from '../../engine/content/provider-ledger';
 
 const policy = testIdentityPolicy();
@@ -31,6 +33,11 @@ function result(prober: KeyPair, over: Partial<ProbeResult> = {}, signer = probe
   return { result: r, signature: sign(probeResultPayload(r), signer.priv) };
 }
 
+/** The book's slot salt in the S39 (b) tests, and the rank recomputed here independently of probe-result.ts. */
+const SALT = new Uint8Array(32).fill(9);
+const rankOf = (prober: string) => bytesToHex(sha256(new Uint8Array([...SALT, ...utf8ToBytes(`${provider.pub}\n${prober}`)])));
+const byRank = (kps: KeyPair[]) => [...kps].sort((a, b) => (rankOf(a.pub) < rankOf(b.pub) ? -1 : 1));
+
 function book(opts: {
   me?: ProberIdentity; transport?: CalibrationTransport; declared?: number;
   fetchMs?: (level: number) => number;
@@ -53,6 +60,7 @@ function book(opts: {
     identityPolicy: () => policy,
     prober: () => opts.me,
     transport: () => opts.transport,
+    slotSalt: SALT,
   });
 }
 
@@ -101,6 +109,24 @@ describe('CalibrationBook — results counted only when signed by an ATTESTED ac
     b.ingest({ results: [...spam, result(probers[1]!, { knee: 128, ceiling: 128 })], opens: opensOf(...probers) }, only);
     expect(b.sharedOf(provider.pub).distinctProbers).toBe(2);
     expect(b.capacity(provider.pub)).toBe(1);
+  });
+
+  it('S39 (b): fresher results from other attested accounts — another relay\'s union — cannot push the held probers out', () => {
+    // Relay A serves the 8 that rank lowest under this book's salt, an hour
+    // old; relay B serves 8 others, fresh. Under freshness eviction B's took
+    // every slot, whichever relay answered first.
+    const ranked = byRank(Array.from({ length: 16 }, () => generateKeyPair()));
+    const honest = ranked.slice(0, 8);
+    const attackers = ranked.slice(8);
+    const fromA = honest.map(p => result(p, { ts: Date.now() - 3_600_000 }));
+    const fromB = attackers.map(p => result(p, { knee: 1, ceiling: 1 }));
+    for (const order of [[...fromA, ...fromB], [...fromB, ...fromA]]) {
+      const b = book();
+      b.ingest({ results: order, opens: opensOf(...ranked) }, only);
+      expect(b.sharedOf(provider.pub).distinctProbers).toBe(8);
+      const held = new Set([...(b as unknown as { shared: Map<string, Map<string, unknown>> }).shared.get(provider.pub)!.keys()]);
+      expect(held).toEqual(new Set(honest.map(h => h.pub)));
+    }
   });
 
   it('the provider\'s own result about itself counts nothing', () => {

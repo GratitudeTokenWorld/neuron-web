@@ -22,6 +22,7 @@
  */
 
 import { STORAGE_TICK_MS } from './provider-ledger.js';
+import { hashHex, utf8ToBytes } from '../core/hash.js';
 import { LADDER, MIN_DISTINCT_PROBERS, type CalibrationResult } from './calibration.js';
 
 /**
@@ -36,11 +37,41 @@ export const PROBE_RESULT_MAX_SKEW_MS = 60_000;
 
 /**
  * Results one holder keeps per provider (relay and client alike) — distinct
- * probers, newest by each prober's own timestamp. MIN_DISTINCT_PROBERS plus
- * room for honest disagreement; ASSUMED, not measured. Crowding the honest
- * probers out takes this many attested accounts.
+ * probers, chosen by `probeSlotRank`, each prober's newest. MIN_DISTINCT_PROBERS
+ * plus room for honest disagreement; ASSUMED, not measured.
  */
 export const MAX_PROBERS_PER_PROVIDER = 8;
+
+/**
+ * A prober's rank for a provider's slots at one holder: H(salt ‖ provider ‖
+ * prober), lowest kept. The salt is the holder's own secret (random per relay
+ * process, per client book), so neither posting order, freshness nor a key
+ * ground before its open buys a slot — an attacker holds ≈ its share of the
+ * attested probers that reach this holder (ARCHITECTURE §13 S39 (b)).
+ */
+export function probeSlotRank(salt: Uint8Array, provider: string, prober: string): string {
+  return hashHex(salt, utf8ToBytes(`${provider}\n${prober}`));
+}
+
+/**
+ * Where `prober` goes among a provider's held probers (it holds none yet):
+ * `room` while under MAX_PROBERS_PER_PROVIDER, else it displaces the
+ * worst-ranked held prober (`evict`) if it ranks below it, else `crowded`.
+ */
+export function probeSlotFor(
+  held: Iterable<string>, prober: string, rank: (prober: string) => string,
+): { room: true } | { evict: string } | 'crowded' {
+  let size = 0;
+  let worst: string | undefined;
+  let worstRank = '';
+  for (const p of held) {
+    size++;
+    const r = rank(p);
+    if (worst === undefined || r > worstRank) { worst = p; worstRank = r; }
+  }
+  if (size < MAX_PROBERS_PER_PROVIDER || worst === undefined) return { room: true };
+  return rank(prober) < worstRank ? { evict: worst } : 'crowded';
+}
 
 /** Highest rung a result may name — the top of the ladder. */
 const TOP_RUNG = LADDER[LADDER.length - 1]!;

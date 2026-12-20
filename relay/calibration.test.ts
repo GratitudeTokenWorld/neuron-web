@@ -15,6 +15,8 @@ import { createOpenBlock } from '../src/engine/core/block.js';
 import { blockToBase64 } from '../src/engine/core/block-codec.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
 import { attestAt, testIdentityPolicy } from '../src/engine/core/test-identity.js';
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 
 const NOW = 1_800_000_000_000;
 const provider = generateKeyPair();
@@ -31,7 +33,13 @@ function post(prober: KeyPair, over: Partial<ProbeResult> = {}, opts: { open?: u
 }
 const accept = (body: unknown, now = NOW) => acceptProbeResult(body, 'testnet', now, attested);
 
-beforeEach(() => { clearProbeResults(); });
+/** The relay's slot salt in these tests, and the rank recomputed here independently of probe-result.ts. */
+const SALT = new Uint8Array(32).fill(7);
+const rankOf = (prober: string) => bytesToHex(sha256(new Uint8Array([...SALT, ...utf8ToBytes(`${provider.pub}\n${prober}`)])));
+const byRank = (kps: KeyPair[]) => [...kps].sort((a, b) => (rankOf(a.pub) < rankOf(b.pub) ? -1 : 1));
+const heldProbers = () => new Set(lookupProbeResults('testnet', [provider.pub], NOW).results.map(r => r.result.prober));
+
+beforeEach(() => { clearProbeResults(SALT); });
 
 describe('relay calibration results — held as their prober signed them (D11)', () => {
   it('stores an attested prober\'s signed result and serves it, with the prober\'s open, per network', () => {
@@ -93,17 +101,54 @@ describe('relay calibration results — held as their prober signed them (D11)',
     expect(heldProberOpens()).toBe(0);
   });
 
-  it(`holds at most ${MAX_PROBERS_PER_PROVIDER} probers per provider: a newer result displaces the oldest, an older one is crowded out`, () => {
-    const probers = Array.from({ length: MAX_PROBERS_PER_PROVIDER }, () => generateKeyPair());
-    probers.forEach((p, i) => expect(accept(post(p, { ts: NOW - 100 + i }))).toBe('stored'));
-    expect(accept(post(generateKeyPair(), { ts: NOW - 200 }))).toBe('crowded');
-    const late = generateKeyPair();
-    expect(accept(post(late, { ts: NOW }))).toBe('stored');
+  it(`holds at most ${MAX_PROBERS_PER_PROVIDER} probers per provider, the lowest-ranked; a higher-ranked newcomer is crowded out`, () => {
+    const ranked = byRank(Array.from({ length: MAX_PROBERS_PER_PROVIDER + 2 }, () => generateKeyPair()));
+    const kept = ranked.slice(0, MAX_PROBERS_PER_PROVIDER);
+    // Post the two worst-ranked first, so the store is full of the rest only after they are in.
+    for (const p of [...ranked].reverse()) expect(['stored', 'crowded']).toContain(accept(post(p)));
+    expect(heldProbers()).toEqual(new Set(kept.map(k => k.pub)));
     const held = lookupProbeResults('testnet', [provider.pub], NOW);
-    expect(held.results).toHaveLength(MAX_PROBERS_PER_PROVIDER);
-    expect(held.results.map(r => r.result.prober)).not.toContain(probers[0]!.pub);
     expect(Object.keys(held.opens)).toHaveLength(MAX_PROBERS_PER_PROVIDER);
     expect(heldProberOpens()).toBe(MAX_PROBERS_PER_PROVIDER);
+    // A full provider refuses a worse-ranked prober however fresh its result.
+    expect(accept(post(ranked.at(-1)!, { ts: NOW + 1000 }), NOW + 1000)).toBe('crowded');
+  });
+
+  it('S39 (b): attested accounts posting FRESHER results cannot push the honest probers out', () => {
+    // 16 attested accounts: the 8 that rank lowest under this relay's salt are
+    // honest and posted first, an hour old; the other 8 post fresh ones after.
+    // Under freshness eviction the newcomers took every slot.
+    const ranked = byRank(Array.from({ length: 2 * MAX_PROBERS_PER_PROVIDER }, () => generateKeyPair()));
+    const honest = ranked.slice(0, MAX_PROBERS_PER_PROVIDER);
+    const attackers = ranked.slice(MAX_PROBERS_PER_PROVIDER);
+    for (const h of honest) expect(accept(post(h, { ts: NOW - 3_600_000 }))).toBe('stored');
+    for (const a of attackers) expect(accept(post(a, { ts: NOW }))).toBe('crowded');
+    expect(heldProbers()).toEqual(new Set(honest.map(h => h.pub)));
+  });
+
+  it('S39 (b): which probers are held does not depend on posting order or freshness', () => {
+    const ranked = byRank(Array.from({ length: 2 * MAX_PROBERS_PER_PROVIDER }, () => generateKeyPair()));
+    const want = new Set(ranked.slice(0, MAX_PROBERS_PER_PROVIDER).map(k => k.pub));
+    // Worst-ranked first and freshest, best-ranked last and oldest.
+    ranked.slice().reverse().forEach((p, i) => accept(post(p, { ts: NOW - i * 1000 })));
+    expect(heldProbers()).toEqual(want);
+    clearProbeResults(SALT);
+    // Shuffled.
+    const shuffled = ranked.slice().sort(() => Math.random() - 0.5);
+    shuffled.forEach((p, i) => accept(post(p, { ts: NOW - (shuffled.length - i) * 1000 })));
+    expect(heldProbers()).toEqual(want);
+  });
+
+  it('S39 (b): a held prober\'s newer result replaces its own, and an expired one frees its slot for the next-ranked', () => {
+    const ranked = byRank(Array.from({ length: MAX_PROBERS_PER_PROVIDER + 1 }, () => generateKeyPair()));
+    ranked.slice(0, MAX_PROBERS_PER_PROVIDER).forEach((p, i) =>
+      expect(accept(post(p, { ts: i === 0 ? NOW - PROBE_RESULT_TTL_MS + 10 : NOW }))).toBe('stored'));
+    expect(accept(post(ranked[1]!, { ts: NOW + 1, knee: 4 }), NOW + 1)).toBe('stored');
+    expect(probeResultStore.size).toBe(MAX_PROBERS_PER_PROVIDER);
+    const later = NOW + 20;
+    expect(sweepProbeResults(later)).toBe(1);   // ranked[0] aged out
+    expect(accept(post(ranked.at(-1)!, { ts: later }), later)).toBe('stored');
+    expect(heldProbers().has(ranked.at(-1)!.pub)).toBe(true);
   });
 
   it(`a GET names at most ${MAX_CALIBRATION_QUERY} providers`, () => {

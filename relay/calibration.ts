@@ -7,18 +7,21 @@
  * (storage/calibration-book.ts), and asks every relay it knows.
  *
  * Bounded (SCREENING.md §1): per (network, provider) the newest result of at
- * most MAX_PROBERS_PER_PROVIDER probers, each dropped one window after its
- * prober signed it (sweepProbeResults) and when crowded out by a newer one;
- * at most MAX_RESULTS_PER_PROBER per prober, MAX_PROBE_RESULTS in all
- * besides. A prober's open is held while it has a
+ * most MAX_PROBERS_PER_PROVIDER probers — the lowest-ranked under this relay's
+ * secret salt (`probeSlotRank`), never the freshest, so posting more often or
+ * more recently buys no slot (ARCHITECTURE §13 S39 (b)) — each dropped one
+ * window after its prober signed it (sweepProbeResults) and when a
+ * lower-ranked prober displaces it; at most MAX_RESULTS_PER_PROBER per
+ * prober, MAX_PROBE_RESULTS in all besides. A prober's open is held while it has a
  * result here and goes with its last one. In memory: a restart empties it, and
  * probers post again at their next calibration.
  */
 
 import type { IncomingMessage, ServerResponse } from 'http';
+import { randomBytes } from 'crypto';
 import { verify as engineVerify } from '../src/engine/core/keys.js';
 import {
-  calibrationWindowMs, checkSignedProbeResult, MAX_PROBERS_PER_PROVIDER, type ProbeResultRefusal, type SignedProbeResult,
+  calibrationWindowMs, checkSignedProbeResult, probeSlotFor, probeSlotRank, type ProbeResultRefusal, type SignedProbeResult,
 } from '../src/engine/content/probe-result.js';
 import { attestedOpenFor } from './engine-blocks.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
@@ -49,6 +52,13 @@ export const MAX_CALIBRATION_QUERY = 64;
  * dev client simply ignores the older ones.
  */
 export const PROBE_RESULT_TTL_MS = calibrationWindowMs();
+
+/**
+ * This process's slot salt: secret and random, so no prober can know its rank
+ * before its open is attested. Held in memory with the results it orders — a
+ * restart empties both.
+ */
+let slotSalt: Uint8Array = randomBytes(32);
 
 /** `${network}:${provider}:${prober}` → the prober's newest result. Insertion order = last update, oldest first. */
 export const probeResultStore = new Map<string, SignedProbeResult>();
@@ -102,15 +112,12 @@ export function acceptProbeResult(
   if (prev && prev.result.ts >= env.result.ts) return 'stale';   // T3: orders this prober's own results only
   if (!prev && (proberOpens.get(pk)?.refs ?? 0) >= MAX_RESULTS_PER_PROBER) return 'prober-full';
   const pkey = providerKey(network, provider);
-  if (!prev && (probersOf.get(pkey)?.size ?? 0) >= MAX_PROBERS_PER_PROVIDER) {
-    // Full: the oldest result (by its own prober's clock) gives way to a newer one.
-    let oldest: SignedProbeResult | undefined;
-    for (const p of probersOf.get(pkey)!) {
-      const e = probeResultStore.get(resultKey(network, provider, p));
-      if (e && (!oldest || e.result.ts < oldest.result.ts)) oldest = e;
-    }
-    if (!oldest || oldest.result.ts >= env.result.ts) return 'crowded';
-    drop(resultKey(network, provider, oldest.result.prober));
+  if (!prev) {
+    // Full: the worst-ranked held prober gives way to a better-ranked one —
+    // never to a fresher one (S39 (b)).
+    const slot = probeSlotFor(probersOf.get(pkey) ?? [], prober, p => probeSlotRank(slotSalt, provider, p));
+    if (slot === 'crowded') return 'crowded';
+    if ('evict' in slot) drop(resultKey(network, provider, slot.evict));
   }
   drop(key);                        // re-insert below: the map stays oldest-update first
   probeResultStore.set(key, env);
@@ -162,12 +169,15 @@ export function sweepProbeResults(now = Date.now()): number {
 /** Held opens — for tests: every one must back a held result. */
 export function heldProberOpens(): number { return proberOpens.size; }
 
-export function clearProbeResults() { probeResultStore.clear(); probersOf.clear(); proberOpens.clear(); }
+/** Empty the store and draw a new salt — or set one (tests). */
+export function clearProbeResults(salt: Uint8Array = randomBytes(32)) {
+  probeResultStore.clear(); probersOf.clear(); proberOpens.clear(); slotSalt = salt;
+}
 
 const REPLY: Record<CalibrationPostResult, [number, string?]> = {
   stored: [200],
   stale: [200],                 // the prober's own older copy: not an error
-  crowded: [200],               // MAX_PROBERS_PER_PROVIDER newer results already held
+  crowded: [200],               // MAX_PROBERS_PER_PROVIDER better-ranked probers already held
   'prober-full': [429, 'this prober already has MAX_RESULTS_PER_PROBER results held — retry as they age out'],
   malformed: [400, 'result{network, prober, provider, size, knee, ceiling, judged, samples, ts} and signature required'],
   'wrong-network': [400, 'result is for another network than x-network'],

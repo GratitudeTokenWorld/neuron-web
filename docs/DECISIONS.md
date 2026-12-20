@@ -164,7 +164,7 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **D11 large-file half — build it**: a prober times a download of one of its own files that the provider holds (no hosted calibration file; stays `O(own)`) | "measure" (the file is my reading — he can correct it) | — |
 | **D11 — a provider that tops the ladder is credited at the top rung**, not treated as unmeasured | "confirm" | `fb6700b` |
 | **#69 enforced exactly: one paid read per file per reader per cache window** — a re-fetch inside the window earns nothing (was geometric ½, ≤ 2×) | "sure" | built — see row 69 below |
-| **S39** — (a) a 3-account ring and (c) an unbound prober are accepted; **(b) fixed**: a relay keeps the per-provider results chosen by a keyed hash, not the freshest | "go with your recommendations" | — |
+| **S39** — (a) a 3-account ring and (c) an unbound prober are accepted; **(b) fixed**: a relay keeps the per-provider results chosen by a keyed hash, not the freshest | "go with your recommendations" | (b) built: `probeSlotRank` / `probeSlotFor` (`content/probe-result.ts`), relay and client book alike (ARCHITECTURE §13 S39) |
 | **S38** — **(f) fix now** (the ticket request signed by the account key); **(e) fix after T1** (an earlier no-face abort, cut-off from real traces); (a)/(b) wait for committee randomness; (c), (d), (g) accepted ceilings | "go with your recommendations" | — |
 | **D19 (S34) — closed by the yearly checkpoint** (balance + pending credit countersigned by holders that validated the prefix); accepted until it is built | "yes" | — |
 | **S37 — accepted residual**; the checkpoint bounds it (nothing can be dated before a signed checkpoint) | "go with recommendation" | — |
