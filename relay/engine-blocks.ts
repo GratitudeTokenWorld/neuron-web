@@ -183,7 +183,7 @@ export function decodeArchiveFile(buf: Uint8Array): { records: { network: string
 function rowOf(block: Block, bytes: Uint8Array, network: string): EngineRow {
   return {
     hash: block.hash, accountId: block.accountId, index: block.index, shard: block.shard, network, block: bytes,
-    type: block.type, recipient: block.recipient, tokenId: block.tokenId,
+    type: block.type, recipient: block.recipient, tokenId: block.tokenId, sourceHash: block.sourceHash,
   };
 }
 
@@ -202,7 +202,7 @@ export async function loadEngineBlocks() {
       engineBlockStore.set(row.hash, row);
       indexEngineRow(row);
       archiveVersion++;
-      noteArchivedBlock(r.network, block);
+      noteArchivedBlock(r.network, block, engineBlockStore);
       noteSubArchived(block, r.network);
       if (block.index === 0) noteOpenArchived(r.network, block.accountId);
     } catch { dropped++; continue; }
@@ -235,7 +235,7 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   indexEngineRow(row);
   engineStoreDirty = true;
   archiveVersion++;
-  noteArchivedBlock(network, block, now);   // D21 referee: first sight of a send, first claim
+  noteArchivedBlock(network, block, engineBlockStore, now);   // D21 referee: first sight of a send, its recipient's claim
   noteSubArchived(block, network);
   // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);

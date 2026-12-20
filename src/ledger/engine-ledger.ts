@@ -81,11 +81,14 @@ export class EngineLedger extends EventEmitter {
   /** sendBlockHash → unclaimed send. */
   readonly unclaimedSends = new Map<string, { fromPub: string; toPub: string; amount: number }>();
   /**
-   * sourceHashes a receive has claimed. Replay order is not causal: a receive
-   * applied before its send would otherwise let the send re-offer itself and be
-   * claimed twice.
+   * sourceHash → the chains holding a receive that names it. Replay order is
+   * not causal: a receive applied before its send would otherwise let the send
+   * re-offer itself and be claimed twice. Per CHAIN, never one global flag: a
+   * stranger's receive naming someone else's send costs a signature, and must
+   * neither refuse the true recipient's receive (truncating their chain) nor
+   * count as the send's claim (SCREENING §28). Removed with the chain (purge).
    */
-  private readonly claimedSends = new Set<string>();
+  private readonly claims = new Map<string, Set<string>>();
   /** D16: receive credit not yet shown to be real, and held sends that spend it. */
   private readonly credits = new PendingCredits({
     getBlock: (hash) => this.allBlocks.get(hash),
@@ -171,7 +174,7 @@ export class EngineLedger extends EventEmitter {
     nftMinted: (tokenId) => this.nfts.info.has(tokenId),
     nftOwner: (tokenId) => this.nfts.owner.get(tokenId),
     nftTransferClaimed: (hash) => this.nfts.claimed.has(hash),
-    sendClaimed: (hash) => this.claimedSends.has(hash),
+    sendClaimed: (hash, by) => this.claims.get(hash)?.has(by) ?? false,
     validateStorage: (block) => this.providerLedger.validate(block),
     checkpointAnchor: (pub, beforeIndex) => anchorBefore(this.held.get(pub)?.chain ?? [], beforeIndex),
     checkpointPolicy: () => this.checkpointPolicy,
@@ -361,7 +364,8 @@ export class EngineLedger extends EventEmitter {
       if (skip?.(p.sourceHash)) continue;
       const src = this.allBlocks.get(p.sourceHash);
       const receive = this.allBlocks.get(p.hash);
-      if (!src || !receive || src.type !== 'send' || this.#claimShown.has(src.hash) || this.isSendVoided(src.hash)) continue;
+      if (!src || !receive || src.type !== 'send' || src.recipient !== p.accountId) continue;
+      if (this.#claimShown.has(src.hash) || this.isSendVoided(src.hash)) continue;
       if (this.seenLate(p.hash, src)) out.push({ receive, sendHash: src.hash });
     }
     return out;
@@ -383,9 +387,10 @@ export class EngineLedger extends EventEmitter {
     return this.resolvedSends.get(sendHash)?.kind;
   }
 
-  /** Has a receive of this send been seen here? (claimed — its credit may still be pending) */
+  /** Has its RECIPIENT's receive of this send been seen here? (claimed — its credit may still be pending) */
   isSendClaimed(sendHash: string): boolean {
-    return this.claimedSends.has(sendHash);
+    const to = this.allBlocks.get(sendHash)?.recipient;
+    return !!to && (this.claims.get(sendHash)?.has(to) ?? false);
   }
 
   /**
@@ -405,7 +410,8 @@ export class EngineLedger extends EventEmitter {
       if (this.resolvedSends.has(h)) continue;
       this.resolvedSends.set(h, { kind, accountId: block.accountId });
       this.unclaimedSends.delete(h);
-      if (this.claimedSends.has(h) && !this.credits.awaits(h)) recompute = true;
+      const to = this.allBlocks.get(h)?.recipient;
+      if (to && this.claims.get(h)?.has(to) && !this.credits.awaitsFor(h, to)) recompute = true;
     }
     if (recompute) this.recomputeCredits();
   }
@@ -720,7 +726,7 @@ export class EngineLedger extends EventEmitter {
   /** Our own sends nobody has claimed here (D21's recall list), oldest first. */
   ownUnclaimedSends(pub: string): Block[] {
     return (this.held.get(pub)?.chain ?? []).filter(b =>
-      b.type === 'send' && b.amount !== undefined && !this.claimedSends.has(b.hash) && !this.resolvedSends.has(b.hash));
+      b.type === 'send' && b.amount !== undefined && !this.isSendClaimed(b.hash) && !this.resolvedSends.has(b.hash));
   }
 
   /**
@@ -1130,15 +1136,19 @@ export class EngineLedger extends EventEmitter {
 
   /** A receive's effect, shared by local create and foreign addBlock: claim the source; credit pending until shown. */
   private applyReceive(block: Block): void {
-    this.claimedSends.add(block.sourceHash!);
-    this.unclaimedSends.delete(block.sourceHash!);
+    const source = block.sourceHash!;
+    let by = this.claims.get(source);
+    if (!by) this.claims.set(source, by = new Set());
+    by.add(block.accountId);
+    // Only its recipient's receive takes a send off offer; an unknown send is not on offer yet.
+    if (this.unclaimedSends.get(source)?.toPub === block.accountId) this.unclaimedSends.delete(source);
     this.credits.noteReceive(block);
   }
 
   /** Offer a shown send to its recipient — unless a receive (replayed first) already claimed it, or it was recalled/pooled (D21). */
   private offerSend(send: Block): void {
     if (!send.recipient || send.amount === undefined) return;
-    if (this.claimedSends.has(send.hash) || this.equivocated.has(send.accountId) || this.isSendVoided(send.hash)) return;
+    if (this.claims.get(send.hash)?.has(send.recipient) || this.equivocated.has(send.accountId) || this.isSendVoided(send.hash)) return;
     if (!this.unclaimedSends.has(send.hash)) {
       this.unclaimedSends.set(send.hash, { fromPub: send.accountId, toPub: send.recipient, amount: Number(send.amount) });
     }
@@ -1156,7 +1166,8 @@ export class EngineLedger extends EventEmitter {
    * source: a G2 proof releases both, so "do we hold it" is the wrong question.
    */
   transferSettled(hash: string): boolean {
-    return (this.claimedSends.has(hash) && !this.credits.awaits(hash)) || this.unclaimedSends.has(hash)
+    const to = this.allBlocks.get(hash)?.recipient;
+    return (!!to && !!this.claims.get(hash)?.has(to) && !this.credits.awaitsFor(hash, to)) || this.unclaimedSends.has(hash)
       || this.nfts.claimed.has(hash) || this.nfts.unclaimed.has(hash);
   }
 
@@ -1341,10 +1352,10 @@ export class EngineLedger extends EventEmitter {
       return { ok: true };
     }
 
-    if (this.claimedSends.has(send.hash)) {
+    if (this.claims.get(send.hash)?.has(recipientPub)) {
       // A receive replayed first holds this credit pending: the proof releases it
       // (ok, so the caller persists the send that a reload needs to re-release).
-      if (!this.credits.awaits(send.hash)) return { ok: false, error: 'already claimed' };
+      if (!this.credits.awaitsFor(send.hash, recipientPub)) return { ok: false, error: 'already claimed' };
       this.allBlocks.set(send.hash, send);
       this.provenSends.set(send.hash, send);
       this.credits.noteProven(send);
@@ -1597,7 +1608,10 @@ export class EngineLedger extends EventEmitter {
     for (const b of this.held.get(pub)?.chain ?? []) {
       if (b.type !== 'receive') continue;
       this.#firstSeen.delete(b.hash); this.#late.delete(b.hash);
-      if (b.sourceHash) this.#claimShown.delete(b.sourceHash);
+      if (!b.sourceHash) continue;
+      this.#claimShown.delete(b.sourceHash);
+      const by = this.claims.get(b.sourceHash);
+      if (by?.delete(pub) && by.size === 0) this.claims.delete(b.sourceHash);
     }
     this.held.delete(pub);
     this.credits.forgetAccount(pub);
@@ -1618,7 +1632,7 @@ export class EngineLedger extends EventEmitter {
     this.accountsByPub.clear();
     this.usernameToPub.clear();
     this.unclaimedSends.clear();
-    this.claimedSends.clear();
+    this.claims.clear();
     this.credits.clear();
     this.resolvedSends.clear();
     this.provenSends.clear();

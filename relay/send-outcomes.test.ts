@@ -71,6 +71,33 @@ describe('the recall referee — at most one outcome per send, horizon on its ow
     expect(outcomeOf('testnet', s2.hash)?.kind).toBeUndefined();   // nothing committed by a refusal
   });
 
+  it('SCREENING §28: only the RECIPIENT\'s receive is a claim — a stranger\'s blocks neither recall nor pool, in either arrival order', () => {
+    const alice = new TestChain(Date.now() - 400 * DAY), bob = new TestChain(), mal = new TestChain();
+    const s = alice.append('send', { recipient: bob.pub, amount: 100n, balance: alice.blocks[0]!.balance - 100n });
+    const s2 = alice.append('send', { recipient: bob.pub, amount: 5n, balance: alice.blocks[1]!.balance - 5n });
+    const s3 = alice.append('send', { recipient: bob.pub, amount: 7n, balance: alice.blocks[2]!.balance - 7n });
+    // One signature each, from a key whose open is not even archived: receives naming alice's sends to bob.
+    archive(s.timestamp, mal.append('receive', { sourceHash: s.hash, amount: 100n, balance: mal.blocks[0]!.balance + 100n }));   // BEFORE the send
+    archive(s.timestamp, ...alice.blocks);
+    archive(s.timestamp + 1, mal.append('receive', { sourceHash: s2.hash, amount: 5n, balance: mal.blocks[1]!.balance + 5n }));   // AFTER it
+    expect(outcomeOf('testnet', s.hash)?.kind).toBeUndefined();    // was 'claim'
+    expect(outcomeOf('testnet', s2.hash)?.kind).toBeUndefined();
+    const now = s3.timestamp + H + 1;
+    expect(decideRecall(ask(alice, s.hash, now), engineBlockStore, policy, R1, now).ok).toBe(true);   // was 409 'send already claimed'
+    // bob's own receive IS the claim — archived before its send or after.
+    const late = new TestChain(Date.now() - 400 * DAY), carol = new TestChain();
+    const t = late.append('send', { recipient: carol.pub, amount: 9n, balance: late.blocks[0]!.balance - 9n });
+    archive(t.timestamp, ...carol.blocks, carol.append('receive', { sourceHash: t.hash, amount: 9n, balance: carol.blocks[0]!.balance + 9n }));
+    expect(outcomeOf('testnet', t.hash)?.kind).toBeUndefined();   // the send is not here yet: nothing to commit to
+    archive(t.timestamp + 5, ...late.blocks);
+    expect(outcomeOf('testnet', t.hash)?.kind).toBe('claim');
+    archive(now, ...bob.blocks, bob.append('receive', { sourceHash: s2.hash, amount: 5n, balance: bob.blocks[0]!.balance + 5n }));
+    expect(outcomeOf('testnet', s2.hash)?.kind).toBe('claim');
+    expect(decideRecall(ask(alice, s2.hash, now + 1), engineBlockStore, policy, R1, now + 1)).toMatchObject({ ok: false, status: 409, kind: 'claim' });
+    // The cosigner's own replay still lists s3 as poolable for alice's checkpoint: no receive of bob's names it.
+    expect(cosignerView('testnet', engineBlockStore, now + 2).ledger.ownUnclaimedSends(alice.pub).map(b => b.hash)).toContain(s3.hash);
+  });
+
   it('claim at one referee, recall at the other: the tentative recall converts to claim on signed answers only', async () => {
     const alice = new TestChain(Date.now() - 400 * DAY), bob = new TestChain();
     const s = alice.append('send', { recipient: bob.pub, amount: 100n, balance: alice.blocks[0]!.balance - 100n });

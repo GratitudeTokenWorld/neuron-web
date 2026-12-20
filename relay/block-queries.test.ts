@@ -150,6 +150,8 @@ function buildArchive() {
   reg(d, 4, 15_000); dereg(d, RECENT + 1);                       // departed, recently
   dereg(e, STALE);                                               // departed long ago, never registered
   reg(f, -7, 25_000); reg(f, -1, 26_000); reg(f, 6, 27_000);     // junk capacities, then a real one
+  b.append('receive', { sourceHash: a.blocks[1].hash, amount: 1n });   // the recipient's claim…
+  d.append('receive', { sourceHash: a.blocks[1].hash, amount: 1n });   // …and a stranger's, naming the same send
   m.append('send', { recipient: a.pub, amount: 1n });            // mainnet only
   reg(m, 9, 40_000);
   // An honest recent departure, then deregisters from fresh keys with junk
@@ -173,7 +175,7 @@ function buildArchive() {
 
 const rowOf = (block: Block, network: string): EngineRow => ({
   hash: block.hash, accountId: block.accountId, index: block.index, shard: block.shard, network,
-  block: encodeBlock(block), type: block.type, recipient: block.recipient, tokenId: block.tokenId,
+  block: encodeBlock(block), type: block.type, recipient: block.recipient, tokenId: block.tokenId, sourceHash: block.sourceHash,
 });
 
 function expectAgreement(
@@ -202,6 +204,8 @@ function expectAgreement(
       }
       for (const send of hashes) {
         expect(buildHeadProof(store, network, pub, send)).toEqual(scan.headProof(rows, network, pub, send));
+        expect(store.claimedBy(network, send, pub)).toBe(rows.some(r =>
+          r.network === network && r.type === 'receive' && r.sourceHash === send && r.accountId === pub));
       }
     }
     for (const tokenId of [T1, T2, 'cc'.repeat(32), '']) {
@@ -232,6 +236,9 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
     expect(buildTokenProof(store, 'testnet', T1)).not.toBeNull();
     expect(buildHeadProof(store, 'testnet', chains[0].pub, chains[0].blocks[1].hash).ok).toBe(true);
     expect(buildHeadProof(store, 'testnet', chains[1].pub, chains[1].blocks[1].hash).ok).toBe(false);   // forked
+    const claimed = chains[0].blocks[1].hash;
+    expect([chains[1], chains[3], chains[2]].map(c => store.claimedBy('testnet', claimed, c.pub))).toEqual([true, true, false]);
+    expect(store.claimedBy('mainnet', claimed, chains[1].pub)).toBe(false);
   });
 
   it('after rows are removed, re-added (a new place in archive order) and replaced in place', () => {

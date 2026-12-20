@@ -23,7 +23,7 @@ export interface EngineRow {
   /** The block's binary encoding (block-codec.ts): what is persisted and served, never re-encoded. */
   block: Uint8Array;
   /** Denormalized from the block when archived, so the indexes file it without decoding. */
-  type?: string; recipient?: string; tokenId?: string;
+  type?: string; recipient?: string; tokenId?: string; sourceHash?: string;
 }
 
 /** The keys filed under one index id (`${network}\0${accountId | recipient | tokenId}`). */
@@ -42,6 +42,7 @@ interface Filing {
   seq: number;
   account?: AccountBucket;
   inbound?: Bucket;
+  claim?: Bucket;
   mint?: Bucket;
   provider?: { network: string; account: string };
 }
@@ -272,6 +273,8 @@ export class EngineRowStore extends Map<string, EngineRow> {
   readonly #accounts = new Map<string, AccountBucket>();
   /** `${network}\0${recipient}` → keys of the send / nft-send rows addressed to it. */
   readonly #inbound = new Map<string, Bucket>();
+  /** `${network}\0${sourceHash}` → keys of the receive rows naming that send (the referee's claim check). */
+  readonly #claims = new Map<string, Bucket>();
   /** `${network}\0${tokenId}` → keys of its nft-mint rows. */
   readonly #mints = new Map<string, Bucket>();
   readonly #providers = new Map<string, ProviderIndex>();
@@ -300,12 +303,12 @@ export class EngineRowStore extends Map<string, EngineRow> {
 
   override clear(): void {
     super.clear();
-    this.#filed.clear(); this.#accounts.clear(); this.#inbound.clear(); this.#mints.clear(); this.#providers.clear();
+    this.#filed.clear(); this.#accounts.clear(); this.#inbound.clear(); this.#claims.clear(); this.#mints.clear(); this.#providers.clear();
   }
 
   /** Entries held across every index — zero whenever the store is empty (the remover test). */
   get indexEntries(): number {
-    let n = this.#filed.size + this.#accounts.size + this.#inbound.size + this.#mints.size;
+    let n = this.#filed.size + this.#accounts.size + this.#inbound.size + this.#claims.size + this.#mints.size;
     for (const p of this.#providers.values()) n += p.size;
     return n;
   }
@@ -330,6 +333,12 @@ export class EngineRowStore extends Map<string, EngineRow> {
   /** The send / nft-send rows addressed to `recipient` in `network`, in archive order. */
   inbound(network: string, recipient: string): EngineRow[] {
     return this.#inArchiveOrder(this.#inbound.get(at(network, recipient))?.keys);
+  }
+
+  /** Is a `receive` row naming `sendHash` archived on `accountId`'s chain in `network`? O(rows naming it). */
+  claimedBy(network: string, sendHash: string, accountId: string): boolean {
+    for (const k of this.#claims.get(at(network, sendHash))?.keys ?? []) if (super.get(k)!.accountId === accountId) return true;
+    return false;
   }
 
   /** The first-archived nft-mint row for `tokenId` in `network`, or null. */
@@ -385,6 +394,9 @@ export class EngineRowStore extends Map<string, EngineRow> {
     if ((row.type === 'send' || row.type === 'nft-send') && isStr(row.recipient)) {
       filing.inbound = fileIn(this.#inbound, at(network, row.recipient), key, newBucket);
     }
+    if (row.type === 'receive' && isStr(row.sourceHash)) {
+      filing.claim = fileIn(this.#claims, at(network, row.sourceHash), key, newBucket);
+    }
     if (row.type === 'nft-mint' && isStr(row.tokenId)) {
       filing.mint = fileIn(this.#mints, at(network, row.tokenId), key, newBucket);
     }
@@ -416,6 +428,7 @@ export class EngineRowStore extends Map<string, EngineRow> {
       if (index === 0 && --bucket.opens === 0) this.#providers.get(network)?.relist(accountId);
     }
     if (filing.inbound) unfileFrom(this.#inbound, filing.inbound, key);
+    if (filing.claim) unfileFrom(this.#claims, filing.claim, key);
     if (filing.mint) unfileFrom(this.#mints, filing.mint, key);
     if (filing.provider) {
       const providers = this.#providers.get(filing.provider.network)!;

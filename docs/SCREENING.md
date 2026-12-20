@@ -790,6 +790,34 @@ that still runs there now pays the cold cost. And every `await` on another
 machine or on the GPU needs a deadline and a sentence for the person waiting;
 the side that waits must log enough that a silence names its phase.
 
+### 28. A guard keyed by the thing claimed, not by who may claim it (2026-12-21)
+
+S33's guard — "a send credits once" — was one flag per send hash, set by ANY
+chain's `receive` naming it. A receive of an unheld source is never refused
+(the recipient may replay first), and the relay archive stores any verified
+signed block, so the flag cost one signature from any key, attested or not:
+
+- **at a holder**, a stranger's receive applied before the sender's chain
+  (replay is accountId-sorted; grind a low key) made the true recipient's own
+  receive fail `source send already received` — an honest chain truncated at
+  that block (MEASURED in a probe: the recipient's head stayed at 0);
+- **at a referee**, `noteArchivedBlock` committed `claim` for it: every recall
+  and pool of that send was refused from then on (409 "already claimed"), and
+  the sender's own client took the send off its recall list.
+
+Found attacking the pruning prerequisites (the stale-source rule reasons from
+this guard). **Fixed:** the guard is per claimant chain (`EngineLedger.claims`,
+`RuleContext.sendClaimed(hash, by)`); "claimed" everywhere else means *by the
+send's recipient*; the referee commits `claim` only when the archived send's
+recipient signed the receive, in either arrival order (`EngineRowStore.claimedBy`).
+A forger's receive stays on its own chain, pending forever. Tests:
+`ledger/claim-by-recipient.test.ts`, `relay/send-outcomes.test.ts`.
+
+**Screen for:** every "already used / already claimed / seen" set — who can
+write an entry, and is the entry keyed by the party entitled to make it? A
+flag keyed only by the object lets whoever names it first deny its owner. The
+same shape is still open for NFT transfers (`NftState.claimed`, §13 S43).
+
 ---
 
 ## Stress-test for these

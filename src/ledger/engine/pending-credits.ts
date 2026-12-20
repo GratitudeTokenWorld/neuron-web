@@ -57,8 +57,12 @@ interface Pending { hash: string; accountId: string; index: number; sourceHash: 
 export class PendingCredits {
   /** receive hash → its unreleased credit. */
   readonly #pending = new Map<string, Pending>();
-  /** source send hash → the receive waiting on it (one: a send is received once, S33). */
-  readonly #bySource = new Map<string, string>();
+  /**
+   * source send hash → the receives waiting on it: its recipient's (one, S33)
+   * and any a stranger's chain carries, which never release. Entries leave with
+   * their receive (`#remove`).
+   */
+  readonly #bySource = new Map<string, Set<string>>();
   /** accountId → its pending receive hashes. */
   readonly #byAccount = new Map<string, Set<string>>();
   /** Sends proven by a G2 packet and not yet consumed by a receive. */
@@ -87,9 +91,10 @@ export class PendingCredits {
     return this.#pending.has(receiveHash);
   }
 
-  /** Is a pending receive waiting for this send? */
-  awaits(sendHash: string): boolean {
-    return this.#bySource.has(sendHash);
+  /** Is a pending receive on `accountId`'s chain waiting for this send? */
+  awaitsFor(sendHash: string, accountId: string): boolean {
+    for (const rh of this.#bySource.get(sendHash) ?? []) if (this.#pending.get(rh)?.accountId === accountId) return true;
+    return false;
   }
 
   /** Does `send`'s chain cover it without pending credit? */
@@ -110,7 +115,10 @@ export class PendingCredits {
     }
     this.#pending.set(r.hash, { hash: r.hash, accountId: r.accountId, index: r.index, sourceHash: r.sourceHash, amount: r.amount, sweep });
     // A sweep waits on its cut block under its own key: the cut may be a send whose receive waits too.
-    this.#bySource.set(sweep ? SWEEP + r.sourceHash : r.sourceHash, r.hash);
+    const key = sweep ? SWEEP + r.sourceHash : r.sourceHash;
+    let waiting = this.#bySource.get(key);
+    if (!waiting) this.#bySource.set(key, waiting = new Set());
+    waiting.add(r.hash);
     let set = this.#byAccount.get(r.accountId);
     if (!set) this.#byAccount.set(r.accountId, set = new Set());
     set.add(r.hash);
@@ -200,7 +208,9 @@ export class PendingCredits {
     const p = this.#pending.get(receiveHash);
     if (!p) return;
     this.#pending.delete(receiveHash);
-    this.#bySource.delete(p.sweep ? SWEEP + p.sourceHash : p.sourceHash);
+    const key = p.sweep ? SWEEP + p.sourceHash : p.sourceHash;
+    const waiting = this.#bySource.get(key);
+    if (waiting?.delete(receiveHash) && waiting.size === 0) this.#bySource.delete(key);
     const set = this.#byAccount.get(p.accountId);
     set?.delete(receiveHash);
     if (set && set.size === 0) this.#byAccount.delete(p.accountId);
@@ -209,9 +219,8 @@ export class PendingCredits {
   /** Release what the given sources now show, and everything that unlocks (worklist, no recursion). */
   #resolve(sources: string[]): void {
     const queue = [...sources];
-    while (queue.length) {
-      const rh = this.#bySource.get(queue.pop()!);
-      const p = rh ? this.#pending.get(rh) : undefined;
+    while (queue.length) for (const rh of [...this.#bySource.get(queue.pop()!) ?? []]) {
+      const p = this.#pending.get(rh);
       if (!p || !this.#releasable(p.accountId, p.sourceHash, p.amount, p.sweep, p.hash)) continue;
       this.#remove(p.hash);
       if (!p.sweep) this.#proven.delete(p.sourceHash);

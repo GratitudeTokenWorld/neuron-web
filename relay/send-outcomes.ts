@@ -6,7 +6,10 @@
  * can both be signed only if 2k ≤ n (`refereeQuorumError` refuses such a
  * policy; today k = n = 2).
  *
- * - claim: a receive of the send was archived here (first sight wins);
+ * - claim: a receive of the send BY ITS RECIPIENT was archived here (first
+ *   sight wins) — anyone can sign a receive naming any send, and the archive
+ *   stores any verified block, so a stranger's would block every recall and
+ *   pool for the price of a signature (SCREENING §28);
  * - recall: the sender asked, signed, at least `recallAfterMs` after BOTH the
  *   send's own timestamp and this relay's first sight of it — a sender who
  *   back-dates a send gains nothing, the horizon runs on the referee's clock;
@@ -74,14 +77,21 @@ function commit(network: string, hash: string, kind: OutcomeKind, now: number, o
   version++; dirty = true;
 }
 
-/** What an archived block tells the referee (archiveEngineBlock, loadEngineBlocks). */
-export function noteArchivedBlock(network: string, block: Block, now = Date.now()): void {
+/**
+ * What an archived block tells the referee (archiveEngineBlock, loadEngineBlocks);
+ * `store` already holds the block's row. A claim needs the send AND its
+ * recipient's receive, in either order of arrival.
+ */
+export function noteArchivedBlock(network: string, block: Block, store: EngineRowStore, now = Date.now()): void {
   if (block.type === 'send' && block.recipient) {
     const k = key(network, block.hash);
     const r = table.get(k);
     if (r?.seenAt === undefined) { table.set(k, { ...r, seenAt: now }); dirty = true; }
+    if (!r?.kind && store.claimedBy(network, block.hash, block.recipient)) commit(network, block.hash, 'claim', now);
   } else if (block.type === 'receive' && block.sourceHash) {
-    if (!table.get(key(network, block.sourceHash))?.kind) commit(network, block.sourceHash, 'claim', now);
+    const send = store.get(block.sourceHash);
+    if (send?.network === network && send.type === 'send' && send.recipient === block.accountId
+      && !table.get(key(network, block.sourceHash))?.kind) commit(network, block.sourceHash, 'claim', now);
   } else if (block.type === 'recall' && block.sourceHash) {
     commit(network, block.sourceHash, 'recall', now, true);   // k-cosigned: the chain decides
   } else if (block.type === 'checkpoint') {

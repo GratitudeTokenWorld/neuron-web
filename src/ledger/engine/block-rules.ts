@@ -19,7 +19,8 @@ export interface RuleContext {
   /** A receive has already claimed this nft-send (it replayed first). */
   nftTransferClaimed(sendHash: string): boolean;
   /** A receive has already claimed this send — known even when the send is not held. */
-  sendClaimed(sendHash: string): boolean;
+  /** Does `by`'s own chain already hold a receive of this send? Per chain — a stranger's receive is nobody else's claim. */
+  sendClaimed(sendHash: string, by: string): boolean;
   /** ProviderLedger.validate — the provider rules for storage-* blocks. */
   validateStorage(block: Block): string | null | undefined;
   /** The chain's latest checkpoint (or its open) before `beforeIndex` — read from the held chain. */
@@ -63,9 +64,9 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     if (block.amount === undefined || block.amount <= 0n) return 'receive amount must be positive';
     if (!block.sourceHash) return 'receive missing source';
     if (block.balance !== base + block.amount) return 'receive balance inconsistent';
-    // A send credits once. Checked against the claims, not the held source, so it
-    // holds when the recipient replays before the sender.
-    if (ctx.sendClaimed(block.sourceHash)) return 'source send already received';
+    // A send credits once. Checked against this chain's claims, not the held
+    // source, so it holds when the recipient replays before the sender.
+    if (ctx.sendClaimed(block.sourceHash, block.accountId)) return 'source send already received';
     // A held source must match. An unheld one is NOT refused (the recipient may
     // replay first): the ledger applies the credit as pending until the source
     // is held and backed, or proven by G2 (D16, ledger/engine/pending-credits.ts).
