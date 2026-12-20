@@ -195,6 +195,16 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **Research queued** (one at a time, as PROPOSALS with numbers): streaming storage payments (bandwidth, protocols, overhead, storage across device types, chain cost — "if it slows the blockchain in considerable ways maybe not worth it"); account labels for moderation (e.g. PORNOGRAPHY: counts visible, users build their own filters); multi-device custody ("how do others do it?"); governance (a vote on a locked release hash, 30-day periods, 50 % + 1 of active users, self-deploying on approval, 12 consecutive fails for one hash = never eligible again — "active" and its relation to Principle 3's "node operators" still to clarify) | his answers 4, 12, 13, 14 | — |
 | **The September earnings target — open**: he suggested 1 UNIT/day per TB; that pays for holding, which #33 rules out; recommended: keep #35's ratio (storing 1 GB beyond the free tier costs what serving 10 GB earns — the live rates match), measure real earnings on testnet | "No idea if that number is based in anything important … What do you think." | — |
 
+### 2026-12-21 — pruning scope, the 2M charge, deploy
+
+| decision | his words | built |
+|---|---|---|
+| **Provider settle records are pruned too**: summarised by the checkpoint, deleted after 10 years like payments (supersedes "only payments are pruned" for `storage-settle`; NFT, update, open and other storage blocks stay) | "ok" | — |
+| **Pruning prerequisites, chosen by Claude within the decided goals** (Lucian may object): a send covered by a sender checkpoint ≥ 10 periods later never backs a receive (keeps S33 closed once receives are dropped); apply-from-checkpoint with a checkpoint-rooted accumulator; the kept yearly checkpoints link to each other | "Unless you object, I'll build these" — no objection | — |
+| **The 2M-balance charge — NOT decided, needs more work**: his concern is scale ("for 1B or 10B users this might be problematic"). His draft: 50 % of the part above 2M, each time a main account crosses it, shared to every main account, paid only once a share is ≥ 1 UNIT; sub-accounts receive nothing | "needs more work" | — |
+| **Paying for holding (D22) and faster settlement (D23) — NOT decided**, under research (`docs/research/2026-12-21/`); options discussed: mint per GB held (unsound at any rate with 10–30 copies), co-holder audits (his idea — adopted as the checker), quota in kind, transfer of the storer's fee to its holders | "We need to work on this more." | — |
+| **Deploy D21, the UBI pot, sub-accounts and binary manifests with a testnet wipe** | "sure" | generation 8, `da6caea`, 2026-12-20 22:35 UTC |
+
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 
 Paths are under `src/engine/content/` unless given. After the 2026-10-17

@@ -144,6 +144,12 @@ ssh -i ~/.ssh/neuron-ops ubuntu@<IP> 'sudo rm -rf /var/www/neuron-app.new && sud
 Any static host would do the same job: the client needs nothing from the box
 it is served from (it reaches both relays through the baked addresses).
 
+Deployed 2026-12-20 22:35 UTC: `da6caea` (D21 recall + UBI pot, sub-accounts,
+binary manifests) to both boxes and both served apps, with a manual wipe on
+BOTH boxes to **generation 8** (SUPERNODE.md → *Resets*; face descriptors and
+nids kept, counts and bindings zeroed; nothing kept aside). After 60 s: online,
+0 unstable restarts; `g1-resolve-smoke` 86 checks and `backfill-smoke` passed.
+
 To run without them — a standalone stack, or while a box is down:
 `$env:LOCAL_ONLY='1'; $env:TEST_FACE='1'; npm run dev` and
 `$env:E2E_RELAYS='http://localhost:9092'`.
