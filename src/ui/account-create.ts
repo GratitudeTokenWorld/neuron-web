@@ -80,7 +80,7 @@ export function wireAccountCreate(): void {
       // this session and who spot-checks it. Only the trusted set counts (D0).
       setCameraStatus('<span class="spinner"></span> Contacting attester relays...');
       const trusted = node.ledger.identityPolicy.trustedAttesters;
-      const tickets = await requestTickets(attesterHttpBases(), node.ledger.network, accountId, trusted, REQUIRED_ATTESTERS);
+      const tickets = await requestTickets(attesterHttpBases(), node.ledger.network, engineKeys, trusted, REQUIRED_ATTESTERS);
       if ('error' in tickets) {
         hideCameraModal();
         addLog(`FaceID: ${tickets.error}`, 'error');

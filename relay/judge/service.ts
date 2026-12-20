@@ -1,7 +1,7 @@
 /**
  * The judge service (D14) on the relay's HTTP server, behind Caddy's wss:
  *
- *   POST /judge/ticket   {accountId, requestCommit} (x-network)  → JudgeTicket
+ *   POST /judge/ticket   {accountId, requestCommit, ts, sig} (x-network; sig = the account key's) → JudgeTicket
  *   GET  /judge/status   → {slots, running, waiting, frameMs}     (ops)
  *   WS   /judge/session  the picked JUDGE: the whole camera session
  *   WS   /judge/spot     the picked CHECKER: frames it draws from that session
@@ -44,7 +44,7 @@ import {
 } from '../../src/engine/core/attestation.js';
 import { BAKED_ATTESTERS } from '../../src/engine/core/trusted-attesters.js';
 import {
-  drawSpotCheck, receiptProblem, signReceipt, verifyReceipt, type JudgeReceipt, type TranscriptRules,
+  checkTicketRequest, drawSpotCheck, receiptProblem, signReceipt, verifyReceipt, type JudgeReceipt, type TranscriptRules,
 } from '../../src/core/judge-protocol.js';
 import { averageDescriptors, ENROLLMENT_SAMPLES } from '../../src/core/face/matching.js';
 import { FRAMES, LEGS } from '../../src/core/face/calibration.js';
@@ -315,13 +315,12 @@ export function createJudgeService(o: JudgeServiceOptions) {
     if (!checkAndRecordIp(ipJudgeTicketLog, ipBucket(ip), JUDGE_TICKET_IP_MAX_PER_DAY)) {
       json(res, 429, { error: `Rate limit: max ${JUDGE_TICKET_IP_MAX_PER_DAY} judge tickets per address per 24h` }); return;
     }
-    let body: { accountId?: unknown; requestCommit?: unknown };
-    try { body = await readJsonBody(req) as typeof body; } catch (e) { json(res, 400, { error: (e as Error).message }); return; }
-    if (typeof body?.accountId !== 'string' || !/^0[23][0-9a-f]{64}$/.test(body.accountId)
-      || typeof body.requestCommit !== 'string' || !/^[0-9a-f]{64}$/.test(body.requestCommit)) {
-      json(res, 400, { error: 'accountId (engine key) and requestCommit (sha256 hex) required' }); return;
-    }
-    const t = issueTicket(network, body.accountId, body.requestCommit, o.attester);
+    let body: unknown;
+    try { body = await readJsonBody(req); } catch (e) { json(res, 400, { error: (e as Error).message }); return; }
+    // Only the account key's holder may issue — and so replace — its live ticket (S38 (f)).
+    const checked = checkTicketRequest(body, network);
+    if (!checked.ok) { json(res, checked.status, { error: checked.error }); return; }
+    const t = issueTicket(network, checked.request.accountId, checked.request.requestCommit, o.attester);
     if (!t) { res.setHeader('Retry-After', '60'); json(res, 503, { error: 'too many open judge tickets on this relay - retry shortly' }); return; }
     json(res, 200, t);
   }

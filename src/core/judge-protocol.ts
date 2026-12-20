@@ -6,8 +6,9 @@
  * the tests run the same code. Protocol: ARCHITECTURE.md §10.6.
  *
  * 1. TICKETS. The client draws `requestId` and sends only its hash
- *    (`requestCommit`) to every relay of the pick set; each relay answers a
- *    signed ticket carrying a fresh random `nonce`. 2. PICK. Once it holds every
+ *    (`requestCommit`), signed by the ACCOUNT key with a time bound, to every
+ *    relay of the pick set; each relay answers a signed ticket carrying a
+ *    fresh random `nonce`. 2. PICK. Once it holds every
  *    ticket the client reveals `requestId`; the seed hashes it with every nonce,
  *    so the client could not grind it against nonces it had not seen, and no
  *    relay could predict it from a hash. 3. The JUDGE streams the whole session
@@ -25,6 +26,7 @@ import { hash, hashHex, hashJson, hexToBytes, bytesToHex, type Hex } from '../en
 import { sign, verify } from '../engine/core/keys';
 
 const TICKET_DOMAIN = 'neuron-judge-ticket-v1';
+const TICKET_REQUEST_DOMAIN = 'neuron-judge-ticket-request-v1';
 const PICK_DOMAIN = 'neuron-judge-pick-v1';
 const RECEIPT_DOMAIN = 'neuron-judge-receipt-v1';
 
@@ -72,6 +74,49 @@ export function verifyTicket(t: unknown, network: string, accountId: Hex, reques
     || typeof x.nonce !== 'string' || !HEX32.test(x.nonce) || typeof x.sig !== 'string'
     || !Number.isSafeInteger(x.issuedAt) || !Number.isSafeInteger(x.expiresAt)) return false;
   return verify(x.sig, ticketMessage(x as unknown as TicketFields), x.attesterPub);
+}
+
+/**
+ * A ticket request, signed by the account's engine key over (network,
+ * account, requestCommit, ts): only the key holder can make a relay issue —
+ * and so replace — that account's live ticket (ARCHITECTURE §13 S38 (f)). The
+ * fresh requestCommit is the nonce; `ts` bounds a replay to
+ * TICKET_REQUEST_SKEW_MS, and a replay inside it gets the same ticket back.
+ */
+export interface TicketRequest {
+  accountId: Hex;
+  requestCommit: Hex;
+  ts: number;
+  sig: Hex;
+}
+
+/** How far a ticket request's `ts` may sit from the relay's clock, either way. ASSUMED: clock skew plus a slow request. */
+export const TICKET_REQUEST_SKEW_MS = 2 * 60 * 1000;
+
+function ticketRequestMessage(network: string, accountId: Hex, requestCommit: Hex, ts: number): Uint8Array {
+  return lengthPrefixed([TICKET_REQUEST_DOMAIN, network, accountId, requestCommit, String(ts)]);
+}
+
+export function signTicketRequest(
+  network: string, account: { pub: Hex; priv: Hex }, requestCommit: Hex, ts = Date.now(),
+): TicketRequest {
+  return { accountId: account.pub, requestCommit, ts, sig: sign(ticketRequestMessage(network, account.pub, requestCommit, ts), account.priv) };
+}
+
+export type TicketRequestCheck = { ok: true; request: TicketRequest } | { ok: false; status: 400 | 403; error: string };
+
+/** Shape, time bound, and the account key's signature. */
+export function checkTicketRequest(x: unknown, network: string, now = Date.now()): TicketRequestCheck {
+  const b = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+  if (typeof b.accountId !== 'string' || !PUB.test(b.accountId) || typeof b.requestCommit !== 'string' || !HEX64.test(b.requestCommit)
+    || !Number.isSafeInteger(b.ts) || typeof b.sig !== 'string') {
+    return { ok: false, status: 400, error: 'accountId (engine key), requestCommit (sha256 hex), ts and sig (the account key\'s signature) required' };
+  }
+  if (Math.abs(now - (b.ts as number)) > TICKET_REQUEST_SKEW_MS) return { ok: false, status: 400, error: 'ticket request ts is outside the allowed window' };
+  if (!verify(b.sig, ticketRequestMessage(network, b.accountId, b.requestCommit, b.ts as number), b.accountId)) {
+    return { ok: false, status: 403, error: 'ticket request must be signed by the account key' };
+  }
+  return { ok: true, request: { accountId: b.accountId, requestCommit: b.requestCommit, ts: b.ts as number, sig: b.sig } };
 }
 
 export function requestCommitOf(requestId: Hex): Hex {

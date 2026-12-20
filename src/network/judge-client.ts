@@ -12,7 +12,7 @@
 import type { TypedAttestation } from '../engine/core/attestation';
 import type { Hex } from '../engine/core/hash';
 import {
-  newRequestId, pickRoles, requestCommitOf, verifyTicket,
+  newRequestId, pickRoles, requestCommitOf, signTicketRequest, verifyTicket,
   type JudgePick, type JudgeReceipt, type JudgeTicket,
 } from '../core/judge-protocol';
 import type { CaptureCue } from '../core/face/cues';
@@ -28,16 +28,19 @@ export interface JudgeTickets {
 }
 
 /**
- * One ticket from each relay in `bases` whose key is in `trusted`. Asked one at
- * a time: two bases can be one relay (the origin and its baked address), and a
- * relay keeps only the LAST ticket it issued an account — so the latest wins.
+ * One ticket from each relay in `bases` whose key is in `trusted`, each request
+ * signed by the account key (S38 (f)). Asked one at a time: two bases can be
+ * one relay (the origin and its baked address); one signed request per
+ * attempt, so a relay asked twice returns the same ticket.
  */
 export async function requestTickets(
-  bases: readonly string[], network: string, accountId: Hex, trusted: ReadonlySet<Hex>, required: number,
+  bases: readonly string[], network: string, account: { pub: Hex; priv: Hex }, trusted: ReadonlySet<Hex>, required: number,
   fetchFn: typeof fetch = fetch,
 ): Promise<JudgeTickets | { error: string }> {
+  const accountId = account.pub;
   const requestId = newRequestId();
   const requestCommit = requestCommitOf(requestId);
+  const request = signTicketRequest(network, account, requestCommit);
   const byPub = new Map<Hex, JudgeTicket>();
   const baseOf = new Map<Hex, string>();
   const refusals: string[] = [];
@@ -45,7 +48,7 @@ export async function requestTickets(
     try {
       const res = await fetchFn(`${base}/judge/ticket`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': network },
-        body: JSON.stringify({ accountId, requestCommit }), signal: AbortSignal.timeout(6000),
+        body: JSON.stringify(request), signal: AbortSignal.timeout(6000),
       });
       const body = await res.json().catch(() => ({})) as JudgeTicket & { error?: string };
       if (!res.ok) { refusals.push(body.error ?? `HTTP ${res.status}`); continue; }

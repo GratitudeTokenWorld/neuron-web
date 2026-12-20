@@ -50,6 +50,7 @@ import { attestedOpenText } from '../src/engine/core/open-identity.js';
 import { blockToBase64 } from '../src/engine/core/block-codec.js';
 import { checkSignedProbeResult, probeResultPayload, calibrationWindowMs, type ProbeResult } from '../src/engine/content/probe-result.js';
 import { liveIdentity } from './probe-identity.mjs';
+import { signTicketRequest } from '../src/core/judge-protocol.js';
 
 const POLICY = identityPolicyFor('testnet');
 
@@ -320,6 +321,15 @@ check(
     check(legacy.status === 404, `${r.name} has no client-descriptor attestation endpoint (404, got ${legacy.status})`);
     const dev = await fetch(`${r.http}/judge/dev-synthetic`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     check(dev.status === 404, `${r.name} has no dev synthetic-face route (404, got ${dev.status})`);
+    // S38 (f): a ticket is issued only on a request the ACCOUNT key signed.
+    const commit = hashHex(utf8ToBytes(`smoke-${Date.now()}-${r.name}`));
+    const ticketReq = (body: unknown) => fetch(`${r.http}/judge/ticket`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' }, body: JSON.stringify(body),
+    });
+    const unsigned = await ticketReq({ accountId: keys.pub, requestCommit: commit });
+    check(unsigned.status === 400, `${r.name} refuses an unsigned judge-ticket request (400, got ${unsigned.status})`);
+    const forgedTicket = await ticketReq({ ...signTicketRequest('testnet', generateKeyPair(), commit), accountId: keys.pub });
+    check(forgedTicket.status === 403, `${r.name} refuses a judge-ticket request signed by another key (403, got ${forgedTicket.status})`);
     const js = await fetch(`${r.http}/judge/status`).then(x => x.json()).catch(() => ({})) as { judging?: boolean; slots?: number };
     check(js.judging === true && (js.slots ?? 0) >= 1, `${r.name} judges (slots=${js.slots ?? 'none'})`);
     // A photo-style proof (no expression movement) must be refused by the

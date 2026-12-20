@@ -6,6 +6,10 @@
  * pickRoles). Each ticket is spendable ONCE per role, so a client cannot run
  * a second judged session — or draw a second spot-check sample — on one pick.
  *
+ * Issued only on a request signed by the account key (service.ts →
+ * checkTicketRequest), so only the key's holder can replace a live ticket
+ * (S38 (f)); a repeat for the same live requestCommit returns the same ticket.
+ *
  * Bounded: one live ticket per account key (a new one replaces it), a global
  * ceiling (refuse new at capacity, never evict a live one — a person may be
  * mid-session), a per-IP (/64) daily cap, and expiry as the remover.
@@ -49,7 +53,10 @@ export function issueTicket(
 ): JudgeTicket | null {
   prune(now);
   const key = `${attester.pub}:${network}:${accountId}`;
-  if (!tickets.has(key) && tickets.size >= MAX_TICKETS) return null;
+  // A replayed (or repeated: two bases, one relay) request: the same ticket, no new nonce.
+  const live = tickets.get(key);
+  if (live && live.ticket.requestCommit === requestCommit && live.ticket.expiresAt >= now) return live.ticket;
+  if (!live && tickets.size >= MAX_TICKETS) return null;
   const ticket = signTicket({
     attesterPub: attester.pub, network, accountId, requestCommit,
     nonce: randomBytes(16).toString('hex'), issuedAt: now, expiresAt: now + TICKET_TTL_MS,

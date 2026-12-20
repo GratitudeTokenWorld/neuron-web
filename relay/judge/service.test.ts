@@ -6,7 +6,10 @@ import { WebSocket, type RawData } from 'ws';
 import { generateKeyPair } from '../../src/engine/core/keys.js';
 import { verifyAttestation, PERSONHOOD_JUDGED, PERSONHOOD_SPOTCHECK } from '../../src/engine/core/attestation.js';
 import { deriveCommitment } from '../../src/engine/core/identity.js';
-import { newRequestId, pickRoles, requestCommitOf, type JudgeReceipt, type JudgeTicket } from '../../src/core/judge-protocol.js';
+import {
+  newRequestId, pickRoles, requestCommitOf, signTicketRequest, TICKET_REQUEST_SKEW_MS, type JudgeReceipt, type JudgeTicket,
+} from '../../src/core/judge-protocol.js';
+import { tickets as liveTickets } from './tickets.js';
 import { setFaceDB } from '../face.js';
 import { pendingFaceUses } from '../face-slots.js';
 import { ipJudgeTicketLog, ipVerifyLog } from '../rate-limit.js';
@@ -48,22 +51,30 @@ beforeEach(() => {
   setFaceDB([]); pendingFaceUses.clear(); usernameRegistry.clear(); ipVerifyLog.clear(); ipJudgeTicketLog.clear();
 });
 
-async function ticket(r: Relay, accountId: string, requestCommit: string, from?: string): Promise<{ status: number; body: JudgeTicket & { error?: string } }> {
+type Keys = ReturnType<typeof generateKeyPair>;
+
+/** POST a raw ticket request body. */
+async function postTicket(r: Relay, body: object, from?: string): Promise<{ status: number; body: JudgeTicket & { error?: string } }> {
   const res = await fetch(`http://${r.base}/judge/ticket`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': NET, ...(from ? { 'x-forwarded-for': from } : {}) },
-    body: JSON.stringify({ accountId, requestCommit }),
+    body: JSON.stringify(body),
   });
   return { status: res.status, body: await res.json() as JudgeTicket & { error?: string } };
 }
 
+/** A ticket request signed by the account key, as the client sends it. */
+const ticket = (r: Relay, account: Keys, requestCommit: string, from?: string) =>
+  postTicket(r, signTicketRequest(NET, account, requestCommit), from);
+
 async function prepare() {
-  const accountId = generateKeyPair().pub;
+  const account = generateKeyPair();
+  const accountId = account.pub;
   const requestId = newRequestId();
-  const tickets = await Promise.all(relays.map(r => ticket(r, accountId, requestCommitOf(requestId)).then(t => t.body)));
+  const tickets = await Promise.all(relays.map(r => ticket(r, account, requestCommitOf(requestId)).then(t => t.body)));
   const pick = pickRoles(NET, accountId, requestId, tickets);
   const judge = relays.find(r => r.key.pub === pick.judge)!;
   const checker = relays.find(r => r.key.pub === pick.checker)!;
-  return { accountId, requestId, tickets, judge, checker };
+  return { account, accountId, requestId, tickets, judge, checker };
 }
 
 type Msg = Record<string, unknown> & { type: string };
@@ -122,8 +133,7 @@ describe('judge service over sockets, driven by the real client (network/judge-c
   const bases = () => relays.map(r => `http://${r.base}`);
 
   beforeAll(async () => {
-    const accountId = generateKeyPair().pub;
-    const got = await requestTickets(bases(), NET, accountId, trusted(), 2);
+    const got = await requestTickets(bases(), NET, generateKeyPair(), trusted(), 2);
     if ('error' in got) throw new Error(got.error);
     t = got;
     const person = new ScriptedPerson();
@@ -158,12 +168,12 @@ describe('judge service over sockets, driven by the real client (network/judge-c
   });
 
   it('a client short of the required relays gets no pick', async () => {
-    const got = await requestTickets(bases().slice(0, 1), NET, generateKeyPair().pub, trusted(), 2);
+    const got = await requestTickets(bases().slice(0, 1), NET, generateKeyPair(), trusted(), 2);
     expect(got).toMatchObject({ error: expect.stringMatching(/Reached 1 of the 2/) });
   });
 
   it('a relay outside the trusted set is not counted', async () => {
-    const got = await requestTickets(bases(), NET, generateKeyPair().pub, new Set([relays[0]!.key.pub]), 2);
+    const got = await requestTickets(bases(), NET, generateKeyPair(), new Set([relays[0]!.key.pub]), 2);
     expect('error' in got).toBe(true);
   });
 });
@@ -184,7 +194,7 @@ describe('admission', () => {
 
   it('a ticket re-requested for the account replaces the old one (no keeping two picks open)', async () => {
     const p = await prepare();
-    await ticket(p.judge, p.accountId, requestCommitOf(newRequestId()));
+    expect((await ticket(p.judge, p.account, requestCommitOf(newRequestId()))).status).toBe(200);
     const r = await judgeOver(p.judge, { network: NET, accountId: p.accountId, requestId: p.requestId, tickets: p.tickets }, new ScriptedPerson());
     expect(r.result).toMatchObject({ ok: false, error: 'not the ticket this relay issued for this account' });
   });
@@ -225,16 +235,57 @@ describe('admission', () => {
 describe('tickets', () => {
   it('a malformed request gets no ticket; the per-address daily cap holds', async () => {
     const r = relays[0]!;
-    expect((await ticket(r, 'nope', 'a'.repeat(64))).status).toBe(400);
+    expect((await postTicket(r, { accountId: 'nope', requestCommit: 'a'.repeat(64) })).status).toBe(400);
     // Loopback is exempt (dev); a forwarded client address is what Caddy hands the relay.
     const statuses: number[] = [];
-    for (let i = 0; i < 41; i++) statuses.push((await ticket(r, generateKeyPair().pub, requestCommitOf(newRequestId()), '203.0.113.9')).status);
+    for (let i = 0; i < 41; i++) statuses.push((await ticket(r, generateKeyPair(), requestCommitOf(newRequestId()), '203.0.113.9')).status);
     expect(statuses.filter(s => s === 200)).toHaveLength(40);
     expect(statuses[40]).toBe(429);
     // One /64 is one bucket: a fresh IPv6 address inside it is no fresh allowance.
-    for (let i = 0; i < 40; i++) await ticket(r, generateKeyPair().pub, requestCommitOf(newRequestId()), `2001:db8:1:2::${i.toString(16)}`);
-    expect((await ticket(r, generateKeyPair().pub, requestCommitOf(newRequestId()), '2001:db8:1:2:ffff::1')).status).toBe(429);
-    expect((await ticket(r, generateKeyPair().pub, requestCommitOf(newRequestId()), '2001:db8:1:3::1')).status).toBe(200);
+    for (let i = 0; i < 40; i++) await ticket(r, generateKeyPair(), requestCommitOf(newRequestId()), `2001:db8:1:2::${i.toString(16)}`);
+    expect((await ticket(r, generateKeyPair(), requestCommitOf(newRequestId()), '2001:db8:1:2:ffff::1')).status).toBe(429);
+    expect((await ticket(r, generateKeyPair(), requestCommitOf(newRequestId()), '2001:db8:1:3::1')).status).toBe(200);
+  });
+});
+
+describe('S38 (f): the ticket request is signed by the account key', () => {
+  const liveNonce = (relay: Relay, accountId: string) => liveTickets.get(`${relay.key.pub}:${NET}:${accountId}`)?.ticket.nonce;
+
+  it('a stranger who knows the account key\'s PUBLIC half cannot replace its live ticket', async () => {
+    const p = await prepare();
+    const before = liveNonce(p.judge, p.accountId);
+    expect(before).toBeDefined();
+    const commit = requestCommitOf(newRequestId());
+    // Unsigned (the request shape before the fix): refused, nothing replaced.
+    expect((await postTicket(p.judge, { accountId: p.accountId, requestCommit: commit })).status).toBe(400);
+    // Signed by another key, naming the victim: refused.
+    const forged = signTicketRequest(NET, generateKeyPair(), commit);
+    expect((await postTicket(p.judge, { ...forged, accountId: p.accountId })).status).toBe(403);
+    // The victim's own signature over another commit, or another network: refused.
+    const own = signTicketRequest(NET, p.account, commit);
+    expect((await postTicket(p.judge, { ...own, requestCommit: requestCommitOf(newRequestId()) })).status).toBe(403);
+    expect((await postTicket(p.judge, signTicketRequest('mainnet', p.account, commit))).status).toBe(403);
+    expect(liveNonce(p.judge, p.accountId)).toBe(before);
+  });
+
+  it('a replay of the owner\'s signed request gets the same ticket back, never a new nonce', async () => {
+    const account = generateKeyPair();
+    const req = signTicketRequest(NET, account, requestCommitOf(newRequestId()));
+    const first = await postTicket(relays[0]!, req);
+    const again = await postTicket(relays[0]!, req);
+    expect(first.status).toBe(200);
+    expect(again.body.nonce).toBe(first.body.nonce);
+    expect(liveNonce(relays[0]!, account.pub)).toBe(first.body.nonce);
+  });
+
+  it('a request dated outside the window is refused (a captured request does not stay usable)', async () => {
+    const account = generateKeyPair();
+    const commit = requestCommitOf(newRequestId());
+    const old = signTicketRequest(NET, account, commit, Date.now() - TICKET_REQUEST_SKEW_MS - 5_000);
+    const ahead = signTicketRequest(NET, account, commit, Date.now() + TICKET_REQUEST_SKEW_MS + 5_000);
+    expect((await postTicket(relays[0]!, old)).status).toBe(400);
+    expect((await postTicket(relays[0]!, ahead)).status).toBe(400);
+    expect(liveNonce(relays[0]!, account.pub)).toBeUndefined();
   });
 });
 
