@@ -173,6 +173,18 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **S40 — gate `POST /presence` on an archived attested open** (not the self-signed directory record); the race (a beacon before its open) is a distinct refusal the client retries. The directory itself is NOT gated in the same change (reasons: ARCHITECTURE §13 S40 (c)) | "go with recommendation" | `f4fae1c` (ARCHITECTURE §13 S40, SUPERNODE `POST /presence`) |
 | **`DISCOVERY_LISTED_MS` — measure it** (3 re-post periods, 90 min, set by assumption) and set it from the measured tail if the data allows | "measure if you can" | **Measured, kept at 90 min** — the data cannot set it yet. Local stack (fast clock, loopback, 3 foreground providers, 40 min): **n = 492** re-post gaps, p50 = period + 9 ms, p99 = + 24 ms, max = + 47 ms, none lost — the client's timer adds nothing, but loopback loses nothing and Playwright cannot hide a page (background throttling not simulated). The boxes never logged presence; they now log counts + gap quantiles per sweep (`[Presence]`). Rule (`sim/presence-repost-gaps.ts`): set k periods from P(gap > k) ≤ target once n ≥ 3/target (3,000 field gaps for 0.1 %); ARCHITECTURE §8.4 |
 
+### 2026-12-20 (evening) — checkpoint cadence, recovery and directory residuals
+
+| decision | his words | built |
+|---|---|---|
+| **D20 — checkpoint cadence as built**: yearly by the owner's own clock, before a send once 256 blocks have passed since the anchor, and before a send the anchor does not cover; when pruning lands, keep forever only the first checkpoint of each period | "D20 - ok" (after "you decide") | `a3977b1` (cadence); the keep-first rule lands with pruning |
+| **S41 (a) — accepted**: a rogue custodian picked as judge can replay frames kept from an earlier session; opening the account still needs the PIN | "GO with your recommendations" | — |
+| **S41 (d)/(e) — a relay-side face rebind**: a live judged session + an account-key signature + the PIN, and the new face must still match the bound face (gradual ageing passes; a thief holding key + PIN cannot swap in their own face) | ditto | — |
+| **S39 (e) — keep the 8-prober cap** on throughput legs; the residual (8 attested accounts keep a provider's large-file figure low → more copies, never below the floor, never earnings) is accepted | ditto | `be87feb` |
+| **S40 (c) — gate the account directory on an attested open**, with a bounded holding area for records that arrive before their open | ditto | — |
+| **Checkpoint cosigners = the two baked relays, one failure domain — accepted for testnet only**; must change before mainnet (the scale-correct version: the account's k archive holders cosign; exclusivity for D21 needs k > n/2) | ditto | — |
+| **D21 — not yet decided.** Lucian asked for projections of a short (24 h) vs long (10 y) return window and raised streaming payments; proposed: claimable until claimed, sender may recall after 30 days, automatic return at 10 years as the pruning backstop, cosigners referee claim-vs-return | "D21 is an important question indeed … let's make some projections here" | — |
+
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 
 Paths are under `src/engine/content/` unless given. After the 2026-10-17
