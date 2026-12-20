@@ -46,11 +46,13 @@ attack has to arrive from a non-loopback address, or be a unit test against
 The targets, roughly by what an attacker gains:
 
 - **Identity / Sybil.** Consensus weight is age-weighted personhood, so
-  minting humans mints power. Known ceiling: `/face-verify/verify` accepts a
-  client-supplied 128-float descriptor and has never seen a camera — liveness
-  is enforced entirely client-side. The relay's real defences are the per-IP
-  cap (`relay/rate-limit.ts`; loopback is the only exemption) and `FACE_MAX`,
-  and identity is not yet enforced at consensus at all (ARCHITECTURE §13 S8).
+  minting humans mints power. Since D14 one relay judges the streamed camera
+  session and computes the descriptor; a second spot-checks drawn frames with
+  its own detector and 1:N gate (`relay/judge/`). Known ceilings (§13 S38): a
+  deepfake on a virtual camera, a rogue judge with a stranger's recorded video,
+  judge shopping within ticket caps, onboarding DoS on one worker per relay.
+  Recovery still uses the client-computed trajectory proof. Identity is enforced
+  at consensus by `checkOpenBlock` (D0).
   Do not describe the trajectory proof as liveness-proof.
 - **Rewards.** Anything self-reported that meters a payout. Ask: who says how
   many bytes are held, and what would a lie be worth?

@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-20, after the T9 dial/discovery fixes): **2,156 tests + 2 expected-fail known holes (S34, S35) / 199 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-20, after D14): **2,201 tests + 2 expected-fail known holes (S34, S35) / 204 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -147,7 +147,8 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)
 src/storage/      Node block backends: filesystem (default, CI) + opt-in S3 client
 relay/            server.ts (135-line entry; 9090 ws, 9091 tcp, 9092 HTTP; TURN 3478) + one module
-                  per area (rate-limit, face, recovery, accounts, files, p2p, …) with tests
+                  per area (rate-limit, face, recovery, accounts, files, p2p, …) with tests;
+                  judge/ = D14 liveness judge + spot-check (detector workers, tickets, sessions)
 scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
 ```
 
@@ -183,6 +184,7 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   → `checkOpenBlock`) in `addBlock`, light verification and relay admission:
   k = 2 distinct attesters from the BAKED set (`engine/core/trusted-attesters.ts`
   — never operator-listed or learned at runtime: different sets fork consensus),
+  by type since D14: one `personhood-judged` + k − 1 `personhood-spotcheck`,
   attestation v2 bound to account key, network and a ≤ 15-min window holding
   the open's timestamp (T5). A new open check joins that function, not a copy.
   A rebuilt relay box has a new attester key: rebake + wipe (CLOUD.md).
@@ -195,9 +197,18 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
 - Use `detectAllFaces` and abort on >1 face — `detectSingleFace` returns the
   best of two, which let a photo beside a real head enrol.
 - **"Same human?" is decided on RAW descriptors at `MATCH_THRESHOLD` 0.45**, in
-  exactly two gates kept in agreement: `compareFaces` (recovery) and
-  `findMatchingFace` (relay, Sybil). Never quantize before comparing
-  (`quantizeDescriptor` is for key derivation only). A new gate joins this list.
+  these gates kept in agreement: `compareFaces` (recovery; and on the relays,
+  D14: sweep frames vs the sampled canonical on judge and checker, drawn rest
+  frames on the checker — `relay/judge/session.ts`, `spot.ts`) and
+  `findMatchingFace` (relay, Sybil, judge and checker). Never quantize before
+  comparing (`quantizeDescriptor` is for key derivation only). A new gate joins
+  this list.
+- **Liveness is judged on the relays (D14, `relay/judge/`)**: no endpoint may
+  attest a client-supplied descriptor. The checker's evidence stays independent
+  — its own draw after the receipt is fixed, own detector, own descriptor, own
+  1:N gate — never a countersignature or a detector-only sample (both collapse
+  2-of-N to 1-of-N). Identity is checked on the frames that proved liveness
+  (SCREENING §23).
 - Nothing may key off a live scan — a fresh frame can't reproduce a bin vector.
 - **Key custody v3:** keys under `XOR(face, PIN, relay-held share)`; the share is
   Shamir 2-of-n across attesters, released only to a relay-matched live face
@@ -287,6 +298,7 @@ anyway before any shipped build. Verify against `dist/` after `npm run build`.
 | Dev relay proxy (`network/dev-relay-proxy.ts`) | routes attestation through one origin, collapsing k-of-N to one server | `__DEV_RELAY_BASES__` bakes `{}`; `grep -r "/dev-relay/" dist/` finds nothing |
 | `REQUIRED_ATTESTERS` / `LOCAL_ONLY` lowering the quorum | a 1-attester client — and since D0 it is the client's CONSENSUS k | a build floors at 2 (`requiredAttesters`) |
 | Dev attester key (`__DEV_ATTESTERS__`, serve + `LOCAL_ONLY`) and the relay's LOCAL_ONLY self-trust at admission | trusts a key outside the baked set | a build throws if non-empty; never set `LOCAL_ONLY` on a relay box |
+| Relay dev route `POST /judge/dev-synthetic` (`relay/judge/service.ts`; LOCAL_ONLY + TEST_FACE=1, unbaked key, raw loopback) and the client's `devSyntheticJudgement` | attests a synthetic descriptor — no liveness judged | `grep -r "dev-synthetic" dist/` finds nothing; `g1-resolve-smoke` checks it is 404 on every box |
 
 TLS is in front of the relays (2026-12-19) and every baked relay is a `/dns4/`
 wss address, so the proxy derives no routes even on the dev server — an https
