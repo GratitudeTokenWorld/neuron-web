@@ -1,0 +1,23 @@
+/** What the judge and the checker need from a detector, so a test can stand in for the worker pool. */
+import type { Point } from '../../src/core/face/landmarks.js';
+
+/** One decoded frame's faces. `pts` and `descriptor` only when exactly one face was found. */
+export interface Detection {
+  count: number;
+  pts?: Point[];
+  descriptor?: number[];
+  width: number;
+  height: number;
+  luma: number;
+}
+
+/** null: not a decodable JPEG, or the worker failed on it — a missed frame. */
+export type Analysis = Detection | null;
+
+export interface Analyzer {
+  analyze(jpeg: Uint8Array, inputSize: number, withDescriptor: boolean): Promise<Analysis>;
+  /** Frames it can judge at once (worker processes). */
+  readonly size: number;
+  /** Measured worker time per frame (moving average), null until measured. */
+  readonly frameMs: number | null;
+}

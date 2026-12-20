@@ -1,7 +1,7 @@
 // Ambient types for the relay typecheck (tsconfig.relay.json) only.
 
-// No @types/ws is installed: this is the slice of ws 8.x the smoke hub (and
-// its test's client sockets) call.
+// No @types/ws is installed: this is the slice of ws 8.x the smoke hub, the
+// judge service and their tests' client sockets call.
 declare module 'ws' {
   import type { IncomingMessage } from 'http';
   import type { Duplex } from 'stream';
@@ -9,12 +9,14 @@ declare module 'ws' {
   export type RawData = Buffer | ArrayBuffer | Buffer[];
 
   export class WebSocket {
-    /** Client side (smoke-hub.test.ts). */
+    /** Client side (smoke-hub.test.ts, judge/service.test.ts). */
     constructor(url: string);
     readonly readyState: number;
     ping(): void;
-    send(data: string): void;
+    send(data: string | Uint8Array): void;
     close(code?: number, reason?: string): void;
+    on(event: 'open', listener: () => void): this;
+    on(event: 'error', listener: (err: Error) => void): this;
     on(event: 'message', listener: (data: RawData, isBinary: boolean) => void): this;
     on(event: 'close', listener: (code: number, reason: Buffer) => void): this;
     once(event: 'open', listener: () => void): this;

@@ -1,4 +1,7 @@
-import { PERSONHOOD, PERSONHOOD_VERSION, type QuorumPolicy } from './attestation.js';
+import {
+  PERSONHOOD_JUDGED, PERSONHOOD_JUDGED_VERSION, PERSONHOOD_SPOTCHECK, PERSONHOOD_SPOTCHECK_VERSION,
+  type QuorumPolicy,
+} from './attestation.js';
 import type { Hex } from './hash.js';
 
 /**
@@ -27,12 +30,22 @@ export const BAKED_ATTESTERS: Readonly<Record<string, readonly Hex[]>> = {
   mainnet: [RELAY_1, RELAY_2],
 };
 
-/** A personhood policy over an explicit set. An unknown network trusts nobody. */
+/**
+ * A personhood policy over an explicit set. An unknown network trusts nobody.
+ * D14: of the k distinct attesters, exactly the shape the relays produce —
+ * one JUDGED the whole session, k − 1 SPOT-CHECKED it — each type with its
+ * own minimum, so two judgements, or a judgement plus anything else, never
+ * stand in for the independent check (d0-d14 §6, §8 #10). k = 1 (a lone dev
+ * relay) needs the judgement only.
+ */
 export function identityPolicy(network: string, attesters: readonly Hex[], quorum: number): QuorumPolicy {
   return {
     network,
     trustedAttesters: new Set(attesters),
-    require: { [PERSONHOOD]: { version: PERSONHOOD_VERSION, min: quorum } },
+    require: {
+      [PERSONHOOD_JUDGED]: { version: PERSONHOOD_JUDGED_VERSION, min: 1 },
+      ...(quorum >= 2 ? { [PERSONHOOD_SPOTCHECK]: { version: PERSONHOOD_SPOTCHECK_VERSION, min: quorum - 1 } } : {}),
+    },
   };
 }
 

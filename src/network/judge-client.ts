@@ -1,0 +1,220 @@
+/**
+ * The client half of a judged session (D14; protocol in core/judge-protocol.ts
+ * and relay/judge/service.ts): tickets from every attester relay, the pick,
+ * the camera streamed to the picked JUDGE, then the frames the picked CHECKER
+ * draws. No UI here — the caller supplies frames and renders cues — so the
+ * same code runs in the browser and against real relays in a Node test.
+ *
+ * The client never decides liveness and never sends a descriptor: what it
+ * holds afterwards are two attestations, the judge-minted nullifier, and the
+ * frames the judge acknowledged as analysed (only those can be asked for).
+ */
+import type { TypedAttestation } from '../engine/core/attestation';
+import type { Hex } from '../engine/core/hash';
+import {
+  newRequestId, pickRoles, requestCommitOf, verifyTicket,
+  type JudgePick, type JudgeReceipt, type JudgeTicket,
+} from '../core/judge-protocol';
+import type { CaptureCue } from '../core/face/cues';
+
+export interface JudgeTickets {
+  network: string;
+  accountId: Hex;
+  requestId: Hex;
+  tickets: JudgeTicket[];
+  pick: JudgePick;
+  /** attesterPub → the HTTP base its ticket came from ('' = same origin). */
+  baseOf: Map<Hex, string>;
+}
+
+/**
+ * One ticket from each relay in `bases` whose key is in `trusted`. Asked one at
+ * a time: two bases can be one relay (the origin and its baked address), and a
+ * relay keeps only the LAST ticket it issued an account — so the latest wins.
+ */
+export async function requestTickets(
+  bases: readonly string[], network: string, accountId: Hex, trusted: ReadonlySet<Hex>, required: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<JudgeTickets | { error: string }> {
+  const requestId = newRequestId();
+  const requestCommit = requestCommitOf(requestId);
+  const byPub = new Map<Hex, JudgeTicket>();
+  const baseOf = new Map<Hex, string>();
+  const refusals: string[] = [];
+  for (const base of bases) {
+    try {
+      const res = await fetchFn(`${base}/judge/ticket`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': network },
+        body: JSON.stringify({ accountId, requestCommit }), signal: AbortSignal.timeout(6000),
+      });
+      const body = await res.json().catch(() => ({})) as JudgeTicket & { error?: string };
+      if (!res.ok) { refusals.push(body.error ?? `HTTP ${res.status}`); continue; }
+      if (!verifyTicket(body, network, accountId, requestCommit) || !trusted.has(body.attesterPub)) continue;
+      byPub.set(body.attesterPub, body);
+      if (!baseOf.has(body.attesterPub)) baseOf.set(body.attesterPub, base);
+    } catch { /* unreachable — counted below */ }
+  }
+  const tickets = [...byPub.values()];
+  if (tickets.length < required) {
+    return { error: `Reached ${tickets.length} of the ${required} attester relays needed${refusals.length ? ` (${refusals[0]})` : ''}` };
+  }
+  return { network, accountId, requestId, tickets, pick: pickRoles(network, accountId, requestId, tickets), baseOf };
+}
+
+export interface JudgeUi {
+  /** Queue place, connection state. */
+  status(text: string): void;
+  cue(cue: CaptureCue): void;
+  steps(done: number, active: number, total: number): void;
+  /** The current camera frame as JPEG, or null if none is ready. */
+  frame(): Promise<Uint8Array | null>;
+}
+
+export type JudgeFailure = { kind: string; reason?: string; action?: string };
+
+export type JudgeOutcome =
+  | { ok: true; attestation: TypedAttestation; nullifier: string; receipt: JudgeReceipt; frames: Map<number, Uint8Array> }
+  | { ok: false; failure?: JudgeFailure; refusal?: string; error: string };
+
+export type SpotOutcome =
+  | { ok: true; attestation: TypedAttestation; nullifier: string }
+  | { ok: false; failure?: JudgeFailure; refusal?: string; error: string };
+
+/** The relay's websocket URL for `path`, from its HTTP base ('' = same origin). */
+export function wsUrl(base: string, path: string): string {
+  if (!base) {
+    const l = (globalThis as unknown as { location: { protocol: string; host: string } }).location;
+    return `${l.protocol === 'https:' ? 'wss:' : 'ws:'}//${l.host}${path}`;
+  }
+  return base.replace(/^http/, 'ws') + path;
+}
+
+/** Why a socket closed, for a person (relay/judge/service.ts close codes). */
+const CLOSED: Record<number, string> = {
+  4000: 'The check ran out of time',
+  4001: 'The relay did not get the session request in time',
+  4002: 'Waited too long in line — try again',
+  4003: 'The camera stream stopped',
+  4409: 'A check from this network is already running',
+  4429: 'Too many checks from this network today',
+  4503: 'The relay is too busy — try again shortly',
+};
+
+const hello = (t: JudgeTickets, username: string) =>
+  ({ type: 'hello', network: t.network, accountId: t.accountId, requestId: t.requestId, tickets: t.tickets, username });
+
+/** No more often than this, even with a free slot: ~15 fps, above the ~8 fps one worker analyses (d0-d14 §3.2). */
+const MIN_FRAME_GAP_MS = 66;
+
+/**
+ * Stream the camera to the picked judge until it answers. Each frame is acked
+ * once (`got`); only frames acked `used` are in the receipt, and of those only
+ * the ones a spot-check could ask for are kept once the receipt arrives.
+ */
+export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi): Promise<JudgeOutcome> {
+  const base = t.baseOf.get(t.pick.judge) ?? '';
+  return new Promise((resolve) => {
+    const ws = new WebSocket(wsUrl(base, '/judge/session'));
+    ws.binaryType = 'arraybuffer';
+    const sent = new Map<number, Uint8Array>();
+    const used: Uint8Array[] = [];
+    let seq = 0, inFlight = 3, streaming = false, pumping = false, settled = false;
+    const finish = (o: JudgeOutcome) => { if (settled) return; settled = true; streaming = false; resolve(o); try { ws.close(); } catch { /* closed */ } };
+
+    const pump = async () => {
+      if (pumping) return;
+      pumping = true;
+      try {
+        while (streaming && sent.size < inFlight && ws.readyState === WebSocket.OPEN) {
+          const started = Date.now();
+          const f = await ui.frame();
+          if (f && streaming && ws.readyState === WebSocket.OPEN) { sent.set(seq++, f); ws.send(f as Uint8Array<ArrayBuffer>); }
+          const wait = MIN_FRAME_GAP_MS - (Date.now() - started);
+          await new Promise(r => setTimeout(r, Math.max(f ? wait : 100, 0)));
+        }
+      } finally { pumping = false; }
+    };
+
+    ws.onopen = () => { ui.status('Waiting for the judge…'); ws.send(JSON.stringify(hello(t, username))); };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') return;
+      const m = JSON.parse(ev.data) as Record<string, unknown>;
+      switch (m.type) {
+        case 'queue': ui.status(`In line for a judge: ${m.ahead as number} ahead`); break;
+        case 'start': inFlight = Math.max(1, Math.min(8, Number(m.inFlight) || 3)); streaming = true; ui.status(''); void pump(); break;
+        case 'cue': ui.cue(m.cue as CaptureCue); break;
+        case 'steps': ui.steps(m.done as number, m.active as number, m.total as number); break;
+        case 'got': {
+          const b = sent.get(m.seq as number);
+          sent.delete(m.seq as number);
+          if (m.used && b) used.push(b);
+          void pump();
+          break;
+        }
+        case 'result': {
+          if (!m.ok) { finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The judge refused the check') }); break; }
+          const receipt = m.receipt as JudgeReceipt;
+          finish({ ok: true, attestation: m.attestation as TypedAttestation, nullifier: String(m.nullifier), receipt, frames: drawable(receipt, used) });
+          break;
+        }
+      }
+    };
+    ws.onclose = (ev) => finish({ ok: false, error: CLOSED[ev.code] ?? 'Lost the connection to the judge' });
+    ws.onerror = () => { /* onclose follows */ };
+  });
+}
+
+/** The frames a checker could draw (judge-protocol.ts → drawSpotCheck), by transcript index. */
+function drawable(receipt: JudgeReceipt, used: readonly Uint8Array[]): Map<number, Uint8Array> {
+  const s = receipt.segments;
+  const keep = new Set<number>([...s.legs, ...s.baseline, ...s.samples, ...s.rests]);
+  for (const a of s.actions) for (let i = a.from; i <= a.pass; i++) keep.add(i);
+  const out = new Map<number, Uint8Array>();
+  for (const i of keep) if (used[i]) out.set(i, used[i]);
+  return out;
+}
+
+/** Answer the picked checker's draw with the frames the judge analysed. */
+export function spotCheck(t: JudgeTickets, username: string, receipt: JudgeReceipt, frames: ReadonlyMap<number, Uint8Array>, status: (s: string) => void): Promise<SpotOutcome> {
+  const base = t.pick.checker ? t.baseOf.get(t.pick.checker) ?? '' : '';
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (o: SpotOutcome) => { if (settled) return; settled = true; resolve(o); try { ws.close(); } catch { /* closed */ } };
+    const ws = new WebSocket(wsUrl(base, '/judge/spot'));
+    ws.onopen = () => { status('Second relay checking…'); ws.send(JSON.stringify({ ...hello(t, username), receipt })); };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') return;
+      const m = JSON.parse(ev.data) as Record<string, unknown>;
+      if (m.type === 'queue') status(`In line for the second check: ${m.ahead as number} ahead`);
+      else if (m.type === 'need') {
+        const indices = m.indices as number[];
+        const missing = indices.find(i => !frames.has(i));
+        if (missing !== undefined) { finish({ ok: false, error: 'The second check asked for a frame this device no longer has' }); return; }
+        for (const i of indices) ws.send(frames.get(i)! as Uint8Array<ArrayBuffer>);
+      } else if (m.type === 'result') {
+        if (m.ok) finish({ ok: true, attestation: m.attestation as TypedAttestation, nullifier: String(m.nullifier) });
+        else finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The second check failed') });
+      }
+    };
+    ws.onclose = (ev) => finish({ ok: false, error: CLOSED[ev.code] ?? 'Lost the connection to the second relay' });
+    ws.onerror = () => { /* onclose follows */ };
+  });
+}
+
+/**
+ * ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION (CLAUDE.md table). A judged
+ * attestation for a synthetic descriptor from a LOCAL_ONLY + TEST_FACE relay;
+ * every other relay answers 404. Callers reach it only under TEST_FACE_BUILD.
+ */
+export async function devSyntheticJudgement(
+  t: JudgeTickets, username: string, descriptor: number[], fetchFn: typeof fetch = fetch,
+): Promise<SpotOutcome> {
+  const base = t.baseOf.get(t.pick.judge) ?? '';
+  const res = await fetchFn(`${base}/judge/dev-synthetic`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': t.network },
+    body: JSON.stringify({ ...hello(t, username), descriptor }),
+  });
+  const body = await res.json().catch(() => ({})) as { attestation?: TypedAttestation; nullifier?: string; error?: string; refusal?: string };
+  if (!res.ok || !body.attestation || !body.nullifier) return { ok: false, refusal: body.refusal, error: body.error ?? `HTTP ${res.status}` };
+  return { ok: true, attestation: body.attestation, nullifier: body.nullifier };
+}

@@ -133,6 +133,13 @@ export class NeutralCalibrator {
    */
   private preNeutral: FaceMetrics | null = null;
   private readonly samples: FaceMetrics[] = [];
+  /**
+   * The caller's tag for each entry of `samples`, kept in lockstep, and the
+   * tags of the sweep's reference frames — so a server judge can name WHICH
+   * frames the legs and the baseline were judged on (D14 receipt). -1 = untagged.
+   */
+  private readonly sampleTags: number[] = [];
+  private readonly legFrames: number[] = [];
 
   constructor(private readonly log: FaceLog = NO_LOG) {}
 
@@ -143,40 +150,57 @@ export class NeutralCalibrator {
 
   /** A frame with no usable face: the window restarts (the driver checks continuity). */
   noFace(): void {
-    this.samples.length = 0;
+    this.clearWindow();
   }
+
+  private clearWindow(): void {
+    this.samples.length = 0;
+    this.sampleTags.length = 0;
+  }
+
+  private pushSample(m: FaceMetrics, tag: number): void {
+    this.samples.push(m);
+    this.sampleTags.push(tag);
+    if (this.samples.length > FRAMES) { this.samples.shift(); this.sampleTags.shift(); }
+  }
+
+  /** Tags of the frame that framed the sweep's start, then of each leg's confirming frame. */
+  get legTags(): readonly number[] { return this.legFrames; }
+
+  /** Tags of the frames the baseline is the median of (valid after `done`). */
+  get baselineTags(): readonly number[] { return this.sampleTags; }
 
   /** More than one face: a screen held next to a real head, a bystander, a poster on the wall. */
   multiFace(count: number): CalibrationStep {
-    this.samples.length = 0;
+    this.clearWindow();
     this.log.metrics(`calibration: ${count} faces in frame`);
     return { kind: 'continue', sleepMs: 150, cue: { label: 'Only one face in frame', guide: 'search', state: 'fail', left: 0, right: 0 } };
   }
 
-  /** One single-face frame. */
-  frame(m: FaceMetrics, rollDeg: number): CalibrationStep {
+  /** One single-face frame. `tag` names it for legTags / baselineTags. */
+  frame(m: FaceMetrics, rollDeg: number, tag = -1): CalibrationStep {
     const samples = this.samples;
     // ── framing + pose, enforced in every phase ──────────────────────────────
     const badFrame = framingIssue(m, rollDeg, this.phase === 'frame' ? START_MAX_FRAC : MAX_FACE_FRAC);
 
     if (this.phase !== 'sweep' && badFrame) {
-      samples.length = 0;
+      this.clearWindow();
       return { kind: 'continue', sleepMs: 80, cue: { label: badFrame, guide: 'search', left: 0, right: 0 } };
     }
 
     if (this.phase === 'frame') {
       // Hold a good frame briefly, then record the reference for the sweep.
-      samples.push(m);
-      if (samples.length > FRAMES) samples.shift();
+      this.pushSample(m, tag);
       if (samples.length === FRAMES && yawStable(samples)) {
         this.startFrac = m.frac;
         this.startShape = m.shape;
+        this.legFrames.push(tag);
         const midOf = (pick: (x: FaceMetrics) => number) => {
           const v = samples.map(pick).sort((a, b) => a - b);
           return v[Math.floor(v.length / 2)];
         };
         this.preNeutral = { ...m, width: midOf(x => x.width), lift: midOf(x => x.lift), brow: midOf(x => x.brow) };
-        samples.length = 0;
+        this.clearWindow();
         this.phase = 'sweep';
         this.log.metrics(`calibration: framed at frac=${this.startFrac.toFixed(3)} shape=${this.startShape.toFixed(4)}`);
         return { kind: 'continue', sleepMs: 0 };
@@ -200,9 +224,10 @@ export class NeutralCalibrator {
         this.leg++;
         this.startFrac = m.frac;          // next leg is measured from here
         this.startShape = m.shape;
+        this.legFrames.push(tag);
         if (this.leg >= LEGS.length) {
           this.phase = 'baseline';
-          samples.length = 0;
+          this.clearWindow();
           this.log.metrics('depth: all legs confirmed');
         }
         // state:'ok' fires the completion chime, as for a challenge.
@@ -224,11 +249,11 @@ export class NeutralCalibrator {
     }
 
     // ── baseline ─────────────────────────────────────────────────────────────
-    samples.push(m);
-    if (samples.length > FRAMES) samples.shift();
+    this.pushSample(m, tag);
     if (samples.length === FRAMES) {
       if (yawStable(samples)) return { kind: 'done' };
       samples.shift();
+      this.sampleTags.shift();
     }
     return {
       kind: 'continue', sleepMs: 30,

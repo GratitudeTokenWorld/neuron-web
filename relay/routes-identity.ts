@@ -1,37 +1,28 @@
 /**
- * Identity endpoints: personhood attestation (`/face-verify/*`), the
- * recovery-share custodian (`/recovery-share*`) and the key-blob archive
- * (`/keyblob`). Security-critical — CLAUDE.md → Security-critical rules → Identity.
+ * Identity endpoints: the recovery-share custodian (`/recovery-share*`) and
+ * the key-blob archive (`/keyblob`). Personhood attestation is the D14 judge
+ * (`relay/judge/`); the client-descriptor `/face-verify/verify` is gone.
+ * Security-critical — CLAUDE.md → Security-critical rules → Identity.
  */
 
 import type { IncomingMessage, ServerResponse } from 'http';
-import { randomUUID } from 'crypto';
-import { createAttestation, MAX_ATTESTATION_TTL_MS, PERSONHOOD, PERSONHOOD_VERSION } from '../src/engine/core/attestation.js';
-import { deriveCommitment } from '../src/engine/core/identity.js';
 import { verify as engineVerify } from '../src/engine/core/keys.js';
 import { verifyTrajectory } from '../src/core/recovery-challenge.js';
-import { FACE_MAX } from './config.js';
 import {
   readJsonBody, networkHeader, networkParam,
-  type ShareStoreRequest, type ShareReleaseRequest, type KeyBlobPostRequest, type FaceVerifyRequest,
+  type ShareStoreRequest, type ShareReleaseRequest, type KeyBlobPostRequest,
 } from './http-util.js';
 import {
-  getClientIp, checkAndRecordIp, checkIpLimit, recordIpVerification, ipReleaseLog, ipBlobLog, ipRecoveryChallengeLog, ipFaceChallengeLog,
-  IP_MAX_PER_DAY, RELEASE_IP_MAX_PER_DAY, BLOB_IP_MAX_PER_DAY, RECOVERY_CHALLENGE_IP_MAX_PER_DAY, FACE_CHALLENGE_IP_MAX_PER_DAY,
+  getClientIp, checkAndRecordIp, ipReleaseLog, ipBlobLog, ipRecoveryChallengeLog,
+  RELEASE_IP_MAX_PER_DAY, BLOB_IP_MAX_PER_DAY, RECOVERY_CHALLENGE_IP_MAX_PER_DAY,
 } from './rate-limit.js';
-import {
-  CHALLENGE_TTL_MS, challengeSessions, consumeChallenge, issueChallenge, issueRecoveryChallenge,
-} from './challenges.js';
-import { computeFaceMapHash, faceDB, findMatchingFace, saveFaceDB, validateDescriptor } from './face.js';
-import { pendingFaceUses } from './face-slots.js';
-import { usernameRegistry, markUsernamesDirty } from './usernames.js';
+import { CHALLENGE_TTL_MS, challengeSessions, consumeChallenge, issueRecoveryChallenge } from './challenges.js';
+import { findMatchingFace, validateDescriptor } from './face.js';
 import {
   recoveryShareStore, markRecoverySharesDirty, nidForAccount, recoverySharePayload,
   releaseBackoffMs, wrapShareForClient,
 } from './recovery.js';
 import { archiveKeyBlob, findKeyBlob, type ArchiveBlobResult } from './keyblobs.js';
-import { recordOperator } from './generation.js';
-import type { AttesterKey } from './identity-keys.js';
 
 export async function handleRecoveryShareStore(req: IncomingMessage, res: ServerResponse) {
   // Store a recovery share. Signed by the accountId's engine key (an
@@ -253,148 +244,4 @@ export function handleKeyBlobGet(req: IncomingMessage, res: ServerResponse) {
   const { network: _n, ...blobOut } = best;
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
   res.end(JSON.stringify(blobOut));
-}
-
-export function handleFaceVerifyChallenge(req: IncomingMessage, res: ServerResponse) {
-  const ip = getClientIp(req);
-  const network = networkHeader(req);
-  if (!checkIpLimit(ip, network)) {
-    res.writeHead(429, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: `Rate limit: max ${IP_MAX_PER_DAY[network]} verifications per IP per 24h` }));
-    return;
-  }
-  if (!checkAndRecordIp(ipFaceChallengeLog, ip, FACE_CHALLENGE_IP_MAX_PER_DAY)) {
-    res.writeHead(429, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: `Rate limit: max ${FACE_CHALLENGE_IP_MAX_PER_DAY} enrolment challenges per IP per 24h` }));
-    return;
-  }
-  const challenge = issueChallenge(ip);
-  if (!challenge) { challengeStoreFull(res); return; }
-  console.log(`[FaceVerify] Challenge issued: type=${challenge.type} ip=${ip}`);
-  res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify(challenge));
-}
-
-export async function handleFaceVerify(req: IncomingMessage, res: ServerResponse, attester: AttesterKey) {
-  const ip = getClientIp(req);
-  let body: FaceVerifyRequest;
-  try { body = await readJsonBody(req) as FaceVerifyRequest; } catch (e) {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: (e as Error).message })); return;
-  }
-  const { descriptor, faceMapHash, accountId, challengeId } = body;
-  // Format-checked: it keys the face slot binding below.
-  if (typeof accountId !== 'string' || !/^0[23][0-9a-f]{64}$/.test(accountId)) {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'accountId (engine pubkey) required' })); return;
-  }
-  // Uniqueness is checked BY HUMAN below, once the face match yields the nid.
-  const username = String(body.username || '').trim().toLowerCase();
-
-  // One key for get/delete, so a used or expired session cannot survive.
-  const sessionKey = String(challengeId || '');
-  const session = challengeSessions.get(sessionKey);
-  if (!session) {
-    // Also the answer for a USED challenge: consumeChallenge deletes it.
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'Invalid, used or expired challengeId' })); return;
-  }
-  // Recovery sessions skip the attestation IP cap; here they would be an unmetered side door.
-  if (session.type === 'recovery') {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'recovery challenge cannot be used for attestation' })); return;
-  }
-  if (Date.now() - session.createdAt > CHALLENGE_TTL_MS) {
-    challengeSessions.delete(sessionKey);
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'Challenge expired' })); return;
-  }
-  if (!validateDescriptor(descriptor)) {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'descriptor must be 128 finite numbers in (-2, 2)' })); return;
-  }
-  const expectedHash = await computeFaceMapHash(descriptor);
-  if (expectedHash !== String(faceMapHash || '')) {
-    res.writeHead(400, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'faceMapHash does not match descriptor' })); return;
-  }
-  const network = networkHeader(req);
-  if (!checkIpLimit(ip, network)) {
-    res.writeHead(429, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: `Rate limit: max ${IP_MAX_PER_DAY[network]} verifications per IP per 24h` })); return;
-  }
-  const faceMax = FACE_MAX[network];
-
-  // Distance match, never hash (bins flip between sessions).
-  const matchedFace = findMatchingFace(descriptor, network);
-  const faceCount = matchedFace ? matchedFace.count : 0;
-  // F1 (D0): a slot is bound to the first account key attested for it and never
-  // released to another — a released slot let one face stockpile attestations
-  // for fresh keys (d0-d14 §4.6). The same key retrying reuses its slot.
-  const boundSlot = matchedFace?.bound && Object.hasOwn(matchedFace.bound, accountId) ? matchedFace.bound[accountId] : undefined;
-  const slot = boundSlot ?? faceCount;
-  if (boundSlot === undefined && faceCount >= faceMax) {
-    res.writeHead(429, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: `Face limit reached (${faceCount}/${faceMax} on ${network})` })); return;
-  }
-
-  // STABLE per-human id, assigned before any state is consumed.
-  let nid;
-  if (matchedFace) {
-    if (!matchedFace.nid) matchedFace.nid = randomUUID();
-    nid = matchedFace.nid;
-  } else {
-    nid = randomUUID();
-  }
-
-  // BY HUMAN: the same nid may (re)claim the name (retry, new account); a
-  // different human may not, so an abandoned attempt cannot orphan it.
-  if (username) {
-    const existing = usernameRegistry.get(username);
-    if (existing && existing.nid && existing.nid !== nid) {
-      res.writeHead(409, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'username taken' })); return;
-    }
-  }
-
-  // All checks passed — now consume the session + commit the face.
-  consumeChallenge(sessionKey);
-  recordIpVerification(ip);
-  if (matchedFace) {
-    if (boundSlot === undefined) {
-      matchedFace.count++;
-      matchedFace.bound = { ...matchedFace.bound, [accountId]: slot };
-    }
-    // Drift the centroid toward the current face.
-    for (let i = 0; i < 128; i++) {
-      matchedFace.descriptor[i] = (matchedFace.descriptor[i] + descriptor[i]) / 2;
-    }
-  } else {
-    faceDB().push({ descriptor: Array.from(descriptor), count: 1, network, nid, bound: { [accountId]: 0 } });
-  }
-  await saveFaceDB();
-
-  // Engine personhood attestation over commitment(nullifier, accountId);
-  // nullifier = `<nid>#<index>`, one per allowed account (ARCHITECTURE.md §10.1).
-  // k-of-N: each attester has its own nid, but the engine checks ONE
-  // commitment, so later attesters countersign attester #1's ANCHOR
-  // nullifier (our own face/limit/username checks still ran). ⚠ The anchor is
-  // client-supplied, so dedup is only as strong as each attester's face
-  // limit until the global commitment registry (§10.4) exists.
-  const anchor = typeof body.nullifier === 'string' && /^[0-9a-f-]{1,64}#\d{1,4}$/i.test(body.nullifier)
-    ? body.nullifier : undefined;
-  const nullifier = anchor ?? `${nid}#${slot}`;
-  const commitment = deriveCommitment(nullifier, accountId);
-  // v2 (D0): bound to this account key and network, valid for the challenge TTL on our clock.
-  const issuedAt = Date.now();
-  const attestation = createAttestation({ network, accountId }, {
-    type: PERSONHOOD, typeVersion: PERSONHOOD_VERSION, claimHash: commitment,
-    issuedAt, expiresAt: issuedAt + MAX_ATTESTATION_TTL_MS,
-  }, { pub: attester.pub, priv: attester.priv });
-  console.log(`[Attester] personhood attestation acct=${accountId.slice(0, 12)}… face=${slot + 1}/${faceMax} (${matchedFace ? (boundSlot === undefined ? 'matched' : 'retry') : 'new'})${anchor ? ' [countersigned anchor nullifier]' : ''}`);
-  pendingFaceUses.set(accountId, { nid, username, at: Date.now(), network });   // released if no open block follows
-  if (username) { usernameRegistry.set(username, { accountId, nid }); markUsernamesDirty(); } // claim for this human
-  recordOperator(accountId); // first OPERATOR_COUNT attested accounts become operators
-  res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ nullifier, attestation, attesterPub: attester.pub }));
 }

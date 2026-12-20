@@ -9,11 +9,17 @@
  */
 
 import { usernameRegistry, markUsernamesDirty, usernamesDirty, saveUsernames } from './usernames.js';
+import { MAX_ATTESTATION_TTL_MS } from '../src/engine/core/attestation.js';
 
 export interface PendingFaceUse { nid: string; username: string; at: number; network: string }
 
 export const pendingFaceUses = new Map<string, PendingFaceUse>();   // accountId → { nid, username, at, network }
-export const FACE_USE_TTL_MS = 5 * 60 * 1000;
+/**
+ * As long as the attestation itself can be used (T5): a judged creation runs
+ * judge → spot-check (which may queue) → PIN → share store, and the share
+ * store finds the human through this entry. Was 5 min before D14.
+ */
+export const FACE_USE_TTL_MS = MAX_ATTESTATION_TTL_MS;
 
 export function releaseStaleFaceUses(now = Date.now()) {
   for (const [accountId, use] of pendingFaceUses) {

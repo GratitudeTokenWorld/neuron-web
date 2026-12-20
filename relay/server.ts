@@ -1,7 +1,7 @@
 /**
  * NeuronChain relay / super-node (`npm run relay`, run via tsx). Ports: PORT
  * (9090) libp2p WebSocket, +1 TCP, +2 HTTP API. Roles: circuit relay v2 + DHT
- * server + GossipSub router; personhood ATTESTER (/face-verify); recovery-share
+ * server + GossipSub router; personhood ATTESTER (/judge, D14); recovery-share
  * custodian; archive (engine blocks, account/file records, key blobs) behind the
  * verified archive queries. docs/SUPERNODE.md.
  *
@@ -28,7 +28,9 @@
  *   generation.ts      operators, reset epoch, the network wipe
  *   turn.ts            TURN credential minting
  *   http*.ts, routes-*.ts   the HTTP API
- *   smoke-hub.ts       /smoke-hub WebSocket signalling
+ *   attest.ts          the gates every personhood attestation passes
+ *   judge/             D14: tickets, the judged session, the spot-check, the worker pool
+ *   smoke-hub.ts       /smoke-hub WebSocket signalling (and the upgrade router)
  *   p2p.ts             libp2p node, mesh, gossip handlers
  *
  * ⚠ relay/ is typechecked (tsconfig.relay.json) and the pure parts are pinned by
@@ -39,7 +41,9 @@
 import { promises as fs } from 'fs';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { applyGossipsubCompat } from '../src/network/gossipsub-compat.js';
-import { ARCHIVE_ENABLED, DATA_DIR, PORT } from './config.js';
+import { ARCHIVE_ENABLED, DATA_DIR, JUDGE_ENABLED, JUDGE_QUEUE_MAX, JUDGE_WORKERS, PORT } from './config.js';
+import { JudgePool } from './judge/pool.js';
+import { createJudgeService } from './judge/service.js';
 import { loadOrCreateAttesterKey, loadOrCreatePrivKey, loadOrCreateSigningKey } from './identity-keys.js';
 import { loadFaceDB } from './face.js';
 import { releaseStaleFaceUses } from './face-slots.js';
@@ -108,6 +112,25 @@ async function main() {
   // running it here also means a fault in it shows at startup, not 60 s later.
   if (ARCHIVE_ENABLED) retireExpiredTombstones();
 
+  // D14: the judge's worker processes, before HTTP so /judge never answers
+  // without them. A pool that cannot start leaves a relay that cannot attest —
+  // said loudly, but the archive and custody keep serving.
+  let pool: JudgePool | null = null;
+  if (JUDGE_ENABLED) {
+    try {
+      pool = await JudgePool.start(JUDGE_WORKERS);
+      console.log(`[Judge] ${pool.size} worker process(es) ready`);
+    } catch (e) {
+      console.error(`[Judge] FAILED to start the worker pool — this relay cannot judge or attest: ${(e as Error).message}`);
+    }
+  }
+  const devSelfOnly = !!process.env.LOCAL_ONLY;
+  const judge = createJudgeService({
+    attester, pool, devSelfOnly, queueMax: JUDGE_QUEUE_MAX,
+    // ⚠ DEV ONLY: the synthetic-descriptor route (service.ts → devRouteAllowed).
+    devSynthetic: devSelfOnly && process.env.TEST_FACE === '1',
+  });
+
   // relayAddrs is populated after libp2p starts; empty until then (relay-info returns [] multiaddrs)
   let relayAddrs: string[] = [];
 
@@ -117,8 +140,9 @@ async function main() {
     signingPubKeyStr: signingKey.pubKeyStr,
     attester,
     relayAddrs: () => relayAddrs,
+    judge,
   });
-  attachSmokeHub(httpServer);
+  attachSmokeHub(httpServer, judge.handleUpgrade);
   // A bind failure here is fatal and logged (http.ts → listenOrExit explains why).
   listenOrExit(httpServer, PORT + 2, () => console.log(`[Relay] HTTP/face-verify server listening on port ${PORT + 2}`));
 

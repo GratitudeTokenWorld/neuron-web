@@ -29,11 +29,12 @@ export const BLOB_IP_MAX_PER_DAY = 60;
 // capture before releasing, but an IP drawing far more than it can ever spend
 // is only filling the session map.
 export const RECOVERY_CHALLENGE_IP_MAX_PER_DAY = 2 * RELEASE_IP_MAX_PER_DAY;
-// Enrolment challenges (`POST /face-verify/challenge`) are counted the same way:
-// the attestation cap counts only *recorded* verifications, so issuance was
-// unbounded and one IP could hold the session store full. 10 draws per allowed
-// verification leaves room for abandoned captures.
-export const FACE_CHALLENGE_IP_MAX_PER_DAY = 10 * IP_MAX_PER_DAY.testnet;
+
+// Judge tickets (`POST /judge/ticket`, D14): one per relay per attempt, and
+// each is a pick a client may discard to try for another — so this cap is what
+// bounds judge shopping (ARCHITECTURE §10.6). Keyed by ipBucket (/64 for IPv6).
+// 40 = WOTLK.FUN's tickets per account per hour, here per address per DAY.
+export const JUDGE_TICKET_IP_MAX_PER_DAY = 40;
 
 // Presence (relay/presence.ts, DECISIONS.md D8) is ROUTING traffic, asked on
 // every provider-discovery poll and before a read, so it is limited per
@@ -49,7 +50,7 @@ export const ipVerifyLog = new Map<string, WindowEntry>();
 export const ipReleaseLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
 export const ipBlobLog = new Map<string, WindowEntry>();      // ip → { count, windowStart }
 export const ipRecoveryChallengeLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
-export const ipFaceChallengeLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
+export const ipJudgeTicketLog = new Map<string, WindowEntry>();   // ipBucket → { count, windowStart }
 export const ipPresencePostLog = new Map<string, WindowEntry>();   // per PRESENCE_IP_WINDOW_MS
 export const ipPresenceGetLog = new Map<string, WindowEntry>();    // per PRESENCE_IP_WINDOW_MS
 
@@ -65,12 +66,12 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipReleaseLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipBlobLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipRecoveryChallengeLog, IP_WINDOW_MS)
-    + sweepExpiredWindows(ipFaceChallengeLog, IP_WINDOW_MS)
+    + sweepExpiredWindows(ipJudgeTicketLog, IP_WINDOW_MS)
     + sweepExpiredWindows(ipPresencePostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipPresenceGetLog, PRESENCE_IP_WINDOW_MS);
   if (dropped > 0) {
     dlog(`[Limits] swept ${dropped} expired IP window(s) — `
-      + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipRecoveryChallengeLog.size + ipFaceChallengeLog.size
+      + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipRecoveryChallengeLog.size + ipJudgeTicketLog.size
         + ipPresencePostLog.size + ipPresenceGetLog.size} live`);
   }
 }
@@ -92,6 +93,21 @@ export function getClientIp(
   const peer = req.socket?.remoteAddress || '';
   const fwd = isTrustedProxy(peer, trusted) ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
   return (fwd || peer).replace(/^::ffff:/, '') || 'unknown';
+}
+
+/**
+ * The bucket a per-address judge limit keys on: an IPv4 address as is, an IPv6
+ * address by its /64 — one subscriber's allocation, 2^64 addresses that would
+ * otherwise each be a fresh bucket (d0-d14 §5 "one live check per IP (/64)").
+ */
+export function ipBucket(ip: string): string {
+  const a = ip.replace(/^::ffff:/i, '');
+  if (!a.includes(':')) return a;
+  const [head, tail] = a.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail !== undefined ? (tail ? tail.split(':') : []) : [];
+  const full = tail !== undefined ? [...h, ...new Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
+  return full.slice(0, 4).map(x => (parseInt(x || '0', 16) || 0).toString(16)).join(':') + '::/64';
 }
 
 /**

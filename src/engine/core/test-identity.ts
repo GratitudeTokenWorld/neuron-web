@@ -6,7 +6,7 @@
  */
 import { generateKeyPair, type KeyPair } from './keys.js';
 import {
-  createAttestation, MAX_ATTESTATION_TTL_MS, PERSONHOOD, PERSONHOOD_VERSION,
+  createAttestation, MAX_ATTESTATION_TTL_MS, PERSONHOOD_JUDGED, PERSONHOOD_SPOTCHECK,
   type QuorumPolicy, type TypedAttestation,
 } from './attestation.js';
 import { identityPolicy, IDENTITY_QUORUM } from './trusted-attesters.js';
@@ -19,17 +19,21 @@ export function testIdentityPolicy(network = 'testnet', attesters: readonly KeyP
   return identityPolicy(network, attesters.map(a => a.pub), IDENTITY_QUORUM);
 }
 
-/** Each attester signs (network, accountId, claimHash) for a window opening at `issuedAt`. */
+/**
+ * Each attester signs (network, accountId, claimHash) for a window opening at
+ * `issuedAt` — the first as the judge, the rest as spot-checkers (D14), unless
+ * `type` forces one type on all of them.
+ */
 export function attestAt(
   accountId: Hex,
   claimHash: Hex,
   issuedAt = Date.now(),
   opts: { network?: string; attesters?: readonly KeyPair[]; ttlMs?: number; type?: string } = {},
 ): TypedAttestation[] {
-  return (opts.attesters ?? TEST_ATTESTERS).map(a => createAttestation(
+  return (opts.attesters ?? TEST_ATTESTERS).map((a, i) => createAttestation(
     { network: opts.network ?? 'testnet', accountId },
     {
-      type: opts.type ?? PERSONHOOD, typeVersion: PERSONHOOD_VERSION, claimHash,
+      type: opts.type ?? (i === 0 ? PERSONHOOD_JUDGED : PERSONHOOD_SPOTCHECK), typeVersion: 1, claimHash,
       issuedAt, expiresAt: issuedAt + (opts.ttlMs ?? MAX_ATTESTATION_TTL_MS),
     },
     a,

@@ -1,15 +1,13 @@
 /**
- * Single-use challenge sessions for both gates: attestation (`/face-verify`)
- * and recovery release (`/recovery-share`). One map, so a session's `type`
- * decides which gate may spend it. Owns `challengeSessions`.
+ * Single-use challenge sessions for the recovery release gate
+ * (`/recovery-share`). The attestation challenge (`/face-verify`) went with
+ * D14: a judged session draws its own order on the relay (judge/session.ts).
+ * Owns `challengeSessions`.
  */
 
 import { drawRecoverySequence } from '../src/core/recovery-challenge.js';
 
-// ── Face-verify session store ─────────────────────────────────────────────────
-// The client performs every expression plus a head turn in random order; this
-// draw only picks the turn DIRECTION (and is the per-attestation session nonce).
-const CHALLENGE_TYPES = ['look-left', 'look-right'];
+// ── Session store ─────────────────────────────────────────────────────────────
 // 15 min, not 5: the challenge precedes the whole capture flow (framing, depth
 // sweep, five actions, three samples), and a careful run passed 5 min → opaque 400.
 export const CHALLENGE_TTL_MS = 15 * 60 * 1000;
@@ -61,15 +59,6 @@ export function hasChallengeCapacity(now = Date.now()) {
 /** Spend a session: it is gone from the map the moment it is used. */
 export function consumeChallenge(challengeId: string) {
   challengeSessions.delete(challengeId);
-}
-
-/** null = at capacity (MAX_CHALLENGE_SESSIONS); the caller answers 503. */
-export function issueChallenge(ip: string, now = Date.now()) {
-  if (!hasChallengeCapacity(now)) return null;
-  const challengeId = globalThis.crypto.randomUUID();
-  const type = CHALLENGE_TYPES[Math.floor(Math.random() * CHALLENGE_TYPES.length)];
-  challengeSessions.set(challengeId, { type, createdAt: now, ip });
-  return { challengeId, type, expiresAt: now + CHALLENGE_TTL_MS };
 }
 
 /**

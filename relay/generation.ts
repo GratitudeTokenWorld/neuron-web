@@ -19,6 +19,7 @@ import { clearFiles } from './files.js';
 import { clearPresence } from './presence.js';
 import { faceDB, saveFaceDB } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
+import { clearTickets } from './judge/tickets.js';
 
 // ── Operators: first OPERATOR_COUNT accounts attested ─────────────────────────
 let operators: string[] = []; // ordered accountIds; only these can wipe the relay
@@ -59,6 +60,7 @@ export function performNetworkWipe(newGeneration: number, source: string) {
   clearPresence();                                      // beacons name accounts that no longer exist
   for (const e of faceDB()) { e.count = 0; e.bound = {}; }
   pendingFaceUses.clear();                              // provisional holds are moot now
+  clearTickets();                                       // D14 picks name destroyed accounts
   saveFaceDB().catch(() => {});
   operators = []; atomicWrite(OPERATORS_FILE, JSON.stringify(operators));
   currentGeneration = newGeneration;

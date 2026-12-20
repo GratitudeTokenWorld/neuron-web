@@ -1,0 +1,253 @@
+import '../test-data-dir.js';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { WebSocket, type RawData } from 'ws';
+import { generateKeyPair } from '../../src/engine/core/keys.js';
+import { verifyAttestation, PERSONHOOD_JUDGED, PERSONHOOD_SPOTCHECK } from '../../src/engine/core/attestation.js';
+import { deriveCommitment } from '../../src/engine/core/identity.js';
+import { newRequestId, pickRoles, requestCommitOf, type JudgeReceipt, type JudgeTicket } from '../../src/core/judge-protocol.js';
+import { setFaceDB } from '../face.js';
+import { pendingFaceUses } from '../face-slots.js';
+import { ipJudgeTicketLog, ipVerifyLog } from '../rate-limit.js';
+import { usernameRegistry } from '../usernames.js';
+import { createJudgeService, devRouteAllowed, type JudgeService } from './service.js';
+import { requestTickets, judgeSession, spotCheck, type JudgeOutcome, type JudgeTickets } from '../../src/network/judge-client.js';
+import { FakeAnalyzer, ScriptedPerson } from './judge-fixtures.test-util.js';
+import type { CaptureCue } from '../../src/core/face/cues.js';
+
+/**
+ * The judge and the checker over real sockets: two relays, tickets from both,
+ * the pick, the judged session streamed as frames, then the spot-check's draw
+ * answered from the frames the judge acked as used — the honest path driven by
+ * the browser's own client module, the refusals by hand-made sockets.
+ */
+
+type Relay = { key: ReturnType<typeof generateKeyPair>; service: JudgeService; server: http.Server; base: string };
+const relays: Relay[] = [];
+const NET = 'testnet';
+
+async function startRelay(key: ReturnType<typeof generateKeyPair>, set: () => string[]): Promise<Relay> {
+  const service = createJudgeService({
+    attester: key, pool: new FakeAnalyzer(), devSelfOnly: false, devSynthetic: false, log: () => {}, pickSetFor: set,
+  });
+  const server = http.createServer((req, res) => { void service.handleHttp(req, res).then(h => { if (!h) { res.writeHead(404); res.end(); } }); });
+  server.on('upgrade', (req, socket, head) => { if (!service.handleUpgrade(req, socket, head)) socket.destroy(); });
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+  return { key, service, server, base: `127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+beforeAll(async () => {
+  const keys = [generateKeyPair(), generateKeyPair()];
+  const set = () => keys.map(k => k.pub);
+  for (const k of keys) relays.push(await startRelay(k, set));
+});
+afterAll(() => { for (const r of relays) r.server.close(); });
+beforeEach(() => {
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  setFaceDB([]); pendingFaceUses.clear(); usernameRegistry.clear(); ipVerifyLog.clear(); ipJudgeTicketLog.clear();
+});
+
+async function ticket(r: Relay, accountId: string, requestCommit: string, from?: string): Promise<{ status: number; body: JudgeTicket & { error?: string } }> {
+  const res = await fetch(`http://${r.base}/judge/ticket`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': NET, ...(from ? { 'x-forwarded-for': from } : {}) },
+    body: JSON.stringify({ accountId, requestCommit }),
+  });
+  return { status: res.status, body: await res.json() as JudgeTicket & { error?: string } };
+}
+
+async function prepare() {
+  const accountId = generateKeyPair().pub;
+  const requestId = newRequestId();
+  const tickets = await Promise.all(relays.map(r => ticket(r, accountId, requestCommitOf(requestId)).then(t => t.body)));
+  const pick = pickRoles(NET, accountId, requestId, tickets);
+  const judge = relays.find(r => r.key.pub === pick.judge)!;
+  const checker = relays.find(r => r.key.pub === pick.checker)!;
+  return { accountId, requestId, tickets, judge, checker };
+}
+
+type Msg = Record<string, unknown> & { type: string };
+
+/** The client side of a judged session: stream while ≤ inFlight unacked, keep the frames acked as used. */
+function judgeOver(r: Relay, hello: object, person: ScriptedPerson): Promise<{ result: Msg; used: Uint8Array[] }> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://${r.base}/judge/session`);
+    const sent = new Map<number, Uint8Array>();
+    const used: Uint8Array[] = [];
+    let seq = 0, inFlight = 3, streaming = false;
+    const pump = async () => {
+      while (streaming && sent.size < inFlight && ws.readyState === 1) {
+        const f = await person.next();
+        if (!f) return;
+        sent.set(seq++, f.bytes);
+        ws.send(f.bytes);
+        await new Promise(res => setTimeout(res, 25));
+      }
+    };
+    ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', ...hello })));
+    ws.on('message', (d: RawData) => {
+      const m = JSON.parse(String(d)) as Msg;
+      if (m.type === 'start') { inFlight = m.inFlight as number; streaming = true; void pump(); }
+      else if (m.type === 'cue') person.onCue(m.cue as CaptureCue);
+      else if (m.type === 'got') {
+        const b = sent.get(m.seq as number);
+        sent.delete(m.seq as number);
+        if (m.used && b) used.push(b);
+        void pump();
+      } else if (m.type === 'result') { streaming = false; resolve({ result: m, used }); ws.close(); }
+    });
+    ws.on('close', (code: number, why: Buffer) => { streaming = false; resolve({ result: { type: 'closed', code, why: String(why) }, used }); });
+    ws.on('error', reject);
+  });
+}
+
+function spotOver(r: Relay, hello: object, frames: (indices: number[]) => Uint8Array[]): Promise<Msg> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://${r.base}/judge/spot`);
+    ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', ...hello })));
+    ws.on('message', (d: RawData) => {
+      const m = JSON.parse(String(d)) as Msg;
+      if (m.type === 'need') for (const f of frames(m.indices as number[])) ws.send(f);
+      else if (m.type === 'result') { resolve(m); ws.close(); }
+    });
+    ws.on('close', (code: number, why: Buffer) => resolve({ type: 'closed', code, why: String(why) }));
+    ws.on('error', reject);
+  });
+}
+
+describe('judge service over sockets, driven by the real client (network/judge-client.ts)', () => {
+  let t: JudgeTickets;
+  let judged: JudgeOutcome;
+  const trusted = () => new Set(relays.map(r => r.key.pub));
+  const bases = () => relays.map(r => `http://${r.base}`);
+
+  beforeAll(async () => {
+    const accountId = generateKeyPair().pub;
+    const got = await requestTickets(bases(), NET, accountId, trusted(), 2);
+    if ('error' in got) throw new Error(got.error);
+    t = got;
+    const person = new ScriptedPerson();
+    judged = await judgeSession(t, 'alice', {
+      status: () => {}, steps: () => {}, cue: (c) => person.onCue(c),
+      frame: async () => (await person.next())?.bytes ?? null,
+    });
+  }, 90_000);
+
+  it('the picked judge judges the session and signs a judged attestation and a receipt', () => {
+    if (!judged.ok) throw new Error(judged.error);
+    expect(judged.attestation.type).toBe(PERSONHOOD_JUDGED);
+    expect(judged.attestation.attesterPub).toBe(t.pick.judge);
+    expect(verifyAttestation(judged.attestation, { network: NET, accountId: t.accountId }, deriveCommitment(judged.nullifier, t.accountId))).toBe(true);
+    // The client keeps only frames a checker could draw — never more than the judge analysed.
+    expect(judged.frames.size).toBeLessThanOrEqual(judged.receipt.frames.length);
+  });
+
+  it('the picked checker spot-checks it from the kept frames, over the same nullifier', async () => {
+    if (!judged.ok) throw new Error(judged.error);
+    const out = await spotCheck(t, 'alice', judged.receipt, judged.frames, () => {});
+    if (!out.ok) throw new Error(out.error);
+    expect(out.attestation.type).toBe(PERSONHOOD_SPOTCHECK);
+    expect(out.attestation.attesterPub).toBe(t.pick.checker);
+    expect(out.nullifier).toBe(judged.nullifier);
+  });
+
+  it('a second spot-check on the same tickets is refused (one draw per pick)', async () => {
+    if (!judged.ok) throw new Error(judged.error);
+    const out = await spotCheck(t, 'alice', judged.receipt, judged.frames, () => {});
+    expect(out).toMatchObject({ ok: false, error: 'ticket already spent as checker' });
+  });
+
+  it('a client short of the required relays gets no pick', async () => {
+    const got = await requestTickets(bases().slice(0, 1), NET, generateKeyPair().pub, trusted(), 2);
+    expect(got).toMatchObject({ error: expect.stringMatching(/Reached 1 of the 2/) });
+  });
+
+  it('a relay outside the trusted set is not counted', async () => {
+    const got = await requestTickets(bases(), NET, generateKeyPair().pub, new Set([relays[0]!.key.pub]), 2);
+    expect('error' in got).toBe(true);
+  });
+});
+
+describe('admission', () => {
+  it('the relay not picked as judge refuses the session', async () => {
+    const p = await prepare();
+    const r = await judgeOver(p.checker, { network: NET, accountId: p.accountId, requestId: p.requestId, tickets: p.tickets }, new ScriptedPerson());
+    expect(r.result).toMatchObject({ ok: false, error: 'this relay is not the picked judge' });
+  });
+
+  it('omitting a relay\'s ticket (choosing among subsets) is refused', async () => {
+    const p = await prepare();
+    const mine = p.tickets.filter(t => t.attesterPub === p.judge.key.pub);
+    const r = await judgeOver(p.judge, { network: NET, accountId: p.accountId, requestId: p.requestId, tickets: mine }, new ScriptedPerson());
+    expect(r.result).toMatchObject({ ok: false, error: 'tickets are not exactly the pick set' });
+  });
+
+  it('a ticket re-requested for the account replaces the old one (no keeping two picks open)', async () => {
+    const p = await prepare();
+    await ticket(p.judge, p.accountId, requestCommitOf(newRequestId()));
+    const r = await judgeOver(p.judge, { network: NET, accountId: p.accountId, requestId: p.requestId, tickets: p.tickets }, new ScriptedPerson());
+    expect(r.result).toMatchObject({ ok: false, error: 'not the ticket this relay issued for this account' });
+  });
+
+  it('a receipt from the judge for ANOTHER account is refused by the checker', async () => {
+    const a = await prepare();
+    const b = await prepare();
+    const fake = { network: NET, accountId: b.accountId, requestId: b.requestId, ticketsDigest: 'a'.repeat(64), nullifier: 'ab#0',
+      frames: [{ h: 'a'.repeat(64), t: 0, s: 320 }], segments: { legs: [], baseline: [], actions: [], rests: [], samples: [] },
+      issuedAt: Date.now(), judgePub: a.judge.key.pub, sig: '00' };
+    const checker = relays.find(r => r.key.pub === pickRoles(NET, a.accountId, a.requestId, a.tickets).checker)!;
+    const out = await spotOver(checker, { network: NET, accountId: a.accountId, requestId: a.requestId, tickets: a.tickets, receipt: fake }, () => []);
+    expect(out.ok).toBe(false);
+  });
+
+  it('a socket that never says hello is closed', async () => {
+    const ws = new WebSocket(`ws://${relays[0]!.base}/judge/session`);
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      await new Promise<void>(r => ws.on('open', () => r()));
+      vi.advanceTimersByTime(10_001);
+    } finally { vi.useRealTimers(); }
+    const code = await new Promise<number>(r => ws.on('close', (c: number) => r(c)));
+    expect(code).toBe(4001);
+  });
+
+  it('a second live check from one address is refused while the first runs', async () => {
+    const r = relays[0]!;
+    const a = new WebSocket(`ws://${r.base}/judge/session`);
+    await new Promise<void>(res => a.on('open', () => res()));
+    const b = new WebSocket(`ws://${r.base}/judge/session`);
+    const code = await new Promise<number>(res => b.on('close', (c: number) => res(c)));
+    expect(code).toBe(4409);
+    a.close();
+  });
+});
+
+describe('tickets', () => {
+  it('a malformed request gets no ticket; the per-address daily cap holds', async () => {
+    const r = relays[0]!;
+    expect((await ticket(r, 'nope', 'a'.repeat(64))).status).toBe(400);
+    // Loopback is exempt (dev); a forwarded client address is what Caddy hands the relay.
+    const statuses: number[] = [];
+    for (let i = 0; i < 41; i++) statuses.push((await ticket(r, generateKeyPair().pub, requestCommitOf(newRequestId()), '203.0.113.9')).status);
+    expect(statuses.filter(s => s === 200)).toHaveLength(40);
+    expect(statuses[40]).toBe(429);
+    // One /64 is one bucket: a fresh IPv6 address inside it is no fresh allowance.
+    for (let i = 0; i < 40; i++) await ticket(r, generateKeyPair().pub, requestCommitOf(newRequestId()), `2001:db8:1:2::${i.toString(16)}`);
+    expect((await ticket(r, generateKeyPair().pub, requestCommitOf(newRequestId()), '2001:db8:1:2:ffff::1')).status).toBe(429);
+    expect((await ticket(r, generateKeyPair().pub, requestCommitOf(newRequestId()), '2001:db8:1:3::1')).status).toBe(200);
+  });
+});
+
+describe('the dev synthetic route', () => {
+  it('exists only for a dev relay whose key is not baked', () => {
+    const k = generateKeyPair();
+    expect(devRouteAllowed({ devSynthetic: false, attester: k })).toBe(false);
+    expect(devRouteAllowed({ devSynthetic: true, attester: k })).toBe(true);
+    expect(devRouteAllowed({ devSynthetic: true, attester: { pub: '02f5f79ebd5ffe49c625f2b2e74afbb0d9c9dc1e26f1da0aa1ed55b801f85b66c2', priv: '' } })).toBe(false);
+  });
+
+  it('is a 404 on a relay without it', async () => {
+    const res = await fetch(`http://${relays[0]!.base}/judge/dev-synthetic`, { method: 'POST', body: '{}' });
+    expect(res.status).toBe(404);
+  });
+});

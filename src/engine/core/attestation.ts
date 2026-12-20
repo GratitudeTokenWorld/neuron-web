@@ -9,19 +9,26 @@ import { isBlockTimestamp } from './timestamps.js';
  * the verifier supplies its own network and the block's accountId, so a copy
  * onto another key or network fails the signature (research 2026-12-19
  * d0-d14 §6). v1 (claim only, copyable) is not accepted anywhere.
- * D14 adds a type (`personhood-judged`), not a format.
+ * D14 adds types, not a format: `personhood-judged` (one relay judged the
+ * whole camera session) and `personhood-spotcheck` (a second relay re-judged
+ * frames it chose from that session). The D0-era `personhood` (a
+ * client-supplied descriptor) is retired: no policy accepts it.
  */
 
 export type AttestationType = string;
 
-export const PERSONHOOD = 'personhood';
-export const PERSONHOOD_VERSION = 1;
+/** D14: a relay judged the whole streamed session and computed the descriptor itself. */
+export const PERSONHOOD_JUDGED = 'personhood-judged';
+export const PERSONHOOD_JUDGED_VERSION = 1;
+/** D14: a second relay re-judged frames it drew from the judged session, with its own descriptor and 1:N gate. */
+export const PERSONHOOD_SPOTCHECK = 'personhood-spotcheck';
+export const PERSONHOOD_SPOTCHECK_VERSION = 1;
 /** T5: the widest window one attestation may claim — the relay's challenge TTL (ASSUMED, d0-d14 §4.5). */
 export const MAX_ATTESTATION_TTL_MS = 15 * 60 * 1000;
 
 export interface TypedAttestation {
   attesterPub: Hex;
-  /** e.g. 'personhood'. */
+  /** e.g. 'personhood-judged'. */
   type: AttestationType;
   typeVersion: number;
   /** e.g. an identity commitment. */
@@ -44,8 +51,13 @@ const DOMAIN = 'neuron-attest-v2';
 
 /** Length-prefixed fields: no field can bleed into the next (v1 was NUL-separated). */
 function attestationMessage(scope: AttestationScope, f: AttestationFields, attesterPub: Hex): Uint8Array {
-  const parts = [DOMAIN, scope.network, f.type, String(f.typeVersion), scope.accountId, f.claimHash,
-    String(f.issuedAt), String(f.expiresAt), attesterPub].map(utf8ToBytes);
+  return lengthPrefixed([DOMAIN, scope.network, f.type, String(f.typeVersion), scope.accountId, f.claimHash,
+    String(f.issuedAt), String(f.expiresAt), attesterPub]);
+}
+
+/** Each field as a u32 length then its UTF-8 bytes — shared by every signed message of the identity protocol. */
+export function lengthPrefixed(fields: readonly string[]): Uint8Array {
+  const parts = fields.map(utf8ToBytes);
   const out = new Uint8Array(parts.reduce((n, p) => n + 4 + p.length, 0));
   const view = new DataView(out.buffer);
   let o = 0;

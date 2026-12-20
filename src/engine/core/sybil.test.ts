@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from './keys.js';
-import { checkQuorum } from './attestation.js';
+import { checkQuorum, PERSONHOOD_JUDGED, PERSONHOOD_SPOTCHECK } from './attestation.js';
 import { attestAt } from './test-identity.js';
 import { identityPolicy } from './trusted-attesters.js';
 import { deriveCommitment, InMemoryIdentityRegistry } from './identity.js';
@@ -34,5 +34,40 @@ describe('Sybil resistance across attesters', () => {
     const r = registry.register(nullifier, c2, acct2.pub);
     expect(r.ok).toBe(false);
     expect(r.reason).toMatch(/already used/);
+  });
+});
+
+/**
+ * D14: the quorum is one JUDGED session plus k − 1 independent SPOT-CHECKS,
+ * from distinct trusted attesters. Every other shape — two judgements, one
+ * relay signing both roles, a retired legacy type — is one relay's word.
+ */
+describe('the D14 personhood quorum shape', () => {
+  const acct = generateKeyPair();
+  const claim = deriveCommitment('human-x', acct.pub);
+  const A = generateKeyPair();
+  const B = generateKeyPair();
+  const policy = identityPolicy('testnet', [A.pub, B.pub], 2);
+  const subject = { accountId: acct.pub, claimHash: claim, at: 1000 };
+  const one = (who: typeof A, type: string) => attestAt(acct.pub, claim, 1000, { attesters: [who], type })[0]!;
+
+  it('judged by one relay, spot-checked by the other: passes', () => {
+    expect(checkQuorum([one(A, PERSONHOOD_JUDGED), one(B, PERSONHOOD_SPOTCHECK)], subject, policy).ok).toBe(true);
+  });
+
+  it('two judgements and no spot-check: refused', () => {
+    expect(checkQuorum([one(A, PERSONHOOD_JUDGED), one(B, PERSONHOOD_JUDGED)], subject, policy).ok).toBe(false);
+  });
+
+  it('one relay signing both roles: refused', () => {
+    expect(checkQuorum([one(A, PERSONHOOD_JUDGED), one(A, PERSONHOOD_SPOTCHECK)], subject, policy).ok).toBe(false);
+  });
+
+  it('a judgement plus the retired legacy type: refused', () => {
+    expect(checkQuorum([one(A, PERSONHOOD_JUDGED), one(B, 'personhood')], subject, policy).ok).toBe(false);
+  });
+
+  it('two spot-checks and no judgement: refused', () => {
+    expect(checkQuorum([one(A, PERSONHOOD_SPOTCHECK), one(B, PERSONHOOD_SPOTCHECK)], subject, policy).ok).toBe(false);
   });
 });

@@ -18,7 +18,8 @@
  *     socket's close), and an address is length-capped.
  */
 
-import type { Server } from 'http';
+import type { IncomingMessage, Server } from 'http';
+import type { Duplex } from 'stream';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { randomBytes } from 'crypto';
@@ -60,7 +61,14 @@ export class SmokeHubRegistry<S extends object = WebSocket> {
   }
 }
 
-export function attachSmokeHub(httpServer: Server) {
+/**
+ * `otherUpgrade`: the relay's other WebSocket endpoints (the D14 judge); it
+ * returns true when it took the socket. Anything nobody claims is destroyed.
+ */
+export function attachSmokeHub(
+  httpServer: Server,
+  otherUpgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => boolean = () => false,
+) {
   // 16 MiB: above a JSON-wrapped 8 MiB stream chunk (~11 MiB), far below ws's 100 MiB default.
   const smokeHubWss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   const registry = new SmokeHubRegistry<WebSocket>(ws => ws.readyState === 1);
@@ -110,7 +118,7 @@ export function attachSmokeHub(httpServer: Server) {
   httpServer.on('upgrade', (req, socket, head) => {
     if (req.url === '/smoke-hub') {
       smokeHubWss.handleUpgrade(req, socket, head, (ws) => { smokeHubWss.emit('connection', ws, req); });
-    } else {
+    } else if (!otherUpgrade(req, socket, head)) {
       socket.destroy();
     }
   });

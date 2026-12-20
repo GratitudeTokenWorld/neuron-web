@@ -17,8 +17,9 @@ import {
 } from './routes-archive.js';
 import {
   handleRecoveryShareStore, handleRecoveryShareStatus, handleRecoveryChallenge, handleRecoveryRelease,
-  handleKeyBlobPost, handleKeyBlobGet, handleFaceVerifyChallenge, handleFaceVerify,
+  handleKeyBlobPost, handleKeyBlobGet,
 } from './routes-identity.js';
+import type { JudgeService } from './judge/service.js';
 import type { AttesterKey } from './identity-keys.js';
 import { handlePresenceGet, handlePresencePost } from './presence.js';
 
@@ -29,6 +30,8 @@ export interface RelayHttpContext {
   attester: AttesterKey;
   /** Empty until libp2p has started (relay-info's `ready: false`). */
   relayAddrs: () => string[];
+  /** D14: `/judge/*` (tickets, status; the sockets are upgrades, see smoke-hub.ts). */
+  judge?: JudgeService;
 }
 
 function handleRelayInfo(res: ServerResponse, ctx: RelayHttpContext) {
@@ -94,17 +97,18 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
   return createServer(async (req, res) => {
     // CORS preflight for the JSON-POST endpoints (face-verify, recovery-share,
     // keyblob). GET endpoints stay preflight-free by using query params only.
-    if (req.url?.startsWith('/face-verify') || req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')
+    if (req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')
       || req.url?.startsWith('/presence')) {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       // Must include x-network, or the cross-origin preflight to a SECOND relay
-      // fails and only one attester responds (B4).
+      // fails and only one custodian answers (B4).
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-network');
       if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
     }
 
     try {
+      if (ctx.judge && await ctx.judge.handleHttp(req, res)) return;
       if (req.url === '/relay-info') handleRelayInfo(res, ctx);
       else if (req.url?.startsWith('/providers')) handleProviders(req, res);
       else if (req.url?.startsWith('/turn-credentials')) await handleTurnCredentials(req, res);
@@ -123,8 +127,6 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.method === 'POST' && req.url === '/recovery-share/release') await handleRecoveryRelease(req, res);
       else if (req.method === 'POST' && req.url === '/keyblob') await handleKeyBlobPost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/keyblob?')) handleKeyBlobGet(req, res);
-      else if (req.method === 'POST' && req.url === '/face-verify/challenge') handleFaceVerifyChallenge(req, res);
-      else if (req.method === 'POST' && req.url === '/face-verify/verify') await handleFaceVerify(req, res, ctx.attester);
       else {
         res.writeHead(404);
         res.end();

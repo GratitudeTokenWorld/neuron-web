@@ -74,6 +74,13 @@ export const TRUSTED_PROXIES = new Set((process.env.TRUSTED_PROXIES || '').split
 // overrides (2 makes the limit testable in 3 enrollments).
 export const FACE_MAX = { testnet: Number(process.env.FACE_MAX_TESTNET) || 3, mainnet: 1 };
 
+// D14 judge: worker processes (= concurrent checks). Each holds its own models,
+// 300–424 MB peak MEASURED (d0-d14 §3.2), so a 2 GB box beside the relay fits
+// one or two. JUDGE=0: this relay does not judge (it then cannot attest).
+export const JUDGE_ENABLED = process.env.JUDGE !== '0';
+export const JUDGE_WORKERS = Math.max(1, Math.floor(Number(process.env.JUDGE_WORKERS) || 1));
+export const JUDGE_QUEUE_MAX = Number(process.env.JUDGE_QUEUE_MAX) > 0 ? Math.floor(Number(process.env.JUDGE_QUEUE_MAX)) : undefined;
+
 // One owner: the client's topic module (pure — no libp2p, no browser).
 export { PROTOCOL_VERSION } from '../src/network/p2p/topics.js';
 

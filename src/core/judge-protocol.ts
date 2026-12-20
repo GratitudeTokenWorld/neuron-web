@@ -1,0 +1,295 @@
+/**
+ * D14 — server-side liveness judging: the messages the client and the relays
+ * exchange, and every rule more than one party must compute identically (the
+ * judge/checker pick, the receipt a judge signs, which frames a checker may
+ * ask for). Pure: hashing and engine keys only, so the browser, the relay and
+ * the tests run the same code. Protocol: ARCHITECTURE.md §10.6.
+ *
+ * 1. TICKETS. The client draws `requestId` and sends only its hash
+ *    (`requestCommit`) to every relay of the pick set; each relay answers a
+ *    signed ticket carrying a fresh random `nonce`. 2. PICK. Once it holds every
+ *    ticket the client reveals `requestId`; the seed hashes it with every nonce,
+ *    so the client could not grind it against nonces it had not seen, and no
+ *    relay could predict it from a hash. 3. The JUDGE streams the whole session
+ *    and signs a receipt over the hash of every frame it analysed. 4. The
+ *    CHECKER verifies that receipt, draws the frames it wants AFTER the
+ *    transcript is fixed, and re-judges them itself.
+ *
+ * No finalised-block source exists yet (the committee is not live), so the
+ * relays' nonces stand in for "latest finalised block" in DECISIONS D14. A
+ * client can still discard tickets and ask again — retries are bounded by the
+ * relays' ticket caps, not prevented (see ARCHITECTURE §10.6 → residuals).
+ */
+import { lengthPrefixed } from '../engine/core/attestation';
+import { hash, hashHex, hashJson, hexToBytes, bytesToHex, type Hex } from '../engine/core/hash';
+import { sign, verify } from '../engine/core/keys';
+
+const TICKET_DOMAIN = 'neuron-judge-ticket-v1';
+const PICK_DOMAIN = 'neuron-judge-pick-v1';
+const RECEIPT_DOMAIN = 'neuron-judge-receipt-v1';
+
+/**
+ * How long a ticket stays spendable: queue (≤ 10 min) + a judged session
+ * (setup ≤ 70 s + actions ≤ 135 s) + the spot-check, with room. ASSUMED, not
+ * measured — the honest session length is still UNKNOWN (d0-d14 §3.4).
+ */
+export const TICKET_TTL_MS = 30 * 60 * 1000;
+
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEX32 = /^[0-9a-f]{32}$/;
+const PUB = /^0[23][0-9a-f]{64}$/;
+
+export interface JudgeTicket {
+  attesterPub: Hex;
+  network: string;
+  accountId: Hex;
+  /** sha256(requestId), hex. */
+  requestCommit: Hex;
+  /** 16 random bytes, hex — this relay's contribution to the pick. */
+  nonce: Hex;
+  issuedAt: number;
+  expiresAt: number;
+  sig: Hex;
+}
+
+type TicketFields = Omit<JudgeTicket, 'sig'>;
+
+function ticketMessage(t: TicketFields): Uint8Array {
+  return lengthPrefixed([TICKET_DOMAIN, t.network, t.accountId, t.requestCommit, t.nonce,
+    String(t.issuedAt), String(t.expiresAt), t.attesterPub]);
+}
+
+export function signTicket(t: TicketFields, priv: Hex): JudgeTicket {
+  return { ...t, sig: sign(ticketMessage(t), priv) };
+}
+
+/** Shape, binding and signature; the window is the caller's (it owns the clock). */
+export function verifyTicket(t: unknown, network: string, accountId: Hex, requestCommit: Hex): t is JudgeTicket {
+  if (!t || typeof t !== 'object') return false;
+  const x = t as Record<string, unknown>;
+  if (typeof x.attesterPub !== 'string' || !PUB.test(x.attesterPub) || x.network !== network
+    || x.accountId !== accountId || x.requestCommit !== requestCommit
+    || typeof x.nonce !== 'string' || !HEX32.test(x.nonce) || typeof x.sig !== 'string'
+    || !Number.isSafeInteger(x.issuedAt) || !Number.isSafeInteger(x.expiresAt)) return false;
+  return verify(x.sig, ticketMessage(x as unknown as TicketFields), x.attesterPub);
+}
+
+export function requestCommitOf(requestId: Hex): Hex {
+  return hashHex(hexToBytes(requestId));
+}
+
+export function newRequestId(): Hex {
+  return bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+}
+
+export interface JudgePick {
+  /** The pick set, sorted by key: the order both relays index into. */
+  participants: Hex[];
+  judge: Hex;
+  /** null when the pick set has one member (a lone dev relay). */
+  checker: Hex | null;
+  /** Binds a receipt to exactly this ticket set: hash of the sorted (pub, nonce) pairs. */
+  ticketsDigest: Hex;
+}
+
+/**
+ * The roles, from the revealed requestId and every ticket. Deterministic, so
+ * the client and both relays agree. Throws on a malformed set — callers verify
+ * each ticket first; this only refuses what would make the pick ambiguous.
+ */
+export function pickRoles(network: string, accountId: Hex, requestId: Hex, tickets: readonly JudgeTicket[]): JudgePick {
+  if (!HEX32.test(requestId)) throw new Error('requestId must be 16 bytes of hex');
+  const sorted = [...tickets].sort((a, b) => (a.attesterPub < b.attesterPub ? -1 : a.attesterPub > b.attesterPub ? 1 : 0));
+  if (sorted.length === 0) throw new Error('no tickets');
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i]!.attesterPub === sorted[i - 1]!.attesterPub) throw new Error('two tickets from one relay');
+  }
+  const pairs = sorted.flatMap(t => [t.attesterPub, t.nonce]);
+  const ticketsDigest = hashHex(lengthPrefixed(pairs));
+  const seed = hash(lengthPrefixed([PICK_DOMAIN, network, accountId, requestId, ...pairs]));
+  const n = sorted.length;
+  // 48 bits of the seed: modulo bias ≤ n / 2^48.
+  const a = seedInt(seed, 0);
+  const judgeIdx = a % n;
+  let checker: Hex | null = null;
+  if (n >= 2) {
+    const b = seedInt(seed, 6);
+    checker = sorted[(judgeIdx + 1 + (b % (n - 1))) % n]!.attesterPub;
+  }
+  return { participants: sorted.map(t => t.attesterPub), judge: sorted[judgeIdx]!.attesterPub, checker, ticketsDigest };
+}
+
+function seedInt(seed: Uint8Array, at: number): number {
+  let v = 0;
+  for (let i = 0; i < 6; i++) v = v * 256 + seed[at + i]!;
+  return v;
+}
+
+/**
+ * The relay's own pick-set check: the tickets must come from EXACTLY the set
+ * it knows — a client that could omit a relay could choose among subsets.
+ */
+export function sameSet(pubs: readonly Hex[], expected: readonly Hex[]): boolean {
+  if (pubs.length !== expected.length) return false;
+  const e = new Set(expected);
+  return new Set(pubs).size === pubs.length && pubs.every(p => e.has(p));
+}
+
+// ── The judge's transcript and receipt ──────────────────────────────────────
+
+/** One frame the judge ANALYSED (frames it dropped as stale are not in it). */
+export interface FrameRecord {
+  /** sha256 of the JPEG bytes as received. */
+  h: Hex;
+  /** ms since the session started, on the judge's clock — what the detectors were fed. */
+  t: number;
+  /** Detector input size used (224 or 320): a re-judge must use the same. */
+  s: number;
+}
+
+export interface ActionSegment {
+  action: string;
+  /** First analysed frame of the action, and the frame its detector passed on. */
+  from: number;
+  pass: number;
+}
+
+/** Indices into `frames` — what each stage of the session was judged on. */
+export interface JudgeSegments {
+  /** Depth sweep: the frame that framed the start, then the frame confirming each leg (sweepLeg is judged on consecutive pairs). */
+  legs: number[];
+  /** The frames the neutral baseline was the median of. */
+  baseline: number[];
+  actions: ActionSegment[];
+  /**
+   * Single-face frames from the "Relax your face" holds between actions — a
+   * face at rest, where comparing descriptors is fair (mid-action one person
+   * measured 0.501 apart, capture.ts). At most MAX_REST_FRAMES.
+   */
+  rests: number[];
+  /** The frames the descriptor was computed on. */
+  samples: number[];
+}
+
+export interface JudgeReceipt {
+  network: string;
+  accountId: Hex;
+  requestId: Hex;
+  ticketsDigest: Hex;
+  /** The anchor nullifier the judged attestation commits to — signed here, so a checker never takes it from the client. */
+  nullifier: string;
+  frames: FrameRecord[];
+  segments: JudgeSegments;
+  issuedAt: number;
+  judgePub: Hex;
+  sig: Hex;
+}
+
+type ReceiptFields = Omit<JudgeReceipt, 'sig'>;
+
+export function transcriptHash(frames: readonly FrameRecord[], segments: JudgeSegments): Hex {
+  return hashJson({ frames, segments });
+}
+
+function receiptMessage(r: ReceiptFields): Uint8Array {
+  return lengthPrefixed([RECEIPT_DOMAIN, r.network, r.accountId, r.requestId, r.ticketsDigest, r.nullifier,
+    transcriptHash(r.frames, r.segments), String(r.issuedAt), r.judgePub]);
+}
+
+export function signReceipt(r: ReceiptFields, priv: Hex): JudgeReceipt {
+  return { ...r, sig: sign(receiptMessage(r), priv) };
+}
+
+export interface TranscriptRules {
+  /** Most analysed frames a session may claim (bounds what a checker parses). */
+  maxFrames: number;
+  /** calibration.ts FRAMES. */
+  baselineFrames: number;
+  /** calibration.ts LEGS.length — the legs array is one longer (the start frame). */
+  legs: number;
+  /** The actions a session must contain (every expression and one head turn). */
+  actions: number;
+  /** matching.ts ENROLLMENT_SAMPLES. */
+  samples: number;
+}
+
+/**
+ * Shape and bounds of a receipt, before its signature is even checked (each
+ * check costs a hash over attacker bytes). Undefined = well-formed.
+ */
+export function receiptProblem(r: unknown, rules: TranscriptRules): string | undefined {
+  if (!r || typeof r !== 'object') return 'no receipt';
+  const x = r as Record<string, unknown>;
+  for (const k of ['network', 'accountId', 'requestId', 'ticketsDigest', 'nullifier', 'judgePub', 'sig']) {
+    if (typeof x[k] !== 'string') return `receipt.${k} missing`;
+  }
+  if (!PUB.test(x.judgePub as string) || !HEX64.test(x.ticketsDigest as string) || !HEX32.test(x.requestId as string)) return 'receipt keys malformed';
+  if (!/^[0-9a-f-]{1,64}#\d{1,4}$/i.test(x.nullifier as string)) return 'receipt nullifier malformed';
+  if (!Number.isSafeInteger(x.issuedAt)) return 'receipt.issuedAt malformed';
+  const frames = x.frames;
+  if (!Array.isArray(frames) || frames.length === 0 || frames.length > rules.maxFrames) return 'receipt frame count out of range';
+  let last = 0;
+  for (const f of frames) {
+    const ff = f as Record<string, unknown>;
+    if (!ff || typeof ff.h !== 'string' || !HEX64.test(ff.h) || !Number.isSafeInteger(ff.t) || (ff.t as number) < last
+      || (ff.s !== 224 && ff.s !== 320)) return 'receipt frame record malformed';
+    last = ff.t as number;
+  }
+  const n = frames.length;
+  const idx = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) < n;
+  const s = x.segments as Record<string, unknown> | undefined;
+  if (!s || typeof s !== 'object') return 'receipt segments missing';
+  const list = (v: unknown, len: number) => Array.isArray(v) && v.length === len && v.every(idx);
+  if (!list(s.legs, rules.legs + 1) || !(s.legs as number[]).every((v, i, a) => i === 0 || v > a[i - 1]!)) return 'receipt legs malformed';
+  if (!list(s.baseline, rules.baselineFrames)) return 'receipt baseline malformed';
+  if (!list(s.samples, rules.samples)) return 'receipt samples malformed';
+  if (!Array.isArray(s.actions) || s.actions.length !== rules.actions) return 'receipt actions malformed';
+  const seen = new Set<string>();
+  for (const a of s.actions as unknown[]) {
+    const aa = a as Record<string, unknown>;
+    if (!aa || typeof aa.action !== 'string' || seen.has(aa.action) || !idx(aa.from) || !idx(aa.pass)
+      || (aa.pass as number) < (aa.from as number)) return 'receipt action segment malformed';
+    seen.add(aa.action);
+  }
+  if (!Array.isArray(s.rests) || s.rests.length === 0 || s.rests.length > MAX_REST_FRAMES || !s.rests.every(idx)) return 'receipt rests malformed';
+  return undefined;
+}
+
+export function verifyReceipt(r: JudgeReceipt): boolean {
+  return verify(r.sig, receiptMessage(r), r.judgePub);
+}
+
+// ── The spot-check draw ─────────────────────────────────────────────────────
+
+/** Rest frames whose descriptor the checker compares with its own canonical. */
+export const SPOT_REST_FRAMES = 3;
+/** Rest frames a receipt may list (the judge keeps an even spread of at most this many). */
+export const MAX_REST_FRAMES = 64;
+/** The longest action segment a checker will replay — bounds its CPU per check (~15 fps × 15 s ACTION_TIMEOUT_MS). */
+export const MAX_SEGMENT_FRAMES = 240;
+
+export interface SpotDraw {
+  /** Which action segment is replayed in full. */
+  action: ActionSegment;
+  /** Rest frames drawn for the descriptor comparison. */
+  rests: number[];
+  /** Every frame index the client must upload, sorted, unique. */
+  indices: number[];
+}
+
+/**
+ * What a checker asks for, drawn with `rng` (crypto-random on the relay) only
+ * after the receipt is fixed: every frame the deterministic re-checks need
+ * (depth legs, baseline, samples), ONE whole action segment, and a few rest
+ * frames. A client learns the draw only after it can no longer change frames.
+ */
+export function drawSpotCheck(segments: JudgeSegments, rng: (n: number) => number): SpotDraw | undefined {
+  const replayable = segments.actions.filter(a => a.pass - a.from + 1 <= MAX_SEGMENT_FRAMES);
+  if (replayable.length === 0) return undefined;
+  const action = replayable[rng(replayable.length)]!;
+  const rests: number[] = [];
+  for (let i = 0; i < SPOT_REST_FRAMES; i++) rests.push(segments.rests[rng(segments.rests.length)]!);
+  const all = new Set<number>([...segments.legs, ...segments.baseline, ...segments.samples, ...rests]);
+  for (let i = action.from; i <= action.pass; i++) all.add(i);
+  return { action, rests, indices: [...all].sort((a, b) => a - b) };
+}
