@@ -763,7 +763,11 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > second page, and a plain Chrome over CDP all tried), so neither field loss
 > nor background throttling is in it — `DISCOVERY_LISTED_MS` stays 90 min.
 > Neither box had logged a single presence post (no relay line, no Caddy
-> access log); the `[Presence]` line now does, per 10-min sweep.
+> access log); the `[Presence]` line now does, per 10-min sweep. Deployed
+> `22e227c` to both boxes (relay + served app, no wipe, after 78 min with no
+> `[Judge]` line on either): pm2 online at 60 s, restart counts steady (12);
+> `g1-resolve-smoke` ALL CHECKS PASSED (73; run twice by mistake),
+> `backfill-smoke` 7/7.
 >
 > **2026-12-20, T9 flakiness — root causes (SCREENING.md §22, ARCHITECTURE
 > §13 R13):** read off both ends of every dial with the new harness switches
