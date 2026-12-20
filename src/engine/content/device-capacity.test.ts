@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  planBySaturation, calibratedCapacity, suggestDeviceClass,
+  planBySaturation, calibratedCapacity, suggestDeviceClass, bandwidthBoundCapacity,
   DEFAULT_CONCURRENCY, HIGH_WATER, LOW_WATER,
 } from './device-capacity.js';
 import { REDUNDANCY_TARGET, MAX_REPLICA_TARGET } from './custody.js';
@@ -176,5 +176,46 @@ describe('device class suggestion is a convenience, not evidence', () => {
     for (let i = 1; i < order.length; i++) {
       expect(DEFAULT_CONCURRENCY[order[i]!]).toBeGreaterThan(DEFAULT_CONCURRENCY[order[i - 1]!]);
     }
+  });
+});
+
+describe('a large file is bounded by measured bandwidth, not only by the knee (D11 large-file half)', () => {
+  // Ten holders whose knee (16) was measured on small reads, each sustaining
+  // 1 MB/s; an 8 MB file read 2×/s, each read taking 8 s.
+  const knee = 16;
+  const B = 1_000_000;          // bytes/s per holder
+  const S = 8_000_000;          // bytes per read
+  const lambda = 2;             // reads/s
+  const W = 8_000;              // ms per read
+  const demand = lambda * (W / 1000);   // Little's Law: 16 concurrent
+
+  it('the knee alone calls it idle; bandwidth says it needs 22 holders — counted in bytes, not reads', () => {
+    const kneeOnly = planBySaturation({ holderCapacities: new Array(10).fill(knee), demandConcurrent: demand, floor: FLOOR, cap: CAP });
+    expect(kneeOnly.target).toBe(FLOOR);
+    const each = bandwidthBoundCapacity({ concurrent: knee, throughputBytesPerSec: B, serviceMs: W, bytesPerRead: S });
+    const plan = planBySaturation({ holderCapacities: new Array(10).fill(each), demandConcurrent: demand, floor: FLOOR, cap: CAP });
+    // Independently: λ·S bytes/s are wanted at HIGH_WATER of B per holder.
+    expect(plan.target).toBe(Math.ceil((lambda * S) / (HIGH_WATER * B)));   // 22
+  });
+
+  it('W cancels: the same file read twice as slowly gives the same answer', () => {
+    const at = (w: number) => planBySaturation({
+      holderCapacities: new Array(10).fill(bandwidthBoundCapacity({ concurrent: knee, throughputBytesPerSec: B, serviceMs: w, bytesPerRead: S })),
+      demandConcurrent: lambda * (w / 1000), floor: FLOOR, cap: CAP,
+    }).target;
+    expect(at(2 * W)).toBe(at(W));
+  });
+
+  it('an inflated rate buys nothing above the knee; an unmeasured rate or read leaves the knee alone', () => {
+    expect(bandwidthBoundCapacity({ concurrent: knee, throughputBytesPerSec: 1e12, serviceMs: W, bytesPerRead: S })).toBe(knee);
+    expect(bandwidthBoundCapacity({ concurrent: knee, serviceMs: W, bytesPerRead: S })).toBe(knee);
+    expect(bandwidthBoundCapacity({ concurrent: knee, throughputBytesPerSec: B, bytesPerRead: S })).toBe(knee);
+    expect(bandwidthBoundCapacity({ concurrent: knee, throughputBytesPerSec: B, serviceMs: W })).toBe(knee);
+  });
+
+  it('the cap still holds when bandwidth is the bottleneck', () => {
+    const each = bandwidthBoundCapacity({ concurrent: knee, throughputBytesPerSec: 1_000, serviceMs: W, bytesPerRead: S });
+    const plan = planBySaturation({ holderCapacities: new Array(10).fill(each), demandConcurrent: demand, floor: FLOOR, cap: CAP });
+    expect(plan.target).toBe(CAP);
   });
 });

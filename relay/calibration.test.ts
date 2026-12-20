@@ -210,3 +210,21 @@ describe('relay calibration — the open is checked under the admission rule (D0
     }
   });
 });
+
+describe('relay calibration results — the throughput half rides on the same result (D11 large-file half)', () => {
+  it('stores and serves a result with its rate intact, so the client verifies the v2 signature', () => {
+    const alice = generateKeyPair();
+    const body = post(alice, { throughput: { bytesPerSec: 3_000_000, bytes: 1024 * 1024, samples: 3 } });
+    expect(accept(body)).toBe('stored');
+    const served = lookupProbeResults('testnet', [provider.pub], NOW).results[0]!;
+    expect(served.result.throughput).toEqual({ bytesPerSec: 3_000_000, bytes: 1024 * 1024, samples: 3 });
+    expect(served.signature).toBe(body.signature);
+  });
+
+  it('refuses a rate raised after signing, and one timed on too few bytes', () => {
+    const alice = generateKeyPair();
+    const env = post(alice, { throughput: { bytesPerSec: 3_000_000, bytes: 1024 * 1024, samples: 3 } });
+    expect(accept({ ...env, result: { ...env.result, throughput: { ...env.result.throughput!, bytesPerSec: 3e9 } } })).toBe('bad-signature');
+    expect(accept(post(generateKeyPair(), { throughput: { bytesPerSec: 3_000_000, bytes: 4096, samples: 3 } }))).toBe('malformed');
+  });
+});

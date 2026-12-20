@@ -259,3 +259,72 @@ describe('SmokeStore — what it hands smoke', () => {
     expect(terminate).not.toHaveBeenCalled();
   });
 });
+
+describe('SmokeStore.fetchRangeTimed — a calibration throughput sample (D11 large-file half)', () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  /** A provider that takes `dialMs` to answer at all, then streams `size` bytes in 64 KiB frames, `msPerFrame` apart. */
+  function slowPeer(opts: { size: number; dialMs: number; msPerFrame: number; honourRange?: boolean }) {
+    const asked: Array<string | null> = [];
+    const fetch = async (_url: string, init?: RequestInit): Promise<Response> => {
+      const range = (init?.headers as Record<string, string> | undefined)?.Range ?? null;
+      asked.push(range);
+      await new Promise(r => setTimeout(r, opts.dialMs));
+      const m = range && opts.honourRange !== false ? /^bytes=0-(\d+)$/.exec(range) : null;
+      const n = m ? Math.min(Number(m[1]) + 1, opts.size) : opts.size;
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        async pull(c) {
+          if (sent >= n) { c.close(); return; }
+          await new Promise(r => setTimeout(r, opts.msPerFrame));
+          const k = Math.min(65_536, n - sent);
+          sent += k;
+          c.enqueue(new Uint8Array(k));
+        },
+      });
+      return new Response(body, { status: m ? 206 : 200, headers: m ? { 'Content-Range': `bytes 0-${n - 1}/${opts.size}` } : {} });
+    };
+    return { asked, ...storeWith(fetch) };
+  }
+
+  it('times from the first byte back: a 300 ms dial is not in the sample', async () => {
+    const { store, asked } = slowPeer({ size: 8 * 1024 * 1024, dialMs: 300, msPerFrame: 5 });
+    const t0 = performance.now();
+    const s = await store.fetchRangeTimed('peer', 'bafkcid', 1024 * 1024);
+    const wall = performance.now() - t0;
+    expect(asked).toEqual(['bytes=0-1048575']);
+    expect(s).toMatchObject({ bytes: 1024 * 1024, total: 8 * 1024 * 1024 });
+    // 16 frames × 5 ms ≈ 80 ms of body; the whole call took the dial on top.
+    expect(wall).toBeGreaterThanOrEqual(300);
+    expect(s.bodyMs).toBeLessThan(wall - 250);
+    expect(s.bodyMs).toBeGreaterThanOrEqual(16 * 4);
+  });
+
+  it('reads no more than it asked for from a provider that ignores Range', async () => {
+    const { store } = slowPeer({ size: 8 * 1024 * 1024, dialMs: 0, msPerFrame: 0, honourRange: false });
+    const s = await store.fetchRangeTimed('peer', 'bafkcid', 256 * 1024);
+    expect(s.bytes).toBe(256 * 1024);
+    expect(s.total).toBeUndefined();
+  });
+
+  it('reports a block smaller than the sample as what it is, with its size', async () => {
+    const { store } = slowPeer({ size: 100_000, dialMs: 0, msPerFrame: 0 });
+    expect(await store.fetchRangeTimed('peer', 'bafkcid', 1024 * 1024)).toMatchObject({ bytes: 100_000, total: 100_000 });
+  });
+
+  it('is not an app read: nothing reaches the read observer — no receipt, no credit, no demand, no repair', async () => {
+    const { store } = slowPeer({ size: 2 * 1024 * 1024, dialMs: 0, msPerFrame: 0 });
+    const obs = { sourcesFor: vi.fn(() => []), blockRead: vi.fn(), fileRead: vi.fn(), readFailed: vi.fn() };
+    store.readObserver = obs;
+    await store.fetchRangeTimed('peer', 'bafkcid', 1024 * 1024);
+    expect(obs.blockRead).not.toHaveBeenCalled();
+    expect(obs.fileRead).not.toHaveBeenCalled();
+    expect(obs.sourcesFor).not.toHaveBeenCalled();
+    expect(obs.readFailed).not.toHaveBeenCalled();
+  });
+
+  it('a provider that never finishes is a failed sample, not a slow one that hangs the walk', async () => {
+    const { store } = slowPeer({ size: 8 * 1024 * 1024, dialMs: 0, msPerFrame: 1_000 });
+    await expect(store.fetchRangeTimed('peer', 'bafkcid', 1024 * 1024, 50)).rejects.toThrow(/timeout/);
+  });
+});

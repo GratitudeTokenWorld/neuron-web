@@ -147,7 +147,7 @@ function readerDevice(local: Acct[], known: Array<{ pub: string; addr: string }>
   store.readObserver = {
     sourcesFor: (root, cid) => obs.sourcesFor(root, cid),
     blockRead: (r) => { events.blocks.push({ root: r.root, cid: r.cid, servedBy: r.servedBy }); obs.blockRead(r); },
-    fileRead: (root, ms) => { events.files.push(root); obs.fileRead(root, ms); },
+    fileRead: (root, ms, bytes) => { events.files.push(root); obs.fileRead(root, ms, bytes); },
     readFailed: (root) => { events.failed.push(root); obs.readFailed(root); },
   };
   for (const k of known) store.addPeerFallback(k.addr);

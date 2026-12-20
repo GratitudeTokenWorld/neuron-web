@@ -285,7 +285,9 @@ export class StorageManager extends EventEmitter {
    */
   private targetFor(cid: string, holders: Iterable<string>, now: number): number {
     const live = liveHolders(holders, pub => this.ledger.isProviderLive(pub, now));
-    const capacities = live.map(pub => this.calibration.capacity(pub, now));
+    // Each holder's knee, lowered to what its measured bandwidth sustains for reads of this size (D11).
+    const read = this.signals.readShape(cid);
+    const capacities = live.map(pub => this.calibration.capacityFor(pub, read, now));
     const demand = this.signals.concurrentReads(cid, now);
     if (capacities.length === 0 || demand <= 0) {
       return Math.min(this.signals.targetFor(cid, now), MAX_REPLICA_TARGET);
@@ -1702,7 +1704,8 @@ export class StorageManager extends EventEmitter {
       blockRead: (r) => { void this.economy.creditServingPeer(r.cid, r.bytes, r.latencyMs, r.servedBy); },
       // Rate × service time = concurrency (Little's Law, custody.ts →
       // `concurrentReads`), which drives replication.
-      fileRead: (root, serviceMs) => this.signals.recordRead(root, Date.now(), serviceMs),
+      // Its size, with that time, is what a read draws from a holder's bandwidth (targetFor).
+      fileRead: (root, serviceMs, bytes) => this.signals.recordRead(root, Date.now(), serviceMs, bytes),
       readFailed: (root) => this.repairOnReadFailure(root),
     };
   }

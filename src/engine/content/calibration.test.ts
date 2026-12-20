@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  CalibrationRun, calibrationPayload, calibrationStale, effectiveCapacity,
-  CALIBRATION_SMALL_BYTES, CALIBRATION_LARGE_BYTES,
+  CalibrationRun, calibrationStale, effectiveCapacity, throughputOf,
+  MIN_THROUGHPUT_BYTES, THROUGHPUT_SAMPLE_BYTES,
   MIN_SAMPLES_PER_LEVEL, MIN_DISTINCT_PROBERS, DEGRADATION_FACTOR,
 } from './calibration.js';
 
@@ -164,25 +164,42 @@ describe('capacity selection never excludes a node', () => {
   });
 });
 
-describe('the probe files', () => {
-  it('regenerates identically from a seed, so nothing has to be stored', () => {
-    const a = calibrationPayload(42, 1024);
-    const b = calibrationPayload(42, 1024);
-    expect(a).toEqual(b);
-    expect(a.length).toBe(1024);
+describe('throughput samples (D11 large-file half)', () => {
+  const large = (bytes: number, ms: number, ok = true) =>
+    ({ level: 1, size: 'large' as const, ok, latencyMs: ms, bytes, prober: 'p1' });
+
+  it('is bytes over the timed body, the median of the samples — 1 MiB in 100 ms is 10 MiB/s', () => {
+    // Denominated independently: 1,048,576 B / 0.1 s = 10,485,760 B/s.
+    const rate = throughputOf([large(1_048_576, 50), large(1_048_576, 100), large(1_048_576, 400)]);
+    expect(rate).toBe(10_485_760);
   });
 
-  it('differs per seed, so a cached copy cannot be replayed as a fetch', () => {
-    const a = calibrationPayload(1, 512);
-    const b = calibrationPayload(2, 512);
-    expect(a).not.toEqual(b);
+  it('refuses a sample timed on fewer bytes than the measured floor — setup, not bandwidth', () => {
+    const tiny = MIN_THROUGHPUT_BYTES - 1;
+    expect(throughputOf([large(tiny, 1), large(tiny, 1), large(tiny, 1)])).toBeUndefined();
+    expect(throughputOf([large(MIN_THROUGHPUT_BYTES, 10), large(MIN_THROUGHPUT_BYTES, 10), large(MIN_THROUGHPUT_BYTES, 10)]))
+      .toBe(MIN_THROUGHPUT_BYTES * 100);
   });
 
-  it('uses two sizes, because they measure different ceilings', () => {
-    // Small finds the concurrency ceiling (per-request overhead), large finds
-    // the throughput ceiling (bandwidth). A phone on fibre and a server on
-    // ADSL fail in opposite ways and one size could not tell them apart.
-    expect(CALIBRATION_LARGE_BYTES).toBeGreaterThan(CALIBRATION_SMALL_BYTES * 50);
+  it('is unmeasured — never 0 — with fewer than three good samples', () => {
+    expect(throughputOf([large(THROUGHPUT_SAMPLE_BYTES, 100), large(THROUGHPUT_SAMPLE_BYTES, 100)])).toBeUndefined();
+    expect(throughputOf([large(THROUGHPUT_SAMPLE_BYTES, 100), large(THROUGHPUT_SAMPLE_BYTES, 100),
+      large(THROUGHPUT_SAMPLE_BYTES, 100, false)])).toBeUndefined();
+  });
+
+  it('never moves the knee, and the knee never feeds it', () => {
+    const r = run({ okUpTo: 8 });
+    const before = r.analyze();
+    for (let i = 0; i < 3; i++) r.add(large(THROUGHPUT_SAMPLE_BYTES, 1_000));
+    const after = r.analyze();
+    expect(after.maxConcurrentReads).toBe(before.maxConcurrentReads);
+    expect(before.throughputBytesPerSec).toBeUndefined();
+    expect(after.throughputBytesPerSec).toBe(THROUGHPUT_SAMPLE_BYTES);
+  });
+
+  it('samples a sensible size: above the floor, below a whole 8 MiB chunk', () => {
+    expect(THROUGHPUT_SAMPLE_BYTES).toBeGreaterThanOrEqual(MIN_THROUGHPUT_BYTES);
+    expect(THROUGHPUT_SAMPLE_BYTES).toBeLessThan(8 * 1024 * 1024);
   });
 });
 

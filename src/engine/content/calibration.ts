@@ -7,11 +7,24 @@
  * how much a node serves, never whether it may participate (Principle 1).
  */
 
-/** Small file: measures the concurrency ceiling, dominated by per-request overhead. */
-export const CALIBRATION_SMALL_BYTES = 64 * 1024;
+/**
+ * The throughput half (D11, 2026-12-20): a prober times a ranged read of ONE
+ * OF ITS OWN blocks that the provider holds — no hosted calibration file.
+ * Bytes timed per sample. MEASURED (`scripts/throughput-curve*.mts`,
+ * TESTPLAN 2026-12-20): over WAN HTTPS on a warm connection 1 MiB read
+ * 0.6–0.7× the 2–3 MiB rate on a ~30 MB/s link, over a loopback WebRTC data
+ * channel within 5 % of its 30 MB/s ceiling — an under-estimate on fast links,
+ * which only plans more copies. Cost: SAMPLES × this per walk.
+ */
+export const THROUGHPUT_SAMPLE_BYTES = 1024 * 1024;
 
-/** Large file: measures the throughput ceiling, dominated by bandwidth. */
-export const CALIBRATION_LARGE_BYTES = 8 * 1024 * 1024;
+/**
+ * Fewest bytes a throughput sample may be timed on. MEASURED: at ≤ 64 KiB a
+ * warm WAN connection delivered the whole range inside the open window
+ * (200–500 MB/s "measured" on a ~30 MB/s link) and a WebRTC transfer fits one
+ * message — setup and buffering, not bandwidth. From 128 KiB both were sane.
+ */
+export const MIN_THROUGHPUT_BYTES = 128 * 1024;
 
 /** Concurrency rungs, doubling: capacity spans three orders of magnitude across device classes. */
 export const LADDER: readonly number[] = [1, 2, 4, 8, 16, 32, 64, 128];
@@ -34,10 +47,13 @@ export const MAX_FAILURE_RATE = 0.1;
 export interface ProbeSample {
   /** Concurrency rung this sample was taken at. */
   level: number;
-  /** Which file — the two measure different ceilings. */
+  /** Small: the concurrency ladder. Large: a throughput sample (`bytes` over `latencyMs`). */
   size: 'small' | 'large';
   ok: boolean;
+  /** Small: the whole fetch. Large: from the response's first byte to its last — never the dial. */
   latencyMs: number;
+  /** Large only: the bytes timed. */
+  bytes?: number;
   /** Identity of the node that performed the fetch and timed it. */
   prober: string;
 }
@@ -66,6 +82,19 @@ function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
   return sorted[idx]!;
+}
+
+/**
+ * Median bytes/s over the successful throughput samples timed on at least
+ * MIN_THROUGHPUT_BYTES, once there are MIN_SAMPLES_PER_LEVEL of them; else
+ * undefined (unmeasured, never 0).
+ */
+export function throughputOf(samples: readonly ProbeSample[]): number | undefined {
+  const rates = samples
+    .filter(s => s.size === 'large' && s.ok && s.latencyMs > 0 && (s.bytes ?? 0) >= MIN_THROUGHPUT_BYTES)
+    .map(s => s.bytes! / (s.latencyMs / 1000))
+    .sort((a, b) => a - b);
+  return rates.length >= MIN_SAMPLES_PER_LEVEL ? percentile(rates, 0.5) : undefined;
 }
 
 /** Accumulates probe samples for one node and finds the knee (pure; no timers or I/O). */
@@ -116,7 +145,7 @@ export class CalibrationRun {
       levelsJudged: 0,
       reason: 'no samples',
     };
-    if (small.length === 0) return base;
+    if (small.length === 0) return { ...base, throughputBytesPerSec: throughputOf(this.samples) };
 
     const byLevel = new Map<number, ProbeSample[]>();
     for (const s of small) {
@@ -151,13 +180,7 @@ export class CalibrationRun {
       best = level;
     }
 
-    // Large-file throughput at the best rung that succeeded.
-    const large = this.samples.filter(s => s.size === 'large' && s.ok && s.latencyMs > 0);
-    let throughput: number | undefined;
-    if (large.length >= MIN_SAMPLES_PER_LEVEL) {
-      const rates = large.map(s => (CALIBRATION_LARGE_BYTES * s.level) / (s.latencyMs / 1000)).sort((a, b) => a - b);
-      throughput = percentile(rates, 0.5);
-    }
+    const throughput = throughputOf(this.samples);
 
     const lowerBoundOnly = degradedAt === undefined && best === Math.max(...levels);
     // Prober-bound is still a valid lower bound, just not the target's ceiling.
@@ -181,22 +204,6 @@ export class CalibrationRun {
           : `capacity ${best} from ${judged} rung(s)`,
     };
   }
-}
-
-/**
- * Deterministic seeded bytes for a calibration file: no disk, and any peer can
- * verify by regenerating. Vary the seed per round or a cached copy passes.
- */
-export function calibrationPayload(seed: number, bytes: number): Uint8Array {
-  const out = new Uint8Array(bytes);
-  let a = (seed >>> 0) || 1;
-  for (let i = 0; i < bytes; i++) {
-    a ^= a << 13; a >>>= 0;
-    a ^= a >> 17;
-    a ^= a << 5; a >>>= 0;
-    out[i] = a & 0xff;
-  }
-  return out;
 }
 
 /** Whether a calibration has aged into an assumption — capacity depends on current conditions. */

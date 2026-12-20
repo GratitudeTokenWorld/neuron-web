@@ -52,7 +52,7 @@ describe('a signed probe result (D11) — the prober signs exactly what a reader
     const r = env.result;
     for (const bad of [
       null, {}, { result: r }, { result: r, signature: 'zz' }, { result: r, signature: env.signature.toUpperCase() },
-      { ...env, result: { ...r, size: 'large' } },                     // reserved, not accepted yet
+      { ...env, result: { ...r, size: 'large' } },                     // the large half is `throughput`, not a size
       { ...env, result: { ...r, knee: 7 } },                           // not a rung
       { ...env, result: { ...r, knee: 32, ceiling: 16 } },             // past its own ceiling
       { ...env, result: { ...r, ceiling: 256 } },                      // past the ladder
@@ -183,5 +183,72 @@ describe('probe slots: chosen by a keyed rank, never by freshness (S39 (b))', ()
     expect(probeSlotRank(a, provider.pub, pr)).toBe(probeSlotRank(a.slice(), provider.pub, pr));
     expect(probeSlotRank(a, provider.pub, pr)).not.toBe(probeSlotRank(b, provider.pub, pr));
     expect(probeSlotRank(a, provider.pub, pr)).not.toBe(probeSlotRank(a, generateKeyPair().pub, pr));
+  });
+});
+
+describe('the throughput half (D11 large-file half) — on the same signed result, counted by the same rules', () => {
+  const MiB = 1024 * 1024;
+  const tp = (bytesPerSec: number, bytes = MiB, samples = 3) => ({ throughput: { bytesPerSec, bytes, samples } });
+
+  it('is signed: changing the rate, the bytes or the sample count after signing fails the signature', () => {
+    const env = signed(generateKeyPair(), tp(5_000_000));
+    expect(check(env)).toEqual({ ok: env });
+    for (const t of [{ bytesPerSec: 50_000_000 }, { bytes: 2 * MiB }, { samples: 4 }]) {
+      const forged = { ...env, result: { ...env.result, throughput: { ...env.result.throughput!, ...t } } };
+      expect(check(forged)).toEqual({ refused: 'bad-signature' });
+    }
+    // Stripping it is a change too: the v2 signature does not verify as v1.
+    const { throughput: _dropped, ...v1 } = env.result;
+    expect(check({ ...env, result: v1 })).toEqual({ refused: 'bad-signature' });
+    // A result without it still signs exactly the v1 bytes.
+    expect(probeResultPayload(signed(generateKeyPair()).result).startsWith('probe-result-v1|')).toBe(true);
+  });
+
+  it('refuses a rate timed on fewer bytes than the measured floor, too few samples, or a non-integer rate', () => {
+    const r = signed(generateKeyPair()).result;
+    for (const t of [
+      { bytesPerSec: 1e6, bytes: 64 * 1024, samples: 3 },      // under MIN_THROUGHPUT_BYTES: setup, not bandwidth
+      { bytesPerSec: 1e6, bytes: MiB, samples: 2 },
+      { bytesPerSec: 1.5, bytes: MiB, samples: 3 },
+      { bytesPerSec: 0, bytes: MiB, samples: 3 },
+      { bytesPerSec: 1e12, bytes: MiB, samples: 3 },
+      { bytesPerSec: 1e6, bytes: 64 * MiB, samples: 3 },       // larger than any block
+      'fast',
+    ]) {
+      const result = { ...r, throughput: t } as unknown as ProbeResult;
+      expect(parseSignedProbeResult({ result, signature: sign(probeResultPayload(result), generateKeyPair().priv) })).toBeNull();
+    }
+  });
+
+  it(`credits the ${MIN_DISTINCT_PROBERS}rd-highest rate among distinct attested probers — unmeasured below that`, () => {
+    const [a, b, c, d] = Array.from({ length: 4 }, () => generateKeyPair());
+    const two = agg([signed(a!, tp(9e6)).result, signed(b!, tp(7e6)).result, signed(c!).result]);
+    expect(two).toMatchObject({ throughputProbers: 2, throughputBytesPerSec: undefined });
+    const four = agg([signed(a!, tp(9e6)).result, signed(b!, tp(7e6)).result, signed(c!, tp(3e6)).result, signed(d!, tp(1e6)).result]);
+    expect(four).toMatchObject({ throughputProbers: 4, throughputBytesPerSec: 3e6 });
+  });
+
+  it('one account posting many rates counts once (its newest), and an unattested one not at all', () => {
+    const [a, b, c] = Array.from({ length: 3 }, () => generateKeyPair());
+    const sybil = Array.from({ length: 5 }, (_, i) => signed(a!, { ...tp(1e9), ts: NOW - i }).result);
+    const one = agg([...sybil, signed(b!, tp(2e6)).result]);
+    expect(one).toMatchObject({ throughputProbers: 2, throughputBytesPerSec: undefined });
+    const unattested = agg([signed(a!, tp(1e9)).result, signed(b!, tp(1e9)).result, signed(c!, tp(1e9)).result],
+      p => p !== c!.pub);
+    expect(unattested.throughputBytesPerSec).toBeUndefined();
+  });
+
+  it("a prober's newest result without a rate retires its older rate — no stale rate stands in", () => {
+    const [a, b, c] = Array.from({ length: 3 }, () => generateKeyPair());
+    const rs = [signed(a!, { ...tp(9e6), ts: NOW - 10 }).result, signed(a!, { ts: NOW }).result,
+      signed(b!, tp(8e6)).result, signed(c!, tp(7e6)).result];
+    expect(agg(rs)).toMatchObject({ throughputProbers: 2, throughputBytesPerSec: undefined });
+  });
+
+  it('never changes the knee that is credited', () => {
+    const ps = Array.from({ length: 3 }, () => generateKeyPair());
+    const without = agg(ps.map(p => signed(p, { knee: 4 }).result));
+    const withRate = agg(ps.map(p => signed(p, { knee: 4, ...tp(1e3) }).result));
+    expect(credited(withRate)).toEqual(credited(without));
   });
 });

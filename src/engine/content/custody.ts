@@ -343,9 +343,11 @@ export class CustodySignals {
 
   /** Mean service time per CID (EWMA) — the other input to `concurrentReads`. */
   private readonly latencyMs = new Map<string, number>();
+  /** Mean bytes per read per CID (EWMA) — what a read draws from a holder's bandwidth. */
+  private readonly readBytes = new Map<string, number>();
 
   /** A successful read of this CID — demand, which feeds `replicaTarget`. */
-  recordRead(cid: string, now: number = Date.now(), serviceMs?: number): void {
+  recordRead(cid: string, now: number = Date.now(), serviceMs?: number, bytes?: number): void {
     const idx = this.bucketIndex(now);
     let e = this.advance(cid, now);
     if (!e) {
@@ -358,6 +360,15 @@ export class CustodySignals {
       // EWMA 0.3: tracks a change in conditions; one slow fetch does not rewrite it.
       this.latencyMs.set(cid, prev === undefined ? serviceMs : prev * 0.7 + serviceMs * 0.3);
     }
+    if (bytes !== undefined && bytes > 0) {
+      const prev = this.readBytes.get(cid);
+      this.readBytes.set(cid, prev === undefined ? bytes : prev * 0.7 + bytes * 0.3);
+    }
+  }
+
+  /** Measured service time and size of a read of `cid` — undefined fields are unmeasured. */
+  readShape(cid: string): { serviceMs?: number; bytesPerRead?: number } {
+    return { serviceMs: this.latencyMs.get(cid), bytesPerRead: this.readBytes.get(cid) };
   }
 
   /**
@@ -398,6 +409,7 @@ export class CustodySignals {
       if (this.reads(cid, now) === 0) {
         this.demand.delete(cid);
         this.latencyMs.delete(cid);
+        this.readBytes.delete(cid);
         removed++;
       }
     }
@@ -426,6 +438,7 @@ export class CustodySignals {
   forget(cid: string): void {
     this.demand.delete(cid);
     this.latencyMs.delete(cid);
+    this.readBytes.delete(cid);
     const prefix = `${cid} `;
     for (const k of this.failures.keys()) if (k.startsWith(prefix)) this.failures.delete(k);
   }
@@ -433,6 +446,7 @@ export class CustodySignals {
   clear(): void {
     this.demand.clear();
     this.latencyMs.clear();
+    this.readBytes.clear();
     this.failures.clear();
   }
 }

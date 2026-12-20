@@ -179,7 +179,7 @@ const REPLY: Record<CalibrationPostResult, [number, string?]> = {
   stale: [200],                 // the prober's own older copy: not an error
   crowded: [200],               // MAX_PROBERS_PER_PROVIDER better-ranked probers already held
   'prober-full': [429, 'this prober already has MAX_RESULTS_PER_PROBER results held — retry as they age out'],
-  malformed: [400, 'result{network, prober, provider, size, knee, ceiling, judged, samples, ts} and signature required'],
+  malformed: [400, 'result{network, prober, provider, size, knee, ceiling, judged, samples, ts[, throughput{bytesPerSec, bytes, samples}]} and signature required'],
   'wrong-network': [400, 'result is for another network than x-network'],
   'self-probe': [400, 'a provider does not probe itself'],
   future: [400, 'result timestamp is in the future'],

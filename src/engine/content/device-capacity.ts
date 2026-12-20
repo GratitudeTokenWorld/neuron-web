@@ -69,6 +69,31 @@ export function calibratedCapacity(args: {
 }
 
 /**
+ * A holder's capacity for ONE file, in concurrent reads: its knee, lowered to
+ * what its measured bandwidth sustains for reads of this size (D11 large-file
+ * half). By Little's Law a read of `bytesPerRead` lasting `serviceMs` draws
+ * bytesPerRead / serviceMs, so `throughput` sustains throughput × serviceMs /
+ * bytesPerRead of them; summed over holders, demand λ × W over that is
+ * λ × bytesPerRead / Σ throughput — W cancels once holders are bandwidth-bound.
+ * Only ever LOWERS the knee: an inflated rate buys nothing above it, and an
+ * unmeasured rate (undefined) or unmeasured read leaves the knee alone.
+ */
+export function bandwidthBoundCapacity(args: {
+  /** Concurrent reads credited (calibration-book.ts → capacity). */
+  concurrent: number;
+  /** Confident shared throughput, bytes/s; undefined = unmeasured. */
+  throughputBytesPerSec?: number;
+  /** Measured service time of a read of this file (CustodySignals). */
+  serviceMs?: number;
+  /** Measured bytes per read of this file (CustodySignals). */
+  bytesPerRead?: number;
+}): number {
+  const { concurrent, throughputBytesPerSec: b, serviceMs: w, bytesPerRead: s } = args;
+  if (!(b && b > 0 && w && w > 0 && s && s > 0)) return concurrent;
+  return Math.min(concurrent, (b * (w / 1000)) / s);
+}
+
+/**
  * Utilisation at which another holder is placed. Below 1 because placing a copy
  * takes a transfer; waiting for saturation is always one replication delay late.
  */

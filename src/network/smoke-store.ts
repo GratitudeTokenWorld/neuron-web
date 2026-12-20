@@ -67,8 +67,8 @@ export interface ReadObserver {
   /** Holders known for this file, asked before the general fallbacks. */
   sourcesFor(root: string, cid: string): string[];
   blockRead(read: BlockRead): void;
-  /** One read of the file (not a probe, not a seek): demand. */
-  fileRead(root: string, serviceMs: number): void;
+  /** One read of the file (not a probe, not a seek): demand, its service time and its size. */
+  fileRead(root: string, serviceMs: number, bytes: number): void;
   /** Every source of a block of `root` failed — the bytes hashed wrong or never came. */
   readFailed(root: string): void;
 }
@@ -362,7 +362,7 @@ export class SmokeStore {
   async retrieve(cidStr: string, timeoutMs = 600_000): Promise<Uint8Array> {
     const t0 = Date.now();
     const data = await this.readBlock(cidStr, { root: cidStr }, timeoutMs);
-    this.noteFileRead(cidStr, t0);
+    this.noteFileRead(cidStr, t0, data.byteLength);
     return data;
   }
 
@@ -389,8 +389,8 @@ export class SmokeStore {
   }
 
   /** One read of a file — once per read, never per block, chunk or seek (demand counts reads). */
-  private noteFileRead(root: string, startedAt: number): void {
-    observe(() => this.readObserver?.fileRead(root, Date.now() - startedAt));
+  private noteFileRead(root: string, startedAt: number, bytes: number): void {
+    observe(() => this.readObserver?.fileRead(root, Date.now() - startedAt, bytes));
   }
 
   /**
@@ -474,7 +474,7 @@ export class SmokeStore {
   async retrieveDecrypted(cidStr: string, keys: KeyPair, timeoutMs: number = 600_000): Promise<Uint8Array | undefined> {
     const t0 = Date.now();
     const data = await this.readDecrypted(cidStr, keys, timeoutMs, { root: cidStr });
-    if (data) this.noteFileRead(cidStr, t0);
+    if (data) this.noteFileRead(cidStr, t0, data.byteLength);
     return data;
   }
 
@@ -594,14 +594,14 @@ export class SmokeStore {
         parts.push(plain);
       }
       const data = concatBytes(parts);
-      this.noteFileRead(metaCid, t0);
+      this.noteFileRead(metaCid, t0, data.byteLength);
       return { data, meta };
     }
 
     if (!meta.contentCid) return undefined;
     const data = await this.readDecrypted(meta.contentCid, keys, 600_000, ctx);
     if (!data) return undefined;
-    this.noteFileRead(metaCid, t0);
+    this.noteFileRead(metaCid, t0, data.byteLength);
     return { data, meta };
   }
 
@@ -653,13 +653,14 @@ export class SmokeStore {
             : await this.readBlock(chunk.cid, ctx);
           parts.push(raw);
         }
-        this.noteFileRead(metaCid, t0);
-        return { data: concatBytes(parts), meta };
+        const data = concatBytes(parts);
+        this.noteFileRead(metaCid, t0, data.byteLength);
+        return { data, meta };
       }
 
       if (!meta.contentCid) return undefined;
       const data = await this.readBlock(meta.contentCid, ctx, 600_000);
-      this.noteFileRead(metaCid, t0);
+      this.noteFileRead(metaCid, t0, data.byteLength);
       return { data, meta };
     } catch { return undefined; }
   }
@@ -733,9 +734,10 @@ export class SmokeStore {
     const meta = await this.readManifest(metaCid, keys);
     if (!meta) return undefined;
     const ctx = { root: metaCid };
-    // Demand once per stream, when its first content arrives — not per chunk pulled.
+    // Demand once per stream, when its first content arrives — not per chunk
+    // pulled; its size is the bytes that service time covered.
     let noted = false;
-    const noteOnce = () => { if (!noted) { noted = true; this.noteFileRead(metaCid, t0); } };
+    const noteOnce = (bytes: number) => { if (!noted) { noted = true; this.noteFileRead(metaCid, t0, bytes); } };
 
     if (!meta.streamChunks?.length) {
       // Small file — a single-chunk stream, for a uniform API.
@@ -750,7 +752,7 @@ export class SmokeStore {
             } else if (smallMeta.contentCid) {
               data = await store.readBlock(smallMeta.contentCid, ctx);
             }
-            if (data) { noteOnce(); controller.enqueue(data); }
+            if (data) { noteOnce(data.byteLength); controller.enqueue(data); }
             controller.close();
           } catch (e) { controller.error(e); }
         },
@@ -780,10 +782,10 @@ export class SmokeStore {
           if (aesKey) {
             const plain = await decryptBytes(raw, aesKey);
             if (!plain) { controller.error(new Error(`Chunk ${chunkIdx} decryption failed`)); return; }
-            noteOnce();
+            noteOnce(plain.byteLength);
             controller.enqueue(plain);
           } else {
-            noteOnce();
+            noteOnce(raw.byteLength);
             controller.enqueue(raw);
           }
         } catch (e) { controller.error(e); }
@@ -826,8 +828,9 @@ export class SmokeStore {
 
     // A player asks for byte 0 once per playback; every later range is a seek
     // within the same read, so only the first counts as demand.
-    if (start === 0) this.noteFileRead(metaCid, t0);
-    return parts.length === 1 ? parts[0] : concatBytes(parts);
+    const out = parts.length === 1 ? parts[0] : concatBytes(parts);
+    if (start === 0) this.noteFileRead(metaCid, t0, out.byteLength);
+    return out;
   }
 
   async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, owner?: CachedOwner, extraFallbacks?: string[]): Promise<void> {
@@ -995,6 +998,50 @@ export class SmokeStore {
       return new Uint8Array(await resp.arrayBuffer());
     };
     return Promise.race([fetch(), timeout]);
+  }
+
+  /**
+   * A calibration throughput sample (D11 large-file half): the first `bytes`
+   * of a block at one provider, timed from the response's headers — the first
+   * thing back, after the dial, the request and the provider's lookup — to the
+   * last byte read. Never more than `bytes` is read, Range honoured or not.
+   * NOT an app read: nothing reaches the read observer (no receipt, no credit,
+   * no demand, no repair) and nothing is stored. `total` is the block's size
+   * when the provider said (Content-Range).
+   */
+  async fetchRangeTimed(
+    smokeAddr: string, cidStr: string, bytes: number, timeoutMs = 20_000,
+  ): Promise<{ bytes: number; total?: number; bodyMs: number }> {
+    this.assertStarted();
+    const url = `http://${smokeAddr}:${SMOKE_BLOCK_PORT}/block/${cidStr}`;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reader?.cancel().catch(() => {});
+        reject(new Error(`throughput sample timeout after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+    const sample = async () => {
+      let resp: Response;
+      try { resp = await this.peerFetch(smokeAddr, url, { headers: { Range: `bytes=0-${bytes - 1}` } }); }
+      catch (e) { throw new Error(`throughput peer ${smokeAddr.slice(0, 8)}: ${smokeErrStr(e)}`); }
+      const t0 = performance.now();
+      if (!resp.ok || !resp.body) throw new Error(`throughput peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`);
+      const range = /\/(\d+)$/.exec(resp.headers.get('content-range') ?? '');
+      reader = resp.body.getReader();
+      let got = 0;
+      while (got < bytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        got += value.byteLength;
+      }
+      const bodyMs = performance.now() - t0;
+      if (got >= bytes) await reader.cancel().catch(() => {});
+      return { bytes: Math.min(got, bytes), total: range ? Number(range[1]) : undefined, bodyMs };
+    };
+    try { return await Promise.race([sample(), timeout]); }
+    finally { clearTimeout(timer); }
   }
 
   /**

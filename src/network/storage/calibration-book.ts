@@ -7,14 +7,22 @@
  * that MIN_DISTINCT_PROBERS attested accounts measured
  * (`content/probe-result.ts`) — its own result counting like anyone else's.
  * Owns the per-provider evidence.
+ *
+ * The throughput half (D11, 2026-12-20) is a leg of the same walk: ranged
+ * reads of one of THIS node's own blocks that the provider holds, timed from
+ * the first byte back, signed on the same result. No hosted calibration
+ * file; no stranger's content; no paid read (it never touches the read
+ * observer — smoke-store.ts → fetchRangeTimed).
  */
 
 import { STORAGE_TICK_MS, type StorageProviderState as StorageProvider } from '../../engine/content/provider-ledger';
-import { DEFAULT_CONCURRENCY, type DeviceClass } from '../../engine/content/device-capacity';
-import { CalibrationRun, effectiveCapacity, LADDER, MIN_SAMPLES_PER_LEVEL } from '../../engine/content/calibration';
+import { bandwidthBoundCapacity, DEFAULT_CONCURRENCY, type DeviceClass } from '../../engine/content/device-capacity';
 import {
-  aggregateProbeResults, calibrationWindowMs, checkSignedProbeResult, probeResultPayload, probeSlotFor, probeSlotRank,
-  type ProbeResult, type SharedCalibration, type SignedProbeResult,
+  CalibrationRun, effectiveCapacity, LADDER, MIN_SAMPLES_PER_LEVEL, THROUGHPUT_SAMPLE_BYTES, throughputOf, type ProbeSample,
+} from '../../engine/content/calibration';
+import {
+  aggregateProbeResults, calibrationWindowMs, checkSignedProbeResult, MAX_PROBERS_PER_PROVIDER, probeResultPayload,
+  probeSlotFor, probeSlotRank, type ProbeResult, type ProbeThroughput, type SharedCalibration, type SignedProbeResult,
 } from '../../engine/content/probe-result';
 import { attestedOpenText } from '../../engine/core/open-identity';
 import type { QuorumPolicy } from '../../engine/core/attestation';
@@ -45,6 +53,16 @@ export interface ProberIdentity {
  */
 export const PROBER_CEILING = 16;
 
+/**
+ * Throughput legs this node takes per calibration window, across providers.
+ * Each re-downloads SAMPLES × THROUGHPUT_SAMPLE_BYTES of our own data (3 MiB),
+ * plus at most THROUGHPUT_CANDIDATES too-small blocks: ≤ 48 MiB a window
+ * (24 h) per prober, whatever it owns. ASSUMED — a phone-sized budget.
+ */
+export const THROUGHPUT_LEGS_PER_WINDOW = 8;
+/** Own blocks tried per leg before giving up on finding one ≥ THROUGHPUT_SAMPLE_BYTES at that holder. */
+export const THROUGHPUT_CANDIDATES = 3;
+
 export class CalibrationBook {
   /**
    * Per-provider calibration evidence from probes WE performed — never the
@@ -69,10 +87,18 @@ export class CalibrationBook {
   /** Probers whose open passed the D0 rule; only those named by a held result (`sweep`). */
   private readonly attested = new Set<string>();
   private lastAsk = 0;
+  /** When this node's throughput legs ran — at most THROUGHPUT_LEGS_PER_WINDOW inside the window. */
+  private legs: number[] = [];
+  /**
+   * Sizes of our own blocks, learned from a provider's Content-Range, so a
+   * block too small to time is not fetched again. Only own CIDs; pruned to
+   * what is still tracked (`runDue`).
+   */
+  private readonly blockBytes = new Map<string, number>();
 
   constructor(private readonly deps: {
     providerOf: (pub: string) => StorageProvider | undefined;
-    store: Pick<SmokeStore, 'fetchBlockFromProvider'>;
+    store: Pick<SmokeStore, 'fetchBlockFromProvider' | 'fetchRangeTimed'>;
     /** Our identity as a prober, so samples carry who measured them. */
     proberId: () => string;
     network: () => string;
@@ -116,6 +142,19 @@ export class CalibrationBook {
       ttlMs: this.ttlMs(),
       requireMeasured: true,
     }).capacity;
+  }
+
+  /**
+   * `capacity`, for reads of one file: lowered to what the provider's
+   * measured bandwidth sustains at that file's measured read size and time
+   * (device-capacity.ts → bandwidthBoundCapacity). Never raised.
+   */
+  capacityFor(pub: string, read: { serviceMs?: number; bytesPerRead?: number }, now = Date.now()): number {
+    return bandwidthBoundCapacity({
+      concurrent: this.capacity(pub, now),
+      throughputBytesPerSec: this.sharedOf(pub, now).throughputBytesPerSec,
+      ...read,
+    });
   }
 
   /** What the held results say about `pub` — prober count included, for display and tests. */
@@ -192,7 +231,7 @@ export class CalibrationBook {
    * Nothing when no local account has an attested open, nothing was judged,
    * or `pub` is ourselves.
    */
-  private async publish(pub: string, ceiling: number): Promise<SignedProbeResult | undefined> {
+  private async publish(pub: string, ceiling: number, throughput?: ProbeThroughput): Promise<SignedProbeResult | undefined> {
     const me = this.deps.prober();
     const rungAtOrBelow = (n: number) => [...LADDER].reverse().find(l => l <= n);
     const top = rungAtOrBelow(ceiling);
@@ -202,6 +241,7 @@ export class CalibrationBook {
     const result: ProbeResult = {
       network: this.deps.network(), prober: me.pub, provider: pub, size: 'small',
       knee, ceiling: top, judged: run.levelsJudged, samples: run.samples, ts: Date.now(),
+      ...(throughput ? { throughput } : {}),
     };
     const env: SignedProbeResult = { result, signature: me.sign(probeResultPayload(result)) };
     // Counted here only if it passes what anyone's must; an open that does not
@@ -225,7 +265,9 @@ export class CalibrationBook {
    * (so it cannot be aimed at a third party as a reflected DoS), and it stops at
    * the first degraded rung (the probe's cost is what is being measured).
    */
-  async calibrate(pub: string, cid: string, maxLevel: number = PROBER_CEILING): Promise<void> {
+  async calibrate(
+    pub: string, cid: string, maxLevel: number = PROBER_CEILING, ownBlocks: readonly string[] = [],
+  ): Promise<void> {
     const provider = this.deps.providerOf(pub);
     if (!provider?.smokeAddr) return;
     this.calibratedAt.set(pub, Date.now());   // the attempt: a failing provider waits its turn again
@@ -258,15 +300,77 @@ export class CalibrationBook {
       if (failures / taken > 0.1) break;
     }
     const result = this.calibrations.get(pub)?.analyze(maxLevel);
-    const published = await this.publish(pub, maxLevel);
+    // A provider that did not serve the first rung has no bandwidth to time:
+    // the leg would only wait out its timeouts (seen on T9, 2026-12-20).
+    const leg = result && result.maxConcurrentReads > 0
+      ? await this.timeThroughput(pub, provider.smokeAddr, ownBlocks)
+      : { why: 'the ladder found it not serving' };
+    const published = await this.publish(pub, maxLevel, leg.throughput);
     const shared = this.sharedOf(pub);
     if (result) {
       const why = result.levelsJudged === 0 ? 'nothing judged' : 'no local account with an attested open';
+      const mbs = (b: number) => `${(b / 1_048_576).toFixed(2)} MiB/s`;
       console.log(`[StorageManager] Calibrated ${pub.slice(0, 12)}…: ${result.reason} `
         + `(${result.samples} sample(s); ${published ? 'signed and posted' : `not published — ${why}`}); `
+        + `throughput ${leg.throughput ? `${mbs(leg.throughput.bytesPerSec)} over ${leg.throughput.samples} × ${leg.throughput.bytes} B` : `not timed — ${leg.why}`}; `
         + `${shared.distinctProbers} attested prober(s) in the window — `
-        + `${shared.confident ? shared.reason : 'NOT confident, credited the smallest rung'}`);
+        + `${shared.confident ? shared.reason : 'NOT confident, credited the smallest rung'}`
+        + `; throughput ${shared.throughputBytesPerSec !== undefined ? mbs(shared.throughputBytesPerSec) : `unmeasured (${shared.throughputProbers} prober(s))`}`);
     }
+  }
+
+  /**
+   * The throughput leg: MIN_SAMPLES_PER_LEVEL ranged reads of the first
+   * THROUGHPUT_SAMPLE_BYTES of ONE of `ownBlocks` (our own content that `pub`
+   * was confirmed holding), each timed from the first byte back to the last
+   * — after the ladder, so the connection is warm and the dial is no sample.
+   * Skipped, with the reason, when: this node's legs for the window are spent;
+   * MAX_PROBERS_PER_PROVIDER probers already carry a rate for `pub` (the
+   * network needs MIN_DISTINCT_PROBERS — this bounds what a provider answers
+   * per window, however many owners it serves); no own block at it is big
+   * enough; or any sample fails (a partial leg is not a rate).
+   */
+  private async timeThroughput(
+    pub: string, addr: string, ownBlocks: readonly string[],
+  ): Promise<{ throughput?: ProbeThroughput; why: string }> {
+    const now = Date.now();
+    this.legs = this.legs.filter(t => now - t <= this.ttlMs());
+    if (ownBlocks.length === 0) return { why: 'no own block at this holder' };
+    if (this.legs.length >= THROUGHPUT_LEGS_PER_WINDOW) return { why: `${THROUGHPUT_LEGS_PER_WINDOW} legs this window already` };
+    if (this.sharedOf(pub, now).throughputProbers >= MAX_PROBERS_PER_PROVIDER) {
+      return { why: `${MAX_PROBERS_PER_PROVIDER} probers already carry a rate` };
+    }
+    const fits = ownBlocks.filter(c => (this.blockBytes.get(c) ?? Infinity) >= THROUGHPUT_SAMPLE_BYTES);
+    if (fits.length === 0) return { why: `no own block here of ${THROUGHPUT_SAMPLE_BYTES} B` };
+    this.legs.push(now);
+    const me = this.deps.proberId();
+    for (const cid of fits.slice(0, THROUGHPUT_CANDIDATES)) {
+      const samples: ProbeSample[] = [];
+      try {
+        while (samples.length < MIN_SAMPLES_PER_LEVEL) {
+          const s = await this.deps.store.fetchRangeTimed(addr, cid, THROUGHPUT_SAMPLE_BYTES);
+          if (s.total !== undefined) this.blockBytes.set(cid, s.total);
+          if (s.bytes < THROUGHPUT_SAMPLE_BYTES) {
+            this.blockBytes.set(cid, Math.min(this.blockBytes.get(cid) ?? s.bytes, s.bytes));
+            break;   // too small to time — the next own block
+          }
+          samples.push({ level: 1, size: 'large', ok: true, latencyMs: s.bodyMs, bytes: s.bytes, prober: me });
+        }
+      } catch (err) {
+        return { why: `a sample failed (${err instanceof Error ? err.message : String(err)})` };
+      }
+      const rate = throughputOf(samples);
+      if (rate === undefined) continue;
+      return {
+        throughput: {
+          bytesPerSec: Math.max(1, Math.round(rate)),
+          bytes: Math.min(...samples.map(x => x.bytes!)),
+          samples: samples.length,
+        },
+        why: '',
+      };
+    }
+    return { why: `no own block here of ${THROUGHPUT_SAMPLE_BYTES} B` };
   }
 
   /**
@@ -300,9 +404,15 @@ export class CalibrationBook {
     const cid = [...trackedCids.entries()]
       .find(([, t]) => t.confirmedProviders.has(target))?.[0];
     if (!cid) return;
+    // Our own blocks this holder was confirmed for — the throughput leg's only
+    // candidates, members (content, chunks) before roots (manifests).
+    const held = [...trackedCids.entries()].filter(([, t]) => t.confirmedProviders.has(target));
+    const ownBlocks = [...new Set([...held.flatMap(([, t]) => t.additionalCids), ...held.map(([root]) => root)])];
+    const own = new Set([...trackedCids.entries()].flatMap(([root, t]) => [root, ...t.additionalCids]));
+    for (const c of [...this.blockBytes.keys()]) if (!own.has(c)) this.blockBytes.delete(c);
 
     console.log(`[StorageManager] Calibrating ${target.slice(0, 12)}… against ${cid.slice(0, 16)}…`);
-    await this.calibrate(target, cid).catch(err => {
+    await this.calibrate(target, cid, PROBER_CEILING, ownBlocks).catch(err => {
       // Say why (SCREENING.md §2).
       console.warn(`[StorageManager] Calibration of ${target.slice(0, 12)}… failed:`,
         err instanceof Error ? err.message : String(err));

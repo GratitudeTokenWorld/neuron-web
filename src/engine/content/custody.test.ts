@@ -581,3 +581,27 @@ describe('concurrentReads — derived, and honest about not knowing', () => {
     expect(s.concurrentReads('cid', t0 + demandWindowMs() + 1)).toBe(0);
   });
 });
+
+describe('readShape — what a read draws from a holder (D11 large-file half)', () => {
+  const t0 = 2_000_000_000;
+
+  it('records the size and time of reads, unmeasured until a read reports them', () => {
+    const s = new CustodySignals();
+    expect(s.readShape('cid')).toEqual({ serviceMs: undefined, bytesPerRead: undefined });
+    s.recordRead('cid', t0, 800, 8_000_000);
+    expect(s.readShape('cid')).toEqual({ serviceMs: 800, bytesPerRead: 8_000_000 });
+  });
+
+  it('is removed with the demand that keyed it — swept, forgotten or cleared', () => {
+    const s = new CustodySignals();
+    s.recordRead('a', t0, 10, 1000);
+    s.recordRead('b', t0, 10, 1000);
+    s.forget('a');
+    expect(s.readShape('a').bytesPerRead).toBeUndefined();
+    s.sweepDemand(t0 + demandWindowMs() + 1);
+    expect(s.readShape('b').bytesPerRead).toBeUndefined();
+    s.recordRead('c', t0, 10, 1000);
+    s.clear();
+    expect(s.readShape('c').bytesPerRead).toBeUndefined();
+  });
+});

@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { CalibrationBook, PROBER_CEILING, type CalibrationTransport, type ProberIdentity } from './calibration-book';
+import {
+  CalibrationBook, PROBER_CEILING, THROUGHPUT_LEGS_PER_WINDOW, type CalibrationTransport, type ProberIdentity,
+} from './calibration-book';
 import { generateKeyPair, sign, type KeyPair } from '../../engine/core/keys';
 import { AccountAccumulator } from '../../engine/core/accumulator';
 import { createOpenBlock } from '../../engine/core/block';
@@ -7,7 +9,8 @@ import { blockToBase64 } from '../../engine/core/block-codec';
 import { deriveCommitment } from '../../engine/core/identity';
 import { attestAt, testIdentityPolicy } from '../../engine/core/test-identity';
 import { probeResultPayload, calibrationWindowMs, type ProbeResult, type SignedProbeResult } from '../../engine/content/probe-result';
-import { MIN_DISTINCT_PROBERS } from '../../engine/content/calibration';
+import { MIN_DISTINCT_PROBERS, MIN_SAMPLES_PER_LEVEL, THROUGHPUT_SAMPLE_BYTES } from '../../engine/content/calibration';
+import { MAX_PROBERS_PER_PROVIDER } from '../../engine/content/probe-result';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import type { StorageProviderState } from '../../engine/content/provider-ledger';
@@ -38,9 +41,13 @@ const SALT = new Uint8Array(32).fill(9);
 const rankOf = (prober: string) => bytesToHex(sha256(new Uint8Array([...SALT, ...utf8ToBytes(`${provider.pub}\n${prober}`)])));
 const byRank = (kps: KeyPair[]) => [...kps].sort((a, b) => (rankOf(a.pub) < rankOf(b.pub) ? -1 : 1));
 
+/** What the provider holds, by CID → size, for ranged reads; and every ranged read asked of it. */
+interface Disk { blocks: Map<string, number>; bytesPerMs: number; ranged: Array<{ cid: string; bytes: number }>; fail?: boolean }
+
 function book(opts: {
   me?: ProberIdentity; transport?: CalibrationTransport; declared?: number;
   fetchMs?: (level: number) => number;
+  disk?: Disk;
 } = {}) {
   const p = { pub: provider.pub, smokeAddr: 'addr', declaredConcurrency: opts.declared ?? 64 } as unknown as StorageProviderState;
   let inFlight = 0;
@@ -53,6 +60,14 @@ function book(opts: {
         await new Promise(r => setTimeout(r, ms));
         inFlight--;
         return new Uint8Array(1);
+      },
+      fetchRangeTimed: async (_addr: string, cid: string, bytes: number) => {
+        const d = opts.disk;
+        d?.ranged.push({ cid, bytes });
+        const size = d?.blocks.get(cid);
+        if (!d || size === undefined || d.fail) throw new Error('404');
+        const got = Math.min(bytes, size);
+        return { bytes: got, total: size, bodyMs: got / d.bytesPerMs };
       },
     },
     proberId: () => opts.me?.pub ?? 'self',
@@ -208,7 +223,7 @@ describe('CalibrationBook — this node as a prober', () => {
   it('a walk is due by when the LADDER last ran, not when a spot check last sampled', async () => {
     const b = book();
     warm(b);   // spot-check samples, as every sweep adds
-    const tracked = new Map([['cid', { confirmedProviders: new Set([provider.pub]) }]]);
+    const tracked = new Map([['cid', { confirmedProviders: new Set([provider.pub]), additionalCids: [] }]]);
     let walks = 0;
     const orig = b.calibrate.bind(b);
     b.calibrate = async (...a: Parameters<typeof orig>) => { walks++; return orig(...a); };
@@ -242,5 +257,113 @@ describe('CalibrationBook — this node as a prober', () => {
     const b = book({ me, transport: { post: async body => { posted.push(body as SignedProbeResult); }, fetch: async () => ({ results: [], opens: new Map() }) } });
     await b.calibrate(provider.pub, 'cid', 4);
     expect(posted[0]!.result).toMatchObject({ knee: 4, ceiling: 4 });   // served every rung we tried
+  });
+});
+
+describe('CalibrationBook — the throughput leg (D11 large-file half): one of OUR OWN blocks at the holder', () => {
+  const MiB = 1024 * 1024;
+  const meKey = generateKeyPair();
+  const me: ProberIdentity = { pub: meKey.pub, open: openOf(meKey), sign: p => sign(p, meKey.priv) };
+  const posting = (posted: SignedProbeResult[]): CalibrationTransport =>
+    ({ post: async body => { posted.push(body as SignedProbeResult); }, fetch: async () => ({ results: [], opens: new Map() }) });
+  /** 10 MiB/s, denominated independently: 10 × 1,048,576 B per 1,000 ms. */
+  const TEN_MIBS = 10 * MiB / 1000;
+  const disk = (blocks: Record<string, number>, over: Partial<Disk> = {}): Disk =>
+    ({ blocks: new Map(Object.entries(blocks)), bytesPerMs: TEN_MIBS, ranged: [], ...over });
+  /** One own file: its manifest root and a content block, confirmed at the provider. */
+  const tracked = (files: Record<string, string[]>) => new Map(Object.entries(files).map(([root, extra]) =>
+    [root, { ownerPub: me.pub, confirmedProviders: new Set([provider.pub]), additionalCids: extra }]));
+
+  it('times a range of an own block the holder was confirmed for and signs the rate on the same result', async () => {
+    const posted: SignedProbeResult[] = [];
+    const d = disk({ rootA: 900, bigA: 8 * MiB, stranger: 8 * MiB });
+    const b = book({ me, transport: posting(posted), disk: d });
+    await b.runDue(tracked({ rootA: ['bigA'] }) as never);
+    expect(d.ranged.map(r => r.cid)).toEqual(['bigA', 'bigA', 'bigA']);
+    expect(d.ranged.every(r => r.bytes === THROUGHPUT_SAMPLE_BYTES)).toBe(true);
+    expect(posted[0]!.result.throughput).toEqual({ bytesPerSec: 10 * MiB, bytes: THROUGHPUT_SAMPLE_BYTES, samples: MIN_SAMPLES_PER_LEVEL });
+  });
+
+  it("never fetches a block that is not ours — a stranger's content at the same holder is not a candidate", async () => {
+    const d = disk({ rootA: 900, small: 1000, stranger: 8 * MiB });
+    const posted: SignedProbeResult[] = [];
+    const b = book({ me, transport: posting(posted), disk: d });
+    await b.runDue(tracked({ rootA: ['small'] }) as never);
+    expect(d.ranged.map(r => r.cid)).not.toContain('stranger');
+    expect(posted[0]!.result.throughput).toBeUndefined();   // no own block big enough: no rate, never a stranger's
+  });
+
+  it('a block found too small is remembered, not fetched again on the next walk', async () => {
+    const d = disk({ rootA: 900, small: 1000 });
+    const b = book({ me, disk: d });
+    await b.calibrate(provider.pub, 'rootA', 2, ['small', 'rootA']);
+    const first = d.ranged.length;
+    expect(first).toBe(2);   // each tried once, each too small
+    await b.calibrate(provider.pub, 'rootA', 2, ['small', 'rootA']);
+    expect(d.ranged.length).toBe(first);
+  });
+
+  it(`takes at most ${THROUGHPUT_LEGS_PER_WINDOW} legs a window, whatever it owns`, async () => {
+    const d = disk({ big: 8 * MiB });
+    const b = book({ disk: d });
+    for (let i = 0; i < THROUGHPUT_LEGS_PER_WINDOW + 3; i++) await b.calibrate(provider.pub, 'big', 1, ['big']);
+    expect(d.ranged.length).toBe(THROUGHPUT_LEGS_PER_WINDOW * MIN_SAMPLES_PER_LEVEL);
+  });
+
+  it(`skips the leg once ${MAX_PROBERS_PER_PROVIDER} probers already carry a rate — what a provider answers is bounded`, async () => {
+    const d = disk({ big: 8 * MiB });
+    const b = book({ disk: d });
+    const others = Array.from({ length: MAX_PROBERS_PER_PROVIDER }, () => generateKeyPair());
+    b.ingest({ results: others.map(p => result(p, { throughput: { bytesPerSec: 5e6, bytes: MiB, samples: 3 } })), opens: opensOf(...others) }, only);
+    await b.calibrate(provider.pub, 'big', 1, ['big']);
+    expect(d.ranged).toHaveLength(0);
+  });
+
+  it('a failing sample signs no rate (a partial leg is not a measurement)', async () => {
+    const posted: SignedProbeResult[] = [];
+    const b = book({ me, transport: posting(posted), disk: disk({ big: 8 * MiB }, { fail: true }) });
+    await b.calibrate(provider.pub, 'big', 2, ['big']);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.result.throughput).toBeUndefined();
+  });
+
+  it('spot-check samples neither take a throughput leg nor make a walk due', async () => {
+    const d = disk({ rootA: 900, bigA: 8 * MiB });
+    const b = book({ disk: d });
+    await b.runDue(tracked({ rootA: ['bigA'] }) as never);
+    const after = d.ranged.length;
+    for (let i = 0; i < 50; i++) b.recordProbe(provider.pub, 1, true, 40);   // the spot-check path
+    await b.runDue(tracked({ rootA: ['bigA'] }) as never);
+    expect(d.ranged.length).toBe(after);
+  });
+
+  it('its own rate alone credits nothing: one account is not three', async () => {
+    const b = book({ me, disk: disk({ big: 8 * MiB }) });
+    await b.calibrate(provider.pub, 'big', 2, ['big']);
+    expect(b.sharedOf(provider.pub)).toMatchObject({ throughputProbers: 1, throughputBytesPerSec: undefined });
+    const read = { serviceMs: 8_000, bytesPerRead: 8_000_000 };
+    expect(b.capacityFor(provider.pub, read)).toBe(b.capacity(provider.pub));
+  });
+
+  it('three attested rates lower the capacity for a large file to what the bandwidth sustains — never raise it', () => {
+    const b = book();
+    const ps = Array.from({ length: 3 }, () => generateKeyPair());
+    // Knee 8 from all three; rates 4, 2 and 1 MB/s — the 3rd-highest, 1 MB/s, is credited.
+    const rates = [4e6, 2e6, 1e6];
+    b.ingest({ results: ps.map((p, i) => result(p, { throughput: { bytesPerSec: rates[i]!, bytes: MiB, samples: 3 } })), opens: opensOf(...ps) }, only);
+    expect(b.capacity(provider.pub)).toBe(8);
+    // An 8 MB read taking 8 s: 1 MB/s sustains one such read at a time.
+    expect(b.capacityFor(provider.pub, { serviceMs: 8_000, bytesPerRead: 8_000_000 })).toBe(1);
+    // A small read: the knee binds, the rate cannot lift it.
+    expect(b.capacityFor(provider.pub, { serviceMs: 100, bytesPerRead: 1_000 })).toBe(8);
+  });
+});
+
+describe('CalibrationBook — no throughput leg against a provider that did not serve the ladder', () => {
+  it('a walk degraded at the first rung takes no leg (it would only wait out timeouts)', async () => {
+    const d: Disk = { blocks: new Map([['big', 8 * 1024 * 1024]]), bytesPerMs: 10_000, ranged: [] };
+    const b = book({ disk: d, fetchMs: () => { throw new Error('unreachable'); } });
+    await b.calibrate(provider.pub, 'big', 2, ['big']);
+    expect(d.ranged).toHaveLength(0);
   });
 });

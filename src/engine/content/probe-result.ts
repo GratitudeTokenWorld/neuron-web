@@ -14,6 +14,10 @@
  *   above the highest honest measurement takes MIN_DISTINCT_PROBERS colluding
  *   attested accounts (3 humans). Lowering one takes fewer, but a low capacity
  *   only plans more copies (device-capacity.ts → planBySaturation).
+ * - The throughput half rides on the same result (`throughput`), so it is
+ *   counted by the same rules: once per attested account, its newest, the
+ *   MIN_DISTINCT_PROBERS-th highest. It can only LOWER a capacity
+ *   (device-capacity.ts → bandwidthBoundCapacity), never raise it past the knee.
  * - Relays carry results (relay/calibration.ts) and can withhold, never forge:
  *   withheld ⇒ fewer probers ⇒ the smallest rung, never "trusted".
  *
@@ -23,7 +27,7 @@
 
 import { STORAGE_TICK_MS } from './provider-ledger.js';
 import { hashHex, utf8ToBytes } from '../core/hash.js';
-import { LADDER, MIN_DISTINCT_PROBERS, type CalibrationResult } from './calibration.js';
+import { LADDER, MIN_DISTINCT_PROBERS, MIN_SAMPLES_PER_LEVEL, MIN_THROUGHPUT_BYTES, type CalibrationResult } from './calibration.js';
 
 /**
  * How long a result counts, and the window "once per account" is counted in:
@@ -90,8 +94,8 @@ export interface ProbeResult {
   /** The measured account. */
   provider: string;
   /**
-   * Which file: the small one measures the concurrency ceiling. 'large'
-   * (throughput) is reserved — nothing produces or accepts it yet (D11 report).
+   * The concurrency ladder's file. Always 'small': the throughput half is
+   * `throughput` on the same result, not a second kind of result.
    */
   size: 'small';
   /** The knee: concurrent reads served before the first degraded rung (0 = degraded at the first). */
@@ -106,7 +110,26 @@ export interface ProbeResult {
   samples: number;
   /** The prober's own clock — orders only its own results (T3). */
   ts: number;
+  /**
+   * The throughput half, when this prober timed one of its own blocks at the
+   * provider (calibration-book.ts → the walk's throughput leg); absent otherwise.
+   */
+  throughput?: ProbeThroughput;
 }
+
+/** What one prober timed of a provider's bandwidth: ranged reads of one of its own blocks there. */
+export interface ProbeThroughput {
+  /** Median bytes/s over the samples, each timed from the response's first byte to its last. */
+  bytesPerSec: number;
+  /** Bytes the smallest sample was timed on — ≥ MIN_THROUGHPUT_BYTES, or it measured setup. */
+  bytes: number;
+  samples: number;
+}
+
+/** Ceiling on a signed rate: 100 GB/s, past any link — a shape bound, not a measurement. */
+const MAX_BYTES_PER_SEC = 100e9;
+/** A throughput sample is a ranged read of one block; no block is above 8 MiB + the AEAD tag. */
+const MAX_SAMPLE_BYTES = 8 * 1024 * 1024 + 1024;
 
 export interface SignedProbeResult {
   result: ProbeResult;
@@ -115,8 +138,11 @@ export interface SignedProbeResult {
 
 /** The exact bytes a prober signs, rebuilt from the fields a reader uses — never taken from the message (SCREENING.md §3). */
 export function probeResultPayload(r: ProbeResult): string {
-  return ['probe-result-v1', r.network, r.prober, r.provider, r.size,
-    String(r.knee), String(r.ceiling), String(r.judged), String(r.samples), String(r.ts)].join('|');
+  const v1 = [r.network, r.prober, r.provider, r.size,
+    String(r.knee), String(r.ceiling), String(r.judged), String(r.samples), String(r.ts)];
+  if (!r.throughput) return ['probe-result-v1', ...v1].join('|');
+  const t = r.throughput;
+  return ['probe-result-v2', ...v1, String(t.bytesPerSec), String(t.bytes), String(t.samples)].join('|');
 }
 
 const isRung = (v: unknown): v is number => typeof v === 'number' && LADDER.includes(v);
@@ -139,10 +165,20 @@ export function parseSignedProbeResult(raw: unknown): SignedProbeResult | null {
   if (!isCount(r.judged, LADDER.length) || r.judged < 1) return null;
   if (!isCount(r.samples, MAX_SAMPLES) || r.samples < r.judged) return null;
   if (!isCount(r.ts, Number.MAX_SAFE_INTEGER)) return null;
+  let throughput: ProbeThroughput | undefined;
+  if (r.throughput !== undefined) {
+    const t = r.throughput as Record<string, unknown> | null;
+    if (!t || typeof t !== 'object') return null;
+    if (!isCount(t.bytesPerSec, MAX_BYTES_PER_SEC) || t.bytesPerSec < 1) return null;
+    if (!isCount(t.bytes, MAX_SAMPLE_BYTES) || t.bytes < MIN_THROUGHPUT_BYTES) return null;
+    if (!isCount(t.samples, 32) || t.samples < MIN_SAMPLES_PER_LEVEL) return null;
+    throughput = { bytesPerSec: t.bytesPerSec, bytes: t.bytes, samples: t.samples };
+  }
   return {
     result: {
       network: r.network, prober: r.prober, provider: r.provider, size: 'small',
       knee: r.knee as number, ceiling: r.ceiling, judged: r.judged, samples: r.samples, ts: r.ts,
+      ...(throughput ? { throughput } : {}),
     },
     signature: env.signature,
   };
@@ -180,6 +216,10 @@ export function checkSignedProbeResult(
 export interface SharedCalibration extends CalibrationResult {
   /** The oldest timestamp among the results the value rests on (0 when not confident). */
   measuredAt: number;
+  /** Counted probers whose newest result carries a throughput half. */
+  throughputProbers: number;
+  // `throughputBytesPerSec` (from CalibrationResult): the MIN_DISTINCT_PROBERS-th
+  // highest of theirs, set only once that many have one — else unmeasured.
 }
 
 /**
@@ -202,9 +242,13 @@ export function aggregateProbeResults(
   }
   const counted = [...newest.values()].sort((a, b) => b.knee - a.knee || b.ts - a.ts);
   const n = counted.length;
+  // Each prober's NEWEST result, throughput or not: an older one cannot stand in.
+  const rates = counted.flatMap(r => r.throughput ? [r.throughput.bytesPerSec] : []).sort((a, b) => b - a);
   const base: SharedCalibration = {
     maxConcurrentReads: 0, lowerBoundOnly: false, confident: false, proberBound: false,
     samples: counted.reduce((s, r) => s + r.samples, 0), distinctProbers: n, levelsJudged: 0, measuredAt: 0,
+    throughputProbers: rates.length,
+    throughputBytesPerSec: rates.length >= MIN_DISTINCT_PROBERS ? rates[MIN_DISTINCT_PROBERS - 1] : undefined,
     reason: `${n} attested prober(s) in the window — needs ${MIN_DISTINCT_PROBERS}`,
   };
   if (n < MIN_DISTINCT_PROBERS) return base;
