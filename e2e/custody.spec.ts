@@ -212,6 +212,12 @@ test.describe('T9 — the lease is what counts', () => {
     const leaseName = `lease-${E2E_RUN}.bin`;
     const cid = await uploadFile(a, leaseName, 64 * 1024);
     await b.log.waitFor(/\[StorageManager\] Cached /, 180_000);
+    // Bob's "Cached" is his claim. Alice admits him only once her own probe
+    // has fetched the bytes back (D7), a second or more after his receipt —
+    // closing Bob on his own line raced it, so Alice never admitted him and
+    // step 6 read "Local only" instead of a lapsed holder. Admitted = confirmed
+    // (the live count in that line can still read 0 at that moment).
+    await a.log.waitFor(new RegExp(`${cid.slice(0, 16)}\\S* now \\d+ live holder\\(s\\) of [1-9]\\d* confirmed`), 120_000);
 
     // Away for longer than one lease: MAX_OFFLINE_MS is 3 storage ticks,
     // which under `fast` is 6 minutes.

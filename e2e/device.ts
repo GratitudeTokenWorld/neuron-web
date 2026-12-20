@@ -1,5 +1,5 @@
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
-import { readFileSync, existsSync, rmSync } from 'node:fs';
+import { readFileSync, existsSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -58,14 +58,81 @@ export interface Device {
   close(): Promise<void>;
 }
 
+/**
+ * `E2E_LOG_DIR`: every device's whole console, timestamped and never cleared,
+ * written there on close — the evidence a failure's 40-line tail leaves out
+ * (the OTHER devices' side of a dial, what happened before a `clear()`).
+ */
+const LOG_DIR = process.env.E2E_LOG_DIR;
+const histories = new WeakMap<Page, string[]>();
+function keep(page: Page, line: string): void {
+  if (!LOG_DIR) return;
+  let h = histories.get(page);
+  if (!h) { h = []; histories.set(page, h); }
+  h.push(`${new Date().toISOString()} ${line}`);
+}
+let logSeq = 0;
+function dumpLog(page: Page, name: string): void {
+  const h = histories.get(page);
+  if (!LOG_DIR || !h) return;
+  mkdirSync(LOG_DIR, { recursive: true });
+  writeFileSync(join(LOG_DIR, `${String(logSeq++).padStart(2, '0')}-${name}.log`), h.join('\n'));
+}
+
+/**
+ * `E2E_RTC_TRACE=1`: log every RTCPeerConnection's state changes and
+ * signalling calls as `[rtc]` console lines, so a dial that times out shows
+ * which leg stalled (offer never answered, ICE failed, channel never opened).
+ */
+const RTC_TRACE = `(() => {
+  const Orig = window.RTCPeerConnection;
+  if (!Orig || Orig.__traced) return;
+  let seq = 0;
+  const T = function (...args) {
+    const pc = new Orig(...args);
+    const id = ++seq;
+    const log = (m) => console.log('[rtc] #' + id + ' ' + m);
+    log('new');
+    for (const ev of ['connectionstatechange', 'iceconnectionstatechange', 'signalingstatechange', 'icegatheringstatechange']) {
+      pc.addEventListener(ev, () => log(ev.replace('statechange', '') + '=' + (pc[ev === 'connectionstatechange' ? 'connectionState' : ev === 'iceconnectionstatechange' ? 'iceConnectionState' : ev === 'signalingstatechange' ? 'signalingState' : 'iceGatheringState'])));
+    }
+    pc.addEventListener('icecandidate', (e) => log('local-cand ' + (e.candidate ? e.candidate.type + ' ' + e.candidate.protocol + ' ' + e.candidate.address : 'end')));
+    pc.addEventListener('datachannel', (e) => log('remote-channel ' + e.channel.label));
+    const wrap = (name) => {
+      const f = pc[name].bind(pc);
+      pc[name] = (...a) => {
+        const what = a[0] && a[0].type ? a[0].type : a[0] && a[0].candidate !== undefined ? 'cand' : '';
+        if (name !== 'addIceCandidate') log(name + ' ' + what + ' (sig=' + pc.signalingState + ')');
+        return f(...a).catch((err) => { log(name + ' ' + what + ' FAILED: ' + err.message); throw err; });
+      };
+    };
+    for (const n of ['setLocalDescription', 'setRemoteDescription', 'addIceCandidate']) wrap(n);
+    const cdc = pc.createDataChannel.bind(pc);
+    pc.createDataChannel = (label, o) => {
+      const dc = cdc(label, o);
+      const t0 = Date.now();
+      log('channel ' + label + ' created');
+      dc.addEventListener('open', () => log('channel ' + label + ' open after ' + (Date.now() - t0) + 'ms'));
+      return dc;
+    };
+    const close = pc.close.bind(pc);
+    pc.close = () => { log('close()'); close(); };
+    return pc;
+  };
+  T.prototype = Orig.prototype;
+  T.__traced = true;
+  Object.setPrototypeOf(T, Orig);
+  window.RTCPeerConnection = T;
+})();`;
+
 function attachLog(page: Page, name: string): DeviceLog {
   const lines: string[] = [];
   // console covers the `[StorageManager]` / `[SmokeStore]` / `[Node]` lines,
   // which is where the storage path actually narrates itself. Page errors are
   // captured too: an uncaught exception that kills a timer is otherwise
   // indistinguishable from "the feature silently did nothing", which cost a day.
-  page.on('console', (m) => lines.push(`${m.type()}: ${m.text()}`));
-  page.on('pageerror', (e) => lines.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { const l = `${m.type()}: ${m.text()}`; lines.push(l); keep(page, l); });
+  page.on('pageerror', (e) => { const l = `pageerror: ${e.message}`; lines.push(l); keep(page, l); });
 
   const tail = () => lines.slice(-40).join('\n');
   return {
@@ -182,6 +249,7 @@ export async function openDevice(name: string, opts: OpenOptions = {}): Promise<
       channel, headless, permissions: [],
     });
     contexts.push(context);
+    if (process.env.E2E_RTC_TRACE) await context.addInitScript(RTC_TRACE);
     page = context.pages()[0] ?? (await context.newPage());
     log = attachLog(page, name);
     if (opts.testFaceSeed) await applyTestFaceSeed(context, opts.testFaceSeed);
@@ -196,6 +264,7 @@ export async function openDevice(name: string, opts: OpenOptions = {}): Promise<
     browser = await chromium.launch({ channel, headless });
     browsers.push(browser);
     context = await browser.newContext({ storageState: opts.storageStatePath, permissions: [] });
+    if (process.env.E2E_RTC_TRACE) await context.addInitScript(RTC_TRACE);
     if (opts.testFaceSeed) await applyTestFaceSeed(context, opts.testFaceSeed);
     page = await context.newPage();
     log = attachLog(page, name);
@@ -208,6 +277,7 @@ export async function openDevice(name: string, opts: OpenOptions = {}): Promise<
   return {
     name, page, context, log,
     async close() {
+      dumpLog(page, name);
       await context.close().catch(() => {});
       await browser?.close().catch(() => {});
     },
