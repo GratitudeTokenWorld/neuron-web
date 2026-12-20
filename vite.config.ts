@@ -103,8 +103,10 @@ export default defineConfig(({ command }) => {
       },
       // NOTE: /log-reload is handled by a dev middleware in libp2pRelay() (not
       // proxied here) so a not-yet-started relay doesn't spam ECONNREFUSED.
-      '/face-verify': {
+      // D14 judge: tickets over HTTP, the judged session and the spot-check over websockets.
+      '/judge': {
         target: 'http://localhost:9092',
+        ws: true,
       },
       // G1 on-demand account resolution against the same-origin dev relay.
       '/resolve': {

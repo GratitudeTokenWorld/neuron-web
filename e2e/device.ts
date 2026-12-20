@@ -636,13 +636,13 @@ export const E2E_RUN = Date.now().toString(36).slice(-6);
  *
  * This replaces the captured-session fixture entirely: there is nothing to
  * capture, so specs no longer skip for want of one. The account is real — real
- * attestation quorum, real v3 blob, real Shamir split — only the camera is
- * synthetic (`src/core/test-face.ts`).
+ * judge tickets, real attestation, real v3 blob, real Shamir split — only the
+ * camera is synthetic (`src/core/test-face.ts`), and the judged session is
+ * replaced by the LOCAL_ONLY relay's dev route (`/judge/dev-synthetic`, D14):
+ * nothing here exercises the judge itself (relay/judge/*.test.ts do).
  *
- * Each call costs one `/face-verify/verify` per attester against the per-IP
- * daily cap (24 on testnet), so a spec that needs three accounts costs three of
- * roughly eight full runs a day from one address. Create accounts in
- * `beforeAll`, never per test.
+ * Loopback is exempt from the per-IP attestation cap, so the local stack does
+ * not run out; still create accounts in `beforeAll`, never per test.
  */
 /**
  * Per-call counter: each created account is a distinct HUMAN (own face seed,

@@ -276,6 +276,66 @@ export async function enrollFace(
   return { canonical, quantized, hash, samples: descriptors.length, createdAt: Date.now() };
 }
 
+/**
+ * D14: the custody canonical from the SAME sample frames the judge computed
+ * its descriptor on (receipt `segments.samples`), so the face that unlocks the
+ * key blob is the face that was judged. Computed here, not taken from a relay:
+ * v3 custody keys off the client's own canonical, and a relay never learns it.
+ * Same gates as `enrollFace` — one face per frame, and the spread check.
+ */
+export async function faceMapFromFrames(frames: readonly Uint8Array[]): Promise<FaceMap | 'low-quality' | 'multi' | null> {
+  const testSeed = testFaceSeed();
+  if (testSeed) return syntheticFaceMap(testSeed);
+  const descriptors: number[][] = [];
+  for (const f of frames) {
+    const canvas = await canvasOfJpeg(f);
+    if (!canvas) return null;
+    const dets = await faceapi
+      .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: SOLO_SCORE }))
+      .withFaceLandmarks()
+      .withFaceDescriptors() as unknown as { descriptor: Float32Array }[];
+    if (faceCountVerdict(dets.length) === 'multi') return 'multi';
+    if (dets.length !== 1 || !dets[0]?.descriptor) return null;
+    descriptors.push(Array.from(dets[0].descriptor));
+  }
+  if (descriptors.length < ENROLLMENT_SAMPLES) return null;
+  const spread = descriptorSpread(descriptors);
+  debugMetrics(`judged samples spread mean=${spread.mean.toFixed(3)} max=${spread.max.toFixed(3)} (reject ${ENROLL_SPREAD_LIMIT.toFixed(2)})`);
+  if (classifySpread(spread.max) === 'reject') return 'low-quality';
+  const canonical = averageDescriptors(descriptors);
+  const quantized = quantizeDescriptor(canonical);
+  return { canonical, quantized, hash: await hashDescriptor(quantized), samples: descriptors.length, createdAt: Date.now() };
+}
+
+async function canvasOfJpeg(bytes: Uint8Array): Promise<HTMLCanvasElement | null> {
+  try {
+    const bmp = await createImageBitmap(new Blob([bytes as BlobPart], { type: 'image/jpeg' }));
+    const c = document.createElement('canvas');
+    c.width = bmp.width; c.height = bmp.height;
+    c.getContext('2d')!.drawImage(bmp, 0, 0);
+    bmp.close();
+    return c;
+  } catch { return null; }
+}
+
+/** Frames the judge receives: ≤ 640 wide (relay/judge/frames.ts MAX_WIDTH), JPEG. */
+const STREAM_WIDTH = 640;
+/** WOTLK.FUN's measured setting; 12.5–41 KB a 640×480 frame (d0-d14 §3.2). */
+const STREAM_QUALITY = 0.85;
+let streamCanvas: HTMLCanvasElement | null = null;
+
+/** The current camera frame as JPEG bytes for the judge, or null when the feed has no frame yet. */
+export async function jpegFrame(video: HTMLVideoElement): Promise<Uint8Array | null> {
+  if (!video.videoWidth || !video.videoHeight) return null;
+  const scale = Math.min(1, STREAM_WIDTH / video.videoWidth);
+  if (!streamCanvas) streamCanvas = document.createElement('canvas');
+  streamCanvas.width = Math.round(video.videoWidth * scale);
+  streamCanvas.height = Math.round(video.videoHeight * scale);
+  streamCanvas.getContext('2d')!.drawImage(video, 0, 0, streamCanvas.width, streamCanvas.height);
+  const blob = await new Promise<Blob | null>(r => streamCanvas!.toBlob(r, 'image/jpeg', STREAM_QUALITY));
+  return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+}
+
 // ──── Detection I/O ────
 
 /**

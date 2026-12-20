@@ -12,13 +12,14 @@ import type { TypedAttestation } from '../engine/core/attestation';
 import type { Block as EngineBlock } from '../engine/core/block';
 import { sign as engineSignRecord } from '../engine/core/keys';
 import { accountRecordPayload } from '../network/account-resolver';
+import { requestTickets } from '../network/judge-client';
 import { REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { storeRecoveryShare } from '../network/recovery-share';
 import { refreshAccount } from './account-tab';
-import { attesterCandidates, collectAttestation, getRelayChallenges, pickRandomRelays, withAttesterKeys } from './attestation';
+import { attesterHttpBases } from './attestation';
 import { encodeBackupKey } from './backup-key';
-import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, setCameraStatus, showCameraModal } from './capture';
+import { faceCaptureErrorHtml, hideCameraModal, judgedCapture, setCameraStatus, showCameraModal } from './capture';
 import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
@@ -58,7 +59,7 @@ export function wireAccountCreate(): void {
     const video = $<HTMLVideoElement>('#faceVideo');
 
     $('#btnCreateAccount').setAttribute('disabled', '');
-      showCameraModal();
+    showCameraModal();
 
     let partialPub: string | null = null;
     try {
@@ -68,74 +69,56 @@ export function wireAccountCreate(): void {
       setCameraStatus('<span class="spinner"></span> Starting camera...');
       appState.cameraStream = await startCamera(video);
 
+      // Keys first: every ticket, the judged attestation and the receipt bind the
+      // engine accountId (D0, D14).
+      const keys = retryKeys ?? await generateAccountKeys();
+      retryKeys = keys;
+      const engineKeys = engineKeysFromAppPrivate(keys.priv);
+      const accountId = engineKeys.pub; // on-chain identity = the engine pubkey
 
-      // Step 2: Pre-fetch relay challenges BEFORE face capture, then show the challenge
-      // instruction during enrollment so the user performs the action on camera.
-      setCameraStatus('<span class="spinner"></span> Contacting relay nodes...');
-      const pendingChallenges = await getRelayChallenges(pickRandomRelays(await withAttesterKeys(attesterCandidates()), 5));
+      // D14: a ticket from every attester relay; together they pick who judges
+      // this session and who spot-checks it. Only the trusted set counts (D0).
+      setCameraStatus('<span class="spinner"></span> Contacting attester relays...');
+      const trusted = node.ledger.identityPolicy.trustedAttesters;
+      const tickets = await requestTickets(attesterHttpBases(), node.ledger.network, accountId, trusted, REQUIRED_ATTESTERS);
+      if ('error' in tickets) {
+        hideCameraModal();
+        addLog(`FaceID: ${tickets.error}`, 'error');
+        toast(`Need ${REQUIRED_ATTESTERS} attester relays online`, 'error');
+        statusEl.innerHTML = `<span style="color:var(--danger)">Identity needs <strong>${REQUIRED_ATTESTERS} independent attester relays</strong> (one judges the camera session, another checks it), but: ${escHtml(tickets.error)}. Try again when they are reachable.</span>`;
+        restoreCreateBtn(); return;
+      }
+      setCameraStatus('');
 
-      // Challenges + capture under one presence guard (see challengeAndCapture).
-      // The relay-issued type fixes the turn direction and is the attestation nonce.
-      const issued = pendingChallenges.map(c => c.type);
-      const turnHint = issued.find(t => t === 'look-left' || t === 'look-right') as
-        'look-left' | 'look-right' | undefined;
-      const captured = await challengeAndCapture(video, turnHint);
+      const captured = await judgedCapture(video, tickets, username);
       hideCameraModal();
       if ('failure' in captured) {
+        if (captured.refusal === 'username') {
+          addLog(`Username taken: ${username}`, 'error');
+          toast('Username already taken', 'error');
+          statusEl.innerHTML = `<span style="color:var(--danger)">The username "${escHtml(username)}" is already registered to another account. Choose a different one.</span>`;
+          restoreCreateBtn(); return;
+        }
+        if (captured.refusal === 'face-limit') {
+          const why = captured.failure.kind === 'judge' ? captured.failure.error : 'Face limit reached.';
+          addLog(`FaceID: ${why}`, 'error');
+          toast('Face limit reached for this face', 'error');
+          statusEl.innerHTML = `<span style="color:var(--danger)">${escHtml(why)} You cannot create more accounts with this face on ${escHtml(node.ledger.network)}.</span>`;
+          restoreCreateBtn(); return;
+        }
         toast(captured.failure.kind === 'presence' ? 'Out of frame / Too dark!'
           : captured.failure.kind === 'quality' ? 'Not enough light — face not captured cleanly' : 'Face check failed', 'error');
         statusEl.innerHTML = faceCaptureErrorHtml(captured.failure);
         restoreCreateBtn(); return;
       }
       const faceMap = captured.faceMap;
-
-      // Step 3: generate the account keys now (so we have the engine accountId the
-      // attester binds the identity to), then collect engine personhood attestation(s).
-      const keys = retryKeys ?? await generateAccountKeys();
-      retryKeys = keys;
-      const engineKeys = engineKeysFromAppPrivate(keys.priv);
-      const accountId = engineKeys.pub; // on-chain identity = the engine pubkey
-
-      let attestations: TypedAttestation[] = [];
-      let nullifier: string | undefined;
-      let faceLimitError: string | undefined;
-      let usernameTakenError: string | undefined;
-      if (pendingChallenges.length > 0) {
-        statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Verifying identity with attester(s)...</span>';
-        const result = await collectAttestation(
-          pendingChallenges, faceMap.canonical, faceMap.hash, accountId, username,
-          // escHtml: the status carries the relay's own error text (attestation.ts).
-          (msg) => { statusEl.innerHTML = `<span style="color:var(--accent)"><span class="spinner"></span> ${escHtml(msg)}</span>`; },
-        );
-        // Only the baked set counts at consensus (D0); a non-baked relay (the dev
-        // stack's local one) may answer but its attestation is dropped here.
-        const trusted = node.ledger.identityPolicy.trustedAttesters;
-        attestations = result.attestations.filter(a => trusted.has(a.attesterPub));
-        if (attestations.length < result.attestations.length) {
-          addLog(`FaceID: ignored ${result.attestations.length - attestations.length} attestation(s) from relays outside the trusted set`, 'info');
-        }
-        nullifier = result.nullifier;
-        faceLimitError = result.faceLimitError;
-        usernameTakenError = result.usernameTakenError;
-      }
-      if (attestations.length < REQUIRED_ATTESTERS || !nullifier) {
-        if (usernameTakenError) {
-          addLog(`Username taken: ${username}`, 'error');
-          toast('Username already taken', 'error');
-          statusEl.innerHTML = `<span style="color:var(--danger)">The username "${escHtml(username)}" is already registered to another account. Choose a different one.</span>`;
-          restoreCreateBtn(); return;
-        }
-        if (faceLimitError) {
-          addLog(`FaceID: ${faceLimitError}`, 'error');
-          toast('Face limit reached for this face', 'error');
-          statusEl.innerHTML = `<span style="color:var(--danger)">${escHtml(faceLimitError)} You cannot create more accounts with this face on ${escHtml(node.ledger.network)}.</span>`;
-          restoreCreateBtn(); return;
-        }
-        // Attester-#2 / k-of-N: a unique human must be vouched for by REQUIRED_ATTESTERS
-        // INDEPENDENT relays so no single compromised attester can mint Sybils.
-        addLog(`FaceID: ${attestations.length}/${REQUIRED_ATTESTERS} independent attestations obtained`, 'error');
+      const nullifier = captured.nullifier;
+      // Only the baked set counts at consensus (D0): drop anything else before it reaches the open.
+      const attestations: TypedAttestation[] = captured.attestations.filter(a => trusted.has(a.attesterPub));
+      if (attestations.length < REQUIRED_ATTESTERS) {
+        addLog(`FaceID: ${attestations.length}/${REQUIRED_ATTESTERS} trusted attestations obtained`, 'error');
         toast(`Need ${REQUIRED_ATTESTERS} independent attesters; reached ${attestations.length}`, 'error');
-        statusEl.innerHTML = `<span style="color:var(--danger)">Identity needs <strong>${REQUIRED_ATTESTERS} independent personhood attestations</strong> (Sybil resistance), but only ${attestations.length} attester relay(s) responded. Ensure ${REQUIRED_ATTESTERS} relays are online and reachable, then try again.</span>`;
+        statusEl.innerHTML = `<span style="color:var(--danger)">Identity needs <strong>${REQUIRED_ATTESTERS} independent personhood attestations</strong>, but only ${attestations.length} came back. Try again.</span>`;
         restoreCreateBtn(); return;
       }
       addLog(`FaceID: ${attestations.length} attestation(s) collected`, 'success');
@@ -152,7 +135,8 @@ export function wireAccountCreate(): void {
       // ⇒ no account: a blob without a releasable share is unrecoverable.
       statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Storing recovery share with attesters...</span>';
       const recoveryShare = generateRecoveryShare();
-      const shareBases = [...new Set(pendingChallenges.map(c => c.faceVerifyBase))];
+      // The relays that judged and checked this face hold its nid entry (relay/face-slots.ts) — the share goes to them.
+      const shareBases = [...new Set([...tickets.baseOf.values()])];
       const shareResult = await storeRecoveryShare(shareBases, accountId, node.ledger.network, recoveryShare, engineKeys.priv);
       if (shareResult.stored < REQUIRED_ATTESTERS) {
         addLog(`Recovery: share stored on ${shareResult.stored}/${REQUIRED_ATTESTERS} relays (${shareResult.mode}) — aborting creation`, 'error');

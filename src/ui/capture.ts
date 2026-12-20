@@ -4,7 +4,10 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { CHALLENGE_EXPRESSIONS, type ChallengeAction, EXPRESSIONS_PER_RUN, calibrateNeutral, captureFaceDescriptor, detectChallenge, enrollFace, holdPresence, newPresenceGuard, stopCamera, type FaceMap } from '../core/face-verify';
+import { CHALLENGE_EXPRESSIONS, type ChallengeAction, EXPRESSIONS_PER_RUN, calibrateNeutral, captureFaceDescriptor, detectChallenge, enrollFace, faceMapFromFrames, holdPresence, jpegFrame, newPresenceGuard, stopCamera, type FaceMap } from '../core/face-verify';
+import { TEST_FACE_BUILD, testFaceSeed } from '../core/test-face';
+import type { TypedAttestation } from '../engine/core/attestation';
+import { devSyntheticJudgement, judgeSession, spotCheck, type JudgeFailure, type JudgeTickets } from '../network/judge-client';
 import { presenceSummary } from '../core/face/presence';
 import type { CaptureCue } from '../core/face/cues';
 import type { ActionProof, TrajectoryProof } from '../core/recovery-challenge';
@@ -202,7 +205,13 @@ type FaceCaptureFailure =
   | { kind: 'setup'; reason: 'flat' | 'multi-face' | 'timeout' }
   | { kind: 'challenge'; action: string }
   | { kind: 'capture' }
-  | { kind: 'quality' };
+  | { kind: 'quality' }
+  // Judged sessions only (D14): what the relay decided.
+  | { kind: 'multi' }
+  | { kind: 'static' }
+  | { kind: 'identity' }
+  | { kind: 'spot'; reason?: string }
+  | { kind: 'judge'; error: string };
 
 export function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
   if (f.kind === 'presence') {
@@ -226,6 +235,19 @@ export function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
     // inconsistent enrolls a face that will not match again later.
     return '<span style="color:var(--danger)">The captures of your face did not agree with each other — usually too little light, or movement during capture. Face a light source (a window or lamp in front of you, not behind), hold still, and try again.</span>';
   }
+  if (f.kind === 'multi') {
+    return '<span style="color:var(--danger)">A second face came into shot. Make sure you are alone in frame and try again.</span>';
+  }
+  if (f.kind === 'static') {
+    return '<span style="color:var(--danger)">The camera image stopped changing — a frozen camera, or a still picture. Check the camera and try again.</span>';
+  }
+  if (f.kind === 'identity') {
+    return '<span style="color:var(--danger)">The face at the start of the check was not the face at the end. Stay in front of the camera, alone, for the whole check.</span>';
+  }
+  if (f.kind === 'spot') {
+    return '<span style="color:var(--danger)">The second relay could not confirm what the first one saw. Try again, in steady light.</span>';
+  }
+  if (f.kind === 'judge') return `<span style="color:var(--danger)">${escHtml(f.error)}</span>`;
   return '<span style="color:var(--danger)">No face detected. Try again with better lighting.</span>';
 }
 
@@ -301,6 +323,73 @@ export async function challengeAndCapture(
   addLog(`FaceID: passed [${presenceSummary(presence)}]`, 'info');
   await new Promise(resolve => setTimeout(resolve, CAPTURE_DONE_DWELL_MS));
   return { faceMap };
+}
+
+export type JudgedCapture =
+  | { faceMap: FaceMap; attestations: TypedAttestation[]; nullifier: string }
+  | { failure: FaceCaptureFailure; refusal?: string };
+
+function fromJudge(f: JudgeFailure | undefined, error: string): FaceCaptureFailure {
+  switch (f?.kind) {
+    case 'presence': case 'capture': case 'quality': case 'multi': case 'static': case 'identity': return { kind: f.kind };
+    case 'setup': return { kind: 'setup', reason: (f.reason ?? 'timeout') as 'flat' | 'multi-face' | 'timeout' };
+    case 'challenge': return { kind: 'challenge', action: f.action ?? '' };
+    case 'spot': return { kind: 'spot', reason: f.reason };
+    default: return { kind: 'judge', error };
+  }
+}
+
+/**
+ * D14 enrollment: the camera session is judged by the picked relay, not here —
+ * frames go up, cues come back and are drawn as-is — then the picked second
+ * relay re-judges the frames it draws. The custody canonical is computed on
+ * this device from the judge's own sample frames (faceMapFromFrames), so the
+ * face that unlocks the key blob is the face that was judged.
+ */
+export async function judgedCapture(video: HTMLVideoElement, t: JudgeTickets, username: string): Promise<JudgedCapture> {
+  // ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION: synthetic face, no camera judged (CLAUDE.md table).
+  if (TEST_FACE_BUILD) {
+    const seed = testFaceSeed();
+    if (seed) {
+      const faceMap = await enrollFace(video, () => {});
+      if (!faceMap || faceMap === 'low-quality') return { failure: { kind: 'capture' } };
+      const r = await devSyntheticJudgement(t, username, faceMap.canonical);
+      if (!r.ok) return { failure: { kind: 'judge', error: r.error }, refusal: r.refusal };
+      return { faceMap, attestations: [r.attestation], nullifier: r.nullifier };
+    }
+  }
+  let stepTotal = 0;
+  const judged = await judgeSession(t, username, {
+    status: (text) => setCameraStatus(text ? `<span class="spinner"></span> ${escHtml(text)}` : ''),
+    cue: (cue) => renderCaptureCue(cue),
+    steps: (done, active, total) => {
+      if (total !== stepTotal) { stepTotal = total; setCaptureStepCount(total); }
+      setCaptureSteps(done, active);
+    },
+    frame: () => jpegFrame(video),
+  });
+  if (!judged.ok) {
+    addLog(`FaceID: judge refused — ${judged.error}${judged.failure ? ` (${JSON.stringify(judged.failure)})` : ''}`, 'error');
+    return { failure: fromJudge(judged.failure, judged.error), refusal: judged.refusal };
+  }
+  addLog(`FaceID: judged by ${t.pick.judge.slice(0, 10)}… on ${judged.receipt.frames.length} frames`, 'info');
+
+  const faceMap = await faceMapFromFrames(judged.receipt.segments.samples.map(i => judged.frames.get(i)!).filter(Boolean));
+  if (faceMap === 'low-quality') return { failure: { kind: 'quality' } };
+  if (faceMap === 'multi') return { failure: { kind: 'multi' } };
+  if (!faceMap) return { failure: { kind: 'capture' } };
+
+  if (!t.pick.checker) return { faceMap, attestations: [judged.attestation], nullifier: judged.nullifier };
+  setCameraStatus('<span class="spinner"></span> Second relay checking…');
+  const spot = await spotCheck(t, username, judged.receipt, judged.frames, (text) => setCameraStatus(`<span class="spinner"></span> ${escHtml(text)}`));
+  judged.frames.clear();
+  if (!spot.ok) {
+    addLog(`FaceID: spot-check refused — ${spot.error}${spot.failure ? ` (${JSON.stringify(spot.failure)})` : ''}`, 'error');
+    return { failure: fromJudge(spot.failure, spot.error), refusal: spot.refusal };
+  }
+  setCaptureSteps(stepTotal);
+  await new Promise(resolve => setTimeout(resolve, CAPTURE_DONE_DWELL_MS));
+  return { faceMap, attestations: [judged.attestation, spot.attestation], nullifier: judged.nullifier };
 }
 
 /**
