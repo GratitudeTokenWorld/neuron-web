@@ -799,6 +799,22 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > provisional username released at 18:59 (FACE_USE_TTL) — a retry is not
 > blocked (a new key takes slot 2/3 on relay-2).
 >
+> **2026-12-20, face slots given back, the frame gate, S40 (c), one-line
+> camera header (`424e36b`, `e530729`, `d50ba19`, `81a25e8`; ARCHITECTURE
+> §10.2, §13 S40):** full `npm test` **2,410 pass + 1 expected-fail / 215
+> files**, typecheck 0 (four configs), build clean (dev strings absent),
+> `e2e/smoke` + `e2e/recovery` + `e2e/transfer` **10/10** and
+> `e2e/camera-status` 3/3 (LOCAL_ONLY + TEST_FACE; the camera-status spec fails
+> at 360/375/390 px with the old strings). **Deployed** `d50ba19` to both relays
+> and served apps 19:53 UTC and `81a25e8` 20:19 UTC, no wipe: `g1-resolve-smoke`
+> **81/81** (incl. a record published before its open is held back, then
+> served; a bare keypair's record is never served), `backfill-smoke` all pass.
+> Boot on both: 1 record served, 3 old probe records held pending (no open).
+> **Lucian's stuck-attempt slot:** relay-2 released key `02148d2cdc0d…` at
+> 20:12:08 UTC (`released face slot … no peer attested it (1 peer(s) signed),
+> no open`); that face now holds 1 binding, `037768413022…` (complete, the
+> 19:40 T1 that passed both relays).
+>
 > **2026-12-20, D19 — the yearly per-account checkpoint (`a3977b1`;
 > ARCHITECTURE §4.6, §13 S34/S37):** unit suite **2,361 pass + 1
 > expected-fail (S35) / 211 files** — S34's `it.fails` now passes; typecheck
@@ -1162,7 +1178,7 @@ run the live probe — it covers everything about the archive API that does *not
 need a face:
 
 ```sh
-npx tsx scripts/g1-resolve-smoke.mts    # 57 checks (20 per relay × 2 + 17); expect ALL CHECKS PASSED
+npx tsx scripts/g1-resolve-smoke.mts    # 81 checks (31 per relay × 2 + 19); expect ALL CHECKS PASSED
 ```
 
 It publishes a signed account record and a real signed sender chain to relay-1
