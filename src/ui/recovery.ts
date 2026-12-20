@@ -14,7 +14,8 @@ import { requestRecoveryTickets } from '../network/judge-client';
 import { combineReleasedShares, storeRecoveryShare } from '../network/recovery-share';
 import { refreshAccount } from './account-tab';
 import { attesterHttpBases } from './attestation';
-import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, judgedRecoveryCapture, setCameraStatus, showCameraModal } from './capture';
+import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, judgedRecoveryCapture, setCameraStatus, showCameraModal, spin } from './capture';
+import { CAMERA_STATUS } from '../core/camera-status-text';
 import { modelsReady } from './post-judge';
 import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
@@ -49,11 +50,11 @@ export function wireFaceRecovery(): void {
 
     try {
       // Loads AND warms the nets, so nothing compiles after the judged session (post-judge.ts).
-      setCameraStatus('<span class="spinner"></span> Preparing face recognition on this device (the first time can take up to a minute)…');
+      setCameraStatus(spin(CAMERA_STATUS.preparing));
       await modelsReady(loadModels);
 
       // Fetch encrypted key blob from libp2p network / IndexedDB
-      setCameraStatus('<span class="spinner"></span> Fetching encrypted keys from chain...');
+      setCameraStatus(spin(CAMERA_STATUS.fetchingKeys));
       // Who owns the name is /resolve's answer (attested registry, relay agreement),
       // not the blob's: anyone can sign a blob that NAMES any username. Unknown or
       // contested (null) ⇒ fall back to the best signature-verified blob.
@@ -113,7 +114,7 @@ export function wireFaceRecovery(): void {
         showCameraModal();
       }
 
-      setCameraStatus('<span class="spinner"></span> Starting camera...');
+      setCameraStatus(spin(CAMERA_STATUS.startingCamera));
       appState.cameraStream = await startCamera(video);
 
       // v3 without a cached share: the share is released by the relays, each
@@ -142,7 +143,7 @@ export function wireFaceRecovery(): void {
 
       let faceMap: FaceMap;
       if (needsRelease) {
-        setCameraStatus('<span class="spinner"></span> Contacting the relays that hold your recovery share...');
+        setCameraStatus(spin(CAMERA_STATUS.contactingCustodians));
         const trusted = node.ledger.identityPolicy.trustedAttesters;
         const tickets = await requestRecoveryTickets(attesterHttpBases(), node.ledger.network, blob.pub, trusted, REQUIRED_ATTESTERS);
         if ('error' in tickets) {

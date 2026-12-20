@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import { judgeSession, spotCheck, JUDGE_DEADLINES, SPOT_DEADLINES, type JudgeTickets } from '../../src/network/judge-client.js';
 import type { JudgeReceipt } from '../../src/core/judge-protocol.js';
+import { CAMERA_STATUS } from '../../src/core/camera-status-text.js';
 
 /**
  * Every wait on a relay socket ends — with an error the UI shows — when the
@@ -67,7 +68,7 @@ describe('spotCheck: a silent checker is an error within its deadline', () => {
     const out = await spotCheck(tickets(), 'u', receipt, frames, (s) => said.push(s), fast);
     expect(out).toMatchObject({ ok: false, error: 'The second relay did not finish its check in time — try again' });
     expect(got).toBe(2);
-    expect(said).toEqual(expect.arrayContaining(['Sending 2 frames to the second relay…', 'Second relay checking 2 frames…']));
+    expect(said).toEqual(expect.arrayContaining([CAMERA_STATUS.sendingFrames(2), CAMERA_STATUS.checkerChecking(2)]));
   });
 
   it('a queue message re-arms with the queue deadline, and a verdict still ends it', async () => {

@@ -4,7 +4,7 @@ import {
   newPresenceGuard, newFramePresenceGuard, markSeen, markMissed, absenceBroken, noFaceCueDue, NO_FACE_CUE_HOLD_MS, NO_FACE_CUE_FRAMES, faceCountVerdict, presenceSummary, type PresenceGuard,
 } from './presence';
 import { mulberry32 } from './fixtures.test-util';
-import { noFaceMessage, DARK_LUMA, actionPrompt, actionGuide, turnSideOf, CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN } from './cues';
+import { noFaceMessage, DARK_LUMA, TOO_DARK, actionPrompt, actionGuide, turnSideOf, CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN } from './cues';
 
 describe('one face, or abort', () => {
   it('more than one detection is ALWAYS multi — never "pick the best"', () => {
@@ -168,7 +168,7 @@ describe('setup keeps its instruction through a blurred frame (no "Show your fac
 describe('capture cue strings (e2e and docs grep these)', () => {
   it('words a dark miss only below DARK_LUMA, and never when luma is unmeasurable', () => {
     expect(DARK_LUMA).toBe(45);
-    expect(noFaceMessage(44.9, 'Show your face')).toBe('Too dark, add more light.');
+    expect(noFaceMessage(44.9, 'Show your face')).toBe(TOO_DARK);
     expect(noFaceMessage(45, 'Show your face')).toBe('Show your face');
     expect(noFaceMessage(-1, 'Show your face')).toBe('Show your face');
   });

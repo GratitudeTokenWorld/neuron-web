@@ -10,7 +10,7 @@ import * as faceapi from '@vladmandic/face-api';
 import { testFaceSeed, syntheticDescriptor, TEST_FACE_BUILD } from './test-face';
 import { FrameGate } from './face/frame-gate';
 import type { CaptureCue, ChallengeAction } from './face/cues';
-import { noFaceMessage, DARK_LUMA } from './face/cues';
+import { noFaceMessage, DARK_LUMA, ONE_FACE, DIM_OR_UNSTEADY } from './face/cues';
 import { debugMetrics, debugFrames, CONSOLE_LOG } from './face/debug';
 import { type Point, type NeutralBaseline, metricsOf, rollDegrees } from './face/landmarks';
 import {
@@ -165,7 +165,7 @@ export async function holdPresence(
     const verdict = faceCountVerdict(solo.count);
     if (verdict === 'multi') {
       debugMetrics(`hold ABORT: ${solo.count} faces in frame`);
-      onStatus?.({ label: 'Only one face in frame', guide: 'search', state: 'fail', left: 0, right: 0 });
+      onStatus?.({ label: ONE_FACE, guide: 'search', state: 'fail', left: 0, right: 0 });
       return false;
     }
     if (verdict === 'one') markSeen(guard);
@@ -244,7 +244,7 @@ export async function enrollFace(
       // Not a retry: which face would we be retrying for?
       debugMetrics('enroll ABORT: more than one face in frame');
       onProgress(i + 1, ENROLLMENT_SAMPLES, {
-        label: 'Only one face in frame', guide: 'search', state: 'fail', left: 0, right: 0,
+        label: ONE_FACE, guide: 'search', state: 'fail', left: 0, right: 0,
       });
       return null;
     }
@@ -283,7 +283,7 @@ export async function enrollFace(
   if (quality === 'reject') {
     debugMetrics('enroll REJECTED: samples of one face are as far apart as two different people');
     onProgress(ENROLLMENT_SAMPLES, ENROLLMENT_SAMPLES, {
-      label: 'Too dark or unsteady — add light and try again',
+      label: DIM_OR_UNSTEADY,
       guide: 'search', state: 'fail', left: 0, right: 0,
     });
     return 'low-quality';
@@ -553,7 +553,7 @@ export async function detectChallenge(
     if (faceCountVerdict(solo.count) === 'multi') {
       // Abort, never pick a winner: a second face is a photo/screen beside the head.
       debugMetrics(`challenge ABORT: ${solo.count} faces in frame`);
-      onStatus?.({ label: 'Only one face in frame', guide: 'search', state: 'fail', left: 0, right: 0 });
+      onStatus?.({ label: ONE_FACE, guide: 'search', state: 'fail', left: 0, right: 0 });
       return false;
     }
     if (!solo.pts) {

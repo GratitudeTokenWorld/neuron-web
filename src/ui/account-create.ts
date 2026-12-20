@@ -19,7 +19,8 @@ import { storeRecoveryShare } from '../network/recovery-share';
 import { refreshAccount } from './account-tab';
 import { attesterHttpBases } from './attestation';
 import { encodeBackupKey } from './backup-key';
-import { faceCaptureErrorHtml, hideCameraModal, judgedCapture, setCameraStatus, showCameraModal } from './capture';
+import { faceCaptureErrorHtml, hideCameraModal, judgedCapture, setCameraStatus, showCameraModal, spin } from './capture';
+import { CAMERA_STATUS } from '../core/camera-status-text';
 import { modelsReady } from './post-judge';
 import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
@@ -65,10 +66,10 @@ export function wireAccountCreate(): void {
     let partialPub: string | null = null;
     try {
       // Loads AND warms the nets, so nothing compiles after the judged session (post-judge.ts).
-      setCameraStatus('<span class="spinner"></span> Preparing face recognition on this device (the first time can take up to a minute)…');
+      setCameraStatus(spin(CAMERA_STATUS.preparing));
       await modelsReady(loadModels);
 
-      setCameraStatus('<span class="spinner"></span> Starting camera...');
+      setCameraStatus(spin(CAMERA_STATUS.startingCamera));
       appState.cameraStream = await startCamera(video);
 
       // Keys first: every ticket, the judged attestation and the receipt bind the
@@ -80,7 +81,7 @@ export function wireAccountCreate(): void {
 
       // D14: a ticket from every attester relay; together they pick who judges
       // this session and who spot-checks it. Only the trusted set counts (D0).
-      setCameraStatus('<span class="spinner"></span> Contacting attester relays...');
+      setCameraStatus(spin(CAMERA_STATUS.contactingAttesters));
       const trusted = node.ledger.identityPolicy.trustedAttesters;
       const tickets = await requestTickets(attesterHttpBases(), node.ledger.network, engineKeys, trusted, REQUIRED_ATTESTERS);
       if ('error' in tickets) {

@@ -9,7 +9,8 @@ import { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, type FaceMap, loa
 import { encryptWithPinKey, getCachedRecoveryShare } from '../core/pin-crypto';
 import { syncAccountRecord } from './account-record';
 import { refreshAccount } from './account-tab';
-import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, setCameraStatus, showCameraModal } from './capture';
+import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, setCameraStatus, showCameraModal, spin } from './capture';
+import { CAMERA_STATUS } from '../core/camera-status-text';
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { getCachedPinKey, getCachedPinRawBits, requirePin } from './pin';
@@ -62,9 +63,9 @@ export function wireUpdateFace(): void {
     // already turned into a `failure` before anything reaches here.
     let faceMap: FaceMap | null = null;
     try {
-      setCameraStatus('<span class="spinner"></span> Loading face recognition models...');
+      setCameraStatus(spin(CAMERA_STATUS.loadingModels));
       await loadModels();
-      setCameraStatus('<span class="spinner"></span> Starting camera...');
+      setCameraStatus(spin(CAMERA_STATUS.startingCamera));
       appState.cameraStream = await startCamera(video);
       // Full challenge + continuity: this flow REBINDS the account's biometric, so
       // a swapped face here silently re-points the identity at someone else.

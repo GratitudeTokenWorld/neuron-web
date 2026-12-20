@@ -8,7 +8,7 @@ import { runSpotCheck } from './spot.js';
 import { sha256Hex } from './frames.js';
 import { actionsWellFormed, TRANSCRIPT_RULES } from './service.js';
 import { FakeAnalyzer, ScriptedPerson, frameOf, poseOf as poseOfBytes, REST, type Pose } from './judge-fixtures.test-util.js';
-import type { CaptureCue } from '../../src/core/face/cues.js';
+import { ONE_FACE, type CaptureCue } from '../../src/core/face/cues.js';
 
 /**
  * The judged session and the spot-check, end to end on a scripted person:
@@ -209,7 +209,7 @@ describe('the judge ends hopeless sessions early', () => {
     const src = { get closed() { return Date.now() - t0 > 3000; }, next: () => person.next(), onCue: (c: CaptureCue) => person.onCue(c) };
     const { r, cues } = await judged(src as unknown as ScriptedPerson);
     expect(r).toEqual({ failure: { kind: 'closed' } });
-    expect(cues.some(c => c.label === 'Only one face in frame')).toBe(true);
+    expect(cues.some(c => c.label === ONE_FACE)).toBe(true);
     expect(cues.every(c => c.guide === 'search' || /face/i.test(c.label))).toBe(true);
   }, 20_000);
 

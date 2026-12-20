@@ -4,7 +4,7 @@
  * baseline. Measurements in, next action out; the detector loop, the clock and
  * the camera stay in face-verify.ts.
  */
-import type { CaptureCue } from './cues';
+import { FLAT_IMAGE, ONE_FACE, type CaptureCue } from './cues';
 import { type FaceLog, NO_LOG } from './debug';
 import type { FaceMetrics, NeutralBaseline } from './landmarks';
 
@@ -212,7 +212,7 @@ export class NeutralCalibrator {
   multiFace(count: number): CalibrationStep {
     this.clearWindow();
     this.log.metrics(`calibration: ${count} faces in frame`);
-    return { kind: 'continue', sleepMs: 150, cue: { label: 'Only one face in frame', guide: 'search', state: 'fail', left: 0, right: 0 } };
+    return { kind: 'continue', sleepMs: 150, cue: { label: ONE_FACE, guide: 'search', state: 'fail', left: 0, right: 0 } };
   }
 
   /** One single-face frame. `tag` names it for legTags / baselineTags. */
@@ -286,7 +286,7 @@ export class NeutralCalibrator {
         };
       }
       if (s.flat) {
-        return { kind: 'fail', reason: 'flat', cue: { label: 'Flat image detected — use your real face', guide: 'depth', state: 'fail', left: 0, right: 0 } };
+        return { kind: 'fail', reason: 'flat', cue: { label: FLAT_IMAGE, guide: 'depth', state: 'fail', left: 0, right: 0 } };
       }
       // Never "closer" from too close: past DETECT_MAX_FRAC the face drops out of detection. The leg and
       // its reference are unchanged; the user backs off and approaches again.

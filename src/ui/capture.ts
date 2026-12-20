@@ -15,13 +15,14 @@ import {
 import { presenceSummary } from '../core/face/presence';
 import type { CaptureCue } from '../core/face/cues';
 import { $, escHtml } from './dom';
+import { CAMERA_STATUS } from '../core/camera-status-text';
 import { addLog } from './log';
 import { computeTemplate } from './post-judge';
 import { appState } from './state';
 
 export function showCameraModal() {
   $('#cameraModal').classList.add('active');
-  $('#cameraStatus').innerHTML = '<span class="spinner"></span> Initializing...';
+  $('#cameraStatus').innerHTML = spin(CAMERA_STATUS.initializing);
   resetCaptureCue();
 }
 
@@ -34,6 +35,11 @@ export function hideCameraModal() {
 
 export function setCameraStatus(html: string) {
   $('#cameraStatus').innerHTML = html;
+}
+
+/** A progress status for the camera header: spinner + escaped text (one line at 360 px — core/camera-status-text.ts). */
+export function spin(text: string): string {
+  return `<span class="spinner"></span> ${escHtml(text)}`;
 }
 
 // The wireframe guide's viewBox is a constant in the markup: the feed is cropped
@@ -370,7 +376,7 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
   Promise<{ faceMap: FaceMap; judged: JudgeOutcome & { ok: true }; spot: (SpotOutcome & { ok: true }) | null } | Refused> {
   let stepTotal = 0;
   const judged = await judgeSession(t, username, {
-    status: (text) => setCameraStatus(text ? `<span class="spinner"></span> ${escHtml(text)}` : ''),
+    status: (text) => setCameraStatus(text ? spin(text) : ''),
     cue: (cue) => renderCaptureCue(cue),
     steps: (done, active, total) => {
       if (total !== stepTotal) { stepTotal = total; setCaptureStepCount(total); }
@@ -386,7 +392,7 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
 
   // Each post-judge step names itself and has a deadline: the judge's last cue ("Captured") stayed up through an
   // unlabelled, unbounded step here (TESTPLAN T1, 2026-12-20).
-  setCameraStatus('<span class="spinner"></span> Computing your face template on this device…');
+  setCameraStatus(spin(CAMERA_STATUS.template));
   const samples = judged.receipt.segments.samples
     .map(i => ({ bytes: judged.frames.get(i)!, inputSize: judged.receipt.frames[i]?.s ?? 320 }))
     .filter(f => f.bytes);
@@ -398,8 +404,8 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
   const faceMap = template.faceMap;
 
   if (!t.pick.checker) return { faceMap, judged, spot: null };
-  setCameraStatus('<span class="spinner"></span> Contacting the second relay…');
-  const spot = await spotCheck(t, username, judged.receipt, judged.frames, (text) => setCameraStatus(`<span class="spinner"></span> ${escHtml(text)}`));
+  setCameraStatus(spin(CAMERA_STATUS.contactingChecker));
+  const spot = await spotCheck(t, username, judged.receipt, judged.frames, (text) => setCameraStatus(spin(text)));
   judged.frames.clear();
   if (!spot.ok) {
     addLog(`FaceID: spot-check refused — ${spot.error}${spot.failure ? ` (${JSON.stringify(spot.failure)})` : ''}`, 'error');

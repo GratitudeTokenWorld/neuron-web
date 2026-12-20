@@ -13,7 +13,7 @@
  * reasoning sit beside each one. Do not retune from intuition.
  */
 import { closureHold, MIN_HOLD_SAMPLES } from '../eye-hold';
-import { type CaptureCue, type CaptureGuide, type ChallengeAction, actionGuide, actionPrompt, turnSideOf } from './cues';
+import { type CaptureCue, type CaptureGuide, type ChallengeAction, actionGuide, actionPrompt, turnSideOf, TURN_IN_PLACE } from './cues';
 import { type FaceLog, NO_LOG } from './debug';
 import type { FaceMetrics, NeutralBaseline } from './landmarks';
 
@@ -314,7 +314,7 @@ export class ChallengeDetector {
     if (!stayedPut) {
       return {
         kind: 'progress', progress: 0, met: armTurn,
-        cue: { label: 'Keep your head in place — turn, don\'t move', guide: 'turn', left: 0, right: 0 },
+        cue: { label: TURN_IN_PLACE, guide: 'turn', left: 0, right: 0 },
       };
     }
     // Bar = the WEAKER signal, and empty while the safety terms fail: on

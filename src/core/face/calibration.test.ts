@@ -6,6 +6,7 @@ import {
   MAX_ROLL_DEG, STABLE_YAW_RANGE,
 } from './calibration';
 import type { FaceMetrics } from './landmarks';
+import { FLAT_IMAGE, ONE_FACE } from './cues';
 import { at, mulberry32 } from './fixtures.test-util';
 
 /**
@@ -124,7 +125,7 @@ describe('the whole setup, frame by frame', () => {
     expect(step.kind).toBe('fail');
     if (step.kind === 'fail') {
       expect(step.reason).toBe('flat');
-      expect(step.cue!.label).toBe('Flat image detected — use your real face');
+      expect(step.cue!.label).toBe(FLAT_IMAGE);
     }
     expect(cal.leg).toBe(0);
   });
@@ -254,7 +255,7 @@ describe('the whole setup, frame by frame', () => {
     const cal = new NeutralCalibrator();
     for (let i = 0; i < FRAMES - 1; i++) cal.frame(head(F0), 0);
     const multi = cal.multiFace(2);
-    expect(multi.kind === 'continue' && multi.cue?.label).toBe('Only one face in frame');
+    expect(multi.kind === 'continue' && multi.cue?.label).toBe(ONE_FACE);
     cal.frame(head(F0), 0);
     expect(cal.phase).toBe('frame');
   });

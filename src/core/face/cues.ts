@@ -81,5 +81,16 @@ export const DARK_LUMA = 45;
  * would hand an attacker an unwatched window. `luma` is -1 when unmeasurable.
  */
 export function noFaceMessage(luma: number, fallback: string): string {
-  return luma >= 0 && luma < DARK_LUMA ? 'Too dark, add more light.' : fallback;
+  return luma >= 0 && luma < DARK_LUMA ? TOO_DARK : fallback;
 }
+
+/**
+ * Cue labels shared by the judge and the device-local checks. Each fits on ONE
+ * line of the camera header at 360 px, uppercased (e2e/camera-status.spec.ts);
+ * the longer wordings wrapped on a phone (T1, 2026-12-20).
+ */
+export const TOO_DARK = 'Add more light';
+export const ONE_FACE = 'One face only';
+export const TURN_IN_PLACE = "Turn, don't move";
+export const FLAT_IMAGE = 'Use your real face';
+export const DIM_OR_UNSTEADY = 'Add light, hold still';

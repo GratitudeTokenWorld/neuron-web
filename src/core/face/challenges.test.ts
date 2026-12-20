@@ -5,7 +5,7 @@ import {
   MOUTH_OPEN_DELTA, CENTRE_DRIFT_MAX, TRANSLATION_YAW_GAIN, ROTATION_MARGIN, BLINK_DROP,
 } from './challenges';
 import { MIN_HOLD_SAMPLES } from '../eye-hold';
-import type { ChallengeAction } from './cues';
+import { TURN_IN_PLACE, type ChallengeAction } from './cues';
 import type { FaceMetrics } from './landmarks';
 import { metricsOf } from './landmarks';
 import { NEUTRAL, at, drive, mulberry32, syntheticLandmarks, type Run } from './fixtures.test-util';
@@ -106,7 +106,7 @@ describe('near misses and the wrong action do not pass', () => {
     const slide = held({ yaw: NEUTRAL.yaw + 0.27, skew: 0.2, centreX: 0.5 + CENTRE_DRIFT_MAX + 0.05 });
     const r = drive(detector('look-left'), 16, slide);
     expect(r.passed).toBe(false);
-    expect(r.steps.at(-1)!.s.cue.label).toBe('Keep your head in place — turn, don\'t move');
+    expect(r.steps.at(-1)!.s.cue.label).toBe(TURN_IN_PLACE);
     expect(maxPct(r)).toBe(0);
   });
 
