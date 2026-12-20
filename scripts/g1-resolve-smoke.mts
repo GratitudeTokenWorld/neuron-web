@@ -20,7 +20,8 @@
  *
  * Also covers /pending-sends, /head-proof, /token, the owner-signed v3 key-blob
  * store (unsigned and wrong-key blobs must be refused), the recovery-share
- * gates, /files — the file index, including the inflated-size and
+ * gates (store, status, the judged release's ticket gate; the client-evidence
+ * release endpoints gone), /files — the file index, including the inflated-size and
  * wrong-CID records its client-side fold must reject — and /calibration (D11).
  *
  * 26 checks per relay in RELAYS + 17 network-wide (69 with two relays)
@@ -286,12 +287,12 @@ check(
       body: JSON.stringify({ accountId: keys.pub, share: 'ab'.repeat(32), ts: ts + 1, sig: 'cd'.repeat(32) }),
     });
     check(badSig.status === 403, `${r.name} refuses a forged share-store signature (403, got ${badSig.status})`);
-    // Release without a valid challenge session must be refused.
+    // D14 recovery step: no endpoint releases a share on client-supplied evidence — the trajectory release is gone.
     const rel = await fetch(`${r.http}/recovery-share/release`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
       body: JSON.stringify({ accountId: keys.pub, challengeId: 'bogus', proof: {}, ephPub: '04' + 'ab'.repeat(64) }),
     });
-    check(rel.status === 400, `${r.name} refuses a release without a valid challenge (400, got ${rel.status})`);
+    check(rel.status === 404, `${r.name} has no client-evidence share release (404, got ${rel.status})`);
 
     // Share status: reports holding without leaking secret material, and must
     // answer for an unknown account (the client's refresh planner treats an
@@ -303,20 +304,15 @@ check(
       `${r.name} reports share status for an unknown account without leaking material`,
     );
 
-    // A recovery challenge must be drawn server-side, ordered and distinct.
     const chRes = await fetch(`${r.http}/recovery-share/challenge`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' }, body: '{}',
     });
-    const ch = chRes.ok ? await chRes.json() as { challengeId?: string; sequence?: string[] } : {};
-    check(
-      !!ch.challengeId && Array.isArray(ch.sequence) && ch.sequence.length === 3 && new Set(ch.sequence).size === 3,
-      `${r.name} draws a 3-action recovery challenge (${ch.sequence?.join('→') ?? 'none'})`,
-    );
+    check(chRes.status === 404, `${r.name} has no trajectory-challenge endpoint (404, got ${chRes.status})`);
     // D14: no endpoint attests a client-supplied descriptor any more — not the
     // old one, and not the dev-only synthetic route, which must never exist on a box.
     const legacy = await fetch(`${r.http}/face-verify/verify`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
-      body: JSON.stringify({ accountId: keys.pub, challengeId: ch.challengeId, descriptor: new Array(128).fill(0.01), faceMapHash: 'x' }),
+      body: JSON.stringify({ accountId: keys.pub, challengeId: 'x', descriptor: new Array(128).fill(0.01), faceMapHash: 'x' }),
     });
     check(legacy.status === 404, `${r.name} has no client-descriptor attestation endpoint (404, got ${legacy.status})`);
     const dev = await fetch(`${r.http}/judge/dev-synthetic`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -332,24 +328,9 @@ check(
     check(forgedTicket.status === 403, `${r.name} refuses a judge-ticket request signed by another key (403, got ${forgedTicket.status})`);
     const js = await fetch(`${r.http}/judge/status`).then(x => x.json()).catch(() => ({})) as { judging?: boolean; slots?: number };
     check(js.judging === true && (js.slots ?? 0) >= 1, `${r.name} judges (slots=${js.slots ?? 'none'})`);
-    // A photo-style proof (no expression movement) must be refused by the
-    // trajectory gate — this is the attack the challenge sequence closes.
-    if (ch.challengeId && ch.sequence) {
-      const flat = new Array(128).fill(0).map((_, i) => Math.sin(i) * 0.08);
-      const photo = await fetch(`${r.http}/recovery-share/release`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
-        body: JSON.stringify({
-          accountId: keys.pub, challengeId: ch.challengeId, ephPub: '04' + 'ab'.repeat(64),
-          proof: {
-            neutralDescriptor: flat,
-            actions: ch.sequence.map((action, i) => ({ action, ratio: 0.03, t: Date.now() + i * 1200, descriptor: flat })),
-          },
-        }),
-      });
-      // 404 (no share for this throwaway account) or 403 (gate refused) — both
-      // mean no share came out; what must never happen is a 200.
-      check(photo.status !== 200, `${r.name} refuses a motionless (photo) trajectory proof (got ${photo.status})`);
-    }
+    // A recovery ticket (the only way to a judged release) is issued only for an account whose share is held here.
+    const recTicket = await ticketReq({ purpose: 'recovery', accountId: keys.pub, requestCommit: commit, ephPub: '04' + 'ab'.repeat(64) });
+    check(recTicket.status === 404, `${r.name} issues no recovery ticket for an account it holds no share for (404, got ${recTicket.status})`);
   }
 }
 
