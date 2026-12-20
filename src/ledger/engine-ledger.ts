@@ -30,7 +30,7 @@ import {
   type StorageProviderState,
 } from '../engine/content/provider-ledger.js';
 import {
-  MINT, DEFAULT_COMMITTEE_SIZE, EPOCH_WEIGHT_RETAIN, REQUIRED_ATTESTERS, DEV_ATTESTERS,
+  MINT, DEFAULT_COMMITTEE_SIZE, EPOCH_WEIGHT_RETAIN, REQUIRED_ATTESTERS, DEV_ATTESTERS, DEV_RECALL_AFTER_MS,
   type Held, type LedgerAccount, type LegacyContract, type OpenIdentity, type SignerKeys, type BlockStatus,
 } from './engine/types.js';
 import { NftState, nftTokenId } from './engine/nft-state.js';
@@ -46,9 +46,10 @@ import type { PublishCommitment } from '../engine/content/publish-commitment.js'
 import { EpochWeights, snapshotWeights } from './engine/epoch-weights.js';
 import { classifyBlockStatus, countBlockStatuses } from './engine/status.js';
 import {
-  anchorBefore, checkpointPolicyFrom, checkpointToHex, cosignaturesError,
-  type CheckpointPolicy, type CheckpointStatement, type Cosignature,
+  anchorBefore, checkpointFromHex, checkpointPolicyFrom, checkpointToHex, cosignaturesError,
+  type CheckpointPolicy, type CheckpointStatement, type Cosignature, type OwnChainView,
 } from '../engine/core/checkpoint.js';
+import { outcomeToHex, type OutcomeRecord } from '../engine/core/send-outcome.js';
 
 export {
   CHALLENGE_WINDOW_MS, REQUIRED_ATTESTERS,
@@ -80,7 +81,24 @@ export class EngineLedger extends EventEmitter {
     getBlock: (hash) => this.allBlocks.get(hash),
     isHeld: (b) => this.held.get(b.accountId)?.chain[b.index]?.hash === b.hash,
     isFrozen: (pub) => this.equivocated.has(pub),
+    isVoided: (hash) => this.isSendVoided(hash),
   }, (send) => this.offerSend(send));
+  /**
+   * D21 stratum 1: sends recalled or pooled by a block of a HELD chain (a
+   * `recall`, or a checkpoint's `pooled` list) — static facts of validly
+   * cosigned records, so the set is a function of the held blocks alone.
+   * Stratum 2 is D16's fixpoint with these sources never shown. Entries leave
+   * with their chain (purge, reset).
+   */
+  private readonly resolvedSends = new Map<string, { kind: 'recall' | 'pool'; accountId: string }>();
+  /** Outcomes a referee committed to before its records are archived (relay/send-outcomes.ts); none on a client. */
+  #voidOverlay: (sendHash: string) => boolean = () => false;
+  /**
+   * Sends proven by a G2 packet: what a D16 recompute re-notes (the credit
+   * tracker drops a proof once a receive consumes it). Bounded by this node's
+   * own claims; entries leave with purge and reset.
+   */
+  private readonly provenSends = new Map<string, Block>();
   /** Native NFTs: per-token custody, mint records, transfers (engine/nft-state.ts). */
   private readonly nfts = new NftState();
   /**
@@ -121,7 +139,21 @@ export class EngineLedger extends EventEmitter {
     validateStorage: (block) => this.providerLedger.validate(block),
     checkpointAnchor: (pub, beforeIndex) => anchorBefore(this.held.get(pub)?.chain ?? [], beforeIndex),
     checkpointPolicy: () => this.checkpointPolicy,
+    ownChain: (pub) => this.ownChainView(pub),
   };
+
+  /** The account's own held chain, as D21's chain-local rules read it. */
+  private ownChainView(pub: string): OwnChainView {
+    const chain = this.held.get(pub)?.chain;
+    return {
+      ownBlock: (hash) => {
+        const b = this.allBlocks.get(hash);
+        return b && b.accountId === pub && chain?.[b.index]?.hash === hash ? b : undefined;
+      },
+      resolvedOnChain: (hash) => this.resolvedSends.get(hash)?.accountId === pub,
+      isSubAccount: false,
+    };
+  }
 
   constructor(
     readonly network: 'mainnet' | 'testnet' = 'testnet',
@@ -132,7 +164,9 @@ export class EngineLedger extends EventEmitter {
      * local relay's key (vite.config.ts, both `serve`-guarded). Tests inject one.
      */
     readonly identityPolicy: QuorumPolicy = makeIdentityPolicy(
-      network, [...(BAKED_ATTESTERS[network] ?? []), ...DEV_ATTESTERS], REQUIRED_ATTESTERS),
+      // A LOCAL_ONLY dev stack trusts its one relay ONLY: the baked boxes are unreachable there, and
+      // counted they would make n = 3 at k = 1, which referees nothing (D21: 2k > n).
+      network, DEV_ATTESTERS.length ? [...DEV_ATTESTERS] : [...(BAKED_ATTESTERS[network] ?? [])], REQUIRED_ATTESTERS),
   ) {
     super();
   }
@@ -140,7 +174,70 @@ export class EngineLedger extends EventEmitter {
   #checkpointPolicy?: CheckpointPolicy;
   /** Who may cosign a checkpoint here: the identity policy's attesters at its k (static, so every node agrees). */
   get checkpointPolicy(): CheckpointPolicy {
-    return this.#checkpointPolicy ??= checkpointPolicyFrom(this.identityPolicy);
+    return this.#checkpointPolicy ??= checkpointPolicyFrom(this.identityPolicy, DEV_RECALL_AFTER_MS !== undefined ? { recallAfterMs: DEV_RECALL_AFTER_MS } : {});
+  }
+
+  /** Override D21's clocks (tests; the relay's dev stack). Call before any block is applied. */
+  setCheckpointPolicy(p: CheckpointPolicy): void { this.#checkpointPolicy = p; }
+
+  /** A referee's own commitments, consulted as recalled/pooled before their records exist (relay only). */
+  setVoidOverlay(fn: (sendHash: string) => boolean): void { this.#voidOverlay = fn; }
+
+  /** D21: recalled or pooled — its receive's credit is never released. */
+  isSendVoided(sendHash: string): boolean {
+    return this.resolvedSends.has(sendHash) || this.#voidOverlay(sendHash);
+  }
+
+  /** How a send was resolved on its sender's chain, if it was (recall, pool). */
+  sendResolution(sendHash: string): 'recall' | 'pool' | undefined {
+    return this.resolvedSends.get(sendHash)?.kind;
+  }
+
+  /** Has a receive of this send been seen here? (claimed — its credit may still be pending) */
+  isSendClaimed(sendHash: string): boolean {
+    return this.claimedSends.has(sendHash);
+  }
+
+  /**
+   * Record D21 resolutions a held block makes, then re-derive D16 if a receive
+   * of one was already released here — the one non-monotone step, done as a
+   * full recompute so the result is the least fixpoint of the held set
+   * whatever order it arrived in (credit goes released → pending).
+   */
+  private noteResolutions(block: Block): void {
+    const hashes: Array<[string, 'recall' | 'pool']> = [];
+    if (block.type === 'recall' && block.sourceHash) hashes.push([block.sourceHash, 'recall']);
+    if (block.type === 'checkpoint') {
+      try { for (const h of checkpointFromHex(block.checkpoint).statement.pooled) hashes.push([h, 'pool']); } catch { /* validated already */ }
+    }
+    let recompute = false;
+    for (const [h, kind] of hashes) {
+      if (this.resolvedSends.has(h)) continue;
+      this.resolvedSends.set(h, { kind, accountId: block.accountId });
+      this.unclaimedSends.delete(h);
+      if (this.claimedSends.has(h) && !this.credits.awaits(h)) recompute = true;
+    }
+    if (recompute) this.recomputeCredits();
+  }
+
+  /**
+   * D16 from scratch over every held chain and proven send: what a node that
+   * had known every resolution from the start would hold. O(held), and only
+   * when a resolution arrives after a release (rare).
+   */
+  recomputeCredits(): void {
+    this.credits.clear();
+    this.unclaimedSends.clear();
+    for (const pub of [...this.held.keys()].sort()) {
+      for (const b of this.held.get(pub)!.chain) {
+        if (b.type === 'send' && b.recipient && b.amount !== undefined) this.credits.noteSend(b);
+        else if (b.type === 'receive' && b.sourceHash) this.credits.noteReceive(b);
+      }
+    }
+    for (const s of this.provenSends.values()) {
+      this.offerSend(s);
+      this.credits.noteProven(s);
+    }
   }
 
   // ── Accounts / lookup ───────────────────────────────────────────────────────
@@ -378,7 +475,9 @@ export class EngineLedger extends EventEmitter {
    * through that index, linked to the chain's previous checkpoint. Null when
    * this node cannot vouch: chain not held that far, or frozen.
    */
-  checkpointStatement(pub: string, throughIndex?: number): CheckpointStatement | null {
+  checkpointStatement(
+    pub: string, throughIndex?: number, d21?: Pick<CheckpointStatement, 'ubiThrough' | 'ubi' | 'pooled'>,
+  ): CheckpointStatement | null {
     const chain = this.held.get(pub)?.chain;
     if (!chain?.length || this.equivocated.has(pub)) return null;
     const i = throughIndex ?? chain.length - 1;
@@ -390,7 +489,46 @@ export class EngineLedger extends EventEmitter {
       network: this.network, accountId: pub, seq: anchor.seq + 1, prev: anchor.hash,
       throughIndex: i, throughHash: through.hash, throughRoot: through.accumulatorRoot,
       balance: through.balance, pending: this.credits.pendingThrough(pub, i),
+      // D21: what the cosigner adds (relay/checkpoints.ts); a statement without it claims and pools nothing.
+      ubiThrough: d21?.ubiThrough ?? anchor.ubiThrough, ubi: d21?.ubi ?? 0n, pooled: d21?.pooled ?? [],
     };
+  }
+
+  /**
+   * D21: append a recall of our own unclaimed send `sendHash`, from the
+   * referees' k-cosigned outcome. Dated inside every cosignature's window and
+   * never before the recall horizon; the full rule runs BEFORE signing.
+   */
+  createRecall(pub: string, sendHash: string, keys: SignerKeys, outcome: OutcomeRecord, now = Date.now()): { block?: Block; error?: string } {
+    const head = this.getAccountHead(pub);
+    if (!head) return { error: 'Account not opened' };
+    if (this.equivocated.has(pub)) return { error: 'Account frozen' };
+    const send = this.ownChainView(pub).ownBlock(sendHash);
+    if (!send || send.type !== 'send' || send.amount === undefined) return { error: 'not a send of this account' };
+    if (outcome.cosigs.length === 0) return { error: 'no cosignatures' };
+    const from = Math.max(head.timestamp, send.timestamp + this.checkpointPolicy.recallAfterMs, ...outcome.cosigs.map(c => c.issuedAt));
+    const to = Math.min(...outcome.cosigs.map(c => c.expiresAt));
+    if (from > to) return { error: 'recall cosignature windows share no instant after the recall horizon' };
+    const ts = Math.min(Math.max(now, from), to);
+    let hex: string;
+    try { hex = outcomeToHex(outcome); } catch (e) { return { error: (e as Error).message }; }
+    const h = this.held.get(pub)!;
+    const { fields, base } = this.linkedFields(head, ts);
+    const content: BlockContent = { ...fields, type: 'recall', balance: base + send.amount, sourceHash: sendHash, amount: send.amount, outcome: hex };
+    const err = checkLinkedBlock(content as Block, head, this.ruleCtx);
+    if (err) return { error: err };
+    const block = createBlock(content, keys.priv, h.acc);
+    this.commitLocal(h, block, () => this.noteResolutions(block));
+    return { block };
+  }
+
+  /** Accounts whose chains this node holds (the cosigner's pot scan). */
+  heldAccountIds(): string[] { return [...this.held.keys()]; }
+
+  /** Our own sends nobody has claimed here (D21's recall list), oldest first. */
+  ownUnclaimedSends(pub: string): Block[] {
+    return (this.held.get(pub)?.chain ?? []).filter(b =>
+      b.type === 'send' && b.amount !== undefined && !this.claimedSends.has(b.hash) && !this.resolvedSends.has(b.hash));
   }
 
   /**
@@ -416,11 +554,11 @@ export class EngineLedger extends EventEmitter {
     try { checkpoint = checkpointToHex({ statement, cosigs: [...cosigs] }); } catch (e) { return { error: (e as Error).message }; }
     const h = this.held.get(pub)!;
     const { fields, base } = this.linkedFields(head, ts);
-    const content: BlockContent = { ...fields, type: 'checkpoint', balance: base, checkpoint };
+    const content: BlockContent = { ...fields, type: 'checkpoint', balance: base + statement.ubi, checkpoint };
     const err = checkLinkedBlock(content as Block, head, this.ruleCtx);
     if (err) return { error: err };
     const block = createBlock(content, keys.priv, h.acc);
-    this.commitLocal(h, block);
+    this.commitLocal(h, block, () => this.noteResolutions(block));
     return { block };
   }
 
@@ -430,6 +568,7 @@ export class EngineLedger extends EventEmitter {
   }
 
   async createReceive(recipientPub: string, sendBlockHash: string, keys: SignerKeys): Promise<{ block?: Block; error?: string }> {
+    if (this.isSendVoided(sendBlockHash)) return { error: 'This payment was recalled by its sender or pooled (D21)' };
     const unclaimed = this.unclaimedSends.get(sendBlockHash);
     if (!unclaimed) return { error: 'Send block not found or already claimed' };
     if (unclaimed.toPub !== recipientPub) return { error: 'This send is not addressed to you' };
@@ -777,6 +916,8 @@ export class EngineLedger extends EventEmitter {
     } else if (block.type.startsWith('storage-')) {
       this.providerLedger.apply(block);
       this.emitStorageEvent(block);
+    } else if (block.type === 'recall' || block.type === 'checkpoint') {
+      this.noteResolutions(block);
     }
     this.appliedAt.set(block.hash, Date.now());  // foreign block enters the challenge window
     this.emit('block:added', block);
@@ -791,10 +932,10 @@ export class EngineLedger extends EventEmitter {
     this.credits.noteReceive(block);
   }
 
-  /** Offer a shown send to its recipient — unless a receive (replayed first) already claimed it. */
+  /** Offer a shown send to its recipient — unless a receive (replayed first) already claimed it, or it was recalled/pooled (D21). */
   private offerSend(send: Block): void {
     if (!send.recipient || send.amount === undefined) return;
-    if (this.claimedSends.has(send.hash) || this.equivocated.has(send.accountId)) return;
+    if (this.claimedSends.has(send.hash) || this.equivocated.has(send.accountId) || this.isSendVoided(send.hash)) return;
     if (!this.unclaimedSends.has(send.hash)) {
       this.unclaimedSends.set(send.hash, { fromPub: send.accountId, toPub: send.recipient, amount: Number(send.amount) });
     }
@@ -954,6 +1095,7 @@ export class EngineLedger extends EventEmitter {
     if (block.type === 'send') {
       if (!block.recipient || block.amount === undefined) return false;
       this.allBlocks.set(block.hash, block);
+      this.provenSends.set(block.hash, block);
       this.offerSend(block);
       this.credits.noteProven(block);   // persisted only after its proof passed
       return true;
@@ -971,6 +1113,7 @@ export class EngineLedger extends EventEmitter {
   registerVerifiedSend(packet: CounterpartyPacket, recipientPub: string): { ok: boolean; error?: string } {
     const send = packet.sendBlock;
     if (this.equivocated.has(send.accountId)) return { ok: false, error: 'sender equivocated' };
+    if (this.isSendVoided(send.hash)) return { ok: false, error: 'send recalled or pooled (D21)' };
     const v = verifyPacket(packet, recipientPub, this.identityPolicy);
     if (!v.ok) return { ok: false, error: v.reason };
 
@@ -995,12 +1138,14 @@ export class EngineLedger extends EventEmitter {
       // (ok, so the caller persists the send that a reload needs to re-release).
       if (!this.credits.awaits(send.hash)) return { ok: false, error: 'already claimed' };
       this.allBlocks.set(send.hash, send);
+      this.provenSends.set(send.hash, send);
       this.credits.noteProven(send);
       return { ok: true };
     }
 
     // Register JUST the send (O(1)) — head/open/parent are verification inputs only.
     this.allBlocks.set(send.hash, send);
+    this.provenSends.set(send.hash, send);
     this.offerSend(send);
     this.credits.noteProven(send);
     return { ok: true };
@@ -1243,6 +1388,7 @@ export class EngineLedger extends EventEmitter {
   purgeAccount(pub: string): void {
     this.held.delete(pub);
     this.credits.forgetAccount(pub);
+    for (const [h, r] of this.resolvedSends) if (r.accountId === pub) this.resolvedSends.delete(h);
     this.providerLedger.providers.delete(pub);
     const acc = this.accountsByPub.get(pub);
     if (acc) this.usernameToPub.delete(acc.username);
@@ -1255,6 +1401,8 @@ export class EngineLedger extends EventEmitter {
     this.unclaimedSends.clear();
     this.claimedSends.clear();
     this.credits.clear();
+    this.resolvedSends.clear();
+    this.provenSends.clear();
     this.nfts.clear();
     this.allBlocks.clear();
     this.equivocated.clear();

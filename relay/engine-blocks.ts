@@ -17,6 +17,7 @@ import { FutureDeferrals } from '../src/engine/net/future-deferrals.js';
 import { attestedOpenText, checkOpenBlock } from '../src/engine/core/open-identity.js';
 import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
 import type { QuorumPolicy } from '../src/engine/core/attestation.js';
+import { noteArchivedBlock } from './send-outcomes.js';
 
 export type { EngineRow };
 
@@ -173,6 +174,7 @@ export async function loadEngineBlocks() {
       engineBlockStore.set(row.hash, row);
       indexEngineRow(row);
       archiveVersion++;
+      noteArchivedBlock(r.network, block);
       if (block.index === 0) noteOpenArchived(r.network, block.accountId);
     } catch { dropped++; continue; }
   }
@@ -204,6 +206,7 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   indexEngineRow(row);
   engineStoreDirty = true;
   archiveVersion++;
+  noteArchivedBlock(network, block, now);   // D21 referee: first sight of a send, first claim
   // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);
   // The account exists — its face slot is now held for good (face-slots.ts).

@@ -27,19 +27,27 @@ import type { Block, BlockContent } from './block.js';
  * refuses anything else — a second encoding of one statement would be a second
  * block hash for one checkpoint.
  *
- *   statement = u8 version | str network | accountId 33 | uv seq | prev 32
+ *   statement = u8 version (2) | str network | accountId 33 | uv seq | prev 32
  *             | uv throughIndex | throughHash 32 | throughRoot 32 | ubig balance | ubig pending
+ *             | uv ubiThrough | ubig ubi | uv nPooled | nPooled × sendHash 32 (strictly ascending)
+ *
+ * v2 (D21, DECISIONS 2026-12-20 evening): `pooled` names the account's own
+ * sends that went to the UBI pot at this checkpoint (unclaimed and unrecalled
+ * for `poolAfterMs`), and `ubi`/`ubiThrough` credit the account's share of the
+ * pot for the global periods up to `ubiThrough` (engine/core/ubi.ts).
  *   record    = statement | uv n (1..8) | n × (signer 33 | uv issuedAt | uv expiresAt | sig 64),
  *               signers strictly ascending
  *   signed    = str DOMAIN | uv len | statement | uv issuedAt | uv expiresAt | signer 33
  */
 
-export const CHECKPOINT_VERSION = 1;
+export const CHECKPOINT_VERSION = 2;
 const DOMAIN = 'neuron-checkpoint-v1';
 /** Cosignatures one record may carry; each costs a verify, so refused before any is checked. */
 export const MAX_COSIGS = 8;
 /** Network names are short constants ('testnet', 'mainnet'). */
 const MAX_NETWORK_BYTES = 32;
+/** Sends one checkpoint may pool; more wait for the next (an honest writer checkpoints again). */
+export const MAX_POOLED = 64;
 
 export interface CheckpointStatement {
   network: string;
@@ -56,6 +64,12 @@ export interface CheckpointStatement {
   balance: bigint;
   /** D16 credit of the chain through `throughIndex` whose source was not shown to the cosigner. */
   pending: bigint;
+  /** The last global UBI period this account's share is credited through (0: never). Monotone along the chain. */
+  ubiThrough: number;
+  /** milli-UNIT credited by this checkpoint: the account's share for the periods after the previous `ubiThrough`. */
+  ubi: bigint;
+  /** This account's own sends pooled here (D21): never claimed nor recalled within `poolAfterMs`. Strictly ascending. */
+  pooled: Hex[];
 }
 
 export interface Cosignature {
@@ -117,6 +131,16 @@ function writeStatement(w: Writer, s: CheckpointStatement) {
   w.hex(s.throughRoot, 32, 'checkpoint.throughRoot');
   w.ubig(s.balance, 'checkpoint.balance');
   w.ubig(s.pending, 'checkpoint.pending');
+  w.uv(s.ubiThrough, 'checkpoint.ubiThrough');
+  w.ubig(s.ubi, 'checkpoint.ubi');
+  if (!Array.isArray(s.pooled) || s.pooled.length > MAX_POOLED) fail(`checkpoint pools at most ${MAX_POOLED} sends`);
+  w.uv(s.pooled.length, 'checkpoint.pooled');
+  let prev: string | undefined;
+  for (const h of s.pooled) {
+    if (prev !== undefined && !(prev < h)) fail('checkpoint.pooled must be strictly ascending');
+    prev = h;
+    w.hex(h, 32, 'checkpoint.pooled');
+  }
 }
 
 function readStatement(r: Reader): CheckpointStatement {
@@ -127,7 +151,7 @@ function readStatement(r: Reader): CheckpointStatement {
   const accountId = r.hex(33, 'checkpoint.accountId');
   const seq = r.uv('checkpoint.seq');
   if (seq < 1) fail('checkpoint.seq must be ≥ 1');
-  return {
+  const head = {
     network, accountId, seq,
     prev: r.hex(32, 'checkpoint.prev'),
     throughIndex: r.uv('checkpoint.throughIndex'),
@@ -135,7 +159,18 @@ function readStatement(r: Reader): CheckpointStatement {
     throughRoot: r.hex(32, 'checkpoint.throughRoot'),
     balance: r.ubig('checkpoint.balance'),
     pending: r.ubig('checkpoint.pending'),
+    ubiThrough: r.uv('checkpoint.ubiThrough'),
+    ubi: r.ubig('checkpoint.ubi'),
   };
+  const n = r.uv('checkpoint.pooled');
+  if (n > MAX_POOLED) fail(`checkpoint pools at most ${MAX_POOLED} sends`);
+  const pooled: Hex[] = [];
+  for (let i = 0; i < n; i++) {
+    const h = r.hex(32, 'checkpoint.pooled');
+    if (i > 0 && !(pooled[i - 1]! < h)) fail('checkpoint.pooled must be strictly ascending');
+    pooled.push(h);
+  }
+  return { ...head, pooled };
 }
 
 /** The statement's bytes — what every cosigner signs (inside {@link cosignMessage}). */
@@ -235,17 +270,54 @@ export function cosign(
   return { signer: signer.pub, issuedAt, expiresAt, sig: sign(msg, signer.priv) };
 }
 
-/** Who may cosign on a network, and how many must: the identity policy's set and k. */
+/**
+ * Who may cosign on a network, and how many must: the identity policy's set
+ * and k. The same keys referee D21 (claim vs recall vs pool), so the policy
+ * also carries D21's clocks — static, so every node agrees.
+ */
 export interface CheckpointPolicy {
   network: string;
   cosigners: ReadonlySet<Hex>;
   k: number;
+  /** D21: a send may be recalled by its sender this long after it, by the sender's own timestamps (T3). */
+  recallAfterMs: number;
+  /** D21: a send neither claimed nor recalled this long after it goes to the UBI pot at the sender's next checkpoint. */
+  poolAfterMs: number;
+  /** D21: the UBI pot's period (global: `floor(timestamp / ubiPeriodMs)` of cosigner-dated records). */
+  ubiPeriodMs: number;
+  /** D21: a closed period's share can be claimed for this many periods; then its remainder rolls over. */
+  ubiWindow: number;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** D21 as decided: recall after 360 days, pool after 10 years (PAYMENT_RETENTION_PERIODS), a yearly pot. */
+export const D21_DEFAULTS = {
+  recallAfterMs: 360 * DAY_MS,
+  poolAfterMs: PAYMENT_RETENTION_PERIODS * 365 * DAY_MS,
+  ubiPeriodMs: 365 * DAY_MS,
+  ubiWindow: PAYMENT_RETENTION_PERIODS,
+} as const;
+
 /** One source of truth: the attesters that vouch for opens, at the identity quorum's k. */
-export function checkpointPolicyFrom(identity: QuorumPolicy): CheckpointPolicy {
+export function checkpointPolicyFrom(identity: QuorumPolicy, d21: Partial<typeof D21_DEFAULTS> = {}): CheckpointPolicy {
   const k = Object.values(identity.require).reduce((n, r) => n + r.min, 0);
-  return { network: identity.network, cosigners: identity.trustedAttesters, k };
+  return { network: identity.network, cosigners: identity.trustedAttesters, k, ...D21_DEFAULTS, ...d21 };
+}
+
+/**
+ * D21's exclusivity: each referee signs at most one outcome per send, and an
+ * outcome needs k of n — two outcomes can both reach k only if 2k ≤ n. Today
+ * k = n = 2. A policy that fails this refereees nothing: recalls and pools are
+ * refused under it (stated, not assumed — ARCHITECTURE §4.6).
+ */
+export function refereeQuorumError(policy: CheckpointPolicy): string | undefined {
+  return 2 * policy.k > policy.cosigners.size ? undefined
+    : `referee quorum k=${policy.k} of n=${policy.cosigners.size} cannot make an outcome exclusive (needs 2k > n)`;
+}
+
+/** The global UBI period a cosigner-dated timestamp falls in. */
+export function ubiPeriodOf(ts: number, policy: Pick<CheckpointPolicy, 'ubiPeriodMs'>): number {
+  return Math.floor(ts / policy.ubiPeriodMs);
 }
 
 /**
@@ -255,23 +327,42 @@ export function checkpointPolicyFrom(identity: QuorumPolicy): CheckpointPolicy {
  * signature or a window that misses `at` simply does not count.
  */
 export function cosignaturesError(c: Checkpoint, at: number, policy: CheckpointPolicy): string | undefined {
-  if (!(policy.k >= 1)) return 'checkpoint policy requires nothing';
   const stmt = encodeStatement(c.statement);
+  return quorumError(c.cosigs, at, policy, cs => cosignMessage(stmt, cs.issuedAt, cs.expiresAt, cs.signer), 'checkpoint');
+}
+
+/** k distinct designated signers, each in a ≤ 15-min window holding `at`, each valid over its own message. */
+export function quorumError(
+  cosigs: readonly Cosignature[], at: number, policy: CheckpointPolicy, messageOf: (cs: Cosignature) => Uint8Array, what: string,
+): string | undefined {
+  if (!(policy.k >= 1)) return `${what} policy requires nothing`;
+  const seen = new Set<string>();
   let valid = 0;
-  for (const cs of c.cosigs) {
-    if (!policy.cosigners.has(cs.signer)) continue;
+  for (const cs of cosigs) {
+    if (!policy.cosigners.has(cs.signer) || seen.has(cs.signer)) continue;
     const ttl = cs.expiresAt - cs.issuedAt;
     if (!(ttl > 0 && ttl <= MAX_ATTESTATION_TTL_MS && cs.issuedAt <= at && at <= cs.expiresAt)) continue;
-    if (!verify(cs.sig, cosignMessage(stmt, cs.issuedAt, cs.expiresAt, cs.signer), cs.signer)) continue;
+    if (!verify(cs.sig, messageOf(cs), cs.signer)) continue;
+    seen.add(cs.signer);
     valid++;
   }
-  return valid >= policy.k ? undefined : `checkpoint cosigned by ${valid}/${policy.k} designated signers in window`;
+  return valid >= policy.k ? undefined : `${what} cosigned by ${valid}/${policy.k} designated signers in window`;
 }
 
 // ── The block rule ──────────────────────────────────────────────────────────
 
-/** The previous anchor of a chain: its latest checkpoint block, or the open (seq 0). */
-export interface CheckpointAnchor { hash: Hex; seq: number }
+/** The previous anchor of a chain: its latest checkpoint block, or the open (seq 0, nothing claimed). */
+export interface CheckpointAnchor { hash: Hex; seq: number; ubiThrough: number }
+
+/** What a checkpoint's pooled list is checked against: the account's OWN held chain (none for a light verifier). */
+export interface OwnChainView {
+  /** This account's own block with `hash`, if the held chain has it. */
+  ownBlock(hash: Hex): BlockContent | undefined;
+  /** Already recalled or pooled earlier on this chain. */
+  resolvedOnChain(sendHash: Hex): boolean;
+  /** The chain is a sub-account's (no UBI share: one human, one share). */
+  isSubAccount: boolean;
+}
 
 /**
  * Is `block` a valid checkpoint over `parent`? Deterministic in the block, its
@@ -282,7 +373,7 @@ export interface CheckpointAnchor { hash: Hex; seq: number }
  */
 export function checkpointBlockError(
   block: BlockContent, parent: BlockContent & { hash: Hex; accumulatorRoot: Hex },
-  anchor: CheckpointAnchor | undefined, policy: CheckpointPolicy,
+  anchor: CheckpointAnchor | undefined, policy: CheckpointPolicy, own?: OwnChainView,
 ): string | undefined {
   if (block.type !== 'checkpoint') return 'not a checkpoint block';
   let cp: Checkpoint;
@@ -297,8 +388,27 @@ export function checkpointBlockError(
   if (s.throughRoot !== parent.accumulatorRoot) return 'checkpoint root is not its parent\'s';
   // The WRITTEN balance: a statement of the spendable view (pending omitted) is refused.
   if (s.balance !== parent.balance) return 'checkpoint balance is not its parent\'s written balance';
-  if (block.balance !== balanceBase(block, parent)) return 'checkpoint must preserve balance';
+  // D21: the balance rises by exactly the cosigned UBI share and nothing else.
+  if (block.balance !== balanceBase(block, parent) + s.ubi) return 'checkpoint balance must be its parent\'s plus its UBI share';
   if (anchor && (s.seq !== anchor.seq + 1 || s.prev !== anchor.hash)) return 'checkpoint does not follow the chain\'s previous checkpoint';
+  // A share is for a CLOSED period, each period once: monotone along the chain (seq/prev linked).
+  if (s.ubiThrough >= ubiPeriodOf(block.timestamp, policy) && s.ubiThrough !== 0) return 'checkpoint claims UBI for a period not yet closed';
+  if (anchor && s.ubiThrough < anchor.ubiThrough) return 'checkpoint UBI period runs backwards';
+  if (s.ubi > 0n && anchor && s.ubiThrough === anchor.ubiThrough) return 'checkpoint credits UBI for no new period';
+  if (s.ubi > 0n && s.ubiThrough === 0) return 'checkpoint credits UBI for no period';
+  if (own?.isSubAccount && (s.ubi !== 0n || s.ubiThrough !== 0)) return 'a sub-account has no UBI share (its human claims once)';
+  if (s.pooled.length) {
+    const ref = refereeQuorumError(policy);
+    if (ref) return `checkpoint pools sends: ${ref}`;
+    if (own) {
+      for (const h of s.pooled) {
+        const send = own.ownBlock(h);
+        if (!send || send.type !== 'send' || send.accountId !== block.accountId || send.index > s.throughIndex) return 'checkpoint pools a send that is not its own';
+        if (block.timestamp < send.timestamp + policy.poolAfterMs) return 'checkpoint pools a send before its pool horizon';
+        if (own.resolvedOnChain(h)) return 'checkpoint pools a send already recalled or pooled';
+      }
+    }
+  }
   return cosignaturesError(cp, block.timestamp, policy);
 }
 
@@ -306,9 +416,12 @@ export function checkpointBlockError(
 export function anchorBefore(chain: readonly Block[], beforeIndex: number): CheckpointAnchor | undefined {
   for (let i = Math.min(beforeIndex, chain.length) - 1; i >= 0; i--) {
     const b = chain[i]!;
-    if (b.type === 'open') return { hash: b.hash, seq: 0 };
+    if (b.type === 'open') return { hash: b.hash, seq: 0, ubiThrough: 0 };
     if (b.type === 'checkpoint') {
-      try { return { hash: b.hash, seq: checkpointFromHex(b.checkpoint).statement.seq }; } catch { return undefined; }
+      try {
+        const s = checkpointFromHex(b.checkpoint).statement;
+        return { hash: b.hash, seq: s.seq, ubiThrough: s.ubiThrough };
+      } catch { return undefined; }
     }
   }
   return undefined;

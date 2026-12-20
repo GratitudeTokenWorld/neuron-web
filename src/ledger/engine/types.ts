@@ -85,4 +85,13 @@ export const REQUIRED_ATTESTERS = typeof __REQUIRED_ATTESTERS__ !== 'undefined' 
 declare const __DEV_ATTESTERS__: string[] | undefined;
 export const DEV_ATTESTERS: readonly string[] = typeof __DEV_ATTESTERS__ !== 'undefined' ? __DEV_ATTESTERS__ : [];
 
+/**
+ * ⚠ DEV SERVER ONLY, REMOVE BEFORE PRODUCTION — D21's recall horizon in ms
+ * (`RECALL_AFTER_MS`, serve + LOCAL_ONLY only; the LOCAL_ONLY relay reads the
+ * same env, server.ts), so an E2E can recall without waiting 360 days.
+ * Undefined in every build: the decided 360 days (checkpoint.ts D21_DEFAULTS).
+ */
+declare const __RECALL_AFTER_MS__: number | undefined;
+export const DEV_RECALL_AFTER_MS: number | undefined = typeof __RECALL_AFTER_MS__ === 'number' ? __RECALL_AFTER_MS__ : undefined;
+
 export type BlockStatus = 'final' | 'confirmed' | 'rejected' | 'pending' | 'unknown';

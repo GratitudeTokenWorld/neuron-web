@@ -94,4 +94,71 @@ test.describe('UNIT transfer', () => {
     }, { timeout: 180_000, intervals: [2_000] }).toBe(alice0 + pass);
     expect(last[1], 'settled credit still rendered as pending').toBeNull();
   });
+
+  // D21: a payment waits until claimed; after the horizon its sender may recall it — and a
+  // claim wins over a later recall. Needs the dev stack and this process to share a SHORT
+  // horizon: `$env:RECALL_AFTER_MS='60000'` (LOCAL_ONLY; relay and client read it).
+  test('an unclaimed send is recalled after the horizon; a claimed one is not', async () => {
+    const horizon = Number(process.env.RECALL_AFTER_MS);
+    test.skip(!(horizon > 0 && horizon <= 120_000), 'set RECALL_AFTER_MS (≤ 120000) for the dev stack and this run');
+    test.setTimeout(600_000);
+    // carol opens an account and goes away: she never claims.
+    const carol = await newAccountDevice('carol');
+    const carolName = carol.username!;
+    await carol.close();
+
+    const send = async (to: string, amount: number) => {
+      await alice.page.click('[data-tab="transfer"]');
+      await alice.page.selectOption('#txAsset', '__unit__');
+      await alice.page.fill('#txTo', to);
+      await alice.page.locator('#txTo').dispatchEvent('change');
+      await alice.page.fill('#txAmount', String(amount));
+      const toast = clickForToast(alice, '#btnSendTx', 120_000);
+      await alice.page.waitForTimeout(1_500);
+      if (await pinDialogUp(alice, /Enter your PIN/)) await enterPin(alice, '1234', /Enter your PIN/);
+      expect(await toast).toMatch(new RegExp(`Sent ${amount} UNIT`));
+    };
+    // The warning shows BEFORE sending to an account this device never saw active.
+    await alice.page.click('[data-tab="transfer"]');
+    await alice.page.fill('#txTo', carolName);
+    await alice.page.locator('#txTo').dispatchEvent('change');
+    await expect(alice.page.locator('#txRecipientWarning')).toContainText(/never seen .* active/, { timeout: 30_000 });
+
+    const [alice0] = await balanceCell(alice);
+    const [bob0] = await balanceCell(bob);
+    await send(carolName, 3);
+    await send(bob.username!, 4);
+    // bob claims his (auto-claim); carol's stays waiting, its Recall disabled until the horizon.
+    await expect.poll(async () => (await balanceCell(bob))[0], { timeout: 180_000, intervals: [2_000] }).toBe(bob0 + 4);
+    await alice.page.click('[data-tab="transfer"]');
+    const carolRow = alice.page.locator('#pendingSendList tr', { hasText: carolName });
+    await expect(carolRow).toHaveCount(1);
+    await expect(carolRow.locator('.btn-recall')).toBeDisabled();
+
+    // Past the horizon: recall carol's.
+    await alice.page.waitForTimeout(horizon + 5_000);
+    await alice.page.click('[data-tab="account"]');
+    await alice.page.click('[data-tab="transfer"]');
+    await expect(carolRow.locator('.btn-recall')).toBeEnabled({ timeout: 30_000 });
+    const recalled = clickForToast(alice, `#pendingSendList tr:has-text("${carolName}") .btn-recall`, 60_000);
+    await alice.page.waitForTimeout(1_500);
+    if (await pinDialogUp(alice, /Enter your PIN/)) await enterPin(alice, '1234', /Enter your PIN/);
+    expect(await recalled).toMatch(/Recalled 3 UNIT/);
+    await expect(carolRow).toHaveCount(0);
+
+    // bob's was claimed: if this device still lists it (it may not hold bob's receive), the
+    // referee refuses. Either way alice never gets it back and bob keeps it.
+    const bobRow = alice.page.locator('#pendingSendList tr', { hasText: bob.username! });
+    if (await bobRow.count() > 0) {
+      const refused = clickForToast(alice, `#pendingSendList tr:has-text("${bob.username!}") .btn-recall`, 60_000);
+      await alice.page.waitForTimeout(1_500);
+      if (await pinDialogUp(alice, /Enter your PIN/)) await enterPin(alice, '1234', /Enter your PIN/);
+      expect(await refused).toMatch(/Recall refused: .*claimed/);
+    }
+    const [alice1] = await balanceCell(alice);
+    expect(alice1).toBe(alice0 - 4);
+    const [bob1, bobPending] = await balanceCell(bob);
+    expect(bob1).toBe(bob0 + 4);
+    expect(bobPending).toBeNull();
+  });
 });

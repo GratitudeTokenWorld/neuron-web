@@ -3,7 +3,8 @@ import type { QuorumPolicy } from '../../engine/core/attestation.js';
 import { checkOpenBlock } from '../../engine/core/open-identity.js';
 import { nftTokenId } from './nft-state.js';
 import { balanceBase, chainStepError } from '../../engine/core/chain-step.js';
-import { checkpointBlockError, type CheckpointAnchor, type CheckpointPolicy } from '../../engine/core/checkpoint.js';
+import { checkpointBlockError, type CheckpointAnchor, type CheckpointPolicy, type OwnChainView } from '../../engine/core/checkpoint.js';
+import { recallBlockError } from '../../engine/core/send-outcome.js';
 
 /** What the linked-block rules may consult beyond the account's own head. */
 export interface RuleContext {
@@ -22,8 +23,10 @@ export interface RuleContext {
   validateStorage(block: Block): string | null | undefined;
   /** The chain's latest checkpoint (or its open) before `beforeIndex` — read from the held chain. */
   checkpointAnchor(accountId: string, beforeIndex: number): CheckpointAnchor | undefined;
-  /** Static: the network's designated cosigners and k (the identity policy's). */
+  /** Static: the network's designated cosigners and k (the identity policy's), and D21's clocks. */
   checkpointPolicy(): CheckpointPolicy;
+  /** The account's OWN held chain, for rules that name its earlier blocks (D21 recall, pooled sends). */
+  ownChain(accountId: string): OwnChainView;
 }
 
 /**
@@ -132,7 +135,13 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     // cosigner's window (T6). Nothing here reads a node's own D16 view.
     const anchor = ctx.checkpointAnchor(block.accountId, block.index);
     if (!anchor) return 'checkpoint without a held anchor';
-    const err = checkpointBlockError(block, head, anchor, ctx.checkpointPolicy());
+    const err = checkpointBlockError(block, head, anchor, ctx.checkpointPolicy(), ctx.ownChain(block.accountId));
+    if (err) return err;
+  }
+  if (block.type === 'recall') {
+    // D21: the sender's own send, past its horizon by the sender's own clock,
+    // refereed by k of n cosigners with 2k > n. Nothing here reads D16 state.
+    const err = recallBlockError(block, head, ctx.ownChain(block.accountId), ctx.checkpointPolicy());
     if (err) return err;
   }
   return undefined;

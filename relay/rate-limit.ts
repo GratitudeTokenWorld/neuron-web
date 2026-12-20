@@ -60,6 +60,9 @@ export const ipCheckpointLog = new Map<string, WindowEntry>();      // per PRESE
 /** `GET /judge/held` per IP per minute: a peer's release sweep asks ≤ 16 a minute (face-slots.ts). */
 export const HELD_IP_MAX = 60;
 export const ipHeldLog = new Map<string, WindowEntry>();            // per PRESENCE_IP_WINDOW_MS
+/** `GET /outcome` per IP per minute: each costs a signature; a peer's reconcile sweep asks ≤ 64 per 5 min (send-outcomes.ts). */
+export const OUTCOME_IP_MAX = 120;
+export const ipOutcomeLog = new Map<string, WindowEntry>();         // per PRESENCE_IP_WINDOW_MS
 
 /**
  * Sweep the IP-keyed limiter maps: their size is a number the abuser picks
@@ -78,12 +81,13 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipCalibrationPostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCalibrationGetLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCheckpointLog, PRESENCE_IP_WINDOW_MS)
-    + sweepExpiredWindows(ipHeldLog, PRESENCE_IP_WINDOW_MS);
+    + sweepExpiredWindows(ipHeldLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipOutcomeLog, PRESENCE_IP_WINDOW_MS);
   if (dropped > 0) {
     dlog(`[Limits] swept ${dropped} expired IP window(s) — `
       + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipJudgeTicketLog.size
         + ipPresencePostLog.size + ipPresenceGetLog.size + ipCalibrationPostLog.size + ipCalibrationGetLog.size
-        + ipCheckpointLog.size + ipHeldLog.size} live`);
+        + ipCheckpointLog.size + ipHeldLog.size + ipOutcomeLog.size} live`);
   }
 }
 

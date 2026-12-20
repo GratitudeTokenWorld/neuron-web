@@ -249,6 +249,10 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   node's own D16 view; its record is hashed and signed as bytes, so the codec
   accepts one encoding. A light claim counts every balance rise since the
   anchor as unshown. Cosigners state only what their own replay computes.
+- D21 (§4.6): a recalled or pooled send is a static fact of a HELD chain
+  (stratum 1); D16 runs over it and keeps that send's receive pending forever
+  — never refused. A referee commits to one outcome per send and persists it
+  before signing; recall and pool need 2k > n (`refereeQuorumError`).
 - A valid signature proves who signed, not that they may act: ownership,
   attester status and relay identity need their own proof.
 - Storage is paid on the storer's own chain (D2): every linked block carries
@@ -308,8 +312,9 @@ anyway before any shipped build. Verify against `dist/` after `npm run build`.
 | Synthetic face `TEST_FACE=1` (`core/test-face.ts`) | bypasses the camera = the liveness gate = one-human-one-account | `grep -r "neuron_test_face\|SYNTHETIC FACE" dist/` finds nothing |
 | Dev relay proxy (`network/dev-relay-proxy.ts`) | routes attestation through one origin, collapsing k-of-N to one server | `__DEV_RELAY_BASES__` bakes `{}`; `grep -r "/dev-relay/" dist/` finds nothing |
 | `REQUIRED_ATTESTERS` / `LOCAL_ONLY` lowering the quorum | a 1-attester client — and since D0 it is the client's CONSENSUS k | a build floors at 2 (`requiredAttesters`) |
-| Dev attester key (`__DEV_ATTESTERS__`, serve + `LOCAL_ONLY`) and the relay's LOCAL_ONLY self-trust at admission | trusts a key outside the baked set | a build throws if non-empty; never set `LOCAL_ONLY` on a relay box |
+| Dev attester key (`__DEV_ATTESTERS__`, serve + `LOCAL_ONLY`) and the relay's LOCAL_ONLY self-trust at admission | trusts a key outside the baked set — since D21, INSTEAD of it (n = 1, so the dev stack can referee: 2k > n) | a build throws if non-empty; never set `LOCAL_ONLY` on a relay box |
 | Relay dev route `POST /judge/dev-synthetic` (`relay/judge/service.ts`; LOCAL_ONLY + TEST_FACE=1, unbaked key, raw loopback) and the client's `devSyntheticJudgement` | attests a synthetic descriptor, or releases a recovery share on one — no liveness judged | `grep -r "dev-synthetic" dist/` finds nothing; `g1-resolve-smoke` checks it is 404 on every box |
+| `RECALL_AFTER_MS` (D21 recall horizon; serve + LOCAL_ONLY → `__RECALL_AFTER_MS__`, relay only under LOCAL_ONLY) | a consensus input: a shortened horizon lets a sender take back a payment within minutes | build bakes `undefined` (360 days); never set on a relay box |
 
 TLS is in front of the relays (2026-12-19) and every baked relay is a `/dns4/`
 wss address, so the proxy derives no routes even on the dev server — an https

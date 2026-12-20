@@ -25,6 +25,12 @@ export interface CreditContext {
   /** `block` sits at its index in a chain this node holds. */
   isHeld(block: Block): boolean;
   isFrozen(accountId: string): boolean;
+  /**
+   * D21 stratum 1: the send was recalled or pooled. Fixed before this
+   * fixpoint runs (a function of the held set), so it never releases; a change
+   * to it after a release needs `clear` + re-note (EngineLedger.recomputeCredits).
+   */
+  isVoided?(sendHash: string): boolean;
 }
 
 interface Pending { hash: string; accountId: string; index: number; sourceHash: string; amount: bigint }
@@ -132,7 +138,7 @@ export class PendingCredits {
   #releasable(recipient: string, sourceHash: string, amount: bigint): boolean {
     const src = this.ctx.getBlock(sourceHash);
     if (!src || src.type !== 'send' || src.recipient !== recipient || src.amount !== amount) return false;
-    if (this.ctx.isFrozen(src.accountId)) return false;
+    if (this.ctx.isFrozen(src.accountId) || this.ctx.isVoided?.(src.hash)) return false;
     if (this.#proven.has(src.hash)) return true;
     return this.ctx.isHeld(src) && this.isBacked(src);
   }

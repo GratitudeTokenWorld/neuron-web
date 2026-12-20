@@ -27,6 +27,8 @@ export interface ClaimHost {
   /** Pull an account's chain tail from its shard's holders. */
   resync(accountId: string): void;
   emit(event: string, data: unknown): void;
+  /** D21: has a referee recalled or pooled this send? (asked only for sends past the recall horizon) */
+  voidedByReferees?(sendHash: string): Promise<boolean>;
 }
 
 export class Claims {
@@ -49,6 +51,7 @@ export class Claims {
       // Never claim on a stale own-head (see ownChainIsCurrent); the entry
       // survives for the 20 s sweep.
       if (!(await this.ownChainIsCurrent(block.recipient!))) return;
+      if (!isNft && await this.host.voidedByReferees?.(block.hash)) return;
       const result = isNft
         ? await ledger.createReceiveNft(block.recipient!, block.hash, signer)
         : await ledger.createReceive(block.recipient!, block.hash, signer);
@@ -75,6 +78,7 @@ export class Claims {
         || ledger.getUnclaimedNftsForAccount(pub).length > 0;
       if (hasWork && !(await this.ownChainIsCurrent(pub))) continue;
       for (const { sendBlockHash, fromPub, amount } of ledger.getUnclaimedForAccount(pub)) {
+        if (await this.host.voidedByReferees?.(sendBlockHash)) continue;
         const result = await ledger.createReceive(pub, sendBlockHash, signer);
         if (result.block) {
           ledger.addBlock(result.block);

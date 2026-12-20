@@ -18,29 +18,57 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { EngineLedger } from '../src/ledger/engine-ledger.js';
 import { decodeBlock, type Block } from '../src/engine/core/block.js';
-import { cosign, encodeStatement, type Cosignature } from '../src/engine/core/checkpoint.js';
+import {
+  checkpointPolicyFrom, cosign, encodeStatement, MAX_POOLED, refereeQuorumError, type D21_DEFAULTS,
+  type CheckpointPolicy, type Cosignature,
+} from '../src/engine/core/checkpoint.js';
+import { potEventsFromChains, ubiClaimOf, type PotEvents } from '../src/engine/core/ubi.js';
+import {
+  commitPool, decideRecall, isVoidedHere, saveSendOutcomes, sendOutcomesVersion, signedAnswer,
+} from './send-outcomes.js';
+import { readJsonBody } from './http-util.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { DEFAULT_NUM_SHARDS } from '../src/engine/core/partition.js';
 import type { AttesterKey } from './identity-keys.js';
 import { admissionPolicyFor, engineArchiveVersion, engineBlockStore } from './engine-blocks.js';
 import type { EngineRowStore } from './engine-row-store.js';
 import { networkParam } from './http-util.js';
-import { CHECKPOINT_IP_MAX, PRESENCE_IP_WINDOW_MS, checkAndRecordIp, getClientIp, ipCheckpointLog } from './rate-limit.js';
+import {
+  CHECKPOINT_IP_MAX, OUTCOME_IP_MAX, PRESENCE_IP_WINDOW_MS, checkAndRecordIp, getClientIp, ipCheckpointLog, ipOutcomeLog,
+} from './rate-limit.js';
 import { dlog } from './config.js';
 
 /** At most one archive replay per network per this interval (ASSUMED: a 5 s staleness costs a client one retry). */
 export const REBUILD_MIN_MS = 5_000;
 
-interface Built { ledger: EngineLedger; version: number; at: number }
+interface Built { ledger: EngineLedger; version: string; at: number; pot: PotEvents }
+
+/** ⚠ DEV ONLY: D21 clocks for a LOCAL_ONLY stack (server.ts, RECALL_AFTER_MS); production keeps D21_DEFAULTS. */
+let d21Overrides: Partial<typeof D21_DEFAULTS> = {};
+export function setD21Overrides(o: Partial<typeof D21_DEFAULTS>): void { d21Overrides = o; built.clear(); }
+
+/** The policy this relay cosigns and referees under: the admission set and k, D21's clocks. */
+export function relayCheckpointPolicy(network: string): CheckpointPolicy {
+  return checkpointPolicyFrom(admissionPolicyFor(network), d21Overrides);
+}
 /** network → its replay. Two networks at most (networkParam); replaced on rebuild, so nothing accumulates. */
 const built = new Map<string, Built>();
 
 /** This relay's validated view of `network`, rebuilt when the archive moved and the interval allows. */
 export function cosignerLedger(network: 'testnet' | 'mainnet', store: EngineRowStore = engineBlockStore, now = Date.now()): EngineLedger {
+  return cosignerView(network, store, now).ledger;
+}
+
+/** The replay plus the UBI pot's events derived from it (rebuilt together). */
+export function cosignerView(network: 'testnet' | 'mainnet', store: EngineRowStore = engineBlockStore, now = Date.now()): Built {
   const prior = built.get(network);
-  const version = engineArchiveVersion();
-  if (prior && (prior.version === version || now - prior.at < REBUILD_MIN_MS)) return prior.ledger;
+  // The referee's commitments are part of the view: a recall committed here voids its receive's credit.
+  const version = `${engineArchiveVersion()}:${sendOutcomesVersion()}`;
+  if (prior && (prior.version === version || now - prior.at < REBUILD_MIN_MS)) return prior;
   const ledger = new EngineLedger(network, DEFAULT_NUM_SHARDS, admissionPolicyFor(network));
+  const policy = relayCheckpointPolicy(network);
+  ledger.setCheckpointPolicy(policy);
+  ledger.setVoidOverlay(h => isVoidedHere(network, h));
   const blocks: Block[] = [];
   for (const row of store.values()) {
     if (row.network !== network) continue;
@@ -51,8 +79,10 @@ export function cosignerLedger(network: 'testnet' | 'mainnet', store: EngineRowS
   blocks.sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : a.index - b.index));
   const r = ledger.replayPersisted(blocks);
   dlog(`[Checkpoint] replayed ${network}: ${r.applied} applied, ${r.restored} restored, ${r.failed} refused`);
-  built.set(network, { ledger, version, at: now });
-  return ledger;
+  const pot = potEventsFromChains(ledger.heldAccountIds().map(id => ledger.getAccountChain(id)), policy);
+  const b = { ledger, version, at: now, pot };
+  built.set(network, b);
+  return b;
 }
 
 /** Drop the replays (a wipe). */
@@ -69,15 +99,25 @@ export type CosignOutcome =
  */
 export function cosignCheckpoint(
   ledger: EngineLedger, store: EngineRowStore, network: string, pub: string, through: number, hash: string,
-  key: AttesterKey, now = Date.now(),
+  key: AttesterKey, now = Date.now(), pot: PotEvents = { openPeriods: [], pooled: new Map(), claimers: new Map() },
 ): CosignOutcome {
   if (!/^0[23][0-9a-f]{64}$/.test(pub) || !Number.isSafeInteger(through) || through < 0 || !/^[0-9a-f]{64}$/.test(hash)) {
     return { ok: false, status: 400, error: 'bad request' };
   }
-  const statement = ledger.checkpointStatement(pub, through);
-  if (!statement) return { ok: false, status: 404, error: 'chain not validated here through that index (frozen, refused, or not yet archived)' };
-  if (statement.throughHash !== hash) return { ok: false, status: 409, error: 'a different block is at that index here' };
+  const plain = ledger.checkpointStatement(pub, through);
+  if (!plain) return { ok: false, status: 404, error: 'chain not validated here through that index (frozen, refused, or not yet archived)' };
+  if (plain.throughHash !== hash) return { ok: false, status: 409, error: 'a different block is at that index here' };
   if (store.head(network, pub) > through) return { ok: false, status: 409, error: 'a later block is archived: a checkpoint goes over the head' };
+  const chain = ledger.getAccountChain(pub);
+  if (through !== chain.length - 1) return { ok: false, status: 409, error: 'a later block is validated here: a checkpoint goes over the head' };
+  const policy = ledger.checkpointPolicy;
+  // D21: the owner's own sends nobody claimed or recalled for poolAfterMs — pooled only under a policy that
+  // can referee, and committed here (exclusive with claim and recall) before the statement is signed.
+  const poolable = refereeQuorumError(policy) ? [] : ledger.ownUnclaimedSends(pub)
+    .filter(b => now >= b.timestamp + policy.poolAfterMs)
+    .map(b => b.hash).sort().slice(0, MAX_POOLED);
+  const pooled = commitPool(network, poolable, now).sort();
+  const statement = ledger.checkpointStatement(pub, through, { ...ubiClaimOf(chain, pot, policy, now), pooled })!;
   return { ok: true, statement: encodeStatement(statement), cosig: cosign(statement, key, now) };
 }
 
@@ -95,7 +135,8 @@ export function handleCheckpoint(req: IncomingMessage, res: ServerResponse, key:
   const pub = String(q.get('pub') || '');
   const through = Number(q.get('through'));
   const hash = String(q.get('hash') || '');
-  const out = cosignCheckpoint(cosignerLedger(network), engineBlockStore, network, pub, through, hash, key);
+  const view = cosignerView(network);
+  const out = cosignCheckpoint(view.ledger, engineBlockStore, network, pub, through, hash, key, Date.now(), view.pot);
   if (!out.ok) {
     console.log(`[Checkpoint] refused ${pub.slice(0, 12)}… #${q.get('through')}: ${out.error}`);
     res.writeHead(out.status, headers);
@@ -103,6 +144,52 @@ export function handleCheckpoint(req: IncomingMessage, res: ServerResponse, key:
     return;
   }
   console.log(`[Checkpoint] cosigned ${pub.slice(0, 12)}… through #${through}`);
+  // A pool committed for this statement must be durable before it is signed out (D21 exclusivity).
+  saveSendOutcomes().then(() => {
+    res.writeHead(200, headers);
+    res.end(JSON.stringify({ statement: bytesToBase64(out.statement), cosig: out.cosig }));
+  }, () => { res.writeHead(503, headers); res.end(JSON.stringify({ error: 'could not persist the referee commitment' })); });
+}
+
+/**
+ * POST /recall {network, sendHash, ts, sig} → { cosig } (send-outcomes.ts →
+ * decideRecall). The commitment is persisted BEFORE the cosignature leaves.
+ * IP-limited with the checkpoint requests (one verify each).
+ */
+export async function handleRecall(req: IncomingMessage, res: ServerResponse, key: AttesterKey) {
+  const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' };
+  const ip = getClientIp(req);
+  if (!checkAndRecordIp(ipCheckpointLog, ip, CHECKPOINT_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) {
+    res.writeHead(429, headers); res.end(JSON.stringify({ error: 'too many requests' })); return;
+  }
+  let body: Record<string, unknown>;
+  try { body = (await readJsonBody(req)) as Record<string, unknown>; } catch { res.writeHead(400, headers); res.end(JSON.stringify({ error: 'bad body' })); return; }
+  const network = body?.network === 'mainnet' ? 'mainnet' : 'testnet';
+  const r = decideRecall(
+    { network, sendHash: String(body?.sendHash ?? ''), ts: Number(body?.ts), sig: String(body?.sig ?? '') },
+    engineBlockStore, relayCheckpointPolicy(network), key,
+  );
+  if (!r.ok) {
+    console.log(`[Outcome] recall refused ${String(body?.sendHash ?? '').slice(0, 12)}…: ${r.error}`);
+    res.writeHead(r.status, headers);
+    res.end(JSON.stringify({ error: r.error, ...(r.eligibleAt ? { eligibleAt: r.eligibleAt } : {}), ...(r.kind ? { kind: r.kind } : {}) }));
+    return;
+  }
+  try { await saveSendOutcomes(); } catch { res.writeHead(503, headers); res.end(JSON.stringify({ error: 'could not persist the referee commitment' })); return; }
+  console.log(`[Outcome] recall cosigned ${String(body.sendHash).slice(0, 12)}…`);
   res.writeHead(200, headers);
-  res.end(JSON.stringify({ statement: bytesToBase64(out.statement), cosig: out.cosig }));
+  res.end(JSON.stringify({ cosig: r.cosig }));
+}
+
+/** GET /outcome?network&send → this referee's signed answer (none | claim | recall | pool). */
+export function handleOutcome(req: IncomingMessage, res: ServerResponse, key: AttesterKey) {
+  const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' };
+  if (!checkAndRecordIp(ipOutcomeLog, getClientIp(req), OUTCOME_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) {
+    res.writeHead(429, headers); res.end(JSON.stringify({ error: 'too many requests' })); return;
+  }
+  const q = new URL(req.url ?? '', 'http://x').searchParams;
+  const send = String(q.get('send') || '');
+  if (!/^[0-9a-f]{64}$/.test(send)) { res.writeHead(400, headers); res.end(JSON.stringify({ error: 'bad request' })); return; }
+  res.writeHead(200, headers);
+  res.end(JSON.stringify(signedAnswer(networkParam(q), send, key)));
 }

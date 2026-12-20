@@ -42,7 +42,9 @@ export type BlockType =
   // D2: the account declares what it asks the network to keep (content/storage-charge.ts).
   | 'storage-commit'
   // Chain retention step 2: a k-cosigned statement of the parent's state (checkpoint.ts).
-  | 'checkpoint';
+  | 'checkpoint'
+  // D21: the sender takes back its own unclaimed send after the recall horizon, refereed (send-outcome.ts).
+  | 'recall';
 
 /** The receipt shape as it appears on the wire (mirrors `content/read-receipts.ts`). */
 export interface ReadReceiptWire {
@@ -129,6 +131,8 @@ export interface BlockContent {
   storageCharge?: bigint;
   /** checkpoint-only: the cosigned record's exact bytes, hex (engine/core/checkpoint.ts). */
   checkpoint?: Hex;
+  /** recall-only: the referees' outcome record's exact bytes, hex (engine/core/send-outcome.ts). */
+  outcome?: Hex;
 }
 
 export interface Block extends BlockContent {
@@ -193,6 +197,10 @@ function canonicalContent(c: BlockContent): Record<string, unknown> {
     out.storage = c.storage;
   } else if (c.type === 'checkpoint') {
     out.checkpoint = c.checkpoint;
+  } else if (c.type === 'recall') {
+    out.sourceHash = c.sourceHash;
+    out.amount = c.amount?.toString();
+    out.outcome = c.outcome;
   }
   if (c.type !== 'open') {
     // Signed on every linked block: unsigned, a relay could restate an account's

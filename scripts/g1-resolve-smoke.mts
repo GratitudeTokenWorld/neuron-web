@@ -55,6 +55,7 @@ import { liveIdentity } from './probe-identity.mjs';
 import { signTicketRequest } from '../src/core/judge-protocol.js';
 import { fetchCosignatures } from '../src/network/node/checkpoints.js';
 import { checkpointPolicyFrom, cosignaturesError } from '../src/engine/core/checkpoint.js';
+import { outcomeAnswerValid, recallRequestPayload } from '../src/engine/core/send-outcome.js';
 
 const POLICY = identityPolicyFor('testnet');
 
@@ -251,6 +252,19 @@ check(
   for (const r of RELAYS) {
     const res = await fetch(`${r.http}/checkpoint?network=testnet&pub=${senderId}&through=1&hash=${chain.blocks[1]!.hash}`);
     check(res.status === 409, `${r.name} refuses to cosign a non-head index (a checkpoint there would fork its author): ${res.status}`);
+  }
+  // D21 referee: every relay answers about a send with a signed, designated answer; a
+  // recall of a fresh send (horizon 360 days) is refused before anything is committed.
+  const sendHash = chain.blocks.find((b) => b.type === 'send')?.hash;
+  for (const r of RELAYS) {
+    if (!sendHash) break;
+    const a = await (await fetch(`${r.http}/outcome?network=testnet&send=${sendHash}`)).json();
+    check(outcomeAnswerValid(a, 'testnet', sendHash, cpPolicy.cosigners) && ['none', 'claim'].includes(a.kind),
+      `${r.name} answers /outcome signed by a baked attester (${a?.kind})`);
+    const ts = Date.now();
+    const rec = await fetch(`${r.http}/recall`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ network: 'testnet', sendHash, ts, sig: sign(recallRequestPayload('testnet', sendHash, ts), keys.priv) }) });
+    check(rec.status === 425 || rec.status === 409, `${r.name} refuses to recall a send before its 360-day horizon: ${rec.status}`);
   }
 }
 

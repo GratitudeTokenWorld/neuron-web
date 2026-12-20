@@ -27,6 +27,7 @@ function ctx(over: Partial<RuleContext> = {}): RuleContext {
     validateStorage: () => null,
     checkpointAnchor: () => undefined,
     checkpointPolicy: () => checkpointPolicyFrom(POLICY),
+    ownChain: () => ({ ownBlock: () => undefined, resolvedOnChain: () => false, isSubAccount: false }),
     ...over,
   };
 }

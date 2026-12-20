@@ -1477,7 +1477,20 @@
             <input type="text" class="form-input" id="txAmount" placeholder="0.001" inputmode="decimal" />
           </div>
         </div>
+        <p id="txRecipientWarning" class="hint" style="display:none;color:var(--warning);font-size:12px;margin:8px 0;"></p>
         <button class="btn btn-primary" id="btnSendTx">Send</button>
+      </div>
+
+      <!-- D21: own sends nobody has claimed yet; recallable after the horizon -->
+      <div class="card" id="pendingSendsCard" style="display:none;">
+        <div class="card-title">Waiting to be claimed</div>
+        <p style="color:var(--text-dim);font-size:12px;margin-bottom:12px;">A payment waits until its recipient claims it. If they never do, you can recall it after <span id="recallDays">360</span> days; after 10 years it goes to the shared UBI pot.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>To</th><th>Amount</th><th>Sent</th><th>Recallable from</th><th></th></tr></thead>
+            <tbody id="pendingSendList"></tbody>
+          </table>
+        </div>
       </div>
 
       <!-- NFTs (native) -->

@@ -55,7 +55,7 @@ import { loadGeneration, loadOperators } from './generation.js';
 import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
 import { engineBlockStore, loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy } from './engine-blocks.js';
 import { requestArchiveBackfill } from './backfill.js';
-import { BAKED_ATTESTERS, identityPolicy } from '../src/engine/core/trusted-attesters.js';
+import { identityPolicy } from '../src/engine/core/trusted-attesters.js';
 import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
 import { loadAccounts, saveAccounts, sweepPendingAccounts } from './accounts.js';
 import { TOMBSTONE_SWEEP_MS, loadFiles, retireExpiredTombstones, saveFiles } from './files.js';
@@ -63,6 +63,8 @@ import { IP_LOG_SWEEP_MS, sweepIpLogs } from './rate-limit.js';
 import { onPresenceOpenMissing, sweepPresence } from './presence.js';
 import { sweepProbeResults } from './calibration.js';
 import { createRelayHttpServer, listenOrExit } from './http.js';
+import { loadSendOutcomes, reconcileTentative, saveSendOutcomes } from './send-outcomes.js';
+import { relayCheckpointPolicy, setD21Overrides } from './checkpoints.js';
 import { attachSmokeHub } from './smoke-hub.js';
 import { startP2P } from './p2p.js';
 
@@ -89,6 +91,7 @@ function startTimers() {
   setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
   setInterval(retireExpiredTombstones, TOMBSTONE_SWEEP_MS).unref?.();
   setInterval(() => { saveUsernames().catch(() => {}); }, 5_000);
+  setInterval(() => { saveSendOutcomes().catch(() => {}); }, 5_000);
 }
 
 // ── Start relay ───────────────────────────────────────────────────────────────
@@ -105,8 +108,15 @@ async function main() {
   // Admission only; consensus is each client's addBlock.
   if (process.env.LOCAL_ONLY) {
     const k = Number(process.env.REQUIRED_ATTESTERS) >= 1 ? Number(process.env.REQUIRED_ATTESTERS) : 1;
-    setOpenAdmissionPolicy((n) => identityPolicy(n, [...(BAKED_ATTESTERS[n] ?? []), attester.pub], k));
+    // This relay's key ONLY (the dev client trusts the same set, engine-ledger.ts): counted with the
+    // unreachable baked boxes it would be n = 3 at k = 1, which cannot referee D21 (2k > n).
+    setOpenAdmissionPolicy((n) => identityPolicy(n, [attester.pub], k));
     console.warn(`[Attester] LOCAL_ONLY: admitting opens attested by this relay at k=${k} — DEV ONLY`);
+    const recallAfterMs = Number(process.env.RECALL_AFTER_MS);
+    if (recallAfterMs > 0) {
+      setD21Overrides({ recallAfterMs });
+      console.warn(`[Outcome] LOCAL_ONLY: recall horizon ${recallAfterMs} ms — DEV ONLY`);
+    }
   }
   await loadFaceDB();
   await loadUsernames();
@@ -115,6 +125,8 @@ async function main() {
   // Not gated on ARCHIVE_ENABLED: shares are identity infrastructure, not archival.
   await loadRecoveryShares();
   // The engine archive first: the directory admits a record only for an account whose open it holds (S40 (c)).
+  // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
+  if (ARCHIVE_ENABLED) await loadSendOutcomes();
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); }
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
@@ -163,6 +175,18 @@ async function main() {
       hasOpen: (n, a) => engineBlockStore.hasOpen(n, a),
     }).catch((e) => console.error('[Attester] slot release sweep failed:', e));
   }, 60_000).unref?.();
+  // D21: a tentative recall/pool that can no longer reach k becomes a claim (send-outcomes.ts).
+  const peerBases = PEER_RELAYS.map(peerRelayHttpBase).filter((b): b is string => !!b);
+  const askOutcome = async (network: string, send: string) => (await Promise.allSettled(peerBases.map(async (b) => {
+    const r = await fetch(`${b}/outcome?network=${network}&send=${send}`, { signal: AbortSignal.timeout(5_000) });
+    return r.ok ? r.json() : null;
+  }))).flatMap(x => (x.status === 'fulfilled' && x.value ? [x.value] : []));
+  setInterval(() => {
+    (async () => {
+      for (const n of ['testnet', 'mainnet'] as const) await reconcileTentative(relayCheckpointPolicy(n), attester.pub, askOutcome);
+      await saveSendOutcomes();
+    })().catch((e) => console.error('[Outcome] reconcile sweep failed:', e));
+  }, 5 * 60_000).unref?.();
   // A bind failure here is fatal and logged (http.ts → listenOrExit explains why).
   listenOrExit(httpServer, PORT + 2, () => console.log(`[Relay] HTTP/face-verify server listening on port ${PORT + 2}`));
 

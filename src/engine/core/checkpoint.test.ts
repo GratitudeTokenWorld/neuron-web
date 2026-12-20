@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   cosign, decodeCheckpoint, encodeCheckpoint, encodeStatement, cosignaturesError, checkpointPolicyFrom,
-  periodOf, checkpointFromHex, MAX_COSIGS, type Checkpoint, type CheckpointStatement,
+  periodOf, checkpointFromHex, decodeStatement, MAX_COSIGS, MAX_POOLED, type Checkpoint, type CheckpointStatement,
 } from './checkpoint.js';
 import { generateKeyPair } from './keys.js';
 import { bytesToHex } from './hash.js';
@@ -12,7 +12,7 @@ const T = 1_766_000_000_000;
 const stmt = (over: Partial<CheckpointStatement> = {}): CheckpointStatement => ({
   network: 'testnet', accountId: '02' + 'ab'.repeat(32), seq: 1, prev: 'cd'.repeat(32),
   throughIndex: 7, throughHash: 'ef'.repeat(32), throughRoot: '12'.repeat(32),
-  balance: 1_000_000_000n, pending: 5_000n, ...over,
+  balance: 1_000_000_000n, pending: 5_000n, ubiThrough: 0, ubi: 0n, pooled: [], ...over,
 });
 const signed = (s = stmt(), at = T): Checkpoint => ({ statement: s, cosigs: TEST_ATTESTERS.map(a => cosign(s, a, at)) });
 const policy = checkpointPolicyFrom(testIdentityPolicy('testnet'));
@@ -35,8 +35,17 @@ describe('checkpoint record — one binary encoding per statement', () => {
     expect(() => decodeCheckpoint(Uint8Array.of(...bytes, 0))).toThrow(/trailing/);
     // Truncated.
     expect(() => decodeCheckpoint(bytes.slice(0, -1))).toThrow(/truncated/);
-    // Unknown version.
-    expect(() => decodeCheckpoint(Uint8Array.of(2, ...bytes.slice(1)))).toThrow(/version/);
+    // Unknown version — v1 (pre-D21, no UBI/pool fields) included.
+    expect(() => decodeCheckpoint(Uint8Array.of(1, ...bytes.slice(1)))).toThrow(/version/);
+    expect(() => decodeCheckpoint(Uint8Array.of(3, ...bytes.slice(1)))).toThrow(/version/);
+    // Pooled hashes out of order, or past the cap.
+    const two = { ...c.statement, pooled: ['11'.repeat(32), '22'.repeat(32)] };
+    expect(() => encodeStatement({ ...two, pooled: [...two.pooled].reverse() })).toThrow(/ascending/);
+    const sb = encodeStatement(two);
+    const flipped = Uint8Array.of(...sb.slice(0, -64), ...sb.slice(-32), ...sb.slice(-64, -32));
+    expect(() => decodeStatement(flipped)).toThrow(/ascending/);
+    expect(() => encodeStatement({ ...c.statement, pooled: Array.from({ length: MAX_POOLED + 1 }, (_, i) => i.toString(16).padStart(64, '0')) })).toThrow(/at most/);
+    expect(decodeStatement(sb)).toEqual(two);
     // Non-minimal varint for the cosig count: 0x82 0x00 means 2, padded.
     const padded = Uint8Array.of(...bytes.slice(0, stmtLen), 0x82, 0x00, ...bytes.slice(stmtLen + 1));
     expect(() => decodeCheckpoint(padded)).toThrow(/non-minimal/);
@@ -53,6 +62,18 @@ describe('checkpoint record — one binary encoding per statement', () => {
     expect(() => encodeCheckpoint({ ...c, cosigs: Array.from({ length: MAX_COSIGS + 1 }, () => cosign(c.statement, generateKeyPair(), T)) })).toThrow();
     // Uppercase hex on the block side.
     expect(() => checkpointFromHex(bytesToHex(bytes).toUpperCase())).toThrow(/lowercase/);
+  });
+});
+
+describe('D21 fields — MEASURED bytes a checkpoint carries for the UBI pot and pooling', () => {
+  it('+3 B with nothing claimed or pooled; +2..3 B more for a share; +32 B per pooled send', () => {
+    const base = encodeStatement(stmt()).length;
+    // ubiThrough (period ~56 → 1 B LEB128) + ubi 0 (1 B) + pooled count (1 B).
+    expect(encodeStatement(stmt({ ubiThrough: 56 })).length - base).toBe(0);   // 0 and 56 both 1 B
+    const v1Equivalent = base - 3;
+    expect(encodeStatement(stmt({ ubiThrough: 56, ubi: 1_000n })).length - v1Equivalent).toBe(4);          // 1 UNIT share
+    expect(encodeStatement(stmt({ ubiThrough: 56, ubi: 1_000_000n })).length - v1Equivalent).toBe(5);      // 1,000 UNIT share
+    expect(encodeStatement(stmt({ pooled: ['11'.repeat(32), '22'.repeat(32)] })).length - base).toBe(64);
   });
 });
 

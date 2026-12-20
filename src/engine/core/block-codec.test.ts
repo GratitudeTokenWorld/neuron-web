@@ -83,6 +83,7 @@ function blockOf(type: BlockType, seed: number): Block {
       case 'nft-send': return { tokenId: h32(), recipient: OTHER.pub, recipientName: maybe(pick(STRINGS)) };
       case 'nft-receive': return { tokenId: h32(), sourceHash: h32(), senderPub: OTHER.pub, senderName: maybe(pick(STRINGS)) };
       case 'nft-burn': return { tokenId: h32() };
+      case 'recall': return { sourceHash: h32(), amount: pick(BIGINTS), outcome: maybe(h32()) };
       case 'storage-register': return { storage: { capacityGB: pick([0.5, 1, 100, 2.25]), deviceId: maybe(pick(STRINGS)), deviceClass: maybe('phone'), declaredConcurrency: maybe(pick(NUMBERS)) } };
       case 'storage-deregister': return { storage: { capacityGB: pick([1, 100]) } };
       case 'storage-settle': {

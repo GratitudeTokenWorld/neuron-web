@@ -66,6 +66,34 @@ export function refreshTxAssets() {
 
   // NFT table
   refreshNFTTransferList();
+  refreshPendingSends();
+}
+
+const DAY_MS = 24 * 3600_000;
+
+/** D21: our own sends nobody has claimed here, with when each becomes recallable. */
+export function refreshPendingSends(now = Date.now()): void {
+  const policy = node.ledger.checkpointPolicy;
+  const rows: string[] = [];
+  for (const acc of appState.localAccounts) {
+    for (const s of node.ledger.ownUnclaimedSends(acc.pub)) {
+      const at = s.timestamp + policy.recallAfterMs;
+      const ready = now >= at;
+      rows.push(`<tr>
+        <td>${escHtml(resolveNamePlain(s.recipient ?? ''))}</td>
+        <td>${formatUNIT(Number(s.amount ?? 0n))} UNIT</td>
+        <td>${escHtml(new Date(s.timestamp).toLocaleDateString())}</td>
+        <td>${escHtml(new Date(at).toLocaleString())}</td>
+        <td><button class="btn btn-outline btn-recall" data-send="${escHtml(s.hash)}" data-from="${escHtml(acc.pub)}"${ready ? '' : ' disabled title="Not yet: the recipient has until then to claim"'}>Recall</button></td>
+      </tr>`);
+    }
+  }
+  const card = $('#pendingSendsCard') as HTMLElement;
+  card.style.display = rows.length ? '' : 'none';
+  ($('#recallDays') as HTMLElement).textContent = String(Math.round(policy.recallAfterMs / DAY_MS * 1000) / 1000);
+  const tbody = $('#pendingSendList');
+  const html = rows.join('');
+  if (tbody.innerHTML !== html) tbody.innerHTML = html;
 }
 
 function refreshNFTTransferList() {

@@ -48,7 +48,7 @@ export class BlockCodecError extends Error {
 const TYPES: readonly BlockType[] = [
   'open', 'send', 'receive', 'update', 'nft-mint', 'nft-send', 'nft-receive', 'nft-burn',
   'storage-register', 'storage-deregister', 'storage-settle', 'storage-commit',
-  'checkpoint',
+  'checkpoint', 'recall',
 ];
 const TYPE_TAG = new Map(TYPES.map((t, i) => [t, i]));
 
@@ -80,6 +80,8 @@ const TYPE_FIELDS: Readonly<Record<BlockType, readonly FieldSpec[]>> = {
   // The k-cosigned record (checkpoint.ts), carried as its exact bytes: what the
   // cosigners signed. The block rule decodes it strictly (block-rules.ts).
   checkpoint: [['checkpoint', 'blob'], ...LINKED],
+  // D21: the sender's recall of its own send, carrying the referees' record as its exact bytes (send-outcome.ts).
+  recall: [['sourceHash', 'h32'], ['amount', 'ubig'], ['outcome', 'blob'], ...LINKED],
 };
 
 /** A checkpoint record's bytes (checkpoint.ts MAX_CHECKPOINT_BYTES is the real cap; this is the codec's). */

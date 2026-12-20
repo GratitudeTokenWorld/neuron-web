@@ -512,7 +512,7 @@ export function measureBuiltCheckpoint(chains: MeasuredChains): BuiltCheckpointC
   const statement: CheckpointStatement = {
     network: 'testnet', accountId: a.keys.pub, seq: 1, prev: a.blocks[0]!.hash,
     throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
-    balance: h.balance, pending: 12_500n,
+    balance: h.balance, pending: 12_500n, ubiThrough: 0, ubi: 0n, pooled: [],
   };
   const ts = h.timestamp + 1;
   const cosigs = [generateKeyPair(), generateKeyPair()].map(k => cosign(statement, k, ts, ts + MAX_ATTESTATION_TTL_MS));

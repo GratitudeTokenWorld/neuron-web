@@ -89,6 +89,7 @@ export function buildSenderChain(
       const statement: CheckpointStatement = {
         network: 'testnet', accountId: keys.pub, seq: anchor.seq + 1, prev: anchor.hash,
         throughIndex: i - 1, throughHash: parent.hash, throughRoot: parent.accumulatorRoot, balance, pending: 0n,
+        ubiThrough: 0, ubi: 0n, pooled: [],
       };
       const ts = t0 + i;
       const cp = createBlock({

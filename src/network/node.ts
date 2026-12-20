@@ -28,6 +28,7 @@ import {
 } from './node/withdrawal-sweep';
 import { Claims } from './node/claims';
 import { checkpointBeforeSend } from './node/checkpoints';
+import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './node/recall';
 import type { SignerKeys } from '../ledger/engine/types';
 import { gossipSubAdapter, type PubsubLike } from './node/peers';
 import { RelayBases, checkRelayLivenessWith, RELAY_LIVENESS_INTERVAL_MS } from './node/relays';
@@ -125,6 +126,12 @@ export class NeuronNode extends EventEmitter {
       bases: () => this.relayResolveBases(),
       resync: (accountId) => this.engineResyncAccount(accountId),
       emit: (event, data) => this.emit(event, data),
+      // D21: a send old enough to have been recalled is claimed only if no referee voided it.
+      voidedByReferees: async (sendHash) => {
+        const send = this.ledger.allBlocks.get(sendHash);
+        if (!send || Date.now() < recallableAt(send, this.ledger.checkpointPolicy)) return false;
+        return refereesVoided(this.relayResolveBases(), this.ledger.network, sendHash, this.ledger.checkpointPolicy);
+      },
     });
     this.storage = new StorageManager(this.ledger, this.net, this.store, this.localKeys);
     // Only the archives can CONFIRM a file announcement landed; StorageManager
@@ -604,6 +611,20 @@ export class NeuronNode extends EventEmitter {
         console.log(`[Checkpoint] due (${r.reason}) but not written: ${r.error}`);
       }
     } catch (e) { console.warn('[Checkpoint] skipped:', e); }
+  }
+
+  /**
+   * D21: recall our own unclaimed send past its horizon — referees cosign,
+   * the recall block is written and published. Explicit, user-initiated: one
+   * writer per chain.
+   */
+  async recallSend(pub: string, sendHash: string, keys: SignerKeys): Promise<RecallAttempt> {
+    const send = this.ledger.getAccountChain(pub).find(b => b.hash === sendHash);
+    if (!send || send.type !== 'send') return { error: 'not a send of this account' };
+    const r = await recallSend(this.ledger, this.relayResolveBases(), pub, send, keys);
+    if (!r.block) return r;
+    const sub = await this.submitBlock(r.block);
+    return sub.success ? r : { error: sub.error ?? 'submit failed' };
   }
 
   async submitBlock(eb: EngineBlock): Promise<{ success: boolean; error?: string }> {

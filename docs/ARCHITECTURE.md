@@ -453,8 +453,8 @@ shares (per owner), `recovery-share.ts` (one account's shares),
 ### 4.6 Checkpoints — chain retention step 2 (D19, built 2026-12-20)
 
 DECISIONS.md → *chain retention* and *residuals* (2026-12-19/20). What is built:
-the checkpoint, the D19 closure, the S37 bound. **Pruning and return-to-sender
-are not built** (plan below).
+the checkpoint, the D19 closure, the S37 bound, and D21 (wait / recall after
+360 days / 10-year UBI pot — *D21* below). **Pruning is not built** (plan below).
 
 **The record** (`engine/core/checkpoint.ts`). A `checkpoint` block (codec tag
 12) on the account's OWN chain, written by the account, carrying a record
@@ -462,7 +462,7 @@ about its parent:
 
 | part | binary (hashed and signed in this form) |
 |---|---|
-| statement | `u8 version (1)`, `str network`, `accountId 33`, `uv seq` (1, 2, …), `prev 32` (previous checkpoint block, or the open for seq 1), `uv throughIndex`, `throughHash 32`, `throughRoot 32`, `ubig balance` (the parent's WRITTEN balance), `ubig pending` (D16 credit through `throughIndex`) |
+| statement | `u8 version (2)`, `str network`, `accountId 33`, `uv seq` (1, 2, …), `prev 32` (previous checkpoint block, or the open for seq 1), `uv throughIndex`, `throughHash 32`, `throughRoot 32`, `ubig balance` (the parent's WRITTEN balance), `ubig pending` (D16 credit through `throughIndex`), `uv ubiThrough`, `ubig ubi` (D21's UBI share credited here), `uv n` + n × `sendHash 32` strictly ascending (≤ 64: this account's own sends pooled here) |
 | cosignatures | `uv n` (1..8), then per signer, strictly ascending: `signer 33`, `uv issuedAt`, `uv expiresAt`, `sig 64` over `str "neuron-checkpoint-v1" ‖ uv len ‖ statement ‖ uv issuedAt ‖ uv expiresAt ‖ signer` |
 
 The block carries the record's exact bytes (`checkpoint`, hex in the block
@@ -481,8 +481,9 @@ order. The statement must describe exactly the parent (index, hash, root, the
 written balance — a spendable balance with pending omitted is refused), follow
 the previous checkpoint (`seq`, `prev`), and carry k valid cosignatures from
 the designated set, each with a window ≤ 15 min holding the block's timestamp
-(T6). The block preserves the balance and pays its storage charge (D2) like
-every linked block.
+(T6). The block's balance is its parent's plus exactly `ubi`, and it pays its
+storage charge (D2) like every linked block. D21's checks (below) are part of
+the same rule.
 
 **Who cosigns, and why the signature means "validated".** The designated set
 is the **baked attester set at the identity k** (`checkpointPolicyFrom` over
@@ -574,10 +575,72 @@ under 6 KB.
    "shown"), which is monotone; the return credits the sender. The test to
    write first: "return and late claim never both credit", in all replay
    orders. This leans on the cosigners as the serialisation point for one
-   send — a decision for Lucian (PROPOSALS D21). **Unsolved:** D16 releases
-   a receive whose source is held and backed; a return arriving later would
-   have to undo that release, which breaks the monotonicity every replay
-   order relies on. That is why it is not half-built.
+   send — a decision for Lucian (PROPOSALS D21). *Superseded: built as D21
+   below (recall after 360 days, decided 2026-12-20 evening).*
+
+**D21 — wait, recall, pool, UBI (built 2026-12-20, `engine/core/send-outcome.ts`,
+`ubi.ts`, `relay/send-outcomes.ts`; needs a wipe: checkpoint v2, codec tag 13).**
+- *Wait.* A send stays claimable until it is claimed, recalled or pooled.
+- *Recall* — a `recall` block on the SENDER's chain (`sourceHash`, `amount`,
+  `outcome`): its own earlier send, the same amount, balance = parent's + amount,
+  dated ≥ send + `recallAfterMs` (360 days — both timestamps the sender's, T3),
+  not already resolved on the chain, carrying an outcome record
+  (`u8 1 | str network | sendHash 32 | u8 kind=recall` + cosignatures as above,
+  domain `neuron-outcome-v1`; 261 B MEASURED with k = 2) cosigned by k
+  checkpoint cosigners in windows holding the block's timestamp.
+- *Pool* — a checkpoint's `pooled` list: the account's own sends, dated
+  ≥ `poolAfterMs` (10 × 365 days) before the checkpoint, not resolved on the chain.
+  The sender's balance does not change; the amount enters the pot of the
+  checkpoint's period.
+- *Referee exclusivity.* Each cosigner commits to at most one outcome per send
+  — claim (a receive archived there first), recall (the sender's signed
+  request, once `now ≥ max(send.ts, its own first sight) + recallAfterMs`, so a
+  back-dated send buys nothing), or pool (listed in a statement it signs) — and
+  persists it before signing. An outcome needs k of n, so two can both be
+  signed only if 2k ≤ n: `refereeQuorumError` refuses recalls and pools under
+  such a policy (today k = n = 2). A tentative recall/pool that can no longer
+  reach k (more than n − k other referees answer `claim`, signed — `GET
+  /outcome`) converts to claim on a 5-min sweep, so a race never strands both.
+  Exclusivity is a cosigner property, like the checkpoint itself: all k can
+  sign a recall over a claim (the same power as attesting a Sybil).
+- *Two strata, one fixpoint.* Stratum 1: the sends recalled or pooled by a
+  HELD chain's blocks (static facts of cosigned records). Stratum 2: D16 with
+  those sources never shown — a receive of a recalled/pooled send stays in its
+  chain, pending forever (never refused: honest-jitter rule). Both are functions
+  of the held set, so every replay order converges (MEASURED: accountId order,
+  reverse, 40 shuffles, `ledger/d21.test.ts`). The one non-monotone step in
+  TIME: a recall arriving after a holder released the receive re-derives D16
+  from scratch (`recomputeCredits`) — the credit goes back to pending.
+- *Bounded exposure.* A light claim counts every rise since the anchor as
+  unshown, and a recipient's checkpoint requires the cosigners, who then hold
+  the receive (claim committed first). The referees refuse `/head-proof` for a
+  send they voided (410) and drop it from `/pending-sends`; a client asks
+  `/outcome` before claiming a send past the recall horizon. What remains is a
+  FULL holder that releases a receive of a ≥ 360-day-old send before the
+  recall block reaches it (§13 S42).
+- *UBI pot* (`ubi.ts`). Periods are global, `floor(ts / 365 days)` of
+  cosigner-dated records only (checkpoints, opens). For period p in milli-UNIT:
+  `humans_p` = root accounts opened in a period ≤ p; `pot_p` = pooled_p +
+  carry, where carry = pot_q − share_q × claimers_q for q = p − 11 (q's claims
+  closed); `share_p = ⌊pot_p / humans_p⌋`. A checkpoint in period c credits
+  the closed periods after its `ubiThrough`, from max(previous + 1, its open
+  period, c − 10) to c − 1 — missed periods caught up within 10, the remainder
+  and every unclaimed share roll over, nothing created or lost. The block rule
+  checks only what is deterministic (closed period, monotone `ubiThrough`, a
+  share only for a new period, none for a sub-account, balance + exactly
+  `ubi`); the amount is what k cosigners' OWN pot table computes — so two
+  relays whose archives differ state different shares and do not combine until
+  they converge. Cost: the cosigner derives the pot from its whole replay,
+  O(archive) per rebuild (§13 S34 — the same scan the checkpoint already
+  needs); a per-period total and human count kept incrementally is the
+  scale-correct form (unbuilt). MEASURED bytes per checkpoint: +3 B with no
+  share and nothing pooled, +4/+5 B with a 1/1,000-UNIT share, +32 B per pooled
+  send.
+- *UX.* The Transfer tab lists the account's sends nobody has claimed here
+  ("Waiting to be claimed"), each with the date it becomes recallable and a
+  Recall button enabled from then; a refusal says why (claimed, or a
+  referee's later date). Before sending, an account this device never saw
+  active (head index 0) gets an inline warning naming the 360 days.
 
 ## 5. Consensus — fraud-proof safety, VRF committees, weight, slashing
 
@@ -2530,6 +2593,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S39 | **Shared calibration's price (D11, 2026-12-20).** Signed probe results counted once per attested account, the 3rd-highest knee credited (§8.3). Closed: one local prober counting as three; forged, unattested, self-measured, other-network and replayed-past-the-window results (tests); one attested account filling a relay's store with made-up provider keys (≤ 512 per prober); and, found building it, the ladder never running against a spot-checked holder (every spot-check sample reset the walk's due time, so no holder was ever calibrated — `calibratedAt` now records walks only), and a walk too thin to judge (one batch per rung gave rungs 1 and 2 fewer than `MIN_SAMPLES_PER_LEVEL` = 3 samples; each rung now runs batches of its concurrency until it has 3). Open, priced: **(a)** a ring of 3 attested accounts sets any capacity for a provider — it lowers that provider's copies above the floor, never below 10, never earnings; **(b) FIXED 2026-12-20** (`187afc7`): which ≤ 8 results a relay (and a client book, over its union of relays) keeps per provider is the lowest `H(salt ‖ provider ‖ prober)`, one per prober (its newest replaces its own), under the holder's own secret random salt — posting order, freshness and a key ground before its open buy nothing, so an attacker's expected share of a provider's slots ≈ its share of the attested probers of that provider reaching that holder; the expiry window, the 512-per-prober and 50,000-in-all caps still remove (was: 8 attested accounts posting fresh results crowded honest probers out); **(c)** a prober is not bound to having fetched anything: an attested human may sign a result for a provider it never probed (the 3-human bound is the only bound); **(d) BUILT 2026-12-20**: the throughput half — a prober times 3 × 1 MiB ranged reads of one of its own blocks the provider holds, from the first byte back, signed on the same result and counted by the same rules (§8.3); it only lowers a capacity (`min(knee, throughput × W / S)`), so a 3-account ring inflating it buys nothing, and deflating it costs what (a) costs; **(e) new, priced**: a prober skips its throughput leg once 8 probers already carry a rate for that provider (the fan-in bound), so 8 attested accounts keeping 8 low rates in front of a selector suppress honest legs and set that provider's large-file capacity low — more copies of read-demanded large files it holds, never above 30, never earnings | **open** — (a), (c) accepted (DECISIONS 2026-12-20), (b) fixed, (d) built; (e) for Lucian | `engine/content/probe-result.ts`, `network/storage/calibration-book.ts`, `relay/calibration.ts` |
 | S40 | **The account directory and the presence gate cost a keypair, not a human.** `archiveAccountRecord` admits any self-signed record, and `acceptPresence` gated beacons on that directory; its comments claimed an attested open. The archive likewise admits a `storage-register` at index ≥ 1 whose open it never saw. So keypair Sybils could (a) fill the presence store — `MAX_PRESENCE` 100,000, oldest-update-first eviction, at `PRESENCE_POST_IP_MAX` 30/min per IP: ~3,300 IP-minutes, DERIVED — evicting honest beacons (addresses) between their 30-min re-posts; (b) until 2026-12-20, take discovery slots. Read from code, not attacked | **(a), (b), (c) FIXED 2026-12-20.** (b): `/providers` lists only accounts whose attested open is archived (§8.4). (a): `POST /presence` holds a beacon only when the poster's open (an index-0 row, admitted only through `checkOpenBlock`) is archived on that relay — `EngineRowStore.hasOpen`, the listing's own test (`f4fae1c`). **Bound (DERIVED):** each held beacon is one attested human, so evicting an honest beacon by flooding needs > 100,000 − (honest held) attested opens on that relay, where it needed keypairs and ~3,300 IP-minutes. The race (a beacon before its open) is a distinct 404 `no-attested-open`; the client re-posts the same envelope to that relay at 15 s / 60 s / 5 min, and a relay holding the directory record but not the open asks peers for the chain (one limiter). Tests: `relay/presence.test.ts` → *S40* (directory-only keypairs refused — fails on the old gate; a register without its open refused; the race; a keypair flood evicts nothing). **(c) FIXED 2026-12-20 (decided the same evening):** `archiveAccountRecord` stores a record only when the account's attested open is archived on that relay (`EngineRowStore.hasOpen`, the presence gate's own test), and refuses one over 16 KB. A record that wins the race against its open (the client publishes both at once, on different topics) waits in a pending set — 10,000 in total, 32 per originating gossip peer, 5-min TTL; removers: the open (admitted then), the TTL, a wipe; full = refuse new, never evict — and is admitted when the open lands. Readers, enumerated first: `/resolve` (a pending record is never served); the `/resolve`-miss backfill (a peer's record that lands pending also fetches the account's chain, so the open — and with it the record — arrives); the inbound backfill trigger (`accountStore.has`, now an attested account); the presence trigger (asks peers for a chain when a beacon's record is stored **or pending** — it would otherwise never fire); boot (`loadAccounts`, after the engine archive, through the same gate). **Bound (DERIVED):** each directory entry is an attested open on that relay — a keypair can no longer blank an unregistered name (S15) or grow the file; the pending set is ≤ 10,000 × 16 KB (160 MB at the cap; 48 MB at the largest live record, 4.8 KB, MEASURED 2026-12-20) in memory and never persisted. The per-source cap keys on a libp2p peer id, which is free to mint, so the total cap is the real bound; a flood that fills it delays no honest record past its open (an opened account's record bypasses the set). Tests: `relay/accounts.test.ts` → *S40 (c)*, `relay/presence.test.ts` (the race through the pending set); probe: `g1-resolve-smoke` checks a bare keypair's record is never served and a record published before its open is served only after it | `relay/presence.ts`, `relay/accounts.ts`, `relay/engine-blocks.ts` |
 | S41 | **The D14 recovery step's ceilings (2026-12-20).** Attacked before and after building (black-hat-review; `relay/judge/recovery.test.ts` performs each closed attack). Closed: a client-supplied descriptor (no release takes one; the trajectory endpoints are gone); a session judged for account A releasing B's share (A's live face misses B's `nid`, one backoff step for B); tickets or receipts replayed across requests, roles or purposes (`purpose` signed into tickets and receipts, single spend per role); a stranger replaying the victim's receipt and frames to the checker (the share is wrapped to the `ephPub` in the checker's own ticket — the stranger cannot open it); one relay acting as both judge and checker; a photo (depth sweep), a looped still (static abort), a live head lending its sweep to the victim's picture (sweep identity gate). Open, priced: **(a)** a **rogue custodian** that judged or checked the victim's creation can have kept those frames; picked as judge (½ per ticket set, retried within ticket caps and the backoff), it signs a receipt over them and the honest checker — which re-judges frames, not their liveness or timing (S38 (c)) — releases its share; with its own share and the victim's PIN (600k-iteration PBKDF2 per guess, offline against the public blob's verifier) the account opens. Needs a relay key, the victim's PIN, and recorded frames. Two full sessions (each custodian judging live) would raise this to S38 (d)-class injection — a decision, not built; **(b)** **lockout DoS:** anyone may run a session naming a victim account and fail the match; each failure is a backoff step for the owner (24 h cap). It now costs a full camera session per step (was: one HTTP POST), bounded by 30 release decisions per IP per day; **(c)** recovery tickets are unsigned: they fill the shared 10,000-ticket ceiling at 40 per address /64 per day, as open tickets from throwaway keys already can (S38 (e) class); **(d)** **heal path removed:** a relay that did not attest an account's open cannot become its custodian (the client-descriptor binding was the only way); with every account attested by both baked relays this changes nothing today, and a third attester added later starts with no custodies until a wipe; **(e)** change-face is not judged and has no relay-side rebind: as a face ages away from the bound one, relay recovery degrades and only a new account fixes it | **OPEN** — (a) needs Lucian's call (two judged sessions vs. accept), and in the end sensor attestation; (b) accepted at the current cost; (c) as S38 (e); (d)/(e) a judged, account-signed rebind if wanted | `relay/recovery.ts`, `relay/judge/service.ts`, `relay/judge/tickets.ts`, `src/network/judge-client.ts` |
+| S42 | **D21's residual exposure: a full holder releases a receive of an old send before the recall reaches it (2026-12-20).** Attacked before and after building (black-hat-review; `ledger/d21.test.ts`, `relay/send-outcomes.test.ts` perform each closed attack). Closed: a recall without k cosignatures, with another send's outcome, a larger amount, before the horizon, twice, or of another chain's send; a back-dated send (the referee's horizon runs from its own first sight); recall and claim both crediting (stratum 1 voids the receive's credit in every replay order; a late recall re-derives D16); a recall under 2k ≤ n (refused); one referee committing claim while the other commits recall (the tentative one converts on signed answers; forged and self answers ignored). **Open, priced:** a sender and recipient colluding — the recipient writes the receive but never shows it to the referees, waits 360 days, the sender recalls, and the recipient spends the credit at a FULL holder (one that holds the sender's chain) that has not yet seen the recall block — gets one payment's worth from that holder, once per 360-day-old send; the holder's credit from the recipient becomes pending when the recall arrives. Light claims are not exposed (the recipient's onward send needs a checkpoint, and the referees then hold the receive). Fix (unbuilt): a holder releases a receive of a send past the recall horizon only after k signed `claim` answers (`GET /outcome`) — a network round trip inside D16's release, so it must be noted as evidence like a G2 proof, not fetched in the rule. Also: the referee table is one entry per archived send, O(archive) (§13 S34); exclusivity is a cosigner property — all k can sign a recall over a claim | **OPEN** — bounded; fix designed, not built | `engine/core/send-outcome.ts`, `relay/send-outcomes.ts`, `ledger/engine-ledger.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |

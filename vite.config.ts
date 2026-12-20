@@ -136,6 +136,8 @@ export default defineConfig(({ command }) => {
       '/pending-sends': { target: 'http://localhost:9092' },
       '/head-proof': { target: 'http://localhost:9092' },
       '/checkpoint': { target: 'http://localhost:9092' },
+      '/recall': { target: 'http://localhost:9092' },
+      '/outcome': { target: 'http://localhost:9092' },
       '/token': { target: 'http://localhost:9092' },
       '/block': { target: 'http://localhost:9092' },
       // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION — same-origin routes to raw-IP
@@ -181,6 +183,13 @@ export default defineConfig(({ command }) => {
     // attester key, trusted beside the baked set (src/ledger/engine/types.ts →
     // DEV_ATTESTERS). `[]` in every build (the throw above).
     __DEV_ATTESTERS__: JSON.stringify(devAttesters),
+    // ⚠ DEV SERVER ONLY, REMOVE BEFORE PRODUCTION — `RECALL_AFTER_MS` shortens
+    // D21's 360-day recall horizon for a LOCAL_ONLY stack (the relay plugin
+    // passes the same env to the relay, server.ts). A consensus input: both
+    // devices and the relay must agree — restart all after changing it. Any
+    // build bakes undefined (= the decided 360 days).
+    __RECALL_AFTER_MS__: command === 'serve' && process.env.LOCAL_ONLY && Number(process.env.RECALL_AFTER_MS) > 0
+      ? String(Number(process.env.RECALL_AFTER_MS)) : 'undefined',
     // ⚠ DEV SERVER ONLY, REMOVE BEFORE PRODUCTION — `STORAGE_TIMING=fast`
     // compresses every storage duration by 120× (2-min tick, 12-min epoch,
     // 6-min lease) so the lease/repair/settlement cycle is testable in a sitting

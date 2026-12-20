@@ -10,7 +10,7 @@ import { addLog } from './log';
 import { requirePin } from './pin';
 import { appState, node } from './state';
 import { refreshTab } from './tabs';
-import { refreshTxAssets } from './transfer-view';
+import { refreshPendingSends, refreshTxAssets } from './transfer-view';
 import { engineSigner } from './wallet';
 
 export function wireTransfer(): void {
@@ -19,6 +19,46 @@ export function wireTransfer(): void {
     const isUnit = $<HTMLSelectElement>('#txAsset').value === '__unit__';
     ($('#txAmountLabel') as HTMLElement).textContent = isUnit ? 'Amount (UNIT)' : 'Amount (tokens)';
     $<HTMLInputElement>('#txAmount').placeholder = isUnit ? '0.001' : '1';
+  });
+
+  // D21: a payment to an account this device never saw active may never be claimed — say so BEFORE sending.
+  const warn = $('#txRecipientWarning') as HTMLElement;
+  let warnSeq = 0;
+  const checkRecipient = async () => {
+    const to = $<HTMLInputElement>('#txTo').value.trim().toLowerCase();
+    const seq = ++warnSeq;
+    warn.style.display = 'none';
+    if (!to) return;
+    const rec = await node.resolveAccount(to).catch(() => null);
+    if (seq !== warnSeq) return;
+    const pub = node.ledger.resolveToPublicKey(to);
+    if (!rec || !pub) return;
+    if ((node.ledger.getAccountHead(pub)?.index ?? 0) > 0) return;   // seen active here
+    const days = Math.round(node.ledger.checkpointPolicy.recallAfterMs / (24 * 3600_000) * 1000) / 1000;
+    warn.textContent = `This device has never seen ${to} active. A payment waits until they claim it; if they never do, you can recall it only after ${days} days.`;
+    warn.style.display = '';
+  };
+  $<HTMLInputElement>('#txTo').addEventListener('change', () => { void checkRecipient(); });
+
+  $('#pendingSendList').addEventListener('click', async (e) => {
+    const btn = (e.target as HTMLElement).closest('.btn-recall') as HTMLButtonElement | null;
+    if (!btn || btn.disabled) return;
+    const sender = appState.localAccounts.find((a) => a.pub === btn.dataset.from);
+    if (!sender || !btn.dataset.send) return;
+    if (!await requirePin(sender)) return;
+    btn.disabled = true;
+    const r = await node.recallSend(sender.pub, btn.dataset.send, engineSigner(sender));
+    if (r.block) {
+      toast(`Recalled ${formatUNIT(Number(r.block.amount ?? 0n))} UNIT`, 'success');
+      addLog(`Recall: ${formatUNIT(Number(r.block.amount ?? 0n))} UNIT back to ${sender.username}`, 'success');
+      refreshTab();
+    } else {
+      const when = r.eligibleAt ? ` — a referee allows it from ${new Date(r.eligibleAt).toLocaleString()}` : '';
+      toast(`Recall refused: ${r.error}${when}`, 'error');
+      addLog(`Recall refused: ${r.error}${when}`, 'error');
+      btn.disabled = false;
+      refreshPendingSends();
+    }
   });
 
   $('#btnSendTx').addEventListener('click', async () => {
