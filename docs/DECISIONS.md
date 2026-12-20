@@ -161,7 +161,7 @@ with your recommendation" covers the rows marked *(recommendation)*.
 
 | decision | his words | built |
 |---|---|---|
-| **D11 large-file half — build it**: a prober times a download of one of its own files that the provider holds (no hosted calibration file; stays `O(own)`) | "measure" (the file is my reading — he can correct it) | — |
+| **D11 large-file half — build it**: a prober times a download of one of its own files that the provider holds (no hosted calibration file; stays `O(own)`) | "measure" (the file is my reading — he can correct it) | **Built** `be87feb`: 3 × 1 MiB ranged reads of an own block at the holder, timed from the first byte (floor 128 KiB, both MEASURED), signed on the same result, 3rd-highest of distinct attested probers; read by `planBySaturation` as `min(knee, throughput × W / S)`; ≤ 8 legs per prober per window, none once 8 probers carry a rate; never a paid read (ARCHITECTURE §8.3, §13 S39 (d)/(e)) |
 | **D11 — a provider that tops the ladder is credited at the top rung**, not treated as unmeasured | "confirm" | `fb6700b` |
 | **#69 enforced exactly: one paid read per file per reader per cache window** — a re-fetch inside the window earns nothing (was geometric ½, ≤ 2×) | "sure" | `f795dff` — see row 69 below |
 | **S39** — (a) a 3-account ring and (c) an unbound prober are accepted; **(b) fixed**: a relay keeps the per-provider results chosen by a keyed hash, not the freshest | "go with your recommendations" | (b) built `187afc7`: `probeSlotRank` / `probeSlotFor` (`content/probe-result.ts`), relay and client book alike (ARCHITECTURE §13 S39) |
@@ -202,7 +202,7 @@ them. Every row was checked in the code, not recalled.
 | 21 | ≥ 10 copies, demand-scaled, released back down | `custody.ts` → `replicaTarget`, sliding window |
 | 22 | `deviceId` is unsafe | `failure-domain.ts` — observed co-failure |
 | 23 | device type → concurrency → saturation replication | `device-capacity.ts` → `planBySaturation`, called from `network/storage-manager.ts` |
-| 24 | calibration is mandatory | `calibration.ts` + `network/storage/calibration-book.ts`, enforced at SELECTION not `validate()`. Confident once 3 attested accounts' signed results agree (D11, `content/probe-result.ts`). ⚠ Only the small-file (concurrency) half: the big-file (throughput) half is unbuilt — nothing hosts a calibration file |
+| 24 | calibration is mandatory | `calibration.ts` + `network/storage/calibration-book.ts`, enforced at SELECTION not `validate()`. Confident once 3 attested accounts' signed results agree (D11, `content/probe-result.ts`). Both halves since 2026-12-20: the throughput half times one of the prober's own blocks at the holder (no hosted calibration file — `CalibrationBook.timeThroughput`, `SmokeStore.fetchRangeTimed`) and is read per file through `bandwidthBoundCapacity` (`device-capacity.ts`) |
 | 18 | reverse `planRejoin` | `custody.ts` — returning nodes keep foreign bytes |
 | 29, 40 | delete the heartbeat | gone: block type, scheduling, uptime, UI |
 | 30/B1 | a successful read IS the custody proof | `custody-sampling.ts` |

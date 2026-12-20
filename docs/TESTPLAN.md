@@ -744,6 +744,34 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
 >
+> **2026-12-20, D11 large-file (throughput) half (`be87feb`; ARCHITECTURE
+> §8.3, §13 S39 (d)/(e)):** **Measurement first** — how many bytes a sample
+> needs. `scripts/throughput-curve.mts` (ranged GETs of the served app's 3.1 MB
+> bundle from relay-1 over WAN HTTPS, 5 reps per size, medians,
+> after-first-byte rate, MiB/s): cold connection 128 KiB 3.7 MB/s, 1 MiB 13.4, 2 MiB
+> 22.2, 3 MiB 28.0 (still rising — slow start); warm (after one untimed
+> fetch, as the walk is) ≤ 64 KiB **196–499 MiB/s** (the range arrived inside
+> the open window — an artefact), 128 KiB 10.0, 1 MiB 20.9, 2 MiB 35.8, 3 MiB
+> 28.8. `scripts/throughput-curve-rtc.mts` (WebRTC data channel, loopback,
+> headless Chrome, warm): ≤ 64 KiB one message (no rate), 128 KiB 41.7, 1 MiB
+> 31.6, 2–8 MiB 29.6–30.8 MiB/s. Hence the reader's floor 128 KiB and the
+> sample 1 MiB (an under-estimate on fast links, which only plans more
+> copies). Unit suite **2,330 pass + 2 expected-fail / 208 files**, typecheck
+> 0 (four configs), build clean (no test-face / dev-relay / dev-synthetic
+> strings in `dist/`); the dial test fails when the clock starts before the
+> request (checked). Local-only stack (fast clock, relay data not wiped):
+> `smoke` + `storage-ui` + `read-economy` **11/11** (2.6 min), `custody` (T9)
+> **4/4** (13.9 min) — its uploads are 64 KiB, so no leg ran; its one walk
+> degraded at rung 1 against a closed holder and the leg then waited out a
+> timeout (fixed: no leg after a first rung that did not serve). **Live leg**
+> (a one-off spec, not committed: alice + two providers, a 3 MiB upload):
+> `throughput 5.74 MiB/s over 3 × 1048576 B … signed and posted` against a
+> holder serving the block from its smoke FS (one frame) — smoke over loopback
+> WebRTC, a fifth of the raw channel's 30 MiB/s. Deployed to both boxes (relay
+> + served app, no wipe, ≥ 40 min after the last `[Judge]`/`[Recovery]`
+> line): pm2 online at 60 s, restart counts steady (13 = 12 + this restart);
+> `g1-resolve-smoke` ALL CHECKS PASSED, `backfill-smoke` 7/7.
+>
 > **2026-12-20, S40 presence gate + the listing-window measurement (`f4fae1c`;
 > ARCHITECTURE §8.4, §13 S40):** `POST /presence` holds a beacon only for an
 > account whose attested open is archived on that relay (404 `no-attested-open`

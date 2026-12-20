@@ -54,7 +54,7 @@ const BROWSER = `async (reps) => {
 }`;
 const rows = await page.evaluate(`(${BROWSER})(${reps})`) as Array<{ kib: number; med: number; min: number; max: number }>;
 await browser.close();
-console.log('size KiB | afb median MB/s | min–max');
+console.log('size KiB | afb median MiB/s | min–max');
 for (const r of rows) {
   const m = (x: number) => Number.isFinite(x) ? (x / 1_048_576).toFixed(1) : 'inf';
   console.log(`${String(r.kib).padStart(5)} | ${m(r.med)} | ${m(r.min)}–${m(r.max)}`);

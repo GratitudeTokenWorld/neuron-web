@@ -47,7 +47,7 @@ const med = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return 
 const mbs = (x: number) => Number.isFinite(x) ? (x / 1_048_576).toFixed(2) : 'inf';
 
 for (const mode of ['cold', 'warm'] as const) {
-  console.log(`\n${mode}: size KiB | n | median MB/s total / hdr / afb | afb min–max | median first chunk B`);
+  console.log(`\n${mode}: size KiB | n | median MiB/s total / hdr / afb | afb min–max | median first chunk B`);
   for (const size of SIZES) {
     const out: Sample[] = [];
     for (let i = 0; i < reps; i++) {
