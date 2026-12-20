@@ -331,7 +331,9 @@ the identity, so the floor counts keys.
 
 **Open (2026-09-23, S9 added 2026-09-26), each a self-report or a one-sided check:**
 
-- **S2 — the burn is taken as given.** A settle block's `storedBytes` is what
+- **S2 — the burn is taken as given** (moved 2026-12-20 by D2: the storer
+  declares and pays on its own chain; what is left is ARCHITECTURE §13 S36,
+  holders not checking the declaration). A settle block's `storedBytes` was what
   the provider says it stores; `validate` cannot obtain the off-chain publish
   record that `validateSettlement` would check it against. Under-report and
   the burn shrinks. Marked ⚠ OPEN in `core/block.ts`; `provider-ledger.ts`

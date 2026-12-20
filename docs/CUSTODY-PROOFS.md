@@ -24,7 +24,7 @@ Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
 | | What | Where / why |
 |---|---|---|
 | **Built** | reader-signed receipts, one monotone counter per (reader, provider) pair | `content/read-receipts.ts` — wired. Gossip receipts are signature-verified before use (`verifyReceipt`, `network/storage-signing.ts`). Intake and settlement selection: `network/storage/economy.ts` (`ReadEconomy`) |
-| | automatic settlement: minted credit − storage burn, spread by `settlementSlot`, no manual claim (#31/#32) | `content/storage-settlement.ts` → `settlementOutcome`; block built by `EngineLedger.createStorageSettle` (`ledger/engine/storage-blocks.ts`), re-derived by `ProviderLedger.validate` from the carried receipts (D7 fix) — which bounds the payee's arithmetic, not the receipts themselves (S9, Open below) |
+| | automatic settlement: minted credit (the burn moved to the storer's chain with D2), spread by `settlementSlot`, no manual claim (#31/#32) | `content/storage-settlement.ts` → `settlementOutcome`; block built by `EngineLedger.createStorageSettle` (`ledger/engine/storage-blocks.ts`), re-derived by `ProviderLedger.validate` from the carried receipts (D7 fix) — which bounds the payee's arithmetic, not the receipts themselves (S9, Open below) |
 | | custody from observed service — spot checks and reads feed the lease | `content/custody-sampling.ts` → `CustodyLiveness` (wired); owner-side checks in `network/storage/spot-checks.ts`. `selectChallenges` (the VRF-seeded sampling of B2) is **built, tested, unwired** |
 | | one lease clock, timed from the last **success** | `ProviderLedger.leaseClock` → `CustodyLiveness.lastEvidenceAt` (latest success, else first sight for the joining grace). Until 2026-10-17 a *failed* check also renewed the lease (SCREENING.md §17) |
 | | every fetched block is hash-checked against its CID before it is stored or credited | `network/smoke-store.ts` → `retrieveWithSource`, `cache` (`verifyCID`); until 2026-10-17 only pushes were checked, so a mesh peer could plant bytes under a real CID |
@@ -47,8 +47,7 @@ Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
 | **Open** | H1 and H3 (read-frequency distribution; hot/cold proof cost) | unrun — no sim models them |
 | | H-P3 (reciprocity under one-sided demand) | unrun — moot while payment stands, but the finding is not made |
 | | `MIN_DISTINCT_READERS = 3` | D4: mine, never decided; a barrier to a new provider earning anything — and **not a security bound**: readers need not be accounts, so three fresh keys pass |
-| | settlement burn when it exceeds the mint | D7: no block is written (`createStorageSettle` errors; `amount ≤ 0` is rejected), so that period's burn is never charged and its credit carries forward; non-providers never burn — no debt primitive |
-| | `storedBytes` (the burn) unchecked at consensus | taken as given by `ProviderLedger.validate`; `validateSettlement` exists but validation cannot obtain the off-chain publish record (⚠ OPEN in `core/block.ts`; "⚠ Taken as given" in `provider-ledger.ts`) |
+| | custody gated on the storage commitment | D2 (2026-12-20) put the burn on the storer's chain: every block carries `storedBytes` from its last `storage-commit` (Merkle-sum `publishRoot`) and pays the accrual since its parent, capped at its balance; past coverage the owner repairs only its free prefix (ARCHITECTURE §8.7). Holders do not yet require an inclusion proof against the commit, so an under-declaring client is still stored (ARCHITECTURE §13 S36) |
 | | derived per-pair ceiling (from distinct files held, catalogue size committed in the service record) | designed in D1, not built; D6 removed the flat cap without it |
 | | whose testimony counts toward liveness | for a CID a node tracks, any validly-signed success receipt confirms the holder and marks the provider live (`StorageManager.handleReceipt`) — a fresh key suffices |
 | | `distinctHumans` unwired | the distinct-reader floor counts keys, not humans (matters once sub-accounts are wired) |
@@ -511,6 +510,10 @@ chain grows by one settlement per claim, not per file and not per read.
 > (`core/block.ts` → `StoragePayload`), one per 30-day period at most — ~12
 > blocks per account per year, zero when nothing is owed. The roots are
 > committed, not yet checked: `storedBytes` is taken as given (Open, above).
+> *Since D2 (2026-12-20):* `publishRoot` moved to the owner's `storage-commit`
+> (a Merkle-sum root, so a proof shows a file's position and the total), the
+> settle carries `serviceRoot` alone, and `storedBytes` is consensus state the
+> owner pays for; whether holders check it is §13 S36.
 
 This also answers "where should the values live" from the original proposal:
 concatenated and compressed in the off-chain record, committed by one root

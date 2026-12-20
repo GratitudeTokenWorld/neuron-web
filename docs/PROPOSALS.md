@@ -22,7 +22,7 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 |---|---|---|---|
 | **D0** | **✅ DECIDED yes — BUILT 2026-12-19** · Identity at consensus: who is a trusted attester, and what an attestation binds | Researched 2026-12-19 ([d0-d14.md](research/2026-12-19/d0-d14.md)); decide with D14. Attestation v2 signs network, account key, issue time and expiry time. One shared open-identity check runs in `addBlock`, light verification and relay admission. Trusted set = baked attester keys per network, flat, with k = 2 as a network constant (**not** operator-listed: per-node lists fork consensus). The relay binds each face slot to the first account key. Public nullifier and registry deferred to a D0b, before the attester set grows or mainnet | **Built 2026-12-19** (`dbdd4bb`, `e7aebd1`): attestation v2 (`engine/core/attestation.ts`); one open rule `checkOpenBlock` (`engine/core/open-identity.ts`) in `addBlock`, `verifyAccountHead` and relay admission (ingest + reload), with T5; baked set `engine/core/trusted-attesters.ts` (the two cloudify relays' keys, k = 2; dev lowering only under `serve`); `/relay-info` publishes `attesterPub`; relays bind each face slot to the first key (F1). The MEASURED holes (no attestations, self-attested, copied, 1970, ten years ahead, cross-network) are passing tests in `src/ledger/identity-consensus.test.ts`. Not built: the anchor/centroid parts of step 2, unknown-key deferral (opens by an unbaked key are refused, not deferred), an account-key signature on the attestation request, testnet-scoped resets (d0-d14 §7 steps 1.3, 1.6, 2); D0b |
 | **D1** | **✅ DECIDED yes, wipe — to build** · Apply R0 (settle bounds) + T1/T2 now | Yes; wipe | **Built 2026-12-19.** R0 (`650b6ca`): `ProviderLedger.validate` refuses a settle from an unregistered provider, with a counter that is not a safe non-negative integer, or whose `periodIndex` is not its timestamp's period; the author checks the same before signing; `sim/mint-integrity.test.ts` now asserts the 12.6M UNIT forgery is refused. T1 (`fbe29e0`): `checkLinkedBlock`, authors write `max(now, head)`. T2 (`fe61404`): engine blocks deferred > 5 min ahead at client gossip ingest and relay archive, never on replay; relay file records as before. Residual: the backdating walk (~691 periods) — closed for a fresh account's open by T5 (D0, `dbdd4bb`) |
-| **D2** | **✅ DECIDED: pay from own balance, burned — to build** · Storage burn (Q1/Q2/Q7) | Storage as account state + lazy accrual + custody follows coverage | Untouched |
+| **D2** | **✅ DECIDED: pay from own balance, burned — BUILT 2026-12-20** · Storage burn (Q1/Q2/Q7) | Storage as account state + lazy accrual + custody follows coverage | **Built** (`bc213c3`, `54777f5`): every linked block carries `storedBytes` (changed only by a `storage-commit`, which carries the Merkle-sum `publishRoot`) and `storageCharge` = exactly ⌈chargeable × 10,000 milli × Δt / (GiB × period)⌉ since its parent, capped at the parent's written balance, burned (`engine/content/storage-charge.ts`, `engine/core/chain-step.ts`). A settle only mints. Custody follows coverage on the owner's side (`network/storage/storage-commits.ts`); "Your Storage" panel. Residuals: holders do not gate custody on the commitment (S36), a back-dated delete skips one interval's accrual (S37) |
 | **D3** | **❌ REJECTED — one human = one account is the cap** · Mint defence (Q4/Q5) | Per-human read-credit budget on the reader's chain; reader floor → 1 | Untouched (`rootOf` is never passed; the floor of 3 counts keys) |
 | **D4** | **❌ REJECTED with D3** · Value of B | 30 GB/month to start, re-set from measured reading | Untouched. Since D10 (2026-12-20) real reading is credited, so the data can now exist (Part 5) |
 | **D5** | **✅ DECIDED: code → 1M; burn question closed** · Signup grant in code: 1M or 1,000 UNIT; should the burn bind sooner | Align the code on 1M (already decided, #34); decide the burn separately | Untouched: `block.ts:20` `MINT_AMOUNT` = 1,000 UNIT (and `STAKE_CAP`); `ledger/engine/types.ts:52` `MINT` = 1M UNIT |
@@ -181,7 +181,14 @@ on it**. Under-declaring must mean your files are not held.
 **Unknown:** the cost of refreshing proofs when an owner re-commits often (not
 measured; it may need an append-friendly tree).
 
-**In code now:** untouched. `storedBytes` is still "taken as given" (`ProviderLedger.validate`).
+**In code now (D2, `bc213c3`, `54777f5`):** half of (c′). The commitment is on-chain: a
+`storage-commit` carries the Merkle-sum root (`engine/content/publish-commitment.ts`,
+leaves in priority order) and the total, which every later block carries
+forward and pays for. The settle no longer carries `storedBytes`. The other
+half — holders refusing custody without an inclusion proof against the
+owner's latest commit — is **not built** (ARCHITECTURE §13 S36); until then an
+under-declaring modified client is still stored. The root is consensus state,
+so the gate can be added without a wipe.
 
 ### Q2. Who pays the burn (A). The problem, in detail
 
@@ -213,7 +220,13 @@ which is a policy question for Lucian (decision D5).
 A non-provider pays; a skipped month is still charged, because the charge counts
 *time*, not blocks; and no block is ever written just because time passed.
 
-**In code now:** untouched. `settlementOutcome`'s `freeBytes` parameter is still never passed, so nothing tracks a per-human allowance.
+**In code now (D2, `bc213c3`, `54777f5`):** as recommended. The charge is on every block of
+the storer's own chain (`storageCharge`, checked by `chainStepError` for holders
+and light claims alike), counts time since the parent, and is burned; the free
+gigabyte is per account (`FREE_TIER_BYTES`). The five rows above, re-run on the
+shipping rules (`sim/storage-burn.ts` H-A5): Alice pays 100% (± < 1 milli per
+block, ceiling), Bob yearly pays the same as monthly, Carol's settles are never
+refused, and declaring 0 is the S36 residual.
 
 ### Q7. What a negative settlement means for users (A)
 
@@ -237,6 +250,13 @@ What each user sees under (v):
 - **Gus, a phone with 0.9 GB.** Never charged.
 - **Dana after running out.** She keeps sending, receiving, reading and publishing inside her free gigabyte. Her other files are not deleted: holders keep them as uncounted spares (the 2026-09-21 rule) until disk pressure evicts them. If she tops up soon, repair usually finds copies to rebuild from.
 - **Nobody is ever locked out.** The UI shows "storage paid until ⟨date⟩".
+
+**In code now (D2, `bc213c3`, `54777f5`):** (v). A charge is capped at the parent's
+*written* balance (so every replay order agrees) and the rest is dropped, not
+owed. Coverage — `coveredUntil` from the spendable balance — decides what the
+owner's client repairs: after it, only the free prefix (`coveredFiles`).
+Storage tab → *Your Storage* shows stored, free, rate, accrued and "Paid until"
+or "Lapsed since". Tested with Dana in `src/ledger/storage-charge.test.ts`.
 
 ### Q3. Whose receipts count as evidence a provider is holding (C)
 

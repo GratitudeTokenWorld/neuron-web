@@ -532,8 +532,9 @@ relays are not rebuilt — T9 has the stack line).
    > test failure.
 
 **Not covered — separate row needed:** automatic settlement (`storage-settle`:
-reader receipts → minted credit − storage burn, spread by `settlementSlot`,
-floored at zero). No manual claim path exists to press, and no TESTPLAN row or
+reader receipts → minted credit, spread by `settlementSlot`; since D2 the
+storage charge is on the storer's own chain, and its commit is covered by
+`e2e/storage-charge.spec.ts`). No manual claim path exists to press, and no TESTPLAN row or
 E2E spec exercises settlement end-to-end yet.
 
 ## T9 — Publish handoff and repair (passed 2026-10-17, local-only — see the result log)
@@ -719,6 +720,31 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > start nearer than `START_MAX_FRAC` (users told "Move back" first), and each
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
+>
+> **2026-12-20, D2 — storage is account state, charged on the storer's own
+> chain, burned (`bc213c3`, `54777f5`, `3b92c6c`):** unit suite **2,090 pass +
+> 2 expected-fail** / 196 files (`src/ledger/storage-charge.test.ts` holds the
+> adversarial set; S37 pinned as a measured residual, not a failing test).
+> Typecheck 0 on all four configs, build clean (no test-face / dev-relay
+> strings in `dist/`). On the local-only stack (`LOCAL_ONLY` + `TEST_FACE` +
+> **fast** clock, local relay data wiped, `E2E_RELAYS=http://localhost:9092`):
+> `smoke` **5/5** + the new `storage-charge` spec **3/3**, run twice (8/8 after
+> the help-text change): a 200,000 B publish lands a `storage-commit` and the
+> *Your Storage* panel reads 200000 committed; a remove commits 0 B.
+> `storage-ui` 4 passed + 1 skipped (no remote provider, as designed),
+> `transfer` **1/1**, `read-economy` **1/1**. `custody` (T9): run 1 (relay up
+> for hours of runs) 2/4, run 2 (fresh stack) 3/4, run 3 (steps 5+6 alone)
+> 0/1 — every failure is browser-to-browser dials timing out (`Connection to
+> '…:5891' timed out`, one smoke `Unknown body type` on push) or its result
+> (row reads `Local only`: the owner never admitted the holder). **The same
+> steps 5+6 fail identically at the parent commit `cfe1c1a`** (worktree, same
+> machine), so this is pre-existing, not D2; every step passed in at least one
+> run. Open: T9 dial flakiness on this machine. Deployed to both relays and
+> wiped (consensus-visible: new block fields and rule): generation 3 → **4**
+> by hand on relay-1 (account stores, operators and their `.bak` removed, face
+> counts and bindings zeroed); relay-2 followed (`WIPED by peer relay … →
+> generation 4`). pm2 steady after 90 s. Probes: `g1-resolve-smoke` **57/57**,
+> `backfill-smoke` **ALL CHECKS PASSED**; `/providers?salt=` 200 on both.
 >
 > **2026-12-20, D10 — app reads reach the read economy (`4462c77`, `8b93f72`,
 > `9ba2ec8`, `ba78459`):** unit suite **2,035 pass + 2 expected-fail** (S34;

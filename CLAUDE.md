@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-20, after D10): **2,035 tests + 2 expected-fail known holes (S34, S35) / 192 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-20, after D2): **2,090 tests + 2 expected-fail known holes (S34, S35) / 196 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -229,6 +229,10 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   anything across signers by it (T3; the audit of what remains: ARCHITECTURE §4.5).
 - A valid signature proves who signed, not that they may act: ownership,
   attester status and relay identity need their own proof.
+- Storage is paid on the storer's own chain (D2): every linked block carries
+  `storedBytes` (changed only by a `storage-commit`) and `storageCharge` =
+  exactly the accrual since its parent, capped at the parent's WRITTEN
+  balance — never a spendable/pending view, or replay orders disagree.
 
 **Storage** — the decided rules are in ARCHITECTURE §8 and DECISIONS.md; the ones
 most often broken:
@@ -239,6 +243,9 @@ most often broken:
   `deviceId` is a hint that may only merge holders.
 - ≥ `REDUNDANCY_TARGET` (10) copies; demand is a sliding window; growth capped
   at `MAX_REPLICA_TARGET` (30) because the target is attacker-written.
+- Custody follows coverage: past `coveredUntil` the owner repairs only its free
+  prefix; nothing is deleted, nothing is owed (ARCHITECTURE §8.7). Holders do
+  not check it yet (§13 S36).
 - Triggers that move storage onto other people's disks must be reader-observed,
   never self-declared. Calibration is enforced at selection, never in `validate()`.
 - Backends are operator-configured: nothing in core may require an object

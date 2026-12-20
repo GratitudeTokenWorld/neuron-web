@@ -282,8 +282,11 @@ survey*.)
   independent append-only chain of engine blocks (`engine/core/block.ts`):
   `open`, `send`, `receive`, `update`, the native NFT types (`nft-mint`,
   `nft-send`, `nft-receive`, `nft-burn`) and the storage types
-  (`storage-register`, `storage-deregister`, `storage-settle`). A chain has ONE
-  writer; two writers appending at the same index is equivocation (§5).
+  (`storage-register`, `storage-deregister`, `storage-settle`,
+  `storage-commit`). A chain has ONE writer; two writers appending at the same
+  index is equivocation (§5) — which is why only the device that changed the
+  publish record writes its `storage-commit` (§9). Every linked block also
+  carries the account's `storedBytes` and the `storageCharge` it pays (§9, D2).
 - **Partition key.** Accounts map to a large fixed shard space
   (`DEFAULT_NUM_SHARDS` = 4096, `engine/core/partition.ts`). A node holds only
   its own accounts' shards + shards of accounts it follows + (super-nodes)
@@ -1233,6 +1236,30 @@ against a holder that is fine, so such callers must retry.
 > an S3 server — that is commodity work with mature free implementations, and
 > it competes with the lease/repair logic that is the actual novelty here.
 
+### 8.7 Custody follows coverage (D2)
+
+What an account stores is its own chain state (§9 → *Storage is account
+state*), and so is whether its balance still pays for it:
+`coveredUntil = head.timestamp + ⌊spendable × GiB × period / (chargeable × 10,000)⌋`
+(`content/storage-charge.ts`), from the **spendable** balance — pending
+credit (D16) pays for nothing. Before that instant every committed file is
+covered; after it the account is *lapsed* and only its **free prefix** is: the
+files, oldest publish first, whose cumulative size fits the free gigabyte
+(`coveredFiles`, the same positional prefix one Merkle-sum proof shows).
+
+What lapsing does, and does not do:
+
+- the owner's repair loop skips uncovered files (`StorageCommits.isCovered`,
+  called first in `retryUnconfirmedDistributions`) — no new placements, no
+  releases; the holders keep their copies as uncounted spares until disk
+  pressure reclaims them (§8.2), so a top-up usually finds them still there;
+- nothing is deleted, nothing is owed for the lapsed time (the charge was
+  capped at the balance), and nothing stops the account transacting: a receive
+  credits in full and the next block pays only the accrual since it;
+- holders do **not** yet check coverage or the commitment themselves (§13 S36):
+  today the rule is enforced by the owner's own client, which a modified
+  client ignores.
+
 ---
 
 ## 9. Storage economy — receipts, settlement, rates, free tier, credit bounds
@@ -1250,13 +1277,14 @@ no manual claim; settlement is spread across the period per account
 (`settlementSlot` / `settlementDue`, DECISIONS #31/#32).
 
 **Two roots, never one** (DECISIONS 30/B5). The records are off-chain and
-content-addressed; the account carries only their hashes: `publishRoot`
-(the account's own file index — what it stores, so what it burns) and
-`serviceRoot` (what it served — what it is owed). They are separate because
-their authors differ: a publish record is self-authored intent, while a service
+content-addressed; the chain carries only their roots: `publishRoot` (the
+account's own publish record — what it stores, so what it pays; a Merkle-sum
+root on its `storage-commit` block since D2) and `serviceRoot` (what it served
+— what it is owed; on its `storage-settle`). They are separate because their
+authors differ: a publish record is self-authored intent, while a service
 record is credible only when built from receipts *other people* signed. One
 signature covering both would be the self-attestation defect the design exists
-to remove.
+to remove — and since D2 they are not even in the same block.
 
 **Receipt state is bounded by counterparties, and swept** (`ReceiptLedger`,
 `read-receipts.ts`): the newest receipt per (reader, provider) pair, and a
@@ -1351,29 +1379,79 @@ reader applies it and a colluding one need not.
 
 | Rule | Where | Enforced |
 |---|---|---|
-| Amount ≤ mint − burn at the fixed rate, free tier deducted | `settlementOutcome` (`storage-settlement.ts`), called by `ProviderLedger.validate` and by `EngineLedger` when issuing | **consensus** |
+| Settle amount ≤ the mint at the fixed rate (a settle only mints since D2) | `settlementOutcome` (`storage-settlement.ts`), called by `ProviderLedger.validate` and by `EngineLedger` when issuing | **consensus** |
+| Every linked block carries the account's `storedBytes` unchanged except on a `storage-commit`, and `storageCharge` = exactly the accrual since its parent, capped at the parent's balance (D2) | `chainStepError` → `storageChargeAt` (`engine/core/chain-step.ts`, `content/storage-charge.ts`) — held chains and light (G2) claims | **consensus** |
+| A `storage-commit` has a 64-hex Merkle-sum root, a file count, no bytes without files | `storageCommitError` (`ledger/engine/block-rules.ts`) | **consensus** (shape) |
 | Receipts reader-signed; self-attestation excluded; one per reader per settlement; at most `MAX_RECEIPTS_PER_SETTLEMENT` | `creditFromSignedReceipts` (`read-receipts.ts`) via `ProviderLedger.settlementCredit` | **consensus** |
 | Period strictly after the last settled one, and equal to the period of the block's own timestamp (R0) | `ProviderLedger.validate` | **consensus** — with T1 that is one settle per real period; a chain backdated to 1970 still walks every past period until T5 (S9) |
-| The settling account is a registered provider; `periodIndex`, `storedBytes` and every receipt's `counter` / `bytesTotal` / `readsTotal` are safe non-negative integers (R0) | `ProviderLedger.validate` | **consensus** |
+| The settling account is a registered provider; `periodIndex` and every receipt's `counter` / `bytesTotal` / `readsTotal` are safe non-negative integers (R0) | `ProviderLedger.validate` | **consensus** |
 | Distinct-reader floor (`MIN_DISTINCT_READERS` = 3; DECISIONS → D4) | `creditFromSignedReceipts` | **consensus, by key** — `distinctHumans` is unwired, so three fresh keys pass (S4) |
-| `storedBytes`, the burn input | `StoragePayload.storedBytes` | ⚠ **taken as given** (S2) |
+| The committed `storedBytes` equals what the account asks holders to keep | `storage-commit` (declared) | ⚠ **declared, not yet custody-gated** (S36) — the honest client commits its own record (`StorageCommits`) |
+| Custody follows coverage: a lapsed account's files beyond the free prefix are not repaired | `StorageCommits.isCovered` (`network/storage/storage-commits.ts`) | **owner-side** (S36) |
 | Credit window / per-file taper | `read-credit.ts` (`TAPER_IS_APPLIED_READER_SIDE`) | **reader-side** (S4) |
 | Only a registered provider serving is credited (held or discovered, never one whose key is on the reading device); mesh-first fetch; every app read reports | `SmokeStore.readBlock` → `ReadObserver`, `ProviderLedger.providerAt`, `ReadEconomy.creditServingPeer` (`storage/economy.ts`) | **reader-side** |
 | Sampled custody | `custody-sampling.ts` (`selectChallenges`) | ⚠ **unwired** (S4) |
 
-**Known limitation.** A period whose burn exceeds its mint writes **no block**:
-`createStorageSettle` returns an error and the validator rejects `amount ≤ 0`.
-The burn is charged per settle block, not per elapsed period, so the refused
-period's burn is never charged and its receipt credit carries forward to the
-next settlement; an account that never settles (any non-provider) never burns.
-The ledger has no debt primitive — DECISIONS → D7, R10 below.
+**Storage is account state, charged lazily, burned** (DECISIONS 2026-12-19 D2;
+built 2026-12-20). The storer is the *owner* who asks the network to keep
+bytes, not the provider who keeps them. Its chain says what it stores: a
+`storage-commit` block carries the publish record's Merkle-sum root
+(`content/publish-commitment.ts`; leaves in the owner's priority order, oldest
+first) in `storage.publishRoot`, its file count, and the total in the block's
+`storedBytes`. **Every** linked block carries `storedBytes` forward (only a
+commit changes it) and a `storageCharge`:
+
+```
+storageCharge(block) = min(parent.balance,
+                           ⌈max(0, parent.storedBytes − 1 GiB) × 10,000 × (block.ts − parent.ts)
+                              / (GiB × settlement period)⌉)          milli-UNIT, exact bigint
+```
+
+i.e. 10 UNIT per GiB beyond the free tier per 30 days (`STORAGE_CHARGE_MILLI_PER_GB_PERIOD`
+= `MINT_MILLI_PER_GB_SERVED × STORE_SERVE_RATIO`), subtracted from the block's
+balance before its own arithmetic (a send's amount, a receive's credit) and
+**burned** — no block credits it to anyone. Properties, each tested
+(`src/ledger/storage-charge.test.ts`, `sim/storage-burn.ts` H-A5):
+
+- **No block for time.** Time passing is charged by the account's next own
+  block, however late: a year offline is one charge for the year.
+- **Decided by the block and its parent alone** (`chainStepError`), so a holder
+  and a light (G2) claim apply the same rule, and it reads only the account's
+  own chain — every replay order agrees.
+- **Capped at the WRITTEN balance**, never at a node's spendable view: pending
+  credit (D16) differs by node and replay order, validity must not. Locally,
+  spendable = head balance − pending − accrual since the head
+  (`getAccountBalance`), and `createSend` refuses a send above it.
+- **Not debt.** What the cap leaves unpaid is dropped; what runs out is
+  coverage (§8.7). Nobody is locked out of sending or receiving.
+- **Rounded up per block**, so splitting time into many blocks over-charges by
+  < 1 milli each and can never under-charge; T1 floors a block at its parent.
+- **Residual (S37):** nothing at consensus knows "now", so a commit that
+  *lowers* `storedBytes` may claim its parent's millisecond and skip the
+  accrual since the account's previous block on the deleted bytes. Bounded by
+  that one interval; needs a modified client.
+
+A settle **only mints**: no `storedBytes`/`publishRoot` in its payload and no
+burn term, so a provider never pays a burn it cannot control and a period is
+never refused for storing more than serving (R10 closed). The owner's client
+commits from the device that changed the record, debounced into one block per
+upload session (`StorageCommits`, `network/storage/storage-commits.ts`); a
+record adopted from another device is that device's to commit (a second writer
+forks the chain).
 
 **Supply outside storage.** Primary issuance is the **1M UNIT free mint per
 verified human** (`VERIFICATION_MINT_AMOUNT`, enforced by `EngineLedger`).
 The **capped reward inflation** in `engine/economy/rewards.ts` is a
 **superseded model with no production caller** (only sims and the engine index
-barrel import it). Storage mints per GB served and burns per GB stored beyond
-the free tier, uncapped and tied to activity. Bonding is **capped and locked**
+barrel import it). Storage mints per GB served (settle) and burns per GB-period
+stored beyond the free tier (every block's `storageCharge`), uncapped and tied
+to activity. Created vs destroyed is projected in `sim/storage-burn.ts`
+(`supplyFlow`, H-A6) over an ASSUMED population (1M humans, 10k joining per
+period, `SUPPLY_MIX`): year 1 DERIVES grants 1.11 × 10¹² UNIT, read mints
+1.33 × 10⁸, burn 4.35 × 10⁹ (≈ 0.39% of what was created; storage outweighs
+reading ~33×, mostly the 1% storing 2 TB, whose grants last ~49 months) — a
+projection, not a measurement; the real mix is unmeasured until a testnet has
+users. Bonding is **capped and locked**
 while bonded, so securing the network has a real opportunity cost (locked
 mint) — and today **nothing offsets it**: no reward reaches a bonded
 validator, and incentive payouts are listed as unbuilt in §14.5.
@@ -1907,7 +1985,7 @@ baseline*).
 | `read-patterns.ts` | pattern-based credit (H-R1) falsified three ways — not shipped (DECISIONS → D5) | 2026-09-22 |
 | `reader-concentration.ts` | a flat per-pair ceiling clips the most useful providers; 39–50% of honest service unpaid at 1 GB (DECISIONS → D6) | 2026-09-22 |
 | `cache-gated-credit.ts` | under "one paid read per file per cache window", the flat cap is unnecessary (DECISIONS → D6). ⚠ **No test file** — not asserted in the suite | 2026-09-22 |
-| `storage-burn.ts` | under the shipping rules the burn is collected almost never: only from a registered provider, only in a period it settles, only up to what it mints (S2; PROPOSALS, research A) | 2026-09-26 |
+| `storage-burn.ts` | under the pre-D2 rules the burn was collected almost never: only from a registered provider, only in a period it settled, only up to what it minted (S2; PROPOSALS, research A). Since D2 it drives the shipping charge block by block (H-A5: every user pays the accrual, capped at balance) and projects created vs destroyed over an ASSUMED population (H-A6) | 2026-09-26, 2026-12-20 |
 | `mint-integrity.ts` | the settle validator bounded nothing: 20 forged settles minted 12.6M UNIT (S9; research B). Since R0 (2026-12-19) the sim asserts the forgery is refused, and pins the backdating walk still open until T5 | 2026-09-26 |
 | `liveness-evidence.ts` | receipts from any key launder liveness — 0 honest repair placements, 13–40 of 40 objects lost in 90 days; self-reported clocks are unbounded (S10, S11; PROPOSALS D7, D9, research C) | 2026-09-26 |
 | `presence-scope.ts` | presence on the global topic is `O(providers)` per node, and every other gossip topic inventoried by scope and need (S5; research D) | 2026-09-26 |
@@ -1932,7 +2010,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 
 | # | Finding / risk | Status | Where |
 |---|---|---|---|
-| S2 | **The settlement burn is taken as given.** A settle block's `storedBytes` — the figure the storage burn is computed from — is accepted as the provider states it. `validateSettlement` exists and would check it against the publish record, but it has no consensus caller, because that record is off-chain and validation cannot obtain it. So the burn is only as honest as the provider. | **open** — needs a design decision (commit the publish record where validation can see it) | `ProviderLedger.validate` (`content/provider-ledger.ts`), `StoragePayload.storedBytes` (`engine/core/block.ts`, marked ⚠ OPEN), `validateSettlement` (`content/storage-settlement.ts`) |
+| S2 | **The settlement burn was taken as given.** A settle block's `storedBytes` — the figure the storage burn was computed from — was accepted as the provider stated it. | **MOVED 2026-12-20 by D2** — the settle no longer burns or carries `storedBytes`; the figure is now the storer's own `storage-commit`, checked at consensus for shape and carried on every block. What remains of the lie (declaring less than you ask holders to keep) is **S36** | `content/storage-charge.ts`, `engine/core/chain-step.ts` |
 | S4 | **The credit bounds hold for honest readers only.** The credit window / per-file taper is applied reader-side (`TAPER_IS_APPLIED_READER_SIDE`), so a colluding reader simply does not apply it. The second bound, sampled custody, is unwired: `selectChallenges` has no runtime caller and settlement never consults custody. And the distinct-reader floor (`MIN_DISTINCT_READERS` = 3) counts reader KEYS, because `distinctHumans` (`engine/core/sub-accounts.ts`) has no caller — three fresh keys pass it. | **open** — decision | `content/read-credit.ts`, `content/custody-sampling.ts`, `content/read-receipts.ts` |
 | S5 | **Global topics survive, including one regression.** ~~Presence beacons ride the GLOBAL storage/receipts topic; clients also subscribe to storage cache-/delete-/replace-requests, `files`, `lockouts` and `peer-addrs`.~~ **The topic half is FIXED 2026-12-19 (D8,** `3f867ab`, `c0fd560`, `ba488e2`, `218ba35`, `e5cfbea`, `145b2aa`, `d4aa3c1`; follow-ups `0115feb`, `ff78a74`, `1699b08`, `1ac267b`**)**: a client subscribes at start to `generation` and `relays` only; presence is asked of relays (`GET /presence`), storage requests and receipts go point to point (§6.1). Still open: on the relay, `/pending-sends` is a linear, uncapped scan of the whole `engineBlockStore` per request (`findPendingSends`), and the per-sender-share cap specified in §11.1 is not built. | **open** — the relay half (`/pending-sends`) | `src/network/p2p/topics.ts`, `src/network/storage-manager.ts`, `relay/block-queries.ts` |
 | S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleGossipReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. **Still open:** *whose* testimony counts — any validly-signed receipt from any fresh key still marks a provider live and confirms a holder. | `src/network/storage-manager.ts` |
@@ -1965,6 +2043,8 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S33 | **A send could be received twice.** `checkLinkedBlock` checked that a receive matched its held source, never that the source was unclaimed, so a hand-signed second receive of the same send credited again (and an `nft-receive` re-took a token already sent on). Only the honest author path (`createReceive`) consulted the claimed set. Found by the chain-retention research. | **FIXED 2026-12-19** — a receive (and an `nft-receive`) is refused when its source is already claimed; checked against the claims, not the held send, so it holds when the recipient replays first | `src/ledger/engine/block-rules.ts`, `src/ledger/engine-ledger.ts` (`sendClaimed`), `src/ledger/identity-consensus.test.ts` |
 | S34 | **A light (G2) claim trusts the sender's balance before the send.** The packet shows the send and its parent; a forged credit earlier in the sender's chain (an S30 receive) is invisible to it. Holders of the sender's chain hold that credit pending and do not offer the send (D16), but a recipient claiming by proof credits it, and its own later sends then pass a light check too. MEASURED: an attested sender forges a receive of 1,000 × MINT, sends it; the accomplice's proof claim credits 1,000 × MINT. No bounded packet can see the prefix; closing it needs someone who validated the prefix to vouch (the decided yearly per-account checkpoint, chain retention; or committee finality once validators are live) | **open** — needs Lucian. Pinned by `it.fails` | `engine/core/counterparty-proof.ts`, `src/ledger/pending-credits.test.ts` |
 | S35 | **A smoke address is not bound to the provider key that claims it.** A presence beacon is signed by the provider, but the address in it is whatever the provider writes, and beacons are public. Since D10 a reader credits the provider behind the serving address (`ProviderLedger.providerAt`, held or discovered, first match): an impostor provider that beacons an honest provider's address can be matched instead, so the receipt names the impostor but goes to the honest peer, which refuses it (not its account). **Nobody mints** — the honest provider loses that credit (griefing). Also classes a cache peer whose address is claimed as custody (mesh-first order only). Cost: one registered provider — one human under D0 — and a beacon. MEASURED as an expected-fail test | **OPEN** (found 2026-12-20 attacking D10). Fix: the server proves its key on the read (e.g. signs the CID and a reader nonce in the block response), or the hub binds an address to the key that registered it; until then ambiguity cannot be resolved reader-side | `network/storage/app-reads.test.ts` (known hole), `engine/content/presence.ts`, `ProviderLedger.providerAt` |
+| S36 | **Custody is not gated on the storage commitment.** The committed `storedBytes` is the owner's declaration; holders still take in any signed cache request, so a modified client can commit 0 (or stay under the free gigabyte) and have more kept, unpaid — and can keep requesting repair after its coverage lapses. Nobody mints from it; the cost is fleet space. The honest client commits its real record and stops repairing uncovered files. The fix is designed and its consensus half is in place (the Merkle-sum root is on-chain, so no wipe is needed to add it): the cache request carries the leaf + inclusion proof against the owner's latest commit, the holder checks the proof, the manifest size and the owner's coverage from its verified head (`verifySumProof`, research A (c′)). Open sub-questions: head freshness (an older head shows more balance), proof refresh cost on frequent re-commits (unmeasured), and coverage from a head whose balance includes D16 pending credit | **OPEN** (2026-12-20, D2) | `network/storage/cache-intake.ts`, `content/publish-commitment.ts` |
+| S37 | **A back-dated delete skips accrual.** Consensus has no "now" (T2 bounds only the future), so a `storage-commit` that lowers `storedBytes` may claim its parent's millisecond and skip the accrual on the deleted bytes since the account's previous block. Bounded by that one interval × the bytes deleted; needs a modified client; the bytes leave the record. MEASURED: 10 GB over the tier, six periods idle → 600,000 milli-UNIT (600 UNIT) not burned | **open** — accepted residual unless Lucian wants it narrowed (e.g. a relay-observed first-seen floor at admission) | `src/ledger/storage-charge.test.ts` (*KNOWN RESIDUAL (S37)*) |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
@@ -1976,7 +2056,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | R7 | **Governance is unbuilt, and must not be assumed away** — neither the code-sync/upgrade path nor the operator vote exists. | **open** — unbuilt | §14.1 |
 | R8 | **Failure-domain inference has residual gaps.** Correlated downtime is evidence and not proof — equally consistent with one datacentre, one ISP, or one bad afternoon. It needs time to accumulate, so a fleet of fresh identities is indistinguishable from a fleet of fresh honest nodes until they have failed a few times. And an attacker able to DoS two honest holders simultaneously can make them *look* correlated and steer placement away from both: a sustained attack that degrades placement without stealing anything — a poor trade for them, but a real capability. | recorded, not solved | `engine/content/failure-domain.ts` |
 | R9 | **The opportunistic cache hit rate has never been measured**, and every replication policy depends on caches absorbing 84–95% of reads on hot content. Holder serving capacity is assumed too, and Principle 1 guarantees a long low tail of small devices. **Both must be measured before the curve is tuned further.** | **open** — unmeasured | §8.3, `sim/demand-replication.ts` |
-| R10 | **A settlement whose burn exceeds its mint is refused, and the burn is never charged.** `createStorageSettle` writes no block (`amount <= 0` is invalid), the burn is computed per settle block rather than per elapsed period, and an account that never registers as a provider never burns at all (`sim/storage-burn.ts`: 10 years of a 50 GB uploader collect 0%). | **open** — lazy-accrual design proposed (PROPOSALS D2) | DECISIONS → D7, `content/storage-settlement.ts` |
+| R10 | **A settlement whose burn exceeded its mint was refused, and the burn was never charged**; an account that never registered as a provider never burned (`sim/storage-burn.ts`: 10 years of a 50 GB uploader collected 0%). | **FIXED 2026-12-20 by D2** — the settle only mints; every block of the storer's own chain pays the accrual (H-A5: the same uploader pays 100% ± ceil dust) | `content/storage-charge.ts`, `sim/storage-burn.ts` |
 | R11 | **Moderation is undecided** (§14.4). | **open** — undecided | §14.4 |
 | R12 | **Multi-device custody's open question** — a pseudonymous device-group tag — awaits Lucian's call (§14.3). | **open** — decision | §14.3 |
 

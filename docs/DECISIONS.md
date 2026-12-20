@@ -145,7 +145,7 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **D17 — deferred** until everything else in PROPOSALS and the rest of the work is done | "defer this until we finish everything in the proposals and everything else we need to do" | — |
 | **D14 — yes, both**: one randomly picked relay judges the whole camera session as WOTLK.FUN's `face/` does (frames streamed; the relay computes the descriptor), and a second randomly picked relay spot-checks a few frames it requests (client hash-commits to every frame). The pick derives from a value neither side controls (request id ⊕ latest finalised block). *TLS order unanswered* (D17 deferred; streaming sends face images). Earlier: **open, leaning to server-side judging as in WOTLK.FUN** (`face/`: frames streamed, the service judges and computes the descriptor). First answer was "keep the current one", given before he learned liveness is judged only in the browser; he then pointed at WOTLK.FUN, asked "do it, or we can do both?", and suggested one randomly picked judge instead of many attesters | "unless you have a better idea … the current one is fine"; then "You can check how I did it in … wotlk.fun … do it, or we can do both? … we don't need many attester nodes, but rather a safe way to randomly pick one"; then "D14 - yes both" | — |
 | **D8 — yes, conditionally**: only where removing a broadcast cannot stop a new user from requesting what they need. The per-topic check (PROPOSALS Q6, *D8 reader check*) was then **agreed**: build each relay "ask" first, move the readers, then unsubscribe; keep `relays` | "check to see if this would stop new users from requesting things, if done safely, then I agree"; then "I agree with the rest" | `3f867ab` lockouts, `c0fd560` files, `ba488e2` generation, `218ba35` + `e5cfbea` presence, `145b2aa` peer-addrs, `d4aa3c1` storage requests/receipts, `0115feb` signal-topic mirror, `ff78a74` signal order, `1699b08` presence re-ask, `1ac267b` requests on the signalling channel (PROPOSALS D8). `relays` kept. No `/peer-addrs` endpoint: no reader needed one |
-| **D2 — yes: storage is paid from the storer's own balance**, on the account's own chain, beyond the free 1 GB. The charge is **burned** (destroyed), as #34 says, not paid to providers — providers earn by minting from served reads | "D2 - pay yes"; asked where paid UNITs go: "it's important" — answered: burned, nobody receives them | — |
+| **D2 — yes: storage is paid from the storer's own balance**, on the account's own chain, beyond the free 1 GB. The charge is **burned** (destroyed), as #34 says, not paid to providers — providers earn by minting from served reads | "D2 - pay yes"; asked where paid UNITs go: "it's important" — answered: burned, nobody receives them | `bc213c3`, `54777f5` — storage as account state (`storedBytes` on every block, `storage-commit` with a Merkle-sum root), lazy accrual charged on the storer's next own block, capped at its written balance, burned; settle mints only; custody follows coverage (owner-side; holder gate = ARCHITECTURE §13 S36) |
 | **D11 — option a**: probers publish signed calibration results, counted once per account (one account = one human) | "I agree with the rest" | — |
 
 ### 2026-12-19 — chain retention (research: research/2026-12-19/chain-retention.md)
@@ -190,10 +190,10 @@ them. Every row was checked in the code, not recalled.
 | 18 | reverse `planRejoin` | `custody.ts` — returning nodes keep foreign bytes |
 | 29, 40 | delete the heartbeat | gone: block type, scheduling, uptime, UI |
 | 30/B1 | a successful read IS the custody proof | `custody-sampling.ts` |
-| 30/B5 | two updateable objects | `publishRoot` (uploads) / `serviceRoot` (service) |
+| 30/B5 | two updateable objects | `publishRoot` (uploads, on `storage-commit` since D2) / `serviceRoot` (service, on `storage-settle`) |
 | 31, 32 | auto-settle only, spread out | `settlementSlot`, minute granularity |
 | 33 | reward = size + reads, device-neutral | device class touches capacity only, never earnings |
-| 34, 35 | inflationary, activity-tied, **served** not declared | `storage-settlement.ts` → `settlementOutcome` (model: `sim/token-economy.ts`). ⚠ 34's 1M grant: one definition, `engine/core/block.ts` `MINT_AMOUNT` (D5, 2026-12-19). ⚠ The burn has no payer but a settling provider — D2 decided, not yet built |
+| 34, 35 | inflationary, activity-tied, **served** not declared | `storage-settlement.ts` → `settlementOutcome` (model: `sim/token-economy.ts`). ⚠ 34's 1M grant: one definition, `engine/core/block.ts` `MINT_AMOUNT` (D5, 2026-12-19). The burn is paid by the storer on its own chain (`storageCharge`, `content/storage-charge.ts`; D2, 2026-12-20) |
 | 38 | per-file diminishing returns, reader-side | `read-credit.ts`, applied in `network/storage/economy.ts`; reporting is reader-signed. ("A chain object the provider can never alter" is not built: receipts are reader-signed but carried in the provider's settle block — PROPOSALS D3) |
 | 68 | free tier 1 GB | `FREE_TIER_BYTES` |
 | 69 | one paid read per file per cache window, network-wide | cache-gated credit (`network/storage/economy.ts` → `creditServingPeer`) + mesh-first fetch (`network/smoke/peer-fetch.ts`). Exercised by the app since D10 (2026-12-20, `8b93f72`): every app read goes through `SmokeStore.readBlock`, so a real read is credited — once per file per window, the repeat served from the reader's own copy (`app-reads.test.ts`, `e2e/read-economy.spec.ts`). (Found 2026-10-17: until then the only crediting path, `StorageManager.retrieve`, had no app caller.) Note: a re-FETCH inside the window (the reader could not keep the copy) is tapered, not refused — geometric ½, so ≤ 2× the file per window (#38) |
@@ -250,7 +250,8 @@ validator rejects `amount ≤ 0`. The burn is charged per settle block, not per
 elapsed period, so the refused period's burn is never charged and its receipt
 credit carries forward; non-providers never settle and so never burn. The
 ledger has no debt primitive, and inventing one silently would be worse than a
-stated limitation.
+stated limitation. *Superseded 2026-12-20 by D2: the burn left the settle and
+is charged on the storer's own chain, still without debt.*
 
 ---
 
