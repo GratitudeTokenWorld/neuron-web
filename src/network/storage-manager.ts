@@ -1509,7 +1509,17 @@ export class StorageManager extends EventEmitter {
   /** What follows any own observation of an own CID: handoff, release, repair pacing, persistence. */
   private afterEvidence(cid: string, tracked: TrackedCid, prevSize: number, wasHandedOff: boolean): void {
     const live = this.liveHolderCount(tracked.confirmedProviders);
-    console.log(`[StorageManager] ${cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed`);
+    // Say why a confirmed holder does not count (SCREENING.md §2): unknown to
+    // discovery, lease lapsed, or sharing a failure domain with another.
+    let why = '';
+    if (live < tracked.confirmedProviders.size) {
+      const now = Date.now();
+      const all = [...tracked.confirmedProviders];
+      const unknown = all.filter(p => !this.providerOf(p)).length;
+      const lapsed = all.filter(p => this.providerOf(p) && !this.ledger.isProviderLive(p, now)).length;
+      why = ` (${unknown} unknown, ${lapsed} lease lapsed, the rest share failure domains)`;
+    }
+    console.log(`[StorageManager] ${cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed${why}`);
     if (!wasHandedOff && live >= MIN_REPLICAS) {
       console.log(`[StorageManager] Handoff complete for ${cid.slice(0, 16)}… (${live} live holders) — safe to close`);
       this.emit('storage:handoff-complete', { cid, live });

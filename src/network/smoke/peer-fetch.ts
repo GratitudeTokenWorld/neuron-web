@@ -113,13 +113,23 @@ export async function fetchInStages<T>(
   };
 
   if (plan.mesh.length > 0) {
+    const mesh = Promise.any(plan.mesh.map(fetchFromPeer));
+    mesh.catch(() => { /* raced below; a miss is reported there */ });
+    const deadline = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('stage deadline')), meshDeadlineMs));
     try {
-      return await Promise.race([tryStage(plan.mesh, meshDeadlineMs), timeout]);
+      return await Promise.race([mesh, deadline, timeout]);
     } catch {
       // Logged by the caller: a silent fall-through is indistinguishable from
       // the mesh never being tried (SCREENING.md §2).
       onMeshMiss();
-      return Promise.race([tryStage(plan.custody, timeoutMs), timeout]);
+      // Custody JOINS the mesh fetches still in flight rather than replacing
+      // them: a fresh WebRTC dial takes ~1.6–2 s through the relay (MEASURED,
+      // T9 traces 2026-12-20) against this deadline, and with no custody peer
+      // abandoning it turned a read that was arriving into "Content not found".
+      const custody = tryStage(plan.custody, timeoutMs);
+      custody.catch(() => { /* raced below */ });
+      return Promise.race([Promise.any([mesh, custody]), timeout]);
     }
   }
   return Promise.race([tryStage(plan.custody, timeoutMs), timeout]);

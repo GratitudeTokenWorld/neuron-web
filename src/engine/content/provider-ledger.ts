@@ -213,10 +213,24 @@ export class ProviderLedger {
       .sort((a, b) => b.score - a.score);
   }
 
-  /** Replace (not merge) what discovery knows, so a deregistered provider disappears. */
-  /** `now`: when these records were first seen — the other bound of a stranger's grace (T4). */
+  /**
+   * Replace what discovery knows, so a deregistered provider disappears — except
+   * one whose lease is still live (observed serving, or inside its joining
+   * grace). A page is a bounded salted slice (provider-discovery.ts), so
+   * leaving it says nothing: forgetting the record made `isLive` false, so a
+   * holder admitted just then counted as not live and repair dropped one whose
+   * lease the owner had just renewed (T9, 2026-12-20, once a relay held more
+   * than one page of providers). A kept record goes when its lease lapses, and
+   * a page carrying it with capacity 0 replaces it; so the set is at most the
+   * pages seen within one lease window.
+   * `now`: when these records were first seen — the other bound of a stranger's grace (T4).
+   */
   setDiscovered(records: readonly StorageProviderState[], now: number = Date.now()): void {
-    this.discovered = new Map(records.map(r => [r.pub, r]));
+    const next = new Map(records.map(r => [r.pub, r]));
+    for (const [pub, p] of this.discovered) {
+      if (!next.has(pub) && this.liveness.isLive(pub, now, MAX_OFFLINE_MS)) next.set(pub, p);
+    }
+    this.discovered = next;
     for (const r of records) this.liveness.noteRegistered(r.pub, r.registeredAt, now);
   }
 

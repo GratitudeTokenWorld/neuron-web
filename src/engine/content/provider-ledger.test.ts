@@ -170,6 +170,32 @@ describe('providerAt — who is behind a smoke address (a reader crediting its s
     expect(pl.providerAt('addr-real')).toBe(PUB);
   });
 
+  it('a provider whose lease lives stays known though the next page omits it', () => {
+    // A discovery page is a salted slice of 20; with more providers than that,
+    // a holder the owner had just probed fell out of the next page, `isLive`
+    // went false and repair dropped it (T9 steps 5+6, 2026-12-20).
+    const pl = new ProviderLedger();
+    const t0 = 10 * DAY;
+    const joining = { ...rec('joining', 'addr-j'), registeredAt: t0 };
+    pl.setDiscovered([rec('served', 'addr-s'), rec('stranger', 'addr-x'), joining], t0);
+    pl.liveness.record('served', true, t0 + 1_000);
+    pl.setDiscovered([rec('other', 'addr-o')], t0 + 2_000);
+    expect(pl.isLive('served', t0 + 2_000)).toBe(true);
+    expect(pl.providerAt('addr-s')).toBe('served');
+    expect(pl.providerAt('addr-j')).toBe('joining');          // inside its joining grace
+    expect(pl.providerAt('addr-x')).toBeUndefined();          // lease long lapsed: absence is forgetting
+    // Until the lease lapses — then the next page lets it go.
+    const lapsed = t0 + 1_000 + MAX_OFFLINE_MS;
+    expect(pl.isLive('served', lapsed)).toBe(false);
+    pl.setDiscovered([rec('other', 'addr-o')], lapsed);
+    expect(pl.providerAt('addr-s')).toBeUndefined();
+    // A page that carries it deregistered replaces it at once.
+    pl.setDiscovered([rec('served2', 'addr-2')], t0);
+    pl.liveness.record('served2', true, t0);
+    pl.setDiscovered([rec('served2', 'addr-2', 0)], t0 + 1);
+    expect(pl.isLive('served2', t0 + 1)).toBe(false);
+  });
+
   it('a deregistered provider is a mesh peer, not custody', () => {
     const pl = registered();
     pl.providers.get(PUB)!.smokeAddr = 'addr-held';

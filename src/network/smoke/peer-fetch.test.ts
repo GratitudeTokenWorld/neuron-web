@@ -101,6 +101,27 @@ describe('fetchInStages', () => {
     expect(onMiss).toHaveBeenCalledTimes(1);
   });
 
+  it('a mesh answer that lands after the deadline still wins — custody joins it, it does not replace it', async () => {
+    // read-economy, 2026-12-20: the only peer (the uploader, a mesh peer)
+    // answered in 1,903 ms against the 1,500 ms deadline; with no custody peer
+    // the read was abandoned as "Content not found" 400 ms before the bytes came.
+    vi.useFakeTimers();
+    const late = (p: string) => new Promise<string>(r => setTimeout(() => r(p), MESH_FIRST_DEADLINE_MS + 400));
+    const onMiss = vi.fn();
+    const alone = fetchInStages({ mesh: ['uploader'], custody: [] }, late, 60_000, onMiss);
+    const withSlowCustody = fetchInStages({ mesh: ['uploader'], custody: ['p1'] },
+      p => p === 'p1' ? new Promise<string>(() => {}) : late(p), 60_000, onMiss);
+    await vi.advanceTimersByTimeAsync(MESH_FIRST_DEADLINE_MS + 400);
+    await expect(alone).resolves.toBe('uploader');
+    await expect(withSlowCustody).resolves.toBe('uploader');
+    expect(onMiss).toHaveBeenCalledTimes(2);   // the deadline still started custody
+  });
+
+  it('a mesh that fails outright with no custody peer still rejects', async () => {
+    const fail = async () => { throw new Error('404'); };
+    await expect(fetchInStages({ mesh: ['r1'], custody: [] }, fail, 1_000, () => {})).rejects.toThrow();
+  });
+
   it('without a mesh stage goes straight to custody; an empty custody stage rejects', async () => {
     const onMiss = vi.fn();
     await expect(fetchInStages({ mesh: [], custody: ['p1'] }, async p => p, 1_000, onMiss)).resolves.toBe('p1');
