@@ -8,6 +8,7 @@ import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { saveContentLibrary } from './content-library';
 import { $, toast } from './dom';
 import { clearPinCache } from './pin';
+import { clearAllAttempts } from './signup-attempt';
 import { appState, node } from './state';
 import { WALLET_KEY } from './wallet';
 
@@ -29,6 +30,8 @@ export async function wipeLocalDeviceState(): Promise<void> {
   // (mid-recovery) would otherwise keep them usable for up to the cache TTL.
   clearPinCache();
   localStorage.removeItem(WALLET_KEY);
+  // A pending sign-up key belongs to the wallet it was about to join.
+  clearAllAttempts(['testnet', 'mainnet']);
   localStorage.removeItem('neuronchain_tab');
   localStorage.removeItem('neuronchain_facemaps');
 }

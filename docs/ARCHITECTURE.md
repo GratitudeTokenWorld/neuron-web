@@ -1840,8 +1840,16 @@ openable key holds a binding on both attesters; ⌊N·F/k⌋ across relays, S6);
 `FACE_RELEASE_SPACING_MS` = 24 h per face, and each still costs a live judged
 session here). Not covered: a pair that DID complete (the client failed at the
 PIN, share store or publish step) keeps both slots, because a usable pair
-exists — the client must retry with the same key (F1's retry path), and today
-it generates a new one.
+exists — so the client retries with the same key (F1's retry path,
+`src/ui/signup-attempt.ts`, 2026-12-20): the attempt's key is sealed at rest
+like the wallet's (per network) before any relay sees it and survives a
+reload; within the attestation window minus 2 min, a same-page retry under the
+same username also reuses the attestations (no new camera session — the face
+map is a biometric and stays in memory). The account enters the wallet the
+moment its open is signed, before anything is published, and the attempt then
+ends; a key this device holds an open for is never reused (a second open is a
+fork). Tests: `relay/attest.test.ts` (a reused key never adds a slot, nor
+carries one to another face), `e2e/signup-retry.spec.ts`.
 
 The attesters are still few, run by one operator, and do not share a face DB,
 so two failure modes are reduced rather than removed:

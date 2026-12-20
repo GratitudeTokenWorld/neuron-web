@@ -111,3 +111,33 @@ describe('the other gates', () => {
     expect(faceDB().length).toBe(n);
   });
 });
+
+describe('a sign-up retry reuses its key (src/ui/signup-attempt.ts): the key never multiplies a face', () => {
+  it('a full face retrying its bound key, any number of times, still holds the same slots', async () => {
+    const [a, b, c, d] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
+    for (const k of [a, b, c]) expect((await attest('testnet', k.pub)).ok).toBe(true);
+    const nids = new Set<string>();
+    for (let i = 0; i < 5; i++) {
+      const r = await attest('testnet', b.pub);
+      expect(r.ok).toBe(true);
+      if (r.ok) { nids.add(r.nullifier); expect(r.matched).toBe('retry'); }
+    }
+    expect(nids.size).toBe(1);                     // one key, one nullifier: at most one open
+    expect(faceDB()[0]!.count).toBe(3);
+    expect((await attest('testnet', d.pub)).ok).toBe(false);
+  });
+
+  it('a key bound to one face carries no slot to another: the second face spends its own', async () => {
+    const k = generateKeyPair();
+    const other = Array.from({ length: 128 }, (_, i) => Math.cos(i * 3) / 2);
+    expect((await attest('mainnet', k.pub)).ok).toBe(true);
+    const viaOther = await attest('mainnet', k.pub, { descriptor: other });
+    expect(viaOther.ok).toBe(true);
+    if (viaOther.ok) expect(viaOther.matched).toBe('new');
+    expect(faceDB().map(f => f.count)).toEqual([1, 1]);
+    // The second face is now full (mainnet FACE_MAX 1): the shared key bought it nothing.
+    const second = await attest('mainnet', generateKeyPair().pub, { descriptor: other });
+    expect(second.ok).toBe(false);
+    if (!second.ok) expect(second.refusal).toBe('face-limit');
+  });
+});

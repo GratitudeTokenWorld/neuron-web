@@ -389,3 +389,20 @@ describe('the restart replay never re-seats a block the ledger refused', () => {
     expect(restarted.getUnclaimedForAccount(bob.pub).map(u => u.sendBlockHash)).toEqual([s3.hash]);
   });
 });
+
+describe('a sign-up retry never signs a second open for its key (src/ui/signup-attempt.ts)', () => {
+  it('the creating device refuses a second open; a peer shown two opens for one key does not take the second', async () => {
+    const l = ledger();
+    const k = generateKeyPair();
+    await l.openAccount(k.pub, k, testIdentity(k.pub, 'nid-retry#0', { network: l.network }));
+    await expect(l.openAccount(k.pub, k, testIdentity(k.pub, 'nid-retry#0', { network: l.network }))).rejects.toThrow(/already opened/);
+
+    // Why the client discards an opened key: two valid opens for one key are a fork, whatever the attestations.
+    const peer = ledger();
+    const first = openFor(k);
+    const again = openFor(k, { timestamp: first.timestamp + 1 });
+    expect(peer.addBlock(first).success).toBe(true);
+    expect(peer.addBlock(again).success).toBe(false);
+    expect(peer.getAccountHead(k.pub)?.hash).toBe(first.hash);
+  });
+});

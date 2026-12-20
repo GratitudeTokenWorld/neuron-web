@@ -3,7 +3,9 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { AccountWithKeys, buildAccount, generateAccountKeys, validateUsername } from '../core/account';
+import { AccountWithKeys, buildAccount, validateUsername } from '../core/account';
+import type { KeyPair } from '../core/crypto';
+import type { FaceMap } from '../core/face-verify';
 import { VERIFICATION_MINT_AMOUNT, formatUNIT } from '../core/dag-block';
 import { createEncryptedKeyBlob, generateRecoveryShare } from '../core/face-store';
 import { loadModels, startCamera } from '../core/face-verify';
@@ -29,15 +31,8 @@ import { cachePinKey, promptSetPin } from './pin';
 import { repairShareRedundancy, shareToHex } from './share-redundancy';
 import { appState, node } from './state';
 import { refreshTransfer } from './transfer-view';
+import { beginAttempt, endAttempt, reusableAttestation } from './signup-attempt';
 import { engineSigner, saveWallet } from './wallet';
-
-/**
- * Relays bind a face slot to the first account key they attest (F1, D0), so a
- * retry in this page reuses the keys of an attempt that never produced an open.
- * Memory only (a private key at rest is not worth it): a reload spends a slot.
- * Dropped the moment an open exists — a second open for one key is equivocation.
- */
-let retryKeys: Awaited<ReturnType<typeof generateAccountKeys>> | null = null;
 
 /** Camera modal close button. Lives here (not capture.ts) because it restores the create button. */
 export function wireCameraModalClose(): void {
@@ -61,70 +56,80 @@ export function wireAccountCreate(): void {
     const video = $<HTMLVideoElement>('#faceVideo');
 
     $('#btnCreateAccount').setAttribute('disabled', '');
-    showCameraModal();
 
     let partialPub: string | null = null;
     try {
-      // Loads AND warms the nets, so nothing compiles after the judged session (post-judge.ts).
-      setCameraStatus(spin(CAMERA_STATUS.preparing));
-      await modelsReady(loadModels);
-
-      setCameraStatus(spin(CAMERA_STATUS.startingCamera));
-      appState.cameraStream = await startCamera(video);
-
       // Keys first: every ticket, the judged attestation and the receipt bind the
-      // engine accountId (D0, D14).
-      const keys = retryKeys ?? await generateAccountKeys();
-      retryKeys = keys;
+      // engine accountId (D0, D14). A retry reuses the attempt's key — relays bound
+      // a face slot to it — and its attestations while their window lasts.
+      const network = node.ledger.network;
+      const attempt = await beginAttempt<FaceMap>(network, isOpenedHere);
+      const keys = attempt.keys;
       const engineKeys = engineKeysFromAppPrivate(keys.priv);
       const accountId = engineKeys.pub; // on-chain identity = the engine pubkey
+      if (attempt.resumed) addLog(`FaceID: retrying with this attempt's account key ${accountId.slice(0, 12)}… (its face slots, no new one)`, 'info');
 
-      // D14: a ticket from every attester relay; together they pick who judges
-      // this session and who spot-checks it. Only the trusted set counts (D0).
-      setCameraStatus(spin(CAMERA_STATUS.contactingAttesters));
-      const trusted = node.ledger.identityPolicy.trustedAttesters;
-      const tickets = await requestTickets(attesterHttpBases(), node.ledger.network, engineKeys, trusted, REQUIRED_ATTESTERS);
-      if ('error' in tickets) {
+      let stage = reusableAttestation(attempt, username);
+      if (stage) {
+        addLog(`FaceID: reusing ${stage.attestations.length} attestation(s) from this attempt — no new camera session`, 'success');
+      } else {
+        showCameraModal();
+        // Loads AND warms the nets, so nothing compiles after the judged session (post-judge.ts).
+        setCameraStatus(spin(CAMERA_STATUS.preparing));
+        await modelsReady(loadModels);
+
+        setCameraStatus(spin(CAMERA_STATUS.startingCamera));
+        appState.cameraStream = await startCamera(video);
+
+        // D14: a ticket from every attester relay; together they pick who judges
+        // this session and who spot-checks it. Only the trusted set counts (D0).
+        setCameraStatus(spin(CAMERA_STATUS.contactingAttesters));
+        const trusted = node.ledger.identityPolicy.trustedAttesters;
+        const tickets = await requestTickets(attesterHttpBases(), network, engineKeys, trusted, REQUIRED_ATTESTERS);
+        if ('error' in tickets) {
+          hideCameraModal();
+          addLog(`FaceID: ${tickets.error}`, 'error');
+          toast(`Need ${REQUIRED_ATTESTERS} attester relays online`, 'error');
+          statusEl.innerHTML = `<span style="color:var(--danger)">Identity needs <strong>${REQUIRED_ATTESTERS} independent attester relays</strong> (one judges the camera session, another checks it), but: ${escHtml(tickets.error)}. Try again when they are reachable.</span>`;
+          restoreCreateBtn(); return;
+        }
+        setCameraStatus('');
+
+        const captured = await judgedCapture(video, tickets, username);
         hideCameraModal();
-        addLog(`FaceID: ${tickets.error}`, 'error');
-        toast(`Need ${REQUIRED_ATTESTERS} attester relays online`, 'error');
-        statusEl.innerHTML = `<span style="color:var(--danger)">Identity needs <strong>${REQUIRED_ATTESTERS} independent attester relays</strong> (one judges the camera session, another checks it), but: ${escHtml(tickets.error)}. Try again when they are reachable.</span>`;
-        restoreCreateBtn(); return;
-      }
-      setCameraStatus('');
-
-      const captured = await judgedCapture(video, tickets, username);
-      hideCameraModal();
-      if ('failure' in captured) {
-        if (captured.refusal === 'username') {
-          addLog(`Username taken: ${username}`, 'error');
-          toast('Username already taken', 'error');
-          statusEl.innerHTML = `<span style="color:var(--danger)">The username "${escHtml(username)}" is already registered to another account. Choose a different one.</span>`;
+        if ('failure' in captured) {
+          if (captured.refusal === 'username') {
+            addLog(`Username taken: ${username}`, 'error');
+            toast('Username already taken', 'error');
+            statusEl.innerHTML = `<span style="color:var(--danger)">The username "${escHtml(username)}" is already registered to another account. Choose a different one.</span>`;
+            restoreCreateBtn(); return;
+          }
+          if (captured.refusal === 'face-limit') {
+            const why = captured.failure.kind === 'judge' ? captured.failure.error : 'Face limit reached.';
+            addLog(`FaceID: ${why}`, 'error');
+            toast('Face limit reached for this face', 'error');
+            statusEl.innerHTML = `<span style="color:var(--danger)">${escHtml(why)} You cannot create more accounts with this face on ${escHtml(network)}.</span>`;
+            restoreCreateBtn(); return;
+          }
+          toast(captured.failure.kind === 'presence' ? 'Out of frame / Too dark!'
+            : captured.failure.kind === 'quality' ? 'Not enough light — face not captured cleanly' : 'Face check failed', 'error');
+          statusEl.innerHTML = faceCaptureErrorHtml(captured.failure);
           restoreCreateBtn(); return;
         }
-        if (captured.refusal === 'face-limit') {
-          const why = captured.failure.kind === 'judge' ? captured.failure.error : 'Face limit reached.';
-          addLog(`FaceID: ${why}`, 'error');
-          toast('Face limit reached for this face', 'error');
-          statusEl.innerHTML = `<span style="color:var(--danger)">${escHtml(why)} You cannot create more accounts with this face on ${escHtml(node.ledger.network)}.</span>`;
+        // Only the baked set counts at consensus (D0): drop anything else before it reaches the open.
+        const attestations: TypedAttestation[] = captured.attestations.filter(a => trusted.has(a.attesterPub));
+        if (attestations.length < REQUIRED_ATTESTERS) {
+          addLog(`FaceID: ${attestations.length}/${REQUIRED_ATTESTERS} trusted attestations obtained`, 'error');
+          toast(`Need ${REQUIRED_ATTESTERS} independent attesters; reached ${attestations.length}`, 'error');
+          statusEl.innerHTML = `<span style="color:var(--danger)">Identity needs <strong>${REQUIRED_ATTESTERS} independent personhood attestations</strong>, but only ${attestations.length} came back. Try again.</span>`;
           restoreCreateBtn(); return;
         }
-        toast(captured.failure.kind === 'presence' ? 'Out of frame / Too dark!'
-          : captured.failure.kind === 'quality' ? 'Not enough light — face not captured cleanly' : 'Face check failed', 'error');
-        statusEl.innerHTML = faceCaptureErrorHtml(captured.failure);
-        restoreCreateBtn(); return;
+        addLog(`FaceID: ${attestations.length} attestation(s) collected`, 'success');
+        // The relays that judged and checked this face hold its nid entry (relay/face-slots.ts) — the share goes to them.
+        stage = { username, faceMap: captured.faceMap, nullifier: captured.nullifier, attestations, shareBases: [...new Set([...tickets.baseOf.values()])] };
+        attempt.attested = stage;
       }
-      const faceMap = captured.faceMap;
-      const nullifier = captured.nullifier;
-      // Only the baked set counts at consensus (D0): drop anything else before it reaches the open.
-      const attestations: TypedAttestation[] = captured.attestations.filter(a => trusted.has(a.attesterPub));
-      if (attestations.length < REQUIRED_ATTESTERS) {
-        addLog(`FaceID: ${attestations.length}/${REQUIRED_ATTESTERS} trusted attestations obtained`, 'error');
-        toast(`Need ${REQUIRED_ATTESTERS} independent attesters; reached ${attestations.length}`, 'error');
-        statusEl.innerHTML = `<span style="color:var(--danger)">Identity needs <strong>${REQUIRED_ATTESTERS} independent personhood attestations</strong>, but only ${attestations.length} came back. Try again.</span>`;
-        restoreCreateBtn(); return;
-      }
-      addLog(`FaceID: ${attestations.length} attestation(s) collected`, 'success');
+      const { faceMap, nullifier, attestations, shareBases } = stage;
 
       statusEl.innerHTML = '<span style="color:var(--accent)">Face enrolled. Now set your account PIN...</span>';
       const pin = await promptSetPin();
@@ -138,9 +143,8 @@ export function wireAccountCreate(): void {
       // ⇒ no account: a blob without a releasable share is unrecoverable.
       statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Storing recovery share with attesters...</span>';
       const recoveryShare = generateRecoveryShare();
-      // The relays that judged and checked this face hold its nid entry (relay/face-slots.ts) — the share goes to them.
-      const shareBases = [...new Set([...tickets.baseOf.values()])];
-      const shareResult = await storeRecoveryShare(shareBases, accountId, node.ledger.network, recoveryShare, engineKeys.priv);
+      // A retry's new split overwrites the last one on each relay (newest ts wins, routes-identity.ts).
+      const shareResult = await storeRecoveryShare(shareBases, accountId, network, recoveryShare, engineKeys.priv);
       if (shareResult.stored < REQUIRED_ATTESTERS) {
         addLog(`Recovery: share stored on ${shareResult.stored}/${REQUIRED_ATTESTERS} relays (${shareResult.mode}) — aborting creation`, 'error');
         toast('Could not store recovery share on enough relays', 'error');
@@ -180,9 +184,18 @@ export function wireAccountCreate(): void {
 
       // Open the account on the engine (mints the genesis balance), attested + deduped by nullifier
       const openBlock = await node.ledger.openAccount(accountId, engineKeys, { nullifier, attestations });
-      retryKeys = null;
 
-      // Submit through node (publishes to libp2p network)
+      // Into the wallet BEFORE anything is published, then end the attempt: a
+      // published open whose key this device lost is an account nobody holds,
+      // and a retry must never sign a second open for the key (equivocation).
+      const fullAcc: AccountWithKeys & { openBlock?: EngineBlock } = { ...account, keys, balance: 1000000, openBlock };
+      partialPub = null; // committed — a publish failure below must not purge it
+      appState.localAccounts.push(fullAcc);
+      node.addLocalKey(accountId, keys);
+      await saveWallet();
+      endAttempt(network);
+
+      // Publishing is retried by the node's own republish (publishLocalData) if any of it fails here.
       await node.submitBlock(openBlock);
       const accPayload = accountRecordPayload({ pub: accountId, username, createdAt: account.createdAt, faceMapHash: faceMap.hash });
       // Engine-signed from the start (G1): /resolve verifies against the engine accountId.
@@ -199,13 +212,6 @@ export function wireAccountCreate(): void {
 
       // Cache PIN for this session (rawBits needed for combined-key face update later)
       cachePinKey(accountId, pinKey, pinRawBits);
-
-      // Store locally — keep the signed open block so it can be replayed verbatim on restart.
-      const fullAcc: AccountWithKeys & { openBlock?: EngineBlock } = { ...account, keys, balance: 1000000, openBlock };
-      partialPub = null; // fully committed — no rollback needed
-      appState.localAccounts.push(fullAcc);
-      node.addLocalKey(accountId, keys);
-      saveWallet();
 
       const backupCode = encodeBackupKey(keys);
       statusEl.innerHTML = `<div style="margin-top:12px;">
@@ -241,6 +247,12 @@ export function wireAccountCreate(): void {
     $('#createStatus').innerHTML = '';
     restoreCreateBtn();
   });
+}
+
+/** This device already holds an open, or a wallet entry, for the key: never reuse it. */
+function isOpenedHere(keys: KeyPair): boolean {
+  const id = engineKeysFromAppPrivate(keys.priv).pub;
+  return node.ledger.getAccountHead(id) !== null || appState.localAccounts.some(a => a.pub === id);
 }
 
 function restoreCreateBtn() {
