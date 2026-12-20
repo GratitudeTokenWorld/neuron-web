@@ -1,0 +1,167 @@
+import { describe, it, expect } from 'vitest';
+import { generateKeyPair, sign, verify, type KeyPair } from '../core/keys.js';
+import {
+  aggregateProbeResults, calibrationWindowMs, checkSignedProbeResult, parseSignedProbeResult, probeResultPayload,
+  PROBE_RESULT_MAX_SKEW_MS, type ProbeResult, type SignedProbeResult,
+} from './probe-result.js';
+import { effectiveCapacity, MIN_DISTINCT_PROBERS } from './calibration.js';
+
+const NOW = 1_800_000_000_000;
+const WINDOW = calibrationWindowMs();
+const provider = generateKeyPair();
+
+function signed(prober: KeyPair, over: Partial<ProbeResult> = {}, signer = prober): SignedProbeResult {
+  const result: ProbeResult = {
+    network: 'testnet', prober: prober.pub, provider: provider.pub, size: 'small',
+    knee: 8, ceiling: 16, judged: 4, samples: 30, ts: NOW, ...over,
+  };
+  return { result, signature: sign(probeResultPayload(result), signer.priv) };
+}
+
+const check = (raw: unknown, now = NOW) =>
+  checkSignedProbeResult(raw, { network: 'testnet', now, windowMs: WINDOW, verify });
+
+const agg = (rs: ProbeResult[], attested: (p: string) => boolean = () => true, now = NOW) =>
+  aggregateProbeResults(rs, { network: 'testnet', provider: provider.pub, now, windowMs: WINDOW, attested });
+
+/** What selection credits for that aggregate (calibration-book.ts → capacity). */
+const credited = (a: ReturnType<typeof agg>, now = NOW) =>
+  effectiveCapacity({ measured: a, measuredAt: a.measuredAt, declared: 64, now, ttlMs: WINDOW, requireMeasured: true });
+
+describe('a signed probe result (D11) — the prober signs exactly what a reader uses', () => {
+  it('a result signed by its prober checks; the window is six storage ticks', () => {
+    const env = signed(generateKeyPair());
+    expect(check(env)).toEqual({ ok: env });
+    expect(WINDOW).toBe(24 * 60 * 60 * 1000);   // production timing (Node runs it)
+  });
+
+  it('a forged signature — another key, or any field changed after signing — is refused', () => {
+    const alice = generateKeyPair();
+    const mallory = generateKeyPair();
+    expect(check(signed(alice, {}, mallory))).toEqual({ refused: 'bad-signature' });
+    const env = signed(alice);
+    for (const over of [{ knee: 16 }, { ceiling: 32 }, { judged: 5 }, { samples: 31 }, { ts: NOW - 1 }, { provider: mallory.pub }]) {
+      expect(check({ ...env, result: { ...env.result, ...over } })).toEqual({ refused: 'bad-signature' });
+    }
+    // The prober field is the key checked: relabelling it to another account fails too.
+    expect(check({ ...env, result: { ...env.result, prober: mallory.pub } })).toEqual({ refused: 'bad-signature' });
+  });
+
+  it('refuses malformed input before verifying anything, and carries no unsigned field', () => {
+    const env = signed(generateKeyPair());
+    const r = env.result;
+    for (const bad of [
+      null, {}, { result: r }, { result: r, signature: 'zz' }, { result: r, signature: env.signature.toUpperCase() },
+      { ...env, result: { ...r, size: 'large' } },                     // reserved, not accepted yet
+      { ...env, result: { ...r, knee: 7 } },                           // not a rung
+      { ...env, result: { ...r, knee: 32, ceiling: 16 } },             // past its own ceiling
+      { ...env, result: { ...r, ceiling: 256 } },                      // past the ladder
+      { ...env, result: { ...r, judged: 0 } },
+      { ...env, result: { ...r, judged: 9 } },
+      { ...env, result: { ...r, samples: 1 } },                        // fewer samples than rungs judged
+      { ...env, result: { ...r, ts: 1.5 } },
+      { ...env, result: { ...r, prober: 'p'.repeat(66) } },
+      { ...env, result: { ...r, network: 'Test Net' } },
+    ]) {
+      expect(check(bad)).toEqual({ refused: 'malformed' });
+    }
+    const parsed = parseSignedProbeResult({ ...env, result: { ...r, extra: 'x'.repeat(1000) }, more: 1 });
+    expect(JSON.stringify(parsed)).not.toContain('extra');
+    expect(JSON.stringify(parsed)).not.toContain('more');
+  });
+
+  it('refuses self-probing, another network, a future date past the skew, and a replay older than the window', () => {
+    expect(check(signed(provider))).toEqual({ refused: 'self-probe' });
+    expect(check(signed(generateKeyPair(), { network: 'mainnet' }))).toEqual({ refused: 'wrong-network' });
+    expect(check(signed(generateKeyPair(), { ts: NOW + PROBE_RESULT_MAX_SKEW_MS + 1 }))).toEqual({ refused: 'future' });
+    const old = signed(generateKeyPair(), { ts: NOW - WINDOW - 1 });
+    expect(check(old)).toEqual({ refused: 'expired' });
+    // The same result was fine while it was fresh: the window, not the signature, retires it.
+    expect(check(old, NOW - WINDOW)).toEqual({ ok: old });
+  });
+});
+
+describe('counting results — distinct ATTESTED accounts, once each (D11 option a)', () => {
+  const probers = Array.from({ length: 6 }, () => generateKeyPair());
+  const r = (p: KeyPair, over: Partial<ProbeResult> = {}) => signed(p, over).result;
+
+  it(`${MIN_DISTINCT_PROBERS} attested probers make a confident capacity; fewer credit the smallest rung`, () => {
+    const three = agg([r(probers[0]!, { knee: 4 }), r(probers[1]!, { knee: 8 }), r(probers[2]!, { knee: 16, ceiling: 32 })]);
+    expect(three).toMatchObject({ confident: true, distinctProbers: 3, maxConcurrentReads: 4 });
+    expect(credited(three)).toEqual({ capacity: 4, source: 'measured' });
+    const two = agg([r(probers[0]!), r(probers[1]!)]);
+    expect(two).toMatchObject({ confident: false, distinctProbers: 2 });
+    expect(credited(two)).toEqual({ capacity: 1, source: 'floor' });
+  });
+
+  it('one account posting many results counts once — its newest, by its own clock', () => {
+    const spam = Array.from({ length: 50 }, (_, i) => r(probers[0]!, { knee: 64, ceiling: 128, ts: NOW - i }));
+    const a = agg([...spam, r(probers[1]!, { knee: 64, ceiling: 128 })]);
+    expect(a.distinctProbers).toBe(2);
+    expect(credited(a).source).toBe('floor');
+    // Its newest result replaces its older ones; they never add up.
+    const b = agg([r(probers[0]!, { knee: 2, ts: NOW - 10 }), r(probers[0]!, { knee: 8, ts: NOW }),
+      r(probers[1]!, { knee: 8 }), r(probers[2]!, { knee: 8 })]);
+    expect(b).toMatchObject({ distinctProbers: 3, maxConcurrentReads: 8 });
+  });
+
+  it('an unattested key counts zero, however many there are', () => {
+    const attested = new Set([probers[0]!.pub, probers[1]!.pub]);
+    const sybils = Array.from({ length: 20 }, () => r(generateKeyPair(), { knee: 128, ceiling: 128 }));
+    const a = agg([r(probers[0]!), r(probers[1]!), ...sybils], p => attested.has(p));
+    expect(a.distinctProbers).toBe(2);
+    expect(credited(a)).toEqual({ capacity: 1, source: 'floor' });
+  });
+
+  it('the provider never counts as its own prober', () => {
+    const a = agg([r(provider, { knee: 128, ceiling: 128 }), r(probers[0]!), r(probers[1]!)]);
+    expect(a.distinctProbers).toBe(2);
+    expect(a.confident).toBe(false);
+  });
+
+  it('a result older than the window does not count; nor does one dated past the skew', () => {
+    const a = agg([r(probers[0]!, { ts: NOW - WINDOW - 1 }), r(probers[1]!), r(probers[2]!),
+      r(probers[3]!, { ts: NOW + PROBE_RESULT_MAX_SKEW_MS + 1 })]);
+    expect(a.distinctProbers).toBe(2);
+    expect(credited(a).source).toBe('floor');
+  });
+
+  it('a colluding ring: fewer than 3 attested accounts cannot raise the value above the highest honest measurement', () => {
+    const honest = [r(probers[0]!, { knee: 4 }), r(probers[1]!, { knee: 4 }), r(probers[2]!, { knee: 8 })];
+    const ringOf2 = [r(probers[3]!, { knee: 128, ceiling: 128 }), r(probers[4]!, { knee: 128, ceiling: 128 })];
+    expect(agg([...honest, ...ringOf2]).maxConcurrentReads).toBe(8);
+    // Two colluders alone never reach the decided minimum.
+    expect(credited(agg(ringOf2)).source).toBe('floor');
+  });
+
+  it('THE BOUND: a ring of 3 attested accounts — 3 humans — sets the capacity it likes', () => {
+    const ring = [3, 4, 5].map(i => r(probers[i]!, { knee: 128, ceiling: 128 }));
+    const honest = [r(probers[0]!, { knee: 4 }), r(probers[1]!, { knee: 4 })];
+    const a = agg([...honest, ...ring]);
+    expect(a).toMatchObject({ confident: true, maxConcurrentReads: 128, lowerBoundOnly: true });
+    // What it buys is planning, not money: capacity shapes the replica target
+    // (planBySaturation, capped at MAX_REPLICA_TARGET), never earnings (DECISIONS #33).
+    expect(credited(a).capacity).toBe(128);
+  });
+
+  it('a knee at the prober\'s own ceiling is a lower bound (proberBound), still a measured one', () => {
+    const a = agg([r(probers[0]!, { knee: 16, ceiling: 16 }), r(probers[1]!, { knee: 16, ceiling: 16 }), r(probers[2]!, { knee: 32, ceiling: 64 })]);
+    expect(a).toMatchObject({ maxConcurrentReads: 16, proberBound: true, lowerBoundOnly: true, confident: true });
+  });
+
+  it('three probers that saw the provider fail at the first rung leave it at the smallest rung', () => {
+    const a = agg([0, 1, 2].map(i => r(probers[i]!, { knee: 0, judged: 1 })));
+    expect(a).toMatchObject({ distinctProbers: 3, confident: false });
+    expect(credited(a)).toEqual({ capacity: 1, source: 'floor' });
+  });
+
+  it('withheld results (a relay serving nothing) degrade to the smallest rung, never to the declaration', () => {
+    expect(credited(agg([]))).toEqual({ capacity: 1, source: 'floor' });
+  });
+
+  it('a result for another provider or network is not this provider\'s', () => {
+    const other = generateKeyPair();
+    const a = agg([r(probers[0]!, { provider: other.pub }), r(probers[1]!, { network: 'mainnet' }), r(probers[2]!)]);
+    expect(a.distinctProbers).toBe(1);
+  });
+});

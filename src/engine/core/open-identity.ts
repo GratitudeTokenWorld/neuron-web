@@ -1,4 +1,5 @@
-import { GENESIS_PREV, MINT_AMOUNT, type BlockContent } from './block.js';
+import { GENESIS_PREV, MINT_AMOUNT, verifyBlock, type BlockContent } from './block.js';
+import { blockFromBase64 } from './block-codec.js';
 import { checkQuorum, countsUnder, type QuorumPolicy, type TypedAttestation } from './attestation.js';
 import { isBlockTimestamp } from './timestamps.js';
 import type { Hex } from './hash.js';
@@ -21,6 +22,31 @@ export function checkOpenBlock(block: BlockContent, policy: QuorumPolicy): strin
   if (!isBlockTimestamp(block.timestamp)) return 'timestamp must be a safe non-negative integer';
   if (block.balance !== MINT_AMOUNT) return 'open must mint exactly the genesis amount';
   return checkOpenIdentity(block, policy);
+}
+
+/**
+ * The longest open block a message may carry as base64 of its binary encoding.
+ * MEASURED (block-codec v1): 732 chars with 2 attestations, 1,956 with the 8
+ * MAX_OPEN_ATTESTATIONS allows.
+ */
+export const MAX_OPEN_TEXT_CHARS = 4_096;
+
+/**
+ * Is `accountId` an attested account — does `openText` (its open block, binary
+ * as base64) open `accountId`'s own chain under THE open rule? How a message
+ * proves its signer is one human without the receiver holding its chain: the
+ * D18 claimant (storage/claims.ts), the D11 prober (content/probe-result.ts)
+ * and the relay's check of the same (relay/engine-blocks.ts). Anything
+ * malformed, oversized, or another key's open is simply not attested.
+ */
+export function attestedOpenText(openText: unknown, accountId: string, policy: QuorumPolicy | undefined): boolean {
+  if (!policy || typeof openText !== 'string' || openText.length > MAX_OPEN_TEXT_CHARS) return false;
+  try {
+    const block = blockFromBase64(openText);
+    return block.accountId === accountId && verifyBlock(block) && checkOpenBlock(block, policy) === undefined;
+  } catch {
+    return false;
+  }
 }
 
 function checkOpenIdentity(block: BlockContent, policy: QuorumPolicy): string | undefined {
