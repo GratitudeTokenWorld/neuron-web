@@ -56,11 +56,14 @@ const scan = {
     if (!contiguous || !sendRow || sendRow.index < 1) {
       return { ok: false, haveIndex: contiguous && chain.length > 0 ? chain[chain.length - 1].index : -1 };
     }
+    const anchor = Math.max(0, ...chain.filter(r => r.index < sendRow.index && r.type === 'checkpoint').map(r => r.index));
     const acc = new AccountAccumulator();
     for (const r of chain) acc.append(r.hash);
     return { ok: true, body: {
       open: bytesToBase64(chain[0].block), head: bytesToBase64(chain[chain.length - 1].block), send: bytesToBase64(sendRow.block),
-      prev: bytesToBase64(chain[sendRow.index - 1].block),
+      // D19: the history runs from the latest checkpoint before the send (or the open).
+      history: chain.slice(anchor, sendRow.index).map(r => bytesToBase64(r.block)),
+      ...(anchor > 0 ? { anchorParent: bytesToBase64(chain[anchor - 1].block) } : {}),
       openProof: acc.proofHex(0), sendProof: acc.proofHex(sendRow.index),
     } };
   },

@@ -135,6 +135,7 @@ export default defineConfig(({ command }) => {
       '/calibration': { target: 'http://localhost:9092' },
       '/pending-sends': { target: 'http://localhost:9092' },
       '/head-proof': { target: 'http://localhost:9092' },
+      '/checkpoint': { target: 'http://localhost:9092' },
       '/token': { target: 'http://localhost:9092' },
       '/block': { target: 'http://localhost:9092' },
       // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION — same-origin routes to raw-IP

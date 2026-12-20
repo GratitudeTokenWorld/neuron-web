@@ -6,6 +6,7 @@ import { buildPacketFromChain, type CounterpartyPacket } from '../core/counterpa
 import { canonicalJson, utf8ToBytes, type Hex } from '../core/hash.js';
 import { attestAt, TEST_ATTESTERS } from '../core/test-identity.js';
 import type { TypedAttestation } from '../core/attestation.js';
+import { cosign, checkpointToHex, type CheckpointStatement } from '../core/checkpoint.js';
 
 // The packet type + verifier were promoted into the engine proper
 // (core/counterparty-proof.ts) when G2 was implemented; the sim re-exports
@@ -51,6 +52,12 @@ export function buildSenderChain(
   recipient: Hex = FILLER_RECIPIENT,
   /** A live-attested identity (the deploy probes); default: the test attesters at t = 1000. */
   identity?: { keys: KeyPair; nullifier: string; attestations: TypedAttestation[]; timestamp: number },
+  /**
+   * Indices that are a cosigned checkpoint instead of a send (the test
+   * attesters cosign, pending 0) — what an honest client writes every
+   * CHECKPOINT_SOFT_BLOCKS (D19). Default: none, a sender that never checkpoints.
+   */
+  checkpointAt: ReadonlySet<number> = new Set(),
 ): SenderChain {
   if (length < 2 || sendIndex < 1 || sendIndex >= length) {
     throw new RangeError(`need length ≥ 2 and 1 ≤ sendIndex < length (got ${length}, ${sendIndex})`);
@@ -75,7 +82,24 @@ export function buildSenderChain(
     ),
   );
   let balance = MINT_AMOUNT;
+  let anchor = { hash: blocks[0]!.hash, seq: 0 };
   for (let i = 1; i < length; i++) {
+    if (checkpointAt.has(i) && i !== sendIndex) {
+      const parent = blocks[i - 1]!;
+      const statement: CheckpointStatement = {
+        network: 'testnet', accountId: keys.pub, seq: anchor.seq + 1, prev: anchor.hash,
+        throughIndex: i - 1, throughHash: parent.hash, throughRoot: parent.accumulatorRoot, balance, pending: 0n,
+      };
+      const ts = t0 + i;
+      const cp = createBlock({
+        accountId: keys.pub, index: i, type: 'checkpoint', previousHash: parent.hash, shard: blocks[0]!.shard,
+        timestamp: ts, balance,
+        checkpoint: checkpointToHex({ statement, cosigs: TEST_ATTESTERS.map(a => cosign(statement, a, ts)) }),
+      }, keys.priv, accumulator);
+      blocks.push(cp);
+      anchor = { hash: cp.hash, seq: statement.seq };
+      continue;
+    }
     balance -= 1n;
     blocks.push(
       createBlock(
@@ -118,11 +142,18 @@ export interface CounterpartyCost {
   proofHashes: number;
 }
 
-/** Sweep chain lengths and measure both verification paths on real chains. */
-export function measureCounterparty(chainLengths: number[]): CounterpartyCost[] {
+/**
+ * Sweep chain lengths and measure both verification paths on real chains.
+ * `checkpointEvery`: the sender checkpoints at every multiple of it (an honest
+ * client: CHECKPOINT_SOFT_BLOCKS); 0 = never, so the packet carries the whole
+ * history since the open (D19: the prefix since the anchor is checked).
+ */
+export function measureCounterparty(chainLengths: number[], checkpointEvery = 0): CounterpartyCost[] {
   return chainLengths.map((length) => {
     const sendIndex = length >> 1;
-    const chain = buildSenderChain(length, sendIndex);
+    const at = new Set<number>();
+    if (checkpointEvery > 0) for (let i = checkpointEvery; i < length; i += checkpointEvery) at.add(i);
+    const chain = buildSenderChain(length, sendIndex, FILLER_RECIPIENT, undefined, at);
     const packet = buildPacket(chain, sendIndex);
     return {
       chainLength: length,

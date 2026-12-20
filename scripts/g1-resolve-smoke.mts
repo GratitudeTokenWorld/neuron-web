@@ -24,7 +24,7 @@
  * release endpoints gone), /files — the file index, including the inflated-size and
  * wrong-CID records its client-side fold must reject — and /calibration (D11).
  *
- * 26 checks per relay in RELAYS + 17 network-wide (69 with two relays)
+ * 27 checks per relay in RELAYS + 19 network-wide (73 with two relays)
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` record in the relays' account archive —
@@ -52,6 +52,8 @@ import { blockToBase64 } from '../src/engine/core/block-codec.js';
 import { checkSignedProbeResult, probeResultPayload, calibrationWindowMs, type ProbeResult } from '../src/engine/content/probe-result.js';
 import { liveIdentity } from './probe-identity.mjs';
 import { signTicketRequest } from '../src/core/judge-protocol.js';
+import { fetchCosignatures } from '../src/network/node/checkpoints.js';
+import { checkpointPolicyFrom, cosignaturesError } from '../src/engine/core/checkpoint.js';
 
 const POLICY = identityPolicyFor('testnet');
 
@@ -210,6 +212,25 @@ check(
   (await fetchHeadProof(RELAYS.map((r) => r.http), senderId, 'ab'.repeat(32), 'testnet')) === null,
   'unknown send hash yields no packet',
 );
+
+// ── Checkpoint cosigning (/checkpoint, chain retention step 2) ─────────────
+// Every relay replays its archive under the holder rules and cosigns the
+// probe chain's head with its BAKED attester key; the k answers must state the
+// same balance and pending credit, and satisfy the consensus policy.
+{
+  const h = chain.blocks[chain.blocks.length - 1]!;
+  const got = await fetchCosignatures(RELAYS.map((r) => r.http), senderId, h.index, h.hash, 'testnet');
+  const cpPolicy = checkpointPolicyFrom(POLICY);
+  check(!!got && got.cosigs.length === RELAYS.length && got.statement.balance === h.balance && got.statement.pending === 0n,
+    `every relay cosigns the same statement for the probe chain's head (${got?.cosigs.length ?? 0}/${RELAYS.length})`);
+  const at = Math.max(...(got?.cosigs ?? []).map((c) => c.issuedAt));
+  check(!!got && cosignaturesError(got, at, cpPolicy) === undefined,
+    `the cosignatures satisfy the baked checkpoint policy (${got ? cosignaturesError(got, at, cpPolicy) ?? 'ok' : 'none'})`);
+  for (const r of RELAYS) {
+    const res = await fetch(`${r.http}/checkpoint?network=testnet&pub=${senderId}&through=1&hash=${chain.blocks[1]!.hash}`);
+    check(res.status === 409, `${r.name} refuses to cosign a non-head index (a checkpoint there would fork its author): ${res.status}`);
+  }
+}
 
 // ── G2 for NFTs: mint proof (/token) ────────────────────────────────────────
 // Extend the same chain with a mint so the archive can prove what a token IS —

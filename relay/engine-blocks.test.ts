@@ -216,7 +216,8 @@ describe('block queries', () => {
       expect(p.body.open).toBe(bytesToBase64(bin(c.blocks[0])));
       expect(p.body.head).toBe(bytesToBase64(bin(c.blocks[2])));
       expect(p.body.send).toBe(bytesToBase64(bin(c.blocks[1])));
-      expect(p.body.prev).toBe(bytesToBase64(bin(c.blocks[0])));   // D15: the parent the arithmetic is checked against
+      expect(p.body.history).toEqual([bytesToBase64(bin(c.blocks[0]))]);   // D15/D19: from the open (no checkpoint) through the parent
+      expect(p.body.anchorParent).toBeUndefined();
     }
   });
 

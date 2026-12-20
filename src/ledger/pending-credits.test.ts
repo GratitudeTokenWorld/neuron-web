@@ -58,11 +58,12 @@ describe('D15 — a light claim checks the transfer against its parent', () => {
     const packet = buildPacketFromChain(a.blocks, s.hash)!;
     const policy = testIdentityPolicy('testnet');
     expect(verifyPacket(packet, pub(b), policy)).toEqual({ ok: true });
-    const { prevBlock: _drop, ...noParent } = packet;
-    expect(verifyPacket(noParent as typeof packet, pub(b), policy).reason).toBe('packet lacks the send\'s parent');
-    expect(verifyPacket({ ...packet, prevBlock: a.blocks[0]! }, pub(b), policy).reason).toBe('packet lacks the send\'s parent');
+    expect(verifyPacket({ ...packet, history: packet.history.slice(0, -1) }, pub(b), policy).reason).toBe('packet lacks the send\'s parent');
+    expect(verifyPacket({ ...packet, history: [] }, pub(b), policy).reason).toBe('packet lacks the send\'s parent');
+    expect(verifyPacket({ ...packet, history: [a.blocks[0]!, a.blocks[0]!] }, pub(b), policy).reason).toBe('packet history is not one chain');
     // A parent rewritten to a richer balance no longer hashes to previousHash.
-    expect(verifyPacket({ ...packet, prevBlock: { ...packet.prevBlock, balance: MINT * 100n } }, pub(b), policy).ok).toBe(false);
+    const parent = packet.history[packet.history.length - 1]!;
+    expect(verifyPacket({ ...packet, history: [...packet.history.slice(0, -1), { ...parent, balance: MINT * 100n }] }, pub(b), policy).ok).toBe(false);
   });
 
   it('an nft-send that moves balance is refused by a light claim, as by a holder', () => {
@@ -297,7 +298,7 @@ describe('known residual of a light claim (ARCHITECTURE §13 S34)', () => {
   // A packet shows the send and its parent; blocks before the parent are not
   // seen, so a forged credit there is invisible to the claim. Holders of the
   // sender's chain defer it (above); a light verifier cannot. Needs a decision.
-  it.fails('KNOWN HOLE (S34): a light claim of a send funded by a forged credit does not credit', async () => {
+  it('S34 CLOSED (D19): a light claim of a send funded by a forged credit does not credit', async () => {
     const eve = open(), bob = open();
     forgedReceive(eve, MINT * 1000n);
     const s = send(eve, bob, MINT * 1000n);

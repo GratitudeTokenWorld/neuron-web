@@ -3,6 +3,7 @@ import type { QuorumPolicy } from '../../engine/core/attestation.js';
 import { checkOpenBlock } from '../../engine/core/open-identity.js';
 import { nftTokenId } from './nft-state.js';
 import { balanceBase, chainStepError } from '../../engine/core/chain-step.js';
+import { checkpointBlockError, type CheckpointAnchor, type CheckpointPolicy } from '../../engine/core/checkpoint.js';
 
 /** What the linked-block rules may consult beyond the account's own head. */
 export interface RuleContext {
@@ -19,6 +20,10 @@ export interface RuleContext {
   sendClaimed(sendHash: string): boolean;
   /** ProviderLedger.validate — the provider rules for storage-* blocks. */
   validateStorage(block: Block): string | null | undefined;
+  /** The chain's latest checkpoint (or its open) before `beforeIndex` — read from the held chain. */
+  checkpointAnchor(accountId: string, beforeIndex: number): CheckpointAnchor | undefined;
+  /** Static: the network's designated cosigners and k (the identity policy's). */
+  checkpointPolicy(): CheckpointPolicy;
 }
 
 /**
@@ -119,6 +124,15 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
   }
   if (block.type.startsWith('storage-')) {
     const err = ctx.validateStorage(block);
+    if (err) return err;
+  }
+  if (block.type === 'checkpoint') {
+    // Chain retention step 2: cosigned by k designated keys, about exactly its
+    // parent, linked to the chain's previous checkpoint, dated inside every
+    // cosigner's window (T6). Nothing here reads a node's own D16 view.
+    const anchor = ctx.checkpointAnchor(block.accountId, block.index);
+    if (!anchor) return 'checkpoint without a held anchor';
+    const err = checkpointBlockError(block, head, anchor, ctx.checkpointPolicy());
     if (err) return err;
   }
   return undefined;

@@ -69,7 +69,7 @@ describe('archive queries answer from indexes — a request never walks the arch
     const head = get(handleHeadProof, `/head-proof?network=testnet&pub=${sender.pub}&send=${send.hash}`);
     expect(head.status).toBe(200);
     expect(head.body.send).toBe(b64Of(send));
-    expect(blockFromBase64(head.body.prev as string)).toEqual(sender.blocks[0]);
+    expect((head.body.history as string[]).map(blockFromBase64)).toEqual([sender.blocks[0]]);
 
     const pending = get(handlePendingSends, `/pending-sends?network=testnet&pub=${me.pub}`);
     expect(pending.body).toEqual({ headIndex: 0, sends: [{ sender: sender.pub, blockHash: send.hash, shard: send.shard, type: 'send' }] });

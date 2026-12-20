@@ -45,6 +45,10 @@ import { FREE_TIER_BYTES } from '../engine/content/storage-settlement.js';
 import type { PublishCommitment } from '../engine/content/publish-commitment.js';
 import { EpochWeights, snapshotWeights } from './engine/epoch-weights.js';
 import { classifyBlockStatus, countBlockStatuses } from './engine/status.js';
+import {
+  anchorBefore, checkpointPolicyFrom, checkpointToHex, cosignaturesError,
+  type CheckpointPolicy, type CheckpointStatement, type Cosignature,
+} from '../engine/core/checkpoint.js';
 
 export {
   CHALLENGE_WINDOW_MS, REQUIRED_ATTESTERS,
@@ -115,6 +119,8 @@ export class EngineLedger extends EventEmitter {
     nftTransferClaimed: (hash) => this.nfts.claimed.has(hash),
     sendClaimed: (hash) => this.claimedSends.has(hash),
     validateStorage: (block) => this.providerLedger.validate(block),
+    checkpointAnchor: (pub, beforeIndex) => anchorBefore(this.held.get(pub)?.chain ?? [], beforeIndex),
+    checkpointPolicy: () => this.checkpointPolicy,
   };
 
   constructor(
@@ -129,6 +135,12 @@ export class EngineLedger extends EventEmitter {
       network, [...(BAKED_ATTESTERS[network] ?? []), ...DEV_ATTESTERS], REQUIRED_ATTESTERS),
   ) {
     super();
+  }
+
+  #checkpointPolicy?: CheckpointPolicy;
+  /** Who may cosign a checkpoint here: the identity policy's attesters at its k (static, so every node agrees). */
+  get checkpointPolicy(): CheckpointPolicy {
+    return this.#checkpointPolicy ??= checkpointPolicyFrom(this.identityPolicy);
   }
 
   // ── Accounts / lookup ───────────────────────────────────────────────────────
@@ -356,6 +368,65 @@ export class EngineLedger extends EventEmitter {
     );
     this.commitLocal(h, block, () => this.credits.noteSend(block));
     return { block };
+  }
+
+  // ── Checkpoints (chain retention step 2, ARCHITECTURE §4.6) ─────────────────
+
+  /**
+   * What this node would cosign about `pub`'s chain through `throughIndex`
+   * (default: the head): the written balance and the D16 credit still pending
+   * through that index, linked to the chain's previous checkpoint. Null when
+   * this node cannot vouch: chain not held that far, or frozen.
+   */
+  checkpointStatement(pub: string, throughIndex?: number): CheckpointStatement | null {
+    const chain = this.held.get(pub)?.chain;
+    if (!chain?.length || this.equivocated.has(pub)) return null;
+    const i = throughIndex ?? chain.length - 1;
+    const through = chain[i];
+    if (!through || !Number.isSafeInteger(i)) return null;
+    const anchor = anchorBefore(chain, i + 1);
+    if (!anchor) return null;
+    return {
+      network: this.network, accountId: pub, seq: anchor.seq + 1, prev: anchor.hash,
+      throughIndex: i, throughHash: through.hash, throughRoot: through.accumulatorRoot,
+      balance: through.balance, pending: this.credits.pendingThrough(pub, i),
+    };
+  }
+
+  /**
+   * Append a checkpoint over our head from cosignatures gathered on `statement`.
+   * Dated inside every cosigner's window (T6) and never before the head (T1);
+   * the full rule every peer applies runs BEFORE signing, so a bad cosignature
+   * set costs a refusal, never a stranded chain. Written only as a prelude to
+   * this device's own block (a second automatic writer would fork the chain).
+   */
+  createCheckpoint(
+    pub: string, keys: SignerKeys, statement: CheckpointStatement, cosigs: readonly Cosignature[], now = Date.now(),
+  ): { block?: Block; error?: string } {
+    const head = this.getAccountHead(pub);
+    if (!head) return { error: 'Account not opened' };
+    if (this.equivocated.has(pub)) return { error: 'Account frozen' };
+    if (statement.throughHash !== head.hash) return { error: 'checkpoint is not over our head' };
+    if (cosigs.length === 0) return { error: 'no cosignatures' };
+    const from = Math.max(head.timestamp, ...cosigs.map(c => c.issuedAt));
+    const to = Math.min(...cosigs.map(c => c.expiresAt));
+    const ts = Math.min(Math.max(now, from), to);
+    if (from > to) return { error: 'cosignature windows share no instant after our head' };
+    let checkpoint: string;
+    try { checkpoint = checkpointToHex({ statement, cosigs: [...cosigs] }); } catch (e) { return { error: (e as Error).message }; }
+    const h = this.held.get(pub)!;
+    const { fields, base } = this.linkedFields(head, ts);
+    const content: BlockContent = { ...fields, type: 'checkpoint', balance: base, checkpoint };
+    const err = checkLinkedBlock(content as Block, head, this.ruleCtx);
+    if (err) return { error: err };
+    const block = createBlock(content, keys.priv, h.acc);
+    this.commitLocal(h, block);
+    return { block };
+  }
+
+  /** Does a cosignature set satisfy this network's policy for a block dated `at`? (the client's pre-check) */
+  checkpointCosignaturesError(statement: CheckpointStatement, cosigs: readonly Cosignature[], at: number): string | undefined {
+    return cosignaturesError({ statement, cosigs: [...cosigs] }, at, this.checkpointPolicy);
   }
 
   async createReceive(recipientPub: string, sendBlockHash: string, keys: SignerKeys): Promise<{ block?: Block; error?: string }> {

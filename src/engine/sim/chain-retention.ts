@@ -65,6 +65,8 @@ import { DEFAULT_NUM_SHARDS } from '../core/partition.js';
 import { runArchivalScenario } from './archival.js';
 import { attestAt } from '../core/test-identity.js';
 import { identityPolicy } from '../core/trusted-attesters.js';
+import { cosign, checkpointToHex, type CheckpointStatement } from '../core/checkpoint.js';
+import { MAX_ATTESTATION_TTL_MS } from '../core/attestation.js';
 
 export const KB = 1024;
 export const MB = 1024 * KB;
@@ -489,6 +491,54 @@ export function measureCheckpoint(chains: MeasuredChains): CheckpointCost {
   return { checkpointBytes, checkpointBinaryDerived, voteBytes, quorumVotes, certifiedBytes: checkpointBytes + quorumVotes * voteBytes };
 }
 
+// ── 3b. The BUILT checkpoint (step 2, 2026-12-20): MEASURED with the real codec ──
+
+export interface BuiltCheckpointCost {
+  /** The checkpoint block as stored and sent (binary, k = 2 cosignatures), and its other forms. */
+  block: BlockSize;
+  /** The cosigned record alone (statement + 2 cosignatures). */
+  recordBytes: number;
+  /** A G2 packet's history+anchorParent cost when the anchor is a checkpoint right before the send. */
+  packetAnchorBytes: number;
+}
+
+/**
+ * A real `checkpoint` block over account A's head, cosigned by two keys the way
+ * relays cosign (checkpoint.ts), measured like every other block.
+ */
+export function measureBuiltCheckpoint(chains: MeasuredChains): BuiltCheckpointCost {
+  const a = chains.a;
+  const h = head(a);
+  const statement: CheckpointStatement = {
+    network: 'testnet', accountId: a.keys.pub, seq: 1, prev: a.blocks[0]!.hash,
+    throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
+    balance: h.balance, pending: 12_500n,
+  };
+  const ts = h.timestamp + 1;
+  const cosigs = [generateKeyPair(), generateKeyPair()].map(k => cosign(statement, k, ts, ts + MAX_ATTESTATION_TTL_MS));
+  const record = checkpointToHex({ statement, cosigs });
+  const cp = append(a, {
+    type: 'checkpoint', timestamp: ts, balance: h.balance, checkpoint: record,
+    ...(h.storedBytes ? { storedBytes: h.storedBytes } : {}),
+  });
+  const block = measureBlock(cp, 'checkpoint (2 cosigs)');
+  a.blocks.pop();   // measured, not kept: later measurements read A's chain as built
+  return { block, recordBytes: record.length / 2, packetAnchorBytes: block.binary + sizeOf(chains.sizes, 'send').binary };
+}
+
+/**
+ * DERIVED: what a fresh node downloads to verify one account at `ageYears`
+ * under the decided retention: the open, one checkpoint per year (kept
+ * forever), and at most one year of blocks since the latest checkpoint
+ * (bytes per year = a profile's relay records). Payments older than the
+ * latest checkpoint are not needed to verify the head (the checkpoint's
+ * cosigners vouched for them); the 10-year window is what archives KEEP, not
+ * what a fresh node must fetch.
+ */
+export function freshNodeBytes(args: { openBytes: number; checkpointBytes: number; perYear: number; ageYears: number }): number {
+  return args.openBytes + Math.floor(args.ageYears) * args.checkpointBytes + Math.min(1, args.ageYears) * args.perYear;
+}
+
 // ── 4. Retention windows: device and archive ─────────────────────────────────
 
 /** Retention windows in years; Infinity = forever (evaluated at `FOREVER_HORIZON_YEARS`). */
@@ -648,7 +698,7 @@ export function probePruning(length: number, keepFrom: number, sendIndex: number
   for (const b of c.blocks) leaves.append(b.hash);
   const kept = {
     openBlock: c.blocks[0]!, headBlock: head(c), openInclusionProof: leaves.proofHex(0),
-    sendBlock: send, sendInclusionProof: leaves.proofHex(sendIndex), prevBlock: c.blocks[sendIndex - 1]!,
+    sendBlock: send, sendInclusionProof: leaves.proofHex(sendIndex), history: c.blocks.slice(0, sendIndex),
   };
   const leavesKeptPacketOk = verifyPacket(kept, recipient, policy).ok;
 

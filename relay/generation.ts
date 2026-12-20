@@ -11,6 +11,7 @@ import { GENERATION_FILE, OPERATORS_FILE, OPERATOR_COUNT, PEER_RELAYS } from './
 import { atomicWrite } from './persist.js';
 import { backfill } from './backfill-limiter.js';
 import { clearEngineBlocks } from './engine-blocks.js';
+import { clearCosignerLedgers } from './checkpoints.js';
 import { clearKeyBlobs } from './keyblobs.js';
 import { clearRecoveryShares } from './recovery.js';
 import { clearUsernames } from './usernames.js';
@@ -52,6 +53,7 @@ export function recordOperator(accountId: string) {
  */
 export function performNetworkWipe(newGeneration: number, source: string) {
   clearEngineBlocks();
+  clearCosignerLedgers();
   backfill.clear();   // the generation changed; what we could not find no longer means anything
   clearKeyBlobs();
   clearRecoveryShares();

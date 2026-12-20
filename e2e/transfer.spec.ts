@@ -67,4 +67,31 @@ test.describe('UNIT transfer', () => {
     }, { timeout: 180_000, intervals: [2_000] }).toBe(bob0 + AMOUNT);
     expect(last[1], 'settled credit still rendered as pending').toBeNull();
   });
+
+  // D19: a light claim is backed only if the send's balance still covers every
+  // rise since the last checkpoint. Bob spends past his received AMOUNT, so his
+  // client must first write a checkpoint cosigned by the relay(s) — else alice
+  // would hold his send pending forever.
+  test('spending received funds writes a cosigned checkpoint first, and it settles', async () => {
+    test.setTimeout(300_000);
+    const [alice0] = await balanceCell(alice);
+    const [bob0] = await balanceCell(bob);
+    const pass = bob0 - 2;   // leaves 2 < AMOUNT: the receive is no longer covered by the balance
+    await bob.page.click('[data-tab="transfer"]');
+    await bob.page.selectOption('#txAsset', '__unit__');
+    await bob.page.fill('#txTo', alice.username!);
+    await bob.page.fill('#txAmount', String(pass));
+    const toast = clickForToast(bob, '#btnSendTx', 120_000);
+    await bob.page.waitForTimeout(1_500);
+    if (await pinDialogUp(bob, /Enter your PIN/)) await enterPin(bob, '1234', /Enter your PIN/);
+    expect(await toast).toMatch(/Sent [\d,]+ UNIT/);
+    await bob.log.waitFor(/\[Checkpoint\] wrote #\d+ \(backing\)$/, 10_000);
+
+    let last: [number, string | null] = [alice0, null];
+    await expect.poll(async () => {
+      last = await balanceCell(alice);
+      return last[0];
+    }, { timeout: 180_000, intervals: [2_000] }).toBe(alice0 + pass);
+    expect(last[1], 'settled credit still rendered as pending').toBeNull();
+  });
 });

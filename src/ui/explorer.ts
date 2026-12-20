@@ -3,6 +3,7 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
+import { checkpointFromHex } from '../engine/core/checkpoint';
 import { VERIFICATION_MINT_AMOUNT, formatUNIT } from '../core/dag-block';
 import { type AnyBlock, type ExplorerBlock, blockAccount, blockAmount, storageCapacityText } from './blocks';
 import { $, copyBtn, cpBtn, escHtml, fmtTime, trunc } from './dom';
@@ -77,6 +78,7 @@ export function accountDetailHtml(pub: string): string {
     else if ((b.type as string) === 'call' && b.contractData) { try { const d = JSON.parse(b.contractData) as { contractId: string; method: string }; const c = node.ledger.contracts.get(d.contractId); detail2 = `${escHtml(c?.name ?? trunc(d.contractId))}.${escHtml(d.method)}()`; } catch { /**/ } }
     else if ((b.type as string) === 'storage-settle') detail2 = `+${formatUNIT(blockAmount(eb))} UNIT (storage settlement)`;
     else if (b.type === 'storage-register' || b.type === 'storage-deregister') detail2 = storageCapacityText(b) ?? '-';
+    else if ((b.type as string) === 'checkpoint') detail2 = checkpointText(eb);
     return `<tr>
       <td>${copyBtn(b.hash)}</td>
       <td><span class="badge ${typeClass}">${escHtml(b.type)}</span></td>
@@ -401,4 +403,12 @@ export function wireExplorer(): void {
 
     detail.innerHTML = '<div class="card" style="color:var(--text-muted);text-align:center;">No results found.</div>';
   });
+}
+
+/** A checkpoint row: its sequence and the credit its cosigners held pending (D19). */
+function checkpointText(b: { checkpoint?: unknown }): string {
+  try {
+    const s = checkpointFromHex(b.checkpoint).statement;
+    return `checkpoint #${s.seq}${s.pending > 0n ? ` (${formatUNIT(Number(s.pending))} UNIT pending)` : ''}`;
+  } catch { return 'checkpoint'; }
 }

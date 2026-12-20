@@ -5,6 +5,7 @@
  * if/else chain's order — prefix matches depend on it.
  */
 
+import { handleCheckpoint } from './checkpoints.js';
 import { createServer } from 'http';
 import type { IncomingMessage, Server, ServerResponse } from 'http';
 import { promises as fs } from 'fs';
@@ -117,6 +118,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.url?.startsWith('/resolve?')) handleResolve(req, res);
       else if (req.url?.startsWith('/block?')) handleBlock(req, res);
       else if (req.url?.startsWith('/head-proof?')) handleHeadProof(req, res);
+      else if (req.method === 'GET' && req.url?.startsWith('/checkpoint?')) handleCheckpoint(req, res, ctx.attester);
       else if (req.url?.startsWith('/token?')) handleToken(req, res);
       else if (req.url?.startsWith('/pending-sends?')) handlePendingSends(req, res);
       else if (req.method === 'POST' && req.url === '/presence') await handlePresencePost(req, res);

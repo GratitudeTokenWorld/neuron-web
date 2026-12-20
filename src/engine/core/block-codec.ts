@@ -48,10 +48,11 @@ export class BlockCodecError extends Error {
 const TYPES: readonly BlockType[] = [
   'open', 'send', 'receive', 'update', 'nft-mint', 'nft-send', 'nft-receive', 'nft-burn',
   'storage-register', 'storage-deregister', 'storage-settle', 'storage-commit',
+  'checkpoint',
 ];
 const TYPE_TAG = new Map(TYPES.map((t, i) => [t, i]));
 
-type Kind = 'pub' | 'h32' | 'sig' | 'uint' | 'num' | 'ubig' | 'str' | 'map' | 'storage' | 'atts' | 'receipts';
+type Kind = 'pub' | 'h32' | 'sig' | 'uint' | 'num' | 'ubig' | 'str' | 'map' | 'storage' | 'atts' | 'receipts' | 'blob';
 type FieldSpec = readonly [name: string, kind: Kind];
 
 /** Every linked block signs these (block.ts canonicalContent); an open does not. */
@@ -76,7 +77,13 @@ const TYPE_FIELDS: Readonly<Record<BlockType, readonly FieldSpec[]>> = {
   'storage-deregister': [['storage', 'storage'], ...LINKED],
   'storage-settle': [['storage', 'storage'], ['amount', 'ubig'], ...LINKED],
   'storage-commit': [['storage', 'storage'], ...LINKED],
+  // The k-cosigned record (checkpoint.ts), carried as its exact bytes: what the
+  // cosigners signed. The block rule decodes it strictly (block-rules.ts).
+  checkpoint: [['checkpoint', 'blob'], ...LINKED],
 };
+
+/** A checkpoint record's bytes (checkpoint.ts MAX_CHECKPOINT_BYTES is the real cap; this is the codec's). */
+export const MAX_BLOB_BYTES = 4096;
 
 const HEADER_KEYS = ['accountId', 'index', 'type', 'previousHash', 'shard', 'timestamp', 'balance'] as const;
 const ENVELOPE_KEYS = ['accumulatorRoot', 'hash', 'signature'] as const;
@@ -100,7 +107,7 @@ const utf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 /** In u-mode only an UNPAIRED surrogate matches: UTF-8 cannot carry one, so it would not round-trip. */
 const LONE_SURROGATE = /\p{Cs}/u;
 
-function fail(message: string): never {
+export function fail(message: string): never {
   throw new BlockCodecError(message);
 }
 
@@ -117,7 +124,7 @@ function checkKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, w
   }
 }
 
-class Writer {
+export class Writer {
   buf = new Uint8Array(512);
   pos = 0;
 
@@ -212,7 +219,7 @@ function nibble(c: number): number {
 
 // ── Reader ──────────────────────────────────────────────────────────────────
 
-class Reader {
+export class Reader {
   pos = 0;
   constructor(readonly buf: Uint8Array) {}
 
@@ -434,7 +441,17 @@ function writeValue(w: Writer, kind: Kind, v: unknown, what: string) {
     case 'storage': return writeStorage(w, v);
     case 'atts': return writeAttestations(w, v);
     case 'receipts': return writeReceipts(w, v);
+    case 'blob': return writeBlob(w, v, what);
   }
+}
+
+/** Bytes carried as lowercase hex in the block object (canonicalContent hashes the hex). */
+function writeBlob(w: Writer, v: unknown, what: string) {
+  if (typeof v !== 'string' || v.length % 2 !== 0 || v.length === 0) fail(`${what} must be non-empty hex`);
+  const n = v.length / 2;
+  if (n > MAX_BLOB_BYTES) fail(`${what}: ${n} bytes, over ${MAX_BLOB_BYTES}`);
+  w.uv(n, what);
+  w.hex(v, n, what);
 }
 
 function readValue(r: Reader, kind: Kind, what: string): unknown {
@@ -448,6 +465,11 @@ function readValue(r: Reader, kind: Kind, what: string): unknown {
     case 'storage': return readStorage(r);
     case 'atts': return readAttestations(r);
     case 'receipts': return readReceipts(r);
+    case 'blob': {
+      const n = r.uv(what);
+      if (n === 0 || n > MAX_BLOB_BYTES) fail(`${what}: ${n} bytes`);
+      return r.hex(n, what);
+    }
   }
 }
 

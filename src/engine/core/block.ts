@@ -40,7 +40,9 @@ export type BlockType =
   | 'storage-deregister'
   | 'storage-settle'
   // D2: the account declares what it asks the network to keep (content/storage-charge.ts).
-  | 'storage-commit';
+  | 'storage-commit'
+  // Chain retention step 2: a k-cosigned statement of the parent's state (checkpoint.ts).
+  | 'checkpoint';
 
 /** The receipt shape as it appears on the wire (mirrors `content/read-receipts.ts`). */
 export interface ReadReceiptWire {
@@ -125,6 +127,8 @@ export interface BlockContent {
    */
   storedBytes?: number;
   storageCharge?: bigint;
+  /** checkpoint-only: the cosigned record's exact bytes, hex (engine/core/checkpoint.ts). */
+  checkpoint?: Hex;
 }
 
 export interface Block extends BlockContent {
@@ -187,6 +191,8 @@ function canonicalContent(c: BlockContent): Record<string, unknown> {
     out.amount = c.amount?.toString();
   } else if (c.type === 'storage-commit') {
     out.storage = c.storage;
+  } else if (c.type === 'checkpoint') {
+    out.checkpoint = c.checkpoint;
   }
   if (c.type !== 'open') {
     // Signed on every linked block: unsigned, a relay could restate an account's

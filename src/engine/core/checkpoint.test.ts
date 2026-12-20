@@ -1,0 +1,99 @@
+import { describe, it, expect } from 'vitest';
+import {
+  cosign, decodeCheckpoint, encodeCheckpoint, encodeStatement, cosignaturesError, checkpointPolicyFrom,
+  periodOf, checkpointFromHex, MAX_COSIGS, type Checkpoint, type CheckpointStatement,
+} from './checkpoint.js';
+import { generateKeyPair } from './keys.js';
+import { bytesToHex } from './hash.js';
+import { TEST_ATTESTERS, testIdentityPolicy } from './test-identity.js';
+import { MAX_ATTESTATION_TTL_MS } from './attestation.js';
+
+const T = 1_766_000_000_000;
+const stmt = (over: Partial<CheckpointStatement> = {}): CheckpointStatement => ({
+  network: 'testnet', accountId: '02' + 'ab'.repeat(32), seq: 1, prev: 'cd'.repeat(32),
+  throughIndex: 7, throughHash: 'ef'.repeat(32), throughRoot: '12'.repeat(32),
+  balance: 1_000_000_000n, pending: 5_000n, ...over,
+});
+const signed = (s = stmt(), at = T): Checkpoint => ({ statement: s, cosigs: TEST_ATTESTERS.map(a => cosign(s, a, at)) });
+const policy = checkpointPolicyFrom(testIdentityPolicy('testnet'));
+
+describe('checkpoint record — one binary encoding per statement', () => {
+  it('round-trips exactly, cosignatures sorted by signer whatever order they were given', () => {
+    const c = signed();
+    const bytes = encodeCheckpoint(c);
+    const back = decodeCheckpoint(bytes);
+    expect(back.statement).toEqual(c.statement);
+    expect(encodeCheckpoint({ ...c, cosigs: [...c.cosigs].reverse() })).toEqual(bytes);
+    expect(encodeCheckpoint(back)).toEqual(bytes);
+  });
+
+  it('refuses every second encoding of a valid record', () => {
+    const c = signed();
+    const bytes = encodeCheckpoint(c);
+    const stmtLen = encodeStatement(c.statement).length;
+    // Trailing byte.
+    expect(() => decodeCheckpoint(Uint8Array.of(...bytes, 0))).toThrow(/trailing/);
+    // Truncated.
+    expect(() => decodeCheckpoint(bytes.slice(0, -1))).toThrow(/truncated/);
+    // Unknown version.
+    expect(() => decodeCheckpoint(Uint8Array.of(2, ...bytes.slice(1)))).toThrow(/version/);
+    // Non-minimal varint for the cosig count: 0x82 0x00 means 2, padded.
+    const padded = Uint8Array.of(...bytes.slice(0, stmtLen), 0x82, 0x00, ...bytes.slice(stmtLen + 1));
+    expect(() => decodeCheckpoint(padded)).toThrow(/non-minimal/);
+    // Cosignatures out of order (swap the two 33+…-byte entries).
+    const entries = bytes.slice(stmtLen + 1);
+    const half = entries.length / 2;
+    const swapped = Uint8Array.of(...bytes.slice(0, stmtLen + 1), ...entries.slice(half), ...entries.slice(0, half));
+    expect(() => decodeCheckpoint(swapped)).toThrow(/ascending/);
+    // The same signer twice.
+    const dup = Uint8Array.of(...bytes.slice(0, stmtLen + 1), ...entries.slice(0, half), ...entries.slice(0, half));
+    expect(() => decodeCheckpoint(dup)).toThrow(/ascending/);
+    // Zero cosignatures, or more than the cap.
+    expect(() => decodeCheckpoint(Uint8Array.of(...bytes.slice(0, stmtLen), 0))).toThrow(/1\.\.8/);
+    expect(() => encodeCheckpoint({ ...c, cosigs: Array.from({ length: MAX_COSIGS + 1 }, () => cosign(c.statement, generateKeyPair(), T)) })).toThrow();
+    // Uppercase hex on the block side.
+    expect(() => checkpointFromHex(bytesToHex(bytes).toUpperCase())).toThrow(/lowercase/);
+  });
+});
+
+describe('cosignatures — k designated keys, over this statement, in window', () => {
+  it('two designated cosigners in window pass', () => {
+    expect(cosignaturesError(signed(), T + 1000, policy)).toBeUndefined();
+  });
+
+  it('fewer than k, or a non-designated key, do not count', () => {
+    const s = stmt();
+    const one: Checkpoint = { statement: s, cosigs: [cosign(s, TEST_ATTESTERS[0]!, T)] };
+    expect(cosignaturesError(one, T, policy)).toMatch(/1\/2/);
+    const stranger: Checkpoint = { statement: s, cosigs: [cosign(s, TEST_ATTESTERS[0]!, T), cosign(s, generateKeyPair(), T)] };
+    expect(cosignaturesError(stranger, T, policy)).toMatch(/1\/2/);
+  });
+
+  it('a cosignature over another statement (richer pending-free copy, other network, other account) does not count', () => {
+    const honest = signed(stmt({ pending: 5_000n }));
+    const lie: Checkpoint = { statement: stmt({ pending: 0n }), cosigs: honest.cosigs };
+    expect(cosignaturesError(lie, T, policy)).toMatch(/0\/2/);
+    const mainnet = checkpointPolicyFrom(testIdentityPolicy('mainnet'));
+    expect(cosignaturesError(honest, T, mainnet)).toBeUndefined();   // the policy's network is checked by the block rule
+    const other: Checkpoint = { statement: stmt({ accountId: '03' + 'ab'.repeat(32) }), cosigs: honest.cosigs };
+    expect(cosignaturesError(other, T, policy)).toMatch(/0\/2/);
+  });
+
+  it('T6: the block must be dated inside every counted window, and a window is ≤ 15 min', () => {
+    const c = signed();
+    expect(cosignaturesError(c, T - 1, policy)).toMatch(/0\/2/);                       // back-dated
+    expect(cosignaturesError(c, T + MAX_ATTESTATION_TTL_MS + 1, policy)).toMatch(/0\/2/);
+    const s = stmt();
+    const wide: Checkpoint = { statement: s, cosigs: TEST_ATTESTERS.map(a => cosign(s, a, T, T + MAX_ATTESTATION_TTL_MS + 1)) };
+    expect(cosignaturesError(wide, T + 1, policy)).toMatch(/0\/2/);
+  });
+});
+
+describe('the retention clock', () => {
+  it('periods count from the account\'s own open, parameterised', () => {
+    expect(periodOf(T, T, 1000)).toBe(0);
+    expect(periodOf(T + 999, T, 1000)).toBe(0);
+    expect(periodOf(T + 1000, T, 1000)).toBe(1);
+    expect(periodOf(T - 5, T, 1000)).toBe(0);
+  });
+});

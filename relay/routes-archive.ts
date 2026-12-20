@@ -111,7 +111,10 @@ export function handleHeadProof(req: IncomingMessage, res: ServerResponse) {
   const pub = String(q.get('pub') || '');
   const send = String(q.get('send') || '');
   const proof = buildHeadProof(engineBlockStore, network, pub, send);
-  if (!proof.ok) {
+  if (!proof.ok && proof.tooLong) {
+    res.writeHead(409, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({ error: 'sender has not checkpointed: history too long for a packet' }));
+  } else if (!proof.ok) {
     // A chain we cannot serve is free evidence we are behind: backfill.
     requestArchiveBackfill(pub, network, proof.haveIndex);
     res.writeHead(404, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });

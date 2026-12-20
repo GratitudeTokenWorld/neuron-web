@@ -20,6 +20,9 @@ import type { QuorumPolicy } from '../src/engine/core/attestation.js';
 export type { EngineRow };
 
 let engineStoreDirty = false;
+/** Bumped on every archive change: the checkpoint cosigner's ledger (checkpoints.ts) rebuilds only when it moved. */
+let archiveVersion = 0;
+export function engineArchiveVersion(): number { return archiveVersion; }
 // hash → { accountId, index, shard, network, block (binary), type?, recipient?, tokenId? },
 // indexed for the archive queries (engine-row-store.ts).
 // Discovery lists only providers whose presence this relay has heard lately
@@ -59,6 +62,9 @@ export function setOpenAdmissionPolicy(fn: (network: string) => QuorumPolicy) { 
 export function attestedOpenFor(openText: unknown, accountId: string, network: string): boolean {
   return attestedOpenText(openText, accountId, admissionPolicy(network));
 }
+
+/** The open policy admission applies on `network` — also who may cosign a checkpoint there (checkpoints.ts). */
+export function admissionPolicyFor(network: string): QuorumPolicy { return admissionPolicy(network); }
 
 /** An index-0 block must pass the shared open rule for the network it is filed under. */
 function admissibleOpen(block: Block, network: string): boolean {
@@ -164,6 +170,7 @@ export async function loadEngineBlocks() {
       const row = rowOf(block, r.bytes, r.network);
       engineBlockStore.set(row.hash, row);
       indexEngineRow(row);
+      archiveVersion++;
     } catch { dropped++; continue; }
   }
   console.log(`[Archive] Loaded ${engineBlockStore.size} engine block(s)${dropped ? ` (dropped ${dropped} invalid)` : ''}`
@@ -193,6 +200,7 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   engineBlockStore.set(block.hash, row);
   indexEngineRow(row);
   engineStoreDirty = true;
+  archiveVersion++;
   // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);
   // The account exists — its face slot is now permanent.
@@ -210,7 +218,7 @@ export function deferredEngineBlockCount(): number { return deferredBlocks.size;
 
 /** Wipe: the archive (its query indexes go with it), and the conflict index that follows it. */
 export function clearEngineBlocks() {
-  engineBlockStore.clear(); engineStoreDirty = true;
+  engineBlockStore.clear(); engineStoreDirty = true; archiveVersion++;
   engineHeightIndex.clear(); conflictAnnounced.clear(); // conflict index follows the archive
   deferredBlocks.clear();
 }

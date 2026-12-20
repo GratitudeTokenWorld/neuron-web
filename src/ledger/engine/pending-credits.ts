@@ -52,6 +52,11 @@ export class PendingCredits {
     return this.#sumPending(accountId, Infinity);
   }
 
+  /** Pending credit of `accountId` from receives at index ≤ `index` — what a checkpoint states (D19). */
+  pendingThrough(accountId: string, index: number): bigint {
+    return this.#sumPending(accountId, index);
+  }
+
   /** Is this receive's credit still pending? */
   isPending(receiveHash: string): boolean {
     return this.#pending.has(receiveHash);

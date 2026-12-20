@@ -2,7 +2,7 @@ import { verify as engineVerify } from '../engine/core/keys';
 import { verifyBlock, type Block } from '../engine/core/block';
 import { blockFromBase64 } from '../engine/core/block-codec';
 import { bytesToHex, type Hex } from '../engine/core/hash';
-import type { CounterpartyPacket, MintProof } from '../engine/core/counterparty-proof';
+import { MAX_PACKET_HISTORY, type CounterpartyPacket, type MintProof } from '../engine/core/counterparty-proof';
 import type { FileRecord } from '../engine/content/file-index';
 import { presenceRepostMs } from '../engine/content/presence';
 
@@ -531,7 +531,7 @@ export async function fetchFileRecords(
 
 /**
  * G2 — fetch a counterparty proof packet (GET /head-proof): sender's open + head
- * + send + the send's parent, with two RFC-6962 audit paths. Verified in the ledger
+ * + send + its chain since the latest checkpoint, with two RFC-6962 audit paths. Verified in the ledger
  * (registerVerifiedSend → verifyPacket). First packet that decodes, else null
  * (the caller falls back to the chain pull).
  */
@@ -551,21 +551,24 @@ export async function fetchHeadProof(
       );
       if (!res.ok) throw new Error(`head-proof ${res.status}`);
       return (await res.json()) as {
-        open?: string; head?: string; send?: string; prev?: string; openProof?: Hex[]; sendProof?: Hex[];
+        open?: string; head?: string; send?: string; history?: unknown; anchorParent?: unknown;
+        openProof?: Hex[]; sendProof?: Hex[];
       };
     }),
   );
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
     const p = r.value;
-    if (!p?.open || !p.head || !p.send || !p.prev
+    if (!p?.open || !p.head || !p.send || !Array.isArray(p.history) || p.history.length === 0
+      || p.history.length > MAX_PACKET_HISTORY
       || !Array.isArray(p.openProof) || !Array.isArray(p.sendProof)) continue;
     try {
       return {
         openBlock: blockFromBase64(p.open),
         headBlock: blockFromBase64(p.head),
         sendBlock: blockFromBase64(p.send),
-        prevBlock: blockFromBase64(p.prev),
+        history: p.history.map(h => blockFromBase64(h as string)),
+        ...(typeof p.anchorParent === 'string' ? { anchorParent: blockFromBase64(p.anchorParent) } : {}),
         openInclusionProof: p.openProof,
         sendInclusionProof: p.sendProof,
       };

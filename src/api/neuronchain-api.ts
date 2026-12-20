@@ -118,6 +118,7 @@ export class NeuronChainAPI extends EventEmitter {
   ): Promise<{ block?: Block; error?: string }> {
     // G1: records are not gossiped — resolve on demand so createSend's sync lookup succeeds.
     if (!(await this.node.resolveAccount(toIdentifier))) return { error: 'Recipient not found' };
+    await this.node.checkpointBeforeSend(fromPub, keys, amount);   // D19: best effort
     const result = await this.node.ledger.createSend(fromPub, toIdentifier, amount, keys);
     if (!result.block) return result;
     const submitResult = await this.node.submitBlock(result.block);

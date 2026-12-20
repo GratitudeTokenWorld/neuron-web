@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  measureBuiltCheckpoint, freshNodeBytes,
   measureBlockSizes, measureCheckpoint, measureCodecTiming, sizeOf, yearlyCost, BINARY_ENVELOPE, heldBytes, deviceYearsFit, mixPerYear,
   projectArchive, measuredArchiveBalance, shardSubscriptionBytesPerYear, measureAccumulator,
   secondsPerBlockAt, probePruning,
@@ -62,6 +63,27 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     expect(sizeOf(m.sizes, 'send').binary).toBeLessThan(270);
     // A settle at the receipt cap is the largest block the protocol allows by orders of magnitude.
     expect(sizeOf(m.sizes, 'storage-settle (256 receipts)').binary).toBeGreaterThan(50 * sizeOf(m.sizes, 'send').binary);
+  });
+
+  it('MEASURED: the built checkpoint (step 2) — block, record, and what a fresh node downloads (DERIVED at 10^10)', () => {
+    const built = measureBuiltCheckpoint(m);
+    const ck = built.block;
+    console.log(`\n  checkpoint block (2 cosigs): canonical ${ck.canonical} B, binary ${ck.binary} B, idb-row ${ck.idbRow} B, gossip ${ck.gossip} B, relay-rec ${ck.relayRow} B; record ${built.recordBytes} B`);
+    console.log(`  G2 packet anchored on a checkpoint just before the send: + ${built.packetAnchorBytes} B (checkpoint + its parent)`);
+    const rows: [string, number][] = [];
+    for (const [name, c] of Object.entries(costs)) {
+      const one = freshNodeBytes({ openBytes: open.relayRow, checkpointBytes: ck.relayRow, perYear: c.relayRow, ageYears: 10 });
+      rows.push([name, one]);
+      console.log(`  fresh node, one ${name.padEnd(8)} account aged 10 y: ${(one / KB).toFixed(1)} KB  (10^10 such accounts: ${(one * 1e10 / TB / 1024).toFixed(2)} PB)`);
+    }
+    // MEASURED shape: the record is ~150 B of statement + 2 × ~114 B cosignatures, the block under 600 B binary.
+    expect(built.recordBytes).toBeLessThan(400);
+    expect(ck.binary).toBeLessThan(600);
+    // The decided "~1 KB per account per year" for the kept-forever record holds with the real encoding.
+    expect(ck.relayRow).toBeLessThan(1024);
+    // A fresh node's bytes for a typical account are dominated by its last year, not its 10 checkpoints.
+    const typical = rows.find(r => r[0] === 'typical')![1];
+    expect(10 * ck.relayRow).toBeLessThan(typical / 20);
   });
 
   it('MEASURED: codec time per block on this machine', () => {

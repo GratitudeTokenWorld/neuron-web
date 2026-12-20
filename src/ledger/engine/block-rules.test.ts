@@ -4,6 +4,7 @@ import { checkGenesis, checkLinkedBlock, type RuleContext } from './block-rules.
 import { MINT } from './types.js';
 import { nftTokenId } from './nft-state.js';
 import { attestAt, testIdentityPolicy } from '../../engine/core/test-identity.js';
+import { checkpointPolicyFrom } from '../../engine/core/checkpoint.js';
 
 const POLICY = testIdentityPolicy();
 /** An index-0 open for 'bob' carrying a valid identity quorum at t = 0. */
@@ -24,6 +25,8 @@ function ctx(over: Partial<RuleContext> = {}): RuleContext {
     nftTransferClaimed: () => false,
     sendClaimed: () => false,
     validateStorage: () => null,
+    checkpointAnchor: () => undefined,
+    checkpointPolicy: () => checkpointPolicyFrom(POLICY),
     ...over,
   };
 }

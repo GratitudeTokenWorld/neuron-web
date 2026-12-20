@@ -41,6 +41,7 @@ export function wireTransfer(): void {
     if (assetId === '__unit__') {
       const amount = parseUnitAmount(amountInput);
       if (amount === undefined) { toast('Invalid amount', 'error'); return; }
+      await node.checkpointBeforeSend(sender.pub, engineSigner(sender), amount);   // D19: best effort
       const result = await node.ledger.createSend(sender.pub, to.toLowerCase(), amount, engineSigner(sender));
       if (result.error) { toast(result.error, 'error'); return; }
       const sub = await node.submitBlock(result.block!);

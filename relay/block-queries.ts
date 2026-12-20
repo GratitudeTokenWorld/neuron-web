@@ -8,6 +8,7 @@
 
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
+import { MAX_PACKET_HISTORY } from '../src/engine/core/counterparty-proof.js';
 import type { EngineRow, EngineRowStore } from './engine-row-store.js';
 
 /** A stored block as JSON answers carry it: its binary encoding, base64. */
@@ -28,14 +29,17 @@ export function isContiguous(rows: EngineRow[]) {
 }
 
 export type HeadProofResult =
-  | { ok: true; body: { open: string; head: string; send: string; prev: string; openProof: unknown; sendProof: unknown } }
-  | { ok: false; haveIndex: number };
+  | { ok: true; body: { open: string; head: string; send: string; history: string[]; anchorParent?: string; openProof: unknown; sendProof: unknown } }
+  | { ok: false; haveIndex: number; tooLong?: boolean };
 
 /**
- * G2 proof packet for one transfer: { open, head, send, the send's parent } +
- * RFC-6962 audit paths for open (leaf 0) and the send into the head's
- * accumulator root; the parent is authenticated by the send's previousHash and
- * is what the client checks the send's arithmetic against (D15).
+ * G2 proof packet for one transfer: { open, head, send, history } + RFC-6962
+ * audit paths for open (leaf 0) and the send into the head's accumulator root.
+ * `history` runs from the sender's latest checkpoint before the send (or its
+ * open) through the send's parent, `anchorParent` is that checkpoint's parent:
+ * the client step-checks all of it and asks the send be covered by what the
+ * checkpoint's cosigners vouched for (D15, D19). Longer than
+ * MAX_PACKET_HISTORY = the sender must checkpoint first (`tooLong`).
  * On a miss, `haveIndex` is how far our copy of the chain reaches (−1 if it is
  * gappy or absent) — the caller backfills from there.
  */
@@ -47,6 +51,9 @@ export function buildHeadProof(store: EngineRowStore, network: string, pub: stri
     const haveIndex = contiguous && chain.length > 0 ? chain[chain.length - 1].index : -1;
     return { ok: false, haveIndex };
   }
+  let anchor = sendRow.index - 1;
+  while (anchor > 0 && chain[anchor].type !== 'checkpoint') anchor--;
+  if (sendRow.index - anchor > MAX_PACKET_HISTORY) return { ok: false, haveIndex: chain[chain.length - 1].index, tooLong: true };
   const acc = new AccountAccumulator();
   for (const r of chain) acc.append(r.hash);
   return {
@@ -55,7 +62,8 @@ export function buildHeadProof(store: EngineRowStore, network: string, pub: stri
       open: b64(chain[0]),
       head: b64(chain[chain.length - 1]),
       send: b64(sendRow),
-      prev: b64(chain[sendRow.index - 1]),
+      history: chain.slice(anchor, sendRow.index).map(b64),
+      ...(anchor > 0 ? { anchorParent: b64(chain[anchor - 1]) } : {}),
       openProof: acc.proofHex(0),
       sendProof: acc.proofHex(sendRow.index),
     },

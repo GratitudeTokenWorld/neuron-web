@@ -27,6 +27,8 @@ import {
   sweepWithdrawn, requireAnswer, WITHDRAWAL_FULL_CHECK_KEY, PER_CID_RECORD_LIMIT, RECENT_WITHDRAWALS_LIMIT,
 } from './node/withdrawal-sweep';
 import { Claims } from './node/claims';
+import { checkpointBeforeSend } from './node/checkpoints';
+import type { SignerKeys } from '../ledger/engine/types';
 import { gossipSubAdapter, type PubsubLike } from './node/peers';
 import { RelayBases, checkRelayLivenessWith, RELAY_LIVENESS_INTERVAL_MS } from './node/relays';
 import { PendingBlocks, BoundedSeen, inboxSignalKey, inboxSignalPayload, MAX_INBOX, MAX_PENDING_BLOCKS } from './node/ingest';
@@ -586,6 +588,23 @@ export class NeuronNode extends EventEmitter {
   }
 
   // ── Public API ────────────────────────────────────────────────────────────
+
+  /**
+   * Before this device sends `amount` from `pub`: write the chain's checkpoint
+   * first if one is due (node/checkpoints.ts), so the recipient's light claim
+   * is short and covered (D19). Best effort — never blocks the send.
+   */
+  async checkpointBeforeSend(pub: string, keys: SignerKeys, amount: number): Promise<void> {
+    try {
+      const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, BigInt(Math.round(amount)));
+      if (r.block) {
+        const sub = await this.submitBlock(r.block);
+        console.log(`[Checkpoint] wrote #${r.block.index} (${r.reason})${sub.success ? '' : ` — submit failed: ${sub.error}`}`);
+      } else if (r.error) {
+        console.log(`[Checkpoint] due (${r.reason}) but not written: ${r.error}`);
+      }
+    } catch (e) { console.warn('[Checkpoint] skipped:', e); }
+  }
 
   async submitBlock(eb: EngineBlock): Promise<{ success: boolean; error?: string }> {
     const result = this.ledger.addBlock(eb);

@@ -2,6 +2,7 @@ import { type Block, verifyBlock, computeContentHash } from './block.js';
 import { chainStepError } from './chain-step.js';
 import { AccountAccumulator, verifyInclusion } from './accumulator.js';
 import { verifyAccountHead } from './light-verify.js';
+import { checkpointBlockError, checkpointFromHex, checkpointPolicyFrom, lightBackingError } from './checkpoint.js';
 import type { QuorumPolicy } from './attestation.js';
 import type { Hex } from './hash.js';
 
@@ -12,10 +13,19 @@ import type { Hex } from './hash.js';
  * sender's own signatures. Measured in sim/counterparty.ts (flat in the chain
  * length, vs O(chain)); ARCHITECTURE.md §7.
  *
- * The transfer's own arithmetic is checked against its parent, carried in the
- * packet (D15): the step a holder of the chain checks. Blocks BEFORE the parent
- * are not seen — a light claim trusts the parent's balance (§13 S34).
+ * Every step from the sender's latest checkpoint (or its open) to the send is
+ * carried and checked with the holder's step rule (D15), and the send must be
+ * covered by credit the anchor's cosigners vouched for (D19 closes §13 S34,
+ * `lightBackingError`): blocks before the anchor are what k cosigners replayed.
  */
+
+/**
+ * The most blocks a packet may carry between anchor and send. An honest client
+ * checkpoints before a send once its chain is `CHECKPOINT_SOFT_BLOCKS` past the
+ * anchor (network/node/checkpoints.ts), so only a sender that could not reach
+ * the cosigners gets near it. 1,024 sends ≈ 270 KB (MEASURED codec, 258 B each).
+ */
+export const MAX_PACKET_HISTORY = 1024;
 
 export interface CounterpartyPacket {
   /** Sender's genesis — carries the identity commitment + attestation quorum. */
@@ -28,8 +38,14 @@ export interface CounterpartyPacket {
   sendBlock: Block;
   /** Audit path: sendBlock is leaf `sendBlock.index` under the same root. */
   sendInclusionProof: Hex[];
-  /** The send's parent, authenticated by `sendBlock.previousHash`: what the arithmetic is checked against. */
-  prevBlock: Block;
+  /**
+   * The sender's chain from its latest checkpoint before the send (or its open)
+   * through the send's parent, in order; each authenticated by the next one's
+   * `previousHash`, the last by the send's. history[0] is the anchor.
+   */
+  history: Block[];
+  /** The anchor checkpoint's parent — what its statement is checked against. Absent when the anchor is the open. */
+  anchorParent?: Block;
 }
 
 /**
@@ -62,13 +78,16 @@ export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex): C
   if (sendIndex < 1) return null;   // index 0 is the open, never a transfer
   const acc = new AccountAccumulator();
   for (const b of blocks) acc.append(b.hash);
+  let anchor = sendIndex - 1;
+  while (anchor > 0 && blocks[anchor]!.type !== 'checkpoint') anchor--;
   return {
     openBlock: blocks[0]!,
     headBlock: blocks[blocks.length - 1]!,
     openInclusionProof: acc.proofHex(0),
     sendBlock: blocks[sendIndex]!,
     sendInclusionProof: acc.proofHex(sendIndex),
-    prevBlock: blocks[sendIndex - 1]!,
+    history: blocks.slice(anchor, sendIndex),
+    ...(anchor > 0 ? { anchorParent: blocks[anchor - 1]! } : {}),
   };
 }
 
@@ -139,15 +158,42 @@ export function verifyPacket(
     send, packet.sendInclusionProof, identityPolicy,
   );
   if (!included.ok) return included;
-  const prev = packet.prevBlock;
-  let linked = false;
-  try {
-    linked = !!prev && computeContentHash(prev) === send.previousHash
-      && prev.accountId === send.accountId && prev.index === send.index - 1;
-  } catch { linked = false; }   // a malformed parent cannot hash
-  if (!linked) return { ok: false, reason: 'packet lacks the send\'s parent' };
-  const step = chainStepError(send, prev);
-  if (step) return { ok: false, reason: `send arithmetic: ${step}` };
+  const history = packet.history;
+  if (!Array.isArray(history) || history.length === 0) return { ok: false, reason: 'packet lacks the send\'s parent' };
+  if (history.length > MAX_PACKET_HISTORY) return { ok: false, reason: 'packet history too long: the sender has not checkpointed' };
+  // [anchor, …, parent, send], each authenticated by its successor's previousHash.
+  const steps = [...history, send];
+  for (let i = 0; i + 1 < steps.length; i++) {
+    const a = steps[i]!, b = steps[i + 1]!;
+    let linked = false;
+    try {
+      linked = !!a && computeContentHash(a) === b.previousHash && a.hash === b.previousHash
+        && a.accountId === send.accountId && a.index === b.index - 1;
+    } catch { linked = false; }   // a malformed block cannot hash
+    if (!linked) return { ok: false, reason: i === steps.length - 2 ? 'packet lacks the send\'s parent' : 'packet history is not one chain' };
+    const step = chainStepError(b, a);
+    if (step) return { ok: false, reason: i === steps.length - 2 ? `send arithmetic: ${step}` : `history step ${b.index}: ${step}` };
+  }
+  // The anchor: the open (already verified as leaf 0 under the head) or a cosigned checkpoint.
+  const anchor = history[0]!;
+  let anchorPending = 0n;
+  if (anchor.type === 'open') {
+    if (anchor.hash !== packet.openBlock.hash) return { ok: false, reason: 'history does not start at the open' };
+  } else if (anchor.type === 'checkpoint') {
+    const parent = packet.anchorParent;
+    let parentOk = false;
+    try { parentOk = !!parent && computeContentHash(parent) === parent.hash && parent.hash === anchor.previousHash; } catch { parentOk = false; }
+    if (!parentOk) return { ok: false, reason: 'packet lacks the checkpoint\'s parent' };
+    const stepErr = chainStepError(anchor, parent!);
+    if (stepErr) return { ok: false, reason: `checkpoint step: ${stepErr}` };
+    const cpErr = checkpointBlockError(anchor, parent!, undefined, checkpointPolicyFrom(identityPolicy));
+    if (cpErr) return { ok: false, reason: cpErr };
+    anchorPending = checkpointFromHex(anchor.checkpoint).statement.pending;
+  } else {
+    return { ok: false, reason: 'history does not start at a checkpoint or the open' };
+  }
+  const backing = lightBackingError(steps, anchorPending);
+  if (backing) return { ok: false, reason: backing };
   return { ok: true };
 }
 

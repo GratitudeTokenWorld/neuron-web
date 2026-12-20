@@ -54,6 +54,9 @@ export const ipPresencePostLog = new Map<string, WindowEntry>();   // per PRESEN
 export const ipPresenceGetLog = new Map<string, WindowEntry>();    // per PRESENCE_IP_WINDOW_MS
 export const ipCalibrationPostLog = new Map<string, WindowEntry>(); // per PRESENCE_IP_WINDOW_MS
 export const ipCalibrationGetLog = new Map<string, WindowEntry>();  // per PRESENCE_IP_WINDOW_MS
+/** Checkpoint cosign requests per IP per minute: each may cost the relay a ledger rebuild (relay/checkpoints.ts). */
+export const CHECKPOINT_IP_MAX = 10;
+export const ipCheckpointLog = new Map<string, WindowEntry>();      // per PRESENCE_IP_WINDOW_MS
 
 /**
  * Sweep the IP-keyed limiter maps: their size is a number the abuser picks
@@ -70,11 +73,13 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipPresencePostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipPresenceGetLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCalibrationPostLog, PRESENCE_IP_WINDOW_MS)
-    + sweepExpiredWindows(ipCalibrationGetLog, PRESENCE_IP_WINDOW_MS);
+    + sweepExpiredWindows(ipCalibrationGetLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipCheckpointLog, PRESENCE_IP_WINDOW_MS);
   if (dropped > 0) {
     dlog(`[Limits] swept ${dropped} expired IP window(s) — `
       + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipJudgeTicketLog.size
-        + ipPresencePostLog.size + ipPresenceGetLog.size + ipCalibrationPostLog.size + ipCalibrationGetLog.size} live`);
+        + ipPresencePostLog.size + ipPresenceGetLog.size + ipCalibrationPostLog.size + ipCalibrationGetLog.size
+        + ipCheckpointLog.size} live`);
   }
 }
 

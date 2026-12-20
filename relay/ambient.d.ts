@@ -39,3 +39,9 @@ declare module 'ws' {
 // src/network/account-resolver.ts is shared with the browser and guards
 // `typeof window !== 'undefined'`; under Node that guard is always false.
 declare const window: { location: { hostname: string } } | undefined;
+
+// src/network/recovery-share.ts (imported by relay/judge tests) names WebCrypto's
+// DOM types; under Node's lib they live on `crypto.webcrypto`.
+type CryptoKey = import('crypto').webcrypto.CryptoKey;
+type CryptoKeyPair = import('crypto').webcrypto.CryptoKeyPair;
+type BufferSource = import('crypto').webcrypto.BufferSource;

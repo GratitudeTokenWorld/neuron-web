@@ -90,6 +90,8 @@ function blockOf(type: BlockType, seed: number): Block {
         return { storage: { periodIndex: Math.floor(r() * 1e5), receipts: Array.from({ length: n }, receipt), serviceRoot: maybe(h32()) }, amount: pick(BIGINTS) };
       }
       case 'storage-commit': return { storage: { publishRoot: h32(), fileCount: Math.floor(r() * 1e3) }, storedBytes: Math.floor(r() * 1e12) };
+      // The codec carries the record as opaque bytes; its own strictness is checkpoint.test.ts's.
+      case 'checkpoint': return { checkpoint: h32() + (r() < 0.5 ? h32() : '') };
     }
   })();
   return createBlock({
@@ -100,7 +102,7 @@ function blockOf(type: BlockType, seed: number): Block {
 
 const TYPES: BlockType[] = [
   'open', 'send', 'receive', 'update', 'nft-mint', 'nft-send', 'nft-receive', 'nft-burn',
-  'storage-register', 'storage-deregister', 'storage-settle', 'storage-commit',
+  'storage-register', 'storage-deregister', 'storage-settle', 'storage-commit', 'checkpoint',
 ];
 const SEEDS = Array.from({ length: 24 }, (_, i) => i + 1);
 
@@ -172,6 +174,7 @@ describe('block codec — the encoding carries exactly the signed fields', () =>
     recipient: OTHER.pub, sourceHash: hashHex(utf8ToBytes('s')), amount: 5n, updates: { a: 'b' },
     tokenId: hashHex(utf8ToBytes('t')), contentRef: 'cid', nftMeta: { k: 'v' }, recipientName: 'n',
     senderPub: OTHER.pub, senderName: 'm', storage: { capacityGB: 1 }, storedBytes: 7, storageCharge: 3n,
+    checkpoint: 'ab'.repeat(40),
   };
 
   it.each(TYPES)('%s: a field is encoded iff the hash covers it', (type) => {

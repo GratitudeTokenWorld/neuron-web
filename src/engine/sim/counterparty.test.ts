@@ -7,6 +7,7 @@ import {
   wireBytes,
 } from './counterparty.js';
 import { testIdentityPolicy } from '../core/test-identity.js';
+import { CHECKPOINT_SOFT_BLOCKS } from '../core/checkpoint.js';
 
 const POLICY = testIdentityPolicy();
 
@@ -20,9 +21,14 @@ describe('G2 — counterparty verification by proof, not chain replication', () 
     expect(verifyPacket(packet, R, POLICY)).toEqual({ ok: true });
   });
 
-  it('packet cost grows O(log n) while chain replication grows O(n)', () => {
-    const lengths = [16, 64, 256, 1024];
-    const costs = measureCounterparty(lengths);
+  it('packet cost: O(log n) + the blocks since the last checkpoint (D19); without checkpoints it is O(n)', () => {
+    const lengths = [64, 256, 1024];
+    const never = measureCounterparty(lengths);
+    // eslint-disable-next-line no-console
+    console.log('\n  never checkpointed: packet KB = ' + never.map(c => (c.packetBytes / 1024).toFixed(1)).join(', '));
+    // A sender that never checkpoints ships its whole history: the packet grows with the chain.
+    expect(never[2]!.packetBytes / never[0]!.packetBytes).toBeGreaterThan(8);
+    const costs = measureCounterparty(lengths, 16);
 
     // eslint-disable-next-line no-console
     console.log('\n  chain len   full-chain KB   packet KB   proof hashes   saving');
@@ -38,10 +44,11 @@ describe('G2 — counterparty verification by proof, not chain replication', () 
     const chainGrowth = last.fullChainBytes / first.fullChainBytes;
     const packetGrowth = last.packetBytes / first.packetBytes;
 
-    // Chain replication grew ~linearly with the 64x length sweep …
-    expect(chainGrowth).toBeGreaterThan(32);
-    // … the packet grew only logarithmically (2 audit paths of ~log2(n) hashes each).
-    expect(packetGrowth).toBeLessThan(3);
+    // Chain replication grew ~linearly with the 16x length sweep …
+    expect(chainGrowth).toBeGreaterThan(8);
+    // … with a checkpoint every 16 blocks the packet is 16 blocks of history plus
+    // 2 audit paths of ~log2(n) hashes: it barely grows.
+    expect(packetGrowth).toBeLessThan(1.5);
     for (const c of costs) {
       expect(c.proofHashes).toBeLessThanOrEqual(2 * Math.ceil(Math.log2(c.chainLength)));
     }
@@ -78,13 +85,18 @@ describe('G2 — counterparty verification by proof, not chain replication', () 
     expect(verifyPacket(truncated, R, POLICY).ok).toBe(false);
   });
 
-  it('steady state: recipient keeps O(1) per counterparty, not the chain', () => {
+  it('steady state: recipient keeps O(1) per counterparty; the packet is bounded by the checkpoint segment', () => {
     // What the recipient must RETAIN after claiming: its own receive block. The
     // packet itself is discardable post-verification (re-servable by any holder);
     // even keeping it is O(log n). Compare both against the chain it replaced.
-    const chain = buildSenderChain(1024, 512, R);
-    const packet = buildPacket(chain, 512);
+    // With honest checkpointing (every CHECKPOINT_SOFT_BLOCKS) the packet is
+    // bounded by that segment, not the chain's age.
+    const every = new Set(Array.from({ length: 7 }, (_, i) => (i + 1) * CHECKPOINT_SOFT_BLOCKS));
+    const chain = buildSenderChain(2048, 1800, R, undefined, every);
+    const packet = buildPacket(chain, 1800);
+    expect(verifyPacket(packet, R, POLICY)).toEqual({ ok: true });
+    expect(packet.history.length).toBeLessThanOrEqual(CHECKPOINT_SOFT_BLOCKS);
     const chainBytes = chain.blocks.reduce((sum, b) => sum + wireBytes(b), 0);
-    expect(wireBytes(packet)).toBeLessThan(chainBytes / 50);
+    expect(wireBytes(packet)).toBeLessThan(chainBytes / 6);
   });
 });
