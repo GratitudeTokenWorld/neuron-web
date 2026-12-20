@@ -66,7 +66,7 @@ export interface CacheRequest {
    */
   replyAddr?: string;
   /**
-   * The uploader's open block (`encodeBlock` text). Outside the signature, and
+   * The uploader's open block (binary, base64: `blockToBase64`). Outside the signature, and
    * needs no signature: holders check it opens `uploaderPub`'s own chain under
    * the consensus identity rule, which makes the claim attested (claims.ts, D18).
    */

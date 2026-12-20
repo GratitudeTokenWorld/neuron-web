@@ -36,7 +36,7 @@ describe('block', () => {
     const { account, acc, open } = openAccount();
     const next = (priv: string) => createBlock({
       accountId: account.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
-      timestamp: 1001, balance: open.balance - 1n, recipient: 'cc33', amount: 1n,
+      timestamp: 1001, balance: open.balance - 1n, recipient: '02' + 'cc'.repeat(32), amount: 1n,
     }, priv, acc);
     const before = acc.rootHex();
     expect(() => next('eyJub3QiOiJoZXgifQ==')).toThrow();
@@ -68,7 +68,7 @@ describe('block', () => {
         shard: open.shard,
         timestamp: 1001,
         balance: open.balance - 100n,
-        recipient: 'cc33',
+        recipient: '02' + 'cc'.repeat(32),
         amount: 100n,
       },
       account.priv,

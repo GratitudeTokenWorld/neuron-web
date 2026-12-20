@@ -5,11 +5,12 @@ import {
 } from './claims';
 import { generateKeyPair } from '../../engine/core/keys';
 import { AccountAccumulator } from '../../engine/core/accumulator';
-import { createOpenBlock, encodeBlock } from '../../engine/core/block';
+import { createOpenBlock } from '../../engine/core/block';
+import { blockToBase64, base64ToBytes, bytesToBase64 } from '../../engine/core/block-codec';
 import { deriveCommitment } from '../../engine/core/identity';
 import { attestAt, testIdentityPolicy, TEST_ATTESTERS } from '../../engine/core/test-identity';
 
-/** An account's open block as a request carries it (`encodeBlock` text). */
+/** An account's open block as a request carries it (binary, base64). */
 function openTextFor(account: { pub: string; priv: string }, attesters = TEST_ATTESTERS): string {
   const commitment = deriveCommitment(account.pub.slice(0, 16), account.pub);
   const now = Date.now();
@@ -17,7 +18,7 @@ function openTextFor(account: { pub: string; priv: string }, attesters = TEST_AT
     { accountId: account.pub, identityCommitment: commitment, attestations: attestAt(account.pub, commitment, now, { attesters }), timestamp: now },
     account.priv, new AccountAccumulator(),
   );
-  return new TextDecoder().decode(encodeBlock(open));
+  return blockToBase64(open);
 }
 
 const fill = (n: number, attested = false, prefix = 'k'): ClaimSet => {
@@ -117,7 +118,7 @@ describe('attestedClaimant — one human, one account, checked locally (D0 rule,
   it('a valid open block of the claimant\'s own key attests it', () => {
     const alice = generateKeyPair();
     const text = openTextFor(alice);
-    // An honest 2-attestation open is well inside the bound (8 attestations measured at 3,761).
+    // An honest 2-attestation open is well inside the bound (8 attestations measured at 1,956).
     expect(text.length).toBeLessThan(MAX_OWNER_OPEN_CHARS / 4);
     expect(attestedClaimant(text, alice.pub, policy)).toBe(true);
   });
@@ -128,10 +129,12 @@ describe('attestedClaimant — one human, one account, checked locally (D0 rule,
     expect(attestedClaimant(openTextFor(alice), mallory.pub, policy)).toBe(false);
     expect(attestedClaimant(openTextFor(mallory, [generateKeyPair(), generateKeyPair()]), mallory.pub, policy)).toBe(false);
     const text = openTextFor(alice);
-    expect(attestedClaimant(text.replace(/"timestamp":(\d)/, '"timestamp":9'), alice.pub, policy)).toBe(false);
-    expect(attestedClaimant(text + ' '.repeat(MAX_OWNER_OPEN_CHARS), alice.pub, policy)).toBe(false);
+    const bytes = base64ToBytes(text);
+    bytes[45]! ^= 1;                                   // a bit inside the header: still decodes, no longer verifies
+    expect(attestedClaimant(bytesToBase64(bytes), alice.pub, policy)).toBe(false);
+    expect(attestedClaimant(text + 'A'.repeat(MAX_OWNER_OPEN_CHARS), alice.pub, policy)).toBe(false);
     expect(attestedClaimant(undefined, alice.pub, policy)).toBe(false);
-    expect(attestedClaimant('not json', alice.pub, policy)).toBe(false);
+    expect(attestedClaimant('not base64', alice.pub, policy)).toBe(false);
     expect(attestedClaimant(text, alice.pub, undefined)).toBe(false);
   });
 });

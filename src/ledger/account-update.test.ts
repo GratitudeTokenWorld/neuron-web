@@ -6,7 +6,7 @@ import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { testLedger } from './test-ledger.js';
-import { attestAt } from '../engine/core/test-identity.js';
+import { attestAt, keyOf } from '../engine/core/test-identity.js';
 
 /**
  * On-chain account-update block (un-defers EngineLedger.createUpdate): a signed
@@ -99,7 +99,7 @@ describe('account-update block', () => {
       acc.append(open.hash);
       return createBlock(
         { accountId: alice.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
-          timestamp: open.timestamp + ts, balance: open.balance - amount, recipient, amount },
+          timestamp: open.timestamp + ts, balance: open.balance - amount, recipient: keyOf(recipient), amount },
         alice.priv, acc,
       );
     };

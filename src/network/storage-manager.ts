@@ -50,7 +50,7 @@ import {
 } from './storage/types';
 import { selectionCandidates, pickAcrossRegions, fallbackAddrs } from './storage/selection';
 import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './storage/ownership';
-import { encodeBlock } from '../engine/core/block';
+import { blockToBase64 } from '../engine/core/block-codec';
 import { receiptScore } from './storage/receipts';
 import { FailureDomains } from './storage/domains';
 import { CalibrationBook } from './storage/calibration-book';
@@ -1233,12 +1233,12 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * `pub`'s open block as request text: holders check it under the consensus
-   * identity rule and rank the claim as attested (claims.ts, DECISIONS.md D18).
+   * `pub`'s open block as request text (binary, base64): holders check it under
+   * the consensus identity rule and rank the claim as attested (claims.ts, DECISIONS.md D18).
    */
   private ownerOpenOf(pub: string): string | undefined {
     const open = this.ledger.getAccountChain(pub)[0];
-    return open?.type === 'open' ? new TextDecoder().decode(encodeBlock(open)) : undefined;
+    return open?.type === 'open' ? blockToBase64(open) : undefined;
   }
 
   /**

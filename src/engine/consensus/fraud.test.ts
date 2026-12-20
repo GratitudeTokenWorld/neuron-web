@@ -4,7 +4,7 @@ import { AccountAccumulator } from '../core/accumulator.js';
 import { createOpenBlock, createBlock, type Block } from '../core/block.js';
 import { deriveCommitment } from '../core/identity.js';
 import { proveDoubleSpend, verifyDoubleSpend } from './fraud.js';
-import { attestAt } from '../core/test-identity.js';
+import { attestAt, keyOf } from '../core/test-identity.js';
 
 function openAccount() {
   const k = generateKeyPair();
@@ -23,7 +23,7 @@ function send(k: { pub: string; priv: string }, prevHash: string, shard: number,
   const acc = new AccountAccumulator();
   acc.append(prevHash);
   return createBlock(
-    { accountId: k.pub, index: 1, type: 'send', previousHash: prevHash, shard, timestamp: ts, balance: 1_000_000n - amount, recipient, amount },
+    { accountId: k.pub, index: 1, type: 'send', previousHash: prevHash, shard, timestamp: ts, balance: 1_000_000n - amount, recipient: keyOf(recipient), amount },
     k.priv,
     acc,
   );
@@ -46,7 +46,7 @@ describe('double-spend fraud proof', () => {
     acc.append(open.hash);
     acc.append(a.hash);
     const b = createBlock(
-      { accountId: k.pub, index: 2, type: 'send', previousHash: a.hash, shard: open.shard, timestamp: 1002, balance: 800_000n, recipient: 'bb', amount: 100_000n },
+      { accountId: k.pub, index: 2, type: 'send', previousHash: a.hash, shard: open.shard, timestamp: 1002, balance: 800_000n, recipient: '02' + 'bb'.repeat(32), amount: 100_000n },
       k.priv,
       acc,
     );

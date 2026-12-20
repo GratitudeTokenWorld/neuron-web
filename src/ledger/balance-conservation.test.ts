@@ -6,7 +6,7 @@ import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, createOpenBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { testLedger } from './test-ledger.js';
-import { attestAt } from '../engine/core/test-identity.js';
+import { attestAt, keyOf } from '../engine/core/test-identity.js';
 
 /**
  * Balance conservation in addBlock. Hash/signature/linkage all pass for a
@@ -65,7 +65,7 @@ describe('balance conservation', () => {
     const eve = generateKeyPair();
     const open = await openAcct(ledger, eve, 'eve');
     // Claim a huge balance while "sending" 1 unit — the classic self-mint.
-    const inflate = craft(eve, open, { type: 'send', recipient: 'x', amount: 1n, balance: MINT * 1_000_000n });
+    const inflate = craft(eve, open, { type: 'send', recipient: keyOf('x'), amount: 1n, balance: MINT * 1_000_000n });
     const r = ledger.addBlock(inflate);
     expect(r.success).toBe(false);
     expect(r.error).toBe('send balance inconsistent');
@@ -76,7 +76,7 @@ describe('balance conservation', () => {
     const ledger = testLedger();
     const eve = generateKeyPair();
     const open = await openAcct(ledger, eve, 'eve');
-    const r = ledger.addBlock(craft(eve, open, { type: 'send', recipient: 'x', amount: 0n, balance: MINT }));
+    const r = ledger.addBlock(craft(eve, open, { type: 'send', recipient: keyOf('x'), amount: 0n, balance: MINT }));
     expect(r.success).toBe(false);
     expect(r.error).toBe('send amount must be positive');
   });
@@ -85,7 +85,7 @@ describe('balance conservation', () => {
     const ledger = testLedger();
     const eve = generateKeyPair();
     const open = await openAcct(ledger, eve, 'eve');
-    const ok = craft(eve, open, { type: 'send', recipient: 'x', amount: 100n, balance: MINT - 100n });
+    const ok = craft(eve, open, { type: 'send', recipient: keyOf('x'), amount: 100n, balance: MINT - 100n });
     expect(ledger.addBlock(ok).success).toBe(true);
   });
 
@@ -93,7 +93,7 @@ describe('balance conservation', () => {
     const ledger = testLedger();
     const eve = generateKeyPair();
     const open = await openAcct(ledger, eve, 'eve');
-    const r = ledger.addBlock(craft(eve, open, { type: 'receive', sourceHash: 'deadbeef', amount: 1n, balance: MINT + 999n }));
+    const r = ledger.addBlock(craft(eve, open, { type: 'receive', sourceHash: 'de'.repeat(32), amount: 1n, balance: MINT + 999n }));
     expect(r.success).toBe(false);
     expect(r.error).toBe('receive balance inconsistent');
   });

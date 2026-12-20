@@ -42,7 +42,9 @@ describe('H-B1 under R0: the forgery that minted 12.6M UNIT is refused (DECISION
   it('refuses a receipt counter past 2^53 — the 1e300 receipt that minted 5.6e291 milli-UNIT', () => {
     const r = forgeSettlements({ readerKeys: 3, blocks: 1, bytesPerReceiptPerBlock: 1e300, register: true });
     expect(r.accepted).toBe(0);
-    expect(r.firstError).toMatch(/safe non-negative integers/);
+    // Refused by validate() (counters), or — as now — before signing: the claimed
+    // mint takes the balance past what the block codec carries (2^128).
+    expect(r.firstError).toMatch(/safe non-negative integers|bigint in \[0, 2\^128\)/);
   });
 
   it('with two bare keys it is refused — the floor still counts keys, not humans (H-B2)', () => {

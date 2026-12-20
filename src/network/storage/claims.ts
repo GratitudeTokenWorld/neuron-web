@@ -22,7 +22,8 @@
  */
 
 import { checkOpenBlock } from '../../engine/core/open-identity';
-import { decodeBlock, verifyBlock } from '../../engine/core/block';
+import { verifyBlock } from '../../engine/core/block';
+import { blockFromBase64 } from '../../engine/core/block-codec';
 import type { QuorumPolicy } from '../../engine/core/attestation';
 
 /**
@@ -34,8 +35,12 @@ import type { QuorumPolicy } from '../../engine/core/attestation';
  */
 export const MAX_CLAIMANTS_PER_CID = 16;
 
-/** The longest open block a request may carry, as text. MEASURED: 1,433 chars with 2 attestations, 3,761 with the 8 MAX_OPEN_ATTESTATIONS allows. */
-export const MAX_OWNER_OPEN_CHARS = 8_192;
+/**
+ * The longest open block a request may carry, as base64 of its binary
+ * encoding. MEASURED (block-codec v1): 732 chars with 2 attestations, 1,956
+ * with the 8 MAX_OPEN_ATTESTATIONS allows.
+ */
+export const MAX_OWNER_OPEN_CHARS = 4_096;
 
 /** One claimant: from its own signed cache or replace request, never from a push. */
 export interface Claim {
@@ -143,15 +148,15 @@ export function coveredBy(member: ClaimSet | null | undefined, root: ClaimSet | 
 }
 
 /**
- * Is `owner` an attested account — does `openText` (its open block, as
- * `encodeBlock` text) open `owner`'s own chain under the identity rule
+ * Is `owner` an attested account — does `openText` (its open block, binary
+ * as base64, block-codec.ts) open `owner`'s own chain under the identity rule
  * consensus applies? Pure and local: the baked attester keys, no relay.
  * Anything malformed, oversized, or for another key is simply not attested.
  */
 export function attestedClaimant(openText: unknown, owner: string, policy: QuorumPolicy | undefined): boolean {
   if (!policy || typeof openText !== 'string' || openText.length > MAX_OWNER_OPEN_CHARS) return false;
   try {
-    const block = decodeBlock(new TextEncoder().encode(openText));
+    const block = blockFromBase64(openText);
     return block.accountId === owner && verifyBlock(block) && checkOpenBlock(block, policy) === undefined;
   } catch {
     return false;

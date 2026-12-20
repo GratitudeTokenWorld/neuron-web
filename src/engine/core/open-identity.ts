@@ -57,7 +57,12 @@ export function authorOpenIdentity(
   for (const a of attestations) {
     if (seen.has(a.attesterPub) || !countsUnder(a, { accountId, claimHash }, policy)) continue;
     seen.add(a.attesterPub);
-    kept.push(a);
+    // Only the signed fields: a relay's answer may carry more, and the block
+    // encoding refuses a key it does not carry (block-codec.ts).
+    kept.push({
+      attesterPub: a.attesterPub, type: a.type, typeVersion: a.typeVersion, claimHash: a.claimHash,
+      issuedAt: a.issuedAt, expiresAt: a.expiresAt, sig: a.sig,
+    });
     if (kept.length === MAX_OPEN_ATTESTATIONS) break;
   }
   if (kept.length === 0) return undefined;

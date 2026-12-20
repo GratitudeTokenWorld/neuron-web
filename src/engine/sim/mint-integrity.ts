@@ -48,7 +48,8 @@
  */
 
 import { generateKeyPair, sign, type KeyPair } from '../core/keys.js';
-import { createBlock, createOpenBlock, encodeBlock, type Block } from '../core/block.js';
+import { createBlock, createOpenBlock, type Block } from '../core/block.js';
+import { BlockCodecError } from '../core/block-codec.js';
 import { AccountAccumulator } from '../core/accumulator.js';
 import { deriveCommitment } from '../core/identity.js';
 import { canonicalJson, hashHex, utf8ToBytes } from '../core/hash.js';
@@ -158,11 +159,19 @@ export function forgeSettlements(args: {
       claim: { creditedBytes: credit.payableBytes, distinctReaders: credit.distinctReaders, periodIndex },
     });
     const amount = BigInt(Math.max(1, outcome.minted));
-    const block = createBlock({
-      accountId: provider.pub, index: head.index + 1, type: 'storage-settle', previousHash: head.hash,
-      shard: head.shard, timestamp, balance: head.balance + amount, storage, amount,
-    }, provider.priv, acc);
-    maxBytes = Math.max(maxBytes, encodeBlock(block).length);
+    let block: Block;
+    try {
+      block = createBlock({
+        accountId: provider.pub, index: head.index + 1, type: 'storage-settle', previousHash: head.hash,
+        shard: head.shard, timestamp, balance: head.balance + amount, storage, amount,
+      }, provider.priv, acc);
+    } catch (e) {
+      // Since the binary block codec, a balance past 2^128 cannot be signed or carried at all.
+      if (!(e instanceof BlockCodecError)) throw e;
+      firstError = e.message;
+      break;
+    }
+    maxBytes = Math.max(maxBytes, canonicalBytes(block));
     const err = ledger.validate(block);
     if (err) { firstError = err; break; }
     ledger.apply(block);
@@ -334,6 +343,11 @@ export function dilution(args: { colluderFraction: number; budgetBytes: number; 
 
 // ── 4. Evidence sizes (MEASURED: canonical bytes of real signed objects) ─────
 
+/** Canonical JSON bytes — what these figures were measured in (the hashed form; blocks are stored and sent binary since block-codec.ts). */
+function canonicalBytes(b: Block): number {
+  return utf8ToBytes(canonicalJson(b)).length;
+}
+
 export interface EvidenceSizes {
   receiptEnvelope: number;
   settleBlockFull: number;
@@ -375,8 +389,8 @@ export function measureEvidence(): EvidenceSizes {
   const cid = hashHex(utf8ToBytes('x'));
   return {
     receiptEnvelope,
-    settleBlockFull: encodeBlock(settle).length,
-    openBlock2Attesters: encodeBlock(open).length,
+    settleBlockFull: canonicalBytes(settle),
+    openBlock2Attesters: canonicalBytes(open),
     inclusionProofPerLevel: 64 + 3,            // one hex sibling + JSON quoting/comma
     custodyChunk: DEFAULT_CHUNK_SIZE,
     custodyChallengesFor90pctLiarAt99: challengesForConfidence(0.9, 0.99),

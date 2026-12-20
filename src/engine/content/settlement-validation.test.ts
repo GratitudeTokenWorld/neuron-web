@@ -19,6 +19,7 @@ const GB = 1024 * 1024 * 1024;
 const milli = (bytes: number) => Math.floor((bytes * 1_000) / GB);
 import { generateKeyPair, sign } from '../core/keys.js';
 import { createBlock, type Block } from '../core/block.js';
+import { BlockCodecError } from '../core/block-codec.js';
 import { AccountAccumulator } from '../core/accumulator.js';
 
 /**
@@ -194,8 +195,12 @@ describe('block size is bounded', () => {
   it('refuses more receipts than the cap', () => {
     const many = Array.from({ length: MAX_RECEIPTS_PER_SETTLEMENT + 1 },
       () => signedReceipt(generateKeyPair(), 8 * 1024 * 1024));
+    // The codec's cap is this one: such a settle cannot be signed or carried …
+    expect(() => settleBlock(many, 1n)).toThrow(BlockCodecError);
+    // … and validate() refuses it on its own.
     const pl = ledgerWithProvider();
-    expect(pl.validate(settleBlock(many, 1n))).toMatch(/exceeds 256/);
+    const one = settleBlock(many.slice(0, 1), 1n);
+    expect(pl.validate({ ...one, storage: { ...one.storage, receipts: many } })).toMatch(/exceeds 256/);
   });
 
   it('accepts exactly the cap, so the bound is not off by one', () => {
@@ -238,8 +243,14 @@ describe('R0: the settle bounds every node checks (DECISIONS.md 2026-12-19, D1)'
     // (The settle carried a self-declared storedBytes until D2; storage is now
     // the storer's chain state, checked by chainStepError on every block.)
     const pl = ledgerWithProvider();
-    for (const periodIndex of [1.5, -1, '3', null]) {
+    for (const periodIndex of [1.5, -1]) {
       expect(pl.validate(settleBlock(three(), 1n, 0, { periodIndex }))).toMatch(/periodIndex must be/);
+    }
+    // Not a number at all: the codec refuses to carry it; validate() still refuses it handed one.
+    const ok = settleBlock(three(), 1n);
+    for (const periodIndex of ['3', null]) {
+      expect(() => settleBlock(three(), 1n, 0, { periodIndex })).toThrow(BlockCodecError);
+      expect(pl.validate({ ...ok, storage: { ...ok.storage, periodIndex: periodIndex as never } })).toMatch(/periodIndex must be/);
     }
   });
 

@@ -4,6 +4,7 @@ import { MINT } from './engine/types.js';
 import { generateKeyPair, type KeyPair } from '../engine/core/keys.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createOpenBlock, createBlock, decodeBlock, encodeBlock, type Block } from '../engine/core/block.js';
+import { BlockCodecError } from '../engine/core/block-codec.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { buildPacketFromChain, verifyPacket } from '../engine/core/counterparty-proof.js';
 import { attestAt, testIdentityPolicy } from '../engine/core/test-identity.js';
@@ -117,10 +118,13 @@ describe('the charge as a peer checks it', () => {
   it('an under-stated charge is refused — and so is an over-stated one: the rule is exact', () => {
     const alice = open();
     commit(alice, T0, FREE_TIER_BYTES + 10 * GB);
-    for (const storageCharge of [0n, 99_999n, 100_001n, -1n]) {
+    for (const storageCharge of [0n, 99_999n, 100_001n]) {
       const bad = forge(alice, T0 + P, { type: 'update', updates: { a: 'b' } }, { storageCharge, balance: MINT - storageCharge });
       expect(peer(alice).addBlock(bad).error).toMatch(/storageCharge .* is not the 100000 milli-UNIT accrued/);
     }
+    // A negative charge cannot even be signed or carried: the block codec refuses it.
+    expect(() => forge(alice, T0 + P, { type: 'update', updates: { a: 'b' } }, { storageCharge: -1n, balance: MINT + 1n }))
+      .toThrow(BlockCodecError);
     // A charge that is right but a balance that does not pay it.
     const unpaid = forge(alice, T0 + P, { type: 'update', updates: { a: 'b' } }, { balance: MINT });
     expect(peer(alice).addBlock(unpaid).error).toBe('update must preserve balance');
@@ -133,9 +137,11 @@ describe('the charge as a peer checks it', () => {
     expect(peer(alice).addBlock(dropped).error).toBe('storedBytes changes only on a storage-commit');
     const shrunk = forge(alice, T0 + P, { type: 'send', recipient: pub(open()), amount: 1n }, { storedBytes: 1 }, -1n);
     expect(peer(alice).addBlock(shrunk).error).toBe('storedBytes changes only on a storage-commit');
+    // Not a safe non-negative integer: refused by the codec before it is signed
+    // (chainStepError keeps the same rule for any block that reaches it).
     for (const storedBytes of [-1, 1.5, 2 ** 53]) {
-      const bad = forge(alice, T0 + P, { type: 'storage-commit', storedBytes, storage: { publishRoot: ROOT, fileCount: 1 } }, {});
-      expect(peer(alice).addBlock(bad).error).toMatch(/storedBytes must be a safe non-negative integer/);
+      expect(() => forge(alice, T0 + P, { type: 'storage-commit', storedBytes, storage: { publishRoot: ROOT, fileCount: 1 } }, {}))
+        .toThrow(BlockCodecError);
     }
   });
 
@@ -164,10 +170,11 @@ describe('the charge as a peer checks it', () => {
 
   it('an open block carries no storage state, even one added to it in transit', () => {
     const alice = open();
-    // Not in the open's signed content, so a relay can attach it — and it must mean nothing.
-    const tampered = decodeBlock(encodeBlock({ ...alice.blocks[0]!, storedBytes: 500 * GB }));
+    // Not in the open's signed content, so a relay must not be able to attach it:
+    // the codec carries no field the hash does not cover.
+    expect(() => encodeBlock({ ...alice.blocks[0]!, storedBytes: 500 * GB })).toThrow(BlockCodecError);
     const l = testLedger();
-    expect(l.addBlock(tampered).success).toBe(true);
+    expect(l.addBlock(decodeBlock(encodeBlock(alice.blocks[0]!))).success).toBe(true);
     expect(l.addBlock(update(alice, T0 + 10 * P)).error).toBeUndefined();
     expect(head(alice).storageCharge).toBeUndefined();
   });

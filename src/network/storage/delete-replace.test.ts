@@ -15,7 +15,8 @@ import { MAX_WITHDRAWAL_RECORDS } from './withdrawal-clock';
 import type { CacheRequest, DeleteRequest, ReplaceRequest, StorageReceipt } from './types';
 import { admitClaim, withdrawClaim, MAX_CLAIMANTS_PER_CID, type ClaimSet } from './claims';
 import type { QuorumPolicy } from '../../engine/core/attestation';
-import { createOpenBlock, decodeBlock, encodeBlock, type Block } from '../../engine/core/block';
+import { createOpenBlock, type Block } from '../../engine/core/block';
+import { blockFromBase64, blockToBase64 } from '../../engine/core/block-codec';
 import { AccountAccumulator } from '../../engine/core/accumulator';
 import { generateKeyPair as engineKeyPair } from '../../engine/core/keys';
 import { deriveCommitment } from '../../engine/core/identity';
@@ -660,7 +661,7 @@ describe('holder: a capped set of claimants per held CID (DECISIONS.md D18)', ()
       accountId: keys.pub, identityCommitment: commitment, timestamp: now,
       attestations: attestAt(keys.pub, commitment, now),
     }, keys.priv, new AccountAccumulator());
-    return new TextDecoder().decode(encodeBlock(open));
+    return blockToBase64(open);
   };
   /** `n` claims by throwaway keys — what a squatter who saw the CIDs on gossip can make for free. */
   const squat = (h: ReturnType<typeof node>, cid: string, n: number) => {
@@ -737,12 +738,12 @@ describe('holder: a capped set of claimants per held CID (DECISIONS.md D18)', ()
 
   it('the owner\'s node sends its open block with every cache request', async () => {
     const keys = engineKeysFromAppPrivate(alice.priv);
-    const open = decodeBlock(new TextEncoder().encode(aliceOpen()));
+    const open = blockFromBase64(aliceOpen());
     const o = node({ pub: alicePub, keys: alice }, [{ pub: holderPub, deviceId: 'dev-holder' }], { chains: new Map([[keys.pub, [open]]]) });
     o.held.add('file');
     await o.sm.distributeContent('file', alicePub, alice);
     expect(o.cacheRequests.length).toBeGreaterThan(0);
-    for (const r of o.cacheRequests) expect(r.ownerOpen).toBe(new TextDecoder().decode(encodeBlock(open)));
+    for (const r of o.cacheRequests) expect(r.ownerOpen).toBe(blockToBase64(open));
   });
 });
 

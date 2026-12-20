@@ -1,9 +1,13 @@
-import { hashJson, canonicalJson, utf8ToBytes, type Hex } from './hash.js';
+import { hashJson, type Hex } from './hash.js';
 import { sign, verify } from './keys.js';
 import { getShard, DEFAULT_NUM_SHARDS } from './partition.js';
 import { AccountAccumulator } from './accumulator.js';
 import type { TypedAttestation } from './attestation.js';
 import type { IdentityCommitment } from './identity.js';
+import { encodeBlock } from './block-codec.js';
+
+/** The stored/sent form (binary, block-codec.ts); the hash stays over canonicalContent. */
+export { encodeBlock, decodeBlock } from './block-codec.js';
 
 /**
  * Per-account append-only chains. Each block carries the `accumulatorRoot` of
@@ -204,8 +208,11 @@ function blockSigningMessage(hash: Hex, accumulatorRoot: Hex): string {
 
 /**
  * Hash, sign, then append to the account's accumulator (mutates it). Signing
- * comes first: a signer that throws (a wrong key format) must leave the
- * accumulator as it was, or every later block carries a root peers refuse.
+ * and encoding come first: a signer that throws (a wrong key format), or a
+ * block the codec cannot carry (a field outside the type's encoding, a
+ * malformed key), must leave the accumulator as it was, or every later block
+ * carries a root peers refuse — and a block that cannot be stored or sent
+ * would strand the chain behind it.
  */
 export function createBlock(
   content: BlockContent,
@@ -215,8 +222,10 @@ export function createBlock(
   const hash = computeContentHash(content);
   const accumulatorRoot = accumulator.rootWithHex(hash);
   const signature = sign(blockSigningMessage(hash, accumulatorRoot), signerPriv);
+  const block = { ...content, accumulatorRoot, hash, signature };
+  encodeBlock(block);
   accumulator.append(hash);
-  return { ...content, accumulatorRoot, hash, signature };
+  return block;
 }
 
 /**
@@ -231,20 +240,6 @@ export function verifyBlock(block: Block): boolean {
 /** Signature-only check; does NOT re-derive the content hash. */
 export function verifyBlockSignature(block: Block): boolean {
   return verify(block.signature, blockSigningMessage(block.hash, block.accumulatorRoot), block.accountId);
-}
-
-/** Serialize a block to bytes (canonical, bigint-safe) for storage/archival. */
-export function encodeBlock(block: Block): Uint8Array {
-  return utf8ToBytes(canonicalJson(block));
-}
-
-/** Deserialize a block produced by {@link encodeBlock}, reviving bigint fields. */
-export function decodeBlock(bytes: Uint8Array): Block {
-  const raw = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
-  const block = { ...raw, balance: BigInt(raw.balance as string) } as unknown as Block;
-  if (raw.amount !== undefined) block.amount = BigInt(raw.amount as string);
-  if (raw.storageCharge !== undefined) block.storageCharge = BigInt(raw.storageCharge as string);
-  return block;
 }
 
 export interface OpenAccountParams {

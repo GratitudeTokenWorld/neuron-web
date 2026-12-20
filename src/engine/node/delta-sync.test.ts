@@ -22,7 +22,7 @@ function buildChain(len: number) {
   for (let i = 1; i < len; i++) {
     blocks.push(
       createBlock(
-        { accountId: k.pub, index: i, type: 'send', previousHash: blocks[i - 1]!.hash, shard: blocks[0]!.shard, timestamp: 1000 + i, balance: 1_000_000n - BigInt(i), recipient: '00', amount: 1n },
+        { accountId: k.pub, index: i, type: 'send', previousHash: blocks[i - 1]!.hash, shard: blocks[0]!.shard, timestamp: 1000 + i, balance: 1_000_000n - BigInt(i), recipient: '02' + '00'.repeat(32), amount: 1n },
         k.priv,
         acc,
       ),

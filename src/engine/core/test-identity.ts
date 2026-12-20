@@ -11,7 +11,7 @@ import {
 } from './attestation.js';
 import { identityPolicy, IDENTITY_QUORUM } from './trusted-attesters.js';
 import { deriveCommitment } from './identity.js';
-import type { Hex } from './hash.js';
+import { hashHex, utf8ToBytes, type Hex } from './hash.js';
 
 export const TEST_ATTESTERS: readonly KeyPair[] = [generateKeyPair(), generateKeyPair()];
 
@@ -43,4 +43,12 @@ export function testIdentity(
   opts: { network?: string; attesters?: readonly KeyPair[] } = {},
 ): { nullifier: string; attestations: TypedAttestation[] } {
   return { nullifier, attestations: attestAt(accountId, deriveCommitment(nullifier, accountId), Date.now(), opts) };
+}
+
+/**
+ * A stand-in account key for a label ('bob', 'x' …): 33 bytes of hex, the
+ * width the block codec carries a key in. A label that already is one is kept.
+ */
+export function keyOf(label: string): Hex {
+  return /^0[23][0-9a-f]{64}$/.test(label) ? label : '02' + hashHex(utf8ToBytes(`test-key ${label}`));
 }

@@ -7,6 +7,8 @@ import { generateKeyPair, type KeyPair } from '../engine/core/keys.js';
 import type { TypedAttestation } from '../engine/core/attestation.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createOpenBlock, createBlock, type Block } from '../engine/core/block.js';
+import { BlockCodecError } from '../engine/core/block-codec.js';
+import { checkOpenBlock } from '../engine/core/open-identity.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { verifyAccountHead } from '../engine/core/light-verify.js';
 import { buildPacketFromChain } from '../engine/core/counterparty-proof.js';
@@ -155,8 +157,12 @@ describe('identity at consensus (S8 / S10 / PROPOSALS D0)', () => {
     const k = generateKeyPair();
     const c = deriveCommitment('many#0', k.pub);
     const padding = attestAt(k.pub, c, Date.now(), { attesters: Array.from({ length: 7 }, () => generateKeyPair()) });
-    const r = ledger().addBlock(openFor(k, { commitment: c, attestations: [...attestAt(k.pub, c), ...padding] }));
-    expect(r).toEqual({ success: false, error: 'open carries too many attestations' });
+    const nine = [...attestAt(k.pub, c), ...padding];
+    // Such an open cannot be signed or carried at all (the codec's cap is this rule's) …
+    expect(() => openFor(k, { commitment: c, attestations: nine })).toThrow(BlockCodecError);
+    // … and the rule still stands on its own, ahead of any signature check.
+    const open = openFor(k, { commitment: c, attestations: attestAt(k.pub, c) });
+    expect(checkOpenBlock({ ...open, attestations: nine }, testIdentityPolicy())).toBe('open carries too many attestations');
   });
 
   it('an attestation window wider than MAX_ATTESTATION_TTL_MS does not count (a trusted key cannot issue a forever-pass)', () => {

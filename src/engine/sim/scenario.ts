@@ -73,7 +73,7 @@ function buildAccountChain(keys: KeyPair, attester: KeyPair, blocksPerAccount: n
           shard: open.shard,
           timestamp: 1000 + r,
           balance,
-          recipient: '00',
+          recipient: '02' + '00'.repeat(32),
           amount: 1n,
         },
         keys.priv,

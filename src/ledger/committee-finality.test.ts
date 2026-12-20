@@ -8,7 +8,7 @@ import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { bytesToHex, type Hex } from '../engine/core/hash.js';
 import { castCommitteeVote } from '../engine/consensus/finality.js';
 import { testLedger } from './test-ledger.js';
-import { attestAt } from '../engine/core/test-identity.js';
+import { attestAt, keyOf } from '../engine/core/test-identity.js';
 
 /**
  * Phase 2 step 2 (V5): committee finality wired into the ledger. Real bonded
@@ -49,7 +49,7 @@ function craftSend(keys: SignerKeys, open: Block, recipient: string, amount: big
   acc.append(open.hash);
   return createBlock(
     { accountId: keys.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
-      timestamp: open.timestamp + ts, balance: MINT - amount, recipient, amount },
+      timestamp: open.timestamp + ts, balance: MINT - amount, recipient: keyOf(recipient), amount },
     keys.priv,
     acc,
   );

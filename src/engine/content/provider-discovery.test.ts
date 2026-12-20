@@ -62,9 +62,11 @@ describe('deregistration must reach every node', () => {
   it('a non-numeric capacity is not a provider — discovery never runs validate()', () => {
     // `"<img…>" <= 0` is false, so a signed register carrying a string capacity
     // used to be discovered and rendered raw in the Storage tab.
+    // Under the block codec a string, NaN or Infinity cannot be signed or carried;
+    // the fold keeps its own check (it is handed decoded objects, and tests hand it anything).
     for (const capacityGB of ['<img src=x onerror=alert(1)>', NaN, Infinity, -5, 0] as unknown[]) {
       const k = generateKeyPair();
-      const reg = signed(k, 'storage-register', 1, T0, { capacityGB: capacityGB as number, deviceId: 'd' });
+      const reg = { ...signed(k, 'storage-register', 1, T0, { capacityGB: 1, deviceId: 'd' }), storage: { capacityGB: capacityGB as number, deviceId: 'd' } };
       expect(foldProviderBlocks([reg])).toHaveLength(0);
     }
   });

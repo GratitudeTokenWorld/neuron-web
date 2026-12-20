@@ -10,11 +10,14 @@ import { testIdentityPolicy } from '../core/test-identity.js';
 
 const POLICY = testIdentityPolicy();
 
+
+/** The recipient under test: a 33-byte key, as the block codec carries one. */
+const R = '03' + 'cafe01'.repeat(10) + 'cafe';
 describe('G2 — counterparty verification by proof, not chain replication', () => {
   it('a recipient verifies a payment from the compact packet alone', () => {
-    const chain = buildSenderChain(64, 32, 'cafe01');
+    const chain = buildSenderChain(64, 32, R);
     const packet = buildPacket(chain, 32);
-    expect(verifyPacket(packet, 'cafe01', POLICY)).toEqual({ ok: true });
+    expect(verifyPacket(packet, R, POLICY)).toEqual({ ok: true });
   });
 
   it('packet cost grows O(log n) while chain replication grows O(n)', () => {
@@ -45,7 +48,7 @@ describe('G2 — counterparty verification by proof, not chain replication', () 
   });
 
   it('rejects tampering: wrong recipient, altered amount, foreign proof', () => {
-    const chain = buildSenderChain(32, 16, 'cafe01');
+    const chain = buildSenderChain(32, 16, R);
     const packet = buildPacket(chain, 16);
 
     // Not addressed to us.
@@ -56,30 +59,30 @@ describe('G2 — counterparty verification by proof, not chain replication', () 
       ...packet,
       sendBlock: { ...packet.sendBlock, amount: 999_999n },
     };
-    expect(verifyPacket(forgedAmount, 'cafe01', POLICY).ok).toBe(false);
+    expect(verifyPacket(forgedAmount, R, POLICY).ok).toBe(false);
 
     // A send block swapped in from a DIFFERENT chain (valid in isolation, but not
     // committed by this head's accumulator root) — the inclusion proof catches it.
-    const other = buildSenderChain(32, 16, 'cafe01');
+    const other = buildSenderChain(32, 16, R);
     const swapped = {
       ...packet,
       sendBlock: other.blocks[16]!,
       sendInclusionProof: other.accumulator.proofHex(16),
     };
-    const swappedResult = verifyPacket(swapped, 'cafe01', POLICY);
+    const swappedResult = verifyPacket(swapped, R, POLICY);
     expect(swappedResult.ok).toBe(false);
     expect(swappedResult.reason).toContain('different account');
 
     // Truncated proof.
     const truncated = { ...packet, sendInclusionProof: packet.sendInclusionProof.slice(1) };
-    expect(verifyPacket(truncated, 'cafe01', POLICY).ok).toBe(false);
+    expect(verifyPacket(truncated, R, POLICY).ok).toBe(false);
   });
 
   it('steady state: recipient keeps O(1) per counterparty, not the chain', () => {
     // What the recipient must RETAIN after claiming: its own receive block. The
     // packet itself is discardable post-verification (re-servable by any holder);
     // even keeping it is O(log n). Compare both against the chain it replaced.
-    const chain = buildSenderChain(1024, 512, 'cafe01');
+    const chain = buildSenderChain(1024, 512, R);
     const packet = buildPacket(chain, 512);
     const chainBytes = chain.blocks.reduce((sum, b) => sum + wireBytes(b), 0);
     expect(wireBytes(packet)).toBeLessThan(chainBytes / 50);

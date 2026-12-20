@@ -40,7 +40,7 @@ function buildChain(length: number, openBalance?: bigint) {
           shard: open.shard,
           timestamp: 1000 + i,
           balance,
-          recipient: 'ffff',
+          recipient: '02' + 'ff'.repeat(32),
           amount: 1n,
         },
         account.priv,

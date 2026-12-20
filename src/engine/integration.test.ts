@@ -3,7 +3,7 @@ import { generateKeyPair, type KeyPair } from './core/keys.js';
 import { AccountAccumulator } from './core/accumulator.js';
 import { createOpenBlock, createBlock, type Block } from './core/block.js';
 import { checkQuorum } from './core/attestation.js';
-import { attestAt, testIdentityPolicy } from './core/test-identity.js';
+import { attestAt, keyOf, testIdentityPolicy } from './core/test-identity.js';
 import { deriveCommitment, InMemoryIdentityRegistry } from './core/identity.js';
 import { AccountStore } from './node/account-store.js';
 import { Subscription } from './node/subscription.js';
@@ -78,7 +78,7 @@ describe('end-to-end capstone — all phases compose', () => {
       const acc = new AccountAccumulator();
       acc.append(alice.open.hash);
       return createBlock(
-        { accountId: alice.keys.pub, index: 1, type: 'send', previousHash: alice.open.hash, shard: alice.open.shard, timestamp: ts, balance: 1_000_000n - amount, recipient: to, amount },
+        { accountId: alice.keys.pub, index: 1, type: 'send', previousHash: alice.open.hash, shard: alice.open.shard, timestamp: ts, balance: 1_000_000n - amount, recipient: keyOf(to), amount },
         alice.keys.priv,
         acc,
       );

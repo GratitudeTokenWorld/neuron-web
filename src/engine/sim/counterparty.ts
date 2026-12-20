@@ -42,10 +42,13 @@ export interface SenderChain {
 }
 
 /** Build a real signed sender chain of `length` blocks with a send at `sendIndex`. */
+/** A recipient key for the sends that are not the one under test (a key's width: the codec carries 33 bytes). */
+export const FILLER_RECIPIENT: Hex = '02' + '00'.repeat(32);
+
 export function buildSenderChain(
   length: number,
   sendIndex: number,
-  recipient: Hex = '00',
+  recipient: Hex = FILLER_RECIPIENT,
   /** A live-attested identity (the deploy probes); default: the test attesters at t = 1000. */
   identity?: { keys: KeyPair; nullifier: string; attestations: TypedAttestation[]; timestamp: number },
 ): SenderChain {
@@ -84,7 +87,7 @@ export function buildSenderChain(
           shard: blocks[0]!.shard,
           timestamp: t0 + i,
           balance,
-          recipient: i === sendIndex ? recipient : '00',
+          recipient: i === sendIndex ? recipient : FILLER_RECIPIENT,
           amount: 1n,
         },
         keys.priv,

@@ -1,17 +1,24 @@
 import type { Block, StoragePayload } from '../../engine/core/block.js';
 import { settlementOutcome } from '../../engine/content/storage-settlement.js';
+import { receiptEnvelopeForBlock, MAX_CODEC_RECEIPTS } from '../../engine/core/block-codec.js';
 
 export interface SettleRoots { serviceRoot?: string }
 
-/** The settle payload: receipts + roots ride IN the block so every peer re-derives the same figure. */
+/**
+ * The settle payload: receipts + roots ride IN the block so every peer
+ * re-derives the same figure. Each receipt is cut to the fields the block
+ * encodes; one the codec cannot carry is left out (it would otherwise make
+ * every settle of this provider unencodable — block-codec.ts).
+ */
 export function buildSettlePayload(
   receipts: ReadonlyArray<{ receipt: unknown; signature: string }>,
   periodIndex: number,
   roots?: SettleRoots,
 ): StoragePayload {
+  const carried = receipts.map(receiptEnvelopeForBlock).filter(e => e !== null).slice(0, MAX_CODEC_RECEIPTS);
   return {
     periodIndex,
-    receipts: receipts as never,
+    receipts: carried,
     ...(roots?.serviceRoot ? { serviceRoot: roots.serviceRoot } : {}),
   } as StoragePayload;
 }

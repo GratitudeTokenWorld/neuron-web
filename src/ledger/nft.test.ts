@@ -6,7 +6,7 @@ import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { testLedger } from './test-ledger.js';
-import { attestAt } from '../engine/core/test-identity.js';
+import { attestAt, keyOf } from '../engine/core/test-identity.js';
 
 /**
  * Native NFTs (Bucket B, slice B1). An NFT is a small ownership key transferred on
@@ -110,7 +110,7 @@ describe('native NFTs', () => {
     const aliceHead = dst.getAccountHead(alice.pub)!;
     const forged = createBlock(
       { accountId: alice.pub, index: aliceHead.index + 1, type: 'nft-send', previousHash: aliceHead.hash,
-        shard: aliceHead.shard, timestamp: aliceHead.timestamp + 9, balance: aliceHead.balance, tokenId, recipient: 'carol' },
+        shard: aliceHead.shard, timestamp: aliceHead.timestamp + 9, balance: aliceHead.balance, tokenId, recipient: keyOf('carol') },
       alice.priv, acc,
     );
     // alice no longer owns it (bob does), so even alice-signed it must fail.

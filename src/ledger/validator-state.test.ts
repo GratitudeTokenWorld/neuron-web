@@ -7,7 +7,7 @@ import { createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { votingWeight } from '../engine/consensus/weight.js';
 import { testLedger } from './test-ledger.js';
-import { attestAt } from '../engine/core/test-identity.js';
+import { attestAt, keyOf } from '../engine/core/test-identity.js';
 
 /**
  * Phase 2 step 2 (V4): validator state wired into EngineLedger — opt-in bonding of
@@ -39,7 +39,7 @@ function craftSend(keys: SignerKeys, open: Block, recipient: string, amount: big
   acc.append(open.hash);
   return createBlock(
     { accountId: keys.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
-      timestamp: open.timestamp + ts, balance: MINT - amount, recipient, amount },
+      timestamp: open.timestamp + ts, balance: MINT - amount, recipient: keyOf(recipient), amount },
     keys.priv,
     acc,
   );
