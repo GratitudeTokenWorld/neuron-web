@@ -643,6 +643,50 @@ derived from the baked relays (`stunServersFromBootstrap`), and
 explicitly. `git grep` for hostnames is not enough when the hostname lives in
 `node_modules`; check what the built bundle and a packet capture contact.
 
+### 22. Order and liveness assumed of a transport that keeps neither (2026-12-20)
+
+T9 failed one run in two for weeks on browser-to-browser dials timing out.
+Three defects, each invisible in the unit suite, were behind the dials: (a) WebRTC signals were
+handed on in ARRIVAL order, but gossipsub validates concurrently and
+IHAVE/IWANT returns messages in any order — a candidate overtook its
+description, smoke dropped it ("remote description was null"), and with both
+sides' candidates lost ICE never started (D8's chain fixed only the
+apply-side half); (b) smoke keeps a failed `RTCPeerConnection` forever (it
+removes one only on ICE `disconnected`), so one lost negotiation made every
+later dial to that peer time out until a reload — a flake that looked like
+load; (c) `pushBlock` passed an `ArrayBuffer`, which smoke's fetch refuses
+after sending the headers, so every push timed out (the line dates from
+June; every T9 log read shows it) — and that timeout was then written down as
+a MEASURED size limit (`MAX_PUSH_BYTES`). Two more surfaced behind them:
+(d) once pushes landed, a push and a pull of one block wrote the same smoke-FS
+path together and one failed "Key already exists" (smoke's write is
+delete + add in separate transactions); (e) steps 5+6 read "Local only"
+because discovery REPLACED its provider set with each 20-record page — a
+salted slice — so once the relay held more than 20 registrations a holder
+the owner had just probed fell out of the next page, `isLive` went false and
+repair dropped it (or, admitted while out of the page, it never counted and
+the handoff never completed). That is why the suite decayed the longer one
+relay stayed up. And (f), read-economy's "Content not found": a read's mesh
+stage was abandoned at its 1.5 s deadline although a fresh WebRTC dial takes
+1.6–2.7 s through the relay, so with no custody peer to fall back to, bytes
+already on their way were thrown away. **Fixed:** sender sequence numbers
+with a bounded gap wait (`smoke/hubs.ts`), a dropped connection after two dial
+windows with no channel (`smoke/dial-health.ts`), a `Uint8Array` body,
+per-path write serialisation (`smoke/path-writes.ts`), discovery keeps a
+provider whose lease is live until it lapses (`ProviderLedger.setDiscovered`),
+and custody joins the mesh fetches still in flight instead of replacing them
+(`fetchInStages`).
+
+**Screen for:** any protocol that needs order (offer → answer → candidates,
+request → body) riding a pubsub or a relay hop — who stamps the order? Any
+connection cache in a dependency — what removes a FAILED entry? Any error a
+library logs and swallows (`console.error` from inside `node_modules`) — a
+swallowed error plus a timeout reads as slowness. Any state REPLACED from a
+bounded page or sample — absence from a slice is not evidence of departure.
+Any deadline shorter than the measured operation it cuts. Run browser specs
+with `E2E_LOG_DIR` + `E2E_RTC_TRACE=1` (e2e/device.ts) and read both ends of a
+dial.
+
 ---
 
 ## Stress-test for these

@@ -50,6 +50,13 @@ npx playwright test -g "one cell per column"   # one test by name
 npx playwright show-trace test-results\<dir>\trace.zip   # after a failure
 ```
 
+**A failing dial needs both ends.** A failure prints only the waiting
+device's last 40 lines. Set `$env:E2E_LOG_DIR = '<dir>'` to have every device
+write its whole timestamped console there on close, and `$env:E2E_RTC_TRACE =
+'1'` to log each `RTCPeerConnection`'s states and signalling calls as `[rtc]`
+lines (which leg stalled: no answer, candidates lost, ICE never started). Read
+both peers' files side by side — that is how SCREENING.md §22 was found.
+
 Scale the run to the change: `smoke` for anything that touches the UI, the one
 spec for the area changed, the full suite before a deploy or an app-wide
 refactor (T9/T10 wait out real leases even on the fast clock). Last full run:

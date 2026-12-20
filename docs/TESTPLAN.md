@@ -703,7 +703,7 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 | T6 | Username uniqueness + face limit | ☑ (2026-08) | Slot counts zero on an operator reset, `nid` preserved. Real camera (two humans for the username half) |
 | T7 | Operator-gated reset | ☑ (2026-09) | Exercised repeatedly in dev (epoch propagates relay→relay in ~60 s); the propagation half is cross-relay, unrun against rebuilt relays |
 | T8 | Storage provider lifecycle | ☑ (steps 1–4, local-only) | **Passed 2026-10-17** (`e2e/provider-lifecycle.spec.ts`) on `LOCAL_ONLY` + `TEST_FACE` + `STORAGE_TIMING=fast` with `E2E_RELAYS=http://localhost:9092`: register, discovery via `GET /providers` with `—` for what the observer cannot know, deregister removes it, re-register brings it back (own table only). Step 5 is unit-pinned (`provider-ledger.test.ts`), not run in the browser; cross-relay discovery unrun. (A ☑ dated before 2026-09-23 was for the deleted heartbeat/reward flow.) |
-| T9 | Publish handoff + repair | ☑ (local-only) | **Passed 2026-10-17** (see the note below; step 4 vacuous). First pass: **ALL STEPS PASS** (2026-09-21, `e2e/custody.spec.ts`). Step 1 needs **three** accounts (MIN_REPLICAS is 2 and the uploader never counts itself). Steps 3+4 were unreachable for three separate reasons, all now fixed — the publisher never dropped its copy, the availability check inherited a 10-minute deadline, and the repair trigger was keyed on "nothing came back" rather than "content unavailable". Step 6 is read off the RENDERED holder count (`0 live (1 ever)`) instead of a log line behind an early return and a backoff. Run steps 5+6 isolated (`-g "steps 5"`) if a full-file run stalls on account creation |
+| T9 | Publish handoff + repair | ☑ (local-only) | **4/4 twice in a row 2026-12-20** after the dial/discovery fixes (run log below; the 2/4–3/4 runs since D8 were product defects, SCREENING.md §22). **Passed 2026-10-17** (see the note below; step 4 vacuous). First pass: **ALL STEPS PASS** (2026-09-21, `e2e/custody.spec.ts`). Step 1 needs **three** accounts (MIN_REPLICAS is 2 and the uploader never counts itself). Steps 3+4 were unreachable for three separate reasons, all now fixed — the publisher never dropped its copy, the availability check inherited a 10-minute deadline, and the repair trigger was keyed on "nothing came back" rather than "content unavailable". Step 6 is read off the RENDERED holder count (`0 live (1 ever)`) instead of a log line behind an early return and a backoff. Run steps 5+6 isolated (`-g "steps 5"`) if a full-file run stalls on account creation |
 | T10 | File index is not global | ☑ (local-only) | **Passed 2026-10-17** on one relay — the "every relay" halves unrun. First pass: **ALL STEPS PASS** (2026-09-21, `e2e/file-index.spec.ts`): archives answer with their own `total`, a client holds only its own files, the one-time migration drops a planted foreign record once and not again, the chip reads `—` rather than a bare 0, and a withdrawal lands as a `removed:true` tombstone. The earlier "archive never received it" failures were a **truncated CID in the harness**, not delivery — step 2b now passes in 1.2 s |
 | — | Mobile capture (part of T1) | ☑ | 2026-08-15: account created on a phone through the tunnel. Required three fixes — the capture guide was letterboxed on a portrait feed, close-eyes was unpassable below ~8 fps, and the attesters were unreachable over `https`. Face flows had never been run on a phone before |
 
@@ -720,6 +720,45 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > start nearer than `START_MAX_FRAC` (users told "Move back" first), and each
 > action has 15 s. Every outcome logs `FaceID: … [faces= first= maxgap=
 > limit=]` — collect `maxgap` from real passes to re-judge the 1000 ms limit.
+>
+> **2026-12-20, T9 flakiness — root causes (SCREENING.md §22, ARCHITECTURE
+> §13 R13):** read off both ends of every dial with the new harness switches
+> (`E2E_LOG_DIR`: each device's whole console on close; `E2E_RTC_TRACE=1`:
+> `[rtc]` state lines). Six product defects and one harness race: (a) gossip reorders
+> one sender's WebRTC signals — in one run, 11 candidates arrived before their
+> description and were dropped ("remote description was null") against 14
+> descriptions applied; a
+> pair that lost both sides' candidates never started ICE (steps 3+4: Alice ↔
+> Bob, both PCs stuck in `new`); (b) smoke keeps that dead
+> `RTCPeerConnection`, so every later push, pull and probe between the pair
+> timed out (`Connection to '…:5891' timed out` every round for minutes);
+> (c) every push failed on its body type (`Unknown body type` → `A timeout
+> occured reading the http response signal`); (d) once pushes worked, push and
+> pull wrote one block together ("Key already exists"); (e) discovery replaced
+> its providers with each 20-record salted page, and with > 20 registrations
+> on the relay (29, later 50 — every spec run adds them) an admitted holder
+> left the page, read as not live, and was dropped: the step 5+6 "Local only"
+> rows, and a step 1 stuck at `1 live holder(s) of 2 confirmed`; (f) a read's
+> mesh stage was abandoned at 1.5 s while a fresh dial took 1.9 s, with no
+> custody peer to fall back to — read-economy's "Content not found". And one
+> harness race: step 5 closed Bob on his own "Cached" line, before Alice's
+> probe admitted him; it now waits for Alice's `of N confirmed`. Fixed in
+> `smoke/hubs.ts` (sender sequence), `smoke/dial-health.ts` +
+> `SmokeStore.peerFetch` (drop a connection with no channel after two dial
+> windows), `pushBlock` (a `Uint8Array`), `smoke/path-writes.ts`,
+> `ProviderLedger.setDiscovered`, `fetchInStages`. Environment: one machine,
+> one relay, ~10 browsers per run; another project's `next dev` on :3000 was
+> left alone — nothing pointed at load. Results on the local-only stack (fast
+> clock, local relay data wiped once at the start, identity kept, NOT wiped
+> between runs, so the provider count kept growing): before the fixes 2/4,
+> steps 3–6 then lost to a mid-run reload; while they landed one at a time
+> 3/4 (steps 5+6: the harness race), 4/4, 3/4 (an over-strict harness wait, since fixed),
+> 3/4 (steps 5+6: (e)), step 1 failed on (e) (aborted), then 4/4, 4/4, 4/4;
+> **final code: T9 4/4 (14.8 min) and 4/4 (16.7 min) back to back,
+> `read-economy` 1/1 (its read took 2.7 s and succeeded — (f) would have
+> failed it), `smoke` 5/5.** Unit suite **2,156 pass + 2 expected-fail** / 199
+> files, typecheck 0 (four configs), build clean (no test-face / dev-relay
+> strings in `dist/`). Client only; no relay change, no deploy, no wipe.
 >
 > **2026-12-20, retention step 1 — binary block codec (`375d461`, `1329baf`,
 > `8f6e0c8`, `2157494`):** unit suite **2,139 pass + 2 expected-fail** / 197
