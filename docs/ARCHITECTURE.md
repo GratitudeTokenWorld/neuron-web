@@ -308,6 +308,48 @@ survey*.)
   *(Not built: the app-layer `loadAccountChainSince(pub, ver)` helper once
   specified here.)*
 
+#### 4.1.1 Block encoding — hashed as canonical JSON, carried as binary
+
+**What is hashed and signed did not change:** `hash = sha256(canonicalJson(content))`
+and the signature covers `block ${hash} ${accumulatorRoot}` (`block.ts →
+canonicalContent`). Everything that **stores or carries** a block uses the binary
+codec (`engine/core/block-codec.ts`, version 1, since 2026-12-20; DECISIONS.md →
+*chain retention*, step 1): the client's IndexedDB rows, `BlockArchive`, the
+relay archive file (`.relay-engine-blocks.bin`), `engine-blocks` /
+`engine-conflict` gossip and delta serves, and the archive query answers
+(`/head-proof`, `/token`, `/block`, `/providers`, the claim's `ownerOpen`, as
+standard padded base64 inside their JSON). A send is 258 B (679 B canonical,
+1,382 B as the old hex-in-JSON gossip; research/2026-12-19/chain-retention.md §1).
+
+| part | encoding |
+|---|---|
+| header | `u8 version (1)`, `u8 type tag` (open 0, send 1, receive 2, update 3, nft-mint 4, nft-send 5, nft-receive 6, nft-burn 7, storage-register 8, storage-deregister 9, storage-settle 10, storage-commit 11 — append-only), `uv presence mask` over the type's optional fields |
+| common | `accountId` 33 B, `index` uv, `previousHash` 32 B, `shard` uv, `timestamp` uv, `balance` ubig |
+| type fields, in schema order, those whose mask bit is set | open: `identityCommitment` 32, `attestations` (≤ 8; each attester 33, type str, typeVersion num, claimHash 32, issuedAt uv, expiresAt uv, sig 64). send: `recipient` 33, `amount` ubig, `recipientName` str, `storedBytes` num, `storageCharge` ubig. receive: `sourceHash` 32, `amount`, `senderPub` 33, `senderName` str. update: `updates` map. nft-mint: `tokenId` 32, `contentRef` str, `nftMeta` map. nft-send: `tokenId`, `recipient`, `recipientName`. nft-receive: `tokenId`, `sourceHash`, `senderPub`, `senderName`. nft-burn: `tokenId`. storage-*: `storage` (own mask: capacityGB, deviceId, periodIndex, receipts ≤ 256 of {reader 33, provider 33, counter, bytesTotal, readsTotal, lastLatencyMs, ts, sig 64}, serviceRoot 32, publishRoot 32, fileCount, deviceClass, declaredConcurrency); settle also `amount`. Every linked type also: `storedBytes`, `storageCharge` |
+| trailer | `accumulatorRoot` 32, `hash` 32, `signature` 64 (kept so decoding needs no SHA-256) |
+
+`uv` = minimal LEB128 ≤ 2⁵³−1; `ubig` = minimal LEB128 bigint < 2¹²⁸; `num` =
+`uv(2n)` for a safe non-negative integer, else `uv(1)` + float64 BE (only for a
+value that is not one); `str` = uv length + UTF-8; `map` = uv count (≤ 64) +
+key/value strings, keys strictly ascending. A block is ≤ 256 KiB.
+
+**The decoder is a trust boundary** and accepts exactly one encoding per block:
+it rejects unknown versions and tags, unknown mask bits, trailing bytes,
+truncation, non-minimal varints, a float that should be an integer, `-0`/NaN,
+invalid UTF-8, unsorted or duplicate map keys, a `__proto__` key, and
+over-cap fields. **The encoder is strict too, and `createBlock` runs it before
+appending to the accumulator**, so honest code never signs a block the network
+cannot carry. The domain it enforces is narrower than the old JSON: only the
+fields `canonicalContent` hashes (an unhashed extra field was malleable),
+lowercase fixed-width hex for keys and hashes, non-negative amounts, numbers
+for numeric fields. Peer-supplied pieces copied into an own block (settle
+receipts, relay attestations) are normalised to their signed fields first
+(`receiptEnvelopeForBlock`, `authorOpenIdentity`).
+
+No compatibility path: a format change is a wipe (SUPERNODE.md → *Resets*);
+the client skips an undecodable IndexedDB row with a warning. A future record
+type (step 2's yearly checkpoint) reuses the primitives in its own tag space.
+
 ### 4.2 Native NFTs (no general VM)
 
 An NFT is a **small native object** on the block-lattice: `{ tokenId, owner,
@@ -1989,7 +2031,7 @@ baseline*).
 | `mint-integrity.ts` | the settle validator bounded nothing: 20 forged settles minted 12.6M UNIT (S9; research B). Since R0 (2026-12-19) the sim asserts the forgery is refused, and pins the backdating walk still open until T5 | 2026-09-26 |
 | `liveness-evidence.ts` | receipts from any key launder liveness — 0 honest repair placements, 13–40 of 40 objects lost in 90 days; self-reported clocks are unbounded (S10, S11; PROPOSALS D7, D9, research C) | 2026-09-26 |
 | `presence-scope.ts` | presence on the global topic is `O(providers)` per node, and every other gossip topic inventoried by scope and need (S5; research D) | 2026-09-26 |
-| `chain-retention.ts` | retention windows from real signed blocks: a send is 679 B canonical but 1,559 B as the hex IndexedDB row a client stores; a typical account (3 tx/day) costs its device 2.5 MB/yr (ten years fit a phone), a 1 tx/min machine 1.2 GB/yr; at 10¹⁰ humans each retained year is ~16 PB of archive (×K). Pruning bodies breaks G2 head proofs and delta sync unless a checkpoint replaces the prefix; the reference accumulator costs O(chain) per block. Also found: clients persist whole subscribed shards (O(N/4096)) and a held send can be received twice (docs/research/2026-12-19/chain-retention.md) | 2026-12-19 |
+| `chain-retention.ts` | retention windows from real signed blocks: a send is 679 B canonical, 258 B binary (it was a 1,559 B hex IndexedDB row before the codec, now 445 B); encode/decode µs per block; a typical account (3 tx/day) costs its device 731 KB/yr (ten years fit a phone), a 1 tx/min machine 343 MB/yr; at 10¹⁰ humans each retained year is ~6.6 PB of archive (×K). Pruning bodies breaks G2 head proofs and delta sync unless a checkpoint replaces the prefix; the reference accumulator costs O(chain) per block. Also found: clients persist whole subscribed shards (O(N/4096)) and a held send can be received twice (docs/research/2026-12-19/chain-retention.md) | 2026-12-19 |
 
 ---
 
@@ -2117,8 +2159,13 @@ Not security findings, recorded so they are not lost:
 - **Clients persist whole subscribed shards** (chain-retention research
   2026-12-19): every accepted block on the node's own shard and on each
   sender's shard is saved (`network/node.ts`, `node/claims.ts`) — at 10¹⁰
-  accounts ≈ 13 TB/yr per shard. §6.1 calls `engine-blocks/{shard}`
-  interest-scoped, but every client pays it; no retention window fixes it.
+  accounts ≈ 3.7 TB/yr per shard in the binary encoding (13 TB in the old
+  hex-in-JSON; §4.1.1 shrank it 3.5×, did not change its order). §6.1 calls
+  `engine-blocks/{shard}` interest-scoped, but every client pays it; no
+  retention window fixes it.
+- **The relay archive is rewritten whole every save** (`relay/engine-blocks.ts
+  → saveEngineBlocks`, every 5 s when dirty): `O(archive)` I/O per save. Binary made the
+  file ~6× smaller, not bounded (SUPERNODE.md → per-shard LSM store).
 - **Block validation is `O(chain)`**: the reference accumulator recomputes from
   every hash per block (64 ms at 16k blocks, MEASURED), and the relay's
   `/head-proof` rebuilds it per request — ~1.4 s per block for a heavy account

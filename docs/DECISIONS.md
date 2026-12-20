@@ -152,7 +152,7 @@ with your recommendation" covers the rows marked *(recommendation)*.
 
 | decision | his words | built |
 |---|---|---|
-| **Payment history is kept 10 years per account**; binary block encoding first (≈ 6× smaller), then a yearly signed checkpoint per account | "1. I agree" (to: 10 years, binary first, then the checkpoint) | — |
+| **Payment history is kept 10 years per account**; binary block encoding first (≈ 6× smaller), then a yearly signed checkpoint per account | "1. I agree" (to: 10 years, binary first, then the checkpoint) | **Step 1 (binary) built:** `375d461` codec (hash and signature unchanged, still over canonical JSON; strict decoder), `1329baf` every store and the wire, `8f6e0c8` measured — a send is 258 B, its gossip 1,382 → 259 B, relay record 1,665 → 270 B, IndexedDB row 1,559 → 445 B (ARCHITECTURE §4.1.1). Step 2 (checkpoint) unbuilt |
 | **A send never received before its window closes is returned to the sender** | "Return it." | — |
 | **The checkpoint chain is kept forever** (~1 KB per account per year) — the "concatenated record" | "Yes" | — |
 | **Only payments (send/receive) are pruned**; NFT, update, open and storage blocks are kept | "Only payments." | — |

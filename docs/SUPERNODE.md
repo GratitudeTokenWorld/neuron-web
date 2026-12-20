@@ -98,10 +98,10 @@ network in an `x-network` header.
 | `GET /relay-info` (exact path) | `ready` (p2p layer dialable yet), `peerId`, `multiaddrs`, `wsPort`, `signingPub`, `bootstrapAddr` + `faceVerifyUrl` (the wss address and `https://<host>` when `TLS_HOST` is set, else empty — informational, see *TLS termination*), `operators`, `generation`. Always 200 | — (bootstrap/discovery; the reset epoch is cross-checked against the other relays, see *Resets*) |
 | `GET /resolve?username=\|pub=&network=` | one account record (**G1** directory tier), else 404. By `pub`: that record. By `username`: if this relay's **attested registry** names an account for it, that account's record and no other (final — a gossiped self-signed record for the same name is never served in its place); if the name is not attested here, a record only when **exactly one** account claims it, and nothing when two or more do | record self-signs `account:{pub}:{username}:{createdAt}:{faceMapHash}` with the account's engine key |
 | `GET /pending-sends?pub=&network=` | `{ headIndex, sends[] }` — transfers addressed to `pub`, plus the archive's head index for `pub`'s own chain | a hint only: each send is then pulled/proven; `headIndex` gates claiming (see below) |
-| `GET /head-proof?pub=&send=&network=` | counterparty proof packet (**G2**): sender's open + head + send blocks with two RFC-6962 audit paths; 404 `chain incomplete or send unknown` | `verifyPacket` — verified-human genesis, signed head, send inclusion |
+| `GET /head-proof?pub=&send=&network=` | counterparty proof packet (**G2**): `{open, head, send, prev}` blocks (base64 of the binary encoding) with two RFC-6962 audit paths (hex); 404 `chain incomplete or send unknown` | `verifyPacket` — verified-human genesis, signed head, send inclusion |
 | `GET /token?id=&network=` | an NFT's mint proof (**G2**): the MINTER's open + head + `nft-mint` blocks with audit paths; 404 when unknown | `verifyMintProof` — token id match, mint inclusion on a verified-human chain |
-| `GET /block?hash=&network=` | one archived block (`{ blockHex }`), for explorer search; 404 when unknown | content hash + account signature; display-only, never applied to the ledger |
-| `GET /providers?network=&limit=` | storage providers this archive knows: each one's latest `storage-register`, hex-encoded, plus recent `storage-deregister` **tombstones** (clients take the union across relays, so omitting a departed provider is not enough — one relay still serving the stale register would resurrect it). Default 20, cap 50; departures take no slot and stop being served after 2 × `MAX_OFFLINE_MS`. Only these two block types are decoded — `storage-settle` blocks carry receipts, and decoding them per request would be an amplifier. Addresses and bytes held are not here: they travel in the provider's signed off-chain **presence beacon** (`content/presence.ts`) | each block verified client-side (`foldProviderBlocks`) — the relay serves the PROVIDER's own signatures, so it can choose what to show but cannot invent, inflate or forge. Ask several relays for the union |
+| `GET /block?hash=&network=` | one archived block (`{ block }`, base64 of its binary encoding — ARCHITECTURE §4.1.1), for explorer search; 404 when unknown | content hash + account signature; display-only, never applied to the ledger |
+| `GET /providers?network=&limit=` | storage providers this archive knows: each one's latest `storage-register`, base64 of the binary block, plus recent `storage-deregister` **tombstones** (clients take the union across relays, so omitting a departed provider is not enough — one relay still serving the stale register would resurrect it). Default 20, cap 50; departures take no slot and stop being served after 2 × `MAX_OFFLINE_MS`. Only these two block types are decoded — `storage-settle` blocks carry receipts, and decoding them per request would be an amplifier. Addresses and bytes held are not here: they travel in the provider's signed off-chain **presence beacon** (`content/presence.ts`) | each block verified client-side (`foldProviderBlocks`) — the relay serves the PROVIDER's own signatures, so it can choose what to show but cannot invent, inflate or forge. Ask several relays for the union |
 | `GET /files?network=[&cid=][&owner=][&withdrawn=1][&limit=]` | `{ records, total }` — file records this archive holds; `total` is **this archive's** live-file count, never a network total. Default 50, cap 200. Withdrawals are served as tombstones (`removed: true`), because absence cannot tell a holder a file was withdrawn; `withdrawn=1` returns ONLY those — how a provider learns to drop content the owner deleted while it was not listening. A tombstone is retained for `max(2 × MAX_OFFLINE_MS, 30 × STORAGE_EPOCH_MS)` (30 days at production timing) and then retired | each record verified client-side (`foldFileRecords`), which REBUILDS the signed payload from the record's own fields — so a relay cannot invent a file, inflate a size, or attribute one to the wrong account |
 | `POST /presence` | store a holder's own signed presence beacon `{ beacon: { pub, smokeAddr?, countryCode?, capacityGB?, storedBytes?, ts }, signature }` (D8 — this replaced the global `storage/receipts` topic). Only the signed fields are kept; newest `ts` per signer wins (an older one is a 200 no-op); held in memory for `MAX_OFFLINE_MS` (one lease), at most 100,000 beacons (oldest evicted), cleared by a wipe. 400 malformed, more than 60 s ahead, or older than one lease; 403 not signed by `pub`; 404 no account record for `pub` here yet | — (the client re-verifies every beacon it is served) |
 | `GET /presence?network=&pub=…&pub=…` | `{ beacons }` — the newest beacon held for each named account, 1–64 accounts per request (400 otherwise); nothing for an account with no beacon. Never enumerable: a caller must name whom it asks about | `verifyStorageMsg` over `presencePayload` against the named account's engine key (`ProviderPresence.accept`) — a relay can withhold a beacon or serve an older one, never forge one. Ask several relays |
@@ -225,7 +225,7 @@ generates fresh identities and the baked addresses are updated to match
 | `.relay-attester-key.json` | attester signing key (`0600`) | existing attestations no longer verify against this attester |
 | `.relay-signing-key.json` | relay signing key (`signingPub` in `/relay-info`; `0600`) | a new key is generated and announced |
 | `.relay-face-db.json` | enrolled face descriptors (biometric), each with its `nid` and per-face account count | the face limit resets, and every human gets a new `nid` here — shares bound to the old ones can no longer be released by this relay |
-| `.relay-engine-blocks.json` | archived engine blocks (the archive) | re-fills from gossip and backfill-on-miss, but recovery durability is degraded until it does |
+| `.relay-engine-blocks.bin` | archived engine blocks (the archive): `NEBA` + version byte, then per block `u8 netLen, network, u32 BE length, binary block` (ARCHITECTURE §4.1.1); rows are re-derived and every block re-verified on load, and a truncated tail is dropped | re-fills from gossip and backfill-on-miss, but recovery durability is degraded until it does |
 | `.relay-keyblobs.json` | archived encrypted key-blobs (arrive via `POST /keyblob`, owner-signed; a row with no signature is dropped on load). Capped at 100,000 | recovery from this relay impossible until the owner's next blob update re-stores it — the other relays' copies are the redundancy |
 | `.relay-recovery-shares.json` | **v3 recovery shares** — this relay's Shamir 2-of-n share of each account's third key factor, nid-bound, with server-side backoff state. Written `0600`; **never** logged or served except via the face-gated release. One share alone reveals nothing about the secret | affected accounts can never complete a fresh-device recovery again once fewer than 2 relays hold a share (devices with the secret cached still work, and re-split on their next session) |
 | `.relay-usernames.json` | username → `{accountId, nid}` registry (the first attested human wins) | username uniqueness resets on this relay — duplicates could be attested, and `/resolve` falls back to its single-claimant rule |
@@ -254,7 +254,7 @@ change one.
 | `RELAY_DATA_DIR` | `.relay-data` | base directory for every file below |
 | `PEER_ID_FILE` / `SIGNING_KEY_FILE` / `ATTESTER_KEY_FILE` | `.relay-peer-id.json` / `.relay-signing-key.json` / `.relay-attester-key.json` | identity (generated on first start) |
 | `FACE_DB_FILE` | `.relay-face-db.json` | |
-| `ENGINE_BLOCKS_FILE` | `.relay-engine-blocks.json` | the archive |
+| `ENGINE_BLOCKS_FILE` | `.relay-engine-blocks.bin` | the archive |
 | `KEYBLOBS_FILE` | `.relay-keyblobs.json` | |
 | `RECOVERY_SHARES_FILE` | `.relay-recovery-shares.json` | secret — see *Runtime files* |
 | `ACCOUNTS_FILE` | `.relay-accounts.json` | G1 directory |
@@ -649,7 +649,7 @@ Net effect: a reset landing on any one relay propagates to all of them within
   ```bash
   pm2 stop neuron-relay
   cd ~/neuron-web/.relay-data
-  rm -f .relay-engine-blocks.json .relay-keyblobs.json .relay-usernames.json \
+  rm -f .relay-engine-blocks.bin .relay-engine-blocks.json .relay-keyblobs.json .relay-usernames.json \
         .relay-accounts.json .relay-files.json .relay-operators.json \
         .relay-recovery-shares.json                         # operators re-elect
   # ^ shares go with the accounts they unlock: a wipe destroys the chains, so
@@ -679,9 +679,9 @@ verify so nothing is trusted.**
   (`src/engine/sim/archival.ts`) assigns **per-account** via rendezvous (HRW) instead —
   K holders per account out of an open fleet, each node bounded by its declared
   capacity, largest node's share of the archive → 0 as the fleet grows.
-- **Storage engine:** the JSON archive here is a testnet stopgap: it is held in
-  RAM, and every archive query in `relay/block-queries.ts` is a scan of it. At
-  scale, swap `.relay-engine-blocks.json` for a **per-shard LSM store (RocksDB/LevelDB)
+- **Storage engine:** the archive file here is a testnet stopgap: it is held in
+  RAM, rewritten whole on every save, and every archive query in
+  `relay/block-queries.ts` is a scan of it. At scale, swap `.relay-engine-blocks.bin` for a **per-shard LSM store (RocksDB/LevelDB)
   keyed by accountId** — point lookups stay single-digit-ms at TB scale. Queries are
   always per-account key lookups, **never global scans** (global/analytics views belong
   in a separate indexer off the hot path).

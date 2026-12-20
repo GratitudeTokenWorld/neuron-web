@@ -4,6 +4,15 @@
 > read at `583dc88`. Sim: `src/engine/sim/chain-retention.ts` (+ `.test.ts`, run
 > with `npx vitest run src/engine/sim/chain-retention.test.ts --reporter=verbose`
 > to see the tables). No production code changed.
+>
+> **Update, 2026-12-20 — decided and step 1 built.** Lucian decided 10 years,
+> binary first, then a yearly checkpoint (DECISIONS.md → *chain retention*). The
+> binary block codec is built (`src/engine/core/block-codec.ts`, ARCHITECTURE
+> §4.1) and is now what every store and the wire carry. §1–§4 and §7a are
+> re-measured with the real codec; the hex-in-JSON numbers they replace are kept
+> as the "before" columns. Canonical sizes moved slightly since `583dc88` (D2
+> added `storedBytes`/`storageCharge`; attestations are v2), not because of the
+> codec — what is hashed and signed did not change.
 
 Lucian's idea: don't keep financial transactions forever. Keep each account's
 history for 1 year, rotated into "a concatenated record of some kind that
@@ -16,34 +25,38 @@ on the two. CODE = read, with file:line.
 
 ## 0. Answer
 
+*Figures below are re-measured with the binary codec (2026-12-20); the
+hex-in-JSON figures they replace are in parentheses.*
+
 1. **On one device, our own history is not the problem for humans, so 10 years
    is easy.** A typical account (3 tx/day, ASSUMED) costs its device
-   **2.5 MB/yr**. Ten years is 25 MB, under 3% of a 1 GB phone budget. A heavy
-   human (100 tx/day) takes 84 MB/yr; ten years (842 MB) just fits the phone and
-   is small on a Raspberry Pi. **25 years or more is fine for humans on a Pi**
-   (DERIVED, §3).
+   **731 KB/yr** (2.5 MB). Ten years is 7.2 MB, under 1% of a 1 GB phone
+   budget. A heavy human (100 tx/day) takes 24 MB/yr; ten years (238 MB) fits
+   the phone four times over. **25 years or more is fine for humans on a
+   phone** (DERIVED, §3).
 2. **Machines are what retention has to be designed for.** At 1 tx/min, an
-   account writes **1.2 GB/yr** on its device. A 4 MB IoT device holds **about a
-   day** of history whatever the window. A phone budget holds less than a year.
-   A 32 GB Pi holds 17 years. So a machine account either keeps only a
-   checkpoint plus a few days, or leaves its history to the archive tier.
+   account writes **343 MB/yr** (1.2 GB) on its device. A 4 MB IoT device holds
+   **about four days** of history whatever the window. A phone budget holds
+   about 3 years. A 32 GB Pi holds 60. So an IoT-class machine account keeps
+   only a checkpoint plus a few days, or leaves its history to the archive tier.
 3. **What the window really decides is the archive tier, and the cost is
-   linear.** At 10¹⁰ human accounts, each retained year is **~16 PB** for one
-   full copy. With K = 4 copies that needs about 780,000 archive nodes the size
-   of a 100 GB Pi (one per ~13,000 accounts). Ten years is 156 PB and **7.6 M
-   such nodes (one per ~1,300 accounts)**. Forever, evaluated at 50 years, is
-   777 PB and 38 M nodes, and it keeps growing. Adding a 1% machine population
-   triples every figure.
+   linear.** At 10¹⁰ human accounts, each retained year is **~6.6 PB** (16 PB)
+   for one full copy. With K = 4 copies that needs about 320,000 archive nodes
+   the size of a 100 GB Pi (one per ~31,000 accounts). Ten years is 62 PB and
+   **3.0 M such nodes (one per ~3,300 accounts)**. Forever, evaluated at 50
+   years, is 309 PB and 15 M nodes, and it keeps growing. Adding a 1% machine
+   population triples every figure.
 4. **At 10¹⁰, no window lets one machine mirror everything.** One year is
-   already 16 PB. A full mirror is a single disk only up to about 10⁶ accounts
-   (1.6 TB per year retained). Lucian's point holds, and the reason is that
+   already 6.6 PB. A full mirror is a single disk only up to about 10⁶ accounts
+   (0.7 TB per year retained). Lucian's point holds, and the reason is that
    **the K-of-S archive turns retention into a fleet-size question.** At 10⁶
    accounts it is not a question at all.
-5. **The encoding is a bigger lever than the window.** Every shipping store and
-   the wire carry blocks as hex inside JSON: a 679 B send becomes a 1,559 B
-   IndexedDB row. A schema-positional binary encoding is about 265 B (DERIVED,
-   not built), **5.9× smaller**. That buys roughly 6 years of history for the
-   price of 1.
+5. **The encoding was a bigger lever than the window, and it is now pulled.**
+   Every store and the wire carried blocks as hex inside JSON: a 679 B send was
+   a 1,559 B IndexedDB row and a 1,382 B gossip message. The binary codec makes
+   the send **258 B** (MEASURED; the estimate was 265 B), a 259 B gossip
+   message (**5.3×** smaller), a 270 B relay archive record (6.2×) and a 445 B
+   IndexedDB row (3.5×; the row keeps `hash`/`accountId` as hex index keys).
 6. **Pruning is possible but not free.** With bodies simply dropped, G2 head
    proofs and delta sync fail (MEASURED, §5), and so do several state rules. The
    minimal fix is a signed, committee-certified **yearly checkpoint per
@@ -53,8 +66,9 @@ on the two. CODE = read, with file:line.
    numbers):**
    - **(a) Clients persist whole subscribed shards.** The engine-block topic is
      per-shard, and the client saves every block it accepts on its own shard and
-     on its senders' shards. That cost is O(N/4096): **13 TB/yr per subscribed
-     shard at 10¹⁰** (DERIVED). No retention window fixes this.
+     on its senders' shards. That cost is O(N/4096): **3.7 TB/yr per subscribed
+     shard at 10¹⁰** (DERIVED, binary; 13 TB in hex-in-JSON). No retention
+     window fixes this.
    - **(b) A send that is held can be received twice.** `addBlock` checks that a
      receive matches its source send, but not that the send is unclaimed.
      MEASURED, §5.3. This is not S30/D16, which cover a source that *nobody*
@@ -66,46 +80,78 @@ on the two. CODE = read, with file:line.
 ## 1. What a block costs (MEASURED)
 
 These are real signed blocks, built with the fields `EngineLedger`'s creators
-write (`src/ledger/engine-ledger.ts:229-530`). The engine's `AccountStore`
-accepts every one (signature, linkage, accumulator root). Settles are accepted
-by the shipping `ProviderLedger.validate`. The open block carries 2 attestations
+write (`src/ledger/engine-ledger.ts`). The engine's `AccountStore` accepts every
+one (signature, linkage, accumulator root). Settles are accepted by the shipping
+`ProviderLedger.validate`. The open block carries 2 attestations
 (`REQUIRED_ATTESTERS`). Field contents are ASSUMED: a 12-character username, a
-20-character NFT name, a UUID device id and a 12.5 UNIT amount.
+20-character NFT name, a UUID device id, a 12.5 UNIT amount, and for the
+charged send 3 GiB stored and one month's charge.
 
-| block | canonical (archive / CID) | IndexedDB row (client) | gossip `{blockHex,_gen}` | relay row | binary (DERIVED) |
-|---|---:|---:|---:|---:|---:|
-| open | 1,298 | 2,797 | 2,620 | 2,822 | 519 |
-| update (username) | 591 | 1,383 | 1,206 | 1,410 | 226 |
-| **send** | **679** | **1,559** | **1,382** | **1,665** | **265** |
-| **receive** | **760** | **1,721** | **1,544** | **1,749** | **297** |
-| nft-mint | 754 | 1,709 | 1,532 | 1,815 | 294 |
-| nft-send | 744 | 1,689 | 1,512 | 1,876 | 281 |
-| nft-receive | 824 | 1,849 | 1,672 | 1,958 | 313 |
-| nft-burn | 632 | 1,465 | 1,288 | 1,571 | 235 |
-| storage-register | 642 | 1,485 | 1,308 | 1,522 | 249 |
-| storage-settle, 3 receipts (reader floor) | 2,020 | 4,241 | 4,064 | 4,277 | 818 |
-| storage-settle, 16 receipts | 7,273 | 14,747 | 14,570 | 14,783 | 3,054 |
-| storage-settle, 256 receipts (cap) | 104,234 | 208,669 | 208,492 | 208,705 | 44,334 |
+| block | canonical (hashed) | **binary** | IndexedDB row | gossip | relay archive record | *before:* IDB row | *before:* gossip | *before:* relay row |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| open (2 attestations) | 1,432 | **549** | 736 | 550 | 561 | 3,065 | 2,888 | 3,090 |
+| update (username) | 591 | **233** | 420 | 234 | 245 | 1,383 | 1,206 | 1,410 |
+| **send** | **679** | **258** | 445 | 259 | 270 | 1,559 | 1,382 | 1,665 |
+| send (storing, charged) | 730 | **266** | 454 | 267 | 278 | 1,662 | 1,484 | 1,768 |
+| **receive** | **760** | **290** | 477 | 291 | 302 | 1,721 | 1,544 | 1,749 |
+| nft-mint | 754 | **334** | 521 | 335 | 346 | 1,709 | 1,532 | 1,815 |
+| nft-send | 744 | **288** | 475 | 289 | 300 | 1,689 | 1,512 | 1,876 |
+| nft-receive | 824 | **320** | 507 | 321 | 332 | 1,849 | 1,672 | 1,958 |
+| nft-burn | 632 | **242** | 429 | 243 | 254 | 1,465 | 1,288 | 1,571 |
+| storage-register | 642 | **250** | 437 | 251 | 262 | 1,485 | 1,308 | 1,522 |
+| storage-commit | 694 | **249** | 436 | 250 | 261 | 1,589 | 1,412 | 1,624 |
+| storage-settle, 3 receipts (reader floor) | 1,914 | **680** | 867 | 681 | 692 | 4,029 | 3,852 | 4,065 |
+| storage-settle, 16 receipts | 7,167 | **2,552** | 2,739 | 2,553 | 2,564 | 14,535 | 14,358 | 14,571 |
+| storage-settle, 256 receipts (cap) | 104,128 | **37,114** | 37,301 | 37,115 | 37,126 | 208,457 | 208,280 | 208,493 |
 
 - **Where each encoding comes from.**
-  - canonical = `encodeBlock` (`engine/core/block.ts:213`), what `BlockArchive`
-    stores.
-  - IndexedDB row = `saveEngineBlock` (`network/p2p/store.ts:289-298`), with
-    `blockHex` holding the hex of the canonical bytes.
-  - gossip = `publishEngineBlock` (`network/libp2p-network.ts:699-703`), before
-    libp2p framing.
-  - relay row = `EngineRow` (`relay/engine-row-store.ts:21`), which the relay
-    keeps in RAM and rewrites as one JSON file (`relay/engine-blocks.ts:93`).
-- **The proof envelope is 302 B of every block**: `accumulatorRoot` + `hash` +
-  `signature` with their JSON keys. That is 44% of a send.
-- Hex-in-JSON more than doubles every stored and gossiped block. The binary
-  column is an estimate (hex as raw bytes, field names dropped, `hash` omitted
-  because it can be recomputed). It is not an encoding that exists.
-- A settle at the receipt cap is 150× a send. Twelve of them a year double a
-  typical account's bytes (§2).
-- The candidate checkpoint (§6) is **981 B**. One committee vote is **500 B**
+  - canonical = `canonicalJson` of the block, what `computeContentHash` hashes
+    and the signature commits to. **Unchanged by the codec.** No store or wire
+    carries it any more.
+  - binary = `encodeBlock` (`engine/core/block-codec.ts`), what `BlockArchive`
+    stores and every row below wraps.
+  - IndexedDB row = `saveEngineBlock` (`network/p2p/store.ts`): `{hash,
+    accountId, index, block: Uint8Array, _engVersion}`, counted as the JSON of
+    the keys plus the bytes (structured-clone overhead unmeasured).
+  - gossip = `encodeBlockMessage(generation, bytes)`: a varint generation then
+    the block, before libp2p framing.
+  - relay archive record = one record of `.relay-engine-blocks.bin`
+    (`relay/engine-blocks.ts → encodeArchiveFile`): 1-byte network length, the
+    network, a 4-byte length, the block. Index fields are re-derived on load.
+  - *before* = the same blocks as hex-of-canonical inside JSON, the format every
+    store and the wire used until 2026-12-20.
+- **The proof envelope is 128 B of every block** (`accumulatorRoot` + `hash` +
+  `signature`, raw), half of a send. It was 302 B in JSON.
+- The binary form is 36–40% of the canonical JSON; the stores and the wire
+  shrank 3.3–6.2×. The 265 B DERIVED estimate kept no hash; the codec does
+  (32 B, so a decode needs no SHA-256 to know the id), and still lands at 258 B.
+- A settle at the receipt cap is 144× a send. Twelve of them a year still about
+  double a typical account's bytes (§2).
+- The candidate checkpoint (§6) is **981 B** canonical, **~369 B** in the
+  codec's primitives (DERIVED: raw keys and hashes, varint counters; that record
+  type is step 2 and does not exist). One committee vote is **500 B**
   (`castCommitteeVote`). A worst-case certificate is 43 votes (⌈⅔·64⌉ seats),
   **22.5 KB** in total.
+
+### 1.1 Codec time per block (MEASURED, this machine)
+
+Median of 5 rounds × 200 repetitions (`measureCodecTiming`); the content hash
+(`computeContentHash`: canonical JSON + SHA-256) is what verifying a block costs
+before its signature, for scale.
+
+| block | encode µs | decode µs | content hash µs |
+|---|---:|---:|---:|
+| open | 7.2 | 9.5 | 13.1 |
+| send | 3.9 | 3.7 | 7.1 |
+| receive | 4.0 | 3.5 | 8.1 |
+| nft-mint | 4.6 | 4.0 | 7.8 |
+| storage-commit | 3.9 | 3.4 | 6.9 |
+| storage-settle, 16 receipts | 29.5 | 28.6 | 67.0 |
+| storage-settle, 256 receipts | 581 | 377 | 936 |
+
+Decoding costs about half of re-hashing, which every verify does anyway; a
+P-256 verify is far slower than either. These are one desktop's numbers under
+vitest; a Pi will be slower (unmeasured).
 
 ## 2. Per account per year (ASSUMED activity, DERIVED bytes)
 
@@ -115,13 +161,18 @@ rows **plus the foreign send each receive persists**. Proof-claimed blocks must
 be persisted (ARCHITECTURE §4.3; `restoreVerifiedBlock`,
 `engine-ledger.ts:723`). The proof packet itself is dropped after use.
 
-| profile (ASSUMED) | blocks/yr | canonical | relay rows | **device** | leaf hashes only | binary |
-|---|---:|---:|---:|---:|---:|---:|
-| idle, 1 tx/month | 12 | 8.4 KB | 20 KB | **28 KB** | 384 B | 3.3 KB |
-| typical, 3 tx/day | 1,095 | 769 KB | 1.8 MB | **2.5 MB** | 34 KB | 301 KB |
-| heavy, 100 tx/day | 36,500 | 25 MB | 59 MB | **84 MB** | 1.1 MB | 9.8 MB |
-| machine, 1 tx/min | 525,600 | 361 MB | 856 MB | **1.2 GB** | 16 MB | 141 MB |
-| typical + storage provider (12 settles @256 receipts) | 1,107 | 1.9 MB | 4.2 MB | **4.9 MB** | 35 KB | 820 KB |
+| profile (ASSUMED) | blocks/yr | canonical | binary | relay records | **device** | *before:* device | *before:* relay rows | leaf hashes only |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| idle, 1 tx/month | 12 | 8.4 KB | 3.2 KB | 3.4 KB | **8.0 KB** | 28 KB | 20 KB | 384 B |
+| typical, 3 tx/day | 1,095 | 769 KB | 293 KB | 306 KB | **731 KB** | 2.5 MB | 1.8 MB | 34 KB |
+| heavy, 100 tx/day | 36,500 | 25 MB | 9.5 MB | 10 MB | **24 MB** | 84 MB | 59 MB | 1.1 MB |
+| machine, 1 tx/min | 525,600 | 361 MB | 137 MB | 143 MB | **343 MB** | 1.2 GB | 856 MB | 16 MB |
+| typical + storage provider (12 settles @256 receipts) | 1,107 | 1.9 MB | 728 KB | 741 KB | **1.1 MB** | 4.9 MB | 4.2 MB | 35 KB |
+
+The device column is IndexedDB rows, own blocks plus the foreign send each
+receive persists. 187 B of every row is the hex `hash` and `accountId` index
+keys (42% of a send's row). Keeping those keys as bytes would save that; not
+done (IndexedDB key paths are strings here, and the win is small next to §7a).
 
 ## 3. One device, per retention window
 
@@ -131,36 +182,40 @@ that is conservative, since a device needs only the latest one.
 
 | profile | 1 y | 2 y | 5 y | 10 y | 25 y | forever (at 50 y) |
 |---|---:|---:|---:|---:|---:|---:|
-| idle | 79 KB | 107 KB | 192 KB | 334 KB | 760 KB | 1.4 MB |
-| typical | 2.6 MB | 5.1 MB | 12.7 MB | **25 MB** | 63 MB | 126 MB |
-| heavy | 84 MB | 169 MB | 421 MB | **842 MB** | 2.1 GB | 4.1 GB |
-| machine | 1.2 GB | 2.4 GB | 5.9 GB | **11.8 GB** | 30 GB | 59 GB |
-| typical + provider | 5.0 MB | 9.9 MB | 25 MB | 49 MB | 123 MB | 246 MB |
+| idle | 57 KB | 65 KB | 89 KB | 129 KB | 249 KB | 401 KB |
+| typical | 780 KB | 1.5 MB | 3.6 MB | **7.2 MB** | 18 MB | 36 MB |
+| heavy | 24 MB | 48 MB | 119 MB | **238 MB** | 595 MB | 1.2 GB |
+| machine | 343 MB | 685 MB | 1.7 GB | **3.3 GB** | 8.4 GB | 17 GB |
+| typical + provider | 1.2 MB | 2.3 MB | 5.8 MB | 11.5 MB | 29 MB | 57 MB |
 
 The next table shows **how many years of own history fit** in each ASSUMED
 chain-data budget.
 
 | profile | IoT 4 MB | phone 1 GB | Pi 32 GB card (20 GB usable) | Pi 128 GB card (100 GB usable) |
 |---|---:|---:|---:|---:|
-| idle | 143 | 36,980 | — | — |
-| typical | 1.6 | 405 | 8,106 | 40,528 |
-| heavy | 0.0 | **12** | 243 | 1,216 |
-| machine | **0.003 (~1 day)** | **0.84** | 17 | 84 |
+| idle | 505 | 130,906 | — | — |
+| typical | 5.5 | 1,435 | 28,693 | 143,465 |
+| heavy | 0.2 | **43** | 861 | 4,304 |
+| machine | **0.012 (~4 days)** | **3.0** | 60 | 299 |
+
+*Before* (hex-in-JSON): typical 10 y was 25 MB, heavy 842 MB, machine 11.8 GB;
+a phone held 12 heavy years and 0.84 machine years.
 
 **Verdict for devices.** Ten years or more is easy for any human on a phone,
-heavy users included (just). For a machine, it is a Pi-class job. An IoT-class
-machine account cannot hold its own history, so it must run on checkpoint plus
-head and leave history to archives. Retention only bounds *time*. The one device
-term that grows with *N* is the shard subscription (§7a).
+heavy users included. For a machine, ten years is a Pi-class job; a phone keeps
+about three. An IoT-class machine account cannot hold its own history, so it
+must run on checkpoint plus head and leave history to archives. Retention only
+bounds *time*. The one device term that grows with *N* is the shard
+subscription (§7a).
 
 **Falsifiers.**
 - H-R1 ("ten typical years fit a phone") is falsified if a real account
-  averages more than ~120 tx/day (DERIVED from the heavy row: 12.2 years at
-  100/day); the threshold scales linearly.
+  averages more than ~430 tx/day (DERIVED from the heavy row: 43 years at
+  100/day; it was ~120 tx/day in hex-in-JSON); the threshold scales linearly.
 - H-R2 ("a 1 tx/min machine cannot keep a year on IoT") is falsified only if
-  its device bytes per year drop below 4 MB, which is 300× below today. Binary
-  encoding (5.9×) does not come close; the rate would also have to fall below
-  about one transaction an hour.
+  its device bytes per year drop below 4 MB, which is 86× below today. Binary
+  encoding (3.5× on the device) did not come close; the rate would also have to
+  fall below about one transaction every 1.5 hours.
 
 Both are asserted in the test.
 
@@ -170,11 +225,13 @@ This reuses `archival.ts`: K holders per account by rendezvous over an open
 fleet of S nodes. The max/avg load balance is **MEASURED at 1.16** (8,000
 accounts, 128 nodes, K = 4). K = 4 is ASSUMED, as in `archival.test.ts`.
 Capacity is ASSUMED at 100 GB per node, a Raspberry Pi with a 128 GB card. Bytes
-are canonical (a relay row costs ~2.4× more, §1). The population mix is
+are relay archive records (binary, §1; they were canonical JSON here before,
+and the relay's real hex-in-JSON rows were ~2.4× that). The population mix is
 ASSUMED:
-- *humans*: 40% idle, 55% typical, 5% heavy. Average 1.7 MB per account-year.
-- *with machines*: the same, plus 1% machine accounts. Average 5.3 MB per
-  account-year.
+- *humans*: 40% idle, 55% typical, 5% heavy. Average 679 KB per account-year
+  (1.7 MB canonical).
+- *with machines*: the same, plus 1% machine accounts. Average 2.1 MB per
+  account-year (5.3 MB canonical).
 
 Each cell is **full mirror / Pi-class archive nodes needed for K = 4**.
 
@@ -182,18 +239,21 @@ Each cell is **full mirror / Pi-class archive nodes needed for K = 4**.
 
 | N | 1 y | 2 y | 5 y | 10 y | 25 y | forever (50 y) |
 |---|---|---|---|---|---|---|
-| 10⁶ | 1.6 TB / 78 | 3.2 TB / 150 | 8.0 TB / 380 | 16 TB / 760 | 40 TB / 1.9k | 80 TB / 3.8k |
-| 10⁸ | 164 TB / 7.8k | 323 TB / 15k | 800 TB / 38k | 1.6 PB / 76k | 3.9 PB / 190k | 7.8 PB / 380k |
-| 10¹⁰ | **16 PB / 780k** | 32 PB / 1.5M | 78 PB / 3.8M | **156 PB / 7.6M** | 389 PB / 19M | 777 PB / 38M |
+| 10⁶ | 694 GB / 33 | 1.3 TB / 63 | 3.2 TB / 150 | 6.4 TB / 300 | 16 TB / 750 | 32 TB / 1.5k |
+| 10⁸ | 68 TB / 3.2k | 131 TB / 6.2k | 321 TB / 15k | 637 TB / 30k | 1.5 PB / 75k | 3.1 PB / 150k |
+| 10¹⁰ | **6.6 PB / 320k** | 13 PB / 620k | 31 PB / 1.5M | **62 PB / 3.0M** | 155 PB / 7.5M | 309 PB / 15M |
 
-*With 1% machines:* every cell is about 3.1× larger. At 10¹⁰, 1 year is 49 PB
-(2.4M nodes) and 10 years is 490 PB (24M nodes).
+*With 1% machines:* every cell is about 3.1× larger. At 10¹⁰, 1 year is 20 PB
+(970k nodes) and 10 years is 195 PB (9.5M nodes).
+
+*Before* (canonical bytes): 10¹⁰ humans was 16 PB / 780k for 1 year and
+156 PB / 7.6M for 10.
 
 **Verdict for archives.**
 - Per-node bytes are fixed by declared capacity. The window sets how many nodes
   the network needs, linearly (H-R3, asserted).
-- At 10¹⁰ humans, 1 year needs one 100 GB archive node per ~13,000 accounts.
-  Ten years needs one per ~1,300 (0.08% of accounts).
+- At 10¹⁰ humans, 1 year needs one 100 GB archive node per ~31,000 accounts.
+  Ten years needs one per ~3,300 (0.03% of accounts).
 - **We do not know** what fraction of accounts will volunteer an archive node,
   so whether 10 years is "easy" at 10¹⁰ is unmeasured. It is a participation
   question, not a protocol limit.
@@ -314,8 +374,9 @@ by the window, not the account's age. That fixes §7c without an MMR.
   (`network/node.ts:315-317`), which is every account in the shard whose genesis
   it has seen.
 - At 10¹⁰ with 4,096 shards, one shard is 2.4M accounts. For the human mix
-  that is ~188 blocks/s, **~275 KB/s of gossip** and **~13 TB/yr persisted, per
-  subscribed shard**. At 10⁸ it is 134 GB/yr.
+  that is ~188 blocks/s, **~55 KB/s of gossip** and **~3.7 TB/yr persisted, per
+  subscribed shard** (binary, DERIVED; ~275 KB/s and ~13 TB/yr in hex-in-JSON).
+  At 10⁸ it is 38 GB/yr.
 - ARCHITECTURE §6.1 marks `engine-blocks/{shard}` "✓ interest-scoped" and §12.1
   calls O(N/shards) a committee-only residual. For persistence and inbound
   gossip, every client pays it.
