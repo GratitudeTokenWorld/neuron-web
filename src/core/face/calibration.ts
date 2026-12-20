@@ -36,11 +36,33 @@ export const LEGS = [
 ] as const;
 export const LEG_SIZE_RATIO = 1.25;   // per leg, inverted when receding
 /**
- * Closest allowed when the sweep STARTS: the first leg is "closer" by
- * LEG_SIZE_RATIO, so a start nearer than this ends that leg past the traced
- * MAX_FACE_FRAC — a user who began close had no room to move in.
+ * Largest face the detector still finds as often as at mid-range: 16/18 real
+ * faces from frac 0.25 to 0.42, then 13/18 at 0.46, 10/18 at 0.50, 5/18 at 0.55
+ * (MEASURED 2026-12-20, client-shaped 640×480 q85 JPEGs through the judge's own
+ * worker, TinyFaceDetector input 320; TESTPLAN T1 log). Past it a face that
+ * "fills the oval and more" drops out and the user, still told "closer", leaves
+ * the frame (Lucian, first real-camera T1).
  */
-export const START_MAX_FRAC = MAX_FACE_FRAC / LEG_SIZE_RATIO;
+export const DETECT_MAX_FRAC = 0.42;
+/**
+ * DERIVED. Closest allowed when the sweep STARTS, and where the "back" leg must end, so
+ * every "closer" leg ends at START_MAX_FRAC × LEG_SIZE_RATIO = 0.375 (about a
+ * face filling the on-screen oval) with 12% of overshoot left before
+ * DETECT_MAX_FRAC. It was MAX_FACE_FRAC / LEG_SIZE_RATIO = 0.341: the first
+ * leg then ended at 0.427, past the measured range, and the "back" leg had no
+ * end bound, so the last "closer" could start anywhere.
+ */
+export const START_MAX_FRAC = 0.30;
+/** A face seen this close and then lost is too close, not gone: cue "Move back" (DETECT_MAX_FRAC, measured). */
+export const TOO_CLOSE_FRAC = DETECT_MAX_FRAC;
+/**
+ * Least room (FaceMetrics.room, eye spans) between the face outline and the frame edge before the sweep starts.
+ * Frames found by input 320 or its 224 second look: 0.98 at room ≥ 0.3, 0.93 at 0–0.3, 0.87 at −0.2–0, 0.71
+ * when cut off further (MEASURED 2026-12-20, 864 frames of 18 real faces; TESTPLAN T1 log).
+ */
+export const EDGE_ROOM_MIN = 0.15;
+/** Analysed frames after the last face for which a too-close face is still taken as the reason for a miss. ASSUMED (cue text only): the presence frame limit. */
+export const TOO_CLOSE_MEMORY_FRAMES = 10;
 export const SHAPE_DELTA = 0.022;     // relative change in eye-span / jaw-width, per leg
 // "Flat" must be egregious: the jaw silhouette is the least reliable landmark
 // group (same face measured 0.007 on one approach, 0.030 the next), and a false
@@ -51,9 +73,11 @@ export const FLAT_SHAPE_MAX = 0.12;   // fraction of SHAPE_DELTA that still read
 export const CALIBRATION_TIMEOUT_MS = 60000;
 
 /** Framing + pose, enforced outside the sweep: the cue to show, or null when good. */
-export function framingIssue(m: FaceMetrics, rollDeg: number, maxFrac = MAX_FACE_FRAC): string | null {
+export function framingIssue(m: FaceMetrics, rollDeg: number, maxFrac = MAX_FACE_FRAC, minRoom = -Infinity): string | null {
   return m.frac < MIN_FACE_FRAC ? 'Move closer' :
     m.frac > maxFrac ? 'Move back' :
+    // Touching the edge: moving back both shrinks the face and draws it toward the middle of the frame.
+    (m.room !== undefined && m.room < minRoom) ? 'Move back' :
     (m.centreX < CENTRE_MIN || m.centreX > CENTRE_MAX) ? 'Centre your face' :
     rollDeg > MAX_ROLL_DEG ? 'Hold your head level' :
     (Math.abs(m.yaw - 0.55) > FRONTAL_YAW || Math.abs(m.skew) > FRONTAL_SKEW) ? 'Look straight at the camera' : null;
@@ -140,6 +164,10 @@ export class NeutralCalibrator {
    */
   private readonly sampleTags: number[] = [];
   private readonly legFrames: number[] = [];
+  /** Size of the last single face, and analysed frames without one since: a lost close face reads "too close". */
+  private lastFrac = -1;
+  private lastRoom = Infinity;
+  private missesSinceFace = 0;
 
   constructor(private readonly log: FaceLog = NO_LOG) {}
 
@@ -148,9 +176,19 @@ export class NeutralCalibrator {
     return { ok: false, reason };
   }
 
-  /** A frame with no usable face: the window restarts (the driver checks continuity). */
-  noFace(): void {
+  /**
+   * A frame with no usable face: the window restarts (the driver checks
+   * continuity). Returns "Move back" when the last face was too close to be
+   * found reliably — a cue only: no leg, sample or reference changes here.
+   */
+  noFace(): CaptureCue | null {
     this.clearWindow();
+    this.missesSinceFace++;
+    const tooClose = this.lastFrac >= TOO_CLOSE_FRAC || this.lastRoom < 0;
+    if (tooClose && this.missesSinceFace <= TOO_CLOSE_MEMORY_FRAMES) {
+      return { label: 'Move back', guide: this.phase === 'sweep' ? 'depth' : 'search', depth: 'out', left: 0, right: 0 };
+    }
+    return null;
   }
 
   private clearWindow(): void {
@@ -180,8 +218,13 @@ export class NeutralCalibrator {
   /** One single-face frame. `tag` names it for legTags / baselineTags. */
   frame(m: FaceMetrics, rollDeg: number, tag = -1): CalibrationStep {
     const samples = this.samples;
+    this.lastFrac = m.frac;
+    this.lastRoom = m.room ?? Infinity;
+    this.missesSinceFace = 0;
     // ── framing + pose, enforced in every phase ──────────────────────────────
-    const badFrame = framingIssue(m, rollDeg, this.phase === 'frame' ? START_MAX_FRAC : MAX_FACE_FRAC);
+    const badFrame = this.phase === 'frame'
+      ? framingIssue(m, rollDeg, START_MAX_FRAC, EDGE_ROOM_MIN)
+      : framingIssue(m, rollDeg, MAX_FACE_FRAC);
 
     if (this.phase !== 'sweep' && badFrame) {
       this.clearWindow();
@@ -217,7 +260,10 @@ export class NeutralCalibrator {
 
     if (this.phase === 'sweep') {
       const { in: goIn, label } = LEGS[this.leg];
-      const s = sweepLeg(goIn, m, this.startFrac, this.startShape);
+      const s0 = sweepLeg(goIn, m, this.startFrac, this.startShape);
+      // "Back" ends only within START_MAX_FRAC, so the next "closer" ends inside the measured range.
+      // Stricter only: a leg still needs its full size AND shape change (a checker re-judges exactly that).
+      const s = !goIn && m.frac > START_MAX_FRAC ? { ...s0, confirmed: false } : s0;
       this.log.frames(`depth leg${this.leg + 1}/${LEGS.length} ${goIn ? 'in' : 'out'} frac=${m.frac.toFixed(3)}/${this.startFrac.toFixed(3)} size=${s.sizeProgress.toFixed(2)} shapeRel=${s.shapeRel.toFixed(4)} shape=${s.shapeProgress.toFixed(2)}`);
 
       if (s.confirmed) {
@@ -241,6 +287,11 @@ export class NeutralCalibrator {
       }
       if (s.flat) {
         return { kind: 'fail', reason: 'flat', cue: { label: 'Flat image detected — use your real face', guide: 'depth', state: 'fail', left: 0, right: 0 } };
+      }
+      // Never "closer" from too close: past DETECT_MAX_FRAC the face drops out of detection. The leg and
+      // its reference are unchanged; the user backs off and approaches again.
+      if (goIn && (m.frac > DETECT_MAX_FRAC || (m.room !== undefined && m.room < 0))) {
+        return { kind: 'continue', sleepMs: 50, cue: { label: 'Move back', guide: 'depth', depth: 'out', left: s.pct, right: s.pct, sub: { done: this.leg, total: LEGS.length } } };
       }
       return {
         kind: 'continue', sleepMs: 50,

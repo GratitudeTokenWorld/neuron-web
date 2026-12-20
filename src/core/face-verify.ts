@@ -17,7 +17,7 @@ import {
   quantizeDescriptor, descriptorSpread, classifySpread, averageDescriptors,
 } from './face/matching';
 import { hashDescriptor } from './face/face-crypto';
-import { type PresenceGuard, markSeen, absenceBroken, faceCountVerdict } from './face/presence';
+import { type PresenceGuard, markSeen, absenceBroken, faceCountVerdict, noFaceCueDue } from './face/presence';
 import { type CalibrationResult, type CalibrationStep, NeutralCalibrator, CALIBRATION_TIMEOUT_MS } from './face/calibration';
 import { ACTION_TIMEOUT_MS, ChallengeDetector } from './face/challenges';
 
@@ -438,8 +438,10 @@ export async function calibrateNeutral(
 
     if (!dets.length || !dets[0]?.landmarks) {
       if (absenceBroken(guard)) return cal.fail('presence');
-      onStatus?.({ label: noFaceLabel(video, 'Show your face'), guide: 'search', left: 0, right: 0 });
-      cal.noFace();
+      const tooClose = cal.noFace();
+      // Keep the current instruction through a blurred frame or two (noFaceCueDue): cue text only.
+      if (tooClose) onStatus?.(tooClose);
+      else if (noFaceCueDue(guard)) onStatus?.({ label: noFaceLabel(video, 'Show your face'), guide: 'search', left: 0, right: 0 });
       await sleep(80);
       continue;
     }

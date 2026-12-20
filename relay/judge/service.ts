@@ -28,7 +28,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import type { Duplex } from 'stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { frameAllowed, SocketFrames } from './frames.js';
-import { challengeOrder, judgeSession, newSessionStats, type CaptureFailure } from './session.js';
+import { challengeOrder, failureLine, judgeSession, newSessionStats, type CaptureFailure } from './session.js';
 import { runSpotCheck } from './spot.js';
 import { admitHello, issueTicket, pickSet, type Hello } from './tickets.js';
 import type { Analyzer } from './analyzer.js';
@@ -248,9 +248,7 @@ export function createJudgeService(o: JudgeServiceOptions) {
       }, challengeOrder(), stats);
       if ('failure' in r) {
         const f = r.failure as CaptureFailure & { reason?: string; action?: string };
-        log(`[Judge] check failed: ${f.kind}${f.reason ? `:${f.reason}` : f.action ? `:${f.action}` : ''} frames=${stats.frames} faces=${stats.faces} `
-          + `misses=${stats.misses} maxgap=${stats.maxGapMs}ms size=${stats.width}x${stats.height} luma=${stats.frames ? Math.round(stats.lumaSum / stats.frames) : '-'}`
-          + (stats.sweepMax >= 0 ? ` sweepDist=${stats.sweepMax.toFixed(3)}` : ''));
+        log(`[Judge] check failed: ${failureLine(f, stats)}`);
         send(ws, { type: 'result', ok: false, failure: r.failure });
         return;
       }
@@ -263,7 +261,7 @@ export function createJudgeService(o: JudgeServiceOptions) {
         network, accountId, requestId, ticketsDigest, nullifier: out.nullifier, frames: r.frames, segments: r.segments,
         issuedAt: out.attestation.issuedAt, judgePub: self,
       }, o.attester.priv);
-      log(`[Judge] judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} maxgap=${stats.maxGapMs}ms sweepDist=${stats.sweepMax.toFixed(3)}`);
+      log(`[Judge] judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} framegap=${stats.maxGapMs}ms sweepDist=${stats.sweepMax.toFixed(3)} | ${stats.presence}`);
       send(ws, { type: 'result', ok: true, attestation: out.attestation, nullifier: out.nullifier, receipt });
     } finally {
       clearTimeout(timer);

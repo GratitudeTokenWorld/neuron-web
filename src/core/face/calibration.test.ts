@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   NeutralCalibrator, framingIssue, sweepLeg, neutralFrom, yawStable,
   FRAMES, MIN_FACE_FRAC, MAX_FACE_FRAC, START_MAX_FRAC, LEG_SIZE_RATIO, SHAPE_DELTA, FLAT_SIZE_MIN,
+  DETECT_MAX_FRAC, TOO_CLOSE_MEMORY_FRAMES, EDGE_ROOM_MIN,
   MAX_ROLL_DEG, STABLE_YAW_RANGE,
 } from './calibration';
 import type { FaceMetrics } from './landmarks';
@@ -146,10 +147,90 @@ describe('the whole setup, frame by frame', () => {
       expect(step.kind === 'continue' && step.cue?.label).toBe('Move back');
     }
     expect(cal.phase).toBe('frame');
-    // Once back inside, the sweep starts — and its first leg ends within MAX_FACE_FRAC.
+    // Once back inside, the sweep starts — and its first leg ends inside the measured detector range.
     for (let i = 0; i < FRAMES; i++) cal.frame(head(START_MAX_FRAC), 0);
     expect(cal.phase).toBe('sweep');
-    expect(START_MAX_FRAC * LEG_SIZE_RATIO).toBeCloseTo(MAX_FACE_FRAC, 12);
+    expect(START_MAX_FRAC * LEG_SIZE_RATIO).toBeLessThan(DETECT_MAX_FRAC);
+    expect(DETECT_MAX_FRAC).toBeLessThanOrEqual(MAX_FACE_FRAC);
+  });
+
+  // Lucian, first real-camera T1: a face already filling the oval was told "closer" and left the frame.
+  it('a face filling the oval at the start is told to move back, never closer', () => {
+    // DERIVED: oval width 88/150 of the square × eye-span/jaw 0.597 (MEASURED median, 18 faces) ⇒ frac ≈ 0.35.
+    const oval = (88 / 150) * 0.597;
+    expect(oval).toBeGreaterThan(START_MAX_FRAC);
+    const cal = new NeutralCalibrator();
+    for (let i = 0; i < FRAMES * 2; i++) {
+      const step = cal.frame(head(oval), 0);
+      expect(step.kind === 'continue' && step.cue?.label).toBe('Move back');
+    }
+    expect(cal.phase).toBe('frame');
+  });
+
+  it('a face touching the frame edge before the sweep is told to move back; the sweep does not start', () => {
+    const cal = new NeutralCalibrator();
+    for (let i = 0; i < FRAMES * 2; i++) {
+      const step = cal.frame({ ...head(F0), room: EDGE_ROOM_MIN - 0.05 }, 0);
+      expect(step.kind === 'continue' && step.cue?.label).toBe('Move back');
+    }
+    expect(cal.phase).toBe('frame');
+    for (let i = 0; i < FRAMES; i++) cal.frame({ ...head(F0), room: EDGE_ROOM_MIN + 0.05 }, 0);
+    expect(cal.phase).toBe('sweep');
+  });
+
+  it('a too-close face that drops out of detection reads "Move back", for a while, then "no face" again', () => {
+    const cal = new NeutralCalibrator();
+    cal.frame(head(DETECT_MAX_FRAC + 0.05), 0);
+    for (let i = 0; i < TOO_CLOSE_MEMORY_FRAMES; i++) expect(cal.noFace()?.label).toBe('Move back');
+    expect(cal.noFace()).toBeNull();
+    // A face of ordinary size that is lost is just lost.
+    cal.frame(head(F0), 0);
+    expect(cal.noFace()).toBeNull();
+  });
+
+  it('in a "closer" leg past the detector range: "Move back", the leg unchanged, and it still needs the full approach', () => {
+    const { cal } = runCalibration(Array.from({ length: FRAMES }, () => head(F0)));
+    expect(cal.phase).toBe('sweep');
+    // Big, with too little perspective change yet to confirm (and too much to read as flat).
+    const cue = cal.frame(at({ frac: DETECT_MAX_FRAC + 0.02, shape: SHAPE0 * (1 + SHAPE_DELTA / 2) }), 0);
+    expect(cue.kind === 'continue' && cue.cue?.label).toBe('Move back');
+    expect(cal.leg).toBe(0);
+    // Back off and approach as a real head: confirmed only by the size AND shape change from the SAME reference.
+    cal.frame(head(F0 * 1.05), 0);
+    expect(cal.leg).toBe(0);
+    cal.frame(head(F0 * 1.3), 0);
+    expect(cal.leg).toBe(1);
+  });
+
+  it('the "back" leg ends only within START_MAX_FRAC, so the last "closer" has room', () => {
+    const start = START_MAX_FRAC;
+    const { cal } = runCalibration(Array.from({ length: FRAMES }, () => head(start)));
+    cal.frame(head(DETECT_MAX_FRAC * 0.99), 0);                // leg 1, overshooting
+    expect(cal.leg).toBe(1);
+    // Back by more than LEG_SIZE_RATIO from there, yet still past START_MAX_FRAC: not yet.
+    const notFarEnough = (DETECT_MAX_FRAC * 0.99) / (LEG_SIZE_RATIO * 1.02);
+    expect(notFarEnough).toBeGreaterThan(START_MAX_FRAC);
+    const s = cal.frame(head(notFarEnough), 0);
+    expect(cal.leg).toBe(1);
+    expect(s.kind === 'continue' && s.cue?.label).toBe('Move back');
+    cal.frame(head(START_MAX_FRAC * 0.98), 0);
+    expect(cal.leg).toBe(2);
+    // …and the last "closer" ends inside the detector range.
+    cal.frame(head(START_MAX_FRAC * 0.98 * LEG_SIZE_RATIO * 1.01), 0);
+    expect(cal.leg).toBe(3);
+    expect(START_MAX_FRAC * 0.98 * LEG_SIZE_RATIO * 1.01).toBeLessThan(DETECT_MAX_FRAC);
+  });
+
+  it('"Move back" cues and misses never advance the sweep: a photo still fails flat or never leaves it', () => {
+    const cal = new NeutralCalibrator();
+    for (let i = 0; i < FRAMES; i++) cal.frame(photo(F0), 0);
+    for (let i = 0; i < 200; i++) {
+      cal.frame(photo(i % 2 ? DETECT_MAX_FRAC + 0.05 : F0), 0);
+      cal.noFace();
+      if (cal.leg > 0) break;
+    }
+    expect(cal.leg).toBe(0);
+    expect(cal.finish().ok).toBe(false);
   });
 
   it('after the sweep, the baseline allows the full traced range again', () => {

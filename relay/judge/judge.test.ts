@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { generateKeyPair } from '../../src/engine/core/keys.js';
 import { drawSpotCheck, receiptProblem, signReceipt, verifyReceipt, type JudgeReceipt, type SpotDraw } from '../../src/core/judge-protocol.js';
-import { judgeSession, challengeOrder, newSessionStats, STATIC_RUN, type JudgedSession } from './session.js';
+import { judgeSession, challengeOrder, newSessionStats, failureLine, FALLBACK_INPUT, STATIC_RUN, type JudgedSession, type SessionStats } from './session.js';
+import { FACE_ABSENCE_LIMIT_FRAMES, FACE_ABSENCE_LIMIT_MS } from '../../src/core/face/presence.js';
+import type { Detection } from './analyzer.js';
 import { runSpotCheck } from './spot.js';
 import { sha256Hex } from './frames.js';
 import { actionsWellFormed, TRANSCRIPT_RULES } from './service.js';
@@ -228,6 +230,145 @@ describe('the judge ends hopeless sessions early', () => {
     const { r } = await judged(src as unknown as ScriptedPerson);
     expect(r).toEqual({ failure: { kind: 'multi' } });
   }, 60_000);
+});
+
+/**
+ * The relay as T1 measured it (2026-12-20): ~230 ms of worker time a frame, so 3–4 analysed frames a second, and
+ * a face cropped by the frame edge on a "closer" leg missed at input 320 but found at 224 (TESTPLAN T1 log).
+ */
+class RelayRateAnalyzer extends FakeAnalyzer {
+  sizes: number[] = [];
+  constructor(private readonly ms = 230, private readonly bigSpan = 140) { super(); }
+  override async analyze(jpeg: Uint8Array, inputSize: number, withDescriptor: boolean): Promise<Detection | null> {
+    await new Promise(r => setTimeout(r, this.ms));
+    this.sizes.push(inputSize);
+    const p = poseOfBytes(jpeg);
+    if (p && p.faces === 1 && p.span >= this.bigSpan && inputSize === 320) return { width: 640, height: 480, luma: 120, count: 0 };
+    return super.analyze(jpeg, inputSize, withDescriptor);
+  }
+}
+
+/**
+ * A camera feed with sporadic misses (blur, a hand, a turn): frame n carries no face where `miss(n)` says so.
+ * `sent` holds the bytes the judge analysed, by transcript index, for a checker.
+ */
+function sporadic(person: ScriptedPerson, miss: (n: number) => boolean, swap?: { after: () => boolean; who: number; gap: number }) {
+  const sent: Uint8Array[] = [];
+  let n = 0, gapLeft = swap?.gap ?? 0, swapped = false;
+  const src = {
+    get closed() { return person.closed; },
+    next: async () => {
+      const f = await person.next();
+      if (!f) return f;
+      let pose = poseOfBytes(f.bytes)!;
+      if (swap && (swapped || swap.after())) {
+        // The face leaves for `gap` analysed frames, then someone else is in front of the camera.
+        if (!swapped) swapped = true;
+        if (gapLeft > 0) { gapLeft--; pose = { ...pose, faces: 0 }; } else pose = { ...pose, who: swap.who };
+      } else if (miss(n)) pose = { ...pose, faces: 0 };
+      n++;
+      const bytes = frameOf(pose);
+      sent.push(bytes);
+      return { bytes, seq: f.seq };
+    },
+    onCue: (c: CaptureCue) => person.onCue(c),
+  };
+  return { src, sent };
+}
+
+// Runs of 1–4 misses, ~30% of frames: 4 misses at ~330 ms a frame is ~1.3 s with no face — past the old 1000 ms.
+const MISS_PATTERN = 'HHMHHHMMHHHHMMMMHHHHHHMHHHMMMHHHHHHHHMHH';
+const patterned = (n: number) => MISS_PATTERN[n % MISS_PATTERN.length] === 'M';
+
+describe('at the relay frame rate (T1 2026-12-20: every real-camera session failed "presence")', () => {
+  async function run(src: { next: () => Promise<unknown>; onCue: (c: CaptureCue) => void }, det: RelayRateAnalyzer) {
+    const stats = newSessionStats();
+    const r = await judgeSession(det, src as unknown as ScriptedPerson, { cue: src.onCue, steps: () => {} }, challengeOrder(), stats);
+    return { r, stats };
+  }
+
+  let honest: { r: Awaited<ReturnType<typeof judgeSession>>; stats: SessionStats; sent: Uint8Array[] };
+  beforeAll(async () => {
+    const det = new RelayRateAnalyzer();
+    const { src, sent } = sporadic(new ScriptedPerson(), patterned);
+    honest = { ...(await run(src, det)), sent };
+  }, 240_000);
+
+  it('an honest session with runs of misses longer than 1000 ms passes', () => {
+    if ('failure' in honest.r) throw new Error(failureLine(honest.r.failure, honest.stats));
+    // The test exercised what failed T1: no-face runs past the old clock-only limit, below the frame limit.
+    expect(honest.stats.presence).toMatch(/missrun=(\d+)f/);
+    const run = Number(honest.stats.presence.match(/missrun=(\d+)f/)![1]);
+    expect(run).toBeGreaterThanOrEqual(4);
+    expect(run).toBeLessThan(FACE_ABSENCE_LIMIT_FRAMES);
+    expect(Number(honest.stats.presence.match(/maxgap=(\d+)ms/)![1])).toBeGreaterThan(FACE_ABSENCE_LIMIT_MS);
+  });
+
+  it('close-leg faces missed at 320 are found by the 224 second look, recorded at 224, and a checker re-judges them', async () => {
+    if ('failure' in honest.r) throw new Error('honest session failed');
+    const s = honest.r;
+    expect(honest.stats.fallbacks).toBeGreaterThan(0);
+    const legSizes = s.segments.legs.map(i => s.frames[i]!.s);
+    expect(legSizes).toContain(FALLBACK_INPUT);
+    const r = receiptFor(s);
+    for (let a = 0; a < s.segments.actions.length; a++) {
+      const draw = drawSpotCheck(s.segments, fixed([a, 0, 1, 2]))!;
+      const out = await runSpotCheck(new RelayRateAnalyzer(0), r, draw, new Map(draw.indices.map(i => [i, honest.sent[i]!])));
+      expect(out, draw.action.action).toMatchObject({ ok: true });
+    }
+  }, 60_000);
+
+  it('setup at the relay rate: single and double misses never flicker the cue to "Show your face"', async () => {
+    let setupDone = false, seen = false;
+    const person = new ScriptedPerson();
+    const short = 'HHHHHHHHHHMHHHMMHHHHHHHHHMHHMMHHH';
+    const { src } = sporadic(person, (n) => short[n % short.length] === 'M');
+    const labels: string[] = [];
+    const s2 = { get closed() { return setupDone; }, next: src.next, onCue: (c: CaptureCue) => { if (c.guide !== 'search') seen = true; if (seen) labels.push(c.label); src.onCue(c); } };
+    const r = await judgeSession(new RelayRateAnalyzer(230, 1000), s2 as unknown as ScriptedPerson,
+      { cue: s2.onCue, steps: (done) => { if (done >= 1) setupDone = true; } }, challengeOrder(), newSessionStats());
+    expect(setupDone).toBe(true);
+    expect(r).toEqual({ failure: { kind: 'closed' } });
+    expect(labels.filter(l => l === 'Show your face')).toEqual([]);
+  }, 120_000);
+
+  it('the swap the clock guarded against still fails: face gone for a tolerated gap, someone else after it', async () => {
+    // After setup, the live face leaves for FACE_ABSENCE_LIMIT_FRAMES − 1 frames (~3 s here: inside the new
+    // limit), then another human — with a virtual camera, a picture — does the rest. Identity binds, not the clock.
+    let acting = false;
+    const person = new ScriptedPerson();
+    const { src } = sporadic(person, () => false, { after: () => acting, who: 2, gap: FACE_ABSENCE_LIMIT_FRAMES - 1 });
+    const onCue = src.onCue;
+    src.onCue = (c: CaptureCue) => { if (ACTION_GUIDES.has(c.guide)) acting = true; onCue(c); };
+    const { r, stats } = await run(src, new RelayRateAnalyzer());
+    expect(r, failureLine((r as { failure: never }).failure ?? { kind: 'closed' }, stats)).toEqual({ failure: { kind: 'identity' } });
+    expect(stats.presence).not.toMatch(/ lost$/);
+  }, 240_000);
+
+  it('a swap mid-sweep across a tolerated gap fails at the sweep frames', async () => {
+    let legsDone = 0;
+    const person = new ScriptedPerson();
+    const { src } = sporadic(person, () => false, { after: () => legsDone >= 2, who: 2, gap: FACE_ABSENCE_LIMIT_FRAMES - 1 });
+    const onCue = src.onCue;
+    src.onCue = (c: CaptureCue) => { if (c.guide === 'depth' && c.state === 'ok') legsDone++; onCue(c); };
+    const { r, stats } = await run(src, new RelayRateAnalyzer());
+    expect(r, failureLine((r as { failure: never }).failure ?? { kind: 'closed' }, stats)).toEqual({ failure: { kind: 'identity' } });
+  }, 240_000);
+
+  it('a face gone for FACE_ABSENCE_LIMIT_FRAMES frames still ends it as presence, and the log line says where and how long', async () => {
+    let acting = false;
+    const person = new ScriptedPerson();
+    const { src } = sporadic(person, () => false, { after: () => acting, who: 1, gap: 1000 });
+    const onCue = src.onCue;
+    src.onCue = (c: CaptureCue) => { if (ACTION_GUIDES.has(c.guide)) acting = true; onCue(c); };
+    const { r, stats } = await run(src, new RelayRateAnalyzer());
+    expect(r).toEqual({ failure: { kind: 'presence' } });
+    const line = failureLine((r as { failure: { kind: 'presence' } }).failure, stats);
+    expect(line).toMatch(/^presence stage=action:[a-z-]+ frames=\d+ faces=\d+ noface=\d+ multi=0 undecodable=0 stalls=0 fallback=\d+ framegap=\d+ms size=640x480 luma=\d+ frac=0\.\d{3}\/max0\.\d{3} \| /);
+    expect(line).toMatch(new RegExp(`missrun=${FACE_ABSENCE_LIMIT_FRAMES}f .*openGap=\\d+ms limit=1000ms\\+10f ceiling=6000ms elapsed=\\d+ms lost$`));
+    // Counts and times only.
+    expect(line).not.toMatch(/descriptor|\[-?0\.\d+,/);
+  }, 240_000);
 });
 
 describe('challengeOrder', () => {

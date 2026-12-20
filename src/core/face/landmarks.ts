@@ -113,6 +113,23 @@ export interface FaceMetrics {
    * print it does not change. The depth sweep tests this.
    */
   shape: number;
+  /**
+   * Room between the face outline (jaw 0–16, brows 17–26) and the nearest edge of the FULL frame — where
+   * detection runs — in eye spans; negative = cut off. Absent when the frame size is unknown.
+   */
+  room?: number;
+}
+
+/** See FaceMetrics.room. */
+export function edgeRoom(pts: Point[], video: FrameSize): number | undefined {
+  const w = video.videoWidth, h = video.videoHeight, span = faceScale(pts);
+  if (!w || !h || span < 1) return undefined;
+  let r = Infinity;
+  for (let i = 0; i <= 26; i++) {
+    const p = pts[i];
+    if (p) r = Math.min(r, p.x, w - p.x, p.y, h - p.y);
+  }
+  return r / span;
 }
 
 export function metricsOf(pts: Point[], video: FrameSize): FaceMetrics {
@@ -129,6 +146,7 @@ export function metricsOf(pts: Point[], video: FrameSize): FaceMetrics {
       const jaw = Math.abs(pts[16].x - pts[0].x);
       return jaw < 1 ? 0 : faceScale(pts) / jaw;
     })(),
+    room: edgeRoom(pts, video),
   };
 }
 

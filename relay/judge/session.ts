@@ -18,9 +18,10 @@ import {
   CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN, noFaceMessage, type CaptureCue, type ChallengeAction,
 } from '../../src/core/face/cues.js';
 import { NO_LOG } from '../../src/core/face/debug.js';
-import { metricsOf, rollDegrees, type NeutralBaseline, type Point } from '../../src/core/face/landmarks.js';
+import { faceScale, metricsOf, rollDegrees, type NeutralBaseline, type Point } from '../../src/core/face/landmarks.js';
+import { squareSide } from '../../src/core/capture-guide.js';
 import { averageDescriptors, classifySpread, compareFaces, descriptorSpread, ENROLLMENT_SAMPLES } from '../../src/core/face/matching.js';
-import { absenceBroken, faceCountVerdict, markSeen, newPresenceGuard, type PresenceGuard } from '../../src/core/face/presence.js';
+import { absenceBroken, faceCountVerdict, markMissed, markSeen, newFramePresenceGuard, noFaceCueDue, presenceSummary, type PresenceGuard } from '../../src/core/face/presence.js';
 import { MAX_REST_FRAMES, type FrameRecord, type JudgeSegments } from '../../src/core/judge-protocol.js';
 
 export interface SessionEvents {
@@ -30,11 +31,25 @@ export interface SessionEvents {
 
 /** Counts and times for the log line of a failed check — never a picture or a face. */
 export interface SessionStats {
+  /** `misses`: waits in which no frame came (stalls). `maxGapMs`: longest interval between two ANALYSED frames — not a no-face gap. */
   frames: number; faces: number; misses: number; maxGapMs: number; lumaSum: number; width: number; height: number;
+  /** Why analysed frames had no single face: none found, more than one, not decodable. */
+  noFace: number; multiFrames: number; undecodable: number;
+  /** Frames whose face was found only by the second look at the other input size (otherInput). */
+  fallbacks: number;
+  /** Eye span / square side of the last single face, and the largest seen (-1 = none): says "too close" with a number. */
+  lastFrac: number; maxFrac: number;
+  /** Where the session was when it ended: setup:frame, setup:leg1..3, setup:baseline, action:<name>, rest:<name>, capture:<n>. */
+  stage: string;
+  /** presenceSummary at the end: the no-face run in ms AND frames, the limits, elapsed. */
+  presence: string;
   /** Largest sweep-frame distance from the canonical — logged so T1 can measure the gate (a number, not a face). -1 = not reached. */
   sweepMax: number;
 }
-export const newSessionStats = (): SessionStats => ({ frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1 });
+export const newSessionStats = (): SessionStats => ({
+  frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1,
+  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', presence: '',
+});
 
 export type CaptureFailure =
   | { kind: 'presence'; reason?: 'stalled' }
@@ -48,6 +63,21 @@ export type CaptureFailure =
   /** The face that did the depth sweep is not the face sampled (a splice: a live head for the sweep, a picture for the identity). */
   | { kind: 'identity' }
   | { kind: 'closed' };
+
+/**
+ * The `[Judge] check failed` line: the outcome, the stage it ended in, why frames missed, the face size, and the
+ * presence numbers (no-face run in ms AND frames, limits, elapsed). Counts and times only — never an image or a descriptor.
+ */
+export function failureLine(f: CaptureFailure, s: SessionStats): string {
+  const r = f as { reason?: string; action?: string };
+  const luma = s.frames ? Math.round(s.lumaSum / s.frames) : '-';
+  const frac = (x: number) => (x < 0 ? '-' : x.toFixed(3));
+  return `${f.kind}${r.reason ? `:${r.reason}` : r.action ? `:${r.action}` : ''} stage=${s.stage}`
+    + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks}`
+    + ` framegap=${s.maxGapMs}ms size=${s.width}x${s.height} luma=${luma} frac=${frac(s.lastFrac)}/max${frac(s.maxFrac)}`
+    + (s.sweepMax >= 0 ? ` sweepDist=${s.sweepMax.toFixed(3)}` : '')
+    + ` | ${s.presence}`;
+}
 
 export interface JudgedSession {
   /** The three sample descriptors, computed here. */
@@ -63,6 +93,17 @@ export interface JudgedSession {
  * slot until the 60 s setup deadline (d0-d14 §3.4 "static-photo DoS").
  */
 export const STATIC_RUN = 10;
+
+/**
+ * Second look, at the other input size, for a frame in which the requested size found no face. TinyFaceDetector
+ * at 320 misses large and edge-cropped faces that 224 finds (cut off by the edge: 0.28 vs 0.68 of frames), 224
+ * misses small ones that 320 finds (frac 0.2: 9/18 vs 12/18); either one finds 0.98 of comfortably framed faces
+ * against 0.87 for 320 alone (MEASURED 2026-12-20, 18 real faces; TESTPLAN T1 log). Only on a miss, so the extra
+ * worker time is bounded by the miss rate.
+ */
+export const otherInput = (size: number): 224 | 320 => (size === 224 ? 320 : 224);
+/** The size that rescues the depth sweep's close faces — named for the tests. */
+export const FALLBACK_INPUT = 224;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const sizeOf = (d: { width: number; height: number }) => ({ videoWidth: d.width, videoHeight: d.height });
@@ -82,6 +123,7 @@ class Judge {
   static = false;
   /** The newest analysed frame's bytes — held only until the next one, for a depth-leg descriptor. */
   private lastBytes: Uint8Array | null = null;
+  private lastSize = 320;
   /** Descriptors of the depth sweep's frames (legTags order); null where none came. */
   readonly legDescriptors: (number[] | null)[] = [];
 
@@ -90,7 +132,11 @@ class Judge {
     private readonly src: FrameSource,
     private readonly ev: SessionEvents,
     private readonly stats: SessionStats,
+    /** ONE guard for the whole session; every analysed frame (and every stall) is marked here, nowhere else. */
+    private readonly guard: PresenceGuard,
   ) {}
+
+  set stage(s: string) { this.stats.stage = s; }
 
   get closed(): boolean { return this.src.closed || this.static; }
 
@@ -99,9 +145,17 @@ class Judge {
     const f = await this.src.next(1000);
     const now = Date.now();
     this.stalled = !f;
-    if (!f) { this.stats.misses++; return { count: 0, width: 0, height: 0, luma: -1, idx: -1, t: now - this.began }; }
-    const a = await this.det.analyze(f.bytes, inputSize, withDescriptor);
+    if (!f) { this.stats.misses++; markMissed(this.guard); return { count: 0, width: 0, height: 0, luma: -1, idx: -1, t: now - this.began }; }
+    let a = await this.det.analyze(f.bytes, inputSize, withDescriptor);
+    // A face found at neither size is a miss; one found only at the other size is used, and the frame is recorded
+    // at the size that found it, so a checker replays exactly that (spot.ts analyses each frame at its `s`).
+    if (a && a.count === 0) {
+      const other = otherInput(inputSize);
+      const b = await this.det.analyze(f.bytes, other, withDescriptor);
+      if (b && b.count > 0) { a = b; inputSize = other; this.stats.fallbacks++; }
+    }
     this.lastBytes = f.bytes;
+    this.lastSize = inputSize;
     const done = Date.now();
     const t = done - this.began;
     const h = sha256Hex(f.bytes);
@@ -114,9 +168,17 @@ class Judge {
     s.frames++;
     if (this.lastAt) s.maxGapMs = Math.max(s.maxGapMs, done - this.lastAt);
     this.lastAt = done;
-    if (!a) return { count: 0, width: 0, height: 0, luma: -1, idx, t };
+    if (!a) { s.undecodable++; markMissed(this.guard); return { count: 0, width: 0, height: 0, luma: -1, idx, t }; }
     s.width = a.width; s.height = a.height; s.lumaSum += a.luma;
-    if (a.count === 1) s.faces++;
+    if (a.count === 1 && a.pts) {
+      s.faces++;
+      s.lastFrac = faceScale(a.pts) / squareSide(a.width, a.height);
+      s.maxFrac = Math.max(s.maxFrac, s.lastFrac);
+      markSeen(this.guard);
+    } else {
+      if (a.count > 1) s.multiFrames++; else s.noFace++;
+      markMissed(this.guard);
+    }
     return { ...a, idx, t };
   }
 
@@ -132,10 +194,7 @@ class Judge {
       const d = await this.detect(224);
       const verdict = faceCountVerdict(d.count);
       if (verdict === 'multi') { this.multi = true; this.failCue('One face only'); return false; }
-      if (verdict === 'one') {
-        markSeen(guard);
-        if (rest) this.addRest(d.idx);
-      }
+      if (verdict === 'one' && rest) this.addRest(d.idx);
       if (absenceBroken(guard)) { this.failCue(noFaceMessage(d.luma, 'Out of view')); return false; }
       await sleep(80);
     }
@@ -159,25 +218,31 @@ class Judge {
     const cal = new NeutralCalibrator(NO_LOG);
     while (Date.now() < deadline) {
       if (this.closed) return cal.fail('timeout') as { ok: false; reason: 'timeout' };
+      this.stage = cal.phase === 'sweep' ? `setup:leg${cal.leg + 1}` : `setup:${cal.phase}`;
       const d = await this.detect(320);
       const multi = faceCountVerdict(d.count) === 'multi';
       if (!multi && !d.pts) {
         if (absenceBroken(guard)) return { ok: false, reason: 'presence' };
-        this.ev.cue({ label: d.idx >= 0 ? noFaceMessage(d.luma, 'Show your face') : 'Waiting for camera…', guide: 'search', left: 0, right: 0 });
-        cal.noFace();
+        const tooClose = cal.noFace();
+        // A lost too-close face is told to move back at once; otherwise the current instruction stays until the
+        // face has really been gone (noFaceCueDue) — a single blurred frame used to flicker "Show your face".
+        if (d.idx >= 0 && tooClose) this.ev.cue(tooClose);
+        else if (noFaceCueDue(guard)) {
+          this.ev.cue({ label: d.idx >= 0 ? noFaceMessage(d.luma, 'Show your face') : 'Waiting for camera…', guide: 'search', left: 0, right: 0 });
+        }
         await sleep(80);
         continue;
       }
       let step: CalibrationStep;
       if (multi) step = cal.multiFace(d.count);
       else {
-        markSeen(guard);
         const legs = cal.legTags.length;
         step = cal.frame(metricsOf(d.pts as Point[], sizeOf(d)), rollDegrees(d.pts as Point[]), d.idx);
         // A leg was just confirmed on THIS frame: who did it? The sweep is the step a
         // picture cannot pass, so its frames are where identity is bound to liveness.
         if (cal.legTags.length > legs && this.lastBytes) {
-          const withId = await this.det.analyze(this.lastBytes, 320, true);
+          // At the size the frame is recorded at: that is the size a checker re-judges it at.
+          const withId = await this.det.analyze(this.lastBytes, this.lastSize, true);
           this.legDescriptors.push(withId?.count === 1 && withId.descriptor ? withId.descriptor : null);
         }
       }
@@ -196,6 +261,7 @@ class Judge {
     const deadline = Date.now() + ACTION_TIMEOUT_MS;
     const detector = new ChallengeDetector(type, neutral, NO_LOG);
     const from = this.frames.length;
+    this.stage = `action:${type}`;
     this.ev.cue(detector.initialCue());
     while (Date.now() < deadline) {
       if (this.closed) return null;
@@ -206,7 +272,6 @@ class Judge {
         await sleep(100);
         continue;
       }
-      markSeen(guard);
       // The recorded offset, not Date.now(): a re-judge replays exactly these times.
       const step = detector.step(metricsOf(d.pts, sizeOf(d)), d.t);
       this.ev.cue(step.cue);
@@ -224,6 +289,7 @@ class Judge {
     let retries = 0;
     const pct = (n: number) => Math.round((n / ENROLLMENT_SAMPLES) * 100);
     for (let i = 0; i < ENROLLMENT_SAMPLES; i++) {
+      this.stage = `capture:${i + 1}`;
       this.ev.cue({ label: `Hold still ${i + 1}/${ENROLLMENT_SAMPLES}`, guide: 'hold', left: pct(i), right: pct(i), sub: { done: i, total: ENROLLMENT_SAMPLES } });
       if (!await this.holdPresence(800, guard, false)) return null;
       const d = await this.detect(320, true);
@@ -235,7 +301,6 @@ class Judge {
         if (!await this.holdPresence(1000, guard, false)) return null;
         continue;
       }
-      markSeen(guard);
       descriptors.push(d.descriptor);
       idx.push(d.idx);
     }
@@ -270,8 +335,20 @@ export function challengeOrder(rng: (n: number) => number = secureRandom): Chall
 export async function judgeSession(
   det: Analyzer, src: FrameSource, ev: SessionEvents, sequence: ChallengeAction[], stats: SessionStats = newSessionStats(),
 ): Promise<JudgedSession | { failure: CaptureFailure }> {
-  const judge = new Judge(det, src, ev, stats);
-  const presence = newPresenceGuard(undefined, undefined, false);
+  // Frames AND time (presence.ts FACE_ABSENCE_LIMIT_FRAMES): the relay analyses a frame every 365–572 ms, so a
+  // clock-only 1000 ms limit was 2–3 misses. Armed by the first face, as on the client.
+  const presence = newFramePresenceGuard();
+  try {
+    return await judged(det, src, ev, sequence, stats, presence);
+  } finally {
+    stats.presence = presenceSummary(presence);
+  }
+}
+
+async function judged(
+  det: Analyzer, src: FrameSource, ev: SessionEvents, sequence: ChallengeAction[], stats: SessionStats, presence: PresenceGuard,
+): Promise<JudgedSession | { failure: CaptureFailure }> {
+  const judge = new Judge(det, src, ev, stats, presence);
   const gone = (): CaptureFailure => judge.static ? { kind: 'static' } : judge.multi ? { kind: 'multi' }
     : judge.stalled ? { kind: 'presence', reason: 'stalled' } : { kind: 'presence' };
   const ended = (): CaptureFailure | null => (judge.static ? { kind: 'static' } : src.closed ? { kind: 'closed' } : null);
@@ -291,6 +368,7 @@ export async function judgeSession(
     actions.push({ action, ...seg });
     ev.steps(i + 2, i + 2, total);
     ev.cue({ label: 'Relax your face', guide: 'hold', left: 0, right: 0 });
+    judge.stage = `rest:${action}`;
     if (!await judge.holdPresence(1000, presence, true)) return { failure: ended() ?? gone() };
   }
   const s = await judge.samples(presence);

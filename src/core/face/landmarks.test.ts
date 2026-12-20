@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   eyeAspectRatio, meanEyeAspectRatio, faceScale, mouthMetrics, frameCentreX,
-  yawSignals, rollDegrees, metricsOf,
+  yawSignals, rollDegrees, metricsOf, edgeRoom,
 } from './landmarks';
 import { syntheticLandmarks } from './fixtures.test-util';
 
@@ -57,5 +57,25 @@ describe('landmark geometry', () => {
     const m = metricsOf(syntheticLandmarks(), { videoWidth: 0, videoHeight: 0 });
     expect(Number.isFinite(m.frac)).toBe(true);
     expect(Number.isFinite(m.centreX)).toBe(true);
+  });
+});
+
+describe('edgeRoom: how near the face outline is to the frame edge, in eye spans', () => {
+  const face = (dy: number) => {
+    const pts = Array.from({ length: 68 }, () => ({ x: 320, y: 240 + dy }));
+    pts[36] = { x: 270, y: 200 + dy }; pts[45] = { x: 370, y: 200 + dy };   // span 100
+    pts[8] = { x: 320, y: 330 + dy };                                       // chin
+    pts[0] = { x: 250, y: 220 + dy }; pts[16] = { x: 390, y: 220 + dy };
+    pts[19] = { x: 290, y: 170 + dy }; pts[24] = { x: 350, y: 170 + dy };
+    return pts;
+  };
+  const v = { videoWidth: 640, videoHeight: 480 };
+  it('is the nearest edge distance over the span; negative once the chin is cut off', () => {
+    expect(edgeRoom(face(0), v)).toBeCloseTo(1.5, 9);        // chin 330 → 150 px from the bottom
+    expect(edgeRoom(face(170), v)).toBeCloseTo(-0.2, 9);     // chin 500: 20 px past the bottom
+    expect(metricsOf(face(0), v).room).toBeCloseTo(1.5, 9);
+  });
+  it('is unknown without a frame size', () => {
+    expect(edgeRoom(face(0), { videoWidth: 0, videoHeight: 0 })).toBeUndefined();
   });
 });
