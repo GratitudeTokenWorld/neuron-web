@@ -799,6 +799,21 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > (no wipe), pm2 online at 60 s; `g1-resolve-smoke` ALL CHECKS PASSED
 > (incl. the 8 new `/calibration` checks), `backfill-smoke` 7/7.
 >
+> **2026-12-20, #69 exact, S39 (b), S38 (f) (`f795dff`, `187afc7`,
+> `bab0f69`):** each fix has adversarial tests run once against the old code
+> (they failed: a 4 MB block re-fetched 12× credited 8,386,560 B; fresh
+> attacker results displaced all 8 honest probers, on the relay and in the
+> client book; an unsigned ticket request returned 200). Unit suite **2,263
+> pass + 2 expected-fail / 207 files**, typecheck 0 (four configs), build
+> clean (no test-face / dev-relay / dev-synthetic strings in `dist/`).
+> Playwright on the local-only stack (fast clock, relay data not wiped):
+> `smoke` + `read-economy` + `transfer` **7/7** (2.7 min) — the two
+> account-creating specs went through the signed ticket request and the dev
+> synthetic route. Deployed to both boxes (no wipe; relay + served app
+> together, after ≥ 10 min with no `[Judge]` line on either box): pm2 online
+> at 60 s, restart counts steady; `g1-resolve-smoke` ALL CHECKS PASSED (73,
+> incl. the 4 new ticket-request refusals), `backfill-smoke` 7/7.
+>
 > **2026-12-20, discovery lists the present (`ca4ae1c`; ARCHITECTURE §8.4,
 > §13 R13/S40):** the relay's discovery ring held every browser that ever
 > registered — on the local relay **89** registrations, **64** of them without
