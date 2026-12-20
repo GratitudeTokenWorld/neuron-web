@@ -25,7 +25,8 @@ import { metricsOf, rollDegrees, type FaceMetrics } from '../../src/core/face/la
 import { averageDescriptors, classifySpread, compareFaces, descriptorSpread } from '../../src/core/face/matching.js';
 import type { JudgeReceipt, SpotDraw } from '../../src/core/judge-protocol.js';
 
-export type SpotResult = { ok: true; descriptor: number[] } | { ok: false; reason: string };
+/** `sweepMax` / `restMax`: largest distances from this relay's canonical, for the log (T1 measures the gate with them). */
+export type SpotResult = { ok: true; descriptor: number[]; sweepMax: number; restMax: number } | { ok: false; reason: string; sweepMax?: number; restMax?: number };
 
 const sizeOf = (d: Detection) => ({ videoWidth: d.width, videoHeight: d.height });
 
@@ -95,13 +96,13 @@ export async function runSpotCheck(
   if (classifySpread(descriptorSpread(samples as number[][]).max) === 'reject') return { ok: false, reason: 'samples disagree' };
   const canonical = averageDescriptors(samples as number[][]);
   // The sweep is what a picture cannot pass: its frames must be the sampled human.
-  for (const i of seg.legs) {
-    const d = one(i)!.descriptor;
-    if (!d || !compareFaces(d, canonical).match) return { ok: false, reason: `depth-sweep frame ${i} is not the sampled face` };
-  }
-  for (const i of draw.rests) {
-    const d = one(i)!.descriptor;
-    if (!d || !compareFaces(d, canonical).match) return { ok: false, reason: `rest frame ${i} is not the sampled face` };
-  }
-  return { ok: true, descriptor: canonical };
+  const dist = (i: number) => { const d = one(i)!.descriptor; return d ? compareFaces(d, canonical) : null; };
+  const sweep = seg.legs.map(dist), rest = draw.rests.map(dist);
+  const max = (cs: ({ distance: number } | null)[]) => Math.max(...cs.map(c => c?.distance ?? Infinity));
+  const sweepMax = max(sweep), restMax = max(rest);
+  const badSweep = sweep.findIndex(c => !c?.match);
+  if (badSweep >= 0) return { ok: false, reason: `depth-sweep frame ${seg.legs[badSweep]} is not the sampled face`, sweepMax, restMax };
+  const badRest = rest.findIndex(c => !c?.match);
+  if (badRest >= 0) return { ok: false, reason: `rest frame ${draw.rests[badRest]} is not the sampled face`, sweepMax, restMax };
+  return { ok: true, descriptor: canonical, sweepMax, restMax };
 }

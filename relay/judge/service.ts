@@ -249,7 +249,8 @@ export function createJudgeService(o: JudgeServiceOptions) {
       if ('failure' in r) {
         const f = r.failure as CaptureFailure & { reason?: string; action?: string };
         log(`[Judge] check failed: ${f.kind}${f.reason ? `:${f.reason}` : f.action ? `:${f.action}` : ''} frames=${stats.frames} faces=${stats.faces} `
-          + `misses=${stats.misses} maxgap=${stats.maxGapMs}ms size=${stats.width}x${stats.height} luma=${stats.frames ? Math.round(stats.lumaSum / stats.frames) : '-'}`);
+          + `misses=${stats.misses} maxgap=${stats.maxGapMs}ms size=${stats.width}x${stats.height} luma=${stats.frames ? Math.round(stats.lumaSum / stats.frames) : '-'}`
+          + (stats.sweepMax >= 0 ? ` sweepDist=${stats.sweepMax.toFixed(3)}` : ''));
         send(ws, { type: 'result', ok: false, failure: r.failure });
         return;
       }
@@ -262,7 +263,7 @@ export function createJudgeService(o: JudgeServiceOptions) {
         network, accountId, requestId, ticketsDigest, nullifier: out.nullifier, frames: r.frames, segments: r.segments,
         issuedAt: out.attestation.issuedAt, judgePub: self,
       }, o.attester.priv);
-      log(`[Judge] judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} maxgap=${stats.maxGapMs}ms`);
+      log(`[Judge] judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} maxgap=${stats.maxGapMs}ms sweepDist=${stats.sweepMax.toFixed(3)}`);
       send(ws, { type: 'result', ok: true, attestation: out.attestation, nullifier: out.nullifier, receipt });
     } finally {
       clearTimeout(timer);
@@ -291,7 +292,8 @@ export function createJudgeService(o: JudgeServiceOptions) {
     const r = await runSpotCheck(o.pool!, receipt, draw, got);
     got.clear();
     if (!r.ok) {
-      log(`[Judge] spot-check failed: ${r.reason} (drew ${draw.indices.length} frames, replayed ${draw.action.action})`);
+      log(`[Judge] spot-check failed: ${r.reason} (drew ${draw.indices.length} frames, replayed ${draw.action.action}`
+        + `${r.sweepMax !== undefined ? `, sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax!.toFixed(3)}` : ''})`);
       send(ws, { type: 'result', ok: false, failure: { kind: 'spot', reason: r.reason } });
       return;
     }
@@ -300,7 +302,8 @@ export function createJudgeService(o: JudgeServiceOptions) {
       type: PERSONHOOD_SPOTCHECK, typeVersion: PERSONHOOD_SPOTCHECK_VERSION, anchor: receipt.nullifier,
     }, o.attester);
     if (!out.ok) { send(ws, { type: 'result', ok: false, refusal: out.refusal, error: out.error }); return; }
-    log(`[Judge] spot-checked acct=${receipt.accountId.slice(0, 12)}… (${draw.indices.length} frames, replayed ${draw.action.action})`);
+    log(`[Judge] spot-checked acct=${receipt.accountId.slice(0, 12)}… (${draw.indices.length} frames, replayed ${draw.action.action}, `
+      + `sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax.toFixed(3)})`);
     send(ws, { type: 'result', ok: true, attestation: out.attestation, nullifier: out.nullifier });
   }
 

@@ -29,8 +29,12 @@ export interface SessionEvents {
 }
 
 /** Counts and times for the log line of a failed check — never a picture or a face. */
-export interface SessionStats { frames: number; faces: number; misses: number; maxGapMs: number; lumaSum: number; width: number; height: number }
-export const newSessionStats = (): SessionStats => ({ frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0 });
+export interface SessionStats {
+  frames: number; faces: number; misses: number; maxGapMs: number; lumaSum: number; width: number; height: number;
+  /** Largest sweep-frame distance from the canonical — logged so T1 can measure the gate (a number, not a face). -1 = not reached. */
+  sweepMax: number;
+}
+export const newSessionStats = (): SessionStats => ({ frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1 });
 
 export type CaptureFailure =
   | { kind: 'presence'; reason?: 'stalled' }
@@ -298,8 +302,9 @@ export async function judgeSession(
   // gate list). Without it a live head passes the sweep and actions while a picture of
   // someone else supplies the descriptor that becomes the identity.
   const canonical = averageDescriptors(s.descriptors);
-  if (judge.legDescriptors.length !== setup.legs.length
-    || judge.legDescriptors.some(d => !d || !compareFaces(d, canonical).match)) return { failure: { kind: 'identity' } };
+  const sweep = judge.legDescriptors.map(d => (d ? compareFaces(d, canonical) : null));
+  stats.sweepMax = Math.max(...sweep.map(c => c?.distance ?? Infinity));
+  if (sweep.length !== setup.legs.length || sweep.some(c => !c?.match)) return { failure: { kind: 'identity' } };
   ev.steps(total, total, total);
   return {
     descriptors: s.descriptors,

@@ -23,7 +23,7 @@
  * gates, and /files — the file index, including the inflated-size and
  * wrong-CID records its client-side fold must reject.
  *
- * 20 checks per relay in RELAYS + 17 network-wide (57 with two relays)
+ * 22 checks per relay in RELAYS + 17 network-wide (61 with two relays)
  * (two of the per-relay ones run only when a packet / challenge came back).
  *
  * Leaves one throwaway `g1smoke…` record in the relays' account archive —
