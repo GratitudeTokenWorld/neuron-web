@@ -4,6 +4,7 @@
  * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { refreshAccount } from './account-tab';
+import { refreshDevices } from './devices';
 import { refreshChain } from './chain-tab';
 import { refreshContracts } from './contracts';
 import { $, $$ } from './dom';
@@ -56,7 +57,7 @@ export function refreshTab() {
   switch (activeTab()) {
     case 'chain': refreshChain(); break;
     case 'node': refreshNode(); break;
-    case 'account': refreshAccount(); break;
+    case 'account': refreshAccount(); refreshDevices(); break;
     case 'transfer': refreshTransfer(); break;
     case 'explorer': refreshExplorer(); break;
     case 'contracts': refreshContracts(); break;

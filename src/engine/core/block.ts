@@ -44,7 +44,12 @@ export type BlockType =
   // Chain retention step 2: a k-cosigned statement of the parent's state (checkpoint.ts).
   | 'checkpoint'
   // D21: the sender takes back its own unclaimed send after the recall horizon, refereed (send-outcome.ts).
-  | 'recall';
+  | 'recall'
+  // Sub-accounts (sub-accounts.ts): a device/domain key's genesis, delegated by its main key — no
+  // attestation, no mint, one human with its main …
+  | 'sub-open'
+  // … and the main's revocation of one: cut at an index, its funds moved to the main.
+  | 'sub-revoke';
 
 /** The receipt shape as it appears on the wire (mirrors `content/read-receipts.ts`). */
 export interface ReadReceiptWire {
@@ -133,6 +138,12 @@ export interface BlockContent {
   checkpoint?: Hex;
   /** recall-only: the referees' outcome record's exact bytes, hex (engine/core/send-outcome.ts). */
   outcome?: Hex;
+  /** sub-open-only: the main account's key, the label, and the main key's signature over `delegationPayload`. */
+  parent?: Hex;
+  label?: string;
+  delegation?: Hex;
+  /** sub-revoke-only: the last index of the sub's chain the main honours (`recipient` = the sub, `sourceHash` = that block). */
+  cutIndex?: number;
 }
 
 export interface Block extends BlockContent {
@@ -201,8 +212,17 @@ function canonicalContent(c: BlockContent): Record<string, unknown> {
     out.sourceHash = c.sourceHash;
     out.amount = c.amount?.toString();
     out.outcome = c.outcome;
+  } else if (c.type === 'sub-open') {
+    out.parent = c.parent;
+    out.label = c.label;
+    out.delegation = c.delegation;
+  } else if (c.type === 'sub-revoke') {
+    out.recipient = c.recipient;
+    out.sourceHash = c.sourceHash;
+    out.cutIndex = c.cutIndex;
+    out.amount = c.amount?.toString();
   }
-  if (c.type !== 'open') {
+  if (c.type !== 'open' && c.type !== 'sub-open') {
     // Signed on every linked block: unsigned, a relay could restate an account's
     // storage state or charge in transit.
     out.storedBytes = c.storedBytes;

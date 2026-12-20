@@ -362,6 +362,10 @@ export interface OwnChainView {
   resolvedOnChain(sendHash: Hex): boolean;
   /** The chain is a sub-account's (no UBI share: one human, one share). */
   isSubAccount: boolean;
+  /** The chain's genesis type (`open` for a main/root account, `sub-open` for a sub). */
+  genesisType: BlockContent['type'] | undefined;
+  /** This chain already revoked `child`. */
+  subRevoked(child: Hex): boolean;
 }
 
 /**
@@ -416,7 +420,7 @@ export function checkpointBlockError(
 export function anchorBefore(chain: readonly Block[], beforeIndex: number): CheckpointAnchor | undefined {
   for (let i = Math.min(beforeIndex, chain.length) - 1; i >= 0; i--) {
     const b = chain[i]!;
-    if (b.type === 'open') return { hash: b.hash, seq: 0, ubiThrough: 0 };
+    if (b.type === 'open' || b.type === 'sub-open') return { hash: b.hash, seq: 0, ubiThrough: 0 };
     if (b.type === 'checkpoint') {
       try {
         const s = checkpointFromHex(b.checkpoint).statement;

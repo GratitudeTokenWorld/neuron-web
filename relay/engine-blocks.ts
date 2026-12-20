@@ -18,6 +18,7 @@ import { attestedOpenText, checkOpenBlock } from '../src/engine/core/open-identi
 import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
 import type { QuorumPolicy } from '../src/engine/core/attestation.js';
 import { noteArchivedBlock } from './send-outcomes.js';
+import { MAX_SUBS_PER_PARENT, subOpenError } from '../src/engine/core/sub-accounts.js';
 
 export type { EngineRow };
 
@@ -71,7 +72,34 @@ export function admissionPolicyFor(network: string): QuorumPolicy { return admis
 
 /** An index-0 block must pass the shared open rule for the network it is filed under. */
 function admissibleOpen(block: Block, network: string): boolean {
-  return block.index !== 0 || checkOpenBlock(block, admissionPolicy(network)) === undefined;
+  if (block.index !== 0) return true;
+  if (block.type === 'sub-open') return admissibleSubOpen(block, network);
+  return checkOpenBlock(block, admissionPolicy(network)) === undefined;
+}
+
+/** `${network}:${main}` → its sub-accounts archived here. Rebuilt by load, cleared by a wipe. */
+const subsByParent = new Map<string, Set<string>>();
+
+/**
+ * A sub-account genesis: the main's delegation valid, the main's ATTESTED open
+ * archived here (depth one — a sub's sub is refused), and at most
+ * MAX_SUBS_PER_PARENT per main — the bound on what one human's keys cost the
+ * archive, the presence store and discovery (each counts as an open there).
+ */
+function admissibleSubOpen(block: Block, network: string): boolean {
+  if (subOpenError(block, network)) return false;
+  const main = engineBlockStore.chain(network, block.parent!)[0];
+  if (!main || main.type !== 'open') return false;
+  const set = subsByParent.get(`${network}:${block.parent}`);
+  return !set || set.has(block.accountId) || set.size < MAX_SUBS_PER_PARENT;
+}
+
+function noteSubArchived(block: Block, network: string): void {
+  if (block.type !== 'sub-open' || !block.parent) return;
+  const k = `${network}:${block.parent}`;
+  const set = subsByParent.get(k) ?? new Set();
+  set.add(block.accountId);
+  subsByParent.set(k, set);
 }
 
 /**
@@ -175,6 +203,7 @@ export async function loadEngineBlocks() {
       indexEngineRow(row);
       archiveVersion++;
       noteArchivedBlock(r.network, block);
+      noteSubArchived(block, r.network);
       if (block.index === 0) noteOpenArchived(r.network, block.accountId);
     } catch { dropped++; continue; }
   }
@@ -207,6 +236,7 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   engineStoreDirty = true;
   archiveVersion++;
   noteArchivedBlock(network, block, now);   // D21 referee: first sight of a send, first claim
+  noteSubArchived(block, network);
   // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);
   // The account exists — its face slot is now held for good (face-slots.ts).
@@ -230,5 +260,6 @@ export function deferredEngineBlockCount(): number { return deferredBlocks.size;
 export function clearEngineBlocks() {
   engineBlockStore.clear(); engineStoreDirty = true; archiveVersion++;
   engineHeightIndex.clear(); conflictAnnounced.clear(); // conflict index follows the archive
+  subsByParent.clear();
   deferredBlocks.clear();
 }

@@ -5,6 +5,7 @@ import { nftTokenId } from './nft-state.js';
 import { balanceBase, chainStepError } from '../../engine/core/chain-step.js';
 import { checkpointBlockError, type CheckpointAnchor, type CheckpointPolicy, type OwnChainView } from '../../engine/core/checkpoint.js';
 import { recallBlockError } from '../../engine/core/send-outcome.js';
+import { subOpenError, subRevokeError } from '../../engine/core/sub-accounts.js';
 
 /** What the linked-block rules may consult beyond the account's own head. */
 export interface RuleContext {
@@ -34,6 +35,8 @@ export interface RuleContext {
  * T5) — the same function light verification and relay admission run (D0).
  */
 export function checkGenesis(block: Block, identityPolicy: QuorumPolicy): string | undefined {
+  // A sub-account's genesis carries its main key's delegation instead of attestations: one human, no new one.
+  if (block.type === 'sub-open') return subOpenError(block, identityPolicy.network);
   return checkOpenBlock(block, identityPolicy);
 }
 
@@ -142,6 +145,12 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     // D21: the sender's own send, past its horizon by the sender's own clock,
     // refereed by k of n cosigners with 2k > n. Nothing here reads D16 state.
     const err = recallBlockError(block, head, ctx.ownChain(block.accountId), ctx.checkpointPolicy());
+    if (err) return err;
+  }
+  if (block.type === 'sub-revoke') {
+    // The main's authority over its sub-accounts is its own key on its own chain.
+    const own = ctx.ownChain(block.accountId);
+    const err = subRevokeError(block, base, own.genesisType, !!block.recipient && own.subRevoked(block.recipient));
     if (err) return err;
   }
   return undefined;

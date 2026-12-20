@@ -1,6 +1,8 @@
 /**
- * Sub-accounts (device / domain keys) — many keys, one human. Built and tested,
- * UNWIRED: no production caller (DECISIONS.md decision→implementation map).
+ * Sub-accounts (device / domain keys) — many keys, one human. On chain since
+ * 2026-12-20: a `sub-open` genesis carries the main key's delegation, a
+ * `sub-revoke` on the main chain cuts a sub off and moves its funds
+ * (`subOpenError`, `subRevokeError`; EngineLedger.rootOf collapses them).
  *
  * Every Sybil defence is priced in humans (CUSTODY-PROOFS.md → B6), so:
  * 1. `rootOf` collapses a key to its human; every cap, floor and weight counts
@@ -10,6 +12,11 @@
  * Sub-accounts get their own keys, custody, routing reputation and calibration;
  * never personhood, an attestation budget, or a vote.
  */
+
+import { createBlock, GENESIS_PREV, type Block, type BlockContent } from './block.js';
+import { sign, verify, type KeyPair } from './keys.js';
+import type { AccountAccumulator } from './accumulator.js';
+import { DEFAULT_NUM_SHARDS, getShard } from './partition.js';
 
 export type SubAccountKind = 'device' | 'domain';
 
@@ -130,10 +137,12 @@ export function remainingBudget(args: {
 }
 
 /**
- * Sub-account names are parent-scoped and domain-shaped: `lucian.sensor1`
- * (Lucian, 2026-09-22). ⚠ A ROOT name may never contain a dot, or a top-level
- * `lucian.support` impersonates Lucian's sub-account. Delegations bind to the
- * parent's account id, never its username, so a rename cannot re-point children.
+ * Sub-account names are parent-scoped and domain-shaped, in SUBDOMAIN order:
+ * `home.luci` — the label first, then the main username (Lucian, 2026-12-20,
+ * superseding DECISIONS #32's `lucian.subaccount1`). ⚠ A ROOT name may never
+ * contain a dot, or a top-level `support.lucian` impersonates Lucian's
+ * sub-account. Delegations bind to the parent's account id, never its
+ * username, so a rename cannot re-point children.
  */
 export const MAX_LABEL_LENGTH = 32;
 export const MAX_ROOT_LENGTH = 32;
@@ -154,10 +163,10 @@ export function isValidLabel(label: string): boolean {
   return NAME_RE.test(label);
 }
 
-/** Build `root.label`, or null if either part is invalid; two levels, matching the delegation depth rule. */
+/** Build `label.root`, or null if either part is invalid; two levels, matching the delegation depth rule. */
 export function subAccountName(rootName: string, label: string): string | null {
   if (!isValidRootName(rootName) || !isValidLabel(label)) return null;
-  return `${rootName}.${label}`;
+  return `${label}.${rootName}`;
 }
 
 export interface ParsedName {
@@ -173,7 +182,7 @@ export function parseName(name: string): ParsedName | null {
     return isValidRootName(parts[0]!) ? { root: parts[0]! } : null;
   }
   if (parts.length !== 2) return null;
-  const [root, label] = parts as [string, string];
+  const [label, root] = parts as [string, string];
   if (!isValidRootName(root) || !isValidLabel(label)) return null;
   return { root, label };
 }
@@ -182,4 +191,72 @@ export function parseName(name: string): ParsedName | null {
 export function isUnderRoot(name: string, rootName: string): boolean {
   const p = parseName(name);
   return !!p && p.root === rootName && p.label !== undefined;
+}
+
+// ── On chain (2026-12-20) ───────────────────────────────────────────────────
+
+/**
+ * What the main key signs to create a sub-account: bound to the network, the
+ * main and child keys and the label, so a delegation cannot be replayed onto
+ * another network, another key, or renamed.
+ */
+export function delegationPayload(network: string, parent: string, child: string, label: string): string {
+  return ['neuron-sub-account-v1', network, parent, child, label].join('\n');
+}
+
+/** Sub-accounts one main may hold — a relay admission cap, not consensus (relay/engine-blocks.ts). */
+export const MAX_SUBS_PER_PARENT = 16;
+
+/**
+ * Is `block` a valid sub-account genesis on `network`? Self-contained, like
+ * an open (any replay order): index 0, no mint, a valid label, and the MAIN
+ * key's signature over the delegation. Whether the main is itself a root is
+ * a counting question (EngineLedger.rootOf), never a reason to refuse.
+ */
+export function subOpenError(block: BlockContent, network: string): string | undefined {
+  if (block.type !== 'sub-open' || block.index !== 0 || block.previousHash !== GENESIS_PREV) return 'bad sub-account genesis';
+  if (block.balance !== 0n) return 'a sub-account mints nothing (its human was minted once)';
+  if (typeof block.parent !== 'string' || !/^0[23][0-9a-f]{64}$/.test(block.parent)) return 'sub-account names no main key';
+  if (block.parent === block.accountId) return 'a key cannot delegate to itself';
+  if (typeof block.label !== 'string' || !isValidLabel(block.label)) return 'invalid sub-account label';
+  if (typeof block.delegation !== 'string'
+    || !verify(block.delegation, delegationPayload(network, block.parent, block.accountId, block.label), block.parent)) {
+    return 'sub-account delegation is not signed by its main key';
+  }
+  return undefined;
+}
+
+/** The sub's genesis: the main key signs the delegation, the sub key signs the block. */
+export function createSubOpenBlock(
+  params: { network: string; child: KeyPair; parent: KeyPair; label: string; timestamp: number; numShards?: number },
+  acc: AccountAccumulator,
+): Block {
+  const { network, child, parent, label } = params;
+  return createBlock({
+    accountId: child.pub, index: 0, type: 'sub-open', previousHash: GENESIS_PREV,
+    shard: getShard(child.pub, params.numShards ?? DEFAULT_NUM_SHARDS), timestamp: params.timestamp, balance: 0n,
+    parent: parent.pub, label, delegation: sign(delegationPayload(network, parent.pub, child.pub, label), parent.priv),
+  }, child.priv, acc);
+}
+
+/**
+ * Is `block` a valid revocation on the MAIN's own chain? Deterministic in the
+ * main's chain alone: the main is a root (its genesis an attested `open`),
+ * names another key, revokes it once, and its balance rises by exactly the
+ * swept amount — which credits nothing until the sub's chain through the cut
+ * is held and shows that balance (D16, pending-credits.ts). The authority is
+ * the main key's signature on its own chain; nothing is ranked by time (T3).
+ */
+export function subRevokeError(
+  block: BlockContent, base: bigint, ownGenesisType: BlockContent['type'] | undefined, alreadyRevoked: boolean,
+): string | undefined {
+  if (block.type !== 'sub-revoke') return 'not a sub-revoke';
+  if (ownGenesisType !== 'open') return 'only a main (attested) account revokes sub-accounts';
+  if (typeof block.recipient !== 'string' || block.recipient === block.accountId) return 'sub-revoke names no other key';
+  if (!Number.isSafeInteger(block.cutIndex) || block.cutIndex! < 0) return 'sub-revoke needs a cut index';
+  if (!block.sourceHash) return 'sub-revoke needs the cut block';
+  if (typeof block.amount !== 'bigint' || block.amount < 0n) return 'sub-revoke amount must be ≥ 0';
+  if (block.balance !== base + block.amount) return 'sub-revoke balance must rise by exactly the swept amount';
+  if (alreadyRevoked) return 'sub-account already revoked by this chain';
+  return undefined;
 }

@@ -51,6 +51,7 @@ import { wireKeyRecovery } from './ui/key-recovery';
 import { wireUpdatePin } from './ui/update-pin';
 import { wireUpdateFace } from './ui/update-face';
 import { wireTransfer } from './ui/transfer';
+import { wireDevices } from './ui/devices';
 import { wireExplorer } from './ui/explorer';
 import { wireContracts, wireContractTemplates } from './ui/contracts';
 import { wireClearLibrary, wireStorageLibrary } from './ui/storage-library';
@@ -98,6 +99,7 @@ wireKeyRecovery();
 wireUpdatePin();
 wireUpdateFace();
 wireTransfer();
+wireDevices();
 wireExplorer();
 wireContracts();
 

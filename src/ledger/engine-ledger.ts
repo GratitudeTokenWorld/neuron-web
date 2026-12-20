@@ -10,6 +10,8 @@ import {
   type StoragePayload,
 } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
+import { createSubOpenBlock, MAX_SUBS_PER_PARENT, subAccountName } from '../engine/core/sub-accounts.js';
+import type { KeyPair } from '../engine/core/keys.js';
 import { authorTimestamp } from '../engine/core/timestamps.js';
 import {
   buildPacketFromChain, verifyPacket, buildMintProofFromChain, verifyMintProof,
@@ -82,7 +84,13 @@ export class EngineLedger extends EventEmitter {
     isHeld: (b) => this.held.get(b.accountId)?.chain[b.index]?.hash === b.hash,
     isFrozen: (pub) => this.equivocated.has(pub),
     isVoided: (hash) => this.isSendVoided(hash),
+    subParentOf: (pub) => this.subParentOf(pub),
+    cutOff: (pub) => this.cutOffOf(pub),
   }, (send) => this.offerSend(send));
+  /** Sub-account revocations on held MAIN chains: sub → each revoker's cut (stratum 1; only the sub's own parent's counts). */
+  private readonly subRevokes = new Map<string, Array<{ main: string; cutIndex: number; cutHash: string }>>();
+  /** main → its sub-accounts whose genesis is held here. Entries leave with their chain (purge, reset). */
+  private readonly subsByParent = new Map<string, Set<string>>();
   /**
    * D21 stratum 1: sends recalled or pooled by a block of a HELD chain (a
    * `recall`, or a checkpoint's `pooled` list) — static facts of validly
@@ -151,8 +159,102 @@ export class EngineLedger extends EventEmitter {
         return b && b.accountId === pub && chain?.[b.index]?.hash === hash ? b : undefined;
       },
       resolvedOnChain: (hash) => this.resolvedSends.get(hash)?.accountId === pub,
-      isSubAccount: false,
+      isSubAccount: chain?.[0]?.type === 'sub-open',
+      genesisType: chain?.[0]?.type,
+      subRevoked: (child) => this.subRevokes.get(child)?.some(r => r.main === pub) ?? false,
     };
+  }
+
+  // ── Sub-accounts (engine/core/sub-accounts.ts) ──────────────────────────────
+
+  /** The main key a held sub-account genesis delegates from; undefined for a main account or an unheld chain. */
+  subParentOf(pub: string): string | undefined {
+    const g = this.held.get(pub)?.chain[0];
+    return g?.type === 'sub-open' ? g.parent : undefined;
+  }
+
+  /** The human behind a key: its main for a sub-account, itself otherwise. Every human count collapses through this. */
+  rootOf(pub: string): string {
+    // A sub of a sub is never created by an honest main (depth one), but a key can sign any delegation:
+    // follow up to the first non-sub, so it still collapses to ONE human (bounded, cycle-safe).
+    let id = pub;
+    for (let i = 0; i < 4; i++) {
+      const p = this.subParentOf(id);
+      if (!p || p === pub) break;
+      id = p;
+    }
+    return id;
+  }
+
+  isSubAccount(pub: string): boolean { return this.subParentOf(pub) !== undefined; }
+
+  /** Where the sub's own parent cut it off, if it did (a revoker that is not the parent cuts nothing). */
+  cutOffOf(pub: string): { index: number; hash: string } | undefined {
+    const parent = this.subParentOf(pub);
+    const r = parent ? this.subRevokes.get(pub)?.find(x => x.main === parent) : undefined;
+    return r && { index: r.cutIndex, hash: r.cutHash };
+  }
+
+  /** A main's sub-accounts held here: name, balance, and whether (and where) it was revoked. */
+  subAccountsOf(main: string): Array<{ pub: string; label: string; balance: number; cutIndex?: number }> {
+    return [...(this.subsByParent.get(main) ?? [])].map(pub => {
+      const chain = this.held.get(pub)!.chain;
+      const cut = this.cutOffOf(pub);
+      return { pub, label: chain[0]!.label ?? '', balance: Number(chain[chain.length - 1]!.balance), ...(cut ? { cutIndex: cut.index } : {}) };
+    });
+  }
+
+  /**
+   * Open a sub-account of `mainPub` under `childKeys` (this device's new key):
+   * the main key signs the delegation, the child key its genesis. No mint.
+   */
+  createSubAccount(mainPub: string, mainKeys: SignerKeys, childKeys: SignerKeys, label: string, now = Date.now()): { block?: Block; error?: string } {
+    const main = this.held.get(mainPub)?.chain[0];
+    if (!main) return { error: 'Account not opened' };
+    if (main.type !== 'open') return { error: 'only a main account creates sub-accounts (depth one)' };
+    if ((this.subsByParent.get(mainPub)?.size ?? 0) >= MAX_SUBS_PER_PARENT) return { error: `at most ${MAX_SUBS_PER_PARENT} sub-accounts` };
+    const block = createSubOpenBlock({
+      network: this.network, child: childKeys as KeyPair, parent: mainKeys as KeyPair, label, timestamp: now, numShards: this.numShards,
+    }, new AccountAccumulator());
+    const r = this.addBlock(block);
+    return r.success ? { block } : { error: r.error };
+  }
+
+  /**
+   * Revoke our sub-account `child`: cut its chain at the head we hold (later
+   * writes — a thief's — back nothing) and sweep its balance there to the
+   * main. The sweep credit is shown once the sub's chain through the cut is
+   * (pending-credits.ts). Written by the MAIN key on the main's chain.
+   */
+  createSubRevoke(mainPub: string, keys: SignerKeys, child: string): { block?: Block; error?: string } {
+    const head = this.getAccountHead(mainPub);
+    if (!head) return { error: 'Account not opened' };
+    if (this.subParentOf(child) !== mainPub) return { error: 'not a sub-account of this account (or its chain is not held here)' };
+    const cut = this.getAccountHead(child)!;
+    const h = this.held.get(mainPub)!;
+    const { fields, base } = this.linkedFields(head);
+    const content: BlockContent = {
+      ...fields, type: 'sub-revoke', balance: base + cut.balance,
+      recipient: child, sourceHash: cut.hash, cutIndex: cut.index, amount: cut.balance,
+    };
+    const err = checkLinkedBlock(content as Block, head, this.ruleCtx);
+    if (err) return { error: err };
+    const block = createBlock(content, keys.priv, h.acc);
+    this.commitLocal(h, block, () => this.applySubRevoke(block));
+    return { block };
+  }
+
+  private applySubRevoke(block: Block): void {
+    const child = block.recipient!;
+    const list = this.subRevokes.get(child) ?? [];
+    if (!list.some(r => r.main === block.accountId)) {
+      list.push({ main: block.accountId, cutIndex: block.cutIndex!, cutHash: block.sourceHash! });
+      this.subRevokes.set(child, list);
+    }
+    if (block.amount! > 0n) this.credits.noteReceive(block);
+    // Anything past the cut may already have been offered or released: re-derive (rare).
+    const chain = this.held.get(child)?.chain;
+    if (chain && chain.length - 1 > block.cutIndex! && this.subParentOf(child) === block.accountId) this.recomputeCredits();
   }
 
   constructor(
@@ -232,6 +334,7 @@ export class EngineLedger extends EventEmitter {
       for (const b of this.held.get(pub)!.chain) {
         if (b.type === 'send' && b.recipient && b.amount !== undefined) this.credits.noteSend(b);
         else if (b.type === 'receive' && b.sourceHash) this.credits.noteReceive(b);
+        else if (b.type === 'sub-revoke' && b.amount) this.credits.noteReceive(b);
       }
     }
     for (const s of this.provenSends.values()) {
@@ -918,7 +1021,17 @@ export class EngineLedger extends EventEmitter {
       this.emitStorageEvent(block);
     } else if (block.type === 'recall' || block.type === 'checkpoint') {
       this.noteResolutions(block);
+    } else if (block.type === 'sub-revoke') {
+      this.applySubRevoke(block);
+    } else if (block.type === 'sub-open' && block.parent) {
+      const set = this.subsByParent.get(block.parent) ?? new Set();
+      set.add(block.accountId);
+      this.subsByParent.set(block.parent, set);
+      // Addressable by key; named `label.main` (subdomain order) when the main's name is known here.
+      const mainName = this.accountsByPub.get(block.parent)?.username;
+      this.registerAccount({ pub: block.accountId, username: (mainName && subAccountName(mainName, block.label ?? '')) || '' });
     }
+    this.credits.noteHeld(block);   // a sweep may wait on this block as its cut
     this.appliedAt.set(block.hash, Date.now());  // foreign block enters the challenge window
     this.emit('block:added', block);
     this.emit('block:confirmed', block);
@@ -1389,6 +1502,12 @@ export class EngineLedger extends EventEmitter {
     this.held.delete(pub);
     this.credits.forgetAccount(pub);
     for (const [h, r] of this.resolvedSends) if (r.accountId === pub) this.resolvedSends.delete(h);
+    for (const [c, list] of this.subRevokes) {
+      const keep = list.filter(r => r.main !== pub);
+      if (keep.length) this.subRevokes.set(c, keep); else this.subRevokes.delete(c);
+    }
+    this.subsByParent.delete(pub);
+    for (const set of this.subsByParent.values()) set.delete(pub);
     this.providerLedger.providers.delete(pub);
     const acc = this.accountsByPub.get(pub);
     if (acc) this.usernameToPub.delete(acc.username);
@@ -1403,6 +1522,8 @@ export class EngineLedger extends EventEmitter {
     this.credits.clear();
     this.resolvedSends.clear();
     this.provenSends.clear();
+    this.subRevokes.clear();
+    this.subsByParent.clear();
     this.nfts.clear();
     this.allBlocks.clear();
     this.equivocated.clear();

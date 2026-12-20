@@ -31,9 +31,19 @@ export interface CreditContext {
    * to it after a release needs `clear` + re-note (EngineLedger.recomputeCredits).
    */
   isVoided?(sendHash: string): boolean;
+  /**
+   * Sub-accounts, stratum 1 like D21: the main whose delegation a held
+   * sub-account genesis carries, and the index its main's held `sub-revoke`
+   * cut it at (that main must be the parent). Blocks past the cut back nothing.
+   */
+  subParentOf?(accountId: string): string | undefined;
+  cutOff?(accountId: string): { index: number; hash: string } | undefined;
 }
 
-interface Pending { hash: string; accountId: string; index: number; sourceHash: string; amount: bigint }
+/** #bySource key prefix for a sub-account sweep waiting on its cut block. */
+const SWEEP = 'sweep:';
+
+interface Pending { hash: string; accountId: string; index: number; sourceHash: string; amount: bigint; sweep: boolean }
 
 export class PendingCredits {
   /** receive hash → its unreleased credit. */
@@ -76,18 +86,22 @@ export class PendingCredits {
   /** Does `send`'s chain cover it without pending credit? */
   isBacked(send: Block): boolean {
     if (this.ctx.isFrozen(send.accountId)) return false;
+    const cut = this.ctx.cutOff?.(send.accountId);
+    if (cut && send.index > cut.index) return false;   // a revoked device's later writes back nothing
     return send.balance - this.#sumPending(send.accountId, send.index) >= 0n;
   }
 
   /** A receive joined a held chain (linkage and S33 already checked). */
   noteReceive(r: Block): void {
     if (!r.sourceHash || r.amount === undefined) return;
-    if (this.#releasable(r.accountId, r.sourceHash, r.amount)) {
-      this.#proven.delete(r.sourceHash);   // consumed
+    const sweep = r.type === 'sub-revoke';
+    if (this.#releasable(r.accountId, r.sourceHash, r.amount, sweep)) {
+      if (!sweep) this.#proven.delete(r.sourceHash);   // consumed (a sweep consumes no proof)
       return;
     }
-    this.#pending.set(r.hash, { hash: r.hash, accountId: r.accountId, index: r.index, sourceHash: r.sourceHash, amount: r.amount });
-    this.#bySource.set(r.sourceHash, r.hash);
+    this.#pending.set(r.hash, { hash: r.hash, accountId: r.accountId, index: r.index, sourceHash: r.sourceHash, amount: r.amount, sweep });
+    // A sweep waits on its cut block under its own key: the cut may be a send whose receive waits too.
+    this.#bySource.set(sweep ? SWEEP + r.sourceHash : r.sourceHash, r.hash);
     let set = this.#byAccount.get(r.accountId);
     if (!set) this.#byAccount.set(r.accountId, set = new Set());
     set.add(r.hash);
@@ -135,19 +149,37 @@ export class PendingCredits {
     return sum;
   }
 
-  #releasable(recipient: string, sourceHash: string, amount: bigint): boolean {
+  #releasable(recipient: string, sourceHash: string, amount: bigint, sweep = false): boolean {
     const src = this.ctx.getBlock(sourceHash);
+    if (sweep) return !!src && this.#sweepShown(src, recipient, amount);
     if (!src || src.type !== 'send' || src.recipient !== recipient || src.amount !== amount) return false;
     if (this.ctx.isFrozen(src.accountId) || this.ctx.isVoided?.(src.hash)) return false;
     if (this.#proven.has(src.hash)) return true;
     return this.ctx.isHeld(src) && this.isBacked(src);
   }
 
+  /**
+   * A main's `sub-revoke` sweeps its sub's balance at the cut: shown once the
+   * sub's chain through the cut is held, is the main's delegated sub, was cut
+   * at exactly that block, and holds that balance with no credit still pending.
+   */
+  #sweepShown(cutBlock: Block, main: string, amount: bigint): boolean {
+    if (!this.ctx.isHeld(cutBlock) || this.ctx.isFrozen(cutBlock.accountId)) return false;
+    if (this.ctx.subParentOf?.(cutBlock.accountId) !== main) return false;
+    if (this.ctx.cutOff?.(cutBlock.accountId)?.hash !== cutBlock.hash) return false;
+    return cutBlock.balance === amount && this.#sumPending(cutBlock.accountId, cutBlock.index) === 0n;
+  }
+
+  /** Any block joined a held chain: a sweep waiting on it as its cut may now be shown. */
+  noteHeld(b: Block): void {
+    if (this.#bySource.has(SWEEP + b.hash)) this.#resolve([SWEEP + b.hash]);
+  }
+
   #remove(receiveHash: string): void {
     const p = this.#pending.get(receiveHash);
     if (!p) return;
     this.#pending.delete(receiveHash);
-    this.#bySource.delete(p.sourceHash);
+    this.#bySource.delete(p.sweep ? SWEEP + p.sourceHash : p.sourceHash);
     const set = this.#byAccount.get(p.accountId);
     set?.delete(receiveHash);
     if (set && set.size === 0) this.#byAccount.delete(p.accountId);
@@ -159,9 +191,12 @@ export class PendingCredits {
     while (queue.length) {
       const rh = this.#bySource.get(queue.pop()!);
       const p = rh ? this.#pending.get(rh) : undefined;
-      if (!p || !this.#releasable(p.accountId, p.sourceHash, p.amount)) continue;
+      if (!p || !this.#releasable(p.accountId, p.sourceHash, p.amount, p.sweep)) continue;
       this.#remove(p.hash);
-      this.#proven.delete(p.sourceHash);
+      if (!p.sweep) this.#proven.delete(p.sourceHash);
+      // A sweep of this chain's cut waits on this chain's pending credit.
+      const cut = this.ctx.cutOff?.(p.accountId);
+      if (cut && this.#bySource.has(SWEEP + cut.hash)) queue.push(SWEEP + cut.hash);
       // The released credit may back sends of the same chain that spent it.
       const waiting = this.#unbacked.get(p.accountId);
       if (!waiting) continue;

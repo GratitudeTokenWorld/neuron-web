@@ -160,21 +160,22 @@ describe('state is bounded', () => {
 });
 
 describe('domain-shaped names (Lucian, 2026-09-22)', () => {
-  it('builds lucian.sensor1 from a root and a label', () => {
-    expect(subAccountName('lucian', 'sensor1')).toBe('lucian.sensor1');
-    expect(parseName('lucian.sensor1')).toEqual({ root: 'lucian', label: 'sensor1' });
+  it('builds sensor1.lucian (subdomain order) from a root and a label', () => {
+    expect(subAccountName('lucian', 'sensor1')).toBe('sensor1.lucian');
+    expect(subAccountName('luci', 'home')).toBe('home.luci');
+    expect(parseName('sensor1.lucian')).toEqual({ root: 'lucian', label: 'sensor1' });
     expect(parseName('lucian')).toEqual({ root: 'lucian' });
   });
 
   it('scopes labels to their parent, so two people can both have a phone', () => {
     // The namespace win: adding a device never competes for a global name.
-    expect(subAccountName('lucian', 'phone')).toBe('lucian.phone');
-    expect(subAccountName('maria', 'phone')).toBe('maria.phone');
+    expect(subAccountName('lucian', 'phone')).toBe('phone.lucian');
+    expect(subAccountName('maria', 'phone')).toBe('phone.maria');
   });
 
   it('FORBIDS a dot in a root username — the impersonation rule', () => {
     // Without this, someone registers the top-level name `lucian.support` and
-    // is indistinguishable from Lucian's sub-account. No forgery needed; the
+    // — in subdomain order `support.lucian` — is indistinguishable from Lucian's sub-account. No forgery needed; the
     // namespaces would simply overlap.
     expect(isValidRootName('lucian.support')).toBe(false);
     expect(subAccountName('lucian.support', 'x')).toBeNull();
@@ -212,8 +213,9 @@ describe('domain-shaped names (Lucian, 2026-09-22)', () => {
   });
 
   it('identifies which names belong to a given human', () => {
-    expect(isUnderRoot('lucian.sensor1', 'lucian')).toBe(true);
-    expect(isUnderRoot('maria.sensor1', 'lucian')).toBe(false);
+    expect(isUnderRoot('sensor1.lucian', 'lucian')).toBe(true);
+    expect(isUnderRoot('sensor1.maria', 'lucian')).toBe(false);
+    expect(isUnderRoot('lucian.sensor1', 'lucian')).toBe(false);   // the old order names a human 'sensor1'
     // A root name is not under itself: it IS the human, not a device.
     expect(isUnderRoot('lucian', 'lucian')).toBe(false);
   });

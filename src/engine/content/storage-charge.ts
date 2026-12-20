@@ -37,7 +37,7 @@ export function storageChargePeriodMs(): number {
 
 /** The storage state a block leaves its account in. An open block carries none. */
 export function storedBytesOf(block: { type: string; storedBytes?: number }): number {
-  return block.type === 'open' ? 0 : (block.storedBytes ?? 0);
+  return block.type === 'open' || block.type === 'sub-open' ? 0 : (block.storedBytes ?? 0);
 }
 
 /** The charge a block realised (absent = 0). */

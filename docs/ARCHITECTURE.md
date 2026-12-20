@@ -2296,36 +2296,74 @@ SUPERNODE.md → *TLS termination*) and baked as `/dns4/…/wss` addresses, whic
 the proxy does not map, so it is inert on the dev server too; it remains only to
 be deleted (CLAUDE.md → *Remove before production*).
 
-### 10.7 Sub-accounts — many keys, one human (built, UNWIRED)
+### 10.7 Sub-accounts — many keys, one human (wired 2026-12-20; needs a wipe)
 
-`src/engine/core/sub-accounts.ts` is complete and tested with no caller
-(DECISIONS → *Implemented but NOT wired*; §14.3). It exists for devices,
-sensor fleets and domain identities that each need their own key, and its
-danger is that **every Sybil defence here is priced in humans** — the
-per-reader attestation cap, the distinct-reader floor, consensus weight
-(CUSTODY-PROOFS.md → B6). Unless sub-accounts collapse to their human
-everywhere it matters, identity becomes free. The rules that prevent that:
+Devices, sensor fleets and domain identities each need their own key — and
+**every Sybil defence here is priced in humans** (CUSTODY-PROOFS.md → B6), so a
+sub-account must collapse to its human everywhere it counts. Since 2026-12-20
+sub-accounts double as **per-device accounts**: each device has its own key and
+its own chain (so two devices never write one chain and fork it), and a lost
+device is revoked alone while its person stays one human.
 
-- **`rootOf` collapses a key to its human**, and every cap, floor and budget is
-  counted against the root, never the signing key.
-- **`consensusWeightFactor` is 0 for a sub-account**: weight is personhood, and
-  a device that added weight would let one human buy votes with hardware.
-- **Depth is exactly one.** A sub-account may not issue sub-accounts, and a
-  parent may not become one; otherwise a compromised device mints an unbounded
-  tree its owner never authorised and cannot even enumerate. A key has one
-  parent, or `rootOf` is ambiguous and a cap can be counted twice. The
-  namespace says the same: exactly one dot, two levels.
-- **A root name may never contain a dot**, or someone registers `lucian.support`
-  and is indistinguishable from Lucian's sub-account — impersonation with no
-  forgery. Labels are scoped to the parent, so `lucian.phone` and `maria.phone`
-  coexist without a global landrush.
-- **Delegations bind to the parent's account id, never its username**; the
-  displayed name is derived at render time, so a rename neither strands the
-  children nor lets a changed name inherit someone else's reputation.
-- **Names are lowercase ASCII, digits and hyphen only** (≤32 per part):
-  Unicode allows homographs (`luciаn` with a Cyrillic `а`) that defeat every
-  visual check, and case would make `Lucian` and `lucian` two accounts.
-  `parseName` returns null on anything malformed rather than salvaging it.
+**On chain** (`engine/core/sub-accounts.ts`, codec tags 14–15):
+- `sub-open` — a sub's genesis: `parent` (the main key), `label`, and
+  `delegation` = the main key's signature over `network ‖ parent ‖ child ‖
+  label`. Balance 0 (no mint: the human was minted once). Self-contained like an
+  open, so it validates in any replay order (`subOpenError`, from `checkGenesis`).
+- `sub-revoke` — on the MAIN's chain, signed by the main key: `recipient` = the
+  sub, `cutIndex` + `sourceHash` = the last sub block the main honours, `amount`
+  = the sub's balance there, credited to the main. The block rule is
+  deterministic in the main's own chain: the main's genesis is an attested
+  `open` (a sub cannot revoke), it revokes a given sub once, balance rises by
+  exactly `amount` (`subRevokeError`). **Authority is the main key on its own
+  chain; nothing is ranked by time across signers (T3).**
+- Stratum 1 again (like D21): the cut is a static fact of a held main chain,
+  honoured only when the revoker is the sub's own parent. The sub's blocks past
+  the cut back nothing (`isBacked` false), so a thief's sends after the cut leave
+  their receives pending forever; a cut arriving after such a send was released
+  re-derives D16. The sweep credit is shown once the sub's chain through the cut
+  is held, IS the main's delegated sub, and holds `amount` with nothing pending
+  (keyed apart from a receive of the same block — the cut may be a send).
+  MEASURED: every replay order agrees (30 shuffles, `ledger/sub-accounts.test.ts`).
+- Attacks performed (`ledger/sub-accounts.test.ts`, `relay/sub-admission.test.ts`):
+  a delegation by another key, for another network or label, a minting genesis,
+  a sub revoking (itself or a sibling), a stranger revoking someone's device (its
+  sweep never shows, the device is not cut), revoking twice, a thief writing
+  after the cut, a sub's sub (collapses to the one human; the author path and
+  the relay refuse to make one). **Ceiling:** what a stolen key spends BEFORE
+  the main revokes is spent; a device should hold little.
+
+**Who counts what.**
+- `EngineLedger.rootOf` (one hop, bounded walk): the human behind a key.
+- UBI (D21): only attested `open`s count as humans, and a sub's checkpoint may
+  not credit a share (`isSubAccount` in the block rule).
+- Face/Sybil: a sub-open carries no attestation and takes no face slot.
+- Relay admission (`relay/engine-blocks.ts`): a sub-open is archived only when
+  the main's ATTESTED open is archived there (depth one), at most
+  `MAX_SUBS_PER_PARENT` = 16 per main — the bound on what one human's keys cost
+  the archive, presence and discovery (a sub's genesis counts as an open for
+  `hasOpen`, so one human can list ≤ 17 storage devices).
+- Storage failure domains (`network/storage/domains.ts`): one human's devices
+  and the main share a `human:<main>` hint, which can only MERGE holders — one
+  person's devices are one copy (`failure-domain.test.ts`).
+- **Not collapsed:** the distinct-reader floor (S4) — a settle block is
+  validated by every holder, so `rootOf` there would have to be deterministic
+  from the receipts alone; it is not passed, and three fresh keys pass the floor
+  anyway (S4's decision). Governance: unbuilt.
+- **Light (G2) claims of a sub's send are refused**: `verifyPacket` requires an
+  attested genesis. Holders of the sub's chain claim it. Fix (unbuilt): the
+  packet carries the main's open, checked as the delegation's root.
+
+**Names** are subdomain-ordered, `home.luci` (label, then the main's username;
+Lucian 2026-12-20, superseding `lucian.subaccount1`). A root name may never
+contain a dot, or `support.lucian` could be registered as a root and pass for
+Lucian's device. Delegations bind to the main's key, never its username.
+Lowercase ASCII, digits and hyphen only (≤ 32 per part); `parseName` refuses
+anything malformed rather than salvaging it.
+
+**UI** (`ui/devices.ts`): Account tab → Devices — add THIS device as a sub of a
+local main (a new key; it answers to the main's PIN), list, revoke (cut at the
+held head, sweep). Linking another physical device (QR) is not built.
 
 ## 11. Fan-IN: the invariant read from the other direction
 

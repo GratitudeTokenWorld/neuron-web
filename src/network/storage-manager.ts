@@ -212,6 +212,9 @@ export class StorageManager extends EventEmitter {
     this.domains = new FailureDomains({
       knownProviders: () => this.ledger.storageProviders.keys(),
       providerOf: pub => this.providerOf(pub),
+      // Optional on the ledger: test doubles predate sub-accounts.
+      rootOf: pub => this.ledger.rootOf?.(pub) ?? pub,
+      hasSubs: pub => (this.ledger.subAccountsOf?.(pub).length ?? 0) > 0,
     });
     this.observed = new GossipObservations({
       isKnownProvider: pub => !!this.providerOf(pub),

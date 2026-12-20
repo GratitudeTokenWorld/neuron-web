@@ -21,6 +21,9 @@ export class FailureDomains {
     /** Every known provider key — inference runs once over these, not per CID. */
     knownProviders: () => Iterable<string>;
     providerOf: (pub: string) => { deviceId?: string } | undefined;
+    /** The human behind a key (EngineLedger.rootOf): one person's devices are ONE copy, never several. */
+    rootOf?: (pub: string) => string;
+    hasSubs?: (pub: string) => boolean;
   }) {}
 
   /**
@@ -88,7 +91,11 @@ export class FailureDomains {
           correlation: this.correlation,
           declared: pub => {
             const p = this.deps.providerOf(pub);
-            return p?.deviceId ? `dev:${p.deviceId}` : undefined;
+            const root = this.deps.rootOf?.(pub) ?? pub;
+            const hints = p?.deviceId ? [`dev:${p.deviceId}`] : [];
+            // A sub-account's device, and the main's own key when it has devices, share one human's group.
+            if (root !== pub || this.deps.hasSubs?.(pub)) hints.push(`human:${root}`);
+            return hints;
           },
         }),
       };

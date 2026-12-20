@@ -185,7 +185,7 @@ export class FailureCorrelation {
 export function inferDomains(args: {
   holders: readonly string[];
   correlation: FailureCorrelation;
-  declared?: (holder: string) => string | undefined;
+  declared?: (holder: string) => string | readonly string[] | undefined;
 }): Map<string, string> {
   const { holders, correlation, declared } = args;
   const parent = new Map<string, string>();
@@ -204,10 +204,12 @@ export function inferDomains(args: {
   if (declared) {
     const byDeclared = new Map<string, string>();
     for (const h of holders) {
-      const d = declared(h);
-      if (!d) continue;
-      const seen = byDeclared.get(d);
-      if (seen) union(h, seen); else byDeclared.set(d, h);
+      const ds = declared(h);
+      // Several hints merge on each: a shared deviceId, or one human's devices (sub-accounts → their main).
+      for (const d of typeof ds === 'string' ? [ds] : ds ?? []) {
+        const seen = byDeclared.get(d);
+        if (seen) union(h, seen); else byDeclared.set(d, h);
+      }
     }
   }
 
@@ -236,7 +238,7 @@ export function inferDomains(args: {
 export function independentCount(args: {
   holders: readonly string[];
   correlation: FailureCorrelation;
-  declared?: (holder: string) => string | undefined;
+  declared?: (holder: string) => string | readonly string[] | undefined;
 }): number {
   return new Set(inferDomains(args).values()).size;
 }

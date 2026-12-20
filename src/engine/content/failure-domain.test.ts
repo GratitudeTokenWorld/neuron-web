@@ -93,6 +93,15 @@ describe('the self-asserted hint can only merge, never split', () => {
     expect(independentCount({ holders: ['a', 'b', 'c'], correlation: c, declared })).toBe(2);
   });
 
+  it('one human\'s devices (sub-accounts) are one copy, whatever their deviceIds claim', () => {
+    // main m with devices d1, d2 (each its own sub-account key and deviceId); x is someone else.
+    const root: Record<string, string> = { m: 'm', d1: 'm', d2: 'm', x: 'x' };
+    const declared = (h: string) => [`dev:${h}`, ...(h === 'x' ? [] : [`human:${root[h]}`])];
+    expect(independentCount({ holders: ['m', 'd1', 'd2', 'x'], correlation: c, declared })).toBe(2);
+    // Without the human hint: four.
+    expect(independentCount({ holders: ['m', 'd1', 'd2', 'x'], correlation: c, declared: (h: string) => `dev:${h}` })).toBe(4);
+  });
+
   it('does not let a claim of separateness override observed co-failure', () => {
     // The whole point: deviceId is a random UUID in localStorage, so "we are
     // different machines" is a free assertion. Evidence outranks it.
