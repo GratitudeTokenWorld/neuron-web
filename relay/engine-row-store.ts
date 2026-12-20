@@ -28,7 +28,11 @@ export interface EngineRow {
 
 /** The keys filed under one index id (`${network}\0${accountId | recipient | tokenId}`). */
 interface Bucket { readonly id: string; readonly keys: Set<string> }
-interface AccountBucket extends Bucket { head: number }
+interface AccountBucket extends Bucket {
+  head: number;
+  /** Rows at index 0: the archive admits one only through the open rule (engine-blocks.ts → admissibleOpen). */
+  opens: number;
+}
 
 /**
  * Where one key is filed — recorded when filed, so removal never re-derives it
@@ -68,6 +72,7 @@ const newBucket = (id: string): Bucket => ({ id, keys: new Set() });
 interface StorageRow { key: string; seq: number; register: boolean; index: number; timestamp: number; usable: boolean }
 
 interface ProviderState {
+  account: string;
   /** Its place on the discovery ring (T4) — a function of the account alone, so fixed. */
   ring: string;
   rows: Map<string, StorageRow>;
@@ -75,8 +80,18 @@ interface ProviderState {
   reg?: StorageRow; dereg?: StorageRow;
   /** seq of the account's first register / deregister: its place in the fold's maps. */
   firstReg?: number; firstDereg?: number;
-  placed: 'ranked' | 'departed' | null;
+  /** `listed`: registered, usable and present — on the ring a page is cut from. */
+  placed: 'listed' | 'departed' | null;
 }
+
+/**
+ * Is this account present enough to be offered for discovery (relay/presence.ts
+ * → isListedForDiscovery). The store asks when it places a provider and is told
+ * (`relistProvider`) when the answer changes. The store adds its own condition:
+ * the account's open is archived here, so every listed provider is an attested
+ * human — a register and a beacon each cost only a keypair.
+ */
+export type DiscoveryListed = (network: string, account: string) => boolean;
 
 /**
  * A signed block's timestamp is whatever JSON its signer chose. Its key is
@@ -113,21 +128,26 @@ function partitionPoint<T>(arr: readonly T[], before: (x: T) => boolean): number
 
 /**
  * One network's provider-discovery state, kept in the shape selectDiscoveryBlocks
- * answers from: live registrations in ring order (T4), and departures sorted by
- * time so the recent ones (the tombstones it serves) are a binary search away.
+ * answers from: LISTED registrations — usable and present — in ring order (T4),
+ * and departures sorted by time so the recent ones (the tombstones it serves)
+ * are a binary search away. A registration whose provider has gone quiet stays
+ * filed with its row (the archive keeps the block) but off the ring, so a page
+ * is never spent on it and a request never walks past it.
  */
 class ProviderIndex {
-  constructor(private readonly ringKey: string) {}
+  constructor(private readonly ringKey: string, private readonly listed: (account: string) => boolean) {}
   readonly #accounts = new Map<string, ProviderState>();
-  readonly #ranked: ProviderState[] = [];
+  readonly #listed: ProviderState[] = [];
   readonly #departed: ProviderState[] = [];
 
   get size() { return this.#accounts.size; }
+  /** Providers on the ring a page is cut from. */
+  get listedCount() { return this.#listed.length; }
 
   /** `newest`: no row of this account was archived after it, so it folds in O(1). */
   add(account: string, row: StorageRow, newest: boolean) {
     let st = this.#accounts.get(account);
-    if (!st) this.#accounts.set(account, st = { ring: discoveryRingPosition(account, this.ringKey), rows: new Map(), placed: null });
+    if (!st) this.#accounts.set(account, st = { account, ring: discoveryRingPosition(account, this.ringKey), rows: new Map(), placed: null });
     this.#unplace(st);
     st.rows.set(row.key, row);
     if (newest) this.#fold(st, row); else this.#refold(st);
@@ -144,6 +164,14 @@ class ProviderIndex {
     this.#place(st);
   }
 
+  /** Its presence changed: on or off the ring. */
+  relist(account: string) {
+    const st = this.#accounts.get(account);
+    if (!st) return;
+    this.#unplace(st);
+    this.#place(st);
+  }
+
   /**
    * selectDiscoveryBlocks' answer, as keys: `limit` registrations from where
    * the asker's `salt` starts on the ring, then the recent departures — at most
@@ -154,7 +182,7 @@ class ProviderIndex {
    */
   select(limit: number, now: number, salt: string): string[] {
     const n = Math.max(0, Math.floor(limit));
-    const ring = this.#ranked;
+    const ring = this.#listed;
     const start = discoveryStart(salt);
     let first = partitionPoint(ring, st => st.ring < start);
     if (first >= ring.length) first = 0;
@@ -187,18 +215,18 @@ class ProviderIndex {
   }
 
   #place(st: ProviderState) {
-    const into = gone(st) ? this.#departed : st.reg?.usable ? this.#ranked : null;
-    st.placed = into === this.#departed ? 'departed' : into ? 'ranked' : null;
+    const into = gone(st) ? this.#departed : st.reg?.usable && this.listed(st.account) ? this.#listed : null;
+    st.placed = into === this.#departed ? 'departed' : into ? 'listed' : null;
     if (!into) return;
-    const order = into === this.#ranked ? rankOrder : departOrder;
+    const order = into === this.#listed ? rankOrder : departOrder;
     into.splice(partitionPoint(into, x => order(x, st) < 0), 0, st);
   }
 
   /** Call BEFORE changing st's fields: the binary search runs on the order it was placed by. */
   #unplace(st: ProviderState) {
     if (!st.placed) return;
-    const from = st.placed === 'ranked' ? this.#ranked : this.#departed;
-    const order = st.placed === 'ranked' ? rankOrder : departOrder;
+    const from = st.placed === 'listed' ? this.#listed : this.#departed;
+    const order = st.placed === 'listed' ? rankOrder : departOrder;
     let i = partitionPoint(from, x => order(x, st) < 0);
     // Unreachable while the order is total (timestampKey); a miss must still
     // never leave a stale entry behind.
@@ -247,9 +275,12 @@ export class EngineRowStore extends Map<string, EngineRow> {
   /** `${network}\0${tokenId}` → keys of its nft-mint rows. */
   readonly #mints = new Map<string, Bucket>();
   readonly #providers = new Map<string, ProviderIndex>();
+  readonly #listed: DiscoveryListed;
 
-  constructor(ringKey?: string) {
+  /** `listed`: who discovery may offer (relay/presence.ts); required, so no store lists the silent by default. */
+  constructor(listed: DiscoveryListed, ringKey?: string) {
     super();
+    this.#listed = listed;
     this.discoveryRingKey = ringKey ?? bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   }
 
@@ -311,7 +342,21 @@ export class EngineRowStore extends Map<string, EngineRow> {
     return (this.#providers.get(network)?.select(limit, now, salt) ?? []).map(k => super.get(k)!);
   }
 
+  /** Registered providers currently listed for discovery in `network` (diagnostics, tests). */
+  listedProviders(network: string): number {
+    return this.#providers.get(network)?.listedCount ?? 0;
+  }
+
+  /** `account`'s presence listing changed (relay/presence.ts): move it on or off the ring. O(log n + ring splice). */
+  relistProvider(network: string, account: string) {
+    this.#providers.get(network)?.relist(account);
+  }
+
   // ── Filing ────────────────────────────────────────────────────────────────
+
+  #opened(network: string, account: string): boolean {
+    return (this.#accounts.get(at(network, account))?.opens ?? 0) > 0;
+  }
 
   #inArchiveOrder(keys: Set<string> | undefined): EngineRow[] {
     if (!keys) return [];
@@ -327,9 +372,10 @@ export class EngineRowStore extends Map<string, EngineRow> {
     if (!isStr(network)) return;
 
     if (isStr(row.accountId) && isIndex(row.index)) {
-      const bucket = fileIn(this.#accounts, at(network, row.accountId), key, id => ({ id, keys: new Set(), head: -1 }));
+      const bucket = fileIn(this.#accounts, at(network, row.accountId), key, id => ({ id, keys: new Set(), head: -1, opens: 0 }));
       if (row.index > bucket.head) bucket.head = row.index;
       filing.account = bucket;
+      if (row.index === 0 && ++bucket.opens === 1) this.#providers.get(network)?.relist(row.accountId);
     }
     if ((row.type === 'send' || row.type === 'nft-send') && isStr(row.recipient)) {
       filing.inbound = fileIn(this.#inbound, at(network, row.recipient), key, newBucket);
@@ -342,7 +388,10 @@ export class EngineRowStore extends Map<string, EngineRow> {
       if (s) {
         filing.provider = { network, account: s.account };
         let providers = this.#providers.get(network);
-        if (!providers) this.#providers.set(network, providers = new ProviderIndex(this.discoveryRingKey));
+        if (!providers) {
+          this.#providers.set(network, providers = new ProviderIndex(
+            this.discoveryRingKey, a => this.#opened(network, a) && this.#listed(network, a)));
+        }
         providers.add(s.account, s.row, seq === undefined);
       }
     }
@@ -353,12 +402,13 @@ export class EngineRowStore extends Map<string, EngineRow> {
     this.#filed.delete(key);
     const bucket = filing.account;
     if (bucket) {
-      const index = super.get(key)!.index;
+      const { index, network, accountId } = super.get(key)!;
       unfileFrom(this.#accounts, bucket, key);
       if (bucket.keys.size > 0 && !(index < bucket.head)) {
         bucket.head = -1;
         for (const k of bucket.keys) { const i = super.get(k)!.index; if (i > bucket.head) bucket.head = i; }
       }
+      if (index === 0 && --bucket.opens === 0) this.#providers.get(network)?.relist(accountId);
     }
     if (filing.inbound) unfileFrom(this.#inbound, filing.inbound, key);
     if (filing.mint) unfileFrom(this.#mints, filing.mint, key);

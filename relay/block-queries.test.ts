@@ -22,15 +22,20 @@ import { MAX_FUTURE_SKEW_MS } from './files.js';
 const tsKey = (ts: unknown) => { try { const t = Number(ts); return Number.isNaN(t) ? Infinity : t; } catch { return Infinity; } };
 
 const scan = {
-  providers(rows: Iterable<EngineRow>, network: string, limit: number, now: number, salt = '', ringKey = '') {
+  providers(
+    rows: Iterable<EngineRow>, network: string, limit: number, now: number, salt = '', ringKey = '',
+    listed: (network: string, account: string) => boolean = LIST_ALL,
+  ) {
     const blocks = [];
+    // Listed: present, AND its open archived here (an index-0 row is admitted only as an attested open).
+    const opened = new Set([...rows].filter(r => r.network === network && r.index === 0).map(r => r.accountId));
     for (const row of rows) {
       if (row.network !== network) continue;
       const rowType = String(row.type || '');
       if (rowType !== 'storage-register' && rowType !== 'storage-deregister') continue;
       try { blocks.push(decodeBlock(row.block)); } catch { /* skip bad row */ }
     }
-    const served = selectDiscoveryBlocks(blocks, limit, now, { salt, ringKey });
+    const served = selectDiscoveryBlocks(blocks, limit, now, { salt, ringKey, listed: a => opened.has(a) && listed(network, a) });
     const regs = served.filter(b => b.type === 'storage-register');
     const tombs = served.filter(b => b.type === 'storage-deregister')
       .map((b, pos) => ({ b, pos, t: tsKey(b.timestamp) }))
@@ -97,6 +102,9 @@ const scan = {
 const OUTSIDER = '02' + 'a1'.repeat(32);
 const T1 = 'aa'.repeat(32);
 const T2 = 'bb'.repeat(32);
+/** The scans predate presence listing: every usable registration is listed. */
+const LIST_ALL = () => true;
+
 const NOW = 50_000_000 + 3 * MAX_OFFLINE_MS;      // so STALE is a timestamp a block can carry (≥ 0)
 const RECENT = NOW - MAX_OFFLINE_MS;            // inside the tombstone window
 const STALE = NOW - 3 * MAX_OFFLINE_MS;         // past it
@@ -165,7 +173,9 @@ const rowOf = (block: Block, network: string): EngineRow => ({
   block: encodeBlock(block), type: block.type, recipient: block.recipient, tokenId: block.tokenId,
 });
 
-function expectAgreement(store: EngineRowStore, chains: TestChain[]) {
+function expectAgreement(
+  store: EngineRowStore, chains: TestChain[], listed: (network: string, account: string) => boolean = LIST_ALL,
+) {
   const rows = [...store.values()];
   const pubs = [...chains.map(c => c.pub), OUTSIDER, 'nobody'];
   const hashes = [...new Set(rows.map(r => r.hash)), 'f'.repeat(64)];
@@ -176,7 +186,7 @@ function expectAgreement(store: EngineRowStore, chains: TestChain[]) {
       for (const now of nows) {
         for (const salt of ['', 'a', 'salt-2', 'ff'.repeat(16)]) {
           expect(selectProviderBlocks(store, network, limit, now, salt), `providers ${network} ${limit} ${now} ${salt}`)
-            .toEqual(scan.providers(rows, network, limit, now, salt, store.discoveryRingKey));
+            .toEqual(scan.providers(rows, network, limit, now, salt, store.discoveryRingKey, listed));
         }
       }
     }
@@ -203,14 +213,14 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
   it('on a shuffled archive with forks, rank ties, duplicate token ids and departures', () => {
     for (const seed of [1, 2, 3]) {
       const rand = mulberry32(seed);
-      const store = new EngineRowStore();
+      const store = new EngineRowStore(LIST_ALL);
       for (const { block, network } of shuffled(rows, rand)) store.set(block.hash, rowOf(block, network));
       expectAgreement(store, chains);
     }
   });
 
   it('the fixture exercises what it claims (so agreement is not vacuous)', () => {
-    const store = new EngineRowStore();
+    const store = new EngineRowStore(LIST_ALL);
     for (const { block, network } of rows) store.set(block.hash, rowOf(block, network));
     expect(selectProviderBlocks(store, 'testnet', 50, NOW).length).toBeGreaterThan(3);   // ranked + a tombstone
     expect(selectProviderBlocks(store, 'mainnet', 50, NOW).length).toBe(1);
@@ -224,7 +234,7 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
   it('after rows are removed, re-added (a new place in archive order) and replaced in place', () => {
     for (const seed of [4, 5]) {
       const rand = mulberry32(seed);
-      const store = new EngineRowStore();
+      const store = new EngineRowStore(LIST_ALL);
       for (const { block, network } of rows) store.set(block.hash, rowOf(block, network));
       const removed = rows.filter(() => rand() < 0.3);
       for (const { block } of removed) expect(store.delete(block.hash)).toBe(true);
@@ -246,8 +256,37 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
     }
   });
 
+  it('with presence: the page is the same salted ring slice, cut from the LISTED providers only (T4)', () => {
+    for (const seed of [6, 7]) {
+      const rand = mulberry32(seed);
+      const heard = new Set<string>();
+      const listed = (network: string, account: string) => heard.has(`${network}\0${account}`);
+      const store = new EngineRowStore(listed);
+      const relist = (network: string, account: string, on: boolean) => {
+        if (on) heard.add(`${network}\0${account}`); else heard.delete(`${network}\0${account}`);
+        store.relistProvider(network, account);
+      };
+      const accounts = [...chains.map(c => c.pub), OUTSIDER];
+      // Half heard before their rows arrive, the rest after.
+      for (const a of accounts) if (rand() < 0.5) relist('testnet', a, true);
+      for (const { block, network } of shuffled(rows, rand)) store.set(block.hash, rowOf(block, network));
+      const all = new EngineRowStore(LIST_ALL);
+      for (const { block, network } of rows) all.set(block.hash, rowOf(block, network));
+      // Not vacuous: some registered providers are listed and some are not.
+      expect(store.listedProviders('testnet')).toBeGreaterThan(0);
+      expect(store.listedProviders('testnet')).toBeLessThan(all.listedProviders('testnet'));
+      expectAgreement(store, chains, listed);
+      for (const a of accounts) relist('testnet', a, rand() < 0.5);
+      relist('mainnet', chains[6].pub, true);
+      expectAgreement(store, chains, listed);
+      for (const a of accounts) relist('testnet', a, false);
+      expectAgreement(store, chains, listed);
+      expect(store.listedProviders('testnet')).toBe(0);
+    }
+  });
+
   it('every index entry goes with its row: delete-all and clear both leave nothing behind', () => {
-    const store = new EngineRowStore();
+    const store = new EngineRowStore(LIST_ALL);
     for (const { block, network } of rows) store.set(block.hash, rowOf(block, network));
     expect(store.indexEntries).toBeGreaterThan(rows.length);
     for (const { block } of rows) store.delete(block.hash);
@@ -267,7 +306,7 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
   });
 
   it('tombstones are bounded: none dated past the skew, at most `limit`, the newest kept', () => {
-    const store = new EngineRowStore();
+    const store = new EngineRowStore(LIST_ALL);
     // Fresh keys, no register needed: each one a deregister its signer dated.
     const far = [Number.MAX_SAFE_INTEGER, 2 ** 52, NOW + MAX_FUTURE_SKEW_MS + 1].map(timestamp =>
       new TestChain().append('storage-deregister', { storage: {}, timestamp }));
@@ -283,7 +322,7 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
   });
 
   it('the newest register leaving re-ranks the provider on the one before it', () => {
-    const store = new EngineRowStore();
+    const store = new EngineRowStore(LIST_ALL);
     const p = new TestChain();
     const r1 = p.append('storage-register', { storage: { capacityGB: 2 }, timestamp: 100 });
     const r2 = p.append('storage-register', { storage: { capacityGB: 0 }, timestamp: 200 });   // unusable

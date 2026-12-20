@@ -26,14 +26,21 @@ import { MAX_OFFLINE_MS, type StorageProviderState } from './provider-ledger.js'
  * sim/liveness-evidence.ts). The archive's secret `ringKey` stops a registrant
  * grinding its key onto one arc; the asker's salt stops the archive (or anyone)
  * fixing the start. An attacker's expected share of a page is its share of
- * providers, which one-human-one-account bounds. A ring, not a per-request
- * salted sort, so the indexed archive answers in O(limit).
+ * LISTED providers — the relay lists only accounts whose attested open it holds
+ * and whose beacon it heard lately (relay/engine-row-store.ts), so
+ * one-human-one-account bounds it. A ring, not a per-request salted sort, so
+ * the indexed archive answers in O(limit).
  */
 export interface DiscoveryOrder {
   /** The asker's, fresh per request. */
   salt?: string;
   /** The archive's secret (per process); '' in the pure tests. */
   ringKey?: string;
+  /**
+   * Which registered providers the page may offer — the relay's: those whose
+   * presence beacon it heard lately (relay/presence.ts). Absent: all of them.
+   */
+  listed?: (accountId: string) => boolean;
 }
 
 /** A provider's place on an archive's discovery ring. */
@@ -77,10 +84,13 @@ export function selectDiscoveryBlocks(
     return !reg || dr.index > reg.index;
   };
 
-  // A relay has no durable liveness signal (liveness is the asker's job, from
-  // observed service), so the page is a slice of the ring, never a ranking.
+  // Presence (self-posted) only narrows WHO is offered: a registration nobody
+  // has heard from lately is not spent a slot on. Liveness and selection stay
+  // the asker's, from observed service — so the page is a slice of the ring,
+  // never a ranking, and no timestamp orders it.
+  const listed = order.listed ?? (() => true);
   const ring = [...registers.entries()]
-    .filter(([pub, reg]) => validCapacity(reg.storage?.capacityGB) && !gone(pub))
+    .filter(([pub, reg]) => validCapacity(reg.storage?.capacityGB) && !gone(pub) && listed(pub))
     .map(([pub, reg]) => ({ pos: discoveryRingPosition(pub, order.ringKey), reg }))
     .sort((a, b) => (a.pos < b.pos ? -1 : a.pos > b.pos ? 1 : 0));
   const start = discoveryStart(order.salt);

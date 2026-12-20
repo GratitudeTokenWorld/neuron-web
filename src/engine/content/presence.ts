@@ -11,6 +11,15 @@
  * - The verifier rebuilds the signed bytes from the fields (SCREENING.md §3).
  */
 
+import { STORAGE_EPOCH_MS } from './provider-ledger.js';
+
+/**
+ * How often a holder re-posts its beacon (StorageManager's stats timer): 30 min
+ * at production timing. A relay lists a provider for discovery only while it
+ * has heard one within a few of these (relay/presence.ts), so they share it.
+ */
+export const presenceRepostMs = () => Math.max(5_000, STORAGE_EPOCH_MS / 48);
+
 /** How a provider says where it is. */
 export interface PresenceBeacon {
   /** The provider's account id; also the signer. */

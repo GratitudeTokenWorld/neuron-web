@@ -3,11 +3,15 @@
  */
 
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
+import { presenceRepostMs } from '../../engine/content/presence';
 
 // Every cadence is a FRACTION of the timing profile, never wall-clock, or the
 // compressed `fast` profile would look broken (SCREENING.md §8).
-/** How often scores are re-emitted to the UI so time-based figures stay current. */
-export const statsRefreshMs = () => Math.max(5_000, STORAGE_EPOCH_MS / 48);   // 30 min at production timing
+/**
+ * How often scores are re-emitted to the UI so time-based figures stay current,
+ * and presence re-posted — the cadence relays list providers for discovery by.
+ */
+export const statsRefreshMs = presenceRepostMs;   // 30 min at production timing
 export const spotCheckBaseMs = () => Math.max(10_000, STORAGE_EPOCH_MS / 24); // 1 h at production timing
 export const receiptWindowMs = () => STORAGE_EPOCH_MS;                // one epoch of rolling receipts
 

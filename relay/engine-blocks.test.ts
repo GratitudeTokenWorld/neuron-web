@@ -17,6 +17,8 @@ import { ENGINE_BLOCKS_FILE } from './config.js';
 import { TestChain } from './test-chains.js';
 import type { EngineRow } from './engine-blocks.js';
 import { EngineRowStore } from './engine-row-store.js';
+/** No provider question is asked of this store. */
+const LIST_ALL = () => true;
 import {
   buildHeadProof, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous,
 } from './block-queries.js';
@@ -182,7 +184,7 @@ describe('archiveEngineBlock', () => {
 
   it('the row store files a row it cannot index by position without throwing, and leaves nothing behind it', () => {
     // Rows are built from decoded blocks; a test (or a future caller) can still hand the store anything.
-    const store = new EngineRowStore();
+    const store = new EngineRowStore(LIST_ALL);
     const row: EngineRow = {
       hash: 'h', accountId: 'a', index: JSON.parse('{"toString":1}'), shard: 0, network: 'testnet',
       block: Uint8Array.of(1, 9), type: 'storage-deregister',

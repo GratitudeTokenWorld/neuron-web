@@ -6,7 +6,7 @@ import { generateKeyPair, sign, type KeyPair } from '../src/engine/core/keys.js'
 import { presencePayload, PRESENCE_MAX_SKEW_MS, type PresenceBeacon } from '../src/engine/content/presence.js';
 import {
   acceptPresence, lookupPresence, sweepPresence, clearPresence, presenceStore, handlePresenceGet, handlePresencePost,
-  MAX_PRESENCE, MAX_PRESENCE_QUERY, PRESENCE_TTL_MS,
+  MAX_PRESENCE, MAX_PRESENCE_QUERY, PRESENCE_TTL_MS, DISCOVERY_LISTED_MS, isListedForDiscovery, onDiscoveryListingChange,
 } from './presence.js';
 import { accountStore } from './accounts.js';
 import { ipPresenceGetLog, ipPresencePostLog, PRESENCE_GET_IP_MAX, PRESENCE_POST_IP_MAX } from './rate-limit.js';
@@ -21,7 +21,10 @@ function beacon(kp: KeyPair, ts: number, extra: Partial<PresenceBeacon> = {}, si
   return { beacon: b, signature: sign(presencePayload(b), signer.priv) };
 }
 
-beforeEach(() => { clearPresence(); accountStore.clear(); ipPresenceGetLog.clear(); ipPresencePostLog.clear(); });
+const told: string[] = [];
+onDiscoveryListingChange((network, pub) => told.push(`${network}:${pub === alice.pub ? 'alice' : pub}`));
+
+beforeEach(() => { clearPresence(); told.length = 0; accountStore.clear(); ipPresenceGetLog.clear(); ipPresencePostLog.clear(); });
 
 describe('relay presence — a beacon is held only as its signer wrote it (D8)', () => {
   it('stores a signed beacon of a known account and serves it unchanged', () => {
@@ -128,5 +131,43 @@ describe('POST/GET /presence — what a client sees', () => {
     for (let i = 0; i < PRESENCE_POST_IP_MAX; i++) await post({}, '198.51.100.3');
     expect((await post({}, '198.51.100.3')).status).toBe(429);
     for (let i = 0; i < PRESENCE_GET_IP_MAX + 5; i++) expect(get('/presence?pub=x', '127.0.0.1').status).toBe(200);
+  });
+});
+
+describe('relay presence — the discovery listing it drives', () => {
+  it('lists on a fresh beacon, tells the index only when the listing changes, unlists at the window', () => {
+    expect(acceptPresence(beacon(alice, NOW), 'testnet', NOW, known(alice))).toBe('stored');
+    expect(isListedForDiscovery('testnet', alice.pub)).toBe(true);
+    expect(isListedForDiscovery('mainnet', alice.pub)).toBe(false);
+    expect(told).toEqual(['testnet:alice']);
+    // Re-posting every period while listed moves nothing in the index.
+    acceptPresence(beacon(alice, NOW + 1_000), 'testnet', NOW + 1_000, known(alice));
+    expect(told).toHaveLength(1);
+
+    expect(sweepPresence(NOW + 1_000 + DISCOVERY_LISTED_MS + 1)).toBe(0);   // kept: it still routes
+    expect(isListedForDiscovery('testnet', alice.pub)).toBe(false);
+    expect(told).toEqual(['testnet:alice', 'testnet:alice']);
+    sweepPresence(NOW + 2_000 + DISCOVERY_LISTED_MS);
+    expect(told).toHaveLength(2);                                            // told once
+    expect(lookupPresence('testnet', [alice.pub], NOW + 2_000 + DISCOVERY_LISTED_MS)).toHaveLength(1);
+  });
+
+  it('a beacon signed more than a window ago routes but does not list', () => {
+    const old = NOW - DISCOVERY_LISTED_MS - 1;
+    expect(acceptPresence(beacon(alice, old), 'testnet', NOW, known(alice))).toBe('stored');
+    expect(isListedForDiscovery('testnet', alice.pub)).toBe(false);
+    expect(told).toEqual([]);
+    expect(lookupPresence('testnet', [alice.pub], NOW)).toHaveLength(1);
+  });
+
+  it('the wipe and the lease sweep both unlist, and tell the index', () => {
+    acceptPresence(beacon(alice, NOW), 'testnet', NOW, known(alice));
+    clearPresence();
+    expect(isListedForDiscovery('testnet', alice.pub)).toBe(false);
+    expect(told).toEqual(['testnet:alice', 'testnet:alice']);
+    told.length = 0;
+    acceptPresence(beacon(alice, NOW), 'testnet', NOW, known(alice));
+    expect(sweepPresence(NOW + PRESENCE_TTL_MS + 1)).toBe(1);
+    expect(told).toEqual(['testnet:alice', 'testnet:alice']);
   });
 });

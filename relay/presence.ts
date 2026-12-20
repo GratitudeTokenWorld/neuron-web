@@ -8,15 +8,21 @@
  * asks every relay it knows.
  *
  * Bounded (SCREENING.md §1): one beacon per account this relay's directory
- * holds (one human, one account), dropped one lease after it was signed, and
- * capped at MAX_PRESENCE besides. In memory: a restart empties it, and holders
- * re-post every stats period (StorageManager.refreshPresence).
+ * holds, dropped one lease after it was signed, and capped at MAX_PRESENCE
+ * besides. A directory record is self-signed (accounts.ts), so that gate costs
+ * a keypair, not a human (ARCHITECTURE §13 S40). In memory: a restart empties
+ * it, and holders re-post every stats period (StorageManager.refreshPresence).
+ *
+ * The same beacons decide which registered providers `/providers` LISTS
+ * (engine-row-store.ts): one heard within DISCOVERY_LISTED_MS. Self-posted, so
+ * it only narrows which candidates an asker then probes itself — selection,
+ * liveness and every count stay on the asker's own observations (D7, D11).
  */
 
 import type { IncomingMessage, ServerResponse } from 'http';
 import { verify as engineVerify } from '../src/engine/core/keys.js';
 import {
-  presencePayload, MAX_REGION_HINT_LENGTH, PRESENCE_MAX_SKEW_MS, type PresenceBeacon, type SignedPresence,
+  presencePayload, presenceRepostMs, MAX_REGION_HINT_LENGTH, PRESENCE_MAX_SKEW_MS, type PresenceBeacon, type SignedPresence,
 } from '../src/engine/content/presence.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { accountStore } from './accounts.js';
@@ -28,8 +34,8 @@ import {
 
 /**
  * Beacons held at once, all networks. ASSUMED: far above the accounts one relay
- * directory holds today; the account gate is the real bound, this the backstop
- * against a directory that grows faster than beacons age out.
+ * directory holds today. The directory gate costs only a keypair, so this cap
+ * is what bounds memory (S40).
  */
 export const MAX_PRESENCE = 100_000;
 /** Accounts one GET may name: a discovery page is ≤ 50 providers (/providers). */
@@ -40,12 +46,47 @@ export const MAX_PRESENCE_QUERY = 64;
  * `fast` dev client simply ignores the older ones.
  */
 export const PRESENCE_TTL_MS = MAX_OFFLINE_MS;
+/**
+ * How long a provider stays on discovery pages after this relay last heard a
+ * newer beacon from it: three re-post periods (90 min at production timing), so
+ * two lost posts do not drop it. Measured from the EARLIER of the beacon's own
+ * time and its arrival, so neither a replay nor the signer's clock extends it.
+ * Precision: the sweep that unlists runs every IP_LOG_SWEEP_MS.
+ */
+export const DISCOVERY_LISTED_MS = 3 * presenceRepostMs();
 /** An engine account id and a smoke address are both far shorter. */
 const MAX_FIELD_LENGTH = 128;
 
+interface HeldPresence {
+  network: string;
+  env: SignedPresence;
+  /** When this relay stored it — only a strictly newer beacon moves it. */
+  heardAt: number;
+  /** Listed for discovery; cleared by the sweep once DISCOVERY_LISTED_MS has passed. */
+  listed: boolean;
+}
+
 /** `${network}:${pub}` → the account's newest beacon. Insertion order = last update, oldest first. */
-export const presenceStore = new Map<string, SignedPresence>();
+export const presenceStore = new Map<string, HeldPresence>();
 const keyOf = (network: string, pub: string) => `${network}:${pub}`;
+const listedAt = (h: HeldPresence, now: number) => now - Math.min(h.env.beacon.ts, h.heardAt) <= DISCOVERY_LISTED_MS;
+
+type ListingListener = (network: string, pub: string) => void;
+const listingListeners: ListingListener[] = [];
+/** Told whenever an account's discovery listing may have changed (engine-blocks.ts re-places it). */
+export function onDiscoveryListingChange(fn: ListingListener) { listingListeners.push(fn); }
+function listingChanged(h: HeldPresence) {
+  for (const fn of listingListeners) fn(h.network, h.env.beacon.pub);
+}
+
+/**
+ * Is `pub` listed for discovery in `network`: a beacon held and heard within
+ * DISCOVERY_LISTED_MS (as of the last sweep). What the provider index asks
+ * when it places a provider.
+ */
+export function isListedForDiscovery(network: string, pub: string): boolean {
+  return presenceStore.get(keyOf(network, pub))?.listed ?? false;
+}
 
 export type PresenceResult =
   | 'stored' | 'stale' | 'malformed' | 'future' | 'expired' | 'bad-signature' | 'unknown-account';
@@ -83,18 +124,24 @@ export function acceptPresence(
   let ok = false;
   try { ok = engineVerify(env.signature, presencePayload(beacon), beacon.pub); } catch { ok = false; }
   if (!ok) return 'bad-signature';
-  // After the signature: an unknown key's beacon costs a keypair, a directory
-  // entry costs an attested open (one human, one account).
+  // After the signature, so junk costs a verify only. The directory record is
+  // self-signed too: this gate costs a keypair (S40). Who is LISTED for
+  // discovery is bounded by the archived open instead (engine-row-store.ts).
   if (!known(network, beacon.pub)) return 'unknown-account';
   const key = keyOf(network, beacon.pub);
   const prev = presenceStore.get(key);
-  if (prev && prev.beacon.ts >= beacon.ts) return 'stale';   // T3: orders this signer's own beacons only
-  presenceStore.delete(key);                                  // re-insert: the map stays oldest-update first
-  presenceStore.set(key, env);
+  if (prev && prev.env.beacon.ts >= beacon.ts) return 'stale';   // T3: orders this signer's own beacons only
+  presenceStore.delete(key);                                      // re-insert: the map stays oldest-update first
+  const held: HeldPresence = { network, env, heardAt: now, listed: false };
+  held.listed = listedAt(held, now);   // a beacon signed long ago routes, but does not list
+  presenceStore.set(key, held);
+  if ((prev?.listed ?? false) !== held.listed) listingChanged(held);
   while (presenceStore.size > MAX_PRESENCE) {
     const oldest = presenceStore.keys().next().value as string | undefined;
     if (oldest === undefined) break;
+    const evicted = presenceStore.get(oldest)!;
     presenceStore.delete(oldest);
+    if (evicted.listed) listingChanged(evicted);
   }
   return 'stored';
 }
@@ -103,22 +150,35 @@ export function acceptPresence(
 export function lookupPresence(network: string, pubs: readonly string[], now = Date.now()): SignedPresence[] {
   const out: SignedPresence[] = [];
   for (const pub of new Set(pubs.slice(0, MAX_PRESENCE_QUERY))) {
-    const env = presenceStore.get(keyOf(network, pub));
-    if (env && now - env.beacon.ts <= PRESENCE_TTL_MS) out.push(env);
+    const held = presenceStore.get(keyOf(network, pub));
+    if (held && now - held.env.beacon.ts <= PRESENCE_TTL_MS) out.push(held.env);
   }
   return out;
 }
 
-/** Drop beacons past the TTL — on a timer (server.ts), never per request. */
+/**
+ * Drop beacons past the TTL, and unlist from discovery those not heard within
+ * DISCOVERY_LISTED_MS — the discovery index's remover. On a timer (server.ts),
+ * never per request.
+ */
 export function sweepPresence(now = Date.now()): number {
   let dropped = 0;
-  for (const [key, env] of [...presenceStore]) {
-    if (now - env.beacon.ts > PRESENCE_TTL_MS) { presenceStore.delete(key); dropped++; }
+  for (const [key, held] of [...presenceStore]) {
+    const expired = now - held.env.beacon.ts > PRESENCE_TTL_MS;
+    const unlist = held.listed && (expired || !listedAt(held, now));
+    if (expired) { presenceStore.delete(key); dropped++; }
+    else if (unlist) held.listed = false;
+    if (unlist) listingChanged(held);
   }
   return dropped;
 }
 
-export function clearPresence() { presenceStore.clear(); }
+/** Wipe: every listing goes with its beacon. */
+export function clearPresence() {
+  const listed = [...presenceStore.values()].filter(h => h.listed);
+  presenceStore.clear();
+  for (const h of listed) listingChanged(h);
+}
 
 const REPLY: Record<PresenceResult, [number, string?]> = {
   stored: [200],

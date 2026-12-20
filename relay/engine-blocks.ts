@@ -11,6 +11,7 @@ import { atomicWrite } from './persist.js';
 import { backfill } from './backfill-limiter.js';
 import { pendingFaceUses } from './face-slots.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
+import { isListedForDiscovery, onDiscoveryListingChange } from './presence.js';
 import { FutureDeferrals } from '../src/engine/net/future-deferrals.js';
 import { attestedOpenText, checkOpenBlock } from '../src/engine/core/open-identity.js';
 import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
@@ -21,7 +22,10 @@ export type { EngineRow };
 let engineStoreDirty = false;
 // hash → { accountId, index, shard, network, block (binary), type?, recipient?, tokenId? },
 // indexed for the archive queries (engine-row-store.ts).
-export const engineBlockStore = new EngineRowStore();
+// Discovery lists only providers whose presence this relay has heard lately
+// (presence.ts → DISCOVERY_LISTED_MS); the presence sweep is that ring's remover.
+export const engineBlockStore = new EngineRowStore(isListedForDiscovery);
+onDiscoveryListingChange((network, pub) => engineBlockStore.relistProvider(network, pub));
 // `${network}:${accountId}:${index}` → hash. Two hashes at one height = a
 // double-spend. Since G2 recipients hold no sender chains, so forks are noticed
 // HERE and both blocks gossiped on the shard's conflict topic (clients verify, fraud.ts).

@@ -8,6 +8,11 @@ import { handleBlock, handleHeadProof, handlePendingSends, handleProviders, hand
 import { TestChain, b64Of } from './test-chains.js';
 import { encodeBlock } from '../src/engine/core/block.js';
 import { blockFromBase64 } from '../src/engine/core/block-codec.js';
+import { presencePayload, PRESENCE_MAX_SKEW_MS, type PresenceBeacon } from '../src/engine/content/presence.js';
+import {
+  acceptPresence, clearPresence, lookupPresence, sweepPresence, DISCOVERY_LISTED_MS, PRESENCE_TTL_MS,
+} from './presence.js';
+import { IP_LOG_SWEEP_MS } from './rate-limit.js';
 
 /** Run a GET handler against a bare req/res pair; the parsed JSON body and status. */
 function get(handler: (req: IncomingMessage, res: ServerResponse) => void, url: string) {
@@ -40,7 +45,7 @@ function accountRecord(username: string) {
   return { pub: kp.pub, username, createdAt, faceMapHash, _sig };
 }
 
-beforeEach(() => { clearEngineBlocks(); clearAccounts(); });
+beforeEach(() => { clearEngineBlocks(); clearAccounts(); clearPresence(); });
 afterEach(() => { allowScans(engineBlockStore); allowScans(accountStore); });
 
 describe('archive queries answer from indexes — a request never walks the archive', () => {
@@ -58,6 +63,8 @@ describe('archive queries answer from indexes — a request never walks the arch
     for (const c of [me, sender, minter, provider, ...others]) for (const b of c.blocks) archiveEngineBlock(encodeBlock(b), 'testnet');
 
     forbidScans(engineBlockStore);
+    // Hearing a beacon re-places one provider; it walks nothing either.
+    expect(acceptPresence(beaconOf(provider, Date.now()), 'testnet', Date.now(), () => true)).toBe('stored');
 
     const head = get(handleHeadProof, `/head-proof?network=testnet&pub=${sender.pub}&send=${send.hash}`);
     expect(head.status).toBe(200);
@@ -88,5 +95,150 @@ describe('archive queries answer from indexes — a request never walks the arch
     const got = get(handleResolve, '/resolve?network=testnet&username=erin');
     expect(got.status).toBe(200);
     expect(got.body.pub).toBe(rec.pub);
+  });
+});
+
+// ── Discovery lists the present (T9, 2026-12-20) ─────────────────────────────
+
+const DEAD = 60;
+const SALTS = Array.from({ length: 12 }, (_, i) => `salt-${i}`);
+
+/** A provider's own signed beacon, as StorageManager posts it. */
+function beaconOf(c: TestChain, ts: number) {
+  const b: PresenceBeacon = { pub: c.pub, smokeAddr: `addr-${c.pub.slice(0, 8)}`, capacityGB: 5, ts };
+  return { beacon: b, signature: sign(presencePayload(b), c.kp.priv) };
+}
+function registered(): { chain: TestChain; reg: ReturnType<TestChain['append']> } {
+  const chain = new TestChain();
+  const reg = chain.append('storage-register', { storage: { capacityGB: 5, deviceId: 'dev' } });
+  for (const b of chain.blocks) archiveEngineBlock(encodeBlock(b), 'testnet');
+  return { chain, reg };
+}
+const page = (salt: string) =>
+  get(handleProviders, `/providers?network=testnet&salt=${salt}`).body.blocks as string[];
+
+describe('/providers lists registered providers this relay has heard from lately', () => {
+  it('a fresh provider is on its FIRST page however many dead registrations the archive holds (T9 steps 1–2)', () => {
+    // Every browser that ever registered and then went away: registered, silent.
+    for (let i = 0; i < DEAD; i++) registered();
+    const now = Date.now();
+    const fresh = registered();
+    expect(acceptPresence(beaconOf(fresh.chain, now), 'testnet', now, () => true)).toBe('stored');
+    for (const salt of SALTS) expect(page(salt), salt).toContain(b64Of(fresh.reg));
+  });
+
+  it('the window is three re-post periods, and the sweep that unlists runs well inside it', () => {
+    expect(DISCOVERY_LISTED_MS).toBe(90 * 60 * 1000);            // 3 × 30 min at production timing
+    expect(DISCOVERY_LISTED_MS).toBeLessThan(PRESENCE_TTL_MS);   // a quiet provider still routes after it is unlisted
+    expect(IP_LOG_SWEEP_MS).toBeLessThan(DISCOVERY_LISTED_MS / 3);
+  });
+
+  it('silence past the window unlists — the sweep is the remover — and the next beacon lists again', () => {
+    const now = Date.now();
+    const p = registered();
+    expect(page('a')).toEqual([]);                                 // registered, never heard: not offered
+    acceptPresence(beaconOf(p.chain, now), 'testnet', now, () => true);
+    expect(page('a')).toEqual([b64Of(p.reg)]);
+    expect(engineBlockStore.listedProviders('testnet')).toBe(1);
+
+    sweepPresence(now + DISCOVERY_LISTED_MS);                      // the window's last instant
+    expect(page('a')).toEqual([b64Of(p.reg)]);
+    sweepPresence(now + DISCOVERY_LISTED_MS + 1);
+    expect(page('a')).toEqual([]);
+    expect(engineBlockStore.listedProviders('testnet')).toBe(0);
+    // Unlisted is not forgotten: the beacon still routes for its lease, and the block stays archived.
+    expect(lookupPresence('testnet', [p.chain.pub], now + DISCOVERY_LISTED_MS + 1)).toHaveLength(1);
+    expect(engineBlockStore.has(p.reg.hash)).toBe(true);
+
+    const later = now + DISCOVERY_LISTED_MS + 2;
+    acceptPresence(beaconOf(p.chain, later), 'testnet', later, () => true);
+    expect(page('a')).toEqual([b64Of(p.reg)]);
+  });
+
+  it('a beacon may arrive before its registration is archived', () => {
+    const chain = new TestChain();
+    const reg = chain.append('storage-register', { storage: { capacityGB: 5, deviceId: 'dev' } });
+    acceptPresence(beaconOf(chain, Date.now()), 'testnet', Date.now(), () => true);
+    for (const b of chain.blocks) archiveEngineBlock(encodeBlock(b), 'testnet');
+    expect(page('a')).toEqual([b64Of(reg)]);
+  });
+
+  it('neither a replay nor the signer\'s clock extends the listing', () => {
+    const now = Date.now();
+    const p = registered();
+    // Signed long ago (within the lease, so it still routes): not listed.
+    expect(acceptPresence(beaconOf(p.chain, now - DISCOVERY_LISTED_MS - 1), 'testnet', now, () => true)).toBe('stored');
+    expect(page('a')).toEqual([]);
+
+    // Dated ahead by the whole allowed skew: still unlisted one window after the relay heard it.
+    const q = registered();
+    const ahead = beaconOf(q.chain, now + PRESENCE_MAX_SKEW_MS);
+    expect(acceptPresence(ahead, 'testnet', now, () => true)).toBe('stored');
+    sweepPresence(now + DISCOVERY_LISTED_MS + 1);
+    expect(page('a')).toEqual([]);
+    // Anyone can re-post a served beacon; an unchanged one is not news.
+    expect(acceptPresence(ahead, 'testnet', now + DISCOVERY_LISTED_MS + 2, () => true)).toBe('stale');
+    expect(page('a')).toEqual([]);
+  });
+
+  it('Sybil crowding: a register and a beacon cost a keypair each, so neither lists without an archived (attested) open', () => {
+    const now = Date.now();
+    // Keypair-only "providers": a self-signed register at index 1, a signed beacon, no open here.
+    const sybils = Array.from({ length: DEAD }, () => {
+      const c = new TestChain();
+      const reg = c.append('storage-register', { storage: { capacityGB: 5, deviceId: 'dev' } });
+      archiveEngineBlock(encodeBlock(reg), 'testnet');
+      expect(acceptPresence(beaconOf(c, now), 'testnet', now, () => true)).toBe('stored');
+      return { c, reg };
+    });
+    const honest = registered();
+    acceptPresence(beaconOf(honest.chain, now), 'testnet', now, () => true);
+    expect(engineBlockStore.listedProviders('testnet')).toBe(1);
+    for (const salt of SALTS) expect(page(salt), salt).toEqual([b64Of(honest.reg)]);
+
+    // An open that does arrive (backfill, late gossip) lists its account then.
+    archiveEngineBlock(encodeBlock(sybils[0].c.blocks[0]), 'testnet');
+    expect(engineBlockStore.listedProviders('testnet')).toBe(2);
+    expect(page('a')).toContain(b64Of(sybils[0].reg));
+  });
+
+  it('a departed provider is not listed by its beacon; its tombstone is still served', () => {
+    const now = Date.now();
+    const p = registered();
+    acceptPresence(beaconOf(p.chain, now), 'testnet', now, () => true);
+    const dr = p.chain.append('storage-deregister', { storage: {}, timestamp: now });
+    archiveEngineBlock(encodeBlock(dr), 'testnet');
+    expect(page('a')).toEqual([b64Of(dr)]);
+    expect(engineBlockStore.listedProviders('testnet')).toBe(0);
+  });
+
+  it('bounded: listed ≤ registered providers AND ≤ beacons held; a beacon alone lists nothing', () => {
+    const now = Date.now();
+    const heard = Array.from({ length: 5 }, () => registered());
+    for (let i = 0; i < 10; i++) registered();                     // registered, silent
+    const unregistered = Array.from({ length: 7 }, () => new TestChain());
+    for (const c of [...heard.map(h => h.chain), ...unregistered]) {
+      expect(acceptPresence(beaconOf(c, now), 'testnet', now, () => true)).toBe('stored');
+    }
+    expect(engineBlockStore.listedProviders('testnet')).toBe(5);
+    expect(engineBlockStore.listedProviders('mainnet')).toBe(0);   // per network
+    const served = get(handleProviders, '/providers?network=testnet&limit=50&salt=x').body.blocks as string[];
+    expect(new Set(served)).toEqual(new Set(heard.map(h => b64Of(h.reg))));
+  });
+
+  it('wipe clears it: presence or archive, either way nothing stays listed', () => {
+    const now = Date.now();
+    const ps = Array.from({ length: 3 }, () => registered());
+    for (const p of ps) acceptPresence(beaconOf(p.chain, now), 'testnet', now, () => true);
+    expect(engineBlockStore.listedProviders('testnet')).toBe(3);
+    clearPresence();
+    expect(engineBlockStore.listedProviders('testnet')).toBe(0);
+    expect(page('a')).toEqual([]);
+
+    for (const p of ps) acceptPresence(beaconOf(p.chain, now + 1), 'testnet', now + 1, () => true);
+    expect(engineBlockStore.listedProviders('testnet')).toBe(3);
+    clearEngineBlocks();
+    expect(engineBlockStore.listedProviders('testnet')).toBe(0);
+    expect(engineBlockStore.indexEntries).toBe(0);
   });
 });
