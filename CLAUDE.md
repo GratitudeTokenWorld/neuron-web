@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-21, after D21, sub-accounts and the pruning rule): **2,476 tests + 1 expected-fail known hole (S35) / 224 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-21, after the D22/D23 research sims): **2,536 tests + 1 expected-fail known hole (S35) / 228 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -298,11 +298,15 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- **Two relays** (`neuron-relay-1`/`-2`, since 2026-12-19; CLOUD.md → *Relay
-  boxes*). Quorum and Shamir k are both 2, so a production client needs
-  **both** up to open an account or recover on a fresh device. Clients reach
-  them over TLS (Caddy on 443, `https://<a-b-c-d>.nip.io`, `wss://…/relay-ws`);
-  relays still federate over plain 9091/9092.
+- **No relay is running: both were removed on 2026-12-21 at Lucian's
+  instruction** (state at removal and how to recreate: CLOUD.md → *Relay
+  boxes*). Until a rebuild the baked addresses and attester keys name dead
+  boxes: real-camera T1/T5, the served app and both probes cannot run, and
+  `npm run dev` needs `LOCAL_ONLY` (+ `TEST_FACE`) to create accounts. When
+  they exist: two relays, quorum and Shamir k both 2, so a production client
+  needs **both** up to open an account or recover on a fresh device; clients
+  reach them over TLS (Caddy on 443, `https://<a-b-c-d>.nip.io`,
+  `wss://…/relay-ws`); relays federate over plain 9091/9092.
 - To rebuild, follow CLOUD.md → *Rebuild checklist* (create on `public`, bundle
   + setup script, federate, update the baked addresses, verify with both
   probes). No floating IPs; boxes are disposable — build from zero.

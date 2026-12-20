@@ -90,6 +90,41 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
+> **⚠ REMOVED 2026-12-21 at Lucian's instruction — no relay is running.** Both
+> servers are deleted; the table and notes below describe them as they were,
+> kept as the record to rebuild from. What follows from it until a rebuild:
+> the baked addresses and attester keys name dead boxes, so the served app
+> link is gone, T1/T5 (real camera) cannot run, both probes fail, and
+> `npm run dev` can only create accounts with `LOCAL_ONLY` (+ `TEST_FACE`).
+> The local E2E stack is unaffected.
+>
+> **State at removal** (everything needed to recreate; no secret was copied —
+> the boxes' keys, TURN secrets and face databases went with them, as
+> *nothing is backed up* requires):
+>
+> | | |
+> |---|---|
+> | Servers | `neuron-relay-1`, `neuron-relay-2`; flavor `b2i.2c-2g` (2 vCPU, 2 GB RAM, 40 GB disk); image `base-ubuntu-26.04` (`e321df69-7b8f-4d0b-9375-88a10eb42527`); network `public` (one IPv4 + one IPv6 each); AZ `nova`; key `neuron-ops`; security group `neuron-relay`; no volume, no floating IP; created 2026-12-19 |
+> | Kept in the project | security group `neuron-relay` (ingress tcp 22, 80, 443, 3478, 9090, 9091, 9092; udp 3478, 49160–49200; all egress) and key pair `neuron-ops` — both free, both needed by the rebuild |
+> | Software (installed by `scripts/setup-relay-box.sh`) | Ubuntu 26.04 LTS; Node 26.15.1, npm 11.21.3; pm2 7.1.4 (+ `pm2-logrotate`, systemd startup enabled); Caddy 2.11.9; coturn 4.6.1; no swap, no crontab |
+> | Code and network | `da6caea` on both; **generation 8** (wiped 2026-12-20 22:35 UTC, no account created since); the served app in `/var/www/neuron-app` was a build of the same commit |
+> | `~/.relay-env` | two variables only: `PEER_RELAYS` (the other box, `/ip4/<ip>/tcp/9091/p2p/<peerId>`) and `TLS_HOST` (`<a-b-c-d>.nip.io`) |
+> | `/etc/caddy/Caddyfile` | exactly what the setup script writes (compared before deletion, comments aside) |
+> | Resource use | 4.2 GB disk, ~0.8 GB RAM each |
+> | Repo on the boxes | clean (`git status` empty) — nothing existed only there |
+>
+> **To recreate:** *Rebuild checklist* below, unchanged — two boxes of the same
+> flavor and image on `public`, bundle + setup script, federate, then because
+> the new boxes have new IPs, peerIds and attester keys: update the baked
+> addresses (`vite.config.ts`) and the baked attester keys
+> (`engine/core/trusted-attesters.ts`), start a fresh network (the boxes start
+> empty; pick a generation above 8 so any old browser data is dropped), upload
+> the built app (*App* below), verify with both probes.
+>
+> Left in the account, not this session's and not touched: an unattached
+> network port named `probe-port` (185.104.183.102, DOWN) — ask Lucian before
+> deleting it.
+
 Two boxes, live since 2026-12-19 — built from zero at Lucian's instruction
 (exactly two, the cheapest flavour). Nothing is backed up: a rebuild gets fresh
 identities and new IPs. The three earlier boxes were deleted on 2026-10-17;
