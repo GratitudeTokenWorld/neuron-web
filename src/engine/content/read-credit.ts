@@ -1,6 +1,8 @@
 /**
  * What a read is worth: one paid read of every file a provider holds, per
- * reader, per cache window, then a taper on repeats (DECISIONS.md #38, #69).
+ * reader, per cache window, and nothing for a repeat inside the window
+ * (DECISIONS.md #38, #69; enforced exactly since 2026-12-20 — the geometric ½
+ * taper it replaced paid a re-fetch up to 2× the file).
  * Per-FILE because honest reading is broad (many files once) and wash-reading
  * is deep (one file repeatedly) — breadth stays unlimited, depth is worthless.
  */
@@ -21,60 +23,17 @@ export function readCreditWindowMs(settlementPeriodMs: number, costRatio: number
   return settlementPeriodMs / costRatio;
 }
 
-export type TaperPolicy =
-  /** Nothing after the free read. */
-  | { kind: 'hard' }
-  /** The nth read is worth `1/n`. Unbounded but logarithmic. */
-  | { kind: 'harmonic' }
-  /** The nth read is worth `ratio^(n-1)`. Bounded total. */
-  | { kind: 'geometric'; ratio: number };
-
 /**
  * Credit for the `nth` read of a file by the same reader in one window
- * (1-based). The first `FREE_READS_PER_FILE_PER_WINDOW` are worth full value.
+ * (1-based), as a fraction of the file: the first
+ * `FREE_READS_PER_FILE_PER_WINDOW` are worth full value, every repeat nothing.
  */
-export function readCredit(nth: number, policy: TaperPolicy): number {
-  if (nth <= 0) return 0;
-  if (nth <= FREE_READS_PER_FILE_PER_WINDOW) return 1;
-  const extra = nth - FREE_READS_PER_FILE_PER_WINDOW;
-  switch (policy.kind) {
-    case 'hard':
-      return 0;
-    case 'harmonic':
-      return 1 / (extra + 1);
-    case 'geometric':
-      return Math.pow(policy.ratio, extra);
-  }
+export function readCredit(nth: number): number {
+  return nth >= 1 && nth <= FREE_READS_PER_FILE_PER_WINDOW ? 1 : 0;
 }
 
-/** Total credit for `reads` reads of ONE file by one reader in one window. */
-export function cumulativeCredit(reads: number, policy: TaperPolicy): number {
-  if (reads <= 0) return 0;
-  let total = 0;
-  // A loop rather than closed forms, so it cannot drift from `readCredit`.
-  const cap = Math.min(reads, 10_000);
-  for (let n = 1; n <= cap; n++) total += readCredit(n, policy);
-  if (reads > cap && policy.kind === 'harmonic') {
-    // Approximate harmonic tail beyond the loop cap.
-    total += Math.log(reads / cap);
-  }
-  return total;
-}
-
-/**
- * The ceiling on what repeating ONE file can ever be worth — `Infinity` for
- * harmonic (logarithmic growth is not a bound), finite for geometric.
- */
-export function maxCreditPerFile(policy: TaperPolicy): number {
-  switch (policy.kind) {
-    case 'hard':
-      return FREE_READS_PER_FILE_PER_WINDOW;
-    case 'harmonic':
-      return Infinity;
-    case 'geometric':
-      return FREE_READS_PER_FILE_PER_WINDOW + policy.ratio / (1 - policy.ratio);
-  }
-}
+/** The most repeating ONE file can earn per reader per window, in files. */
+export const MAX_CREDIT_PER_FILE = FREE_READS_PER_FILE_PER_WINDOW;
 
 /**
  * What a provider can earn from one reader in a window, across its catalogue.
@@ -82,23 +41,16 @@ export function maxCreditPerFile(policy: TaperPolicy): number {
  */
 export function providerCeilingPerReader(args: {
   filesHeld: number;
-  policy: TaperPolicy;
   avgFileBytes: number;
 }): { creditedReads: number; creditedBytes: number } {
-  const perFile = maxCreditPerFile(args.policy);
-  const credited = Number.isFinite(perFile)
-    ? args.filesHeld * perFile
-    : Infinity;
+  const credited = args.filesHeld * MAX_CREDIT_PER_FILE;
   return { creditedReads: credited, creditedBytes: credited * args.avgFileBytes };
 }
 
 /**
- * The taper is applied by the READER as it reads, folded into the receipt's
- * cumulative credited total — per-file state in `ReceiptLedger` would make it
- * `O(files)` instead of `O(counterparties)`. ⚠ So it binds honest readers
- * only; a colluding reader can misreport (ARCHITECTURE.md §9).
+ * The repeat rule is applied by the READER as it reads, folded into the
+ * receipt's cumulative credited total — per-file state in `ReceiptLedger` would
+ * make it `O(files)` instead of `O(counterparties)`. ⚠ So it binds honest
+ * readers only; a colluding reader can misreport (ARCHITECTURE.md §9, §13 S4).
  */
-export const TAPER_IS_APPLIED_READER_SIDE = true;
-
-/** The recommended policy. */
-export const DEFAULT_TAPER: TaperPolicy = { kind: 'geometric', ratio: 0.5 };
+export const READ_CREDIT_IS_APPLIED_READER_SIDE = true;

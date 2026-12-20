@@ -59,7 +59,7 @@ import {
   GB_BYTES, STORE_SERVE_RATIO, FREE_TIER_BYTES,
 } from '../content/storage-settlement.js';
 import { ProviderLedger, STORAGE_EPOCH_MS } from '../content/provider-ledger.js';
-import { readCredit, readCreditWindowMs, maxCreditPerFile, DEFAULT_TAPER, type TaperPolicy } from '../content/read-credit.js';
+import { readCredit, readCreditWindowMs, MAX_CREDIT_PER_FILE } from '../content/read-credit.js';
 import { challengesForConfidence } from '../content/custody-sampling.js';
 import { DEFAULT_CHUNK_SIZE } from '../content/chunking.js';
 import { derivedCeiling } from './reader-concentration.js';
@@ -187,20 +187,19 @@ export function forgeSettlements(args: {
 
 /**
  * Honest vs colluding reader for the SAME pattern: one file re-read `reads`
- * times in one window. The honest client applies the taper
+ * times in one window. The honest client applies the repeat rule
  * (`storage-manager.creditServingPeer` → `readCredit`); a colluder signs the
  * raw total, or any number at all. Both receipts are indistinguishable to
  * `validate`, because a receipt names no file (Q5a).
  */
-export function taperBypass(args: { fileBytes: number; reads: number; policy?: TaperPolicy }): {
+export function taperBypass(args: { fileBytes: number; reads: number }): {
   honestCredited: number; colluderCredited: number; ratio: number;
 } {
-  const policy = args.policy ?? DEFAULT_TAPER;
   // The shipping client credits read n with `readCredit(n)`; summing it is the
-  // cumulative credit (bounded by maxCreditPerFile for a geometric taper).
+  // cumulative credit (one file's worth since #69 was enforced exactly).
   let honest = 0;
   for (let n = 1; n <= args.reads; n++) {
-    honest += Math.round(args.fileBytes * readCredit(n, policy));
+    honest += Math.round(args.fileBytes * readCredit(n));
   }
   const colluder = args.fileBytes * args.reads;
   return { honestCredited: honest, colluderCredited: colluder, ratio: colluder / honest };
@@ -256,14 +255,12 @@ export function attackYieldPerPeriod(option: DefenceOption, a: Attacker, opts: {
   periodMultiplier?: number;
   /** Accounts one face may open (testnet FACE_MAX = 3; mainnet 1). */
   accountsPerFace?: number;
-  policy?: TaperPolicy;
   minDistinctReaders?: number;
 } = {}): YieldBound {
   const mult = opts.periodMultiplier ?? 1;
   const floor = opts.minDistinctReaders ?? 3;
   const perFace = opts.accountsPerFace ?? 1;
   const windows = PERIOD_MS / readCreditWindowMs(PERIOD_MS, STORE_SERVE_RATIO);
-  const policy = opts.policy ?? DEFAULT_TAPER;
   const B = opts.budgetBytes ?? 0;
   switch (option) {
     case 'as-is':
@@ -276,11 +273,11 @@ export function attackYieldPerPeriod(option: DefenceOption, a: Attacker, opts: {
         humansToEnter: Math.ceil(floor / perFace),
       };
     case 'derived-ceiling': {
-      // Per reader-human per window: every held file, at the taper's ceiling.
-      const perReaderPerWindow = derivedCeiling({ filesHeld: 1, avgFileBytes: a.heldBytes, maxCreditPerFile: maxCreditPerFile(policy) });
+      // Per reader-human per window: every held file, paid once per window.
+      const perReaderPerWindow = derivedCeiling({ filesHeld: 1, avgFileBytes: a.heldBytes, maxCreditPerFile: MAX_CREDIT_PER_FILE });
       return {
         creditedBytesPerPeriod: a.humans * perReaderPerWindow * windows * mult,
-        boundedBy: 'humans × heldBytes × taper ceiling × windows (disk is the price)',
+        boundedBy: 'humans × heldBytes × windows — one paid read per file per window (disk is the price)',
         humansToEnter: Math.ceil(floor / perFace),
       };
     }

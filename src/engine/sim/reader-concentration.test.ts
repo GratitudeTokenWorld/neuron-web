@@ -10,7 +10,7 @@ import {
  * the live constant would make the evidence move with the code it indicts.
  */
 const FORMER_FLAT_CAP = 1024 * 1024 * 1024;
-import { maxCreditPerFile, DEFAULT_TAPER } from '../content/read-credit.js';
+import { MAX_CREDIT_PER_FILE } from '../content/read-credit.js';
 
 /**
  * Hypothesis H-C2: a flat per-pair ceiling of 1 GB is invisible to honest
@@ -80,24 +80,24 @@ describe('what a derived ceiling would do instead', () => {
     // The provider serving 45 GB to one reader is the one with a large
     // catalogue. Derived from what it demonstrably holds, its ceiling is far
     // above what it served — so honest service is paid in full.
-    const perFile = maxCreditPerFile(DEFAULT_TAPER);        // 2.0 under geometric(0.5)
+    const perFile = MAX_CREDIT_PER_FILE;                    // 1 — one paid read per file per window (#69)
     const ceiling = derivedCeiling({ filesHeld: 50_000, avgFileBytes: 4 * MB, maxCreditPerFile: perFile });
-    expect(ceiling / GB).toBeGreaterThan(380);
+    expect(ceiling / GB).toBeCloseTo(195.3, 1);
     expect(ceiling).toBeGreaterThan(45 * GB);
   });
 
   it('still bounds a fabricator, because the input costs real storage', () => {
     // A liar cannot inflate `filesHeld` without holding the content and
     // surviving sampled custody challenges. A provider claiming 10 files gets
-    // a ceiling of 80 MB, however many receipts it produces.
-    const perFile = maxCreditPerFile(DEFAULT_TAPER);
+    // a ceiling of 40 MB, however many receipts it produces.
+    const perFile = MAX_CREDIT_PER_FILE;
     const tiny = derivedCeiling({ filesHeld: 10, avgFileBytes: 4 * MB, maxCreditPerFile: perFile });
-    expect(tiny / MB).toBe(80);
+    expect(tiny / MB).toBe(40);
     expect(tiny).toBeLessThan(FORMER_FLAT_CAP);
   });
 
   it('scales with content held, which is the property a flat number lacks', () => {
-    const perFile = maxCreditPerFile(DEFAULT_TAPER);
+    const perFile = MAX_CREDIT_PER_FILE;
     const small = derivedCeiling({ filesHeld: 100, avgFileBytes: 4 * MB, maxCreditPerFile: perFile });
     const large = derivedCeiling({ filesHeld: 100_000, avgFileBytes: 4 * MB, maxCreditPerFile: perFile });
     expect(large / small).toBe(1000);

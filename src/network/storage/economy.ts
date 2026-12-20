@@ -1,6 +1,6 @@
 /**
  * The storage economy as seen from one node: read receipts it signs as a
- * READER (with the per-file taper), receipts it accepts as a PROVIDER, and the
+ * READER (one paid read per file per window), receipts it accepts as a PROVIDER, and the
  * settlement that turns the latter into a `storage-settle` block
  * (`content/read-receipts.ts`, `content/storage-settlement.ts`).
  */
@@ -15,7 +15,7 @@ import {
   ReaderReceiptBook, ReceiptLedger, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, resumeEvidence, isRegressionRefusal,
   creditFromSignedReceipts, type SignedReceipt,
 } from '../../engine/content/read-receipts';
-import { readCredit, DEFAULT_TAPER, readCreditWindowMs } from '../../engine/content/read-credit';
+import { readCredit, readCreditWindowMs } from '../../engine/content/read-credit';
 import {
   settlementDue, settlementPeriodMs, serviceRecordRoot, STORE_SERVE_RATIO, MIN_SETTLE_BYTES,
 } from '../../engine/content/storage-settlement';
@@ -54,7 +54,7 @@ export class ReadEconomy {
 
   /**
    * Reads of each CID in the CURRENT credit window (`readCreditWindowMs`), for
-   * the per-file taper. Windowed, not lifetime — a lifetime count pinned credit
+   * the one-paid-read-per-file rule. Windowed, not lifetime — a lifetime count pinned credit
    * at zero forever — and dropped wholesale on roll, which is also its remover
    * (ARCHITECTURE.md §1.1).
    */
@@ -102,7 +102,7 @@ export class ReadEconomy {
 
   /**
    * Sign a read receipt for the registered provider that just served us. The
-   * per-file taper is applied HERE, by the reader — the only party that knows
+   * one-paid-read-per-file rule is applied HERE, by the reader — the only party that knows
    * how often it fetched this file (`content/read-credit.ts`).
    *
    * `servedBy` is the peer that served THIS read, passed in by the caller and
@@ -126,8 +126,8 @@ export class ReadEconomy {
     this.rollReadWindow();
     const nth = (this.readsPerCid.get(cid) ?? 0) + 1;
     this.readsPerCid.set(cid, nth);
-    const credited = Math.round(bytes * readCredit(nth, DEFAULT_TAPER));
-    if (credited <= 0) return;                      // tapered out — nothing owed
+    const credited = Math.round(bytes * readCredit(nth));
+    if (credited <= 0) return;                      // a repeat inside the window — nothing owed (#69)
 
     for (const [pub, keys] of localKeys) {
       if (pub === provider) continue;               // never vouch for ourselves

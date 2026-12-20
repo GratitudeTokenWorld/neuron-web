@@ -1464,8 +1464,9 @@ provider when **held or discovered** (`ProviderLedger.providerAt`) — a reader
 rarely holds its server's chain, and a receipt to a key that is not registered
 mints nothing at `validate`. A repeat read inside the window is served from the
 reader's own copy, so it earns nothing; a re-*fetch* (the copy could not be
-kept, e.g. no OPFS for a large block) is tapered — geometric ½, at most 2× the
-file per window (`read-credit.ts`).
+kept, e.g. no OPFS for a large block) earns nothing either — one paid read per
+file per reader per window, exactly (#69, enforced 2026-12-20; the geometric ½
+taper it replaced paid up to 2× the file; `read-credit.ts`).
 
 **Where each rule is enforced.** Consensus-enforced means every node rejects a
 violating block in `ProviderLedger.validate`; reader-side means an honest
@@ -1482,7 +1483,7 @@ reader applies it and a colluding one need not.
 | Distinct-reader floor (`MIN_DISTINCT_READERS` = 3; DECISIONS → D4) | `creditFromSignedReceipts` | **consensus, by key** — `distinctHumans` is unwired, so three fresh keys pass (S4) |
 | The committed `storedBytes` equals what the account asks holders to keep | `storage-commit` (declared) | ⚠ **declared, not yet custody-gated** (S36) — the honest client commits its own record (`StorageCommits`) |
 | Custody follows coverage: a lapsed account's files beyond the free prefix are not repaired | `StorageCommits.isCovered` (`network/storage/storage-commits.ts`) | **owner-side** (S36) |
-| Credit window / per-file taper | `read-credit.ts` (`TAPER_IS_APPLIED_READER_SIDE`) | **reader-side** (S4) |
+| Credit window / one paid read per file | `read-credit.ts` (`READ_CREDIT_IS_APPLIED_READER_SIDE`) | **reader-side** (S4) |
 | Only a registered provider serving is credited (held or discovered, never one whose key is on the reading device); mesh-first fetch; every app read reports | `SmokeStore.readBlock` → `ReadObserver`, `ProviderLedger.providerAt`, `ReadEconomy.creditServingPeer` (`storage/economy.ts`) | **reader-side** |
 | Sampled custody | `custody-sampling.ts` (`selectChallenges`) | ⚠ **unwired** (S4) |
 
@@ -2209,7 +2210,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | # | Finding / risk | Status | Where |
 |---|---|---|---|
 | S2 | **The settlement burn was taken as given.** A settle block's `storedBytes` — the figure the storage burn was computed from — was accepted as the provider stated it. | **MOVED 2026-12-20 by D2** — the settle no longer burns or carries `storedBytes`; the figure is now the storer's own `storage-commit`, checked at consensus for shape and carried on every block. What remains of the lie (declaring less than you ask holders to keep) is **S36** | `content/storage-charge.ts`, `engine/core/chain-step.ts` |
-| S4 | **The credit bounds hold for honest readers only.** The credit window / per-file taper is applied reader-side (`TAPER_IS_APPLIED_READER_SIDE`), so a colluding reader simply does not apply it. The second bound, sampled custody, is unwired: `selectChallenges` has no runtime caller and settlement never consults custody. And the distinct-reader floor (`MIN_DISTINCT_READERS` = 3) counts reader KEYS, because `distinctHumans` (`engine/core/sub-accounts.ts`) has no caller — three fresh keys pass it. | **open** — decision | `content/read-credit.ts`, `content/custody-sampling.ts`, `content/read-receipts.ts` |
+| S4 | **The credit bounds hold for honest readers only.** The credit window / one-paid-read-per-file rule is applied reader-side (`READ_CREDIT_IS_APPLIED_READER_SIDE`), so a colluding reader simply does not apply it. The second bound, sampled custody, is unwired: `selectChallenges` has no runtime caller and settlement never consults custody. And the distinct-reader floor (`MIN_DISTINCT_READERS` = 3) counts reader KEYS, because `distinctHumans` (`engine/core/sub-accounts.ts`) has no caller — three fresh keys pass it. | **open** — decision | `content/read-credit.ts`, `content/custody-sampling.ts`, `content/read-receipts.ts` |
 | S5 | **Global topics survive, including one regression.** ~~Presence beacons ride the GLOBAL storage/receipts topic; clients also subscribe to storage cache-/delete-/replace-requests, `files`, `lockouts` and `peer-addrs`.~~ **The topic half is FIXED 2026-12-19 (D8,** `3f867ab`, `c0fd560`, `ba488e2`, `218ba35`, `e5cfbea`, `145b2aa`, `d4aa3c1`; follow-ups `0115feb`, `ff78a74`, `1699b08`, `1ac267b`**)**: a client subscribes at start to `generation` and `relays` only; presence is asked of relays (`GET /presence`), storage requests and receipts go point to point (§6.1). Still open: on the relay, `/pending-sends` is a linear, uncapped scan of the whole `engineBlockStore` per request (`findPendingSends`), and the per-sender-share cap specified in §11.1 is not built. | **open** — the relay half (`/pending-sends`) | `src/network/p2p/topics.ts`, `src/network/storage-manager.ts`, `relay/block-queries.ts` |
 | S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleGossipReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. **Still open:** *whose* testimony counts — any validly-signed receipt from any fresh key still marks a provider live and confirms a holder. | `src/network/storage-manager.ts` |
 | S3 | **`STORAGE_TIMING` was unguarded**: `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. | **FIXED 2026-09-23** — honoured only under `vite serve`, like `TEST_FACE` | `vite.config.ts` |

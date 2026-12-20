@@ -60,11 +60,11 @@ describe('H-B1 under R0: the forgery that minted 12.6M UNIT is refused (DECISION
   });
 });
 
-describe('Q5a: the reader-side taper binds only honest readers', () => {
-  it('a colluder signing the untapered total out-credits the honest client 50× on 100 re-reads', () => {
+describe('Q5a: the reader-side repeat rule binds only honest readers', () => {
+  it('a colluder signing every re-read out-credits the honest client 100× on 100 re-reads', () => {
     const t = taperBypass({ fileBytes: 10 * MB, reads: 100 });
-    expect(t.honestCredited).toBeLessThanOrEqual(2 * 10 * MB);   // geometric 0.5 ceiling
-    expect(t.ratio).toBeGreaterThanOrEqual(49);
+    expect(t.honestCredited).toBe(10 * MB);   // one paid read per file per window (#69; was ≤ 2× under the ½ taper)
+    expect(t.ratio).toBe(100);
     // A receipt names no file, so validate() cannot tell these two apart —
     // and, per H-B1, the colluder need not even claim a multiple of a real read.
   });
@@ -88,17 +88,18 @@ describe('H-B2 FALSIFIED: counting humans prices ENTRY, not VOLUME', () => {
 
 describe('H-B3 FALSIFIED: a held-bytes ceiling + custody bounds the mint by DISK, which is cheap', () => {
   const a: Attacker = { humans: 1, keysPerHuman: 1, heldBytes: TB, providers: 1 };
-  it('one human with 1 TB mints ~200× what an honest home server earns', () => {
+  it('one human with 1 TB mints ~100× what an honest home server earns', () => {
     const u = creditToUnits(attackYieldPerPeriod('derived-ceiling', a).creditedBytesPerPeriod);
-    expect(u).toBe(20_480);                       // 1 TB × 2 (taper) × 10 windows
-    expect(u / HOME_UNITS).toBeGreaterThan(200);
-    // Agrees with the shipping statement of the same bound.
-    expect(collusionCeilingBytes({ identities: 1, heldBytes: 2 * TB, windowsPerPeriod: 10 })).toBe(20 * TB);
+    expect(u).toBe(10_240);                       // DERIVED: 1 TB × 1 paid read per file × 10 windows (was 20,480 under the ½ taper)
+    expect(u / HOME_UNITS).toBeGreaterThan(100);
+    // Agrees exactly with the shipping statement of the same bound.
+    expect(collusionCeilingBytes({ identities: 1, heldBytes: TB, windowsPerPeriod: 10 })).toBe(10 * TB);
   });
-  it('profitable at any UNIT price above ~$0.0001 (disk ASSUMED $15/TB/yr)', () => {
-    expect(derivedCeilingBreakEvenPrice({ heldBytes: TB, humans: 1 })).toBeLessThan(1e-4);
-    // Sensitivity: 10× dearer disk still breaks even under a thousandth of a dollar.
-    expect(derivedCeilingBreakEvenPrice({ heldBytes: TB, humans: 1, diskCostPerTBPeriod: 12.3 })).toBeLessThan(1e-3);
+  it('profitable at any UNIT price above ~$0.00012 (disk ASSUMED $15/TB/yr)', () => {
+    // DERIVED; doubled from ~$0.00006 when #69 was enforced exactly (2026-12-20).
+    expect(derivedCeilingBreakEvenPrice({ heldBytes: TB, humans: 1 })).toBeCloseTo(1.2e-4, 5);
+    // Sensitivity: 10× dearer disk still breaks even near a thousandth of a dollar.
+    expect(derivedCeilingBreakEvenPrice({ heldBytes: TB, humans: 1, diskCostPerTBPeriod: 12.3 })).toBeLessThan(1.5e-3);
   });
   it('and custody in validate() is infeasible with whole 8 MB chunks (~370 MB/block), feasible only with sub-chunk leaves', () => {
     const ev = measureEvidence();

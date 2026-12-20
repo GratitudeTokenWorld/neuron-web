@@ -28,7 +28,7 @@ export interface StorageRoots {
  * repeat from evidence, so the payee may sign it.
  */
 export interface SettlementClaim extends StorageRoots {
-  /** Credited bytes served since the previous settlement, after taper and caps. */
+  /** Credited bytes served since the previous settlement, after the per-file repeat rule and caps. */
   creditedBytes: number;
   /** Distinct readers who attested (per HUMAN only where a `rootOf` collapse was applied). */
   distinctReaders: number;

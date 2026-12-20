@@ -17,7 +17,6 @@ import { STORAGE_EPOCH_MS, type StorageProviderState } from '../../engine/conten
 import {
   settlementPeriodMs, periodIndexAt, GB_BYTES, MINT_MILLI_PER_GB_SERVED, MIN_SETTLE_BYTES,
 } from '../../engine/content/storage-settlement';
-import { readCredit, DEFAULT_TAPER, maxCreditPerFile } from '../../engine/content/read-credit';
 import type { TrackedCid } from './types';
 
 /**
@@ -416,12 +415,12 @@ describe('D10 — what must not mint', () => {
     expect(got.at(-1)!.bytesTotal).toBe(64 * 1024 + p.blocks.get(f.root)!.byteLength);
   });
 
-  it('re-fetching a block the reader could not keep is tapered inside the window — bounded, never paid in full again', async () => {
+  it('re-fetching a block the reader could not keep earns NOTHING after the first read in the window (#69 exactly)', async () => {
     // Blocks ≥ OPFS_WRITE_THRESHOLD go to OPFS; where OPFS is unavailable the
     // copy is not kept and every read refetches (also a colluder clearing its
-    // cache). The decided bound is the per-file taper (DECISIONS #38): a
-    // geometric 1/2 series, so one file can never earn more than
-    // `maxCreditPerFile` × its size per window.
+    // cache). DECISIONS 2026-12-20: one paid read per file per reader per
+    // window — the 11 re-fetches are served but credit nothing (the former
+    // geometric ½ taper paid up to 2× the file here).
     quiet();
     const p = peer('prov-i');
     const got = receiptsTo(p);
@@ -431,10 +430,9 @@ describe('D10 — what must not mint', () => {
     for (let i = 0; i < 12; i++) await store.retrieve(cid);
     await settle();
     expect(p.servedCount.get(cid)).toBe(12);
-    const totals = got.map(r => r.bytesTotal);
-    expect(totals[0]).toBe(big.byteLength);
-    expect(totals[1]! - totals[0]!).toBe(Math.round(big.byteLength * readCredit(2, DEFAULT_TAPER)));
-    expect(totals.at(-1)!).toBeLessThanOrEqual(big.byteLength * maxCreditPerFile(DEFAULT_TAPER));
+    // Denominated independently of read-credit.ts: the file's own byte length.
+    expect(got.length).toBeGreaterThan(0);
+    expect(Math.max(...got.map(r => r.bytesTotal))).toBe(big.byteLength);
   });
 });
 

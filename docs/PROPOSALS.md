@@ -322,7 +322,7 @@ model: the reasoning bounds wash-reading only once a per-human budget exists.
 ### Q5. Credit window and custody sampling are not enforced at consensus (B)
 
 What that means in practice:
-- **(a) The taper is applied only by the reader's own client.** Hana watching one clip 100 times credits about 20 MB; a colluder signs 1 GB, 50× more. `validate()` cannot tell them apart, because a receipt names no file. Enforcing the taper in consensus costs ~700 KB per reader per block and colluders can still invent CIDs. Rejected.
+- **(a) The taper is applied only by the reader's own client.** Hana re-fetching one 10 MB clip 100 times credits 10 MB (one paid read per window since 2026-12-20; about 20 MB under the old ½ taper); a colluder signs 1 GB, 100× more. `validate()` cannot tell them apart, because a receipt names no file. Enforcing the taper in consensus costs ~700 KB per reader per block and colluders can still invent CIDs. Rejected.
 - **(b) Settlement never consults custody.** A provider can be paid while holding nothing. Proofs in the block are ~370 MB with today's 8 MB chunks, or ~290 KB after a content-format change plus a randomness beacon, and even then they bound the mint only by disk. Rejected for the mint.
 
 **Recommendation:** under B's budget both stop mattering for money.

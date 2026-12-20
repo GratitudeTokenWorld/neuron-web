@@ -287,7 +287,7 @@ describe('ReaderReceiptBook — the attesting side', () => {
     expect(book.record({ provider: 'me', creditedBytes: 100, latencyMs: 1 })).toBeNull();
   });
 
-  it('emits nothing for a read the taper zeroed out', () => {
+  it('emits nothing for a read the repeat rule zeroed out', () => {
     // A repeat fetch inside the cache window is worth nothing, so there is no
     // receipt to send — the counter does not advance on it either.
     const book = new ReaderReceiptBook('reader-1');

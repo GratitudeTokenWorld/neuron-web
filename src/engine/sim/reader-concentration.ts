@@ -120,7 +120,7 @@ export function providersNeededForNoClipping(monthlyBytes: number, ceilingBytes:
 export function derivedCeiling(args: {
   filesHeld: number;
   avgFileBytes: number;
-  /** Paid reads per file per reader per window — the taper's ceiling. */
+  /** Paid reads per file per reader per window — 1 since #69 was enforced exactly. */
   maxCreditPerFile: number;
 }): number {
   return args.filesHeld * args.avgFileBytes * args.maxCreditPerFile;

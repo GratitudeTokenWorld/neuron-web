@@ -3,7 +3,7 @@ import { EngineLedger } from './engine-ledger.js';
 import { generateKeyPair, sign } from '../engine/core/keys.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { ReaderReceiptBook, receiptPayload, type SignedReceipt } from '../engine/content/read-receipts.js';
-import { readCredit, DEFAULT_TAPER } from '../engine/content/read-credit.js';
+import { readCredit } from '../engine/content/read-credit.js';
 import { settlementPeriodMs, periodIndexAt } from '../engine/content/storage-settlement.js';
 import { STORAGE_EPOCH_MS } from '../engine/content/provider-ledger.js';
 import { testLedger } from './test-ledger.js';
@@ -35,9 +35,9 @@ function readerAttesting(provider: string, reads: number, bytes: number) {
   const book = new ReaderReceiptBook(keys.pub);
   let last = null as ReturnType<ReaderReceiptBook['record']>;
   for (let i = 1; i <= reads; i++) {
-    // Each read is of a DIFFERENT file, so the per-file taper credits each in
+    // Each read is of a DIFFERENT file, so the per-file rule credits each in
     // full — which is what honest breadth looks like.
-    const credited = Math.round(bytes * readCredit(1, DEFAULT_TAPER));
+    const credited = Math.round(bytes * readCredit(1));
     last = book.record({ provider, creditedBytes: credited, latencyMs: 50 });
   }
   const envelope: SignedReceipt = { receipt: last!, signature: sign(receiptPayload(last!), keys.priv) };
