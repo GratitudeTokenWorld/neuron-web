@@ -17,6 +17,7 @@ import { Network, FileSystem } from '@sinclair/smoke';
 
 import { KeyPair, deriveContentKey, encryptBytes, decryptBytes } from '../core/crypto';
 import { computeCID, verifyCID, concatBytes, smokeErrStr } from './smoke/cid';
+import { decodeFileManifest, encodeFileManifest, tryDecodeFileManifest } from './smoke/manifest-codec';
 import {
   ContentMeta, StreamChunk, FullMeta, STREAM_CHUNK_SIZE, OPFS_WRITE_THRESHOLD,
   isChunked, splitChunks, chunksForRange, sliceChunk, manifestSubCids,
@@ -513,7 +514,7 @@ export class SmokeStore {
     let bytes: Uint8Array;
     try { bytes = await this.readBlock(metaCid, { root: metaCid }, timeoutMs); } catch { return undefined; }
     const plain = keys ? await decryptBytes(bytes, await deriveContentKey(keys)) : undefined;
-    try { return JSON.parse(new TextDecoder().decode(plain ?? bytes)) as FullMeta; } catch { return undefined; }
+    return tryDecodeFileManifest(plain ?? bytes);
   }
 
   /**
@@ -554,7 +555,7 @@ export class SmokeStore {
         ...meta, size: data.byteLength, encrypted: true, timestamp: Date.now(), streamChunks: chunks,
       };
       // Manifest encrypted; the chunk index for deleteBlock is not (CIDs aren't sensitive).
-      const metaCid = await this.storeJSON(fullMeta, keys);
+      const metaCid = await this.storeEncrypted(encodeFileManifest(fullMeta), keys);
       await this.saveChunkIndex(metaCid, chunks.map(c => c.cid));
       console.log(`[SmokeStore] storeWithMeta: done in ${(performance.now() - t0).toFixed(0)} ms — ${chunks.length} chunks, metaCid=${metaCid.slice(0, 20)}…`);
       return { cid: metaCid, meta: fullMeta };
@@ -564,7 +565,7 @@ export class SmokeStore {
     const fullMeta: ContentMeta & { contentCid: string } = {
       ...meta, size: data.byteLength, encrypted: true, timestamp: Date.now(), contentCid,
     };
-    const metaCid = await this.storeJSON(fullMeta, keys);
+    const metaCid = await this.storeEncrypted(encodeFileManifest(fullMeta), keys);
     console.log(`[SmokeStore] storeWithMeta: done in ${(performance.now() - t0).toFixed(0)} ms — metaCid=${metaCid.slice(0, 20)}… contentCid=${contentCid.slice(0, 20)}…`);
     return { cid: metaCid, meta: fullMeta };
   }
@@ -577,7 +578,7 @@ export class SmokeStore {
     const ctx = { root: metaCid };
     const plainMeta = await this.readDecrypted(metaCid, keys, 600_000, ctx);
     let meta: FullMeta | undefined;
-    try { meta = plainMeta ? JSON.parse(new TextDecoder().decode(plainMeta)) as FullMeta : undefined; } catch { return undefined; }
+    try { meta = plainMeta ? decodeFileManifest(plainMeta) : undefined; } catch { return undefined; }
     if (!meta) return undefined;
 
     if (meta.streamChunks?.length) {
@@ -619,7 +620,7 @@ export class SmokeStore {
       const fullMeta: ContentMeta & { streamChunks: StreamChunk[] } = {
         ...meta, size: data.byteLength, encrypted: false, timestamp: Date.now(), streamChunks: chunks,
       };
-      const metaCid = await this.store(new TextEncoder().encode(JSON.stringify(fullMeta)));
+      const metaCid = await this.store(encodeFileManifest(fullMeta));
       await this.saveChunkIndex(metaCid, chunks.map(c => c.cid));
       console.log(`[SmokeStore] storeWithMetaPublic: done in ${(performance.now() - t0).toFixed(0)} ms — ${chunks.length} chunks, metaCid=${metaCid.slice(0, 20)}…`);
       return { cid: metaCid, meta: fullMeta };
@@ -629,7 +630,7 @@ export class SmokeStore {
     const fullMeta: ContentMeta & { contentCid: string } = {
       ...meta, size: data.byteLength, encrypted: false, timestamp: Date.now(), contentCid,
     };
-    const metaCid = await this.store(new TextEncoder().encode(JSON.stringify(fullMeta)));
+    const metaCid = await this.store(encodeFileManifest(fullMeta));
     console.log(`[SmokeStore] storeWithMetaPublic: done in ${(performance.now() - t0).toFixed(0)} ms — metaCid=${metaCid.slice(0, 20)}… contentCid=${contentCid.slice(0, 20)}…`);
     return { cid: metaCid, meta: fullMeta };
   }
@@ -641,8 +642,7 @@ export class SmokeStore {
     const ctx = { root: metaCid };
     try {
       const metaBytes = await this.readBlock(metaCid, ctx);
-      const meta = JSON.parse(new TextDecoder().decode(metaBytes)) as FullMeta;
-      if (!meta) return undefined;
+      const meta = decodeFileManifest(metaBytes);
 
       if (meta.streamChunks?.length) {
         const parts: Uint8Array[] = [];
@@ -1123,7 +1123,7 @@ export class SmokeStore {
     const cids = await this.listCached();
 
     // Sub-CIDs per root, most reliable source first: /cache-groups/, then
-    // /chunk-index/, then parsing a public meta JSON.
+    // /chunk-index/, then decoding a public manifest (manifest-codec.ts).
     const knownSubCids = new Set<string>();
     for (const cid of cids) {
       const group = await this.loadCacheGroup(cid);
@@ -1139,10 +1139,10 @@ export class SmokeStore {
       try {
         const raw = await this.fs.read(`/blocks/${cid}`);
         if (raw) {
-          const parsed = JSON.parse(new TextDecoder().decode(raw)) as Record<string, unknown>;
-          for (const c of manifestSubCids(parsed)) knownSubCids.add(c);
+          const parsed = tryDecodeFileManifest(raw);   // undefined: raw content, not a public manifest
+          if (parsed) for (const c of manifestSubCids(parsed as unknown as Record<string, unknown>)) knownSubCids.add(c);
         }
-      } catch { /* not a JSON meta block — raw content CID, skip */ }
+      } catch { /* unreadable block — skip */ }
     }
 
     let fileCount = 0;

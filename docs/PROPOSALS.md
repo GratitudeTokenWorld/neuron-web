@@ -554,7 +554,6 @@ ARCHITECTURE.md §13. These were in no current doc and need a word from Lucian:
 | item | state | question |
 |---|---|---|
 | **Sub-accounts** (`lucian.subaccount1`) — Lucian, 2026-09-22: "implement this feature now so we can test it later with stress testing" | `engine/core/sub-accounts.ts` is complete and tested; **no ledger or network integration, so it cannot be stress-tested** | Integrate now, or with D0/D3 (which define the human a sub-account belongs to)? Recommended: with D3 — `distinctHumans` must feed the reader count or sub-accounts reopen collusion |
-| **Manifest binary encoding** — "Consider compressing manifests" (2026-09-22) | `encodeManifest` measured better than gzip on size and decode cost; used nowhere in `src/network` | Wire it? Changes the stored format → wipe |
 | **Derived per-pair ceiling** (`sim/reader-concentration.ts` `derivedCeiling`) | Designed, not built; needs a held-set root in the settle block | Moot if D3's budget is adopted; otherwise decide |
 | **Throttle by reputation** — "throttle the retrieves and uploads and increase these limits on a reputation/trust basis" (2026-09-21) | An idea Lucian raised; never researched or built. Per-IP relay limits exist; nothing is reputation-based | Research it, or drop it? |
 | **Other burns** — "We will find other ways to burn UNITS as well" (2026-09-22) | Storage is the only burn, and it does not bind (Q2) | Belongs with D2/D5 |

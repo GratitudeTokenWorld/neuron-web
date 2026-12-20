@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import { encodeFileManifest } from '../smoke/manifest-codec';
 
 vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined }));
 
@@ -111,9 +112,9 @@ async function serve(p: Peer, bytes: Uint8Array): Promise<string> {
 /** A public small file on a peer: manifest + content. */
 async function publicFile(p: Peer, bytes: Uint8Array): Promise<{ root: string; content: string }> {
   const content = await serve(p, bytes);
-  const manifest = new TextEncoder().encode(JSON.stringify({
+  const manifest = encodeFileManifest({
     mimeType: 'application/octet-stream', size: bytes.byteLength, encrypted: false, timestamp: 1, contentCid: content,
-  }));
+  });
   return { root: await serve(p, manifest), content };
 }
 
@@ -122,9 +123,7 @@ async function chunkedFile(p: Peer, chunks: Uint8Array[], order?: number[]): Pro
   const cids = await Promise.all(chunks.map(c => serve(p, c)));
   const listed = (order ?? cids.map((_, i) => i)).map(i => ({ cid: cids[i]!, size: chunks[i]!.byteLength }));
   const size = listed.reduce((s, c) => s + c.size, 0);
-  const manifest = new TextEncoder().encode(JSON.stringify({
-    mimeType: 'video/mp4', size, encrypted: false, timestamp: 1, streamChunks: listed,
-  }));
+  const manifest = encodeFileManifest({ mimeType: 'video/mp4', size, encrypted: false, timestamp: 1, streamChunks: listed });
   return { root: await serve(p, manifest), chunkCids: cids };
 }
 

@@ -186,7 +186,7 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **D21 — a send waits until claimed; the sender may recall it after 360 days** (by the sender's own clock — both timestamps are the sender's, so T3 holds); the recall is a vesting period, not a fault. The countersigning relays referee claim vs recall: each signs at most one outcome per send (exclusivity needs k > n/2). **At 10 years a send neither claimed nor recalled goes to a universal basic income pot**, shared equally per verified human per period, folded into the yearly checkpoint (one field, ~8 B per account per year; missed periods caught up at the next checkpoint; unclaimed shares roll over). Not "lowest balances" (needs a global ranking — O(N) — and is gamed by moving money), not burn, not return to sender | "maybe waits, sender can recall after 360 days … an automatic vesting mechanism"; "No" (to return at 10 y); "folded" | — |
 | **Pruning**: a send/receive older than 10 years is deleted once resolved (claimed, recalled or pooled); only the first checkpoint of each period is kept forever (D20) | follows D21 | — |
 | **Sub-accounts — wire them in now**, each counted as the same human | "ok" | — |
-| **Manifest binary encoding — wire it** (with the next wipe) | "ok" | — |
+| **Manifest binary encoding — wire it** (with the next wipe) | "ok" | **Built** (`src/network/smoke/manifest-codec.ts`): the stored and wire form of every file manifest, public and private (encrypted as a whole), one encoding and a strict decoder — raw 32-byte digests, chunk sizes derived from one `chunkSize` and the AES-GCM overhead. MEASURED: a 3-chunk manifest 120 B vs 2.5×+ as JSON. Old JSON manifests no longer decode → wipe (ARCHITECTURE §8.1) |
 | **Throttle by reputation — dropped**: "we need a trustless system" | "no don't go this route" | — |
 | **Other burns — none now**: a second (dApp) layer, after the project | "no ideas needed … that's the dApps layer" | — |
 | **Derived per-pair ceiling — dropped** (moot since D3 was rejected) | "ok" | — |
@@ -249,7 +249,6 @@ them. Every row was checked in the code, not recalled.
 | decision | state |
 |---|---|
 | 31, 32: sub-accounts, `lucian.subaccount1` | `sub-accounts.ts` is complete and tested with **zero production callers** (sims import it) — no ledger or network integration |
-| 25: compress manifests | `encodeManifest`/`decodeManifest` exist in `chunking.ts` and **nothing in `src/network` uses them** |
 | sampled custody (D6's second bound) | `selectChallenges` (`custody-sampling.ts`) has **no production caller**; settlement never consults custody |
 | distinct-reader floor counts humans | `distinctHumans` (`sub-accounts.ts`) has **no production caller**, and the `rootOf` hooks in `read-receipts.ts` (~262, `creditFromSignedReceipts`) and `storage-settlement.ts` (~67) are never passed, so they default to identity — the floor counts keys |
 

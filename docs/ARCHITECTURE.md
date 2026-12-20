@@ -962,15 +962,20 @@ original survey and target list*.)
   short deadline and registered providers only on a miss, so popularity is
   served by caches and custody is not billed for work the mesh already did
   (§9).
-- **Manifests** are hex-JSON today (`{size, chunkSize, chunks}`, CID =
-  `hashJson` of it, recomputed by `verifyManifest`). A manifest is a fixed
-  ~0.001% of its file; it only matters for a node holding manifests without
-  chunks. Compression was screened and rejected — the CID would come to depend
-  on the compressor — in favour of a binary encoding (raw hashes, sizes
-  derived), which exists as `encodeManifest`/`decodeManifest` in
-  `content/chunking.ts`, tested but **unwired** (DECISIONS → *Implemented but
-  NOT wired*). Changing the format is consensus-visible, so do it once. History:
-  HISTORY.md → *Compressing manifests, screened*.
+- **Manifests** are binary (2026-12-20, DECISIONS → *evening*):
+  `network/smoke/manifest-codec.ts` is the one stored and wire form of a file
+  manifest — `"NMF" | version | flags | size | timestamp | mimeType | [name]`
+  then the content CID's 32-byte digest, or `chunkSize` and one digest per
+  chunk; every CID is CIDv1/raw/sha2-256, rebuilt on decode, and chunk sizes
+  are derived (plus the 28-byte AES-GCM overhead when encrypted). A manifest
+  is addressed by its bytes, so the decoder accepts exactly what the encoder
+  writes (minimal varints, canonical `chunkSize`, no trailing bytes); a
+  private manifest is these bytes encrypted. A manifest is a fixed ~0.001% of
+  its file; it only matters for a node holding manifests without chunks.
+  Compression was screened and rejected — the CID would come to depend on the
+  compressor (HISTORY.md → *Compressing manifests, screened*). The engine's
+  `encodeManifest` (`content/chunking.ts`, the measured prototype) describes
+  the engine-side `ContentStore` only.
 - **Lifecycle/GC** (target). TTL + reference-count GC so per-node storage stays
   bounded; today space is reclaimed by `planEviction` (§8.2).
 
