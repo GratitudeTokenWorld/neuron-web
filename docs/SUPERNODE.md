@@ -22,7 +22,7 @@ under `relay/`) plays three roles:
 | Role | What it does |
 |------|--------------|
 | **Relay** | libp2p circuit-relay v2 + GossipSub routing so browsers behind NAT reach each other. Mirrors every `neuronchain/<ver>/*` topic a peer subscribes to, so it forwards the dynamic per-shard + inbox topics. |
-| **Attester** | Signs engine personhood attestations over `deriveCommitment(nullifier, accountId)` (`/face-verify/*`), and custodies one Shamir share of each attested account's recovery secret. One-human-one-account via face match + nullifier. |
+| **Attester** | Judges a streamed camera session or spot-checks another relay's (`/judge/*`, D14) and signs engine personhood attestations over `deriveCommitment(nullifier, accountId)`, and custodies one Shamir share of each attested account's recovery secret. One-human-one-account via face match + nullifier. |
 | **Archival super-node** | Persists every engine block, account record and file record it sees (`ARCHIVE`), and serves them through the verified archive queries and account-chain **delta requests** — the durable holder that makes recovery-after-wipe work. |
 
 > **No relay is canonical.** Every relay is an opt-in archive; a full mirror is
@@ -105,8 +105,11 @@ network in an `x-network` header.
 | `GET /files?network=[&cid=][&owner=][&withdrawn=1][&limit=]` | `{ records, total }` — file records this archive holds; `total` is **this archive's** live-file count, never a network total. Default 50, cap 200. Withdrawals are served as tombstones (`removed: true`), because absence cannot tell a holder a file was withdrawn; `withdrawn=1` returns ONLY those — how a provider learns to drop content the owner deleted while it was not listening. A tombstone is retained for `max(2 × MAX_OFFLINE_MS, 30 × STORAGE_EPOCH_MS)` (30 days at production timing) and then retired | each record verified client-side (`foldFileRecords`), which REBUILDS the signed payload from the record's own fields — so a relay cannot invent a file, inflate a size, or attribute one to the wrong account |
 | `POST /presence` | store a holder's own signed presence beacon `{ beacon: { pub, smokeAddr?, countryCode?, capacityGB?, storedBytes?, ts }, signature }` (D8 — this replaced the global `storage/receipts` topic). Only the signed fields are kept; newest `ts` per signer wins (an older one is a 200 no-op); held in memory for `MAX_OFFLINE_MS` (one lease), at most 100,000 beacons (oldest evicted), cleared by a wipe. 400 malformed, more than 60 s ahead, or older than one lease; 403 not signed by `pub`; 404 no account record for `pub` here yet | — (the client re-verifies every beacon it is served) |
 | `GET /presence?network=&pub=…&pub=…` | `{ beacons }` — the newest beacon held for each named account, 1–64 accounts per request (400 otherwise); nothing for an account with no beacon. Never enumerable: a caller must name whom it asks about | `verifyStorageMsg` over `presencePayload` against the named account's engine key (`ProviderPresence.accept`) — a relay can withhold a beacon or serve an older one, never forge one. Ask several relays |
-| `POST /face-verify/challenge` | a single-use enrolment session: `{ challengeId, type, expiresAt }` (`type` is the head-turn direction; 15 min ttl) | — |
-| `POST /face-verify/verify` | personhood attestation for `{ accountId, descriptor, faceMapHash, challengeId, username?, nullifier? }` → `{ nullifier, attestation, attesterPub }` | attestation signature + quorum on the open block |
+| `POST /judge/ticket` | `{ accountId, requestCommit }` (+ `x-network`) → this relay's signed pick ticket `{ attesterPub, network, accountId, requestCommit, nonce, issuedAt, expiresAt, sig }` (D14). One live ticket per account (a new one replaces it). 400 malformed, 403 not an attester on that network, 429 over the per-address cap, 503 at the ticket ceiling or when this relay does not judge | `verifyTicket` (`src/core/judge-protocol.ts`); the pick is recomputed by the client and both relays |
+| `GET /judge/status` | `{ judging, slots, running, waiting, queueMax, frameMs }` — ops only | — |
+| `WS /judge/session` | the picked **judge**: hello `{type:'hello', network, accountId, requestId, tickets, username}` → `queue {ahead}` … `start {inFlight}`; the client streams binary JPEG frames, each acked once `got {seq, used}`; the relay sends `cue` / `steps`, then `result {ok, attestation, nullifier, receipt}` or `{ok:false, failure \| refusal, error}`. Close codes: 4001 no hello, 4002 waited too long, 4003 idle, 4000 time up, 4403 refused, 4409 one check per address, 4429 rate, 4503 queue full | the `personhood-judged` attestation (v2) + quorum on the open block; the receipt is checked by the checker |
+| `WS /judge/spot` | the picked **checker**: hello also carries the judge's `receipt`; after `start` the relay sends `need {indices}` and the client sends those frames in that order; `result {ok, attestation, nullifier}` | each frame hashed against the receipt before decoding; `personhood-spotcheck` (v2) over the judge's nullifier |
+| `POST /judge/dev-synthetic` | ⚠ **dev only**: exists only on a `LOCAL_ONLY` + `TEST_FACE=1` relay whose key is in no baked set, and answers only a raw loopback socket without `X-Forwarded-For`; 404 everywhere else (the deploy probe checks it) | — |
 | `POST /keyblob` \| `GET /keyblob?username=\|pub=&network=` | targeted key-blob store/fetch (there is no `keyblobs` gossip topic). **`POST` takes owner-signed blobs only** (since 2026-12-15): `blob.sig` is the account's engine key over `keyblob:{network}:{pub}:{username}:{ts}:{sha256(covered fields)}` (`src/engine/core/key-blob-sig.ts`), and only the signed fields are stored. 403 unsigned or bad signature; 409 `username belongs to another account` (another pub under a name this relay has attested, or already held here by another verified pub); 400 malformed or `ts` more than 5 min ahead; an older `ts` from the same owner is a 200 no-op. `GET` by `pub` is keyed; by `username` it answers with the one holder of the name, never a non-claimant of an attested name | the client verifies the same signature on every fetched blob and prefers the pub `/resolve` names; the blob opens only with face+PIN+share (v3); `linkedAnchor` re-checked against the on-chain record at recovery. A relay can still withhold a blob or serve an older signed one — ask several |
 | `POST /recovery-share` | store this relay's **Shamir 2-of-n share** of the account's v3 secret, bound to the owner's `nid`. 403 bad signature; 409 stale `ts`, or no attested identity for the account on this relay | signed `recovery-share:{accountId}:{network}:{x}:{share}:{ts}` by the account's engine key (the x-coordinate is inside the signature so it cannot be stripped/renumbered); newest signed `ts` wins |
 | `POST /recovery-share/challenge` | draw this relay's ordered action sequence (3 distinct of 5) for one release attempt: `{ challengeId, sequence, expiresAt }` | single-use session; a stolen performance matches a fresh draw ~1-in-60, under the release backoff |
@@ -125,8 +128,13 @@ other, and requests with no socket address share one `unknown` bucket.
 
 | What | Limit | Refusal |
 |---|---|---|
-| Attestations recorded (`/face-verify/verify`; also checked before a challenge is issued) | 24 per IP testnet, 12 mainnet | 429 `Rate limit: max N verifications per IP per 24h` |
-| Enrolment challenges issued (`/face-verify/challenge`) | 240 per IP | 429 `… enrolment challenges per IP per 24h` |
+| Attestations recorded (judge and checker each record their own; also checked at hello) | 24 per IP testnet, 12 mainnet | result `refusal: 'rate'` + close 4429 |
+| Judge tickets issued (`POST /judge/ticket`) | 40 per address per day; IPv6 counted by /64 (`ipBucket`) | 429 `… judge tickets per address per 24h` |
+| Live judge tickets (`MAX_TICKETS`, `relay/judge/tickets.ts`) | 10,000; one per account; 30 min TTL (ASSUMED) is the remover | 503 + `Retry-After: 60` — never evicts a live one |
+| Judged checks at once | slots = worker processes (`JUDGE_WORKERS`); queue `slots × 10` (`JUDGE_QUEUE_MAX`), 10 min in line; one live check (queued or running) per address /64 | close 4503 / 4002 / 4409 |
+| A judged session | hello 10 s; no frame for 5 s; setup 70 s; actions 135 s; spot upload 60 s; ten byte-identical frames end it (`static`) | close 4001 / 4003 / 4000; `result` failure |
+| A streamed frame | ≤ 256 KB and its own JPEG header ≤ 640×1280, checked before any decoder sees it; the worker's decoder refuses > 1 MP again | acked `used: false`, never analysed |
+| A detector worker | one frame at a time; 10 s per frame or it is killed and replaced | the frame counts as missed |
 | Recovery challenges issued (`/recovery-share/challenge`) | 60 per IP | 429 `… recovery challenges per IP per 24h` |
 | Release attempts (`/recovery-share/release`) | 30 per IP | 429 `… release attempts per IP per 24h` |
 | Key-blob reads + writes (`/keyblob`, one shared bucket) | 60 per IP | 429 |
@@ -136,8 +144,8 @@ other, and requests with no socket address share one `unknown` bucket.
 | Key-blob write not signed by the account key / name held by another account / `ts` > 5 min ahead | — | 403 / 409 / 400 |
 | Accounts per face (`FACE_MAX`) | 3 testnet (`FACE_MAX_TESTNET`), 1 mainnet | 429 `Face limit reached (k/N on <network>)` |
 | Username held by another human | the first attested human keeps it | 409 `username taken` |
-| Open challenge sessions (both kinds, one map) | 10,000 | 503 + `Retry-After: 60` — new sessions are refused, live ones are never evicted |
-| Challenge session | single use (deleted when spent), 15 min ttl; a recovery session cannot be spent on attestation | 400 `Invalid, used or expired challengeId` |
+| Open recovery challenge sessions | 10,000 | 503 + `Retry-After: 60` — new sessions are refused, live ones are never evicted |
+| Recovery challenge session | single use (deleted when spent), 15 min ttl | 400 `Invalid, used or expired challengeId` |
 | Release backoff, per account | 3 free failures, then 30 s · 4ⁿ, capped at 24 h; persisted with the share | 429 `locked - try again in Ns` |
 | JSON body | 64 KiB, and it must be a JSON **object** | 400 (`Request too large`, `Invalid JSON`, `JSON body must be an object`) |
 | File records archived | 200,000; past it the oldest are dropped in batches of 2,000, **with a log line** | — |
@@ -258,6 +266,9 @@ change one.
 | `KEYBLOBS_FILE` | `.relay-keyblobs.json` | |
 | `RECOVERY_SHARES_FILE` | `.relay-recovery-shares.json` | secret — see *Runtime files* |
 | `ACCOUNTS_FILE` | `.relay-accounts.json` | G1 directory |
+| `JUDGE` | on | `JUDGE=0` → no detector workers: tickets 503, `/judge/*` sockets refused. This relay can then neither judge nor spot-check, so no account can open while it is in the baked set |
+| `JUDGE_WORKERS` | `1` | detector processes = concurrent judged checks. MEASURED 326–345 MB each on a 2 GB box beside the relay (~1.16 GB stays available): keep 1 there |
+| `JUDGE_QUEUE_MAX` | `slots × 10` | clients waiting in line |
 | `USERNAMES_FILE` | `.relay-usernames.json` | |
 | `FILES_FILE` | `.relay-files.json` | file-record archive |
 | `OPERATORS_FILE` | `.relay-operators.json` | |
@@ -433,6 +444,34 @@ the bootstrap addrs stay baked: `npm run build` (output in `dist/`), add a
 list in CLAUDE.md first.
 
 ---
+
+## Judge service (D14) — what runs and how to watch it
+
+Each relay judges camera sessions in `JUDGE_WORKERS` detector processes
+(`relay/judge/detect-worker.ts`, face-api + tfjs-wasm + jpeg-js, the same
+weights as the client's `public/models`), forked at start under Node's
+permission model: read access to the worker file, `node_modules`, the models
+and `package.json` only; no writes, child processes, worker threads or addons;
+an empty environment. A worker that dies is replaced; one that takes over 10 s
+on a frame is killed. Start-up logs `[Judge] N worker process(es) ready`; if the
+models cannot load, the relay logs it loudly and runs without judging (tickets
+503) rather than not at all.
+
+Caddy needs nothing new: the catch-all `reverse_proxy 127.0.0.1:9092` carries
+the `/judge/session` and `/judge/spot` websocket upgrades.
+
+Watch: `curl https://<host>/judge/status` (`running`, `waiting`, `frameMs` —
+the moving average per frame, ~230 ms at input 320 on a `b2i.2c-2g`), and the
+log lines `[Judge] judged acct=…`, `[Judge] spot-checked acct=…`, `[Judge]
+check failed: <kind>…` / `spot-check failed: <reason>` (counts, sizes and luma
+only — never a picture, a descriptor or a username). Cost per frame, memory and
+determinism: `npx tsx scripts/judge-bench.mts <640×480 JPEGs…>` on the box
+(ARCHITECTURE §10.6 has the 2026-12-20 numbers).
+
+Deploy probes cannot be judged (no camera): `scripts/probe-identity.mts` asks
+each box over ssh to sign one probe attestation with its own key
+(`scripts/probe-attest.mts`, prints only the attestation), so running the
+probes needs the ops ssh key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`).
 
 ## Monitoring
 
@@ -657,7 +696,7 @@ Net effect: a reset landing on any one relay propagates to all of them within
   node -e 'const f=require("fs");
     f.writeFileSync(".relay-generation.json", String(<NEW_GEN>));
     const db=JSON.parse(f.readFileSync(".relay-face-db.json","utf8"));
-    for (const e of db) e.count = 0;            // keep descriptor + nid
+    for (const e of db) { e.count = 0; e.bound = {}; }   // keep descriptor + nid; F1 bindings name destroyed accounts
     f.writeFileSync(".relay-face-db.json", JSON.stringify(db));'
   cd .. && pm2 start neuron-relay
   ```
@@ -784,10 +823,11 @@ are the full rows (unrun against rebuilt relays):
 ### Multi-attester personhood — built
 
 The engine enforces a **k-of-N distinct-attester** quorum on account open
-(`checkQuorum`; `src/ledger/multi-attester.test.ts`). The client collects an
-attestation from every attester candidate it can reach — the baked relays plus
-the same-origin relay, never a gossip-learned one — and the open block must
-carry at least `REQUIRED_ATTESTERS`: **2 in any build; 1 only on a `LOCAL_ONLY`
+(`checkQuorum`; `src/ledger/multi-attester.test.ts`). The client draws a judge
+ticket from every attester candidate it can reach — the baked relays plus the
+same-origin relay, never a gossip-learned one; the picked judge and the picked
+checker each attest (D14: one `personhood-judged`, k − 1 `personhood-spotcheck`)
+— and the open block must carry at least `REQUIRED_ATTESTERS`: **2 in any build; 1 only on a `LOCAL_ONLY`
 dev server** (`vite.config.ts` → `requiredAttesters`; `REQUIRED_ATTESTERS=<n>`
 overrides it, floored at 2 for a build). Federation of attesters (an open,
 growing set rather than a baked list) is the long-term fix (ARCHITECTURE.md →

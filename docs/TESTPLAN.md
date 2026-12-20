@@ -14,7 +14,7 @@ design), and any judgement about how the capture UI actually looks and feels.
 
 | Rows | Needs | Status |
 |---|---|---|
-| T1, T5, T5.3 | a **real camera**, and (for the 2-attester quorum and the 2-of-n share split) at least **two relays** | last green 2026-08-15; **T1 needs a real-camera re-run** after the liveness fixes in `9ccd1ae` |
+| T1, T5, T5.3 | a **real camera**, and (for the 2-attester quorum and the 2-of-n share split) at least **two relays** | last green 2026-08-15; **T1 must be re-run on a real camera since D14 (2026-12-20)**: liveness is now judged on the relays, and that run is what sets the server-side thresholds |
 | T2, T3, T4, T6, T7 | a real camera for account creation by hand; their cross-relay halves need the cloud relays | last green 2026-08; **cross-relay halves unrun against the relays rebuilt 2026-12-19** (only the two live probes have run on them) |
 | T8, T9, T10 | nothing but the local stack (`npm run e2e`) | full suite 23/23 on 2026-10-17, **local-only** — every "on every relay" sub-step unrun. 2026-12-19 (local-only): T8 specs 13/13, T9 + T10 10/10. 2026-12-20 after D8 (local-only): T9 4/4, T10 + smoke + storage-ui 16/16 |
 
@@ -28,8 +28,9 @@ your local dev relay + 2–3 browser profiles.
 > the three before them were deleted on 2026-10-17. A rebuild gets new IPs, so
 > update this table and the baked addresses then ([CLOUD.md → Rebuild checklist](CLOUD.md#rebuild-checklist)).
 > With two cloud relays a production build needs **both** for account creation
-> and fresh-device recovery; on the dev stack the local relay is the third
-> attester and custodian that lets one cloud relay be down (the note in T1).
+> and fresh-device recovery. Since D14 the local dev relay takes no part in a
+> non-`LOCAL_ONLY` creation: only the baked pair can judge and spot-check, and
+> the recovery share goes to those two (T1).
 
 | Relay | IP | TLS hostname | peerId | Baked into the client? |
 |---|---|---|---|---|
@@ -103,38 +104,40 @@ Rules that will save you a debugging session:
 - A 1–2 account network stays at optimistic `confirmed`, not `final` — committee
   finality needs a real validator population. **Not a bug.**
 
-## T1 — Account creation with 2-of-2 attesters
+## T1 — Account creation, judged by the relays (D14)
 
-> **Needs a real camera, and ≥2 relays for the quorum half** (on `LOCAL_ONLY`
-> the capture flow is fully testable but the quorum is 1). **Re-run pending**
-> after `9ccd1ae` — see the note under the result log.
+> **Needs a real camera and both cloud relays** — since D14 (2026-12-20) the
+> camera session is judged on a relay, not in the browser, and no relay attests
+> a descriptor sent to it. This run is also **the measurement the server-side
+> thresholds are waiting for**: the liveness thresholds are the client's
+> (measured on browser traces), now applied by wasm to JPEG frames on the
+> relay, and the new sweep-frame identity gate (0.45) has never seen a real
+> camera. Nothing about D14's thresholds is final until this row is green.
 
-Without `LOCAL_ONLY` the quorum is `REQUIRED_ATTESTERS=2`, so account creation
-*must* reach two distinct attesters or fail with the toast "Need 2 independent
-attesters; reached N".
+Run it from the dev server **without** `LOCAL_ONLY` and **without**
+`TEST_FACE` (`npm run dev`, a real camera at `http://localhost:5173`, then a
+phone over the tunnel). The client asks both cloud relays for a ticket; the
+two tickets pick which relay **judges** the whole session (frames stream to it
+over `wss`) and which **spot-checks** it afterwards. The local dev relay is not
+in the baked set, so it takes no part. Expect exactly **2** attestations
+(`personhood-judged` + `personhood-spotcheck`); with either relay down nobody
+can create an account ("Reached 1 of the 2 attester relays needed").
 
-> **Expect `3 attestation(s) collected`, not 2** — that is correct, and it
-> confuses everyone once. The client attests against its attester candidates —
-> the two **baked** cloud relays *plus the same-origin relay, your
-> auto-spawned local dev relay*, which is a full attester with its own key and
-> `signingPub`. A relay learned from gossip is never a candidate
-> (`src/core/attester-candidates.ts`). `REQUIRED_ATTESTERS` is the
-> quorum *minimum*; the client collects from every attester it can reach.
-> Browsers never attest — a browser node has no signing key and no
-> `/face-verify` endpoint, so a second browser profile adds nothing here.
-> Production builds bake only the two cloud relays (no local dev relay), so
-> they collect 2 — and since a build never requires fewer than 2
-> (`vite.config.ts` `requiredAttesters` floors it, whatever
-> `REQUIRED_ATTESTERS` says), **both** cloud relays must answer: with one down
-> a production client cannot open an account.
->
-> Since v3 the same three relays also each receive a **Shamir share** of the
-> account's recovery secret (`[Recovery] share stored … nid=…` in each log).
-> Creation **aborts** if fewer than `REQUIRED_ATTESTERS` accept a share — an
-> account whose share can never be reconstructed is unrecoverable by
-> construction. On the dev stack, creating while a cloud relay is down yields
-> a narrower split, which the client self-heals later (SUPERNODE.md → share
-> refresh); a production client with one of its two relays down cannot create.
+Since v3 the judge and the checker also each receive a **Shamir share**
+(`[Recovery] share stored … nid=…` in both logs); creation aborts if fewer than
+2 accept one.
+
+**Before starting, on each box:** `pm2 logs neuron-relay --lines 0 | grep Judge`
+(leave it running). Every judged session ends in one line on the judge —
+`[Judge] judged acct=… frames=… faces=… maxgap=…ms sweepDist=…` or
+`[Judge] check failed: <kind>… frames=… faces=… misses=… maxgap=… size=…
+luma=… sweepDist=…` — and one on the checker: `[Judge] spot-checked … (N
+frames, replayed <action>, sweepDist=… restDist=…)` or `spot-check failed:
+<reason>`. **Copy every one of those lines into the result log**, passes
+included: `sweepDist` / `restDist` are the distances the 0.45 identity gates
+saw, `frames` over the session length is the frame rate the thresholds ran
+at, `maxgap` is the worst stall. Also turn on the client trace
+(`localStorage.neuron_debug='1'`) and keep the `[face]` lines.
 
 1. Browser A → Create Account → username `alice` → face + PIN enrollment.
    The capture UI shows a **seven-box step tracker** (0 = setup, 1–5 = the five
@@ -164,8 +167,11 @@ attesters; reached N".
    requiring the action to be **held ~0.3 s** (a momentary flicker does not
    count; **close-eyes needs a real 0.5 s hold** — a blink does not pass, and
    its bar stays empty until the eyes are about half closed); then **capture**
-   — hold still for 3 samples. The drawn order is
-   written to the app log (`challenge sequence …`) — check it differs between runs.
+   — hold still for 3 samples. The order is drawn **by the judging relay** and
+   each action is revealed only when it starts — check it differs between runs.
+   Before the session: a "Contacting attester relays…" step and, if the judge
+   is busy, "In line for a judge: N ahead"; after it, "Second relay checking…"
+   for a few seconds while the frames it draws upload.
    **Continuity:** from the first action to the last sample your face may not
    leave the frame for more than **1 s** — gaps between stages included. Worth
    testing deliberately: cover the lens for ~2 s mid-sequence and confirm the run
@@ -195,22 +201,32 @@ attesters; reached N".
    > face is visible on it and scores above `SOLO_SCORE` (0.3). A small, dim, or
    > angled photo can still fall under that bar. The depth sweep, not this gate,
    > is what catches a screen presented *as* the face.
-2. During "Contacting relay nodes": expect challenges from ≥2 relays. The status
-   log then reads `FaceID: 3 attestation(s) collected` (two cloud relays + the
-   local dev relay; fewer means a relay was unreachable — the count, not the
-   quorum, is what tells you).
-3. **Pass:** account opens; balance = 1,000,000 UNIT.
-4. **Cross-relay dedup:** watch every relay's log — each should log the attestation.
-   The nullifier from attester #1 is what the open block commits.
+2. Expect the app log to read `FaceID: judged by <pub>… on N frames`, then
+   `FaceID: 2 attestation(s) collected`.
+3. **Pass:** account opens; balance = 1,000,000 UNIT. Run it **five times**
+   (different light, laptop and phone) and record each pair of `[Judge]`
+   lines — the pass rate and the distances are the result, not one green run.
+4. **Spoofs, now judged server-side** (each must fail, and its `check failed:`
+   kind recorded): a phone screen moved toward the camera (`setup:flat`); a
+   second face at each stage (`multi` / `setup:multi-face`); a printed photo
+   (fails the sweep or the actions); a frozen virtual camera if you have one
+   (`static`).
 5. **Fail signatures to watch for:**
-   - `FaceID: 1/2 independent attestations obtained` → the client couldn't
-     reach attester #2. Check `https://<relay-2-host>/relay-info` returns
-     `signingPub`, and that the browser console shows no CORS error on
-     `/face-verify/challenge` (the relay must allow the `x-network` header).
-   - A relay answering **429** (per-IP cap spent, or `Face limit reached`) or
-     **503** (`too many open challenges`) — the relay's own error text is shown
-     in the status line.
+   - "Reached 1 of the 2 attester relays needed" → a relay is down or its
+     `/judge/status` is not `judging: true`.
+   - `check failed: setup:timeout` with `faces=0` and a dark `luma` → light;
+     with `maxgap` of seconds → the uplink stalled (record it: uplink is D14's
+     access cost).
+   - `check failed: identity` or `spot-check failed: depth-sweep frame … is not
+     the sampled face` on an honest run → the sweep-frame gate false-rejects at
+     close range: send the `sweepDist` values, do not retune by hand.
+   - `spot-check failed: action … not reproduced` on an honest run → the two
+     relays' detectors disagreed on real frames (they agreed on the bench).
+   - A relay answering `Face limit reached` or `username taken` — the relay's
+     own text is shown in the status line.
    - Attestation succeeds but account invisible in Browser B → see T2.
+
+---
 
 ## T2 — Account sync across relays
 
@@ -694,7 +710,7 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 
 | # | Test | Result | Notes |
 |---|------|--------|-------|
-| T1 | 2-attester account creation | ☑ → **re-run needed** | Real camera + ≥2 relays. Liveness changed in `9ccd1ae` (2026-10-17) and has not been re-run on a camera — see the note below. Last green 2026-08-15 on v3: 3 attestations (2 cloud + local dev relay) and a **2-of-3 Shamir split** stored on all three (`[Recovery] share stored` ×3, x=1/2/3) |
+| T1 | Account creation judged by the relays (D14) | ☐ **Lucian, real camera** | Rebuilt 2026-12-20: the session is judged on a relay and spot-checked by the other, so the old row no longer applies. Automated so far: the judge ↔ checker protocol over real sockets with a scripted face (`relay/judge/*.test.ts`), the browser → Vite → relay → worker stream with Chrome's synthetic camera (605 frames sent, 391 analysed in 60 s, failed `setup:timeout` with no face, as it must), and creation through the dev route (E2E transfer + custody). Never run: a real face through the judge — the thresholds and the sweep-frame gate are unconfirmed until it is. Last green of the old client-judged flow: 2026-08-15 |
 | T2 | Cross-relay account sync | ☑ (2026-08) | Through G1 `/resolve` (on-demand, not spontaneous). Cross-relay; unrun against rebuilt relays and since `/resolve` became registry-final |
 | T3 | Transfers + offline claim | ☑ (2026-08) | Through G2 `/head-proof` packets; offline **and** wiped-recipient variants. Step 2 automated (`e2e/transfer.spec.ts`, 1/1 on 2026-12-20, local-only, after D16); the offline and wiped variants not re-run since D15/D16 |
 | T4 | NFT mint/transfer/burn | ☑ | Re-verified 2026-08-10 incl. the A→B→A round trip: ownership sticks across refreshes and the claim lands without one. Discovery via inbox signal + `/pending-sends`; claims verify transfer packet + `/token` mint proof |
@@ -707,7 +723,7 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 | T10 | File index is not global | ☑ (local-only) | **Passed 2026-10-17** on one relay — the "every relay" halves unrun. First pass: **ALL STEPS PASS** (2026-09-21, `e2e/file-index.spec.ts`): archives answer with their own `total`, a client holds only its own files, the one-time migration drops a planted foreign record once and not again, the chip reads `—` rather than a bare 0, and a withdrawal lands as a `removed:true` tombstone. The earlier "archive never received it" failures were a **truncated CID in the harness**, not delivery — step 2b now passes in 1.2 s |
 | — | Mobile capture (part of T1) | ☑ | 2026-08-15: account created on a phone through the tunnel. Required three fixes — the capture guide was letterboxed on a portrait feed, close-eyes was unpassable below ~8 fps, and the attesters were unreachable over `https`. Face flows had never been run on a phone before |
 
-> **⚠ T1 needs a real-camera re-run** after `9ccd1ae` (liveness logic fixes the
+> **⚠ T1 needs a real-camera re-run** — since D14 these same decisions run on the judging relay (its `[Judge]` lines, T1), and earlier, after `9ccd1ae` (liveness logic fixes the
 > synthetic face cannot exercise): close-eyes must still pass promptly on a
 > laptop and a slow phone (with `localStorage.neuron_debug = '1'`, watch
 > `[face] eyes … closure=…ms held=` for restarts mid-hold); the close-eyes bar

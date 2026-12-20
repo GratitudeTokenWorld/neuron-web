@@ -687,6 +687,29 @@ Any deadline shorter than the measured operation it cuts. Run browser specs
 with `E2E_LOG_DIR` + `E2E_RTC_TRACE=1` (e2e/device.ts) and read both ends of a
 dial.
 
+### 23. Liveness proven on one frame, identity taken from another (2026-12-20)
+
+Attacking D14's relay judge before shipping it: the judge checked the depth
+sweep and the actions, then took the descriptor that becomes the identity
+from three later "hold still" frames — and nothing tied the two. With a
+virtual camera a live head does the sweep and the actions while a photo of a
+stranger fills the hold frames: an honest judge and an honest checker both
+attested the stranger's face, one live performance per stranger. The client
+capture had the same gap (presence continuity counts faces, not WHO), hidden
+because the client was trusted anyway. A second, shipped one of the same
+family: SUPERNODE.md's manual-wipe recipe zeroed face counts but kept each
+face's F1 bindings to accounts the wipe destroyed (the code path cleared both).
+**Fixed:** the sweep frames — the step a picture cannot pass — must be the
+sampled human (`compareFaces`, 0.45) on the judge and again on the checker,
+with a test that performs the splice; the recipe clears `bound` too. The
+threshold on close-range sweep frames is unmeasured (TESTPLAN T1 logs
+`sweepDist`).
+
+**Screen for:** any proof assembled from separately-checked frames, samples
+or messages — is the thing PROVEN the same thing that is KEPT? A liveness
+check on frame A and an identity read from frame B is two facts, not one.
+And every manual recipe that mirrors a code path: diff it against the code.
+
 ---
 
 ## Stress-test for these

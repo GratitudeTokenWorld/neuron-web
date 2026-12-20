@@ -198,8 +198,11 @@ IPs/peerIds you get.
    - STUN/TURN from outside: a STUN Binding Request to `<IP>:3478` answers
      Binding Success; an unauthenticated TURN Allocate answers 401 realm `neuron`;
      `/turn-credentials` → 200;
-   - `npx tsx scripts/g1-resolve-smoke.mts` → ALL CHECKS PASSED: 20 checks per
-     relay + 17 network-wide (57 with two relays). Its cross-relay checks are
+   - `npx tsx scripts/g1-resolve-smoke.mts` → ALL CHECKS PASSED: 22 checks per
+     relay + 17 network-wide (61 with two relays). Since D14 its probe identity is
+     signed on each box over ssh (`scripts/probe-identity.mts`), so it needs the
+     ops key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`), and it checks
+     `/judge/status` reports a judge and `/judge/dev-synthetic` is 404. Its cross-relay checks are
      the federation test — not `[Relay] Connected to peer relay: …` in
      `pm2 logs`: only the side that dials logs it, and the 60 s redial skips
      peers already connected (`relay/p2p.ts` → `dialPeerRelays`), so one box of
@@ -283,7 +286,11 @@ Four families. `ID` or `Name` both work in `server create --flavor`.
 Sizing note for this project: a relay/super-node is RAM- and bandwidth-bound (the
 archive is currently in RAM — see [SUPERNODE.md](SUPERNODE.md) → Scaling), so
 prefer the 2 GB-per-vCPU `gp2.*`/`ga3.*` line over burstable `b2i.*` for anything
-holding real archive state. The dev boxes use the cheapest `b2i.2c-2g`.
+holding real archive state. The dev boxes use the cheapest `b2i.2c-2g`. Since
+D14 each relay also runs a liveness-judge worker: 326–345 MB (MEASURED
+2026-12-20), which leaves ~1.16 GB available on a `2c-2g` box — one worker, one
+judged session at a time per relay; a second worker or a busy archive wants the
+4 GB line.
 
 ## Images
 
@@ -388,7 +395,10 @@ script, and any `RELAY_MAX_MEMORY`.)
    every start.
 3. STUN/TURN from outside (*TURN* below).
 4. `npx tsx scripts/g1-resolve-smoke.mts` and
-   `npx tsx scripts/backfill-smoke.mts` — each ends **ALL CHECKS PASSED**.
+   `npx tsx scripts/backfill-smoke.mts` — each ends **ALL CHECKS PASSED** (both
+   sign their probe identity on the boxes over ssh — the ops key must work).
+   `curl https://<host>/judge/status` → `judging: true, slots: 1`; the relay log
+   shows `[Judge] 1 worker process(es) ready`.
 5. Generation converges across every box's `/relay-info`. It starts at 0 on a
    fresh chain, which is correct and not a fault.
 
