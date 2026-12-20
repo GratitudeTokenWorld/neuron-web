@@ -42,6 +42,20 @@ export function distinctFaces<T extends { detection: { box: Box; score: number }
   return kept;
 }
 
+/**
+ * For the log of a multi-face abort only: how the runner-up box relates to the best one — its score, the share of
+ * the smaller box the two overlap (0 = apart, > 0.5 would have been merged above), and its size relative to the
+ * best. Tells a real second face (apart, similar size) from a split detection of one turned head. Numbers, no image.
+ */
+export function secondFace(dets: { detection: { box: Box; score: number } }[]): { score: number; overlap: number; size: number } {
+  const [a, b] = [...dets].sort((x, y) => y.detection.score - x.detection.score).map(d => d.detection);
+  const w = Math.min(a.box.x + a.box.width, b.box.x + b.box.width) - Math.max(a.box.x, b.box.x);
+  const h = Math.min(a.box.y + a.box.height, b.box.y + b.box.height) - Math.max(a.box.y, b.box.y);
+  const areaA = a.box.width * a.box.height, areaB = b.box.width * b.box.height;
+  const r = (x: number) => Math.round(x * 1000) / 1000;
+  return { score: r(b.score), overlap: r(w > 0 && h > 0 ? (w * h) / Math.min(areaA, areaB) : 0), size: r(areaB / areaA) };
+}
+
 async function load(modelDir: string) {
   const tf = require('@tensorflow/tfjs');
   const wasm = require('@tensorflow/tfjs-backend-wasm');
@@ -86,7 +100,8 @@ async function main() {
         if (m.withDescriptor) q = q.withFaceDescriptors();
         const dets = distinctFaces(await q as Det[]);
         const base = { width: img.width, height: img.height, luma: lumaOf(img.width, img.height, img.data) };
-        if (dets.length !== 1 || !dets[0].landmarks) result = { ...base, count: dets.length };
+        if (dets.length > 1) result = { ...base, count: dets.length, second: secondFace(dets) };
+        else if (dets.length !== 1 || !dets[0].landmarks) result = { ...base, count: dets.length };
         else {
           result = {
             ...base, count: 1,

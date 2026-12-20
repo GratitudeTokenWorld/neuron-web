@@ -7,16 +7,18 @@ import { generateKeyPair } from '../../src/engine/core/keys.js';
 import { verifyAttestation, PERSONHOOD_JUDGED, PERSONHOOD_SPOTCHECK } from '../../src/engine/core/attestation.js';
 import { deriveCommitment } from '../../src/engine/core/identity.js';
 import {
-  newRequestId, pickRoles, requestCommitOf, signTicketRequest, TICKET_REQUEST_SKEW_MS, type JudgeReceipt, type JudgeTicket,
+  newRequestId, pickRoles, requestCommitOf, signReceipt, signTicketRequest, TICKET_REQUEST_SKEW_MS, type JudgeReceipt, type JudgeTicket,
 } from '../../src/core/judge-protocol.js';
 import { tickets as liveTickets } from './tickets.js';
 import { setFaceDB } from '../face.js';
 import { pendingFaceUses } from '../face-slots.js';
 import { ipJudgeTicketLog, ipVerifyLog } from '../rate-limit.js';
 import { usernameRegistry } from '../usernames.js';
-import { createJudgeService, devRouteAllowed, type JudgeService } from './service.js';
+import { createJudgeService, devRouteAllowed, LIMITS, type JudgeService } from './service.js';
+import type { Analyzer } from './analyzer.js';
+import { sha256Hex } from './frames.js';
 import { requestTickets, judgeSession, spotCheck, type JudgeOutcome, type JudgeTickets } from '../../src/network/judge-client.js';
-import { FakeAnalyzer, ScriptedPerson } from './judge-fixtures.test-util.js';
+import { FakeAnalyzer, ScriptedPerson, frameOf, REST } from './judge-fixtures.test-util.js';
 import type { CaptureCue } from '../../src/core/face/cues.js';
 
 /**
@@ -30,9 +32,11 @@ type Relay = { key: ReturnType<typeof generateKeyPair>; service: JudgeService; s
 const relays: Relay[] = [];
 const NET = 'testnet';
 
-async function startRelay(key: ReturnType<typeof generateKeyPair>, set: () => string[]): Promise<Relay> {
+async function startRelay(
+  key: ReturnType<typeof generateKeyPair>, set: () => string[], pool: Analyzer = new FakeAnalyzer(), log: (m: string) => void = () => {},
+): Promise<Relay> {
   const service = createJudgeService({
-    attester: key, pool: new FakeAnalyzer(), devSelfOnly: false, devSynthetic: false, log: () => {}, pickSetFor: set,
+    attester: key, pool, devSelfOnly: false, devSynthetic: false, log, pickSetFor: set,
   });
   const server = http.createServer((req, res) => { void service.handleHttp(req, res).then(h => { if (!h) { res.writeHead(404); res.end(); } }); });
   server.on('upgrade', (req, socket, head) => { if (!service.handleUpgrade(req, socket, head)) socket.destroy(); });
@@ -301,5 +305,65 @@ describe('the dev synthetic route', () => {
   it('is a 404 on a relay without it', async () => {
     const res = await fetch(`http://${relays[0]!.base}/judge/dev-synthetic`, { method: 'POST', body: '{}' });
     expect(res.status).toBe(404);
+  });
+});
+
+describe('the spot path logs every phase and ends every wait (TESTPLAN T1 2026-12-20)', () => {
+  // A checker whose detector never answers (a pool with no live worker): before, the client waited forever and
+  // the relay logged nothing at all.
+  const hung: Analyzer = { size: 1, frameMs: null, analyze: () => new Promise(() => {}) };
+  const lines: string[] = [];
+  const pair: Relay[] = [];
+  const saved = { ...LIMITS };
+
+  beforeAll(async () => {
+    const keys = [generateKeyPair(), generateKeyPair()];
+    for (const k of keys) pair.push(await startRelay(k, () => keys.map(x => x.pub), hung, (m) => lines.push(m)));
+  });
+  afterAll(() => { for (const r of pair) r.server.close(); Object.assign(LIMITS, saved); });
+
+  /** Tickets from both, and a receipt the picked judge signed over 40 real frames — as if the session had passed. */
+  async function judgedElsewhere() {
+    const account = generateKeyPair();
+    const requestId = newRequestId();
+    const tk = await Promise.all(pair.map(r => ticket(r, account, requestCommitOf(requestId)).then(x => x.body)));
+    const pick = pickRoles(NET, account.pub, requestId, tk);
+    const judge = pair.find(r => r.key.pub === pick.judge)!;
+    const bytes = Array.from({ length: 40 }, () => frameOf(REST));
+    const receipt = signReceipt({
+      purpose: 'open', network: NET, accountId: account.pub, requestId, ticketsDigest: pick.ticketsDigest, nullifier: 'ab#0',
+      frames: bytes.map((b, i) => ({ h: sha256Hex(b), t: i * 70, s: 320 as const })),
+      segments: { legs: [0, 1, 2, 3], baseline: [4, 5, 6, 7, 8, 9, 10, 11], rests: [31], samples: [35, 36, 37],
+        actions: ['smile', 'mouth-open', 'raise-brows', 'close-eyes', 'look-left'].map((action, i) => ({ action, from: 12 + i * 3, pass: 13 + i * 3 })) },
+      issuedAt: Date.now(), judgePub: judge.key.pub,
+    }, judge.key.priv);
+    const t: JudgeTickets = {
+      purpose: 'open', network: NET, accountId: account.pub, requestId, tickets: tk, pick,
+      baseOf: new Map(pair.map(r => [r.key.pub, `http://${r.base}`])),
+    };
+    return { t, receipt, frames: new Map(bytes.map((b, i) => [i, b])) };
+  }
+
+  it('an analysis that never finishes: the client gets an error and the relay says which phase', async () => {
+    LIMITS.spotAnalyseMs = 300;
+    lines.length = 0;
+    const { t, receipt, frames } = await judgedElsewhere();
+    const out = await spotCheck(t, 'u', receipt, frames, () => {});
+    expect(out).toMatchObject({ ok: false, error: 'The second relay could not finish checking in time — try again' });
+    const log = lines.join('\n');
+    expect(log).toMatch(/spot hello accepted acct=\w{12}… purpose=open receiptFrames=40/);
+    expect(log).toMatch(/need sent: \d+ frames/);
+    expect(log).toMatch(/frames received: \d+ \(\d+ KB\) in \d+ ms/);
+    expect(log).toMatch(/analysis timed out after 300 ms/);
+  });
+
+  it('an upload that never comes: the relay answers and logs how much arrived', async () => {
+    LIMITS.spotUploadMs = 300;
+    lines.length = 0;
+    const { t, receipt } = await judgedElsewhere();
+    const checker = pair.find(r => r.key.pub === t.pick.checker)!;
+    const out = await spotOver(checker, { network: NET, accountId: t.accountId, requestId: t.requestId, tickets: t.tickets, receipt }, () => []);
+    expect(out).toMatchObject({ ok: false, error: 'frames did not arrive in time' });
+    expect(lines.join('\n')).toMatch(/upload timed out after 300 ms: got 0\/\d+ frames/);
   });
 });

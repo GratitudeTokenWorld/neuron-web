@@ -9,6 +9,8 @@ export interface Detection {
   width: number;
   height: number;
   luma: number;
+  /** count > 1 only, for the log: the runner-up box (detect-worker.ts secondFace). */
+  second?: { score: number; overlap: number; size: number };
 }
 
 /** null: not a decodable JPEG, or the worker failed on it — a missed frame. */

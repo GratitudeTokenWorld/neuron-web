@@ -16,6 +16,7 @@ import { presenceSummary } from '../core/face/presence';
 import type { CaptureCue } from '../core/face/cues';
 import { $, escHtml } from './dom';
 import { addLog } from './log';
+import { computeTemplate } from './post-judge';
 import { appState } from './state';
 
 export function showCameraModal() {
@@ -213,7 +214,9 @@ type FaceCaptureFailure =
   | { kind: 'static' }
   | { kind: 'identity' }
   | { kind: 'spot'; reason?: string }
-  | { kind: 'judge'; error: string };
+  | { kind: 'judge'; error: string }
+  // After a judged pass: the device-side template step (post-judge.ts).
+  | { kind: 'template'; reason: 'timeout' | 'error'; detail?: string };
 
 export function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
   if (f.kind === 'presence') {
@@ -250,6 +253,11 @@ export function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
     return '<span style="color:var(--danger)">The second relay could not confirm what the first one saw. Try again, in steady light.</span>';
   }
   if (f.kind === 'judge') return `<span style="color:var(--danger)">${escHtml(f.error)}</span>`;
+  if (f.kind === 'template') {
+    return f.reason === 'timeout'
+      ? '<span style="color:var(--danger)">The relay passed your face check, but this device took too long to compute your face template. Close other apps or tabs and try again; the next attempt starts faster.</span>'
+      : `<span style="color:var(--danger)">The relay passed your face check, but this device could not compute your face template${f.detail ? ` (${escHtml(f.detail)})` : ''}. Try again, or use another browser.</span>`;
+  }
   return '<span style="color:var(--danger)">No face detected. Try again with better lighting.</span>';
 }
 
@@ -376,13 +384,21 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
   }
   addLog(`FaceID: judged by ${t.pick.judge.slice(0, 10)}… on ${judged.receipt.frames.length} frames`, 'info');
 
-  const faceMap = await faceMapFromFrames(judged.receipt.segments.samples.map(i => judged.frames.get(i)!).filter(Boolean));
-  if (faceMap === 'low-quality') return { failure: { kind: 'quality' } };
-  if (faceMap === 'multi') return { failure: { kind: 'multi' } };
-  if (!faceMap) return { failure: { kind: 'capture' } };
+  // Each post-judge step names itself and has a deadline: the judge's last cue ("Captured") stayed up through an
+  // unlabelled, unbounded step here (TESTPLAN T1, 2026-12-20).
+  setCameraStatus('<span class="spinner"></span> Computing your face template on this device…');
+  const samples = judged.receipt.segments.samples
+    .map(i => ({ bytes: judged.frames.get(i)!, inputSize: judged.receipt.frames[i]?.s ?? 320 }))
+    .filter(f => f.bytes);
+  const t0 = performance.now();
+  const template = await computeTemplate(() => faceMapFromFrames(samples));
+  addLog(`FaceID: face template ${'faceMap' in template ? 'computed' : `failed (${JSON.stringify(template.failure)})`} in ${Math.round(performance.now() - t0)} ms`,
+    'faceMap' in template ? 'info' : 'error');
+  if ('failure' in template) return { failure: template.failure };
+  const faceMap = template.faceMap;
 
   if (!t.pick.checker) return { faceMap, judged, spot: null };
-  setCameraStatus('<span class="spinner"></span> Second relay checking…');
+  setCameraStatus('<span class="spinner"></span> Contacting the second relay…');
   const spot = await spotCheck(t, username, judged.receipt, judged.frames, (text) => setCameraStatus(`<span class="spinner"></span> ${escHtml(text)}`));
   judged.frames.clear();
   if (!spot.ok) {

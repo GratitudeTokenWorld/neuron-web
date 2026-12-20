@@ -45,9 +45,14 @@ export interface SessionStats {
   presence: string;
   /** Largest sweep-frame distance from the canonical — logged so T1 can measure the gate (a number, not a face). -1 = not reached. */
   sweepMax: number;
+  /**
+   * The runner-up box of each multi-face frame (detect-worker.ts secondFace), so T1 can tell a real second face from
+   * a split detection of one head before anyone proposes changing the one-face rule. Capped; numbers only.
+   */
+  seconds: { score: number; overlap: number; size: number }[];
 }
 export const newSessionStats = (): SessionStats => ({
-  frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1,
+  frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1, seconds: [],
   noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', presence: '',
 });
 
@@ -76,6 +81,7 @@ export function failureLine(f: CaptureFailure, s: SessionStats): string {
     + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks}`
     + ` framegap=${s.maxGapMs}ms size=${s.width}x${s.height} luma=${luma} frac=${frac(s.lastFrac)}/max${frac(s.maxFrac)}`
     + (s.sweepMax >= 0 ? ` sweepDist=${s.sweepMax.toFixed(3)}` : '')
+    + (s.seconds.length ? ` second=[${s.seconds.map(x => `s${x.score}/ov${x.overlap}/sz${x.size}`).join(' ')}]` : '')
     + ` | ${s.presence}`;
 }
 
@@ -176,7 +182,7 @@ class Judge {
       s.maxFrac = Math.max(s.maxFrac, s.lastFrac);
       markSeen(this.guard);
     } else {
-      if (a.count > 1) s.multiFrames++; else s.noFace++;
+      if (a.count > 1) { s.multiFrames++; if (a.second && s.seconds.length < 8) s.seconds.push(a.second); } else s.noFace++;
       markMissed(this.guard);
     }
     return { ...a, idx, t };

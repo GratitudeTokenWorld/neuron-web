@@ -27,7 +27,7 @@ export { newPresenceGuard } from './face/presence';
 export { quantizeDescriptor } from './face/matching';
 export { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey } from './face/face-crypto';
 
-let modelsLoaded = false;
+let modelsLoaded: Promise<void> | null = null;
 
 const MODEL_URL = '/models';
 
@@ -46,17 +46,48 @@ export interface FaceMap {
 
 // ──── Model Loading ────
 
-export async function loadModels(): Promise<void> {
-  if (modelsLoaded) return;
+/**
+ * Load the three nets AND run each once (warmUp). Shared by every caller and
+ * retried after a failure. The run matters since D14: the browser no longer
+ * detects during a judged session, so the first inference used to be
+ * faceMapFromFrames right after "Captured" — 6.1–7.8 s on a desktop, mostly
+ * WebGL shader compile (MEASURED, scripts/facemap-cold.mts; 0.26–0.74 s once
+ * warmed), longer on a phone GPU, with nothing on screen (TESTPLAN T1, 2026-12-20).
+ */
+export function loadModels(): Promise<void> {
+  modelsLoaded ??= loadAndWarm().catch((e: unknown) => { modelsLoaded = null; throw e; });
+  return modelsLoaded;
+}
+
+async function loadAndWarm(): Promise<void> {
   // Synthetic face: no detector runs, so skip the ~6 MB of weights.
   const seed = testFaceSeed();
-  if (seed) { testFaceNotice(seed); modelsLoaded = true; return; }
+  if (seed) { testFaceNotice(seed); return; }
   // face-api's typings list a subset of tfjs; the bundled namespace has ready().
   await (faceapi.tf as typeof faceapi.tf & { ready(): Promise<void> }).ready();
   await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
   await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
   await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
-  modelsLoaded = true;
+  await warmUp();
+}
+
+/**
+ * One pass of each net at each input size the capture code uses: a tfjs WebGL
+ * program is compiled per shape, on first use. A blank canvas finds no face,
+ * so the landmark and recognition nets are run directly, not through detectAllFaces.
+ */
+async function warmUp(): Promise<void> {
+  const t0 = performance.now();
+  const c = document.createElement('canvas');
+  c.width = 160; c.height = 160;
+  const ctx = c.getContext('2d');
+  if (ctx) { ctx.fillStyle = '#808080'; ctx.fillRect(0, 0, 160, 160); }
+  for (const inputSize of [224, 320]) {
+    await faceapi.nets.tinyFaceDetector.locateFaces(c, new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold: SOLO_SCORE }));
+  }
+  await faceapi.nets.faceLandmark68Net.detectLandmarks(c);
+  await faceapi.nets.faceRecognitionNet.computeFaceDescriptor(c);
+  debugMetrics(`models warmed in ${Math.round(performance.now() - t0)} ms (backend ${(faceapi.tf as typeof faceapi.tf & { getBackend(): string }).getBackend()})`);
 }
 
 // ──── Synthetic face (⚠ DEV/TEST ONLY) ────
@@ -283,15 +314,19 @@ export async function enrollFace(
  * v3 custody keys off the client's own canonical, and a relay never learns it.
  * Same gates as `enrollFace` — one face per frame, and the spread check.
  */
-export async function faceMapFromFrames(frames: readonly Uint8Array[]): Promise<FaceMap | 'low-quality' | 'multi' | null> {
+export async function faceMapFromFrames(
+  frames: readonly { bytes: Uint8Array; inputSize: number }[],
+): Promise<FaceMap | 'low-quality' | 'multi' | null> {
   const testSeed = testFaceSeed();
   if (testSeed) return syntheticFaceMap(testSeed);
+  await loadModels();
   const descriptors: number[][] = [];
   for (const f of frames) {
-    const canvas = await canvasOfJpeg(f);
+    const canvas = await canvasOfJpeg(f.bytes);
     if (!canvas) return null;
     const dets = await faceapi
-      .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: SOLO_SCORE }))
+      // At the size the judge recorded the frame at (it falls back to 224 on a miss at 320, session.ts otherInput).
+      .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: f.inputSize, scoreThreshold: SOLO_SCORE }))
       .withFaceLandmarks()
       .withFaceDescriptors() as unknown as { descriptor: Float32Array }[];
     if (faceCountVerdict(dets.length) === 'multi') return 'multi';

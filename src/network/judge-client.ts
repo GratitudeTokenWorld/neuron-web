@@ -143,6 +143,17 @@ const CLOSED: Record<number, string> = {
 const hello = (t: JudgeTickets, username: string) =>
   ({ type: 'hello', purpose: t.purpose, network: t.network, accountId: t.accountId, requestId: t.requestId, tickets: t.tickets, username });
 
+/**
+ * How long a judged session waits on the relay before it gives up and says so.
+ * `silentMs`: once running, the relay acks every frame; its slowest ack is a
+ * hung worker (FRAME_TIMEOUT_MS 10 s) plus the second-size look (another 10 s).
+ */
+export const JUDGE_DEADLINES = {
+  firstReplyMs: 15_000,
+  queuedMs: 11 * 60_000,
+  silentMs: 30_000,
+};
+
 /** No more often than this, even with a free slot: ~15 fps, above the ~8 fps one worker analyses (d0-d14 §3.2). */
 const MIN_FRAME_GAP_MS = 66;
 
@@ -151,7 +162,7 @@ const MIN_FRAME_GAP_MS = 66;
  * once (`got`); only frames acked `used` are in the receipt, and of those only
  * the ones a spot-check could ask for are kept once the receipt arrives.
  */
-export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi): Promise<JudgeOutcome> {
+export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, deadlines: typeof JUDGE_DEADLINES = JUDGE_DEADLINES): Promise<JudgeOutcome> {
   const base = t.baseOf.get(t.pick.judge) ?? '';
   return new Promise((resolve) => {
     const ws = new WebSocket(wsUrl(base, '/judge/session'));
@@ -159,7 +170,14 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi): Pr
     const sent = new Map<number, Uint8Array>();
     const used: Uint8Array[] = [];
     let seq = 0, inFlight = 3, streaming = false, pumping = false, settled = false;
-    const finish = (o: JudgeOutcome) => { if (settled) return; settled = true; streaming = false; resolve(o); try { ws.close(); } catch { /* closed */ } };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (o: JudgeOutcome) => {
+      if (settled) return;
+      settled = true; streaming = false; clearTimeout(timer); resolve(o);
+      try { ws.close(); } catch { /* closed */ }
+    };
+    const arm = (ms: number, error: string) => { clearTimeout(timer); timer = setTimeout(() => finish({ ok: false, error }), ms); };
+    arm(deadlines.firstReplyMs, 'The judge relay did not answer — try again');
 
     const pump = async () => {
       if (pumping) return;
@@ -178,7 +196,11 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi): Pr
     ws.onopen = () => { ui.status('Waiting for the judge…'); ws.send(JSON.stringify(hello(t, username))); };
     ws.onmessage = (ev) => {
       if (typeof ev.data !== 'string') return;
-      const m = JSON.parse(ev.data) as Record<string, unknown>;
+      let m: Record<string, unknown>;
+      try { m = JSON.parse(ev.data) as Record<string, unknown>; } catch { return; }
+      // Every message re-arms: in line the relay's queue TTL decides; once running it answers every frame.
+      if (m.type === 'queue') arm(deadlines.queuedMs, 'Waited too long in line for a judge — try again');
+      else arm(deadlines.silentMs, 'The judge relay stopped answering — try again');
       switch (m.type) {
         case 'queue': ui.status(`In line for a judge: ${m.ahead as number} ahead`); break;
         case 'start': inFlight = Math.max(1, Math.min(8, Number(m.inFlight) || 3)); streaming = true; ui.status(''); void pump(); break;
@@ -219,23 +241,64 @@ function drawable(receipt: JudgeReceipt, used: readonly Uint8Array[]): Map<numbe
   return out;
 }
 
+/**
+ * How long the client waits on each phase of a spot-check before it gives up
+ * and says so (relay/judge/service.ts LIMITS) — a socket with no deadline left
+ * a person on a spinner (TESTPLAN T1, 2026-12-20). Each is armed when its
+ * phase starts and re-armed by the next message.
+ */
+export const SPOT_DEADLINES = {
+  /** Socket open + the relay's first answer: it replies to a hello at once (start, queue or refusal). */
+  firstReplyMs: 15_000,
+  /** In line: the relay's own queue TTL (LIMITS.queueMs, 10 min) closes the socket first; this covers a silent drop. */
+  queuedMs: 11 * 60_000,
+  /** From `need` to `result`: the relay's upload cap (spotUploadMs 60 s) + its analysis cap (spotAnalyseMs 60 s) + 30 s. */
+  verdictMs: 150_000,
+};
+
 /** Answer the picked checker's draw with the frames the judge analysed. */
-export function spotCheck(t: JudgeTickets, username: string, receipt: JudgeReceipt, frames: ReadonlyMap<number, Uint8Array>, status: (s: string) => void): Promise<SpotOutcome> {
+export function spotCheck(
+  t: JudgeTickets, username: string, receipt: JudgeReceipt, frames: ReadonlyMap<number, Uint8Array>, status: (s: string) => void,
+  deadlines: typeof SPOT_DEADLINES = SPOT_DEADLINES,
+): Promise<SpotOutcome> {
   const base = t.pick.checker ? t.baseOf.get(t.pick.checker) ?? '' : '';
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (o: SpotOutcome) => { if (settled) return; settled = true; resolve(o); try { ws.close(); } catch { /* closed */ } };
-    const ws = new WebSocket(wsUrl(base, '/judge/spot'));
-    ws.onopen = () => { status('Second relay checking…'); ws.send(JSON.stringify({ ...hello(t, username), receipt })); };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (o: SpotOutcome) => {
+      if (settled) return;
+      settled = true; clearTimeout(timer); resolve(o);
+      try { ws.close(); } catch { /* closed */ }
+    };
+    const arm = (ms: number, error: string) => { clearTimeout(timer); timer = setTimeout(() => finish({ ok: false, error }), ms); };
+    let ws: WebSocket;
+    try { ws = new WebSocket(wsUrl(base, '/judge/spot')); } catch { finish({ ok: false, error: 'Could not reach the second relay' }); return; }
+    arm(deadlines.firstReplyMs, 'The second relay did not answer — try again');
+    ws.onopen = () => { status('Connected to the second relay…'); ws.send(JSON.stringify({ ...hello(t, username), receipt })); };
     ws.onmessage = (ev) => {
       if (typeof ev.data !== 'string') return;
-      const m = JSON.parse(ev.data) as Record<string, unknown>;
-      if (m.type === 'queue') status(`In line for the second check: ${m.ahead as number} ahead`);
-      else if (m.type === 'need') {
+      let m: Record<string, unknown>;
+      try { m = JSON.parse(ev.data) as Record<string, unknown>; } catch { return; }
+      if (m.type === 'queue') {
+        status(`In line for the second check: ${m.ahead as number} ahead`);
+        arm(deadlines.queuedMs, 'Waited too long in line for the second check — try again');
+      } else if (m.type === 'start') {
+        status('Second relay starting its check…');
+        arm(deadlines.firstReplyMs, 'The second relay did not ask for the frames — try again');
+      } else if (m.type === 'need') {
         const indices = m.indices as number[];
         const missing = indices.find(i => !frames.has(i));
         if (missing !== undefined) { finish({ ok: false, error: 'The second check asked for a frame this device no longer has' }); return; }
+        status(`Sending ${indices.length} frames to the second relay…`);
+        arm(deadlines.verdictMs, 'The second relay did not finish its check in time — try again');
         for (const i of indices) ws.send(frames.get(i)! as Uint8Array<ArrayBuffer>);
+        // Sent once the socket's buffer has drained: from here on the wait is the relay's analysis.
+        const drained = () => {
+          if (settled) return;
+          if (ws.bufferedAmount > 0) { setTimeout(drained, 250); return; }
+          status(`Second relay checking ${indices.length} frames…`);
+        };
+        drained();
       } else if (m.type === 'result') {
         if (m.ok) finish({ ok: true, attestation: m.attestation as TypedAttestation | undefined, nullifier: m.nullifier as string | undefined, share: m.share as WrappedShare | undefined });
         else finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The second check failed'), ...retry(m) });

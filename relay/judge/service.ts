@@ -73,6 +73,12 @@ export const LIMITS = {
   idleMs: 5_000,
   /** A spot-check's upload: ~35–60 frames of ≤ 256 KB. */
   spotUploadMs: 60_000,
+  /**
+   * The checker's re-judgement of the uploaded frames: ≤ ~60 frames at 130–170 ms each (MEASURED, d0-d14 §3.3) is
+   * ~10 s, ~20 s when a judge session shares the one worker (DERIVED); 3× that. Without it a pool with no live
+   * worker left the client waiting forever, and nothing was logged.
+   */
+  spotAnalyseMs: 60_000,
   /** Frames on their way at once (d0-d14 §5: one in flight caps a check at 2.3–4.4 fps, below the tested 3 fps). */
   inFlight: 3,
   /** A spot hello carries the receipt (~95 B a frame record). */
@@ -181,14 +187,14 @@ export function createJudgeService(o: JudgeServiceOptions) {
   function onHello(ws: WebSocket, req: IncomingMessage, role: Role) {
     const ip = getClientIp(req);
     const bucket = ipBucket(ip);
-    if (live.has(bucket)) { ws.close(4409, 'one check per address'); return; }
+    if (live.has(bucket)) { log(`[Judge] ${role} refused: a check from this address is already live`); ws.close(4409, 'one check per address'); return; }
     live.set(bucket, ws);
     ws.on('close', () => {
       release(bucket, ws);
       const i = line.findIndex(e => e.ws === ws);
       if (i >= 0) { clearTimeout(line[i]!.timer); line.splice(i, 1); tellLine(); }
     });
-    const helloTimer = setTimeout(() => ws.close(4001, 'no hello'), LIMITS.helloMs);
+    const helloTimer = setTimeout(() => { log(`[Judge] ${role} socket closed: no hello in ${LIMITS.helloMs} ms`); ws.close(4001, 'no hello'); }, LIMITS.helloMs);
     ws.once('message', (data, isBinary) => {
       clearTimeout(helloTimer);
       let h: Hello & { username?: unknown; receipt?: unknown };
@@ -240,6 +246,8 @@ export function createJudgeService(o: JudgeServiceOptions) {
           send(ws, { type: 'result', ok: false, error: why });
           ws.close(4403, 'refused'); return;
         }
+        // Logged, because every later phase is: a stall after this line is the checker's, before it the client's.
+        log(`[Judge] spot hello accepted acct=${r.accountId.slice(0, 12)}… purpose=${purpose} receiptFrames=${r.frames.length} running=${running}/${slots()} waiting=${line.length}`);
         enqueue({ ws, bucket, role, timer: undefined!, run: () => runSpot(ws, s, r) });
       }
     });
@@ -315,27 +323,49 @@ export function createJudgeService(o: JudgeServiceOptions) {
 
   async function runSpot(ws: WebSocket, s: Session, receipt: JudgeReceipt) {
     const { ip, network, username } = s;
-    if (ws.readyState !== 1) return;
+    const acct = `acct=${receipt.accountId.slice(0, 12)}…`;
+    if (ws.readyState !== 1) { log(`[Judge] spot ${acct} gone before its turn`); return; }
     const draw = drawSpotCheck(receipt.segments, (n) => crypto.getRandomValues(new Uint32Array(1))[0]! % n);
-    if (!draw) { send(ws, { type: 'result', ok: false, error: 'no replayable action segment' }); return; }
+    if (!draw) { log(`[Judge] spot ${acct} refused: no replayable action segment`); send(ws, { type: 'result', ok: false, error: 'no replayable action segment' }); return; }
     const got = new Map<number, Uint8Array>();
+    const t0 = Date.now();
+    let bytes = 0;
     const done = new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => resolve(false), LIMITS.spotUploadMs);
       let k = 0;
       ws.on('message', (data, isBinary) => {
         if (!isBinary || k >= draw.indices.length) return;
-        got.set(draw.indices[k++]!, new Uint8Array(data as Buffer));
+        const b = new Uint8Array(data as Buffer);
+        bytes += b.length;
+        got.set(draw.indices[k++]!, b);
         if (k === draw.indices.length) { clearTimeout(timer); resolve(true); }
       });
       ws.on('close', () => { clearTimeout(timer); resolve(false); });
     });
     send(ws, { type: 'need', indices: draw.indices });
-    if (!await done) { send(ws, { type: 'result', ok: false, error: 'frames did not arrive in time' }); return; }
-    const r = await runSpotCheck(o.pool!, receipt, draw, got);
+    log(`[Judge] spot ${acct} need sent: ${draw.indices.length} frames (replay ${draw.action.action})`);
+    if (!await done) {
+      log(`[Judge] spot ${acct} upload ${ws.readyState === 1 ? `timed out after ${LIMITS.spotUploadMs} ms` : 'ended: client closed'}: got ${got.size}/${draw.indices.length} frames, ${Math.round(bytes / 1024)} KB`);
+      send(ws, { type: 'result', ok: false, error: 'frames did not arrive in time' });
+      return;
+    }
+    const uploadMs = Date.now() - t0;
+    log(`[Judge] spot ${acct} frames received: ${got.size} (${Math.round(bytes / 1024)} KB) in ${uploadMs} ms`);
+    let deadline: NodeJS.Timeout | undefined;
+    const r = await Promise.race([
+      runSpotCheck(o.pool!, receipt, draw, got),
+      new Promise<'timeout'>((res) => { deadline = setTimeout(() => res('timeout'), LIMITS.spotAnalyseMs); }),
+    ]).finally(() => clearTimeout(deadline));
     got.clear();
+    if (r === 'timeout') {
+      log(`[Judge] spot ${acct} analysis timed out after ${LIMITS.spotAnalyseMs} ms (${draw.indices.length} frames, slots=${slots()})`);
+      send(ws, { type: 'result', ok: false, error: 'The second relay could not finish checking in time — try again' });
+      return;
+    }
+    const analyseMs = Date.now() - t0 - uploadMs;
     if (!r.ok) {
       log(`[Judge] spot-check failed: ${r.reason} (drew ${draw.indices.length} frames, replayed ${draw.action.action}`
-        + `${r.sweepMax !== undefined ? `, sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax!.toFixed(3)}` : ''})`);
+        + `${r.sweepMax !== undefined ? `, sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax!.toFixed(3)}` : ''}, upload=${uploadMs}ms analyse=${analyseMs}ms)`);
       // A recovery session the judge passed and this relay's re-judgement refused is evidence against it.
       if (s.purpose === 'recovery') recordReleaseFailure(receipt.accountId, network, `checker: ${r.reason}`, ip);
       send(ws, { type: 'result', ok: false, failure: { kind: 'spot', reason: r.reason } });
@@ -343,8 +373,8 @@ export function createJudgeService(o: JudgeServiceOptions) {
     }
     if (s.purpose === 'recovery') {
       const rel = await releaseOnJudgement({ accountId: receipt.accountId, network, descriptor: r.descriptor, ephPub: s.ephPub, ip, role: 'checker' });
-      log(`[Judge] recovery spot-checked acct=${receipt.accountId.slice(0, 12)}… (${draw.indices.length} frames, replayed ${draw.action.action}, `
-        + `sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax.toFixed(3)}) release=${rel.ok ? 'yes' : rel.refusal}`);
+      log(`[Judge] recovery spot-checked ${acct} (${draw.indices.length} frames, replayed ${draw.action.action}, `
+        + `sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax.toFixed(3)}, upload=${uploadMs}ms analyse=${analyseMs}ms) release=${rel.ok ? 'yes' : rel.refusal}`);
       if (!rel.ok) { send(ws, { type: 'result', ok: false, refusal: rel.refusal, error: rel.error, retryAfterS: rel.retryAfterS }); return; }
       send(ws, { type: 'result', ok: true, share: rel.share });
       return;
@@ -353,9 +383,13 @@ export function createJudgeService(o: JudgeServiceOptions) {
       descriptor: r.descriptor, accountId: receipt.accountId, username, network, ip,
       type: PERSONHOOD_SPOTCHECK, typeVersion: PERSONHOOD_SPOTCHECK_VERSION, anchor: receipt.nullifier,
     }, o.attester);
-    if (!out.ok) { send(ws, { type: 'result', ok: false, refusal: out.refusal, error: out.error }); return; }
-    log(`[Judge] spot-checked acct=${receipt.accountId.slice(0, 12)}… (${draw.indices.length} frames, replayed ${draw.action.action}, `
-      + `sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax.toFixed(3)})`);
+    if (!out.ok) {
+      log(`[Judge] spot ${acct} passed but not attested: ${out.refusal}`);
+      send(ws, { type: 'result', ok: false, refusal: out.refusal, error: out.error });
+      return;
+    }
+    log(`[Judge] spot-checked ${acct} (${draw.indices.length} frames, replayed ${draw.action.action}, `
+      + `sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax.toFixed(3)}, upload=${uploadMs}ms analyse=${analyseMs}ms)`);
     send(ws, { type: 'result', ok: true, attestation: out.attestation, nullifier: out.nullifier });
   }
 

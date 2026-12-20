@@ -20,6 +20,7 @@ import { refreshAccount } from './account-tab';
 import { attesterHttpBases } from './attestation';
 import { encodeBackupKey } from './backup-key';
 import { faceCaptureErrorHtml, hideCameraModal, judgedCapture, setCameraStatus, showCameraModal } from './capture';
+import { modelsReady } from './post-judge';
 import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
@@ -63,8 +64,9 @@ export function wireAccountCreate(): void {
 
     let partialPub: string | null = null;
     try {
-      setCameraStatus('<span class="spinner"></span> Loading face recognition models...');
-      await loadModels();
+      // Loads AND warms the nets, so nothing compiles after the judged session (post-judge.ts).
+      setCameraStatus('<span class="spinner"></span> Preparing face recognition on this device (the first time can take up to a minute)…');
+      await modelsReady(loadModels);
 
       setCameraStatus('<span class="spinner"></span> Starting camera...');
       appState.cameraStream = await startCamera(video);

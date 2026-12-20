@@ -371,6 +371,16 @@ describe('at the relay frame rate (T1 2026-12-20: every real-camera session fail
   }, 240_000);
 });
 
+describe('the multi-face log (T1 2026-12-20: 4 of 105 frames during a phone look-left)', () => {
+  it('names each runner-up box by score, overlap and size, so a split head can be told from a second face', () => {
+    const stats = { ...newSessionStats(), frames: 105, faces: 101, multiFrames: 2, stage: 'action:look-left',
+      seconds: [{ score: 0.341, overlap: 0.42, size: 0.31 }, { score: 0.52, overlap: 0, size: 0.97 }] };
+    const line = failureLine({ kind: 'multi' }, stats);
+    expect(line).toMatch(/^multi stage=action:look-left .* second=\[s0\.341\/ov0\.42\/sz0\.31 s0\.52\/ov0\/sz0\.97\] \| /);
+    expect(failureLine({ kind: 'multi' }, newSessionStats())).not.toMatch(/second=/);
+  });
+});
+
 describe('challengeOrder', () => {
   it('every expression once and one head turn, in an order the RNG decides', () => {
     for (let i = 0; i < 20; i++) expect(actionsWellFormed(challengeOrder().map(action => ({ action })))).toBe(true);

@@ -15,6 +15,7 @@ import { combineReleasedShares, storeRecoveryShare } from '../network/recovery-s
 import { refreshAccount } from './account-tab';
 import { attesterHttpBases } from './attestation';
 import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, judgedRecoveryCapture, setCameraStatus, showCameraModal } from './capture';
+import { modelsReady } from './post-judge';
 import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
@@ -47,8 +48,9 @@ export function wireFaceRecovery(): void {
     showCameraModal();
 
     try {
-      setCameraStatus('<span class="spinner"></span> Loading models...');
-      await loadModels();
+      // Loads AND warms the nets, so nothing compiles after the judged session (post-judge.ts).
+      setCameraStatus('<span class="spinner"></span> Preparing face recognition on this device (the first time can take up to a minute)…');
+      await modelsReady(loadModels);
 
       // Fetch encrypted key blob from libp2p network / IndexedDB
       setCameraStatus('<span class="spinner"></span> Fetching encrypted keys from chain...');
