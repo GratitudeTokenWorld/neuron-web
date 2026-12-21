@@ -121,6 +121,18 @@ boots straight onto it and its interface carries the public address. If
 > empty; pick a generation above 8 so any old browser data is dropped), upload
 > the built app (*App* below), verify with both probes.
 >
+> **Changed since removal, never run on a relay (2026-12-21, `31efa52`,
+> `971742f`, `ed1ecfd`, `b7c4fe4`):** consensus rules (S33 is now a credit
+> rule, the stale-source rule, the S42 claim-evidence gate) and the referee's
+> `claim` (committed only for a receive signed by the send's recipient) — so
+> the first deploy is a fresh network by construction, and every old browser
+> profile must be dropped by the generation bump above. Relay-side this is
+> code only: the archive file format is unchanged (the `sourceHash` index is
+> rebuilt at load). Untested against live boxes: `/outcome` as the claim
+> evidence a client waits for (unit-tested against fakes only), the
+> cross-relay recall race. After the probes, run `e2e/transfer` with a short
+> `RECALL_AFTER_MS` on a LOCAL_ONLY stack before trusting D21 on the boxes.
+>
 > Left in the account, not this session's and not touched: an unattached
 > network port named `probe-port` (185.104.183.102, DOWN) — ask Lucian before
 > deleting it.

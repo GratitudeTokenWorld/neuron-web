@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-21, after the D22/D23 research sims): **2,536 tests + 1 expected-fail known hole (S35) / 228 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-21, after the pruning prerequisites): **2,580 tests + 4 expected-fail known holes (S35; S43 twice and S44 in `ledger/open-findings.test.ts`) / 235 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -135,7 +135,7 @@ src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-s
 src/ledger/       EngineLedger — app↔engine bridge (+ engine/ pure rules) + integration tests
 src/engine/       pure, tested core (`@noble/*` only, no browser):
   core/           hashing, keys, blocks, accumulator, attestations, identity,
-                  counterparty-proof, key-blob-sig, sub-accounts, checkpoint, send-outcome, ubi, pruning (rule only)
+                  counterparty-proof, key-blob-sig, sub-accounts, checkpoint, send-outcome, ubi, pruning (rule only), stale-source
   node/           partial replication, delta sync, archival, snapshots
   consensus/      VRF, sortition, committees, weight, slashing, fraud
   content/        CIDs, chunking, provider-ledger (+ lease clock), custody,
@@ -242,6 +242,12 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   but pending, and a send spending pending credit is kept, not offered. Keep
   every such rule monotone so all replay orders reach the same fixpoint; a G2
   check runs the holder's step rule (`chain-step.ts`), never a weaker copy.
+- A send credits once per CHAIN, as a credit rule: only a chain's first
+  receive of a send releases; a repeat joins the chain and stays pending.
+  Never key a "claimed" flag by the send alone (a stranger's receive then
+  denies the recipient — SCREENING §28), and never refuse the repeat (a
+  holder that pruned the first could not — §29). A receive first seen past its
+  source's recall horizon waits for k referees' signed `claim` (S42).
 - A timestamp orders only its own signer's records — never rank or grant
   anything across signers by it (T3; the audit of what remains: ARCHITECTURE §4.5).
 - A checkpoint (ARCHITECTURE §4.6) is valid on the block, its parent, the
@@ -259,8 +265,12 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   face slot and no UBI share; anything else counted per human (storage
   failure domains) goes through `rootOf`, never the pub.
 - Pruning (`core/pruning.ts`) is a selection only: every store replays
-  genesis-forward, so no store may delete on it until apply-from-checkpoint
-  and the stale-source rule exist (§4.6) — a dropped receive reopens S33.
+  genesis-forward, so no store may delete on it until §4.6's prerequisites
+  hold (one of nine is built: the stale-source rule); `dropSends` also needs
+  baked credits (PROPOSALS D27), a settle goes only when superseded (D26).
+  Before any state may be forgotten, replay every rule that reads it on the
+  node that forgot; age and staleness are read between cosigner-dated
+  PERMANENT checkpoints (`core/stale-source.ts`), never a payment's own time.
 - A valid signature proves who signed, not that they may act: ownership,
   attester status and relay identity need their own proof.
 - Storage is paid on the storer's own chain (D2): every linked block carries

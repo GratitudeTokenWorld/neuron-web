@@ -799,6 +799,28 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > provisional username released at 18:59 (FACE_USE_TTL) — a retry is not
 > blocked (a new key takes slot 2/3 on relay-2).
 >
+> **2026-12-21, pruning prerequisites — S42, the per-claimant S33 guard, the
+> stale-source rule, settle pruning (`31efa52`, `971742f`, `ed1ecfd`,
+> `b7c4fe4`; NOT deployed — there are no relays; consensus rules changed, so
+> the next network starts wiped):** full `npm test` **2,580 pass + 4 expected-fail / 235 files** (S35, S43 twice, S44), typecheck 0
+> (four configs, exit code checked), build clean (`neuron_test_face|SYNTHETIC
+> FACE`, `/dev-relay/`, `dev-synthetic` absent from `dist/`; the same grep
+> matches a control pattern). On a wiped LOCAL_ONLY + TEST_FACE stack (fast
+> clock, one relay, identity kept): `smoke` 5/5, `recovery` 3/3, `transfer`
+> 2/2 (+ the recall step skipped without a short horizon), `storage-charge`
+> 3/3, `read-economy` 1/1, `custody` (T9) 4/4 (13.2 min). Stack wiped and
+> restarted with `RECALL_AFTER_MS=60000`: `transfer` 3/3 — relay `[Outcome]
+> recall cosigned` for the unclaimed send, `recall refused …: send already
+> claimed` for the claimed one. **Not covered in a browser:** the S42 gate
+> itself (a receive first seen past the horizon waiting for the referees'
+> `claim`) — the spec's receives are all seen young; it is tested in
+> `ledger/s42-claim-evidence.test.ts` and `node/claim-evidence.test.ts`
+> against fakes of `/outcome`, never against a live referee. Not run:
+> anything cross-relay, the live probes (no boxes), `devices`, `storage-ui`,
+> `provider-lifecycle`, `file-index` (T10). **Nothing deletes:** `prunePlan`
+> is still a selection no store acts on (ARCHITECTURE §4.6 → *Why nothing
+> deletes yet*).
+>
 > **2026-12-20/21, Part B — D21, sub-accounts, manifests, pruning rule
 > (`f5bd16f`, `a58b605`, `fd65acd`, `bb7e5d3`; NOT deployed, needs a wipe):**
 > full `npm test` **2,476 pass + 1 expected-fail / 224 files**, typecheck 0
