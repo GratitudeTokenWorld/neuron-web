@@ -7,9 +7,9 @@
  * resolution view, so two holders with the same evidence drop the same set.
  *
  * The rule:
- * - only payments (`send`, `receive`) and superseded checkpoints are ever
- *   dropped; open, sub-open, update, NFT, storage, recall and sub-revoke
- *   blocks are kept;
+ * - only payments (`send`, `receive`), superseded checkpoints and superseded
+ *   provider settles are ever dropped; open, sub-open, update, NFT, the other
+ *   storage blocks, recall and sub-revoke blocks are kept;
  * - of the checkpoints, the first of each period is PERMANENT (D20); a later
  *   one in the same period is dropped under the age rule;
  * - AGE is read on cosigner-dated blocks only (T3 — a payment's own timestamp
@@ -24,8 +24,17 @@
  *   credits once" true after the receive is gone: any later receive of that
  *   send sits behind that checkpoint and is stale on every holder. A receive
  *   whose credit never released is kept — it still counts in `pending`.
+ * - a `storage-settle` (decided 2026-12-21) goes only once every per-reader
+ *   baseline it set is carried by a LATER KEPT settle. A settle pays
+ *   `bytesTotal − baseline` on cumulative reader receipts, and the baselines
+ *   exist nowhere but in the settles: drop one that still holds a reader's
+ *   latest total and the same receipts — or that reader's next one — pay
+ *   again on the pruned holder and are refused on the unpruned one
+ *   (content/settle-pruning.test.ts). Summarising them in the checkpoint
+ *   instead needs the whole map committed there: a format change, undecided.
  * Never dropped whatever the rule says: the genesis, the head, the latest
- * checkpoint and its parent (a G2 packet's anchor and `anchorParent`).
+ * checkpoint and its parent (a G2 packet's anchor and `anchorParent`), and
+ * the latest settle.
  *
  * ⚠ `dropSends` is reported apart from `drop`. Deleting a send while a holder
  * still keeps a receive of it un-credits that receive on reload (D16 re-derives
@@ -43,11 +52,18 @@ export interface ResolutionView {
   sendResolved(sendHash: string): boolean;
   /** The receive's credit is released here: its source was shown and nothing voids it. */
   receiveReleased(receiveHash: string): boolean;
+  /**
+   * The per-reader baselines a settle block moved (content/provider-ledger.ts →
+   * `settleBaselines`). Absent: no settle is ever dropped.
+   */
+  settleBaselines?(settle: Block): ReadonlyArray<readonly [reader: string, bytesTotal: number]>;
 }
 
 export interface PrunePlan {
-  /** Receives and superseded checkpoints a holder may drop, by chain index, ascending. */
+  /** Receives, superseded checkpoints and superseded settles a holder may drop, by chain index, ascending. */
   drop: number[];
+  /** Settles old enough to drop that still carry some reader's latest baseline (kept). */
+  heldSettles: number[];
   /** Resolved sends old enough to drop — only once credits are baked at checkpoints (see the header). */
   dropSends: number[];
   /** Checkpoints kept forever: the first of each period, by index. */
@@ -65,7 +81,7 @@ export function prunePlan(
   chain: readonly Block[], view: ResolutionView,
   periodMs = checkpointPeriodMs(), retention = PAYMENT_RETENTION_PERIODS,
 ): PrunePlan {
-  const empty: PrunePlan = { drop: [], dropSends: [], permanentCheckpoints: [], heldBack: [] };
+  const empty: PrunePlan = { drop: [], dropSends: [], permanentCheckpoints: [], heldBack: [], heldSettles: [] };
   if (chain.length < 2) return empty;
   for (let i = 0; i < chain.length; i++) if (chain[i]!.index !== i) return empty;   // not ours to judge: a gap already
 
@@ -86,16 +102,42 @@ export function prunePlan(
   }
 
   const keep = new Set<number>([0, chain.length - 1, latestCheckpoint, latestCheckpoint - 1]);
-  const plan: PrunePlan = { drop: [], dropSends: [], permanentCheckpoints: permanent.map(p => p.index), heldBack: [] };
+  // Bracketed by two cosigner-dated instants: the first permanent checkpoint after it, and one a retention later.
+  const oldEnough = (i: number): boolean => {
+    const after = firstPermanentAfter(permanent, i);
+    return after < permanent.length && newest - permanent[after]!.timestamp >= horizon;
+  };
+  const plan: PrunePlan = { drop: [], dropSends: [], permanentCheckpoints: permanent.map(p => p.index), heldBack: [], heldSettles: [] };
+
+  // Settles, newest first: one goes only if every baseline it set is carried by a settle kept after it.
+  const settleGoes = new Set<number>();
+  if (view.settleBaselines) {
+    const carried = new Map<string, number>();
+    let latest = true;
+    for (let i = chain.length - 1; i >= 1; i--) {
+      const b = chain[i]!;
+      if (b.type !== 'storage-settle') continue;
+      const set = view.settleBaselines(b);
+      const superseded = set.every(([reader, total]) => (carried.get(reader) ?? -1) >= total);
+      if (!latest && !keep.has(i) && oldEnough(i)) {
+        if (superseded) { settleGoes.add(i); continue; }
+        plan.heldSettles.push(i);
+      }
+      latest = false;
+      for (const [reader, total] of set) if (total > (carried.get(reader) ?? -1)) carried.set(reader, total);
+    }
+    plan.heldSettles.reverse();
+  }
+
   for (let i = 1; i < chain.length; i++) {
     if (keep.has(i)) continue;
     const b = chain[i]!;
+    if (settleGoes.has(i)) { plan.drop.push(i); continue; }
     const isCheckpoint = b.type === 'checkpoint';
     if (b.type !== 'send' && b.type !== 'receive' && !isCheckpoint) continue;
     if (isCheckpoint && permanentSet.has(i)) continue;
-    // Bracketed by two cosigner-dated instants: the first permanent checkpoint after it, and one a retention later.
+    if (!oldEnough(i)) continue;
     const after = firstPermanentAfter(permanent, i);
-    if (after >= permanent.length || newest - permanent[after]!.timestamp < horizon) continue;
     if (isCheckpoint) { plan.drop.push(i); continue; }
     if (b.type === 'send') { (view.sendResolved(b.hash) ? plan.dropSends : plan.heldBack).push(i); continue; }
     // The first permanent checkpoint a whole retention later: receives of this send above it are stale everywhere.

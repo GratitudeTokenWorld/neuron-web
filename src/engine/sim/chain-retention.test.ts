@@ -3,7 +3,7 @@ import {
   measureBuiltCheckpoint, freshNodeBytes,
   measureBlockSizes, measureCheckpoint, measureCodecTiming, sizeOf, yearlyCost, BINARY_ENVELOPE, heldBytes, deviceYearsFit, mixPerYear,
   projectArchive, measuredArchiveBalance, shardSubscriptionBytesPerYear, measureAccumulator,
-  secondsPerBlockAt, probePruning, measurePruning, prunedSteadyState,
+  secondsPerBlockAt, probePruning, measurePruning, prunedSteadyState, settlePruningYield,
   PROFILES, WINDOWS, FOREVER_HORIZON_YEARS, DEVICE_BUDGETS, MIXES, KB, MB, GB, TB,
   type YearlyCost,
 } from './chain-retention.js';
@@ -247,5 +247,29 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     const at = (age: number) => prunedSteadyState({ perYear: t.relayRow, blocksPerYear: t.blocksPerYear, ageYears: age, open: open.relayRow, checkpoint: ck }).after;
     expect(at(50) - at(20)).toBe(30 * ck);
     expect(mixAfter).toBeLessThan(mixBefore / 4);
+  }, 120_000);
+
+  it('H-S1: settles are pruned too — how many the sound rule actually lets go (ASSUMED reader mix)', () => {
+    // 40 years × 12 settles; a returning pool 4× the receipts per settle; the shipping prunePlan decides.
+    const rows: string[] = [];
+    const share = (receipts: number, oneTime: number) => {
+      const r = settlePruningYield({ years: 40, settlesPerYear: 12, receipts, pool: receipts * 4, oneTime, seed: receipts + 1 });
+      rows.push(`  ${String(receipts).padStart(3)} receipts, ${(oneTime * 100).toFixed(0).padStart(2)} % one-time readers: ` +
+        `${r.dropped} of ${r.oldEnough} old settles go (${(100 * r.dropped / r.oldEnough).toFixed(1)} %; (1−q)^n = ${(100 * r.expectedShare).toFixed(1)} %)`);
+      return { share: r.dropped / r.oldEnough, expected: r.expectedShare, n: r.oldEnough };
+    };
+    const stable = share(256, 0);
+    const one = share(256, 0.01);
+    const ten = share(256, 0.1);
+    const small = share(8, 0.1);
+    console.log('\n' + rows.join('\n'));
+    expect(stable.n).toBeGreaterThan(300);
+    // Every reader keeps returning: every old settle is carried forward and goes.
+    expect(stable.share).toBe(1);
+    // One visitor in a hundred already pins most settles; one in ten pins all of them at the 256 cap.
+    expect(one.share).toBeLessThan(0.2);
+    expect(ten.share).toBe(0);
+    // The share tracks (1 − q)^n: it is the one-time readers, not the rule's bookkeeping, that keep a settle.
+    expect(Math.abs(small.share - small.expected)).toBeLessThan(0.1);
   }, 120_000);
 });

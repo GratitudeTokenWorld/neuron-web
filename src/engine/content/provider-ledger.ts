@@ -111,6 +111,23 @@ export interface StorageProviderState {
   discovered?: boolean;
 }
 
+/**
+ * The per-reader baselines a settle block can move: its receipts that verify
+ * (so a rejected receipt's reader can still settle later). The ONE definition
+ * — `applySettle` folds it, and `core/pruning.ts` reads it to decide whether a
+ * settle may be dropped (every baseline it set must be carried by a later one).
+ */
+export function settleBaselines(block: Block): Array<[reader: string, bytesTotal: number]> {
+  const out: Array<[string, number]> = [];
+  for (const env of block.storage?.receipts ?? []) {
+    const r = env.receipt;
+    if (r.provider !== block.accountId || r.reader === r.provider) continue;
+    if (!verify(env.signature, receiptPayload(r), r.reader)) continue;
+    out.push([r.reader, r.bytesTotal]);
+  }
+  return out;
+}
+
 /** A counter a validator does arithmetic on: exact (≤ 2⁵³ − 1) and never negative. */
 function isCount(n: unknown): n is number {
   return Number.isSafeInteger(n) && (n as number) >= 0;
@@ -391,12 +408,8 @@ export class ProviderLedger {
     if (!st || typeof st.periodIndex !== 'number') return;
     let baselines = this.settledBytes.get(block.accountId);
     if (!baselines) { baselines = new Map(); this.settledBytes.set(block.accountId, baselines); }
-    for (const env of st.receipts ?? []) {
-      const r = env.receipt;
-      if (r.provider !== block.accountId || r.reader === r.provider) continue;
-      if (!verify(env.signature, receiptPayload(r), r.reader)) continue;
-      const prev = baselines.get(r.reader) ?? 0;
-      if (r.bytesTotal > prev) baselines.set(r.reader, r.bytesTotal);
+    for (const [reader, bytesTotal] of settleBaselines(block)) {
+      if (bytesTotal > (baselines.get(reader) ?? 0)) baselines.set(reader, bytesTotal);
     }
     this.lastSettledPeriod.set(block.accountId, st.periodIndex);
     const p = this.providers.get(block.accountId);

@@ -823,3 +823,45 @@ export function prunedSteadyState(args: {
   const droppedBlocks = Math.max(0, args.ageYears - keptYears) * (args.blocksPerYear - (args.keptBlocksPerYear ?? 0));
   return { before, after, afterWithLeaves: after + droppedBlocks * 32 };
 }
+
+/**
+ * How many old settles the shipping rule lets go (`prunePlan`: a settle goes
+ * only once every per-reader baseline it set is carried by a later kept one).
+ * Hypothesis H-S1: with the receipt cap at 256, almost none do unless nearly
+ * every reader keeps reading from the same provider. Falsified by a drop share
+ * well above (1 − oneTime)^receipts.
+ *
+ * ASSUMED: `settles` blocks a year apart for `years`, `receipts` distinct
+ * readers each; a reader is a one-time visitor with probability `oneTime`,
+ * else drawn from a returning pool of `pool` readers whose totals only grow.
+ * MEASURED here: the share of old-enough settles in `drop` under that model.
+ */
+export function settlePruningYield(args: { years: number; settlesPerYear: number; receipts: number; pool: number; oneTime: number; seed?: number }):
+{ settles: number; oldEnough: number; dropped: number; expectedShare: number } {
+  let s = args.seed ?? 1;
+  const rand = () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 2 ** 32; };
+  const shape = (index: number, type: Block['type'], timestamp: number) => ({ type, index, timestamp, hash: `s${index}` }) as unknown as Block;
+  const chain: Block[] = [shape(0, 'open', 0)];
+  const sets = new Map<number, Array<[string, number]>>();
+  const totals = new Map<string, number>();
+  let visitors = 0;
+  for (let y = 0; y < args.years; y++) {
+    chain.push(shape(chain.length, 'checkpoint', y * YEAR_MS + 1));
+    for (let k = 0; k < args.settlesPerYear; k++) {
+      const set = new Map<string, number>();
+      while (set.size < args.receipts) {
+        const reader = rand() < args.oneTime ? `v${visitors++}` : `p${Math.floor(rand() * args.pool)}`;
+        if (set.has(reader)) continue;
+        const total = (totals.get(reader) ?? 0) + 1;
+        totals.set(reader, total);
+        set.set(reader, total);
+      }
+      sets.set(chain.length, [...set]);
+      chain.push(shape(chain.length, 'storage-settle', y * YEAR_MS + 2 + k));
+    }
+  }
+  chain.push(shape(chain.length, 'checkpoint', args.years * YEAR_MS + 1), shape(chain.length + 1, 'update', args.years * YEAR_MS + 2));
+  const plan = prunePlan(chain, { sendResolved: () => true, receiveReleased: () => true, settleBaselines: b => sets.get(b.index) ?? [] }, YEAR_MS);
+  const dropped = plan.drop.filter(i => chain[i]!.type === 'storage-settle').length;
+  return { settles: sets.size, oldEnough: dropped + plan.heldSettles.length, dropped, expectedShare: (1 - args.oneTime) ** args.receipts };
+}
