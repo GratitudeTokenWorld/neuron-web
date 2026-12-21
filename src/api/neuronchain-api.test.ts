@@ -33,6 +33,7 @@ vi.mock('../network/libp2p-network', async () => {
     saveAccount() {}
     async loadAccounts() { return new Map(); }
     async loadAllEngineBlocks() { return []; }
+    async loadEngineBlockMeta() { return new Map(); }
     async loadChangedAccounts() { return new Map(); }
     async loadEngineBlocksSince() { return []; }
     getAccountVersionCounter() { return 0; }
