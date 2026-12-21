@@ -818,6 +818,44 @@ write an entry, and is the entry keyed by the party entitled to make it? A
 flag keyed only by the object lets whoever names it first deny its owner. The
 same shape is still open for NFT transfers (`NftState.claimed`, §13 S43).
 
+### 29. A rule that only holds while everyone remembers (2026-12-21)
+
+Pruning turns "the holder has seen X" into "the holder may have forgotten X".
+Three things were found by asking, of each rule the pruning prerequisites
+lean on, *what does a holder that dropped the block decide?*
+
+- **"A send credits once" was a refusal.** A second receive of a send was
+  refused by any holder that still had the first. A holder that pruned the
+  first cannot refuse the second, so the two would disagree about where the
+  chain ends: the cheater pays a merchant who syncs from a pruned holder, and
+  the unpruned rest of the network never sees the payment. **Fixed:** S33 is a
+  credit rule — only a chain's first receive of a send can release; a repeat
+  joins the chain and stays pending (`pending-credits.ts` → `firstClaim`).
+- **The proposed stale-source rule keyed on the SENDER's checkpoints** ("a send
+  covered by a sender checkpoint ≥ 10 periods later never backs a receive").
+  The sender simply never checkpoints again — or a mirror serves the sender's
+  chain cut before that checkpoint — and the send backs a second receive
+  forever. It also un-credits every honest ten-year-old receive the day the
+  sender checkpoints. **Built instead** (`engine/core/stale-source.ts`): the
+  receive is dated on its OWN chain's permanent checkpoints — cosigner-dated,
+  never dropped, so pruned and unpruned holders read the same anchors — and is
+  never credited when the previous one is a whole retention after the send's
+  date (stale) or the next one is before it (acausal: a send dated years ahead
+  would otherwise keep its receive repeatable inside the window).
+- **`prunePlan` aged a payment by its own timestamp**, which its signer picks:
+  a payment back-dated ten years was droppable the day it was written. The age
+  is now the gap between two cosigner-dated checkpoints around the block.
+
+What it cost to find: nothing shipped — no store deletes yet. The attack is in
+`ledger/stale-source.test.ts` (an unpruned mirror shows the send, the referees
+answer `claim`, the late receive still credits nothing) and the link between
+the drop rule and the dating rule is a property test (`core/pruning.test.ts`).
+
+**Screen for:** before any state is allowed to be forgotten, list every rule
+that reads it and replay each rule on the node that forgot. A rule that
+*refuses* on remembered state forks the forgetful from the rest; a rule that
+*ages* something must read the age on a clock its subject cannot set.
+
 ---
 
 ## Stress-test for these

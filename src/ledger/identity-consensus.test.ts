@@ -275,21 +275,28 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
       return { eve, aOpen, send, eOpen, r1, r2 };
     }
 
-    it('a validator holding the send refuses a second receive of it', () => {
+    // Since 2026-12-21 a credit rule, not a refusal (a holder that pruned r1 could not refuse r2 — SCREENING §29).
+    it('a validator holding the send never credits a second receive of it', () => {
       const { eve, aOpen, send, eOpen, r1, r2 } = pair();
       const l = ledger();
       for (const b of [aOpen, send, eOpen, r1]) expect(l.addBlock(b).success).toBe(true);
-      expect(l.addBlock(r2)).toEqual({ success: false, error: 'source send already received' });
+      expect(l.addBlock(r2)).toEqual({ success: true });
       expect(l.getAccountBalance(eve.pub)).toBe(Number(MINT + 100n));
+      expect(l.getPendingCredit(eve.pub)).toBe(100);
+      expect(l.isCreditPending(r1.hash)).toBe(false);
+      expect(l.isCreditPending(r2.hash)).toBe(true);
     });
 
-    it('so does one that replays the recipient first and never holds the send', () => {
-      const { eve, eOpen, r1, r2 } = pair();
+    it('nor does one that replays the recipient first and holds the send only later', () => {
+      const { eve, aOpen, send, eOpen, r1, r2 } = pair();
       const l = ledger();
-      for (const b of [eOpen, r1]) expect(l.addBlock(b).success).toBe(true);
-      expect(l.addBlock(r2)).toEqual({ success: false, error: 'source send already received' });
-      // r1's own credit waits for its source (D16).
+      for (const b of [eOpen, r1, r2]) expect(l.addBlock(b).success).toBe(true);
+      // Both wait for their source (D16)…
       expect(l.getAccountBalance(eve.pub)).toBe(Number(MINT));
+      expect(l.getPendingCredit(eve.pub)).toBe(200);
+      // …and when it arrives only the first is released.
+      for (const b of [aOpen, send]) expect(l.addBlock(b).success).toBe(true);
+      expect(l.getAccountBalance(eve.pub)).toBe(Number(MINT + 100n));
       expect(l.getPendingCredit(eve.pub)).toBe(100);
     });
 

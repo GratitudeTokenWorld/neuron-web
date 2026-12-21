@@ -216,8 +216,9 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     expect(r.allValid).toBe(true);
     // 24 checkpoints (periods 1..24), all first-of-period, all kept.
     expect(r.permanentCheckpoints).toBe(24);
-    // The period-24 checkpoint is the latest: periods 0..14 (24 − 10) go, 15..24 stay — 11 periods held.
-    expect(r.dropped).toBe(15 * 24);
+    // The period-24 checkpoint is the latest; a period-p payment is first followed by the period-(p+1) one,
+    // so periods 0..13 go (24 − (p + 1) ≥ 10) and 14..24 stay — 11 periods held.
+    expect(r.dropped).toBe(14 * 24);
     expect(r.after.binary).toBeLessThan(r.before.binary * 0.5);
 
     // DERIVED per profile, relay records (what an archive holds per copy), at 20 and 50 years.

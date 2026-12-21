@@ -47,6 +47,18 @@ export interface CreditContext {
   needsClaimEvidence?(receiveHash: string, send: Block): boolean;
   /** k referees answered `claim` for this send (noted as evidence, like a G2 proof — never fetched here). */
   claimShown?(sendHash: string): boolean;
+  /**
+   * S33 as a credit rule: the FIRST receive of this send on `recipient`'s
+   * chain (lowest index — chains apply in order). A later one joins the chain
+   * and never releases; refusing it would fork a holder that pruned the first.
+   */
+  firstClaim?(sendHash: string, recipient: string): string | undefined;
+  /**
+   * The send is too old, or dated after the receive, for this receive
+   * (engine/core/stale-source.ts): fixed by the receive's own chain and the
+   * send's timestamp, so stratum 1 — it never releases.
+   */
+  datedOut?(recipient: string, index: number, send: Block): boolean;
 }
 
 /** #bySource key prefix for a sub-account sweep waiting on its cut block. */
@@ -91,11 +103,7 @@ export class PendingCredits {
     return this.#pending.has(receiveHash);
   }
 
-  /** Is a pending receive on `accountId`'s chain waiting for this send? */
-  awaitsFor(sendHash: string, accountId: string): boolean {
-    for (const rh of this.#bySource.get(sendHash) ?? []) if (this.#pending.get(rh)?.accountId === accountId) return true;
-    return false;
-  }
+
 
   /** Does `send`'s chain cover it without pending credit? */
   isBacked(send: Block): boolean {
@@ -109,11 +117,12 @@ export class PendingCredits {
   noteReceive(r: Block): void {
     if (!r.sourceHash || r.amount === undefined) return;
     const sweep = r.type === 'sub-revoke';
-    if (this.#releasable(r.accountId, r.sourceHash, r.amount, sweep, r.hash)) {
+    const p: Pending = { hash: r.hash, accountId: r.accountId, index: r.index, sourceHash: r.sourceHash, amount: r.amount, sweep };
+    if (this.#releasable(p)) {
       if (!sweep) this.#proven.delete(r.sourceHash);   // consumed (a sweep consumes no proof)
       return;
     }
-    this.#pending.set(r.hash, { hash: r.hash, accountId: r.accountId, index: r.index, sourceHash: r.sourceHash, amount: r.amount, sweep });
+    this.#pending.set(r.hash, p);
     // A sweep waits on its cut block under its own key: the cut may be a send whose receive waits too.
     const key = sweep ? SWEEP + r.sourceHash : r.sourceHash;
     let waiting = this.#bySource.get(key);
@@ -176,13 +185,17 @@ export class PendingCredits {
     return sum;
   }
 
-  #releasable(recipient: string, sourceHash: string, amount: bigint, sweep: boolean, receiveHash: string): boolean {
-    const src = this.ctx.getBlock(sourceHash);
-    if (sweep) return !!src && this.#sweepShown(src, recipient, amount);
-    if (!src || src.type !== 'send' || src.recipient !== recipient || src.amount !== amount) return false;
+  #releasable(p: Pending): boolean {
+    const src = this.ctx.getBlock(p.sourceHash);
+    if (p.sweep) return !!src && this.#sweepShown(src, p.accountId, p.amount);
+    if (!src || src.type !== 'send' || src.recipient !== p.accountId || src.amount !== p.amount) return false;
     if (this.ctx.isFrozen(src.accountId) || this.ctx.isVoided?.(src.hash)) return false;
+    // Stratum 1, facts of the receive's own chain: a repeat of an earlier receive, or a source dated out.
+    const first = this.ctx.firstClaim?.(src.hash, p.accountId);
+    if (first !== undefined && first !== p.hash) return false;
+    if (this.ctx.datedOut?.(p.accountId, p.index, src)) return false;
     // S42: an old send may have been recalled where this holder cannot see it yet.
-    if (this.ctx.needsClaimEvidence?.(receiveHash, src) && !this.ctx.claimShown?.(src.hash)) return false;
+    if (this.ctx.needsClaimEvidence?.(p.hash, src) && !this.ctx.claimShown?.(src.hash)) return false;
     if (this.#proven.has(src.hash)) return true;
     return this.ctx.isHeld(src) && this.isBacked(src);
   }
@@ -221,7 +234,7 @@ export class PendingCredits {
     const queue = [...sources];
     while (queue.length) for (const rh of [...this.#bySource.get(queue.pop()!) ?? []]) {
       const p = this.#pending.get(rh);
-      if (!p || !this.#releasable(p.accountId, p.sourceHash, p.amount, p.sweep, p.hash)) continue;
+      if (!p || !this.#releasable(p)) continue;
       this.#remove(p.hash);
       if (!p.sweep) this.#proven.delete(p.sourceHash);
       // A sweep of this chain's cut waits on this chain's pending credit.

@@ -53,6 +53,9 @@ import {
 } from '../engine/core/checkpoint.js';
 import { outcomeAnswerValid, outcomeToHex, type OutcomeRecord } from '../engine/core/send-outcome.js';
 import { MAX_ATTESTATION_TTL_MS } from '../engine/core/attestation.js';
+import {
+  anchorsAround, isPermanentCheckpoint, sourceDatedOut, SOURCE_DATE_SLACK_MS, type PermanentCheckpoint,
+} from '../engine/core/stale-source.js';
 
 export {
   CHALLENGE_WINDOW_MS, REQUIRED_ATTESTERS,
@@ -81,14 +84,17 @@ export class EngineLedger extends EventEmitter {
   /** sendBlockHash → unclaimed send. */
   readonly unclaimedSends = new Map<string, { fromPub: string; toPub: string; amount: number }>();
   /**
-   * sourceHash → the chains holding a receive that names it. Replay order is
-   * not causal: a receive applied before its send would otherwise let the send
-   * re-offer itself and be claimed twice. Per CHAIN, never one global flag: a
+   * sourceHash → claimant chain → that chain's FIRST receive of it (the only
+   * one that can credit — S33 as a credit rule). Replay order is not causal: a
+   * receive applied before its send would otherwise let the send re-offer
+   * itself and be claimed twice. Per CHAIN, never one global flag: a
    * stranger's receive naming someone else's send costs a signature, and must
    * neither refuse the true recipient's receive (truncating their chain) nor
    * count as the send's claim (SCREENING §28). Removed with the chain (purge).
    */
-  private readonly claims = new Map<string, Set<string>>();
+  private readonly claims = new Map<string, Map<string, string>>();
+  /** accountId → its held chain's permanent checkpoints, ascending (stale-source.ts). Leaves with the chain (purge, reset). */
+  readonly #permanent = new Map<string, PermanentCheckpoint[]>();
   /** D16: receive credit not yet shown to be real, and held sends that spend it. */
   private readonly credits = new PendingCredits({
     getBlock: (hash) => this.allBlocks.get(hash),
@@ -97,6 +103,8 @@ export class EngineLedger extends EventEmitter {
     isVoided: (hash) => this.isSendVoided(hash),
     subParentOf: (pub) => this.subParentOf(pub),
     cutOff: (pub) => this.cutOffOf(pub),
+    firstClaim: (sendHash, recipient) => this.claims.get(sendHash)?.get(recipient),
+    datedOut: (recipient, index, send) => this.receiveDatedOut(recipient, index, send) !== undefined,
     needsClaimEvidence: (receiveHash, send) => this.claimEvidenceRequired && this.seenLate(receiveHash, send),
     claimShown: (hash) => this.#claimShown.has(hash),
   }, (send) => this.offerSend(send));
@@ -174,7 +182,7 @@ export class EngineLedger extends EventEmitter {
     nftMinted: (tokenId) => this.nfts.info.has(tokenId),
     nftOwner: (tokenId) => this.nfts.owner.get(tokenId),
     nftTransferClaimed: (hash) => this.nfts.claimed.has(hash),
-    sendClaimed: (hash, by) => this.claims.get(hash)?.has(by) ?? false,
+
     validateStorage: (block) => this.providerLedger.validate(block),
     checkpointAnchor: (pub, beforeIndex) => anchorBefore(this.held.get(pub)?.chain ?? [], beforeIndex),
     checkpointPolicy: () => this.checkpointPolicy,
@@ -365,6 +373,8 @@ export class EngineLedger extends EventEmitter {
       const src = this.allBlocks.get(p.sourceHash);
       const receive = this.allBlocks.get(p.hash);
       if (!src || !receive || src.type !== 'send' || src.recipient !== p.accountId) continue;
+      // A repeat or a dated-out source never releases: no referee's answer would change it.
+      if (this.claims.get(src.hash)?.get(p.accountId) !== p.hash || this.receiveDatedOut(p.accountId, receive.index, src)) continue;
       if (this.#claimShown.has(src.hash) || this.isSendVoided(src.hash)) continue;
       if (this.seenLate(p.hash, src)) out.push({ receive, sendHash: src.hash });
     }
@@ -389,8 +399,45 @@ export class EngineLedger extends EventEmitter {
 
   /** Has its RECIPIENT's receive of this send been seen here? (claimed — its credit may still be pending) */
   isSendClaimed(sendHash: string): boolean {
+    return this.recipientClaim(sendHash) !== undefined;
+  }
+
+  /** The recipient's first receive of this send, if this node holds both. */
+  private recipientClaim(sendHash: string): string | undefined {
     const to = this.allBlocks.get(sendHash)?.recipient;
-    return !!to && (this.claims.get(sendHash)?.has(to) ?? false);
+    return to ? this.claims.get(sendHash)?.get(to) : undefined;
+  }
+
+  /**
+   * Why `send` can never credit a receive at `index` of `recipient`'s held
+   * chain, if it cannot: dated a whole retention before that chain's previous
+   * permanent checkpoint, or after its next one (engine/core/stale-source.ts).
+   */
+  receiveDatedOut(recipient: string, index: number, send: Block): 'stale' | 'acausal' | undefined {
+    return sourceDatedOut(send.timestamp, anchorsAround(this.#permanent.get(recipient) ?? [], index), this.checkpointPolicy);
+  }
+
+  /**
+   * A checkpoint joined a held chain: file it if it is permanent. True when it
+   * dates a receive ALREADY released as written before its source — the dating
+   * rule's one non-monotone arrival (the receive and its send were here before
+   * the checkpoint that convicts them), settled by a full recompute.
+   */
+  private notePermanent(block: Block): boolean {
+    const chain = this.held.get(block.accountId)?.chain;
+    if (!chain) return false;
+    let list = this.#permanent.get(block.accountId);
+    const last = list?.[list.length - 1];
+    if (!isPermanentCheckpoint(block.timestamp, chain[0]!.timestamp, last, this.checkpointPolicy.periodMs)) return false;
+    if (!list) this.#permanent.set(block.accountId, list = []);
+    list.push({ index: block.index, timestamp: block.timestamp });
+    for (let i = (last?.index ?? 0) + 1; i < block.index; i++) {
+      const r = chain[i]!;
+      if (r.type !== 'receive' || !r.sourceHash || this.credits.isPending(r.hash)) continue;
+      const s = this.allBlocks.get(r.sourceHash);
+      if (s && block.timestamp < s.timestamp - SOURCE_DATE_SLACK_MS) return true;
+    }
+    return false;
   }
 
   /**
@@ -405,13 +452,13 @@ export class EngineLedger extends EventEmitter {
     if (block.type === 'checkpoint') {
       try { for (const h of checkpointFromHex(block.checkpoint).statement.pooled) hashes.push([h, 'pool']); } catch { /* validated already */ }
     }
-    let recompute = false;
+    let recompute = block.type === 'checkpoint' && this.notePermanent(block);
     for (const [h, kind] of hashes) {
       if (this.resolvedSends.has(h)) continue;
       this.resolvedSends.set(h, { kind, accountId: block.accountId });
       this.unclaimedSends.delete(h);
-      const to = this.allBlocks.get(h)?.recipient;
-      if (to && this.claims.get(h)?.has(to) && !this.credits.awaitsFor(h, to)) recompute = true;
+      const claim = this.recipientClaim(h);
+      if (claim && !this.credits.isPending(claim)) recompute = true;
     }
     if (recompute) this.recomputeCredits();
   }
@@ -772,6 +819,11 @@ export class EngineLedger extends EventEmitter {
     if (unclaimed.toPub !== recipientPub) return { error: 'This send is not addressed to you' };
     const head = this.getAccountHead(recipientPub);
     if (!head) return { error: 'Account not opened' };
+    // Never write a receive that can never credit: the referees would count it as the claim and the sender could not recall.
+    const source = this.allBlocks.get(sendBlockHash);
+    if (source && this.receiveDatedOut(recipientPub, head.index + 1, source) === 'stale') {
+      return { error: 'This payment is older than the claim window — its sender can recall it' };
+    }
 
     const h = this.held.get(recipientPub)!;
     const { fields, base } = this.linkedFields(head);
@@ -1138,8 +1190,8 @@ export class EngineLedger extends EventEmitter {
   private applyReceive(block: Block): void {
     const source = block.sourceHash!;
     let by = this.claims.get(source);
-    if (!by) this.claims.set(source, by = new Set());
-    by.add(block.accountId);
+    if (!by) this.claims.set(source, by = new Map());
+    if (!by.has(block.accountId)) by.set(block.accountId, block.hash);
     // Only its recipient's receive takes a send off offer; an unknown send is not on offer yet.
     if (this.unclaimedSends.get(source)?.toPub === block.accountId) this.unclaimedSends.delete(source);
     this.credits.noteReceive(block);
@@ -1166,8 +1218,8 @@ export class EngineLedger extends EventEmitter {
    * source: a G2 proof releases both, so "do we hold it" is the wrong question.
    */
   transferSettled(hash: string): boolean {
-    const to = this.allBlocks.get(hash)?.recipient;
-    return (!!to && !!this.claims.get(hash)?.has(to) && !this.credits.awaitsFor(hash, to)) || this.unclaimedSends.has(hash)
+    const claim = this.recipientClaim(hash);
+    return (!!claim && !this.credits.isPending(claim)) || this.unclaimedSends.has(hash)
       || this.nfts.claimed.has(hash) || this.nfts.unclaimed.has(hash);
   }
 
@@ -1352,10 +1404,11 @@ export class EngineLedger extends EventEmitter {
       return { ok: true };
     }
 
-    if (this.claims.get(send.hash)?.has(recipientPub)) {
+    const claim = this.claims.get(send.hash)?.get(recipientPub);
+    if (claim) {
       // A receive replayed first holds this credit pending: the proof releases it
       // (ok, so the caller persists the send that a reload needs to re-release).
-      if (!this.credits.awaitsFor(send.hash, recipientPub)) return { ok: false, error: 'already claimed' };
+      if (!this.credits.isPending(claim)) return { ok: false, error: 'already claimed' };
       this.allBlocks.set(send.hash, send);
       this.provenSends.set(send.hash, send);
       this.credits.noteProven(send);
@@ -1613,6 +1666,7 @@ export class EngineLedger extends EventEmitter {
       const by = this.claims.get(b.sourceHash);
       if (by?.delete(pub) && by.size === 0) this.claims.delete(b.sourceHash);
     }
+    this.#permanent.delete(pub);
     this.held.delete(pub);
     this.credits.forgetAccount(pub);
     for (const [h, r] of this.resolvedSends) if (r.accountId === pub) this.resolvedSends.delete(h);
@@ -1633,6 +1687,7 @@ export class EngineLedger extends EventEmitter {
     this.usernameToPub.clear();
     this.unclaimedSends.clear();
     this.claims.clear();
+    this.#permanent.clear();
     this.credits.clear();
     this.resolvedSends.clear();
     this.provenSends.clear();

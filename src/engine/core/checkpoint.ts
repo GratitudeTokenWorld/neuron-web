@@ -287,6 +287,10 @@ export interface CheckpointPolicy {
   ubiPeriodMs: number;
   /** D21: a closed period's share can be claimed for this many periods; then its remainder rolls over. */
   ubiWindow: number;
+  /** One checkpoint period: the first checkpoint of each is kept forever (D20) and dates payments (stale-source.ts). */
+  periodMs: number;
+  /** Payment history kept, in periods: past it a source is stale and a resolved payment may be dropped. */
+  retentionPeriods: number;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -299,9 +303,14 @@ export const D21_DEFAULTS = {
 } as const;
 
 /** One source of truth: the attesters that vouch for opens, at the identity quorum's k. */
-export function checkpointPolicyFrom(identity: QuorumPolicy, d21: Partial<typeof D21_DEFAULTS> = {}): CheckpointPolicy {
+export function checkpointPolicyFrom(
+  identity: QuorumPolicy, clocks: Partial<typeof D21_DEFAULTS & Pick<CheckpointPolicy, 'periodMs' | 'retentionPeriods'>> = {},
+): CheckpointPolicy {
   const k = Object.values(identity.require).reduce((n, r) => n + r.min, 0);
-  return { network: identity.network, cosigners: identity.trustedAttesters, k, ...D21_DEFAULTS, ...d21 };
+  return {
+    network: identity.network, cosigners: identity.trustedAttesters, k,
+    periodMs: checkpointPeriodMs(), retentionPeriods: PAYMENT_RETENTION_PERIODS, ...D21_DEFAULTS, ...clocks,
+  };
 }
 
 /**

@@ -782,8 +782,9 @@ export function measurePruning(years: number, paymentsPerYear: number, ts0 = Dat
   let allValid = true;
   for (const b of a.blocks) if (!store.apply(b).ok) allValid = false;
 
-  const plan = prunePlan(a.blocks, { sendResolved: () => true, receiveSettled: () => true }, YEAR_MS);
-  const dropped = new Set(plan.drop);
+  const plan = prunePlan(a.blocks, { sendResolved: () => true, receiveReleased: () => true }, YEAR_MS);
+  // Sends are counted as dropped: the decided scope. Their deletion waits for baked credits (pruning.ts header).
+  const dropped = new Set([...plan.drop, ...plan.dropSends]);
   const sum = (blocks: readonly Block[]) => blocks.reduce((s, b) => {
     const m = measureBlock(b);
     return { binary: s.binary + m.binary, relayRow: s.relayRow + m.relayRow, idbRow: s.idbRow + m.idbRow };
@@ -801,9 +802,10 @@ export function measurePruning(years: number, paymentsPerYear: number, ts0 = Dat
  * DERIVED steady state of one account at `ageYears` under the rule, from
  * per-block sizes: before = everything since the open; after = the open, one
  * permanent checkpoint per period, and the payments of the last
- * `retention + 1` periods (a period-p payment goes once a checkpoint in
- * period ≥ p + retention exists — written before the first send of that
- * period, so up to one extra period is held). `leaves` adds 32 B per dropped
+ * `retention + 2` periods (a payment goes once the latest permanent
+ * checkpoint is a whole retention after the FIRST permanent checkpoint that
+ * follows it — both cosigner-dated, so up to two periods more than the
+ * retention are held). `leaves` adds 32 B per dropped
  * block, the floor while the accumulator stays one tree over every leaf.
  */
 export function prunedSteadyState(args: {
@@ -816,7 +818,7 @@ export function prunedSteadyState(args: {
   const kept = args.keptPerYear ?? 0;
   const payments = args.perYear - kept;
   const before = args.open + args.ageYears * args.perYear + Math.max(0, years - 1) * args.checkpoint;
-  const keptYears = Math.min(args.ageYears, retention + 1);
+  const keptYears = Math.min(args.ageYears, retention + 2);
   const after = args.open + args.ageYears * kept + keptYears * payments + Math.max(0, years - 1) * args.checkpoint;
   const droppedBlocks = Math.max(0, args.ageYears - keptYears) * (args.blocksPerYear - (args.keptBlocksPerYear ?? 0));
   return { before, after, afterWithLeaves: after + droppedBlocks * 32 };

@@ -91,7 +91,7 @@ describe('a receive is its own chain\'s claim, never the send\'s (SCREENING §27
     expect(l.getAccountBalance(pub(bob))).toBe(Number(MINT) + 400);
   });
 
-  it('S33 holds where it matters: one chain cannot receive a send twice, in any order', () => {
+  it('S33 holds where it matters: one chain is credited for a send once, in any order', () => {
     const alice = open(), bob = open();
     const s = send(alice, bob, 400n);
     receive(bob, s);
@@ -103,8 +103,9 @@ describe('a receive is its own chain\'s claim, never the send\'s (SCREENING §27
       const l = ledger();
       const second = first === alice ? bob : alice;
       for (const b of [...first.blocks, ...second.blocks]) expect(l.addBlock(b).success).toBe(true);
-      expect(l.addBlock(again)).toEqual({ success: false, error: 'source send already received' });
-      expect(l.getAccountBalance(pub(bob))).toBe(Number(MINT) + 400);
+      expect(l.addBlock(again)).toEqual({ success: true });   // joins the chain (a pruned holder could not refuse it)…
+      expect(l.getAccountBalance(pub(bob))).toBe(Number(MINT) + 400);   // …and credits nothing
+      expect(l.getPendingCredit(pub(bob))).toBe(400);
     }
   });
 

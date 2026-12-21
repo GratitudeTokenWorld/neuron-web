@@ -23,7 +23,7 @@ function ctx(over: Partial<RuleContext> = {}): RuleContext {
     nftMinted: () => false,
     nftOwner: () => undefined,
     nftTransferClaimed: () => false,
-    sendClaimed: () => false,
+
     validateStorage: () => null,
     checkpointAnchor: () => undefined,
     checkpointPolicy: () => checkpointPolicyFrom(POLICY),
