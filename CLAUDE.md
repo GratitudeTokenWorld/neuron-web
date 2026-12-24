@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-24, after the D28–D30 sims): **2,638 tests + 4 expected-fail known holes (S35; S43 twice and S44 in `ledger/open-findings.test.ts`) / 238 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-24, after D24, D25 and D27): **2,710 tests, no expected-fail holes / 245 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -249,6 +249,18 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   denies the recipient — SCREENING §28), and never refuse the repeat (a
   holder that pruned the first could not — §29). A receive first seen past its
   source's recall horizon waits for k referees' signed `claim` (S42).
+- NFT custody has the same shape (D24, `nft-state.ts`, §4.2): an `nft-receive`
+  is pending until its send is shown, never refused; what rests on it joins the
+  chain without effect; claims are per chain; a mint is valid only at its
+  derived id (`engine/core/nft.ts`).
+- A credit the recipient's own checkpoint covers and does not list as pending is
+  final (D27, `isBaked`), whatever happens to its source. Test it before any
+  other release rule, never after.
+- A from-scratch re-derivation files everything before it judges anything
+  (`PendingCredits.rebuild`, SCREENING §32).
+- Only blocks a replay VALIDATED count under a signature: the archive stores
+  what is signed, not what is valid (SCREENING §30). A referee persists with
+  `durableSaver` (it rejects); `atomicWrite` swallows failures.
 - A timestamp orders only its own signer's records — never rank or grant
   anything across signers by it (T3; the audit of what remains: ARCHITECTURE §4.5).
 - A checkpoint (ARCHITECTURE §4.6) is valid on the block, its parent, the
@@ -262,13 +274,15 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   before signing; recall and pool need 2k > n (`refereeQuorumError`).
 - Sub-accounts (§10.7): a `sub-revoke` on the MAIN's chain cuts the sub at an
   index; blocks past the cut back nothing (stratum 1, like D21), the cut is
-  never ranked by time across signers. A sub has no attested open, so no
+  never ranked by time across signers. The revoke carries k referees' cosigned
+  cut (D25, `core/sub-cut.ts`), never below what they checkpointed or saw
+  claimed; never check that against a node's own view (it forks by arrival, §31). A sub has no attested open, so no
   face slot and no UBI share; anything else counted per human (storage
   failure domains) goes through `rootOf`, never the pub.
 - Pruning (`core/pruning.ts`) is a selection only: every store replays
   genesis-forward, so no store may delete on it until §4.6's prerequisites
-  hold (one of nine is built: the stale-source rule); `dropSends` also needs
-  baked credits (PROPOSALS D27), a settle goes only when superseded (D26).
+  hold (three of nine are built: stale source, kept links, final credits);
+  `dropSends` also needs the claim COVERED by the recipient's checkpoint, a settle goes only when superseded (D26).
   Before any state may be forgotten, replay every rule that reads it on the
   node that forgot; age and staleness are read between cosigner-dated
   PERMANENT checkpoints (`core/stale-source.ts`), never a payment's own time.

@@ -797,6 +797,15 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > provisional username released at 18:59 (FACE_USE_TTL) — a retry is not
 > blocked (a new key takes slot 2/3 on relay-2).
 >
+> **2026-12-24, D24, D25, D27 (NFT custody, cosigned cuts, final credits; NOT
+> deployed, checkpoint v3 and a new `sub-revoke` field: the next network starts
+> wiped):** full `npm test` **2,710 pass / 245 files**, typecheck 0 (four
+> configs), build clean. LOCAL_ONLY + TEST_FACE stack, fresh relay data,
+> `RECALL_AFTER_MS=60000`: `smoke` 5/5, `transfer` 4/4 (new: an NFT there and
+> back, the holder's custody checkpoint written first), `devices` 1/1 (the relay
+> cosigned the cut). One relay, so k = 1: **not covered** — two referees over
+> HTTP, a revoke with one referee down, and the live probe's new `/sub-cut` check.
+>
 > **2026-12-21, pruning prerequisites — S42, the per-claimant S33 guard, the
 > stale-source rule, settle pruning (`31efa52`, `971742f`, `ed1ecfd`,
 > `b7c4fe4`; NOT deployed — there are no relays; consensus rules changed, so

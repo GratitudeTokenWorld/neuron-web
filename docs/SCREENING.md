@@ -815,8 +815,8 @@ A forger's receive stays on its own chain, pending forever. Tests:
 
 **Screen for:** every "already used / already claimed / seen" set — who can
 write an entry, and is the entry keyed by the party entitled to make it? A
-flag keyed only by the object lets whoever names it first deny its owner. The
-same shape is still open for NFT transfers (`NftState.claimed`, §13 S43).
+flag keyed only by the object lets whoever names it first deny its owner. (NFT
+transfers had the same shape until 2026-12-24, §13 S43.)
 
 ### 29. A rule that only holds while everyone remembers (2026-12-21)
 
@@ -855,6 +855,51 @@ the drop rule and the dating rule is a property test (`core/pruning.test.ts`).
 that reads it and replay each rule on the node that forgot. A rule that
 *refuses* on remembered state forks the forgetful from the rest; a rule that
 *ages* something must read the age on a clock its subject cannot set.
+
+### 30. Stored is not validated; "persisted" is not written (2026-12-24)
+
+Two assumptions about a relay's own data, both false, both under a signature
+other nodes trust (§13 S45, S46, S48).
+
+- **The archive stores what is SIGNED, not what is valid.** The cosigner treated
+  every archived send it had not replayed as proven, and the referee read
+  recalls and pooled sends off any signed block. One keypair could therefore
+  make a relay vouch for money that never existed, or void a stranger's payment.
+- **The writer swallowed its errors.** The code said "persisted before signing"
+  and had a 503 for a failed write, but `atomicWrite` caught, logged and
+  returned, and the dirty flag was already cleared. The 503 could never run.
+
+**Screen for:** at every place that turns stored data into a signature, ask
+which rule the row passed to get into the store, and whether that is the rule
+the signature claims. For every "persist, then act", make the write fail in a
+test and check that the act does not happen.
+
+### 31. A refusal that reads another chain forks by arrival order (2026-12-24)
+
+D25 as decided ("a cut below a checkpoint is invalid") was sound as a sentence
+and not as a rule: the block is on the main's chain, the checkpoint on the
+sub's, and a node may get either first. Turning it into a credit rule fixes the
+order but not the money: a withheld checkpoint, revealed later, lets both sides
+count.
+
+**Screen for:** a validity rule that reads anything outside the block, its own
+chain and static keys. Either it becomes a monotone credit rule, or the fact is
+carried in the block, signed by parties who cannot sign the opposite (2k > n).
+Then ask what an author gains by holding a signed record back.
+
+### 32. A rebuild judged while half built (2026-12-24)
+
+The live path files a chain's receives before its sends, so "is this send
+covered?" always sees the credit it spends. The from-scratch path cleared
+everything and re-noted chain by chain, asking the same question of senders not
+filed yet: absent evidence of forgery read as none, and forged credit released
+(§13 S50). It passed every order test until one had random keys, a forgery
+and a recompute together.
+
+**Screen for:** any "clear and re-derive". File all of the input first, judge
+second. Test it directly: state before the rebuild equals state after, with the
+keys in both sort orders. A test that fails on some random keys is a finding,
+not a flake.
 
 ---
 
