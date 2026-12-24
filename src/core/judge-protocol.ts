@@ -223,16 +223,6 @@ function seedInt(seed: Uint8Array, at: number): number {
   return v;
 }
 
-/**
- * The relay's own pick-set check: the tickets must come from EXACTLY the set
- * it knows — a client that could omit a relay could choose among subsets.
- */
-export function sameSet(pubs: readonly Hex[], expected: readonly Hex[]): boolean {
-  if (pubs.length !== expected.length) return false;
-  const e = new Set(expected);
-  return new Set(pubs).size === pubs.length && pubs.every(p => e.has(p));
-}
-
 // ── The judge's transcript and receipt ──────────────────────────────────────
 
 /** One frame the judge ANALYSED (frames it dropped as stale are not in it). */

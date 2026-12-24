@@ -9,6 +9,10 @@
  *   GET  /judge/held?account=  (x-network) → this relay's SIGNED statement about one account key: does it
  *                        hold the spotcheck half, any binding, a session in flight (face-slots.ts — what a
  *                        peer asks before giving its judge slot back)
+ *   GET  /judge/able?account=&purpose=&challenge=  (x-network) → this relay's SIGNED word on whether it can
+ *                        judge for that account (absence.ts)
+ *   POST /judge/absent   a hello's body, sent to both picked relays BEFORE the session when a ticket is
+ *                        missing → {ok:true} once this relay finds the missing ones unable to take part
  *   WS   /judge/session  the picked JUDGE: the whole camera session
  *   WS   /judge/spot     the picked CHECKER: frames it draws from that session
  *   POST /judge/dev-synthetic  ⚠ DEV ONLY (LOCAL_ONLY + TEST_FACE, loopback, never a baked key)
@@ -43,7 +47,8 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { frameAllowed, SocketFrames } from './frames.js';
 import { challengeOrder, failureLine, judgeSession, newSessionStats, type CaptureFailure } from './session.js';
 import { runSpotCheck } from './spot.js';
-import { admitHello, issueTicket, pickSet, type Hello } from './tickets.js';
+import { admitHello, confirmAbsent, issueTicket, pickSet, type Hello } from './tickets.js';
+import { ableAnswer, absenceProblem, newChallenge, parseQuestion, type AskPeers } from './absence.js';
 import type { Analyzer } from './analyzer.js';
 import { attestFace } from '../attest.js';
 import { heldAnswer } from '../face-slots.js';
@@ -123,6 +128,8 @@ export interface JudgeServiceOptions {
   devSynthetic: boolean;
   queueMax?: number;
   log?: (m: string) => void;
+  /** Asks every peer whether it can judge (absence.ts). Absent = this relay can confirm nobody missing. */
+  askPeers?: AskPeers;
   /** Tests only: the pick set to use instead of the baked one (server.ts never passes it). */
   pickSetFor?: (network: string) => string[];
 }
@@ -482,6 +489,41 @@ export function createJudgeService(o: JudgeServiceOptions) {
     json(res, 200, heldAnswer(network, account, (inflight.get(`${network}:${account}`) ?? 0) > 0, o.attester));
   }
 
+  /** Can this relay judge for the account at all? A lockout or spacing does not count: whoever caused it would be choosing the judges. */
+  function able(network: string, accountId: string, purpose: JudgePurpose): boolean {
+    if (!o.pool || !setFor(network).includes(self)) return false;
+    if (purpose === 'open') return true;
+    const gate = purpose === 'recovery' ? releaseGate(accountId, network) : rebindGate(accountId, network);
+    return gate.ok || gate.retryAfterS !== undefined;
+  }
+
+  function handleAble(req: IncomingMessage, res: ServerResponse) {
+    const q = parseQuestion(networkHeader(req), req.url ?? '');
+    if (!q) { json(res, 400, { error: 'account, purpose and challenge required' }); return; }
+    if (!checkAndRecordIp(ipHeldLog, getClientIp(req), HELD_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) {
+      json(res, 429, { error: `Rate limit: max ${HELD_IP_MAX} per minute` }); return;
+    }
+    json(res, 200, ableAnswer(q, able(q.network, q.accountId, q.purpose), o.attester));
+  }
+
+  async function handleAbsent(req: IncomingMessage, res: ServerResponse) {
+    // Each ask verifies up to 16 signatures.
+    if (!checkAndRecordIp(ipHeldLog, getClientIp(req), HELD_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) {
+      json(res, 429, { error: `Rate limit: max ${HELD_IP_MAX} per minute` }); return;
+    }
+    let body: Hello | null;
+    try { body = await readJsonBody(req) as Hello | null; } catch (e) { json(res, 400, { error: (e as Error).message }); return; }
+    if (!body || typeof body !== 'object' || (body.purpose !== undefined && !isPurpose(body.purpose))) { json(res, 400, { error: 'hello expected' }); return; }
+    const network = networkHeader(req);
+    const h: Hello = { ...body, network, purpose: body.purpose ?? 'open' };
+    const r = await confirmAbsent(h, self, setFor(network), async (missing) => {
+      const q = { network, accountId: h.accountId, purpose: h.purpose!, challenge: newChallenge() };
+      return absenceProblem(missing, q, o.askPeers ? await o.askPeers(q) : []);
+    });
+    log(`[Judge] session without every relay: ${r.ok ? 'confirmed' : `refused (${r.error})`}`);
+    json(res, r.ok ? 200 : 409, r);
+  }
+
   /**
    * ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION (CLAUDE.md table). A judged
    * attestation (or, purpose 'recovery', a share release) for a SYNTHETIC
@@ -539,6 +581,8 @@ export function createJudgeService(o: JudgeServiceOptions) {
       if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return true; }
       if (req.method === 'POST' && url === '/judge/ticket') await handleTicket(req, res);
       else if (req.method === 'GET' && url.startsWith('/judge/held?')) handleHeld(req, res);
+      else if (req.method === 'GET' && url.startsWith('/judge/able?')) handleAble(req, res);
+      else if (req.method === 'POST' && url === '/judge/absent') await handleAbsent(req, res);
       else if (req.method === 'GET' && url === '/judge/status') {
         json(res, 200, { judging: !!o.pool, slots: slots(), running, waiting: line.length, queueMax, frameMs: o.pool?.frameMs ?? null });
       } else if (req.method === 'POST' && url === '/judge/dev-synthetic' && devRouteAllowed(o)) await handleDevSynthetic(req, res);

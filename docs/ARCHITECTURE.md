@@ -2406,9 +2406,23 @@ accountId, requestId, sorted (pub, nonce)…))` picks the judge and a different
 checker, and the client and both relays compute the same answer. No finalised
 block exists to mix in (the committee is not live), so the relays' nonces are
 the unbiasable input: the client fixes `requestId` before seeing any nonce, and
-a relay cannot predict a hash. A relay admits a session only for EXACTLY its
-pick set (the baked set; a lone `LOCAL_ONLY` dev relay picks itself), only for
-the ticket it stored, only once per role.
+a relay cannot predict a hash. A relay admits a session only with tickets from
+its WHOLE pick set (the baked set; a lone `LOCAL_ONLY` dev relay picks itself),
+less any relay it has itself found unable to take part (next paragraph), only
+for the ticket it stored, only once per role.
+
+*A relay that is down* (D0b.4, `relay/judge/absence.ts`). When a ticket is
+missing, the client asks both picked relays before the camera starts
+(`POST /judge/absent`). Each asks every peer `GET /judge/able` with a fresh
+challenge and accepts the gap only if the missing relay does not connect
+(twice), or signs that it cannot judge this account: it runs no judge, or it
+holds no share (recovery) or face (rebind) for it. A lockout is not "cannot",
+because an attacker can cause one. An HTTP error, a rate limit or an unsigned
+answer refuses. Never fewer relays than k. The finding is kept on the ticket, so
+a relay that returns mid-session costs nobody their check. With two relays and
+k = 2 nothing changes: both are still needed. Recovery and rebind still need two
+relays that hold the share or face, so with three relays an account whose
+holder is down waits for it.
 
 *Judge* (`WS /judge/session`, behind Caddy's wss): queue (`queue`, place) →
 `start` → the client streams JPEG frames (≤ 640 wide, ≤ 3 in flight, each acked
@@ -2918,7 +2932,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S54 | **A second account by trying again (2026-12-24).** The same person is missed at 0.45 in 7–30 % of captures on published sets, so five tries succeed 30–83 % of the time (derived, tries independent). All relays judge the same capture, so a larger quorum does not help. Not measured on our own capture. | **open** | `relay/face.ts` |
 | S55 | **A look-alike is merged into another person's entry (2026-12-24).** Where `FACE_MAX` > 1, a stranger under 0.45 gets the owner's nullifier and a slot, and the stored centre moves towards them (measured with a synthetic face at 0.405: moved 0.202). That stranger also passes the face factor of the owner's recovery. | **open** | `relay/face.ts` (`attestFace`) |
 | S56 | **Recovery refuses the owner when a stranger's face is nearer (2026-12-24).** `releaseOnJudgement` takes the nearest entry and then requires the owner's nullifier; an owner at 0.396 from their own entry was refused, and the backoff steps. Now 1:1 against the bound human (`matchesHuman`). The nearest-entry rule stopped only a look-alike who had enrolled themselves; one who had not already passed. | **FIXED 2026-12-24** | `relay/recovery.ts` (`releaseOnJudgement`) |
-| S57 | **One relay down stops every enrolment, rebind and recovery session (2026-12-24).** `admitHello` wants a ticket from every baked relay although k sign, so a third relay lowers availability. Relaxing it lets a client that can knock a relay offline steer the draw. | **open** — PROPOSALS D0b, question 2 | `relay/judge/tickets.ts` (`sameSet`) |
+| S57 | **One relay down stopped every enrolment, rebind and recovery session (2026-12-24).** Fixed the same day: a session may lack a relay that both drawn relays find unable to take part (§10.6, *A relay that is down*). Matters from three relays on; at n = k = 2 both are still needed. **Residual, accepted (D0b.4):** whoever can keep a relay unreachable from both drawn relays steers the draw to the rest. | **fixed** (residual accepted); never run between two real boxes | `relay/judge/absence.ts`, `tickets.ts` (`confirmAbsent`, `admitHello`); `absence.test.ts` |
 | S58 | **The slot-release rule assumes k = 2 (2026-12-24, read from code).** With k ≥ 3 an attempt that stops after two signatures keeps its slots for good; at `FACE_MAX` 1 an honest person who lost that key is locked out. `pickRoles` also draws only one checker. | **open** — before any k > 2 | `relay/face-slots.ts`, `src/core/judge-protocol.ts` (`pickRoles`) |
 | S59 | **Face descriptors survived every network wipe and nothing removed them (2026-12-24).** They are biometrics of people with no account (images can be rebuilt from such descriptors), and they grew without a remover (§1.1). Now a testnet wipe erases the testnet faces, the `.bak` copy included; a restart or an update never does (DECISIONS 2026-12-24). | **FIXED 2026-12-24** | `relay/face.ts` (`eraseTestnetFaces`), `relay/generation.ts` |
 | S60 | **Enrolment tells whether a face has an account (2026-12-24, read from code).** The refusal says "Face limit reached"; anyone who passes liveness as that person, or looks like them, learns it. A look-alike who enrols first also blocks the other person at `FACE_MAX` 1. | **open** | `relay/attest.ts` |

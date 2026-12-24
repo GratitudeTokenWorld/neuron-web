@@ -260,7 +260,7 @@ describe('admission', () => {
     const p = await prepare();
     const mine = p.tickets.filter(t => t.attesterPub === p.judge.key.pub);
     const r = await judgeOver(p.judge, { network: NET, accountId: p.accountId, requestId: p.requestId, tickets: mine }, new ScriptedPerson());
-    expect(r.result).toMatchObject({ ok: false, error: 'tickets are not exactly the pick set' });
+    expect(r.result).toMatchObject({ ok: false, error: 'too few relays: tickets are missing' });
   });
 
   it('a ticket re-requested for the account replaces the old one (no keeping two picks open)', async () => {

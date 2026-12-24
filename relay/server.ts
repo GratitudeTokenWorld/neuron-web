@@ -49,6 +49,7 @@ import { loadOrCreateAttesterKey, loadOrCreatePrivKey, loadOrCreateSigningKey } 
 import { loadFaceDB } from './face.js';
 import { peerHeldAsker, releaseStaleFaceUses, releaseUnopenedSlots } from './face-slots.js';
 import { pickSet } from './judge/tickets.js';
+import { peerAbleAsker } from './judge/absence.js';
 import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { loadUsernames, saveUsernames } from './usernames.js';
 import { loadGeneration, loadOperators } from './generation.js';
@@ -153,6 +154,7 @@ async function main() {
   const devSelfOnly = !!process.env.LOCAL_ONLY;
   const judge = createJudgeService({
     attester, pool, devSelfOnly, queueMax: JUDGE_QUEUE_MAX,
+    askPeers: peerAbleAsker(PEER_RELAYS.map(peerRelayHttpBase).filter((b): b is string => !!b)),
     // ⚠ DEV ONLY: the synthetic-descriptor route (service.ts → devRouteAllowed).
     devSynthetic: devSelfOnly && process.env.TEST_FACE === '1',
   });

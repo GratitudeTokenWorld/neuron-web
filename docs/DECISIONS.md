@@ -232,7 +232,7 @@ His words for the list: "Your recommendations go for all, except for 1, research
 | **D0b.1 — a better face model is to be researched**, free licence, not orders of magnitude bigger than today's (6.4 MB) and at most a few times slower. The second, independent check that was recommended with it was **not** taken up: not decided | — |
 | **D0b.2 — a person wrongly refused is let in, without the signup grant, UBI share and vote, until a further check clears them**; 3 accounts per face stay on testnet until that exists. What that further check is depends on D0b.1 and is open | — |
 | **D0b.3 — three relays with 2 signatures while Lucian runs them all; four with 3 before anyone else runs one** (relays on one provider count as one). Corrects D29's "registry before more attesters": three honest relays at k = 2 need no registry | — (creating a server still needs his go-ahead) |
-| **D0b.4 — people can enrol while one relay is down**, when the drawn relays confirm it is unreachable | — |
+| **D0b.4 — people can enrol while one relay is down**, when the drawn relays confirm it is unreachable | built 2026-12-24 (`relay/judge/absence.ts`) |
 | **D0b.5 — relays never share faces with each other** | true today |
 | **D0b.6 — a network reset erases the testnet faces; a new version, voted or updated, never does.** Applies to every relay store and key: an update that cannot read a file stops, it never starts empty. A new face model must not cost anyone their enrolled face | **built 2026-12-24** (S59, S61) |
 | **D0b.7 — direction for billions**: faces split across groups of 5–7 relays, each group applying the majority rule; comparing without seeing the faces comes later. After D0b.1 | — |

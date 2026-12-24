@@ -98,7 +98,32 @@ async function collectTickets(
   if (tickets.length < required) {
     return { error: `Reached ${tickets.length} of the ${required} attester relays needed${refusals.length ? ` (${refusals[0]})` : ''}` };
   }
-  return { purpose, network, accountId, requestId, tickets, pick: pickRoles(network, accountId, requestId, tickets), baseOf };
+  const got: JudgeTickets = { purpose, network, accountId, requestId, tickets, pick: pickRoles(network, accountId, requestId, tickets), baseOf };
+  if (tickets.length < trusted.size) {
+    const error = await confirmAbsent(got, fetchFn);
+    if (error) return { error: refusals.length ? `${error} (${refusals[0]})` : error };
+  }
+  return got;
+}
+
+/**
+ * Some relay gave no ticket: both picked relays must find for themselves that
+ * it cannot take part (relay/judge/absence.ts), and they are asked now — not
+ * after a person has sat through the camera session.
+ */
+async function confirmAbsent(t: JudgeTickets, fetchFn: typeof fetch): Promise<string | undefined> {
+  const picked = [t.pick.judge, t.pick.checker].filter((p): p is Hex => !!p);
+  const answers = await Promise.all(picked.map(async (pub) => {
+    try {
+      const res = await fetchFn(`${t.baseOf.get(pub) ?? ''}/judge/absent`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': t.network },
+        body: JSON.stringify(hello(t, '')), signal: AbortSignal.timeout(15_000),
+      });
+      const body = await res.json().catch(() => ({})) as { ok?: boolean; error?: string };
+      return res.ok && body.ok === true ? undefined : body.error ?? `HTTP ${res.status}`;
+    } catch { return 'A relay stopped answering - try again'; }
+  }));
+  return answers.find(a => a !== undefined);
 }
 
 export interface JudgeUi {

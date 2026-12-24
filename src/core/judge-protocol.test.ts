@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { generateKeyPair } from '../engine/core/keys';
 import {
-  signTicket, verifyTicket, checkRecoveryTicketRequest, requestCommitOf, newRequestId, pickRoles, sameSet, signReceipt, verifyReceipt,
+  signTicket, verifyTicket, checkRecoveryTicketRequest, requestCommitOf, newRequestId, pickRoles, signReceipt, verifyReceipt,
   receiptProblem, drawSpotCheck, MAX_SEGMENT_FRAMES, SPOT_REST_FRAMES, TICKET_TTL_MS,
   type JudgeTicket, type JudgeSegments, type TranscriptRules,
 } from './judge-protocol';
@@ -114,16 +114,6 @@ describe('pickRoles', () => {
     const ts = ticketsFor(rid);
     const other = ticketsFor(rid);
     expect(pickRoles(NET, ACCT, rid, ts).ticketsDigest).not.toBe(pickRoles(NET, ACCT, rid, other).ticketsDigest);
-  });
-});
-
-describe('sameSet', () => {
-  it('only the exact set: no omission, no extra, no duplicate', () => {
-    const set = relays.map(k => k.pub);
-    expect(sameSet([...set].reverse(), set)).toBe(true);
-    expect(sameSet(set.slice(1), set)).toBe(false);
-    expect(sameSet([...set.slice(1), set[1]!], set)).toBe(false);
-    expect(sameSet([...set, generateKeyPair().pub], set)).toBe(false);
   });
 });
 
