@@ -3,20 +3,27 @@ import { verifyBlock } from './block.js';
 import { verifyInclusion } from './accumulator.js';
 import type { QuorumPolicy } from './attestation.js';
 import { checkOpenBlock } from './open-identity.js';
+import { checkpointPolicyFrom, cosignedStatement } from './checkpoint.js';
 import type { Hex } from './hash.js';
 
 /**
  * Light verification of an account head from O(log n) data, no chain replay:
  * the genesis OPEN block (the shared open rule, `checkOpenBlock`), the HEAD
- * (signed, carrying the accumulator root), and a proof that OPEN is leaf 0 under
- * that root. Proves authenticity only — that the head is the LATEST is the
+ * (signed, carrying its segment's root), and that the head descends from that
+ * open. Leaf 0 under the head's root is the open itself, or — once the chain
+ * has a permanent checkpoint — that checkpoint (`base`), whose k cosigners name
+ * the genesis of the chain they replayed. A second chain of the same key, opened
+ * without attestations, therefore proves nothing: nobody cosigned it. Proves
+ * authenticity only — that the head is the LATEST is the
  * committee's job (`consensus/finality.ts`).
  */
 
 export interface AccountHeadProof {
   openBlock: Block;
   headBlock: Block;
-  /** Audit path proving openBlock.hash is leaf 0 under headBlock.accumulatorRoot. */
+  /** The permanent checkpoint the head's segment starts at; absent while it starts at the open. */
+  base?: Block;
+  /** Audit path proving leaf 0 (`base`, else the open) under headBlock.accumulatorRoot. */
   openInclusionProof: Hex[];
 }
 
@@ -44,16 +51,14 @@ export function verifyAccountHead(proof: AccountHeadProof, identityPolicy: Quoru
     return { ok: false, reason: 'head and open block belong to different accounts' };
   }
 
-  // Leaf 0 under the head's root = the head descends from this verified genesis.
-  const treeSize = headBlock.index + 1;
-  const included = verifyInclusion(
-    headBlock.accumulatorRoot,
-    openBlock.hash,
-    0,
-    treeSize,
-    openInclusionProof,
-  );
-  if (!included) {
+  const { base } = proof;
+  if (base) {
+    const s = cosignedStatement(base, headBlock.accountId, checkpointPolicyFrom(identityPolicy));
+    if (typeof s === 'string') return { ok: false, reason: `base: ${s}` };
+    if (s.genesis !== openBlock.hash) return { ok: false, reason: 'base checkpoint names another open' };
+  }
+  const leaf = base ?? openBlock;
+  if (!verifyInclusion(headBlock.accumulatorRoot, leaf.hash, 0, headBlock.index - leaf.index + 1, openInclusionProof)) {
     return { ok: false, reason: 'open block is not committed by the head accumulator root' };
   }
 

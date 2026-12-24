@@ -73,7 +73,7 @@ describe('account-update block', () => {
 
     // Craft a balance-inflating "update" off the open block.
     const acc = new AccountAccumulator();
-    acc.append(open.hash);
+    acc.append(open);
     const evil = createBlock(
       { accountId: alice.pub, index: 1, type: 'update', previousHash: open.hash, shard: open.shard,
         timestamp: open.timestamp + 2, balance: open.balance + 999_999n, updates: { username: 'rich' } },
@@ -96,7 +96,7 @@ describe('account-update block', () => {
     // Force-freeze alice via a double-spend, then confirm updates are barred.
     const mk = (recipient: string, amount: bigint, ts: number) => {
       const acc = new AccountAccumulator();
-      acc.append(open.hash);
+      acc.append(open);
       return createBlock(
         { accountId: alice.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
           timestamp: open.timestamp + ts, balance: open.balance - amount, recipient: keyOf(recipient), amount },

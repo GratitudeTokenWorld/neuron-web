@@ -40,7 +40,7 @@ describe('T1 in addBlock', () => {
     const opened = author.getAccountHead(alice.pub)!;
     // Self-consistent in every other respect: hash, signature, linkage, balance, accumulator.
     const acc = new AccountAccumulator();
-    acc.append(opened.hash);
+    acc.append(opened);
     const backdated = createBlock({
       accountId: alice.pub, index: 1, type: 'update', previousHash: opened.hash, shard: opened.shard,
       timestamp: opened.timestamp - 1, balance: opened.balance, updates: { bio: 'x' },

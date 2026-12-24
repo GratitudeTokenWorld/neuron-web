@@ -323,7 +323,7 @@ describe('a stale block that is not a fork is neither kept nor re-seated', () =>
 /** Sign the next block of `chain` with `keys` — linked and valid, whatever its claim. */
 function signNext(chain: readonly Block[], keys: SignerKeys, fields: Partial<Block> & { type: Block['type'] }): Block {
   const acc = new AccountAccumulator();
-  for (const b of chain) acc.append(b.hash);
+  for (const b of chain) acc.append(b);
   const head = chain[chain.length - 1]!;
   return createBlock(
     { accountId: keys.pub, index: head.index + 1, previousHash: head.hash, shard: head.shard,

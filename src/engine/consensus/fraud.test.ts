@@ -21,7 +21,7 @@ function openAccount() {
 
 function send(k: { pub: string; priv: string }, prevHash: string, shard: number, ts: number, recipient: string, amount: bigint): Block {
   const acc = new AccountAccumulator();
-  acc.append(prevHash);
+  acc.append({ hash: prevHash, type: 'open', timestamp: 0 });
   return createBlock(
     { accountId: k.pub, index: 1, type: 'send', previousHash: prevHash, shard, timestamp: ts, balance: 1_000_000n - amount, recipient: keyOf(recipient), amount },
     k.priv,
@@ -43,8 +43,8 @@ describe('double-spend fraud proof', () => {
     const { k, open } = openAccount();
     const a = send(k, open.hash, open.shard, 1001, 'aa', 100_000n);
     const acc = new AccountAccumulator();
-    acc.append(open.hash);
-    acc.append(a.hash);
+    acc.append(open);
+    acc.append(a);
     const b = createBlock(
       { accountId: k.pub, index: 2, type: 'send', previousHash: a.hash, shard: open.shard, timestamp: 1002, balance: 800_000n, recipient: '02' + 'bb'.repeat(32), amount: 100_000n },
       k.priv,

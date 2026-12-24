@@ -36,7 +36,7 @@ async function openAcct(
 /** Craft an index-1 conflicting send off the open block (not applied). */
 function craftSend(keys: SignerKeys, open: Block, recipient: string, amount: bigint, ts: number): Block {
   const acc = new AccountAccumulator();
-  acc.append(open.hash);
+  acc.append(open);
   return createBlock(
     { accountId: keys.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
       timestamp: open.timestamp + ts, balance: MINT - amount, recipient: keyOf(recipient), amount },

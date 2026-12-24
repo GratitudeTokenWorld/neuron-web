@@ -11,7 +11,7 @@ export { encodeBlock, decodeBlock } from './block-codec.js';
 
 /**
  * Per-account append-only chains. Each block carries the `accumulatorRoot` of
- * its account's history (so the head commits to the whole past) and its `shard`
+ * its chain since the latest permanent checkpoint (accumulator.ts) and its `shard`
  * (so routing needs only the header). ARCHITECTURE.md §4.1.
  */
 
@@ -147,7 +147,7 @@ export interface BlockContent {
 }
 
 export interface Block extends BlockContent {
-  /** Merkle accumulator root over the account's history including this block. */
+  /** Merkle root over the chain's current segment, this block included (accumulator.ts: it restarts at a permanent checkpoint). */
   accumulatorRoot: Hex;
   /** Content hash — the block's canonical id; the next block's `previousHash`. */
   hash: Hex;
@@ -255,11 +255,11 @@ export function createBlock(
   accumulator: AccountAccumulator,
 ): Block {
   const hash = computeContentHash(content);
-  const accumulatorRoot = accumulator.rootWithHex(hash);
+  const accumulatorRoot = accumulator.rootWith({ hash, type: content.type, timestamp: content.timestamp });
   const signature = sign(blockSigningMessage(hash, accumulatorRoot), signerPriv);
   const block = { ...content, accumulatorRoot, hash, signature };
   encodeBlock(block);
-  accumulator.append(hash);
+  accumulator.append(block);
   return block;
 }
 

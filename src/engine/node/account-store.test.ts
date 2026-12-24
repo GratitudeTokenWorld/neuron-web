@@ -73,7 +73,7 @@ describe('AccountStore', () => {
     store.apply(blocks[0]!);
     // A correctly-signed index-1 block built on a DIFFERENT (bogus) accumulator history.
     const bogus = new AccountAccumulator();
-    bogus.append('ab'.repeat(32));
+    bogus.append({ hash: 'ab'.repeat(32), type: 'open', timestamp: 0 });
     const bad = createBlock(
       {
         accountId: k.pub,
@@ -101,7 +101,7 @@ describe('AccountStore', () => {
     store.apply(blocks[1]!);
     // alternate index-1 block on a correct accumulator (different timestamp → different hash)
     const acc2 = new AccountAccumulator();
-    acc2.append(blocks[0]!.hash);
+    acc2.append(blocks[0]!);
     const fork = createBlock(
       {
         accountId: k.pub,

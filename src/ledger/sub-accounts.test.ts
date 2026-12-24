@@ -151,7 +151,7 @@ describe('the main\'s authority — sub-revoke on the main\'s chain', () => {
     // A sub writing a revoke on its own chain (of a sibling, or of itself) is refused: only a main revokes.
     const sibling = sub(luci, 'work');
     const h2: Chain = { keys: home.keys, acc: new AccountAccumulator(), blocks: [] };
-    for (const b of home.blocks) { h2.blocks.push(b); h2.acc.append(b.hash); }
+    for (const b of home.blocks) { h2.blocks.push(b); h2.acc.append(b); }
     revoke(h2, sibling, sibling.blocks[0]!);
     expect(ledger().replayPersisted([...luci.blocks, ...sibling.blocks, ...h2.blocks]).failed).toBe(1);
     // Mallory "revokes" luci's device, claiming its 500.

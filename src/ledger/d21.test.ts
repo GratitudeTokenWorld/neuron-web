@@ -273,6 +273,6 @@ describe('D21 UBI share — one checkpoint field, closed periods only, each once
 
 function rebuildAcc(blocks: readonly Block[]): AccountAccumulator {
   const acc = new AccountAccumulator();
-  for (const b of blocks) acc.append(b.hash);
+  for (const b of blocks) acc.append(b);
   return acc;
 }

@@ -4,8 +4,8 @@ import { bytesToHex, hexToBytes, hashHex, type Hex } from './hash.js';
 import { MAX_ATTESTATION_TTL_MS, type QuorumPolicy } from './attestation.js';
 import { balanceBase } from './chain-step.js';
 import { heldTokens, tokensRoot } from './nft.js';
-import { STORAGE_EPOCH_MS, storageTiming } from '../content/provider-ledger.js';
-import type { Block, BlockContent } from './block.js';
+import { checkpointPeriodMs } from './period.js';
+import { verifyBlock, type Block, type BlockContent } from './block.js';
 
 /**
  * Chain retention step 2 (DECISIONS.md 2026-12-19 / 2026-12-20): the per-account
@@ -28,7 +28,7 @@ import type { Block, BlockContent } from './block.js';
  * refuses anything else — a second encoding of one statement would be a second
  * block hash for one checkpoint.
  *
- *   statement = u8 version (3) | str network | accountId 33 | uv seq | prev 32
+ *   statement = u8 version (4) | str network | accountId 33 | genesis 32 | uv seq | prev 32
  *             | uv throughIndex | throughHash 32 | throughRoot 32 | ubig balance | ubig pending
  *             | uv nPending | nPending × uv index (strictly ascending)
  *             | uv nTokens | tokensRoot 32 (only if nTokens > 0) | uv keptSeq | keptPrev 32
@@ -40,6 +40,9 @@ import type { Block, BlockContent } from './block.js';
  * commits the chain, so an index names one block at 1–3 B instead of 32.
  * `tokens`/`tokensRoot` commit the NFTs held with their custody shown (nft.ts),
  * and `keptSeq`/`keptPrev` link to the last permanent checkpoint before this one.
+ * v4 (pruning prerequisites, 2026-12-24): `genesis` names the chain's open. The
+ * accumulator restarts at a permanent checkpoint, so a head no longer commits
+ * the open; the checkpoint it descends from does.
  * D21's fields (DECISIONS 2026-12-20 evening): `pooled` names the account's own
  * sends that went to the UBI pot at this checkpoint (unclaimed and unrecalled
  * for `poolAfterMs`), and `ubi`/`ubiThrough` credit the account's share of the
@@ -49,7 +52,7 @@ import type { Block, BlockContent } from './block.js';
  *   signed    = str DOMAIN | uv len | statement | uv issuedAt | uv expiresAt | signer 33
  */
 
-export const CHECKPOINT_VERSION = 3;
+export const CHECKPOINT_VERSION = 4;
 const DOMAIN = 'neuron-checkpoint-v1';
 /** Cosignatures one record may carry; each costs a verify, so refused before any is checked. */
 export const MAX_COSIGS = 8;
@@ -67,6 +70,8 @@ export const MAX_PENDING_LISTED = 1024;
 export interface CheckpointStatement {
   network: string;
   accountId: Hex;
+  /** Hash of the chain's genesis (open or sub-open): which chain of this key was replayed. */
+  genesis: Hex;
   /** 1 for the account's first checkpoint; the open is the 0th anchor. */
   seq: number;
   /** Hash of the previous checkpoint block, or of the open block when seq = 1. */
@@ -74,6 +79,7 @@ export interface CheckpointStatement {
   /** The checkpoint block's parent: the cut this statement describes. */
   throughIndex: number;
   throughHash: Hex;
+  /** The parent's own root: when this checkpoint is permanent, the root of the segment it closes (accumulator.ts). */
   throughRoot: Hex;
   /** The parent's WRITTEN balance (pending included) — never a spendable view. */
   balance: bigint;
@@ -121,21 +127,7 @@ export const CHECKPOINT_SOFT_BLOCKS = 256;
 /** Payment history kept, in checkpoint periods (decided: 10 years). */
 export const PAYMENT_RETENTION_PERIODS = 10;
 
-/**
- * One checkpoint period: a year (365 storage epochs = 365 days) in production,
- * one hour under `STORAGE_TIMING=fast` so a dev run can cross a boundary.
- * Measured on the account's OWN timestamps from its open (T3: a period orders
- * only its signer's records), which also spreads checkpoints over the year
- * instead of every account at one calendar instant.
- */
-export function checkpointPeriodMs(): number {
-  return storageTiming().name === 'fast' ? 60 * 60 * 1000 : 365 * STORAGE_EPOCH_MS;
-}
-
-/** The period a timestamp falls in, counted from the account's open. */
-export function periodOf(ts: number, openTs: number, periodMs = checkpointPeriodMs()): number {
-  return Math.floor(Math.max(0, ts - openTs) / periodMs);
-}
+export { checkpointPeriodMs, periodOf } from './period.js';
 
 // ── Codec ───────────────────────────────────────────────────────────────────
 
@@ -146,6 +138,7 @@ function writeStatement(w: Writer, s: CheckpointStatement) {
   }
   w.str(s.network, 'checkpoint.network');
   w.hex(s.accountId, 33, 'checkpoint.accountId');
+  w.hex(s.genesis, 32, 'checkpoint.genesis');
   if (!Number.isSafeInteger(s.seq) || s.seq < 1) fail('checkpoint.seq must be ≥ 1');
   w.uv(s.seq, 'checkpoint.seq');
   w.hex(s.prev, 32, 'checkpoint.prev');
@@ -185,10 +178,11 @@ function readStatement(r: Reader): CheckpointStatement {
   const network = r.str('checkpoint.network');
   if (new TextEncoder().encode(network).length > MAX_NETWORK_BYTES) fail('checkpoint.network too long');
   const accountId = r.hex(33, 'checkpoint.accountId');
+  const genesis = r.hex(32, 'checkpoint.genesis');
   const seq = r.uv('checkpoint.seq');
   if (seq < 1) fail('checkpoint.seq must be ≥ 1');
   const core = {
-    network, accountId, seq,
+    network, accountId, genesis, seq,
     prev: r.hex(32, 'checkpoint.prev'),
     throughIndex: r.uv('checkpoint.throughIndex'),
     throughHash: r.hex(32, 'checkpoint.throughHash'),
@@ -420,6 +414,25 @@ export function quorumError(
   return valid >= policy.k ? undefined : `${what} cosigned by ${valid}/${policy.k} designated signers in window`;
 }
 
+/**
+ * What k designated cosigners stated in checkpoint block `b` of `accountId`,
+ * for a verifier that holds nothing else: signed by the account, about exactly
+ * the block's parent, k signatures in window. A string says why not. Its
+ * `genesis` and `throughRoot` are then facts about a chain k cosigners replayed.
+ */
+export function cosignedStatement(b: Block, accountId: Hex, policy: CheckpointPolicy): CheckpointStatement | string {
+  if (b?.type !== 'checkpoint' || b.accountId !== accountId) return 'not a checkpoint of this account';
+  let cp: Checkpoint;
+  try {
+    if (!verifyBlock(b)) return 'checkpoint failed signature/hash check';
+    cp = checkpointFromHex(b.checkpoint);
+  } catch (e) { return `checkpoint: ${(e as Error).message}`; }
+  const s = cp.statement;
+  if (s.network !== policy.network || s.accountId !== accountId) return 'checkpoint is for another account or network';
+  if (s.throughHash !== b.previousHash || s.throughIndex !== b.index - 1) return 'checkpoint does not describe its parent';
+  return cosignaturesError(cp, b.timestamp, policy) ?? s;
+}
+
 // ── The block rule ──────────────────────────────────────────────────────────
 
 /** The previous anchor of a chain: its latest checkpoint block, or the open (seq 0, nothing claimed). */
@@ -439,6 +452,8 @@ export interface OwnChainView {
   ownAt(index: number): BlockContent | undefined;
   /** The held chain, genesis first. */
   chain: readonly BlockContent[];
+  /** The genesis block's hash. */
+  genesis: Hex;
   /** Its latest permanent checkpoint, or its open. */
   kept: KeptAnchor;
   /** Already recalled or pooled earlier on this chain. */
@@ -484,6 +499,7 @@ export function checkpointBlockError(
   if (s.ubi > 0n && anchor && s.ubiThrough === anchor.ubiThrough) return 'checkpoint credits UBI for no new period';
   if (s.ubi > 0n && s.ubiThrough === 0) return 'checkpoint credits UBI for no period';
   if (own?.isSubAccount && (s.ubi !== 0n || s.ubiThrough !== 0)) return 'a sub-account has no UBI share (its human claims once)';
+  if (own && s.genesis !== own.genesis) return 'checkpoint names another genesis';
   if (anchor && own) {
     const err = pendingListError(s, anchor, own);
     if (err) return err;

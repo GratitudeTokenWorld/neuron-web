@@ -310,7 +310,7 @@ describe('honest blocks still survive a restart', () => {
 /** Sign a send at `chain`'s next index — linked unless `previousHash` says otherwise. */
 function signSend(chain: readonly Block[], keys: KeyPair, to: string, amount: bigint, previousHash?: string): Block {
   const acc = new AccountAccumulator();
-  for (const b of chain) acc.append(b.hash);
+  for (const b of chain) acc.append(b);
   const head = chain[chain.length - 1]!;
   return createBlock({
     accountId: keys.pub, index: head.index + 1, type: 'send', previousHash: previousHash ?? head.hash,

@@ -46,10 +46,10 @@ class Chain {
   /** Committed leaf hashes. A rejected block must not advance the accumulator, and
    *  `createBlock` appends to whatever it is handed — so each candidate gets a
    *  throwaway accumulator rebuilt from what has actually been committed. */
-  private readonly committed: string[] = [];
+  private readonly committed: Block[] = [];
   private head: Block;
   constructor(readonly keys: SignerKeys, open: Block) {
-    this.committed.push(open.hash);
+    this.committed.push(open);
     this.head = open;
   }
   /** Sign the next block without applying it anywhere. `patch` can forge anything. */
@@ -68,7 +68,7 @@ class Chain {
   }
   /** Commit a block the builder produced, so later blocks chain off it. */
   commit(block: Block): Block {
-    this.committed.push(block.hash);
+    this.committed.push(block);
     this.head = block;
     return block;
   }

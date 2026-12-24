@@ -205,7 +205,7 @@ describe('D16 — a receive credits once its source is shown', () => {
     for (const b of alice.blocks.slice(0, 1)) l.addBlock(b);
     // Alice equivocates at index 1 (two signed siblings); the sibling arrives first.
     const fork = createBlock({ ...s, amount: 41n, balance: MINT - 41n } as Parameters<typeof createBlock>[0], alice.keys.priv, (() => {
-      const a = new AccountAccumulator(); a.append(alice.blocks[0]!.hash); return a;
+      const a = new AccountAccumulator(); a.append(alice.blocks[0]!); return a;
     })());
     expect(l.addBlock(fork).success).toBe(true);
     expect(l.addBlock(s).success).toBe(false);   // conflicting → frozen

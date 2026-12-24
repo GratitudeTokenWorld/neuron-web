@@ -16,8 +16,8 @@ describe('stale-source — dating a receive against its send on cosigner-dated a
   it('permanent = the first checkpoint of each period of the chain\'s own clock', () => {
     const c = blocks([['open', 0], ['checkpoint', 0.5], ['checkpoint', 0.9], ['send', 1], ['checkpoint', 1.2], ['checkpoint', 3.999], ['checkpoint', 4]]);
     expect(permanentCheckpoints(c, YEAR).map(p => p.index)).toEqual([1, 4, 5, 6]);
-    expect(isPermanentCheckpoint(T0 + 1.9 * YEAR, T0, { index: 4, timestamp: T0 + 1.2 * YEAR }, YEAR)).toBe(false);
-    expect(isPermanentCheckpoint(T0 + 2 * YEAR, T0, { index: 4, timestamp: T0 + 1.2 * YEAR }, YEAR)).toBe(true);
+    expect(isPermanentCheckpoint(T0 + 1.9 * YEAR, T0, { timestamp: T0 + 1.2 * YEAR }, YEAR)).toBe(false);
+    expect(isPermanentCheckpoint(T0 + 2 * YEAR, T0, { timestamp: T0 + 1.2 * YEAR }, YEAR)).toBe(true);
   });
 
   it('a pruned chain reads the same anchors: dropping payments and superseded checkpoints moves none', () => {
@@ -33,7 +33,7 @@ describe('stale-source — dating a receive against its send on cosigner-dated a
   });
 
   it('anchors: the latest permanent checkpoint below an index and the first above it', () => {
-    const p = [{ index: 3, timestamp: 30 }, { index: 7, timestamp: 70 }, { index: 9, timestamp: 90 }];
+    const p = [3, 7, 9].map(i => ({ index: i, timestamp: i * 10, hash: `h${i}` }));
     expect(anchorsAround(p, 1)).toEqual({ before: undefined, after: 30 });
     expect(anchorsAround(p, 5)).toEqual({ before: 30, after: 70 });
     expect(anchorsAround(p, 7)).toEqual({ before: 30, after: 90 });   // a checkpoint is never its own anchor

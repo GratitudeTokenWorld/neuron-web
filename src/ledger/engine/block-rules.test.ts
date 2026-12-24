@@ -23,7 +23,7 @@ function ctx(over: Partial<RuleContext> = {}): RuleContext {
     validateStorage: () => null,
     checkpointAnchor: () => undefined,
     checkpointPolicy: () => checkpointPolicyFrom(POLICY),
-    ownChain: () => ({ ownBlock: () => undefined, ownAt: () => undefined, chain: [], kept: { hash: '', seq: 0 }, resolvedOnChain: () => false, isSubAccount: false, genesisType: 'open', subRevoked: () => false }),
+    ownChain: () => ({ ownBlock: () => undefined, ownAt: () => undefined, chain: [], genesis: '', kept: { hash: '', seq: 0 }, resolvedOnChain: () => false, isSubAccount: false, genesisType: 'open', subRevoked: () => false }),
     ...over,
   };
 }

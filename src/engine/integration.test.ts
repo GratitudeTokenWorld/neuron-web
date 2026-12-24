@@ -76,7 +76,7 @@ describe('end-to-end capstone — all phases compose', () => {
     // Alice double-spends: two index-1 sends from the same parent.
     const mkSend = (to: string, ts: number, amount: bigint): Block => {
       const acc = new AccountAccumulator();
-      acc.append(alice.open.hash);
+      acc.append(alice.open);
       return createBlock(
         { accountId: alice.keys.pub, index: 1, type: 'send', previousHash: alice.open.hash, shard: alice.open.shard, timestamp: ts, balance: 1_000_000n - amount, recipient: keyOf(to), amount },
         alice.keys.priv,

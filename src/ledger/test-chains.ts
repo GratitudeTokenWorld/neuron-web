@@ -40,7 +40,7 @@ export function append(c: Chain, fields: Partial<BlockContent> & { type: Block['
 /** The same chain again, to extend differently (a fork, or "before" and "after"). */
 export function copy(c: Chain): Chain {
   const acc = new AccountAccumulator();
-  for (const b of c.blocks) acc.append(b.hash);
+  for (const b of c.blocks) acc.append(b);
   return { keys: c.keys, acc, blocks: [...c.blocks] };
 }
 

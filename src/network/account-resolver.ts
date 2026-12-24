@@ -2,7 +2,7 @@ import { verify as engineVerify } from '../engine/core/keys';
 import { verifyBlock, type Block } from '../engine/core/block';
 import { blockFromBase64 } from '../engine/core/block-codec';
 import { bytesToHex, type Hex } from '../engine/core/hash';
-import { MAX_PACKET_HISTORY, type CounterpartyPacket, type MintProof } from '../engine/core/counterparty-proof';
+import { MAX_PACKET_HISTORY, type ClosedSegment, type CounterpartyPacket, type MintProof } from '../engine/core/counterparty-proof';
 import type { FileRecord } from '../engine/content/file-index';
 import { presenceRepostMs } from '../engine/content/presence';
 
@@ -529,6 +529,13 @@ export async function fetchFileRecords(
   return { records, archiveTotals, answered };
 }
 
+/** The segment parts of a proof answer, decoded; malformed ones throw, and are checked in the verifier (light-verify.ts). */
+const baseOf = (base: unknown): { base?: Block } => (base === undefined ? {} : { base: blockFromBase64(base as string) });
+function closedSegment(c: unknown): ClosedSegment {
+  const { checkpoint, start } = c as { checkpoint: string; start: number };
+  return { checkpoint: blockFromBase64(checkpoint), start };
+}
+
 /**
  * G2 — fetch a counterparty proof packet (GET /head-proof): sender's open + head
  * + send + its chain since the latest checkpoint, with two RFC-6962 audit paths. Verified in the ledger
@@ -552,7 +559,7 @@ export async function fetchHeadProof(
       if (!res.ok) throw new Error(`head-proof ${res.status}`);
       return (await res.json()) as {
         open?: string; head?: string; send?: string; history?: unknown; anchorParent?: unknown; custody?: unknown;
-        openProof?: Hex[]; sendProof?: Hex[];
+        base?: unknown; sendClosed?: unknown; openProof?: Hex[]; sendProof?: Hex[];
       };
     }),
   );
@@ -570,8 +577,10 @@ export async function fetchHeadProof(
         history: p.history.map(h => blockFromBase64(h as string)),
         ...(typeof p.anchorParent === 'string' ? { anchorParent: blockFromBase64(p.anchorParent) } : {}),
         ...(p.custody && typeof p.custody === 'object' ? { custody: p.custody as CounterpartyPacket['custody'] } : {}),   // checked in verifyPacket
+        ...baseOf(p.base),
         openInclusionProof: p.openProof,
         sendInclusionProof: p.sendProof,
+        ...(p.sendClosed !== undefined ? { sendClosed: closedSegment(p.sendClosed) } : {}),
       };
     } catch { /* malformed — try the next relay */ }
   }
@@ -598,7 +607,7 @@ export async function fetchMintProof(
       );
       if (!res.ok) throw new Error(`token ${res.status}`);
       return (await res.json()) as {
-        open?: string; head?: string; mint?: string; openProof?: Hex[]; mintProof?: Hex[];
+        open?: string; head?: string; mint?: string; base?: unknown; mintClosed?: unknown; openProof?: Hex[]; mintProof?: Hex[];
       };
     }),
   );
@@ -611,8 +620,10 @@ export async function fetchMintProof(
         openBlock: blockFromBase64(p.open),
         headBlock: blockFromBase64(p.head),
         mintBlock: blockFromBase64(p.mint),
+        ...baseOf(p.base),
         openInclusionProof: p.openProof,
         mintInclusionProof: p.mintProof,
+        ...(p.mintClosed !== undefined ? { mintClosed: closedSegment(p.mintClosed) } : {}),
       };
     } catch { /* malformed — try the next relay */ }
   }

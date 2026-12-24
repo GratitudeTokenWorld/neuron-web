@@ -210,6 +210,7 @@ export class EngineLedger extends EventEmitter {
       },
       ownAt: (index) => chain?.[index],
       chain: chain ?? [],
+      genesis: chain?.[0]?.hash ?? '',
       kept: this.keptAnchor(pub),
       resolvedOnChain: (hash) => this.resolvedSends.get(hash)?.accountId === pub,
       isSubAccount: chain?.[0]?.type === 'sub-open',
@@ -220,9 +221,8 @@ export class EngineLedger extends EventEmitter {
 
   /** The held chain's latest permanent checkpoint — or its open — and how many it has (D27's kept links). */
   private keptAnchor(pub: string): { hash: string; seq: number } {
-    const chain = this.held.get(pub)?.chain;
     const kept = this.#permanent.get(pub) ?? [];
-    return { hash: chain?.[kept[kept.length - 1]?.index ?? 0]?.hash ?? '', seq: kept.length };
+    return { hash: kept[kept.length - 1]?.hash ?? this.held.get(pub)?.chain[0]?.hash ?? '', seq: kept.length };
   }
 
   /** D27: did a cosigned checkpoint of `pub`'s held chain make its receive at `index` final? */
@@ -287,7 +287,7 @@ export class EngineLedger extends EventEmitter {
     if ((this.subsByParent.get(mainPub)?.size ?? 0) >= MAX_SUBS_PER_PARENT) return { error: `at most ${MAX_SUBS_PER_PARENT} sub-accounts` };
     const block = createSubOpenBlock({
       network: this.network, child: childKeys as KeyPair, parent: mainKeys as KeyPair, label, timestamp: now, numShards: this.numShards,
-    }, new AccountAccumulator());
+    }, new AccountAccumulator(this.checkpointPolicy.periodMs));
     const r = this.addBlock(block);
     return r.success ? { block } : { error: r.error };
   }
@@ -474,7 +474,7 @@ export class EngineLedger extends EventEmitter {
     const last = list?.[list.length - 1];
     if (!isPermanentCheckpoint(block.timestamp, chain[0]!.timestamp, last, this.checkpointPolicy.periodMs)) return false;
     if (!list) this.#permanent.set(block.accountId, list = []);
-    list.push({ index: block.index, timestamp: block.timestamp });
+    list.push({ index: block.index, timestamp: block.timestamp, hash: block.hash });
     for (let i = (last?.index ?? 0) + 1; i < block.index; i++) {
       const r = chain[i]!;
       if (r.type !== 'receive' || !r.sourceHash || this.credits.isPending(r.hash) || this.isBaked(block.accountId, i)) continue;
@@ -692,7 +692,7 @@ export class EngineLedger extends EventEmitter {
     const reg = this.identity.register(identity.nullifier, commitment, pub);
     if (!reg.ok) throw new Error(reg.reason ?? 'Identity already used');
 
-    const acc = new AccountAccumulator();
+    const acc = new AccountAccumulator(this.checkpointPolicy.periodMs);
     const block = createOpenBlock(
       {
         accountId: pub,
@@ -788,11 +788,11 @@ export class EngineLedger extends EventEmitter {
     // The last permanent checkpoint at or below `i` (a statement is normally over the head, so simply the last).
     const kept = (this.#permanent.get(pub) ?? []).filter(k => k.index <= i);
     return {
-      network: this.network, accountId: pub, seq: anchor.seq + 1, prev: anchor.hash,
+      network: this.network, accountId: pub, genesis: chain[0]!.hash, seq: anchor.seq + 1, prev: anchor.hash,
       throughIndex: i, throughHash: through.hash, throughRoot: through.accumulatorRoot,
       balance: through.balance, pending: pendingReceives.reduce((sum, j) => sum + (chain[j]!.type === 'nft-receive' ? 0n : chain[j]!.amount ?? 0n), 0n),
       pendingReceives, tokens: tokens.length, ...(root ? { tokensRoot: root } : {}),
-      keptSeq: kept.length, keptPrev: chain[kept[kept.length - 1]?.index ?? 0]!.hash,
+      keptSeq: kept.length, keptPrev: kept[kept.length - 1]?.hash ?? chain[0]!.hash,
       // D21: what the cosigner adds (relay/checkpoints.ts); a statement without it claims and pools nothing.
       ubiThrough: d21?.ubiThrough ?? anchor.ubiThrough, ubi: d21?.ubi ?? 0n, pooled: d21?.pooled ?? [],
     };
@@ -1186,7 +1186,7 @@ export class EngineLedger extends EventEmitter {
         if (this.flagEquivocation(h.chain[0]!, block)) this.allBlocks.set(block.hash, block);
         return { success: false, error: 'conflicting open' };
       }
-      h = { chain: [], acc: new AccountAccumulator() };
+      h = { chain: [], acc: new AccountAccumulator(this.checkpointPolicy.periodMs) };
       this.held.set(block.accountId, h);
     } else {
       if (!h) return { success: false, error: 'missing prior chain' };
@@ -1205,8 +1205,8 @@ export class EngineLedger extends EventEmitter {
       const err = checkLinkedBlock(block, head, this.ruleCtx);
       if (err) return { success: false, error: err };
     }
-    if (h.acc.rootWithHex(block.hash) !== block.accumulatorRoot) return { success: false, error: 'accumulator root mismatch' };
-    h.acc.append(block.hash);
+    if (h.acc.rootWith(block) !== block.accumulatorRoot) return { success: false, error: 'accumulator root mismatch' };
+    h.acc.append(block);
     h.chain.push(block);
     // Indexed before its effect: a send's effect releases a receive that looks it up (D16).
     this.allBlocks.set(block.hash, block);
@@ -1300,14 +1300,14 @@ export class EngineLedger extends EventEmitter {
   buildCounterpartyPacket(senderPub: string, sendHash: string): CounterpartyPacket | null {
     const h = this.held.get(senderPub);
     if (!h || h.chain.length === 0) return null;
-    return buildPacketFromChain(h.chain, sendHash);
+    return buildPacketFromChain(h.chain, sendHash, this.checkpointPolicy.periodMs);
   }
 
   /** Serve a mint proof for a token whose MINTER's chain this node holds. */
   buildMintProof(minterPub: string, tokenId: string): MintProof | null {
     const h = this.held.get(minterPub);
     if (!h || h.chain.length === 0) return null;
-    return buildMintProofFromChain(h.chain, tokenId);
+    return buildMintProofFromChain(h.chain, tokenId, this.checkpointPolicy.periodMs);
   }
 
   /**

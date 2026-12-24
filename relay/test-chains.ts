@@ -48,7 +48,7 @@ export class TestChain {
   fork(index: number, type: BlockType = 'send', extra: Partial<BlockContent> = {}): Block {
     const prev = this.blocks[index - 1];
     const acc = new AccountAccumulator();
-    for (let i = 0; i < index; i++) acc.append(this.blocks[i].hash);
+    for (let i = 0; i < index; i++) acc.append(this.blocks[i]);
     return createBlock({
       accountId: this.kp.pub, index, type, previousHash: prev.hash, shard: prev.shard,
       timestamp: 9_999 + index, balance: prev.balance - 2n,

@@ -206,7 +206,7 @@ describe('G2 — counterparty proof claims (no sender chain held)', () => {
     const { AccountAccumulator } = await import('../engine/core/accumulator.js');
     const { createBlock } = await import('../engine/core/block.js');
     const acc = new AccountAccumulator();
-    acc.append(chain[0]!.hash);
+    acc.append(chain[0]!);
     const sibling = createBlock(
       {
         accountId: alice.pub, index: 1, type: 'send', previousHash: chain[0]!.hash,

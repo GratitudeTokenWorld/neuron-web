@@ -57,7 +57,7 @@ function chain(sendsTo: string[] = []) {
 function forkAt(c: ReturnType<typeof chain>, index: number, timestamp = 9_999) {
   const prev = c.blocks[index - 1];
   const acc = new AccountAccumulator();
-  for (let i = 0; i < index; i++) acc.append(c.blocks[i].hash);
+  for (let i = 0; i < index; i++) acc.append(c.blocks[i]);
   return createBlock({
     accountId: c.kp.pub, index, type: 'send', previousHash: prev.hash, shard: prev.shard,
     timestamp, balance: prev.balance - 2n, recipient: '02' + '11'.repeat(32), amount: 2n,

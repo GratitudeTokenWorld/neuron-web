@@ -36,7 +36,8 @@
 import type { Block } from './block.js';
 import { MAX_ATTESTATION_TTL_MS } from './attestation.js';
 import { MAX_FUTURE_SKEW_MS } from './timestamps.js';
-import { periodOf, type CheckpointPolicy } from './checkpoint.js';
+import { isPermanentCheckpoint, type PermanentCheckpoint } from './period.js';
+import type { CheckpointPolicy } from './checkpoint.js';
 
 /** T2's admission skew plus one cosigner window (T6): what separates two honest clocks at most. */
 export const SOURCE_DATE_SLACK_MS = MAX_FUTURE_SKEW_MS + MAX_ATTESTATION_TTL_MS;
@@ -44,18 +45,7 @@ export const SOURCE_DATE_SLACK_MS = MAX_FUTURE_SKEW_MS + MAX_ATTESTATION_TTL_MS;
 export type RetentionClock = Pick<CheckpointPolicy, 'periodMs' | 'retentionPeriods'>;
 export const retentionMs = (c: RetentionClock): number => c.periodMs * c.retentionPeriods;
 
-/** A checkpoint kept forever: the first of its period on its chain. */
-export interface PermanentCheckpoint { index: number; timestamp: number }
-
-/**
- * Is a checkpoint dated `timestamp`, joining a chain opened at `openTs` whose
- * latest permanent checkpoint is `last`, itself permanent? Periods run on the
- * chain's own open (checkpoint.ts → periodOf); timestamps are T1-monotone, so
- * "first of its period" is "in a later period than the last permanent one".
- */
-export function isPermanentCheckpoint(timestamp: number, openTs: number, last: PermanentCheckpoint | undefined, periodMs: number): boolean {
-  return !last || periodOf(timestamp, openTs, periodMs) > periodOf(last.timestamp, openTs, periodMs);
-}
+export { isPermanentCheckpoint, type PermanentCheckpoint } from './period.js';
 
 /** The permanent checkpoints of a chain (genesis first; gaps allowed — a pruned chain keeps every one of them). */
 export function permanentCheckpoints(chain: readonly Block[], periodMs: number): PermanentCheckpoint[] {
@@ -63,7 +53,7 @@ export function permanentCheckpoints(chain: readonly Block[], periodMs: number):
   const openTs = chain[0]?.timestamp ?? 0;
   for (const b of chain) {
     if (b.type !== 'checkpoint') continue;
-    if (isPermanentCheckpoint(b.timestamp, openTs, out[out.length - 1], periodMs)) out.push({ index: b.index, timestamp: b.timestamp });
+    if (isPermanentCheckpoint(b.timestamp, openTs, out[out.length - 1], periodMs)) out.push({ index: b.index, timestamp: b.timestamp, hash: b.hash });
   }
   return out;
 }

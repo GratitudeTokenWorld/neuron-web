@@ -1,4 +1,4 @@
-import { AccountAccumulator, verifyInclusion } from './accumulator.js';
+import { MerkleTree, verifyInclusion } from './accumulator.js';
 import { hashHex, utf8ToBytes, type Hex } from './hash.js';
 import type { BlockContent } from './block.js';
 
@@ -40,9 +40,9 @@ export function heldTokens(chain: Iterable<TokenStep>, through: number, pending:
   return [...held].filter(([, shown]) => shown).map(([id]) => id).sort();
 }
 
-function treeOf(tokens: readonly Hex[]): AccountAccumulator {
-  const t = new AccountAccumulator();
-  for (const id of tokens) t.append(id);
+function treeOf(tokens: readonly Hex[]): MerkleTree {
+  const t = new MerkleTree();
+  for (const id of tokens) t.add(id);
   return t;
 }
 

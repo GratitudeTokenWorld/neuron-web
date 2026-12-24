@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { decodeBlock, encodeBlock } from '../src/engine/core/block.js';
 import type { Block } from '../src/engine/core/block.js';
 import { BlockCodecError, bytesToBase64 } from '../src/engine/core/block-codec.js';
-import { AccountAccumulator } from '../src/engine/core/accumulator.js';
+import { MerkleTree } from '../src/engine/core/accumulator.js';
 import { selectDiscoveryBlocks } from '../src/engine/content/provider-discovery.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
@@ -12,6 +12,12 @@ import {
 } from './block-queries.js';
 import { TestChain, b64Of } from './test-chains.js';
 import { MAX_FUTURE_SKEW_MS } from './files.js';
+import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
+import { all, checkpoint, mint, open, pub, send } from '../src/ledger/test-chains.js';
+import { testLedger } from '../src/ledger/test-ledger.js';
+import { testIdentityPolicy } from '../src/engine/core/test-identity.js';
+import { verifyMintProof, verifyPacket } from '../src/engine/core/counterparty-proof.js';
+import { fetchHeadProof, fetchMintProof } from '../src/network/account-resolver.js';
 
 // ── The oracle: the per-request scans the indexes replaced, as they were ──────
 // (minus the in-query backfill of legacy rows, which the store now does on set),
@@ -57,8 +63,8 @@ const scan = {
       return { ok: false, haveIndex: contiguous && chain.length > 0 ? chain[chain.length - 1].index : -1 };
     }
     const anchor = Math.max(0, ...chain.filter(r => r.index < sendRow.index && r.type === 'checkpoint').map(r => r.index));
-    const acc = new AccountAccumulator();
-    for (const r of chain) acc.append(r.hash);
+    const acc = new MerkleTree();
+    for (const r of chain) acc.add(r.hash);
     return { ok: true, body: {
       open: bytesToBase64(chain[0].block), head: bytesToBase64(chain[chain.length - 1].block), send: bytesToBase64(sendRow.block),
       // D19: the history runs from the latest checkpoint before the send (or the open).
@@ -75,8 +81,8 @@ const scan = {
     }
     const chain = mintRow ? scan.chain(rows, mintRow.accountId, network) : [];
     if (!mintRow || !isContiguous(chain)) return null;
-    const acc = new AccountAccumulator();
-    for (const r of chain) acc.append(r.hash);
+    const acc = new MerkleTree();
+    for (const r of chain) acc.add(r.hash);
     return {
       open: bytesToBase64(chain[0].block), head: bytesToBase64(chain[chain.length - 1].block), mint: bytesToBase64(mintRow.block),
       openProof: acc.proofHex(0), mintProof: acc.proofHex(mintRow.index),
@@ -340,5 +346,33 @@ describe('the indexed archive queries agree with the scans they replaced', () =>
     expect(selectProviderBlocks(store, 'testnet', 5, 0)).toEqual([]);
     store.delete(r2.hash);
     expect(selectProviderBlocks(store, 'testnet', 5, 0)).toEqual([b64Of(r1)]);
+  });
+});
+
+describe('proofs across a permanent checkpoint, as the client reads them', () => {
+  it('a send and a mint behind the head\'s segment verify from the relay\'s JSON', async () => {
+    clearEngineBlocks();
+    const alice = open(), bob = open();
+    const token = mint(alice).tokenId!;
+    const before = send(alice, bob, 100n);
+    const v = testLedger();
+    for (const b of all(alice)) v.addBlock(b);
+    const cp = checkpoint(alice, v);
+    const after = send(alice, bob, 200n);
+    for (const b of alice.blocks) archiveEngineBlock(encodeBlock(b), 'testnet');
+    const relay = (async (url: string) => {
+      const q = new URL(url).searchParams;
+      const body = url.includes('/token') ? buildTokenProof(engineBlockStore, 'testnet', q.get('id')!)
+        : buildHeadProof(engineBlockStore, 'testnet', q.get('pub')!, q.get('send')!);
+      return { ok: true, json: async () => JSON.parse(JSON.stringify('body' in body! ? body.body : body)) };
+    }) as unknown as typeof fetch;
+    const policy = testIdentityPolicy('testnet');
+    for (const s of [before, after]) {
+      const p = (await fetchHeadProof(['http://r'], pub(alice), s.hash, 'testnet', relay))!;
+      expect([p.base?.hash, p.sendClosed?.checkpoint.hash]).toEqual([cp.hash, s === before ? cp.hash : undefined]);
+      expect(verifyPacket(p, pub(bob), policy)).toEqual({ ok: true });
+    }
+    expect(verifyMintProof((await fetchMintProof(['http://r'], token, 'testnet', relay))!, token, policy)).toEqual({ ok: true });
+    clearEngineBlocks();
   });
 });

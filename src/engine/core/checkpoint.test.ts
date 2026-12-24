@@ -11,6 +11,7 @@ import { MAX_ATTESTATION_TTL_MS } from './attestation.js';
 const T = 1_766_000_000_000;
 const stmt = (over: Partial<CheckpointStatement> = {}): CheckpointStatement => ({
   network: 'testnet', accountId: '02' + 'ab'.repeat(32), seq: 1, prev: 'cd'.repeat(32),
+  genesis: '9a'.repeat(32),
   throughIndex: 7, throughHash: 'ef'.repeat(32), throughRoot: '12'.repeat(32),
   balance: 1_000_000_000n, pending: 5_000n, pendingReceives: [3], tokens: 0, keptSeq: 0, keptPrev: '34'.repeat(32), ubiThrough: 0, ubi: 0n, pooled: [], ...over,
 });
@@ -35,8 +36,8 @@ describe('checkpoint record — one binary encoding per statement', () => {
     expect(() => decodeCheckpoint(Uint8Array.of(...bytes, 0))).toThrow(/trailing/);
     // Truncated.
     expect(() => decodeCheckpoint(bytes.slice(0, -1))).toThrow(/truncated/);
-    // Unknown version — v2 (pre-D27, no list of what is pending) included: dropped outright.
-    for (const v of [1, 2, 4]) expect(() => decodeCheckpoint(Uint8Array.of(v, ...bytes.slice(1)))).toThrow(/version/);
+    // Unknown version — v3 (no genesis: a head could not be tied to its open) included: dropped outright.
+    for (const v of [1, 2, 3, 5]) expect(() => decodeCheckpoint(Uint8Array.of(v, ...bytes.slice(1)))).toThrow(/version/);
     // Pooled hashes out of order, or past the cap.
     const two = { ...c.statement, pooled: ['11'.repeat(32), '22'.repeat(32)] };
     expect(() => encodeStatement({ ...two, pooled: [...two.pooled].reverse() })).toThrow(/ascending/);

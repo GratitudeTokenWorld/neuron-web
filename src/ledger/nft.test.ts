@@ -106,7 +106,7 @@ describe('native NFTs', () => {
 
     // Forgery: bob crafts an nft-send for a token he doesn't own → rejected.
     const acc = new AccountAccumulator();
-    for (const b of dst.getAccountChain(alice.pub)) acc.append(b.hash);
+    for (const b of dst.getAccountChain(alice.pub)) acc.append(b);
     const aliceHead = dst.getAccountHead(alice.pub)!;
     const forged = createBlock(
       { accountId: alice.pub, index: aliceHead.index + 1, type: 'nft-send', previousHash: aliceHead.hash,
@@ -121,7 +121,7 @@ describe('native NFTs', () => {
     const { ledger, alice } = await setup();
     const head = ledger.getAccountHead(alice.pub)!;
     const acc = new AccountAccumulator();
-    for (const b of ledger.getAccountChain(alice.pub)) acc.append(b.hash);
+    for (const b of ledger.getAccountChain(alice.pub)) acc.append(b);
     const evil = createBlock(
       { accountId: alice.pub, index: head.index + 1, type: 'nft-mint', previousHash: head.hash, shard: head.shard,
         timestamp: head.timestamp + 9, balance: head.balance + 5n, tokenId: 'aa'.repeat(32), contentRef: 'cid', nftMeta: {} },

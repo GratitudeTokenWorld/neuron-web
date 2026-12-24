@@ -1,9 +1,9 @@
 import { type Block, verifyBlock, computeContentHash } from './block.js';
 import { chainStepError } from './chain-step.js';
-import { AccountAccumulator, verifyInclusion } from './accumulator.js';
+import { segmentPath, segmentStarts, verifyInclusion } from './accumulator.js';
 import { verifyAccountHead } from './light-verify.js';
 import {
-  checkpointBlockError, checkpointFromHex, checkpointPolicyFrom, lightBackingError, type CheckpointStatement,
+  checkpointBlockError, checkpointFromHex, checkpointPolicyFrom, cosignedStatement, lightBackingError, type CheckpointStatement,
 } from './checkpoint.js';
 import { custodyProof, heldTokens, lightCustodyError, mintsItsToken, type CustodyProof, type TokenStep } from './nft.js';
 import type { QuorumPolicy } from './attestation.js';
@@ -30,17 +30,33 @@ import type { Hex } from './hash.js';
  */
 export const MAX_PACKET_HISTORY = 1024;
 
-export interface CounterpartyPacket {
-  /** Sender's genesis — carries the identity commitment + attestation quorum. */
+/**
+ * A block in a segment the head's root no longer covers: the permanent
+ * checkpoint that closed it states the segment's root under k cosignatures.
+ * `start` = chain index of the segment's leaf 0, a hint that only shapes the
+ * audit path: what is proven is membership of the block's hash, which covers
+ * its own index.
+ */
+export interface ClosedSegment { checkpoint: Block; start: number }
+
+/** What both proof shapes carry about the chain itself. */
+interface ChainProof {
+  /** The chain's genesis — carries the identity commitment + attestation quorum. */
   openBlock: Block;
-  /** Sender's current head — its accumulatorRoot commits the whole history. */
+  /** Its current head — its accumulatorRoot commits the head's segment. */
   headBlock: Block;
-  /** Audit path: openBlock is leaf 0 under headBlock.accumulatorRoot. */
+  /** The permanent checkpoint that segment starts at (light-verify.ts); absent while it starts at the open. */
+  base?: Block;
+  /** Audit path: `base`, else openBlock, is leaf 0 under headBlock.accumulatorRoot. */
   openInclusionProof: Hex[];
+}
+
+export interface CounterpartyPacket extends ChainProof {
   /** The transfer being claimed (send or nft-send). */
   sendBlock: Block;
-  /** Audit path: sendBlock is leaf `sendBlock.index` under the same root. */
+  /** Audit path: sendBlock's place in its segment — the head's, or the closed one below. */
   sendInclusionProof: Hex[];
+  sendClosed?: ClosedSegment;
   /**
    * The sender's chain from its latest checkpoint before the send (or its open)
    * through the send's parent, in order; each authenticated by the next one's
@@ -61,17 +77,12 @@ export interface CounterpartyPacket {
  * cannot prove what the token IS, and after the first hop the minter is not the
  * sender — without this the token claims but has no content to render.
  */
-export interface MintProof {
-  /** Minter's genesis — carries the identity commitment + attestation quorum. */
-  openBlock: Block;
-  /** Minter's current head — its accumulatorRoot commits the whole history. */
-  headBlock: Block;
-  /** Audit path: openBlock is leaf 0 under headBlock.accumulatorRoot. */
-  openInclusionProof: Hex[];
+export interface MintProof extends ChainProof {
   /** The nft-mint block that defines the token. */
   mintBlock: Block;
-  /** Audit path: mintBlock is leaf `mintBlock.index` under the same root. */
+  /** Audit path: mintBlock's place in its segment. */
   mintInclusionProof: Hex[];
+  mintClosed?: ClosedSegment;
 }
 
 export interface PacketVerification {
@@ -79,23 +90,37 @@ export interface PacketVerification {
   reason?: string;
 }
 
+/** The chain part of a proof over a complete chain, and where block `index` is committed in it. */
+function chainProofOf(blocks: readonly Block[], index: number, periodMs?: number): { chain: ChainProof; proof: Hex[]; closed?: ClosedSegment } {
+  const starts = segmentStarts(blocks, periodMs);
+  const base = starts[starts.length - 1]!;
+  const p = segmentPath(blocks, starts, index);
+  return {
+    chain: {
+      openBlock: blocks[0]!, headBlock: blocks[blocks.length - 1]!,
+      ...(base > 0 ? { base: blocks[base]! } : {}),
+      openInclusionProof: segmentPath(blocks, starts, base).proof,
+    },
+    proof: p.proof,
+    ...(p.closedAt !== undefined ? { closed: { checkpoint: blocks[p.closedAt]!, start: p.start } } : {}),
+  };
+}
+
 /** Build a packet from a full, in-order chain; recomputes the accumulator. */
-export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex): CounterpartyPacket | null {
+export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex, periodMs?: number): CounterpartyPacket | null {
   if (blocks.length === 0) return null;
   const sendIndex = blocks.findIndex((b) => b.hash === sendHash);
   if (sendIndex < 1) return null;   // index 0 is the open, never a transfer
-  const acc = new AccountAccumulator();
-  for (const b of blocks) acc.append(b.hash);
   let anchor = sendIndex - 1;
   while (anchor > 0 && blocks[anchor]!.type !== 'checkpoint') anchor--;
   const send = blocks[sendIndex]!;
   const custody = anchor > 0 && send.type === 'nft-send' && send.tokenId ? anchorCustody(blocks, blocks[anchor]!, send.tokenId) : undefined;
+  const { chain, proof, closed } = chainProofOf(blocks, sendIndex, periodMs);
   return {
-    openBlock: blocks[0]!,
-    headBlock: blocks[blocks.length - 1]!,
-    openInclusionProof: acc.proofHex(0),
+    ...chain,
     sendBlock: send,
-    sendInclusionProof: acc.proofHex(sendIndex),
+    sendInclusionProof: proof,
+    ...(closed ? { sendClosed: closed } : {}),
     history: blocks.slice(anchor, sendIndex),
     ...(anchor > 0 ? { anchorParent: blocks[anchor - 1]! } : {}),
     ...(custody ? { custody } : {}),
@@ -111,34 +136,24 @@ export function anchorCustody(chain: readonly TokenStep[], anchor: Block, tokenI
 }
 
 /** Build a mint proof from the MINTER's chain, anchored on `tokenId`'s nft-mint. */
-export function buildMintProofFromChain(blocks: readonly Block[], tokenId: Hex): MintProof | null {
+export function buildMintProofFromChain(blocks: readonly Block[], tokenId: Hex, periodMs?: number): MintProof | null {
   if (blocks.length === 0) return null;
   const mintIndex = blocks.findIndex((b) => b.tokenId === tokenId && mintsItsToken(b));
   if (mintIndex < 0) return null;
-  const acc = new AccountAccumulator();
-  for (const b of blocks) acc.append(b.hash);
-  return {
-    openBlock: blocks[0]!,
-    headBlock: blocks[blocks.length - 1]!,
-    openInclusionProof: acc.proofHex(0),
-    mintBlock: blocks[mintIndex]!,
-    mintInclusionProof: acc.proofHex(mintIndex),
-  };
+  const { chain, proof, closed } = chainProofOf(blocks, mintIndex, periodMs);
+  return { ...chain, mintBlock: blocks[mintIndex]!, mintInclusionProof: proof, ...(closed ? { mintClosed: closed } : {}) };
 }
 
 /**
  * Shared by both proof shapes, so neither can skip it: the head is authentic
- * (verified-human genesis, signed head) and `block` is committed by its root.
+ * (verified-human genesis, signed head) and `block` is committed by its root,
+ * or by a closed segment's root that k cosigners signed for the same genesis.
  */
 function verifyChainInclusion(
-  openBlock: Block,
-  headBlock: Block,
-  openInclusionProof: Hex[],
-  block: Block,
-  blockInclusionProof: Hex[],
-  identityPolicy: QuorumPolicy,
+  proof: ChainProof, block: Block, path: Hex[], closed: ClosedSegment | undefined, identityPolicy: QuorumPolicy,
 ): PacketVerification {
-  const head = verifyAccountHead({ openBlock, headBlock, openInclusionProof }, identityPolicy);
+  const { headBlock, openBlock, base } = proof;
+  const head = verifyAccountHead(proof, identityPolicy);
   if (!head.ok) return { ok: false, reason: `head: ${head.reason}` };
 
   if (block.accountId !== headBlock.accountId) {
@@ -146,14 +161,20 @@ function verifyChainInclusion(
   }
   if (!verifyBlock(block)) return { ok: false, reason: 'block failed signature/hash check' };
 
-  const included = verifyInclusion(
-    headBlock.accumulatorRoot,
-    block.hash,
-    block.index,
-    headBlock.index + 1,
-    blockInclusionProof,
-  );
-  if (!included) return { ok: false, reason: 'block is not committed by the head accumulator root' };
+  if (closed) {
+    const s = cosignedStatement(closed.checkpoint, headBlock.accountId, checkpointPolicyFrom(identityPolicy));
+    if (typeof s === 'string') return { ok: false, reason: `closed segment: ${s}` };
+    if (s.genesis !== openBlock.hash) return { ok: false, reason: 'closed segment: another open' };
+    if (!Number.isSafeInteger(closed.start) || closed.start < 0
+      || !verifyInclusion(s.throughRoot, block.hash, block.index - closed.start, s.throughIndex - closed.start + 1, path)) {
+      return { ok: false, reason: 'block is not committed by the closed segment\'s root' };
+    }
+    return { ok: true };
+  }
+  const start = base?.index ?? 0;
+  if (!verifyInclusion(headBlock.accumulatorRoot, block.hash, block.index - start, headBlock.index - start + 1, path)) {
+    return { ok: false, reason: 'block is not committed by the head accumulator root' };
+  }
   return { ok: true };
 }
 
@@ -172,10 +193,7 @@ export function verifyPacket(
     return { ok: false, reason: 'packet block is not a send' };
   }
   if (send.recipient !== recipient) return { ok: false, reason: 'send is not addressed to this recipient' };
-  const included = verifyChainInclusion(
-    packet.openBlock, packet.headBlock, packet.openInclusionProof,
-    send, packet.sendInclusionProof, identityPolicy,
-  );
+  const included = verifyChainInclusion(packet, send, packet.sendInclusionProof, packet.sendClosed, identityPolicy);
   if (!included.ok) return included;
   const history = packet.history;
   if (!Array.isArray(history) || history.length === 0) return { ok: false, reason: 'packet lacks the send\'s parent' };
@@ -208,6 +226,7 @@ export function verifyPacket(
     const cpErr = checkpointBlockError(anchor, parent!, undefined, checkpointPolicyFrom(identityPolicy));
     if (cpErr) return { ok: false, reason: cpErr };
     statement = checkpointFromHex(anchor.checkpoint).statement;
+    if (statement.genesis !== packet.openBlock.hash) return { ok: false, reason: 'checkpoint names another open' };
   } else {
     return { ok: false, reason: 'history does not start at a checkpoint or the open' };
   }
@@ -234,8 +253,5 @@ export function verifyMintProof(
   if (mint.tokenId !== tokenId) return { ok: false, reason: 'mint block is for a different token' };
   if (!mint.contentRef) return { ok: false, reason: 'mint block has no content reference' };
   if (!mintsItsToken(mint)) return { ok: false, reason: 'the token id is not this mint\'s own' };
-  return verifyChainInclusion(
-    proof.openBlock, proof.headBlock, proof.openInclusionProof,
-    mint, proof.mintInclusionProof, identityPolicy,
-  );
+  return verifyChainInclusion(proof, mint, proof.mintInclusionProof, proof.mintClosed, identityPolicy);
 }

@@ -70,7 +70,7 @@ function next(c: Chain, ts: number, fields: Partial<Block> & { type: Block['type
 }
 function cloneAcc(c: Chain): AccountAccumulator {
   const acc = new AccountAccumulator();
-  for (const b of c.blocks) acc.append(b.hash);
+  for (const b of c.blocks) acc.append(b);
   return acc;
 }
 const forge = (c: Chain, ts: number, fields: Partial<Block> & { type: Block['type'] }, patch: Partial<Block>, delta = 0n) =>

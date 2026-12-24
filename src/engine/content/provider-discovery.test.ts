@@ -23,7 +23,7 @@ function signed(
   storage: StoragePayload,
 ): Block {
   const acc = new AccountAccumulator();
-  for (let i = 0; i < index; i++) acc.append(`${i}`.padStart(64, '0'));
+  for (let i = 0; i < index; i++) acc.append({ hash: `${i}`.padStart(64, '0'), type: 'send', timestamp: 0 });
   return createBlock(
     {
       accountId: keys.pub, index, type, previousHash: GENESIS_PREV, shard: 1,

@@ -50,7 +50,7 @@
  */
 
 import { generateKeyPair, sign, type KeyPair } from '../core/keys.js';
-import { AccountAccumulator } from '../core/accumulator.js';
+import { AccountAccumulator, MerkleTree } from '../core/accumulator.js';
 import { createBlock, createOpenBlock, encodeBlock, decodeBlock, computeContentHash, type Block, type BlockContent, type StoragePayload } from '../core/block.js';
 import { encodeBlockMessage } from '../core/block-codec.js';
 import { deriveCommitment } from '../core/identity.js';
@@ -511,7 +511,7 @@ export function measureBuiltCheckpoint(chains: MeasuredChains): BuiltCheckpointC
   const a = chains.a;
   const h = head(a);
   const statement: CheckpointStatement = {
-    network: 'testnet', accountId: a.keys.pub, seq: 1, prev: a.blocks[0]!.hash,
+    network: 'testnet', accountId: a.keys.pub, genesis: a.blocks[0]!.hash, seq: 1, prev: a.blocks[0]!.hash,
     throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
     balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: a.blocks[0]!.hash, ubiThrough: 0, ubi: 0n, pooled: [],
   };
@@ -626,7 +626,7 @@ export function shardSubscriptionBytesPerYear(accounts: number, perAccountDevice
 
 export interface AccumulatorTiming {
   leaves: number;
-  /** ms for one `rootWithHex` (what addBlock/AccountStore run per block) at this size. */
+  /** ms for one root over the segment (what addBlock/AccountStore run per block) at this size. */
   msPerAppendCheck: number;
   /** DERIVED: µs per SHA-256 compression, from 2n+1 hashes per root. */
   usPerHash: number;
@@ -636,11 +636,11 @@ export interface AccumulatorTiming {
 export function measureAccumulator(sizes: readonly number[], reps = 3): AccumulatorTiming[] {
   return sizes.map((n) => {
     const acc = new AccountAccumulator();
-    for (let i = 0; i < n; i++) acc.append(hashHex(utf8ToBytes(`leaf ${i}`)));
-    const leaf = hashHex(utf8ToBytes('next'));
-    acc.rootWithHex(leaf); // warm
+    for (let i = 0; i < n; i++) acc.append({ hash: hashHex(utf8ToBytes(`leaf ${i}`)), type: 'send', timestamp: 0 });
+    const leaf = { hash: hashHex(utf8ToBytes('next')), type: 'send', timestamp: 0 };
+    acc.rootWith(leaf); // warm
     const t0 = performance.now();
-    for (let r = 0; r < reps; r++) acc.rootWithHex(leaf);
+    for (let r = 0; r < reps; r++) acc.rootWith(leaf);
     const ms = (performance.now() - t0) / reps;
     return { leaves: n, msPerAppendCheck: ms, usPerHash: (ms * 1000) / (2 * n + 1) };
   });
@@ -695,8 +695,8 @@ export function probePruning(length: number, keepFrom: number, sendIndex: number
   const pv = verifyPacket(pruned, recipient, policy);
 
   // Holder that kept the open block and every leaf hash (32 B/block), but not the bodies.
-  const leaves = new AccountAccumulator();
-  for (const b of c.blocks) leaves.append(b.hash);
+  const leaves = new MerkleTree();
+  for (const b of c.blocks) leaves.add(b.hash);
   const kept = {
     openBlock: c.blocks[0]!, headBlock: head(c), openInclusionProof: leaves.proofHex(0),
     sendBlock: send, sendInclusionProof: leaves.proofHex(sendIndex), history: c.blocks.slice(0, sendIndex),
@@ -758,7 +758,7 @@ export function measurePruning(years: number, paymentsPerYear: number, ts0 = Dat
     if (y > 0) {
       const h = head(a);
       const statement: CheckpointStatement = {
-        network: 'testnet', accountId: a.keys.pub, seq: ++seq, prev: prevCp,
+        network: 'testnet', accountId: a.keys.pub, genesis: a.blocks[0]!.hash, seq: ++seq, prev: prevCp,
         throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
         balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: seq - 1, keptPrev: prevCp, ubiThrough: 0, ubi: 0n, pooled: [],
       };

@@ -87,7 +87,7 @@ export function buildSenderChain(
     if (checkpointAt.has(i) && i !== sendIndex) {
       const parent = blocks[i - 1]!;
       const statement: CheckpointStatement = {
-        network: 'testnet', accountId: keys.pub, seq: anchor.seq + 1, prev: anchor.hash,
+        network: 'testnet', accountId: keys.pub, genesis: blocks[0]!.hash, seq: anchor.seq + 1, prev: anchor.hash,
         throughIndex: i - 1, throughHash: parent.hash, throughRoot: parent.accumulatorRoot, balance, pending: 0n,
         pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: blocks[0]!.hash, ubiThrough: 0, ubi: 0n, pooled: [],
       };

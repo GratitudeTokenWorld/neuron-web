@@ -1,20 +1,20 @@
 import { describe, it, expect } from 'vitest';
-import { AccountAccumulator, verifyInclusion } from './accumulator.js';
-import { hash } from './hash.js';
+import { AccountAccumulator, MerkleTree, segmentPath, segmentStarts, verifyInclusion, type ChainLeaf } from './accumulator.js';
+import { hash, bytesToHex } from './hash.js';
 
 function leaf(i: number): Uint8Array {
   return hash(new Uint8Array([i & 0xff, (i >> 8) & 0xff, (i >> 16) & 0xff]));
 }
 
-describe('AccountAccumulator', () => {
+describe('MerkleTree', () => {
   it('inclusion proofs verify for every index across many tree sizes', () => {
     for (let size = 1; size <= 33; size++) {
-      const acc = new AccountAccumulator();
+      const acc = new MerkleTree();
       const leaves: Uint8Array[] = [];
       for (let i = 0; i < size; i++) {
         const l = leaf(i);
         leaves.push(l);
-        acc.append(l);
+        acc.add(l);
       }
       const root = acc.rootHex();
       for (let idx = 0; idx < size; idx++) {
@@ -31,33 +31,67 @@ describe('AccountAccumulator', () => {
   });
 
   it('produces a deterministic, order-sensitive root', () => {
-    const a = new AccountAccumulator();
-    a.append(leaf(1));
-    a.append(leaf(2));
-    const b = new AccountAccumulator();
-    b.append(leaf(1));
-    b.append(leaf(2));
-    const c = new AccountAccumulator();
-    c.append(leaf(2));
-    c.append(leaf(1));
+    const a = new MerkleTree();
+    a.add(leaf(1));
+    a.add(leaf(2));
+    const b = new MerkleTree();
+    b.add(leaf(1));
+    b.add(leaf(2));
+    const c = new MerkleTree();
+    c.add(leaf(2));
+    c.add(leaf(1));
     expect(a.rootHex()).toBe(b.rootHex());
     expect(a.rootHex()).not.toBe(c.rootHex());
   });
 
   it('changes the root on every append', () => {
-    const acc = new AccountAccumulator();
-    acc.append(leaf(1));
+    const acc = new MerkleTree();
+    acc.add(leaf(1));
     const r1 = acc.rootHex();
-    acc.append(leaf(2));
+    acc.add(leaf(2));
     expect(acc.rootHex()).not.toBe(r1);
     expect(acc.size).toBe(2);
   });
 
   it('rejects a proof against the wrong root', () => {
-    const acc = new AccountAccumulator();
-    for (let i = 0; i < 8; i++) acc.append(leaf(i));
+    const acc = new MerkleTree();
+    for (let i = 0; i < 8; i++) acc.add(leaf(i));
     const proof = acc.proofHex(3);
     const wrongRoot = '00'.repeat(32);
     expect(verifyInclusion(wrongRoot, leaf(3), 3, 8, proof)).toBe(false);
+  });
+});
+
+describe('AccountAccumulator — segments', () => {
+  const PERIOD = 100;
+  // open@0; cp@50 permanent (the first ever); cp@150 permanent (period 1); cp@160 same period; cp@250 permanent (period 2); a send dated like a period is no boundary.
+  const chain: ChainLeaf[] = ([['open', 0], ['send', 10], ['checkpoint', 50], ['checkpoint', 150], ['send', 155], ['checkpoint', 160], ['send', 240], ['checkpoint', 250], ['send', 251]] as const)
+    .map(([type, timestamp], i) => ({ hash: bytesToHex(leaf(i)), type, timestamp }));
+
+  it('restarts at each permanent checkpoint and nowhere else, and starting from one gives the same roots', () => {
+    const acc = new AccountAccumulator(PERIOD);
+    const roots = chain.map(b => { const want = acc.rootWith(b); acc.append(b); expect(acc.rootHex()).toBe(want); return want; });
+    expect(segmentStarts(chain, PERIOD)).toEqual([0, 2, 3, 7]);
+    expect(acc.start).toBe(7);
+    for (const at of [2, 3, 7]) {
+      const late = AccountAccumulator.from({ ...chain[at]!, index: at }, 0, PERIOD);
+      expect(late.rootHex()).toBe(roots[at]);
+      for (const b of chain.slice(at + 1)) late.append(b);
+      expect([late.start, late.rootHex()]).toEqual([acc.start, acc.rootHex()]);
+    }
+  });
+
+  it('every block is provable in its segment, and nothing else is', () => {
+    const starts = segmentStarts(chain, PERIOD);
+    const roots = new AccountAccumulator(PERIOD);
+    const at = chain.map(b => { roots.append(b); return roots.rootHex(); });
+    chain.forEach((b, i) => {
+      const { start, proof, closedAt } = segmentPath(chain, starts, i);
+      const end = (closedAt ?? chain.length) - 1;
+      expect(verifyInclusion(at[end]!, b.hash, i - start, end - start + 1, proof)).toBe(true);
+      // Whatever a prover says the segment start is, only a member's hash fits.
+      const outsider = bytesToHex(leaf(99));
+      for (let from = 0; from <= i; from++) expect(verifyInclusion(at[end]!, outsider, i - from, end - from + 1, proof)).toBe(false);
+    });
   });
 });

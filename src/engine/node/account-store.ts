@@ -58,9 +58,11 @@ export class AccountStore {
   headProof(accountId: Hex): AccountHeadProof | null {
     const a = this.accounts.get(accountId);
     if (!a || a.blocks.length === 0) return null;
+    const start = a.accumulator.start;
     return {
       openBlock: a.blocks[0]!,
       headBlock: a.blocks[a.blocks.length - 1]!,
+      ...(start > 0 ? { base: a.blocks[start]! } : {}),
       openInclusionProof: a.accumulator.proofHex(0),
     };
   }
@@ -108,10 +110,10 @@ export class AccountStore {
 
   /** Peek the accumulator root before appending, so no rollback is needed. */
   private commit(held: HeldAccount, block: Block): ApplyResult {
-    if (held.accumulator.rootWithHex(block.hash) !== block.accumulatorRoot) {
+    if (held.accumulator.rootWith(block) !== block.accumulatorRoot) {
       return { ok: false, reason: 'accumulator root mismatch' };
     }
-    held.accumulator.append(block.hash);
+    held.accumulator.append(block);
     held.blocks.push(block);
     return { ok: true };
   }

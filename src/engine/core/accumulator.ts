@@ -1,10 +1,16 @@
 import { hash, bytesToHex, hexToBytes, type Hex } from './hash.js';
+import { checkpointPeriodMs, isPermanentCheckpoint } from './period.js';
 
 /**
  * Per-account Merkle accumulator: each block header carries the root of its
- * chain's history, so a node holding only the head verifies any block with an
- * O(log n) inclusion proof instead of replaying the chain. RFC 6962 construction
- * (0x00 leaf / 0x01 node prefixes stop second-preimage attacks).
+ * chain's SEGMENT — the blocks since the chain's latest permanent checkpoint,
+ * that checkpoint being leaf 0 (or since the open, before the first one). A
+ * node holding only the head verifies any block of the segment with an O(log n)
+ * inclusion proof; a block of a CLOSED segment is proven under the `throughRoot`
+ * its closing checkpoint's k cosigners signed. So nobody needs the leaves of
+ * blocks before the segment, and a node may start a chain at a permanent
+ * checkpoint (ARCHITECTURE §4.6, prerequisite 1). RFC 6962 construction (0x00
+ * leaf / 0x01 node prefixes stop second-preimage attacks).
  * Reference implementation: recomputes from all leaves (O(n) append and proof);
  * an MMR / CT history tree can replace it behind the same interface.
  */
@@ -92,36 +98,102 @@ function toBytes(leaf: Uint8Array | Hex): Uint8Array {
   return typeof leaf === 'string' ? hexToBytes(leaf) : leaf;
 }
 
-/** Stateful append-only accumulator over a single account's leaves. */
-export class AccountAccumulator {
-  private readonly leaves: Uint8Array[] = [];
+/** A plain append-only RFC-6962 tree (a checkpoint's token list; the segment tree below). */
+export class MerkleTree {
+  protected leaves: Uint8Array[] = [];
 
   get size(): number {
     return this.leaves.length;
   }
 
-  /** Append one leaf (a block's content hash). Returns the new size. */
-  append(leaf: Uint8Array | Hex): number {
+  add(leaf: Uint8Array | Hex): void {
     this.leaves.push(toBytes(leaf));
-    return this.leaves.length;
-  }
-
-  root(): Uint8Array {
-    return merkleRoot(this.leaves);
   }
 
   rootHex(): Hex {
-    return bytesToHex(this.root());
+    return bytesToHex(merkleRoot(this.leaves));
   }
 
-  /** Root after appending `leaf`, without mutating — verify a block's claimed root before committing it. */
-  rootWithHex(leaf: Uint8Array | Hex): Hex {
-    return bytesToHex(merkleRoot([...this.leaves, toBytes(leaf)]));
+  /** Audit path of the leaf at `position` in this tree. */
+  proofHex(position: number): Hex[] {
+    return merkleProof(this.leaves, position).map(bytesToHex);
+  }
+}
+
+/** What the accumulator reads of a block. */
+export interface ChainLeaf { hash: Hex; type: string; timestamp: number }
+
+/**
+ * One account's accumulator: fed blocks in chain order, it holds the current
+ * segment's leaves only. Whether a checkpoint is permanent follows from the
+ * chain's own timestamps and the static period, so every holder restarts at
+ * the same blocks.
+ */
+export class AccountAccumulator extends MerkleTree {
+  #start = 0;
+  #openTs: number | undefined;
+  #last: { timestamp: number } | undefined;
+
+  constructor(private readonly periodMs = checkpointPeriodMs()) { super(); }
+
+  /** The accumulator of a chain held from permanent checkpoint `at` on (its leaf 0), opened at `openTs`. */
+  static from(at: ChainLeaf & { index: number }, openTs: number, periodMs = checkpointPeriodMs()): AccountAccumulator {
+    const acc = new AccountAccumulator(periodMs);
+    acc.#start = at.index;
+    acc.#openTs = openTs;
+    acc.#last = { timestamp: at.timestamp };
+    acc.add(at.hash);
+    return acc;
   }
 
-  proofHex(index: number): Hex[] {
-    return merkleProof(this.leaves, index).map(bytesToHex);
+  /** Chain index of leaf 0: the open's, or the latest permanent checkpoint's. */
+  get start(): number {
+    return this.#start;
   }
+
+  #restarts(b: ChainLeaf): boolean {
+    return b.type === 'checkpoint' && this.#openTs !== undefined && isPermanentCheckpoint(b.timestamp, this.#openTs, this.#last, this.periodMs);
+  }
+
+  /** The root `b` must carry as the chain's next block, without mutating — checked before committing it. */
+  rootWith(b: ChainLeaf): Hex {
+    return bytesToHex(merkleRoot(this.#restarts(b) ? [toBytes(b.hash)] : [...this.leaves, toBytes(b.hash)]));
+  }
+
+  append(b: ChainLeaf): void {
+    if (this.#restarts(b)) {
+      this.#start += this.leaves.length;
+      this.leaves = [];
+      this.#last = { timestamp: b.timestamp };
+    }
+    this.#openTs ??= b.timestamp;
+    this.add(b.hash);
+  }
+}
+
+/** The positions at which a complete chain's segments start: the open, then each permanent checkpoint. */
+export function segmentStarts(chain: readonly ChainLeaf[], periodMs = checkpointPeriodMs()): number[] {
+  const starts = [0];
+  let last: ChainLeaf | undefined;
+  chain.forEach((b, i) => {
+    if (i === 0 || b.type !== 'checkpoint' || !isPermanentCheckpoint(b.timestamp, chain[0]!.timestamp, last, periodMs)) return;
+    starts.push(i);
+    last = b;
+  });
+  return starts;
+}
+
+/** Where a block is committed: the audit path in its segment, and the checkpoint that closed it (absent: the head's own segment). */
+export interface SegmentPath { start: number; proof: Hex[]; closedAt?: number }
+
+/** The path of `chain[position]` in its segment; `starts` from {@link segmentStarts} over the same complete chain. */
+export function segmentPath(chain: readonly { hash: Hex }[], starts: readonly number[], position: number): SegmentPath {
+  let s = starts.length - 1;
+  while (s > 0 && starts[s]! > position) s--;
+  const start = starts[s]!, closedAt = starts[s + 1];
+  const tree = new MerkleTree();
+  for (let i = start; i < (closedAt ?? chain.length); i++) tree.add(chain[i]!.hash);
+  return { start, proof: tree.proofHex(position - start), ...(closedAt !== undefined ? { closedAt } : {}) };
 }
 
 export function verifyInclusion(

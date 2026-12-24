@@ -27,7 +27,7 @@ async function openAcct(ledger: EngineLedger, keys: SignerKeys, nullifier: strin
 /** Craft an index-1 send off the open block (NOT applied) — like engine fraud.test.ts. */
 function craftSend(keys: SignerKeys, open: Block, recipient: string, amount: bigint, ts: number): Block {
   const acc = new AccountAccumulator();
-  acc.append(open.hash);
+  acc.append(open);
   return createBlock(
     { accountId: keys.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
       timestamp: open.timestamp + ts, balance: 1_000_000_000n - amount, recipient: keyOf(recipient), amount },

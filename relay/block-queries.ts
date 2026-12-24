@@ -7,7 +7,7 @@
  */
 
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
-import { AccountAccumulator } from '../src/engine/core/accumulator.js';
+import { segmentPath, segmentStarts } from '../src/engine/core/accumulator.js';
 import { anchorCustody, MAX_PACKET_HISTORY } from '../src/engine/core/counterparty-proof.js';
 import { decodeBlock } from '../src/engine/core/block.js';
 import type { CustodyProof } from '../src/engine/core/nft.js';
@@ -25,18 +25,41 @@ export function selectProviderBlocks(store: EngineRowStore, network: string, lim
   return store.providerRows(network, limit, now, salt).map(b64);
 }
 
-/** The accumulator commits every leaf, so a gappy/forked chain refuses. */
+/** A path needs every leaf of its segment, so a gappy/forked chain refuses. */
 export function isContiguous(rows: EngineRow[]) {
   return rows.length > 0 && rows.every((r, i) => r.index === i);
 }
 
+/** counterparty-proof.ts's `ChainProof` and `ClosedSegment`, blocks as base64. */
+interface ChainProofBody { open: string; head: string; base?: string; openProof: string[] }
+interface ClosedBody { checkpoint: string; start: number }
+
+/** The chain part of a proof over a contiguous archived chain, and row `index`'s path in its segment. */
+function chainProof(chain: EngineRow[], index: number): { body: ChainProofBody; proof: string[]; closed?: ClosedBody } {
+  // Only the open and the checkpoints are dated by the segment rule: nothing else is decoded.
+  const leaves = chain.map((r, i) => ({ hash: r.hash, type: r.type ?? '', timestamp: i === 0 || r.type === 'checkpoint' ? decodeBlock(r.block).timestamp : 0 }));
+  const starts = segmentStarts(leaves);
+  const base = starts[starts.length - 1]!;
+  const p = segmentPath(leaves, starts, index);
+  return {
+    body: {
+      open: b64(chain[0]), head: b64(chain[chain.length - 1]),
+      ...(base > 0 ? { base: b64(chain[base]) } : {}),
+      openProof: segmentPath(leaves, starts, base).proof,
+    },
+    proof: p.proof,
+    ...(p.closedAt !== undefined ? { closed: { checkpoint: b64(chain[p.closedAt]), start: p.start } } : {}),
+  };
+}
+
 export type HeadProofResult =
-  | { ok: true; body: { open: string; head: string; send: string; history: string[]; anchorParent?: string; custody?: CustodyProof; openProof: unknown; sendProof: unknown } }
+  | { ok: true; body: ChainProofBody & { send: string; history: string[]; anchorParent?: string; custody?: CustodyProof; sendProof: string[]; sendClosed?: ClosedBody } }
   | { ok: false; haveIndex: number; tooLong?: boolean };
 
 /**
  * G2 proof packet for one transfer: { open, head, send, history } + RFC-6962
- * audit paths for open (leaf 0) and the send into the head's accumulator root.
+ * audit paths: leaf 0 of the head's segment (the open, or `base`), and the send
+ * in its segment — the head's, or one a cosigned checkpoint closed (`sendClosed`).
  * `history` runs from the sender's latest checkpoint before the send (or its
  * open) through the send's parent, `anchorParent` is that checkpoint's parent:
  * the client step-checks all of it and asks the send be covered by what the
@@ -57,21 +80,19 @@ export function buildHeadProof(store: EngineRowStore, network: string, pub: stri
   let anchor = sendRow.index - 1;
   while (anchor > 0 && chain[anchor].type !== 'checkpoint') anchor--;
   if (sendRow.index - anchor > MAX_PACKET_HISTORY) return { ok: false, haveIndex: chain[chain.length - 1].index, tooLong: true };
-  const acc = new AccountAccumulator();
-  for (const r of chain) acc.append(r.hash);
+  const { body, proof, closed } = chainProof(chain, sendRow.index);
   const custody = anchor > 0 && sendRow.type === 'nft-send' && sendRow.tokenId
     ? anchorCustody(chain, decodeBlock(chain[anchor].block), sendRow.tokenId) : undefined;
   return {
     ok: true,
     body: {
-      open: b64(chain[0]),
-      head: b64(chain[chain.length - 1]),
+      ...body,
       send: b64(sendRow),
       history: chain.slice(anchor, sendRow.index).map(b64),
       ...(anchor > 0 ? { anchorParent: b64(chain[anchor - 1]) } : {}),
       ...(custody ? { custody } : {}),
-      openProof: acc.proofHex(0),
-      sendProof: acc.proofHex(sendRow.index),
+      sendProof: proof,
+      ...(closed ? { sendClosed: closed } : {}),
     },
   };
 }
@@ -85,15 +106,8 @@ export function buildTokenProof(store: EngineRowStore, network: string, tokenId:
   const mintRow = store.mint(network, tokenId);
   const chain = mintRow ? store.chain(network, mintRow.accountId) : [];
   if (!mintRow || !isContiguous(chain)) return null;
-  const acc = new AccountAccumulator();
-  for (const r of chain) acc.append(r.hash);
-  return {
-    open: b64(chain[0]),
-    head: b64(chain[chain.length - 1]),
-    mint: b64(mintRow),
-    openProof: acc.proofHex(0),
-    mintProof: acc.proofHex(mintRow.index),
-  };
+  const { body, proof, closed } = chainProof(chain, mintRow.index);
+  return { ...body, mint: b64(mintRow), mintProof: proof, ...(closed ? { mintClosed: closed } : {}) };
 }
 
 export interface PendingSend { sender: string; blockHash: string; shard: number; type: string }

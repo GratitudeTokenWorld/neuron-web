@@ -30,7 +30,7 @@ async function openAcct(ledger: EngineLedger, keys: SignerKeys, nullifier: strin
 /** Craft an index-1 block off the open block with caller-controlled fields (not applied). */
 function craft(keys: SignerKeys, open: Block, patch: Partial<Block>): Block {
   const acc = new AccountAccumulator();
-  acc.append(open.hash);
+  acc.append(open);
   return createBlock(
     {
       accountId: keys.pub, index: 1, type: 'send', previousHash: open.hash, shard: open.shard,
@@ -111,7 +111,7 @@ describe('balance conservation', () => {
 
     // Bob crafts a receive claiming +1_000_000 from Alice's 100-unit send.
     const acc = new AccountAccumulator();
-    acc.append(bobOpen.hash);
+    acc.append(bobOpen);
     const greedy = createBlock(
       { accountId: bob.pub, index: 1, type: 'receive', previousHash: bobOpen.hash, shard: bobOpen.shard,
         timestamp: bobOpen.timestamp + 2, balance: MINT + 1_000_000n, sourceHash: send.hash, amount: 1_000_000n },
