@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-24, after pruning prerequisites 1, 2, 3, 7, 9): **2,760 tests, no expected-fail holes / 249 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-24, after pruning prerequisites 1, 2, 3, 7, 9, the D0b sim and S56): **2,785 tests, no expected-fail holes / 250 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -200,10 +200,11 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   these gates kept in agreement: `compareFaces` (recovery; and on the relays,
   D14: sweep frames vs the sampled canonical on judge and checker, drawn rest
   frames on the checker — `relay/judge/session.ts`, `spot.ts`) and
-  `findMatchingFace` (relay, Sybil, judge and checker; and the recovery
-  release, `relay/recovery.ts` → `releaseOnJudgement`, on the judge's and the
-  checker's OWN descriptors vs the share's bound nid; and the rebind,
-  `relay/face-rebind.ts`, which only ever ADDS a face). Never quantize before
+  `findMatchingFace` (relay, Sybil, judge and checker; and the rebind,
+  `relay/face-rebind.ts`, which only ever ADDS a face) and `matchesHuman` (the
+  recovery release, `relay/recovery.ts` → `releaseOnJudgement`: 1:1, the
+  judge's and the checker's OWN descriptors vs the share's bound nid, or a
+  nearer look-alike locks the owner out, S56). Never quantize before
   comparing (`quantizeDescriptor` is for key derivation only). A new gate joins
   this list.
 - **Liveness is judged on the relays (D14, `relay/judge/`)**: no endpoint may

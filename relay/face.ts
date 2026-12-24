@@ -165,12 +165,24 @@ export function euclideanDistance(a: number[], b: number[]) {
  * The closest stored human within FACE_MATCH_THRESHOLD (raw descriptors), or null for a new one. A rebound human is
  * matched on either face, so a rebind can only widen who is recognised, never free a second slot.
  */
+/** Distance to a human's nearest stored face: the original, or the latest (face-rebind.ts). */
+const entryDistance = (descriptor: number[], entry: FaceEntry) =>
+  Math.min(euclideanDistance(descriptor, entry.descriptor), entry.recent ? euclideanDistance(descriptor, entry.recent.descriptor) : Infinity);
+
+/**
+ * 1:1 — is this the human `nid`? For a claim to be ONE known person (recovery).
+ * Never answer that with findMatchingFace: a look-alike stored nearer refuses the owner (S56).
+ */
+export function matchesHuman(descriptor: number[], nid: string, network: string): boolean {
+  return faceDescriptorDB.some(e => e.nid === nid && e.network === network && entryDistance(descriptor, e) < FACE_MATCH_THRESHOLD);
+}
+
 export function findMatchingFace(descriptor: number[], network: string) {
   let best: FaceEntry | null = null;
   let bestDist = Infinity;
   for (const entry of faceDescriptorDB) {
     if (entry.network !== network) continue;
-    const d = Math.min(euclideanDistance(descriptor, entry.descriptor), entry.recent ? euclideanDistance(descriptor, entry.recent.descriptor) : Infinity);
+    const d = entryDistance(descriptor, entry);
     if (d < FACE_MATCH_THRESHOLD && d < bestDist) {
       bestDist = d;
       best = entry;

@@ -1,7 +1,8 @@
 import './test-data-dir.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
-import { releaseBackoffMs, recoverySharePayload, nidForAccount, wrapShareForClient } from './recovery.js';
+import { releaseBackoffMs, recoverySharePayload, nidForAccount, recoveryShareStore, releaseOnJudgement, wrapShareForClient } from './recovery.js';
+import { euclideanDistance, findMatchingFace, setFaceDB } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry } from './usernames.js';
 
@@ -91,5 +92,47 @@ describe('wrapShareForClient — ECDH wrap to the client\'s ephemeral key', () =
     expect(a.ephPub).not.toBe(b.ephPub);
     expect(a.iv).not.toBe(b.iv);
     expect(a.ct).not.toBe(b.ct);
+  });
+});
+
+describe('releaseOnJudgement — is this the ONE human the share is bound to (S56)', () => {
+  // Points on a line: distances between them are exactly the differences.
+  const at = (d: number) => [d, ...new Array<number>(127).fill(0)];
+  const ACCOUNT = '02' + 'c4'.repeat(32);
+  let ephPub = '';
+  let ip = 0;
+  const release = (descriptor: number[]) =>
+    releaseOnJudgement({ accountId: ACCOUNT, network: 'testnet', descriptor, ephPub, ip: `198.51.100.${++ip}`, role: 'judge' });
+
+  beforeEach(async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']) as CryptoKeyPair;
+    ephPub = bytesToHex(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+    recoveryShareStore.clear();
+    recoveryShareStore.set(`testnet:${ACCOUNT}`, { accountId: ACCOUNT, nid: 'owner', network: 'testnet', shareHex: 'ab'.repeat(32), ts: 1, x: 1, fails: 0, lockedUntil: 0 });
+    setFaceDB([
+      { descriptor: at(0), count: 1, network: 'testnet', nid: 'owner' },
+      { descriptor: at(0.7), count: 1, network: 'testnet', nid: 'lookalike' },
+    ]);
+  });
+
+  it('the owner gets their share although a stranger\'s stored face is nearer', async () => {
+    const owner = at(0.42);
+    expect(findMatchingFace(owner, 'testnet')?.nid).toBe('lookalike');
+    expect((await release(owner)).ok).toBe(true);
+    expect(recoveryShareStore.get(`testnet:${ACCOUNT}`)!.fails).toBe(0);
+  });
+
+  it('a face past the threshold of the bound human is refused and counted, whoever else it matches', async () => {
+    const stranger = at(0.6);
+    expect(euclideanDistance(stranger, at(0.7))).toBeLessThan(0.45);
+    expect(await release(stranger)).toMatchObject({ ok: false, refusal: 'face' });
+    expect(recoveryShareStore.get(`testnet:${ACCOUNT}`)!.fails).toBe(1);
+  });
+
+  it('the latest face of a rebind counts; the same nid on another network does not', async () => {
+    setFaceDB([{ descriptor: at(0), count: 1, network: 'testnet', nid: 'owner', recent: { descriptor: at(0.4), at: 1 } }]);
+    expect((await release(at(0.8))).ok).toBe(true);
+    setFaceDB([{ descriptor: at(0), count: 1, network: 'mainnet', nid: 'owner' }]);
+    expect((await release(at(0))).ok).toBe(false);
   });
 });

@@ -18,7 +18,7 @@ import { RECOVERY_SHARES_FILE } from './config.js';
 import { atomicWrite } from './persist.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry } from './usernames.js';
-import { findMatchingFace } from './face.js';
+import { matchesHuman } from './face.js';
 import { checkAndRecordIp, ipReleaseLog, RELEASE_IP_MAX_PER_DAY } from './rate-limit.js';
 
 export interface RecoveryShareRecord {
@@ -137,8 +137,8 @@ export type ReleaseOutcome = { ok: true; share: WrappedShare } | { ok: false; er
 /**
  * THE release gate (D14 recovery). `descriptor` is one THIS relay computed
  * from frames it analysed — the judge's sample average or the checker's own
- * canonical — never a client's. It must match, 1:N on RAW descriptors at
- * MATCH_THRESHOLD (findMatchingFace, CLAUDE.md gate list), the human this
+ * canonical — never a client's. It must match, 1:1 on RAW descriptors at
+ * MATCH_THRESHOLD (matchesHuman, CLAUDE.md gate list), the human this
  * share was bound to at store time. `ephPub` is the one in this relay's own
  * stored ticket. A mismatch steps the backoff.
  */
@@ -151,8 +151,7 @@ export async function releaseOnJudgement(o: {
     return { ok: false, error: `Rate limit: max ${RELEASE_IP_MAX_PER_DAY} release attempts per IP per 24h`, refusal: 'rate' };
   }
   const record = recoveryShareStore.get(`${o.network}:${o.accountId}`)!;
-  const matched = findMatchingFace(o.descriptor, o.network);
-  if (!matched?.nid || matched.nid !== record.nid) {
+  if (!record.nid || !matchesHuman(o.descriptor, record.nid, o.network)) {
     recordReleaseFailure(o.accountId, o.network, `${o.role}: face does not match this account`, o.ip);
     return { ok: false, error: 'face does not match this account', refusal: 'face' };
   }
