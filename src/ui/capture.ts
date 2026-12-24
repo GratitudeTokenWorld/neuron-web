@@ -363,6 +363,9 @@ function fromJudge(f: JudgeFailure | undefined, error: string): FaceCaptureFailu
   }
 }
 
+/** A rebind session's yield: the face both relays added; the device then re-seals its keys under it. */
+export type JudgedRebind = { faceMap: FaceMap } | Refused;
+
 type Refused = { failure: FaceCaptureFailure; refusal?: string; retryAfterS?: number };
 const refused = (o: { failure?: JudgeFailure; error: string; refusal?: string; retryAfterS?: number }): Refused =>
   ({ failure: fromJudge(o.failure, o.error), refusal: o.refusal, ...(o.retryAfterS !== undefined ? { retryAfterS: o.retryAfterS } : {}) });
@@ -459,4 +462,26 @@ export async function judgedRecoveryCapture(video: HTMLVideoElement, t: JudgeTic
   const r = await judgedRun(video, t, '');
   if ('failure' in r) return r;
   return { faceMap: r.faceMap, shares: [r.judged.share, r.spot?.share].filter((x): x is WrappedShare => !!x) };
+}
+
+/**
+ * D14 rebind: the judge and the checker each add the face THEY judged to the
+ * human they hold for the account (relay/face-rebind.ts). Both must agree
+ * before anything on this device is re-sealed under the new face.
+ */
+export async function judgedRebindCapture(video: HTMLVideoElement, t: JudgeTickets): Promise<JudgedRebind> {
+  // ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION: synthetic face, no camera judged (CLAUDE.md table).
+  if (TEST_FACE_BUILD) {
+    const seed = testFaceSeed();
+    if (seed) {
+      const faceMap = await enrollFace(video, () => {});
+      if (!faceMap || faceMap === 'low-quality') return { failure: { kind: 'capture' } };
+      const r = await devSyntheticJudgement(t, '', faceMap.canonical);
+      return r.ok ? { faceMap } : refused(r);
+    }
+  }
+  const r = await judgedRun(video, t, '');
+  if ('failure' in r) return r;
+  if (!r.judged.rebound || (r.spot && !r.spot.rebound)) return { failure: { kind: 'judge', error: 'the relays answered without updating the face' } };
+  return { faceMap: r.faceMap };
 }

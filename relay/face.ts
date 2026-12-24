@@ -36,6 +36,11 @@ export interface FaceEntry {
   releasedAt?: number;
   /** The last few keys whose slot was given back: an open for one later is a peer's lie (face-slots.ts). */
   released?: string[];
+  /**
+   * The latest face this relay judged live for this human (face-rebind.ts), beside `descriptor`, never instead of
+   * it. `prev`: the latest one before it, kept so a redo is measured against it.
+   */
+  recent?: { descriptor: number[]; at: number; prev?: number[] };
 }
 
 /**
@@ -156,13 +161,16 @@ export function euclideanDistance(a: number[], b: number[]) {
   return Math.sqrt(sum);
 }
 
-/** The closest stored face within FACE_MATCH_THRESHOLD (raw descriptors), or null for a new face. */
+/**
+ * The closest stored human within FACE_MATCH_THRESHOLD (raw descriptors), or null for a new one. A rebound human is
+ * matched on either face, so a rebind can only widen who is recognised, never free a second slot.
+ */
 export function findMatchingFace(descriptor: number[], network: string) {
   let best: FaceEntry | null = null;
   let bestDist = Infinity;
   for (const entry of faceDescriptorDB) {
     if (entry.network !== network) continue;
-    const d = euclideanDistance(descriptor, entry.descriptor);
+    const d = Math.min(euclideanDistance(descriptor, entry.descriptor), entry.recent ? euclideanDistance(descriptor, entry.recent.descriptor) : Infinity);
     if (d < FACE_MATCH_THRESHOLD && d < bestDist) {
       bestDist = d;
       best = entry;

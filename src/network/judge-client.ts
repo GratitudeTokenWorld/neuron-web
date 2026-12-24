@@ -16,7 +16,7 @@ import { CAMERA_STATUS } from '../core/camera-status-text';
 import type { Hex } from '../engine/core/hash';
 import {
   newRequestId, pickRoles, requestCommitOf, signTicketRequest, verifyTicket,
-  type JudgePick, type JudgePurpose, type JudgeReceipt, type JudgeTicket,
+  type JudgePick, type JudgePurpose, type JudgeReceipt, type JudgeTicket, type SignedPurpose,
 } from '../core/judge-protocol';
 import type { CaptureCue } from '../core/face/cues';
 
@@ -47,11 +47,11 @@ export interface WrappedShare { ephPub: string; iv: string; ct: string; x?: numb
  */
 export async function requestTickets(
   bases: readonly string[], network: string, account: { pub: Hex; priv: Hex }, trusted: ReadonlySet<Hex>, required: number,
-  fetchFn: typeof fetch = fetch,
+  fetchFn: typeof fetch = fetch, purpose: SignedPurpose = 'open',
 ): Promise<JudgeTickets | { error: string }> {
   const requestId = newRequestId();
-  const request = signTicketRequest(network, account, requestCommitOf(requestId));
-  return collectTickets(bases, network, account.pub, requestId, 'open', request, trusted, required, fetchFn);
+  const request = signTicketRequest(network, account, requestCommitOf(requestId), Date.now(), purpose);
+  return collectTickets(bases, network, account.pub, requestId, purpose, request, trusted, required, fetchFn);
 }
 
 /**
@@ -112,13 +112,13 @@ export interface JudgeUi {
 
 export type JudgeFailure = { kind: string; reason?: string; action?: string };
 
-/** open: `attestation` + `nullifier`; recovery: `share`. */
+/** open: `attestation` + `nullifier`; recovery: `share`; rebind: `rebound`. */
 export type JudgeOutcome =
-  | { ok: true; attestation?: TypedAttestation; nullifier?: string; share?: WrappedShare; receipt: JudgeReceipt; frames: Map<number, Uint8Array> }
+  | { ok: true; attestation?: TypedAttestation; nullifier?: string; share?: WrappedShare; rebound?: boolean; receipt: JudgeReceipt; frames: Map<number, Uint8Array> }
   | { ok: false; failure?: JudgeFailure; refusal?: string; error: string; retryAfterS?: number };
 
 export type SpotOutcome =
-  | { ok: true; attestation?: TypedAttestation; nullifier?: string; share?: WrappedShare }
+  | { ok: true; attestation?: TypedAttestation; nullifier?: string; share?: WrappedShare; rebound?: boolean }
   | { ok: false; failure?: JudgeFailure; refusal?: string; error: string; retryAfterS?: number };
 
 /** The relay's websocket URL for `path`, from its HTTP base ('' = same origin). */
@@ -219,7 +219,7 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, dea
           const receipt = m.receipt as JudgeReceipt;
           finish({
             ok: true, attestation: m.attestation as TypedAttestation | undefined, nullifier: m.nullifier as string | undefined,
-            share: m.share as WrappedShare | undefined, receipt, frames: drawable(receipt, used),
+            share: m.share as WrappedShare | undefined, rebound: m.rebound === true, receipt, frames: drawable(receipt, used),
           });
           break;
         }
@@ -301,7 +301,7 @@ export function spotCheck(
         };
         drained();
       } else if (m.type === 'result') {
-        if (m.ok) finish({ ok: true, attestation: m.attestation as TypedAttestation | undefined, nullifier: m.nullifier as string | undefined, share: m.share as WrappedShare | undefined });
+        if (m.ok) finish({ ok: true, attestation: m.attestation as TypedAttestation | undefined, nullifier: m.nullifier as string | undefined, share: m.share as WrappedShare | undefined, rebound: m.rebound === true });
         else finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The second check failed'), ...retry(m) });
       }
     };
@@ -323,7 +323,8 @@ export async function devSyntheticJudgement(
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': t.network },
     body: JSON.stringify({ ...hello(t, username), descriptor }),
   });
-  const body = await res.json().catch(() => ({})) as { attestation?: TypedAttestation; nullifier?: string; share?: WrappedShare; error?: string; refusal?: string; retryAfterS?: number };
+  const body = await res.json().catch(() => ({})) as { attestation?: TypedAttestation; nullifier?: string; share?: WrappedShare; rebound?: boolean; error?: string; refusal?: string; retryAfterS?: number };
+  if (res.ok && t.purpose === 'rebind' && body.rebound) return { ok: true, rebound: true };
   if (res.ok && t.purpose === 'recovery' && body.share) return { ok: true, share: body.share };
   if (!res.ok || !body.attestation || !body.nullifier) return { ok: false, refusal: body.refusal, error: body.error ?? `HTTP ${res.status}`, ...retry(body) };
   return { ok: true, attestation: body.attestation, nullifier: body.nullifier };

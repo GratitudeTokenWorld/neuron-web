@@ -26,7 +26,7 @@ import { hash, hashHex, hashJson, hexToBytes, bytesToHex, type Hex } from '../en
 import { sign, verify } from '../engine/core/keys';
 
 const TICKET_DOMAIN = 'neuron-judge-ticket-v1';
-const TICKET_REQUEST_DOMAIN = 'neuron-judge-ticket-request-v1';
+const TICKET_REQUEST_DOMAIN = 'neuron-judge-ticket-request-v2';
 const PICK_DOMAIN = 'neuron-judge-pick-v1';
 const RECEIPT_DOMAIN = 'neuron-judge-receipt-v1';
 
@@ -49,9 +49,11 @@ const EPH = /^04[0-9a-f]{128}$/;
  * `open`: personhood attestations for a new account (judge + checker attest).
  * `recovery`: each custodian among the judge and checker releases ITS OWN
  * Shamir share on its own judgement (relay/recovery.ts → releaseOnJudgement).
+ * `rebind`: each of the two adds the face it judged to the human it already
+ * holds for the account (relay/face-rebind.ts); requested by the account key.
  */
-export type JudgePurpose = 'open' | 'recovery';
-export const isPurpose = (x: unknown): x is JudgePurpose => x === 'open' || x === 'recovery';
+export type JudgePurpose = 'open' | 'recovery' | 'rebind';
+export const isPurpose = (x: unknown): x is JudgePurpose => x === 'open' || x === 'recovery' || x === 'rebind';
 
 export interface JudgeTicket {
   attesterPub: Hex;
@@ -65,7 +67,7 @@ export interface JudgeTicket {
   issuedAt: number;
   expiresAt: number;
   /**
-   * Recovery only ('' for open): the client's ephemeral P-256 key, fixed
+   * Recovery only ('' otherwise): the client's ephemeral P-256 key, fixed
    * before the session. This relay wraps its share to THIS key, read from its
    * own stored ticket — so whoever replays the session's receipt and frames
    * cannot have the share wrapped to themselves.
@@ -98,30 +100,34 @@ export function verifyTicket(t: unknown, network: string, accountId: Hex, reques
 }
 
 /**
- * A ticket request, signed by the account's engine key over (network,
+ * A ticket request, signed by the account's engine key over (purpose, network,
  * account, requestCommit, ts): only the key holder can make a relay issue —
  * and so replace — that account's live ticket (ARCHITECTURE §13 S38 (f)). The
  * fresh requestCommit is the nonce; `ts` bounds a replay to
  * TICKET_REQUEST_SKEW_MS, and a replay inside it gets the same ticket back.
  */
 export interface TicketRequest {
+  purpose: SignedPurpose;
   accountId: Hex;
   requestCommit: Hex;
   ts: number;
   sig: Hex;
 }
 
+/** The purposes only an account's key may ask for; recovery has its own unsigned request. */
+export type SignedPurpose = Exclude<JudgePurpose, 'recovery'>;
+
 /** How far a ticket request's `ts` may sit from the relay's clock, either way. ASSUMED: clock skew plus a slow request. */
 export const TICKET_REQUEST_SKEW_MS = 2 * 60 * 1000;
 
-function ticketRequestMessage(network: string, accountId: Hex, requestCommit: Hex, ts: number): Uint8Array {
-  return lengthPrefixed([TICKET_REQUEST_DOMAIN, network, accountId, requestCommit, String(ts)]);
+function ticketRequestMessage(purpose: SignedPurpose, network: string, accountId: Hex, requestCommit: Hex, ts: number): Uint8Array {
+  return lengthPrefixed([TICKET_REQUEST_DOMAIN, purpose, network, accountId, requestCommit, String(ts)]);
 }
 
 export function signTicketRequest(
-  network: string, account: { pub: Hex; priv: Hex }, requestCommit: Hex, ts = Date.now(),
+  network: string, account: { pub: Hex; priv: Hex }, requestCommit: Hex, ts = Date.now(), purpose: SignedPurpose = 'open',
 ): TicketRequest {
-  return { accountId: account.pub, requestCommit, ts, sig: sign(ticketRequestMessage(network, account.pub, requestCommit, ts), account.priv) };
+  return { purpose, accountId: account.pub, requestCommit, ts, sig: sign(ticketRequestMessage(purpose, network, account.pub, requestCommit, ts), account.priv) };
 }
 
 export type TicketRequestCheck = { ok: true; request: TicketRequest } | { ok: false; status: 400 | 403; error: string };
@@ -129,15 +135,17 @@ export type TicketRequestCheck = { ok: true; request: TicketRequest } | { ok: fa
 /** Shape, time bound, and the account key's signature. */
 export function checkTicketRequest(x: unknown, network: string, now = Date.now()): TicketRequestCheck {
   const b = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
-  if (typeof b.accountId !== 'string' || !PUB.test(b.accountId) || typeof b.requestCommit !== 'string' || !HEX64.test(b.requestCommit)
+  const purpose = b.purpose ?? 'open';
+  if ((purpose !== 'open' && purpose !== 'rebind')
+    || typeof b.accountId !== 'string' || !PUB.test(b.accountId) || typeof b.requestCommit !== 'string' || !HEX64.test(b.requestCommit)
     || !Number.isSafeInteger(b.ts) || typeof b.sig !== 'string') {
-    return { ok: false, status: 400, error: 'accountId (engine key), requestCommit (sha256 hex), ts and sig (the account key\'s signature) required' };
+    return { ok: false, status: 400, error: 'purpose (open or rebind), accountId (engine key), requestCommit (sha256 hex), ts and sig (the account key\'s signature) required' };
   }
   if (Math.abs(now - (b.ts as number)) > TICKET_REQUEST_SKEW_MS) return { ok: false, status: 400, error: 'ticket request ts is outside the allowed window' };
-  if (!verify(b.sig, ticketRequestMessage(network, b.accountId, b.requestCommit, b.ts as number), b.accountId)) {
+  if (!verify(b.sig, ticketRequestMessage(purpose, network, b.accountId, b.requestCommit, b.ts as number), b.accountId)) {
     return { ok: false, status: 403, error: 'ticket request must be signed by the account key' };
   }
-  return { ok: true, request: { accountId: b.accountId, requestCommit: b.requestCommit, ts: b.ts as number, sig: b.sig } };
+  return { ok: true, request: { purpose, accountId: b.accountId, requestCommit: b.requestCommit, ts: b.ts as number, sig: b.sig } };
 }
 
 /**

@@ -9,7 +9,11 @@ import { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, type FaceMap, loa
 import { encryptWithPinKey, getCachedRecoveryShare } from '../core/pin-crypto';
 import { syncAccountRecord } from './account-record';
 import { refreshAccount } from './account-tab';
-import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, setCameraStatus, showCameraModal, spin } from './capture';
+import { faceCaptureErrorHtml, hideCameraModal, judgedRebindCapture, setCameraStatus, showCameraModal, spin } from './capture';
+import { attesterHttpBases } from './attestation';
+import { modelsReady } from './post-judge';
+import { REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
+import { requestTickets } from '../network/judge-client';
 import { CAMERA_STATUS } from '../core/camera-status-text';
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
@@ -58,21 +62,28 @@ export function wireUpdateFace(): void {
     const video = $<HTMLVideoElement>('#faceVideo');
     showCameraModal();
 
-    // Typed from challengeAndCapture's success shape, not enrollFace's return —
-    // enrollFace can also report 'low-quality', which challengeAndCapture has
-    // already turned into a `failure` before anything reaches here.
     let faceMap: FaceMap | null = null;
     try {
-      setCameraStatus(spin(CAMERA_STATUS.loadingModels));
-      await loadModels();
+      setCameraStatus(spin(CAMERA_STATUS.preparing));
+      await modelsReady(loadModels);
       setCameraStatus(spin(CAMERA_STATUS.startingCamera));
       appState.cameraStream = await startCamera(video);
-      // Full challenge + continuity: this flow REBINDS the account's biometric, so
-      // a swapped face here silently re-points the identity at someone else.
-      const captured = await challengeAndCapture(video);
+      // Judged on the relays, which also add the new face to the one they hold: updating only this
+      // device's copy left relay recovery matching the old face (S41 (e)).
+      setCameraStatus(spin(CAMERA_STATUS.contactingAttesters));
+      const tickets = await requestTickets(attesterHttpBases(), node.ledger.network, engineSigner(acc),
+        node.ledger.identityPolicy.trustedAttesters, REQUIRED_ATTESTERS, fetch, 'rebind');
+      if ('error' in tickets) {
+        hideCameraModal();
+        statusEl.innerHTML = `<span style="color:var(--danger)">Updating your face needs <strong>${REQUIRED_ATTESTERS} relays</strong> that hold it: ${escHtml(tickets.error)}. Nothing was changed.</span>`;
+        return;
+      }
+      setCameraStatus('');
+      const captured = await judgedRebindCapture(video, tickets);
       if ('failure' in captured) {
         hideCameraModal();
         statusEl.innerHTML = faceCaptureErrorHtml(captured.failure);
+        if (captured.refusal === 'face') toast('Face does not match this account', 'error');
         return;
       }
       faceMap = captured.faceMap;

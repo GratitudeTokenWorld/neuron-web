@@ -32,14 +32,16 @@ export const MAX_TICKETS = 10_000;
 interface Stored { ticket: JudgeTicket; usedAsJudge: boolean; usedAsChecker: boolean }
 
 /**
- * `${relay key}:${network}:${accountId}` → the account's one live open ticket; recovery tickets under
+ * `${relay key}:${network}:${accountId}` → the account's one live open ticket (`…:rebind:${accountId}`: its one
+ * live rebind ticket, so neither displaces the other); recovery tickets under
  * `${relay key}:${network}:recovery:${accountId}:${requestCommit}` (keyed by relay too: tests run two in one
  * process). Insertion order = issue order (one TTL), so expiry is a prefix.
  */
 export const tickets = new Map<string, Stored>();
 
 export function ticketKey(self: string, network: string, accountId: string, purpose: JudgePurpose, requestCommit: string): string {
-  return purpose === 'open' ? `${self}:${network}:${accountId}` : `${self}:${network}:recovery:${accountId}:${requestCommit}`;
+  if (purpose === 'open') return `${self}:${network}:${accountId}`;
+  return purpose === 'rebind' ? `${self}:${network}:rebind:${accountId}` : `${self}:${network}:recovery:${accountId}:${requestCommit}`;
 }
 
 function prune(now: number): void {

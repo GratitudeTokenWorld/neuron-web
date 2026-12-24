@@ -3,7 +3,8 @@
  *
  *   POST /judge/ticket   {accountId, requestCommit, ts, sig} (x-network; sig = the account key's) → JudgeTicket
  *                        {purpose:'recovery', accountId, requestCommit, ephPub} → a RECOVERY ticket, only
- *                        for an account whose share this relay holds and has not locked
+ *                        for an account whose share this relay holds and has not locked;
+ *                        signed with purpose 'rebind': only for an account whose face this relay holds
  *   GET  /judge/status   → {slots, running, waiting, frameMs}     (ops)
  *   GET  /judge/held?account=  (x-network) → this relay's SIGNED statement about one account key: does it
  *                        hold the spotcheck half, any binding, a session in flight (face-slots.ts — what a
@@ -46,6 +47,8 @@ import { admitHello, issueTicket, pickSet, type Hello } from './tickets.js';
 import type { Analyzer } from './analyzer.js';
 import { attestFace } from '../attest.js';
 import { heldAnswer } from '../face-slots.js';
+import { rebindFace, rebindGate } from '../face-rebind.js';
+import { validateDescriptor } from '../face.js';
 import { recordReleaseFailure, releaseGate, releaseOnJudgement } from '../recovery.js';
 import { readJsonBody, networkHeader } from '../http-util.js';
 import {
@@ -240,6 +243,15 @@ export function createJudgeService(o: JudgeServiceOptions) {
           ws.close(4403, 'refused'); return;
         }
       }
+      if (purpose === 'rebind') {
+        const gate = rebindGate(h.accountId, network);
+        if (!gate.ok) {
+          log(`[Judge] rebind ${role} hello refused: ${gate.error}`);
+          release(bucket, ws);
+          send(ws, { type: 'result', ok: false, refusal: 'gate', error: gate.error, retryAfterS: gate.retryAfterS });
+          ws.close(4403, 'refused'); return;
+        }
+      }
       const username = typeof h.username === 'string' ? h.username.slice(0, 64) : '';
       const s: Session = { ip, network, purpose, accountId: h.accountId, requestId: h.requestId, username, ephPub: admitted.ephPub };
       if (purpose === 'open') track(ws, `${network}:${h.accountId}`);
@@ -318,6 +330,17 @@ export function createJudgeService(o: JudgeServiceOptions) {
         send(ws, { type: 'result', ok: true, receipt, share: rel.share });
         return;
       }
+      if (sess.purpose === 'rebind') {
+        const reb = await rebindFace({ accountId, network, descriptor: averageDescriptors(r.descriptors), role: 'judge' });
+        log(`[Judge] rebind judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} sweepDist=${stats.sweepMax.toFixed(3)} rebound=${reb.ok ? 'yes' : reb.refusal} | ${stats.presence}`);
+        if (!reb.ok) { send(ws, { type: 'result', ok: false, refusal: reb.refusal, error: reb.error, retryAfterS: reb.retryAfterS }); return; }
+        const receipt = signReceipt({
+          purpose: 'rebind', network, accountId, requestId, ticketsDigest, nullifier: '', frames: r.frames, segments: r.segments,
+          issuedAt: Date.now(), judgePub: self,
+        }, o.attester.priv);
+        send(ws, { type: 'result', ok: true, receipt, rebound: true });
+        return;
+      }
       const out = await attestFace({
         descriptor: averageDescriptors(r.descriptors), accountId, username, network, ip,
         type: PERSONHOOD_JUDGED, typeVersion: PERSONHOOD_JUDGED_VERSION,
@@ -394,6 +417,14 @@ export function createJudgeService(o: JudgeServiceOptions) {
       send(ws, { type: 'result', ok: true, share: rel.share });
       return;
     }
+    if (s.purpose === 'rebind') {
+      const reb = await rebindFace({ accountId: receipt.accountId, network, descriptor: r.descriptor, role: 'checker' });
+      log(`[Judge] rebind spot-checked ${acct} (${draw.indices.length} frames, replayed ${draw.action.action}, `
+        + `sweepDist=${r.sweepMax.toFixed(3)} restDist=${r.restMax.toFixed(3)}, upload=${uploadMs}ms analyse=${analyseMs}ms) rebound=${reb.ok ? 'yes' : reb.refusal}`);
+      if (!reb.ok) { send(ws, { type: 'result', ok: false, refusal: reb.refusal, error: reb.error, retryAfterS: reb.retryAfterS }); return; }
+      send(ws, { type: 'result', ok: true, rebound: true });
+      return;
+    }
     const out = await attestFace({
       descriptor: r.descriptor, accountId: receipt.accountId, username, network, ip,
       type: PERSONHOOD_SPOTCHECK, typeVersion: PERSONHOOD_SPOTCHECK_VERSION, anchor: receipt.nullifier,
@@ -430,7 +461,11 @@ export function createJudgeService(o: JudgeServiceOptions) {
       // Only the account key's holder may issue — and so replace — its live ticket (S38 (f)).
       const checked = checkTicketRequest(body, network);
       if (!checked.ok) { json(res, checked.status, { error: checked.error }); return; }
-      t = issueTicket(network, checked.request.accountId, checked.request.requestCommit, o.attester);
+      if (checked.request.purpose === 'rebind') {
+        const gate = rebindGate(checked.request.accountId, network);
+        if (!gate.ok) { json(res, gate.status, { error: gate.error, retryAfterS: gate.retryAfterS }); return; }
+      }
+      t = issueTicket(network, checked.request.accountId, checked.request.requestCommit, o.attester, Date.now(), checked.request.purpose);
     }
     if (!t) { res.setHeader('Retry-After', '60'); json(res, 503, { error: 'too many open judge tickets on this relay - retry shortly' }); return; }
     json(res, 200, t);
@@ -474,6 +509,14 @@ export function createJudgeService(o: JudgeServiceOptions) {
       console.warn(`[Judge] ⚠ DEV synthetic recovery release acct=${body.accountId.slice(0, 12)}… ${rel.ok ? 'released' : rel.refusal} — no camera was judged`);
       if (!rel.ok) { json(res, rel.refusal === 'face' ? 403 : 429, { error: rel.error, refusal: rel.refusal, retryAfterS: rel.retryAfterS }); return; }
       json(res, 200, { share: rel.share });
+      return;
+    }
+    if (body.purpose === 'rebind') {
+      if (!validateDescriptor(body.descriptor)) { json(res, 400, { error: 'descriptor malformed' }); return; }
+      const reb = await rebindFace({ accountId: body.accountId, network, descriptor: body.descriptor, role: 'dev-synthetic' });
+      console.warn(`[Judge] ⚠ DEV synthetic rebind acct=${body.accountId.slice(0, 12)}… ${reb.ok ? 'done' : reb.refusal} — no camera was judged`);
+      if (!reb.ok) { json(res, reb.refusal === 'face' ? 403 : 429, { error: reb.error, refusal: reb.refusal, retryAfterS: reb.retryAfterS }); return; }
+      json(res, 200, { rebound: true });
       return;
     }
     const out = await attestFace({

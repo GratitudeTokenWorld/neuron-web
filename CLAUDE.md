@@ -202,7 +202,8 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   frames on the checker — `relay/judge/session.ts`, `spot.ts`) and
   `findMatchingFace` (relay, Sybil, judge and checker; and the recovery
   release, `relay/recovery.ts` → `releaseOnJudgement`, on the judge's and the
-  checker's OWN descriptors vs the share's bound nid). Never quantize before
+  checker's OWN descriptors vs the share's bound nid; and the rebind,
+  `relay/face-rebind.ts`, which only ever ADDS a face). Never quantize before
   comparing (`quantizeDescriptor` is for key derivation only). A new gate joins
   this list.
 - **Liveness is judged on the relays (D14, `relay/judge/`)**: no endpoint may

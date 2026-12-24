@@ -2064,7 +2064,7 @@ function getCount() { return state.counter; }"></textarea>
             <h3>Backup secret key</h3>
             <p>Click <strong>Recover with Key Pair</strong> and paste the Base58 code saved at creation (~263 characters). Restores signing and encryption keys without a camera or PIN. The account's PIN requirement is restored from the blob automatically.</p>
             <h3>Re-enrolling your face</h3>
-            <p>Account tab &#8594; Update PIN / Face &#8594; Update Face. Identity is verified by PIN + liveness check before the camera opens. The keys already loaded in the active session are re-encrypted under the new face key - no blob decryption required. Works correctly after a PIN change with no extra steps.</p>
+            <p>Account tab &#8594; Update PIN / Face &#8594; Update Face. For when your face has changed with time. Enter your PIN, then do the same face check as at sign-up: one relay judges it and another checks it. Your face must still match the one they hold; they then recognise both, and your keys are re-encrypted under the new one. Possible once every 180 days.</p>
             <div class="help-callout warn">
               <strong>Save your backup key.</strong> It is shown only once at account creation. If you forget your PIN and lose the backup key, account recovery is not possible.
             </div>

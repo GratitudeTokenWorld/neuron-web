@@ -25,6 +25,17 @@ async function recover(d: Device, username: string, pin: string): Promise<string
   return (await status.textContent()) ?? '';
 }
 
+async function updateFace(d: Device, username: string, pin: string): Promise<string> {
+  await d.page.click('[data-tab="account"]');
+  const value = await d.page.locator('#updateSecurityAccount option', { hasText: username }).first().getAttribute('value', { timeout: 60_000 });
+  await d.page.selectOption('#updateSecurityAccount', value!);
+  await d.page.click('#btnUpdateFace');
+  await enterPin(d, pin, /PIN/i);
+  const status = d.page.locator('#updateSecurityStatus');
+  await expect(status).toHaveText(/successfully|does not match|failed|needs|Error|refused|recently/i, { timeout: 120_000 });
+  return (await status.textContent()) ?? '';
+}
+
 test.describe('T5 — recovery by judged release (synthetic face)', () => {
   test.describe.configure({ mode: 'serial' });
   test.afterAll(async () => { await closeAllDevices(); });
@@ -50,6 +61,21 @@ test.describe('T5 — recovery by judged release (synthetic face)', () => {
     const d = await openDevice('rec-owner', { headless: true, userDataDir: profileDir(`${ident}-b`), fresh: true, testFaceSeed: seed });
     const text = await recover(d, ident, '1234');
     expect(text).toMatch(/Account recovered/);
+
+    // S41 (e): the face is updated on the relay and re-sealed here, then a wiped device recovers with it.
+    const rebind = await updateFace(d, ident, '1234');
+    expect(rebind).toMatch(/Face updated successfully/);
+    await d.close();
+    const e = await openDevice('rec-after', { headless: true, userDataDir: profileDir(`${ident}-c`), fresh: true, testFaceSeed: seed });
+    expect(await recover(e, ident, '1234')).toMatch(/Account recovered/);
+    await e.close();
+  });
+
+  test('someone else at the unlocked device cannot put their face on the account, even with the PIN', async () => {
+    test.setTimeout(300_000);
+    const d = await openDevice('rec-thief', { headless: true, userDataDir: profileDir(`${ident}-c`), testFaceSeed: `${ident}-other-face` });
+    const text = await updateFace(d, ident, '1234');
+    expect(text).toMatch(/does not match this account/);
     await d.close();
   });
 });
