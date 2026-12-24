@@ -2333,8 +2333,10 @@ it proves key possession and a live matching face.
   the latest face by up to the threshold, so without it a chain of look-alikes
   walks it to someone else. A redo within 24 h, for when the second relay failed,
   is measured against the faces before the rebind and does not extend the window.
-- Attacks performed as tests: `relay/judge/rebind.test.ts`. Not yet run with a
-  real camera; the distances real ageing causes are unmeasured.
+- Attacks performed as tests: `relay/judge/rebind.test.ts`. In a browser
+  (`e2e/recovery.spec.ts`, synthetic face, one local relay): the owner rebinds and
+  still recovers on a wiped device; another face with the PIN is refused. Not yet
+  run across two relays or with a real camera; the distances real ageing causes are unmeasured.
 
 **Liveness is judged on the relays (D14, built 2026-12-20: account creation,
 and since the same day recovery's share release — above).** Until then `/face-verify/verify` took a client-supplied descriptor and

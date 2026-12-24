@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { closeAllDevices, createAccount, enterPin, E2E_RUN, openDevice, profileDir, type Device } from './device';
+import { closeAllDevices, createAccount, enterPin, E2E_RUN, openDevice, pinDialogUp, profileDir, type Device } from './device';
 
 /**
  * TESTPLAN T5, headless: recover a v3 account on a wiped device through the
@@ -30,8 +30,10 @@ async function updateFace(d: Device, username: string, pin: string): Promise<str
   const value = await d.page.locator('#updateSecurityAccount option', { hasText: username }).first().getAttribute('value', { timeout: 60_000 });
   await d.page.selectOption('#updateSecurityAccount', value!);
   await d.page.click('#btnUpdateFace');
-  await enterPin(d, pin, /PIN/i);
   const status = d.page.locator('#updateSecurityStatus');
+  // No dialog when the PIN was entered moments ago (requirePin's session cache).
+  await expect.poll(async () => await pinDialogUp(d, /PIN/i) || !!(await status.textContent())?.trim(), { timeout: 60_000 }).toBe(true);
+  if (await pinDialogUp(d, /PIN/i)) await enterPin(d, pin, /PIN/i);
   await expect(status).toHaveText(/successfully|does not match|failed|needs|Error|refused|recently/i, { timeout: 120_000 });
   return (await status.textContent()) ?? '';
 }
@@ -73,6 +75,8 @@ test.describe('T5 — recovery by judged release (synthetic face)', () => {
 
   test('someone else at the unlocked device cannot put their face on the account, even with the PIN', async () => {
     test.setTimeout(300_000);
+    // The closed browser's tab lock counts until it is 5 s old (tab-lock.ts).
+    await new Promise((r) => setTimeout(r, 6_000));
     const d = await openDevice('rec-thief', { headless: true, userDataDir: profileDir(`${ident}-c`), testFaceSeed: `${ident}-other-face` });
     const text = await updateFace(d, ident, '1234');
     expect(text).toMatch(/does not match this account/);
