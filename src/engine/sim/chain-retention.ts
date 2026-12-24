@@ -513,7 +513,7 @@ export function measureBuiltCheckpoint(chains: MeasuredChains): BuiltCheckpointC
   const statement: CheckpointStatement = {
     network: 'testnet', accountId: a.keys.pub, seq: 1, prev: a.blocks[0]!.hash,
     throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
-    balance: h.balance, pending: 12_500n, ubiThrough: 0, ubi: 0n, pooled: [],
+    balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: a.blocks[0]!.hash, ubiThrough: 0, ubi: 0n, pooled: [],
   };
   const ts = h.timestamp + 1;
   const cosigs = [generateKeyPair(), generateKeyPair()].map(k => cosign(statement, k, ts, ts + MAX_ATTESTATION_TTL_MS));
@@ -760,7 +760,7 @@ export function measurePruning(years: number, paymentsPerYear: number, ts0 = Dat
       const statement: CheckpointStatement = {
         network: 'testnet', accountId: a.keys.pub, seq: ++seq, prev: prevCp,
         throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
-        balance: h.balance, pending: 0n, ubiThrough: 0, ubi: 0n, pooled: [],
+        balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: seq - 1, keptPrev: prevCp, ubiThrough: 0, ubi: 0n, pooled: [],
       };
       const t = start + 1;
       const cosigs = cosigners.map(k => cosign(statement, k, t, t + MAX_ATTESTATION_TTL_MS));

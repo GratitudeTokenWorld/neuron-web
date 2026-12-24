@@ -3,6 +3,7 @@ import { sign, verify } from './keys.js';
 import { bytesToHex, hexToBytes, hashHex, type Hex } from './hash.js';
 import { MAX_ATTESTATION_TTL_MS, type QuorumPolicy } from './attestation.js';
 import { balanceBase } from './chain-step.js';
+import { heldTokens, tokensRoot } from './nft.js';
 import { STORAGE_EPOCH_MS, storageTiming } from '../content/provider-ledger.js';
 import type { Block, BlockContent } from './block.js';
 
@@ -27,11 +28,19 @@ import type { Block, BlockContent } from './block.js';
  * refuses anything else — a second encoding of one statement would be a second
  * block hash for one checkpoint.
  *
- *   statement = u8 version (2) | str network | accountId 33 | uv seq | prev 32
+ *   statement = u8 version (3) | str network | accountId 33 | uv seq | prev 32
  *             | uv throughIndex | throughHash 32 | throughRoot 32 | ubig balance | ubig pending
+ *             | uv nPending | nPending × uv index (strictly ascending)
+ *             | uv nTokens | tokensRoot 32 (only if nTokens > 0) | uv keptSeq | keptPrev 32
  *             | uv ubiThrough | ubig ubi | uv nPooled | nPooled × sendHash 32 (strictly ascending)
  *
- * v2 (D21, DECISIONS 2026-12-20 evening): `pooled` names the account's own
+ * v3 (D27, DECISIONS 2026-12-24): `pendingReceives` lists, by chain index, the
+ * receives through `throughIndex` whose source was not shown. A covered receive
+ * NOT listed is credited for good (pending-credits.ts → isBaked). `throughHash`
+ * commits the chain, so an index names one block at 1–3 B instead of 32.
+ * `tokens`/`tokensRoot` commit the NFTs held with their custody shown (nft.ts),
+ * and `keptSeq`/`keptPrev` link to the last permanent checkpoint before this one.
+ * D21's fields (DECISIONS 2026-12-20 evening): `pooled` names the account's own
  * sends that went to the UBI pot at this checkpoint (unclaimed and unrecalled
  * for `poolAfterMs`), and `ubi`/`ubiThrough` credit the account's share of the
  * pot for the global periods up to `ubiThrough` (engine/core/ubi.ts).
@@ -40,7 +49,7 @@ import type { Block, BlockContent } from './block.js';
  *   signed    = str DOMAIN | uv len | statement | uv issuedAt | uv expiresAt | signer 33
  */
 
-export const CHECKPOINT_VERSION = 2;
+export const CHECKPOINT_VERSION = 3;
 const DOMAIN = 'neuron-checkpoint-v1';
 /** Cosignatures one record may carry; each costs a verify, so refused before any is checked. */
 export const MAX_COSIGS = 8;
@@ -48,6 +57,12 @@ export const MAX_COSIGS = 8;
 const MAX_NETWORK_BYTES = 32;
 /** Sends one checkpoint may pool; more wait for the next (an honest writer checkpoints again). */
 export const MAX_POOLED = 64;
+/**
+ * Unshown receives one statement may list. Only the account itself writes its
+ * receives, and an honest client writes none of an unshown send, so this caps a
+ * forger's record (≤ ~4 KB); past it the cosigners refuse and light claims wait.
+ */
+export const MAX_PENDING_LISTED = 1024;
 
 export interface CheckpointStatement {
   network: string;
@@ -64,6 +79,14 @@ export interface CheckpointStatement {
   balance: bigint;
   /** D16 credit of the chain through `throughIndex` whose source was not shown to the cosigner. */
   pending: bigint;
+  /** Chain indices of those receives (`receive`, `nft-receive`, a `sub-revoke` sweep), strictly ascending. */
+  pendingReceives: number[];
+  /** NFTs held with their custody shown, and the RFC-6962 root over their ascending ids (absent when none). */
+  tokens: number;
+  tokensRoot?: Hex;
+  /** Permanent checkpoints (first of their period) before this one, and the latest one's hash — the open's when none. */
+  keptSeq: number;
+  keptPrev: Hex;
   /** The last global UBI period this account's share is credited through (0: never). Monotone along the chain. */
   ubiThrough: number;
   /** milli-UNIT credited by this checkpoint: the account's share for the periods after the previous `ubiThrough`. */
@@ -91,7 +114,7 @@ export interface Checkpoint {
  * An honest client checkpoints before a send once its chain is this far past
  * its anchor (network/node/checkpoints.ts): what bounds a G2 packet's history
  * in practice. ASSUMED: 256 sends ≈ 66 KB of packet (MEASURED 258 B each), a
- * quarter of MAX_PACKET_HISTORY, for one ~583 B block per 256 (0.9 % growth).
+ * quarter of MAX_PACKET_HISTORY, for one ~620 B block per 256 (0.9 % growth).
  */
 export const CHECKPOINT_SOFT_BLOCKS = 256;
 
@@ -131,6 +154,19 @@ function writeStatement(w: Writer, s: CheckpointStatement) {
   w.hex(s.throughRoot, 32, 'checkpoint.throughRoot');
   w.ubig(s.balance, 'checkpoint.balance');
   w.ubig(s.pending, 'checkpoint.pending');
+  if (!Array.isArray(s.pendingReceives) || s.pendingReceives.length > MAX_PENDING_LISTED) fail(`checkpoint lists at most ${MAX_PENDING_LISTED} pending receives`);
+  w.uv(s.pendingReceives.length, 'checkpoint.pendingReceives');
+  let last = -1;
+  for (const i of s.pendingReceives) {
+    if (!(i > last)) fail('checkpoint.pendingReceives must be strictly ascending');
+    last = i;
+    w.uv(i, 'checkpoint.pendingReceives');
+  }
+  w.uv(s.tokens, 'checkpoint.tokens');
+  if ((s.tokens > 0) !== (s.tokensRoot !== undefined)) fail('checkpoint.tokensRoot is carried exactly when tokens are held');
+  if (s.tokensRoot !== undefined) w.hex(s.tokensRoot, 32, 'checkpoint.tokensRoot');
+  w.uv(s.keptSeq, 'checkpoint.keptSeq');
+  w.hex(s.keptPrev, 32, 'checkpoint.keptPrev');
   w.uv(s.ubiThrough, 'checkpoint.ubiThrough');
   w.ubig(s.ubi, 'checkpoint.ubi');
   if (!Array.isArray(s.pooled) || s.pooled.length > MAX_POOLED) fail(`checkpoint pools at most ${MAX_POOLED} sends`);
@@ -151,7 +187,7 @@ function readStatement(r: Reader): CheckpointStatement {
   const accountId = r.hex(33, 'checkpoint.accountId');
   const seq = r.uv('checkpoint.seq');
   if (seq < 1) fail('checkpoint.seq must be ≥ 1');
-  const head = {
+  const core = {
     network, accountId, seq,
     prev: r.hex(32, 'checkpoint.prev'),
     throughIndex: r.uv('checkpoint.throughIndex'),
@@ -159,6 +195,21 @@ function readStatement(r: Reader): CheckpointStatement {
     throughRoot: r.hex(32, 'checkpoint.throughRoot'),
     balance: r.ubig('checkpoint.balance'),
     pending: r.ubig('checkpoint.pending'),
+  };
+  const nPending = r.uv('checkpoint.pendingReceives');
+  if (nPending > MAX_PENDING_LISTED) fail(`checkpoint lists at most ${MAX_PENDING_LISTED} pending receives`);
+  const pendingReceives: number[] = [];
+  for (let i = 0; i < nPending; i++) {
+    const at = r.uv('checkpoint.pendingReceives');
+    if (i > 0 && !(at > pendingReceives[i - 1]!)) fail('checkpoint.pendingReceives must be strictly ascending');
+    pendingReceives.push(at);
+  }
+  const tokens = r.uv('checkpoint.tokens');
+  const head = {
+    ...core, pendingReceives, tokens,
+    ...(tokens > 0 ? { tokensRoot: r.hex(32, 'checkpoint.tokensRoot') } : {}),
+    keptSeq: r.uv('checkpoint.keptSeq'),
+    keptPrev: r.hex(32, 'checkpoint.keptPrev'),
     ubiThrough: r.uv('checkpoint.ubiThrough'),
     ubi: r.ubig('checkpoint.ubi'),
   };
@@ -192,21 +243,41 @@ export function decodeStatement(bytes: Uint8Array): CheckpointStatement {
 export function encodeCheckpoint(c: Checkpoint): Uint8Array {
   const w = new Writer();
   writeStatement(w, c.statement);
-  if (!Array.isArray(c.cosigs) || c.cosigs.length < 1 || c.cosigs.length > MAX_COSIGS) {
-    fail(`a checkpoint carries 1..${MAX_COSIGS} cosignatures`);
+  writeCosigs(w, c.cosigs, 'checkpoint');
+  return w.done();
+}
+
+/** Cosignatures as every cosigned record carries them: count 1..8, strictly ascending by signer. */
+export function writeCosigs(w: Writer, cosigs: readonly Cosignature[], what: string): void {
+  if (!Array.isArray(cosigs) || cosigs.length < 1 || cosigs.length > MAX_COSIGS) {
+    fail(`a ${what} carries 1..${MAX_COSIGS} cosignatures`);
   }
-  const sorted = [...c.cosigs].sort((a, b) => (a.signer < b.signer ? -1 : a.signer > b.signer ? 1 : 0));
-  w.uv(sorted.length, 'checkpoint.cosigs');
+  const sorted = [...cosigs].sort((a, b) => (a.signer < b.signer ? -1 : a.signer > b.signer ? 1 : 0));
+  w.uv(sorted.length, `${what}.cosigs`);
   let prev: string | undefined;
   for (const cs of sorted) {
-    if (prev !== undefined && !(prev < cs.signer)) fail('checkpoint: a signer cosigns twice');
+    if (prev !== undefined && !(prev < cs.signer)) fail(`${what}: a signer cosigns twice`);
     prev = cs.signer;
     w.hex(cs.signer, 33, 'cosig.signer');
     w.uv(cs.issuedAt, 'cosig.issuedAt');
     w.uv(cs.expiresAt, 'cosig.expiresAt');
     w.hex(cs.sig, 64, 'cosig.sig');
   }
-  return w.done();
+}
+
+/** Strict reader of {@link writeCosigs}: one encoding per set. */
+export function readCosigs(r: Reader, what: string): Cosignature[] {
+  const n = r.uv(`${what}.cosigs`);
+  if (n < 1 || n > MAX_COSIGS) fail(`a ${what} carries 1..${MAX_COSIGS} cosignatures, not ${n}`);
+  const cosigs: Cosignature[] = [];
+  let prev: string | undefined;
+  for (let i = 0; i < n; i++) {
+    const signer = r.hex(33, 'cosig.signer');
+    if (prev !== undefined && !(prev < signer)) fail(`${what}: cosignatures not strictly ascending by signer`);
+    prev = signer;
+    cosigs.push({ signer, issuedAt: r.uv('cosig.issuedAt'), expiresAt: r.uv('cosig.expiresAt'), sig: r.hex(64, 'cosig.sig') });
+  }
+  return cosigs;
 }
 
 /**
@@ -219,16 +290,7 @@ export function encodeCheckpoint(c: Checkpoint): Uint8Array {
 export function decodeCheckpoint(bytes: Uint8Array): Checkpoint {
   const r = new Reader(bytes);
   const statement = readStatement(r);
-  const n = r.uv('checkpoint.cosigs');
-  if (n < 1 || n > MAX_COSIGS) fail(`a checkpoint carries 1..${MAX_COSIGS} cosignatures, not ${n}`);
-  const cosigs: Cosignature[] = [];
-  let prev: string | undefined;
-  for (let i = 0; i < n; i++) {
-    const signer = r.hex(33, 'cosig.signer');
-    if (prev !== undefined && !(prev < signer)) fail('checkpoint: cosignatures not strictly ascending by signer');
-    prev = signer;
-    cosigs.push({ signer, issuedAt: r.uv('cosig.issuedAt'), expiresAt: r.uv('cosig.expiresAt'), sig: r.hex(64, 'cosig.sig') });
-  }
+  const cosigs = readCosigs(r, 'checkpoint');
   if (r.pos !== bytes.length) fail(`checkpoint: ${bytes.length - r.pos} trailing byte(s)`);
   return { statement, cosigs };
 }
@@ -251,9 +313,9 @@ export function checkpointHash(c: Checkpoint): Hex {
 // ── Cosigning ───────────────────────────────────────────────────────────────
 
 /** What a cosigner signs: domain-separated, the window and its own key bound in. */
-export function cosignMessage(statement: Uint8Array, issuedAt: number, expiresAt: number, signer: Hex): Uint8Array {
+export function cosignMessage(statement: Uint8Array, issuedAt: number, expiresAt: number, signer: Hex, domain = DOMAIN): Uint8Array {
   const w = new Writer();
-  w.str(DOMAIN, 'domain');
+  w.str(domain, 'domain');
   w.uv(statement.length, 'statement');
   w.bytes(statement);
   w.uv(issuedAt, 'issuedAt');
@@ -361,12 +423,24 @@ export function quorumError(
 // ── The block rule ──────────────────────────────────────────────────────────
 
 /** The previous anchor of a chain: its latest checkpoint block, or the open (seq 0, nothing claimed). */
-export interface CheckpointAnchor { hash: Hex; seq: number; ubiThrough: number }
+export interface CheckpointAnchor {
+  hash: Hex; seq: number; ubiThrough: number;
+  /** What it covered (−1: the open covers nothing) and which receives it left pending: every other one it covered is final (D27). */
+  through: number; pendingReceives: readonly number[];
+}
+/** The chain's latest permanent checkpoint (stale-source.ts) — or its open — and how many there are. */
+export interface KeptAnchor { hash: Hex; seq: number }
 
 /** What a checkpoint's pooled list is checked against: the account's OWN held chain (none for a light verifier). */
 export interface OwnChainView {
   /** This account's own block with `hash`, if the held chain has it. */
   ownBlock(hash: Hex): BlockContent | undefined;
+  /** This account's own block at `index`, if the held chain has it. */
+  ownAt(index: number): BlockContent | undefined;
+  /** The held chain, genesis first. */
+  chain: readonly BlockContent[];
+  /** Its latest permanent checkpoint, or its open. */
+  kept: KeptAnchor;
   /** Already recalled or pooled earlier on this chain. */
   resolvedOnChain(sendHash: Hex): boolean;
   /** The chain is a sub-account's (no UBI share: one human, one share). */
@@ -410,6 +484,10 @@ export function checkpointBlockError(
   if (s.ubi > 0n && anchor && s.ubiThrough === anchor.ubiThrough) return 'checkpoint credits UBI for no new period';
   if (s.ubi > 0n && s.ubiThrough === 0) return 'checkpoint credits UBI for no period';
   if (own?.isSubAccount && (s.ubi !== 0n || s.ubiThrough !== 0)) return 'a sub-account has no UBI share (its human claims once)';
+  if (anchor && own) {
+    const err = pendingListError(s, anchor, own);
+    if (err) return err;
+  }
   if (s.pooled.length) {
     const ref = refereeQuorumError(policy);
     if (ref) return `checkpoint pools sends: ${ref}`;
@@ -425,15 +503,38 @@ export function checkpointBlockError(
   return cosignaturesError(cp, block.timestamp, policy);
 }
 
+/**
+ * D27's part of the block rule, on the account's own chain alone: the listed
+ * receives are this chain's, their amounts are exactly `pending`, nothing an
+ * earlier checkpoint made final is listed again, and the token root is what the
+ * chain and the list give. That an UNLISTED receive's source was really shown
+ * is what the k cosigners vouch for: no single chain can prove it.
+ */
+function pendingListError(s: CheckpointStatement, anchor: CheckpointAnchor, own: OwnChainView): string | undefined {
+  const before = new Set(anchor.pendingReceives);
+  let sum = 0n;
+  for (const i of s.pendingReceives) {
+    const r = i <= s.throughIndex ? own.ownAt(i) : undefined;
+    if (!r || (r.type !== 'receive' && r.type !== 'nft-receive' && r.type !== 'sub-revoke')) return 'checkpoint lists a pending receive that is not one of its chain';
+    if (i <= anchor.through && !before.has(i)) return 'checkpoint un-credits a receive an earlier checkpoint made final';
+    if (r.type !== 'nft-receive') sum += r.amount ?? 0n;
+  }
+  if (sum !== s.pending) return 'checkpoint pending is not the sum of the receives it lists';
+  const tokens = heldTokens(own.chain, s.throughIndex, s.pendingReceives);
+  if (s.tokens !== tokens.length || s.tokensRoot !== tokensRoot(tokens)) return 'checkpoint tokens are not what its chain holds';
+  if (s.keptSeq !== own.kept.seq || s.keptPrev !== own.kept.hash) return 'checkpoint does not follow the chain\'s last permanent checkpoint';
+  return undefined;
+}
+
 /** The latest anchor strictly before `beforeIndex` in a held chain (chain[0] is the open). */
 export function anchorBefore(chain: readonly Block[], beforeIndex: number): CheckpointAnchor | undefined {
   for (let i = Math.min(beforeIndex, chain.length) - 1; i >= 0; i--) {
     const b = chain[i]!;
-    if (b.type === 'open' || b.type === 'sub-open') return { hash: b.hash, seq: 0, ubiThrough: 0 };
+    if (b.type === 'open' || b.type === 'sub-open') return { hash: b.hash, seq: 0, ubiThrough: 0, through: -1, pendingReceives: [] };
     if (b.type === 'checkpoint') {
       try {
         const s = checkpointFromHex(b.checkpoint).statement;
-        return { hash: b.hash, seq: s.seq, ubiThrough: s.ubiThrough };
+        return { hash: b.hash, seq: s.seq, ubiThrough: s.ubiThrough, through: s.throughIndex, pendingReceives: s.pendingReceives };
       } catch { return undefined; }
     }
   }

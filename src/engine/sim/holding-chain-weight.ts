@@ -50,7 +50,7 @@
  */
 
 import { createBlock, type Block, type BlockContent } from '../core/block.js';
-import { Writer, MAX_BLOB_BYTES } from '../core/block-codec.js';
+import { Writer } from '../core/block-codec.js';
 import { bytesToHex, hashHex, utf8ToBytes, type Hex } from '../core/hash.js';
 import { generateKeyPair, sign, verify, type KeyPair } from '../core/keys.js';
 import type { AccountAccumulator } from '../core/accumulator.js';
@@ -59,6 +59,9 @@ import { GB_BYTES } from '../content/storage-settlement.js';
 import { REDUNDANCY_TARGET } from '../content/custody.js';
 import { measureBlock, measureBlockSizes, sizeOf, type BlockSize } from './chain-retention.js';
 import { PRICE_MILLI_PER_GB_PERIOD } from './holding-pay.js';
+
+/** The blob cap this was measured at (2026-12-21; the codec's rose to 8,192 with checkpoint v3). */
+const MAX_BLOB_BYTES = 4096;
 
 export const GiB = GB_BYTES;
 export const MiB = 1024 * 1024;

@@ -1,6 +1,6 @@
-// Each `it.fails` asserts the SECURE behaviour of a known hole (ARCHITECTURE §13): green while the hole is open,
-// reported as a failure by vitest the day it closes — then make it a plain `it`. Found 2026-12-21 attacking the
-// pruning prerequisites; both need a decision before a fix (PROPOSALS D24, D25).
+// S43 and S44 (ARCHITECTURE §13), found 2026-12-21 attacking the pruning prerequisites and closed 2026-12-24 by D24
+// and D25: the attacks as first written, now failing. The fixes' own tests: nft-custody, checkpoint-baked and
+// sub-cut (.test.ts, here and in relay/).
 import { describe, it, expect } from 'vitest';
 
 import { MINT } from './engine/types.js';
@@ -8,8 +8,9 @@ import { generateKeyPair, type KeyPair } from '../engine/core/keys.js';
 import { deriveCommitment } from '../engine/core/identity.js';
 import { createOpenBlock, createBlock, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
-import { attestAt, testIdentityPolicy } from '../engine/core/test-identity.js';
+import { attestAt, testIdentityPolicy, TEST_ATTESTERS } from '../engine/core/test-identity.js';
 import { createSubOpenBlock } from '../engine/core/sub-accounts.js';
+import { cosignSubCut, subCutToHex } from '../engine/core/sub-cut.js';
 import { nftTokenId } from './engine/nft-state.js';
 import { EngineLedger } from './engine-ledger.js';
 
@@ -61,7 +62,7 @@ describe('S43 — an nft-receive of an unheld source is applied as custody (the 
 
   // Goal: own a token nobody sent you, on every node that replays your chain before its owner's (replay is
   // accountId-sorted: grind a low key). Cost: one signature. The view then lets the thief send or BURN it.
-  it.fails('a forged nft-receive applied before the owner\'s chain does not take the token', () => {
+  it('a forged nft-receive applied before the owner\'s chain does not take the token', () => {
     const { owner, tokenId } = minted();
     const thief = open();
     append(thief, { type: 'nft-receive', tokenId, sourceHash: 'ab'.repeat(32) });   // names a send that does not exist
@@ -71,7 +72,7 @@ describe('S43 — an nft-receive of an unheld source is applied as custody (the 
   });
 
   // Goal: deny a transfer to its recipient. One signature naming the real nft-send, applied first.
-  it.fails('a stranger\'s nft-receive naming a real transfer does not refuse the recipient\'s own', () => {
+  it('a stranger\'s nft-receive naming a real transfer does not refuse the recipient\'s own', () => {
     const { owner, tokenId } = minted();
     const bob = open(), mal = open();
     const s = append(owner, { type: 'nft-send', tokenId, recipient: pub(bob) });
@@ -92,28 +93,32 @@ describe('S44 — a sub-revoke may cut BELOW a payment the sub already made', ()
     receive(shop, payment);
     return { luci, home, shop, funded, payment };
   }
-  const revoke = (main: Chain, child: Chain, cut: Block) =>
-    append(main, { type: 'sub-revoke', recipient: pub(child), sourceHash: cut.hash, cutIndex: cut.index, amount: cut.balance, balance: head(main).balance + cut.balance });
+  const revoke = (main: Chain, child: Chain, cut: Block, outcome?: string) =>
+    append(main, { type: 'sub-revoke', ...(outcome ? { outcome } : {}), recipient: pub(child), sourceHash: cut.hash, cutIndex: cut.index, amount: cut.balance, balance: head(main).balance + cut.balance });
 
   it('control: the payment credits the shop, and a revoke cut AT the payment leaves it credited', () => {
     const { luci, home, shop, payment } = paid();
     const l = ledger();
     expect(l.replayPersisted([...luci.blocks, ...home.blocks, ...shop.blocks]).failed).toBe(0);
     expect(l.getPendingCredit(pub(shop))).toBe(0);
-    expect(l.addBlock(revoke(luci, home, payment)).success).toBe(true);
+    const statement = { network: 'testnet', main: pub(luci), sub: pub(home), cutIndex: payment.index, cutHash: payment.hash };
+    const at = head(luci).timestamp + 1000;
+    const record = subCutToHex({ statement, cosigs: TEST_ATTESTERS.map(a => cosignSubCut(statement, a, at)) });
+    expect(l.addBlock(revoke(luci, home, payment, record)).success).toBe(true);
     expect(l.getPendingCredit(pub(shop))).toBe(0);
     expect(l.getAccountBalance(pub(shop))).toBe(Number(MINT) + 1000);
   });
 
   // Goal: spend the same 1000 twice as one human. Pay from a sub-account, take the goods, then revoke the sub
   // with a cut BEFORE the payment: the sweep returns the 1000 to the main and the shop's credit goes back to
-  // pending for good. Cost: nothing — `subRevokeError` does not bind the cut to the sub's head.
-  it.fails('a credit released from a sub-account\'s payment survives a later revoke that cuts before it', () => {
+  // pending for good. Cost was nothing; a cut now needs k referees,
+  // and none signs one under a payment it saw claimed (relay/sub-cuts.test.ts).
+  it('a credit released from a sub-account\'s payment survives a later revoke that cuts before it', () => {
     const { luci, home, shop, funded } = paid();
     const l = ledger();
     expect(l.replayPersisted([...luci.blocks, ...home.blocks, ...shop.blocks]).failed).toBe(0);
     expect(l.getPendingCredit(pub(shop))).toBe(0);
-    l.addBlock(revoke(luci, home, funded));                 // cut one block below the payment, sweeping 1000
+    expect(l.addBlock(revoke(luci, home, funded)).error).toMatch(/^sub-revoke/);   // cut one block below the payment, sweeping 1000
     expect(l.getPendingCredit(pub(shop))).toBe(0);
   });
 });

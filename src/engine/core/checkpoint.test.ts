@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   cosign, decodeCheckpoint, encodeCheckpoint, encodeStatement, cosignaturesError, checkpointPolicyFrom,
-  periodOf, checkpointFromHex, decodeStatement, MAX_COSIGS, MAX_POOLED, type Checkpoint, type CheckpointStatement,
+  periodOf, checkpointFromHex, decodeStatement, MAX_COSIGS, MAX_PENDING_LISTED, MAX_POOLED, type Checkpoint, type CheckpointStatement,
 } from './checkpoint.js';
 import { generateKeyPair } from './keys.js';
 import { bytesToHex } from './hash.js';
@@ -12,7 +12,7 @@ const T = 1_766_000_000_000;
 const stmt = (over: Partial<CheckpointStatement> = {}): CheckpointStatement => ({
   network: 'testnet', accountId: '02' + 'ab'.repeat(32), seq: 1, prev: 'cd'.repeat(32),
   throughIndex: 7, throughHash: 'ef'.repeat(32), throughRoot: '12'.repeat(32),
-  balance: 1_000_000_000n, pending: 5_000n, ubiThrough: 0, ubi: 0n, pooled: [], ...over,
+  balance: 1_000_000_000n, pending: 5_000n, pendingReceives: [3], tokens: 0, keptSeq: 0, keptPrev: '34'.repeat(32), ubiThrough: 0, ubi: 0n, pooled: [], ...over,
 });
 const signed = (s = stmt(), at = T): Checkpoint => ({ statement: s, cosigs: TEST_ATTESTERS.map(a => cosign(s, a, at)) });
 const policy = checkpointPolicyFrom(testIdentityPolicy('testnet'));
@@ -35,9 +35,8 @@ describe('checkpoint record — one binary encoding per statement', () => {
     expect(() => decodeCheckpoint(Uint8Array.of(...bytes, 0))).toThrow(/trailing/);
     // Truncated.
     expect(() => decodeCheckpoint(bytes.slice(0, -1))).toThrow(/truncated/);
-    // Unknown version — v1 (pre-D21, no UBI/pool fields) included.
-    expect(() => decodeCheckpoint(Uint8Array.of(1, ...bytes.slice(1)))).toThrow(/version/);
-    expect(() => decodeCheckpoint(Uint8Array.of(3, ...bytes.slice(1)))).toThrow(/version/);
+    // Unknown version — v2 (pre-D27, no list of what is pending) included: dropped outright.
+    for (const v of [1, 2, 4]) expect(() => decodeCheckpoint(Uint8Array.of(v, ...bytes.slice(1)))).toThrow(/version/);
     // Pooled hashes out of order, or past the cap.
     const two = { ...c.statement, pooled: ['11'.repeat(32), '22'.repeat(32)] };
     expect(() => encodeStatement({ ...two, pooled: [...two.pooled].reverse() })).toThrow(/ascending/);
@@ -46,6 +45,18 @@ describe('checkpoint record — one binary encoding per statement', () => {
     expect(() => decodeStatement(flipped)).toThrow(/ascending/);
     expect(() => encodeStatement({ ...c.statement, pooled: Array.from({ length: MAX_POOLED + 1 }, (_, i) => i.toString(16).padStart(64, '0')) })).toThrow(/at most/);
     expect(decodeStatement(sb)).toEqual(two);
+    // D27's list: strictly ascending, capped, minimal; a token root exactly when tokens are held.
+    const three = { ...c.statement, pendingReceives: [1, 3, 5], tokens: 2, tokensRoot: '56'.repeat(32) };
+    const tb = encodeStatement(three);
+    expect(decodeStatement(tb)).toEqual(three);
+    for (const pendingReceives of [[3, 1], [3, 3], [-1], [1.5]]) expect(() => encodeStatement({ ...three, pendingReceives })).toThrow();
+    const at = tb.findIndex((_, i) => tb[i] === 3 && tb[i + 1] === 1 && tb[i + 2] === 3 && tb[i + 3] === 5);
+    expect(at).toBeGreaterThan(0);
+    for (const bad of [[3, 3, 1, 5], [3, 1, 1, 5]]) expect(() => decodeStatement(Uint8Array.of(...tb.slice(0, at), ...bad, ...tb.slice(at + 4)))).toThrow(/ascending/);
+    expect(() => decodeStatement(Uint8Array.of(...tb.slice(0, at), 3, 0x81, 0x00, 3, 5, ...tb.slice(at + 4)))).toThrow(/non-minimal/);
+    expect(() => encodeStatement({ ...three, pendingReceives: Array.from({ length: MAX_PENDING_LISTED + 1 }, (_, i) => i) })).toThrow(/at most/);
+    expect(() => encodeStatement({ ...three, tokens: 0 })).toThrow(/tokensRoot/);
+    expect(() => encodeStatement({ ...three, tokensRoot: undefined })).toThrow(/tokensRoot/);
     // Non-minimal varint for the cosig count: 0x82 0x00 means 2, padded.
     const padded = Uint8Array.of(...bytes.slice(0, stmtLen), 0x82, 0x00, ...bytes.slice(stmtLen + 1));
     expect(() => decodeCheckpoint(padded)).toThrow(/non-minimal/);

@@ -169,7 +169,7 @@ describe('the checkpoint block rule — what every holder refuses', () => {
 
   it('pending lowered after signing breaks every cosignature', () => {
     const { carol, eve, v } = setup();
-    checkpoint(eve, v, { statement: s => ({ ...s, pending: 0n }) });
+    checkpoint(eve, v, { statement: s => ({ ...s, pending: 0n, pendingReceives: [] }) });
     expect(verdict(carol, eve).error).toMatch(/cosigned by 0\/2/);
   });
 

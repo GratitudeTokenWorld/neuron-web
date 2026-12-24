@@ -1,7 +1,7 @@
 import type { Block } from '../../engine/core/block.js';
 import type { QuorumPolicy } from '../../engine/core/attestation.js';
 import { checkOpenBlock } from '../../engine/core/open-identity.js';
-import { nftTokenId } from './nft-state.js';
+import { mintsItsToken } from '../../engine/core/nft.js';
 import { balanceBase, chainStepError } from '../../engine/core/chain-step.js';
 import { checkpointBlockError, type CheckpointAnchor, type CheckpointPolicy, type OwnChainView } from '../../engine/core/checkpoint.js';
 import { recallBlockError } from '../../engine/core/send-outcome.js';
@@ -11,13 +11,8 @@ import { subOpenError, subRevokeError } from '../../engine/core/sub-accounts.js'
 export interface RuleContext {
   /** Any block we hold by hash (a cross-account source may be absent: replay order). */
   getBlock(hash: string): Block | undefined;
-  /** Written only by mint/burn — never inferred from ownership. */
-  nftExists(tokenId: string): boolean;
-  /** A mint record is held (nftExists minus burned-only). */
-  nftMinted(tokenId: string): boolean;
-  nftOwner(tokenId: string): string | undefined;
-  /** A receive has already claimed this nft-send (it replayed first). */
-  nftTransferClaimed(sendHash: string): boolean;
+  /** The account's OWN chain's latest block about the token acquired it (its custody shown or not). */
+  nftAcquired(accountId: string, tokenId: string): boolean;
   /** ProviderLedger.validate — the provider rules for storage-* blocks. */
   validateStorage(block: Block): string | null | undefined;
   /** The chain's latest checkpoint (or its open) before `beforeIndex` — read from the held chain. */
@@ -77,40 +72,24 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
   if (block.type === 'nft-mint') {
     if (block.balance !== base) return 'nft-mint must preserve balance';
     if (!block.tokenId || !block.contentRef) return 'nft-mint missing token/content';
-    // Uniqueness from mint/burn records, NOT ownership: a receive replayed first
-    // sets an owner before the mint, and rejecting the genuine mint truncated
-    // the minter's chain on reload. Likewise a burn replayed first (the burner
-    // sorts before the minter): burned with no mint record is accepted only
-    // from the one position the id derives from — (minter, index, content).
-    if (ctx.nftMinted(block.tokenId)) return 'nft tokenId already exists';
-    if (ctx.nftExists(block.tokenId)
-      && block.tokenId !== nftTokenId(block.accountId, block.index, block.contentRef)) {
-      return 'nft tokenId already exists';
-    }
+    // The id derives from this one position, so nobody else can take it first and no order of arrival matters.
+    if (!mintsItsToken(block)) return 'nft-mint: the token id is not this block\'s own';
   }
   if (block.type === 'nft-send') {
     if (!block.tokenId || !block.recipient) return 'nft-send missing token/recipient';
-    // Owner — OR already claimed by a receive that replayed first (cross-account
-    // order). A genuine non-owner forgery is neither, so it's still rejected.
-    if (ctx.nftOwner(block.tokenId) !== block.accountId && !ctx.nftTransferClaimed(block.hash)) {
-      return 'nft-send: not the owner';
-    }
+    // This chain's own history only: whether the custody it rests on is SHOWN is the ledger's
+    // credit rule (D24, nft-state.ts) — an unshown one leaves the send joined, without effect.
+    if (!ctx.nftAcquired(block.accountId, block.tokenId)) return 'nft-send: not the owner';
   }
   if (block.type === 'nft-receive') {
     if (block.balance !== base) return 'nft-receive must preserve balance';
     if (!block.tokenId || !block.sourceHash) return 'nft-receive missing token/source';
-    if (ctx.nftTransferClaimed(block.sourceHash)) return 'source nft-send already received';
-    // Check the source nft-send when held; if absent (replay order), apply
-    // optimistically — any holder of the source rejects a forgery.
-    const src = ctx.getBlock(block.sourceHash);
-    if (src && (src.type !== 'nft-send' || src.recipient !== block.accountId || src.tokenId !== block.tokenId)) {
-      return 'nft-receive does not match source';
-    }
+    // Never refused for its source (absent, already received, another's): it stays pending (D24, SCREENING §28).
   }
   if (block.type === 'nft-burn') {
     if (block.balance !== base) return 'nft-burn must preserve balance';
     if (!block.tokenId) return 'nft-burn missing token';
-    if (ctx.nftOwner(block.tokenId) !== block.accountId) return 'nft-burn: not the owner';
+    if (!ctx.nftAcquired(block.accountId, block.tokenId)) return 'nft-burn: not the owner';
   }
   // Storage: balance conservation FIRST, separately from the provider rules —
   // settle is the one minting type, and nothing else in the stack catches a
@@ -147,9 +126,9 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     if (err) return err;
   }
   if (block.type === 'sub-revoke') {
-    // The main's authority over its sub-accounts is its own key on its own chain.
+    // The main's authority over its sub-accounts is its own key on its own chain; the cut is refereed (D25).
     const own = ctx.ownChain(block.accountId);
-    const err = subRevokeError(block, base, own.genesisType, !!block.recipient && own.subRevoked(block.recipient));
+    const err = subRevokeError(block, base, own.genesisType, !!block.recipient && own.subRevoked(block.recipient), ctx.checkpointPolicy());
     if (err) return err;
   }
   return undefined;

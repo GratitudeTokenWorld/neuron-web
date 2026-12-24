@@ -19,15 +19,11 @@ const head = blk({ index: 0, type: 'open', hash: 'head', balance: 100n });
 function ctx(over: Partial<RuleContext> = {}): RuleContext {
   return {
     getBlock: () => undefined,
-    nftExists: () => false,
-    nftMinted: () => false,
-    nftOwner: () => undefined,
-    nftTransferClaimed: () => false,
-
+    nftAcquired: () => false,
     validateStorage: () => null,
     checkpointAnchor: () => undefined,
     checkpointPolicy: () => checkpointPolicyFrom(POLICY),
-    ownChain: () => ({ ownBlock: () => undefined, resolvedOnChain: () => false, isSubAccount: false, genesisType: 'open', subRevoked: () => false }),
+    ownChain: () => ({ ownBlock: () => undefined, ownAt: () => undefined, chain: [], kept: { hash: '', seq: 0 }, resolvedOnChain: () => false, isSubAccount: false, genesisType: 'open', subRevoked: () => false }),
     ...over,
   };
 }
@@ -110,45 +106,32 @@ describe('checkLinkedBlock — cross-account rules tolerate arriving first', () 
       .toBe('receive does not match source send');
   });
 
-  it('nft-mint uniqueness reads mint/burn records, not an owner set by an earlier receive', () => {
-    const mint = blk({ accountId: 'alice', type: 'nft-mint', tokenId: 't', contentRef: 'c' });
-    expect(checkLinkedBlock(mint, head, ctx({ nftOwner: () => 'bob' }))).toBeUndefined();
-    expect(checkLinkedBlock(mint, head, ctx({ nftExists: () => true }))).toBe('nft tokenId already exists');
+  it('nft-mint: only the position a token id derives from mints it — no other account, index or content, in any order', () => {
+    const genuine = blk({ accountId: 'alice', index: 1, type: 'nft-mint', tokenId: nftTokenId('alice', 1, 'c'), contentRef: 'c' });
+    expect(checkLinkedBlock(genuine, head, ctx())).toBeUndefined();
+    for (const over of [{ accountId: 'mallory' }, { index: 2 }, { contentRef: 'other' }, { tokenId: 't' }]) {
+      expect(checkLinkedBlock({ ...genuine, ...over }, head, ctx())).toMatch(/not this block's own/);
+    }
   });
 
-  it('nft-mint over a burned, never-minted token passes only at the position its id derives from', () => {
-    // A burn replayed before its mint (accountId order) left T burned with no
-    // mint record; the genuine mint is the one whose (minter, index, content) hash to T.
-    const t = nftTokenId('alice', 1, 'c');
-    const burnedOnly = ctx({ nftExists: () => true, nftMinted: () => false });
-    const genuine = blk({ accountId: 'alice', index: 1, type: 'nft-mint', tokenId: t, contentRef: 'c' });
-    expect(checkLinkedBlock(genuine, head, burnedOnly)).toBeUndefined();
-    // Another account, another index or other content cannot claim T.
-    expect(checkLinkedBlock({ ...genuine, accountId: 'mallory' }, head, burnedOnly)).toBe('nft tokenId already exists');
-    expect(checkLinkedBlock({ ...genuine, index: 2 }, head, burnedOnly)).toBe('nft tokenId already exists');
-    expect(checkLinkedBlock({ ...genuine, contentRef: 'other' }, head, burnedOnly)).toBe('nft tokenId already exists');
-    // Once a mint record exists, even the derived position is a duplicate.
-    expect(checkLinkedBlock(genuine, head, ctx({ nftExists: () => true, nftMinted: () => true })))
-      .toBe('nft tokenId already exists');
-  });
-
-  it('nft-send by a non-owner passes only if a receive already claimed it', () => {
+  it('nft-send needs the token on its OWN chain — nobody else\'s receive makes one valid', () => {
     const send = blk({ accountId: 'alice', type: 'nft-send', hash: 'ns', tokenId: 't', recipient: 'bob' });
-    const ownedByBob = ctx({ nftOwner: () => 'bob' });
-    expect(checkLinkedBlock(send, head, ownedByBob)).toBe('nft-send: not the owner');
-    expect(checkLinkedBlock(send, head, { ...ownedByBob, nftTransferClaimed: h => h === 'ns' })).toBeUndefined();
+    expect(checkLinkedBlock(send, head, ctx())).toBe('nft-send: not the owner');
+    expect(checkLinkedBlock(send, head, ctx({ nftAcquired: id => id === 'bob' }))).toBe('nft-send: not the owner');
+    expect(checkLinkedBlock(send, head, ctx({ nftAcquired: id => id === 'alice' }))).toBeUndefined();
   });
 
-  it('nft-receive checks the source only when held', () => {
+  it('nft-receive is never refused for its source: a mismatch joins the chain and stays pending (D24)', () => {
     const recv = blk({ type: 'nft-receive', tokenId: 't', sourceHash: 'ns' });
     expect(checkLinkedBlock(recv, head, ctx())).toBeUndefined();
     const wrong = blk({ accountId: 'alice', type: 'nft-send', hash: 'ns', tokenId: 'other', recipient: 'bob' });
-    expect(checkLinkedBlock(recv, head, ctx({ getBlock: () => wrong }))).toBe('nft-receive does not match source');
+    expect(checkLinkedBlock(recv, head, ctx({ getBlock: () => wrong }))).toBeUndefined();
+    expect(checkLinkedBlock({ ...recv, sourceHash: undefined }, head, ctx())).toBe('nft-receive missing token/source');
   });
 
-  it('nft-burn requires current ownership (no replay tolerance)', () => {
+  it('nft-burn needs the token on its own chain', () => {
     const burn = blk({ type: 'nft-burn', tokenId: 't' });
-    expect(checkLinkedBlock(burn, head, ctx({ nftOwner: () => 'bob' }))).toBeUndefined();
+    expect(checkLinkedBlock(burn, head, ctx({ nftAcquired: id => id === 'bob' }))).toBeUndefined();
     expect(checkLinkedBlock(burn, head, ctx())).toBe('nft-burn: not the owner');
   });
 });

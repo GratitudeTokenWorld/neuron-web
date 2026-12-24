@@ -203,7 +203,7 @@ describe('the candidates at 10⁹ and 10¹⁰ (DERIVED from the labelled inputs)
 
   it('MEASURED inputs: an open block and a checkpoint block', () => {
     console.log(`\n  open ${openBytes} B, checkpoint ${checkpointBytes} B (binary)`);
-    expect(checkpointBytes).toBe(586);                                     // 583 B before checkpoint v2's two UBI fields (§4.6)
+    expect(checkpointBytes).toBe(620);                                     // 586 B before statement v3 (D27, §4.6)
     expect(openBytes).toBe(566);
   });
 

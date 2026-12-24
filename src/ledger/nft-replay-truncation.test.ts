@@ -106,7 +106,7 @@ describe('NFT start-up replay never truncates an honest chain', () => {
     expect(replay.getAccountChain(bobSigner.pub)).toHaveLength(bobHeld.length);  // the gap is not invented
   });
 
-  it('the live path still refuses a genuinely non-owning nft-send', async () => {
+  it('a non-owner\'s nft-send moves nothing: refused off its own chain\'s history, without effect on a forged receive', async () => {
     // bob received and sent back; a second bob send of the same token (a
     // validly-signed double-spend attempt on his own chain) must be refused.
     const t = await roundTrip('burn');
@@ -118,11 +118,10 @@ describe('NFT start-up replay never truncates an honest chain', () => {
     // bob no longer holds it → the local create refuses.
     expect((await ledger.createTransferNft(t.bob.pub, t.tokenId, t.carol.pub, t.bob)).error).toBe('You do not own this NFT');
 
-    // The ambiguity the two-holder rule exists for, on the LIVE path: alice
-    // sent the token to bob (who claimed it), then appends an nft-receive whose
-    // source we do not hold (applied optimistically → alice "holds" too) and
-    // tries to send it on. Her own custody says she holds it; ownership must
-    // still refuse — so the replay fix may not validate against own custody.
+    // Alice sent the token to bob (who claimed it), then appends an nft-receive
+    // whose source nobody holds and sends the token on. Both join her chain
+    // (refusing by this node's view would truncate chains by arrival order, D24)
+    // and neither gives her, or offers anyone, the token.
     {
       const src = testLedger();
       const alice = generateKeyPair();
@@ -137,9 +136,11 @@ describe('NFT start-up replay never truncates an honest chain', () => {
       expect(node.getNftOwner(tok)).toBe(bob.pub);
       const aChain = node.getAccountChain(alice.pub);
       const fakeRecv = signNext(aChain, alice, { type: 'nft-receive', tokenId: tok, sourceHash: 'ab'.repeat(32) });
-      expect(node.addBlock(fakeRecv).success).toBe(true);           // optimistic: source not held
+      expect(node.addBlock(fakeRecv).success).toBe(true);           // pending: source not held
       const resend = signNext(node.getAccountChain(alice.pub), alice, { type: 'nft-send', tokenId: tok, recipient: bob.pub });
-      expect(node.addBlock(resend).error).toBe('nft-send: not the owner');
+      expect(node.addBlock(resend).success).toBe(true);
+      expect(node.getUnclaimedNftsForAccount(bob.pub)).toEqual([]);
+      expect(node.getNftsOwnedBy(alice.pub)).toEqual([]);
       expect(node.getNftOwner(tok)).toBe(bob.pub);
     }
 
@@ -211,6 +212,8 @@ describe('restoreVerifiedBlock refuses what registerVerifiedSend refuses', () =>
 
     const node = testLedger();
     for (const b of source.getAccountChain(bob.pub)) node.addBlock(b);
+    expect(node.isNftBurned(tokenId)).toBe(false);            // what he burned is not shown to be his yet (D24)
+    expect(node.restoreVerifiedBlock(out)).toBe(true);
     expect(node.isNftBurned(tokenId)).toBe(true);
     expect(node.restoreVerifiedBlock(out)).toBe(false);
     expect(node.getUnclaimedNftsForAccount(bob.pub)).toHaveLength(0);
@@ -260,14 +263,14 @@ describe('a burn replayed before its mint does not cut the minter\'s chain', () 
     node.replayPersisted([...w.yChain, ...w.xChain]);
     // x re-uses T's id at its next index: not the id that position derives.
     const again = signNext(node.getAccountChain(w.x.pub), w.x, { type: 'nft-mint', tokenId: w.t, contentRef: 'cid-t' });
-    expect(node.addBlock(again).error).toBe('nft tokenId already exists');
+    expect(node.addBlock(again).error).toMatch(/not this block's own/);
     // Nor may anyone mint over a burned id it does not derive, before the genuine mint is seen.
     const fresh = testLedger();
     fresh.replayPersisted(w.yChain);                          // T burned, never minted here
     const z = generateKeyPair();
     await openAcct(fresh, z, 'z', 'human-z');
     const squat = signNext(fresh.getAccountChain(z.pub), z, { type: 'nft-mint', tokenId: w.t, contentRef: 'cid-t' });
-    expect(fresh.addBlock(squat).error).toBe('nft tokenId already exists');
+    expect(fresh.addBlock(squat).error).toMatch(/not this block's own/);
   });
 });
 

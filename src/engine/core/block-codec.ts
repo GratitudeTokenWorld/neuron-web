@@ -84,11 +84,12 @@ const TYPE_FIELDS: Readonly<Record<BlockType, readonly FieldSpec[]>> = {
   recall: [['sourceHash', 'h32'], ['amount', 'ubig'], ['outcome', 'blob'], ...LINKED],
   // Sub-accounts (sub-accounts.ts): a genesis like an open — no linked fields.
   'sub-open': [['parent', 'pub'], ['label', 'str'], ['delegation', 'sig']],
-  'sub-revoke': [['recipient', 'pub'], ['sourceHash', 'h32'], ['cutIndex', 'uint'], ['amount', 'ubig'], ...LINKED],
+  // … and its revocation carries the referees' record of the cut (sub-cut.ts).
+  'sub-revoke': [['recipient', 'pub'], ['sourceHash', 'h32'], ['cutIndex', 'uint'], ['amount', 'ubig'], ['outcome', 'blob'], ...LINKED],
 };
 
-/** A checkpoint record's bytes (checkpoint.ts MAX_CHECKPOINT_BYTES is the real cap; this is the codec's). */
-export const MAX_BLOB_BYTES = 4096;
+/** A cosigned record's bytes. A checkpoint at its own caps (1,024 pending receives, 64 pooled, 8 cosigners) is ≤ ~7.4 KB; a longer one cannot be encoded, so it is never signed. */
+export const MAX_BLOB_BYTES = 8192;
 
 const HEADER_KEYS = ['accountId', 'index', 'type', 'previousHash', 'shard', 'timestamp', 'balance'] as const;
 const ENVELOPE_KEYS = ['accumulatorRoot', 'hash', 'signature'] as const;

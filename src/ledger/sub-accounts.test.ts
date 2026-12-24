@@ -8,6 +8,7 @@ import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { attestAt, testIdentityPolicy, TEST_ATTESTERS } from '../engine/core/test-identity.js';
 import { createSubOpenBlock, delegationPayload } from '../engine/core/sub-accounts.js';
 import { checkpointToHex, cosign } from '../engine/core/checkpoint.js';
+import { cosignSubCut, subCutToHex, type SubCutRecord } from '../engine/core/sub-cut.js';
 import { getShard } from '../engine/core/partition.js';
 import { EngineLedger } from './engine-ledger.js';
 
@@ -42,8 +43,13 @@ function append(c: Chain, fields: Partial<Block> & { type: Block['type']; balanc
 }
 const send = (c: Chain, to: Chain, amount: bigint) => append(c, { type: 'send', recipient: pub(to), amount, balance: head(c).balance - amount });
 const receive = (c: Chain, src: Block) => append(c, { type: 'receive', sourceHash: src.hash, amount: src.amount!, balance: head(c).balance + src.amount! });
+/** The referees' record of a cut (D25): every designated key over it, in a window at `at`. */
+const cutRecord = (main: string, child: string, cut: Block, at: number): SubCutRecord => {
+  const statement = { network: 'testnet', main, sub: child, cutIndex: cut.index, cutHash: cut.hash };
+  return { statement, cosigs: TEST_ATTESTERS.map(a => cosignSubCut(statement, a, at)) };
+};
 const revoke = (main: Chain, child: Chain, cut: Block) =>
-  append(main, { type: 'sub-revoke', recipient: pub(child), sourceHash: cut.hash, cutIndex: cut.index, amount: cut.balance, balance: head(main).balance + cut.balance });
+  append(main, { type: 'sub-revoke', outcome: subCutToHex(cutRecord(pub(main), pub(child), cut, head(main).timestamp + 1000)), recipient: pub(child), sourceHash: cut.hash, cutIndex: cut.index, amount: cut.balance, balance: head(main).balance + cut.balance });
 function shuffled<T>(xs: readonly T[], seed: number): T[] {
   const out = [...xs];
   let s = seed || 1;
@@ -180,11 +186,12 @@ describe('the author path', () => {
     expect(rcv.error).toBeUndefined();
     expect(l.createSubAccount(main.pub, main, generateKeyPair(), 'Bad Label').error).toBeDefined();
     const before = l.getAccountBalance(main.pub);
-    const rv = l.createSubRevoke(main.pub, main, device.pub);
+    const cut = cutRecord(main.pub, device.pub, l.getAccountHead(device.pub)!, Date.now());
+    const rv = l.createSubRevoke(main.pub, main, cut);
     expect(rv.error).toBeUndefined();
     expect(l.getAccountBalance(main.pub)).toBe(before + 250);
     expect(l.getPendingCredit(main.pub)).toBe(0);
     expect(l.subAccountsOf(main.pub)[0]).toMatchObject({ label: 'phone', cutIndex: 1 });
-    expect(l.createSubRevoke(main.pub, main, device.pub).error).toMatch(/already revoked/);
+    expect(l.createSubRevoke(main.pub, main, cut).error).toMatch(/already revoked/);
   });
 });

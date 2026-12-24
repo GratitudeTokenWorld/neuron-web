@@ -7,7 +7,9 @@ import type { Block } from '../../engine/core/block.js';
  * amount stays PENDING, outside the spendable balance, until the source send is
  *  - proven by a G2 packet (or restored from one), or
  *  - held in a chain this node holds AND backed: its sender's balance after it
- *    still covers every credit of that chain, up to it, that is itself pending.
+ *    still covers every credit of that chain, up to it, that is itself pending, or
+ *  - covered by a cosigned checkpoint of the receive's own chain that does not
+ *    list it as pending (D27): then for good, whatever happens to its source.
  * A send that spends pending credit is kept (never refused: its source may only
  * be late) but is not offered to its recipient until that credit releases.
  *
@@ -28,7 +30,7 @@ export interface CreditContext {
   /**
    * D21 stratum 1: the send was recalled or pooled. Fixed before this
    * fixpoint runs (a function of the held set), so it never releases; a change
-   * to it after a release needs `clear` + re-note (EngineLedger.recomputeCredits).
+   * to it after a release needs `rebuild` (EngineLedger.recomputeCredits).
    */
   isVoided?(sendHash: string): boolean;
   /**
@@ -59,6 +61,8 @@ export interface CreditContext {
    * send's timestamp, so stratum 1 — it never releases.
    */
   datedOut?(recipient: string, index: number, send: Block): boolean;
+  /** D27: `accountId`'s latest held checkpoint covers index and does not list it — final, asked before anything about its source. */
+  isBaked?(accountId: string, index: number): boolean;
 }
 
 /** #bySource key prefix for a sub-account sweep waiting on its cut block. */
@@ -98,12 +102,15 @@ export class PendingCredits {
     return this.#sumPending(accountId, index);
   }
 
+  /** The chain indices of those receives (sweeps included) — what a checkpoint lists (D27). */
+  pendingIndices(accountId: string, index: number): number[] {
+    return [...this.#byAccount.get(accountId) ?? []].map(h => this.#pending.get(h)!.index).filter(i => i <= index);
+  }
+
   /** Is this receive's credit still pending? */
   isPending(receiveHash: string): boolean {
     return this.#pending.has(receiveHash);
   }
-
-
 
   /** Does `send`'s chain cover it without pending credit? */
   isBacked(send: Block): boolean {
@@ -115,16 +122,42 @@ export class PendingCredits {
 
   /** A receive joined a held chain (linkage and S33 already checked). */
   noteReceive(r: Block): void {
-    if (!r.sourceHash || r.amount === undefined) return;
-    const sweep = r.type === 'sub-revoke';
-    const p: Pending = { hash: r.hash, accountId: r.accountId, index: r.index, sourceHash: r.sourceHash, amount: r.amount, sweep };
+    const p = this.#pendingOfBlock(r);
+    if (!p) return;
     if (this.#releasable(p)) {
-      if (!sweep) this.#proven.delete(r.sourceHash);   // consumed (a sweep consumes no proof)
+      if (!p.sweep) this.#proven.delete(p.sourceHash);   // consumed (a sweep consumes no proof)
       return;
     }
-    this.#pending.set(r.hash, p);
+    this.#file(p);
+  }
+
+  /**
+   * From scratch over every held chain, with `proven` sends. All of it is filed
+   * before anything is judged: chain by chain, a recipient would be judged while
+   * its sender's own pending credit is still missing, and released (S50).
+   */
+  rebuild(held: Iterable<Block>, proven: Iterable<Block>): void {
+    this.clear();
+    for (const s of proven) this.#proven.set(s.hash, s);
+    const sends: Block[] = [];
+    for (const b of held) {
+      if (b.type === 'send' && b.recipient && b.amount !== undefined) { sends.push(b); continue; }
+      const p = b.type === 'receive' || b.type === 'sub-revoke' ? this.#pendingOfBlock(b) : undefined;
+      if (p) this.#file(p);
+    }
+    for (const s of sends) this.noteSend(s);
+    this.#settle([...this.#pending.keys()]);
+  }
+
+  #pendingOfBlock(r: Block): Pending | undefined {
+    if (!r.sourceHash || r.amount === undefined) return undefined;
+    return { hash: r.hash, accountId: r.accountId, index: r.index, sourceHash: r.sourceHash, amount: r.amount, sweep: r.type === 'sub-revoke' };
+  }
+
+  #file(r: Pending): void {
+    this.#pending.set(r.hash, r);
     // A sweep waits on its cut block under its own key: the cut may be a send whose receive waits too.
-    const key = sweep ? SWEEP + r.sourceHash : r.sourceHash;
+    const key = r.sweep ? SWEEP + r.sourceHash : r.sourceHash;
     let waiting = this.#bySource.get(key);
     if (!waiting) this.#bySource.set(key, waiting = new Set());
     waiting.add(r.hash);
@@ -154,6 +187,11 @@ export class PendingCredits {
   /** New evidence about `sendHash` (S42: its claim was shown): release what waits on it. */
   recheck(sendHash: string): void {
     this.#resolve([sendHash]);
+  }
+
+  /** A checkpoint of this chain made receives of it final (D27). */
+  recheckAccount(accountId: string): void {
+    this.#settle([...this.#byAccount.get(accountId) ?? []]);
   }
 
   /** Pending receives (not sweeps) with the send each waits on — what a holder may still need evidence for. */
@@ -186,6 +224,7 @@ export class PendingCredits {
   }
 
   #releasable(p: Pending): boolean {
+    if (this.ctx.isBaked?.(p.accountId, p.index)) return true;
     const src = this.ctx.getBlock(p.sourceHash);
     if (p.sweep) return !!src && this.#sweepShown(src, p.accountId, p.amount);
     if (!src || src.type !== 'send' || src.recipient !== p.accountId || src.amount !== p.amount) return false;
@@ -229,17 +268,23 @@ export class PendingCredits {
     if (set && set.size === 0) this.#byAccount.delete(p.accountId);
   }
 
-  /** Release what the given sources now show, and everything that unlocks (worklist, no recursion). */
+  /** Release what the given sources now show, and everything that unlocks. */
   #resolve(sources: string[]): void {
-    const queue = [...sources];
-    while (queue.length) for (const rh of [...this.#bySource.get(queue.pop()!) ?? []]) {
-      const p = this.#pending.get(rh);
+    this.#settle(sources.flatMap(s => [...this.#bySource.get(s) ?? []]));
+  }
+
+  /** Release every listed receive that is now releasable, and what that unlocks (worklist, no recursion). */
+  #settle(receives: string[]): void {
+    const queue = [...receives];
+    const waitingOn = (source: string) => { for (const h of this.#bySource.get(source) ?? []) queue.push(h); };
+    while (queue.length) {
+      const p = this.#pending.get(queue.pop()!);
       if (!p || !this.#releasable(p)) continue;
       this.#remove(p.hash);
       if (!p.sweep) this.#proven.delete(p.sourceHash);
       // A sweep of this chain's cut waits on this chain's pending credit.
       const cut = this.ctx.cutOff?.(p.accountId);
-      if (cut && this.#bySource.has(SWEEP + cut.hash)) queue.push(SWEEP + cut.hash);
+      if (cut) waitingOn(SWEEP + cut.hash);
       // The released credit may back sends of the same chain that spent it.
       const waiting = this.#unbacked.get(p.accountId);
       if (!waiting) continue;
@@ -247,7 +292,7 @@ export class PendingCredits {
         if (!this.isBacked(s)) continue;
         waiting.delete(h);
         this.onBacked(s);
-        queue.push(h);
+        waitingOn(h);
       }
       if (waiting.size === 0) this.#unbacked.delete(p.accountId);
     }

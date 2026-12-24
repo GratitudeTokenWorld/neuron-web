@@ -300,7 +300,7 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
       expect(l.getPendingCredit(eve.pub)).toBe(100);
     });
 
-    it('an NFT transfer is received once', () => {
+    it('an NFT transfer is received once: a repeat joins the chain and stays pending (D24)', () => {
       const alice = generateKeyPair(), eve = generateKeyPair();
       const accA = new AccountAccumulator(), accE = new AccountAccumulator();
       const aOpen = openFor(alice, {}, accA), eOpen = openFor(eve, {}, accE);
@@ -311,7 +311,9 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
       const nr2 = next(eve, nr1, accE, { type: 'nft-receive', balance: MINT, tokenId: mint.tokenId, sourceHash: nsend.hash });
       const l = ledger();
       for (const b of [aOpen, mint, nsend, eOpen, nr1]) expect(l.addBlock(b).success).toBe(true);
-      expect(l.addBlock(nr2)).toEqual({ success: false, error: 'source nft-send already received' });
+      expect(l.addBlock(nr2)).toEqual({ success: true });
+      expect([l.isNftReceivePending(nr1.hash), l.isNftReceivePending(nr2.hash)]).toEqual([false, true]);
+      expect(l.getNftOwner(mint.tokenId!)).toBe(eve.pub);
     });
   });
 

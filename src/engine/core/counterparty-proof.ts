@@ -2,7 +2,10 @@ import { type Block, verifyBlock, computeContentHash } from './block.js';
 import { chainStepError } from './chain-step.js';
 import { AccountAccumulator, verifyInclusion } from './accumulator.js';
 import { verifyAccountHead } from './light-verify.js';
-import { checkpointBlockError, checkpointFromHex, checkpointPolicyFrom, lightBackingError } from './checkpoint.js';
+import {
+  checkpointBlockError, checkpointFromHex, checkpointPolicyFrom, lightBackingError, type CheckpointStatement,
+} from './checkpoint.js';
+import { custodyProof, heldTokens, lightCustodyError, mintsItsToken, type CustodyProof, type TokenStep } from './nft.js';
 import type { QuorumPolicy } from './attestation.js';
 import type { Hex } from './hash.js';
 
@@ -46,6 +49,11 @@ export interface CounterpartyPacket {
   history: Block[];
   /** The anchor checkpoint's parent — what its statement is checked against. Absent when the anchor is the open. */
   anchorParent?: Block;
+  /**
+   * nft-send only: that the anchor checkpoint's token root names this token —
+   * the sender held it, shown (D24). Absent when the history itself mints it.
+   */
+  custody?: CustodyProof;
 }
 
 /**
@@ -80,21 +88,32 @@ export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex): C
   for (const b of blocks) acc.append(b.hash);
   let anchor = sendIndex - 1;
   while (anchor > 0 && blocks[anchor]!.type !== 'checkpoint') anchor--;
+  const send = blocks[sendIndex]!;
+  const custody = anchor > 0 && send.type === 'nft-send' && send.tokenId ? anchorCustody(blocks, blocks[anchor]!, send.tokenId) : undefined;
   return {
     openBlock: blocks[0]!,
     headBlock: blocks[blocks.length - 1]!,
     openInclusionProof: acc.proofHex(0),
-    sendBlock: blocks[sendIndex]!,
+    sendBlock: send,
     sendInclusionProof: acc.proofHex(sendIndex),
     history: blocks.slice(anchor, sendIndex),
     ...(anchor > 0 ? { anchorParent: blocks[anchor - 1]! } : {}),
+    ...(custody ? { custody } : {}),
   };
+}
+
+/** The proof that checkpoint `anchor` of `chain` (genesis first, complete) vouches for `tokenId`, if it does. */
+export function anchorCustody(chain: readonly TokenStep[], anchor: Block, tokenId: Hex): CustodyProof | undefined {
+  try {
+    const s = checkpointFromHex(anchor.checkpoint).statement;
+    return custodyProof(heldTokens(chain, s.throughIndex, s.pendingReceives), tokenId);
+  } catch { return undefined; }
 }
 
 /** Build a mint proof from the MINTER's chain, anchored on `tokenId`'s nft-mint. */
 export function buildMintProofFromChain(blocks: readonly Block[], tokenId: Hex): MintProof | null {
   if (blocks.length === 0) return null;
-  const mintIndex = blocks.findIndex((b) => b.type === 'nft-mint' && b.tokenId === tokenId);
+  const mintIndex = blocks.findIndex((b) => b.tokenId === tokenId && mintsItsToken(b));
   if (mintIndex < 0) return null;
   const acc = new AccountAccumulator();
   for (const b of blocks) acc.append(b.hash);
@@ -176,7 +195,7 @@ export function verifyPacket(
   }
   // The anchor: the open (already verified as leaf 0 under the head) or a cosigned checkpoint.
   const anchor = history[0]!;
-  let anchorPending = 0n;
+  let statement: CheckpointStatement | undefined;
   if (anchor.type === 'open') {
     if (anchor.hash !== packet.openBlock.hash) return { ok: false, reason: 'history does not start at the open' };
   } else if (anchor.type === 'checkpoint') {
@@ -188,12 +207,16 @@ export function verifyPacket(
     if (stepErr) return { ok: false, reason: `checkpoint step: ${stepErr}` };
     const cpErr = checkpointBlockError(anchor, parent!, undefined, checkpointPolicyFrom(identityPolicy));
     if (cpErr) return { ok: false, reason: cpErr };
-    anchorPending = checkpointFromHex(anchor.checkpoint).statement.pending;
+    statement = checkpointFromHex(anchor.checkpoint).statement;
   } else {
     return { ok: false, reason: 'history does not start at a checkpoint or the open' };
   }
-  const backing = lightBackingError(steps, anchorPending);
+  const backing = lightBackingError(steps, statement?.pending ?? 0n);
   if (backing) return { ok: false, reason: backing };
+  if (send.type === 'nft-send') {
+    const custody = lightCustodyError(steps, statement, packet.custody);
+    if (custody) return { ok: false, reason: custody };
+  }
   return { ok: true };
 }
 
@@ -210,6 +233,7 @@ export function verifyMintProof(
   if (mint.type !== 'nft-mint') return { ok: false, reason: 'proof block is not an nft-mint' };
   if (mint.tokenId !== tokenId) return { ok: false, reason: 'mint block is for a different token' };
   if (!mint.contentRef) return { ok: false, reason: 'mint block has no content reference' };
+  if (!mintsItsToken(mint)) return { ok: false, reason: 'the token id is not this mint\'s own' };
   return verifyChainInclusion(
     proof.openBlock, proof.headBlock, proof.openInclusionProof,
     mint, proof.mintInclusionProof, identityPolicy,

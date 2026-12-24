@@ -134,6 +134,9 @@ describe('replay-order soundness', () => {
     expect(reloaded.getNftsOwnedBy(bob.pub)).toHaveLength(0);     // owned but unrenderable
 
     expect(reloaded.restoreVerifiedBlock(mint.block!)).toBe(true);
+    expect(reloaded.getNftsOwnedBy(bob.pub)).toHaveLength(0);     // the transfer to him is not shown yet (D24)…
+    expect(reloaded.getPendingNftsForAccount(bob.pub)).toHaveLength(1);
+    expect(reloaded.restoreVerifiedBlock(out.block!)).toBe(true); // …until the send he proved is re-seated
     const owned = reloaded.getNftsOwnedBy(bob.pub);
     expect(owned).toHaveLength(1);
     expect(owned[0]).toMatchObject({ tokenId, contentRef: 'cid-art', minter: alice.pub });

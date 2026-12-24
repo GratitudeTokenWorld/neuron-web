@@ -17,6 +17,8 @@ import { createBlock, GENESIS_PREV, type Block, type BlockContent } from './bloc
 import { sign, verify, type KeyPair } from './keys.js';
 import type { AccountAccumulator } from './accumulator.js';
 import { DEFAULT_NUM_SHARDS, getShard } from './partition.js';
+import { subCutBlockError } from './sub-cut.js';
+import type { CheckpointPolicy } from './checkpoint.js';
 
 export type SubAccountKind = 'device' | 'domain';
 
@@ -245,10 +247,11 @@ export function createSubOpenBlock(
  * names another key, revokes it once, and its balance rises by exactly the
  * swept amount — which credits nothing until the sub's chain through the cut
  * is held and shows that balance (D16, pending-credits.ts). The authority is
- * the main key's signature on its own chain; nothing is ranked by time (T3).
+ * the main key's signature on its own chain; WHERE it may cut is refereed
+ * (D25, sub-cut.ts). Nothing is ranked by time (T3).
  */
 export function subRevokeError(
-  block: BlockContent, base: bigint, ownGenesisType: BlockContent['type'] | undefined, alreadyRevoked: boolean,
+  block: BlockContent, base: bigint, ownGenesisType: BlockContent['type'] | undefined, alreadyRevoked: boolean, policy: CheckpointPolicy,
 ): string | undefined {
   if (block.type !== 'sub-revoke') return 'not a sub-revoke';
   if (ownGenesisType !== 'open') return 'only a main (attested) account revokes sub-accounts';
@@ -258,5 +261,5 @@ export function subRevokeError(
   if (typeof block.amount !== 'bigint' || block.amount < 0n) return 'sub-revoke amount must be ≥ 0';
   if (block.balance !== base + block.amount) return 'sub-revoke balance must rise by exactly the swept amount';
   if (alreadyRevoked) return 'sub-account already revoked by this chain';
-  return undefined;
+  return subCutBlockError(block, policy);
 }

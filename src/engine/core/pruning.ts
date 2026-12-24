@@ -36,10 +36,11 @@
  * checkpoint and its parent (a G2 packet's anchor and `anchorParent`), and
  * the latest settle.
  *
- * ⚠ `dropSends` is reported apart from `drop`. Deleting a send while a holder
- * still keeps a receive of it un-credits that receive on reload (D16 re-derives
- * release from the source), so send deletion additionally needs credits baked
- * at the recipient's checkpoints (ARCHITECTURE §4.6, prerequisite 6 — unbuilt).
+ * ⚠ `dropSends` is reported apart from `drop`. A receive kept after its send
+ * is gone stays credited only if a checkpoint of ITS chain covers it (D27,
+ * ledger/engine/pending-credits.ts → isBaked); a claim not covered yet goes
+ * back to pending on reload. So before a store acts on `dropSends`,
+ * `sendResolved` must mean "claimed and covered there" (§4.6, prerequisite 6).
  */
 
 import type { Block } from './block.js';

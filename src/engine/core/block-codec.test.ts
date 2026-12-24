@@ -56,7 +56,7 @@ function blockOf(type: BlockType, seed: number): Block {
     attestations: attestAt(OWNER.pub, commitment, ts), timestamp: ts,
   }, OWNER.priv, acc);
   if (type === 'open') return open;
-  const linked = {
+  const linked = type === 'sub-open' ? {} : {   // a genesis carries no storage state
     storedBytes: maybe(pick([0, 1, 1_000_000_007, Number.MAX_SAFE_INTEGER])),
     storageCharge: maybe(pick(BIGINTS)),
   };
@@ -85,7 +85,7 @@ function blockOf(type: BlockType, seed: number): Block {
       case 'nft-burn': return { tokenId: h32() };
       case 'recall': return { sourceHash: h32(), amount: pick(BIGINTS), outcome: maybe(h32()) };
       case 'sub-open': return { parent: OTHER.pub, label: pick(STRINGS), delegation: h32() + h32() };
-      case 'sub-revoke': return { recipient: OTHER.pub, sourceHash: h32(), cutIndex: pick([0, 1, 1_000_000_007]), amount: pick(BIGINTS) };
+      case 'sub-revoke': return { recipient: OTHER.pub, sourceHash: h32(), cutIndex: pick([0, 1, 1_000_000_007]), amount: pick(BIGINTS), outcome: maybe(h32()) };
       case 'storage-register': return { storage: { capacityGB: pick([0.5, 1, 100, 2.25]), deviceId: maybe(pick(STRINGS)), deviceClass: maybe('phone'), declaredConcurrency: maybe(pick(NUMBERS)) } };
       case 'storage-deregister': return { storage: { capacityGB: pick([1, 100]) } };
       case 'storage-settle': {
@@ -106,6 +106,7 @@ function blockOf(type: BlockType, seed: number): Block {
 const TYPES: BlockType[] = [
   'open', 'send', 'receive', 'update', 'nft-mint', 'nft-send', 'nft-receive', 'nft-burn',
   'storage-register', 'storage-deregister', 'storage-settle', 'storage-commit', 'checkpoint',
+  'recall', 'sub-open', 'sub-revoke',
 ];
 const SEEDS = Array.from({ length: 24 }, (_, i) => i + 1);
 
@@ -177,7 +178,8 @@ describe('block codec — the encoding carries exactly the signed fields', () =>
     recipient: OTHER.pub, sourceHash: hashHex(utf8ToBytes('s')), amount: 5n, updates: { a: 'b' },
     tokenId: hashHex(utf8ToBytes('t')), contentRef: 'cid', nftMeta: { k: 'v' }, recipientName: 'n',
     senderPub: OTHER.pub, senderName: 'm', storage: { capacityGB: 1 }, storedBytes: 7, storageCharge: 3n,
-    checkpoint: 'ab'.repeat(40),
+    checkpoint: 'ab'.repeat(40), outcome: 'cd'.repeat(40), cutIndex: 4,
+    parent: OTHER.pub, label: 'home', delegation: 'ef'.repeat(64),
   };
 
   it.each(TYPES)('%s: a field is encoded iff the hash covers it', (type) => {

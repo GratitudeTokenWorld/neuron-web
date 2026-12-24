@@ -136,7 +136,7 @@ export interface BlockContent {
   storageCharge?: bigint;
   /** checkpoint-only: the cosigned record's exact bytes, hex (engine/core/checkpoint.ts). */
   checkpoint?: Hex;
-  /** recall-only: the referees' outcome record's exact bytes, hex (engine/core/send-outcome.ts). */
+  /** recall and sub-revoke: the referees' record's exact bytes, hex (send-outcome.ts; sub-cut.ts). */
   outcome?: Hex;
   /** sub-open-only: the main account's key, the label, and the main key's signature over `delegationPayload`. */
   parent?: Hex;
@@ -221,6 +221,7 @@ function canonicalContent(c: BlockContent): Record<string, unknown> {
     out.sourceHash = c.sourceHash;
     out.cutIndex = c.cutIndex;
     out.amount = c.amount?.toString();
+    out.outcome = c.outcome;
   }
   if (c.type !== 'open' && c.type !== 'sub-open') {
     // Signed on every linked block: unsigned, a relay could restate an account's
