@@ -11,7 +11,7 @@
 `face-reidentification-retail-0095`, 4.4 MB. *Compact SFace*: OpenCV's SFace
 with its weights stored in 8 bits, 9.9 MB. *Full SFace*: the same at 38.7 MB. **We made
 the compact file ourselves** from OpenCV's full one, by a short conversion (§12). OpenCV publishes two
-8-bit files of its own (9.9 and 10.7 MB); those are different files and were not measured here.
+8-bit files of its own (9.9 and 10.7 MB); those are different files, compared in §8.1.
 
 **Labels.** Every figure is MEASURED on this machine unless marked DERIVED
 (arithmetic on measurements) or ASSUMED. Brackets are 95 % intervals,
@@ -328,6 +328,30 @@ The engine is ONNX Runtime Web, 14.9 MB uncompressed. The 8-bit file saves downl
 for all 200 faces with every model. Node against the native engine differed by at most 2.4e-6, and today's model on the
 graphics chip by 1.1e-6. A judge and a checker would therefore agree. This was one processor;
 ARM was not tested. **The two SFace files must not be mixed**: the same face differs by up to 0.055 between them.
+
+### 8.1 OpenCV's own 8-bit files (added 2026-12-25)
+
+MEASURED on a sample of the same photographs (LFW up to six a person, 8,482 pairs; MUCT;
+half of FairFace, 0.7 to 1.1 M stranger pairs a group). Each file has its own strict gate, set on
+that sample. Brackets: paired difference in LFW misses from the full file, bootstrapped over people,
+with the gates held fixed.
+
+| | full | ours | OpenCV `int8bq` | OpenCV `int8` |
+|---|---|---|---|---|
+| size | 38.7 MB | 9.9 MB | 10.7 MB | 9.9 MB |
+| time per face, WebAssembly in Node | 48 ms | 53 ms | 67 ms | 251 ms |
+| misses, LFW | 7.19 % | 7.38 % [0.07, 0.31] | 7.17 % [−0.11, 0.06] | 9.64 % [2.02, 2.93] |
+| misses, MUCT | 0.53 % | 0.53 % | 0.53 % | 0.57 % |
+| distance from the full file, median | – | 0.030 | 0.026 | 0.24 |
+
+- **`int8` loses on both counts**: it rounds the calculations as well as the weights.
+- **`int8bq` is as accurate as the full file** but slower than ours, and ONNX Runtime refuses it
+  until 29 unused input declarations are removed.
+- **Ours loses about 0.2 points on LFW**, which the wider interval of §4 could not show.
+- WebAssembly and native ONNX Runtime agree to 2e-6 or better for all three 8-bit files (40 faces, one processor).
+
+SHA-256: `int8` 2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a,
+`int8bq` fb143eea07838aa532d1c95df5f69899974ea0140e1fba05e94204be13ed74ee.
 
 ## 9. Key rounding
 
