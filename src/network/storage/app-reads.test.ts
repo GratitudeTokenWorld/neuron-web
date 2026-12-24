@@ -6,6 +6,7 @@ vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHi
 import { SmokeStore, type ReadObserver } from '../smoke-store';
 import { StorageManager } from '../storage-manager';
 import { ReadEconomy } from './economy';
+import { answerProviderProof } from './provider-proof';
 import { computeCID } from '../smoke/cid';
 import { OPFS_WRITE_THRESHOLD, STREAM_CHUNK_SIZE } from '../smoke/manifest';
 import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
@@ -38,9 +39,12 @@ const MiB = 1024 * 1024;
 const PERIOD = settlementPeriodMs(STORAGE_EPOCH_MS);
 
 interface Acct { keys: KeyPair; pub: string }
+const accounts = new Map<string, Acct>();
 async function acct(): Promise<Acct> {
   const keys = await appKeyPair();
-  return { keys, pub: engineAccountId(keys.priv) };
+  const a = { keys, pub: engineAccountId(keys.priv) };
+  accounts.set(a.pub, a);
+  return a;
 }
 
 /** Random bytes, each block its own buffer (so a served copy is a view, not a copy). */
@@ -58,6 +62,8 @@ interface Peer {
   corrupt?: boolean;
   onReceipt?: (env: unknown) => unknown;
   servedCount: Map<string, number>;
+  /** The account really running there: what it proves when asked (S35). */
+  account?: Acct;
 }
 
 const peers = new Map<string, Peer>();
@@ -71,12 +77,16 @@ function peer(addr: string, opts: Partial<Peer> = {}): Peer {
 const network = {
   Http: {
     fetch: async (url: string, init?: { method?: string; body?: string }) => {
-      const m = /^http:\/\/([^:/]+):\d+\/(block\/(.+)|receipt)$/.exec(url);
+      const m = /^http:\/\/([^:/]+):\d+\/(block\/(.+)|receipt|provider\/(.+))$/.exec(url);
       const p = m ? peers.get(m[1]!) : undefined;
       if (!m || !p) throw new Error(`unreachable ${url}`);
       if (m[2] === 'receipt') {
         const reply = p.onReceipt?.(JSON.parse(init?.body ?? 'null'));
         return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(reply ?? {}) };
+      }
+      if (m[4]) {
+        const answer = answerProviderProof(m[4], m[1]!, new Map(p.account ? [[p.account.pub, p.account.keys]] : []), () => true);
+        return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(answer) };
       }
       const cid = m[3]!;
       const data = p.blocks.get(cid);
@@ -149,7 +159,11 @@ function readerDevice(local: Acct[], known: Array<{ pub: string; addr: string }>
     fileRead: (root, ms, bytes) => { events.files.push(root); obs.fileRead(root, ms, bytes); },
     readFailed: (root) => { events.failed.push(root); obs.readFailed(root); },
   };
-  for (const k of known) store.addPeerFallback(k.addr);
+  for (const k of known) {
+    store.addPeerFallback(k.addr);
+    const p = peers.get(k.addr);
+    if (p) p.account ??= accounts.get(k.pub);
+  }
   return { store, files, sm, ledger, events };
 }
 
@@ -162,6 +176,7 @@ function providerEconomy(p: Acct, ledger: EngineLedger, own: Peer): ReadEconomy 
     providerBySmokeAddr: () => undefined,
   });
   own.onReceipt = (env) => e.acceptReadReceipt(env);
+  own.account = p;
   return e;
 }
 
@@ -435,14 +450,9 @@ describe('D10 — what must not mint', () => {
   });
 });
 
-describe('D10 — known hole: a smoke address is not bound to the provider key that claims it (ARCHITECTURE §13 S35)', () => {
-  // Any registered provider can sign a presence beacon naming ANOTHER peer's
-  // smoke address (beacons are public). A reader then maps the honest server's
-  // address to the impostor: the receipt names the impostor but goes to the
-  // honest peer, which refuses it (not its account). Nobody mints — the honest
-  // provider just loses the credit. Cost: one registered provider (one human,
-  // D0) and a beacon. Closing it needs the server to prove its key on the read.
-  it.fails('an honest provider keeps its credit when another key claims its address', async () => {
+describe('D10 — credit goes to the provider that proves the address, not the one that claims it (ARCHITECTURE §13 S35)', () => {
+  // Any registered provider can sign a presence beacon naming ANOTHER peer's smoke address (beacons are public).
+  it('an honest provider keeps its credit when another key claims its address', async () => {
     quiet();
     const honest = peer('honest-h');
     const econ = providerEconomy(R2, testLedger(), honest);
@@ -455,6 +465,30 @@ describe('D10 — known hole: a smoke address is not bound to the provider key t
     expect(got.length).toBeGreaterThan(0);
     expect(got.every(r => r.provider === R2.pub)).toBe(true);
     expect(econ.pendingCount(R2.pub)).toBe(1);
+  });
+
+  it('an impostor nobody can see through earns no credit and no liveness when the honest key is unknown to the reader', async () => {
+    quiet();
+    const honest = peer('honest-only', { account: R2 });
+    const got = receiptsTo(honest);
+    const f = await publicFile(honest, bytesOf(20_000, 14));
+    const { store, ledger } = readerDevice([R], [{ pub: R3.pub, addr: 'honest-only' }]);
+    const seen = vi.spyOn(ledger.providerLedger.liveness, 'record');
+    await store.retrieveAuto(f.root);
+    await settle();
+    expect(got).toEqual([]);
+    expect(seen.mock.calls.filter(c => c[0] === R3.pub)).toEqual([]);
+  });
+
+  it('reading many blocks from one address asks for its proof once', async () => {
+    quiet();
+    const p = peer('prov-once');
+    providerEconomy(R2, testLedger(), p);
+    const asked = vi.spyOn(network.Http, 'fetch');
+    const { store } = readerDevice([R], [{ pub: R2.pub, addr: 'prov-once' }]);
+    for (const seed of [21, 22, 23]) await store.retrieveAuto((await publicFile(p, bytesOf(9_000, seed))).root);
+    await settle();
+    expect(asked.mock.calls.filter(c => c[0].includes('/provider/'))).toHaveLength(1);
   });
 });
 

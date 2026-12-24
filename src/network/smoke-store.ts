@@ -102,6 +102,9 @@ export class SmokeStore {
    */
   onReadReceipt?: (envelope: unknown) => unknown;
 
+  /** Set by StorageManager: prove which provider accounts run here (storage/provider-proof.ts). */
+  onProviderProof?: (nonce: string) => Promise<unknown>;
+
   /** Set by StorageManager: storage messages sent to this node (smoke/storage-channel.ts). */
   onStorageMessage?: (kind: string, msg: unknown) => void;
 
@@ -162,6 +165,7 @@ export class SmokeStore {
       fs: this.fs,
       opfs: this.opfs,
       onReadReceipt: () => this.onReadReceipt,
+      onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
       write: (p, d) => this.writes.write(p, d),
     }));
@@ -219,6 +223,20 @@ export class SmokeStore {
     const text = await res.text().catch(() => '');
     if (!text.startsWith('{') || text.length > 8192) return undefined;
     try { return JSON.parse(text) as unknown; } catch { return undefined; }
+  }
+
+  /** Ask `peer` which provider accounts run there. Untrusted: ProvenProviders verifies it. */
+  async askProviderProof(peer: string, nonce: string, timeoutMs = 8_000): Promise<unknown> {
+    const ask = async (): Promise<unknown> => {
+      const res = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/provider/${nonce}`);
+      if (!res.ok || Number(res.headers.get('content-length') ?? 0) > 4096) return undefined;
+      const text = await res.text();
+      return text.length > 4096 ? undefined : JSON.parse(text) as unknown;
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([ask(), new Promise<undefined>(r => { timer = setTimeout(() => r(undefined), timeoutMs); })]);
+    } finally { clearTimeout(timer); }
   }
 
   /**

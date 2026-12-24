@@ -52,6 +52,7 @@ import { selectionCandidates, pickAcrossRegions, fallbackAddrs } from './storage
 import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './storage/ownership';
 import { blockToBase64 } from '../engine/core/block-codec';
 import { receiptScore } from './storage/receipts';
+import { answerProviderProof, ProvenProviders } from './storage/provider-proof';
 import { FailureDomains } from './storage/domains';
 import { CalibrationBook, type CalibrationTransport, type ProberIdentity } from './storage/calibration-book';
 import { ReadEconomy } from './storage/economy';
@@ -178,6 +179,7 @@ export class StorageManager extends EventEmitter {
   private readonly domains: FailureDomains;
   private readonly calibration: CalibrationBook;
   private readonly economy: ReadEconomy;
+  private readonly proven: ProvenProviders;
   private readonly presence: ProviderPresence;
   private readonly files: OwnFiles;
   /** D2: the account's storage-commit, and whether a file is covered. */
@@ -237,9 +239,15 @@ export class StorageManager extends EventEmitter {
     });
     this.files = new OwnFiles({ net, localKeys, emit, broadcastStorageStats });
     this.commits = new StorageCommits({ ledger, localKeys, filesOf: pub => this.files.filesOf(pub) });
+    const isProvider = (pub: string) => (this.providerOf(pub)?.capacityGB ?? 0) > 0;
+    this.proven = new ProvenProviders({
+      ask: (addr, nonce) => store.askProviderProof(addr, nonce),
+      isProvider,
+      isClaimed: addr => !!this.providerBySmokeAddr(addr),
+    });
     this.economy = new ReadEconomy({
       localKeys, ledger, store,
-      providerBySmokeAddr: addr => this.providerBySmokeAddr(addr),
+      providerBySmokeAddr: addr => this.proven.at(addr),
     });
     this.presence = new ProviderPresence({
       ledger, net, store,
@@ -327,7 +335,7 @@ export class StorageManager extends EventEmitter {
     await this.economy.settleIfDue();
   }
 
-  /** Which registered provider is behind a smoke address. */
+  /** Which registered provider CLAIMS a smoke address: a routing hint. Credit asks `proven` (S35). */
   private providerBySmokeAddr(addr: string): string | undefined {
     return this.ledger.providerLedger.providerAt(addr);
   }
@@ -516,6 +524,8 @@ export class StorageManager extends EventEmitter {
     // Read receipts, and every other storage message, arrive point to point on
     // the smoke channel — none rides a topic (DECISIONS.md D8).
     this.store.onReadReceipt = (env) => this.economy.acceptReadReceipt(env);
+    this.store.onProviderProof = async (nonce) => answerProviderProof(
+      nonce, await this.store.getSmokeHostname(), this.localKeys, pub => (this.providerOf(pub)?.capacityGB ?? 0) > 0);
     this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
     // Every app read reports here (PROPOSALS D10).
     this.store.readObserver = this.readObserver();

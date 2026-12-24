@@ -32,8 +32,8 @@ export interface EconomyDeps {
   localKeys: Map<string, KeyPair>;
   ledger: Pick<EngineLedger, 'storageProviders' | 'providerLedger' | 'getAccountChain' | 'createStorageSettle'>;
   store: Pick<SmokeStore, 'sendReadReceipt'>;
-  /** Which registered provider is behind a smoke address. */
-  providerBySmokeAddr: (addr: string) => string | undefined;
+  /** Which registered provider PROVED it is behind a smoke address (storage/provider-proof.ts) — never who claims it. */
+  providerBySmokeAddr: (addr: string) => string | undefined | Promise<string | undefined>;
   /** Override `MAX_PENDING_RECEIPTS_PER_PROVIDER` (tests). */
   pendingCapPerProvider?: number;
 }
@@ -113,8 +113,8 @@ export class ReadEconomy {
     const { store, localKeys, ledger } = this.deps;
     const peer = servedBy;
     if (!peer) return;                              // served from our own disk
-    const provider = this.deps.providerBySmokeAddr(peer);
-    if (!provider) return;                          // not a registered provider
+    const provider = await this.deps.providerBySmokeAddr(peer);
+    if (!provider) return;                          // not a registered provider, or it did not prove it
     // Self-serve: this node holds the provider's key (the same account on
     // another device, or a second local account), so reader and provider are
     // one party. No receipt — not even from another local key.

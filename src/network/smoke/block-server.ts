@@ -36,6 +36,8 @@ export interface BlockServerDeps {
   opfs: OpfsBlocks;
   /** Read at request time: the store's handlers are set after `start()`. */
   onReadReceipt: () => ((envelope: unknown) => unknown) | undefined;
+  /** Which provider accounts run here, signed over the asker's nonce (storage/provider-proof.ts). */
+  onProviderProof?: () => ((nonce: string) => Promise<unknown>) | undefined;
   /** None set: pushes are refused. */
   onBlockPush: () => BlockPushHandler | undefined;
   /** How a pushed block is written — serialised per path with the store's own writes (path-writes.ts). */
@@ -84,6 +86,11 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
         console.warn('[SmokeStore] rejected a malformed read receipt');
         return new Response('Bad Request', { status: 400 });
       }
+    }
+
+    if (pathname.startsWith('/provider/') && req.method === 'GET') {
+      const answer = await deps.onProviderProof?.()?.(pathname.slice('/provider/'.length)).catch(() => undefined);
+      return answer === undefined ? new Response('Not Found', { status: 404 }) : new Response(JSON.stringify(answer));
     }
 
     const cid = pathname.startsWith('/block/') ? pathname.slice('/block/'.length) : '';
