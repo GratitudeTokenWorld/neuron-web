@@ -206,6 +206,21 @@ with your recommendation" covers the rows marked *(recommendation)*.
 | **Paying for holding (D22) and faster settlement (D23) — NOT decided**, under research (`docs/research/2026-12-21/`); options discussed: mint per GB held (unsound at any rate with 10–30 copies), co-holder audits (his idea — adopted as the checker), quota in kind, transfer of the storer's fee to its holders | "We need to work on this more." | — |
 | **Deploy D21, the UBI pot, sub-accounts and binary manifests with a testnet wipe** | "sure" | generation 8, `da6caea`, 2026-12-20 22:35 UTC |
 
+### 2026-12-24 — NFT custody, revoke cuts, final credits, the 2M charge, counting, governance
+
+His words cover the list as a whole: "I go with your recommendations for most", with one change, on D30's turnout.
+
+| decision | his words | built |
+|---|---|---|
+| **D24 — an `nft-receive` counts only once its `nft-send` is held or proven**; pending until then, never refused; the claim flag is per recipient | "I go with your recommendations for most" | — |
+| **D25 — a `sub-revoke` may not cut below the sub's last block covered by a cosigned checkpoint of the sub** | same | — |
+| **D27 — a credit covered by the recipient's own checkpoint is final** (statement v3 commits the receives still pending) | same | — |
+| **D28 — the idle-balance charge**: half of what a credit lands above 2M, written in that block; the account's own unresolved sends count towards the level; 62,500 UNIT line per sub-account; the charge is burned; the 10-year pot follows the same answer (burned rather than summed). **Build only after the earning rates are set and the model is re-run** | same | — (waits for the storage/reward decisions) |
+| **D29 — counting humans**: the sum of the attesters' signed open logs; "active" = a cosigner-dated record in the window; active counts by sampling with the error shown, never sums of money; the global face registry (D0b) before more attesters | same | — |
+| **D30 — governance**: bar 50 % + 1 of the humans active in the past 30 days; sampled tally (≈ 53 %) until exact counts exist; the sponsor rule replaces the 12-fail bar; emergency fixes only switch off and lapse unless confirmed in 30 days; an attester-set change needs 2/3 of older accounts; advisory until the attesters are independent parties (Principle 3's wording changes then) | same | — |
+| **D30 turnout — the vote is built into the app**: when a new version or fork is presented, people cannot use the software until the vote is answered; this **replaces delegation**. Claude's reading, to be confirmed: each person is held until they have voted themselves, not until the whole network reaches 50 % + 1 (that would let one proposal stop everybody). The gate is the official app's, not a consensus rule: a modified client can skip it, and a person who skips still counts as No | "if we build the vote into the software, basically when a fork or new version is presented, people are blocked to use the software until 50%+1 from the active users in the past 30 days vote yes or no. Then the turnout is solved." | — |
+| **Storage and reward decisions go last** (D22, D23, D26, the earning rates): popular files may need far more copies than the cap of 30, so that part is redesigned and measured first | "we may need way more copies for big demand files and it needs refactoring" | — |
+
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 
 Paths are under `src/engine/content/` unless given. After the 2026-10-17
