@@ -797,6 +797,15 @@ an archive — allow for it rather than treating the gap as a delivery bug.
 > provisional username released at 18:59 (FACE_USE_TTL) — a retry is not
 > blocked (a new key takes slot 2/3 on relay-2).
 >
+> **2026-12-24, start from a checkpoint (pruning prerequisites 1, 2, 3, 7, 9;
+> NOT deployed, checkpoint statement v4: the next network starts wiped):** full
+> `npm test` **2,760 pass / 249 files**, typecheck 0 (four configs), build clean.
+> LOCAL_ONLY + TEST_FACE stack, fresh relay data: `smoke` 5/5, `devices` 1/1,
+> `recovery` 4/4 (new: a judged rebind; a thief with the PIN is refused), and
+> with `RECALL_AFTER_MS=60000` `transfer` 4/4. One relay, so k = 1: **not
+> covered** — two cosigners, and a checkpoint start over HTTP
+> (`/checkpoint-start`, `/checkpoint-earlier`), which no client uses yet.
+>
 > **2026-12-24, D24, D25, D27 (NFT custody, cosigned cuts, final credits; NOT
 > deployed, checkpoint v3 and a new `sub-revoke` field: the next network starts
 > wiped):** full `npm test` **2,710 pass / 245 files**, typecheck 0 (four
