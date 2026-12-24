@@ -16,6 +16,9 @@
  * H-D  A sharded registry must ask many shards to find a returning human, because in ~30–40
  *      effective dimensions nearly every face is near a border. Falsified by ≥ 99 % recall
  *      from a handful of shards.
+ * H-E  A freely licensed model of similar size moves the limit by 10× or more for the worst-served group without
+ *      missing more returning people, and still falls short of 10^10 by orders of magnitude. Falsified by a gain under 10×, or by
+ *      any measured rate below 10^-11. (research/2026-12-24/face-models.md)
  *
  * Inputs. PUBLISHED counts are MEASURED by others on this exact network: the weights file
  * public/models/face_recognition_model-shard1/2 is byte-identical (SHA-256) to the
@@ -105,6 +108,55 @@ export function matchBits(fmr: number): number { return -Math.log2(fmr); }
 
 /** Chance a returning human goes unrecognised at least once in `tries` captures, taken as independent. */
 export function missedAtLeastOnce(hitRate: number, tries: number): number { return -Math.expm1(tries * Math.log(hitRate)); }
+
+// ── Other face models, measured on our own detector and landmarks ──────────
+
+/**
+ * MEASURED 2026-12-24 (research/2026-12-24/face-models.md): every model on the same faces, found and landmarked by
+ * the models in public/models. `groups`: [pairs under the gate, pairs] of strangers of ONE FairFace race label and one
+ * sex; `mixed`: the same over all FairFace pairs, likely duplicates of one person removed; `missed`: LFW pairs of one person at
+ * or past the gate, single photographs. Gates other than today's were set on this data so that the worst-served group sits at the
+ * named rate. Only counts are kept: no image, name or descriptor.
+ */
+export interface MeasuredModel {
+  label: string;
+  gate: number;
+  megabytes: number;
+  /** Embedding time ÷ today's model's, both WebAssembly, one thread, back to back. */
+  slower: number;
+  groups: Record<FaceGroup, readonly [number, number]>;
+  mixed: readonly [number, number];
+  missed: readonly [number, number];
+}
+export type FaceGroup = 'black' | 'eastAsian' | 'indian' | 'latino' | 'middleEastern' | 'southeastAsian' | 'white';
+
+const PAIRS = { black: 253_031, eastAsian: 293_460, indian: 281_936, latino: 341_399, middleEastern: 257_529, southeastAsian: 228_909, white: 624_822 } as const;
+const MIXED = 30_454_101, SAME = 8552;
+const measured = (label: string, gate: number, megabytes: number, slower: number, hits: readonly number[], mixed: number, missed: number): MeasuredModel => ({
+  label, gate, megabytes, slower, mixed: [mixed, MIXED], missed: [missed, SAME],
+  groups: Object.fromEntries(Object.entries(PAIRS).map(([g, n], i) => [g, [hits[i]!, n]])) as unknown as MeasuredModel['groups'],
+});
+
+export const FACE_MODELS = {
+  today: measured('dlib / face-api, today, at 0.45', 0.45, 6.4, 1, [363, 3599, 116, 40, 37, 831, 71], 11_881, 4043),
+  intel: measured('face-reidentification-retail-0095, worst group 1e-3', 0.992, 4.4, 1.1, [156, 151, 109, 35, 21, 229, 40], 1708, 625),
+  intelStrict: measured('face-reidentification-retail-0095, worst group 1e-4', 0.909, 4.4, 1.1, [23, 12, 17, 6, 7, 22, 10], 433, 1528),
+  sface: measured('OpenCV SFace, worst group 1e-3', 1.035, 38.7, 2.1, [156, 73, 284, 80, 70, 124, 88], 2256, 236),
+  sfaceStrict: measured('OpenCV SFace, worst group 1e-4', 0.961, 38.7, 2.1, [21, 11, 29, 18, 13, 14, 25], 512, 695),
+  facenet: measured('FaceNet on VGGFace2, worst group 1e-3', 0.72, 23.9, 4.7, [96, 205, 78, 12, 3, 228, 12], 1323, 3084),
+  /** Research yardstick only: its authors restrict the weights to non-commercial research. */
+  lvface: measured('LVFace-T int8 (licence fails), worst group 1e-4', 1.06, 19.8, 2.8, [21, 30, 19, 14, 23, 11, 21], 593, 232),
+} as const satisfies Record<string, MeasuredModel>;
+
+const share = ([hits, pairs]: readonly [number, number]): number => hits / pairs;
+export function mixedRate(m: MeasuredModel): number { return share(m.mixed); }
+export function missRate(m: MeasuredModel): number { return share(m.missed); }
+
+/** The group a gate treats worst. One gate for everyone is only as fair as this. */
+export function worstGroup(m: MeasuredModel): { group: FaceGroup; rate: number } {
+  const all = (Object.keys(m.groups) as FaceGroup[]).map(group => ({ group, rate: share(m.groups[group]) }));
+  return all.reduce((a, b) => (b.rate > a.rate ? b : a));
+}
 
 // ── A: quorums, liars, absences ─────────────────────────────────────────────
 

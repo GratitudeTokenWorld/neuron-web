@@ -52,7 +52,7 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 | **D29** | **✔ DECIDED 2026-12-24 (DECISIONS.md), not built** · Counting verified / active humans without scanning the network | Per-attester signed open logs summed by judge (exact, 25.6 KB of heads at 10¹⁰); "active" = a cosigner-dated record in the window; active counts by sampling the logs (± 1 pt at 16,590); never sum money by sampling; D0b registry before more attesters (S6) | **Nothing built.** Sim: `sim/human-count.ts` (18); [research/2026-12-21/D29-counting-humans.md](research/2026-12-21/D29-counting-humans.md) |
 | **D30** | **✔ DECIDED 2026-12-24 (DECISIONS.md), not built** (outline approved 2026-12-20) · Governance: active verified humans vote on release hashes | Keep "yes ≥ 50 % + 1 of active" (no no-show paradox) but add revocable delegation, or it is never met; ballots ≈ 512 B on the voter's own chain; sampled tally with margin (≈ 53 %); sponsor rule instead of the 12-fail bar; activation at each chain's next checkpoint; disable-only emergency releases; **advisory until identity is decentralised** | **Nothing built.** Sim: `sim/governance-vote.ts` (20); [research/2026-12-21/D30-governance.md](research/2026-12-21/D30-governance.md) |
 | **D31** | **✔ DECIDED and built 2026-12-24 (a) (DECISIONS.md)** · Which clients may start an account from its checkpoint instead of its full history | Accounts you follow: yes. Your own account: full history while a relay still has it. Relays that cosign: never | Clients use it for accounts they follow (ARCHITECTURE §4.6 *Starting at a checkpoint*). The cost of a start: it trusts the k cosigners (today both relays, one operator) for everything before the checkpoint; a full replay catches even them lying. The saving is a chain's whole history. Options: (a) as recommended; (b) everyone starts at checkpoints: smallest, and nobody but the relays would notice a false one; (c) nobody until the attesters are independent parties: safest, and pruning saves ordinary devices nothing until then |
-| **D0b** | **✔ DECIDED 2026-12-24 (DECISIONS.md); open: which face model, and what second check clears a wrongly refused person** · Stopping one human from opening accounts at different relays | Three relays: signatures from 2 (no rule change). Before anyone else runs a relay: four relays, signatures from 3. But first decide what the face check may refuse: at our threshold the model mistakes strangers for each other too often to be the final word beyond about 100 people | **Nothing built.** Seven questions in Part 12. Sim: `sim/face-registry.ts` (22); [research/2026-12-24/D0b-face-registry.md](research/2026-12-24/D0b-face-registry.md) |
+| **D0b** | **✔ DECIDED 2026-12-24 (DECISIONS.md); open: which face model, and what second check clears a wrongly refused person** · Stopping one human from opening accounts at different relays | Three relays: signatures from 2 (no rule change). Before anyone else runs a relay: four relays, signatures from 3. But first decide what the face check may refuse: at our threshold the model mistakes strangers for each other too often to be the final word beyond about 100 people | **Nothing built.** Seven questions in Part 12. Sim: `sim/face-registry.ts` (26); [research/2026-12-24/D0b-face-registry.md](research/2026-12-24/D0b-face-registry.md), [face-models.md](research/2026-12-24/face-models.md) |
 
 **Method (D0–D9).** Four research streams, each owning linked questions so the
 answers could not pull against each other (Lucian, 2026-09-26: "Make sure that
@@ -652,17 +652,27 @@ the others could sign: every relay must hand out a ticket.
 *Recommendation:* c, and keep 3 accounts per face on testnet until it exists. Do
 not run one account per face with real people before this is answered.
 
-**5. What should prove that a person is unique, in the long run?**
+**5. Which face model?** (researched and measured 2026-12-24:
+[research/2026-12-24/face-models.md](research/2026-12-24/face-models.md))
 
-| option | what you get | cost |
-|---|---|---|
-| a. Keep today's face model | No work | Fails at hundreds to thousands of people |
-| b. A better face model with a free licence | Moves the limit up, by an amount nobody has published | Every face enrolled again; still fails before 10 billion, and identical twins always match |
-| **c. b, and a second independent signal; a face match only triggers the second check** | The only direction found that can reach the target | The second signal is not chosen; it needs its own research |
-| d. Iris | The accuracy is there | Special cameras most people lack (Principle 1) |
+Two models fit the size and speed limits and are free to use. "Misses" are pairs
+of photographs of one person that the model takes for two people. "Holds" is the number of enrolled people at
+which half of newcomers are wrongly refused, for a mixed world and for the
+worst-served group.
 
-*Recommendation:* c. First step, cheap: record on the testnet the distance to the
-nearest stored face, with no names, so that we know our own error rate.
+| option | misses | holds | size, time | what to know |
+|---|---|---|---|---|
+| **a. Intel's model, before the next launch** | 18 % | 49,000 / 7,200 | 4.4 MB, 1.1× | Free licence. Its training photographs are not stated; the evidence points to a set released for commercial use |
+| b. OpenCV's SFace, before the next launch | 8 % | 41,000 / 6,700 | 38.7 MB (9.9 MB compact), 2.1× | Free licence on the model. Nobody has confirmed what it was trained on; OpenCV has not answered |
+| c. Keep today's | 47 % | 1,800 / 56 | 6.4 MB, 1× | No work. Half of its training photographs were non-commercial too |
+
+*Recommendation:* a, or b if OpenCV confirms its training data or you accept the
+licence on the model alone. Switching now needs no migration, because nobody is
+enrolled. After launch no face would be lost either, but every relay would have to
+run both models for as long as anyone enrolled under the old one has not returned.
+
+No face model reaches 10 billion people: these are over a million times too
+inaccurate, the best commercial ones about 250 times, and identical twins match in all of them.
 
 **6. How long do relays keep faces?** Today for ever, even after a network wipe.
 

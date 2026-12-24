@@ -3,7 +3,7 @@ import {
   STRANGERS, SAME_PERSON, MIDPOINT_MATCHES_BOTH, THRESHOLDS, shareBelow, zeroCountUpper95, expectedStrangers, refusedShare,
   populationAtRefusal, requiredFmr, matchBits, missedAtLeastOnce, quorumFor, tolerance, maxAccounts, maxAccountsBound,
   secondAccount, pickAvoids, available, race, sameTagChance, chiSquareCdf, effectiveDims, chiSquareStrangerRate,
-  shardRecall, comparisonsPerOpen,
+  shardRecall, comparisonsPerOpen, FACE_MODELS, mixedRate, missRate, worstGroup,
 } from './face-registry.js';
 import { rng } from './human-count.js';
 
@@ -131,6 +131,42 @@ describe('H-C: how many strangers match at 0.45', () => {
     let refused = 0;
     for (let t = 0; t < trials; t++) for (let i = 0; i < n; i++) if (rnd() < fmr) { refused++; break; }
     expect(Math.abs(refused / trials - refusedShare(n, fmr))).toBeLessThan(0.03);
+  });
+});
+
+describe('H-E: what a better face model buys', () => {
+  const half = (rate: number) => populationAtRefusal(0.5, rate);
+
+  it("today's model on our own pipeline: East Asian people are confused most, and half of returning people are missed", () => {
+    expect(worstGroup(FACE_MODELS.today)).toMatchObject({ group: 'eastAsian' });
+    expect(worstGroup(FACE_MODELS.today).rate).toBeCloseTo(1.23e-2, 4);
+    expect(Math.round(half(worstGroup(FACE_MODELS.today).rate))).toBe(56);
+    expect(missRate(FACE_MODELS.today)).toBeCloseTo(0.473, 3);
+  });
+
+  it('the free candidates hold 100x more people of the worst-served group and miss fewer returning ones', () => {
+    for (const m of [FACE_MODELS.intelStrict, FACE_MODELS.sfaceStrict]) {
+      expect(half(worstGroup(m).rate) / half(worstGroup(FACE_MODELS.today).rate)).toBeGreaterThan(100);
+      expect(half(mixedRate(m)) / half(mixedRate(FACE_MODELS.today))).toBeGreaterThan(20);
+      expect(missRate(m)).toBeLessThan(missRate(FACE_MODELS.today) / 2);
+      expect(m.megabytes).toBeLessThan(60);
+      expect(m.slower).toBeLessThan(5);
+    }
+    // FaceNet misses twice as many as the Intel model at the same protection, for four times the work.
+    expect(missRate(FACE_MODELS.facenet)).toBeGreaterThan(4 * missRate(FACE_MODELS.intel));
+  });
+
+  it('none reaches 10^10: 1 % of newcomers are refused within a thousand people, and the gap is over six orders', () => {
+    for (const m of Object.values(FACE_MODELS)) {
+      expect(populationAtRefusal(0.01, mixedRate(m))).toBeLessThan(1000);
+      expect(mixedRate(m) / requiredFmr(1e10, 0.01)).toBeGreaterThan(1e6);
+    }
+  });
+
+  it('trying again still opens a second account: fewer misses only make it slower', () => {
+    expect(missedAtLeastOnce(1 - missRate(FACE_MODELS.today), 5)).toBeGreaterThan(0.95);
+    expect(missedAtLeastOnce(1 - missRate(FACE_MODELS.sfaceStrict), 5)).toBeCloseTo(0.345, 2);
+    expect(missedAtLeastOnce(1 - missRate(FACE_MODELS.intelStrict), 5)).toBeCloseTo(0.625, 2);
   });
 });
 
