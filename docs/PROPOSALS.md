@@ -1,7 +1,7 @@
 # Proposals awaiting Lucian's decision
 
 Written 2026-09-26 (D0–D9, from research Q1–Q8), extended 2026-10-17 (D10–D12),
-2026-10-19 (D13–D14), 2026-12-19 (D15–D18), 2026-12-20 (D19–D21), 2026-12-21 (D22–D27) and 2026-12-24 (D28–D31); **open: D22, D23, D26, D31**. **Re-verified against the code 2026-12-15 at HEAD
+2026-10-19 (D13–D14), 2026-12-19 (D15–D18), 2026-12-20 (D19–D21), 2026-12-21 (D22–D27) and 2026-12-24 (D28–D31, D0b); **open: D22, D23, D26, D31, D0b**. **Re-verified against the code 2026-12-15 at HEAD
 `a641b40`; D0 and D14 researched 2026-12-19
 ([research/2026-12-19/d0-d14.md](research/2026-12-19/d0-d14.md)).** This is the single list of what awaits Lucian. When he decides, the
 decision moves to [DECISIONS.md](DECISIONS.md) and this file keeps only what is
@@ -52,6 +52,7 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 | **D29** | **✔ DECIDED 2026-12-24 (DECISIONS.md), not built** · Counting verified / active humans without scanning the network | Per-attester signed open logs summed by judge (exact, 25.6 KB of heads at 10¹⁰); "active" = a cosigner-dated record in the window; active counts by sampling the logs (± 1 pt at 16,590); never sum money by sampling; D0b registry before more attesters (S6) | **Nothing built.** Sim: `sim/human-count.ts` (18); [research/2026-12-21/D29-counting-humans.md](research/2026-12-21/D29-counting-humans.md) |
 | **D30** | **✔ DECIDED 2026-12-24 (DECISIONS.md), not built** (outline approved 2026-12-20) · Governance: active verified humans vote on release hashes | Keep "yes ≥ 50 % + 1 of active" (no no-show paradox) but add revocable delegation, or it is never met; ballots ≈ 512 B on the voter's own chain; sampled tally with margin (≈ 53 %); sponsor rule instead of the 12-fail bar; activation at each chain's next checkpoint; disable-only emergency releases; **advisory until identity is decentralised** | **Nothing built.** Sim: `sim/governance-vote.ts` (20); [research/2026-12-21/D30-governance.md](research/2026-12-21/D30-governance.md) |
 | **D31** | **OPEN** · Which clients may start an account from its checkpoint instead of its full history | Accounts you follow: yes. Your own account: full history while a relay still has it. Relays that cosign: never | The mechanism is built and tested, nothing uses it by default (ARCHITECTURE §4.6 *Starting at a checkpoint*). The cost of a start: it trusts the k cosigners (today both relays, one operator) for everything before the checkpoint; a full replay catches even them lying. The saving is a chain's whole history. Options: (a) as recommended; (b) everyone starts at checkpoints: smallest, and nobody but the relays would notice a false one; (c) nobody until the attesters are independent parties: safest, and pruning saves ordinary devices nothing until then |
+| **D0b** | **OPEN** · Stopping one human from opening accounts at different relays | Three relays: signatures from 2 (no rule change). Before anyone else runs a relay: four relays, signatures from 3. But first decide what the face check may refuse: at our threshold the model mistakes strangers for each other too often to be the final word beyond about 100 people | **Nothing built.** Seven questions in Part 12. Sim: `sim/face-registry.ts` (22); [research/2026-12-24/D0b-face-registry.md](research/2026-12-24/D0b-face-registry.md) |
 
 **Method (D0–D9).** Four research streams, each owning linked questions so the
 answers could not pull against each other (Lucian, 2026-09-26: "Make sure that
@@ -589,6 +590,98 @@ below that depends on an earning rate uses today's code value as a parameter.
 | **D28** | **The idle-balance charge** — 50 % of the part above 2M, shared to every main account once a share is ≥ 1 UNIT. | Three readings of the draft: "once per crossing" is evaded by staying above; "halve the whole excess per step" depends on how income is batched (12M in one credit keeps 6M, in twelve 1M); "half of what lands above 2M" needs no clock or step. **Evaded in full, alone, with the stock app**: send the excess to one's own device and never claim it (D21 keeps it in limbo up to ten years) — 11M kept, 0 charged vs 4.5M honest. Counting the account's own unresolved sends closes every limbo variant and makes recalls free. 17 chains × 2M = 34M sheltered without a sub line. The ≥ 1 UNIT bar is per head, so N cancels; the **pot** is what does not scale (an exact sum over every chain; sampling misses heavy-tailed sums by 2.9 % median, 80 % worst). Dynamics (ASSUMED commerce, 50 years): the rule halves the top 1 %'s share at every α, spending rate and earning rate tried; the pot's inflow spans 398–88,404 UNIT per human per year; burned, supply halves in 50 years. | `land`, level = balance + own unresolved sends, sub line 62,500, **burn**; redistribution later as a fixed basic income set from a measured burn. Measure first (a wipe; the inputs are unmeasured). Six plain-language choices: research doc §10. |
 | **D29** | **Counting humans** at 10⁹–10¹⁰ without a scan. | MEASURED: an attester's signed log head 139–141 B, inclusion proofs 14 hashes at 16,384; by-judge sums partition opens exactly (no dedup needed); padding audits match 1 − (1 − f)^s. Sampling the active share: ± 0.92 pt at 16,590, coverage 99.0 %; an id-prefix slice estimates N to 1.11 % RMS with no index. "Active" by the account's own clock can be back-dated into a closed window; by a cosigned record it cannot. | Per-attester open logs (count = Σ sizes; a phone reads 25.6 KB at 10¹⁰); active = cosigned record in the window; sample for active counts with the error shown; never sample money; registry (D0b) before more attesters. Four choices: research doc §9. |
 | **D30** | **Governance** — one vote per active verified human on a release hash; 50 % + 1 in 30 days; self-deploy; 12 fails bar a hash. | The rule has no no-show paradox (abstaining = No). It needs 62.5 % turnout at 80 % support; no measured electorate reaches that except stake systems where validators vote for delegators; with revocable delegation 30 % direct + 60 % delegated → 69.9 %. A ballot ≈ 512 B (from a MEASURED 261 B cosigned record); 0.29 ballots per shard per second at 10¹⁰. Sampled tally: false pass ≤ 10⁻⁶ with 2¹⁰ seeds needs a 2.33-pt margin at 16,590 (0.95 at 100,000). One byte dodges the 12-fail bar; a sponsor rule makes 12 consecutive tries cost 5 × the sponsors. Two consecutive builds here were byte-identical (cross-machine unmeasured). A chain-by-chain switch reaches 90 % of writers by day 292. A captured attester set out-votes 100 humans in a day. | Delegation + the same bar; sampled tally with margin; sponsor rule; hash over source, lockfile, toolchain, artefacts, attester set and previous release; disable-only emergency releases that revert unless ratified; **advisory until attesters are independent and D0b exists**. Seven choices: research doc §12. |
+
+## Part 12. Surfaced 2026-12-24 — one human, one account, beyond two relays (D0b)
+
+**Nothing in this part is decided or built.** Research, figures and sources:
+[research/2026-12-24/D0b-face-registry.md](research/2026-12-24/D0b-face-registry.md).
+
+Two facts to decide with:
+
+- **Any two groups of 2 out of 3 relays share a relay.** The shared relay
+  recognises the face and refuses. So three honest relays are safe with today's
+  rule. Four relays with 2 signatures are not.
+- **The face model confuses strangers.** At our threshold, on published photo
+  sets, between 1 in 12,700 and 1 in 60 pairs of different people count as the
+  same person. With one account per face, 1 in 100 honest newcomers is refused
+  once 1 to 130 people are enrolled, and half of them at about 40 to 9,000.
+  Black people are refused far more often. It has not been measured on our own
+  webcam capture.
+
+**1. How many relays, and how many must sign?**
+
+| option | what you get | cost |
+|---|---|---|
+| a. Three relays, 2 signatures | One relay may be offline. One dishonest relay, or one rebuilt without a wipe, lets a person open a second account | One more box; question 2 |
+| **b. Four relays, 3 signatures** | One relay may be offline and one may be dishonest | Two more boxes; two checkers per enrolment; the rule that gives back unused face slots must be reworked |
+| c. Three relays, 3 signatures | Two may be dishonest, none may be offline | The checker and slot work of b, without surviving an outage |
+
+*Recommendation:* a for the next testnet, while you run every relay; b before
+anyone else runs one. Relays on the same provider should count as one.
+
+**2. One relay is down. May people still enrol?** Today they cannot, even when
+the others could sign: every relay must hand out a ticket.
+
+| option | what you get | cost |
+|---|---|---|
+| a. Keep it | Nobody can influence which relays are drawn | Three relays are less available than two (97 % against 98 %, if each is up 99 %) |
+| **b. Continue when the drawn relays confirm that the missing one is unreachable** | 99.97 % on the same assumption | Someone able to knock a relay offline can influence the draw |
+
+*Recommendation:* b. Without it, a third relay makes things worse.
+
+**3. May relays show each other faces?**
+
+| option | what you get | cost |
+|---|---|---|
+| **a. No. Each keeps only the faces it signed** | A break-in exposes only those faces | Safety comes only from question 1 |
+| b. Ask all relays before signing, keep no copy | Catches one dishonest relay at three relays, if all answer | All relays see every face; any one of them can block a person by claiming a match |
+| c. Every relay keeps a copy of every face | The same, also during an outage | One break-in exposes everyone's face; a dishonest relay can plant a face everywhere |
+
+*Recommendation:* a.
+
+**4. What happens to an honest person refused because they look like someone else?** Today: nothing.
+
+| option | what you get | cost |
+|---|---|---|
+| a. Nothing, as today | Simple | Shuts people out, unequally (Principle 1) |
+| b. Both people appear live together, which proves they are two | No new kind of account | Needs the other person's help; useless with a stranger |
+| **c. Let them in, without the signup grant, UBI share and vote until a second check clears them** | Nobody is refused | A new kind of account opening, so consensus work and a wipe; a cheater also gets an account, but no extras |
+
+*Recommendation:* c, and keep 3 accounts per face on testnet until it exists. Do
+not run one account per face with real people before this is answered.
+
+**5. What should prove that a person is unique, in the long run?**
+
+| option | what you get | cost |
+|---|---|---|
+| a. Keep today's face model | No work | Fails at hundreds to thousands of people |
+| b. A better face model with a free licence | Moves the limit up, by an amount nobody has published | Every face enrolled again; still fails before 10 billion, and identical twins always match |
+| **c. b, and a second independent signal; a face match only triggers the second check** | The only direction found that can reach the target | The second signal is not chosen; it needs its own research |
+| d. Iris | The accuracy is there | Special cameras most people lack (Principle 1) |
+
+*Recommendation:* c. First step, cheap: record on the testnet the distance to the
+nearest stored face, with no names, so that we know our own error rate.
+
+**6. How long do relays keep faces?** Today for ever, even after a network wipe.
+
+| option | what you get | cost |
+|---|---|---|
+| **a. A wipe deletes them** | No faces of people without an account | People enrol again, which they must do after a wipe anyway |
+| b. a, and also delete the face of an account unused for a set time | The database stops growing | That person could then open a second account |
+| c. Keep them | Nothing changes | Faces pile up for ever; breaks the rule that nothing grows without a remover |
+
+*Recommendation:* a now; b needs its own study.
+
+**7. Direction for billions of people** (no work now)
+
+| option | what you get | cost |
+|---|---|---|
+| **a. Split faces into groups; 5–7 relays hold each group and apply the rule of question 1** | Affordable to run; grows out of today's design by adding one more signature type | About 280 of 4,096 groups must be asked per enrolment; holders see the faces in their group |
+| b. a, with holders comparing faces without seeing them | A break-in at one holder shows nothing | About 8 CPU cores and 112 MB/s per holder (estimated from iris figures) |
+| c. A public code computed from the face | — | **Impossible:** two photos of one person never give the same code |
+
+*Recommendation:* a as the direction, b later. Neither helps until question 5 is
+solved.
 
 ## Part 9. Carried over from the deleted HANDOFF.md
 
