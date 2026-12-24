@@ -114,7 +114,8 @@ export function missedAtLeastOnce(hitRate: number, tries: number): number { retu
 /**
  * MEASURED 2026-12-24 (research/2026-12-24/face-models.md): every model on the same faces, found and landmarked by
  * the models in public/models. `groups`: [pairs under the gate, pairs] of strangers of ONE FairFace race label and one
- * sex; `mixed`: the same over all FairFace pairs, likely duplicates of one person removed; `missed`: LFW pairs of one person at
+ * sex; `mixed`: the same over all FairFace pairs, likely duplicates of one person removed (first round: only inside one label,
+ * so its strict mixed rates read over twice too high; use the `round2` rows); `missed`: LFW pairs of one person at
  * or past the gate, single photographs. Gates other than today's were set on this data so that the worst-served group sits at the
  * named rate. Only counts are kept: no image, name or descriptor.
  */
@@ -130,11 +131,16 @@ export interface MeasuredModel {
 }
 export type FaceGroup = 'black' | 'eastAsian' | 'indian' | 'latino' | 'middleEastern' | 'southeastAsian' | 'white';
 
-const PAIRS = { black: 253_031, eastAsian: 293_460, indian: 281_936, latino: 341_399, middleEastern: 257_529, southeastAsian: 228_909, white: 624_822 } as const;
-const MIXED = 30_454_101, SAME = 8552;
-const measured = (label: string, gate: number, megabytes: number, slower: number, hits: readonly number[], mixed: number, missed: number): MeasuredModel => ({
-  label, gate, megabytes, slower, mixed: [mixed, MIXED], missed: [missed, SAME],
-  groups: Object.fromEntries(Object.entries(PAIRS).map(([g, n], i) => [g, [hits[i]!, n]])) as unknown as MeasuredModel['groups'],
+const PAIRS: Record<FaceGroup, number> = { black: 253_031, eastAsian: 293_460, indian: 281_936, latino: 341_399, middleEastern: 257_529, southeastAsian: 228_909, white: 624_822 };
+const ROUND_1 = { groups: PAIRS, mixed: 30_454_101, same: 8552 };
+/** The larger second round (research/2026-12-24/face-models-2.md): 26,611 FairFace faces, duplicates removed across labels too. */
+const ROUND_2: typeof ROUND_1 = {
+  groups: { black: 3_400_992, eastAsian: 3_706_836, indian: 3_594_769, latino: 3_908_559, middleEastern: 2_801_581, southeastAsian: 3_553_497, white: 4_569_995 },
+  mixed: 354_059_355, same: 8517,
+};
+const measured = (label: string, gate: number, megabytes: number, slower: number, hits: readonly number[], mixed: number, missed: number, set = ROUND_1): MeasuredModel => ({
+  label, gate, megabytes, slower, mixed: [mixed, set.mixed], missed: [missed, set.same],
+  groups: Object.fromEntries(Object.entries(set.groups).map(([g, n], i) => [g, [hits[i]!, n]])) as unknown as MeasuredModel['groups'],
 });
 
 export const FACE_MODELS = {
@@ -146,7 +152,16 @@ export const FACE_MODELS = {
   facenet: measured('FaceNet on VGGFace2, worst group 1e-3', 0.72, 23.9, 4.7, [96, 205, 78, 12, 3, 228, 12], 1323, 3084),
   /** Research yardstick only: its authors restrict the weights to non-commercial research. */
   lvface: measured('LVFace-T int8 (licence fails), worst group 1e-4', 1.06, 19.8, 2.8, [21, 30, 19, 14, 23, 11, 21], 593, 232),
-} as const satisfies Record<string, MeasuredModel>;
+  round2: {
+    today: measured('dlib / face-api, today, at 0.45', 0.45, 6.4, 1, [5284, 50_582, 1838, 371, 291, 12_304, 220], 140_867, 3970, ROUND_2),
+    intel: measured('face-reidentification-retail-0095, worst group 1e-3', 0.9914, 4.4, 1.1, [2260, 2382, 1801, 488, 419, 3553, 216], 18_097, 595, ROUND_2),
+    intelStrict: measured('face-reidentification-retail-0095, worst group 1e-4', 0.912, 4.4, 1.1, [267, 286, 194, 113, 128, 355, 68], 2155, 1416, ROUND_2),
+    /** SFace with weights stored in 8 bits: our own conversion of OpenCV's file. */
+    sfaceCompact: measured('OpenCV SFace, 8-bit weights, worst group 1e-3', 1.0293, 9.9, 2.2, [1859, 860, 3594, 996, 836, 1526, 547], 19_246, 232, ROUND_2),
+    sfaceCompactStrict: measured('OpenCV SFace, 8-bit weights, worst group 1e-4', 0.9577, 9.9, 2.2, [240, 213, 359, 284, 250, 153, 162], 2463, 682, ROUND_2),
+    sfaceStrict: measured('OpenCV SFace, full, worst group 1e-4', 0.9586, 38.7, 2.1, [242, 219, 359, 294, 254, 155, 166], 2506, 679, ROUND_2),
+  },
+} as const;
 
 const share = ([hits, pairs]: readonly [number, number]): number => hits / pairs;
 export function mixedRate(m: MeasuredModel): number { return share(m.mixed); }

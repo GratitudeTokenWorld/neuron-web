@@ -3,8 +3,13 @@
 > **Status, 2026-12-24.** Research for Lucian. **Nothing here is decided and
 > nothing is built**: no relay or client file was changed. The measured counts are in
 > `src/engine/sim/face-registry.ts` (`FACE_MODELS`):
-> `npx vitest run src/engine/sim/face-registry.test.ts` (26 tests). The first
+> `npx vitest run src/engine/sim/face-registry.test.ts` (28 tests). The first
 > report is [D0b-face-registry.md](D0b-face-registry.md).
+>
+> **Corrected 2026-12-25** by the larger second round,
+> [face-models-2.md](face-models-2.md). Five things were wrong or too rough here; each is marked
+> *[corrected]* where it stands: the mixed-world numbers, the five-try attack, the key rounding,
+> the closeness of the 9.9 MB file, and the recommendation.
 
 **Labels.** MEASURED = run on this machine today. PUBLISHED = measured by
 others, cited. CODE = read in the repo. ASSUMED = nobody has measured it.
@@ -28,8 +33,8 @@ taken for two people. A stricter gate lowers the first and raises the second.
    one in 81, Intel misses 17.8 % and SFace 8.2 % of same-person pairs. Today's
    model misses 47.3 % on the same photographs (MEASURED, LFW).
 3. **How many people that supports** (one account per face): half of newcomers
-   are wrongly refused at about 1,800 enrolled people today, and at 41,000 to
-   49,000 with either candidate (mixed world). For the worst-served group: 56
+   are wrongly refused at about 1,700 enrolled people today, and at 100,000 to
+   114,000 with either candidate (mixed world) *[corrected: this said 41,000 to 49,000]*. For the worst-served group: 56
    people today, about 7,000 with either.
 4. **No face model reaches 10¹⁰.** The candidates are more than a million times
    too inaccurate, the best commercial algorithms about 250 times, and identical twins
@@ -46,6 +51,10 @@ and set its gate from our own webcam captures. If OpenCV confirms SFace's
 training data, or Lucian accepts the licence on the weights alone, take SFace:
 it misses about half as many people at the same protection.
 
+*[Corrected 2026-12-25: after the second round the recommendation is the compact
+SFace if the licence on the weights is enough, and Intel if the training data must be confirmed as far
+as possible.]*
+
 ---
 
 ## 1. Hypotheses
@@ -53,7 +62,7 @@ it misses about half as many people at the same protection.
 | | hypothesis | falsified by | result |
 |---|---|---|---|
 | H1 | A freely licensed model within the limits cuts the worst group's stranger rate 10× without missing more people | a gain under 10×, or a higher miss rate | **Holds**: 119× to 128×, with fewer misses |
-| H2 | It treats groups equally | worst group over 3× the best at one gate | **Fails**: about 6× (Intel) and 3× (SFace). Today it is 108× |
+| H2 | It treats groups equally | worst group over 3× the best at one gate | **Fails**: about 6× (Intel) and 3× (SFace). Today it is 108× *[with more data: 6.7×, 2.8×, 283×]* |
 | H3 | Averaging several captures lowers both errors | either error rising at a fixed gate | **Fails**: misses fall, stranger matches rise (§5) |
 | H4 | Some permitted model reaches 10¹⁰ with 1 % refused | no measured rate near 10⁻¹² | **Fails** by over six orders of magnitude |
 
@@ -140,8 +149,12 @@ be read from this data. LFW's celebrities may be in the candidates' training
 data, which would flatter their misses; Georgia Tech's volunteers are less likely to be, and
 the order there is the same. We removed 1,009 FairFace pairs that two models agreed were
 one person; the ones left over make the lowest rates too high, not too low.
+*[Corrected: duplicates were removed only between photographs with the same race and sex label. Copies
+of one person under two different labels stayed in the "mixed world" column, which made its strict figures more than twice too
+high. Right values: 6.1e-6 for Intel and 7.0e-6 for SFace, not 1.4e-5 and 1.7e-5.]*
 SFace's rows are the 38.7 MB file; the 9.9 MB one was checked only for
-closeness to it (largest difference 0.080 over 256 faces).
+closeness to it (largest difference 0.080 over 256 faces). *[Now measured in full: equal to
+within 0.4 points at the strict gate.]*
 
 ## 4. Measured speed
 
@@ -195,7 +208,7 @@ Enrolled people at which 1 % / 50 % of honest newcomers are wrongly refused:
 
 | group | today | Intel, strict (0.909) | SFace, strict (0.961) |
 |---|---|---|---|
-| mixed world | 26 / 1,800 | 710 / 49,000 | 600 / 41,000 |
+| mixed world *[corrected]* | 25 / 1,700 | 1,650 / 114,000 (was 710 / 49,000) | 1,450 / 100,000 (was 600 / 41,000) |
 | Black | 7 / 480 | 110 / 7,600 | 120 / 8,400 |
 | East Asian | 1 / 56 | 250 / 17,000 | 270 / 18,000 |
 | Indian | 24 / 1,700 | 170 / 11,000 | 98 / 6,700 |
@@ -205,10 +218,11 @@ Enrolled people at which 1 % / 50 % of honest newcomers are wrongly refused:
 | White | 88 / 6,100 | 630 / 43,000 | 250 / 17,000 |
 
 Group rows count enrolled people of the same group and sex. At the looser gates
-the mixed figures are 180 / 12,000 (Intel) and 140 / 9,400 (SFace).
+the mixed figures are 180 / 12,000 (Intel) and 140 / 9,400 (SFace) *[more data: 200 / 14,000 and 190 / 13,000]*.
+The group rows rest on 6 to 30 matches each; the second round has 68 to 359 and moves some of them by up to half.
 
 **Towards 10¹⁰.** Refusing 1 % at 10¹⁰ needs a stranger rate of 1e-12. The
-candidates stand at about 1.5e-5. The best algorithm NIST has tested, which is
+candidates stand at about 6e-6 to 7e-6 *[corrected from 1.5e-5]*. The best algorithm NIST has tested, which is
 proprietary, implies about 2.5e-10, enough for 40 million people. NIST also
 finds that even the most accurate algorithms are unequal: across the ten most accurate, the
 worst group's stranger rate is typically 410 times the best group's
@@ -222,7 +236,8 @@ Identical twins, roughly 0.3 % of people, produce false matches with all of them
 A person who wants a second account can keep trying until they are missed.
 Chance within five tries, from the single-photograph rates and assuming the tries are
 independent (DERIVED): today 96 %, Intel strict 62 % (looser gate 32 %), SFace strict 35 %
-(looser 13 %). Averaging lowers this; altering one's appearance on purpose raises
+(looser 13 %). *[Corrected: tries are not independent. Measured, it is 42 % for Intel and 24 % for SFace
+at the strict gate.]* Averaging lowers this; altering one's appearance on purpose raises
 it, and that was not measured. A better model slows this attack and does not stop it.
 
 An honest person recovering an account is missed at the same rate per try, and
@@ -258,8 +273,8 @@ neither locks anyone's keys nor weakens them. The live face only has to pass the
 
 **Free to do before launch, whichever model is chosen:** store a model name with every
 face, gate and sealed key; stop fixing the length at 128 in the code; choose the
-rounding step used for key bytes per model (0.1 fits today's larger vectors, not
-a vector of length 1 with 256 numbers).
+rounding step used for key bytes per model. *[Corrected: this said that 0.1 does not fit a vector of length 1.
+Measured, 0.1 leaves more variety with either candidate than with today's model, so it can stay.]*
 
 **Also found.** Our code and ARCHITECTURE §10.6 say today's vectors have length
 1. The mean over 15,357 real faces is 1.42 (MEASURED). The synthetic test face

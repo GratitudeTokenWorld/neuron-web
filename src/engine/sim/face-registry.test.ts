@@ -156,14 +156,37 @@ describe('H-E: what a better face model buys', () => {
     expect(missRate(FACE_MODELS.facenet)).toBeGreaterThan(4 * missRate(FACE_MODELS.intel));
   });
 
-  it('none reaches 10^10: 1 % of newcomers are refused within a thousand people, and the gap is over six orders', () => {
-    for (const m of Object.values(FACE_MODELS)) {
-      expect(populationAtRefusal(0.01, mixedRate(m))).toBeLessThan(1000);
+  it('none reaches 10^10: 1 % of newcomers are refused within two thousand people, and the gap is over six orders', () => {
+    const { round2, ...round1 } = FACE_MODELS;
+    for (const m of [...Object.values(round1), ...Object.values(round2)]) {
+      expect(populationAtRefusal(0.01, mixedRate(m))).toBeLessThan(2000);
       expect(mixedRate(m) / requiredFmr(1e10, 0.01)).toBeGreaterThan(1e6);
     }
   });
 
+  it('round 2: compact SFace holds as many people as Intel and misses half as many; the 8-bit form costs nothing', () => {
+    const { intelStrict: intel, sfaceCompactStrict: compact, sfaceStrict: full } = FACE_MODELS.round2;
+    expect(worstGroup(intel)).toMatchObject({ group: 'southeastAsian' });
+    expect(worstGroup(compact)).toMatchObject({ group: 'indian' });
+    for (const m of [intel, compact, full]) expect(worstGroup(m).rate).toBeCloseTo(1e-4, 6);   // the gates' definition
+    expect(missRate(compact) / missRate(intel)).toBeLessThan(0.5);
+    expect(Math.abs(missRate(compact) - missRate(full))).toBeLessThan(0.005);
+    expect(half(mixedRate(intel))).toBeCloseTo(113_881, -2);
+    expect(half(mixedRate(compact))).toBeCloseTo(99_640, -2);
+  });
+
+  it('round 2: SFace spreads its errors more evenly over the groups than Intel', () => {
+    const spread = (m: { groups: Record<string, readonly [number, number]> }) => {
+      const r = Object.values(m.groups).map(([h, n]) => h / n);
+      return Math.max(...r) / Math.min(...r);
+    };
+    expect(spread(FACE_MODELS.round2.intelStrict)).toBeCloseTo(6.7, 1);
+    expect(spread(FACE_MODELS.round2.sfaceCompactStrict)).toBeCloseTo(2.8, 1);
+    expect(spread(FACE_MODELS.round2.today)).toBeGreaterThan(200);
+  });
+
   it('trying again still opens a second account: fewer misses only make it slower', () => {
+    // Upper bounds: independence overstates it. Measured in round 2: 42 % (Intel), 24 % (SFace).
     expect(missedAtLeastOnce(1 - missRate(FACE_MODELS.today), 5)).toBeGreaterThan(0.95);
     expect(missedAtLeastOnce(1 - missRate(FACE_MODELS.sfaceStrict), 5)).toBeCloseTo(0.345, 2);
     expect(missedAtLeastOnce(1 - missRate(FACE_MODELS.intelStrict), 5)).toBeCloseTo(0.625, 2);
