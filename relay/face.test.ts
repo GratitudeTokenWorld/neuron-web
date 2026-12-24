@@ -1,7 +1,9 @@
 import './test-data-dir.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { createHmac } from 'crypto';
-import { FACE_MATCH_THRESHOLD, findMatchingFace, setFaceDB, validateDescriptor } from './face.js';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { FACE_DB_FILE } from './config.js';
+import { eraseTestnetFaces, FACE_MATCH_THRESHOLD, faceDB, findMatchingFace, loadFaceDB, saveFaceDB, setFaceDB, validateDescriptor } from './face.js';
 import { mintTurnCredentials } from './turn.js';
 
 /** A descriptor at distance `d` from the all-zero one (all the displacement on component 0). */
@@ -58,5 +60,40 @@ describe('mintTurnCredentials — coturn REST scheme', () => {
     expect(c.ttl).toBe(3600);
     // The secret itself never appears in what is handed out.
     expect(JSON.stringify(c)).not.toContain('s3cret');
+  });
+});
+
+describe('stored faces — kept by every restart and update, gone after a network reset', () => {
+  const face = { descriptor: new Array(128).fill(0.1), count: 1, network: 'testnet', nid: 'n', bound: { a: 0 } };
+  beforeEach(() => { rmSync(FACE_DB_FILE, { force: true }); rmSync(`${FACE_DB_FILE}.bak`, { force: true }); setFaceDB([]); });
+
+  it('a restart loads what was saved, fields it does not know included', async () => {
+    const newer = { ...face, fieldFromAnotherVersion: 1 };
+    setFaceDB([newer]);
+    await saveFaceDB();
+    setFaceDB([]);
+    await loadFaceDB();
+    expect(faceDB()).toEqual([newer]);
+  });
+
+  it('a file it cannot read stops the relay and stays as it was; only a missing one means no faces', async () => {
+    for (const bad of ['[{"descriptor":[0.1', '{"version":2}']) {
+      writeFileSync(FACE_DB_FILE, bad);
+      await expect(loadFaceDB()).rejects.toThrow();
+      expect(readFileSync(FACE_DB_FILE, 'utf8')).toBe(bad);
+    }
+    rmSync(FACE_DB_FILE);
+    await loadFaceDB();
+    expect(faceDB()).toEqual([]);
+  });
+
+  it('a reset leaves no face on disk, the .bak included', async () => {
+    setFaceDB([face]);
+    await saveFaceDB();
+    await saveFaceDB();
+    expect(existsSync(`${FACE_DB_FILE}.bak`)).toBe(true);
+    await eraseTestnetFaces();
+    expect(JSON.parse(readFileSync(FACE_DB_FILE, 'utf8'))).toEqual([]);
+    expect(existsSync(`${FACE_DB_FILE}.bak`)).toBe(false);
   });
 });

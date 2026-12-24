@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-24, after pruning prerequisites 1, 2, 3, 7, 9, the D0b sim and S56): **2,785 tests, no expected-fail holes / 250 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-24, after pruning prerequisites 1, 2, 3, 7, 9, the D0b sim, S56, S59 and S61): **2,803 tests, no expected-fail holes / 250 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -213,6 +213,9 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   1:N gate — never a countersignature or a detector-only sample (both collapse
   2-of-N to 1-of-N). Identity is checked on the frames that proved liveness
   (SCREENING §23).
+- Faces are erased by a testnet reset only, never by an update or restart
+  (DECISIONS 2026-12-24). A relay loader uses `readStored`: no file = empty,
+  anything unreadable stops the relay — never start empty and overwrite (S61).
 - Nothing may key off a live scan — a fresh frame can't reproduce a bin vector.
 - **Key custody v3:** keys under `XOR(face, PIN, relay-held share)`; the share is
   Shamir 2-of-n across attesters; each custodian releases its share only on

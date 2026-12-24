@@ -184,7 +184,10 @@ function rowOf(block: Block, bytes: Uint8Array, network: string): EngineRow {
 
 export async function loadEngineBlocks() {
   let buf: Uint8Array;
-  try { buf = new Uint8Array(await fs.readFile(ENGINE_BLOCKS_FILE)); } catch { return; /* no archive yet */ }
+  try { buf = new Uint8Array(await fs.readFile(ENGINE_BLOCKS_FILE)); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;   // no archive yet
+    throw e;
+  }
   const { records, truncated } = decodeArchiveFile(buf);
   let dropped = 0;
   for (const r of records) {

@@ -5,14 +5,13 @@
  * store and its dirty bit.
  */
 
-import { promises as fs } from 'fs';
 import { verify as engineVerify } from '../src/engine/core/keys.js';
 import { MAX_FUTURE_SKEW_MS } from '../src/engine/core/timestamps.js';
 import { isWellFormedFileRecord, payloadFor, tombstoneExpired } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import { trimOldest } from '../src/engine/net/bounded-store.js';
 import { ARCHIVE_ENABLED, FILES_FILE, dlog } from './config.js';
-import { atomicWrite } from './persist.js';
+import { atomicWrite, readStoredList } from './persist.js';
 
 /** An archived row: the uploader's record plus the network it was archived under. */
 export type StoredFileRecord = FileRecord & { network: string };
@@ -35,12 +34,10 @@ export const TOMBSTONE_SWEEP_MS = 60_000;
 export function fileKey(network: string, rec: Pick<FileRecord, 'cid' | 'uploaderPub'>) { return `${network}:${rec.cid}:${rec.uploaderPub}`; }
 
 export async function loadFiles() {
-  try {
-    for (const r of JSON.parse(await fs.readFile(FILES_FILE, 'utf8'))) {
-      if (r && r.cid && r.network) fileStore.set(fileKey(r.network, r), r);
-    }
-    console.log(`[Archive] Loaded ${fileStore.size} file record(s)`);
-  } catch { /* none yet */ }
+  for (const r of await readStoredList<StoredFileRecord>(FILES_FILE)) {
+    if (r && r.cid && r.network) fileStore.set(fileKey(r.network, r), r);
+  }
+  console.log(`[Archive] Loaded ${fileStore.size} file record(s)`);
 }
 export async function saveFiles() {
   if (!filesDirty) return;

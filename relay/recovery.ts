@@ -12,10 +12,9 @@
  * Owns the share store and its dirty bit.
  */
 
-import { promises as fs } from 'fs';
 import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
 import { RECOVERY_SHARES_FILE } from './config.js';
-import { atomicWrite } from './persist.js';
+import { atomicWrite, readStoredList } from './persist.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry } from './usernames.js';
 import { matchesHuman } from './face.js';
@@ -34,12 +33,10 @@ let recoverySharesDirty = false;
 export function markRecoverySharesDirty() { recoverySharesDirty = true; }
 
 export async function loadRecoveryShares() {
-  try {
-    for (const r of JSON.parse(await fs.readFile(RECOVERY_SHARES_FILE, 'utf8'))) {
-      recoveryShareStore.set(`${r.network}:${r.accountId}`, r);
-    }
-    console.log(`[Recovery] Loaded ${recoveryShareStore.size} recovery share(s)`);
-  } catch { /* none yet */ }
+  for (const r of await readStoredList<RecoveryShareRecord>(RECOVERY_SHARES_FILE)) {
+    recoveryShareStore.set(`${r.network}:${r.accountId}`, r);
+  }
+  console.log(`[Recovery] Loaded ${recoveryShareStore.size} recovery share(s)`);
 }
 
 export async function saveRecoveryShares() {

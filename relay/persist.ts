@@ -25,6 +25,27 @@ export async function writeDurably(file: string, data: string | Uint8Array, mode
   await fs.rename(tmp, file);
 }
 
+/**
+ * A store's parsed JSON, or null when there is no file yet. Any other failure THROWS and stops the
+ * relay: a loader that starts empty instead has its next save overwrite faces, shares or keys — what
+ * an update with a read bug would do to all of them (S61).
+ */
+export async function readStored(file: string): Promise<unknown> {
+  let text: string;
+  try { text = await fs.readFile(file, 'utf8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  try { return JSON.parse(text); } catch { throw new Error(`${file} is unreadable: restore it from ${file}.bak, or move it away to start without it`); }
+}
+
+/** {@link readStored} for a list; no file = empty. */
+export async function readStoredList<T>(file: string): Promise<T[]> {
+  const v = await readStored(file);
+  if (v !== null && !Array.isArray(v)) throw new Error(`${file} is not a list`);
+  return (v ?? []) as T[];
+}
+
 /** {@link writeDurably} for state a later save repairs: a failure is logged, not thrown. */
 export async function atomicWrite(file: string, data: string | Uint8Array, mode = 0o600) {
   try { await writeDurably(file, data, mode); } catch (e) {

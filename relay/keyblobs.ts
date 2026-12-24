@@ -15,12 +15,11 @@
  *  - Bounded: MAX_KEY_BLOBS, unattested rows evicted before attested ones.
  */
 
-import { promises as fs } from 'fs';
 import { keyBlobTs, signedKeyBlobFields, verifyKeyBlobSig } from '../src/engine/core/key-blob-sig.js';
 import { trimOldest } from '../src/engine/net/bounded-store.js';
 import { ARCHIVE_ENABLED, KEYBLOBS_FILE, dlog } from './config.js';
 import { MAX_FUTURE_SKEW_MS } from './files.js';
-import { atomicWrite } from './persist.js';
+import { atomicWrite, readStoredList } from './persist.js';
 import { usernameRegistry, type UsernameClaim } from './usernames.js';
 
 export type KeyBlob = Record<string, unknown>;
@@ -66,15 +65,13 @@ const isClaimant = (registry: ReadonlyMap<string, UsernameClaim>, username: unkn
   String(registry.get(String(username))?.accountId ?? '').toLowerCase() === String(pub);
 
 export async function loadKeyBlobs() {
-  try {
-    for (const b of JSON.parse(await fs.readFile(KEYBLOBS_FILE, 'utf8'))) {
-      // Rows were verified on the way in; a row with no signature predates the
-      // rule and is dropped (dev data is disposable — no migration).
-      if (b && b.pub && b.network && b.username && b.sig) keyBlobStore.set(blobKey(b.network, b.pub), b);
-    }
-    rebuildNameIndex();
-    console.log(`[Archive] Loaded ${keyBlobStore.size} key-blob(s)`);
-  } catch { /* none yet */ }
+  for (const b of await readStoredList<KeyBlob>(KEYBLOBS_FILE)) {
+    // Rows were verified on the way in; a row with no signature predates the
+    // rule and is dropped (dev data is disposable — no migration).
+    if (b && b.pub && b.network && b.username && b.sig) keyBlobStore.set(blobKey(String(b.network), String(b.pub)), b);
+  }
+  rebuildNameIndex();
+  console.log(`[Archive] Loaded ${keyBlobStore.size} key-blob(s)`);
 }
 
 export async function saveKeyBlobs() {

@@ -660,10 +660,11 @@ walks the local **provider record**, which the reset has just destroyed, and it
 keeps lapsed bytes as spare redundancy anyway — so without that row they would
 sit there consuming declared capacity forever.
 
-Face **slot counts** are zeroed too — they count accounts, and the wipe just
-destroyed every account — while each face's descriptor + `nid` are **kept**, so
-one human still maps to one nullifier across a reset (otherwise
-one-human-one-account would reset with the chain, making reset a Sybil tool).
+**Faces are erased too** (since 2026-12-24, Lucian's decision): every account is
+gone, so a kept face is the biometric of someone with no account. People enrol
+again and get a new `nid`; no old account is left for a second one to join.
+**Only a reset does this — a software update or restart never deletes a face**,
+and a relay that cannot read a data file stops instead of starting empty.
 Any **non-operator** "Reset Testnet" is **ignored** by the relay
 (`[Archive] Ignored reset — not an authorized operator`) and by all other
 clients — it only clears that one user's own device (which then re-syncs).

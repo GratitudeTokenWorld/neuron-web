@@ -5,7 +5,7 @@
 
 import { promises as fs } from 'fs';
 import { FACE_DB_FILE } from './config.js';
-import { atomicWrite } from './persist.js';
+import { atomicWrite, readStoredList, writeDurably } from './persist.js';
 import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
 
 /**
@@ -145,10 +145,18 @@ export function unbindSlot(e: FaceEntry, accountId: string, now: number) {
 }
 
 export async function loadFaceDB() {
-  try {
-    setFaceDB(JSON.parse(await fs.readFile(FACE_DB_FILE, 'utf8')));
-    console.log(`[FaceVerify] Loaded face DB: ${faceDescriptorDB.length} enrolled face(s)`);
-  } catch { setFaceDB([]); }
+  setFaceDB(await readStoredList<FaceEntry>(FACE_DB_FILE));
+  console.log(`[FaceVerify] Loaded face DB: ${faceDescriptorDB.length} enrolled face(s)`);
+}
+
+/**
+ * Forget every face of the test network — a network reset only (generation.ts), never an update
+ * (DECISIONS 2026-12-24). The `.bak` goes too: it still holds them.
+ */
+export async function eraseTestnetFaces() {
+  setFaceDB(faceDescriptorDB.filter(e => e.network !== 'testnet'));
+  await writeDurably(FACE_DB_FILE, JSON.stringify(faceDescriptorDB));   // rejects, unlike saveFaceDB
+  await fs.rm(`${FACE_DB_FILE}.bak`, { force: true });
 }
 
 export async function saveFaceDB() {

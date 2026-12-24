@@ -4,11 +4,10 @@
  * through that store's own clear function.
  */
 
-import { promises as fs } from 'fs';
 import { verify as engineVerify } from '../src/engine/core/keys.js';
 import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { GENERATION_FILE, OPERATORS_FILE, OPERATOR_COUNT, PEER_RELAYS } from './config.js';
-import { atomicWrite } from './persist.js';
+import { atomicWrite, readStored, readStoredList } from './persist.js';
 import { backfill } from './backfill-limiter.js';
 import { clearEngineBlocks } from './engine-blocks.js';
 import { clearCosignerLedgers } from './checkpoints.js';
@@ -22,7 +21,7 @@ import { clearAccounts } from './accounts.js';
 import { clearFiles } from './files.js';
 import { clearPresence } from './presence.js';
 import { clearProbeResults } from './calibration.js';
-import { faceDB, reindexFaceDB, saveFaceDB } from './face.js';
+import { eraseTestnetFaces, faceDB } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { clearTickets } from './judge/tickets.js';
 
@@ -36,10 +35,14 @@ export function getOperators() { return operators; }
 export function getGeneration() { return currentGeneration; }
 
 export async function loadGeneration() {
-  try { currentGeneration = Number(JSON.parse(await fs.readFile(GENERATION_FILE, 'utf8'))) || 0; } catch { currentGeneration = 0; }
+  const g = await readStored(GENERATION_FILE) ?? 0;
+  // Guessing 0 would make this relay "catch up" with its peers by wiping itself.
+  if (!Number.isSafeInteger(g)) throw new Error(`${GENERATION_FILE} is not a generation`);
+  currentGeneration = g as number;
 }
 export async function loadOperators() {
-  try { operators = JSON.parse(await fs.readFile(OPERATORS_FILE, 'utf8')); console.log(`[Attester] Loaded ${operators.length} operator(s)`); } catch { operators = []; }
+  operators = await readStoredList<string>(OPERATORS_FILE);
+  if (operators.length) console.log(`[Attester] Loaded ${operators.length} operator(s)`);
 }
 export function recordOperator(accountId: string) {
   if (operators.length >= OPERATOR_COUNT || operators.includes(accountId)) return;
@@ -50,9 +53,9 @@ export function recordOperator(accountId: string) {
 
 /**
  * The full network wipe (operator-signed reset, or a peer relay at a higher
- * generation). Clears every account-derived store; zeroes face slot counts but
- * KEEPS descriptor+nid, so the same human keeps the same nullifier; re-elects
- * operators, whose old accounts the wipe made unrecoverable.
+ * generation). Clears every account-derived store, testnet faces included: no
+ * biometrics of people without an account (S59). Never run by a software update.
+ * Re-elects operators, whose old accounts the wipe made unrecoverable.
  */
 export function performNetworkWipe(newGeneration: number, source: string) {
   clearEngineBlocks();
@@ -69,10 +72,9 @@ export function performNetworkWipe(newGeneration: number, source: string) {
   clearPresence();                                      // beacons name accounts that no longer exist
   clearProbeResults();                                  // so do calibration results and their opens
   for (const e of faceDB()) { e.count = 0; e.bound = {}; delete e.meta; delete e.released; delete e.releasedAt; }
-  reindexFaceDB();
   pendingFaceUses.clear();                              // provisional holds are moot now
   clearTickets();                                       // D14 picks name destroyed accounts
-  saveFaceDB().catch(() => {});
+  eraseTestnetFaces().catch((e) => console.error('[FaceVerify] ⚠ faces NOT erased from disk:', e));   // reindexes
   operators = []; atomicWrite(OPERATORS_FILE, JSON.stringify(operators));
   currentGeneration = newGeneration;
   atomicWrite(GENERATION_FILE, JSON.stringify(currentGeneration));

@@ -26,14 +26,14 @@ function seedEverything() {
 }
 
 describe('performNetworkWipe', () => {
-  it('clears every account-derived store, zeroes face slots but KEEPS descriptor + nid', () => {
+  it('clears every account-derived store, testnet faces included', () => {
     seedEverything();
     recordOperator('op-1');
     performNetworkWipe(getGeneration() + 5, 'test');
     for (const store of [accountStore, fileStore, keyBlobStore, recoveryShareStore, engineBlockStore, usernameRegistry, pendingFaceUses]) {
       expect(store.size).toBe(0);
     }
-    expect(faceDB()).toEqual([{ descriptor: new Array(128).fill(0.1), count: 0, network: 'testnet', nid: 'n', bound: {} }]);
+    expect(faceDB()).toEqual([]);
     expect(getOperators()).toEqual([]);
   });
 
@@ -106,9 +106,11 @@ describe('releaseStaleFaceUses — an abandoned attempt gives back its name, nev
     expect(usernameRegistry.get('bob')).toEqual({ accountId: 'acct-other', nid: 'n2' });
   });
 
-  it('a wipe zeroes counts and bindings but keeps the human (descriptor + nid)', () => {
-    setFaceDB([{ descriptor: new Array(128).fill(0), count: 1, network: 'testnet', nid: 'n1', bound: { k: 0 } }]);
+  it('a testnet wipe keeps the humans of another network (descriptor + nid), slots zeroed', () => {
+    const face = { descriptor: new Array(128).fill(0), count: 1, nid: 'n1', bound: { k: 0 } };
+    setFaceDB([{ ...face, network: 'testnet' }, { ...face, network: 'mainnet' }]);
     performNetworkWipe(getGeneration() + 1, 'test');
-    expect(faceDB()[0]).toMatchObject({ count: 0, bound: {}, nid: 'n1' });
+    expect(faceDB()).toHaveLength(1);
+    expect(faceDB()[0]).toMatchObject({ network: 'mainnet', count: 0, bound: {}, nid: 'n1' });
   });
 });

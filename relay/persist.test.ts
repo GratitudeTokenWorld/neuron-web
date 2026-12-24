@@ -1,8 +1,20 @@
 import { TEST_DATA_DIR } from './test-data-dir.js';
 import { describe, it, expect } from 'vitest';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { atomicWrite, durableSaver } from './persist.js';
+import * as config from './config.js';
+import { loadAccounts } from './accounts.js';
+import { loadFaceDB } from './face.js';
+import { loadFiles } from './files.js';
+import { getGeneration, loadGeneration, loadOperators } from './generation.js';
+import { loadOrCreateAttesterKey, loadOrCreatePrivKey, loadOrCreateSigningKey } from './identity-keys.js';
+import { loadKeyBlobs } from './keyblobs.js';
+import { loadRecoveryShares } from './recovery.js';
+import { loadSendOutcomes } from './send-outcomes.js';
+import { loadSubCuts } from './sub-cuts.js';
+import { loadUbiPot } from './ubi-pot.js';
+import { loadUsernames } from './usernames.js';
 
 describe('atomicWrite', () => {
   it('writes the file, keeps the previous copy as .bak, and leaves no .tmp behind', async () => {
@@ -44,5 +56,41 @@ describe('durableSaver — what a referee awaits before its signature leaves', (
     const f = join(TEST_DATA_DIR, 'later.json');
     await s.save(f);
     expect(readFileSync(f, 'utf8')).toBe('kept');
+  });
+});
+
+describe('every store stops the relay on a file it cannot read, and leaves the file as it was (S61)', () => {
+  const stores: [string, string, () => Promise<unknown>][] = [
+    ['faces', config.FACE_DB_FILE, loadFaceDB],
+    ['recovery shares', config.RECOVERY_SHARES_FILE, loadRecoveryShares],
+    ['usernames', config.USERNAMES_FILE, loadUsernames],
+    ['key blobs', config.KEYBLOBS_FILE, loadKeyBlobs],
+    ['accounts', config.ACCOUNTS_FILE, loadAccounts],
+    ['file index', config.FILES_FILE, loadFiles],
+    ['generation', config.GENERATION_FILE, loadGeneration],
+    ['operators', config.OPERATORS_FILE, loadOperators],
+    ['send outcomes', config.SEND_OUTCOMES_FILE, loadSendOutcomes],
+    ['sub cuts', config.SUB_CUTS_FILE, loadSubCuts],
+    ['ubi pot', config.UBI_POT_FILE, loadUbiPot],
+    ['attester key', config.ATTESTER_KEY_FILE, loadOrCreateAttesterKey],
+    ['signing key', config.SIGNING_KEY_FILE, loadOrCreateSigningKey],
+    ['peer key', config.PEER_ID_FILE, loadOrCreatePrivKey],
+  ];
+  it.each(stores)('%s', async (_name, file, load) => {
+    for (const bad of ['[{"cut off', '{}']) {
+      writeFileSync(file, bad);
+      await expect(load(), bad).rejects.toThrow();
+      expect(readFileSync(file, 'utf8')).toBe(bad);
+    }
+    rmSync(file);
+    await expect(load()).resolves.not.toThrow();   // none yet: a new relay
+  });
+
+  it('an identity key is the same after a restart, and generation 0 is only a relay that never had one', async () => {
+    const first = await loadOrCreateAttesterKey();
+    expect((await loadOrCreateAttesterKey()).pub).toBe(first.pub);
+    writeFileSync(config.GENERATION_FILE, '8');
+    await loadGeneration();
+    expect(getGeneration()).toBe(8);
   });
 });

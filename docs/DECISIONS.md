@@ -223,6 +223,23 @@ His words cover the list as a whole: "I go with your recommendations for most", 
 | **D30 window and who counts** (supersedes "active in the past 30 days"): voting stays open 30 days and is shown to everyone, each person held individually; the group is everyone who used the software on at least **10** of those 30 days, **plus everyone who voted**; a proposal needs Yes from 50 % + 1 of that group. Every vote counts equally; the 10 days only decide whose missing vote is a No; people away who did not vote are not counted. Implementation notes by Claude, not his words: a day counts by a relay-countersigned stamp, never the account's own clock (D29); someone with 10 days and no vote counts as No | "keep the voting open for 30 days instead and show it to everyone, blocking them individually, after 30 days, we count the votes from people that have been online at least 50% of the time, meaning 15 from 30 days in some way using the software. Something like that?"; then, on hearing that 15 leaves out people online about twice a week: "Make it 10 days then."; to adding everyone who voted, so nobody is left out: "I agree." | — |
 | **Storage and reward decisions go last** (D22, D23, D26, the earning rates): popular files may need far more copies than the cap of 30, so that part is redesigned and measured first | "we may need way more copies for big demand files and it needs refactoring" | — |
 
+### 2026-12-24 (later) — one human beyond two relays (D0b), checkpoint starts (D31), lost devices
+
+His words for the list: "Your recommendations go for all, except for 1, research better face models, sure, but they cannot be orders of magnitude bigger in size and max a few times slower." And: "About the deletion of faces, make sure this does not happen when new versions of the software are voted in, updated."
+
+| decision | built |
+|---|---|
+| **D0b.1 — a better face model is to be researched**, free licence, not orders of magnitude bigger than today's (6.4 MB) and at most a few times slower. The second, independent check that was recommended with it was **not** taken up: not decided | — |
+| **D0b.2 — a person wrongly refused is let in, without the signup grant, UBI share and vote, until a further check clears them**; 3 accounts per face stay on testnet until that exists. What that further check is depends on D0b.1 and is open | — |
+| **D0b.3 — three relays with 2 signatures while Lucian runs them all; four with 3 before anyone else runs one** (relays on one provider count as one). Corrects D29's "registry before more attesters": three honest relays at k = 2 need no registry | — (creating a server still needs his go-ahead) |
+| **D0b.4 — people can enrol while one relay is down**, when the drawn relays confirm it is unreachable | — |
+| **D0b.5 — relays never share faces with each other** | true today |
+| **D0b.6 — a network reset erases the testnet faces; a new version, voted or updated, never does.** Applies to every relay store and key: an update that cannot read a file stops, it never starts empty. A new face model must not cost anyone their enrolled face | **built 2026-12-24** (S59, S61) |
+| **D0b.7 — direction for billions**: faces split across groups of 5–7 relays, each group applying the majority rule; comparing without seeing the faces comes later. After D0b.1 | — |
+| **D31 (a) — a client starts from a checkpoint only for accounts it follows**; its own account uses the full history while a relay has it; relays that cosign checkpoints never start from one | — (mechanism built) |
+| **Many relays: each account has a small referee group assigned by a fixed rule from its ID**, and more than half of that group signs; never "the relays that know the account" (an account could choose its judges). How a group changes when a relay leaves for good is open | — (today the group is the whole baked set) |
+| **Revoking a lost device also covers the NFTs on it** | — |
+
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 
 Paths are under `src/engine/content/` unless given. After the 2026-10-17
