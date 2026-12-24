@@ -6,7 +6,6 @@
  */
 import { attesterBases, selectAttesterCandidates } from '../core/attester-candidates';
 import { relayHttpBase } from '../network/account-resolver';
-import { devRelayBaseFor } from '../network/dev-relay-proxy';
 import { bakedBootstrapAddrs, peerIdFromMultiaddr } from '../network/libp2p-network';
 import type { KnownRelayRecord } from '../network/p2p/known-relays';
 import { node } from './state';
@@ -27,27 +26,12 @@ function relayFaceVerifyBase(relay: KnownRelayRecord): string {
  * gossip-learned relay, which is a self-announced address (core/attester-candidates.ts).
  */
 export function attesterCandidates(): KnownRelayRecord[] {
-  return withDevRelayBases(selectAttesterCandidates(node.getKnownRelays(), bakedBootstrapAddrs(), {
+  return selectAttesterCandidates(node.getKnownRelays(), bakedBootstrapAddrs(), {
     peerIdOf: peerIdFromMultiaddr, httpBaseOf: relayHttpBase,
-  }));
+  });
 }
 
 /** Bases a judged session, a recovery share or a release proof may go to: the attester set only. */
 export function attesterHttpBases(): string[] {
   return attesterBases(attesterCandidates(), relayFaceVerifyBase);
-}
-
-/**
- * ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION (see network/dev-relay-proxy.ts).
- * Point raw-IP attesters at the dev server's same-origin proxy so an HTTPS
- * tunnel is not cut to one attester by mixed content. By peerId; never
- * overrides an announced `faceVerifyUrl`. Inert in a build. ARCHITECTURE.md §10.6.
- */
-function withDevRelayBases(
-  relays: KnownRelayRecord[],
-): KnownRelayRecord[] {
-  return relays.map(r => {
-    const base = devRelayBaseFor(r.peerId);
-    return base && !r.faceVerifyUrl ? { ...r, faceVerifyUrl: base } : r;
-  });
 }

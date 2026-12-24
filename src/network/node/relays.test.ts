@@ -3,18 +3,18 @@ import { RelayBases, checkRelayLivenessWith, RELAY_LIVENESS_INTERVAL_MS, type Re
 
 const httpBase = (a: string) => (a.startsWith('/ip4/') ? `http://${a.split('/')[2]}:9092` : '');
 
-function bases(known: string[], baked: string[], dev: string[] = []) {
+function bases(known: string[], baked: string[]) {
   const sink = { recordRelaySeen: vi.fn(), markRelayFailed: vi.fn(async () => {}) };
   const rb = new RelayBases({
-    knownRelayAddrs: () => known, bootstrapAddrs: () => baked, httpBase, devBases: () => dev,
+    knownRelayAddrs: () => known, bootstrapAddrs: () => baked, httpBase,
   }, sink);
   return { rb, sink };
 }
 
 describe('RelayBases', () => {
-  it('same-origin first, known + baked deduplicated, dev bases appended', () => {
-    const { rb } = bases(['/ip4/1.1.1.1/tcp/9090', ''], ['/ip4/1.1.1.1/tcp/9090', '/ip4/2.2.2.2/tcp/9090'], ['/dev-relay/0']);
-    expect(rb.bases()).toEqual(['', 'http://1.1.1.1:9092', 'http://2.2.2.2:9092', '/dev-relay/0']);
+  it('same-origin first, known + baked deduplicated', () => {
+    const { rb } = bases(['/ip4/1.1.1.1/tcp/9090', ''], ['/ip4/1.1.1.1/tcp/9090', '/ip4/2.2.2.2/tcp/9090']);
+    expect(rb.bases()).toEqual(['', 'http://1.1.1.1:9092', 'http://2.2.2.2:9092']);
   });
 
   it('reports a base outcome against the multiaddr it came from', () => {

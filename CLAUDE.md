@@ -131,7 +131,7 @@ src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-s
                   storage/ (selection, ownership, economy, spot checks, … — one owner per state),
                   storage-signing (signer + verifier together), account-resolver
                   (archive queries, every response verified), recovery-share,
-                  smoke-store, dev-relay-proxy (dev only)
+                  smoke-store
 src/ledger/       EngineLedger — app↔engine bridge (+ engine/ pure rules) + integration tests
 src/engine/       pure, tested core (`@noble/*` only, no browser):
   core/           hashing, keys, blocks, accumulator, attestations, identity,
@@ -332,19 +332,13 @@ anyway before any shipped build. Verify against `dist/` after `npm run build`.
 |---|---|---|
 | `STORAGE_TIMING=fast` (120× faster storage clock) | 6-min lease; consensus-visible settlement periods; switching needs a wipe | build bakes `'normal'` |
 | Synthetic face `TEST_FACE=1` (`core/test-face.ts`) | bypasses the camera = the liveness gate = one-human-one-account | `grep -r "neuron_test_face\|SYNTHETIC FACE" dist/` finds nothing |
-| Dev relay proxy (`network/dev-relay-proxy.ts`) | routes attestation through one origin, collapsing k-of-N to one server | `__DEV_RELAY_BASES__` bakes `{}`; `grep -r "/dev-relay/" dist/` finds nothing |
 | `REQUIRED_ATTESTERS` / `LOCAL_ONLY` lowering the quorum | a 1-attester client — and since D0 it is the client's CONSENSUS k | a build floors at 2 (`requiredAttesters`) |
 | Dev attester key (`__DEV_ATTESTERS__`, serve + `LOCAL_ONLY`) and the relay's LOCAL_ONLY self-trust at admission | trusts a key outside the baked set — since D21, INSTEAD of it (n = 1, so the dev stack can referee: 2k > n) | a build throws if non-empty; never set `LOCAL_ONLY` on a relay box |
 | Relay dev route `POST /judge/dev-synthetic` (`relay/judge/service.ts`; LOCAL_ONLY + TEST_FACE=1, unbaked key, raw loopback) and the client's `devSyntheticJudgement` | attests a synthetic descriptor, or releases a recovery share on one — no liveness judged | `grep -r "dev-synthetic" dist/` finds nothing; `g1-resolve-smoke` checks it is 404 on every box |
 | `RECALL_AFTER_MS` (D21 recall horizon; serve + LOCAL_ONLY → `__RECALL_AFTER_MS__`, relay only under LOCAL_ONLY) | a consensus input: a shortened horizon lets a sender take back a payment within minutes | build bakes `undefined` (360 days); never set on a relay box |
 
-TLS is in front of the relays (2026-12-19) and every baked relay is a `/dns4/`
-wss address, so the proxy derives no routes even on the dev server — an https
-page can reach both attesters directly (verified with curl/Node, not yet from a
-phone). Deleting it is what remains (the module,
-its test, the `vite.config.ts` spread, `__DEV_RELAY_BASES__`,
-`withDevRelayBases`/`devBases`); a raw-IP `BOOTSTRAP_ADDRS` override is the
-only thing that would still use it.
+The relays are reached over TLS only (`/dns4/` wss addresses): an https page, such
+as the phone tunnel, cannot use a raw-IP `BOOTSTRAP_ADDRS` relay (mixed content).
 
 ## Development mode — data is disposable
 

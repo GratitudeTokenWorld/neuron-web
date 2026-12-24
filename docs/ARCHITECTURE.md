@@ -2406,18 +2406,12 @@ only when the relay's key is outside every baked set and answers only a raw
 loopback socket without `X-Forwarded-For` (Caddy's proxy also arrives from
 loopback). Nothing of it is in `dist/` (CLAUDE.md → *Remove before production*).
 
-**Dev relay proxy** (`src/network/dev-relay-proxy.ts`): face capture needs a
-secure context, so a phone reaches the dev app over an HTTPS tunnel, and an
-HTTPS page may not fetch the relays' plain `http://` API (mixed content reduced
-account creation to "1 of 2 attesters responded" and silently cut every archive
-query to one relay). The Vite dev server proxies each bootstrap relay under
-`/dev-relay/<n>` (`node.relayResolveBases()`; `withDevRelayBases()` in
-`src/ui/attestation.ts`). It routes
-attestation through one origin, so 2-of-N collapses to trusting one server.
-Since 2026-12-19 the relays are behind TLS (Caddy, `https://<a-b-c-d>.nip.io`;
-SUPERNODE.md → *TLS termination*) and baked as `/dns4/…/wss` addresses, which
-the proxy does not map, so it is inert on the dev server too; it remains only to
-be deleted (CLAUDE.md → *Remove before production*).
+**Phones need TLS relays.** Face capture needs a secure context, so a phone
+reaches the dev app over an HTTPS tunnel, and an HTTPS page may not fetch a
+relay's plain `http://` API (mixed content). The relays are behind TLS (Caddy,
+`https://<a-b-c-d>.nip.io`; SUPERNODE.md → *TLS termination*) and baked as
+`/dns4/…/wss`. The dev proxy that worked around this, collapsing 2-of-N
+attestation to one origin, was deleted 2026-12-24.
 
 ### 10.7 Sub-accounts — many keys, one human (wired 2026-12-20; needs a wipe)
 

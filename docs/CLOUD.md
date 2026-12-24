@@ -254,7 +254,7 @@ IPs/peerIds you get.
    by a DIFFERENT box, so replace through placeholders, never in sequence), plus
    the *Relay boxes* table here. `git grep` the old IPs/peerIds afterwards — it
    must find nothing outside `docs/HISTORY.md`. Run the touched unit tests
-   (`src/network/dev-relay-proxy.test.ts`, `src/network/account-resolver.test.ts`,
+   (`src/network/account-resolver.test.ts`,
    `src/network/smoke-store.test.ts`, `src/engine/sim/presence-scope.test.ts`)
    and commit.
 6. **Reboot if patched.** After first-boot upgrades finish
@@ -482,7 +482,7 @@ old IP (dotted and dashed) and peerId in each:
 
 - client bootstrap: `vite.config.ts` (`__BOOTSTRAP_ADDRS__`), `relay/vite-plugin.ts`
 - tests and probes: `e2e/device.ts` (`RELAY_BASES`), `scripts/g1-resolve-smoke.mts`,
-  `scripts/backfill-smoke.mts`, `src/network/dev-relay-proxy.test.ts`,
+  `scripts/backfill-smoke.mts`,
   `src/network/account-resolver.test.ts`, `src/network/smoke-store.test.ts`
   (relay-1's IP only), `src/engine/sim/presence-scope.ts` (relay-1's IP only)
 - docs: this file, `docs/TESTPLAN.md`

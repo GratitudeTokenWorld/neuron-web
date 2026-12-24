@@ -1,6 +1,5 @@
 import { defineConfig } from 'vite';
 import { libp2pRelay } from './relay/vite-plugin';
-import { deriveDevRelayProxies, devRelayBases } from './src/network/dev-relay-proxy';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { generateKeyPair, publicKeyFromPrivate } from './src/engine/core/keys';
@@ -44,27 +43,11 @@ function localAttesterPub(): string {
 }
 
 export default defineConfig(({ command }) => {
-  // ⚠ DEV SERVER ONLY — a trusted attester outside the baked set. Same guard as the proxy.
+  // ⚠ DEV SERVER ONLY — a trusted attester outside the baked set; the throw is the guard.
   const devAttesters = command === 'serve' && process.env.LOCAL_ONLY ? [localAttesterPub()] : [];
   if (command !== 'serve' && devAttesters.length > 0) {
     throw new Error('a dev attester must never be baked into a build — see vite.config.ts → localAttesterPub');
   }
-  // ⚠ DEV SERVER ONLY — MUST NOT REACH ANY BUILD, TESTNET INCLUDED.
-  // See src/network/dev-relay-proxy.ts for what this is and why it must go.
-  // `command === 'serve'` is the structural guard: `npm run build` derives an
-  // empty list, so the proxies do not exist and the client map bakes as {}.
-  const devRelayProxies = command === 'serve' ? deriveDevRelayProxies(BOOTSTRAP_ADDRS) : [];
-  if (command !== 'serve' && devRelayProxies.length > 0) {
-    throw new Error('dev attester proxy must never be baked into a build — see dev-relay-proxy.ts');
-  }
-  const devRelayProxy = Object.fromEntries(devRelayProxies.map(a => [
-    a.path,
-    {
-      target: a.target,
-      changeOrigin: true,
-      rewrite: (p: string) => p.replace(new RegExp(`^${a.path}`), '') || '/',
-    },
-  ]));
 
   return {
   root: '.',
@@ -140,11 +123,6 @@ export default defineConfig(({ command }) => {
       '/outcome': { target: 'http://localhost:9092' },
       '/token': { target: 'http://localhost:9092' },
       '/block': { target: 'http://localhost:9092' },
-      // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION — same-origin routes to raw-IP
-      // relays so the HTTPS tunnel (the only way to reach a camera on a phone)
-      // can attest against more than one. Empty in every build, and empty on the
-      // dev server too while every baked relay is a TLS `/dns4/` address.
-      ...devRelayProxy,
     },
   },
   build: {
@@ -168,10 +146,6 @@ export default defineConfig(({ command }) => {
     // each — docs/CLOUD.md), wss/https behind Caddy, so https pages reach them too.
     // A raw-IP `/ip4/…/ws` entry (BOOTSTRAP_ADDRS) is reachable from http pages only.
     __BOOTSTRAP_ADDRS__: JSON.stringify(BOOTSTRAP_ADDRS),
-    // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION — peerId → same-origin proxy base, so
-    // the client can reach a raw-IP attester from an HTTPS tunnel. `{}` in every
-    // build, which makes the client-side lookup inert. See dev-relay-proxy.ts.
-    __DEV_RELAY_BASES__: JSON.stringify(devRelayBases(devRelayProxies)),
     // k: trusted personhood attesters an open needs — the client's CONSENSUS
     // quorum (D0). 1 for an isolated LOCAL_ONLY dev stack (single local relay),
     // 2 in production (two super-nodes).

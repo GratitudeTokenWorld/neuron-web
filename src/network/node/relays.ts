@@ -14,8 +14,6 @@ export interface RelayBaseSources {
   bootstrapAddrs(): Iterable<string>;
   /** Multiaddr → HTTP base ('' when it has none). */
   httpBase(addr: string): string;
-  /** ⚠ DEV ONLY (dev-relay-proxy.ts): proxied bases; empty in builds. */
-  devBases(): Iterable<string>;
 }
 
 export interface RelayOutcomeSink {
@@ -41,9 +39,6 @@ export class RelayBases {
       if (base) this.baseAddr.set(base, a);
       bases.add(base);
     }
-    // ⚠ DEV ONLY, REMOVE BEFORE PRODUCTION (dev-relay-proxy.ts): proxied bases
-    // for the HTTPS tunnel, where raw-IP `http://` is mixed content. Empty in builds.
-    for (const b of this.src.devBases()) bases.add(b);
     return [...bases];
   }
 

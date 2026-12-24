@@ -500,8 +500,8 @@ Found by the Q1–Q8 research and by auditing the docs against the code
   `STORAGE_TIMING` shape (§14) in a sibling the fix did not sweep. Fixed
   2026-10-17 (`requiredAttesters()`, floor 2 outside `serve`).
 - **A grep-for-absence that cannot fail.** CLAUDE.md said to verify the dev
-  relay proxy by grepping `dist/` for `dev-attester`; the define is
-  `__DEV_RELAY_BASES__` and that string occurs nowhere in the tree, so the
+  relay proxy by grepping `dist/` for `dev-attester`; the define was
+  `__DEV_RELAY_BASES__` (deleted 2026-12-24) and that string occurs nowhere in the tree, so the
   check passed whatever the build contained (§4).
 
 **Screen for:** every handler that acts on a signed message — what proves the

@@ -9,7 +9,6 @@ import {
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { verifyStorageMsg } from './storage-signing';
 import { foldFileRecords, newestVerifiedFor, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../engine/content/file-index';
-import { allDevRelayBases } from './dev-relay-proxy';
 import { SmokeStore, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
 import type { KeyPair } from '../core/crypto';
@@ -118,7 +117,6 @@ export class NeuronNode extends EventEmitter {
       knownRelayAddrs: () => this.net.getKnownRelays().map((r) => r.addr),
       bootstrapAddrs: () => bakedBootstrapAddrs(),
       httpBase: (a) => relayHttpBase(a),
-      devBases: () => allDevRelayBases(),
     }, {
       recordRelaySeen: (addr) => this.net.recordRelaySeen(addr),
       markRelayFailed: (addr) => this.net.markRelayFailed(addr),

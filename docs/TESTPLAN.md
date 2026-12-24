@@ -81,11 +81,9 @@ Rules that will save you a debugging session:
   needs a secure context, so there is no `http://` route to a camera on a
   phone. Since 2026-12-19 the cloud relays are baked as TLS addresses, so the
   tunnel page reaches them directly, from the phone's own address; the
-  same-origin relay is the dev machine's. The dev relay proxy (`/dev-relay/<n>`)
-  derives no routes for `/dns4/` relays and only comes back for a raw-IP
-  `BOOTSTRAP_ADDRS` override — ⚠ a **dev-only workaround that must be deleted
-  before any shipped build, testnet included** (CLAUDE.md → *Remove before
-  production*). Not yet exercised from a phone.
+  same-origin relay is the dev machine's. A raw-IP
+  `BOOTSTRAP_ADDRS` relay is not reachable from it (mixed content).
+  Not yet exercised from a phone.
 - Two "users" = two browser *profiles* (or normal + incognito), so each has its own
   IndexedDB. Same machine is fine.
 - Relay logs while testing: the local dev relay prints into the `npm run dev`

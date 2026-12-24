@@ -22,7 +22,6 @@ import './core/face-store';
 import './network/recovery-share';
 import './core/tab-lock';
 import './ledger/key-bridge';
-import './network/dev-relay-proxy';
 import './engine/core/keys';
 import './network/account-resolver';
 import './ledger/engine-ledger';
