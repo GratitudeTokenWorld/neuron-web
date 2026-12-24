@@ -373,7 +373,7 @@ export function holdingSupplyFlow(args: SupplyArgs): SupplyResult {
   let created = grants, destroyed = 0n, potHeld = 0n;
   const pooled = new Map<number, bigint>();
   const claimers = new Map<number, number>();
-  const openPeriods = Array.from({ length: humans }, () => 0);
+  const opens = new Map([[0, humans]]);
   const UBI_WINDOW = 10;
   const out: SupplyYear[] = [];
   let yr: SupplyYear | undefined;
@@ -425,7 +425,7 @@ export function holdingSupplyFlow(args: SupplyArgs): SupplyResult {
 
     if (step % stepsPerYear === 0) {
       // Year end: everyone checkpoints — claims the UBI share of closed years, then the idle charge.
-      const table = potTable({ openPeriods, pooled, claimers }, year - 1, UBI_WINDOW);
+      const table = potTable({ opens, pooled, claimers }, year - 1, UBI_WINDOW);
       const claim = claimFor(table, 0, year - 2, year, UBI_WINDOW);   // exactly the year just closed
       if (claim.ubi > 0n) {
         for (const c of chains) c.balance += claim.ubi;

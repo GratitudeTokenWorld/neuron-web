@@ -32,7 +32,7 @@ import { verifyBlock, type Block, type BlockContent } from './block.js';
  *             | uv throughIndex | throughHash 32 | throughRoot 32 | ubig balance | ubig pending
  *             | uv nPending | nPending × uv index (strictly ascending)
  *             | uv nTokens | tokensRoot 32 (only if nTokens > 0) | uv keptSeq | keptPrev 32
- *             | uv ubiThrough | ubig ubi | uv nPooled | nPooled × sendHash 32 (strictly ascending)
+ *             | uv ubiThrough | ubig ubi | uv nPooled | nPooled × (sendHash 32 | ubig amount) (hashes strictly ascending)
  *             | stateHash 32
  *
  * v3 (D27, DECISIONS 2026-12-24): `pendingReceives` lists, by chain index, the
@@ -47,6 +47,8 @@ import { verifyBlock, type Block, type BlockContent } from './block.js';
  * of the prefix a holder needs to go on from here without it (anchor-state.ts):
  * v3 said how much was held and pending, not which sends the chain had already
  * claimed nor which older blocks still matter, so a server could withhold either.
+ * Each pooled send carries its amount, so the pot is summed from checkpoints
+ * alone once the sends are gone (ubi.ts → PotTable).
  * D21's fields (DECISIONS 2026-12-20 evening): `pooled` names the account's own
  * sends that went to the UBI pot at this checkpoint (unclaimed and unrecalled
  * for `poolAfterMs`), and `ubi`/`ubiThrough` credit the account's share of the
@@ -103,6 +105,8 @@ export interface CheckpointStatement {
   ubi: bigint;
   /** This account's own sends pooled here (D21): never claimed nor recalled within `poolAfterMs`. Strictly ascending. */
   pooled: Hex[];
+  /** milli-UNIT of each send in `pooled`, in the same order. */
+  pooledAmounts: bigint[];
   /** Hash of the rest of the prefix's state (anchor-state.ts). */
   stateHash: Hex;
 }
@@ -169,12 +173,14 @@ function writeStatement(w: Writer, s: CheckpointStatement) {
   w.uv(s.ubiThrough, 'checkpoint.ubiThrough');
   w.ubig(s.ubi, 'checkpoint.ubi');
   if (!Array.isArray(s.pooled) || s.pooled.length > MAX_POOLED) fail(`checkpoint pools at most ${MAX_POOLED} sends`);
+  if (!Array.isArray(s.pooledAmounts) || s.pooledAmounts.length !== s.pooled.length) fail('checkpoint.pooledAmounts must name one amount per pooled send');
   w.uv(s.pooled.length, 'checkpoint.pooled');
   let prev: string | undefined;
-  for (const h of s.pooled) {
+  for (const [i, h] of s.pooled.entries()) {
     if (prev !== undefined && !(prev < h)) fail('checkpoint.pooled must be strictly ascending');
     prev = h;
     w.hex(h, 32, 'checkpoint.pooled');
+    w.ubig(s.pooledAmounts[i]!, 'checkpoint.pooledAmounts');
   }
   w.hex(s.stateHash, 32, 'checkpoint.stateHash');
 }
@@ -216,13 +222,14 @@ function readStatement(r: Reader): CheckpointStatement {
   };
   const n = r.uv('checkpoint.pooled');
   if (n > MAX_POOLED) fail(`checkpoint pools at most ${MAX_POOLED} sends`);
-  const pooled: Hex[] = [];
+  const pooled: Hex[] = [], pooledAmounts: bigint[] = [];
   for (let i = 0; i < n; i++) {
     const h = r.hex(32, 'checkpoint.pooled');
     if (i > 0 && !(pooled[i - 1]! < h)) fail('checkpoint.pooled must be strictly ascending');
     pooled.push(h);
+    pooledAmounts.push(r.ubig('checkpoint.pooledAmounts'));
   }
-  return { ...head, pooled, stateHash: r.hex(32, 'checkpoint.stateHash') };
+  return { ...head, pooled, pooledAmounts, stateHash: r.hex(32, 'checkpoint.stateHash') };
 }
 
 /** The statement's bytes — what every cosigner signs (inside {@link cosignMessage}). */
@@ -517,9 +524,10 @@ export function checkpointBlockError(
     const ref = refereeQuorumError(policy);
     if (ref) return `checkpoint pools sends: ${ref}`;
     if (own) {
-      for (const h of s.pooled) {
+      for (const [i, h] of s.pooled.entries()) {
         const send = own.ownBlock(h);
         if (!send || send.type !== 'send' || send.accountId !== block.accountId || send.index > s.throughIndex) return 'checkpoint pools a send that is not its own';
+        if (s.pooledAmounts[i] !== send.amount) return 'checkpoint pools a send at another amount';
         if (block.timestamp < send.timestamp + policy.poolAfterMs) return 'checkpoint pools a send before its pool horizon';
         if (own.resolvedOnChain(h)) return 'checkpoint pools a send already recalled or pooled';
       }

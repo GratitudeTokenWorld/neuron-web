@@ -50,7 +50,7 @@ describe('the cosigner counts only what its own replay validated', () => {
     archive(mal.append('recall', { sourceHash: s.hash, amount: 100n, outcome: fake, balance: mal.blocks[0]!.balance + 100n }));
     expect(outcomeOf('testnet', s.hash)?.kind).toBe('claim');
     const view = cosignerView('testnet', engineBlockStore, 10_000);
-    const st = { ...view.ledger.checkpointStatement(mal.pub, 0)!, pooled: [s2.hash] };
+    const st = { ...view.ledger.checkpointStatement(mal.pub, 0)!, pooled: [s2.hash], pooledAmounts: [5n] };
     archive(mal.append('checkpoint', { checkpoint: checkpointToHex({ statement: st, cosigs: [cosign(st, generateKeyPair(), 1_000)] }) }));
     expect(outcomeOf('testnet', s2.hash)?.kind).toBeUndefined();
     // Genuinely cosigned, but on a stranger's chain: still not the sender's recall.

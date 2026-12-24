@@ -809,6 +809,7 @@ export class EngineLedger extends EventEmitter {
       keptSeq: kept.length, keptPrev: kept[kept.length - 1]?.hash ?? chain[0]!.hash,
       // D21: what the cosigner adds (relay/checkpoints.ts); a statement without it claims and pools nothing.
       ubiThrough: d21?.ubiThrough ?? anchor.ubiThrough, ubi: d21?.ubi ?? 0n, pooled: d21?.pooled ?? [],
+      pooledAmounts: (d21?.pooled ?? []).map(p => this.allBlocks.get(p)?.amount ?? 0n),   // the block rule checks each against the send
       stateHash: this.stateHashOf(h, i, pendingReceives),
     };
   }

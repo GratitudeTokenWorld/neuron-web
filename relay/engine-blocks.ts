@@ -18,6 +18,7 @@ import { attestedOpenText, checkOpenBlock } from '../src/engine/core/open-identi
 import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
 import type { QuorumPolicy } from '../src/engine/core/attestation.js';
 import { noteArchivedBlock } from './send-outcomes.js';
+import { notePotBlock } from './ubi-pot.js';
 import { checkpointPolicyFrom } from '../src/engine/core/checkpoint.js';
 import { mintsItsToken } from '../src/engine/core/nft.js';
 import { MAX_SUBS_PER_PARENT, subOpenError } from '../src/engine/core/sub-accounts.js';
@@ -206,7 +207,9 @@ export async function loadEngineBlocks() {
       engineBlockStore.set(row.hash, row);
       indexEngineRow(row);
       archiveVersion++;
-      noteArchivedBlock(r.network, block, engineBlockStore, checkpointPolicyFrom(admissionPolicy(r.network)));
+      const policy = checkpointPolicyFrom(admissionPolicy(r.network));
+      noteArchivedBlock(r.network, block, engineBlockStore, policy);
+      notePotBlock(r.network, block, policy);
       noteSubArchived(block, r.network);
       if (block.index === 0) noteOpenArchived(r.network, block.accountId);
     } catch { dropped++; continue; }
@@ -239,7 +242,9 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   indexEngineRow(row);
   engineStoreDirty = true;
   archiveVersion++;
-  noteArchivedBlock(network, block, engineBlockStore, checkpointPolicyFrom(admissionPolicy(network)), now);   // D21 referee: first sight of a send, its recipient's claim
+  const policy = checkpointPolicyFrom(admissionPolicy(network));
+  notePotBlock(network, block, policy);
+  noteArchivedBlock(network, block, engineBlockStore, policy, now);   // D21 referee: first sight of a send, its recipient's claim
   noteSubArchived(block, network);
   // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);

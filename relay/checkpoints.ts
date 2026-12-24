@@ -22,11 +22,12 @@ import {
   checkpointPolicyFrom, cosign, encodeStatement, MAX_PENDING_LISTED, MAX_POOLED, refereeQuorumError, type D21_DEFAULTS,
   type CheckpointPolicy, type Cosignature,
 } from '../src/engine/core/checkpoint.js';
-import { potEventsFromChains, ubiClaimOf, type PotEvents } from '../src/engine/core/ubi.js';
+import { ubiClaimOf, type PotEvents } from '../src/engine/core/ubi.js';
 import {
   commitPool, decideRecall, isVoidedHere, saveSendOutcomes, sendOutcomesVersion, signedAnswer,
 } from './send-outcomes.js';
 import { noteSubCovered, saveSubCuts, signedCutOf, subCutsVersion } from './sub-cuts.js';
+import { potEventsOf } from './ubi-pot.js';
 import { readJsonBody } from './http-util.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { DEFAULT_NUM_SHARDS } from '../src/engine/core/partition.js';
@@ -60,15 +61,14 @@ export function cosignerLedger(network: 'testnet' | 'mainnet', store: EngineRowS
   return cosignerView(network, store, now).ledger;
 }
 
-/** The replay plus the UBI pot's events derived from it (rebuilt together). */
+/** The replay plus the UBI pot's events (ubi-pot.ts) at the same archive version. */
 export function cosignerView(network: 'testnet' | 'mainnet', store: EngineRowStore = engineBlockStore, now = Date.now()): Built {
   const prior = built.get(network);
   // The referee's commitments are part of the view: a recall committed here voids its receive's credit.
   const version = `${engineArchiveVersion()}:${sendOutcomesVersion()}:${subCutsVersion()}`;
   if (prior && (prior.version === version || now - prior.at < REBUILD_MIN_MS)) return prior;
   const ledger = new EngineLedger(network, DEFAULT_NUM_SHARDS, admissionPolicyFor(network));
-  const policy = relayCheckpointPolicy(network);
-  ledger.setCheckpointPolicy(policy);
+  ledger.setCheckpointPolicy(relayCheckpointPolicy(network));
   ledger.setVoidOverlay(h => isVoidedHere(network, h));
   ledger.setCutOverlay(sub => signedCutOf(network, sub));   // D25: nothing past a cut signed here counts, published or not
   // S42's gate is for holders that are NOT referees: this view already voids what this relay recalled or
@@ -85,8 +85,7 @@ export function cosignerView(network: 'testnet' | 'mainnet', store: EngineRowSto
   // The archive keeps any verified block: one no chain reaches is no proof of anything (S45).
   const r = ledger.replayPersisted(blocks, undefined, { restore: false });
   dlog(`[Checkpoint] replayed ${network}: ${r.applied} applied, ${r.restored} restored, ${r.failed} refused`);
-  const pot = potEventsFromChains(ledger.heldAccountIds().map(id => ledger.getAccountChain(id)), policy);
-  const b = { ledger, version, at: now, pot };
+  const b = { ledger, version, at: now, pot: potEventsOf(network) };
   built.set(network, b);
   return b;
 }
@@ -105,7 +104,7 @@ export type CosignOutcome =
  */
 export function cosignCheckpoint(
   ledger: EngineLedger, store: EngineRowStore, network: string, pub: string, through: number, hash: string,
-  key: AttesterKey, now = Date.now(), pot: PotEvents = { openPeriods: [], pooled: new Map(), claimers: new Map() },
+  key: AttesterKey, now = Date.now(), pot: PotEvents = { opens: new Map(), pooled: new Map(), claimers: new Map() },
 ): CosignOutcome {
   if (!/^0[23][0-9a-f]{64}$/.test(pub) || !Number.isSafeInteger(through) || through < 0 || !/^[0-9a-f]{64}$/.test(hash)) {
     return { ok: false, status: 400, error: 'bad request' };

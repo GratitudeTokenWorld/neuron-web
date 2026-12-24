@@ -5,8 +5,8 @@
  * quorum (50 % + 1 of active humans). NOTHING HERE IS DECIDED and no production
  * path is changed. Write-up: docs/research/2026-12-21/D29-counting-humans.md.
  *
- * Today (CODE): the count is `potEventsFromChains` over every chain a cosigner
- * holds — O(archive), testnet only (ARCHITECTURE §4.6, §13 S34).
+ * Today (CODE): the count is `PotTable` (ubi.ts), one entry per account a
+ * cosigner archives — O(archive), testnet only (ARCHITECTURE §4.6, §13 S34).
  *
  * ## Hypotheses and falsifiers
  *

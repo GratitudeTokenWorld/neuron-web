@@ -13,7 +13,7 @@ const stmt = (over: Partial<CheckpointStatement> = {}): CheckpointStatement => (
   network: 'testnet', accountId: '02' + 'ab'.repeat(32), seq: 1, prev: 'cd'.repeat(32),
   genesis: '9a'.repeat(32),
   throughIndex: 7, throughHash: 'ef'.repeat(32), throughRoot: '12'.repeat(32),
-  balance: 1_000_000_000n, pending: 5_000n, pendingReceives: [3], tokens: 0, keptSeq: 0, keptPrev: '34'.repeat(32), ubiThrough: 0, ubi: 0n, pooled: [], stateHash: '78'.repeat(32), ...over,
+  balance: 1_000_000_000n, pending: 5_000n, pendingReceives: [3], tokens: 0, keptSeq: 0, keptPrev: '34'.repeat(32), ubiThrough: 0, ubi: 0n, pooled: [], pooledAmounts: [], stateHash: '78'.repeat(32), ...over,
 });
 const signed = (s = stmt(), at = T): Checkpoint => ({ statement: s, cosigs: TEST_ATTESTERS.map(a => cosign(s, a, at)) });
 const policy = checkpointPolicyFrom(testIdentityPolicy('testnet'));
@@ -39,12 +39,13 @@ describe('checkpoint record — one binary encoding per statement', () => {
     // Unknown version — v3 (no genesis: a head could not be tied to its open) included: dropped outright.
     for (const v of [1, 2, 3, 5]) expect(() => decodeCheckpoint(Uint8Array.of(v, ...bytes.slice(1)))).toThrow(/version/);
     // Pooled hashes out of order, or past the cap.
-    const two = { ...c.statement, pooled: ['11'.repeat(32), '22'.repeat(32)] };
+    const two = { ...c.statement, pooled: ['11'.repeat(32), '22'.repeat(32)], pooledAmounts: [5n, 6n] };
+    expect(() => encodeStatement({ ...two, pooledAmounts: [5n] })).toThrow(/one amount per pooled/);
     expect(() => encodeStatement({ ...two, pooled: [...two.pooled].reverse() })).toThrow(/ascending/);
     const sb = encodeStatement(two);
-    const flipped = Uint8Array.of(...sb.slice(0, -96), ...sb.slice(-64, -32), ...sb.slice(-96, -64), ...sb.slice(-32));   // the state hash comes last
+    const flipped = Uint8Array.of(...sb.slice(0, -98), ...sb.slice(-65, -32), ...sb.slice(-98, -65), ...sb.slice(-32));   // 33 B each (hash, 1-byte amount); the state hash comes last
     expect(() => decodeStatement(flipped)).toThrow(/ascending/);
-    expect(() => encodeStatement({ ...c.statement, pooled: Array.from({ length: MAX_POOLED + 1 }, (_, i) => i.toString(16).padStart(64, '0')) })).toThrow(/at most/);
+    expect(() => encodeStatement({ ...c.statement, pooled: Array.from({ length: MAX_POOLED + 1 }, (_, i) => i.toString(16).padStart(64, '0')), pooledAmounts: Array.from({ length: MAX_POOLED + 1 }, () => 1n) })).toThrow(/at most/);
     expect(decodeStatement(sb)).toEqual(two);
     // D27's list: strictly ascending, capped, minimal; a token root exactly when tokens are held.
     const three = { ...c.statement, pendingReceives: [1, 3, 5], tokens: 2, tokensRoot: '56'.repeat(32) };
@@ -78,14 +79,14 @@ describe('checkpoint record — one binary encoding per statement', () => {
 });
 
 describe('D21 fields — MEASURED bytes a checkpoint carries for the UBI pot and pooling', () => {
-  it('+3 B with nothing claimed or pooled; +2..3 B more for a share; +32 B per pooled send', () => {
+  it('+3 B with nothing claimed or pooled; +2..3 B more for a share; +33..40 B per pooled send', () => {
     const base = encodeStatement(stmt()).length;
     // ubiThrough (period ~56 → 1 B LEB128) + ubi 0 (1 B) + pooled count (1 B).
     expect(encodeStatement(stmt({ ubiThrough: 56 })).length - base).toBe(0);   // 0 and 56 both 1 B
     const v1Equivalent = base - 3;
     expect(encodeStatement(stmt({ ubiThrough: 56, ubi: 1_000n })).length - v1Equivalent).toBe(4);          // 1 UNIT share
     expect(encodeStatement(stmt({ ubiThrough: 56, ubi: 1_000_000n })).length - v1Equivalent).toBe(5);      // 1,000 UNIT share
-    expect(encodeStatement(stmt({ pooled: ['11'.repeat(32), '22'.repeat(32)] })).length - base).toBe(64);
+    expect(encodeStatement(stmt({ pooled: ['11'.repeat(32), '22'.repeat(32)], pooledAmounts: [5n, 1_000_000n] })).length - base).toBe(68);   // 2 × 32, 1 B and 3 B of amount
   });
 });
 

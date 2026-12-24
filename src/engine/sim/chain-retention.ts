@@ -513,7 +513,7 @@ export function measureBuiltCheckpoint(chains: MeasuredChains): BuiltCheckpointC
   const statement: CheckpointStatement = {
     network: 'testnet', accountId: a.keys.pub, genesis: a.blocks[0]!.hash, seq: 1, prev: a.blocks[0]!.hash,
     throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
-    balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: a.blocks[0]!.hash, ubiThrough: 0, ubi: 0n, pooled: [], stateHash: '00'.repeat(32),
+    balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: a.blocks[0]!.hash, ubiThrough: 0, ubi: 0n, pooled: [], pooledAmounts: [], stateHash: '00'.repeat(32),
   };
   const ts = h.timestamp + 1;
   const cosigs = [generateKeyPair(), generateKeyPair()].map(k => cosign(statement, k, ts, ts + MAX_ATTESTATION_TTL_MS));
@@ -761,7 +761,7 @@ export function measurePruning(years: number, paymentsPerYear: number, ts0 = Dat
       const statement: CheckpointStatement = {
         network: 'testnet', accountId: a.keys.pub, genesis: a.blocks[0]!.hash, seq: ++seq, prev: prevCp,
         throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
-        balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: seq - 1, keptPrev: prevCp, ubiThrough: 0, ubi: 0n, pooled: [], stateHash: '00'.repeat(32),
+        balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: seq - 1, keptPrev: prevCp, ubiThrough: 0, ubi: 0n, pooled: [], pooledAmounts: [], stateHash: '00'.repeat(32),
       };
       const t = start + 1;
       const cosigs = cosigners.map(k => cosign(statement, k, t, t + MAX_ATTESTATION_TTL_MS));

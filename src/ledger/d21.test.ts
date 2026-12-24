@@ -68,8 +68,8 @@ function recall(c: Chain, s: Block, opts: { dt?: number; signers?: readonly KeyP
   }, dt);
 }
 /** A checkpoint `dt` after the head carrying D21 fields, cosigned by `signers`. */
-function checkpoint(c: Chain, v: EngineLedger, d21: Pick<CheckpointStatement, 'ubiThrough' | 'ubi' | 'pooled'>, dt = 1000, signers = TEST_ATTESTERS): Block {
-  const st = v.checkpointStatement(pub(c), undefined, d21)!;
+function checkpoint(c: Chain, v: EngineLedger, d21: Pick<CheckpointStatement, 'ubiThrough' | 'ubi' | 'pooled'>, dt = 1000, signers = TEST_ATTESTERS, over: Partial<CheckpointStatement> = {}): Block {
+  const st = { ...v.checkpointStatement(pub(c), undefined, d21)!, ...over };
   const at = head(c).timestamp + dt;
   return append(c, { type: 'checkpoint', balance: head(c).balance + d21.ubi, checkpoint: checkpointToHex({ statement: st, cosigs: signers.map(a => cosign(st, a, at)) }) }, dt);
 }
@@ -217,6 +217,16 @@ describe('D21 pool — the sender\'s checkpoint pools a send nobody claimed or r
     expect(l.sendResolution(s.hash)).toBe('pool');
     expect(l.getAccountBalance(pub(alice))).toBe(Number(MINT - 400n));
     expect(l.getPendingCredit(pub(bob))).toBe(400);
+  });
+
+  it('refused at another amount: the pot is summed from the checkpoint alone', () => {
+    const alice = open(), bob = open();
+    const s = send(alice, bob, 400n);
+    const v = replay(alice.blocks).l;
+    checkpoint(alice, v, { ubiThrough: 0, ubi: 0n, pooled: [s.hash] }, policy.poolAfterMs, TEST_ATTESTERS, { pooledAmounts: [401n] });
+    const { l, r } = replay(alice.blocks);
+    expect(r.failed).toBe(1);
+    expect(l.sendResolution(s.hash)).toBeUndefined();
   });
 
   it('refused: before the horizon, a send of another chain, one already recalled', () => {
