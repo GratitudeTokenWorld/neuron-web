@@ -250,7 +250,7 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
     expect(l.getAccountBalance(bob.pub)).toBe(before);
   });
 
-  it('control: a receive whose source IS held and does not match is refused', () => {
+  it('control: a receive whose source IS held and does not match credits nothing', () => {
     const l = ledger();
     const alice = generateKeyPair();
     const accA = new AccountAccumulator();
@@ -261,7 +261,8 @@ describe('money holes beside D0 (research 2026-12-19 §2.3)', () => {
     const send = next(alice, aOpen, accA, { type: 'send', balance: MINT - 5n, recipient: eve.pub, amount: 5n });
     const inflated = next(eve, eOpen, accE, { type: 'receive', balance: MINT + 500n, sourceHash: send.hash, amount: 500n });
     for (const b of [aOpen, send, eOpen]) expect(l.addBlock(b).success).toBe(true);
-    expect(l.addBlock(inflated)).toEqual({ success: false, error: 'receive does not match source send' });
+    expect(l.addBlock(inflated)).toEqual({ success: true });
+    expect(l.isCreditPending(inflated.hash)).toBe(true);
   });
 
   describe('a send is received once (found by the chain-retention research, 2026-12-19)', () => {

@@ -18,12 +18,11 @@ const head = blk({ index: 0, type: 'open', hash: 'head', balance: 100n });
 
 function ctx(over: Partial<RuleContext> = {}): RuleContext {
   return {
-    getBlock: () => undefined,
     nftAcquired: () => false,
     validateStorage: () => null,
     checkpointAnchor: () => undefined,
     checkpointPolicy: () => checkpointPolicyFrom(POLICY),
-    ownChain: () => ({ ownBlock: () => undefined, ownAt: () => undefined, chain: [], genesis: '', kept: { hash: '', seq: 0 }, resolvedOnChain: () => false, isSubAccount: false, genesisType: 'open', subRevoked: () => false }),
+    ownChain: () => ({ ownBlock: () => undefined, ownAt: () => undefined, chain: [], genesis: '', kept: { hash: '', seq: 0 }, resolvedOnChain: () => false, isSubAccount: false, genesisType: 'open', subRevoked: () => false, stateHash: () => '' }),
     ...over,
   };
 }
@@ -96,16 +95,6 @@ describe('checkLinkedBlock — cross-account rules tolerate arriving first', () 
     expect(checkLinkedBlock(blk({ type: 'receive', amount: 5n, balance: 105n, sourceHash: 's' }), head, ctx())).toBeUndefined();
   });
 
-  it('a held source send must match recipient and amount', () => {
-    const src = blk({ accountId: 'alice', type: 'send', hash: 's', recipient: 'bob', amount: 5n });
-    const c = ctx({ getBlock: h => (h === 's' ? src : undefined) });
-    expect(checkLinkedBlock(blk({ type: 'receive', amount: 5n, balance: 105n, sourceHash: 's' }), head, c)).toBeUndefined();
-    expect(checkLinkedBlock(blk({ type: 'receive', amount: 6n, balance: 106n, sourceHash: 's' }), head, c))
-      .toBe('receive does not match source send');
-    expect(checkLinkedBlock(blk({ accountId: 'carol', type: 'receive', amount: 5n, balance: 105n, sourceHash: 's' }), head, c))
-      .toBe('receive does not match source send');
-  });
-
   it('nft-mint: only the position a token id derives from mints it — no other account, index or content, in any order', () => {
     const genuine = blk({ accountId: 'alice', index: 1, type: 'nft-mint', tokenId: nftTokenId('alice', 1, 'c'), contentRef: 'c' });
     expect(checkLinkedBlock(genuine, head, ctx())).toBeUndefined();
@@ -124,8 +113,6 @@ describe('checkLinkedBlock — cross-account rules tolerate arriving first', () 
   it('nft-receive is never refused for its source: a mismatch joins the chain and stays pending (D24)', () => {
     const recv = blk({ type: 'nft-receive', tokenId: 't', sourceHash: 'ns' });
     expect(checkLinkedBlock(recv, head, ctx())).toBeUndefined();
-    const wrong = blk({ accountId: 'alice', type: 'nft-send', hash: 'ns', tokenId: 'other', recipient: 'bob' });
-    expect(checkLinkedBlock(recv, head, ctx({ getBlock: () => wrong }))).toBeUndefined();
     expect(checkLinkedBlock({ ...recv, sourceHash: undefined }, head, ctx())).toBe('nft-receive missing token/source');
   });
 

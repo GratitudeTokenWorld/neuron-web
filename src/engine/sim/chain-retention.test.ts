@@ -76,9 +76,9 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
       rows.push([name, one]);
       console.log(`  fresh node, one ${name.padEnd(8)} account aged 10 y: ${(one / KB).toFixed(1)} KB  (10^10 such accounts: ${(one * 1e10 / TB / 1024).toFixed(2)} PB)`);
     }
-    // MEASURED shape: the record is ~185 B of statement + 2 × ~109 B cosignatures, the block 620 B binary.
-    expect(built.recordBytes).toBeLessThan(440);   // 403 since v3 (D27): + 36 B of list, token count and kept link
-    expect(ck.binary).toBeLessThan(660);
+    // MEASURED shape: the record is ~250 B of statement + 2 × ~109 B cosignatures, the block 684 B binary.
+    expect(built.recordBytes).toBeLessThan(480);   // 467 since v4: + 64 B of genesis and state hash (403 in v3)
+    expect(ck.binary).toBeLessThan(700);
     // The decided "~1 KB per account per year" for the kept-forever record holds with the real encoding.
     expect(ck.relayRow).toBeLessThan(1024);
     // A fresh node's bytes for a typical account are dominated by its last year, not its 10 checkpoints.
@@ -193,12 +193,12 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     expect(t[1]!.msPerAppendCheck).toBeGreaterThan(4 * t[0]!.msPerAppendCheck);
   }, 60_000);
 
-  it('H-R5: pruning bodies breaks G2 head proofs and delta sync; keeping leaves saves G2 only', () => {
+  it('H-R5: pruning bodies with no permanent checkpoint breaks G2 head proofs and delta sync; keeping leaves saves G2 only', () => {
     const p = probePruning(256, 200, 220);
     console.log(`\n  pruned to the last 56 of 256 blocks: packet ${p.prunedPacketOk ? 'OK' : `REFUSED (${p.prunedPacketReason})`}; ` +
       `leaves kept: ${p.leavesKeptPacketOk ? 'OK' : 'REFUSED'}; fresh store takes the tail: ${p.tailApplyOk ? 'yes' : `no (${p.tailApplyReason})`}`);
     expect(p.fullPacketOk).toBe(true);
-    // Open block kept, prefix bodies + leaves dropped: the rebuilt root is not the head's.
+    // Open block kept, prefix bodies + leaves dropped: no path to the head's root can be built.
     expect(p.prunedPacketOk).toBe(false);
     // Open block + every 32-byte leaf kept: G2 still verifies without the bodies.
     expect(p.leavesKeptPacketOk).toBe(true);

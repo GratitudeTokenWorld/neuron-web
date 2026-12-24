@@ -33,6 +33,7 @@ import { verifyBlock, type Block, type BlockContent } from './block.js';
  *             | uv nPending | nPending × uv index (strictly ascending)
  *             | uv nTokens | tokensRoot 32 (only if nTokens > 0) | uv keptSeq | keptPrev 32
  *             | uv ubiThrough | ubig ubi | uv nPooled | nPooled × sendHash 32 (strictly ascending)
+ *             | stateHash 32
  *
  * v3 (D27, DECISIONS 2026-12-24): `pendingReceives` lists, by chain index, the
  * receives through `throughIndex` whose source was not shown. A covered receive
@@ -42,7 +43,10 @@ import { verifyBlock, type Block, type BlockContent } from './block.js';
  * and `keptSeq`/`keptPrev` link to the last permanent checkpoint before this one.
  * v4 (pruning prerequisites, 2026-12-24): `genesis` names the chain's open. The
  * accumulator restarts at a permanent checkpoint, so a head no longer commits
- * the open; the checkpoint it descends from does.
+ * the open; the checkpoint it descends from does. `stateHash` commits what else
+ * of the prefix a holder needs to go on from here without it (anchor-state.ts):
+ * v3 said how much was held and pending, not which sends the chain had already
+ * claimed nor which older blocks still matter, so a server could withhold either.
  * D21's fields (DECISIONS 2026-12-20 evening): `pooled` names the account's own
  * sends that went to the UBI pot at this checkpoint (unclaimed and unrecalled
  * for `poolAfterMs`), and `ubi`/`ubiThrough` credit the account's share of the
@@ -99,6 +103,8 @@ export interface CheckpointStatement {
   ubi: bigint;
   /** This account's own sends pooled here (D21): never claimed nor recalled within `poolAfterMs`. Strictly ascending. */
   pooled: Hex[];
+  /** Hash of the rest of the prefix's state (anchor-state.ts). */
+  stateHash: Hex;
 }
 
 export interface Cosignature {
@@ -170,6 +176,7 @@ function writeStatement(w: Writer, s: CheckpointStatement) {
     prev = h;
     w.hex(h, 32, 'checkpoint.pooled');
   }
+  w.hex(s.stateHash, 32, 'checkpoint.stateHash');
 }
 
 function readStatement(r: Reader): CheckpointStatement {
@@ -215,7 +222,7 @@ function readStatement(r: Reader): CheckpointStatement {
     if (i > 0 && !(pooled[i - 1]! < h)) fail('checkpoint.pooled must be strictly ascending');
     pooled.push(h);
   }
-  return { ...head, pooled };
+  return { ...head, pooled, stateHash: r.hex(32, 'checkpoint.stateHash') };
 }
 
 /** The statement's bytes — what every cosigner signs (inside {@link cosignMessage}). */
@@ -464,6 +471,8 @@ export interface OwnChainView {
   genesisType: BlockContent['type'] | undefined;
   /** This chain already revoked `child`. */
   subRevoked(child: Hex): boolean;
+  /** The hash of this chain's state through `through` when `pending` lists its unshown receives (anchor-state.ts). */
+  stateHash(through: number, pending: readonly number[]): Hex;
 }
 
 /**
@@ -539,13 +548,15 @@ function pendingListError(s: CheckpointStatement, anchor: CheckpointAnchor, own:
   const tokens = heldTokens(own.chain, s.throughIndex, s.pendingReceives);
   if (s.tokens !== tokens.length || s.tokensRoot !== tokensRoot(tokens)) return 'checkpoint tokens are not what its chain holds';
   if (s.keptSeq !== own.kept.seq || s.keptPrev !== own.kept.hash) return 'checkpoint does not follow the chain\'s last permanent checkpoint';
+  if (s.stateHash !== own.stateHash(s.throughIndex, s.pendingReceives)) return 'checkpoint state is not what its chain leaves behind';
   return undefined;
 }
 
-/** The latest anchor strictly before `beforeIndex` in a held chain (chain[0] is the open). */
+/** The latest anchor strictly before `beforeIndex` in a held chain (chain[0] is the open; one held from a checkpoint has gaps below it). */
 export function anchorBefore(chain: readonly Block[], beforeIndex: number): CheckpointAnchor | undefined {
-  for (let i = Math.min(beforeIndex, chain.length) - 1; i >= 0; i--) {
+  for (let i = chain.length - 1; i >= 0; i--) {
     const b = chain[i]!;
+    if (b.index >= beforeIndex) continue;
     if (b.type === 'open' || b.type === 'sub-open') return { hash: b.hash, seq: 0, ubiThrough: 0, through: -1, pendingReceives: [] };
     if (b.type === 'checkpoint') {
       try {

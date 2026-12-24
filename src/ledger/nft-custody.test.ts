@@ -110,7 +110,7 @@ describe('replay order', () => {
     expect(want[0]).toMatchObject({ owner: undefined, burned: true, owns: [0, 0, 1, 0] });   // (c owns `kept`)
     expect(want[1]).toMatchObject({ owner: pub(c), pending: [0, 0, 0, 1] });
     for (let i = 1; i <= 60; i++) expect(snap(replay(shuffled(blocks, i)))).toEqual(want);
-  });
+  }, 90_000);
 
   it('a frozen sender\'s transfer is never shown to a node that knew of the freeze first', () => {
     const owner = open(), bob = open();

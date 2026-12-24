@@ -117,8 +117,15 @@ export interface StorageProviderState {
  * — `applySettle` folds it, and `core/pruning.ts` reads it to decide whether a
  * settle may be dropped (every baseline it set must be carried by a later one).
  */
-export function settleBaselines(block: Block): Array<[reader: string, bytesTotal: number]> {
-  const out: Array<[string, number]> = [];
+export function settleBaselines(block: Block): ReadonlyArray<readonly [reader: string, bytesTotal: number]> {
+  let out = baselinesOf.get(block);
+  if (!out) baselinesOf.set(block, out = verifiedBaselines(block));
+  return out;
+}
+/** One verification per receipt per block object: every checkpoint of a provider's chain reads all its settles (anchor-state.ts). */
+const baselinesOf = new WeakMap<Block, ReadonlyArray<readonly [string, number]>>();
+function verifiedBaselines(block: Block): Array<readonly [string, number]> {
+  const out: Array<readonly [string, number]> = [];
   for (const env of block.storage?.receipts ?? []) {
     const r = env.receipt;
     if (r.provider !== block.accountId || r.reader === r.provider) continue;

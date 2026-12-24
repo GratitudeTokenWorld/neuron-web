@@ -98,7 +98,7 @@ describe('balance conservation', () => {
     expect(r.error).toBe('receive balance inconsistent');
   });
 
-  it('rejects a receive that over-claims a known source send', async () => {
+  it('a receive that over-claims a known source send joins the chain and credits nothing (S49)', async () => {
     const ledger = testLedger();
     // Alice really sends Bob 100.
     const alice = generateKeyPair();
@@ -119,7 +119,8 @@ describe('balance conservation', () => {
       acc,
     );
     const r = ledger.addBlock(greedy);
-    expect(r.success).toBe(false);
-    expect(r.error).toBe('receive does not match source send');
+    expect(r.success).toBe(true);
+    expect(ledger.isCreditPending(greedy.hash)).toBe(true);
+    expect(ledger.getAccountBalance(bob.pub)).toBe(Number(MINT));
   });
 });

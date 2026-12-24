@@ -513,7 +513,7 @@ export function measureBuiltCheckpoint(chains: MeasuredChains): BuiltCheckpointC
   const statement: CheckpointStatement = {
     network: 'testnet', accountId: a.keys.pub, genesis: a.blocks[0]!.hash, seq: 1, prev: a.blocks[0]!.hash,
     throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
-    balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: a.blocks[0]!.hash, ubiThrough: 0, ubi: 0n, pooled: [],
+    balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: a.blocks[0]!.hash, ubiThrough: 0, ubi: 0n, pooled: [], stateHash: '00'.repeat(32),
   };
   const ts = h.timestamp + 1;
   const cosigs = [generateKeyPair(), generateKeyPair()].map(k => cosign(statement, k, ts, ts + MAX_ATTESTATION_TTL_MS));
@@ -689,10 +689,11 @@ export function probePruning(length: number, keepFrom: number, sendIndex: number
   const fullPacketOk = verifyPacket(full, recipient, policy).ok;
 
   // Holder that kept the open block and the in-window bodies but dropped the
-  // prefix (bodies and leaves): it rebuilds the accumulator from what it kept.
+  // prefix (bodies and leaves), with no permanent checkpoint to start from.
+  // With one, the suffix proves itself (accumulator.ts; ledger/segment-proofs.test.ts).
   const tail = c.blocks.slice(keepFrom);
-  const pruned = buildPacketFromChain([c.blocks[0]!, ...tail], send.hash)!;
-  const pv = verifyPacket(pruned, recipient, policy);
+  const pruned = buildPacketFromChain([c.blocks[0]!, ...tail], send.hash);
+  const pv = pruned ? verifyPacket(pruned, recipient, policy) : { ok: false, reason: 'cannot be built: the segment has a gap' };
 
   // Holder that kept the open block and every leaf hash (32 B/block), but not the bodies.
   const leaves = new MerkleTree();
@@ -760,7 +761,7 @@ export function measurePruning(years: number, paymentsPerYear: number, ts0 = Dat
       const statement: CheckpointStatement = {
         network: 'testnet', accountId: a.keys.pub, genesis: a.blocks[0]!.hash, seq: ++seq, prev: prevCp,
         throughIndex: h.index, throughHash: h.hash, throughRoot: h.accumulatorRoot,
-        balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: seq - 1, keptPrev: prevCp, ubiThrough: 0, ubi: 0n, pooled: [],
+        balance: h.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: seq - 1, keptPrev: prevCp, ubiThrough: 0, ubi: 0n, pooled: [], stateHash: '00'.repeat(32),
       };
       const t = start + 1;
       const cosigs = cosigners.map(k => cosign(statement, k, t, t + MAX_ATTESTATION_TTL_MS));

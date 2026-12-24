@@ -8,7 +8,7 @@ import { selectDiscoveryBlocks } from '../src/engine/content/provider-discovery.
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import {
-  buildHeadProof, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous, selectProviderBlocks,
+  buildEarlierAnswer, buildHeadProof, buildStartAnswer, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous, selectProviderBlocks,
 } from './block-queries.js';
 import { TestChain, b64Of } from './test-chains.js';
 import { MAX_FUTURE_SKEW_MS } from './files.js';
@@ -17,7 +17,7 @@ import { all, checkpoint, mint, open, pub, send } from '../src/ledger/test-chain
 import { testLedger } from '../src/ledger/test-ledger.js';
 import { testIdentityPolicy } from '../src/engine/core/test-identity.js';
 import { verifyMintProof, verifyPacket } from '../src/engine/core/counterparty-proof.js';
-import { fetchHeadProof, fetchMintProof } from '../src/network/account-resolver.js';
+import { fetchCheckpointStart, fetchEarlierBlock, fetchHeadProof, fetchMintProof } from '../src/network/account-resolver.js';
 
 // ── The oracle: the per-request scans the indexes replaced, as they were ──────
 // (minus the in-query backfill of legacy rows, which the store now does on set),
@@ -373,6 +373,46 @@ describe('proofs across a permanent checkpoint, as the client reads them', () =>
       expect(verifyPacket(p, pub(bob), policy)).toEqual({ ok: true });
     }
     expect(verifyMintProof((await fetchMintProof(['http://r'], token, 'testnet', relay))!, token, policy)).toEqual({ ok: true });
+    clearEngineBlocks();
+  });
+});
+
+describe('/checkpoint-start and /checkpoint-earlier, as the client reads them', () => {
+  it('start a chain from the relay\'s JSON; a lying relay hides no honest one; a gap or a fork serves nothing', async () => {
+    clearEngineBlocks();
+    const alice = open(), bob = open();
+    const old = send(alice, bob, 100n);
+    send(alice, bob, 1n);
+    const v = testLedger();
+    for (const b of all(alice, bob)) v.addBlock(b);
+    const cp = checkpoint(alice, v);
+    v.addBlock(cp);
+    const after = send(alice, bob, 200n);
+    v.addBlock(after);
+    for (const b of alice.blocks) archiveEngineBlock(encodeBlock(b), 'testnet');
+    const policy = v.checkpointPolicy;
+    const relays = (async (url: string) => {
+      const q = new URL(url).searchParams;
+      const body = url.includes('/checkpoint-earlier') ? buildEarlierAnswer(engineBlockStore, 'testnet', q.get('hash')!, policy.periodMs)
+        : buildStartAnswer(engineBlockStore, 'testnet', q.get('pub')!, policy);
+      const lie = url.startsWith('http://liar') && body ? { ...body, ...('state' in body ? { state: '010000000100' + 'ab'.repeat(32) } : { proof: [] }) } : body;
+      return { ok: !!body, json: async () => JSON.parse(JSON.stringify(lie)) };
+    }) as unknown as typeof fetch;
+    const l = testLedger();
+    const bases = ['http://liar', 'http://r'];
+    expect(await fetchCheckpointStart(bases.slice(0, 1), pub(alice), 'testnet', s => l.startFromCheckpoint(s).success, relays)).toBeNull();
+    expect((await fetchCheckpointStart(bases, pub(alice), 'testnet', s => l.startFromCheckpoint(s).success, relays))!.checkpoint.hash).toBe(cp.hash);
+    for (const r of deltaRows(engineBlockStore, pub(alice), 'testnet', cp.index)) expect(l.addBlock(decodeBlock(r.block)).success).toBe(true);
+    expect(l.checkpointStatement(pub(alice))).toEqual(v.checkpointStatement(pub(alice)));
+    expect(l.unclaimedSends.has(old.hash)).toBe(false);
+    expect(await fetchEarlierBlock(bases, old.hash, 'testnet', e => l.showEarlierBlock(e).success, relays)).not.toBeNull();
+    expect(l.unclaimedSends.has(old.hash)).toBe(true);
+    // The head's own segment is closed by nothing yet; the other network holds nothing.
+    expect(buildEarlierAnswer(engineBlockStore, 'testnet', after.hash, policy.periodMs)).toBeNull();
+    expect(buildEarlierAnswer(engineBlockStore, 'mainnet', old.hash, policy.periodMs)).toBeNull();
+    engineBlockStore.delete(old.hash);
+    expect(buildStartAnswer(engineBlockStore, 'testnet', pub(alice), policy)).toBeNull();
+    expect(buildEarlierAnswer(engineBlockStore, 'testnet', alice.blocks[0]!.hash, policy.periodMs)).toBeNull();
     clearEngineBlocks();
   });
 });

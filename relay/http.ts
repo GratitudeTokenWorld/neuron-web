@@ -15,7 +15,7 @@ import { tlsRelayAddr } from '../src/network/account-resolver.js';
 import { getGeneration, getOperators } from './generation.js';
 import { mintTurnCredentials, readTurnSecret } from './turn.js';
 import {
-  handleProviders, handleFiles, handleResolve, handleBlock, handleHeadProof, handleToken, handlePendingSends,
+  handleProviders, handleFiles, handleResolve, handleBlock, handleHeadProof, handleToken, handlePendingSends, handleCheckpointStart,
 } from './routes-archive.js';
 import {
   handleRecoveryShareStore, handleRecoveryShareStatus,
@@ -119,6 +119,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.url?.startsWith('/resolve?')) handleResolve(req, res);
       else if (req.url?.startsWith('/block?')) handleBlock(req, res);
       else if (req.url?.startsWith('/head-proof?')) handleHeadProof(req, res);
+      else if (req.method === 'GET' && (req.url?.startsWith('/checkpoint-start?') || req.url?.startsWith('/checkpoint-earlier?'))) handleCheckpointStart(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/checkpoint?')) handleCheckpoint(req, res, ctx.attester);
       else if (req.method === 'POST' && req.url === '/recall') await handleRecall(req, res, ctx.attester);
       else if (req.method === 'POST' && req.url === '/sub-cut') await handleSubCut(req, res, ctx.attester, relayCheckpointPolicy);

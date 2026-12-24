@@ -13,6 +13,7 @@ import {
 import { bytesToHex } from '../engine/core/hash.js';
 import { storageChargeAt, storageChargePeriodMs } from '../engine/content/storage-charge.js';
 import { FREE_TIER_BYTES } from '../engine/content/storage-settlement.js';
+import { stateHashOf } from './test-chains.js';
 import type { EngineLedger } from './engine-ledger.js';
 import { testLedger } from './test-ledger.js';
 
@@ -169,7 +170,8 @@ describe('the checkpoint block rule — what every holder refuses', () => {
 
   it('pending lowered after signing breaks every cosignature', () => {
     const { carol, eve, v } = setup();
-    checkpoint(eve, v, { statement: s => ({ ...s, pending: 0n, pendingReceives: [] }) });
+    const stateHash = stateHashOf(eve, [], v);   // consistent with the lie: only the signatures are left to refuse it
+    checkpoint(eve, v, { statement: s => ({ ...s, pending: 0n, pendingReceives: [], stateHash }) });
     expect(verdict(carol, eve).error).toMatch(/cosigned by 0\/2/);
   });
 

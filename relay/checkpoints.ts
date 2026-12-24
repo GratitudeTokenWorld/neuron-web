@@ -115,7 +115,7 @@ export function cosignCheckpoint(
   if (plain.throughHash !== hash) return { ok: false, status: 409, error: 'a different block is at that index here' };
   if (store.head(network, pub) > through) return { ok: false, status: 409, error: 'a later block is archived: a checkpoint goes over the head' };
   const chain = ledger.getAccountChain(pub);
-  if (through !== chain.length - 1) return { ok: false, status: 409, error: 'a later block is validated here: a checkpoint goes over the head' };
+  if (through !== chain[chain.length - 1]!.index) return { ok: false, status: 409, error: 'a later block is validated here: a checkpoint goes over the head' };
   const policy = ledger.checkpointPolicy;
   // D25: a sub cut off here gets no checkpoint past the cut; else, no later cut goes under this one.
   const cut = ledger.cutOffOf(pub);

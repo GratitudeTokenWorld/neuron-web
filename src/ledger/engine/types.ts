@@ -1,6 +1,7 @@
 import { VERIFICATION_MINT_AMOUNT } from '../../core/dag-block.js';
 import type { Block } from '../../engine/core/block.js';
 import type { AccountAccumulator } from '../../engine/core/accumulator.js';
+import type { AnchorBase } from '../../engine/core/anchor-state.js';
 import type { TypedAttestation } from '../../engine/core/attestation.js';
 import type { Nullifier } from '../../engine/core/identity.js';
 
@@ -45,8 +46,26 @@ export interface OpenIdentity {
 
 /** A chain this node holds, with the accumulator its next block must extend. */
 export interface Held {
+  /** Ascending by index, genesis first. Complete — unless `start` is set: then only from there on, with the blocks its state kept below. */
   chain: Block[];
   acc: AccountAccumulator;
+  /** The permanent checkpoint this chain was started from (checkpoint-start.ts). */
+  start?: AnchorBase;
+}
+
+/** The held block at `index`; undefined past the head, and for one below the start this node was never shown. */
+export function blockAt(h: Held | undefined, index: number): Block | undefined {
+  if (!h) return undefined;
+  if (!h.start) return h.chain[index];
+  // Complete from the start on, so a block's distance to the head is its distance to the array's end.
+  if (index >= h.start.index) return h.chain[h.chain.length - 1 - (h.chain[h.chain.length - 1]!.index - index)];
+  let lo = 0, hi = h.chain.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1, at = h.chain[mid]!.index;
+    if (at === index) return h.chain[mid];
+    if (at < index) lo = mid + 1; else hi = mid - 1;
+  }
+  return undefined;
 }
 
 export const MINT = BigInt(VERIFICATION_MINT_AMOUNT);

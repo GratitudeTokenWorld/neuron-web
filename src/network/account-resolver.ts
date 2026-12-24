@@ -2,6 +2,7 @@ import { verify as engineVerify } from '../engine/core/keys';
 import { verifyBlock, type Block } from '../engine/core/block';
 import { blockFromBase64 } from '../engine/core/block-codec';
 import { bytesToHex, type Hex } from '../engine/core/hash';
+import type { CheckpointStart, EarlierBlock } from '../ledger/engine/checkpoint-start';
 import { MAX_PACKET_HISTORY, type ClosedSegment, type CounterpartyPacket, type MintProof } from '../engine/core/counterparty-proof';
 import type { FileRecord } from '../engine/content/file-index';
 import { presenceRepostMs } from '../engine/content/presence';
@@ -627,6 +628,45 @@ export async function fetchMintProof(
       };
     } catch { /* malformed — try the next relay */ }
   }
+  return null;
+}
+
+/**
+ * What a node needs to hold an account from its latest permanent checkpoint on
+ * (GET /checkpoint-start; ARCHITECTURE §4.6). Each base's answer that decodes is
+ * handed to `accept` — `EngineLedger.startFromCheckpoint`, which verifies it —
+ * until one is taken: a relay that answers first with a bad one hides no other.
+ */
+export async function fetchCheckpointStart(
+  bases: readonly string[], pub: string, network: string, accept: (s: CheckpointStart) => boolean,
+  fetchFn: typeof fetch = (...args) => fetch(...args), timeoutMs = 10_000,
+): Promise<CheckpointStart | null> {
+  return firstAccepted(bases, `/checkpoint-start?network=${encodeURIComponent(network)}&pub=${encodeURIComponent(pub)}`, p => ({
+    genesis: blockFromBase64(p.genesis as string), checkpoint: blockFromBase64(p.checkpoint as string),
+    parent: blockFromBase64(p.parent as string), state: String(p.state), refs: (p.refs as string[]).map(blockFromBase64),
+  }), accept, fetchFn, timeoutMs);
+}
+
+/** One block from before such a start (GET /checkpoint-earlier); `accept` = `EngineLedger.showEarlierBlock`. */
+export async function fetchEarlierBlock(
+  bases: readonly string[], hash: string, network: string, accept: (e: EarlierBlock) => boolean,
+  fetchFn: typeof fetch = (...args) => fetch(...args), timeoutMs = 5_000,
+): Promise<EarlierBlock | null> {
+  return firstAccepted(bases, `/checkpoint-earlier?network=${encodeURIComponent(network)}&hash=${encodeURIComponent(hash)}`, p => ({
+    block: blockFromBase64(p.block as string), closedBy: blockFromBase64(p.closedBy as string), proof: p.proof as Hex[],
+  }), accept, fetchFn, timeoutMs);
+}
+
+async function firstAccepted<T>(
+  bases: readonly string[], path: string, parse: (body: Record<string, unknown>) => T, accept: (x: T) => boolean,
+  fetchFn: typeof fetch, timeoutMs: number,
+): Promise<T | null> {
+  const results = await Promise.allSettled(bases.map(async (base) => {
+    const res = await fetchFn(`${base}${path}`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new Error(`${path.slice(1, path.indexOf('?'))} ${res.status}`);
+    return parse(await res.json() as Record<string, unknown>);
+  }));
+  for (const r of results) if (r.status === 'fulfilled' && accept(r.value)) return r.value;
   return null;
 }
 

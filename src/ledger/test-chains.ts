@@ -9,6 +9,7 @@ import { checkpointToHex, cosign, type CheckpointStatement } from '../engine/cor
 import { cosignSubCut, subCutToHex } from '../engine/core/sub-cut.js';
 import { createSubOpenBlock } from '../engine/core/sub-accounts.js';
 import { nftTokenId } from '../engine/core/nft.js';
+import { anchorStateHash, anchorStateOf, encodeAnchorState } from '../engine/core/anchor-state.js';
 import type { EngineLedger } from './engine-ledger.js';
 
 export interface Chain { keys: KeyPair; acc: AccountAccumulator; blocks: Block[] }
@@ -64,10 +65,16 @@ export function checkpoint(
   const honest = v.checkpointStatement(pub(c), head(c).index);
   if (!honest || honest.throughHash !== head(c).hash) throw new Error('the validator does not hold this chain');
   const statement = opts.lie ? opts.lie(honest) : honest;
+  // Colluding cosigners sign a consistent record: the state hash follows the list they lied about.
+  if (statement.stateHash === honest.stateHash) statement.stateHash = stateHashOf(c, statement.pendingReceives, v);
   const at = head(c).timestamp + (opts.dt ?? 1000);
   const cosigs = (opts.signers ?? TEST_ATTESTERS).map(a => cosign(statement, a, at));
   return append(c, { type: 'checkpoint', balance: head(c).balance + statement.ubi, checkpoint: checkpointToHex({ statement, cosigs }) }, opts.dt);
 }
+
+/** The hash a checkpoint over `c`'s head commits when it lists `pending`. */
+export const stateHashOf = (c: Chain, pending: readonly number[], v: EngineLedger): string =>
+  anchorStateHash(encodeAnchorState(anchorStateOf(c.blocks, head(c).index, pending, v.checkpointPolicy)));
 
 /** A `sub-revoke` of `child` at `cut` carrying `signers`' record of it (D25). */
 export function revoke(main: Chain, child: Chain, cut: Block, signers: readonly KeyPair[] = TEST_ATTESTERS): Block {

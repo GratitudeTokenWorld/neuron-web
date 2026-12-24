@@ -165,14 +165,16 @@ describe('D16 — a receive credits once its source is shown', () => {
     expect(fresh.transferSettled(s.hash)).toBe(true);
   });
 
-  it('a receive whose held source does not match is refused (known-invalid); one that does not match a later source stays pending', () => {
+  it('a receive that does not match its source stays pending, whichever is here first (S49: refusing it forked holders by arrival order)', () => {
     const alice = open(), bob = open();
     const s = send(alice, bob, 40n);
     const bad = append(bob, { type: 'receive', sourceHash: s.hash, amount: 400n, balance: head(bob).balance + 400n });
     const first = testLedger();
     for (const b of alice.blocks) first.addBlock(b);
     first.addBlock(bob.blocks[0]!);
-    expect(first.addBlock(bad).error).toBe('receive does not match source send');
+    expect(first.addBlock(bad).success).toBe(true);
+    expect(first.isCreditPending(bad.hash)).toBe(true);
+    expect(first.checkpointStatement(pub(bob))!.pendingReceives).toEqual([1]);
     const late = testLedger();
     for (const b of bob.blocks) late.addBlock(b);
     for (const b of alice.blocks) late.addBlock(b);

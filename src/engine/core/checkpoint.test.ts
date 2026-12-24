@@ -13,7 +13,7 @@ const stmt = (over: Partial<CheckpointStatement> = {}): CheckpointStatement => (
   network: 'testnet', accountId: '02' + 'ab'.repeat(32), seq: 1, prev: 'cd'.repeat(32),
   genesis: '9a'.repeat(32),
   throughIndex: 7, throughHash: 'ef'.repeat(32), throughRoot: '12'.repeat(32),
-  balance: 1_000_000_000n, pending: 5_000n, pendingReceives: [3], tokens: 0, keptSeq: 0, keptPrev: '34'.repeat(32), ubiThrough: 0, ubi: 0n, pooled: [], ...over,
+  balance: 1_000_000_000n, pending: 5_000n, pendingReceives: [3], tokens: 0, keptSeq: 0, keptPrev: '34'.repeat(32), ubiThrough: 0, ubi: 0n, pooled: [], stateHash: '78'.repeat(32), ...over,
 });
 const signed = (s = stmt(), at = T): Checkpoint => ({ statement: s, cosigs: TEST_ATTESTERS.map(a => cosign(s, a, at)) });
 const policy = checkpointPolicyFrom(testIdentityPolicy('testnet'));
@@ -42,7 +42,7 @@ describe('checkpoint record — one binary encoding per statement', () => {
     const two = { ...c.statement, pooled: ['11'.repeat(32), '22'.repeat(32)] };
     expect(() => encodeStatement({ ...two, pooled: [...two.pooled].reverse() })).toThrow(/ascending/);
     const sb = encodeStatement(two);
-    const flipped = Uint8Array.of(...sb.slice(0, -64), ...sb.slice(-32), ...sb.slice(-64, -32));
+    const flipped = Uint8Array.of(...sb.slice(0, -96), ...sb.slice(-64, -32), ...sb.slice(-96, -64), ...sb.slice(-32));   // the state hash comes last
     expect(() => decodeStatement(flipped)).toThrow(/ascending/);
     expect(() => encodeStatement({ ...c.statement, pooled: Array.from({ length: MAX_POOLED + 1 }, (_, i) => i.toString(16).padStart(64, '0')) })).toThrow(/at most/);
     expect(decodeStatement(sb)).toEqual(two);

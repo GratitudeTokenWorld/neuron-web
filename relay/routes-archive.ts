@@ -1,6 +1,7 @@
 /**
  * The verified archive queries (GET, query params only, so no preflight):
  * `/providers`, `/files`, `/resolve`, `/block`, `/head-proof`, `/token`,
+ * `/checkpoint-start`, `/checkpoint-earlier`,
  * `/pending-sends`. Every answer is self-certifying — the client re-verifies.
  * A miss that is evidence we are behind triggers a (limited) backfill.
  */
@@ -14,10 +15,12 @@ import { bytesToHex } from '../src/engine/core/hash.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { engineBlockStore } from './engine-blocks.js';
 import {
-  selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends,
+  buildEarlierAnswer, buildStartAnswer, selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends,
 } from './block-queries.js';
 import { fileStore } from './files.js';
 import { accountStore, resolveAccount } from './accounts.js';
+import { relayCheckpointPolicy } from './checkpoints.js';
+import { CHECKPOINT_IP_MAX, PRESENCE_IP_WINDOW_MS, checkAndRecordIp, getClientIp, ipCheckpointLog } from './rate-limit.js';
 import { usernameRegistry } from './usernames.js';
 import { requestArchiveBackfill, requestInboundBackfill, requestRecordBackfill } from './backfill.js';
 
@@ -147,6 +150,27 @@ export function handleToken(req: IncomingMessage, res: ServerResponse) {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
     res.end(JSON.stringify(proof));
   }
+}
+
+/**
+ * `/checkpoint-start?network&pub` and `/checkpoint-earlier?network&hash` (§4.6): what
+ * a node starting a chain at its checkpoint fetches. Each reads the whole
+ * archived chain and re-checks a provider's receipts, so they share the
+ * checkpoint requests' IP limit.
+ */
+export function handleCheckpointStart(req: IncomingMessage, res: ServerResponse) {
+  const headers = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' };
+  if (!checkAndRecordIp(ipCheckpointLog, getClientIp(req), CHECKPOINT_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) {
+    res.writeHead(429, headers); res.end(JSON.stringify({ error: 'too many requests' })); return;
+  }
+  const q = query(req);
+  const network = networkParam(q);
+  const policy = relayCheckpointPolicy(network);
+  const body = req.url!.startsWith('/checkpoint-earlier')
+    ? buildEarlierAnswer(engineBlockStore, network, String(q.get('hash') || ''), policy.periodMs)
+    : buildStartAnswer(engineBlockStore, network, String(q.get('pub') || ''), policy);
+  res.writeHead(body ? 200 : 404, headers);
+  res.end(JSON.stringify(body ?? { error: 'no permanent checkpoint here, or the chain is incomplete' }));
 }
 
 export function handlePendingSends(req: IncomingMessage, res: ServerResponse) {

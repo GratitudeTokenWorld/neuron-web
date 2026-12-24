@@ -90,11 +90,17 @@ export interface PacketVerification {
   reason?: string;
 }
 
-/** The chain part of a proof over a complete chain, and where block `index` is committed in it. */
-function chainProofOf(blocks: readonly Block[], index: number, periodMs?: number): { chain: ChainProof; proof: Hex[]; closed?: ClosedSegment } {
+/**
+ * The chain part of a proof, and where the block at `position` is committed.
+ * Null for one of the few a holder keeps from before the checkpoint it started
+ * at: the rest of its segment is not here to prove it with.
+ */
+function chainProofOf(blocks: readonly Block[], position: number, periodMs?: number): { chain: ChainProof; proof: Hex[]; closed?: ClosedSegment } | null {
   const starts = segmentStarts(blocks, periodMs);
   const base = starts[starts.length - 1]!;
-  const p = segmentPath(blocks, starts, index);
+  const p = segmentPath(blocks, starts, position);
+  const end = p.closedAt ?? blocks.length - 1;
+  if (blocks[end]!.index - blocks[p.start]!.index !== end - p.start) return null;
   return {
     chain: {
       openBlock: blocks[0]!, headBlock: blocks[blocks.length - 1]!,
@@ -102,11 +108,11 @@ function chainProofOf(blocks: readonly Block[], index: number, periodMs?: number
       openInclusionProof: segmentPath(blocks, starts, base).proof,
     },
     proof: p.proof,
-    ...(p.closedAt !== undefined ? { closed: { checkpoint: blocks[p.closedAt]!, start: p.start } } : {}),
+    ...(p.closedAt !== undefined ? { closed: { checkpoint: blocks[p.closedAt]!, start: blocks[p.start]!.index } } : {}),
   };
 }
 
-/** Build a packet from a full, in-order chain; recomputes the accumulator. */
+/** Build a packet from a held chain; recomputes the accumulator. */
 export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex, periodMs?: number): CounterpartyPacket | null {
   if (blocks.length === 0) return null;
   const sendIndex = blocks.findIndex((b) => b.hash === sendHash);
@@ -115,7 +121,9 @@ export function buildPacketFromChain(blocks: readonly Block[], sendHash: Hex, pe
   while (anchor > 0 && blocks[anchor]!.type !== 'checkpoint') anchor--;
   const send = blocks[sendIndex]!;
   const custody = anchor > 0 && send.type === 'nft-send' && send.tokenId ? anchorCustody(blocks, blocks[anchor]!, send.tokenId) : undefined;
-  const { chain, proof, closed } = chainProofOf(blocks, sendIndex, periodMs);
+  const at = chainProofOf(blocks, sendIndex, periodMs);
+  if (!at) return null;
+  const { chain, proof, closed } = at;
   return {
     ...chain,
     sendBlock: send,
@@ -140,7 +148,9 @@ export function buildMintProofFromChain(blocks: readonly Block[], tokenId: Hex, 
   if (blocks.length === 0) return null;
   const mintIndex = blocks.findIndex((b) => b.tokenId === tokenId && mintsItsToken(b));
   if (mintIndex < 0) return null;
-  const { chain, proof, closed } = chainProofOf(blocks, mintIndex, periodMs);
+  const at = chainProofOf(blocks, mintIndex, periodMs);
+  if (!at) return null;
+  const { chain, proof, closed } = at;
   return { ...chain, mintBlock: blocks[mintIndex]!, mintInclusionProof: proof, ...(closed ? { mintClosed: closed } : {}) };
 }
 

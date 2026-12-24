@@ -48,7 +48,7 @@ describe('checkpoint cosigning on the relay — its own replay, never the client
     const packet = {
       openBlock: blockFromBase64(proof.body.open), headBlock: blockFromBase64(proof.body.head),
       sendBlock: blockFromBase64(proof.body.send), history: proof.body.history.map(blockFromBase64),
-      anchorParent: blockFromBase64(proof.body.anchorParent!),
+      anchorParent: blockFromBase64(proof.body.anchorParent!), base: blockFromBase64(proof.body.base!),
       openInclusionProof: proof.body.openProof as string[], sendInclusionProof: proof.body.sendProof as string[],
     };
     expect(packet.history.map(h => h.type)).toEqual(['checkpoint']);

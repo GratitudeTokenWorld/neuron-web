@@ -112,7 +112,7 @@ export function ubiClaimOf(
   chain: readonly Block[], events: PotEvents, policy: Pick<CheckpointPolicy, 'ubiPeriodMs' | 'ubiWindow'>, now: number,
   isSubAccount = false,
 ): { ubiThrough: number; ubi: bigint } {
-  const anchor = anchorBefore(chain, chain.length);
+  const anchor = anchorBefore(chain, Infinity);
   const prev = anchor?.ubiThrough ?? 0;
   const open = chain[0];
   if (isSubAccount || !open || open.type !== 'open') return { ubiThrough: prev, ubi: 0n };

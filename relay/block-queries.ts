@@ -11,6 +11,9 @@ import { segmentPath, segmentStarts } from '../src/engine/core/accumulator.js';
 import { anchorCustody, MAX_PACKET_HISTORY } from '../src/engine/core/counterparty-proof.js';
 import { decodeBlock } from '../src/engine/core/block.js';
 import type { CustodyProof } from '../src/engine/core/nft.js';
+import type { CheckpointPolicy } from '../src/engine/core/checkpoint.js';
+import { permanentCheckpoints } from '../src/engine/core/stale-source.js';
+import { buildCheckpointStart, buildEarlierBlock } from '../src/ledger/engine/checkpoint-start.js';
 import type { EngineRow, EngineRowStore } from './engine-row-store.js';
 
 /** A stored block as JSON answers carry it: its binary encoding, base64. */
@@ -108,6 +111,30 @@ export function buildTokenProof(store: EngineRowStore, network: string, tokenId:
   if (!mintRow || !isContiguous(chain)) return null;
   const { body, proof, closed } = chainProof(chain, mintRow.index);
   return { ...body, mint: b64(mintRow), mintProof: proof, ...(closed ? { mintClosed: closed } : {}) };
+}
+
+/**
+ * What a node needs to hold `pub`'s chain from its latest permanent checkpoint
+ * on (§4.6; ledger/engine/checkpoint-start.ts): that checkpoint, the block under
+ * it, the state it commits and the blocks that state names. The suffix is a
+ * delta sync from there. Null: no such checkpoint, or our copy has a gap.
+ */
+export function buildStartAnswer(store: EngineRowStore, network: string, pub: string, policy: CheckpointPolicy) {
+  const rows = store.chain(network, pub);
+  if (!isContiguous(rows)) return null;
+  const chain = rows.map(r => decodeBlock(r.block));
+  const at = permanentCheckpoints(chain, policy.periodMs).at(-1);
+  const s = at && buildCheckpointStart(chain, at.index, policy);
+  const text = (b: { index: number }) => b64(rows[b.index]);
+  return s ? { genesis: text(s.genesis), checkpoint: text(s.checkpoint), parent: text(s.parent), state: s.state, refs: s.refs.map(text) } : null;
+}
+
+/** One block from before such a start, under the root its segment's closing checkpoint states. */
+export function buildEarlierAnswer(store: EngineRowStore, network: string, hash: string, periodMs: number) {
+  const row = store.get(hash);
+  const rows = row?.network === network ? store.chain(network, row.accountId) : [];
+  const e = isContiguous(rows) && rows[row!.index].hash === hash ? buildEarlierBlock(rows.map(r => decodeBlock(r.block)), row!.index, periodMs) : null;
+  return e ? { block: b64(row!), closedBy: b64(rows[e.closedBy.index]), proof: e.proof } : null;
 }
 
 export interface PendingSend { sender: string; blockHash: string; shard: number; type: string }

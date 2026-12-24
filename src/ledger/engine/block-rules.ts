@@ -9,8 +9,6 @@ import { subOpenError, subRevokeError } from '../../engine/core/sub-accounts.js'
 
 /** What the linked-block rules may consult beyond the account's own head. */
 export interface RuleContext {
-  /** Any block we hold by hash (a cross-account source may be absent: replay order). */
-  getBlock(hash: string): Block | undefined;
   /** The account's OWN chain's latest block about the token acquired it (its custody shown or not). */
   nftAcquired(accountId: string, tokenId: string): boolean;
   /** ProviderLedger.validate — the provider rules for storage-* blocks. */
@@ -36,10 +34,9 @@ export function checkGenesis(block: Block, identityPolicy: QuorumPolicy): string
 /**
  * Per-type rules for a block that extends `head` (linkage already checked).
  * A self-signed block passes hash/signature/linkage, so only this arithmetic
- * stops it minting (fraud proofs see a single valid chain). Cross-account
- * checks run only when the counterparty block is held — replay order is
- * accountId-then-index, so a recipient's chain may arrive first; what a receive
- * of an unheld source may credit is the ledger's pending rule (D16), never this.
+ * stops it minting (fraud proofs see a single valid chain). Nothing here reads
+ * another account's chain: which of them this node holds differs by node and by
+ * arrival order. What a receive may credit is the ledger's pending rule (D16).
  */
 export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): string | undefined {
   // T1, the storage charge (D2) and a transfer's arithmetic — the step a light
@@ -60,13 +57,9 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     // first receive of a send can release (pending-credits.ts → firstClaim). A
     // holder that pruned the first could not refuse the second, so refusing it
     // here would fork pruned holders from unpruned ones (SCREENING §29).
-    // A held source must match. An unheld one is NOT refused (the recipient may
-    // replay first): the ledger applies the credit as pending until the source
-    // is held and backed, or proven by G2 (D16, ledger/engine/pending-credits.ts).
-    const src = ctx.getBlock(block.sourceHash);
-    if (src && (src.type !== 'send' || src.recipient !== block.accountId || src.amount !== block.amount)) {
-      return 'receive does not match source send';
-    }
+    // Nor for its source: absent, voided, or another's send, it stays pending (D16,
+    // pending-credits.ts). Whether the source is held here is this node's own view, and
+    // refusing on it forked holders by arrival order (S49).
   }
   // NFT blocks never move balance, and each has its own ownership invariant.
   if (block.type === 'nft-mint') {

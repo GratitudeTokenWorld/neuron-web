@@ -33,7 +33,7 @@ import {
 } from '../engine/content/provider-ledger.js';
 import {
   MINT, DEFAULT_COMMITTEE_SIZE, EPOCH_WEIGHT_RETAIN, REQUIRED_ATTESTERS, DEV_ATTESTERS, DEV_RECALL_AFTER_MS,
-  type Held, type LedgerAccount, type LegacyContract, type OpenIdentity, type SignerKeys, type BlockStatus,
+  blockAt, type Held, type LedgerAccount, type LegacyContract, type OpenIdentity, type SignerKeys, type BlockStatus,
 } from './engine/types.js';
 import { NftState, nftTokenId, type PendingNft } from './engine/nft-state.js';
 import { checkGenesis, checkLinkedBlock, type RuleContext } from './engine/block-rules.js';
@@ -51,6 +51,8 @@ import {
   anchorBefore, checkpointFromHex, checkpointPolicyFrom, checkpointToHex, cosignaturesError, refereeQuorumError,
   type CheckpointPolicy, type CheckpointStatement, type Cosignature, type OwnChainView,
 } from '../engine/core/checkpoint.js';
+import { anchorStateHash, anchorStateOf, encodeAnchorState } from '../engine/core/anchor-state.js';
+import { buildCheckpointStart, earlierBlockError, verifyCheckpointStart, type CheckpointStart, type EarlierBlock } from './engine/checkpoint-start.js';
 import { heldTokens, mintsItsToken, tokensRoot } from '../engine/core/nft.js';
 import { subCutToHex, type SubCutRecord } from '../engine/core/sub-cut.js';
 import { outcomeAnswerValid, outcomeToHex, type OutcomeRecord } from '../engine/core/send-outcome.js';
@@ -107,7 +109,7 @@ export class EngineLedger extends EventEmitter {
   /** D16: receive credit not yet shown to be real, and held sends that spend it. */
   private readonly credits = new PendingCredits({
     getBlock: (hash) => this.allBlocks.get(hash),
-    isHeld: (b) => this.held.get(b.accountId)?.chain[b.index]?.hash === b.hash,
+    isHeld: (b) => blockAt(this.held.get(b.accountId), b.index)?.hash === b.hash,
     isFrozen: (pub) => this.equivocated.has(pub),
     isVoided: (hash) => this.isSendVoided(hash),
     subParentOf: (pub) => this.subParentOf(pub),
@@ -159,7 +161,7 @@ export class EngineLedger extends EventEmitter {
   /** Native NFTs: per-token custody, mint records, transfers (engine/nft-state.ts). */
   private readonly nfts = new NftState({
     getBlock: (hash) => this.allBlocks.get(hash),
-    isHeld: (b) => this.held.get(b.accountId)?.chain[b.index]?.hash === b.hash,
+    isHeld: (b) => blockAt(this.held.get(b.accountId), b.index)?.hash === b.hash,
     isFrozen: (pub) => this.equivocated.has(pub),
     isBaked: (pub, index) => this.isBaked(pub, index),
   }, (tokenId, owner) => this.emit('nft:transferred', { tokenId, owner }), (tokenId) => this.emit('nft:burned', { tokenId }));
@@ -192,7 +194,6 @@ export class EngineLedger extends EventEmitter {
   readonly providerLedger = new ProviderLedger();
 
   private readonly ruleCtx: RuleContext = {
-    getBlock: (hash) => this.allBlocks.get(hash),
     nftAcquired: (pub, tokenId) => this.nfts.lastAcquired(pub, tokenId),
     validateStorage: (block) => this.providerLedger.validate(block),
     checkpointAnchor: (pub, beforeIndex) => anchorBefore(this.held.get(pub)?.chain ?? [], beforeIndex),
@@ -202,13 +203,13 @@ export class EngineLedger extends EventEmitter {
 
   /** The account's own held chain, as D21's chain-local rules read it. */
   private ownChainView(pub: string): OwnChainView {
-    const chain = this.held.get(pub)?.chain;
+    const h = this.held.get(pub), chain = h?.chain;
     return {
       ownBlock: (hash) => {
         const b = this.allBlocks.get(hash);
-        return b && b.accountId === pub && chain?.[b.index]?.hash === hash ? b : undefined;
+        return b && b.accountId === pub && blockAt(h, b.index)?.hash === hash ? b : undefined;
       },
-      ownAt: (index) => chain?.[index],
+      ownAt: (index) => blockAt(h, index),
       chain: chain ?? [],
       genesis: chain?.[0]?.hash ?? '',
       kept: this.keptAnchor(pub),
@@ -216,6 +217,7 @@ export class EngineLedger extends EventEmitter {
       isSubAccount: chain?.[0]?.type === 'sub-open',
       genesisType: chain?.[0]?.type,
       subRevoked: (child) => this.subRevokes.get(child)?.some(r => r.main === pub) ?? false,
+      stateHash: (through, pending) => this.stateHashOf(h, through, pending),
     };
   }
 
@@ -223,6 +225,11 @@ export class EngineLedger extends EventEmitter {
   private keptAnchor(pub: string): { hash: string; seq: number } {
     const kept = this.#permanent.get(pub) ?? [];
     return { hash: kept[kept.length - 1]?.hash ?? this.held.get(pub)?.chain[0]?.hash ?? '', seq: kept.length };
+  }
+
+  /** What a checkpoint over `through` commits beside its balance (anchor-state.ts). */
+  private stateHashOf(h: Held | undefined, through: number, pending: readonly number[]): Hex {
+    return anchorStateHash(encodeAnchorState(anchorStateOf(h?.chain ?? [], through, pending, this.checkpointPolicy, h?.start)));
   }
 
   /** D27: did a cosigned checkpoint of `pub`'s held chain make its receive at `index` final? */
@@ -305,7 +312,7 @@ export class EngineLedger extends EventEmitter {
     if (this.equivocated.has(mainPub)) return { error: 'Account frozen' };
     const child = record.statement.sub;
     if (this.subParentOf(child) !== mainPub) return { error: 'not a sub-account of this account (or its chain is not held here)' };
-    const cut = this.held.get(child)!.chain[record.statement.cutIndex];
+    const cut = blockAt(this.held.get(child), record.statement.cutIndex);
     if (!cut || cut.hash !== record.statement.cutHash) return { error: 'the cut block is not the one held here' };
     if (record.cosigs.length === 0) return { error: 'no cosignatures' };
     const from = Math.max(head.timestamp, ...record.cosigs.map(c => c.issuedAt));
@@ -336,8 +343,8 @@ export class EngineLedger extends EventEmitter {
     if (block.amount! > 0n) this.credits.noteReceive(block);
     // Anything past the cut may already have been offered or released: re-derive (rare).
     // So may what a referee's own lower cut held back until this one was published.
-    const chain = this.held.get(child)?.chain;
-    if (chain && this.subParentOf(child) === block.accountId && (chain.length - 1 > block.cutIndex! || this.#cutOverlay(child))) this.recomputeCredits();
+    const head = this.getAccountHead(child);
+    if (head && this.subParentOf(child) === block.accountId && (head.index > block.cutIndex! || this.#cutOverlay(child))) this.recomputeCredits();
   }
 
   constructor(
@@ -476,7 +483,7 @@ export class EngineLedger extends EventEmitter {
     if (!list) this.#permanent.set(block.accountId, list = []);
     list.push({ index: block.index, timestamp: block.timestamp, hash: block.hash });
     for (let i = (last?.index ?? 0) + 1; i < block.index; i++) {
-      const r = chain[i]!;
+      const r = blockAt(this.held.get(block.accountId), i)!;   // everything after a permanent checkpoint is held
       if (r.type !== 'receive' || !r.sourceHash || this.credits.isPending(r.hash) || this.isBaked(block.accountId, i)) continue;
       const s = this.allBlocks.get(r.sourceHash);
       if (s && block.timestamp < s.timestamp - SOURCE_DATE_SLACK_MS) return true;
@@ -497,15 +504,21 @@ export class EngineLedger extends EventEmitter {
     if (block.type === 'checkpoint') {
       try { for (const h of checkpointFromHex(block.checkpoint).statement.pooled) hashes.push([h, 'pool']); } catch { /* validated already */ }
     }
-    let recompute = block.type === 'checkpoint' && this.notePermanent(block);
-    for (const [h, kind] of hashes) {
+    const convicts = block.type === 'checkpoint' && this.notePermanent(block);
+    if (this.resolveSends(block.accountId, hashes) || convicts) this.recomputeCredits();
+  }
+
+  /** File sends of `accountId` as recalled or pooled; true when a receive of one was already released here. */
+  private resolveSends(accountId: string, sends: Iterable<readonly [string, 'recall' | 'pool']>): boolean {
+    let released = false;
+    for (const [h, kind] of sends) {
       if (this.resolvedSends.has(h)) continue;
-      this.resolvedSends.set(h, { kind, accountId: block.accountId });
+      this.resolvedSends.set(h, { kind, accountId });
       this.unclaimedSends.delete(h);
       const claim = this.recipientClaim(h);
-      if (claim && !this.credits.isPending(claim)) recompute = true;
+      if (claim && !this.credits.isPending(claim)) released = true;
     }
-    if (recompute) this.recomputeCredits();
+    return released;
   }
 
   /** D27: what a held checkpoint covers and does not list is final from here on, before any of its other effects is judged. */
@@ -770,16 +783,17 @@ export class EngineLedger extends EventEmitter {
   checkpointStatement(
     pub: string, throughIndex?: number, d21?: Pick<CheckpointStatement, 'ubiThrough' | 'ubi' | 'pooled'>, at?: number,
   ): CheckpointStatement | null {
-    const chain = this.held.get(pub)?.chain;
+    const h = this.held.get(pub), chain = h?.chain;
     if (!chain?.length || this.equivocated.has(pub)) return null;
-    const i = throughIndex ?? chain.length - 1;
-    const through = chain[i];
-    if (!through || !Number.isSafeInteger(i)) return null;
+    const i = throughIndex ?? chain[chain.length - 1]!.index;
+    const through = blockAt(h, i);
+    if (!through || !Number.isSafeInteger(i) || i < (h!.start?.index ?? 0)) return null;
     const anchor = anchorBefore(chain, i + 1);
     if (!anchor) return null;
     const listed = new Set([...this.credits.pendingIndices(pub, i), ...this.nfts.pendingIndices(pub, i)]);
     if (at !== undefined) for (let j = anchor.through + 1; j <= i; j++) {
-      const s = chain[j]!.type === 'receive' || chain[j]!.type === 'nft-receive' ? this.allBlocks.get(chain[j]!.sourceHash!) : undefined;
+      const r = blockAt(h, j);   // absent below a start: its checkpoint covers j already
+      const s = r?.type === 'receive' || r?.type === 'nft-receive' ? this.allBlocks.get(r.sourceHash!) : undefined;
       if (s && s.timestamp > at + SOURCE_DATE_SLACK_MS) listed.add(j);
     }
     const pendingReceives = [...listed].sort((a, b) => a - b);
@@ -790,11 +804,12 @@ export class EngineLedger extends EventEmitter {
     return {
       network: this.network, accountId: pub, genesis: chain[0]!.hash, seq: anchor.seq + 1, prev: anchor.hash,
       throughIndex: i, throughHash: through.hash, throughRoot: through.accumulatorRoot,
-      balance: through.balance, pending: pendingReceives.reduce((sum, j) => sum + (chain[j]!.type === 'nft-receive' ? 0n : chain[j]!.amount ?? 0n), 0n),
+      balance: through.balance, pending: pendingReceives.reduce((sum, j) => { const r = blockAt(h, j)!; return sum + (r.type === 'nft-receive' ? 0n : r.amount ?? 0n); }, 0n),
       pendingReceives, tokens: tokens.length, ...(root ? { tokensRoot: root } : {}),
       keptSeq: kept.length, keptPrev: kept[kept.length - 1]?.hash ?? chain[0]!.hash,
       // D21: what the cosigner adds (relay/checkpoints.ts); a statement without it claims and pools nothing.
       ubiThrough: d21?.ubiThrough ?? anchor.ubiThrough, ubi: d21?.ubi ?? 0n, pooled: d21?.pooled ?? [],
+      stateHash: this.stateHashOf(h, i, pendingReceives),
     };
   }
 
@@ -1169,7 +1184,7 @@ export class EngineLedger extends EventEmitter {
    * index/previousHash linkage, accumulator root) then optimistic confirmation.
    * Per-type rules: engine/block-rules.ts.
    */
-  addBlock(block: Block, seenAt = Date.now()): { success: boolean; error?: string } {
+  addBlock(block: Block, seenAt = Date.now()): { success: boolean; error?: string; needs?: string[] } {
     if (computeContentHash(block) !== block.hash) return { success: false, error: 'content hash mismatch' };
     if (!verifyBlockSignature(block)) return { success: false, error: 'invalid signature' };
     // Frozen: an equivocating account's chain is rejected outright.
@@ -1192,7 +1207,7 @@ export class EngineLedger extends EventEmitter {
       if (!h) return { success: false, error: 'missing prior chain' };
       const head = h.chain[h.chain.length - 1]!;
       if (block.index <= head.index) {
-        const existing = h.chain[block.index];
+        const existing = blockAt(h, block.index);
         if (existing?.hash === block.hash) return { success: true };
         // Fork at the same (index, previousHash) = double-spend: keep the sibling,
         // as above. Any other stale block is not evidence and is not kept — kept,
@@ -1203,14 +1218,27 @@ export class EngineLedger extends EventEmitter {
       if (block.index !== head.index + 1) return { success: false, error: 'non-sequential' };
       if (block.previousHash !== head.hash) return { success: false, error: 'previousHash mismatch' };
       const err = checkLinkedBlock(block, head, this.ruleCtx);
-      if (err) return { success: false, error: err };
+      if (err) {
+        // Held from a checkpoint, this chain may name a send we were never shown: late evidence, not a bad block.
+        const needs = h.start ? this.unshownNames(block) : [];
+        return needs.length ? { success: false, error: 'names a block from before this chain\'s start here', needs } : { success: false, error: err };
+      }
     }
     if (h.acc.rootWith(block) !== block.accumulatorRoot) return { success: false, error: 'accumulator root mismatch' };
     h.acc.append(block);
     h.chain.push(block);
     // Indexed before its effect: a send's effect releases a receive that looks it up (D16).
     this.allBlocks.set(block.hash, block);
+    this.applyEffect(block, seenAt);
+    this.credits.noteHeld(block);   // a sweep may wait on this block as its cut
+    this.appliedAt.set(block.hash, Date.now());  // foreign block enters the challenge window
+    this.emit('block:added', block);
+    this.emit('block:confirmed', block);
+    return { success: true };
+  }
 
+  /** What a block that joined a held chain does beyond extending it: the one path for a replayed and a started chain. */
+  private applyEffect(block: Block, seenAt: number): void {
     if (block.type === 'send' && block.recipient && block.amount !== undefined) {
       this.credits.noteSend(block);   // offered once backed (D16)
     } else if (block.type === 'receive' && block.sourceHash) {
@@ -1241,21 +1269,92 @@ export class EngineLedger extends EventEmitter {
       const mainName = this.accountsByPub.get(block.parent)?.username;
       this.registerAccount({ pub: block.accountId, username: (mainName && subAccountName(mainName, block.label ?? '')) || '' });
     }
-    this.credits.noteHeld(block);   // a sweep may wait on this block as its cut
-    this.appliedAt.set(block.hash, Date.now());  // foreign block enters the challenge window
-    this.emit('block:added', block);
-    this.emit('block:confirmed', block);
+  }
+
+  // ── Starting from a checkpoint (engine/checkpoint-start.ts, §4.6) ───────────
+
+  /** What another node needs to start `pub`'s chain at its permanent checkpoint `index` (default: the latest). */
+  checkpointStart(pub: string, index = this.#permanent.get(pub)?.at(-1)?.index): CheckpointStart | null {
+    const h = this.held.get(pub);
+    return h && index !== undefined && !this.equivocated.has(pub) ? buildCheckpointStart(h.chain, index, this.checkpointPolicy, h.start) : null;
+  }
+
+  /**
+   * Hold a chain from a permanent checkpoint on, without the blocks before it.
+   * `addBlock` then takes its suffix, and the ledger reaches what a full replay
+   * reaches in any arrival order — except what rests on a send from before the
+   * start, which stays pending or unoffered until that send is proven (G2) or
+   * shown ({@link showEarlierBlock}). Never replaces a chain already held.
+   */
+  startFromCheckpoint(start: CheckpointStart, seenAt = Date.now()): { success: boolean; error?: string } {
+    const v = verifyCheckpointStart(start, this.identityPolicy, this.checkpointPolicy);
+    if (typeof v === 'string') return { success: false, error: v };
+    const { state, statement } = v;
+    const { genesis, checkpoint: cp, parent, refs } = start;
+    const pub = cp.accountId;
+    if (this.equivocated.has(pub)) return { success: false, error: 'account equivocated' };
+    if (this.held.has(pub)) return { success: false, error: 'chain already held' };
+    const kept = [genesis, ...refs];
+    const chain = kept[kept.length - 1]!.index === parent.index ? [...kept, cp] : [...kept, parent, cp];
+    this.held.set(pub, {
+      chain, acc: AccountAccumulator.from(cp, genesis.timestamp, this.checkpointPolicy.periodMs), start: { index: cp.index, state },
+    });
+    for (const b of chain) this.allBlocks.set(b.hash, b);
+    // Everything that dates or settles a receive is filed before any receive is judged (SCREENING §32).
+    this.#permanent.set(pub, [...state.permanents, { index: cp.index, timestamp: cp.timestamp, hash: cp.hash }]);
+    this.#baked.set(pub, { through: statement.throughIndex, pending: new Set(statement.pendingReceives) });
+    const claimed = state.claimed.map(c => ({ index: c.index, source: c.source, by: `${cp.hash}#${c.index}` }));   // final, and its block is not here
+    for (const b of refs) if (b.type === 'receive') claimed.push({ index: b.index, source: b.sourceHash!, by: b.hash });
+    for (const c of claimed.sort((a, b) => a.index - b.index)) this.noteClaim(c.source, pub, c.by);
+    const recompute = this.resolveSends(pub, state.pooled.map(h => [h, 'pool'] as const));
+    for (const b of [genesis, ...refs, cp]) this.applyEffect(b, seenAt);
+    if (chain[chain.length - 2] === parent && parent.type === 'send') this.applyEffect(parent, seenAt);
+    for (const b of chain) this.credits.noteHeld(b);
+    if (recompute) this.recomputeCredits();
     return { success: true };
+  }
+
+  /** Add one block from before a started chain's checkpoint, proven by the checkpoint that closed its segment. */
+  showEarlierBlock(e: EarlierBlock): { success: boolean; error?: string } {
+    const pub = e?.block?.accountId;
+    const h = this.held.get(pub);
+    if (!h?.start || !(e.block.index < h.start.index)) return { success: false, error: 'not from before the start of a chain held here' };
+    if (this.equivocated.has(pub)) return { success: false, error: 'account equivocated' };
+    const err = earlierBlockError(e, pub, this.#permanent.get(pub)!.filter(p => p.index <= h.start!.index));
+    if (err) return { success: false, error: err };
+    if (blockAt(h, e.block.index)) return { success: true };
+    h.chain.splice(h.chain.findIndex(b => b.index > e.block.index), 0, e.block);
+    this.allBlocks.set(e.block.hash, e.block);
+    // The state already carries every other type's effect.
+    if (e.block.type === 'send') this.applyEffect(e.block, 0);
+    this.credits.noteHeld(e.block);
+    return { success: true };
+  }
+
+  /** Own sends a recall or a pooled list names that this node, holding the chain from a checkpoint, was never shown. */
+  private unshownNames(block: Block): string[] {
+    let named: string[] = [];
+    if (block.type === 'recall' && block.sourceHash) named = [block.sourceHash];
+    else if (block.type === 'checkpoint') try { named = checkpointFromHex(block.checkpoint).statement.pooled; } catch { /* the rule's refusal stands */ }
+    const own = this.ownChainView(block.accountId);
+    return named.filter(h => !own.ownBlock(h) && !own.resolvedOnChain(h));
+  }
+
+  /** How many sends this node knows a claim of (tests: what a refusal or a purge must leave at zero). */
+  claimedSourcesHeld(): number { return this.claims.size; }
+
+  /** `by` = the claimant's receive; only a chain's first counts (S33). */
+  private noteClaim(source: string, pub: string, by: string): void {
+    let claims = this.claims.get(source);
+    if (!claims) this.claims.set(source, claims = new Map());
+    if (!claims.has(pub)) claims.set(pub, by);
+    // Only its recipient's receive takes a send off offer; an unknown send is not on offer yet.
+    if (this.unclaimedSends.get(source)?.toPub === pub) this.unclaimedSends.delete(source);
   }
 
   /** A receive's effect, shared by local create and foreign addBlock: claim the source; credit pending until shown. */
   private applyReceive(block: Block): void {
-    const source = block.sourceHash!;
-    let by = this.claims.get(source);
-    if (!by) this.claims.set(source, by = new Map());
-    if (!by.has(block.accountId)) by.set(block.accountId, block.hash);
-    // Only its recipient's receive takes a send off offer; an unknown send is not on offer yet.
-    if (this.unclaimedSends.get(source)?.toPub === block.accountId) this.unclaimedSends.delete(source);
+    this.noteClaim(block.sourceHash!, block.accountId, block.hash);
     this.credits.noteReceive(block);
   }
 
@@ -1421,8 +1520,8 @@ export class EngineLedger extends EventEmitter {
     if (this.equivocated.has(block.accountId)) return false;
     // A held chain that already has a different block at this index contradicts
     // it: addBlock refused it, so a restore must not seat it (ARCHITECTURE §13 S28).
-    const held = this.held.get(block.accountId)?.chain;
-    if (held && block.index < held.length && held[block.index]!.hash !== block.hash) return false;
+    const h = this.held.get(block.accountId);
+    if (h && block.index <= h.chain[h.chain.length - 1]!.index && blockAt(h, block.index)?.hash !== block.hash) return false;
     if (block.type === 'nft-mint') {
       if (!mintsItsToken(block)) return false;
       this.allBlocks.set(block.hash, block);
@@ -1728,13 +1827,17 @@ export class EngineLedger extends EventEmitter {
     );
   }
   purgeAccount(pub: string): void {
-    for (const b of this.held.get(pub)?.chain ?? []) {
+    const h = this.held.get(pub);
+    const sources = h?.start?.state.claimed.map(c => c.source) ?? [];
+    for (const b of h?.chain ?? []) {
       if (b.type !== 'receive') continue;
       this.#firstSeen.delete(b.hash); this.#late.delete(b.hash);
-      if (!b.sourceHash) continue;
-      this.#claimShown.delete(b.sourceHash);
-      const by = this.claims.get(b.sourceHash);
-      if (by?.delete(pub) && by.size === 0) this.claims.delete(b.sourceHash);
+      if (b.sourceHash) sources.push(b.sourceHash);
+    }
+    for (const s of sources) {
+      this.#claimShown.delete(s);
+      const by = this.claims.get(s);
+      if (by?.delete(pub) && by.size === 0) this.claims.delete(s);
     }
     this.#permanent.delete(pub);
     this.#baked.delete(pub);

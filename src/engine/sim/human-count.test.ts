@@ -203,7 +203,7 @@ describe('the candidates at 10⁹ and 10¹⁰ (DERIVED from the labelled inputs)
 
   it('MEASURED inputs: an open block and a checkpoint block', () => {
     console.log(`\n  open ${openBytes} B, checkpoint ${checkpointBytes} B (binary)`);
-    expect(checkpointBytes).toBe(652);                                     // 620 B in statement v3: + the genesis (§4.6)
+    expect(checkpointBytes).toBe(684);                                     // 620 B in statement v3: + the genesis and the state hash (§4.6)
     expect(openBytes).toBe(566);
   });
 
