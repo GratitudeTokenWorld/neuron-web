@@ -670,6 +670,9 @@ worst-served group.
 licence on the model alone. Switching now needs no migration, because nobody is
 enrolled. After launch no face would be lost either, but every relay would have to
 run both models for as long as anyone enrolled under the old one has not returned.
+Whichever is chosen, its gate is set from our own webcam captures, on averaged
+faces; recording on the testnet the distance to the nearest stored face, with no
+names, would show our real error rate.
 
 No face model reaches 10 billion people: these are over a million times too
 inaccurate, the best commercial ones about 250 times, and identical twins match in all of them.
