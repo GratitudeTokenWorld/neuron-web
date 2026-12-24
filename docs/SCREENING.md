@@ -901,6 +901,22 @@ second. Test it directly: state before the rebuild equals state after, with the
 keys in both sort orders. A test that fails on some random keys is a finding,
 not a flake.
 
+### 33. A fact forgotten while something still asks for it (2026-12-24)
+
+"Nothing grows for ever" needs a remover, and a removed fact is not neutral: the
+next judgement reads its absence as "never happened". Twice in one day. A
+checkpoint's list of claimed sends dropped a claim once a repeat of it would be
+stale, but a repeat already sat on the chain, pending and not yet dated: with the
+first claim gone it became the first, and was credited. And a referee's table
+dropped the outcome of a finished payment, so the same payment gossiped again was
+a new one it could recall (§13 S51).
+
+**Screen for:** for every remover, name each reader of the removed entry and what
+it concludes from "absent". If that is ever "allowed", keep a watermark that says
+"known and forgotten", or remove only what no input can ask about again. Test it
+by replaying the old input after the removal, through every door, and after a
+restart.
+
 ---
 
 ## Stress-test for these

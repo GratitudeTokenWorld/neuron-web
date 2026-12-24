@@ -295,7 +295,8 @@ survey*.)
 - **Light-client verification:** a per-account **Merkle accumulator**
   (`engine/core/accumulator.ts`, RFC-6962 audit paths; `engine/core/light-verify.ts`)
   lets a client verify a followed account's head with an `O(log n)` proof from
-  a super-node instead of replaying the chain. The same accumulator backs the
+  a super-node instead of replaying the chain. The tree restarts at every
+  permanent checkpoint (§4.6). The same accumulator backs the
   counterparty and mint proofs (§7).
 - **History without data loss:** archival tiering (`engine/node/archive.ts`,
   `archiving-store.ts`) moves cold blocks to content-addressed storage held by
@@ -479,7 +480,7 @@ shares (per owner), `recovery-share.ts` (one account's shares),
 DECISIONS.md → *chain retention* and *residuals* (2026-12-19/20). What is built:
 the checkpoint, the D19 closure, the S37 bound, D21 (wait / recall after
 360 days / 10-year UBI pot — *D21* below) and D27 (credits final at the
-recipient's checkpoint, statement v3, 2026-12-24 — *D27* below). **Pruning: the rule and its measurement are built; no store deletes yet** (below).
+recipient's checkpoint, 2026-12-24 — *D27* below). The statement is v4 since 2026-12-24. **Pruning: the rule, its measurement and most of what it needs are built; no store deletes yet** (below).
 
 **The record** (`engine/core/checkpoint.ts`). A `checkpoint` block (codec tag
 12) on the account's OWN chain, written by the account, carrying a record
@@ -487,7 +488,7 @@ about its parent:
 
 | part | binary (hashed and signed in this form) |
 |---|---|
-| statement | `u8 version (3)`, `str network`, `accountId 33`, `uv seq` (1, 2, …), `prev 32` (previous checkpoint block, or the open for seq 1), `uv throughIndex`, `throughHash 32`, `throughRoot 32`, `ubig balance` (the parent's WRITTEN balance), `ubig pending` (D16 credit through `throughIndex`), `uv n` + n × `uv index` strictly ascending (≤ 1,024: the receives still pending — D27), `uv tokens` + `tokensRoot 32` when > 0 (NFTs held with custody shown — D24), `uv keptSeq`, `keptPrev 32` (the last permanent checkpoint before this one), `uv ubiThrough`, `ubig ubi` (D21's UBI share credited here), `uv n` + n × `sendHash 32` strictly ascending (≤ 64: this account's own sends pooled here) |
+| statement | `u8 version (4)`, `str network`, `accountId 33`, `genesis 32`, `uv seq` (1, 2, …), `prev 32` (previous checkpoint block, or the open for seq 1), `uv throughIndex`, `throughHash 32`, `throughRoot 32`, `ubig balance` (the parent's WRITTEN balance), `ubig pending` (D16 credit through `throughIndex`), `uv n` + n × `uv index` strictly ascending (≤ 1,024: the receives still pending — D27), `uv tokens` + `tokensRoot 32` when > 0 (NFTs held with custody shown — D24), `uv keptSeq`, `keptPrev 32` (the last permanent checkpoint before this one), `uv ubiThrough`, `ubig ubi` (D21's UBI share credited here), `uv n` + n × (`sendHash 32`, `ubig amount`), hashes strictly ascending (≤ 64: this account's own sends pooled here), `stateHash 32` (what else of the prefix a later holder needs: *Starting at a checkpoint*) |
 | cosignatures | `uv n` (1..8), then per signer, strictly ascending: `signer 33`, `uv issuedAt`, `uv expiresAt`, `sig 64` over `str "neuron-checkpoint-v1" ‖ uv len ‖ statement ‖ uv issuedAt ‖ uv expiresAt ‖ signer` |
 
 The block carries the record's exact bytes (`checkpoint`, hex in the block
@@ -495,8 +496,8 @@ object, length-prefixed bytes in the codec); the block itself is hashed and
 signed like every block. The decoder accepts one encoding per record: unknown
 version, non-minimal varint, unsorted or repeated signer, a count outside 1..8,
 truncation and trailing bytes are refused. MEASURED (`sim/chain-retention.ts`,
-`measureBuiltCheckpoint`): record 403 B, block **620 B** binary, 632 B as a
-relay record, 808 B as an IndexedDB row (v3 added 37 B) — under the decided ~1 KB per account
+`measureBuiltCheckpoint`): record 467 B, block **684 B** binary, 696 B as a
+relay record, 872 B as an IndexedDB row (v3 added 37 B, v4 64 B) — under the decided ~1 KB per account
 per year.
 
 **The block rule** (`checkpointBlockError`, from `checkLinkedBlock`):
@@ -623,7 +624,8 @@ MEASURED (`sim/chain-retention.ts measurePruning`, a real 25-period account,
 24 payments a period, every block `AccountStore`-valid): 336 of 625 blocks go
 (the cosigner-dated rule holds one period more than the first cut's 360),
 binary 175.2 → 85.1 KB, relay records 182.5 → 88.5 KB, IndexedDB rows 290.4 →
-138.4 KB (+ 10.5 KB of 32-B leaves while the accumulator is one tree). DERIVED
+138.4 KB (no leaves of dropped blocks: the accumulator restarts at each
+permanent checkpoint). DERIVED
 per account at age 50, relay records: idle 197 → 69 KB, typical 15.0 → 3.6 MB,
 heavy 498 → 120 MB, machine 7.0 → 1.7 GB; a pruned account then grows by one
 checkpoint (~595 B) a period. Over the ASSUMED human mix: **33 MB → 8.0 MB per
@@ -650,59 +652,104 @@ settles at the 256-receipt cap): 100 % of old settles if every reader keeps
 returning, 5.6 % with 1 % one-time readers, 0 % with 10 % — a provider's
 settles (36 → 25 MB at 50 years, ~0.25 MB a year) effectively stay.
 
-**Why nothing deletes yet — what deletion needs, in order.** Every store
-replays genesis-forward today (`replayPersisted`, the relay's archive load and
-the cosigner view, `AccountStore`), so a gap truncates the chain behind it:
-wiring `prunePlan` into a delete before these hold would destroy accounts.
-Built: **4, 5 and 6** (5 and 6 with statement v3, 2026-12-24). Unbuilt: 1, 2,
-3, 7, 8, 9. 1 was left out of v3 on purpose: it changes every accumulator owner,
-not the statement — `throughRoot` already states a closed segment's root and
-`keptPrev` its first leaf — so it can land later without a v4. 7 may need one.
-1. **A checkpoint-rooted accumulator**: the tree restarts at each PERMANENT
-   checkpoint (leaf 0 of a segment = that checkpoint), so no holder needs the
-   32-B leaves of dropped blocks. A proof of an old kept block (an NFT mint,
-   the open for a G2 packet) is then its inclusion in a closed segment's root,
-   which the next permanent checkpoint's cosigned `throughRoot` already
-   states — no chain of checkpoints is needed, each stands on its own k
-   cosignatures. Touches every accumulator owner (`EngineLedger`,
-   `AccountStore`, `buildHeadProof`, `counterparty-proof`, `light-verify`,
-   mint proofs, snapshots, delta sync) and every fixture that builds a chain
-   with a checkpoint.
-2. **Apply from a checkpoint** in `addBlock`/`replayPersisted`, the relay's
-   archive load, the cosigner view and `AccountStore`: balance, `storedBytes`
-   and credit state from the cosigned statement; kept older blocks (NFT,
-   update, storage, unreleased receives) restored by inclusion, not by step.
-   Held chains become sparse: every `chain[index]` read in the ledger, the UI
-   and storage has to be audited (today a chain IS its array).
-3. The relay height index, the claims map and the referee table
-   (`forgetSends`) bounded by the window.
+**Why nothing deletes yet — what deletion needs, in order.** Every store still
+replays genesis-forward by default (`replayPersisted`, the relay's archive load
+and the cosigner view, `AccountStore`), so a gap truncates the chain behind it:
+wiring `prunePlan` into a delete today would destroy accounts. Built: **1, 2, 3,
+4, 5, 6, 7 and 9** (1, 2, 3, 7 and 9 on 2026-12-24, with statement v4). Unbuilt:
+**8**, which waits for D26, and the deletion itself with what it must wire (end
+of this list).
+1. ~~A checkpoint-rooted accumulator~~ — **built**. The tree restarts at each
+   PERMANENT checkpoint, which is leaf 0 of its segment (`accumulator.ts`). A
+   proof of a block in a closed segment is its path to that segment's root plus
+   the checkpoint that closed it, whose k cosigners signed the root
+   (`throughRoot`) and the chain's `genesis`. It needed v4 after all: once the
+   tree restarts, a head no longer commits the open, so nothing in v3 tied a
+   checkpoint to the genesis it descends from.
+2. ~~Apply from a checkpoint~~ — **built in the ledger**
+   (`EngineLedger.startFromCheckpoint`; *Starting at a checkpoint* below). Not
+   wired into a client's boot, the relay's load or `AccountStore`.
+3. ~~The relay's indexes and the referee table bounded~~ — **built**; what
+   removes each entry:
+   | index | remover |
+   |---|---|
+   | height, inbound, claims, mints, providers (`engine-row-store.ts`) | the row's own removal: all are filed and unfiled with it |
+   | sub-accounts per main (`subsByParent`) | a wipe; one per genesis, never pruned, ≤ `MAX_SUBS_PER_PARENT` a main |
+   | send outcomes (`send-outcomes.ts`) | `forgetFinalSends`, down to one number per account; a wipe |
+   | sub cuts (`sub-cuts.ts`) | a wipe; one per archived device |
+   | the UBI pot (`ubi-pot.ts`) | `PotTable.fold`: claims and pooled sends of periods nobody can claim any more; one entry per account stays |
+
+   *Why forgetting an outcome cannot produce a second one.* An entry goes only
+   once final on both chains: claimed, with the recipient's own checkpoint
+   covering it, or recalled or pooled by a cosigned record on the sender's
+   chain. The walk stops at the first send that is not, and runs over this
+   relay's contiguous replay, so a send it never saw cannot fall under the
+   number. At or below the number a send with no entry is refused a recall, a
+   pool, a new entry and a cut beneath it, and its credit is never released
+   anew. The number and the entries are one file, written at once
+   (`relay/settled-sends.test.ts`). The earlier `forgetSends` dropped entries
+   bare (§13 S51). Nothing calls `forgetFinalSends` or `fold` yet: both belong
+   to the step that prunes, which must await their save first.
 4. ~~A stale-source rule before any receive is dropped~~ — **built
    2026-12-21**, not as first proposed: *The stale-source rule* above.
-5. ~~Kept-forever checkpoints link to each other~~ — **built 2026-12-24**:
+5. ~~Kept-forever checkpoints link to each other~~ — **built**:
    `keptSeq`/`keptPrev` name the latest permanent checkpoint strictly before,
    independent of the on-demand `seq`/`prev`; the block rule checks both
    against the chain. No `kept` flag: whether a checkpoint is the first of its
    period follows from its own timestamp and `keptPrev`'s.
-6. ~~Credits baked at the recipient's checkpoints~~ — **built 2026-12-24** (D27,
-   below). What a store must still check before it drops a send: that the claim
-   is COVERED by a checkpoint of the recipient, not merely written. Its cost to
-   an honest user: a receive never covered by one of its own checkpoints can
-   lose its source after a retention — an account dormant ten years without one
-   checkpoint.
-7. **What a holder that starts from a checkpoint must still fetch.** It cannot
-   see receives below its start, so it cannot tell a repeat from a first. It
-   is exact only if its contiguous chain reaches back to a permanent
-   checkpoint a whole retention older than the one before the receive it
-   judges (then every unseen earlier receive makes the later one stale);
-   otherwise the statement must commit the sources claimed inside the window
-   (`claimedSendsRoot`, as `sim/chain-retention.ts` already sketches). A light
-   (G2) claim is unaffected: it counts every credit since the anchor as
-   unshown.
+6. ~~Credits baked at the recipient's checkpoints~~ — **built** (D27, below).
+   What a store must still check before it drops a send: that the claim is
+   COVERED by a checkpoint of the recipient (`isClaimFinal`), not merely
+   written. Its cost to an honest user: a receive never covered by one of its
+   own checkpoints can lose its source after a retention — an account dormant
+   ten years without one checkpoint.
+7. ~~What a holder that starts from a checkpoint must still fetch~~ — **built**
+   (`core/anchor-state.ts`, `ledger/engine/checkpoint-start.ts`; below).
 8. **Settles**: the per-reader map, or receipts scoped to an epoch so old
-   baselines die (PROPOSALS D26).
-9. The UBI pot is derived from blocks a pruned holder no longer has
-   (`potEventsFromChains` scans held sends for pooled amounts and claimers):
-   it needs a persisted, incrementally updated table first.
+   baselines die (PROPOSALS D26). Until then the latest settle of every reader's
+   baseline is one of the blocks a start carries.
+9. ~~A persisted UBI pot table~~ — **built** (*UBI pot*, below).
+
+What the deleting step must still do: persist a start beside its chain and load
+it before the suffix; prune on every holder kind; save the pot and the referee
+table before it drops what they came from; serve starts from pruned chains.
+
+**Starting at a checkpoint (built 2026-12-24, prerequisites 2 and 7).** A holder
+fetches `GET /checkpoint-start?pub=`, verifies it against static keys alone
+(`verifyCheckpointStart`), then takes the suffix through `addBlock` as usual. A
+start is the genesis, one PERMANENT checkpoint, the checkpoint's parent, the
+encoded *anchor state*, and the older blocks that state names.
+- *Why v3 could not carry it.* v3 said how much a chain held and which receives
+  were pending. It did not say which sends the chain had already claimed, so a
+  server could leave one out and the holder would credit the same send again;
+  nor which older blocks still matter, so one could be withheld. v4 adds
+  `genesis` and `stateHash`, the hash of the anchor state, and the block rule
+  makes every full holder recompute it, so a false one never joins a chain that
+  is replayed.
+- *The anchor state*: older blocks still needed (pending receives, NFT, recall
+  and revoke blocks, the latest storage and username blocks, a settle that still
+  carries a reader's baseline); the sends claimed within one retention; the
+  permanent checkpoints so far; the account's own pooled sends. It folds: a
+  holder that itself started late computes the next one identically.
+- *A claim leaves the state* only when a repeat of it would be stale anyway AND
+  no listed pending repeat is still undated (SCREENING §33).
+- *Same state as a full replay, in every arrival order*
+  (`ledger/checkpoint-start.test.ts`; MEASURED: 10 random ten-year worlds with
+  forged, stolen and repeated receives, recalls, pools, device revokes and
+  forged NFT passes; 4 random draws of starts and order each, 168 started chains).
+- *An earlier send of the account* named later (a recall, a pooled list, a
+  payee's receive) is shown one at a time with its proof through the checkpoint
+  that closed its segment (`GET /checkpoint-earlier?hash=`,
+  `showEarlierBlock`); `addBlock` answers which it `needs`.
+- *What a started holder gives up.* It trusts k cosigners for the prefix, where
+  a full replay catches even all of them lying; a fork below its start is found
+  only from an evidence pair; its recall list omits its own sends from before
+  the start; an unclaimed earlier send is not offered until shown.
+- *Cost.* MEASURED block 620 → 684 B (+64: `genesis` and `stateHash`). DERIVED
+  claimed list ≈ 34 B a receive: 1.2 MB at 10 receipts a day over ten years,
+  fetched only by a holder that starts there.
+- *Not wired*: `account-resolver.ts` can fetch both answers; no client starts
+  this way by default. Which clients should is PROPOSALS D31.
 
 **D27 — a credit covered by the recipient's own checkpoint is final (built
 2026-12-24; `engine/core/checkpoint.ts`, `ledger/engine/pending-credits.ts` →
@@ -794,11 +841,13 @@ sender frozen, its sub-account cut. The same holds for an NFT's custody.
   share only for a new period, none for a sub-account, balance + exactly
   `ubi`); the amount is what k cosigners' OWN pot table computes — so two
   relays whose archives differ state different shares and do not combine until
-  they converge. Cost: the cosigner derives the pot from its whole replay,
-  O(archive) per rebuild (§13 S34 — the same scan the checkpoint already
-  needs); a per-period total and human count kept incrementally is the
-  scale-correct form (unbuilt). MEASURED bytes per checkpoint: +3 B with no
-  share and nothing pooled, +4/+5 B with a 1/1,000-UNIT share, +32 B per pooled
+  they converge. The table is persisted (`PotTable`, `relay/ubi-pot.ts`,
+  2026-12-24) and fed per archived block, in any order: attested opens, and
+  checkpoints k cosigners signed about their own parent. Each fact counts once,
+  by account and period or by send, never by what this relay's replay happens to
+  hold. A pooled send's amount is in the statement, so the pot outlives the
+  sends. One entry per account (O(archive), §13 S34). MEASURED bytes per checkpoint: +3 B with no
+  share and nothing pooled, +4/+5 B with a 1/1,000-UNIT share, 33–40 B per pooled
   send.
 - *UX.* The Transfer tab lists the account's sends nobody has claimed here
   ("Waiting to be claimed"), each with the date it becomes recallable and a
@@ -1151,6 +1200,7 @@ block-store scans `relay/block-queries.ts`.
 | `GET /resolve?username=\|pub=` | one account record | record self-signature `account:{pub}:{username}:{createdAt}:{faceMapHash}` (`account-resolver.ts`) | `O(contacts resolved)` | keyed by pub; by username via the attested registry, else a linear scan that answers only when exactly one account claims the name (`relay/accounts.ts`, S15); miss → backfill |
 | `GET /pending-sends?pub=` | which senders have sends/`nft-send`s for `pub`, plus `headIndex` of `pub`'s own chain | nothing — a **hint**; each send is then proven via `/head-proof` | `O(own inbound)` | ⚠ linear, uncapped scan of the whole block archive (S5); per-sender-share cap unbuilt (§11.1) |
 | `GET /head-proof?pub=&send=` | `{open, head, send, history, anchorParent?}` + two RFC-6962 audit paths; 409 when the history since the last checkpoint exceeds 1,024 blocks | verified-human genesis, signed head, send inclusion, every step since the anchor (D15) and the send covered by the anchor's cosigned credit (D19, §4.6; `engine/core/counterparty-proof.ts` → `EngineLedger.registerVerifiedSend`) | `O(log n)` + O(blocks since the sender's last checkpoint): ≤ ≈ 66 KB binary for an honest client (256-block segment); 324 KB canonical for a 1,024-block sender that never checkpointed (MEASURED, `sim/counterparty.ts`). Was 4,554 B flat before D19 | filters the whole archive for the account; miss → chain backfill |
+| `GET /checkpoint-start?pub=` / `/checkpoint-earlier?hash=` | what a holder needs to start `pub`'s chain at its latest permanent checkpoint; one block from before a start, with its proof (§4.6) | k cosignatures over the state hash; inclusion in a cosigned segment root (`ledger/engine/checkpoint-start.ts`) | the state left by the prefix, not its length | the account's archived chain; `/checkpoint`'s IP limit |
 | `GET /token?id=` | NFT mint proof against the **minter's** chain | `verifyMintProof` (shares `verifyChainInclusion` with the send proof) | flat | linear scan for the mint |
 | `GET /block?hash=` | one block, display-only | content hash + signature; never applied to the ledger | one block | keyed |
 | `GET /providers?limit=&salt=` | providers' own signed register/deregister blocks, `limit` from the asker's salt on the relay's keyed ring (T4) of **listed** providers — open archived here, a beacon heard within `DISCOVERY_LISTED_MS` (§8.4) | signatures (`engine/content/provider-discovery.ts`); held separately from chain state (`isAuthoritative`) — feeds selection, never settlement validation | `limit` default 20, cap 50 | indexed (`relay/engine-row-store.ts`): O(limit); the ring's remover is the presence sweep |
@@ -2847,9 +2897,11 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S45 | **A cosigning relay took any archived send as proof (2026-12-24).** The archive stores a block on its signature; the cosigner's replay then re-seated every archived row it had not validated as a *proven* source (`restoreVerifiedBlock`). So a send placed behind a gap in its own chain — never replayed, spending money its author does not have — released its receive in the relay's view, and both relays would cosign the credit as shown: free money with a real checkpoint, no collusion. PoC failed on the old code (`relay/cosigner-evidence.test.ts`) | **FIXED 2026-12-24** — the cosigner replays held chains only (`restore: false`) | `relay/checkpoints.ts`, `src/ledger/engine-ledger.ts` |
 | S46 | **A referee committed recalls and pools from blocks nobody cosigned (2026-12-24).** `noteArchivedBlock` read a `recall` or a checkpoint's `pooled` list off any validly signed block, by any account. One keypair could mark a stranger's send recalled or pooled at a relay: `/head-proof` 410, the receive counted pending by that cosigner. PoC failed on the old code (`relay/cosigner-evidence.test.ts`) | **FIXED 2026-12-24** — the outcome's k cosignatures and the send's owner are checked first | `relay/send-outcomes.ts` |
 | S47 | **A light claim of an NFT never checked that the sender held it (2026-12-24).** `verifyPacket` proved the send block and its balance, nothing about the token: any attested human could "send" any token to a light client. Also a mint could name any token id, so a stranger could mint a known id first, and the true minter's chain was refused at its own mint | **FIXED 2026-12-24** — custody against the packet's history or the anchor's `tokensRoot`; a mint is valid only at its derived id (§4.2) | `src/engine/core/counterparty-proof.ts`, `src/engine/core/nft.ts`; `src/ledger/nft-custody.test.ts` |
-| S48 | **"Persisted before signing" was not true (2026-12-24).** `atomicWrite` logged a failed write and returned, and the dirty flag was cleared before the write: on a full disk a referee signed a recall it would forget at the next restart, and the 503 path could not run | **FIXED 2026-12-24** for the two referee stores (`durableSaver`, rejects and stays dirty). The other stores still log and carry on, as before. Open: an unreadable `.relay-send-outcomes.json` still starts empty; `.relay-sub-cuts.json` refuses to start | `relay/persist.ts`, `relay/send-outcomes.ts`, `relay/sub-cuts.ts` |
-| S49 | **Two views that still differ by arrival or reload (2026-12-24), read from code while fixing S43–S44.** (a) A payment `receive` whose HELD source does not match (amount, recipient) is refused, but joins as pending when the source arrives later: a dishonest author's own chain ends at different blocks on different holders. (b) Credit from a sender frozen later is released or pending depending on what a node had seen when it reloaded, until the recipient's checkpoint covers it (then final, D27) | **OPEN** — (a) hurts only the forger's own chain and its later payees; the fix is NFT's shape (keep, pending). (b) bounded by D27 | `src/ledger/engine/block-rules.ts`, `src/ledger/engine/pending-credits.ts` |
+| S48 | **"Persisted before signing" was not true (2026-12-24).** `atomicWrite` logged a failed write and returned, and the dirty flag was cleared before the write: on a full disk a referee signed a recall it would forget at the next restart, and the 503 path could not run | **FIXED 2026-12-24** for the two referee stores (`durableSaver`, rejects and stays dirty). The other stores still log and carry on, as before. The residue (an unreadable `.relay-send-outcomes.json` started empty, and any read error but a missing file did for both) is **FIXED 2026-12-24**: only an absent file is empty, anything else stops the relay | `relay/persist.ts`, `relay/send-outcomes.ts`, `relay/sub-cuts.ts` |
+| S49 | **Two views that still differ by arrival or reload (2026-12-24), read from code while fixing S43–S44.** (a) A payment `receive` whose HELD source does not match (amount, recipient) is refused, but joins as pending when the source arrives later: a dishonest author's own chain ends at different blocks on different holders. (b) Credit from a sender frozen later is released or pending depending on what a node had seen when it reloaded, until the recipient's checkpoint covers it (then final, D27) | (a) **FIXED 2026-12-24** — such a receive joins and stays pending, whichever came first. (b) **OPEN**, bounded by D27 | `src/ledger/engine/block-rules.ts`, `src/ledger/engine/pending-credits.ts` |
 | S50 | **A full recompute released forged credit when the recipient's key sorted first (2026-12-24).** A late recall, pool, cut or dating checkpoint re-derives D16 (`recomputeCredits`). It re-noted one chain at a time in key order, so a recipient ahead of its sender was judged while the sender's forged receive was not filed yet: the payment looked backed and was released. Alone, an attacker writes a forged receive, pays a second key that sorts first, and triggers the recompute with a recall or a device revoke of their own; full holders and cosigning relays then credit money that never existed. In the code since D21 (2026-12-20); found by a 60-shuffle test that failed on some random keys only | **FIXED 2026-12-24** — everything is filed before anything is judged (`PendingCredits.rebuild`) | `src/ledger/engine/pending-credits.ts`; `src/ledger/recompute-order.test.ts` |
+| S51 | **Forgetting a send's outcome let a referee sign the opposite one (2026-12-24, latent).** `forgetSends`, meant for the pruning step and called by nothing, dropped entries bare. A payer whose claimed payment was dropped gossips the old send again; the referee files it as new, and 360 days later signs its recall. With the payee's credit final (D27) both hold the money. Every honest referee would do the same, so no collusion is needed | **FIXED 2026-12-24** — `forgetFinalSends` leaves one number per account, at or below which nothing is signed or re-filed (§4.6, prerequisite 3) | `relay/send-outcomes.ts`; `relay/settled-sends.test.ts` |
+| S52 | **Sends pooled by a sub-account vanished from the UBI pot (2026-12-24).** The pot's scan skipped every chain without an attested open, devices included, so what a device's checkpoint pooled was debited and paid to nobody. Not an attack: a loss | **FIXED 2026-12-24** — a device's pooled sends count, its open and claims do not | `src/engine/core/ubi.ts`; `src/engine/core/ubi.test.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |

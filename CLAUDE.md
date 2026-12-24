@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-24, after D24, D25 and D27): **2,710 tests, no expected-fail holes / 245 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-24, after pruning prerequisites 1, 2, 3, 7, 9): **2,760 tests, no expected-fail holes / 249 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -240,7 +240,8 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   anything a proof claim registers must be persisted (`restoreVerifiedBlock`).
 - A credit counts only once its source is shown (D16, `pending-credits.ts`):
   a receive whose send is not held-and-backed or G2-proven stays in the chain
-  but pending, and a send spending pending credit is kept, not offered. Keep
+  but pending (so does one that does not match its source), and a send spending
+  pending credit is kept, not offered. Keep
   every such rule monotone so all replay orders reach the same fixpoint; a G2
   check runs the holder's step rule (`chain-step.ts`), never a weaker copy.
 - A send credits once per CHAIN, as a credit rule: only a chain's first
@@ -281,11 +282,23 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   failure domains) goes through `rootOf`, never the pub.
 - Pruning (`core/pruning.ts`) is a selection only: every store replays
   genesis-forward, so no store may delete on it until §4.6's prerequisites
-  hold (three of nine are built: stale source, kept links, final credits);
+  hold (all but settles, D26, are built) and the deleting step is written;
   `dropSends` also needs the claim COVERED by the recipient's checkpoint, a settle goes only when superseded (D26).
   Before any state may be forgotten, replay every rule that reads it on the
   node that forgot; age and staleness are read between cosigner-dated
   PERMANENT checkpoints (`core/stale-source.ts`), never a payment's own time.
+- A holder may start a chain at a PERMANENT checkpoint (`startFromCheckpoint`,
+  §4.6): held chains are sparse below it, so read blocks with `blockAt`, never
+  `chain[index]`. Whatever a later rule needs from the prefix goes in the anchor
+  state (`core/anchor-state.ts`), or a server can withhold it. Cosigning relays
+  always replay in full.
+- The accumulator restarts at each permanent checkpoint; a proof across one goes
+  through the checkpoint that closed the segment, never a longer tree.
+- Forgetting a fact is an input to every later judgement (SCREENING §33): a
+  referee drops an outcome only when final on both chains, and keeps the index
+  below which it signs nothing (`forgetFinalSends`).
+- The UBI pot counts cosigned records, each once, never this relay's own replay
+  (`PotTable`): cosigners whose views differ would state different shares.
 - A valid signature proves who signed, not that they may act: ownership,
   attester status and relay identity need their own proof.
 - Storage is paid on the storer's own chain (D2): every linked block carries
