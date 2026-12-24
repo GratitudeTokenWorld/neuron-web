@@ -20,6 +20,11 @@ const h = vi.hoisted(() => ({
   duringStart: null as null | (() => Promise<void>),
   /** sendHash → counterparty packet the fake archive serves. */
   proofs: new Map<string, unknown>(),
+  /** The fake `chainstarts` store, and what the fake archive answers for a start and for an older block. */
+  starts: new Map<string, unknown>(),
+  startAnswers: new Map<string, unknown[]>(),
+  earlier: new Map<string, unknown>(),
+  published: [] as string[],
 }));
 
 vi.mock('libp2p', () => ({ createLibp2p: async () => { throw new Error('unused: start() is stubbed'); } }));
@@ -54,7 +59,10 @@ vi.mock('../p2p/store', async () => {
       async loadAllEngineBlocks() { return decodeSorted([...h.rows.values()]); }
       async loadEngineBlocksSince() { return []; }
       async engineBlockBytesAfter() { return []; }
-      async clearForReset() { h.rows.clear(); }
+      async loadChainStarts() { return structuredClone([...h.starts.values()]); }
+      async saveChainStart(r: { pub: string }) { h.starts.set(r.pub, structuredClone(r)); }
+      async deleteChainStart(pub: string) { h.starts.delete(pub); }
+      async clearForReset() { h.rows.clear(); h.starts.clear(); }
     },
   };
 });
@@ -89,6 +97,8 @@ vi.mock('../account-resolver', async (importOriginal) => ({
   fetchPendingSends: async () => ({ headIndex: -1, sends: [] }),
   fetchHeadProof: async (_bases: unknown, _sender: string, hash: string) => h.proofs.get(hash) ?? null,
   fetchMintProof: async () => null,
+  fetchCheckpointStart: async (_b: unknown, pub: string, _n: string, accept: (s: unknown) => boolean) => (h.startAnswers.get(pub) ?? []).find(accept) ?? null,
+  fetchEarlierBlock: async (_b: unknown, hash: string, _n: string, accept: (e: unknown) => boolean) => [h.earlier.get(hash)].filter(Boolean).find(accept) ?? null,
 }));
 
 import { NeuronNode } from '../node';
@@ -104,6 +114,9 @@ import { createOpenBlock, createBlock, encodeBlock, type Block } from '../../eng
 import { encodeBlockMessage } from '../../engine/core/block-codec';
 import { AccountAccumulator } from '../../engine/core/accumulator';
 import { buildPacketFromChain } from '../../engine/core/counterparty-proof';
+import { buildEarlierBlock } from '../../ledger/engine/checkpoint-start';
+import { at, checkpointAt, recallAt, worldLedger, DAY, WORLD_POLICY, YEAR } from '../../ledger/test-world';
+import { head, open as openChain, pub, type Chain } from '../../ledger/test-chains';
 
 const fakeLibp2p = {
   peerId: { toString: () => '12D3KooWSelf' },
@@ -118,6 +131,7 @@ const nodes: NeuronNode[] = [];
 
 beforeEach(() => {
   h.rows.clear(); h.version = 0; h.duringStart = null; h.proofs.clear();
+  h.starts.clear(); h.startAnswers.clear(); h.earlier.clear(); h.published = [];
   // No sockets, no relay lookups: the transport is "up" and empty.
   vi.spyOn(Libp2pNetwork.prototype, 'start').mockImplementation(async function (this: Libp2pNetwork) {
     this.running = true;
@@ -429,5 +443,118 @@ describe('T2 at gossip ingest: a future-dated block waits, unjudged and unstored
     vi.setSystemTime(t0 - 3_600_000);                // the clock steps back an hour
     const after = await restart(node);
     expect(after.ledger.getAccountChain(w.alice.pub).map(b => b.hash)).toEqual(w.aliceChain.map(b => b.hash));
+  });
+});
+
+describe('D31: a followed chain is held from its checkpoint', () => {
+  type Inner = { startChain(pub: string, sendHash?: string): Promise<void> };
+  const follow = (n: NeuronNode, c: Chain, send?: string) => (n as unknown as Inner).startChain(pub(c), send);
+  const chainOf = (n: NeuronNode, c: Chain) => n.ledger.getAccountChain(pub(c)).map(b => b.index);
+
+  /** Alice pays bob twice, checkpoints after 13 months, pays again, and recalls the first payment. */
+  function world() {
+    const v = worldLedger(), t0 = Date.now() - 3 * YEAR;
+    const alice = openChain(t0), bob = openChain(t0);
+    const add = (b: Block) => { const r = v.addBlock(b); if (!r.success) throw new Error(`${b.type}: ${r.error}`); return b; };
+    add(head(alice)); add(head(bob));
+    const pay = (days: number, amount: bigint) => add(at(alice, t0 + days * DAY, { type: 'send', recipient: pub(bob), amount }, -amount));
+    const old1 = pay(10, 100n), old2 = pay(20, 200n);
+    add(at(alice, t0 + 30 * DAY, { type: 'update', updates: { username: 'alice' } }));
+    const cp = add(checkpointAt(alice, v, t0 + 400 * DAY));
+    const later = pay(410, 300n), recall = add(recallAt(alice, old1, t0 + 420 * DAY));
+    h.startAnswers.set(pub(alice), [v.checkpointStart(pub(alice))]);
+    for (const b of [old1, old2]) h.earlier.set(b.hash, buildEarlierBlock(alice.blocks, b.index, WORLD_POLICY.periodMs));
+    return { v, alice, bob, old1, old2, cp, later, recall };
+  }
+  async function node(own?: Chain): Promise<NeuronNode> {
+    const n = new NeuronNode('testnet', testIdentityPolicy());
+    n.ledger.setCheckpointPolicy(WORLD_POLICY);
+    n.ledger.claimEvidenceRequired = false;
+    if (own) n.localKeys.set(pub(own), { pub: pub(own), priv: '' } as never);
+    nodes.push(n);
+    vi.spyOn(n.net, 'publishEngineBlock').mockImplementation(b => { h.published.push(b.hash); });
+    await n.start();
+    return n;
+  }
+  const again = async (n: NeuronNode, own?: Chain) => { await n.stop(); nodes.splice(nodes.indexOf(n), 1); return node(own); };
+
+  it('takes the later blocks, fetches the older send one of them names, and survives a restart', async () => {
+    const w = world();
+    let n = await node();
+    await gossip(n, w.later);                       // before the start: waits for its parent
+    await follow(n, w.alice, w.old2.hash);          // pulled for a payment older than the checkpoint
+    expect(n.ledger.allBlocks.has(w.later.hash)).toBe(true);
+    expect(n.ledger.allBlocks.has(w.old1.hash)).toBe(false);
+    await gossip(n, w.recall);                      // names old1, never shown here
+    const same = (l: EngineLedger) => {
+      for (const c of [w.alice, w.bob]) expect(l.getAccountBalance(pub(c))).toBe(w.v.getAccountBalance(pub(c)));
+      expect(l.getAccountHead(pub(w.alice))?.hash).toBe(w.recall.hash);
+      expect(l.checkpointStatement(pub(w.alice))).toEqual(w.v.checkpointStatement(pub(w.alice)));
+      expect(l.getUnclaimedForAccount(pub(w.bob)).map(u => u.sendBlockHash).sort()).toEqual([w.old2.hash, w.later.hash].sort());
+    };
+    for (const b of w.bob.blocks) await gossip(n, b);
+    same(n.ledger);
+
+    // Peers get only what links; the prefix is in its own store.
+    await n.publishLocalData(true);
+    expect(new Set(h.published)).toEqual(new Set([w.later, w.recall, ...w.bob.blocks].map(b => b.hash)));
+    expect(new Set(h.rows.keys())).toEqual(new Set(h.published));
+
+    h.startAnswers.clear(); h.earlier.clear();      // no relay from here on
+    n = await again(n);
+    same(n.ledger);
+    expect(h.starts.size).toBe(1);
+  });
+
+  it('never for an account whose key is here: a stored start is dropped and the history asked for from the open', async () => {
+    const w = world();
+    let n = await node(w.alice);
+    await follow(n, w.alice);
+    expect(chainOf(n, w.alice)).toEqual([]);
+
+    n = await again(n);
+    await follow(n, w.alice);
+    expect(h.starts.size).toBe(1);
+    n = await again(n, w.alice);
+    expect(h.starts.size).toBe(0);
+    for (const b of w.alice.blocks) await gossip(n, b);
+    expect(chainOf(n, w.alice)).toEqual(w.alice.blocks.map(b => b.index));
+  });
+
+  it('a relay answering with another account, or a doctored start, starts nothing', async () => {
+    const w = world();
+    const good = h.startAnswers.get(pub(w.alice))![0] as { state: string; parent: Block };
+    h.startAnswers.set(pub(w.bob), [good]);
+    h.startAnswers.set(pub(w.alice), [{ ...good, state: 'ff' + good.state.slice(2) }, { ...good, parent: w.old1 }]);
+    const n = await node();
+    await follow(n, w.bob); await follow(n, w.alice);
+    expect([chainOf(n, w.alice), chainOf(n, w.bob), h.starts.size]).toEqual([[], [], 0]);
+    // Then the honest answer behind a bad one is taken.
+    h.startAnswers.set(pub(w.alice), [...h.startAnswers.get(pub(w.alice))!, good]);
+    await follow(n, w.alice);
+    expect(chainOf(n, w.alice)).toContain(w.cp.index);
+  });
+
+  it('a payment proven before the chain was started is still on offer after a restart', async () => {
+    const w = world();
+    let n = await node();
+    h.proofs.set(w.old2.hash, buildPacketFromChain(w.alice.blocks, w.old2.hash));
+    const claims = (x: NeuronNode) => (x as unknown as { claims: { claimViaProof(r: string, s: string, h: string): Promise<boolean> } }).claims;
+    expect(await claims(n).claimViaProof(pub(w.bob), pub(w.alice), w.old2.hash)).toBe(true);
+    await follow(n, w.alice);
+    h.earlier.clear();
+    n = await again(n);
+    expect(chainOf(n, w.alice)).toContain(w.cp.index);
+    expect(n.ledger.getUnclaimedForAccount(pub(w.bob)).map(u => u.sendBlockHash)).toEqual([w.old2.hash]);
+  });
+
+  it('a stored start that no longer verifies is dropped, not loaded', async () => {
+    const w = world();
+    let n = await node();
+    await follow(n, w.alice);
+    const row = h.starts.get(pub(w.alice)) as { state: string };
+    row.state = 'ff' + row.state.slice(2);
+    n = await again(n);
+    expect([h.starts.size, chainOf(n, w.alice).length]).toEqual([0, 0]);
   });
 });

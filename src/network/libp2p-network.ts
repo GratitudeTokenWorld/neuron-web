@@ -10,6 +10,7 @@
  */
 
 import { createLibp2p } from 'libp2p';
+import type { StoredStart } from './node/chain-starts';
 import { applyGossipsubCompat } from './gossipsub-compat.js';
 import { relayHttpBase } from './account-resolver.js';
 import { storeKeyBlobOnRelays, fetchKeyBlobFromRelays } from './recovery-share.js';
@@ -808,6 +809,11 @@ export class Libp2pNetwork extends EventEmitter {
 
   /** All persisted engine blocks, decoded, sorted by (accountId, index) so opens precede dependents. */
   loadAllEngineBlocks(): Promise<EngineBlock[]> { return this.store.loadAllEngineBlocks(); }
+
+  /** Followed chains held from a checkpoint (node/chain-starts.ts). */
+  loadChainStarts(): Promise<StoredStart[]> { return this.store.loadChainStarts(); }
+  saveChainStart(row: StoredStart): Promise<void> { return this.store.saveChainStart(row); }
+  deleteChainStart(pub: string): Promise<void> { return this.store.deleteChainStart(pub); }
 
   /** Engine blocks written after `sinceVersion` (exclusive) — O(new), via byEngVersion index. */
   loadEngineBlocksSince(sinceVersion: number): Promise<EngineBlock[]> { return this.store.loadEngineBlocksSince(sinceVersion); }

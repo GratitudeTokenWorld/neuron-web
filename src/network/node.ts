@@ -4,7 +4,7 @@ import type { QuorumPolicy } from '../engine/core/attestation';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
 import {
   resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords, fetchPresence, postPresence,
-  fetchCalibration, postCalibration,
+  fetchCalibration, postCalibration, fetchCheckpointStart, fetchEarlierBlock,
 } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { verifyStorageMsg } from './storage-signing';
@@ -27,6 +27,7 @@ import {
 } from './node/withdrawal-sweep';
 import { Claims } from './node/claims';
 import { ClaimEvidence } from './node/claim-evidence';
+import { ChainStarts } from './node/chain-starts';
 import { checkpointBeforeSend } from './node/checkpoints';
 import { revokeSub, type RevokeAttempt } from './node/sub-cut';
 import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './node/recall';
@@ -57,6 +58,7 @@ export class NeuronNode extends EventEmitter {
   /** Every claim path behind the own-head safety gate (node/claims.ts). */
   private readonly claims: Claims;
   private readonly claimEvidence: ClaimEvidence;
+  private readonly starts: ChainStarts;
 
   private status: 'stopped' | 'running' | 'validating' = 'stopped';
   private startTime: number | null = null;
@@ -125,7 +127,7 @@ export class NeuronNode extends EventEmitter {
     this.claims = new Claims({
       ledger: this.ledger, net: this.net, localKeys: this.localKeys,
       bases: () => this.relayResolveBases(),
-      resync: (accountId) => this.engineResyncAccount(accountId),
+      resync: (accountId, sendHash) => this.engineResyncAccount(accountId, sendHash),
       emit: (event, data) => this.emit(event, data),
       // D21: a send old enough to have been recalled is claimed only if no referee voided it.
       voidedByReferees: async (sendHash) => {
@@ -133,6 +135,16 @@ export class NeuronNode extends EventEmitter {
         if (!send || Date.now() < recallableAt(send, this.ledger.checkpointPolicy)) return false;
         return refereesVoided(this.relayResolveBases(), this.ledger.network, sendHash, this.ledger.checkpointPolicy);
       },
+    });
+    // D31 (a): an account we follow is held from its checkpoint, ours never.
+    this.starts = new ChainStarts({
+      ledger: this.ledger,
+      isOwn: (pub) => this.localKeys.has(pub),
+      fetchStart: (pub, accept) => fetchCheckpointStart(this.relayResolveBases(), pub, this.ledger.network, accept),
+      fetchEarlier: (hash, accept) => fetchEarlierBlock(this.relayResolveBases(), hash, this.ledger.network, accept),
+      load: () => this.net.loadChainStarts(),
+      save: (row) => this.net.saveChainStart(row),
+      remove: (pub) => this.net.deleteChainStart(pub),
     });
     // S42: a receive of a send already past its recall horizon waits for the referees' `claim`.
     this.claimEvidence = new ClaimEvidence({
@@ -242,6 +254,7 @@ export class NeuronNode extends EventEmitter {
       if (isReset) {
         // A testnet reset — wipe in-memory state; the UI reloads (ui/events.ts).
         this.ledger.reset();
+        this.starts.clear();
         this.localKeys.clear();
         this.processedInbox.clear();
         this.emit('generation:reset'); // → ui/events.ts → location.reload()
@@ -311,7 +324,9 @@ export class NeuronNode extends EventEmitter {
       return;
     }
     const seenAt = Date.now();
-    const result = this.ledger.addBlock(block, seenAt);
+    let result = this.ledger.addBlock(block, seenAt);
+    // Its chain is held from a checkpoint and it names an older send: fetch that, then judge it again.
+    if (result.needs?.length && await this.starts.show(block.accountId, result.needs)) result = this.ledger.addBlock(block, seenAt);
     if (result.success) {
       await this.net.saveEngineBlock(block, seenAt).catch(() => {});
       this.dirtyAccounts.add(block.accountId);
@@ -367,7 +382,7 @@ export class NeuronNode extends EventEmitter {
       // chain pull if no relay can serve one yet.
       if (!this.ledger.transferSettled(signal.blockHash)) {
         const proven = await this.claims.claimViaProof(pub, signal.sender, signal.blockHash);
-        if (!proven) this.engineResyncAccount(signal.sender);
+        if (!proven) this.engineResyncAccount(signal.sender, signal.blockHash);
       }
     });
   }
@@ -375,24 +390,39 @@ export class NeuronNode extends EventEmitter {
   /**
    * Pull an engine account's chain tail from the shard's holders. Blocks arrive
    * on the engine-blocks topic → handleIncomingEngineBlock; this only asks.
+   * A foreign chain not held yet starts at its checkpoint when a relay has one
+   * (chain-starts.ts); `sendHash`: the payment it is pulled for, which may be older.
    */
-  private engineResyncAccount(accountId: string): void {
+  private engineResyncAccount(accountId: string, sendHash?: string): void {
     const shard = this.ledger.getShardOf(accountId);
     // Verbose; enable in the browser console with localStorage.neuron_debug = '1'.
     try { if (localStorage.getItem('neuron_debug') === '1') console.log(`[engine] pull acct=${accountId.slice(0, 12)}… shard=${shard} have=${this.ledger.getAccountHead(accountId)?.index ?? -1}`); } catch { /* no localStorage */ }
     // Follow on demand, so the holder's re-broadcast reaches us.
     this.net.subscribeEngineShard(shard);
-    const haveIndex = this.ledger.getAccountHead(accountId)?.index ?? -1;
-    this.net.requestEngineDelta(accountId, haveIndex, shard);
-    // Retry once after the new shard's mesh forms.
-    this.later(() => {
-      const idx = this.ledger.getAccountHead(accountId)?.index ?? -1;
-      this.net.requestEngineDelta(accountId, idx, shard);
-    }, 1500);
+    const ask = () => this.net.requestEngineDelta(accountId, this.ledger.getAccountHead(accountId)?.index ?? -1, shard);
+    const epoch = this.lifecycleEpoch;
+    void this.startChain(accountId, sendHash).then(() => {
+      if (epoch !== this.lifecycleEpoch) return;   // stopped meanwhile
+      ask();
+      this.later(ask, 1500);   // once more, after the new shard's mesh forms
+    });
+  }
+
+  private async startChain(accountId: string, sendHash?: string): Promise<void> {
+    if (this.localKeys.has(accountId)) return;
+    const checkpoint = await this.starts.start(accountId);
+    if (checkpoint) {
+      this.dirtyAccounts.add(accountId);
+      for (const child of this.pendingEngineBlocks.take(checkpoint.hash) ?? []) await this.handleIncomingEngineBlock(child);
+    }
+    const older = checkpoint ? this.ledger.provenBeforeStart(accountId) : [];
+    if (sendHash && !this.ledger.allBlocks.has(sendHash)) older.push(sendHash);
+    if (older.length) await this.starts.show(accountId, older);
   }
 
   addLocalKey(pub: string, keys: KeyPair): void {
     this.localKeys.set(pub, keys);
+    void this.starts.forget(pub).catch(() => {});
     this.net.subscribeEngineShard(this.ledger.getShardOf(pub)); // queues if not running
     if (this.status !== 'stopped') {
       this.startInboxWatch(pub);
@@ -441,6 +471,7 @@ export class NeuronNode extends EventEmitter {
     // (EngineLedger.replayPersisted). Idempotent vs the per-wallet open replay.
     // The store holds only what this ledger holds (accepted, own, proof-claimed,
     // or a fork sibling kept as evidence) — the publish loop writes allBlocks.
+    await this.starts.restore();
     const meta = await this.net.loadEngineBlockMeta();
     this.ledger.replayPersisted(await this.net.loadAllEngineBlocks(), (hash) => meta.get(hash));
     // Then what was gossiped meanwhile, through the live ingest (it persists on accept).
@@ -565,7 +596,9 @@ export class NeuronNode extends EventEmitter {
 
     // Each on its shard topic. Receivers dedup on hash; a full pass is bounded
     // by what this node holds (own + followed).
-    publishBlocks(this.ledger.allBlocks.values(), this.publishedBlocks, full, (b) => this.net.publishEngineBlock(b));
+    publishBlocks(this.ledger.allBlocks.values(), this.publishedBlocks, full, (b) => {
+      if (!this.ledger.inStartedPrefix(b)) this.net.publishEngineBlock(b);
+    });
   }
 
   async stop(): Promise<void> {

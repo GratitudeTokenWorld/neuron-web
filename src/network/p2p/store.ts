@@ -8,6 +8,7 @@ import { openDB, IDBPDatabase } from 'idb';
 import { writeReloadLog } from '../../core/reload-monitor';
 import { encodeBlock, decodeBlock, type Block as EngineBlock } from '../../engine/core/block';
 import type { KnownRelayRecord } from './known-relays';
+import type { StoredStart } from '../node/chain-starts';
 
 export interface TrackedCidRecord {
   cid: string;
@@ -50,13 +51,15 @@ export interface NeuronDB {
     /** A receive's first sight on this node's clock, and whether its source's claim was shown (S42, engine-ledger.ts). */
     seenAt?: number; claimShown?: boolean;
   };
+  /** Followed chains held from a checkpoint (node/chain-starts.ts); their later blocks are in `engineblocks`. */
+  chainstarts: StoredStart;
 }
 
 /** Every store a reset wipes (key-blobs too). knownRelays survives. */
-export const RESET_STORES = ['blocks', 'accounts', 'votes', 'contracts', 'trackedCids', 'fileIndex', 'engineblocks', 'keyblobs'] as const;
+export const RESET_STORES = ['blocks', 'accounts', 'votes', 'contracts', 'trackedCids', 'fileIndex', 'engineblocks', 'keyblobs', 'chainstarts'] as const;
 
 export async function openNeuronDB(network: string): Promise<IDBPDatabase<NeuronDB>> {
-  return openDB<NeuronDB>(`neuronchain-${network}`, 9, {
+  return openDB<NeuronDB>(`neuronchain-${network}`, 10, {
     // Another tab wants a newer DB version — reload so its upgrade can proceed.
     blocking() { writeReloadLog('idb blocking (another tab has newer DB version)'); location.reload(); },
     // Another tab holds an old version and blocks our upgrade — reload.
@@ -128,6 +131,8 @@ export async function openNeuronDB(network: string): Promise<IDBPDatabase<Neuron
           es.createIndex('byEngVersion', '_engVersion'); // incremental engine-block resync
         }
       }
+      // v10: chainstarts
+      if (oldVersion < 10 && !db.objectStoreNames.contains('chainstarts')) db.createObjectStore('chainstarts', { keyPath: 'pub' });
     },
   });
 }
@@ -365,6 +370,17 @@ export class NeuronStore {
       return rows.filter(r => r.index > haveIndex && r.block instanceof Uint8Array)
         .sort((a, b) => a.index - b.index).map(r => r.block);
     } catch { return []; }
+  }
+
+  // ── Chains held from a checkpoint ──
+  async loadChainStarts(): Promise<StoredStart[]> {
+    try { return await this.db.getAll('chainstarts'); } catch { return []; }
+  }
+  async saveChainStart(row: StoredStart): Promise<void> {
+    try { await this.db.put('chainstarts', row); } catch { /* the next load fetches it again */ }
+  }
+  async deleteChainStart(pub: string): Promise<void> {
+    try { await this.db.delete('chainstarts', pub); } catch { /* ignore */ }
   }
 
   /** Wipe every RESET_STORES store and the engine-block watermark. */

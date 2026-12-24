@@ -667,8 +667,8 @@ of this list).
    tree restarts, a head no longer commits the open, so nothing in v3 tied a
    checkpoint to the genesis it descends from.
 2. ~~Apply from a checkpoint~~ — **built in the ledger**
-   (`EngineLedger.startFromCheckpoint`; *Starting at a checkpoint* below). Not
-   wired into a client's boot, the relay's load or `AccountStore`.
+   (`EngineLedger.startFromCheckpoint`; *Starting at a checkpoint* below). Clients
+   use it for accounts they follow; not the relay's load or `AccountStore`.
 3. ~~The relay's indexes and the referee table bounded~~ — **built**; what
    removes each entry:
    | index | remover |
@@ -711,7 +711,7 @@ of this list).
 9. ~~A persisted UBI pot table~~ — **built** (*UBI pot*, below).
 
 What the deleting step must still do: persist a start beside its chain and load
-it before the suffix; prune on every holder kind; save the pot and the referee
+it before the suffix on relays (clients do); prune on every holder kind; save the pot and the referee
 table before it drops what they came from; serve starts from pruned chains.
 
 **Starting at a checkpoint (built 2026-12-24, prerequisites 2 and 7).** A holder
@@ -748,8 +748,17 @@ encoded *anchor state*, and the older blocks that state names.
 - *Cost.* MEASURED block 620 → 684 B (+64: `genesis` and `stateHash`). DERIVED
   claimed list ≈ 34 B a receive: 1.2 MB at 10 receipts a day over ten years,
   fetched only by a holder that starts there.
-- *Not wired*: `account-resolver.ts` can fetch both answers; no client starts
-  this way by default. Which clients should is PROPOSALS D31.
+- *Who starts this way* (D31 (a), wired 2026-12-24, `network/node/chain-starts.ts`):
+  a client, for an account whose key is not on it, when it must pull that chain
+  and holds none of it. No permanent checkpoint on the relays: the whole chain,
+  as before. An account whose key is here is always replayed in full, and a
+  start stored before its key arrived is dropped at the next load. The start is
+  its own IndexedDB row (`chainstarts`), put back before the replay; blocks shown
+  later are kept in it with their proofs. The prefix is never gossiped onward:
+  a peer could not link it. A payment proven before the start is shown on the
+  started chain at once, because a bare stored row is no proof after a reload.
+  Relays always replay in full. **Not tested between two processes:** no dev
+  relay reaches a yearly checkpoint.
 
 **D27 — a credit covered by the recipient's own checkpoint is final (built
 2026-12-24; `engine/core/checkpoint.ts`, `ledger/engine/pending-credits.ts` →

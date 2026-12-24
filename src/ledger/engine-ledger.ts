@@ -1368,6 +1368,21 @@ export class EngineLedger extends EventEmitter {
     return { success: true };
   }
 
+  /** Is this block the start of a chain held from a checkpoint, or from before it — not for a peer, who could not link it? */
+  inStartedPrefix(block: Block): boolean {
+    const start = this.held.get(block.accountId)?.start;
+    return !!start && block.index <= start.index;
+  }
+
+  /** Sends of `pub` taken on a proof before its chain was started past them: a restart needs them shown on that chain. */
+  provenBeforeStart(pub: string): string[] {
+    const h = this.held.get(pub);
+    if (!h?.start) return [];
+    const out: string[] = [];
+    for (const s of this.provenSends.values()) if (s.accountId === pub && s.index < h.start.index && !blockAt(h, s.index)) out.push(s.hash);
+    return out;
+  }
+
   /** Own sends a recall or a pooled list names that this node, holding the chain from a checkpoint, was never shown. */
   private unshownNames(block: Block): string[] {
     let named: string[] = [];

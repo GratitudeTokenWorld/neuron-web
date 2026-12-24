@@ -25,7 +25,8 @@ export interface ClaimHost {
   /** Archive query bases. */
   bases(): string[];
   /** Pull an account's chain tail from its shard's holders. */
-  resync(accountId: string): void;
+  /** `sendHash`: the payment the chain is pulled for. */
+  resync(accountId: string, sendHash?: string): void;
   emit(event: string, data: unknown): void;
   /** D21: has a referee recalled or pooled this send? (asked only for sends past the recall horizon) */
   voidedByReferees?(sendHash: string): Promise<boolean>;
@@ -119,7 +120,7 @@ export class Claims {
         if (ledger.transferSettled(h.blockHash)) continue;
         // The gate is re-checked against the answer we already hold, so a claim
         // costs no extra archive round trip (one per send, before).
-        if (!await this.claimViaProof(pub, h.sender, h.blockHash, pending)) this.host.resync(h.sender);
+        if (!await this.claimViaProof(pub, h.sender, h.blockHash, pending)) this.host.resync(h.sender, h.blockHash);
       }
     } catch { /* best-effort — the 60s backstop retries */ }
   }
