@@ -157,7 +157,7 @@ describe('the pool — committed before the checkpoint statement that lists it i
     const st = decodeStatement(a.statement);
     expect(st.pooled).toEqual([s1.hash]);
     expect(outcomeOf('testnet', s1.hash)?.kind).toBe('pool');
-    expect(commitPool('testnet', [s2.hash], now)).toEqual([]);     // claimed: never pooled
+    expect(commitPool('testnet', [s2], now)).toEqual([]);     // claimed: never pooled
     // The block validates on a fresh holder (D21 rule), and voids s1 there.
     const cp = alice.append('checkpoint', { checkpoint: checkpointToHex({ statement: st, cosigs: [a.cosig, b.cosig] }), balance: head.balance + st.ubi, timestamp: now });
     const l = new EngineLedger('testnet', undefined, testIdentityPolicy('testnet'));

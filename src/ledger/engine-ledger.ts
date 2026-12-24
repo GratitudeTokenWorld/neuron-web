@@ -453,6 +453,12 @@ export class EngineLedger extends EventEmitter {
     return this.recipientClaim(sendHash) !== undefined;
   }
 
+  /** Claimed, and its recipient's own cosigned checkpoint made the credit final (D27): nothing about it can change any more. */
+  isClaimFinal(sendHash: string): boolean {
+    const r = this.allBlocks.get(this.recipientClaim(sendHash) ?? '');
+    return !!r && this.isBaked(r.accountId, r.index);
+  }
+
   /** The recipient's first receive of this send, if this node holds both. */
   private recipientClaim(sendHash: string): string | undefined {
     const to = this.allBlocks.get(sendHash)?.recipient;

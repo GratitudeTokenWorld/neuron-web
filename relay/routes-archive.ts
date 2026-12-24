@@ -6,7 +6,7 @@
  * A miss that is evidence we are behind triggers a (limited) backfill.
  */
 
-import { isVoidedHere, outcomeOf } from './send-outcomes.js';
+import { isClosedHere, outcomeOf } from './send-outcomes.js';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { selectFileRecords, countLiveFiles } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
@@ -114,11 +114,12 @@ export function handleHeadProof(req: IncomingMessage, res: ServerResponse) {
   const network = networkParam(q);
   const pub = String(q.get('pub') || '');
   const send = String(q.get('send') || '');
-  // D21: a send this referee recalled or pooled is never claimable — a packet for it would buy a
+  // D21: a send this referee recalled or pooled (or settled long ago) is never claimable — a packet for it would buy a
   // receive whose credit stays pending forever. Advisory: the chain decides (send-outcomes.ts).
-  if (isVoidedHere(network, send)) {
+  if (isClosedHere(network, send, engineBlockStore)) {
+    const kind = outcomeOf(network, send)?.kind;
     res.writeHead(410, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-    res.end(JSON.stringify({ error: `send ${outcomeOf(network, send)!.kind === 'pool' ? 'pooled' : 'recalled'} by its sender (D21)` }));
+    res.end(JSON.stringify({ error: kind ? `send ${kind === 'pool' ? 'pooled' : 'recalled'} by its sender (D21)` : 'send already settled' }));
     return;
   }
   const proof = buildHeadProof(engineBlockStore, network, pub, send);
@@ -182,8 +183,8 @@ export function handlePendingSends(req: IncomingMessage, res: ServerResponse) {
   const pub = q.get('pub');
   const found = pub ? findPendingSends(engineBlockStore, network, pub) : { headIndex: -1, sends: [] };
   const headIndex = found.headIndex;
-  // D21: recalled or pooled here — never offered as claimable.
-  const sends = found.sends.filter(s => !isVoidedHere(network, s.blockHash));
+  // D21: recalled, pooled or settled here — never offered as claimable.
+  const sends = found.sends.filter(s => !isClosedHere(network, s.blockHash, engineBlockStore));
   // Nothing addressed to an account we DO know about may mean nothing was
   // sent, or may mean we slept through it. Ask a peer which it is.
   if (pub && sends.length === 0) requestInboundBackfill(pub, network);

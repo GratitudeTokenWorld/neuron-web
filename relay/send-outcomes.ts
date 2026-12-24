@@ -22,8 +22,13 @@
  * final: the chain is the authority.
  *
  * Scale: one entry per archived send — O(archive), like the testnet archive
- * itself (§13 S34). Entries leave on a wipe and when pruning drops the send
- * (chain retention step 3).
+ * itself (§13 S34). Entries leave on a wipe, and by `forgetFinalSends` once
+ * their outcome is final on both chains, leaving one number per account: the
+ * index through which every send was settled here. At or below it this relay
+ * signs nothing about a send it has no entry for. Without that number a send
+ * whose entry was dropped is a NEW send when gossiped again, and a recall of it
+ * could be signed 360 days after a claim was. Nothing calls it yet: it belongs
+ * to the step that prunes the sends.
  */
 import { promises as fs } from 'fs';
 import { checkpointFromHex, cosignaturesError, refereeQuorumError, type CheckpointPolicy } from '../src/engine/core/checkpoint.js';
@@ -33,7 +38,8 @@ import {
 } from '../src/engine/core/send-outcome.js';
 import { sign, verify } from '../src/engine/core/keys.js';
 import type { Cosignature } from '../src/engine/core/checkpoint.js';
-import type { EngineRowStore } from './engine-row-store.js';
+import type { EngineLedger } from '../src/ledger/engine-ledger.js';
+import type { EngineRow, EngineRowStore } from './engine-row-store.js';
 import type { AttesterKey } from './identity-keys.js';
 import { SEND_OUTCOMES_FILE } from './config.js';
 import { durableSaver } from './persist.js';
@@ -56,8 +62,11 @@ export const RECONCILE_BATCH = 64;
 
 /** `${network}:${sendHash}` → what this referee committed to. */
 const table = new Map<string, OutcomeRec>();
+/** `${network}:${accountId}` → every send of the account up to this index is settled, its entry dropped or still here. */
+const forgotten = new Map<string, number>();
 let version = 0;
-const saver = durableSaver(SEND_OUTCOMES_FILE, () => JSON.stringify([...table.entries()]));
+// One file, one write: an entry must never be gone from disk before the number that replaces it is there.
+const saver = durableSaver(SEND_OUTCOMES_FILE, () => JSON.stringify([...table, ...[...forgotten].map(([k, through]) => [k, { through }])]));
 const key = (network: string, hash: string) => `${network}:${hash}`;
 
 /** Bumped on every commitment: the cosigner ledger's void overlay changed (checkpoints.ts rebuilds). */
@@ -67,6 +76,22 @@ export function outcomeOf(network: string, sendHash: string): OutcomeRec | undef
 export function isVoidedHere(network: string, sendHash: string): boolean {
   const k = table.get(key(network, sendHash))?.kind;
   return k === 'recall' || k === 'pool';
+}
+/** The index through which `accountId`'s sends are settled and their entries dropped (−1: none). */
+export function settledThrough(network: string, accountId: string): number { return forgotten.get(key(network, accountId)) ?? -1; }
+/** Settled here long ago, its entry dropped: which outcome is no longer known, so nothing about it is ever signed again. */
+export function isForgotten(network: string, send: Pick<EngineRow, 'hash' | 'accountId' | 'index'>): boolean {
+  return !table.has(key(network, send.hash)) && send.index <= settledThrough(network, send.accountId);
+}
+/**
+ * May this relay's cosigner still release a credit from `sendHash`? Not when
+ * recalled or pooled here, nor when forgotten: a claim that was final needs no
+ * release (D27, `isBaked` comes first), and a recall's own record may be gone.
+ */
+export function isClosedHere(network: string, sendHash: string, store: EngineRowStore): boolean {
+  if (isVoidedHere(network, sendHash)) return true;
+  const row = store.get(sendHash);
+  return !!row && row.network === network && row.type === 'send' && isForgotten(network, row);
 }
 export function sendOutcomeCount(): number { return table.size; }
 
@@ -87,13 +112,14 @@ function commit(network: string, hash: string, kind: OutcomeKind, now: number, o
  */
 export function noteArchivedBlock(network: string, block: Block, store: EngineRowStore, policy: CheckpointPolicy, now = Date.now()): void {
   if (block.type === 'send' && block.recipient) {
+    if (isForgotten(network, block)) return;   // seen again, not first seen
     const k = key(network, block.hash);
     const r = table.get(k);
     if (r?.seenAt === undefined) { table.set(k, { ...r, seenAt: now }); saver.mark(); }
     if (!r?.kind && store.claimedBy(network, block.hash, block.recipient)) commit(network, block.hash, 'claim', now);
   } else if (block.type === 'receive' && block.sourceHash) {
     const send = store.get(block.sourceHash);
-    if (send?.network === network && send.type === 'send' && send.recipient === block.accountId
+    if (send?.network === network && send.type === 'send' && send.recipient === block.accountId && !isForgotten(network, send)
       && !table.get(key(network, block.sourceHash))?.kind) commit(network, block.sourceHash, 'claim', now);
   } else if (block.type === 'recall' && block.sourceHash) {
     if (recallIsCosigned(block, policy) && ownSend(network, block.sourceHash, block.accountId, store)) {
@@ -127,14 +153,14 @@ function cosignedPool(block: Block, policy: CheckpointPolicy): string[] {
   } catch { return []; }
 }
 
-/** Pool `hashes` tentatively, before this relay signs a statement listing them. Refuses any already claimed or recalled. */
-export function commitPool(network: string, hashes: readonly string[], now = Date.now()): string[] {
+/** Pool `sends` tentatively, before this relay signs a statement listing them. Refuses any already claimed, recalled or forgotten. */
+export function commitPool(network: string, sends: readonly Pick<EngineRow, 'hash' | 'accountId' | 'index'>[], now = Date.now()): string[] {
   const out: string[] = [];
-  for (const h of hashes) {
-    const k = table.get(key(network, h))?.kind;
-    if (k && k !== 'pool') continue;
-    commit(network, h, 'pool', now);
-    out.push(h);
+  for (const s of sends) {
+    const k = table.get(key(network, s.hash))?.kind;
+    if ((k && k !== 'pool') || isForgotten(network, s)) continue;
+    commit(network, s.hash, 'pool', now);
+    out.push(s.hash);
   }
   return out;
 }
@@ -168,6 +194,7 @@ export function decideRecall(
   if (!verify(req.sig, recallRequestPayload(req.network, req.sendHash, req.ts), send.accountId)) {
     return { ok: false, status: 403, error: 'not signed by the sender' };
   }
+  if (isForgotten(req.network, send)) return { ok: false, status: 409, error: 'send already settled' };
   const rec = outcomeOf(req.network, req.sendHash);
   if (rec?.kind && rec.kind !== 'recall') return { ok: false, status: 409, error: `send already ${rec.kind === 'claim' ? 'claimed' : 'pooled'}`, kind: rec.kind };
   const eligibleAt = Math.max(send.timestamp, rec?.seenAt ?? now) + policy.recallAfterMs;
@@ -219,32 +246,56 @@ export async function reconcileTentative(
   return converted;
 }
 
-/** Drop the entries of pruned sends (chain retention step 3). */
-export function forgetSends(network: string, hashes: Iterable<string>): void {
-  for (const h of hashes) if (table.delete(key(network, h))) { version++; saver.mark(); }
+/**
+ * Drop the entries of `accountId`'s sends up to the first one that is not
+ * final, and at most through `upTo`; returns how many. Final = claimed and made
+ * final by the recipient's own checkpoint, or recalled or pooled by a cosigned
+ * record on the sender's chain — in `ledger`, this relay's own replay, whose
+ * chain is contiguous: a send this relay missed can never fall under the number.
+ */
+export function forgetFinalSends(network: string, accountId: string, ledger: EngineLedger, upTo = Infinity): number {
+  let through = settledThrough(network, accountId), dropped = 0;
+  for (const b of ledger.getAccountChain(accountId)) {
+    if (b.type !== 'send' || b.index <= through || b.index > upTo) continue;
+    const r = outcomeOf(network, b.hash);
+    const final = r?.kind === 'claim' ? ledger.isClaimFinal(b.hash) : !!r?.onChain && ledger.sendResolution(b.hash) === r.kind;
+    if (!final) break;
+    table.delete(key(network, b.hash));
+    through = b.index;
+    dropped++;
+  }
+  if (dropped) { forgotten.set(key(network, accountId), through); version++; saver.mark(); }
+  return dropped;
 }
 
 export async function loadSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void> {
   let raw: string;
-  try { raw = await fs.readFile(file, 'utf8'); } catch { return; }
-  try {
-    const rows = JSON.parse(raw) as [string, OutcomeRec][];
-    for (const [k, r] of rows) {
-      if (typeof k !== 'string' || !r || typeof r !== 'object') continue;
-      table.set(k, {
-        ...(r.kind === 'claim' || r.kind === 'recall' || r.kind === 'pool' ? { kind: r.kind } : {}),
-        ...(Number.isSafeInteger(r.seenAt) ? { seenAt: r.seenAt } : {}),
-        ...(Number.isSafeInteger(r.at) ? { at: r.at } : {}),
-        ...(r.onChain === true ? { onChain: true } : {}),
-      });
-    }
-    version++;
-    console.log(`[Outcome] Loaded ${table.size} send outcome(s)`);
-  } catch { console.warn('[Outcome] send-outcomes file unreadable — starting empty (seenAt re-learnt from the archive at load)'); }
+  try { raw = await fs.readFile(file, 'utf8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw e;
+  }
+  // Unreadable = refuse to start: starting empty forgets every recall and pool signed, and a claim could then be signed too.
+  const bad = (what: string) => { throw new Error(`send outcomes file: ${what}`); };
+  const time = (t: unknown) => (t === undefined || Number.isSafeInteger(t) ? t as number | undefined : bad('not a time'));
+  const outcomes = new Map<string, OutcomeRec>(), settled = new Map<string, number>();
+  for (const [k, r] of JSON.parse(raw) as [string, OutcomeRec & { through?: number }][]) {
+    if (typeof k !== 'string' || !r || typeof r !== 'object') bad('not an entry');
+    if (r.through !== undefined) { settled.set(k, Number.isSafeInteger(r.through) ? r.through : bad('not an index') as never); continue; }
+    if (r.kind !== undefined && r.kind !== 'claim' && r.kind !== 'recall' && r.kind !== 'pool') bad('unknown outcome');
+    const seenAt = time(r.seenAt), at = time(r.at);
+    outcomes.set(k, {
+      ...(r.kind ? { kind: r.kind } : {}), ...(seenAt !== undefined ? { seenAt } : {}), ...(at !== undefined ? { at } : {}),
+      ...(r.onChain === true ? { onChain: true } : {}),
+    });
+  }
+  for (const [k, r] of outcomes) table.set(k, r);
+  for (const [k, n] of settled) forgotten.set(k, n);
+  version++;
+  console.log(`[Outcome] Loaded ${table.size} send outcome(s)`);
 }
 
 /** Persist what changed. A referee awaits this BEFORE returning a cosignature: it rejects if the commitment is not on disk. */
 export function saveSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void> { return saver.save(file); }
 
 /** Wipe (generation bump), and tests. */
-export function clearSendOutcomes(): void { table.clear(); version++; saver.mark(); }
+export function clearSendOutcomes(): void { table.clear(); forgotten.clear(); version++; saver.mark(); }

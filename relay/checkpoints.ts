@@ -24,7 +24,7 @@ import {
 } from '../src/engine/core/checkpoint.js';
 import { ubiClaimOf, type PotEvents } from '../src/engine/core/ubi.js';
 import {
-  commitPool, decideRecall, isVoidedHere, saveSendOutcomes, sendOutcomesVersion, signedAnswer,
+  commitPool, decideRecall, isClosedHere, saveSendOutcomes, sendOutcomesVersion, signedAnswer,
 } from './send-outcomes.js';
 import { noteSubCovered, saveSubCuts, signedCutOf, subCutsVersion } from './sub-cuts.js';
 import { potEventsOf } from './ubi-pot.js';
@@ -69,7 +69,7 @@ export function cosignerView(network: 'testnet' | 'mainnet', store: EngineRowSto
   if (prior && (prior.version === version || now - prior.at < REBUILD_MIN_MS)) return prior;
   const ledger = new EngineLedger(network, DEFAULT_NUM_SHARDS, admissionPolicyFor(network));
   ledger.setCheckpointPolicy(relayCheckpointPolicy(network));
-  ledger.setVoidOverlay(h => isVoidedHere(network, h));
+  ledger.setVoidOverlay(h => isClosedHere(network, h, store));
   ledger.setCutOverlay(sub => signedCutOf(network, sub));   // D25: nothing past a cut signed here counts, published or not
   // S42's gate is for holders that are NOT referees: this view already voids what this relay recalled or
   // pooled (the overlay), and a receive archived here committed `claim` unless one of those came first.
@@ -123,7 +123,7 @@ export function cosignCheckpoint(
   // can referee, and committed here (exclusive with claim and recall) before the statement is signed.
   const poolable = refereeQuorumError(policy) ? [] : ledger.ownUnclaimedSends(pub)
     .filter(b => now >= b.timestamp + policy.poolAfterMs)
-    .map(b => b.hash).sort().slice(0, MAX_POOLED);
+    .sort((a, b) => (a.hash < b.hash ? -1 : 1)).slice(0, MAX_POOLED);
   const pooled = commitPool(network, poolable, now).sort();
   const statement = ledger.checkpointStatement(pub, through, { ...ubiClaimOf(chain, pot, policy, now), pooled }, now)!;
   if (statement.pendingReceives.length > MAX_PENDING_LISTED) return { ok: false, status: 409, error: 'too many unshown receives to state' };

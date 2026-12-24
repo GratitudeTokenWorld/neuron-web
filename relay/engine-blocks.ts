@@ -1,7 +1,7 @@
 /**
  * Engine-block archival: persist every engine block seen (via topic mirroring)
  * and serve delta requests, so chains survive their shard's light clients going
- * offline. Owns the block store, the height index and the conflict publisher.
+ * offline. Owns the block store and the conflict publisher.
  */
 
 import { promises as fs } from 'fs';
@@ -38,16 +38,8 @@ onDiscoveryListingChange((network, pub) => engineBlockStore.relistProvider(netwo
 // A beacon is held — and a directory record stored — only for an account whose attested open is archived (S40).
 setPresenceGate((network, pub) => engineBlockStore.hasOpen(network, pub));
 setAccountOpenGate((network, pub) => engineBlockStore.hasOpen(network, pub));
-// `${network}:${accountId}:${index}` → hash. Two hashes at one height = a
-// double-spend. Since G2 recipients hold no sender chains, so forks are noticed
-// HERE and both blocks gossiped on the shard's conflict topic (clients verify, fraud.ts).
-const engineHeightIndex = new Map<string, string>();
 // Set once pubsub exists (p2p.ts).
 let publishConflict: ((network: string, shard: number, a: Uint8Array, b: Uint8Array) => void) | null = null;
-
-// One evidence publish per forked height, not per sibling (the first pair
-// freezes the account everywhere). Cleared with the archive on a wipe.
-const conflictAnnounced = new Set<string>();
 
 // T2 (D1): blocks dated past our clock + skew, archived once due. Memory only —
 // a restart drops them and a re-broadcast or backfill brings them back.
@@ -80,7 +72,7 @@ function admissibleOpen(block: Block, network: string): boolean {
   return checkOpenBlock(block, admissionPolicy(network)) === undefined;
 }
 
-/** `${network}:${main}` → its sub-accounts archived here. Rebuilt by load, cleared by a wipe. */
+/** `${network}:${main}` → its sub-accounts archived here. Rebuilt by load, cleared by a wipe; a genesis is never pruned (core/pruning.ts), so nothing else removes one. */
 const subsByParent = new Map<string, Set<string>>();
 
 /**
@@ -119,19 +111,17 @@ export function wellFormedForArchive(b: { accountId: unknown; index: unknown; sh
     && typeof b.timestamp === 'number' && Number.isFinite(b.timestamp);
 }
 
-/** Height-index a stored row; publish conflict evidence if a sibling exists. */
-function indexEngineRow(row: EngineRow) {
-  const hkey = `${row.network}:${row.accountId}:${row.index}`;
-  const prior = engineHeightIndex.get(hkey);
-  if (prior && prior !== row.hash) {
-    if (conflictAnnounced.has(hkey)) return;
-    conflictAnnounced.add(hkey);
-    const sibling = engineBlockStore.get(prior);
-    console.log(`[Archive] CONFLICT acct=${row.accountId.slice(0, 12)}… idx=${row.index} — publishing evidence`);
-    if (sibling && publishConflict) publishConflict(row.network, row.shard, sibling.block, row.block);
-    return;
-  }
-  engineHeightIndex.set(hkey, row.hash);
+/**
+ * Two blocks at one height = a double-spend. Since G2 recipients hold no sender
+ * chains, so forks are noticed HERE, when the second row lands, and both blocks
+ * gossiped on the shard's conflict topic (clients verify, fraud.ts). A third
+ * publishes nothing: the first pair freezes the account everywhere.
+ */
+function announceFork(row: EngineRow) {
+  const at = engineBlockStore.atIndex(row.network, row.accountId, row.index);
+  if (at.length !== 2) return;
+  console.log(`[Archive] CONFLICT acct=${row.accountId.slice(0, 12)}… idx=${row.index} — publishing evidence`);
+  publishConflict?.(row.network, row.shard, at[0]!.block, row.block);
 }
 
 /**
@@ -205,7 +195,7 @@ export async function loadEngineBlocks() {
       if (!verifyBlock(block) || !wellFormedForArchive(block) || !admissibleOpen(block, r.network)) { dropped++; continue; }
       const row = rowOf(block, r.bytes, r.network);
       engineBlockStore.set(row.hash, row);
-      indexEngineRow(row);
+      announceFork(row);
       archiveVersion++;
       const policy = checkpointPolicyFrom(admissionPolicy(r.network));
       noteArchivedBlock(r.network, block, engineBlockStore, policy);
@@ -239,7 +229,7 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   // A copy: `bytes` may be a view into a larger gossip message.
   const row = rowOf(block, bytes.slice(), network);
   engineBlockStore.set(block.hash, row);
-  indexEngineRow(row);
+  announceFork(row);
   engineStoreDirty = true;
   archiveVersion++;
   const policy = checkpointPolicyFrom(admissionPolicy(network));
@@ -265,10 +255,9 @@ export function releaseDeferredEngineBlocks(now = Date.now()) {
 /** Held, not yet archived (tests, diagnostics). */
 export function deferredEngineBlockCount(): number { return deferredBlocks.size; }
 
-/** Wipe: the archive (its query indexes go with it), and the conflict index that follows it. */
+/** Wipe: the archive (its indexes go with it). */
 export function clearEngineBlocks() {
   engineBlockStore.clear(); engineStoreDirty = true; archiveVersion++;
-  engineHeightIndex.clear(); conflictAnnounced.clear(); // conflict index follows the archive
   subsByParent.clear();
   deferredBlocks.clear();
 }

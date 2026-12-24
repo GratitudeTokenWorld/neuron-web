@@ -32,6 +32,8 @@ interface AccountBucket extends Bucket {
   head: number;
   /** Rows at index 0: the archive admits one only through the open rule (engine-blocks.ts → admissibleOpen). */
   opens: number;
+  /** index → its rows, first archived first: more than one is a fork. */
+  at: Map<number, string[]>;
 }
 
 /**
@@ -309,6 +311,7 @@ export class EngineRowStore extends Map<string, EngineRow> {
   /** Entries held across every index — zero whenever the store is empty (the remover test). */
   get indexEntries(): number {
     let n = this.#filed.size + this.#accounts.size + this.#inbound.size + this.#claims.size + this.#mints.size;
+    for (const b of this.#accounts.values()) n += b.at.size;
     for (const p of this.#providers.values()) n += p.size;
     return n;
   }
@@ -328,6 +331,11 @@ export class EngineRowStore extends Map<string, EngineRow> {
   /** The highest index held for `accountId` in `network`, or −1. */
   head(network: string, accountId: string): number {
     return this.#accounts.get(at(network, accountId))?.head ?? -1;
+  }
+
+  /** The rows archived at `index` of `accountId` in `network`, first archived first; more than one is a double-spend. */
+  atIndex(network: string, accountId: string, index: number): EngineRow[] {
+    return (this.#accounts.get(at(network, accountId))?.at.get(index) ?? []).map(k => super.get(k)!);
   }
 
   /** The send / nft-send rows addressed to `recipient` in `network`, in archive order. */
@@ -386,7 +394,9 @@ export class EngineRowStore extends Map<string, EngineRow> {
     if (!isStr(network)) return;
 
     if (isStr(row.accountId) && isIndex(row.index)) {
-      const bucket = fileIn(this.#accounts, at(network, row.accountId), key, id => ({ id, keys: new Set(), head: -1, opens: 0 }));
+      const bucket = fileIn(this.#accounts, at(network, row.accountId), key, id => ({ id, keys: new Set(), head: -1, opens: 0, at: new Map() }));
+      const same = bucket.at.get(row.index);
+      if (same) same.push(key); else bucket.at.set(row.index, [key]);
       if (row.index > bucket.head) bucket.head = row.index;
       filing.account = bucket;
       if (row.index === 0 && ++bucket.opens === 1) this.#providers.get(network)?.relist(row.accountId);
@@ -421,6 +431,8 @@ export class EngineRowStore extends Map<string, EngineRow> {
     if (bucket) {
       const { index, network, accountId } = super.get(key)!;
       unfileFrom(this.#accounts, bucket, key);
+      const rest = bucket.at.get(index)?.filter(k => k !== key) ?? [];
+      if (rest.length) bucket.at.set(index, rest); else bucket.at.delete(index);
       if (bucket.keys.size > 0 && !(index < bucket.head)) {
         bucket.head = -1;
         for (const k of bucket.keys) { const i = super.get(k)!.index; if (i > bucket.head) bucket.head = i; }

@@ -25,7 +25,7 @@ import type { AttesterKey } from './identity-keys.js';
 import { engineBlockStore } from './engine-blocks.js';
 import { SUB_CUTS_FILE } from './config.js';
 import { durableSaver } from './persist.js';
-import { outcomeOf, RECALL_REQUEST_SKEW_MS } from './send-outcomes.js';
+import { outcomeOf, RECALL_REQUEST_SKEW_MS, settledThrough } from './send-outcomes.js';
 import { readJsonBody } from './http-util.js';
 import { CHECKPOINT_IP_MAX, PRESENCE_IP_WINDOW_MS, checkAndRecordIp, getClientIp, ipCheckpointLog } from './rate-limit.js';
 
@@ -84,8 +84,8 @@ export function decideSubCut(
   if (!rows.some(r => r.index === req.cutIndex && r.hash === req.cutHash)) return { ok: false, status: 404, error: 'the cut block is not archived here' };
   const rec = table.get(key(req.network, req.sub)) ?? {};
   // What this referee may already have vouched for: a checkpoint of the sub, or a claimed payment a payee's
-  // checkpoint may have made final. Past a cut signed before, a claim was never counted here.
-  let floor = rec.covered ?? -1;
+  // checkpoint may have made final (or did, and its entry is gone: settledThrough). Past a cut signed before, a claim was never counted here.
+  let floor = Math.max(rec.covered ?? -1, settledThrough(req.network, req.sub));
   for (const r of rows) {
     if (r.type === 'send' && r.index > floor && r.index <= (rec.cut?.index ?? Infinity)
       && outcomeOf(req.network, r.hash)?.kind === 'claim') floor = r.index;
@@ -124,7 +124,10 @@ export async function handleSubCut(req: IncomingMessage, res: ServerResponse, si
 
 export async function loadSubCuts(file = SUB_CUTS_FILE): Promise<void> {
   let raw: string;
-  try { raw = await fs.readFile(file, 'utf8'); } catch { return; }
+  try { raw = await fs.readFile(file, 'utf8'); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw e;
+  }
   for (const [k, r] of JSON.parse(raw) as [string, SubRec][]) {   // unreadable = refuse to start: guessing could sign a cut under a checkpoint
     table.set(k, {
       ...(Number.isSafeInteger(r.covered) ? { covered: r.covered } : {}),

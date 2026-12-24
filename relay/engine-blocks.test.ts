@@ -148,6 +148,14 @@ describe('archiveEngineBlock', () => {
     archiveEngineBlock(bin(fork2), 'testnet');
     expect(conflicts.length).toBe(1);
     expect(engineBlockStore.size).toBe(4);
+    // The rows are the only index of heights: gone with them, and a fork over a removed row is none.
+    engineBlockStore.delete(c.blocks[1].hash); engineBlockStore.delete(fork1.hash);
+    expect(engineBlockStore.atIndex('testnet', c.blocks[1].accountId, 1).map(r => r.hash)).toEqual([fork2.hash]);
+    engineBlockStore.delete(fork2.hash);
+    archiveEngineBlock(bin(fork1), 'testnet');
+    expect(conflicts.length).toBe(1);
+    engineBlockStore.clear();
+    expect(engineBlockStore.indexEntries).toBe(0);
   });
 
   it('a block with an index or timestamp it could not file cannot be signed or decoded at all', () => {
