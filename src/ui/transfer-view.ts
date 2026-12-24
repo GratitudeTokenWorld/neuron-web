@@ -141,7 +141,7 @@ function refreshNFTTransferList() {
         <td style="color:var(--text-dim);">from ${escHtml(resolveNamePlain(u.fromPub))}</td>
         <td>-</td>
         <td>${escHtml(acc.username)}</td>
-        <td><button class="btn btn-outline btn-nft-claim" data-send="${escHtml(u.nftSendHash)}" data-to="${escHtml(acc.pub)}">Claim</button></td>
+        <td><button class="btn btn-outline btn-nft-claim" data-send="${escHtml(u.nftSendHash)}" data-token="${escHtml(u.tokenId)}" data-to="${escHtml(acc.pub)}">Claim</button></td>
       </tr>`);
     }
   }
@@ -157,7 +157,7 @@ function refreshNFTTransferList() {
       const toPub = btn.getAttribute('data-to')!;
       const acc = appState.localAccounts.find(a => a.pub === toPub);
       if (!acc) return;
-      const result = await node.ledger.createReceiveNft(toPub, nftSendHash, engineSigner(acc));
+      const result = await node.ledger.createReceiveNft(toPub, nftSendHash, engineSigner(acc), btn.getAttribute('data-token')!);
       if (!result.block) { toast(`Error: ${result.error}`, 'error'); return; }
       const submit = await node.submitBlock(result.block);
       if (submit.success) { toast('NFT claimed', 'success'); refreshTransfer(); }
@@ -243,7 +243,7 @@ async function autoClaimPending(): Promise<void> {
       // NFTs (claim-on-receive, same as payments — needed for same-browser transfers
       // where there's no inbound gossip to trigger the node's auto-receive).
       for (const u of node.ledger.getUnclaimedNftsForAccount(acc.pub)) {
-        const result = await node.ledger.createReceiveNft(acc.pub, u.nftSendHash, engineSigner(acc));
+        const result = await node.ledger.createReceiveNft(acc.pub, u.nftSendHash, engineSigner(acc), u.tokenId);
         if (result.block) {
           await node.submitBlock(result.block);
           addLog(`Auto-claimed NFT from ${resolveNamePlain(u.fromPub)}`, 'success');

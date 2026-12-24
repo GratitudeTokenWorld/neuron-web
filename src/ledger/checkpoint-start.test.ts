@@ -107,7 +107,7 @@ describe('a chain started at a checkpoint = the same chain replayed in full', ()
 
   it('the worlds hold what they must', () => {
     console.log(`  MEASURED ${SEEDS.length} worlds: ${JSON.stringify(seen)}; ${started} started chains, ${dropped} earlier receives outside their claimed lists`);
-    for (const k of ['forged', 'repeat', 'stolen', 'recall', 'pooled', 'sub-revoke', 'nft-send', 'nft-receive', 'nft-forged', 'settle', 'deregister', 'commit', 'checkpoint']) expect(seen[k], k).toBeGreaterThan(0);
+    for (const k of ['forged', 'repeat', 'stolen', 'recall', 'pooled', 'sub-revoke', 'nft-send', 'nft-receive', 'nft-forged', 'nft-stolen', 'nft-collected', 'settle', 'deregister', 'commit', 'checkpoint']) expect(seen[k], k).toBeGreaterThan(0);
     expect(started).toBeGreaterThan(50);
     expect(dropped).toBeGreaterThan(0);
   });

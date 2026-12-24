@@ -139,7 +139,7 @@ export class EngineLedger extends EventEmitter {
   /** Sends k referees answered `claim` for. Leaves on purge of the claiming chain and reset. */
   readonly #claimShown = new Set<string>();
   /** Sub-account revocations on held MAIN chains: sub → each revoker's cut (stratum 1; only the sub's own parent's counts). */
-  private readonly subRevokes = new Map<string, Array<{ main: string; cutIndex: number; cutHash: string }>>();
+  private readonly subRevokes = new Map<string, Array<{ main: string; cutIndex: number; cutHash: string; hash: string }>>();
   /** main → its sub-accounts whose genesis is held here. Entries leave with their chain (purge, reset). */
   private readonly subsByParent = new Map<string, Set<string>>();
   /**
@@ -164,6 +164,8 @@ export class EngineLedger extends EventEmitter {
     isHeld: (b) => blockAt(this.held.get(b.accountId), b.index)?.hash === b.hash,
     isFrozen: (pub) => this.equivocated.has(pub),
     isBaked: (pub, index) => this.isBaked(pub, index),
+    subParentOf: (pub) => this.subParentOf(pub),
+    cutOff: (pub) => this.cutOffOf(pub),
   }, (tokenId, owner) => this.emit('nft:transferred', { tokenId, owner }), (tokenId) => this.emit('nft:burned', { tokenId }));
   /**
    * Accounts proven to have double-spent: frozen, every block `rejected`, balance
@@ -337,14 +339,17 @@ export class EngineLedger extends EventEmitter {
     const child = block.recipient!;
     const list = this.subRevokes.get(child) ?? [];
     if (!list.some(r => r.main === block.accountId)) {
-      list.push({ main: block.accountId, cutIndex: block.cutIndex!, cutHash: block.sourceHash! });
+      list.push({ main: block.accountId, cutIndex: block.cutIndex!, cutHash: block.sourceHash!, hash: block.hash });
       this.subRevokes.set(child, list);
     }
     if (block.amount! > 0n) this.credits.noteReceive(block);
     // Anything past the cut may already have been offered or released: re-derive (rare).
     // So may what a referee's own lower cut held back until this one was published.
     const head = this.getAccountHead(child);
-    if (head && this.subParentOf(child) === block.accountId && (head.index > block.cutIndex! || this.#cutOverlay(child))) this.recomputeCredits();
+    if (head && this.subParentOf(child) === block.accountId && (head.index > block.cutIndex! || this.#cutOverlay(child))) {
+      this.recomputeCredits();
+      this.recomputeNfts();
+    }
   }
 
   constructor(
@@ -545,6 +550,11 @@ export class EngineLedger extends EventEmitter {
     const held = [...this.held.values()].flatMap(h => h.chain);
     this.credits.rebuild(held, this.provenSends.values());
     for (const s of this.provenSends.values()) this.offerSend(s);
+  }
+
+  /** NFT custody from scratch: a device's cut undoes what it did past it. O(held), and only then. */
+  private recomputeNfts(): void {
+    this.nfts.rebuild([...this.held.values()].flatMap(h => h.chain));
   }
 
   // ── Accounts / lookup ───────────────────────────────────────────────────────
@@ -986,6 +996,7 @@ export class EngineLedger extends EventEmitter {
     const recipientPub = this.resolveToPublicKey(recipientIdentifier);
     if (!recipientPub) return { error: 'Recipient not found' };
     if (this.equivocated.has(pub)) return { error: 'Account frozen' };
+    if (this.cutOffOf(pub)) return { error: 'This device was revoked: its main account collects its NFTs' };
     if (!this.nfts.holds(pub, tokenId)) return { error: this.notHeldError(pub, tokenId) };
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
@@ -999,12 +1010,16 @@ export class EngineLedger extends EventEmitter {
     return { block };
   }
 
-  /** Claim an incoming NFT transfer — the recipient becomes the owner. */
-  async createReceiveNft(recipientPub: string, nftSendHash: string, keys: SignerKeys): Promise<{ block?: Block; error?: string }> {
+  /**
+   * Claim an incoming NFT transfer — the recipient becomes the owner. With our
+   * own `sub-revoke` as the source, collect `tokenId` from that revoked device.
+   */
+  async createReceiveNft(recipientPub: string, nftSendHash: string, keys: SignerKeys, tokenId?: string): Promise<{ block?: Block; error?: string }> {
     // Every other mutating entry point refuses on a frozen account; this one did
     // not, so a claim could still append to an equivocated chain.
     if (this.equivocated.has(recipientPub)) return { error: 'Account frozen' };
-    const unclaimed = this.nfts.unclaimed.get(nftSendHash);
+    const left = this.leftOnRevoked(recipientPub).find(u => u.nftSendHash === nftSendHash && u.tokenId === tokenId);
+    const unclaimed = left ? { ...left, toPub: recipientPub } : this.nfts.unclaimed.get(nftSendHash);
     if (!unclaimed) return { error: 'NFT transfer not found or already claimed' };
     if (unclaimed.toPub !== recipientPub) return { error: 'This NFT is not addressed to you' };
     const head = this.getAccountHead(recipientPub);
@@ -1023,6 +1038,7 @@ export class EngineLedger extends EventEmitter {
   /** Permanently destroy an owned NFT. */
   async createBurnNft(pub: string, tokenId: string, keys: SignerKeys): Promise<{ block?: Block; error?: string }> {
     if (this.equivocated.has(pub)) return { error: 'Account frozen' };
+    if (this.cutOffOf(pub)) return { error: 'This device was revoked: its main account collects its NFTs' };
     if (!this.nfts.holds(pub, tokenId)) return { error: this.notHeldError(pub, tokenId) };
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
@@ -1060,7 +1076,16 @@ export class EngineLedger extends EventEmitter {
   isNftReceivePending(receiveHash: string): boolean { return this.nfts.isPending(receiveHash); }
   /** Incoming NFT transfers addressed to `pub` that haven't been claimed yet. */
   getUnclaimedNftsForAccount(pub: string): { nftSendHash: string; tokenId: string; fromPub: string }[] {
-    return this.nfts.unclaimedFor(pub);
+    return [...this.nfts.unclaimedFor(pub), ...this.leftOnRevoked(pub)];
+  }
+  /** What our revoked devices held at their cut, each collected by an nft-receive of the `sub-revoke`. */
+  private leftOnRevoked(main: string): { nftSendHash: string; tokenId: string; fromPub: string }[] {
+    return [...this.subsByParent.get(main) ?? []].flatMap(device => {
+      const r = this.subRevokes.get(device)?.find(x => x.main === main);
+      // Never offered before the cut block is held: a later block up to it may have sent the token on.
+      if (!r || blockAt(this.held.get(device), r.cutIndex)?.hash !== r.cutHash) return [];
+      return this.nfts.leftAtCut(device).map(tokenId => ({ nftSendHash: r.hash, tokenId, fromPub: device }));
+    });
   }
 
   // ── Storage economy ──────────────────────────────────────────────────────────
@@ -1238,6 +1263,7 @@ export class EngineLedger extends EventEmitter {
     this.allBlocks.set(block.hash, block);
     this.applyEffect(block, seenAt);
     this.credits.noteHeld(block);   // a sweep may wait on this block as its cut
+    this.nfts.noteHeld(block);
     this.appliedAt.set(block.hash, Date.now());  // foreign block enters the challenge window
     this.emit('block:added', block);
     this.emit('block:confirmed', block);
@@ -1272,6 +1298,8 @@ export class EngineLedger extends EventEmitter {
       const set = this.subsByParent.get(block.parent) ?? new Set();
       set.add(block.accountId);
       this.subsByParent.set(block.parent, set);
+      // Its cut was here first, and so was a transfer of its own, taken on a proof while nobody could tell it was cut.
+      if (this.cutOffOf(block.accountId) && this.nfts.hasProvenFrom(block.accountId)) this.recomputeNfts();
       // Addressable by key; named `label.main` (subdomain order) when the main's name is known here.
       const mainName = this.accountsByPub.get(block.parent)?.username;
       this.registerAccount({ pub: block.accountId, username: (mainName && subAccountName(mainName, block.label ?? '')) || '' });
@@ -1314,8 +1342,10 @@ export class EngineLedger extends EventEmitter {
     for (const b of refs) if (b.type === 'receive') claimed.push({ index: b.index, source: b.sourceHash!, by: b.hash });
     for (const c of claimed.sort((a, b) => a.index - b.index)) this.noteClaim(c.source, pub, c.by);
     const recompute = this.resolveSends(pub, state.pooled.map(h => [h, 'pool'] as const));
-    for (const b of [genesis, ...refs, cp]) this.applyEffect(b, seenAt);
-    if (chain[chain.length - 2] === parent && parent.type === 'send') this.applyEffect(parent, seenAt);
+    this.nfts.batch(() => {
+      for (const b of [genesis, ...refs, cp]) this.applyEffect(b, seenAt);
+      if (chain[chain.length - 2] === parent && parent.type === 'send') this.applyEffect(parent, seenAt);
+    });
     for (const b of chain) this.credits.noteHeld(b);
     if (recompute) this.recomputeCredits();
     return { success: true };

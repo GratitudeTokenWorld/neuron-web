@@ -275,7 +275,7 @@ export class EngineRowStore extends Map<string, EngineRow> {
   readonly #accounts = new Map<string, AccountBucket>();
   /** `${network}\0${recipient}` → keys of the send / nft-send rows addressed to it. */
   readonly #inbound = new Map<string, Bucket>();
-  /** `${network}\0${sourceHash}` → keys of the receive rows naming that send (the referee's claim check). */
+  /** `${network}\0${sourceHash}` → keys of the (nft-)receive rows naming that send (the referee's claim check). */
   readonly #claims = new Map<string, Bucket>();
   /** `${network}\0${tokenId}` → keys of its nft-mint rows. */
   readonly #mints = new Map<string, Bucket>();
@@ -343,7 +343,7 @@ export class EngineRowStore extends Map<string, EngineRow> {
     return this.#inArchiveOrder(this.#inbound.get(at(network, recipient))?.keys);
   }
 
-  /** Is a `receive` row naming `sendHash` archived on `accountId`'s chain in `network`? O(rows naming it). */
+  /** Is a `receive` or `nft-receive` row naming `sendHash` archived on `accountId`'s chain in `network`? O(rows naming it). */
   claimedBy(network: string, sendHash: string, accountId: string): boolean {
     for (const k of this.#claims.get(at(network, sendHash))?.keys ?? []) if (super.get(k)!.accountId === accountId) return true;
     return false;
@@ -404,7 +404,7 @@ export class EngineRowStore extends Map<string, EngineRow> {
     if ((row.type === 'send' || row.type === 'nft-send') && isStr(row.recipient)) {
       filing.inbound = fileIn(this.#inbound, at(network, row.recipient), key, newBucket);
     }
-    if (row.type === 'receive' && isStr(row.sourceHash)) {
+    if ((row.type === 'receive' || row.type === 'nft-receive') && isStr(row.sourceHash)) {
       filing.claim = fileIn(this.#claims, at(network, row.sourceHash), key, newBucket);
     }
     if (row.type === 'nft-mint' && isStr(row.tokenId)) {

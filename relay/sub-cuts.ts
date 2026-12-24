@@ -5,8 +5,8 @@
  *    checkpoint through, and
  *  - `cut`: the lowest cut it has signed,
  * and persists either BEFORE the signature that depends on it leaves. It
- * signs a cut only at or above `covered` and every payment of the sub it has
- * seen claimed, and once it signed one, counts nothing past it (EngineLedger →
+ * signs a cut only at or above `covered` and every payment and NFT of the sub it
+ * has seen claimed (a burn counts), and once it signed one, counts nothing past it (EngineLedger →
  * setCutOverlay) and cosigns no checkpoint past it. So a sub's cosigned
  * checkpoint, and a payment baked into a payee's, are never cut under: either
  * needs k of n, the cut needs k of n, and with 2k > n they share a referee.
@@ -87,10 +87,10 @@ export function decideSubCut(
   // checkpoint may have made final (or did, and its entry is gone: settledThrough). Past a cut signed before, a claim was never counted here.
   let floor = Math.max(rec.covered ?? -1, settledThrough(req.network, req.sub));
   for (const r of rows) {
-    if (r.type === 'send' && r.index > floor && r.index <= (rec.cut?.index ?? Infinity)
+    if ((r.type === 'send' || r.type === 'nft-send' || r.type === 'nft-burn') && r.index > floor && r.index <= (rec.cut?.index ?? Infinity)
       && outcomeOf(req.network, r.hash)?.kind === 'claim') floor = r.index;
   }
-  if (req.cutIndex < floor) return { ok: false, status: 409, error: `the sub-account is checkpointed or paid someone through #${floor}`, floor };
+  if (req.cutIndex < floor) return { ok: false, status: 409, error: `the sub-account is checkpointed, or paid or passed an NFT to someone, through #${floor}`, floor };
   if (!rec.cut || req.cutIndex < rec.cut.index) {
     table.set(key(req.network, req.sub), { ...rec, cut: { index: req.cutIndex, hash: req.cutHash } });
     version++;

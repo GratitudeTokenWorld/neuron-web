@@ -88,7 +88,7 @@ export class Claims {
       }
       // NFTs too — needed for same-node transfers, since a node gets none of its own gossip.
       for (const { nftSendHash, fromPub, tokenId } of ledger.getUnclaimedNftsForAccount(pub)) {
-        const result = await ledger.createReceiveNft(pub, nftSendHash, signer);
+        const result = await ledger.createReceiveNft(pub, nftSendHash, signer, tokenId);
         if (result.block) {
           ledger.addBlock(result.block);
           net.publishEngineBlock(result.block);

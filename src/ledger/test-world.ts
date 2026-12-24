@@ -140,7 +140,18 @@ export function buildWorld(seed: number, steps = 150): World {
       if (!main || !d || storedBytesOf(head(main)) > 0) continue;
       const cut = d.blocks[Math.max(0, d.blocks.length - 1 - rnd(2))]!;
       if (v.checkpointStatement(pub(d))!.seq > 1 && cut !== head(d)) continue;   // never cut below what was checkpointed
-      add('sub-revoke', revoke(main, d, cut));
+      const r = revoke(main, d, cut);
+      add('sub-revoke', r);
+      // A thief passes on or burns what the device held; its main collects it.
+      for (const u of v.getUnclaimedNftsForAccount(pub(main)).filter(x => x.nftSendHash === r.hash)) {
+        const act = rnd(3);
+        if (act === 1) {
+          const s = at(d, Math.max(now, head(d).timestamp), { type: 'nft-send', tokenId: u.tokenId, recipient: pub(eve) });
+          add('nft-stolen', s);
+          add('nft-stolen', at(eve, Math.max(now, head(eve).timestamp), { type: 'nft-receive', tokenId: u.tokenId, sourceHash: s.hash }));
+        } else if (act === 2) add('nft-stolen', at(d, Math.max(now, head(d).timestamp), { type: 'nft-burn', tokenId: u.tokenId }));
+        if (rnd(4)) add('nft-collected', at(main, Math.max(now, head(main).timestamp), { type: 'nft-receive', tokenId: u.tokenId, sourceHash: r.hash }));
+      }
       subs.delete(main); stopped.add(d);
     } else if (roll < 86) {
       const p = v.providerLedger.providers.get(pub(provider)), pt = Math.max(now, head(provider).timestamp);

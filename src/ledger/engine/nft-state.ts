@@ -14,6 +14,9 @@ export interface NftContext {
   isFrozen(accountId: string): boolean;
   /** D27: a cosigned checkpoint of that chain made its receive at `index` final. */
   isBaked(accountId: string, index: number): boolean;
+  /** Sub-accounts, stratum 1 as in pending-credits.ts: the sub's main, and where that main cut it. */
+  subParentOf?(accountId: string): string | undefined;
+  cutOff?(accountId: string): { index: number; hash: string } | undefined;
 }
 
 /**
@@ -23,14 +26,18 @@ export interface NftContext {
  */
 interface Stay {
   shown: boolean;
-  /** Index of the latest shown acquisition. */
+  /** Indices of the first and the latest shown acquisition. */
+  shownFrom: number;
   shownAt: number;
   /** The mint is its only shown acquisition. */
   mintOnly: boolean;
   departure?: Block;
 }
 
-interface PendingReceive { hash: string; accountId: string; index: number; tokenId: string; sourceHash: string; stay: Stay }
+interface PendingReceive { hash: string; accountId: string; index: number; tokenId: string; sourceHash: string; stay: Stay;
+  /** The revoked device this receive collects the token from (its source is that device's `sub-revoke`). */
+  sweepOf?: string;
+}
 
 /**
  * Native NFT custody, credited exactly as payments are (D24, DECISIONS
@@ -44,7 +51,13 @@ interface PendingReceive { hash: string; accountId: string; index: number; token
  * effect: not offered, not burned. Claims are per chain and only a chain's
  * FIRST receive of a send counts, so a stranger's receive denies nobody.
  *
- * Every rule is monotone, so the shown set is the least fixpoint of the
+ * A revoked device (D25): its sends and burns past the cut have no effect, and
+ * its main collects each token it held there with an `nft-receive` whose source
+ * is the `sub-revoke` — shown once the device's chain through the cut is held
+ * and its custody at the cut is shown. A cut that arrives after what it undoes
+ * needs `rebuild`.
+ *
+ * Every rule is monotone for a fixed set of cuts, so the shown set is the least fixpoint of the
  * evidence held, in any arrival order; the owner is read off it, never kept as
  * last-write-wins. Entries leave with their chain (`forgetAccount`) and `clear`.
  */
@@ -66,7 +79,11 @@ export class NftState {
   /** Held sends whose stay is shown. */
   readonly #backed = new Set<string>();
   /** Sends proven without their chain. Bounded by this node's own claims. */
-  readonly #proven = new Set<string>();
+  readonly #proven = new Map<string, Block>();
+  /** revoked device → its main's receives waiting to collect from it. */
+  readonly #sweeps = new Map<string, Set<string>>();
+  /** While filing a batch nothing is judged: a stay whose departure is not filed yet would release (SCREENING §32). */
+  #filing = false;
   /** tokenId → accountId → index of its latest PROVEN departure: a held chain that ends before it no longer holds the token. */
   readonly #gaveUp = new Map<string, Map<string, number>>();
 
@@ -83,11 +100,51 @@ export class NftState {
     return !!s && !s.departure;
   }
 
-  /** Does the account hold the token with its custody shown — may it send or burn it to any effect? */
+  /** Does the account hold the token with its custody shown? A revoked device holds what it held at its cut, until collected. */
   holds(accountId: string, tokenId: string): boolean {
-    if (this.burned.has(tokenId)) return false;
-    const s = this.#open(accountId, tokenId);
-    return !!s && !s.departure && s.shown && s.shownAt > (this.#gaveUp.get(tokenId)?.get(accountId) ?? -1);
+    return !this.burned.has(tokenId) && !!this.#holding(accountId, tokenId);
+  }
+
+  /** The tokens a revoked device held at its cut and its main has not collected. */
+  leftAtCut(device: string): string[] {
+    const cut = this.ctx.cutOff?.(device);
+    return cut ? [...this.#stays.keys()].filter(t => this.#shownAtCut(device, t, cut.index)) : [];
+  }
+
+  /** File everything `fn` applies, then judge it. */
+  batch(fn: () => void): void {
+    this.#filing = true;
+    try { fn(); } finally { this.#filing = false; }
+    this.#settle([...this.#pending.keys()]);
+  }
+
+  /** From scratch over every held chain: a device was cut below something it had already done here. */
+  rebuild(held: readonly Block[]): void {
+    const proven = [...this.#proven.values()], info = [...this.info];
+    const rederived = new Set(held.filter(b => b.type === 'nft-burn').map(b => b.tokenId!));
+    const burned = [...this.burned].filter(t => !rederived.has(t));   // burned on a chain since purged: permanent
+    this.clear();
+    for (const [t, i] of info) this.info.set(t, i);
+    for (const t of burned) this.burned.add(t);
+    this.batch(() => {
+      for (const b of held) {
+        if (b.type === 'nft-mint') this.applyMint(b);
+        else if (b.type === 'nft-receive') this.applyReceive(b);
+        else if (b.type === 'nft-send' || b.type === 'nft-burn') this.applyDeparture(b);
+      }
+      for (const s of proven) this.noteProven(s);
+    });
+  }
+
+  /** Was a transfer of this account taken on a proof, before its chain was here? */
+  hasProvenFrom(accountId: string): boolean {
+    return [...this.#proven.values()].some(s => s.accountId === accountId);
+  }
+
+  /** Any block joined a held chain: a collection waiting on it as the cut may now be shown. */
+  noteHeld(b: Block): void {
+    const waiting = this.#sweeps.get(b.accountId);
+    if (waiting && this.ctx.cutOff?.(b.accountId)?.hash === b.hash) this.#settle([...waiting]);
   }
 
   isPending(receiveHash: string): boolean { return this.#pending.has(receiveHash); }
@@ -114,20 +171,25 @@ export class NftState {
     this.info.set(b.tokenId!, { minter: b.accountId, contentRef: b.contentRef!, meta: b.nftMeta ?? {} });
     const stay = this.#acquire(b);
     stay.mintOnly = !stay.shown;
-    this.#settle(this.#shown(stay, b.index, b.tokenId!));
+    this.#settle(this.#shown(stay, b.accountId, b.index, b.tokenId!));
   }
 
   applyReceive(b: Block): void {
     const stay = this.#acquire(b);
-    let by = this.#claims.get(b.sourceHash!);
-    if (!by) this.#claims.set(b.sourceHash!, by = new Map());
+    // The main's own earlier block, so it is here if it exists; one revoke covers many tokens, each collected once.
+    const src = this.ctx.getBlock(b.sourceHash!);
+    const sweepOf = src?.type === 'sub-revoke' && src.accountId === b.accountId ? src.recipient : undefined;
+    const claimKey = sweepOf ? sweepKey(b.sourceHash!, b.tokenId!) : b.sourceHash!;
+    let by = this.#claims.get(claimKey);
+    if (!by) this.#claims.set(claimKey, by = new Map());
     if (!by.has(b.accountId)) by.set(b.accountId, b.hash);
     // Only its recipient's receive takes a transfer off offer.
     if (this.unclaimed.get(b.sourceHash!)?.toPub === b.accountId) this.unclaimed.delete(b.sourceHash!);
-    const p: PendingReceive = { hash: b.hash, accountId: b.accountId, index: b.index, tokenId: b.tokenId!, sourceHash: b.sourceHash!, stay };
+    const p: PendingReceive = { hash: b.hash, accountId: b.accountId, index: b.index, tokenId: b.tokenId!, sourceHash: b.sourceHash!, stay, ...(sweepOf ? { sweepOf } : {}) };
     this.#pending.set(p.hash, p);
     addTo(this.#bySource, p.sourceHash, p.hash);
     addTo(this.#byAccount, p.accountId, p.hash);
+    if (sweepOf) addTo(this.#sweeps, sweepOf, p.hash);
     this.#settle([p.hash]);
   }
 
@@ -142,10 +204,9 @@ export class NftState {
 
   /** A transfer proven by a G2 packet (its sender's custody with it), or restored from one. */
   noteProven(send: Block): void {
-    this.#proven.add(send.hash);
-    let by = this.#gaveUp.get(send.tokenId!);
-    if (!by) this.#gaveUp.set(send.tokenId!, by = new Map());
-    by.set(send.accountId, Math.max(by.get(send.accountId) ?? -1, send.index));
+    this.#proven.set(send.hash, send);
+    if (this.#pastCut(send)) return;
+    this.#giveUp(send.tokenId!, send.accountId, send.index);
     this.#offer(send);
     this.#settle([...this.#bySource.get(send.hash) ?? []]);
     this.#deriveOwner(send.tokenId!);
@@ -207,12 +268,38 @@ export class NftState {
 
   clear(): void {
     for (const m of [this.owner, this.info, this.unclaimed, this.burned, this.#stays, this.#claims, this.#pending,
-      this.#bySource, this.#byAccount, this.#backed, this.#proven, this.#gaveUp]) m.clear();
+      this.#bySource, this.#byAccount, this.#backed, this.#proven, this.#gaveUp, this.#sweeps]) m.clear();
   }
 
   #open(accountId: string, tokenId: string): Stay | undefined {
     const stays = this.#stays.get(tokenId)?.get(accountId);
     return stays?.[stays.length - 1];
+  }
+
+  #pastCut(b: Block): boolean {
+    const cut = this.ctx.cutOff?.(b.accountId);
+    return !!cut && b.index > cut.index;
+  }
+
+  /** The shown stay the token is in on this chain now: not ended by a departure that counts, nor by a proven one or a collection. */
+  #holding(accountId: string, tokenId: string): Stay | undefined {
+    const stays = this.#stays.get(tokenId)?.get(accountId);
+    const gone = this.#gaveUp.get(tokenId)?.get(accountId) ?? -1;
+    return stays?.find(s => s.shown && s.shownAt > gone && (!s.departure || this.#pastCut(s.departure)));
+  }
+
+  #shownAtCut(device: string, tokenId: string, cutIndex: number): boolean {
+    const s = this.burned.has(tokenId) ? undefined : this.#holding(device, tokenId);
+    return !!s && s.shownFrom <= cutIndex;
+  }
+
+  /** May the main's receive `p` of its own `sub-revoke` collect the token? As a payment's sweep (pending-credits.ts → #sweepShown). */
+  #sweepShown(revoke: Block, p: PendingReceive): boolean {
+    const device = revoke.recipient!, cut = this.ctx.cutOff?.(device);
+    const cutBlock = cut && this.ctx.getBlock(cut.hash);
+    if (!cut || !cutBlock || !this.ctx.isHeld(revoke) || !this.ctx.isHeld(cutBlock) || this.ctx.isFrozen(device)) return false;
+    if (this.ctx.subParentOf?.(device) !== p.accountId || cut.hash !== revoke.sourceHash) return false;
+    return this.claimOf(sweepKey(revoke.hash, p.tokenId), p.accountId) === p.hash && this.#shownAtCut(device, p.tokenId, cut.index);
   }
 
   /** The stay an acquisition belongs to: the open one, or a new one. */
@@ -222,15 +309,16 @@ export class NftState {
     let stays = by.get(b.accountId);
     if (!stays) by.set(b.accountId, stays = []);
     let stay = stays[stays.length - 1];
-    if (!stay || stay.departure) stays.push(stay = { shown: false, shownAt: -1, mintOnly: false });
+    if (!stay || stay.departure) stays.push(stay = { shown: false, shownFrom: Infinity, shownAt: -1, mintOnly: false });
     return stay;
   }
 
   #releasable(p: PendingReceive): boolean {
     if (this.ctx.isBaked(p.accountId, p.index)) return true;
     const src = this.ctx.getBlock(p.sourceHash);
+    if (src && p.sweepOf) return this.#sweepShown(src, p);
     if (!src || src.type !== 'nft-send' || src.recipient !== p.accountId || src.tokenId !== p.tokenId) return false;
-    if (this.ctx.isFrozen(src.accountId) || this.claimOf(src.hash, p.accountId) !== p.hash) return false;
+    if (this.#pastCut(src) || this.ctx.isFrozen(src.accountId) || this.claimOf(src.hash, p.accountId) !== p.hash) return false;
     return this.#proven.has(src.hash) || (this.ctx.isHeld(src) && this.#backed.has(src.hash));
   }
 
@@ -238,33 +326,45 @@ export class NftState {
     this.#pending.delete(p.hash);
     dropFrom(this.#bySource, p.sourceHash, p.hash);
     dropFrom(this.#byAccount, p.accountId, p.hash);
+    if (p.sweepOf) dropFrom(this.#sweeps, p.sweepOf, p.hash);
   }
 
   /** Release every listed receive that is now shown, and what that unlocks (worklist, no recursion). */
   #settle(receives: Iterable<string>): void {
+    if (this.#filing) return;
     const queue = [...receives];
     while (queue.length) {
       const p = this.#pending.get(queue.pop()!);
       if (!p || !this.#releasable(p)) continue;
       this.#unlist(p);
       p.stay.mintOnly = false;
-      queue.push(...this.#shown(p.stay, p.index, p.tokenId));
+      if (p.sweepOf) this.#giveUp(p.tokenId, p.sweepOf, this.ctx.getBlock(p.sourceHash)?.cutIndex ?? -1);
+      queue.push(...this.#shown(p.stay, p.accountId, p.index, p.tokenId));
       this.onReceived(p.tokenId, p.accountId);
     }
   }
 
-  /** A stay gained a shown acquisition; returns the receives waiting on its departure. */
-  #shown(stay: Stay, index: number, tokenId: string): string[] {
+  #giveUp(tokenId: string, accountId: string, index: number): void {
+    let by = this.#gaveUp.get(tokenId);
+    if (!by) this.#gaveUp.set(tokenId, by = new Map());
+    by.set(accountId, Math.max(by.get(accountId) ?? -1, index));
+  }
+
+  /** A stay gained a shown acquisition; returns the receives waiting on its departure, or on this device's custody. */
+  #shown(stay: Stay, accountId: string, index: number, tokenId: string): string[] {
     const first = !stay.shown;
     stay.shown = true;
     stay.shownAt = Math.max(stay.shownAt, index);
+    stay.shownFrom = Math.min(stay.shownFrom, index);
     const next = first && stay.departure ? this.#depart(stay.departure) : [];
+    next.push(...this.#sweeps.get(accountId) ?? []);
     this.#deriveOwner(tokenId);
     return next;
   }
 
   /** A departure from a shown stay takes effect; returns the receives waiting on it. */
   #depart(b: Block): string[] {
+    if (this.#pastCut(b)) return [];
     if (b.type === 'nft-burn') {
       this.burned.add(b.tokenId!);
       for (const [hash, t] of this.unclaimed) if (t.tokenId === b.tokenId) this.unclaimed.delete(hash);
@@ -289,11 +389,14 @@ export class NftState {
    */
   #deriveOwner(tokenId: string): void {
     let holders = [...this.#stays.get(tokenId)?.keys() ?? []].filter(id => this.holds(id, tokenId));
-    if (holders.length > 1) holders = holders.filter(id => !this.#open(id, tokenId)!.mintOnly);
+    if (holders.length > 1) holders = holders.filter(id => !this.#holding(id, tokenId)!.mintOnly);
     if (holders.length === 1) this.owner.set(tokenId, holders[0]!);
     else this.owner.delete(tokenId);
   }
 }
+
+/** One `sub-revoke` is the source of a receive per token. */
+const sweepKey = (revokeHash: string, tokenId: string) => `${revokeHash}:${tokenId}`;
 
 function addTo(m: Map<string, Set<string>>, key: string, v: string): void {
   const s = m.get(key);

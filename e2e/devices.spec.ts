@@ -16,7 +16,7 @@ test.describe('device sub-accounts', () => {
   });
   test.afterAll(async () => { await closeAllDevices(); });
 
-  test('add a device, list it as label.main, revoke it', async () => {
+  test('add a device, list it as label.main, revoke it: its NFT comes back to the main', async () => {
     test.setTimeout(300_000);
     const p = luci.page;
     await p.click('[data-tab="account"]');
@@ -30,11 +30,26 @@ test.describe('device sub-accounts', () => {
     await expect(row).toContainText('active');
     // The device is a local account too (it can send), named in subdomain order.
     await expect(p.locator('#myAccounts')).toContainText(`home.${luci.username}`);
+    // Give the device a token, to be lost with it.
+    const token = `kept-${Date.now().toString(36)}`;
+    const answers = ['2', token, 'e2e-content'];   // mint from which account, name, content
+    const onDialog = (d: import('@playwright/test').Dialog) => { void d.accept(answers.shift()); };
+    p.on('dialog', onDialog);
+    await p.click('[data-tab="transfer"]');
+    expect(await clickForToast(luci, '#btnMintNft', 60_000)).toMatch(/Minted NFT/);
+    const nft = p.locator('#nftTransferList tr', { hasText: token });
+    p.off('dialog', onDialog);
+    await expect(nft).toContainText(`home.${luci.username}`, { timeout: 60_000 });
+    await p.click('[data-tab="account"]');
     const revoked = clickForToast(luci, `#deviceList tr:has-text("home.${luci.username}") .btn-revoke-device`, 60_000);
     await p.waitForTimeout(1_500);
     if (await pinDialogUp(luci, /Enter your PIN/)) await enterPin(luci, '1234', /Enter your PIN/);
     expect(await revoked).toMatch(/Device revoked/);
-    await expect(row).toContainText(/revoked at #0/);
+    await expect(row).toContainText(/revoked at #\d+/);
+    await p.click('[data-tab="transfer"]');
+    await expect(nft).not.toContainText(`home.${luci.username}`, { timeout: 60_000 });
+    await expect(nft).toContainText(luci.username!);
+    await expect(nft.locator('.btn-nft-xfer')).toBeVisible();
     luci.log.none(/invalid sub|not signed by its main/);
   });
 });

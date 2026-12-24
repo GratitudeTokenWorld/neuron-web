@@ -238,7 +238,7 @@ His words for the list: "Your recommendations go for all, except for 1, research
 | **D0b.7 — direction for billions**: faces split across groups of 5–7 relays, each group applying the majority rule; comparing without seeing the faces comes later. After D0b.1 | — |
 | **D31 (a) — a client starts from a checkpoint only for accounts it follows**; its own account uses the full history while a relay has it; relays that cosign checkpoints never start from one | — (mechanism built) |
 | **Many relays: each account has a small referee group assigned by a fixed rule from its ID**, and more than half of that group signs; never "the relays that know the account" (an account could choose its judges). How a group changes when a relay leaves for good is open | — (today the group is the whole baked set) |
-| **Revoking a lost device also covers the NFTs on it** | — |
+| **Revoking a lost device also covers the NFTs on it** | **built 2026-12-24** (ARCHITECTURE §10.7) |
 
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 

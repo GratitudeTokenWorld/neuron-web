@@ -15,6 +15,9 @@
  *   back-dates a send gains nothing, the horizon runs on the referee's clock;
  * - pool: this relay listed the send in its owner's checkpoint statement.
  *
+ * An NFT has no recall and no pool; only its claim is noted (a transfer its
+ * recipient received, or a burn), so that no device cut goes under it (sub-cuts.ts).
+ *
  * A tentative recall/pool that can no longer reach k (more than n − k other
  * referees answer `claim`, signed) is converted to claim, so a race between a
  * claim at one referee and a recall at another never strands both
@@ -121,6 +124,15 @@ export function noteArchivedBlock(network: string, block: Block, store: EngineRo
     const send = store.get(block.sourceHash);
     if (send?.network === network && send.type === 'send' && send.recipient === block.accountId && !isForgotten(network, send)
       && !table.get(key(network, block.sourceHash))?.kind) commit(network, block.sourceHash, 'claim', now);
+  } else if (block.type === 'nft-send' && block.recipient) {
+    if (!isForgotten(network, block) && store.claimedBy(network, block.hash, block.recipient)) commit(network, block.hash, 'claim', now);
+  } else if (block.type === 'nft-receive' && block.sourceHash) {
+    const send = store.get(block.sourceHash);
+    if (send?.network === network && send.type === 'nft-send' && send.recipient === block.accountId && !isForgotten(network, send)) {
+      commit(network, block.sourceHash, 'claim', now);
+    }
+  } else if (block.type === 'nft-burn') {
+    if (!isForgotten(network, block)) commit(network, block.hash, 'claim', now);   // someone may have relied on it being gone
   } else if (block.type === 'recall' && block.sourceHash) {
     if (recallIsCosigned(block, policy) && ownSend(network, block.sourceHash, block.accountId, store)) {
       commit(network, block.sourceHash, 'recall', now, true);   // k-cosigned: the chain decides
@@ -255,12 +267,16 @@ export async function reconcileTentative(
  */
 export function forgetFinalSends(network: string, accountId: string, ledger: EngineLedger, upTo = Infinity): number {
   let through = settledThrough(network, accountId), dropped = 0;
+  let nfts: string[] = [];   // no outcome to wait for: the index alone keeps a cut from going under them
   for (const b of ledger.getAccountChain(accountId)) {
+    if ((b.type === 'nft-send' || b.type === 'nft-burn') && b.index > through && b.index <= upTo) nfts.push(b.hash);
     if (b.type !== 'send' || b.index <= through || b.index > upTo) continue;
     const r = outcomeOf(network, b.hash);
     const final = r?.kind === 'claim' ? ledger.isClaimFinal(b.hash) : !!r?.onChain && ledger.sendResolution(b.hash) === r.kind;
     if (!final) break;
     table.delete(key(network, b.hash));
+    for (const h of nfts) table.delete(key(network, h));
+    nfts = [];
     through = b.index;
     dropped++;
   }

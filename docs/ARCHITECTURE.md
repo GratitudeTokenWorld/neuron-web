@@ -2584,7 +2584,18 @@ cosigners referee the cut, as they do a recall:
   claimed before the revoke stays spent, the ceiling above. A cut a referee
   signed but nobody published still holds at that referee: past it, the sub's
   payments are pending in its statements until a higher cut is published.
-- A cut stops payments, not NFTs: a stolen device's tokens can still be moved.
+- **NFTs follow the cut (2026-12-24, Lucian's decision; `nft-state.ts`,
+  `ledger/revoked-nfts.test.ts`).** What the device sends or burns past the cut
+  has no effect. Each token it held there with its custody shown is collected by
+  the main with an `nft-receive` whose source is the `sub-revoke`: always
+  accepted on the main's chain, custody only once the device's chain is held
+  through the cut, each token once, by that device's own main alone. No format
+  change; the app collects them by itself (`node/claims.ts`), one block each.
+  A cut that arrives after a theft was believed re-derives custody from all held
+  chains. The referees also refuse a cut under an NFT they saw received by its
+  recipient, or under a burn (someone may have relied on it), so one token is
+  never both collected and final at a payee. A token sent TO a device after its
+  cut stays stuck there, as a payment does.
 
 **Who counts what.**
 - `EngineLedger.rootOf` (one hop, bounded walk): the human behind a key.

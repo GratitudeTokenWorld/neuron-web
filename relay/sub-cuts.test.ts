@@ -10,11 +10,11 @@ import { subCutRequestPayload, subCutToHex, subCutFromHex } from '../src/engine/
 import { generateKeyPair, sign, type KeyPair } from '../src/engine/core/keys.js';
 import { TEST_ATTESTERS, testIdentityPolicy } from '../src/engine/core/test-identity.js';
 import { testLedger } from '../src/ledger/test-ledger.js';
-import { all, append, copy, forgedReceive, head, open, permutations, pub, receive, revoke, send, sub, type Chain } from '../src/ledger/test-chains.js';
+import { all, append, burn, copy, forgedReceive, head, mint, nftReceive, nftSend, open, permutations, pub, receive, revoke, send, sub, type Chain } from '../src/ledger/test-chains.js';
 import { MINT } from '../src/ledger/engine/types.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { clearCosignerLedgers, cosignCheckpoint, cosignerView, REBUILD_MIN_MS } from './checkpoints.js';
-import { clearSendOutcomes } from './send-outcomes.js';
+import { clearSendOutcomes, forgetFinalSends, loadSendOutcomes, noteArchivedBlock, outcomeOf, saveSendOutcomes } from './send-outcomes.js';
 import { clearSubCuts, decideSubCut, loadSubCuts, saveSubCuts, signedCutOf } from './sub-cuts.js';
 
 /**
@@ -213,5 +213,77 @@ describe('forged credit', () => {
     archive(...all(luci, home, shop));
     expect(ask(luci, home, home.blocks[1]!).ok).toBe(true);
     expect(s.index).toBe(2);
+  });
+});
+
+describe('NFTs on the device: one token is never both collected by the main and final at a payee', () => {
+  function withToken() {
+    const luci = open(), home = sub(luci), shop = open();
+    const token = mint(home).tokenId!, before = head(home);
+    const passed = nftSend(home, shop, token);
+    return { luci, home, shop, token, before, passed };
+  }
+
+  it('received or burned first: no cut goes under it, in either arrival order, and after a restart', async () => {
+    for (const order of [0, 1]) {
+      clearEngineBlocks(); clearCosignerLedgers(); clearSendOutcomes(); clearSubCuts();
+      const { luci, home, shop, token, before, passed } = withToken();
+      nftReceive(shop, token, passed.hash);
+      archive(...(order ? all(shop, luci, home) : all(luci, home, shop)));
+      expect(ask(luci, home, before)).toMatchObject({ ok: false, status: 409, floor: passed.index });
+      const file = path.join(os.tmpdir(), `nft-claims-${process.pid}-${order}.json`);
+      await saveSendOutcomes(file);
+      clearSendOutcomes();
+      await loadSendOutcomes(file);
+      await fs.rm(file);
+      expect(ask(luci, home, before)).toMatchObject({ ok: false, floor: passed.index });
+      expect(ask(luci, home, passed).ok).toBe(true);
+    }
+    clearEngineBlocks(); clearCosignerLedgers(); clearSendOutcomes(); clearSubCuts();
+    const { luci, home, before, shop } = withToken();
+    const ticket = mint(home, 'ticket').tokenId!, gone = burn(home, ticket);
+    archive(...all(luci, home, shop));
+    expect(ask(luci, home, before)).toMatchObject({ ok: false, floor: gone.index });
+  });
+
+  it('a stranger\'s receive raises no floor', () => {
+    const { luci, home, token, before, passed } = withToken();
+    const mal = open();
+    nftReceive(mal, token, passed.hash);
+    archive(...all(luci, home, mal));
+    expect(ask(luci, home, before).ok).toBe(true);
+  });
+
+  it('cut first, withheld: the payee\'s checkpoint states the token as not yet theirs', () => {
+    const { luci, home, shop, token, before, passed } = withToken();
+    archive(...all(luci, home, shop));
+    expect(ask(luci, home, before).ok).toBe(true);
+    archive(nftReceive(shop, token, passed.hash));
+    const out = cosignHead(shop);
+    if (!out.ok) throw new Error(out.error);
+    expect(decodeStatement(out.statement)).toMatchObject({ pendingReceives: [1], tokens: 0 });
+    const r = revoke(luci, home, before);
+    archive(r, nftReceive(luci, token, r.hash));
+    const mine = cosignHead(luci);
+    if (!mine.ok) throw new Error(mine.error);
+    expect(decodeStatement(mine.statement)).toMatchObject({ pendingReceives: [], tokens: 1 });
+  });
+
+  it('dropping final entries keeps the floor over the NFTs between them', () => {
+    const { luci, home, shop, token, before, passed } = withToken();
+    nftReceive(shop, token, passed.hash);
+    receive(home, send(luci, home, 100n));
+    const paid = send(home, shop, 100n);
+    receive(shop, paid);
+    archive(...all(luci, home, shop));
+    const a = cosignHead(shop, R1), b = cosignHead(shop, R2);
+    if (!a.ok || !b.ok) throw new Error('refused');
+    archive(append(shop, { type: 'checkpoint', timestamp: Math.max(a.cosig.issuedAt, b.cosig.issuedAt), checkpoint: checkpointToHex({ statement: decodeStatement(b.statement), cosigs: [a.cosig, b.cosig] }) }));
+    expect(outcomeOf('testnet', passed.hash)?.kind).toBe('claim');
+    expect(forgetFinalSends('testnet', pub(home), cosignerView('testnet', engineBlockStore, NOW()).ledger)).toBe(1);
+    expect(outcomeOf('testnet', passed.hash)).toBeUndefined();
+    for (const b of [passed, ...shop.blocks]) noteArchivedBlock('testnet', b, engineBlockStore, policy);   // gossiped again
+    expect(outcomeOf('testnet', passed.hash)).toBeUndefined();
+    expect(ask(luci, home, before)).toMatchObject({ ok: false, floor: paid.index });
   });
 });
