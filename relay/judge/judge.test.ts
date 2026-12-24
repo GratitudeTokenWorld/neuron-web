@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { generateKeyPair } from '../../src/engine/core/keys.js';
 import { drawSpotCheck, receiptProblem, signReceipt, verifyReceipt, type JudgeReceipt, type SpotDraw } from '../../src/core/judge-protocol.js';
 import { judgeSession, challengeOrder, newSessionStats, failureLine, FALLBACK_INPUT, STATIC_RUN, type JudgedSession, type SessionStats } from './session.js';
 import { FACE_ABSENCE_LIMIT_FRAMES, FACE_ABSENCE_LIMIT_MS } from '../../src/core/face/presence.js';
 import type { Detection } from './analyzer.js';
 import { runSpotCheck } from './spot.js';
-import { sha256Hex } from './frames.js';
+import { sha256Hex, type FrameSource } from './frames.js';
 import { actionsWellFormed, TRANSCRIPT_RULES } from './service.js';
 import { FakeAnalyzer, ScriptedPerson, frameOf, poseOf as poseOfBytes, REST, type Pose } from './judge-fixtures.test-util.js';
 import { ONE_FACE, type CaptureCue } from '../../src/core/face/cues.js';
@@ -183,6 +183,46 @@ describe('the judge ends hopeless sessions early', () => {
     const r = await judgeSession(new FakeAnalyzer(), src, { cue: () => {}, steps: () => {} }, challengeOrder());
     expect(r).toEqual({ failure: { kind: 'static' } });
     expect(n).toBeLessThanOrEqual(STATIC_RUN + 1);
+  });
+
+  // S38 (e): a stream with no face held the box's one worker for the whole 60 s setup.
+  const noFaceRun = async (firstFaceAt: number, before: Partial<Pose>) => {
+    vi.useFakeTimers();
+    try {
+      const began = Date.now();
+      const det = new FakeAnalyzer();
+      const src: FrameSource = {
+        closed: false,
+        next: async () => {
+          await new Promise(r => setTimeout(r, 400)); // the relay's frame interval (365–572 ms, MEASURED)
+          return { bytes: frameOf({ ...REST, ...(Date.now() - began < firstFaceAt ? before : {}) }), seq: 0 };
+        },
+      };
+      let endedAt = -1;
+      const run = judgeSession(det, src, { cue: () => {}, steps: () => {} }, ['smile'])
+        .then(r => { endedAt = Date.now() - began; return r; });
+      await vi.advanceTimersByTimeAsync(70_000);
+      return { r: await run, endedAt };
+    } finally { vi.useRealTimers(); }
+  };
+
+  it('a stream with no face ends about 20 s in, not at 60 s', async () => {
+    const { r, endedAt } = await noFaceRun(Infinity, { faces: 0 });
+    expect(r).toEqual({ failure: { kind: 'setup', reason: 'no-face' } });
+    expect(endedAt).toBeGreaterThan(20_000);
+    expect(endedAt).toBeLessThan(22_000);
+  });
+
+  it('two faces from the start do not buy the full 60 s either', async () => {
+    const { r, endedAt } = await noFaceRun(Infinity, { faces: 2 });
+    expect(r).toEqual({ failure: { kind: 'setup', reason: 'multi-face' } });
+    expect(endedAt).toBeLessThan(22_000);
+  });
+
+  it('a person who appears after 15 s is not cut off: setup keeps its own 60 s deadline', async () => {
+    const { r, endedAt } = await noFaceRun(15_000, { faces: 0 });
+    expect(r).toEqual({ failure: { kind: 'setup', reason: 'timeout' } }); // this one never moves closer
+    expect(endedAt).toBeGreaterThanOrEqual(60_000);
   });
 
   it('the judge itself refuses a splice: one human sweeps, another is sampled', async () => {

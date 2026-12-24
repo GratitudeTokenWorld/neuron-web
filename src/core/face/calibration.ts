@@ -8,7 +8,7 @@ import { FLAT_IMAGE, ONE_FACE, type CaptureCue } from './cues';
 import { type FaceLog, NO_LOG } from './debug';
 import type { FaceMetrics, NeutralBaseline } from './landmarks';
 
-export type CalibrationFailure = 'presence' | 'flat' | 'multi-face' | 'timeout';
+export type CalibrationFailure = 'presence' | 'flat' | 'multi-face' | 'timeout' | 'no-face';
 export type CalibrationResult =
   | { ok: true; neutral: NeutralBaseline }
   | { ok: false; reason: CalibrationFailure };
@@ -71,6 +71,12 @@ export const FLAT_SIZE_MIN = 2.5;     // multiples of the required size change
 export const FLAT_SHAPE_MAX = 0.12;   // fraction of SHAPE_DELTA that still reads as "flat"
 /** Whole-setup deadline. */
 export const CALIBRATION_TIMEOUT_MS = 60000;
+/**
+ * Relay judge only: setup ends if no single face has been seen this long after it began, because a stream without
+ * one held the box's only worker for the whole 60 s (ARCHITECTURE §13 S38 (e)). 4× the slowest first face of the
+ * four sessions logged (555, 682, 733 and 5008 ms, MEASURED T1 2026-12-20; the margin is ASSUMED, n = 4).
+ */
+export const FIRST_FACE_TIMEOUT_MS = 20000;
 
 /** Framing + pose, enforced outside the sweep: the cue to show, or null when good. */
 export function framingIssue(m: FaceMetrics, rollDeg: number, maxFrac = MAX_FACE_FRAC, minRoom = -Infinity): string | null {

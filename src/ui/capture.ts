@@ -211,7 +211,7 @@ function resetCaptureCue(): void {
 /** Why a face capture run was rejected — callers render their own copy. */
 type FaceCaptureFailure =
   | { kind: 'presence' }
-  | { kind: 'setup'; reason: 'flat' | 'multi-face' | 'timeout' }
+  | { kind: 'setup'; reason: 'flat' | 'multi-face' | 'timeout' | 'no-face' }
   | { kind: 'challenge'; action: string }
   | { kind: 'capture' }
   | { kind: 'quality' }
@@ -234,6 +234,9 @@ export function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
     }
     if (f.reason === 'multi-face') {
       return '<span style="color:var(--danger)">More than one face was in shot. Make sure you are alone in frame and try again.</span>';
+    }
+    if (f.reason === 'no-face') {
+      return '<span style="color:var(--danger)">No face was found. Put your face inside the oval, in good light, then start again.</span>';
     }
     return '<span style="color:var(--danger)">Could not set up the camera — get your face framed, level and lit, then follow the prompts: closer, back, then closer again.</span>';
   }
@@ -353,7 +356,7 @@ export type JudgedRecovery =
 function fromJudge(f: JudgeFailure | undefined, error: string): FaceCaptureFailure {
   switch (f?.kind) {
     case 'presence': case 'capture': case 'quality': case 'multi': case 'static': case 'identity': return { kind: f.kind };
-    case 'setup': return { kind: 'setup', reason: (f.reason ?? 'timeout') as 'flat' | 'multi-face' | 'timeout' };
+    case 'setup': return { kind: 'setup', reason: (f.reason ?? 'timeout') as 'flat' | 'multi-face' | 'timeout' | 'no-face' };
     case 'challenge': return { kind: 'challenge', action: f.action ?? '' };
     case 'spot': return { kind: 'spot', reason: f.reason };
     default: return { kind: 'judge', error };

@@ -12,7 +12,7 @@
 import { randomInt } from 'node:crypto';
 import type { Analyzer, Detection } from './analyzer.js';
 import { sha256Hex, type FrameSource } from './frames.js';
-import { CALIBRATION_TIMEOUT_MS, NeutralCalibrator, type CalibrationStep } from '../../src/core/face/calibration.js';
+import { CALIBRATION_TIMEOUT_MS, FIRST_FACE_TIMEOUT_MS, NeutralCalibrator, type CalibrationStep } from '../../src/core/face/calibration.js';
 import { ACTION_TIMEOUT_MS, ChallengeDetector } from '../../src/core/face/challenges.js';
 import {
   CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN, noFaceMessage, type CaptureCue, type ChallengeAction,
@@ -58,7 +58,7 @@ export const newSessionStats = (): SessionStats => ({
 
 export type CaptureFailure =
   | { kind: 'presence'; reason?: 'stalled' }
-  | { kind: 'setup'; reason: 'flat' | 'multi-face' | 'timeout' }
+  | { kind: 'setup'; reason: 'flat' | 'multi-face' | 'timeout' | 'no-face' }
   | { kind: 'challenge'; action: string }
   | { kind: 'capture' }
   | { kind: 'multi' }
@@ -218,15 +218,18 @@ class Judge {
   }
 
   async calibrate(guard: PresenceGuard): Promise<
-    { ok: true; neutral: NeutralBaseline; legs: number[]; baseline: number[] } | { ok: false; reason: 'presence' | 'flat' | 'multi-face' | 'timeout' }
+    { ok: true; neutral: NeutralBaseline; legs: number[]; baseline: number[] } | { ok: false; reason: 'presence' | 'flat' | 'multi-face' | 'timeout' | 'no-face' }
   > {
     const deadline = Date.now() + CALIBRATION_TIMEOUT_MS;
+    const firstFaceBy = Date.now() + FIRST_FACE_TIMEOUT_MS;
     const cal = new NeutralCalibrator(NO_LOG);
     while (Date.now() < deadline) {
       if (this.closed) return cal.fail('timeout') as { ok: false; reason: 'timeout' };
       this.stage = cal.phase === 'sweep' ? `setup:leg${cal.leg + 1}` : `setup:${cal.phase}`;
       const d = await this.detect(320);
       const multi = faceCountVerdict(d.count) === 'multi';
+      // `armed` = one face was seen. Two faces throughout end here too, or a second picture would buy the full 60 s.
+      if (!guard.armed && Date.now() > firstFaceBy) return { ok: false, reason: multi ? 'multi-face' : 'no-face' };
       if (!multi && !d.pts) {
         if (absenceBroken(guard)) return { ok: false, reason: 'presence' };
         const tooClose = cal.noFace();
@@ -363,7 +366,7 @@ async function judged(
   const setup = await judge.calibrate(presence);
   if (ended()) return { failure: ended()! };
   if (!setup.ok) {
-    return { failure: setup.reason === 'presence' || (setup.reason === 'timeout' && judge.stalled) ? gone() : { kind: 'setup', reason: setup.reason } };
+    return { failure: setup.reason === 'presence' || ((setup.reason === 'timeout' || setup.reason === 'no-face') && judge.stalled) ? gone() : { kind: 'setup', reason: setup.reason } };
   }
   ev.steps(1, 1, total);
   const actions: JudgeSegments['actions'] = [];
