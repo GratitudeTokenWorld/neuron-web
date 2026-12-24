@@ -28,6 +28,7 @@ import {
 import { Claims } from './node/claims';
 import { ClaimEvidence } from './node/claim-evidence';
 import { checkpointBeforeSend } from './node/checkpoints';
+import { revokeSub, type RevokeAttempt } from './node/sub-cut';
 import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './node/recall';
 import type { SignerKeys } from '../ledger/engine/types';
 import { gossipSubAdapter, type PubsubLike } from './node/peers';
@@ -635,6 +636,47 @@ export class NeuronNode extends EventEmitter {
     if (!r.block) return r;
     const sub = await this.submitBlock(r.block);
     return sub.success ? r : { error: sub.error ?? 'submit failed' };
+  }
+
+  /**
+   * Before this device sends NFT `tokenId` on: the checkpoint a light claim
+   * needs, if the token arrived since the last one (D24). Returns why the
+   * transfer must wait, if it must. Retried past the cosigner's replay interval
+   * (relay/checkpoints.ts → REBUILD_MIN_MS): our receive may be seconds old.
+   */
+  async checkpointBeforeNftSend(pub: string, keys: SignerKeys, tokenId: string): Promise<string | undefined> {
+    for (let attempt = 0; ; attempt++) {
+      const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, 0n, Date.now(), undefined, tokenId);
+      if (r.block) {
+        const sub = await this.submitBlock(r.block);
+        console.log(`[Checkpoint] wrote #${r.block.index} (${r.reason})${sub.success ? '' : ` — submit failed: ${sub.error}`}`);
+        return sub.success ? undefined : sub.error ?? 'checkpoint not accepted';
+      }
+      if (!r.error || r.reason !== 'custody') return undefined;
+      if (attempt >= 2) return `This NFT cannot be sent on yet: ${r.error}`;
+      await new Promise(done => setTimeout(done, 5_500));
+    }
+  }
+
+  /**
+   * Revoke our sub-account `sub` (D25): the referees sign the cut, the
+   * `sub-revoke` is written and published. A referee that vouched for blocks we
+   * lack makes us catch up on the device's chain first; one that lacks blocks
+   * we hold (a device added seconds ago, whose first publish found no
+   * subscriber on its shard) is sent them.
+   */
+  async revokeSub(main: string, sub: string, keys: SignerKeys): Promise<RevokeAttempt> {
+    for (let attempt = 0; ; attempt++) {
+      const r = await revokeSub(this.ledger, this.relayResolveBases(), main, sub, keys);
+      if (r.block) {
+        const done = await this.submitBlock(r.block);
+        return done.success ? r : { error: done.error ?? 'submit failed' };
+      }
+      if ((r.floor === undefined && !r.missing) || attempt >= 2) return r;
+      if (r.missing) for (const b of this.ledger.getAccountChain(sub)) this.net.publishEngineBlock(b);
+      if (r.floor !== undefined) this.engineResyncAccount(sub);
+      await new Promise(done => setTimeout(done, 3_000));
+    }
   }
 
   async submitBlock(eb: EngineBlock): Promise<{ success: boolean; error?: string }> {

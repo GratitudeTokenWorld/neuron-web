@@ -2,7 +2,7 @@
  * Devices = sub-accounts (engine/core/sub-accounts.ts; Lucian 2026-12-20):
  * each device its own key and chain, named `label.main`, all one human. The
  * main key creates and revokes them; revoking cuts the device's chain at the
- * head this node holds and sweeps its balance to the main. Minimal: create on
+ * head this node holds, cosigned by the referees (D25), and sweeps its balance to the main. Minimal: create on
  * THIS device, list, revoke. Linking another physical device (QR) is not built.
  *
  * Shared mutable state has one owner: src/ui/state.ts.
@@ -79,11 +79,11 @@ export function wireDevices(): void {
     const main = mains().find(a => a.pub === btn.dataset.main);
     if (!main || !btn.dataset.sub) return;
     if (!await requirePin(main)) return;
-    const r = node.ledger.createSubRevoke(main.pub, engineSigner(main), btn.dataset.sub);
-    if (!r.block) { toast(`Revoke refused: ${r.error}`, 'error'); return; }
-    const sub = await node.submitBlock(r.block);
-    toast(sub.success ? 'Device revoked; its balance moves to the main account' : `Failed: ${sub.error}`, sub.success ? 'success' : 'error');
-    addLog(`Device revoked at #${r.block.cutIndex}`, sub.success ? 'success' : 'error');
+    btn.disabled = true;   // the referees are asked first (D25)
+    const r = await node.revokeSub(main.pub, btn.dataset.sub, engineSigner(main)).finally(() => { btn.disabled = false; });
+    if (!r.block) { toast(`Not revoked: ${r.error}`, 'error'); return; }
+    toast('Device revoked; its balance moves to the main account', 'success');
+    addLog(`Device revoked at #${r.block.cutIndex}`, 'success');
     refreshDevices();
   });
 }

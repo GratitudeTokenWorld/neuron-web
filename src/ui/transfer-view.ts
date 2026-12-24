@@ -116,6 +116,20 @@ function refreshNFTTransferList() {
     }
   }
 
+  // Received, but the sender's transfer is not shown here yet (D24): not owned, so no actions.
+  for (const acc of appState.localAccounts) {
+    for (const p of node.ledger.getPendingNftsForAccount(acc.pub)) {
+      const info = node.ledger.getNftInfo(p.tokenId);
+      rows.push(`<tr>
+        <td><span class="hash truncate" title="${escHtml(p.tokenId)}">${escHtml(trunc(p.tokenId, 12))}</span></td>
+        <td>${escHtml(info?.meta.name ?? '—')}</td>
+        <td style="color:var(--warning);" colspan="2">Received — waiting for proof of the sender's transfer</td>
+        <td>${escHtml(acc.username)}</td>
+        <td>-</td>
+      </tr>`);
+    }
+  }
+
   // Unclaimed inbound NFTs: between send and receive the token is owned by
   // NOBODY and looks vanished. Auto-claim usually closes the gap; this shows it
   // and lets the user claim by hand when it did not.
@@ -161,6 +175,9 @@ function refreshNFTTransferList() {
       if (!to) return;
       // G1: fetch + verify the recipient's record on demand if unknown locally.
       if (!(await node.resolveAccount(to.toLowerCase()))) { toast('Recipient not found', 'error'); return; }
+      (btn as HTMLButtonElement).disabled = true;   // the cosigners may be asked first (D24)
+      const wait = await node.checkpointBeforeNftSend(fromPub, engineSigner(acc), tokenId).finally(() => { (btn as HTMLButtonElement).disabled = false; });
+      if (wait) { toast(wait, 'error'); return; }
       const result = await node.ledger.createTransferNft(fromPub, tokenId, to.toLowerCase(), engineSigner(acc));
       if (!result.block) { toast(`Error: ${result.error}`, 'error'); return; }
       const submit = await node.submitBlock(result.block);

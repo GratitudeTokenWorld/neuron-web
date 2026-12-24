@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { checkpointDue, checkpointBeforeSend, fetchCosignatures, CHECKPOINT_SOFT_BLOCKS } from './checkpoints';
+import { all, mint, nftReceive, nftSend, open, pub } from '../../ledger/test-chains';
+import { checkpointDue, checkpointBeforeSend, custodyIsShown, fetchCosignatures, CHECKPOINT_SOFT_BLOCKS } from './checkpoints';
 import { testLedger } from '../../ledger/test-ledger';
 import { generateKeyPair } from '../../engine/core/keys';
 import { deriveCommitment } from '../../engine/core/identity';
@@ -79,5 +80,30 @@ describe('gathering cosignatures', () => {
     expect(both.reason).toBe('period');
     expect(both.block?.type).toBe('checkpoint');
     expect(st.seq).toBe(1);
+  });
+});
+
+describe('an NFT sent on needs its custody cosigned first (D24)', () => {
+  it('a minted token goes at once; a received one waits for a checkpoint that names it', async () => {
+    const [a, b] = TEST_ATTESTERS;
+    const alice = open(), bob = open();
+    const t = mint(alice).tokenId!;
+    const own = mint(bob).tokenId!;
+    nftReceive(bob, t, nftSend(alice, bob, t).hash);
+    const l = testLedger();
+    l.replayPersisted(all(alice, bob));
+    expect([custodyIsShown(l.getAccountChain(pub(bob)), own), custodyIsShown(l.getAccountChain(pub(bob)), t)]).toEqual([true, false]);
+    const go = (statement: CheckpointStatement, tokenId: string) => checkpointBeforeSend(l, ['http://r1', 'http://r2'], pub(bob), bob.keys, 0n, Date.now(),
+      relays({ 'http://r1': { statement, signer: a! }, 'http://r2': { statement, signer: b! } }), tokenId);
+    expect(await go(l.checkpointStatement(pub(bob))!, own)).toEqual({});
+    // Cosigners that never saw alice's chain list the receive: a checkpoint would not help, so none is written.
+    const blind = testLedger();
+    blind.replayPersisted(bob.blocks);
+    expect(await go(blind.checkpointStatement(pub(bob))!, t)).toMatchObject({ reason: 'custody', error: expect.stringMatching(/not seen/) });
+    expect(l.getAccountHead(pub(bob))!.type).toBe('nft-receive');
+    const done = await go(l.checkpointStatement(pub(bob))!, t);
+    expect(done).toMatchObject({ reason: 'custody', block: { type: 'checkpoint' } });
+    expect(custodyIsShown(l.getAccountChain(pub(bob)), t)).toBe(true);
+    expect(await go(l.checkpointStatement(pub(bob))!, t)).toEqual({});
   });
 });

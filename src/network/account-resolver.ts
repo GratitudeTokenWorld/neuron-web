@@ -551,7 +551,7 @@ export async function fetchHeadProof(
       );
       if (!res.ok) throw new Error(`head-proof ${res.status}`);
       return (await res.json()) as {
-        open?: string; head?: string; send?: string; history?: unknown; anchorParent?: unknown;
+        open?: string; head?: string; send?: string; history?: unknown; anchorParent?: unknown; custody?: unknown;
         openProof?: Hex[]; sendProof?: Hex[];
       };
     }),
@@ -569,6 +569,7 @@ export async function fetchHeadProof(
         sendBlock: blockFromBase64(p.send),
         history: p.history.map(h => blockFromBase64(h as string)),
         ...(typeof p.anchorParent === 'string' ? { anchorParent: blockFromBase64(p.anchorParent) } : {}),
+        ...(p.custody && typeof p.custody === 'object' ? { custody: p.custody as CounterpartyPacket['custody'] } : {}),   // checked in verifyPacket
         openInclusionProof: p.openProof,
         sendInclusionProof: p.sendProof,
       };

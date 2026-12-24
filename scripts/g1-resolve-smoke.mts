@@ -56,6 +56,8 @@ import { signTicketRequest } from '../src/core/judge-protocol.js';
 import { fetchCosignatures } from '../src/network/node/checkpoints.js';
 import { checkpointPolicyFrom, cosignaturesError } from '../src/engine/core/checkpoint.js';
 import { outcomeAnswerValid, recallRequestPayload } from '../src/engine/core/send-outcome.js';
+import { nftTokenId } from '../src/engine/core/nft.js';
+import { subCutRequestPayload } from '../src/engine/core/sub-cut.js';
 
 const POLICY = identityPolicyFor('testnet');
 
@@ -265,6 +267,11 @@ check(
     const rec = await fetch(`${r.http}/recall`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ network: 'testnet', sendHash, ts, sig: sign(recallRequestPayload('testnet', sendHash, ts), keys.priv) }) });
     check(rec.status === 425 || rec.status === 409, `${r.name} refuses to recall a send before its 360-day horizon: ${rec.status}`);
+    // D25 referee: a cut of an account that is not the asker's sub-account.
+    const cut = { network: 'testnet', main: senderId, sub: senderId, cutIndex: 0, cutHash: chain.blocks[0]!.hash };
+    const sc = await fetch(`${r.http}/sub-cut`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...cut, ts, sig: sign(subCutRequestPayload(cut, ts), keys.priv) }) });
+    check(sc.status === 404, `${r.name} refuses to cut an account that is not a sub of the asker: ${sc.status}`);
   }
 }
 
@@ -272,7 +279,7 @@ check(
 // Extend the same chain with a mint so the archive can prove what a token IS —
 // the half a transfer packet cannot carry (the mint lives on the MINTER's
 // chain, a different account once the token has moved).
-const mintTokenId = hashHex(utf8ToBytes(`smoke-token-${username}`));
+const mintTokenId = nftTokenId(senderId, chain.blocks.length, 'cid-smoke');   // valid only at its derived id (D24)
 const mintBlock = createBlock(
   {
     accountId: senderId, index: chain.blocks.length, type: 'nft-mint',

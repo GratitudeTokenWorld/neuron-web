@@ -18,6 +18,8 @@ const fake = vi.hoisted(() => {
     getAccountBalance() { return this.balance; },
     getAccountChain(pub: string) { return this.chains.get(pub) ?? []; },
     getNftsOwnedBy() { return this.nfts; },
+    pendingNfts: [] as Array<{ tokenId: string }>,
+    getPendingNftsForAccount() { return this.pendingNfts; },
     getBlockStatus() { return 'final'; },
     getBlock() { return undefined; },
   };
@@ -31,7 +33,7 @@ const PUB = 'cd'.repeat(32);
 beforeEach(() => {
   const l = fake.node.ledger;
   l.accounts.clear(); l.contracts.clear(); l.storageProviders.clear(); l.chains.clear();
-  l.nfts = []; l.known = true; l.balance = 0;
+  l.nfts = []; l.pendingNfts = []; l.known = true; l.balance = 0;
 });
 
 describe('renderExplorerRow — block fields are network data', () => {
@@ -92,6 +94,13 @@ describe('accountDetailHtml', () => {
     expect(hasInjectedMarkup(html)).toBe(false);
     expect(html).not.toContain(HOSTILE.attrBreak);
     expect(html).not.toMatch(/href="javascript:/);
+  });
+
+  it('a received NFT whose transfer is not shown is listed as not owned, its id escaped (D24)', () => {
+    fake.node.ledger.pendingNfts = [{ tokenId: HOSTILE.attrBreak }];
+    const html = accountDetailHtml(PUB);
+    expect(html).toContain('so not owned');
+    expect(html).not.toContain(HOSTILE.attrBreak);
   });
 
   it('escapes the username and a hostile generation value', () => {

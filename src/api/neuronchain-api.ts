@@ -331,6 +331,8 @@ export class NeuronChainAPI extends EventEmitter {
 
   /** Transfer an owned NFT to a recipient (username or pubkey). */
   async transferNft(fromPub: string, tokenId: string, toIdentifier: string, keys: SignerKeys): Promise<{ ok?: boolean; error?: string }> {
+    const wait = await this.node.checkpointBeforeNftSend(fromPub, keys, tokenId);   // D24
+    if (wait) return { error: wait };
     const result = await this.node.ledger.createTransferNft(fromPub, tokenId, toIdentifier, keys);
     if (!result.block) return { error: result.error };
     const sub = await this.node.submitBlock(result.block);
@@ -345,6 +347,11 @@ export class NeuronChainAPI extends EventEmitter {
     const sub = await this.node.submitBlock(result.block);
     if (!sub.success) return { error: sub.error };
     return { ok: true };
+  }
+
+  /** NFTs an account received whose transfer is not shown here yet: not owned, and not movable, until it is. */
+  listPendingNfts(ownerPub: string): { tokenId: string; receiveHash: string; sourceHash: string }[] {
+    return this.node.ledger.getPendingNftsForAccount(ownerPub);
   }
 
   /** NFTs currently owned by an account (with content CID + metadata). */

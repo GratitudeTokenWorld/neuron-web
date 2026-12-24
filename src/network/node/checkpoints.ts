@@ -11,7 +11,8 @@
 import type { Block } from '../../engine/core/block';
 import type { SignerKeys } from '../../ledger/engine/types';
 import type { EngineLedger } from '../../ledger/engine-ledger';
-import { MAX_PACKET_HISTORY } from '../../engine/core/counterparty-proof';
+import { anchorCustody, MAX_PACKET_HISTORY } from '../../engine/core/counterparty-proof';
+import { heldTokens, lightCustodyError } from '../../engine/core/nft';
 import {
   CHECKPOINT_SOFT_BLOCKS, checkpointFromHex, checkpointPeriodMs, decodeStatement, encodeStatement, lightBackingError, periodOf,
   type CheckpointStatement, type Cosignature,
@@ -46,6 +47,21 @@ export function checkpointDue(
   const head = chain[chain.length - 1]!;
   const probe = { ...head, index: head.index + 1, type: 'send' as const, balance: head.balance - amount, storageCharge: undefined };
   return lightBackingError([...chain.slice(a), probe], pending) ? 'backing' : undefined;
+}
+
+/**
+ * Would a light (G2) claim of `tokenId`, sent from `chain`'s head, find the
+ * sender's custody shown (D24)? Not when it was received since the last
+ * checkpoint: only the cosigners can vouch that transfer was real.
+ */
+export function custodyIsShown(chain: readonly Block[], tokenId: string): boolean {
+  let a = chain.length - 1;
+  while (a > 0 && chain[a]!.type !== 'checkpoint') a--;
+  const anchor = chain[a], head = chain[chain.length - 1];
+  if (!anchor || !head) return false;
+  const statement = anchor.type === 'checkpoint' ? checkpointFromHex(anchor.checkpoint).statement : undefined;
+  const probe = { ...head, index: head.index + 1, type: 'nft-send' as const, tokenId };
+  return lightCustodyError([...chain.slice(a), probe], statement, statement && anchorCustody(chain, anchor, tokenId)) === undefined;
 }
 
 /**
@@ -88,21 +104,28 @@ export async function fetchCosignatures(
 
 /**
  * Write a checkpoint over `pub`'s head if one is due before sending `amount`,
- * and return it for the caller to submit first. Null when none is due or the
- * cosigners could not be gathered (the caller sends anyway).
+ * and return it for the caller to submit first; `error` when one is due and
+ * the cosigners could not be gathered. A payment goes anyway (it can still be
+ * recalled); an NFT transfer (`tokenId`, reason 'custody') must not: nobody
+ * without both chains could ever claim it, and nothing takes it back.
  */
 export async function checkpointBeforeSend(
   ledger: Pick<EngineLedger, 'getAccountChain' | 'network' | 'createCheckpoint' | 'checkpointCosignaturesError'>,
   bases: readonly string[], pub: string, keys: SignerKeys, amount: bigint, now = Date.now(),
-  fetchFn?: typeof fetch,
+  fetchFn?: typeof fetch, tokenId?: string,
 ): Promise<{ block?: Block; reason?: string; error?: string }> {
   const chain = ledger.getAccountChain(pub);
-  const reason = checkpointDue(chain, amount, now);
+  const custody = tokenId !== undefined && chain.length > 0 && !custodyIsShown(chain, tokenId);
+  const reason = custody ? 'custody' : checkpointDue(chain, amount, now);
   if (!reason) return {};
   const head = chain[chain.length - 1]!;
   const got = await fetchCosignatures(bases, pub, head.index, head.hash, ledger.network, fetchFn);
   if (!got) return { reason, error: 'no cosigner answered' };
   if (got.statement.balance !== head.balance) return { reason, error: 'cosigners state another balance' };
+  // A checkpoint that still lists the token's receive as pending would change nothing for this transfer.
+  if (custody && !heldTokens(chain, head.index, got.statement.pendingReceives).includes(tokenId)) {
+    return { reason, error: 'the cosigners have not seen this token\'s transfer to us yet' };
+  }
   const r = ledger.createCheckpoint(pub, keys, got.statement, got.cosigs, now);
   return r.error ? { reason, error: r.error } : { block: r.block, reason };
 }

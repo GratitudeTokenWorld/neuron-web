@@ -36,6 +36,9 @@ export function accountDetailHtml(pub: string): string {
 
   // NFTs owned (native)
   const nftRows: string[] = [];
+  for (const p of node.ledger.getPendingNftsForAccount(pub)) {
+    nftRows.push(`<tr><td><span class="hash truncate" title="${escHtml(p.tokenId)}">${escHtml(trunc(p.tokenId, 12))}</span></td><td colspan="3" style="color:var(--warning);">received — the sender's transfer is not shown here yet, so not owned</td></tr>`);
+  }
   for (const nft of node.ledger.getNftsOwnedBy(pub)) {
     const name = nft.meta.name ?? '(unnamed)';
     const metaStr = Object.entries(nft.meta).filter(([k]) => k !== 'name').map(([k, v]) => `${k}=${v}`).join(', ') || '-';
@@ -115,7 +118,7 @@ export function accountDetailHtml(pub: string): string {
     </div>` : ''}
 
     ${nftRows.length > 0 ? `<div class="card" style="margin-top:0;">
-      <div class="card-title">NFTs Owned</div>
+      <div class="card-title">NFTs</div>
       <div class="table-wrap"><table>
         <thead><tr><th>Token</th><th>Name</th><th>Metadata</th><th>Content</th></tr></thead>
         <tbody>${nftRows.join('')}</tbody>

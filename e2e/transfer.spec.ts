@@ -95,6 +95,35 @@ test.describe('UNIT transfer', () => {
     expect(last[1], 'settled credit still rendered as pending').toBeNull();
   });
 
+  // D24: bob owns the token only once alice's transfer is proven to him, and must have a
+  // checkpoint vouch for it before he can send it on — else alice could never claim it.
+  test('an NFT goes there and back: a received token is checkpointed before it is sent on', async () => {
+    test.setTimeout(400_000);
+    const name = `token-${Date.now().toString(36)}`;
+    const answer = (d: Device, ...answers: string[]) => {
+      const on = (dialog: import('@playwright/test').Dialog) => {
+        void dialog.accept(answers.shift());
+        if (!answers.length) d.page.off('dialog', on);
+      };
+      d.page.on('dialog', on);
+    };
+    const row = (d: Device) => d.page.locator('#nftTransferList tr', { hasText: name });
+    const pass = async (from: Device, to: Device) => {
+      await from.page.click('[data-tab="transfer"]');
+      answer(from, to.username!);
+      expect(await clickForToast(from, `#nftTransferList tr:has-text("${name}") .btn-nft-xfer`, 60_000)).toMatch(/NFT transferred/);
+      await expect(row(from)).toHaveCount(0);
+      await to.page.click('[data-tab="transfer"]');
+      await expect(row(to).locator('.btn-nft-xfer')).toBeVisible({ timeout: 120_000 });
+    };
+    await alice.page.click('[data-tab="transfer"]');
+    answer(alice, name, 'e2e-content');
+    expect(await clickForToast(alice, '#btnMintNft', 60_000)).toMatch(/Minted NFT/);
+    await pass(alice, bob);
+    await pass(bob, alice);
+    await bob.log.waitFor(/\[Checkpoint\] wrote #\d+ \(custody\)$/, 10_000);
+  });
+
   // D21: a payment waits until claimed; after the horizon its sender may recall it — and a
   // claim wins over a later recall. Needs the dev stack and this process to share a SHORT
   // horizon: `$env:RECALL_AFTER_MS='60000'` (LOCAL_ONLY; relay and client read it).

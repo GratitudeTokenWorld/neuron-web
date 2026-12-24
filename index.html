@@ -2436,7 +2436,7 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
                 <li><strong>Upload media</strong> (optional) - Storage tab &#8594; upload &#8594; get a CID (e.g. <code>bafkreiabc&#8230;</code>). Skip this if you just want to point at a URL or a label.</li>
                 <li><strong>Mint</strong> - Transfer tab &#8594; <em>My NFTs</em> &#8594; <code>+ Mint NFT</code> &#8594; name, then the content reference.</li>
                 <li><strong>Transfer</strong> - the token&#39;s <code>Transfer</code> button &#8594; recipient username or public key.</li>
-                <li><strong>Receive</strong> - nothing to do. A transfer is send + receive, and the recipient&#39;s node claims automatically. If it arrived while that browser was closed, the token appears as <em>Incoming - unclaimed</em> with a <code>Claim</code> button.</li>
+                <li><strong>Receive</strong> - nothing to do. A transfer is send + receive, and the recipient&#39;s node claims automatically. If it arrived while that browser was closed, the token appears as <em>Incoming - unclaimed</em> with a <code>Claim</code> button. A received token counts as owned once the sender's transfer is proven to this node; until then it is listed as <em>waiting for proof</em> and cannot be sent or burned.</li>
                 <li><strong>Burn</strong> - the token&#39;s <code>Burn</code> button. Permanent.</li>
               </ol>
               <div class="help-callout ok">Token ownership and media ownership are separate: the chain records who owns the token; the content reference points at the bytes. Burning a token does not delete the content, and holding the content does not grant ownership.</div>
@@ -2640,6 +2640,7 @@ videoEl.<span class="hp-fn">play</span>();
                   <tr><td class="mono">transferNft(pub, tokenId, to, keys)</td><td class="mono">{ ok?, error? }</td><td>Send an owned token to a username or public key; the recipient's node claims it</td></tr>
                   <tr><td class="mono">burnNft(pub, tokenId, keys)</td><td class="mono">{ ok?, error? }</td><td>Permanently destroy an owned token</td></tr>
                   <tr><td class="mono">listNfts(ownerPub)</td><td class="mono">{ tokenId, contentRef, meta, minter }[]</td><td>Tokens the account owns, as far as this node's chains show</td></tr>
+                  <tr><td class="mono">listPendingNfts(ownerPub)</td><td class="mono">{ tokenId, receiveHash, sourceHash }[]</td><td>Tokens the account received whose transfer is not proven to this node yet: not owned, not movable</td></tr>
                 </tbody>
               </table>
               <h4>Storage Ledger</h4>
