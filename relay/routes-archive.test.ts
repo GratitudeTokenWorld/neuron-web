@@ -5,6 +5,7 @@ import { sign } from '../src/engine/core/keys.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { accountStore, archiveAccountRecord, clearAccounts } from './accounts.js';
 import { handleBlock, handleHeadProof, handlePendingSends, handleProviders, handleResolve, handleToken } from './routes-archive.js';
+import { nftTokenId } from '../src/engine/core/nft.js';
 import { TestChain, b64Of } from './test-chains.js';
 import { encodeBlock } from '../src/engine/core/block.js';
 import { blockFromBase64 } from '../src/engine/core/block-codec.js';
@@ -56,14 +57,17 @@ describe('archive queries answer from indexes — a request never walks the arch
     const me = new TestChain();
     const sender = new TestChain();
     const send = sender.append('send', { recipient: me.pub, amount: 1n, balance: sender.blocks[0].balance - 1n });
-    const tokenId = 'cd'.repeat(32);
     const minter = new TestChain();
+    const tokenId = nftTokenId(minter.pub, 1, 'cid');
+    // A stranger's mint naming the same id, archived first: it mints nothing and must not answer for the token.
+    const squatter = new TestChain();
+    squatter.append('nft-mint', { tokenId, contentRef: 'cid' });
     const mint = minter.append('nft-mint', { tokenId, contentRef: 'cid' });
     const provider = new TestChain();
     const reg = provider.append('storage-register', { storage: { capacityGB: 5, deviceId: 'dev' } });
     // Unrelated archive bulk the queries must not touch.
     const others = Array.from({ length: 3 }, () => new TestChain());
-    for (const c of [me, sender, minter, provider, ...others]) for (const b of c.blocks) archiveEngineBlock(encodeBlock(b), 'testnet');
+    for (const c of [me, sender, squatter, minter, provider, ...others]) for (const b of c.blocks) archiveEngineBlock(encodeBlock(b), 'testnet');
 
     forbidScans(engineBlockStore);
     // Hearing a beacon re-places one provider; it walks nothing either.

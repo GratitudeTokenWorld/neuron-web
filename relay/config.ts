@@ -56,6 +56,8 @@ export const GENERATION_FILE = process.env.GENERATION_FILE || inData('.relay-gen
 export const RELOAD_LOG_FILE = process.env.RELOAD_LOG_FILE || inData('reload.log');
 // D21 referee: the one outcome this relay committed to per send (send-outcomes.ts).
 export const SEND_OUTCOMES_FILE = process.env.SEND_OUTCOMES_FILE || inData('.relay-send-outcomes.json');
+// D25 referee: per sub-account, the highest checkpoint and the lowest cut this relay signed (sub-cuts.ts).
+export const SUB_CUTS_FILE = process.env.SUB_CUTS_FILE || inData('.relay-sub-cuts.json');
 /** `/log-reload` bounds — see the handler. */
 export const RELOAD_LOG_MAX_LINE = 1_024;
 export const RELOAD_LOG_MAX_BYTES = 1_048_576;

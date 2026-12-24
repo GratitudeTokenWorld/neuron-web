@@ -5,7 +5,8 @@
  * if/else chain's order — prefix matches depend on it.
  */
 
-import { handleCheckpoint, handleOutcome, handleRecall } from './checkpoints.js';
+import { handleCheckpoint, handleOutcome, handleRecall, relayCheckpointPolicy } from './checkpoints.js';
+import { handleSubCut } from './sub-cuts.js';
 import { createServer } from 'http';
 import type { IncomingMessage, Server, ServerResponse } from 'http';
 import { promises as fs } from 'fs';
@@ -100,7 +101,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
     // CORS preflight for the JSON-POST endpoints (recovery-share, keyblob, …;
     // the judge's are its own). GET endpoints stay preflight-free by using query params only.
     if (req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')
-      || req.url?.startsWith('/presence') || req.url?.startsWith('/calibration') || req.url === '/recall') {
+      || req.url?.startsWith('/presence') || req.url?.startsWith('/calibration') || req.url === '/recall' || req.url === '/sub-cut') {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       // Must include x-network, or the cross-origin preflight to a SECOND relay
@@ -120,6 +121,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.url?.startsWith('/head-proof?')) handleHeadProof(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/checkpoint?')) handleCheckpoint(req, res, ctx.attester);
       else if (req.method === 'POST' && req.url === '/recall') await handleRecall(req, res, ctx.attester);
+      else if (req.method === 'POST' && req.url === '/sub-cut') await handleSubCut(req, res, ctx.attester, relayCheckpointPolicy);
       else if (req.method === 'GET' && req.url?.startsWith('/outcome?')) handleOutcome(req, res, ctx.attester);
       else if (req.url?.startsWith('/token?')) handleToken(req, res);
       else if (req.url?.startsWith('/pending-sends?')) handlePendingSends(req, res);

@@ -18,6 +18,8 @@ import { attestedOpenText, checkOpenBlock } from '../src/engine/core/open-identi
 import { identityPolicyFor } from '../src/engine/core/trusted-attesters.js';
 import type { QuorumPolicy } from '../src/engine/core/attestation.js';
 import { noteArchivedBlock } from './send-outcomes.js';
+import { checkpointPolicyFrom } from '../src/engine/core/checkpoint.js';
+import { mintsItsToken } from '../src/engine/core/nft.js';
 import { MAX_SUBS_PER_PARENT, subOpenError } from '../src/engine/core/sub-accounts.js';
 
 export type { EngineRow };
@@ -183,7 +185,9 @@ export function decodeArchiveFile(buf: Uint8Array): { records: { network: string
 function rowOf(block: Block, bytes: Uint8Array, network: string): EngineRow {
   return {
     hash: block.hash, accountId: block.accountId, index: block.index, shard: block.shard, network, block: bytes,
-    type: block.type, recipient: block.recipient, tokenId: block.tokenId, sourceHash: block.sourceHash,
+    type: block.type, recipient: block.recipient, sourceHash: block.sourceHash,
+    // A mint naming an id that is not its own mints nothing: filed under none, it cannot squat on `/token`.
+    tokenId: block.type === 'nft-mint' && !mintsItsToken(block) ? undefined : block.tokenId,
   };
 }
 
@@ -202,7 +206,7 @@ export async function loadEngineBlocks() {
       engineBlockStore.set(row.hash, row);
       indexEngineRow(row);
       archiveVersion++;
-      noteArchivedBlock(r.network, block, engineBlockStore);
+      noteArchivedBlock(r.network, block, engineBlockStore, checkpointPolicyFrom(admissionPolicy(r.network)));
       noteSubArchived(block, r.network);
       if (block.index === 0) noteOpenArchived(r.network, block.accountId);
     } catch { dropped++; continue; }
@@ -235,7 +239,7 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   indexEngineRow(row);
   engineStoreDirty = true;
   archiveVersion++;
-  noteArchivedBlock(network, block, engineBlockStore, now);   // D21 referee: first sight of a send, its recipient's claim
+  noteArchivedBlock(network, block, engineBlockStore, checkpointPolicyFrom(admissionPolicy(network)), now);   // D21 referee: first sight of a send, its recipient's claim
   noteSubArchived(block, network);
   // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);

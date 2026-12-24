@@ -64,6 +64,7 @@ import { onPresenceOpenMissing, sweepPresence } from './presence.js';
 import { sweepProbeResults } from './calibration.js';
 import { createRelayHttpServer, listenOrExit } from './http.js';
 import { loadSendOutcomes, reconcileTentative, saveSendOutcomes } from './send-outcomes.js';
+import { loadSubCuts, saveSubCuts } from './sub-cuts.js';
 import { relayCheckpointPolicy, setD21Overrides } from './checkpoints.js';
 import { attachSmokeHub } from './smoke-hub.js';
 import { startP2P } from './p2p.js';
@@ -91,7 +92,8 @@ function startTimers() {
   setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
   setInterval(retireExpiredTombstones, TOMBSTONE_SWEEP_MS).unref?.();
   setInterval(() => { saveUsernames().catch(() => {}); }, 5_000);
-  setInterval(() => { saveSendOutcomes().catch(() => {}); }, 5_000);
+  // These reject when they cannot write (a referee's answer waits on them), so the timer says so.
+  setInterval(() => { Promise.all([saveSendOutcomes(), saveSubCuts()]).catch((e) => console.error('[Relay] referee state not persisted:', e)); }, 5_000);
 }
 
 // ── Start relay ───────────────────────────────────────────────────────────────
@@ -126,7 +128,7 @@ async function main() {
   await loadRecoveryShares();
   // The engine archive first: the directory admits a record only for an account whose open it holds (S40 (c)).
   // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
-  if (ARCHIVE_ENABLED) await loadSendOutcomes();
+  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); }
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); }
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.

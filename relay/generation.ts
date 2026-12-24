@@ -13,6 +13,7 @@ import { backfill } from './backfill-limiter.js';
 import { clearEngineBlocks } from './engine-blocks.js';
 import { clearCosignerLedgers } from './checkpoints.js';
 import { clearSendOutcomes } from './send-outcomes.js';
+import { clearSubCuts } from './sub-cuts.js';
 import { clearKeyBlobs } from './keyblobs.js';
 import { clearRecoveryShares } from './recovery.js';
 import { clearUsernames } from './usernames.js';
@@ -56,6 +57,7 @@ export function performNetworkWipe(newGeneration: number, source: string) {
   clearEngineBlocks();
   clearCosignerLedgers();
   clearSendOutcomes();
+  clearSubCuts();
   backfill.clear();   // the generation changed; what we could not find no longer means anything
   clearKeyBlobs();
   clearRecoveryShares();

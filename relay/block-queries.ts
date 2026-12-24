@@ -8,7 +8,9 @@
 
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
-import { MAX_PACKET_HISTORY } from '../src/engine/core/counterparty-proof.js';
+import { anchorCustody, MAX_PACKET_HISTORY } from '../src/engine/core/counterparty-proof.js';
+import { decodeBlock } from '../src/engine/core/block.js';
+import type { CustodyProof } from '../src/engine/core/nft.js';
 import type { EngineRow, EngineRowStore } from './engine-row-store.js';
 
 /** A stored block as JSON answers carry it: its binary encoding, base64. */
@@ -29,7 +31,7 @@ export function isContiguous(rows: EngineRow[]) {
 }
 
 export type HeadProofResult =
-  | { ok: true; body: { open: string; head: string; send: string; history: string[]; anchorParent?: string; openProof: unknown; sendProof: unknown } }
+  | { ok: true; body: { open: string; head: string; send: string; history: string[]; anchorParent?: string; custody?: CustodyProof; openProof: unknown; sendProof: unknown } }
   | { ok: false; haveIndex: number; tooLong?: boolean };
 
 /**
@@ -38,7 +40,8 @@ export type HeadProofResult =
  * `history` runs from the sender's latest checkpoint before the send (or its
  * open) through the send's parent, `anchorParent` is that checkpoint's parent:
  * the client step-checks all of it and asks the send be covered by what the
- * checkpoint's cosigners vouched for (D15, D19). Longer than
+ * checkpoint's cosigners vouched for (D15, D19) — for an nft-send, `custody`
+ * proves that checkpoint names the token (D24). Longer than
  * MAX_PACKET_HISTORY = the sender must checkpoint first (`tooLong`).
  * On a miss, `haveIndex` is how far our copy of the chain reaches (−1 if it is
  * gappy or absent) — the caller backfills from there.
@@ -56,6 +59,8 @@ export function buildHeadProof(store: EngineRowStore, network: string, pub: stri
   if (sendRow.index - anchor > MAX_PACKET_HISTORY) return { ok: false, haveIndex: chain[chain.length - 1].index, tooLong: true };
   const acc = new AccountAccumulator();
   for (const r of chain) acc.append(r.hash);
+  const custody = anchor > 0 && sendRow.type === 'nft-send' && sendRow.tokenId
+    ? anchorCustody(chain, decodeBlock(chain[anchor].block), sendRow.tokenId) : undefined;
   return {
     ok: true,
     body: {
@@ -64,6 +69,7 @@ export function buildHeadProof(store: EngineRowStore, network: string, pub: stri
       send: b64(sendRow),
       history: chain.slice(anchor, sendRow.index).map(b64),
       ...(anchor > 0 ? { anchorParent: b64(chain[anchor - 1]) } : {}),
+      ...(custody ? { custody } : {}),
       openProof: acc.proofHex(0),
       sendProof: acc.proofHex(sendRow.index),
     },

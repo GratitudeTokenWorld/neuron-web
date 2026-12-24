@@ -26,17 +26,17 @@
  * (chain retention step 3).
  */
 import { promises as fs } from 'fs';
-import { checkpointFromHex, refereeQuorumError, type CheckpointPolicy } from '../src/engine/core/checkpoint.js';
+import { checkpointFromHex, cosignaturesError, refereeQuorumError, type CheckpointPolicy } from '../src/engine/core/checkpoint.js';
 import { decodeBlock, type Block } from '../src/engine/core/block.js';
 import {
-  cosignOutcome, outcomeAnswerPayload, outcomeAnswerValid, recallRequestPayload, OUTCOME_RECALL, type OutcomeAnswer,
+  cosignOutcome, outcomeFromHex, outcomeQuorumError, outcomeAnswerPayload, outcomeAnswerValid, recallRequestPayload, OUTCOME_RECALL, type OutcomeAnswer,
 } from '../src/engine/core/send-outcome.js';
 import { sign, verify } from '../src/engine/core/keys.js';
 import type { Cosignature } from '../src/engine/core/checkpoint.js';
 import type { EngineRowStore } from './engine-row-store.js';
 import type { AttesterKey } from './identity-keys.js';
 import { SEND_OUTCOMES_FILE } from './config.js';
-import { atomicWrite } from './persist.js';
+import { durableSaver } from './persist.js';
 
 export type OutcomeKind = 'claim' | 'recall' | 'pool';
 export interface OutcomeRec {
@@ -57,7 +57,7 @@ export const RECONCILE_BATCH = 64;
 /** `${network}:${sendHash}` → what this referee committed to. */
 const table = new Map<string, OutcomeRec>();
 let version = 0;
-let dirty = false;
+const saver = durableSaver(SEND_OUTCOMES_FILE, () => JSON.stringify([...table.entries()]));
 const key = (network: string, hash: string) => `${network}:${hash}`;
 
 /** Bumped on every commitment: the cosigner ledger's void overlay changed (checkpoints.ts rebuilds). */
@@ -74,31 +74,57 @@ function commit(network: string, hash: string, kind: OutcomeKind, now: number, o
   const r = table.get(key(network, hash)) ?? {};
   if (r.kind === kind && (r.onChain || !onChain)) return;
   table.set(key(network, hash), { ...r, kind, at: r.kind === kind ? r.at : now, ...(onChain ? { onChain: true } : {}) });
-  version++; dirty = true;
+  version++; saver.mark();
 }
 
 /**
  * What an archived block tells the referee (archiveEngineBlock, loadEngineBlocks);
  * `store` already holds the block's row. A claim needs the send AND its
- * recipient's receive, in either order of arrival.
+ * recipient's receive, in either order of arrival. A recall or pool is final
+ * only as the record k referees signed, on the send's OWN chain: the archive
+ * keeps any verified block, and one signature must not void a stranger's
+ * payment here (ARCHITECTURE §13 S46).
  */
-export function noteArchivedBlock(network: string, block: Block, store: EngineRowStore, now = Date.now()): void {
+export function noteArchivedBlock(network: string, block: Block, store: EngineRowStore, policy: CheckpointPolicy, now = Date.now()): void {
   if (block.type === 'send' && block.recipient) {
     const k = key(network, block.hash);
     const r = table.get(k);
-    if (r?.seenAt === undefined) { table.set(k, { ...r, seenAt: now }); dirty = true; }
+    if (r?.seenAt === undefined) { table.set(k, { ...r, seenAt: now }); saver.mark(); }
     if (!r?.kind && store.claimedBy(network, block.hash, block.recipient)) commit(network, block.hash, 'claim', now);
   } else if (block.type === 'receive' && block.sourceHash) {
     const send = store.get(block.sourceHash);
     if (send?.network === network && send.type === 'send' && send.recipient === block.accountId
       && !table.get(key(network, block.sourceHash))?.kind) commit(network, block.sourceHash, 'claim', now);
   } else if (block.type === 'recall' && block.sourceHash) {
-    commit(network, block.sourceHash, 'recall', now, true);   // k-cosigned: the chain decides
+    if (recallIsCosigned(block, policy) && ownSend(network, block.sourceHash, block.accountId, store)) {
+      commit(network, block.sourceHash, 'recall', now, true);   // k-cosigned: the chain decides
+    }
   } else if (block.type === 'checkpoint') {
-    let pooled: string[] = [];
-    try { pooled = checkpointFromHex(block.checkpoint).statement.pooled; } catch { /* validated by holders */ }
-    for (const h of pooled) commit(network, h, 'pool', now, true);
+    for (const h of cosignedPool(block, policy)) if (ownSend(network, h, block.accountId, store)) commit(network, h, 'pool', now, true);
   }
+}
+
+/** `hash` is a send of `accountId`, or not archived here (then the k referees who signed vouch for it). */
+function ownSend(network: string, hash: string, accountId: string, store: EngineRowStore): boolean {
+  const row = store.get(hash);
+  return !row || (row.network === network && row.type === 'send' && row.accountId === accountId);
+}
+
+function recallIsCosigned(block: Block, policy: CheckpointPolicy): boolean {
+  try {
+    const o = outcomeFromHex(block.outcome);
+    return o.statement.network === policy.network && o.statement.sendHash === block.sourceHash
+      && !outcomeQuorumError(o, block.timestamp, policy);
+  } catch { return false; }
+}
+
+/** The sends a genuinely cosigned checkpoint of its author pools; none otherwise. */
+function cosignedPool(block: Block, policy: CheckpointPolicy): string[] {
+  try {
+    const cp = checkpointFromHex(block.checkpoint);
+    if (!cp.statement.pooled.length || cp.statement.network !== policy.network || cp.statement.accountId !== block.accountId) return [];
+    return cosignaturesError(cp, block.timestamp, policy) ? [] : cp.statement.pooled;
+  } catch { return []; }
 }
 
 /** Pool `hashes` tentatively, before this relay signs a statement listing them. Refuses any already claimed or recalled. */
@@ -186,7 +212,7 @@ export async function reconcileTentative(
     if (!r || r.onChain || (r.kind !== 'recall' && r.kind !== 'pool')) continue;
     if (claims.size > policy.cosigners.size - policy.k) {
       table.set(k, { ...r, kind: 'claim', at: now });
-      version++; dirty = true; converted++;
+      version++; saver.mark(); converted++;
       console.log(`[Outcome] ${sendHash.slice(0, 12)}… ${r.kind} → claim (${claims.size} referee(s) committed to claim)`);
     }
   }
@@ -195,7 +221,7 @@ export async function reconcileTentative(
 
 /** Drop the entries of pruned sends (chain retention step 3). */
 export function forgetSends(network: string, hashes: Iterable<string>): void {
-  for (const h of hashes) if (table.delete(key(network, h))) { version++; dirty = true; }
+  for (const h of hashes) if (table.delete(key(network, h))) { version++; saver.mark(); }
 }
 
 export async function loadSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void> {
@@ -217,12 +243,8 @@ export async function loadSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void>
   } catch { console.warn('[Outcome] send-outcomes file unreadable — starting empty (seenAt re-learnt from the archive at load)'); }
 }
 
-/** Persist if anything changed. The recall path awaits this BEFORE returning a cosignature. */
-export async function saveSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void> {
-  if (!dirty) return;
-  dirty = false;
-  await atomicWrite(file, JSON.stringify([...table.entries()]));
-}
+/** Persist what changed. A referee awaits this BEFORE returning a cosignature: it rejects if the commitment is not on disk. */
+export function saveSendOutcomes(file = SEND_OUTCOMES_FILE): Promise<void> { return saver.save(file); }
 
 /** Wipe (generation bump), and tests. */
-export function clearSendOutcomes(): void { table.clear(); version++; dirty = true; }
+export function clearSendOutcomes(): void { table.clear(); version++; saver.mark(); }

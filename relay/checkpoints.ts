@@ -19,13 +19,14 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { EngineLedger } from '../src/ledger/engine-ledger.js';
 import { decodeBlock, type Block } from '../src/engine/core/block.js';
 import {
-  checkpointPolicyFrom, cosign, encodeStatement, MAX_POOLED, refereeQuorumError, type D21_DEFAULTS,
+  checkpointPolicyFrom, cosign, encodeStatement, MAX_PENDING_LISTED, MAX_POOLED, refereeQuorumError, type D21_DEFAULTS,
   type CheckpointPolicy, type Cosignature,
 } from '../src/engine/core/checkpoint.js';
 import { potEventsFromChains, ubiClaimOf, type PotEvents } from '../src/engine/core/ubi.js';
 import {
   commitPool, decideRecall, isVoidedHere, saveSendOutcomes, sendOutcomesVersion, signedAnswer,
 } from './send-outcomes.js';
+import { noteSubCovered, saveSubCuts, signedCutOf, subCutsVersion } from './sub-cuts.js';
 import { readJsonBody } from './http-util.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { DEFAULT_NUM_SHARDS } from '../src/engine/core/partition.js';
@@ -63,12 +64,13 @@ export function cosignerLedger(network: 'testnet' | 'mainnet', store: EngineRowS
 export function cosignerView(network: 'testnet' | 'mainnet', store: EngineRowStore = engineBlockStore, now = Date.now()): Built {
   const prior = built.get(network);
   // The referee's commitments are part of the view: a recall committed here voids its receive's credit.
-  const version = `${engineArchiveVersion()}:${sendOutcomesVersion()}`;
+  const version = `${engineArchiveVersion()}:${sendOutcomesVersion()}:${subCutsVersion()}`;
   if (prior && (prior.version === version || now - prior.at < REBUILD_MIN_MS)) return prior;
   const ledger = new EngineLedger(network, DEFAULT_NUM_SHARDS, admissionPolicyFor(network));
   const policy = relayCheckpointPolicy(network);
   ledger.setCheckpointPolicy(policy);
   ledger.setVoidOverlay(h => isVoidedHere(network, h));
+  ledger.setCutOverlay(sub => signedCutOf(network, sub));   // D25: nothing past a cut signed here counts, published or not
   // S42's gate is for holders that are NOT referees: this view already voids what this relay recalled or
   // pooled (the overlay), and a receive archived here committed `claim` unless one of those came first.
   ledger.claimEvidenceRequired = false;
@@ -80,7 +82,8 @@ export function cosignerView(network: 'testnet' | 'mainnet', store: EngineRowSto
   // Chain order first: the fixpoint replay then links each chain in one pass,
   // whatever order the archive file happens to hold (amplification bound).
   blocks.sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : a.index - b.index));
-  const r = ledger.replayPersisted(blocks);
+  // The archive keeps any verified block: one no chain reaches is no proof of anything (S45).
+  const r = ledger.replayPersisted(blocks, undefined, { restore: false });
   dlog(`[Checkpoint] replayed ${network}: ${r.applied} applied, ${r.restored} restored, ${r.failed} refused`);
   const pot = potEventsFromChains(ledger.heldAccountIds().map(id => ledger.getAccountChain(id)), policy);
   const b = { ledger, version, at: now, pot };
@@ -114,13 +117,18 @@ export function cosignCheckpoint(
   const chain = ledger.getAccountChain(pub);
   if (through !== chain.length - 1) return { ok: false, status: 409, error: 'a later block is validated here: a checkpoint goes over the head' };
   const policy = ledger.checkpointPolicy;
+  // D25: a sub cut off here gets no checkpoint past the cut; else, no later cut goes under this one.
+  const cut = ledger.cutOffOf(pub);
+  if (cut && through > cut.index) return { ok: false, status: 409, error: `this sub-account was revoked at #${cut.index}` };
   // D21: the owner's own sends nobody claimed or recalled for poolAfterMs — pooled only under a policy that
   // can referee, and committed here (exclusive with claim and recall) before the statement is signed.
   const poolable = refereeQuorumError(policy) ? [] : ledger.ownUnclaimedSends(pub)
     .filter(b => now >= b.timestamp + policy.poolAfterMs)
     .map(b => b.hash).sort().slice(0, MAX_POOLED);
   const pooled = commitPool(network, poolable, now).sort();
-  const statement = ledger.checkpointStatement(pub, through, { ...ubiClaimOf(chain, pot, policy, now), pooled })!;
+  const statement = ledger.checkpointStatement(pub, through, { ...ubiClaimOf(chain, pot, policy, now), pooled }, now)!;
+  if (statement.pendingReceives.length > MAX_PENDING_LISTED) return { ok: false, status: 409, error: 'too many unshown receives to state' };
+  if (ledger.isSubAccount(pub)) noteSubCovered(network, pub, through);
   return { ok: true, statement: encodeStatement(statement), cosig: cosign(statement, key, now) };
 }
 
@@ -147,8 +155,8 @@ export function handleCheckpoint(req: IncomingMessage, res: ServerResponse, key:
     return;
   }
   console.log(`[Checkpoint] cosigned ${pub.slice(0, 12)}… through #${through}`);
-  // A pool committed for this statement must be durable before it is signed out (D21 exclusivity).
-  saveSendOutcomes().then(() => {
+  // A pool or a sub's covered index committed for this statement must be durable before it is signed out (D21, D25).
+  Promise.all([saveSendOutcomes(), saveSubCuts()]).then(() => {
     res.writeHead(200, headers);
     res.end(JSON.stringify({ statement: bytesToBase64(out.statement), cosig: out.cosig }));
   }, () => { res.writeHead(503, headers); res.end(JSON.stringify({ error: 'could not persist the referee commitment' })); });
