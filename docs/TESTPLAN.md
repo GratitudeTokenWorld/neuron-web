@@ -208,6 +208,9 @@ other input size. Also turn on the client trace
    > face is visible on it and scores above `SOLO_SCORE` (0.3). A small, dim, or
    > angled photo can still fall under that bar. The depth sweep, not this gate,
    > is what catches a screen presented *as* the face.
+   > **Masks and sunglasses (D0b.8):** the app asks people to take them off, nothing refuses them. Do one run in
+   > dark sunglasses and one in a mask, and record the stage each ends in. A run that PASSES means the ask is not
+   > enough and an enforced check is needed (face-models-2.md §8.2 has what was tried).
 2. Expect the app log to read `FaceID: judged by <pub>… on N frames`, then
    `FaceID: 2 attestation(s) collected`.
 3. **Pass:** account opens; balance = 1,000,000 UNIT. Run it **five times**

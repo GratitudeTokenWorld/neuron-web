@@ -678,7 +678,8 @@ accuracy but the training data.
 
 **Refusing covered foreheads needs a decision, not only code.** It would turn away people with a fringe, a
 headscarf or a turban, which Principle 1 forbids; the weakness it guards against is 3 strangers in 10,000 with the *same*
-drawn-on fringe. *Recommendation:* refuse masks and sunglasses only, once a reliable check is measured.
+drawn-on fringe. **Decided 2026-12-25:** masks and
+sunglasses only; asked for in the app, not enforced, because no reliable check exists (DECISIONS D0b.8).
 
 The research advised, with either: refuse covered foreheads, masks and sunglasses at enrolment; average at least
 three frames; refresh the stored face when someone returns; and set the

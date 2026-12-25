@@ -360,6 +360,26 @@ with the gates held fixed.
 SHA-256: `int8` 2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a,
 `int8bq` fb143eea07838aa532d1c95df5f69899974ea0140e1fba05e94204be13ed74ee.
 
+### 8.2 A check for masks and sunglasses (2026-12-25): measured, not good enough
+
+Logistic regression on the aligned 112 px crop (14×14 grids of brightness, edges and colour), trained on masks and
+sunglasses drawn on half of FairFace and LFW, tested on the other half, Georgia Tech, MUCT and real photographs. MEASURED, per
+photograph; t is the score threshold.
+
+| | caught, drawn | caught, real | wrongly flagged |
+|---|---|---|---|
+| Mask, t = 1 | 98 % (FairFace), 99.9 % (MUCT) | **45 %** of 248 | 3 of 3,740 MUCT |
+| Mask, retrained with real masks, t = 1 | – | 82 % (5-fold) | 9 of 3,740 MUCT; 0.6–1.6 % of FairFace by group |
+| Sunglasses, t = 3 | 93 % (MUCT), 85 % (Georgia Tech) | 88 % of the set-aside ones | 3 of 3,740 MUCT, all ordinary glasses |
+
+- **Drawn masks overstate a mask detector badly.** The real ones are 556 photographs from an MIT-licensed set
+  (Hugging Face `poolrf2001/FaceMask`), padded because they are tight crops. It holds repeated photographs, so 82 % is
+  flattering. The set-aside sunglasses were picked by an earlier version of the same detector, so 88 % is flattering too.
+- **Sunglasses errors are uneven.** Counted by eye among frontal FairFace flags at t = 3: about 5 bare or shadowed Black faces of
+  1,228 (all 22 flags viewed), about 1 White face of 1,540 (32 of 46 flags viewed). Training on synthetic eye shadows did not help (Georgia Tech false flags 0 → 1, real sunglasses 88 → 57 %).
+- Our detector finds a face in 45 % of the masked photographs and 92 % of the unmasked ones from the same set, so the presence
+  rule already works against masks. Whether a masked or sunglassed person can finish smile, open mouth and closed eyes is NOT measured.
+
 ## 9. Key rounding
 
 Keys use the *stored* vector, rounded to steps of 0.1 (`quantizeDescriptor`), never a live one
