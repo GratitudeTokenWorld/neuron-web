@@ -24,7 +24,7 @@ import {
 } from './smoke/manifest';
 import { GossipSubAdapter, GossipSubHub, RelayHub } from './smoke/hubs';
 import { withStorageChannel, storageSignal, type SignalHub } from './smoke/storage-channel';
-import { PeerFallbacks, planFetch, fetchInStages } from './smoke/peer-fetch';
+import { PeerFallbacks, planFetch, fetchInStages, PROBE_BYTES, type BlockSource } from './smoke/peer-fetch';
 import { DialHealth, isDialTimeout } from './smoke/dial-health';
 import { PathWrites } from './smoke/path-writes';
 import { OpfsBlocks } from './smoke/opfs';
@@ -444,16 +444,8 @@ export class SmokeStore {
     // Who actually served, for crediting: the FIRST verified response — the
     // one Promise.any resolves with; a later responder must not overwrite it.
     let servedBy: string | undefined;
-    const fetchFromPeer = async (peer: string): Promise<Uint8Array> => {
-      const url = `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cidStr}`;
-      console.log(`[SmokeStore] retrieve: fetching ${shortCid}… from ${peer.slice(0, 12)}`);
-      const t0 = performance.now();
-      const resp = await this.peerFetch(peer, url);
-      if (!resp.ok) throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`);
-      const data = new Uint8Array(await resp.arrayBuffer());
-      // Content addressing is the only integrity check a peer cannot fake: a
-      // block that does not hash to its CID is never stored, served or credited.
-      if (!await verifyCID(cidStr, data)) throw new Error(`peer ${peer.slice(0, 8)} sent bytes that do not match the CID`);
+    const t0 = performance.now();
+    const source = this.blockSource(cidStr, 'retrieve', async (peer, data) => {
       this.peerFallbacks.touch(peer);
       servedBy ??= peer;
       const mb = (data.byteLength / 1_048_576).toFixed(2);
@@ -468,12 +460,61 @@ export class SmokeStore {
           throw err;
         }
       }
-      return data;
-    };
+    });
 
-    const data = await fetchInStages({ mesh, custody }, fetchFromPeer, timeoutMs, () =>
+    const data = await fetchInStages({ mesh, custody }, source, timeoutMs, () =>
       console.log(`[SmokeStore] retrieve: ${shortCid}… mesh miss — falling back to ${custody.length} provider(s)`));
     return { data, servedBy };
+  }
+
+  /**
+   * One block as fetchInStages reads it: a probe of the first bytes, then the
+   * whole block. Content addressing is the only integrity check a peer cannot
+   * fake: bytes that do not hash to the CID never reach `accept`.
+   */
+  private blockSource(
+    cid: string, what: string, accept: (peer: string, data: Uint8Array) => Promise<void> = async () => {},
+  ): BlockSource<Uint8Array> {
+    const short = `${cid.slice(0, 20)}…`;
+    const checked = async (peer: string, data: Uint8Array): Promise<Uint8Array> => {
+      if (!await verifyCID(cid, data)) {
+        console.warn(`[SmokeStore] ${what}: ${peer.slice(0, 12)} sent bytes that do not match ${short}`);
+        throw new Error(`peer ${peer.slice(0, 8)} sent bytes that do not match the CID`);
+      }
+      await accept(peer, data);
+      return data;
+    };
+    const ask = async (peer: string, init?: RequestInit): Promise<Response> => {
+      let resp: Response;
+      try { resp = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cid}`, init); }
+      catch (e) { throw new Error(`peer ${peer.slice(0, 8)}: ${smokeErrStr(e)}`); }
+      if (!resp.ok) throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`);
+      return resp;
+    };
+    return {
+      probe: async (peer) => {
+        const resp = await ask(peer, { headers: { Range: `bytes=0-${PROBE_BYTES - 1}` } });
+        const total = Number(/\/(\d+)$/.exec(resp.headers.get('content-range') ?? '')?.[1] ?? NaN);
+        // Drained even when the block is larger: an unread body stays queued on the shared channel.
+        const head = new Uint8Array(await resp.arrayBuffer());
+        // 200 = Range not honoured: that was the whole block.
+        return resp.status === 200 || total <= head.byteLength ? checked(peer, head) : undefined;
+      },
+      whole: async (peer, progress) => {
+        console.log(`[SmokeStore] ${what}: fetching ${short} from ${peer.slice(0, 12)}`);
+        const resp = await ask(peer);
+        if (!resp.body) throw new Error(`peer ${peer.slice(0, 8)} sent no body`);
+        const reader = resp.body.getReader();
+        const parts: Uint8Array[] = [];
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          parts.push(value);
+          progress();
+        }
+        return checked(peer, concatBytes(parts));
+      },
+    };
   }
 
   async verifyBlockIntegrity(cidStr: string, data: Uint8Array): Promise<boolean> {
@@ -870,35 +911,7 @@ export class SmokeStore {
         throw new Error(`Block not found locally and no peer address available: ${cidStr.slice(0, 16)}`);
       }
 
-      const timeout = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`fetch timeout after ${timeoutMs}ms`)), timeoutMs));
-
-      const fetchFromPeer = async (peer: string): Promise<Uint8Array> => {
-        const url = `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cidStr}`;
-        console.log(`[SmokeStore] cache: fetching ${cidStr.slice(0, 20)}… from ${peer.slice(0, 12)}`);
-        const t0 = performance.now();
-        let resp: Response;
-        try {
-          resp = await this.peerFetch(peer, url);
-        } catch (e) {
-          console.warn(`[SmokeStore] cache: fetch failed from ${peer.slice(0, 12)} —`, smokeErrStr(e));
-          throw new Error(`peer ${peer.slice(0, 8)}: ${smokeErrStr(e)}`);
-        }
-        if (!resp.ok) {
-          console.warn(`[SmokeStore] cache: peer ${peer.slice(0, 12)} returned HTTP ${resp.status}`);
-          throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`);
-        }
-        const data = new Uint8Array(await resp.arrayBuffer());
-        if (!await verifyCID(cidStr, data)) {
-          console.warn(`[SmokeStore] cache: ${peer.slice(0, 12)} sent bytes that do not match ${cidStr.slice(0, 20)}…`);
-          throw new Error(`peer ${peer.slice(0, 8)} sent bytes that do not match the CID`);
-        }
-        const mb = (data.byteLength / 1_048_576).toFixed(2);
-        console.log(`[SmokeStore] cache: received ${mb} MB from ${peer.slice(0, 12)} in ${(performance.now() - t0).toFixed(0)} ms`);
-        return data;
-      };
-
-      const data = await Promise.race([Promise.any(candidates.map(fetchFromPeer)), timeout]);
+      const data = await fetchInStages({ mesh: [], custody: candidates }, this.blockSource(cidStr, 'cache'), timeoutMs, () => {});
 
       if (data.byteLength >= OPFS_WRITE_THRESHOLD) {
         await this.opfs.write(cidStr, data);

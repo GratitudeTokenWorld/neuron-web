@@ -919,6 +919,16 @@ restart.
 
 ---
 
+### 34. A lookup that works only because the test network is small (2026-12-25)
+
+A reader asks the 8 providers it heard from last whether they have a file. Every test network has fewer than about 30 providers and
+10 copies, so one of the 8 always has it, and nobody noticed that no lookup exists (ARCHITECTURE §13 S63: 7.8 % at 1,000 providers).
+Beside it, the same reads raced whole blocks from all 8 with no way to cancel the losers: the read was fast, so the
+8× bytes never showed (S64).
+
+**Screen for:** any "ask the peers we know" — compute the hit chance at 1,000 and 100,000 peers, not at 10. Any race
+(`Promise.any`, `Promise.race`) — what do the losers cost, and can they be stopped? Count bytes sent, not only time taken.
+
 ## Stress-test for these
 
 Ordered by what would hurt most, not by ease.

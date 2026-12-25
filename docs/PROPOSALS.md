@@ -1,7 +1,7 @@
 # Proposals awaiting Lucian's decision
 
 Written 2026-09-26 (D0–D9, from research Q1–Q8), extended 2026-10-17 (D10–D12),
-2026-10-19 (D13–D14), 2026-12-19 (D15–D18), 2026-12-20 (D19–D21), 2026-12-21 (D22–D27) and 2026-12-24 (D28–D31, D0b); **open: D22, D23, D26**. **Re-verified against the code 2026-12-15 at HEAD
+2026-10-19 (D13–D14), 2026-12-19 (D15–D18), 2026-12-20 (D19–D21), 2026-12-21 (D22–D27) and 2026-12-24 (D28–D31, D0b); **open: D22, D23, D26, D32**. **Re-verified against the code 2026-12-15 at HEAD
 `a641b40`; D0 and D14 researched 2026-12-19
 ([research/2026-12-19/d0-d14.md](research/2026-12-19/d0-d14.md)).** This is the single list of what awaits Lucian. When he decides, the
 decision moves to [DECISIONS.md](DECISIONS.md) and this file keeps only what is
@@ -714,6 +714,44 @@ Relatives, real phones and webcam captures months apart are not measured.
 
 *Recommendation:* a as the direction, b later. Neither helps until question 5 is
 solved.
+
+## Part 13. Surfaced 2026-12-25 — how many copies a popular file needs (D32)
+
+Measured in `sim/popular-file.ts`. The copy limit is the third problem, not the first.
+
+1. **Readers cannot find the copies** (ARCHITECTURE §13 S63). In a network of 1,000 providers a stranger finds one of 10 copies
+   7.8 % of the time, and one of 30 copies 22 %.
+2. **Each read downloaded the block up to 8 times** (S64). Fixed 2026-12-25; no decision needed.
+3. **Capacity.** Copies needed so the slowest reader of a 1 MB image waits at most 3 s, arrivals decaying over 10 minutes:
+
+| readers | 8 downloads per read (before) | one download (now) | one download, and readers pass it on |
+|---|---|---|---|
+| 1,000 | 10 | 2 | 1 |
+| 100,000 | 953 | 120 | 22 |
+| 1,000,000 | 9,525 | 1,191 | 219 |
+| 10,000,000 | 95,242 | 11,906 | 2,184 |
+
+ASSUMED: 10 Mbit/s up, 50 down; a passing reader gives a quarter of its upload and stays 60 s. With 30 copies and a million
+readers the slowest waits 10 s if readers pass it on and 6.6 hours if not. A reader who gives 10 % and leaves after 5 s passes on 0.6 copies, and
+the gain is gone. A film above about 2.5 Mbit/s is never carried by its viewers alone.
+
+**D32 (a) — how does a reader find holders?**
+
+| option | cost | weakness |
+|---|---|---|
+| 1. The owner signs the list of holders it has proven; relays serve it on request, like the file record | about 0.4–1 KB per public file, bounded by the copy limit | goes stale while the owner is offline |
+| 2. Each holder tells the relays what it holds | the same, sent by holders | anyone can claim to hold anything; readers waste probes |
+| 3. A lookup spread over all nodes (DHT) | no relay needed | open to floods of false entries; rejected before for the file index (§8.5) |
+
+*Recommendation:* 1. Only the owner has checked its holders, and a reader's 16 KB probe skips the stale ones.
+
+**D32 (b) — do readers pass popular files on?** It cuts the copies needed about 5 times and grows with the audience, but it shows other
+readers of the same public file that this device read it. *Recommendation:* devices that already offer storage do it automatically;
+everyone else only if they switch it on. Never for private files.
+
+**D32 (c) — the limit of 30.** It stops an owner from conscripting other people's disks by claiming demand.
+*Recommendation:* keep 30 until (a) and (b) work, then let the limit rise with the number of distinct verified humans seen reading, which an
+owner cannot invent. The rate is to be measured first.
 
 ## Part 9. Carried over from the deleted HANDOFF.md
 

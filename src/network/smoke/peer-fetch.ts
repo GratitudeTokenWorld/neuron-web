@@ -90,47 +90,108 @@ export function planFetch(
 }
 
 /**
- * Run the plan: race the mesh under `meshDeadlineMs`, and only on a miss race
- * custody — so a provider is never paid for a read the mesh would have served
- * (DECISIONS.md #69) and popular reads come off the custody fleet
- * (ARCHITECTURE.md §8.1, §11). `timeoutMs` bounds the whole read.
+ * First bytes asked of every candidate. A block this small arrives whole in
+ * that one round trip; a larger one is then downloaded from ONE peer. Racing
+ * whole blocks sent up to MAX_PARALLEL_FETCH times the bytes read, because the
+ * transport cannot cancel a loser (sim/popular-file.ts).
  */
-export async function fetchInStages<T>(
+export const PROBE_BYTES = 16 * 1024;
+
+/** No byte from the running download(s) for this long: another peer that answered joins. ASSUMED. */
+export const STALL_MS = 2_000;
+
+/** A download still running after this long gets company, then again at each doubling: a trickling peer cannot hold a read. ASSUMED. */
+export const SLOW_MS = 8_000;
+
+export interface BlockSource<T> {
+  /** Ask for the first PROBE_BYTES: the block itself if that is all of it, undefined if there is more; rejects when the peer cannot serve it. */
+  probe(peer: string): Promise<T | undefined>;
+  /** The whole block, verified. `progress` on every piece received. */
+  whole(peer: string, progress: () => void): Promise<T>;
+}
+
+/**
+ * Run the plan: ask the mesh first, and custody only when no mesh peer is
+ * serving by `meshDeadlineMs`, or the mesh fails or stalls — so a provider is
+ * not paid for a read the mesh serves (DECISIONS.md #69; ARCHITECTURE.md §8.1,
+ * §11). Custody JOINS the mesh requests still in flight, never replaces them: a
+ * fresh WebRTC dial takes ~1.6–2 s (MEASURED, T9 traces 2026-12-20), and
+ * abandoning it turned a read that was arriving into "Content not found".
+ * `timeoutMs` bounds the whole read.
+ */
+export function fetchInStages<T>(
   plan: Pick<FetchPlan, 'mesh' | 'custody'>,
-  fetchFromPeer: (peer: string) => Promise<T>,
+  source: BlockSource<T>,
   timeoutMs: number,
   onMeshMiss: () => void,
   meshDeadlineMs = MESH_FIRST_DEADLINE_MS,
 ): Promise<T> {
-  const timeout = new Promise<never>((_, reject) =>
-    setTimeout(() => reject(new Error(`retrieve timeout after ${timeoutMs}ms`)), timeoutMs));
-
-  const tryStage = async (stage: readonly string[], budgetMs: number): Promise<T> => {
-    if (stage.length === 0) throw new Error('no peers in stage');
-    const deadline = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('stage deadline')), budgetMs));
-    return Promise.race([Promise.any(stage.map(fetchFromPeer)), deadline]);
-  };
-
-  if (plan.mesh.length > 0) {
-    const mesh = Promise.any(plan.mesh.map(fetchFromPeer));
-    mesh.catch(() => { /* raced below; a miss is reported there */ });
-    const deadline = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('stage deadline')), meshDeadlineMs));
-    try {
-      return await Promise.race([mesh, deadline, timeout]);
-    } catch {
+  return new Promise<T>((resolve, reject) => {
+    const ready: string[] = [];           // answered the probe, not downloading yet
+    let probing = 0, running = 0, wanted = 1, over = false;
+    let custodyAsked = false;
+    let lastByteAt = Date.now();
+    let lastError: unknown = new Error('no peers in stage');
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const end = (settle: () => void) => {
+      if (over) return;
+      over = true;
+      for (const t of timers) clearTimeout(t);
+      clearInterval(stall);
+      settle();
+    };
+    const pump = () => {
+      while (!over && running < wanted && ready.length > 0) {
+        running++;
+        lastByteAt = Date.now();
+        source.whole(ready.shift()!, () => { lastByteAt = Date.now(); }).then(
+          (v) => end(() => resolve(v)),
+          (e) => { lastError = e; running--; next(); },
+        );
+      }
+    };
+    const ask = (peers: readonly string[]) => {
+      probing += peers.length;
+      for (const p of peers) {
+        source.probe(p).then(
+          (v) => { probing--; if (v !== undefined) end(() => resolve(v)); else { ready.push(p); pump(); } },
+          (e) => { lastError = e; probing--; next(); },
+        );
+      }
+    };
+    const askCustody = () => {
+      if (over || custodyAsked) return;
+      custodyAsked = true;
       // Logged by the caller: a silent fall-through is indistinguishable from
       // the mesh never being tried (SCREENING.md §2).
-      onMeshMiss();
-      // Custody JOINS the mesh fetches still in flight rather than replacing
-      // them: a fresh WebRTC dial takes ~1.6–2 s through the relay (MEASURED,
-      // T9 traces 2026-12-20) against this deadline, and with no custody peer
-      // abandoning it turned a read that was arriving into "Content not found".
-      const custody = tryStage(plan.custody, timeoutMs);
-      custody.catch(() => { /* raced below */ });
-      return Promise.race([Promise.any([mesh, custody]), timeout]);
+      if (plan.mesh.length > 0) onMeshMiss();
+      ask(plan.custody);
+    };
+    /** Something ended: start what is waiting, and give up only when nothing is left anywhere. */
+    const next = () => {
+      pump();
+      if (over || running > 0 || probing > 0) return;
+      askCustody();
+      if (running === 0 && probing === 0) end(() => reject(lastError));
+    };
+    const addOne = () => {
+      wanted = running + 1;
+      pump();
+      if (running < wanted) askCustody();
+    };
+    const slow = (ms: number) => timers.push(setTimeout(() => { if (running > 0) addOne(); slow(ms * 2); }, ms));
+
+    const stall = setInterval(() => {
+      if (running > 0 && Date.now() - lastByteAt >= STALL_MS) { lastByteAt = Date.now(); addOne(); }
+    }, STALL_MS / 4);
+    slow(SLOW_MS);
+    timers.push(setTimeout(() => end(() => reject(new Error(`retrieve timeout after ${timeoutMs}ms`))), timeoutMs));
+    if (plan.mesh.length > 0) {
+      timers.push(setTimeout(() => { if (running === 0) askCustody(); }, meshDeadlineMs));
+      ask(plan.mesh);
+    } else {
+      askCustody();
+      next();
     }
-  }
-  return Promise.race([tryStage(plan.custody, timeoutMs), timeout]);
+  });
 }

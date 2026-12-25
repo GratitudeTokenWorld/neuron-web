@@ -3,6 +3,9 @@ import { SmokeStore, stunServersFromBootstrap } from './smoke-store';
 import { MAX_CLAIMANTS_PER_CID } from './storage/claims';
 import { parseStorageSignal, MAX_STORAGE_MSG_BYTES } from './smoke/storage-channel';
 import { DIAL_TIMEOUT_MS } from './smoke/dial-health';
+import { PROBE_BYTES } from './smoke/peer-fetch';
+import { createBlockHandler } from './smoke/block-server';
+import { computeCID } from './smoke/cid';
 
 const claimsOf = async (store: SmokeStore, cid: string) => (await store.getClaims(cid))?.claims;
 
@@ -326,5 +329,52 @@ describe('SmokeStore.fetchRangeTimed — a calibration throughput sample (D11 la
   it('a provider that never finishes is a failed sample, not a slow one that hangs the walk', async () => {
     const { store } = slowPeer({ size: 8 * 1024 * 1024, dialMs: 0, msPerFrame: 1_000 });
     await expect(store.fetchRangeTimed('peer', 'bafkcid', 1024 * 1024, 50)).rejects.toThrow(/timeout/);
+  });
+});
+
+describe('SmokeStore reads a block once, however many peers have it (sim/popular-file.ts)', () => {
+  /** Eight peers holding the block, each the REAL block handler; counts the body bytes they send. */
+  async function eightHolders(size: number) {
+    const block = new Uint8Array(size).map((_, i) => i * 31);
+    const cid = await computeCID(block);
+    const sent = new Map<string, number>();
+    const serve = createBlockHandler({
+      fs: { exists: async (p: string) => p === `/blocks/${cid}`, read: async () => block } as never,
+      opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+    });
+    const { store } = storeWith(async (url, init) => {
+      const res = await serve(new Request(url, init));
+      const body = await res.arrayBuffer();
+      const host = new URL(url).hostname;
+      sent.set(host, (sent.get(host) ?? 0) + body.byteLength);
+      return new Response(body, res);
+    });
+    const { files, store: over } = storeOverMemoryFs();
+    Object.assign(store as unknown as Record<string, unknown>, {
+      fs: (over as unknown as { fs: unknown }).fs, writes: { write: async (p: string, d: Uint8Array) => { files.set(p, d); } },
+      opfs: { read: async () => undefined, exists: async () => false, write: async () => {} },
+    });
+    const total = () => [...sent.values()].reduce((a, b) => a + b, 0);
+    return { store, cid, block, total, holders: Array.from({ length: 8 }, (_, i) => `h${i}`) };
+  }
+
+  it('a 1 MB block costs one download plus eight probes, not eight downloads', async () => {
+    const { store, cid, block, total, holders } = await eightHolders(1_000_000);
+    const read = await store.retrieveWithSource(cid, 5_000, holders);
+    expect(read.data).toEqual(block);
+    expect(holders).toContain(read.servedBy);
+    expect(total()).toBe(1_000_000 + 8 * PROBE_BYTES);
+  });
+
+  it('a holder taking a copy costs its sources one download too', async () => {
+    const { store, cid, total, holders } = await eightHolders(1_000_000);
+    await store.cache(cid, 5_000, holders[0], undefined, holders.slice(1));
+    expect(total()).toBe(1_000_000 + 8 * PROBE_BYTES);
+  });
+
+  it('a block no larger than the probe arrives in that one round trip', async () => {
+    const { store, cid, block, total, holders } = await eightHolders(PROBE_BYTES);
+    expect((await store.retrieveWithSource(cid, 5_000, holders)).data).toEqual(block);
+    expect(total()).toBeLessThanOrEqual(8 * PROBE_BYTES);
   });
 });

@@ -76,7 +76,7 @@ function peer(addr: string, opts: Partial<Peer> = {}): Peer {
 /** smoke's `Network.Http.fetch`, routed to the in-memory peers by host. */
 const network = {
   Http: {
-    fetch: async (url: string, init?: { method?: string; body?: string }) => {
+    fetch: async (url: string, init?: { method?: string; body?: string; headers?: { Range?: string } }) => {
       const m = /^http:\/\/([^:/]+):\d+\/(block\/(.+)|receipt|provider\/(.+))$/.exec(url);
       const p = m ? peers.get(m[1]!) : undefined;
       if (!m || !p) throw new Error(`unreachable ${url}`);
@@ -90,10 +90,14 @@ const network = {
       }
       const cid = m[3]!;
       const data = p.blocks.get(cid);
-      if (!data) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
-      p.servedCount.set(cid, (p.servedCount.get(cid) ?? 0) + 1);
+      if (!data) return new Response(null, { status: 404 });
       const out = p.corrupt ? Uint8Array.from(data, (v, i) => (i === 0 ? v ^ 0xff : v)) : data;
-      return { ok: true, status: 200, arrayBuffer: async () => out.buffer };
+      // As block-server.ts answers: a probe gets its range, and counts as served only if that was the whole block.
+      const last = /^bytes=0-(\d+)$/.exec(init?.headers?.Range ?? '');
+      const n = last ? Math.min(Number(last[1]) + 1, out.byteLength) : out.byteLength;
+      if (n === out.byteLength) p.servedCount.set(cid, (p.servedCount.get(cid) ?? 0) + 1);
+      return new Response(out.slice(0, n), last
+        ? { status: 206, headers: { 'Content-Range': `bytes 0-${n - 1}/${out.byteLength}` } } : { status: 200 });
     },
   },
 };
