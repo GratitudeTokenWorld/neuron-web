@@ -1,5 +1,5 @@
 /**
- * The face model: OpenCV's SFace with 8-bit weights, run on the tfjs each side already has (WebGL in the browser,
+ * The face model, 8-bit weights, run on the tfjs each side already has (WebGL in the browser,
  * WebAssembly in the relay's worker), so no second inference engine ships. Alignment, network and unit length live
  * here, once, for both sides. File built by scripts/face-model/convert-sface.py; why this model: DECISIONS D0b.1.
  *
@@ -8,7 +8,7 @@
 
 /**
  * Stored beside every face and sealed face. Vectors of two models cannot be compared, so a change to the model,
- * its weights or the alignment below needs a new name (face-models.md §7).
+ * its weights or the alignment below needs a new name (ARCHITECTURE.md §10.6).
  */
 export const FACE_MODEL = 'sface-w8-1';
 export const DESCRIPTOR_LENGTH = 128;

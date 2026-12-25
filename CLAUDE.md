@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-25, after the new face model; pruning prerequisites 1, 2, 3, 7, 9, the D0b sim, S56, S57, S59, S61, revoked NFTs and D31): **2,863 tests, no expected-fail holes / 254 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-25, after the new face model; pruning prerequisites 1, 2, 3, 7, 9, the D0b sim, S56, S57, S59, S61, revoked NFTs and D31): **2,844 tests, no expected-fail holes / 254 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -197,7 +197,7 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
 - Use `detectAllFaces` and abort on >1 face — `detectSingleFace` returns the
   best of two, which let a photo beside a real head enrol.
 - **"Same human?" is decided on RAW descriptors at `MATCH_THRESHOLD` 0.90**
-  (provisional, from published photographs; averages are scaled back to length 1), in
+  (provisional; averages are scaled back to length 1), in
   these gates kept in agreement: `compareFaces` (recovery; and on the relays,
   D14: sweep frames vs the sampled canonical on judge and checker, drawn rest
   frames on the checker — `relay/judge/session.ts`, `spot.ts`) and
@@ -216,9 +216,10 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   (SCREENING §23).
 - The face model is `src/core/face/sface.ts` (`FACE_MODEL`, D0b.1). Its name is stored with every face and sealed
   canonical; two models' vectors are never compared. New weights or alignment = a new name, and after launch both models run.
-- **Public text never names the face model or gives its specs, limits, statistics or test results** (D0b.9): not the
-  README, the app's UI and help pages, release notes, PR text, the wiki or a website. They stay in this file and `docs/`.
-  The one exception is the licence notice shipped beside the weights (`public/models/`), which the licence requires.
+- **Public text never names the face model or gives its specs, statistics or test results** (D0b.9), and this
+  repository is public: not the README, `docs/`, code comments, commit messages, PR text, the app's UI and help
+  pages, release notes or a website. They go in the private repo `GratitudeTokenWorld/neuron-web-private` (cloned
+  beside this one). Stays because it must: the code and weights the app runs, and the licence notice beside them.
 - Faces are erased by a testnet reset only, never by an update or restart
   (DECISIONS 2026-12-24). A relay loader uses `readStored`: no file = empty,
   anything unreadable stops the relay — never start empty and overwrite (S61).

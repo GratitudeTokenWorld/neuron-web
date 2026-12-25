@@ -150,7 +150,7 @@ export function unbindSlot(e: FaceEntry, accountId: string, now: number) {
 export async function loadFaceDB() {
   const entries = await readStoredList<FaceEntry>(FACE_DB_FILE);
   // Refused, never skipped: an entry this relay cannot compare is a person who could enrol again (and, dropped, a face
-  // erased by an update — DECISIONS 2026-12-24). A model change must run both models: face-models.md §7.
+  // erased by an update — DECISIONS 2026-12-24). A model change must run both models: ARCHITECTURE.md §10.6.
   const other = entries.find(e => e.model !== FACE_MODEL);
   if (other) throw new Error(`${FACE_DB_FILE} holds faces of model ${other.model ?? 'unknown'}; this relay runs only ${FACE_MODEL}. Nothing was changed. Run a version that has both, or reset the test network`);
   setFaceDB(entries);

@@ -111,7 +111,7 @@ Rules that will save you a debugging session:
 > a descriptor sent to it. This run is also **the measurement the server-side
 > thresholds are waiting for**: the liveness thresholds are the client's
 > (measured on browser traces), now applied by wasm to JPEG frames on the
-> relay, and the new sweep-frame identity gate (0.90 since the SFace model, 2026-12-25) has never seen a real
+> relay, and the new sweep-frame identity gate (0.90 since the 2026-12-25 model) has never seen a real
 > camera. Nothing about D14's thresholds is final until this row is green.
 
 Run it from the dev server **without** `LOCAL_ONLY` and **without**
@@ -210,7 +210,7 @@ other input size. Also turn on the client trace
    > is what catches a screen presented *as* the face.
    > **Masks and sunglasses (D0b.8):** the app asks people to take them off, nothing refuses them. Do one run in
    > dark sunglasses and one in a mask, and record the stage each ends in. A run that PASSES means the ask is not
-   > enough and an enforced check is needed (face-models-2.md §8.2 has what was tried).
+   > enough and an enforced check is needed (what was tried: the private research repo, D0b.9).
 2. Expect the app log to read `FaceID: judged by <pub>… on N frames`, then
    `FaceID: 2 attestation(s) collected`.
 3. **Pass:** account opens; balance = 1,000,000 UNIT. Run it **five times**

@@ -6,8 +6,7 @@
 Input: https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface (Apache-2.0).
 The network is a plain chain: (conv, batch norm, PReLU) x 27, batch norm, dense, batch norm. Weights are
 stored in 8 bits with one scale per output channel (the first axis of the ONNX weight), except layers of at most
-EXACT weights: rounding those too moved vectors by 0.04-0.46 for 0.1 MB saved. Everything else stays 32-bit, and batch norms are folded to `x * mul + add`. Layout: src/core/face/sface.ts, `parseSface`.
-Accuracy against the original: docs/research/2026-12-24/face-models-2.md, sections 4 and 8.1.
+EXACT weights. Everything else stays 32-bit, and batch norms are folded to `x * mul + add`. Layout: src/core/face/sface.ts, `parseSface`.
 """
 import hashlib, json, struct, sys
 import numpy as np

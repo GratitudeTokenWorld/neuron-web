@@ -7,8 +7,8 @@ import { alignFace, CROP, FACE_MODEL, loadSface, unitLength, type FaceNet } from
 import { MODEL_DIR } from './pool.js';
 
 /**
- * The face model against numbers computed by ONNX Runtime from the file whose accuracy was measured
- * (research/2026-12-24/face-models-2.md): the same crop must give the same vector, or the measurements do not apply.
+ * The face model against numbers computed by ONNX Runtime from the file that was
+ * tested: the same crop must give the same vector, or those tests do not apply.
  */
 const file = readFileSync(path.join(MODEL_DIR, `${FACE_MODEL}.bin`));
 const golden = JSON.parse(readFileSync(path.join(import.meta.dirname, 'face-net.golden.json'), 'utf8')) as { seeds: number[]; vectors: number[][] };

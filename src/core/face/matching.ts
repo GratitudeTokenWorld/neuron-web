@@ -9,9 +9,7 @@ import { DESCRIPTOR_LENGTH, FACE_MODEL, unitLength } from './sface.js';
 /**
  * Euclidean distance below which two RAW descriptors are the same person —
  * enforced in `compareFaces` (recovery) and the relay's `findMatchingFace`
- * (Sybil); the two gates must agree. PROVISIONAL (D0b.1): set on published photographs, three averaged against three,
- * through this code path — misses 0.03 % (press, other days) and 0.2 % (webcams), no stranger in 1.1 M press pairs;
- * one frame against three misses 2.7 % and 0.5 %. To be reset from our own webcam captures. ARCHITECTURE.md §10.6.
+ * (Sybil); the two gates must agree. PROVISIONAL (D0b.1): to be reset from our own webcam captures. ARCHITECTURE.md §10.6.
  */
 export const MATCH_THRESHOLD = 0.9;
 export const ENROLLMENT_SAMPLES = 3;

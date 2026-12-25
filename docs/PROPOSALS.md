@@ -52,7 +52,7 @@ drift findings of the 2026-09-22 reverse pass — a different series.
 | **D29** | **✔ DECIDED 2026-12-24 (DECISIONS.md), not built** · Counting verified / active humans without scanning the network | Per-attester signed open logs summed by judge (exact, 25.6 KB of heads at 10¹⁰); "active" = a cosigner-dated record in the window; active counts by sampling the logs (± 1 pt at 16,590); never sum money by sampling; D0b registry before more attesters (S6) | **Nothing built.** Sim: `sim/human-count.ts` (18); [research/2026-12-21/D29-counting-humans.md](research/2026-12-21/D29-counting-humans.md) |
 | **D30** | **✔ DECIDED 2026-12-24 (DECISIONS.md), not built** (outline approved 2026-12-20) · Governance: active verified humans vote on release hashes | Keep "yes ≥ 50 % + 1 of active" (no no-show paradox) but add revocable delegation, or it is never met; ballots ≈ 512 B on the voter's own chain; sampled tally with margin (≈ 53 %); sponsor rule instead of the 12-fail bar; activation at each chain's next checkpoint; disable-only emergency releases; **advisory until identity is decentralised** | **Nothing built.** Sim: `sim/governance-vote.ts` (20); [research/2026-12-21/D30-governance.md](research/2026-12-21/D30-governance.md) |
 | **D31** | **✔ DECIDED and built 2026-12-24 (a) (DECISIONS.md)** · Which clients may start an account from its checkpoint instead of its full history | Accounts you follow: yes. Your own account: full history while a relay still has it. Relays that cosign: never | Clients use it for accounts they follow (ARCHITECTURE §4.6 *Starting at a checkpoint*). The cost of a start: it trusts the k cosigners (today both relays, one operator) for everything before the checkpoint; a full replay catches even them lying. The saving is a chain's whole history. Options: (a) as recommended; (b) everyone starts at checkpoints: smallest, and nobody but the relays would notice a false one; (c) nobody until the attesters are independent parties: safest, and pruning saves ordinary devices nothing until then |
-| **D0b** | **✔ DECIDED 2026-12-24/25 (DECISIONS.md; face model built); open: what second check clears a wrongly refused person** · Stopping one human from opening accounts at different relays | Three relays: signatures from 2 (no rule change). Before anyone else runs a relay: four relays, signatures from 3. But first decide what the face check may refuse: at our threshold the model mistakes strangers for each other too often to be the final word beyond about 100 people | **Nothing built.** Seven questions in Part 12. Sim: `sim/face-registry.ts` (28); [research/2026-12-24/D0b-face-registry.md](research/2026-12-24/D0b-face-registry.md), [face-models.md](research/2026-12-24/face-models.md), [face-models-2.md](research/2026-12-24/face-models-2.md) |
+| **D0b** | **✔ DECIDED 2026-12-24/25 (DECISIONS.md; face model built); open: what second check clears a wrongly refused person** · Stopping one human from opening accounts at different relays | Three relays: signatures from 2 (no rule change). Before anyone else runs a relay: four relays, signatures from 3. The face check alone cannot be the final word on who is refused | Questions in Part 12. Sim: `sim/face-registry.ts`; research in the private research repo (D0b.9) |
 
 **Method (D0–D9).** Four research streams, each owning linked questions so the
 answers could not pull against each other (Lucian, 2026-09-26: "Make sure that
@@ -595,20 +595,17 @@ below that depends on an earning rate uses today's code value as a parameter.
 
 **Decided 2026-12-24 as recommended, except question 5: research a better face
 model within size and speed limits; the second signal was not taken up
-(DECISIONS.md).** Research, figures and sources:
-[research/2026-12-24/D0b-face-registry.md](research/2026-12-24/D0b-face-registry.md).
+(DECISIONS.md).** Research, figures and sources are in
+the private research repo (D0b.9).
 
 Two facts to decide with:
 
 - **Any two groups of 2 out of 3 relays share a relay.** The shared relay
   recognises the face and refuses. So three honest relays are safe with today's
   rule. Four relays with 2 signatures are not.
-- **The face model confuses strangers.** At our threshold, on published photo
-  sets, between 1 in 12,700 and 1 in 60 pairs of different people count as the
-  same person. With one account per face, 1 in 100 honest newcomers is refused
-  once 1 to 130 people are enrolled, and half of them at about 40 to 9,000.
-  Black people are refused far more often. It has not been measured on our own
-  webcam capture.
+- **The face model sometimes takes two strangers for one person**, some groups
+  of people more often than others. With one account per face, honest newcomers
+  are refused once enough people are enrolled.
 
 **1. How many relays, and how many must sign?**
 
@@ -652,47 +649,11 @@ the others could sign: every relay must hand out a ticket.
 *Recommendation:* c, and keep 3 accounts per face on testnet until it exists. Do
 not run one account per face with real people before this is answered.
 
-**5. Which face model? ✔ DECIDED 2026-12-25: a, the compact SFace; built (DECISIONS.md).** What follows is the evidence. Still open with it: whether to refuse covered faces at enrolment (not built — see the note below the table) and the gate from our own captures. (Researched 2026-12-24, the first two compared more
-extensively 2026-12-25: [face-models-2.md](research/2026-12-24/face-models-2.md);
-first round and other models: [face-models.md](research/2026-12-24/face-models.md))
-
-Two models fit the size and speed limits and are free to use. "Misses" are pairs
-of photographs of one person that the model takes for two people, at equal protection against
-strangers. "Holds" is the number of enrolled people at which half of newcomers are wrongly
-refused, for a mixed world and for the worst-served group.
-
-| option | misses: press photographs / years apart / webcams, one sitting | holds | size, time | what to know |
-|---|---|---|---|---|
-| **a. Compact SFace (OpenCV), before the next launch** | 8 % / 41 % / 0.6 % | 100,000 / 6,900 | 9.9 MB, 2.1× | Free licence on the model. **Nobody has confirmed what it was trained on**; OpenCV has not answered. Confuses strangers with the same fringe over the forehead |
-| b. Intel's model, before the next launch | 17 % / 61 % / 0.7 % | 114,000 / 6,900 | 4.4 MB, 1.1× | Free licence. Its training photographs are not stated either; the evidence points to a set released for commercial use |
-| c. Keep today's | 47 % / 97 % / 5 % | 1,700 / 50 | 6.4 MB, 1× | No work. Half of its training photographs were non-commercial too |
-
-*(Today's row uses its present, much looser gate, except "years apart".)*
-
-*Recommendation:* a, if you accept the free licence on the model without a
-confirmed training set; otherwise b. SFace misses clearly fewer people in the
-hard cases: years apart, blur, poor light on press photographs, covered faces. On webcams in one sitting,
-or with three frames averaged, the two cannot be told apart. The compact file
-is as accurate as the 38.7 MB one. The question left for you is therefore not
-accuracy but the training data.
-
-**Refusing covered foreheads needs a decision, not only code.** It would turn away people with a fringe, a
-headscarf or a turban, which Principle 1 forbids; the weakness it guards against is 3 strangers in 10,000 with the *same*
-drawn-on fringe. **Decided 2026-12-25:** masks and
-sunglasses only; asked for in the app, not enforced, because no reliable check exists (DECISIONS D0b.8).
-
-The research advised, with either: refuse covered foreheads, masks and sunglasses at enrolment; average at least
-three frames; refresh the stored face when someone returns; and set the
-gate from our own webcam captures, on averaged faces. Recording on the
-testnet the distance to the nearest stored face, with no names, would show our real error rate.
-
-Switching now needs no migration, because nobody is
-enrolled. After launch no face would be lost either, but every relay would have to
-run both models for as long as anyone enrolled under the old one has not returned.
-
-No face model reaches 10 billion people: these are about six million times too
-inaccurate, the best commercial ones about 250 times, and identical twins match in all of them.
-Relatives, real phones and webcam captures months apart are not measured.
+**5. Which face model? ✔ DECIDED 2026-12-25; built (DECISIONS.md).** The comparison is in
+the private research repo (D0b.9). Still open: the gate, which must be set from our own webcam captures.
+**Covered faces, decided 2026-12-25:** masks and sunglasses only; asked for in the app, not enforced,
+because no reliable check exists (DECISIONS D0b.8). Refusing covered foreheads would turn away people with a
+fringe, a headscarf or a turban, which Principle 1 forbids.
 
 **6. How long do relays keep faces?** Today for ever, even after a network wipe.
 
