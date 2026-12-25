@@ -630,7 +630,7 @@
        camera's own aspect ratio.
 
        Deliberately not `object-fit: cover` inside a fixed box: cropping the
-       display would show the user a tighter frame than face-api actually sees.
+       display would show the user a tighter frame than the detector actually sees.
        The framing gate measures eye-span against the FULL frame width, so a
        cropped view could read as well-framed on screen while the gate still
        says "move closer" — the exact display/detection mismatch the capture
@@ -663,7 +663,7 @@
     .camera-modal-close:hover { background: var(--danger); }
 
     /* Mirrored: users expect a mirror when following left/right prompts. Detection
-       runs on the raw frames, so the CSS flip changes nothing for face-api.
+       runs on the raw frames, so the CSS flip changes nothing for the detector.
 
        SQUARE, via a centred `cover` crop. The capture surface is one shape on
        every device (see capture-guide.ts): a 640x480 webcam and a 480x640 phone
@@ -2033,7 +2033,7 @@ function getCount() { return state.counter; }"></textarea>
             <p>Private keys are protected by <strong>three independent factors</strong>, combined (XOR) into a single AES-256-GCM key. Missing any one of them leaves nothing to attack.</p>
             <h3>The three factors</h3>
             <ol>
-              <li><strong>Face:</strong> stored canonical face descriptor &#8594; quantize to 0.1 bins &#8594; PBKDF2-SHA-256 (100K iterations, salted per account) &#8594; 32 bytes</li>
+              <li><strong>Face:</strong> stored canonical face descriptor &#8594; rounded &#8594; PBKDF2-SHA-256 (100K iterations, salted per account) &#8594; 32 bytes</li>
               <li><strong>PIN:</strong> 4-digit PIN + 32-byte random salt &#8594; PBKDF2-SHA-512 (600K iterations, OWASP 2024) &#8594; 32 bytes</li>
               <li><strong>Recovery share:</strong> 32 random bytes that are never written into the key blob. They are split across the relays (Shamir, any 2 pieces rebuild it), and a relay releases its piece only on its own judgement of a live session (one relay judges the whole camera session, the other re-checks frames it draws) whose face matches the one it attested, under server-side backoff. A device that has already unlocked the account keeps a local copy.</li>
             </ol>
@@ -2041,11 +2041,11 @@ function getCount() { return state.counter; }"></textarea>
             <h3>Face enrollment</h3>
             <ul>
               <li><strong>Liveness check:</strong> first move closer, back and closer again - a flat photo cannot change perspective on demand - then five prompted actions in random order (a head turn, smile, open mouth, raise brows, close eyes). More than one face in frame aborts the capture.</li>
-              <li><strong>3-sample average:</strong> 3 captures averaged into a stable 128-dimensional canonical descriptor (face-api.js, 99.38% accuracy on LFW). Captures that disagree too much are rejected rather than enrolled.</li>
+              <li><strong>Averaged:</strong> several captures are averaged into one stable canonical descriptor. Captures that disagree too much are rejected rather than enrolled.</li>
               <li><strong>Stored canonical:</strong> the averaged descriptor is saved in the blob as <code>encryptedCanonical</code>, sealed under PIN &#8853; share - neither a PIN guesser nor a relay can read it alone</li>
             </ul>
             <h3>Why recovery is reliable across devices</h3>
-            <p>Face descriptors vary between sessions due to lighting, angle, and distance, so a live scan is never used to derive a key. It is only <em>compared</em> with the canonical descriptor stored at enrollment (raw descriptors, distance &#8804; 0.45); the face factor is always derived from that stored canonical. All three factors are required for decryption.</p>
+            <p>Face descriptors vary between sessions due to lighting, angle, and distance, so a live scan is never used to derive a key. It is only <em>compared</em> with the canonical descriptor stored at enrollment; the face factor is always derived from that stored canonical. All three factors are required for decryption.</p>
             <h3>PIN</h3>
             <ul>
               <li>Set once at creation; independent per account</li>
@@ -2801,7 +2801,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                   <tr><td>Face factor</td><td>PBKDF2-SHA-256, 100K iterations &#8594; 32 bytes</td></tr>
                   <tr><td>Recovery share</td><td>32 random bytes, split 2-of-n (Shamir) across relays; never in the key blob</td></tr>
                   <tr><td>PIN factor</td><td>PBKDF2-SHA-512, 600K iterations (OWASP 2024) &#8594; 32 bytes; key = AES-256-GCM(face &#8853; PIN &#8853; share)</td></tr>
-                  <tr><td>Face descriptor</td><td>128 dimensions, 3-sample average; matched as raw descriptors at distance 0.45, quantized to 0.1 bins only for key derivation</td></tr>
+                  <tr><td>Face descriptor</td><td>Averaged over several captures; compared unrounded, rounded only for key derivation</td></tr>
                   <tr><td>PIN brute-force hardening</td><td>600K PBKDF2 iterations &#8776; 300 ms/attempt &#8594; ~50 min offline for 10K PINs - which is why the PIN alone never seals anything</td></tr>
                   <tr><td>Consensus</td><td>Optimistic application + fraud proofs (5 s challenge window); VRF committee finality (64 seats per shard, 2/3)</td></tr>
                   <tr><td>P2P</td><td>libp2p - WebRTC, WebSocket, circuit relay v2, GossipSub (Kademlia DHT client-mode, not used for content)</td></tr>

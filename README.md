@@ -9,7 +9,7 @@ age-weighted-personhood ledger engine** designed so that every node's cost is
   [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) — for humanity without
   discrimination, free and open source forever, absolute decentralisation
   reached progressively.
-- The design, threat model, measured results and open security findings:
+- The design, threat model and open security findings:
   [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). What was decided:
   [`docs/DECISIONS.md`](docs/DECISIONS.md). What awaits a decision:
   [`docs/PROPOSALS.md`](docs/PROPOSALS.md).
@@ -80,7 +80,7 @@ src/storage/                 Node-side block backends: filesystem (default), S3 
 relay/                       relay / super-node: server.ts entry + one module per concern
 e2e/                         Playwright specs and the device harness
 scripts/                     box provisioning, OpenStack wrappers, live relay probes
-public/models/               face detector, landmarks (face-api) and face model (SFace) weights
+public/models/               face-check model weights (licences alongside)
 docs/                        see above
 ```
 

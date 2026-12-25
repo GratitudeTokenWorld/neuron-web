@@ -216,6 +216,9 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   (SCREENING §23).
 - The face model is `src/core/face/sface.ts` (`FACE_MODEL`, D0b.1). Its name is stored with every face and sealed
   canonical; two models' vectors are never compared. New weights or alignment = a new name, and after launch both models run.
+- **Public text never names the face model or gives its specs, limits, statistics or test results** (D0b.9): not the
+  README, the app's UI and help pages, release notes, PR text, the wiki or a website. They stay in this file and `docs/`.
+  The one exception is the licence notice shipped beside the weights (`public/models/`), which the licence requires.
 - Faces are erased by a testnet reset only, never by an update or restart
   (DECISIONS 2026-12-24). A relay loader uses `readStored`: no file = empty,
   anything unreadable stops the relay — never start empty and overwrite (S61).
