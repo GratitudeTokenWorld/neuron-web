@@ -7,6 +7,7 @@ import { promises as fs } from 'fs';
 import { FACE_DB_FILE } from './config.js';
 import { atomicWrite, readStoredList, writeDurably } from './persist.js';
 import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
+import { DESCRIPTOR_LENGTH, FACE_MODEL } from '../src/core/face/sface.js';
 
 /**
  * "Same face" on RAW descriptors. IS the client's MATCH_THRESHOLD (one owner,
@@ -15,12 +16,14 @@ import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
 export const FACE_MATCH_THRESHOLD = MATCH_THRESHOLD;
 
 /**
- * Persistent face DB: { descriptor: number[128], count, network, nid, bound }, matched
+ * Persistent face DB: { descriptor: number[128], model, count, network, nid, bound }, matched
  * by distance (findMatchingFace). Never by hash: descriptors shift between
  * sessions, so the same face hashes differently.
  */
 export interface FaceEntry {
   descriptor: number[];
+  /** The model that made this entry's faces (FACE_MODEL): two models' numbers have no distance. */
+  model: string;
   /** Slots held = the keys of `bound` (kept equal by bindSlot/unbindSlot; a wipe zeroes both). */
   count: number;
   network: string;
@@ -145,7 +148,12 @@ export function unbindSlot(e: FaceEntry, accountId: string, now: number) {
 }
 
 export async function loadFaceDB() {
-  setFaceDB(await readStoredList<FaceEntry>(FACE_DB_FILE));
+  const entries = await readStoredList<FaceEntry>(FACE_DB_FILE);
+  // Refused, never skipped: an entry this relay cannot compare is a person who could enrol again (and, dropped, a face
+  // erased by an update — DECISIONS 2026-12-24). A model change must run both models: face-models.md §7.
+  const other = entries.find(e => e.model !== FACE_MODEL);
+  if (other) throw new Error(`${FACE_DB_FILE} holds faces of model ${other.model ?? 'unknown'}; this relay runs only ${FACE_MODEL}. Nothing was changed. Run a version that has both, or reset the test network`);
+  setFaceDB(entries);
   console.log(`[FaceVerify] Loaded face DB: ${faceDescriptorDB.length} enrolled face(s)`);
 }
 
@@ -165,7 +173,7 @@ export async function saveFaceDB() {
 
 export function euclideanDistance(a: number[], b: number[]) {
   let sum = 0;
-  for (let i = 0; i < 128; i++) sum += (a[i] - b[i]) ** 2;
+  for (let i = 0; i < DESCRIPTOR_LENGTH; i++) sum += (a[i] - b[i]) ** 2;
   return Math.sqrt(sum);
 }
 
@@ -201,7 +209,7 @@ export function findMatchingFace(descriptor: number[], network: string) {
 
 export function validateDescriptor(descriptor: unknown): descriptor is number[] {
   return Array.isArray(descriptor) &&
-    descriptor.length === 128 &&
+    descriptor.length === DESCRIPTOR_LENGTH &&
     descriptor.every(v => typeof v === 'number' && Number.isFinite(v) && v > -2.0 && v < 2.0);
 }
 

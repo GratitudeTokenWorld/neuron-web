@@ -21,7 +21,8 @@
 import { KeyPair } from './crypto';
 // The pure face modules directly — not ./face-verify, which loads the model libs.
 import { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, decryptWithFaceKey } from './face/face-crypto';
-import { quantizeDescriptor, compareFaces, MATCH_THRESHOLD } from './face/matching';
+import { quantizeDescriptor, compareFaces, MATCH_THRESHOLD, readCanonical, writeCanonical } from './face/matching';
+import { FACE_MODEL } from './face/sface';
 import { debugMetrics } from './face/debug';
 import { bytesToHex } from '../engine/core/hash';
 import {
@@ -196,7 +197,7 @@ export async function createEncryptedKeyBlob(
       const outerKey = await deriveTripleKey(faceBytes, pinBytes, recoveryShare);
       encryptedKeys = await encryptWithPinKey(keysJson, outerKey);
       encryptedCanonical = await encryptWithPinKey(
-        JSON.stringify(canonicalDescriptor),
+        writeCanonical(canonicalDescriptor),
         await xorKey(pinBytes, recoveryShare),
       );
       pinVersion = 3;
@@ -204,7 +205,7 @@ export async function createEncryptedKeyBlob(
       // v2 (legacy readers/tests only): XOR(face,pin), canonical under PIN alone.
       const sharedKey = await deriveCombinedKey(faceBytes, pinBytes);
       encryptedKeys = await encryptWithPinKey(keysJson, sharedKey);
-      encryptedCanonical = await encryptWithPinKey(JSON.stringify(canonicalDescriptor), pinKey);
+      encryptedCanonical = await encryptWithPinKey(writeCanonical(canonicalDescriptor), pinKey);
       pinVersion = 2;
     }
 
@@ -264,12 +265,16 @@ export async function updateAttemptStateInBlob(
 
 /**
  * The biometric gate, logging its distance to the `[face]` trace on PASS as well
- * as FAIL: a stranger (~0.9) and an owner missing by a hair (0.46) are otherwise
+ * as FAIL: a stranger and an owner missing by a hair are otherwise
  * indistinguishable, and a threshold can only be judged against the distribution
  * of real successes. ARCHITECTURE.md §10.6.
  */
-function matchOrLog(storedCanonical: number[], liveDescriptor: number[]): boolean {
-  const { distance, match } = compareFaces(storedCanonical, liveDescriptor);
+function matchOrLog(stored: { model: string; descriptor: number[] }, liveDescriptor: number[]): boolean {
+  if (stored.model !== FACE_MODEL) { // numbers of two models have no distance: refuse, never compare
+    debugMetrics(`recovery refused: stored face is from model ${stored.model}, this app runs ${FACE_MODEL}`);
+    return false;
+  }
+  const { distance, match } = compareFaces(stored.descriptor, liveDescriptor);
   debugMetrics(
     `recovery match distance=${distance.toFixed(3)} threshold=${MATCH_THRESHOLD} ` +
     `margin=${(MATCH_THRESHOLD - distance).toFixed(3)} ${match ? 'PASS' : 'FAIL'}`,
@@ -320,14 +325,14 @@ export async function recoverKeysWithFace(
     );
     if (!canonicalJson) return null;
 
-    let storedCanonical: number[];
-    try { storedCanonical = JSON.parse(canonicalJson) as number[]; } catch { return null; }
+    const storedCanonical = readCanonical(canonicalJson);
+    if (!storedCanonical) return null;
 
     // RAW-descriptor gate (never quantized — ARCHITECTURE.md §10.6). Client-side
     // policy; the enforced face check ran at the relay before it released the share.
     if (!matchOrLog(storedCanonical, newDescriptor)) return null;
 
-    const storedQuantized = quantizeDescriptor(storedCanonical);
+    const storedQuantized = quantizeDescriptor(storedCanonical.descriptor);
     const faceBytes = await deriveFaceRawBits(storedQuantized, blob.pub);
     const outerKey = await deriveTripleKey(faceBytes, pinBytes, recoveryShare);
     const decrypted = await decryptWithPinKey(blob.encryptedKeys, outerKey);
@@ -360,15 +365,12 @@ export async function recoverKeysWithFace(
     const canonicalJson = await decryptWithPinKey(blob.encryptedCanonical, pinKey);
     if (!canonicalJson) return null;
 
-    let storedCanonical: number[];
-    try { storedCanonical = JSON.parse(canonicalJson) as number[]; } catch { return null; }
+    const storedCanonical = readCanonical(canonicalJson);
+    if (!storedCanonical) return null;
 
-    const storedQuantized = quantizeDescriptor(storedCanonical);
+    const storedQuantized = quantizeDescriptor(storedCanonical.descriptor);
 
-    // RAW descriptors on both sides: quantized 0.1 bins amplify distance (raw
-    // 0.35 → 0.55), enforcing ~0.21 raw — owners enrolled in dim light could not
-    // recover in daylight. Quantization is for key derivation only; raw @0.45 is
-    // also the relay's Sybil gate, so the two agree. ARCHITECTURE.md §10.6.
+    // RAW descriptors on both sides, at the relay's own gate; quantization is for key derivation only. ARCHITECTURE.md §10.6.
     if (!matchOrLog(storedCanonical, newDescriptor)) return null;
 
     const faceBytes = await deriveFaceRawBits(storedQuantized, blob.pub);
@@ -403,8 +405,9 @@ export async function recoverKeysWithFace(
       const canonicalJson = await decryptWithPinKey(blob.encryptedCanonical, pinKey);
       if (canonicalJson) {
         try {
-          const storedCanonical = JSON.parse(canonicalJson) as number[];
-          const storedQuantized = quantizeDescriptor(storedCanonical);
+          const storedCanonical = readCanonical(canonicalJson);
+          if (!storedCanonical) return null;
+          const storedQuantized = quantizeDescriptor(storedCanonical.descriptor);
           resolvedFaceKey = await deriveFaceKey(storedQuantized, blob.pub);
           // Raw on both sides, as in the v2 path.
           if (!matchOrLog(storedCanonical, newDescriptor)) return null;

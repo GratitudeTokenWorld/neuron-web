@@ -79,8 +79,12 @@ export function landmarksOf(p: Pose): Point[] {
   return pts;
 }
 
-export function descriptorOf(who: number, jitter = 0): number[] {
-  return Array.from({ length: 128 }, (_, i) => Math.sin(i * 0.7 + who * 1.3) * 0.3 + jitter * Math.cos(i));
+/**
+ * A face as a point of length 1 on a curve, `who` continuous along it: 0.1 apart is ~0.6 (one person ageing), 0.2 apart
+ * is past MATCH_THRESHOLD, and whole numbers apart are strangers (~1.4).
+ */
+export function descriptorOf(who: number): number[] {
+  return Array.from({ length: 64 }, (_, j) => 3 + (6 * j) / 63).flatMap(w => [Math.cos(w * who) / 8, Math.sin(w * who) / 8]);
 }
 
 /** The detector, read back from the frame: as deterministic as a pinned wasm build should be. */

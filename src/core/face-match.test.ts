@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
 import {
-  compareFaces, quantizeDescriptor, descriptorSpread,
+  compareFaces, quantizeDescriptor, descriptorSpread, readCanonical,
   MATCH_THRESHOLD, ENROLL_SPREAD_LIMIT, ENROLL_SPREAD_WARN,
 } from './face/matching.js';
 import {
@@ -9,14 +9,14 @@ import {
   generateRecoveryShare, deriveCombinedKey,
 } from './face-store.js';
 import { generateAccountKeys } from './account.js';
-import { derivePinRawBits, decryptWithPinKey } from './pin-crypto.js';
+import { derivePinRawBits, decryptWithPinKey, encryptWithPinKey } from './pin-crypto.js';
 import { deriveFaceRawBits } from './face/face-crypto.js';
 
 /**
  * The gap these tests close: every existing face test compares a descriptor
  * either to ITSELF (distance 0) or to an obviously different one (distance ~1).
  * Real recovery lives in neither case — it is the same person re-scanned hours
- * later in different light, which lands in the 0.25–0.45 band. Nothing covered
+ * later in different light, which lands just under the threshold. Nothing covered
  * that band, so a comparison that was roughly twice as strict as intended
  * shipped and made dim-room accounts unrecoverable in daylight.
  */
@@ -37,7 +37,7 @@ const gauss = (rnd: () => number) => {
   return u * Math.sqrt(-2 * Math.log(s) / s);
 };
 
-/** face-api descriptors are L2-normalised 128-D vectors; model that exactly. */
+/** The face model's output is scaled to length 1 (face/sface.ts); model that exactly. */
 function descriptor(seed: number): number[] {
   const rnd = mulberry32(seed);
   const v = Array.from({ length: 128 }, () => gauss(rnd));
@@ -58,11 +58,9 @@ function rescan(base: number[], seed: number, target: number): number[] {
 describe('compareFaces — the band real recovery lives in', () => {
   it('accepts the same face re-scanned under different lighting', () => {
     const enrolled = descriptor(1);
-    // 0.25 / 0.35 / 0.42: the spread a single face produces across sessions,
-    // all comfortably inside the 0.45 the relay's Sybil check already treats as
-    // "the same human". Recovery must agree with that, or the network refuses a
-    // second account for a face it will not let its owner recover with.
-    for (const target of [0.25, 0.35, 0.42]) {
+    // Inside what the relay's Sybil check treats as "the same human". Recovery must agree with that, or the
+    // network refuses a second account for a face it will not let its owner recover with.
+    for (const target of [0.35, 0.6, 0.9]) {
       const live = rescan(enrolled, 7, target);
       const { distance, match } = compareFaces(enrolled, live);
       expect(distance).toBeLessThan(MATCH_THRESHOLD);
@@ -76,14 +74,12 @@ describe('compareFaces — the band real recovery lives in', () => {
     expect(match).toBe(false);
   });
 
-  it('REGRESSION: quantizing before comparing roughly halves the threshold', () => {
+  it('REGRESSION: quantizing before comparing turns an owner near the threshold into a stranger', () => {
     // The shipped bug, pinned so it cannot come back. Rounding to 0.1 bins is a
-    // large fraction of a unit-norm descriptor's per-component RMS (~0.088), so
-    // it does not add a little noise — it amplifies distance by about a square
-    // root. Every one of these pairs is the same person and passes the raw
-    // test; quantized, all of them are rejected as strangers.
+    // large fraction of a unit-norm descriptor's per-component RMS (~0.088).
+    // Every one of these pairs passes the raw test; quantized, none does.
     const enrolled = descriptor(3);
-    for (const target of [0.30, 0.35, 0.42]) {
+    for (const target of [1.2, 1.25, 1.3]) {
       const live = rescan(enrolled, 11, target);
       expect(compareFaces(enrolled, live).match).toBe(true);
 
@@ -102,12 +98,22 @@ describe('recoverKeysWithFace — cross-session face, not a byte-identical one',
 
     // This is the production failure verbatim: enrolled in one light, recovered
     // in another. It returned null before the raw-comparison fix.
-    const live = rescan(enrolled, 13, 0.38);
+    const live = rescan(enrolled, 13, 0.8);
     expect(compareFaces(enrolled, live).distance).toBeLessThan(MATCH_THRESHOLD);
 
     const recovered = await recoverKeysWithFace(blob, live, '1234');
     expect(recovered).not.toBeNull();
     expect(recovered!.keys.priv).toBe(keys.priv);
+  });
+
+  it('a face sealed by another model is refused, not compared: even its own owner, even the same numbers', async () => {
+    const keys = await generateAccountKeys();
+    const face = descriptor(4);
+    const blob = await createEncryptedKeyBlob(keys, 'dana', face, 'facemap-hash', '1234');
+    const pinKey = await crypto.subtle.importKey('raw', await derivePinRawBits('1234', Uint8Array.from(atob(blob.pinSalt!), c => c.charCodeAt(0))) as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const other = { ...blob, encryptedCanonical: await encryptWithPinKey(JSON.stringify({ model: 'dlib-1', descriptor: face }), pinKey) };
+    expect(await recoverKeysWithFace(blob, face, '1234')).not.toBeNull();
+    expect(await recoverKeysWithFace(other, face, '1234')).toBeNull();
   });
 
   it('still refuses a different person holding the right PIN', async () => {
@@ -134,7 +140,7 @@ describe('pinVersion=3 — the custody split', () => {
     const pinKey = await crypto.subtle.importKey('raw', pinBytes as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
     const canonicalJson = await decryptWithPinKey(blob.encryptedCanonical!, pinKey);
     if (!canonicalJson) return null;                       // v3 stops it HERE
-    const face = JSON.parse(canonicalJson) as number[];
+    const face = readCanonical(canonicalJson)!.descriptor;
     const faceBytes = await deriveFaceRawBits(quantizeDescriptor(face), blob.pub);
     const shared = await deriveCombinedKey(faceBytes, pinBytes);
     const plain = await decryptWithPinKey(blob.encryptedKeys, shared);
@@ -264,7 +270,7 @@ describe('descriptorSpread — enrollment capture quality', () => {
     // further from each other than the match threshold. Whatever their mean
     // encodes, its owner cannot reproduce it later — so enrollFace refuses it
     // rather than minting an account that is unrecoverable by construction.
-    const noisy = [base, rescan(base, 31, 0.6), rescan(base, 32, 0.7)];
+    const noisy = [base, rescan(base, 31, 1.2), rescan(base, 32, 1.4)];
     expect(descriptorSpread(noisy).max).toBeGreaterThanOrEqual(ENROLL_SPREAD_LIMIT);
   });
 });

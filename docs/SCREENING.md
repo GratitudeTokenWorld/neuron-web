@@ -700,7 +700,7 @@ because the client was trusted anyway. A second, shipped one of the same
 family: SUPERNODE.md's manual-wipe recipe zeroed face counts but kept each
 face's F1 bindings to accounts the wipe destroyed (the code path cleared both).
 **Fixed:** the sweep frames — the step a picture cannot pass — must be the
-sampled human (`compareFaces`, 0.45) on the judge and again on the checker,
+sampled human (`compareFaces`) on the judge and again on the checker,
 with a test that performs the splice; the recipe clears `bound` too. The
 threshold on close-range sweep frames is unmeasured (TESTPLAN T1 logs
 `sweepDist`).

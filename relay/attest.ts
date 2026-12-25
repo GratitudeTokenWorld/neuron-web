@@ -11,6 +11,8 @@ import { randomUUID } from 'crypto';
 import { createAttestation, MAX_ATTESTATION_TTL_MS, PERSONHOOD_SPOTCHECK, type TypedAttestation } from '../src/engine/core/attestation.js';
 import { deriveCommitment } from '../src/engine/core/identity.js';
 import { FACE_MAX } from './config.js';
+import { averageDescriptors } from '../src/core/face/matching.js';
+import { FACE_MODEL } from '../src/core/face/sface.js';
 import { bindSlot, euclideanDistance, faceDB, FACE_MATCH_THRESHOLD, findMatchingFace, freeSlotIndex, saveFaceDB, slotMeta, validateDescriptor, type FaceEntry } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry, markUsernamesDirty } from './usernames.js';
@@ -73,10 +75,10 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
     face = matchedFace;
     // A match on the rebound face only (face-rebind.ts) must not drag the original half-way to it.
     if (euclideanDistance(descriptor, matchedFace.descriptor) < FACE_MATCH_THRESHOLD) {
-      for (let i = 0; i < 128; i++) matchedFace.descriptor[i] = (matchedFace.descriptor[i]! + descriptor[i]!) / 2;
+      matchedFace.descriptor = averageDescriptors([matchedFace.descriptor, descriptor]);
     }
   } else {
-    face = { descriptor: Array.from(descriptor), count: 0, network, nid };
+    face = { descriptor: Array.from(descriptor), model: FACE_MODEL, count: 0, network, nid };
     faceDB().push(face);
   }
   // Dated by the attestation it records: the release waits out THIS window (a retry re-dates it).

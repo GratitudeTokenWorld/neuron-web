@@ -5,6 +5,7 @@
  */
 import { AccountWithKeys } from '../core/account';
 import { EncryptedKeyBlob, deriveCombinedKey, deriveTripleKey } from '../core/face-store';
+import { readCanonical } from '../core/face/matching';
 import { deriveFaceRawBits, quantizeDescriptor } from '../core/face-verify';
 import { decryptWithPinKey, derivePinRawBits, encryptWithPinKey, generatePinSalt, getCachedRecoveryShare } from '../core/pin-crypto';
 import { syncAccountRecord } from './account-record';
@@ -77,12 +78,13 @@ export function wireUpdatePin(): void {
         const canonicalJson = await decryptWithPinKey(
           blob.encryptedCanonical, await deriveCombinedKey(oldPinRawBits, share),
         );
-        if (!canonicalJson) {
+        const stored = canonicalJson ? readCanonical(canonicalJson) : null;
+        if (!canonicalJson || !stored) {
           toast('Security data is out of sync - please use Update Face first to repair it, then change your PIN', 'error');
           statusEl.innerHTML = '<span style="color:var(--danger)">Security data out of sync. Go to <strong>Update Face</strong> to repair, then retry PIN change.</span>';
           return;
         }
-        const storedQuantized = quantizeDescriptor(JSON.parse(canonicalJson) as number[]);
+        const storedQuantized = quantizeDescriptor(stored.descriptor);
         const faceBytes = await deriveFaceRawBits(storedQuantized, pub);
         newEncryptedKeys = await encryptWithPinKey(
           JSON.stringify(acc.keys), await deriveTripleKey(faceBytes, newPinRawBits, share),
@@ -99,12 +101,13 @@ export function wireUpdatePin(): void {
           return;
         }
         const canonicalJson = await decryptWithPinKey(blob.encryptedCanonical, oldPinKey);
-        if (!canonicalJson) {
+        const stored = canonicalJson ? readCanonical(canonicalJson) : null;
+        if (!canonicalJson || !stored) {
           toast('Security data is out of sync - please use Update Face first to repair it, then change your PIN', 'error');
           statusEl.innerHTML = '<span style="color:var(--danger)">Security data out of sync. Go to <strong>Update Face</strong> to repair, then retry PIN change.</span>';
           return;
         }
-        const storedQuantized = quantizeDescriptor(JSON.parse(canonicalJson) as number[]);
+        const storedQuantized = quantizeDescriptor(stored.descriptor);
         const faceBytes = await deriveFaceRawBits(storedQuantized, pub);
         const newSharedKey = await deriveCombinedKey(faceBytes, newPinRawBits);
         // Re-encrypt directly from in-memory keys - identity already proved by requirePin

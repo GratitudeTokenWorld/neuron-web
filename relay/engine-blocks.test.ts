@@ -25,6 +25,7 @@ import {
 import { pendingFaceUses } from './face-slots.js';
 import { faceDB, provisionalBindings, setFaceDB } from './face.js';
 import { attestAt } from '../src/engine/core/test-identity.js';
+import { FACE_MODEL } from '../src/core/face/sface.js';
 
 const bin = (b: Block) => encodeBlock(b);
 /** A row as the archive file holds it: only the network and the bytes are stored. */
@@ -129,7 +130,7 @@ describe('archiveEngineBlock', () => {
 
   it('an archived open holds its judge-only face binding for good (never a release candidate)', () => {
     const c = chain();
-    setFaceDB([{ descriptor: new Array(128).fill(0), count: 1, network: 'testnet', nid: 'n',
+    setFaceDB([{ model: FACE_MODEL, descriptor: new Array(128).fill(0), count: 1, network: 'testnet', nid: 'n',
       bound: { [c.kp.pub]: 0 }, meta: { [c.kp.pub]: { at: 0, role: 'judge' } } }]);
     expect(provisionalBindings().map(([a]) => a)).toEqual([c.kp.pub]);
     archiveEngineBlock(bin(c.blocks[0]), 'testnet');

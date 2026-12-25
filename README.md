@@ -80,7 +80,7 @@ src/storage/                 Node-side block backends: filesystem (default), S3 
 relay/                       relay / super-node: server.ts entry + one module per concern
 e2e/                         Playwright specs and the device harness
 scripts/                     box provisioning, OpenStack wrappers, live relay probes
-public/models/               face-api model weights
+public/models/               face detector, landmarks (face-api) and face model (SFace) weights
 docs/                        see above
 ```
 

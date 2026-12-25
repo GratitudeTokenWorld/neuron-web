@@ -230,6 +230,7 @@ His words for the list: "Your recommendations go for all, except for 1, research
 | decision | built |
 |---|---|
 | **D0b.1 — a better face model is to be researched**, free licence, not orders of magnitude bigger than today's (6.4 MB) and at most a few times slower. The second, independent check that was recommended with it was **not** taken up: not decided | — |
+| **D0b.1, settled 2026-12-25 ("GO ahead") — the face model is the compact SFace** (OpenCV, Apache-2.0, our 8-bit copy), accepting that nobody has confirmed its training photographs. Intel's model is the fallback if they turn out to be excluded. The match threshold 0.90 is provisional until it is set on our own webcam captures. No second check was decided | built 2026-12-25 (`src/core/face/sface.ts`; the model's name is stored with every face) |
 | **D0b.2 — a person wrongly refused is let in, without the signup grant, UBI share and vote, until a further check clears them**; 3 accounts per face stay on testnet until that exists. What that further check is depends on D0b.1 and is open | — |
 | **D0b.3 — three relays with 2 signatures while Lucian runs them all; four with 3 before anyone else runs one** (relays on one provider count as one). Corrects D29's "registry before more attesters": three honest relays at k = 2 need no registry | — (creating a server still needs his go-ahead) |
 | **D0b.4 — people can enrol while one relay is down**, when the drawn relays confirm it is unreachable | built 2026-12-24 (`relay/judge/absence.ts`) |

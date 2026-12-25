@@ -12,6 +12,8 @@ import { heldPayload } from './face-slots.js';
 import { sign } from '../src/engine/core/keys.js';
 import { usernameRegistry } from './usernames.js';
 import { attestFace } from './attest.js';
+import { syntheticDescriptor } from '../src/core/test-face.js';
+import { FACE_MODEL } from '../src/core/face/sface.js';
 
 /**
  * A judged pass that never becomes an account must not use up a face slot —
@@ -22,7 +24,7 @@ import { attestFace } from './attest.js';
 
 const self = generateKeyPair();
 const peer = generateKeyPair();
-const face = Array.from({ length: 128 }, (_, i) => Math.sin(i) / 2);
+const face = syntheticDescriptor('owner');
 const AFTER = MAX_ATTESTATION_TTL_MS + RELEASE_SKEW_MS + 1_000;
 let ipN = 0;
 
@@ -199,7 +201,7 @@ describe('a peer that lies is caught', () => {
 describe('a binding from before this change (no role, no date) — Lucian\'s 18:43 slot', () => {
   const legacyKey = '02148d2cdc0d' + 'a'.repeat(54);
   beforeEach(() => {
-    setFaceDB([{ descriptor: [...face], count: 1, network: 'testnet', nid: 'n1', bound: { [legacyKey]: 0 } }]);
+    setFaceDB([{ model: FACE_MODEL, descriptor: [...face], count: 1, network: 'testnet', nid: 'n1', bound: { [legacyKey]: 0 } }]);
   });
 
   it('dated at load; given back once the peer signs it holds nothing at all for the key', async () => {

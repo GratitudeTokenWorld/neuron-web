@@ -16,6 +16,7 @@ import { FakeAnalyzer, ScriptedPerson, descriptorOf } from './judge-fixtures.tes
 import { ableAnswer, absenceProblem, newChallenge, peerAbleAsker, type AbleQuestion, type AskPeers } from './absence.js';
 import { createJudgeService } from './service.js';
 import { clearTickets, MAX_ABSENCE_ASKS } from './tickets.js';
+import { FACE_MODEL } from '../../src/core/face/sface.js';
 
 /**
  * S57 / D0b.4: three attesters, two signatures. A person enrols while one is
@@ -161,7 +162,7 @@ describe('what a relay says about itself', () => {
   it('rebind: only a relay holding the face is able, and the spacing does not make it unable', async () => {
     const a = generateKeyPair().pub;
     expect(await able('rebind', a)).toBe(false);
-    setFaceDB([{ descriptor: descriptorOf(1), count: 1, network: NET, nid: 'n', bound: { [a]: 0 },
+    setFaceDB([{ model: FACE_MODEL, descriptor: descriptorOf(1), count: 1, network: NET, nid: 'n', bound: { [a]: 0 },
       recent: { descriptor: descriptorOf(1), at: Date.now() - 30 * 86_400_000 } }]);
     expect(await able('rebind', a)).toBe(true);
   });

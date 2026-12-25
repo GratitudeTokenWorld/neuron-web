@@ -1,0 +1,8 @@
+sface-w8-1.bin is a modified copy of face_recognition_sface_2021dec.onnx, the SFace model
+published by OpenCV Zoo (https://github.com/opencv/opencv_zoo, models/face_recognition_sface)
+under the Apache License 2.0: sface-LICENSE.txt. Changes: weights stored in 8 bits, batch
+normalisation folded, file format; made by scripts/face-model/convert-sface.py.
+SHA-256 of the original: 0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
+SHA-256 of this copy:    ca88d24f82090b37e6569bb394ffbb1d218fab86c49dc6413266b6efcb542f89
+
+The face detector and the 68-landmark model come from @vladmandic/face-api (MIT).

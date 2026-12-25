@@ -3,6 +3,8 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": true,
+    // detect-worker.ts runs under Node's own type stripping, which needs the real file name in an import.
+    "allowImportingTsExtensions": true,
     "types": ["node"],
     "lib": ["ES2022"]
   },

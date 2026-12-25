@@ -18,6 +18,7 @@ import type { Analysis, Analyzer } from './analyzer.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const WORKER = path.join(HERE, 'detect-worker.ts');
+const FACE_NET = path.join(ROOT, 'src', 'core', 'face', 'sface.ts');
 /** The client's own weights, so judge and browser run one model set. */
 export const MODEL_DIR = path.join(ROOT, 'public', 'models');
 /** A frame that takes this long hung its worker (measured ~130–170 ms a frame, d0-d14 §3.3): kill and replace. */
@@ -31,6 +32,7 @@ export function workerExecArgv(): string[] {
   return [
     '--permission',
     `--allow-fs-read=${WORKER}`,
+    `--allow-fs-read=${FACE_NET}`,
     `--allow-fs-read=${path.join(ROOT, 'node_modules')}`,
     `--allow-fs-read=${MODEL_DIR}`,
     // The nearest package.json decides ESM vs CJS for the worker file.

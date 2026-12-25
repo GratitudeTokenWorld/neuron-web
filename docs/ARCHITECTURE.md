@@ -2299,7 +2299,7 @@ frame, so a second face just outside the square still aborts. The guide's
 `viewBox` is a constant (`25 0 150 150`), with nothing to refit on rotate.
 
 **Matching is a separate subsystem from liveness.** "Same human?" is decided
-on RAW descriptors at `MATCH_THRESHOLD` 0.45 (`src/core/face/matching.ts`) in
+on RAW descriptors at `MATCH_THRESHOLD` 0.90 (`src/core/face/matching.ts`) in
 these gates: `compareFaces` (recovery); `findMatchingFace` in `relay/face.ts`
 (Sybil, run by both the judge and the checker; its `FACE_MATCH_THRESHOLD` is the
 client's `MATCH_THRESHOLD`, imported — one constant, not two kept equal); and,
@@ -2307,23 +2307,42 @@ since D14, `compareFaces` on the relays between the sampled canonical and the
 depth-sweep frames (judge and checker, `relay/judge/session.ts`, `spot.ts`) and
 the drawn rest frames (checker). The sweep-frame gate is unmeasured on real
 cameras: close-range frames of one person may sit further from the canonical
-than a cross-session scan does — T1 must log those distances before 0.45 is
+than a cross-session scan does — T1 must log those distances before 0.90 is
 trusted there. A third,
 `dag-ledger.countMatchingFaceAccounts`, went with the `DAGLedger` class on
 2026-09-23. `quantizeDescriptor` (QUANT_BIN 0.1) exists only so key derivation
-reproduces the stored canonical's bins; on a unit-norm 128-D descriptor (real ones average length 1.42, MEASURED 2026-12-24; the synthetic test face is length 1, so its distances are not real ones) those
+reproduces the stored canonical's bins; on a 128-D descriptor of length 1 those
 bins are a large fraction of the per-component RMS (~0.088), so quantizing
-first amplifies distance roughly by a square root (raw 0.35 → 0.55). Recovery
-did this, enforcing ~0.21 raw — half the gate — and an account enrolled in dim
+first adds distance. Recovery
+did this and enforced about half the gate of the time, and an account enrolled in dim
 light became unrecoverable in daylight by its own owner while the relay refused
 them a second account for being the same face. Pinned by
-`src/core/face-match.test.ts`, the only test of the realistic 0.25–0.45
+`src/core/face-match.test.ts`, the only test of the realistic
 "same person, different session" band. For `pinVersion` ≥ 1 the live scan does
 not feed key derivation (the canonical comes from the blob), so it is purely a
 gate, and nothing else may key off a live scan: `pinAttemptState` did, and its
 counter never decrypted once (fixed 2026-08-15).
 
-**Lighting.** Measured 2026-08-15, same face and camera: a dim room lit by a
+**The model (D0b.1, 2026-12-25)** is SFace with 8-bit weights, 9.8 MB, run by `src/core/face/sface.ts` on the
+tfjs each side already has — WebGL in the browser, WebAssembly in the relay's worker — so no second inference
+engine ships. Five points of the 68 landmarks are fitted to the training template, and every vector is scaled to
+length 1; so is every average, because an unscaled one is shorter the more its samples disagree and sits nearer to
+everyone. `relay/judge/face-net.test.ts` pins the output to the ONNX file the accuracy was measured on, and the weight
+file to its hash; `scripts/face-model/convert-sface.py` rebuilds it from OpenCV's original. MEASURED: about 40–45 ms a face
+in WebAssembly; browser and relay readings of the same 37 webcam photographs differ by 0.12 (median), 0.20 (worst),
+because each decodes the JPEG and finds the landmarks itself.
+
+**The gate, 0.90, is provisional.** On published photographs through this code path (three averaged against three):
+misses 0.03 % on press photographs from other days (310 people) and 0.2 % on webcams in other light (276 people), with no stranger
+matched in 1.1 M press pairs. One frame against three: 2.7 % and 0.5 %. The webcam set's stranger rate, 9 × 10⁻⁵, is
+an upper bound: about five of its people are filed under two names.
+
+**A stored face names its model** (`FACE_MODEL`, in the face DB and inside the sealed canonical). Two models' vectors
+have no distance, so a relay refuses to start on faces of another model, and recovery refuses to compare
+them; keys still derive from a stored canonical of any model. Changing the model after launch means running both:
+research/2026-12-24/face-models.md §7.
+
+**Lighting.** (Distances below: the previous model.) Measured 2026-08-15, same face and camera: a dim room lit by a
 phone flashlight gave spread max 0.150, luma 147; natural light gave 0.154,
 luma 172. Spread measures capture *stability*, not fidelity, and auto-gain rules
 out a luminance floor. `ENROLL_SPREAD_LIMIT` (= `MATCH_THRESHOLD`) is a backstop
@@ -2344,7 +2363,7 @@ The pick, the judged session and the spot-check are creation's, unchanged
 never be spent on the other purpose. Nothing is attested. Instead:
 
 - the **judge**, on a passed session, matches ITS OWN descriptor (the sample
-  average) 1:N against its face DB (`findMatchingFace`, RAW at 0.45) and
+  average) 1:N against its face DB (`findMatchingFace`, RAW at `MATCH_THRESHOLD`) and
   releases its share only if the match is the `nid` the share was bound to;
 - the **checker**, after its own draw, detector and re-judgement, matches ITS
   OWN canonical the same way and releases its own share.
@@ -2368,7 +2387,7 @@ The client-computed trajectory proof that preceded it
 so is the store's "bind a nid from a live client descriptor" path: a relay that
 did not attest an account's open cannot become its custodian. Descriptors are
 compared at rest, never at an action peak (one person measured 0.501 apart
-mid-action, past the 0.45 gate) — the judge's samples and rest frames are
+mid-action, past the match gate) — the judge's samples and rest frames are
 taken in holds for that reason.
 
 **Change-face is a judged rebind** (2026-12-24; `update-face.ts`,
@@ -2455,7 +2474,7 @@ only after **1000 ms AND 10 consecutive analysed frames without a face**
 (stalls count), with a 6 s ceiling (`FACE_ABSENCE_LIMIT_FRAMES`,
 `FACE_ABSENCE_CEILING_MS`, `src/core/face/presence.ts`); the browser's guard is
 unchanged. The limit is anti-swap defence in depth, not what binds identity:
-the depth-sweep frames must be the sampled human at 0.45 on the judge and again
+the depth-sweep frames must be the sampled human (`MATCH_THRESHOLD`) on the judge and again
 on the checker, which also draws rest frames, so a face swapped in across a
 tolerated gap — after setup or between sweep legs — fails as `identity` (tests
 perform both at the relay frame rate, `relay/judge/judge.test.ts`). A frame with
@@ -2937,9 +2956,9 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S50 | **A full recompute released forged credit when the recipient's key sorted first (2026-12-24).** A late recall, pool, cut or dating checkpoint re-derives D16 (`recomputeCredits`). It re-noted one chain at a time in key order, so a recipient ahead of its sender was judged while the sender's forged receive was not filed yet: the payment looked backed and was released. Alone, an attacker writes a forged receive, pays a second key that sorts first, and triggers the recompute with a recall or a device revoke of their own; full holders and cosigning relays then credit money that never existed. In the code since D21 (2026-12-20); found by a 60-shuffle test that failed on some random keys only | **FIXED 2026-12-24** — everything is filed before anything is judged (`PendingCredits.rebuild`) | `src/ledger/engine/pending-credits.ts`; `src/ledger/recompute-order.test.ts` |
 | S51 | **Forgetting a send's outcome let a referee sign the opposite one (2026-12-24, latent).** `forgetSends`, meant for the pruning step and called by nothing, dropped entries bare. A payer whose claimed payment was dropped gossips the old send again; the referee files it as new, and 360 days later signs its recall. With the payee's credit final (D27) both hold the money. Every honest referee would do the same, so no collusion is needed | **FIXED 2026-12-24** — `forgetFinalSends` leaves one number per account, at or below which nothing is signed or re-filed (§4.6, prerequisite 3) | `relay/send-outcomes.ts`; `relay/settled-sends.test.ts` |
 | S52 | **Sends pooled by a sub-account vanished from the UBI pot (2026-12-24).** The pot's scan skipped every chain without an attested open, devices included, so what a device's checkpoint pooled was debited and paid to nobody. Not an attack: a loss | **FIXED 2026-12-24** — a device's pooled sends count, its open and claims do not | `src/engine/core/ubi.ts`; `src/engine/core/ubi.test.ts` |
-| S53 | **The face model cannot support one account per face beyond about a hundred people (2026-12-24).** At 0.45, strangers match at 7.9 × 10⁻⁵ to 1.7 × 10⁻² per pair on published distances from these exact weights; 1 % of honest newcomers are refused at 1–130 enrolled, half at about 40–9,000. Black men match each other at 1.6 × 10⁻²; no White-men match was seen in 15,497 pairs. MEASURED the same day through our own detector on web photographs (`research/2026-12-24/face-models-2.md`): the worst-served group is East Asian people, 1.4 × 10⁻², half of their newcomers refused at 50 enrolled (1,700 for a mixed world). Two freely licensed models raise that to about 6,900 (100,000–114,000 for a mixed world); none approaches 10¹⁰. A refused person has no second path. Not measured on webcams. | **open** — which model: PROPOSALS D0b, question 5 | `relay/face.ts` (`findMatchingFace`), `MATCH_THRESHOLD` |
-| S54 | **A second account by trying again (2026-12-24).** The same person is missed at 0.45 in 7–30 % of captures on published sets, so five tries succeed 30–83 % of the time (derived, tries independent). On LFW through our own detector, single photographs years apart, the miss rate is 47 % (96 % within five tries, if tries were independent); the candidate models, Intel and compact SFace, 17 % and 8 % (42 % and 24 % within five tries, MEASURED on repeated tries by one person; under 2 % with three photographs enrolled). All relays judge the same capture, so a larger quorum does not help. Not measured on webcams. | **open** | `relay/face.ts` |
-| S55 | **A look-alike is merged into another person's entry (2026-12-24).** Where `FACE_MAX` > 1, a stranger under 0.45 gets the owner's nullifier and a slot, and the stored centre moves towards them (measured with a synthetic face at 0.405: moved 0.202). That stranger also passes the face factor of the owner's recovery. | **open** | `relay/face.ts` (`attestFace`) |
+| S53 | **No face model supports one account per face for the whole network (2026-12-24).** The previous model held about a hundred people; since 2026-12-25 (D0b.1) the model is SFace, which at one frame and the strict gate holds the 6,900 / 100,000 below. The rest of this row measures the previous model. At 0.45, strangers match at 7.9 × 10⁻⁵ to 1.7 × 10⁻² per pair on published distances from these exact weights; 1 % of honest newcomers are refused at 1–130 enrolled, half at about 40–9,000. Black men match each other at 1.6 × 10⁻²; no White-men match was seen in 15,497 pairs. MEASURED the same day through our own detector on web photographs (`research/2026-12-24/face-models-2.md`): the worst-served group is East Asian people, 1.4 × 10⁻², half of their newcomers refused at 50 enrolled (1,700 for a mixed world). Two freely licensed models raise that to about 6,900 (100,000–114,000 for a mixed world); none approaches 10¹⁰. A refused person has no second path. Not measured on webcams. | **open** — what clears a wrongly refused person: PROPOSALS D0b, question 4 | `relay/face.ts` (`findMatchingFace`), `MATCH_THRESHOLD` |
+| S54 | **A second account by trying again (2026-12-24).** Reduced 2026-12-25 by the new model (its figures: "compact SFace" below), not closed. With the previous model the same person is missed at 0.45 in 7–30 % of captures on published sets, so five tries succeed 30–83 % of the time (derived, tries independent). On LFW through our own detector, single photographs years apart, the miss rate is 47 % (96 % within five tries, if tries were independent); the candidate models, Intel and compact SFace, 17 % and 8 % (42 % and 24 % within five tries, MEASURED on repeated tries by one person; under 2 % with three photographs enrolled). All relays judge the same capture, so a larger quorum does not help. Not measured on webcams. | **open** | `relay/face.ts` |
+| S55 | **A look-alike is merged into another person's entry (2026-12-24).** Where `FACE_MAX` > 1, a stranger under the match threshold gets the owner's nullifier and a slot, and the stored centre moves half-way towards them. That stranger also passes the face factor of the owner's recovery. | **open** | `relay/face.ts` (`attestFace`) |
 | S56 | **Recovery refuses the owner when a stranger's face is nearer (2026-12-24).** `releaseOnJudgement` takes the nearest entry and then requires the owner's nullifier; an owner at 0.396 from their own entry was refused, and the backoff steps. Now 1:1 against the bound human (`matchesHuman`). The nearest-entry rule stopped only a look-alike who had enrolled themselves; one who had not already passed. | **FIXED 2026-12-24** | `relay/recovery.ts` (`releaseOnJudgement`) |
 | S57 | **One relay down stopped every enrolment, rebind and recovery session (2026-12-24).** Fixed the same day: a session may lack a relay that both drawn relays find unable to take part (§10.6, *A relay that is down*). Matters from three relays on; at n = k = 2 both are still needed. **Residual, accepted (D0b.4):** whoever can keep a relay unreachable from both drawn relays steers the draw to the rest. | **fixed** (residual accepted); never run between two real boxes | `relay/judge/absence.ts`, `tickets.ts` (`confirmAbsent`, `admitHello`); `absence.test.ts` |
 | S58 | **The slot-release rule assumes k = 2 (2026-12-24, read from code).** With k ≥ 3 an attempt that stops after two signatures keeps its slots for good; at `FACE_MAX` 1 an honest person who lost that key is locked out. `pickRoles` also draws only one checker. | **open** — before any k > 2 | `relay/face-slots.ts`, `src/core/judge-protocol.ts` (`pickRoles`) |

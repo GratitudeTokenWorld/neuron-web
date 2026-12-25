@@ -329,6 +329,13 @@ for all 200 faces with every model. Node against the native engine differed by a
 graphics chip by 1.1e-6. A judge and a checker would therefore agree. This was one processor;
 ARM was not tested. **The two SFace files must not be mixed**: the same face differs by up to 0.055 between them.
 
+### 8.0 What ships (added 2026-12-25)
+
+`public/models/sface-w8-1.bin` holds the same rounded weights as the file measured here, in our own layout, run by tfjs instead
+of ONNX Runtime: same crop, distance at most 5e-6 (40 crops). Our own cropping and JPEG decoding move a face
+by 0.036 (median of 149). Recomputing the gate table on 12,900 photographs through that path changes no conclusion;
+the results are in ARCHITECTURE §10.6. No 14.8 MB engine file is needed, and a face takes about 42 ms instead of 53.
+
 ### 8.1 OpenCV's own 8-bit files (added 2026-12-25)
 
 MEASURED on a sample of the same photographs (LFW up to six a person, 8,482 pairs; MUCT;

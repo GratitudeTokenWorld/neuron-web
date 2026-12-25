@@ -466,9 +466,9 @@ list in CLAUDE.md first.
 ## Judge service (D14) — what runs and how to watch it
 
 Each relay judges camera sessions in `JUDGE_WORKERS` detector processes
-(`relay/judge/detect-worker.ts`, face-api + tfjs-wasm + jpeg-js, the same
+(`relay/judge/detect-worker.ts`, face-api + the SFace model on tfjs-wasm + jpeg-js, the same
 weights as the client's `public/models`), forked at start under Node's
-permission model: read access to the worker file, `node_modules`, the models
+permission model: read access to the worker file, `src/core/face/sface.ts`, `node_modules`, the models
 and `package.json` only; no writes, child processes, worker threads or addons;
 an empty environment. A worker that dies is replaced; one that takes over 10 s
 on a frame is killed. Start-up logs `[Judge] N worker process(es) ready`; if the

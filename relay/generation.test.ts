@@ -13,6 +13,7 @@ import { fileStore } from './files.js';
 import { keyBlobStore } from './keyblobs.js';
 import { recoveryShareStore } from './recovery.js';
 import { engineBlockStore } from './engine-blocks.js';
+import { FACE_MODEL } from '../src/core/face/sface.js';
 
 function seedEverything() {
   accountStore.set('testnet:a', { pub: 'a' });
@@ -22,7 +23,7 @@ function seedEverything() {
   engineBlockStore.set('h', { hash: 'h', accountId: 'a', index: 0, shard: 0, network: 'testnet', block: new Uint8Array(0) });
   usernameRegistry.set('alice', { accountId: 'a', nid: 'n' });
   pendingFaceUses.set('a', { nid: 'n', username: 'alice', at: 0, network: 'testnet' });
-  setFaceDB([{ descriptor: new Array(128).fill(0.1), count: 2, network: 'testnet', nid: 'n' }]);
+  setFaceDB([{ model: FACE_MODEL, descriptor: new Array(128).fill(0.1), count: 2, network: 'testnet', nid: 'n' }]);
 }
 
 describe('performNetworkWipe', () => {
@@ -89,8 +90,8 @@ describe('releaseStaleFaceUses — an abandoned attempt gives back its name, nev
 
   it('after the TTL, gives back the name — but only a name THIS attempt still holds — and keeps every slot', () => {
     setFaceDB([
-      { descriptor: new Array(128).fill(0), count: 2, network: 'testnet', nid: 'n1' },
-      { descriptor: new Array(128).fill(0), count: 1, network: 'testnet', nid: 'n2' },
+      { model: FACE_MODEL, descriptor: new Array(128).fill(0), count: 2, network: 'testnet', nid: 'n1' },
+      { model: FACE_MODEL, descriptor: new Array(128).fill(0), count: 1, network: 'testnet', nid: 'n2' },
     ]);
     pendingFaceUses.set('acct-1', { nid: 'n1', username: 'alice', at: 0, network: 'testnet' });
     pendingFaceUses.set('acct-2', { nid: 'n2', username: 'bob', at: 0, network: 'testnet' });
@@ -107,7 +108,7 @@ describe('releaseStaleFaceUses — an abandoned attempt gives back its name, nev
   });
 
   it('a testnet wipe keeps the humans of another network (descriptor + nid), slots zeroed', () => {
-    const face = { descriptor: new Array(128).fill(0), count: 1, nid: 'n1', bound: { k: 0 } };
+    const face = { model: FACE_MODEL, descriptor: new Array(128).fill(0), count: 1, nid: 'n1', bound: { k: 0 } };
     setFaceDB([{ ...face, network: 'testnet' }, { ...face, network: 'mainnet' }]);
     performNetworkWipe(getGeneration() + 1, 'test');
     expect(faceDB()).toHaveLength(1);

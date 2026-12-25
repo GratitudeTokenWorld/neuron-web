@@ -21,7 +21,7 @@
  *      any measured rate below 10^-11. (research/2026-12-24/face-models.md)
  *
  * Inputs. PUBLISHED counts are MEASURED by others on this exact network: the weights file
- * public/models/face_recognition_model-shard1/2 is byte-identical (SHA-256) to the
+ * public/models/face_recognition_model-shard1/2 (removed 2026-12-25; in git before that) is byte-identical (SHA-256) to the
  * face-api.js weights Burgess et al. (USENIX Security 2022) ran; their released distances
  * were re-counted here at each threshold. Only counts are kept: no image, name or descriptor.
  * Everything else is synthetic. How far the synthetic faces can be trusted is itself tested:
@@ -113,7 +113,7 @@ export function missedAtLeastOnce(hitRate: number, tries: number): number { retu
 
 /**
  * MEASURED 2026-12-24 (research/2026-12-24/face-models.md): every model on the same faces, found and landmarked by
- * the models in public/models. `groups`: [pairs under the gate, pairs] of strangers of ONE FairFace race label and one
+ * the detector and landmarks in public/models. `today` = the model replaced on 2026-12-25 by `round2.sfaceCompact`. `groups`: [pairs under the gate, pairs] of strangers of ONE FairFace race label and one
  * sex; `mixed`: the same over all FairFace pairs, likely duplicates of one person removed (first round: only inside one label,
  * so its strict mixed rates read over twice too high; use the `round2` rows); `missed`: LFW pairs of one person at
  * or past the gate, single photographs. Gates other than today's were set on this data so that the worst-served group sits at the

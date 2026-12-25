@@ -10,6 +10,7 @@ import {
   TEST_FACE_BUILD, TEST_FACE_KEY, testFaceSeed,
   syntheticDescriptor, descriptorDistance,
 } from './test-face';
+import { MATCH_THRESHOLD } from './face/matching.js';
 
 /**
  * The synthetic face is a DEV-ONLY bypass of the liveness gate, so the tests
@@ -19,9 +20,6 @@ import {
  * unrelated to whatever a spec is checking.
  */
 
-// Must match `MATCH_THRESHOLD` in face/matching.ts and `FACE_MATCH_THRESHOLD` in
-// relay/face.ts. All three decide "same human?" and have to agree.
-const MATCH_THRESHOLD = 0.45;
 
 describe('the gate', () => {
   it('is OFF in any build that did not opt in', () => {
@@ -46,7 +44,7 @@ describe('the gate', () => {
 });
 
 describe('syntheticDescriptor', () => {
-  it('is unit-norm, like a real face-api descriptor', () => {
+  it('is unit-norm, like the output of the face model', () => {
     // Every threshold in the codebase is calibrated against unit length.
     for (const seed of ['alice', 'bob', 'carol']) {
       const d = syntheticDescriptor(seed);

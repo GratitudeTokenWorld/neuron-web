@@ -1,23 +1,25 @@
 /**
  * One judge worker process (pool.ts): decodes a streamed JPEG and runs
- * face-api (WebAssembly) on it — every face, 68 landmarks, and the descriptor
- * when asked. Attacker bytes are parsed HERE, never in the relay: this process
+ * face-api (WebAssembly) on it — every face and 68 landmarks — and the face model
+ * (face/sface.ts) when asked. Attacker bytes are parsed HERE, never in the relay: this process
  * runs under Node's permission model (read access to the code and models only,
  * no writes, no child processes, no addons) with an empty environment, so a
  * decoder bug cannot reach the relay's keys, shares or face DB (d0-d14 §8 #28).
  *
- * Plain Node (type stripping), not tsx: erasable syntax only, and nothing from
- * the repo is imported, so the permission set stays this file + node_modules +
- * the model weights. The models are the client's own (`public/models`).
+ * Plain Node (type stripping), not tsx: erasable syntax only, and one file of the
+ * repo is imported (face/sface.ts, which imports nothing), so the permission set stays
+ * these two files + node_modules + the model weights. The models are the client's own (`public/models`).
  */
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { alignFace, FACE_MODEL, loadSface } from '../../src/core/face/sface.ts';
 
 const require = createRequire(import.meta.url);
 
 type Pt = { x: number; y: number };
 type Box = { x: number; y: number; width: number; height: number };
-type Det = { detection: { box: Box; score: number }; landmarks?: { positions: Pt[] }; descriptor?: Float32Array };
+type Det = { detection: { box: Box; score: number }; landmarks?: { positions: Pt[] } };
 
 /** Score floor for the one-face gate (face-verify.ts SOLO_SCORE): a face on a screen scores lower, and this gate exists to see it. */
 const SOLO_SCORE = 0.3;
@@ -66,9 +68,9 @@ async function load(modelDir: string) {
   await tf.ready();
   await api.nets.tinyFaceDetector.loadFromDisk(modelDir);
   await api.nets.faceLandmark68Net.loadFromDisk(modelDir);
-  await api.nets.faceRecognitionNet.loadFromDisk(modelDir);
+  const faceNet = loadSface(tf, readFileSync(path.join(modelDir, `${FACE_MODEL}.bin`)));
   const jpeg = require('jpeg-js');
-  return { tf, api, jpeg };
+  return { tf, api, jpeg, faceNet };
 }
 
 /** Mean luma 0-255 (sampled): words a miss as "too dark" instead of "no face". */
@@ -87,7 +89,7 @@ type Job = { id: number; jpeg: Uint8Array; inputSize: number; withDescriptor: bo
 async function main() {
   const modelDir = process.argv[2];
   if (!modelDir || !process.send) throw new Error('usage: forked with the model directory');
-  const { tf, api, jpeg } = await load(modelDir);
+  const { tf, api, jpeg, faceNet } = await load(modelDir);
   process.on('message', async (m: Job) => {
     let result: unknown = null;
     try {
@@ -96,8 +98,7 @@ async function main() {
       const img = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: false, maxMemoryUsageInMB: 64, maxResolutionInMP: 1 });
       const t = tf.tensor3d(img.data, [img.height, img.width, 3], 'int32');
       try {
-        let q = api.detectAllFaces(t, new api.TinyFaceDetectorOptions({ inputSize: m.inputSize, scoreThreshold: SOLO_SCORE })).withFaceLandmarks();
-        if (m.withDescriptor) q = q.withFaceDescriptors();
+        const q = api.detectAllFaces(t, new api.TinyFaceDetectorOptions({ inputSize: m.inputSize, scoreThreshold: SOLO_SCORE })).withFaceLandmarks();
         const dets = distinctFaces(await q as Det[]);
         const base = { width: img.width, height: img.height, luma: lumaOf(img.width, img.height, img.data) };
         if (dets.length > 1) result = { ...base, count: dets.length, second: secondFace(dets) };
@@ -106,7 +107,7 @@ async function main() {
           result = {
             ...base, count: 1,
             pts: dets[0].landmarks.positions.map((p) => ({ x: p.x, y: p.y })),
-            descriptor: m.withDescriptor && dets[0].descriptor ? Array.from(dets[0].descriptor) : undefined,
+            descriptor: m.withDescriptor ? await faceNet.embed(alignFace(img.data, img.width, img.height, 3, dets[0].landmarks.positions)) : undefined,
           };
         }
       } finally {

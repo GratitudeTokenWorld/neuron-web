@@ -5,6 +5,8 @@ import { releaseBackoffMs, recoverySharePayload, nidForAccount, recoveryShareSto
 import { euclideanDistance, findMatchingFace, setFaceDB } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry } from './usernames.js';
+import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
+import { FACE_MODEL } from '../src/core/face/sface.js';
 
 describe('releaseBackoffMs — the server-side lockout no client wipe can reset', () => {
   it('lets the first three failures through free', () => {
@@ -110,29 +112,29 @@ describe('releaseOnJudgement — is this the ONE human the share is bound to (S5
     recoveryShareStore.clear();
     recoveryShareStore.set(`testnet:${ACCOUNT}`, { accountId: ACCOUNT, nid: 'owner', network: 'testnet', shareHex: 'ab'.repeat(32), ts: 1, x: 1, fails: 0, lockedUntil: 0 });
     setFaceDB([
-      { descriptor: at(0), count: 1, network: 'testnet', nid: 'owner' },
-      { descriptor: at(0.7), count: 1, network: 'testnet', nid: 'lookalike' },
+      { model: FACE_MODEL, descriptor: at(0), count: 1, network: 'testnet', nid: 'owner' },
+      { model: FACE_MODEL, descriptor: at(1.4), count: 1, network: 'testnet', nid: 'lookalike' },
     ]);
   });
 
   it('the owner gets their share although a stranger\'s stored face is nearer', async () => {
-    const owner = at(0.42);
+    const owner = at(0.84);
     expect(findMatchingFace(owner, 'testnet')?.nid).toBe('lookalike');
     expect((await release(owner)).ok).toBe(true);
     expect(recoveryShareStore.get(`testnet:${ACCOUNT}`)!.fails).toBe(0);
   });
 
   it('a face past the threshold of the bound human is refused and counted, whoever else it matches', async () => {
-    const stranger = at(0.6);
-    expect(euclideanDistance(stranger, at(0.7))).toBeLessThan(0.45);
+    const stranger = at(1.2);
+    expect(euclideanDistance(stranger, at(1.4))).toBeLessThan(MATCH_THRESHOLD);
     expect(await release(stranger)).toMatchObject({ ok: false, refusal: 'face' });
     expect(recoveryShareStore.get(`testnet:${ACCOUNT}`)!.fails).toBe(1);
   });
 
   it('the latest face of a rebind counts; the same nid on another network does not', async () => {
-    setFaceDB([{ descriptor: at(0), count: 1, network: 'testnet', nid: 'owner', recent: { descriptor: at(0.4), at: 1 } }]);
-    expect((await release(at(0.8))).ok).toBe(true);
-    setFaceDB([{ descriptor: at(0), count: 1, network: 'mainnet', nid: 'owner' }]);
+    setFaceDB([{ model: FACE_MODEL, descriptor: at(0), count: 1, network: 'testnet', nid: 'owner', recent: { descriptor: at(0.8), at: 1 } }]);
+    expect((await release(at(1.6))).ok).toBe(true);
+    setFaceDB([{ model: FACE_MODEL, descriptor: at(0), count: 1, network: 'mainnet', nid: 'owner' }]);
     expect((await release(at(0))).ok).toBe(false);
   });
 });

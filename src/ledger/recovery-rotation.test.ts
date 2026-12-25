@@ -9,7 +9,7 @@ import {
   EncryptedKeyBlob,
 } from '../core/face-store.js';
 import { engineAccountId } from './key-bridge.js';
-import { quantizeDescriptor } from '../core/face/matching.js';
+import { quantizeDescriptor, writeCanonical } from '../core/face/matching.js';
 import { deriveFaceRawBits } from '../core/face/face-crypto.js';
 import { derivePinRawBits, encryptWithPinKey, generatePinSalt } from '../core/pin-crypto.js';
 
@@ -59,7 +59,7 @@ async function rotatePin(
     pinVersion: 2,
     encryptedKeys: await encryptWithPinKey(JSON.stringify(keys), newSharedKey),
     pinVerifier: await encryptWithPinKey('PINOK', newPinKey),
-    encryptedCanonical: await encryptWithPinKey(JSON.stringify(faceCanonical), newPinKey),
+    encryptedCanonical: await encryptWithPinKey(writeCanonical(faceCanonical), newPinKey),
   };
 }
 

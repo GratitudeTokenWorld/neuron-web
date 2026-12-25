@@ -6,6 +6,7 @@
 import { AccountWithKeys } from '../core/account';
 import { EncryptedKeyBlob, deriveCombinedKey, deriveTripleKey } from '../core/face-store';
 import { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, type FaceMap, loadModels, quantizeDescriptor, startCamera } from '../core/face-verify';
+import { writeCanonical } from '../core/face/matching';
 import { encryptWithPinKey, getCachedRecoveryShare } from '../core/pin-crypto';
 import { syncAccountRecord } from './account-record';
 import { refreshAccount } from './account-tab';
@@ -134,13 +135,13 @@ export function wireUpdateFace(): void {
         if (share) {
           newEncryptedKeys = await encryptWithPinKey(keysJson, await deriveTripleKey(newFaceBytes, pinRawBits, share));
           newEncryptedCanonical = await encryptWithPinKey(
-            JSON.stringify(faceMap.canonical), await deriveCombinedKey(pinRawBits, share),
+            writeCanonical(faceMap.canonical), await deriveCombinedKey(pinRawBits, share),
           );
           newPinVersion = 3;
         } else {
           const newSharedKey = await deriveCombinedKey(newFaceBytes, pinRawBits);
           newEncryptedKeys = await encryptWithPinKey(keysJson, newSharedKey);
-          newEncryptedCanonical = await encryptWithPinKey(JSON.stringify(faceMap.canonical), pinKey);
+          newEncryptedCanonical = await encryptWithPinKey(writeCanonical(faceMap.canonical), pinKey);
           newPinVersion = 2;
         }
       } else {

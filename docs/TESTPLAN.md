@@ -111,7 +111,7 @@ Rules that will save you a debugging session:
 > a descriptor sent to it. This run is also **the measurement the server-side
 > thresholds are waiting for**: the liveness thresholds are the client's
 > (measured on browser traces), now applied by wasm to JPEG frames on the
-> relay, and the new sweep-frame identity gate (0.45) has never seen a real
+> relay, and the new sweep-frame identity gate (0.90 since the SFace model, 2026-12-25) has never seen a real
 > camera. Nothing about D14's thresholds is final until this row is green.
 
 Run it from the dev server **without** `LOCAL_ONLY` and **without**
@@ -136,7 +136,7 @@ frac=<last>/max<largest> [sweepDist=…] | faces=… first=…ms maxgap=…ms mi
 limit=1000ms+10f ceiling=6000ms elapsed=…ms [lost]` — and one on the checker: `[Judge] spot-checked … (N
 frames, replayed <action>, sweepDist=… restDist=…)` or `spot-check failed:
 <reason>`. **Copy every one of those lines into the result log**, passes
-included: `sweepDist` / `restDist` are the distances the 0.45 identity gates
+included: `sweepDist` / `restDist` are the distances the 0.90 identity gates
 saw, `frames` over `elapsed` is the frame rate the thresholds ran at,
 `framegap` the longest interval between two analysed frames, `maxgap` /
 `missrun` / `openGap` the longest no-face run in ms and in frames (the open one
@@ -375,7 +375,7 @@ variants are whichever archives the client can reach.
    > within 0.01 is the point — a lighting change costs a stable ~0.29 either way.
 
    > Recovery compares the live scan to the stored canonical on **raw** descriptors
-   > at 0.45 — the same threshold the relay's Sybil check uses. Comparing the
+   > at 0.90 (0.45 with the model before 2026-12-25) — the same threshold the relay's Sybil check uses. Comparing the
    > *quantized* pair enforces ~0.21 raw and makes a dim-room account
    > unrecoverable in daylight by its own owner (`src/core/face-match.test.ts`
    > pins the regression).
@@ -385,8 +385,8 @@ variants are whichever archives the client can reach.
    > actually decided on:
    >
    > ```
-   > [face] enroll quality spread mean=… max=… (warn 0.23, reject 0.45) luma=…
-   > [face] recovery match distance=… threshold=0.45 margin=… PASS/FAIL
+   > [face] enroll quality spread mean=… max=… (warn 0.45, reject 0.90) luma=…
+   > [face] recovery match distance=… threshold=0.9 margin=… PASS/FAIL
    > ```
    >
    > **The second line is the one that matters.** Capture it for every recovery,

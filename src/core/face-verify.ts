@@ -17,6 +17,7 @@ import {
   ENROLLMENT_SAMPLES, ENROLL_SPREAD_LIMIT, ENROLL_SPREAD_WARN,
   quantizeDescriptor, descriptorSpread, classifySpread, averageDescriptors,
 } from './face/matching';
+import { alignFace, CROP, FACE_MODEL, type FaceNet, loadSface } from './face/sface';
 import { hashDescriptor } from './face/face-crypto';
 import { type PresenceGuard, markSeen, absenceBroken, faceCountVerdict, noFaceCueDue } from './face/presence';
 import { type CalibrationResult, type CalibrationStep, NeutralCalibrator, CALIBRATION_TIMEOUT_MS } from './face/calibration';
@@ -29,6 +30,8 @@ export { quantizeDescriptor } from './face/matching';
 export { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey } from './face/face-crypto';
 
 let modelsLoaded: Promise<void> | null = null;
+/** Set by `loadModels`. */
+let faceNet: FaceNet | null = null;
 
 const MODEL_URL = '/models';
 
@@ -61,21 +64,23 @@ export function loadModels(): Promise<void> {
 }
 
 async function loadAndWarm(): Promise<void> {
-  // Synthetic face: no detector runs, so skip the ~6 MB of weights.
+  // Synthetic face: no detector runs, so skip the ~10 MB of weights.
   const seed = testFaceSeed();
   if (seed) { testFaceNotice(seed); return; }
   // face-api's typings list a subset of tfjs; the bundled namespace has ready().
   await (faceapi.tf as typeof faceapi.tf & { ready(): Promise<void> }).ready();
   await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
   await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-  await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+  const res = await fetch(`${MODEL_URL}/${FACE_MODEL}.bin`);
+  if (!res.ok) throw new Error(`face model: HTTP ${res.status}`);
+  faceNet = loadSface(faceapi.tf, new Uint8Array(await res.arrayBuffer()));
   await warmUp();
 }
 
 /**
  * One pass of each net at each input size the capture code uses: a tfjs WebGL
  * program is compiled per shape, on first use. A blank canvas finds no face,
- * so the landmark and recognition nets are run directly, not through detectAllFaces.
+ * so the landmark and face nets are run directly, not through detectAllFaces.
  */
 async function warmUp(): Promise<void> {
   const t0 = performance.now();
@@ -87,7 +92,7 @@ async function warmUp(): Promise<void> {
     await faceapi.nets.tinyFaceDetector.locateFaces(c, new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold: SOLO_SCORE }));
   }
   await faceapi.nets.faceLandmark68Net.detectLandmarks(c);
-  await faceapi.nets.faceRecognitionNet.computeFaceDescriptor(c);
+  await faceNet!.embed(new Float32Array(CROP * CROP * 3).fill(128));
   debugMetrics(`models warmed in ${Math.round(performance.now() - t0)} ms (backend ${(faceapi.tf as typeof faceapi.tf & { getBackend(): string }).getBackend()})`);
 }
 
@@ -180,6 +185,24 @@ export async function holdPresence(
 
 // ──── Face Descriptor Capture ────
 
+/** Every face in a picture and, when it is exactly one, its descriptor. Read from one still, so a video cannot move between the two. */
+async function describeFace(picture: HTMLCanvasElement, inputSize: number): Promise<{ count: number; descriptor?: number[] }> {
+  await loadModels();
+  const dets = await faceapi
+    .detectAllFaces(picture, new faceapi.TinyFaceDetectorOptions({ inputSize, scoreThreshold: SOLO_SCORE }))
+    .withFaceLandmarks() as unknown as { landmarks: { positions: Point[] } }[];
+  if (dets.length !== 1) return { count: dets.length };
+  const { data, width, height } = picture.getContext('2d')!.getImageData(0, 0, picture.width, picture.height);
+  return { count: 1, descriptor: await faceNet!.embed(alignFace(data, width, height, 4, dets[0]!.landmarks.positions)) };
+}
+
+function canvasOfVideo(video: HTMLVideoElement): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = video.videoWidth; c.height = video.videoHeight;
+  c.getContext('2d')!.drawImage(video, 0, 0);
+  return c;
+}
+
 /**
  * Returns 'multi' when more than one face is in shot: this descriptor becomes
  * the identity, and picking the highest-scoring face would enroll a different
@@ -191,20 +214,11 @@ export async function captureFaceDescriptor(
   const testSeed = testFaceSeed();
   if (testSeed) return { data: syntheticDescriptor(testSeed), capturedAt: Date.now() };
   try {
-    const dets = await faceapi
-      // 320, not 416: 416 missed 9 times across 3 samples. Input size only sets
-      // the box; the descriptor comes from a fixed-size aligned crop.
-      .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: SOLO_SCORE }))
-      .withFaceLandmarks()
-      .withFaceDescriptors() as unknown as { descriptor: Float32Array }[];
-
-    if (faceCountVerdict(dets.length) === 'multi') return 'multi';
-    if (dets.length !== 1 || !dets[0]?.descriptor) return null;
-
-    return {
-      data: Array.from(dets[0].descriptor),
-      capturedAt: Date.now(),
-    };
+    // 320, not 416: 416 missed 9 times across 3 samples. Input size only sets
+    // the box; the descriptor comes from a fixed-size aligned crop.
+    const d = await describeFace(canvasOfVideo(video), 320);
+    if (faceCountVerdict(d.count) === 'multi') return 'multi';
+    return d.descriptor ? { data: d.descriptor, capturedAt: Date.now() } : null;
   } catch {
     return null;
   }
@@ -325,14 +339,11 @@ export async function faceMapFromFrames(
   for (const f of frames) {
     const canvas = await canvasOfJpeg(f.bytes);
     if (!canvas) return null;
-    const dets = await faceapi
-      // At the size the judge recorded the frame at (it falls back to 224 on a miss at 320, session.ts otherInput).
-      .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: f.inputSize, scoreThreshold: SOLO_SCORE }))
-      .withFaceLandmarks()
-      .withFaceDescriptors() as unknown as { descriptor: Float32Array }[];
-    if (faceCountVerdict(dets.length) === 'multi') return 'multi';
-    if (dets.length !== 1 || !dets[0]?.descriptor) return null;
-    descriptors.push(Array.from(dets[0].descriptor));
+    // At the size the judge recorded the frame at (it falls back to 224 on a miss at 320, session.ts otherInput).
+    const d = await describeFace(canvas, f.inputSize);
+    if (faceCountVerdict(d.count) === 'multi') return 'multi';
+    if (!d.descriptor) return null;
+    descriptors.push(d.descriptor);
   }
   if (descriptors.length < ENROLLMENT_SAMPLES) return null;
   const spread = descriptorSpread(descriptors);

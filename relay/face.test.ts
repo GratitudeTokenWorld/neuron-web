@@ -5,6 +5,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { FACE_DB_FILE } from './config.js';
 import { eraseTestnetFaces, FACE_MATCH_THRESHOLD, faceDB, findMatchingFace, loadFaceDB, saveFaceDB, setFaceDB, validateDescriptor } from './face.js';
 import { mintTurnCredentials } from './turn.js';
+import { MATCH_THRESHOLD } from '../src/core/face/matching.js';
+import { FACE_MODEL } from '../src/core/face/sface.js';
 
 /** A descriptor at distance `d` from the all-zero one (all the displacement on component 0). */
 const at = (d: number) => { const v = new Array(128).fill(0); v[0] = d; return v; };
@@ -12,24 +14,24 @@ const at = (d: number) => { const v = new Array(128).fill(0); v[0] = d; return v
 describe('findMatchingFace — the relay\'s Sybil gate, on RAW descriptors', () => {
   beforeEach(() => { setFaceDB([]); });
 
-  it('matches strictly inside FACE_MATCH_THRESHOLD (0.45, = the client MATCH_THRESHOLD)', () => {
-    expect(FACE_MATCH_THRESHOLD).toBe(0.45);
-    setFaceDB([{ descriptor: at(0), count: 1, network: 'testnet', nid: 'n' }]);
-    expect(findMatchingFace(at(0.449), 'testnet')?.nid).toBe('n');
-    expect(findMatchingFace(at(0.45), 'testnet')).toBeNull();
-    expect(findMatchingFace(at(0.6), 'testnet')).toBeNull();
+  it('matches strictly inside FACE_MATCH_THRESHOLD (= the client MATCH_THRESHOLD)', () => {
+    expect(FACE_MATCH_THRESHOLD).toBe(MATCH_THRESHOLD);
+    setFaceDB([{ model: FACE_MODEL, descriptor: at(0), count: 1, network: 'testnet', nid: 'n' }]);
+    expect(findMatchingFace(at(0.899), 'testnet')?.nid).toBe('n');
+    expect(findMatchingFace(at(0.9), 'testnet')).toBeNull();
+    expect(findMatchingFace(at(1.2), 'testnet')).toBeNull();
   });
 
   it('returns the CLOSEST match when several are inside the threshold', () => {
     setFaceDB([
-      { descriptor: at(0.0), count: 1, network: 'testnet', nid: 'far' },
-      { descriptor: at(0.3), count: 1, network: 'testnet', nid: 'near' },
+      { model: FACE_MODEL, descriptor: at(0.0), count: 1, network: 'testnet', nid: 'far' },
+      { model: FACE_MODEL, descriptor: at(0.3), count: 1, network: 'testnet', nid: 'near' },
     ]);
     expect(findMatchingFace(at(0.25), 'testnet')?.nid).toBe('near');
   });
 
   it('never matches across networks', () => {
-    setFaceDB([{ descriptor: at(0), count: 1, network: 'mainnet', nid: 'n' }]);
+    setFaceDB([{ model: FACE_MODEL, descriptor: at(0), count: 1, network: 'mainnet', nid: 'n' }]);
     expect(findMatchingFace(at(0), 'testnet')).toBeNull();
   });
 });
@@ -64,7 +66,7 @@ describe('mintTurnCredentials — coturn REST scheme', () => {
 });
 
 describe('stored faces — kept by every restart and update, gone after a network reset', () => {
-  const face = { descriptor: new Array(128).fill(0.1), count: 1, network: 'testnet', nid: 'n', bound: { a: 0 } };
+  const face = { model: FACE_MODEL, descriptor: new Array(128).fill(0.1), count: 1, network: 'testnet', nid: 'n', bound: { a: 0 } };
   beforeEach(() => { rmSync(FACE_DB_FILE, { force: true }); rmSync(`${FACE_DB_FILE}.bak`, { force: true }); setFaceDB([]); });
 
   it('a restart loads what was saved, fields it does not know included', async () => {
@@ -85,6 +87,17 @@ describe('stored faces — kept by every restart and update, gone after a networ
     rmSync(FACE_DB_FILE);
     await loadFaceDB();
     expect(faceDB()).toEqual([]);
+  });
+
+  it('faces of another model stop the relay and stay as they were: never compared, dropped or overwritten', async () => {
+    const { model: _, ...unnamed } = face;
+    for (const other of [{ ...face, model: 'dlib-1' }, unnamed]) {
+      const text = JSON.stringify([face, other]);
+      writeFileSync(FACE_DB_FILE, text);
+      await expect(loadFaceDB()).rejects.toThrow('runs only');
+      expect(faceDB()).toEqual([]);
+      expect(readFileSync(FACE_DB_FILE, 'utf8')).toBe(text);
+    }
   });
 
   it('a reset leaves no face on disk, the .bak included', async () => {

@@ -8,6 +8,7 @@ import { pendingFaceUses, releaseStaleFaceUses, FACE_USE_TTL_MS } from './face-s
 import { ipVerifyLog, IP_MAX_PER_DAY } from './rate-limit.js';
 import { usernameRegistry } from './usernames.js';
 import { attestFace } from './attest.js';
+import { syntheticDescriptor } from '../src/core/test-face.js';
 
 /**
  * attestFace: the gates every personhood attestation passes, whichever path
@@ -16,7 +17,7 @@ import { attestFace } from './attest.js';
  */
 
 const attester = { ...generateKeyPair() };
-const face = Array.from({ length: 128 }, (_, i) => Math.sin(i) / 2);
+const face = syntheticDescriptor('owner');
 let ipN = 0;
 
 function attest(network: 'testnet' | 'mainnet', accountId: string, opts: { descriptor?: number[]; anchor?: string; username?: string; ip?: string; type?: string } = {}) {
@@ -93,7 +94,7 @@ describe('F1: a face slot is bound to the first account key (D0)', () => {
 describe('the other gates', () => {
   it('a username belongs to the first human; another face is refused it', async () => {
     expect((await attest('testnet', generateKeyPair().pub, { username: 'alice' })).ok).toBe(true);
-    const other = Array.from({ length: 128 }, (_, i) => Math.cos(i) / 2);
+    const other = syntheticDescriptor('other');
     const out = await attest('testnet', generateKeyPair().pub, { username: 'alice', descriptor: other });
     expect(out.ok).toBe(false);
     if (!out.ok) expect(out.refusal).toBe('username');
@@ -102,11 +103,11 @@ describe('the other gates', () => {
   it('the per-IP daily cap is checked before the face DB is touched', async () => {
     const ip = '203.0.113.77';
     for (let i = 0; i < IP_MAX_PER_DAY.testnet; i++) {
-      const d = Array.from({ length: 128 }, (_, j) => Math.sin(i * 7 + j) / 2);
+      const d = syntheticDescriptor(`face ${i}`);
       expect((await attest('testnet', generateKeyPair().pub, { ip, descriptor: d })).ok).toBe(true);
     }
     const n = faceDB().length;
-    const over = await attest('testnet', generateKeyPair().pub, { ip, descriptor: Array.from({ length: 128 }, () => 0.3) });
+    const over = await attest('testnet', generateKeyPair().pub, { ip, descriptor: syntheticDescriptor('one more') });
     expect(over.ok).toBe(false);
     expect(faceDB().length).toBe(n);
   });
@@ -129,7 +130,7 @@ describe('a sign-up retry reuses its key (src/ui/signup-attempt.ts): the key nev
 
   it('a key bound to one face carries no slot to another: the second face spends its own', async () => {
     const k = generateKeyPair();
-    const other = Array.from({ length: 128 }, (_, i) => Math.cos(i * 3) / 2);
+    const other = syntheticDescriptor('other');
     expect((await attest('mainnet', k.pub)).ok).toBe(true);
     const viaOther = await attest('mainnet', k.pub, { descriptor: other });
     expect(viaOther.ok).toBe(true);

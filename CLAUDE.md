@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-24, after pruning prerequisites 1, 2, 3, 7, 9, the D0b sim, S56, S57, S59, S61, revoked NFTs and D31): **2,837 tests, no expected-fail holes / 252 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-25, after the new face model; pruning prerequisites 1, 2, 3, 7, 9, the D0b sim, S56, S57, S59, S61, revoked NFTs and D31): **2,847 tests, no expected-fail holes / 253 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -124,7 +124,7 @@ src/main.ts       143-line entry: boots, then wires the UI modules in order
 src/ui/           the browser UI, one module per area; shared state has ONE owner (ui/state.ts)
 src/api/          neuronchain-api.ts — app-facing API
 src/core/         legacy app core + identity: face-verify (I/O) + face/ (pure liveness and
-                  matching decisions, tested at frame rates), face-store,
+                  matching decisions, tested at frame rates; sface.ts = the face model), face-store,
                   pin-crypto, shamir, eye-hold, test-face (dev only)
 src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-store + smoke/,
                   storage-manager (façade) +
@@ -196,7 +196,8 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   tested *at a frame rate*).
 - Use `detectAllFaces` and abort on >1 face — `detectSingleFace` returns the
   best of two, which let a photo beside a real head enrol.
-- **"Same human?" is decided on RAW descriptors at `MATCH_THRESHOLD` 0.45**, in
+- **"Same human?" is decided on RAW descriptors at `MATCH_THRESHOLD` 0.90**
+  (provisional, from published photographs; averages are scaled back to length 1), in
   these gates kept in agreement: `compareFaces` (recovery; and on the relays,
   D14: sweep frames vs the sampled canonical on judge and checker, drawn rest
   frames on the checker — `relay/judge/session.ts`, `spot.ts`) and
@@ -213,6 +214,8 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   1:N gate — never a countersignature or a detector-only sample (both collapse
   2-of-N to 1-of-N). Identity is checked on the frames that proved liveness
   (SCREENING §23).
+- The face model is `src/core/face/sface.ts` (`FACE_MODEL`, D0b.1). Its name is stored with every face and sealed
+  canonical; two models' vectors are never compared. New weights or alignment = a new name, and after launch both models run.
 - Faces are erased by a testnet reset only, never by an update or restart
   (DECISIONS 2026-12-24). A relay loader uses `readStored`: no file = empty,
   anything unreadable stops the relay — never start empty and overwrite (S61).

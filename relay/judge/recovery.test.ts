@@ -17,6 +17,7 @@ import {
 import { combineReleasedShares, unwrapShare } from '../../src/network/recovery-share.js';
 import { FakeAnalyzer, ScriptedPerson, descriptorOf, frameOf, poseOf, REST } from './judge-fixtures.test-util.js';
 import type { CaptureCue } from '../../src/core/face/cues.js';
+import { FACE_MODEL } from '../../src/core/face/sface.js';
 
 /**
  * D14 recovery release, attacked over real sockets: each custodian (the picked
@@ -60,8 +61,8 @@ function reset() {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   setFaceDB([
-    { descriptor: descriptorOf(1), count: 1, network: NET, nid: 'nid-a', bound: { [A]: 0 } },
-    { descriptor: descriptorOf(2), count: 1, network: NET, nid: 'nid-b', bound: { [B]: 0 } },
+    { model: FACE_MODEL, descriptor: descriptorOf(1), count: 1, network: NET, nid: 'nid-a', bound: { [A]: 0 } },
+    { model: FACE_MODEL, descriptor: descriptorOf(2), count: 1, network: NET, nid: 'nid-b', bound: { [B]: 0 } },
   ]);
   recoveryShareStore.clear();
   for (const [acct, nid] of [[A, 'nid-a'], [B, 'nid-b']] as const) {

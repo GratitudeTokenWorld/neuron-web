@@ -56,8 +56,8 @@ function prng(state: number): () => number {
 }
 
 /**
- * A deterministic synthetic 128-D descriptor for `seed`. Unit norm, like real
- * face-api output, because every threshold (`MATCH_THRESHOLD` 0.45, `QUANT_BIN`
+ * A deterministic synthetic 128-D descriptor for `seed`. Unit norm, like the face
+ * model's output, because every threshold (`MATCH_THRESHOLD`, `QUANT_BIN`
  * 0.1 vs per-component RMS ~0.088) is calibrated to that scale. Independent
  * seeds sit ~1.41 apart, so each is a distinct human to `findMatchingFace`
  * (pinned in `test-face.test.ts`).

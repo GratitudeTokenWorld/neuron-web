@@ -14,9 +14,10 @@ import { createJudgeService, type JudgeService } from './service.js';
 import { devSyntheticJudgement, judgeSession, requestTickets, spotCheck, type JudgeTickets, type JudgeUi } from '../../src/network/judge-client.js';
 import { PERSONHOOD_JUDGED, PERSONHOOD_JUDGED_VERSION } from '../../src/engine/core/attestation.js';
 import { FakeAnalyzer, ScriptedPerson, descriptorOf } from './judge-fixtures.test-util.js';
+import { FACE_MODEL } from '../../src/core/face/sface.js';
 
 /**
- * Face rebind (S41 (e)), attacked. `who` is continuous in the fake descriptor: 0.1 of it is ~0.31 of distance,
+ * Face rebind (S41 (e)), attacked. `who` is continuous in the fake descriptor (descriptorOf),
  * so 1 → 1.1 is one person ageing (match), 1 → 1.2 is past MATCH_THRESHOLD, and 2 is someone else.
  */
 const NET = 'testnet';
@@ -32,8 +33,8 @@ function reset() {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   setFaceDB([
-    { descriptor: face(1), count: 1, network: NET, nid: 'nid-a', bound: { [owner.pub]: 0 } },
-    { descriptor: face(2), count: 1, network: NET, nid: 'nid-b', bound: { [other.pub]: 0 } },
+    { model: FACE_MODEL, descriptor: face(1), count: 1, network: NET, nid: 'nid-a', bound: { [owner.pub]: 0 } },
+    { model: FACE_MODEL, descriptor: face(2), count: 1, network: NET, nid: 'nid-b', bound: { [other.pub]: 0 } },
   ]);
   for (const m of [recoveryShareStore, pendingFaceUses, ipVerifyLog, ipJudgeTicketLog, ipReleaseLog]) m.clear();
 }
