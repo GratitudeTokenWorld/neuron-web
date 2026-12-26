@@ -158,12 +158,12 @@ export function wsUrl(base: string, path: string): string {
 /** Why a socket closed, for a person (relay/judge/service.ts close codes). */
 const CLOSED: Record<number, string> = {
   4000: 'The check ran out of time',
-  4001: 'The relay did not get the session request in time',
+  4001: 'The connection was too slow — try again',
   4002: 'Waited too long in line — try again',
   4003: 'The camera stream stopped',
   4409: 'A check from this network is already running',
   4429: 'Too many checks from this network today',
-  4503: 'The relay is too busy — try again shortly',
+  4503: 'Too many people are being checked — try again shortly',
 };
 
 const hello = (t: JudgeTickets, username: string) =>
@@ -188,8 +188,9 @@ const MIN_FRAME_GAP_MS = 66;
  * once (`got`); only frames acked `used` are in the receipt, and of those only
  * the ones a spot-check could ask for are kept once the receipt arrives.
  */
-export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, deadlines: typeof JUDGE_DEADLINES = JUDGE_DEADLINES): Promise<JudgeOutcome> {
+export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, deadlines: typeof JUDGE_DEADLINES = JUDGE_DEADLINES, closed?: AbortSignal): Promise<JudgeOutcome> {
   const base = t.baseOf.get(t.pick.judge) ?? '';
+  if (closed?.aborted) return Promise.resolve({ ok: false, error: 'Cancelled' });
   return new Promise((resolve) => {
     const ws = new WebSocket(wsUrl(base, '/judge/session'));
     ws.binaryType = 'arraybuffer';
@@ -203,7 +204,9 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, dea
       try { ws.close(); } catch { /* closed */ }
     };
     const arm = (ms: number, error: string) => { clearTimeout(timer); timer = setTimeout(() => finish({ ok: false, error }), ms); };
-    arm(deadlines.firstReplyMs, 'The judge relay did not answer — try again');
+    arm(deadlines.firstReplyMs, 'No answer — try again');
+    // Closing the socket is what frees the relay's place for the next person.
+    closed?.addEventListener('abort', () => finish({ ok: false, error: 'Cancelled' }), { once: true });
 
     const pump = async () => {
       if (pumping) return;
@@ -221,12 +224,12 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, dea
 
     ws.onopen = () => { ui.status(CAMERA_STATUS.connecting); ws.send(JSON.stringify(hello(t, username))); };
     ws.onmessage = (ev) => {
-      if (typeof ev.data !== 'string') return;
+      if (settled || typeof ev.data !== 'string') return;
       let m: Record<string, unknown>;
       try { m = JSON.parse(ev.data) as Record<string, unknown>; } catch { return; }
       // Every message re-arms: in line the relay's queue TTL decides; once running it answers every frame.
-      if (m.type === 'queue') arm(deadlines.queuedMs, 'Waited too long in line for a judge — try again');
-      else arm(deadlines.silentMs, 'The judge relay stopped answering — try again');
+      if (m.type === 'queue') arm(deadlines.queuedMs, 'Waited too long in line — try again');
+      else arm(deadlines.silentMs, 'The connection stopped — try again');
       switch (m.type) {
         case 'queue': ui.status(CAMERA_STATUS.queue(m.ahead as number)); break;
         case 'start': inFlight = Math.max(1, Math.min(8, Number(m.inFlight) || 3)); streaming = true; ui.status(''); void pump(); break;
@@ -240,7 +243,7 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, dea
           break;
         }
         case 'result': {
-          if (!m.ok) { finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The judge refused the check'), ...retry(m) }); break; }
+          if (!m.ok) { finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'Your face check was not accepted'), ...retry(m) }); break; }
           const receipt = m.receipt as JudgeReceipt;
           finish({
             ok: true, attestation: m.attestation as TypedAttestation | undefined, nullifier: m.nullifier as string | undefined,
@@ -250,7 +253,7 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, dea
         }
       }
     };
-    ws.onclose = (ev) => finish({ ok: false, error: CLOSED[ev.code] ?? 'Lost the connection to the judge' });
+    ws.onclose = (ev) => finish({ ok: false, error: CLOSED[ev.code] ?? 'Lost the connection — try again' });
     ws.onerror = () => { /* onclose follows */ };
   });
 }
@@ -285,8 +288,9 @@ export const SPOT_DEADLINES = {
 /** Answer the picked checker's draw with the frames the judge analysed. */
 export function spotCheck(
   t: JudgeTickets, username: string, receipt: JudgeReceipt, frames: ReadonlyMap<number, Uint8Array>, status: (s: string) => void,
-  deadlines: typeof SPOT_DEADLINES = SPOT_DEADLINES,
+  deadlines: typeof SPOT_DEADLINES = SPOT_DEADLINES, closed?: AbortSignal,
 ): Promise<SpotOutcome> {
+  if (closed?.aborted) return Promise.resolve({ ok: false, error: 'Cancelled' });
   const base = t.pick.checker ? t.baseOf.get(t.pick.checker) ?? '' : '';
   return new Promise((resolve) => {
     let settled = false;
@@ -298,25 +302,26 @@ export function spotCheck(
     };
     const arm = (ms: number, error: string) => { clearTimeout(timer); timer = setTimeout(() => finish({ ok: false, error }), ms); };
     let ws: WebSocket;
-    try { ws = new WebSocket(wsUrl(base, '/judge/spot')); } catch { finish({ ok: false, error: 'Could not reach the second relay' }); return; }
-    arm(deadlines.firstReplyMs, 'The second relay did not answer — try again');
+    try { ws = new WebSocket(wsUrl(base, '/judge/spot')); } catch { finish({ ok: false, error: 'Could not connect — try again' }); return; }
+    arm(deadlines.firstReplyMs, 'No answer — try again');
+    closed?.addEventListener('abort', () => finish({ ok: false, error: 'Cancelled' }), { once: true });
     ws.onopen = () => { status(CAMERA_STATUS.checking); ws.send(JSON.stringify({ ...hello(t, username), receipt })); };
     ws.onmessage = (ev) => {
-      if (typeof ev.data !== 'string') return;
+      if (settled || typeof ev.data !== 'string') return;
       let m: Record<string, unknown>;
       try { m = JSON.parse(ev.data) as Record<string, unknown>; } catch { return; }
       if (m.type === 'queue') {
         status(CAMERA_STATUS.queue(m.ahead as number));
-        arm(deadlines.queuedMs, 'Waited too long in line for the second check — try again');
+        arm(deadlines.queuedMs, 'Waited too long in line — try again');
       } else if (m.type === 'start') {
         status(CAMERA_STATUS.checking);
-        arm(deadlines.firstReplyMs, 'The second relay did not ask for the frames — try again');
+        arm(deadlines.firstReplyMs, 'The connection stopped — try again');
       } else if (m.type === 'need') {
         const indices = m.indices as number[];
         const missing = indices.find(i => !frames.has(i));
-        if (missing !== undefined) { finish({ ok: false, error: 'The second check asked for a frame this device no longer has' }); return; }
+        if (missing !== undefined) { finish({ ok: false, error: 'Your face check could not be confirmed — try again' }); return; }
         status(CAMERA_STATUS.checking);
-        arm(deadlines.verdictMs, 'The second relay did not finish its check in time — try again');
+        arm(deadlines.verdictMs, 'The check took too long — try again');
         for (const i of indices) ws.send(frames.get(i)! as Uint8Array<ArrayBuffer>);
         // Sent once the socket's buffer has drained: from here on the wait is the relay's analysis.
         const drained = () => {
@@ -327,10 +332,10 @@ export function spotCheck(
         drained();
       } else if (m.type === 'result') {
         if (m.ok) finish({ ok: true, attestation: m.attestation as TypedAttestation | undefined, nullifier: m.nullifier as string | undefined, share: m.share as WrappedShare | undefined, rebound: m.rebound === true });
-        else finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'The second check failed'), ...retry(m) });
+        else finish({ ok: false, failure: m.failure as JudgeFailure, refusal: m.refusal as string, error: String(m.error ?? 'Your face check could not be confirmed'), ...retry(m) });
       }
     };
-    ws.onclose = (ev) => finish({ ok: false, error: CLOSED[ev.code] ?? 'Lost the connection to the second relay' });
+    ws.onclose = (ev) => finish({ ok: false, error: CLOSED[ev.code] ?? 'Lost the connection — try again' });
     ws.onerror = () => { /* onclose follows */ };
   });
 }

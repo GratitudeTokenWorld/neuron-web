@@ -12,18 +12,29 @@ import type { TypedAttestation } from '../engine/core/attestation';
 import {
   devSyntheticJudgement, judgeSession, spotCheck, type JudgeFailure, type JudgeOutcome, type JudgeTickets, type SpotOutcome, type WrappedShare,
 } from '../network/judge-client';
-import { presenceSummary } from '../core/face/presence';
+import { type PresenceGuard, presenceSummary } from '../core/face/presence';
 import type { CaptureCue } from '../core/face/cues';
 import { $, escHtml } from './dom';
 import { CAMERA_STATUS } from '../core/camera-status-text';
 import { addLog } from './log';
+import { CameraClosed, untilClosed } from './camera-run';
 import { computeTemplate } from './post-judge';
 import { appState } from './state';
 
-export function showCameraModal() {
+let run: AbortController | null = null;
+
+/** Opens the camera window; the signal fires when the person closes it with the X (camera-run.ts). */
+export function showCameraModal(): AbortSignal {
+  run = new AbortController();
   $('#cameraModal').classList.add('active');
   $('#cameraStatus').innerHTML = spin(CAMERA_STATUS.preparing);
   resetCaptureCue();
+  return run.signal;
+}
+
+/** The X. The flow that opened the window sees the signal, says "Cancelled." and gives its buttons back. */
+export function wireCameraModalClose(): void {
+  $('#cameraModalClose').addEventListener('click', () => { run?.abort(); hideCameraModal(); });
 }
 
 export function hideCameraModal() {
@@ -224,6 +235,9 @@ type FaceCaptureFailure =
   // After a judged pass: the device-side template step (post-judge.ts).
   | { kind: 'template'; reason: 'timeout' | 'error'; detail?: string };
 
+/** Too few relays answered, or one refused; the log says which. */
+export const CHECK_NOT_STARTED = 'The face check could not start. Check your internet connection and try again in a few minutes.';
+
 export function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
   if (f.kind === 'presence') {
     return '<span style="color:var(--danger)">Out of frame or too dark! Stay in view, and well lit, from the first check to the last sample.</span>';
@@ -281,9 +295,20 @@ const CAPTURE_DONE_DWELL_MS = 450;
  */
 export async function challengeAndCapture(
   video: HTMLVideoElement,
+  closed: AbortSignal,
   turnHint?: 'look-left' | 'look-right',
 ): Promise<{ faceMap: FaceMap } | { failure: FaceCaptureFailure }> {
   const presence = newPresenceGuard(undefined, undefined, false);   // armed by the first face
+  // Every loop below stops at its next look; waiting for that keeps two runs from reading one camera.
+  closed.addEventListener('abort', () => { presence.armed = true; presence.lost = true; }, { once: true });
+  const r = await challenged(video, presence, cue => { if (!closed.aborted) renderCaptureCue(cue); }, turnHint);
+  if (closed.aborted) throw new CameraClosed();
+  return r;
+}
+
+async function challenged(
+  video: HTMLVideoElement, presence: PresenceGuard, showCue: (cue: CaptureCue) => void, turnHint?: 'look-left' | 'look-right',
+): Promise<{ faceMap: FaceMap } | { failure: FaceCaptureFailure }> {
   const turn = turnHint ?? (Math.random() < 0.5 ? 'look-left' : 'look-right');
   // Every expression plus the head turn, order drawn fresh each run.
   const sequence: ChallengeAction[] = [...CHALLENGE_EXPRESSIONS.slice(0, EXPRESSIONS_PER_RUN), turn];
@@ -298,7 +323,7 @@ export async function challengeAndCapture(
   // SETUP first (see calibrateNeutral): framing, depth sweep, one face, then the
   // neutral baseline once, at a known-good distance.
   setCaptureSteps(0, 0);
-  const setup = await calibrateNeutral(video, cue => renderCaptureCue(cue), presence);
+  const setup = await calibrateNeutral(video, showCue, presence);
   if (!setup.ok) {
     addLog(`FaceID: setup failed (${setup.reason}) [${presenceSummary(presence)}]`, 'error');
     return { failure: setup.reason === 'presence' ? { kind: 'presence' } : { kind: 'setup', reason: setup.reason } };
@@ -307,7 +332,7 @@ export async function challengeAndCapture(
   setCaptureSteps(1, 1);
 
   for (const [i, action] of sequence.entries()) {
-    const done = await detectChallenge(video, action, undefined, cue => renderCaptureCue(cue), presence, neutral);
+    const done = await detectChallenge(video, action, undefined, showCue, presence, neutral);
     if (!done) {
       addLog(`FaceID: ${presence.lost ? 'out of frame or too dark' : `challenge "${action}" not detected`} [${presenceSummary(presence)}]`, 'error');
       return { failure: presence.lost ? { kind: 'presence' } : { kind: 'challenge', action } };
@@ -318,14 +343,14 @@ export async function challengeAndCapture(
     // Watched pause — a blind sleep here would be a free window to swap faces —
     // and a beat for the user to drop the previous expression before the next
     // prompt (the baseline itself is now immune, measured once up front).
-    renderCaptureCue({ label: 'Relax your face', guide: 'hold', left: 0, right: 0 });
-    if (!await holdPresence(video, 1000, presence, cue => renderCaptureCue(cue))) {
+    showCue({ label: 'Relax your face', guide: 'hold', left: 0, right: 0 });
+    if (!await holdPresence(video, 1000, presence, showCue)) {
       addLog(`FaceID: out of frame or too dark between checks [${presenceSummary(presence)}]`, 'error');
       return { failure: { kind: 'presence' } };
     }
   }
 
-  const faceMap = await enrollFace(video, (_s, _t, cue) => renderCaptureCue(cue), presence);
+  const faceMap = await enrollFace(video, (_s, _t, cue) => showCue(cue), presence);
   if (faceMap === 'low-quality') {
     // Refused BEFORE anything is sealed. Enrolling this would create an account
     // that cannot be recovered once the lighting changes, and by then the
@@ -378,7 +403,7 @@ const refused = (o: { failure?: JudgeFailure; error: string; refusal?: string; r
  * seals (or unlocks) the key blob is the face that was judged. Shared by
  * enrollment and recovery: `t.purpose` decides what the relays hand back.
  */
-async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: string):
+async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: string, closed: AbortSignal):
   Promise<{ faceMap: FaceMap; judged: JudgeOutcome & { ok: true }; spot: (SpotOutcome & { ok: true }) | null } | Refused> {
   let stepTotal = 0;
   const judged = await judgeSession(t, username, {
@@ -389,7 +414,8 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
       setCaptureSteps(done, active);
     },
     frame: () => jpegFrame(video),
-  });
+  }, undefined, closed);
+  if (closed.aborted) throw new CameraClosed();
   if (!judged.ok) {
     addLog(`FaceID: judge refused — ${judged.error}${judged.failure ? ` (${JSON.stringify(judged.failure)})` : ''}`, 'error');
     return refused(judged);
@@ -403,7 +429,7 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
     .map(i => ({ bytes: judged.frames.get(i)!, inputSize: judged.receipt.frames[i]?.s ?? 320 }))
     .filter(f => f.bytes);
   const t0 = performance.now();
-  const template = await computeTemplate(() => faceMapFromFrames(samples));
+  const template = await untilClosed(closed, computeTemplate(() => faceMapFromFrames(samples)));
   addLog(`FaceID: face template ${'faceMap' in template ? 'computed' : `failed (${JSON.stringify(template.failure)})`} in ${Math.round(performance.now() - t0)} ms`,
     'faceMap' in template ? 'info' : 'error');
   if ('failure' in template) return { failure: template.failure };
@@ -411,8 +437,9 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
 
   if (!t.pick.checker) return { faceMap, judged, spot: null };
   setCameraStatus(spin(CAMERA_STATUS.checking));
-  const spot = await spotCheck(t, username, judged.receipt, judged.frames, (text) => setCameraStatus(spin(text)));
+  const spot = await spotCheck(t, username, judged.receipt, judged.frames, (text) => setCameraStatus(spin(text)), undefined, closed);
   judged.frames.clear();
+  if (closed.aborted) throw new CameraClosed();
   if (!spot.ok) {
     addLog(`FaceID: spot-check refused — ${spot.error}${spot.failure ? ` (${JSON.stringify(spot.failure)})` : ''}`, 'error');
     return refused(spot);
@@ -423,7 +450,7 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
 }
 
 /** D14 enrollment: a judged attestation from the judge and a spot-check attestation from the checker. */
-export async function judgedCapture(video: HTMLVideoElement, t: JudgeTickets, username: string): Promise<JudgedCapture> {
+export async function judgedCapture(video: HTMLVideoElement, t: JudgeTickets, username: string, closed: AbortSignal): Promise<JudgedCapture> {
   // ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION: synthetic face, no camera judged (CLAUDE.md table).
   if (TEST_FACE_BUILD) {
     const seed = testFaceSeed();
@@ -435,10 +462,10 @@ export async function judgedCapture(video: HTMLVideoElement, t: JudgeTickets, us
       return { faceMap, attestations: [r.attestation], nullifier: r.nullifier };
     }
   }
-  const r = await judgedRun(video, t, username);
+  const r = await judgedRun(video, t, username, closed);
   if ('failure' in r) return r;
   const { judged, spot } = r;
-  if (!judged.attestation || !judged.nullifier || (spot && !spot.attestation)) return { failure: { kind: 'judge', error: 'the relays answered without an attestation' } };
+  if (!judged.attestation || !judged.nullifier || (spot && !spot.attestation)) return { failure: { kind: 'judge', error: 'Your face check could not be confirmed. Try again.' } };
   return { faceMap: r.faceMap, attestations: [judged.attestation, ...(spot?.attestation ? [spot.attestation] : [])], nullifier: judged.nullifier };
 }
 
@@ -447,7 +474,7 @@ export async function judgedCapture(video: HTMLVideoElement, t: JudgeTickets, us
  * checker each release THEIR OWN share on their own judgement (and their own
  * 1:N match against the account's bound face); nothing here can ask for one.
  */
-export async function judgedRecoveryCapture(video: HTMLVideoElement, t: JudgeTickets): Promise<JudgedRecovery> {
+export async function judgedRecoveryCapture(video: HTMLVideoElement, t: JudgeTickets, closed: AbortSignal): Promise<JudgedRecovery> {
   // ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION: synthetic face, no camera judged (CLAUDE.md table).
   if (TEST_FACE_BUILD) {
     const seed = testFaceSeed();
@@ -459,7 +486,7 @@ export async function judgedRecoveryCapture(video: HTMLVideoElement, t: JudgeTic
       return { faceMap, shares: r.share ? [r.share] : [] };
     }
   }
-  const r = await judgedRun(video, t, '');
+  const r = await judgedRun(video, t, '', closed);
   if ('failure' in r) return r;
   return { faceMap: r.faceMap, shares: [r.judged.share, r.spot?.share].filter((x): x is WrappedShare => !!x) };
 }
@@ -469,7 +496,7 @@ export async function judgedRecoveryCapture(video: HTMLVideoElement, t: JudgeTic
  * human they hold for the account (relay/face-rebind.ts). Both must agree
  * before anything on this device is re-sealed under the new face.
  */
-export async function judgedRebindCapture(video: HTMLVideoElement, t: JudgeTickets): Promise<JudgedRebind> {
+export async function judgedRebindCapture(video: HTMLVideoElement, t: JudgeTickets, closed: AbortSignal): Promise<JudgedRebind> {
   // ⚠ DEV ONLY — REMOVE BEFORE PRODUCTION: synthetic face, no camera judged (CLAUDE.md table).
   if (TEST_FACE_BUILD) {
     const seed = testFaceSeed();
@@ -480,8 +507,8 @@ export async function judgedRebindCapture(video: HTMLVideoElement, t: JudgeTicke
       return r.ok ? { faceMap } : refused(r);
     }
   }
-  const r = await judgedRun(video, t, '');
+  const r = await judgedRun(video, t, '', closed);
   if ('failure' in r) return r;
-  if (!r.judged.rebound || (r.spot && !r.spot.rebound)) return { failure: { kind: 'judge', error: 'the relays answered without updating the face' } };
+  if (!r.judged.rebound || (r.spot && !r.spot.rebound)) return { failure: { kind: 'judge', error: 'Your face could not be updated. Try again.' } };
   return { faceMap: r.faceMap };
 }

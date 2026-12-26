@@ -160,6 +160,8 @@ function attachLog(page: Page, name: string): DeviceLog {
 }
 
 export interface OpenOptions {
+  /** Chrome's built-in test picture as the camera, permission granted: a camera with no face in it. */
+  fakeCamera?: boolean;
   /** Saved session from `npm run e2e:capture`. Without it the app has no account. */
   storageStatePath?: string;
   /** 'chrome' | 'msedge' — the two real profiles the manual matrix uses. */
@@ -235,6 +237,7 @@ export async function openDevice(name: string, opts: OpenOptions = {}): Promise<
   const url = opts.baseURL ?? process.env.E2E_BASE_URL ?? 'http://localhost:5173';
   const channel = opts.channel ?? 'chrome';
   const headless = opts.headless ?? false;
+  const args = opts.fakeCamera ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] : [];
 
   let browser: Browser | undefined;
   let context: BrowserContext;
@@ -246,7 +249,7 @@ export async function openDevice(name: string, opts: OpenOptions = {}): Promise<
     if (opts.fresh && existsSync(opts.userDataDir)) rmSync(opts.userDataDir, { recursive: true, force: true });
     const firstBoot = !existsSync(opts.userDataDir);
     context = await chromium.launchPersistentContext(opts.userDataDir, {
-      channel, headless, permissions: [],
+      channel, headless, permissions: [], args,
     });
     contexts.push(context);
     if (process.env.E2E_RTC_TRACE) await context.addInitScript(RTC_TRACE);
@@ -261,7 +264,7 @@ export async function openDevice(name: string, opts: OpenOptions = {}): Promise<
       await page.reload();
     }
   } else {
-    browser = await chromium.launch({ channel, headless });
+    browser = await chromium.launch({ channel, headless, args });
     browsers.push(browser);
     context = await browser.newContext({ storageState: opts.storageStatePath, permissions: [] });
     if (process.env.E2E_RTC_TRACE) await context.addInitScript(RTC_TRACE);

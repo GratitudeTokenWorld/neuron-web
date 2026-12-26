@@ -5,12 +5,13 @@
  */
 import { AccountWithKeys } from '../core/account';
 import { EncryptedKeyBlob, deriveCombinedKey, deriveTripleKey } from '../core/face-store';
-import { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, type FaceMap, loadModels, quantizeDescriptor, startCamera } from '../core/face-verify';
+import { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey, type FaceMap, loadModels, quantizeDescriptor, startCamera, stopCamera } from '../core/face-verify';
 import { writeCanonical } from '../core/face/matching';
 import { encryptWithPinKey, getCachedRecoveryShare } from '../core/pin-crypto';
 import { syncAccountRecord } from './account-record';
 import { refreshAccount } from './account-tab';
-import { faceCaptureErrorHtml, hideCameraModal, judgedRebindCapture, setCameraStatus, showCameraModal, spin } from './capture';
+import { CameraClosed, openCamera, untilClosed } from './camera-run';
+import { CHECK_NOT_STARTED, faceCaptureErrorHtml, hideCameraModal, judgedRebindCapture, setCameraStatus, showCameraModal, spin } from './capture';
 import { attesterHttpBases } from './attestation';
 import { modelsReady } from './post-judge';
 import { REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
@@ -61,26 +62,27 @@ export function wireUpdateFace(): void {
 
     statusEl.innerHTML = '<span class="spinner"></span> Starting camera…';
     const video = $<HTMLVideoElement>('#faceVideo');
-    showCameraModal();
+    const closed = showCameraModal();
 
     let faceMap: FaceMap | null = null;
     try {
       setCameraStatus(spin(CAMERA_STATUS.preparing));
-      await modelsReady(loadModels);
+      await untilClosed(closed, modelsReady(loadModels));
       setCameraStatus(spin(CAMERA_STATUS.startingCamera));
-      appState.cameraStream = await startCamera(video);
+      appState.cameraStream = await openCamera(closed, () => startCamera(video), stopCamera);
       // Judged on the relays, which also add the new face to the one they hold: updating only this
       // device's copy left relay recovery matching the old face (S41 (e)).
       setCameraStatus(spin(CAMERA_STATUS.connecting));
-      const tickets = await requestTickets(attesterHttpBases(), node.ledger.network, engineSigner(acc),
-        node.ledger.identityPolicy.trustedAttesters, REQUIRED_ATTESTERS, fetch, 'rebind');
+      const tickets = await untilClosed(closed, requestTickets(attesterHttpBases(), node.ledger.network, engineSigner(acc),
+        node.ledger.identityPolicy.trustedAttesters, REQUIRED_ATTESTERS, fetch, 'rebind'));
       if ('error' in tickets) {
         hideCameraModal();
-        statusEl.innerHTML = `<span style="color:var(--danger)">Updating your face needs <strong>${REQUIRED_ATTESTERS} relays</strong> that hold it: ${escHtml(tickets.error)}. Nothing was changed.</span>`;
+        addLog(`FaceID: ${tickets.error}`, 'error');
+        statusEl.innerHTML = `<span style="color:var(--danger)">${CHECK_NOT_STARTED} Nothing was changed.</span>`;
         return;
       }
       setCameraStatus('');
-      const captured = await judgedRebindCapture(video, tickets);
+      const captured = await judgedRebindCapture(video, tickets, closed);
       if ('failure' in captured) {
         hideCameraModal();
         statusEl.innerHTML = faceCaptureErrorHtml(captured.failure);
@@ -88,9 +90,10 @@ export function wireUpdateFace(): void {
         return;
       }
       faceMap = captured.faceMap;
-    } catch {
+    } catch (err) {
       hideCameraModal();
-      statusEl.innerHTML = '<span style="color:var(--danger)">Camera error. Try again.</span>';
+      statusEl.innerHTML = err instanceof CameraClosed ? '<span style="color:var(--text-muted)">Cancelled.</span>'
+        : '<span style="color:var(--danger)">Camera error. Try again.</span>';
       return;
     }
     hideCameraModal();

@@ -32,7 +32,7 @@ async function recover(d: Device, username: string, pin: string, wrongPin?: stri
   }
   await enterPin(d, pin, /Enter your account PIN/i);
   const status = d.page.locator('#recoverStatus');
-  await expect(status).toHaveText(/Account recovered|did not match|does not match|refused|No usable|not reachable|locked|Face check failed|failed/i, { timeout: 180_000 });
+  await expect(status).toHaveText(/Account recovered|did not match|does not match|refused|could not|Too many|Face check failed|failed/i, { timeout: 180_000 });
   return (await status.textContent()) ?? '';
 }
 
@@ -45,7 +45,7 @@ async function updateFace(d: Device, username: string, pin: string): Promise<str
   // No dialog when the PIN was entered moments ago (requirePin's session cache).
   await expect.poll(async () => await pinDialogUp(d, /PIN/i) || !!(await status.textContent())?.trim(), { timeout: 60_000 }).toBe(true);
   if (await pinDialogUp(d, /PIN/i)) await enterPin(d, pin, /PIN/i);
-  await expect(status).toHaveText(/successfully|does not match|failed|needs|Error|refused|recently/i, { timeout: 120_000 });
+  await expect(status).toHaveText(/successfully|does not match|failed|could not|Error|refused|recently/i, { timeout: 120_000 });
   return (await status.textContent()) ?? '';
 }
 

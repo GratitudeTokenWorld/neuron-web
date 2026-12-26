@@ -404,7 +404,7 @@ export function createJudgeService(o: JudgeServiceOptions) {
     got.clear();
     if (r === 'timeout') {
       log(`[Judge] spot ${acct} analysis timed out after ${LIMITS.spotAnalyseMs} ms (${draw.indices.length} frames, slots=${slots()})`);
-      send(ws, { type: 'result', ok: false, error: 'The second relay could not finish checking in time — try again' });
+      send(ws, { type: 'result', ok: false, error: 'The check took too long — try again' });
       return;
     }
     const analyseMs = Date.now() - t0 - uploadMs;

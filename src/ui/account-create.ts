@@ -8,7 +8,7 @@ import type { KeyPair } from '../core/crypto';
 import type { FaceMap } from '../core/face-verify';
 import { VERIFICATION_MINT_AMOUNT, formatUNIT } from '../core/dag-block';
 import { createEncryptedKeyBlob, generateRecoveryShare } from '../core/face-store';
-import { loadModels, startCamera } from '../core/face-verify';
+import { loadModels, startCamera, stopCamera } from '../core/face-verify';
 import { cacheRecoveryShare, derivePinRawBits } from '../core/pin-crypto';
 import type { TypedAttestation } from '../engine/core/attestation';
 import type { Block as EngineBlock } from '../engine/core/block';
@@ -21,7 +21,8 @@ import { storeRecoveryShare } from '../network/recovery-share';
 import { refreshAccount } from './account-tab';
 import { attesterHttpBases } from './attestation';
 import { encodeBackupKey } from './backup-key';
-import { faceCaptureErrorHtml, hideCameraModal, judgedCapture, setCameraStatus, showCameraModal, spin } from './capture';
+import { CameraClosed, openCamera, untilClosed } from './camera-run';
+import { CHECK_NOT_STARTED, faceCaptureErrorHtml, hideCameraModal, judgedCapture, setCameraStatus, showCameraModal, spin } from './capture';
 import { CAMERA_STATUS } from '../core/camera-status-text';
 import { modelsReady } from './post-judge';
 import { refreshContracts } from './contracts';
@@ -33,16 +34,6 @@ import { appState, node } from './state';
 import { refreshTransfer } from './transfer-view';
 import { beginAttempt, endAttempt, reusableAttestation } from './signup-attempt';
 import { engineSigner, saveWallet } from './wallet';
-
-/** Camera modal close button. Lives here (not capture.ts) because it restores the create button. */
-export function wireCameraModalClose(): void {
-  $('#cameraModalClose').addEventListener('click', () => {
-    hideCameraModal();
-    restoreCreateBtn();
-    $('#createStatus').innerHTML = '<span style="color:var(--text-muted)">Cancelled.</span>';
-    $('#btnRecoverFace').removeAttribute('disabled');
-  });
-}
 
 export function wireAccountCreate(): void {
   $('#btnCreateAccount').addEventListener('click', async () => {
@@ -73,29 +64,29 @@ export function wireAccountCreate(): void {
       if (stage) {
         addLog(`FaceID: reusing ${stage.attestations.length} attestation(s) from this attempt — no new camera session`, 'success');
       } else {
-        showCameraModal();
+        const closed = showCameraModal();
         // Loads AND warms the nets, so nothing compiles after the judged session (post-judge.ts).
         setCameraStatus(spin(CAMERA_STATUS.preparing));
-        await modelsReady(loadModels);
+        await untilClosed(closed, modelsReady(loadModels));
 
         setCameraStatus(spin(CAMERA_STATUS.startingCamera));
-        appState.cameraStream = await startCamera(video);
+        appState.cameraStream = await openCamera(closed, () => startCamera(video), stopCamera);
 
         // D14: a ticket from every attester relay; together they pick who judges
         // this session and who spot-checks it. Only the trusted set counts (D0).
         setCameraStatus(spin(CAMERA_STATUS.connecting));
         const trusted = node.ledger.identityPolicy.trustedAttesters;
-        const tickets = await requestTickets(attesterHttpBases(), network, engineKeys, trusted, REQUIRED_ATTESTERS);
+        const tickets = await untilClosed(closed, requestTickets(attesterHttpBases(), network, engineKeys, trusted, REQUIRED_ATTESTERS));
         if ('error' in tickets) {
           hideCameraModal();
           addLog(`FaceID: ${tickets.error}`, 'error');
-          toast(`Need ${REQUIRED_ATTESTERS} attester relays online`, 'error');
-          statusEl.innerHTML = `<span style="color:var(--danger)">Identity needs <strong>${REQUIRED_ATTESTERS} independent attester relays</strong> (one judges the camera session, another checks it), but: ${escHtml(tickets.error)}. Try again when they are reachable.</span>`;
+          toast('Could not start the face check', 'error');
+          statusEl.innerHTML = `<span style="color:var(--danger)">${CHECK_NOT_STARTED}</span>`;
           restoreCreateBtn(); return;
         }
         setCameraStatus('');
 
-        const captured = await judgedCapture(video, tickets, username);
+        const captured = await judgedCapture(video, tickets, username, closed);
         hideCameraModal();
         if ('failure' in captured) {
           if (captured.refusal === 'username') {
@@ -120,8 +111,8 @@ export function wireAccountCreate(): void {
         const attestations: TypedAttestation[] = captured.attestations.filter(a => trusted.has(a.attesterPub));
         if (attestations.length < REQUIRED_ATTESTERS) {
           addLog(`FaceID: ${attestations.length}/${REQUIRED_ATTESTERS} trusted attestations obtained`, 'error');
-          toast(`Need ${REQUIRED_ATTESTERS} independent attesters; reached ${attestations.length}`, 'error');
-          statusEl.innerHTML = `<span style="color:var(--danger)">Identity needs <strong>${REQUIRED_ATTESTERS} independent personhood attestations</strong>, but only ${attestations.length} came back. Try again.</span>`;
+          toast('Face check not confirmed', 'error');
+          statusEl.innerHTML = '<span style="color:var(--danger)">Your face check could not be confirmed. Try again.</span>';
           restoreCreateBtn(); return;
         }
         addLog(`FaceID: ${attestations.length} attestation(s) collected`, 'success');
@@ -147,8 +138,8 @@ export function wireAccountCreate(): void {
       const shareResult = await storeRecoveryShare(shareBases, accountId, network, recoveryShare, engineKeys.priv);
       if (shareResult.stored < REQUIRED_ATTESTERS) {
         addLog(`Recovery: share stored on ${shareResult.stored}/${REQUIRED_ATTESTERS} relays (${shareResult.mode}) — aborting creation`, 'error');
-        toast('Could not store recovery share on enough relays', 'error');
-        statusEl.innerHTML = `<span style="color:var(--danger)">The recovery share reached only ${shareResult.stored}/${REQUIRED_ATTESTERS} relays. Without it a wiped device could never recover this account, so creation was aborted. Check relay connectivity and try again.</span>`;
+        toast('Account not created', 'error');
+        statusEl.innerHTML = '<span style="color:var(--danger)">Your account was not created, because you could not have recovered it on another device. Try again in a few minutes.</span>';
         restoreCreateBtn(); return;
       }
       addLog(`Recovery: share ${shareResult.mode === 'shamir' ? `2-of-${shareResult.stored} split` : 'stored'} across ${shareResult.stored} relay(s)`, 'success');
@@ -232,6 +223,11 @@ export function wireAccountCreate(): void {
       addLog(`Account created: ${username} (+1M UNIT, face-locked)`, 'success');
       refreshAccount(); refreshTransfer(); refreshContracts();
     } catch (err) {
+      if (err instanceof CameraClosed) {
+        addLog('FaceID: closed by the user', 'info');
+        statusEl.innerHTML = '<span style="color:var(--text-muted)">Cancelled.</span>';
+        restoreCreateBtn(); return;
+      }
       if (partialPub) { node.ledger.purgeAccount(partialPub); partialPub = null; }
       const msg = err instanceof Error ? err.message : String(err);
       addLog(`Account creation failed: ${msg}`, 'error');

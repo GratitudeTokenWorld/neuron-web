@@ -171,9 +171,9 @@ describe('judge service over sockets, driven by the real client (network/judge-c
     const before = await held(checker, t.accountId);
     expect(before).toMatchObject({ spotcheck: false, inflight: false, attesterPub: checker.key.pub });
     expect(verifyHeld(before)).toBe(true);
-    let during: Promise<HeldAnswer> | undefined;
-    const out = await spotCheck(t, 'alice', judged.receipt, judged.frames, (s) => {
-      if (!during && s.startsWith('Sending')) during = held(checker, t.accountId);
+    let during: Promise<HeldAnswer> | undefined, said = 0;
+    const out = await spotCheck(t, 'alice', judged.receipt, judged.frames, () => {
+      if (++said === 3) during = held(checker, t.accountId);          // connected, started, asked for frames
     });
     // Admitted and not yet closed: its verdict may still attest, so "no spotcheck" is not final.
     expect(await during).toMatchObject({ inflight: true });
@@ -279,6 +279,32 @@ describe('admission', () => {
     const checker = relays.find(r => r.key.pub === pickRoles(NET, a.accountId, a.requestId, a.tickets).checker)!;
     const out = await spotOver(checker, { network: NET, accountId: a.accountId, requestId: a.requestId, tickets: a.tickets, receipt: fake }, () => []);
     expect(out.ok).toBe(false);
+  });
+
+  it('a person who closes the window mid-check ends it at once, and the relay is free for the next', async () => {
+    const a = await prepare();
+    const t: JudgeTickets = {
+      purpose: 'open', network: NET, accountId: a.accountId, requestId: a.requestId, tickets: a.tickets,
+      pick: { judge: a.judge.key.pub, checker: a.checker.key.pub }, baseOf: new Map(relays.map(r => [r.key.pub, `http://${r.base}`])),
+    } as JudgeTickets;
+    const person = new ScriptedPerson(), closed = new AbortController();
+    let after = 0;
+    const out = judgeSession(t, 'closer', {
+      status: () => {}, steps: () => {}, cue: (c) => { if (closed.signal.aborted) after++; person.onCue(c); },
+      frame: async () => (await person.next())?.bytes ?? null,
+    }, undefined, closed.signal);
+    await vi.waitFor(() => expect(a.judge.service.status().running).toBe(1));
+    await new Promise(r => setTimeout(r, 200));
+    const t0 = Date.now();
+    closed.abort();
+    expect(await out).toMatchObject({ ok: false, error: 'Cancelled' });
+    expect(Date.now() - t0).toBeLessThan(100);
+    await vi.waitFor(() => expect(a.judge.service.status().running).toBe(0), { timeout: 2000 });
+    expect(after).toBe(0);
+    // Closed before it began: no socket is opened at all.
+    expect(await judgeSession(t, 'closer', { status: () => {}, steps: () => {}, cue: () => {}, frame: async () => null }, undefined, closed.signal))
+      .toMatchObject({ ok: false, error: 'Cancelled' });
+    expect(a.judge.service.status()).toMatchObject({ running: 0, waiting: 0 });
   });
 
   it('a socket that never says hello is closed', async () => {
@@ -415,7 +441,7 @@ describe('the spot path logs every phase and ends every wait (TESTPLAN T1 2026-1
     lines.length = 0;
     const { t, receipt, frames } = await judgedElsewhere();
     const out = await spotCheck(t, 'u', receipt, frames, () => {});
-    expect(out).toMatchObject({ ok: false, error: 'The second relay could not finish checking in time — try again' });
+    expect(out).toMatchObject({ ok: false, error: 'The check took too long — try again' });
     const log = lines.join('\n');
     expect(log).toMatch(/spot hello accepted acct=\w{12}… purpose=open receiptFrames=40/);
     expect(log).toMatch(/need sent: \d+ frames/);

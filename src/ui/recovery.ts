@@ -5,7 +5,7 @@
  */
 import { AccountWithKeys, buildAccount } from '../core/account';
 import { EncryptedKeyBlob, createEncryptedKeyBlob, generateRecoveryShare, isBlobPin, recoverKeysWithFace, updateAttemptStateInBlob, verifyKeyBlobHash } from '../core/face-store';
-import { type FaceMap, loadModels, startCamera } from '../core/face-verify';
+import { type FaceMap, loadModels, startCamera, stopCamera } from '../core/face-verify';
 import { cacheRecoveryShare, checkPinLockout, derivePinRawBits, getCachedRecoveryShare, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
 import { writeReloadLog } from '../core/reload-monitor';
 import { REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
@@ -14,7 +14,8 @@ import { requestRecoveryTickets } from '../network/judge-client';
 import { combineReleasedShares, storeRecoveryShare } from '../network/recovery-share';
 import { refreshAccount } from './account-tab';
 import { attesterHttpBases } from './attestation';
-import { challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, judgedRecoveryCapture, setCameraStatus, showCameraModal, spin } from './capture';
+import { CameraClosed, openCamera, untilClosed } from './camera-run';
+import { CHECK_NOT_STARTED, challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, judgedRecoveryCapture, setCameraStatus, showCameraModal, spin } from './capture';
 import { CAMERA_STATUS } from '../core/camera-status-text';
 import { modelsReady } from './post-judge';
 import { refreshContracts } from './contracts';
@@ -47,20 +48,20 @@ export function wireFaceRecovery(): void {
 
     appState.isRecovering = true;
     $('#btnRecoverFace').setAttribute('disabled', '');
-    showCameraModal();
+    let closed = showCameraModal();
 
     try {
       // Loads AND warms the nets, so nothing compiles after the judged session (post-judge.ts).
       setCameraStatus(spin(CAMERA_STATUS.preparing));
-      await modelsReady(loadModels);
+      await untilClosed(closed, modelsReady(loadModels));
 
       // Fetch encrypted key blob from libp2p network / IndexedDB
       setCameraStatus(spin(CAMERA_STATUS.connecting));
       // Who owns the name is /resolve's answer (attested registry, relay agreement),
       // not the blob's: anyone can sign a blob that NAMES any username. Unknown or
       // contested (null) ⇒ fall back to the best signature-verified blob.
-      const ownerPub = await node.resolveAccount(username).catch(() => null);
-      const blobData = await node.net.findKeyBlobByUsername(username, ownerPub ?? undefined);
+      const ownerPub = await untilClosed(closed, node.resolveAccount(username).catch(() => null));
+      const blobData = await untilClosed(closed, node.net.findKeyBlobByUsername(username, ownerPub ?? undefined));
       if (!blobData) {
         toast('No key blob found for this username on the chain', 'error');
         hideCameraModal();
@@ -87,7 +88,7 @@ export function wireFaceRecovery(): void {
       // it on demand (signature-verified) so this integrity check still runs.
       let onChainAccount = await node.net.loadAccount(blob.pub);
       if (!onChainAccount) {
-        await node.resolveAccount(String(blob.pub));
+        await untilClosed(closed, node.resolveAccount(String(blob.pub)));
         onChainAccount = await node.net.loadAccount(blob.pub);
       }
       if (onChainAccount && onChainAccount.linkedAnchor && blob.linkedAnchor) {
@@ -100,6 +101,8 @@ export function wireFaceRecovery(): void {
           return;
         }
       }
+
+      if (closed.aborted) throw new CameraClosed();
 
       // If PIN-protected, ask for PIN before camera (needed for decryption)
       let pin: string | undefined;
@@ -119,11 +122,11 @@ export function wireFaceRecovery(): void {
           return;
         }
         pin = enteredPin;
-        showCameraModal();
+        closed = showCameraModal();
       }
 
       setCameraStatus(spin(CAMERA_STATUS.startingCamera));
-      appState.cameraStream = await startCamera(video);
+      appState.cameraStream = await openCamera(closed, () => startCamera(video), stopCamera);
 
       // v3 without a cached share: the share is released by the relays, each
       // custodian on ITS OWN judgement of this live session (D14: the picked
@@ -147,22 +150,22 @@ export function wireFaceRecovery(): void {
         statusEl.innerHTML = `<span style="color:var(--danger)">${html}</span>`;
         finishRecovery(); $('#btnRecoverFace').removeAttribute('disabled');
       };
-      const lockNote = (s?: number) => (s ? ` The relay has locked further attempts for ${s}s (server-side backoff — clearing browser data does not reset it).` : '');
+      const lockNote = (s?: number) => (s ? ` Too many attempts. Try again in ${s} seconds.` : '');
 
       let faceMap: FaceMap;
       if (needsRelease) {
         setCameraStatus(spin(CAMERA_STATUS.connecting));
         const trusted = node.ledger.identityPolicy.trustedAttesters;
-        const tickets = await requestRecoveryTickets(attesterHttpBases(), node.ledger.network, blob.pub, trusted, REQUIRED_ATTESTERS);
+        const tickets = await untilClosed(closed, requestRecoveryTickets(attesterHttpBases(), node.ledger.network, blob.pub, trusted, REQUIRED_ATTESTERS));
         if ('error' in tickets) {
           hideCameraModal();
           addLog(`Recovery: ${tickets.error}`, 'error');
-          toast('The relays holding your share are not reachable', 'error');
-          fail(`Recovery needs <strong>${REQUIRED_ATTESTERS} relays holding your share</strong> (one judges the camera session, another checks it): ${escHtml(tickets.error)}.`);
+          toast('Could not start the face check', 'error');
+          fail(CHECK_NOT_STARTED);
           return;
         }
         setCameraStatus('');
-        const r = await judgedRecoveryCapture(video, tickets);
+        const r = await judgedRecoveryCapture(video, tickets, closed);
         hideCameraModal();
         if ('failure' in r) {
           addLog(`Recovery: judged session refused — ${JSON.stringify(r.failure)}${r.refusal ? ` (${r.refusal})` : ''}`, 'error');
@@ -177,13 +180,13 @@ export function wireFaceRecovery(): void {
         const released = await combineReleasedShares(r.shares, tickets.eph!);
         if (!released.ok) {
           addLog(`Recovery: share release incomplete — ${released.reason}`, 'error');
-          toast('The relays did not release enough of the recovery share', 'error');
-          fail(`No usable recovery share: ${escHtml(released.reason)}.`);
+          toast('Recovery failed', 'error');
+          fail('Your account could not be opened. Try again in a few minutes.');
           return;
         }
         recoveryShare = released.secret;
       } else {
-        const r = await challengeAndCapture(video);
+        const r = await challengeAndCapture(video, closed);
         hideCameraModal();
         if ('failure' in r) {
           toast(r.failure.kind === 'presence' ? 'Out of frame / Too dark!'
@@ -201,7 +204,7 @@ export function wireFaceRecovery(): void {
 
       if (!recoveryResult) {
         const msg = needsRelease
-          ? 'The relays matched your face and the PIN is right, but the keys did not open. Please report this.'
+          ? 'Your face and PIN are right, but the account did not open. Please report this.'
           : (blob.pinVersion && blob.pinVersion >= 1)
           ? 'Your face did not match on this device.'
           : 'Face did not match. Decryption failed. Try again with better lighting.';
@@ -288,8 +291,13 @@ export function wireFaceRecovery(): void {
         }
       }
     } catch (err) {
-      toast(`Recovery error: ${err}`, 'error');
-      hideCameraModal();
+      if (err instanceof CameraClosed) {
+        addLog('Recovery: closed by the user', 'info');
+        statusEl.innerHTML = '<span style="color:var(--text-muted)">Cancelled.</span>';
+      } else {
+        toast(`Recovery error: ${err}`, 'error');
+        hideCameraModal();
+      }
     }
     finishRecovery();
     $('#btnRecoverFace').removeAttribute('disabled');

@@ -48,17 +48,17 @@ describe('spotCheck: a silent checker is an error within its deadline', () => {
     script = () => {};
     const t0 = Date.now();
     const out = await spotCheck(tickets(), 'u', receipt, frames, () => {}, fast);
-    expect(out).toMatchObject({ ok: false, error: 'The second relay did not answer — try again' });
+    expect(out).toMatchObject({ ok: false, error: 'No answer — try again' });
     expect(Date.now() - t0).toBeLessThan(2_000);
   });
 
   it('a relay that starts and never asks for the frames', async () => {
     script = (ws) => onHello(ws, () => ws.send(JSON.stringify({ type: 'start', inFlight: 3 })));
     const out = await spotCheck(tickets(), 'u', receipt, frames, () => {}, fast);
-    expect(out).toMatchObject({ ok: false, error: 'The second relay did not ask for the frames — try again' });
+    expect(out).toMatchObject({ ok: false, error: 'The connection stopped — try again' });
   });
 
-  it('a relay that gets the frames and never gives a verdict; the status names each phase', async () => {
+  it('a relay that gets the frames and never gives a verdict; the status says it is checking', async () => {
     let got = 0;
     script = (ws) => {
       ws.on('message', (d, bin) => { if (bin) got++; });
@@ -66,9 +66,9 @@ describe('spotCheck: a silent checker is an error within its deadline', () => {
     };
     const said: string[] = [];
     const out = await spotCheck(tickets(), 'u', receipt, frames, (s) => said.push(s), fast);
-    expect(out).toMatchObject({ ok: false, error: 'The second relay did not finish its check in time — try again' });
+    expect(out).toMatchObject({ ok: false, error: 'The check took too long — try again' });
     expect(got).toBe(2);
-    expect(said).toEqual(expect.arrayContaining([CAMERA_STATUS.sendingFrames(2), CAMERA_STATUS.checkerChecking(2)]));
+    expect(new Set(said)).toEqual(new Set([CAMERA_STATUS.checking]));
   });
 
   it('a queue message re-arms with the queue deadline, and a verdict still ends it', async () => {
@@ -99,12 +99,12 @@ describe('judgeSession: a silent judge is an error within its deadline', () => {
   it('a relay that never answers the hello', async () => {
     script = () => {};
     const out = await judgeSession(tickets(), 'u', ui, quick);
-    expect(out).toMatchObject({ ok: false, error: 'The judge relay did not answer — try again' });
+    expect(out).toMatchObject({ ok: false, error: 'No answer — try again' });
   });
 
   it('a relay that starts the session and then goes quiet', async () => {
     script = (ws) => onHello(ws, () => ws.send(JSON.stringify({ type: 'start', inFlight: 1 })));
     const out = await judgeSession(tickets(), 'u', ui, quick);
-    expect(out).toMatchObject({ ok: false, error: 'The judge relay stopped answering — try again' });
+    expect(out).toMatchObject({ ok: false, error: 'The connection stopped — try again' });
   });
 });
