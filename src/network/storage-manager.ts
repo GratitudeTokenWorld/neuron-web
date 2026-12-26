@@ -20,6 +20,7 @@
  * timers, and delegates each concern to `./storage/`:
  *   selection (pure) · ownership (pure) · receipts · domains · calibration-book
  *   · economy (read receipts + settlement) · presence-routing · own-files
+ *   · holder-list-publisher / listed-holders (D32 (a): who holds a public file)
  *   · cache-intake (provider side) · delete-replace · spot-checks · handoff
  */
 
@@ -68,6 +69,9 @@ import { WithdrawalClock } from './storage/withdrawal-clock';
 import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
 import { Nominations, type Nomination } from './storage/nominations';
 import { StorageCommits } from './storage/storage-commits';
+import { HolderListPublisher, type HolderListTransport } from './storage/holder-list-publisher';
+import { ListedHolders, pickAcrossLists } from './storage/listed-holders';
+import type { HolderList } from '../engine/content/holder-list';
 
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
@@ -75,8 +79,8 @@ import { StorageCommits } from './storage/storage-commits';
 /** Presence I/O against the relays (account-resolver.ts → postPresence / fetchPresence). */
 export interface PresenceTransport {
   post(envelope: unknown): Promise<unknown>;
-  /** Beacons the relays hold for `pubs`, unverified. */
-  fetch(pubs: readonly string[]): Promise<unknown[]>;
+  /** Beacons the relays hold for `pubs`, unverified; `onBeacons` gets each relay's share as it arrives. */
+  fetch(pubs: readonly string[], onBeacons?: (beacons: unknown[]) => void): Promise<unknown[]>;
 }
 
 /**
@@ -182,6 +186,9 @@ export class StorageManager extends EventEmitter {
   private readonly proven: ProvenProviders;
   private readonly presence: ProviderPresence;
   private readonly files: OwnFiles;
+  private readonly holderLists: HolderListPublisher;
+  /** Addresses other owners' lists led to, per file being read. */
+  private readonly listed = new ListedHolders();
   /** D2: the account's storage-commit, and whether a file is covered. */
   private readonly commits: StorageCommits;
   private readonly intake: CacheIntake;
@@ -238,6 +245,14 @@ export class StorageManager extends EventEmitter {
       transport: () => this.calibrationTransport,
     });
     this.files = new OwnFiles({ net, localKeys, emit, broadcastStorageStats });
+    this.holderLists = new HolderListPublisher({
+      tracked: this.trackedCids,
+      fileRecord: cid => this.files.index.get(cid),
+      keysOf: pub => localKeys.get(pub),
+      isLive: (pub, now) => ledger.isProviderLive(pub, now),
+      network: () => ledger.network,
+      saveTracked: (cid, tracked) => this.saveTracked(cid, tracked),
+    });
     this.commits = new StorageCommits({ ledger, localKeys, filesOf: pub => this.files.filesOf(pub) });
     const isProvider = (pub: string) => (this.providerOf(pub)?.capacityGB ?? 0) > 0;
     this.proven = new ProvenProviders({
@@ -440,6 +455,11 @@ export class StorageManager extends EventEmitter {
     this.presenceTransport = transport;
   }
 
+  /** Wire signed holder lists to the relays (node.ts, D32 (a)). */
+  setHolderListTransport(transport: HolderListTransport): void {
+    this.holderLists.setTransport(transport);
+  }
+
   private lastPresenceAsk = 0;
 
   /**
@@ -463,8 +483,14 @@ export class StorageManager extends EventEmitter {
    * address also becomes a fetch fallback, which is how a reader finds the
    * custody copies of a CID it was only given. Returns how many beacons the
    * relays answered (each refused or applied on its own merits).
+   *
+   * `listed` — keys a holder list names — are asked about too, but their
+   * addresses serve that file's reads only, never the general fallbacks.
+   * `onAnswer` runs after each relay's beacons are applied.
    */
-  async refreshPresence(extra: readonly string[] = []): Promise<number> {
+  async refreshPresence(
+    extra: readonly string[] = [], listed: readonly string[] = [], onAnswer?: () => void,
+  ): Promise<number> {
     if (!this.presenceTransport) return 0;
     this.lastPresenceAsk = Date.now();
     const pubs = new Set<string>(extra);
@@ -473,18 +499,49 @@ export class StorageManager extends EventEmitter {
       for (const pub of t.confirmedProviders) pubs.add(pub);
       for (const pub of t.assigned ?? []) pubs.add(pub);
     }
-    for (const pub of this.localKeys.keys()) pubs.delete(pub);
-    if (pubs.size === 0) return 0;
-    const envelopes = await this.presenceTransport.fetch([...pubs]).catch(() => []);
-    let answered = 0;
-    for (const env of envelopes) if (this.presence.accept(env)) answered++;
-    const now = Date.now();
-    this.presence.applyKnown(now);
-    for (const pub of pubs) {
-      const addr = this.providerOf(pub)?.smokeAddr ?? this.presence.freshestBeacon(pub, now)?.smokeAddr;
-      if (addr) this.store.addPeerFallback(addr);
-    }
-    return answered;
+    const asked = new Set([...pubs, ...listed]);
+    for (const pub of this.localKeys.keys()) { pubs.delete(pub); asked.delete(pub); }
+    if (asked.size === 0) return 0;
+    const apply = (envelopes: readonly unknown[]): number => {
+      let answered = 0;
+      for (const env of envelopes) if (this.presence.accept(env)) answered++;
+      const now = Date.now();
+      this.presence.applyKnown(now);
+      for (const pub of pubs) {
+        const addr = this.providerOf(pub)?.smokeAddr ?? this.presence.freshestBeacon(pub, now)?.smokeAddr;
+        if (addr) this.store.addPeerFallback(addr);
+      }
+      return answered;
+    };
+    // Applied as they come only for a read that waits; the final pass is the count, over all of them.
+    const early = onAnswer && ((beacons: unknown[]) => { apply(beacons); onAnswer(); });
+    return apply(await this.presenceTransport.fetch([...asked], early).catch(() => []));
+  }
+
+  /**
+   * Before reading a file of someone else's: find where its `uploaders`, the
+   * known providers, and the holders its verified `lists` name can be reached
+   * (D32 (a)). An address comes only from the holder's own signed beacon, so a
+   * list cannot aim readers at a party that never joined.
+   *
+   * `onFound` runs once a listed holder's address is ready for the read, which
+   * need not wait for the other relays. `isCurrent` turns false when the caller
+   * has asked again with more lists: this ask then no longer writes.
+   */
+  async learnSources(
+    cid: string, uploaders: readonly string[], lists: readonly HolderList[],
+    onFound: () => void = () => {}, isCurrent: () => boolean = () => true,
+  ): Promise<void> {
+    const keys = pickAcrossLists(lists, pub => this.localKeys.has(pub));
+    const own = await this.store.getSmokeHostname().catch(() => undefined);
+    const note = (final: boolean) => {
+      const addrs = keys.map(pub => this.addrOf(pub)).filter((a): a is string => !!a && a !== own);
+      if (!isCurrent() || (addrs.length === 0 && !final)) return;
+      this.listed.set(cid, addrs);
+      if (addrs.length > 0) onFound();
+    };
+    await this.refreshPresence(uploaders, keys, () => note(false));
+    note(true);
   }
 
   /** Wire the archive query used to confirm announcements actually landed. */
@@ -516,6 +573,7 @@ export class StorageManager extends EventEmitter {
         lastDistributed: rec.lastDistributed,
         publishedAt: rec.publishedAt,
         assigned: new Set(rec.assignedProviders ?? []),
+        listed: rec.listed,
       });
     }
     // After the own CIDs are known: held bytes no request claimed expire too.
@@ -566,7 +624,10 @@ export class StorageManager extends EventEmitter {
 
     // Retry unconfirmed distributions every 30 s: a cache request published into
     // an unformed mesh is simply lost (SCREENING.md §7).
-    this.retryInterval = setInterval(() => this.retryUnconfirmedDistributions(), 30_000);
+    this.retryInterval = setInterval(() => {
+      void this.retryUnconfirmedDistributions();
+      void this.holderLists.publishDue().catch(() => {});
+    }, 30_000);
 
     this.scheduleNextSpotCheck();
 
@@ -607,6 +668,8 @@ export class StorageManager extends EventEmitter {
     this.observed.clear();
     this.nominations.clear();
     this.files.clear();
+    this.holderLists.clear();
+    this.listed.clear();
     this.signals.clear();
     this.withdrawalClock.clear();
     this.selfAddrAt.clear();
@@ -687,6 +750,7 @@ export class StorageManager extends EventEmitter {
       lastDistributed: tracked.lastDistributed,
       publishedAt: tracked.publishedAt,
       assignedProviders: tracked.assigned ? [...tracked.assigned] : undefined,
+      listed: tracked.listed,
     });
   }
 
@@ -1652,8 +1716,11 @@ export class StorageManager extends EventEmitter {
     return this.files.prune();
   }
 
-  async announceFile(cid: string, sizeBytes: number, mimeType: string | undefined, uploaderPub: string, keys: KeyPair): Promise<void> {
-    await this.files.announce(cid, sizeBytes, mimeType, uploaderPub, keys);
+  /** `isPublic` (stored unencrypted) lets the owner list its holders (D32 (a)); unsaid, it does not. */
+  async announceFile(
+    cid: string, sizeBytes: number, mimeType: string | undefined, uploaderPub: string, keys: KeyPair, isPublic = false,
+  ): Promise<void> {
+    await this.files.announce(cid, sizeBytes, mimeType, uploaderPub, keys, isPublic);
     // This device changed the record, so this device commits it (D2).
     this.commits.schedule(uploaderPub);
   }
@@ -1713,6 +1780,9 @@ export class StorageManager extends EventEmitter {
       sourcesFor: (root, cid) => [...new Set([
         ...this.getCidSmokeAddrs(root), ...(cid === root ? [] : this.getCidSmokeAddrs(cid)),
       ])],
+      listedFor: (root) => this.listed.sourcesFor(root),
+      listedServed: (root, addr) => this.listed.served(root, addr),
+      listedFailed: (root, addr) => this.listed.failed(root, addr),
       // Unawaited: kept off the read path; the next receipt supersedes a lost one.
       blockRead: (r) => { void this.economy.creditServingPeer(r.cid, r.bytes, r.latencyMs, r.servedBy); },
       // Rate × service time = concurrency (Little's Law, custody.ts →

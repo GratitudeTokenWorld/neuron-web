@@ -12,7 +12,7 @@ import {
   fetchPendingSends,
   fetchProviders, fetchPresence, postPresence, PRESENCE_QUERY_MAX, PRESENCE_NOT_YET_RETRY_MS,
   fetchCalibration, postCalibration, CALIBRATION_QUERY_MAX,
-  fetchFileRecords,
+  fetchFileRecords, postHolderList,
   type AccountRecord,
   type PendingSendHint,
 } from './account-resolver';
@@ -405,6 +405,39 @@ describe('fetchFileRecords — a timestamp orders only its own signer (SCREENING
     const fetchFn = fromRelays({ 'http://a': [] });
     expect((await fetchFileRecords(['http://a', 'http://down'], 'testnet', {}, fetchFn, 1_000)).answered).toBe(1);
     expect((await fetchFileRecords(['http://down'], 'testnet', {}, fetchFn, 1_000)).answered).toBe(0);
+  });
+});
+
+describe('holder lists — asked with a file\'s records, posted by the owner (D32 (a))', () => {
+  it('asks only when told to, takes at most five from each relay, and a dead one hides nobody\'s', async () => {
+    const urls: string[] = [];
+    const fetchFn = (async (url: string) => {
+      urls.push(url);
+      if (url.startsWith('http://down')) throw new Error('down');
+      const n = url.startsWith('http://evil') ? 1_000 : 1;
+      return new Response(JSON.stringify({ records: [], lists: Array.from({ length: n }, (_, i) => `${url[7]}${i}`) }));
+    }) as unknown as typeof fetch;
+    const bases = ['http://down', 'http://evil', 'http://good'];
+    const { lists } = await fetchFileRecords(bases, 'testnet', { cid: 'c', holders: true }, fetchFn, 1_000);
+    expect(lists).toEqual(['e0', 'e1', 'e2', 'e3', 'e4', 'g0']);
+    expect(urls.every(u => u.includes('holders=1'))).toBe(true);
+    urls.length = 0;
+    expect((await fetchFileRecords(bases, 'testnet', { cid: 'c' }, fetchFn, 1_000)).lists).toEqual([]);
+    await fetchFileRecords(bases, 'testnet', { holders: true }, fetchFn, 1_000);
+    expect(urls.some(u => u.includes('holders'))).toBe(false);
+  });
+
+  it('postHolderList counts the relays that took it, and never throws', async () => {
+    const seen: Array<[string, RequestInit | undefined]> = [];
+    const fetchFn = (async (url: string, init?: RequestInit) => {
+      seen.push([url, init]);
+      if (url.startsWith('http://down')) throw new Error('down');
+      return new Response(JSON.stringify({ ok: true, stored: !url.startsWith('http://stale') }), { status: url.startsWith('http://not-yet') ? 404 : 200 });
+    }) as unknown as typeof fetch;
+    // `stale` keeps a newer list of this owner: this one is not out there.
+    expect(await postHolderList(['http://ok', 'http://down', 'http://not-yet', 'http://stale'], 'testnet', { cid: 'c' }, fetchFn, 1_000)).toBe(1);
+    expect(seen[0]![0]).toBe('http://ok/holders');
+    expect((seen[0]![1]!.headers as Record<string, string>)['x-network']).toBe('testnet');
   });
 });
 

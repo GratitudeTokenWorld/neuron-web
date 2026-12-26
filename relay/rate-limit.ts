@@ -45,6 +45,10 @@ export const PRESENCE_GET_IP_MAX = 120;
 export const CALIBRATION_POST_IP_MAX = 30;
 export const CALIBRATION_GET_IP_MAX = 60;
 
+// Holder lists (relay/holder-lists.ts, D32 (a)). ASSUMED: an owner posts at most
+// 20 a minute (holder-list-publisher.ts), so three devices behind one address fit.
+export const HOLDER_LIST_POST_IP_MAX = 60;
+
 /** ip → { count, windowStart } */
 export const ipVerifyLog = new Map<string, WindowEntry>();
 export const ipReleaseLog = new Map<string, WindowEntry>();   // ip → { count, windowStart }
@@ -54,6 +58,7 @@ export const ipPresencePostLog = new Map<string, WindowEntry>();   // per PRESEN
 export const ipPresenceGetLog = new Map<string, WindowEntry>();    // per PRESENCE_IP_WINDOW_MS
 export const ipCalibrationPostLog = new Map<string, WindowEntry>(); // per PRESENCE_IP_WINDOW_MS
 export const ipCalibrationGetLog = new Map<string, WindowEntry>();  // per PRESENCE_IP_WINDOW_MS
+export const ipHolderListPostLog = new Map<string, WindowEntry>();  // per PRESENCE_IP_WINDOW_MS
 /** Checkpoint cosign requests per IP per minute: each may cost the relay a ledger rebuild (relay/checkpoints.ts). */
 export const CHECKPOINT_IP_MAX = 10;
 export const ipCheckpointLog = new Map<string, WindowEntry>();      // per PRESENCE_IP_WINDOW_MS
@@ -80,6 +85,7 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipPresenceGetLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCalibrationPostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCalibrationGetLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipHolderListPostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCheckpointLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipHeldLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipOutcomeLog, PRESENCE_IP_WINDOW_MS);
@@ -87,7 +93,7 @@ export function sweepIpLogs() {
     dlog(`[Limits] swept ${dropped} expired IP window(s) — `
       + `${ipVerifyLog.size + ipReleaseLog.size + ipBlobLog.size + ipJudgeTicketLog.size
         + ipPresencePostLog.size + ipPresenceGetLog.size + ipCalibrationPostLog.size + ipCalibrationGetLog.size
-        + ipCheckpointLog.size + ipHeldLog.size + ipOutcomeLog.size} live`);
+        + ipHolderListPostLog.size + ipCheckpointLog.size + ipHeldLog.size + ipOutcomeLog.size} live`);
   }
 }
 

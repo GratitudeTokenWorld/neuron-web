@@ -3,7 +3,8 @@
  * need way more copies for big demand files".)
  *
  * Three separate questions, because a copy nobody can find serves nobody:
- *  1. **Finding** — the chance that the peers a reader asks include a holder.
+ *  1. **Finding** — the chance that the peers a reader asks include a holder,
+ *     without a list and with the owner's signed one (D32 (a)).
  *  2. **Waste** — bytes sent per byte read. A read asks up to 8 peers for the
  *     whole block at once and cannot cancel the losers (network/smoke-store.ts
  *     → `retrieveWithSource`), so this is up to 8.
@@ -21,6 +22,27 @@ export function findChance(providers: number, copies: number, asked: number): nu
     miss *= Math.max(0, providers - copies - i) / (providers - i);
   }
   return 1 - miss;
+}
+
+export interface ListedRead {
+  providers: number;
+  copies: number;
+  /** ASSUMED share of the listed holders that answer but no longer have the file (the offline ones presence already removes). */
+  stale: number;
+  askedListed: number;
+  /** Peers asked without a list, as before D32 (a). */
+  askedToday: number;
+}
+
+/**
+ * D32 (a): the chance a FIRST block read finds a holder when the owner's list
+ * is asked besides the peers asked today. A repeat does better: failed entries
+ * have been dropped (network/storage/listed-holders.ts).
+ */
+export function listFindChance(r: ListedRead): number {
+  const live = r.copies - Math.round(r.copies * r.stale);
+  const missList = 1 - findChance(r.copies, live, r.askedListed);
+  return 1 - missList * (1 - findChance(r.providers, live, r.askedToday));
 }
 
 export interface Crowd {

@@ -19,6 +19,7 @@ import { clearRecoveryShares } from './recovery.js';
 import { clearUsernames } from './usernames.js';
 import { clearAccounts } from './accounts.js';
 import { clearFiles } from './files.js';
+import { clearHolderLists } from './holder-lists.js';
 import { clearPresence } from './presence.js';
 import { clearProbeResults } from './calibration.js';
 import { eraseTestnetFaces, faceDB } from './face.js';
@@ -69,6 +70,7 @@ export function performNetworkWipe(newGeneration: number, source: string) {
   clearUsernames();                                     // free the names
   clearAccounts();                                      // wipe the directory too
   clearFiles();                                         // and the file index
+  clearHolderLists();
   clearPresence();                                      // beacons name accounts that no longer exist
   clearProbeResults();                                  // so do calibration results and their opens
   for (const e of faceDB()) { e.count = 0; e.bound = {}; delete e.meta; delete e.released; delete e.releasedAt; }

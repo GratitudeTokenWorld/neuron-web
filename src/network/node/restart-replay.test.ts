@@ -84,6 +84,7 @@ vi.mock('../storage-manager', async () => {
       setArchiveProbe() {}
       setPresenceTransport() {}
       setCalibrationTransport() {}
+      setHolderListTransport() {}
       async refreshPresence() { return 0; }
       async start() { await h.duringStart?.(); }
       stop() {}

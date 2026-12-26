@@ -114,6 +114,7 @@ export default defineConfig(({ command }) => {
       '/providers': { target: 'http://localhost:9092' },
       '/turn-credentials': { target: 'http://localhost:9092' },
       '/files': { target: 'http://localhost:9092' },
+      '/holders': { target: 'http://localhost:9092' },
       '/presence': { target: 'http://localhost:9092' },
       '/calibration': { target: 'http://localhost:9092' },
       '/pending-sends': { target: 'http://localhost:9092' },

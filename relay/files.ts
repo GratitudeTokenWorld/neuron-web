@@ -66,6 +66,10 @@ export function retireExpiredTombstones(now = Date.now()) {
   }
 }
 
+/** Is this account's open archived here (engine-blocks.ts → engineBlockStore.hasOpen); set there. */
+let opened: (network: string, pub: string) => boolean = () => false;
+export function setFileOpenGate(fn: typeof opened) { opened = fn; }
+
 /** Verify a file record's signature against the uploader's ENGINE id (compressed hex, not a JWK). */
 function verifyFileSignature(signature: unknown, pub: unknown, payload: string) {
   try { return engineVerify(String(signature), payload, String(pub)); } catch { return false; }
@@ -93,8 +97,11 @@ export async function archiveFileRecord(rec: unknown, network: string, now = Dat
   filesDirty = true;
   // O(1) per write: expired tombstones go on TOMBSTONE_SWEEP_MS, and the cap
   // sorts only when a write pushes the store past it (amortized by headroom).
-  const dropped = trimOldest(fileStore, MAX_FILE_RECORDS, FILE_TRIM_HEADROOM, (r) => Number(r.timestamp));
-  if (dropped > 0) console.log(`[Archive] File store at cap — dropped ${dropped} oldest record(s)`);
+  // Keys without an archived open go first: they are free, and a flood of them
+  // pushed out people's records, and with a record its holder list.
+  const dropped = trimOldest(fileStore, MAX_FILE_RECORDS, FILE_TRIM_HEADROOM,
+    (r) => Number(r.timestamp) - (opened(r.network, r.uploaderPub) ? 0 : Number.MAX_SAFE_INTEGER));
+  if (dropped > 0) console.log(`[Archive] File store at cap — dropped ${dropped} record(s), accounts without an open first`);
   dlog(`[Archive] Stored file record cid=${String(rec.cid).slice(0, 16)}…${rec.removed ? ' (withdrawn)' : ''}`);
   return true;
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { copiesNeeded, findChance, passOnRatio, serveCrowd, type Crowd } from './popular-file.js';
+import { copiesNeeded, findChance, listFindChance, passOnRatio, serveCrowd, type Crowd } from './popular-file.js';
 import { MAX_REPLICA_TARGET, REDUNDANCY_TARGET } from '../content/custody.js';
-import { MAX_PARALLEL_FETCH } from '../../network/smoke/peer-fetch.js';
+import { MAX_LISTED_FIRST, MAX_PARALLEL_FETCH } from '../../network/smoke/peer-fetch.js';
 
 const Mbit = 125_000, MB = 1_000_000;
 /** ASSUMED: 10 Mbit/s up, 50 down (home or phone on wifi, sim/holder-audit.ts DEVICES); a quarter of the upload given, 60 s online. */
@@ -28,6 +28,37 @@ describe('H1: more copies fix a popular file — falsified if readers cannot fin
     // 5 providers, 2 copies, ask 2: misses are C(3,2)/C(5,2) = 3/10.
     expect(findChance(5, 2, 2)).toBeCloseTo(0.7, 12);
     expect(findChance(5, 5, 1)).toBe(1);
+  });
+});
+
+describe('H3: with the owner\'s list, finding does not depend on network size — falsified below 99 % with half the list stale', () => {
+  const read = (providers: number, copies: number, stale: number) =>
+    listFindChance({ providers, copies, stale, askedListed: MAX_LISTED_FIRST, askedToday: MAX_PARALLEL_FETCH });
+
+  it('holds at 1,000 and 100,000 providers, and says where it stops holding', () => {
+    for (const stale of [0, 0.5, 0.7, 0.8, 0.9]) {
+      console.log(`  ${stale * 100} % stale, 100,000 providers: ${(100 * read(100_000, REDUNDANCY_TARGET, stale)).toFixed(1)} % with ${REDUNDANCY_TARGET} listed, `
+        + `${(100 * read(100_000, MAX_REPLICA_TARGET, stale)).toFixed(1)} % with ${MAX_REPLICA_TARGET}`);
+    }
+    for (const copies of [REDUNDANCY_TARGET, MAX_REPLICA_TARGET]) for (const p of [1_000, 100_000]) {
+      expect(read(p, copies, 0.5)).toBeGreaterThan(0.99);
+      expect(read(p, copies, 0.9)).toBeLessThan(0.7);
+    }
+    console.log(`  probes per first block: at most ${MAX_LISTED_FIRST + MAX_PARALLEL_FETCH} with a list, ${MAX_PARALLEL_FETCH} without`);
+  });
+
+  it('matches a hand count and a random draw', () => {
+    // 3 listed, 1 still holds, ask 2: the list misses 1 time in 3; asking nobody else adds nothing.
+    expect(listFindChance({ providers: 9, copies: 3, stale: 2 / 3, askedListed: 2, askedToday: 0 })).toBeCloseTo(2 / 3, 12);
+    let seed = 11, hits = 0;
+    const rnd = () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647;
+    const draw = (from: number[], n: number) => {
+      const pool = [...from];
+      return Array.from({ length: n }, () => pool.splice(Math.floor(rnd() * pool.length), 1)[0]!);
+    };
+    const providers = Array.from({ length: 100 }, (_, i) => i), listed = providers.slice(0, 10), N = 40_000;
+    for (let i = 0; i < N; i++) if ([...draw(listed, 6), ...draw(providers, 8)].some(p => p < 2)) hits++;   // 2 of 10 still hold
+    expect(hits / N).toBeCloseTo(listFindChance({ providers: 100, copies: 10, stale: 0.8, askedListed: 6, askedToday: 8 }), 2);
   });
 });
 

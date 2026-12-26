@@ -469,6 +469,25 @@ check(
     'an INFLATED size is rejected — the payload is rebuilt from the record, not trusted');
   check(!folded.has(forgedFile.cid), 'a record carrying another CID\'s signature is rejected');
 
+  // Holder lists (D32 (a)): served on request, taken only from the file's owner, and only if its open is archived.
+  {
+    const { holderListPayload } = await import('../src/engine/content/holder-list.js');
+    const l = { cid, owner: fileKeys.pub, timestamp: Date.now(), holders: ['02' + '1'.repeat(64)] };
+    const post = (r: { http: string }, signer: { priv: string }) => fetch(`${r.http}/holders`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
+      body: JSON.stringify({ ...l, signature: sign(holderListPayload(l, 'testnet'), signer.priv) }),
+    });
+    for (const r of RELAYS) {
+      const forged = await post(r, generateKeyPair());
+      check(forged.status === 403, `${r.name} refuses a holder list its owner did not sign (403, got ${forged.status})`);
+      const bare = await post(r, fileKeys);
+      const code = (await bare.json() as { code?: string }).code;
+      check(bare.status === 404 && code === 'no-attested-open', `${r.name} refuses a holder list from an account with no attested open (got ${bare.status} ${code})`);
+      const body = await (await fetch(`${r.http}/files?network=testnet&cid=${encodeURIComponent(cid)}&holders=1`)).json() as { lists?: unknown[] };
+      check(Array.isArray(body.lists) && body.lists.length === 0, `${r.name} answers holders=1 with a list array, empty here`);
+    }
+  }
+
   // A withdrawal must be served as a TOMBSTONE, not as an absence: a node that
   // already holds the file has to be able to LEARN it was withdrawn.
   const tombTs = Date.now() + 1;

@@ -4,11 +4,12 @@ import type { QuorumPolicy } from '../engine/core/attestation';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
 import {
   resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords, fetchPresence, postPresence,
-  fetchCalibration, postCalibration, fetchCheckpointStart, fetchEarlierBlock,
+  fetchCalibration, postCalibration, postHolderList, fetchCheckpointStart, fetchEarlierBlock,
 } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
 import { verifyStorageMsg } from './storage-signing';
-import { foldFileRecords, newestVerifiedFor, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../engine/content/file-index';
+import { MAX_LISTS_PER_ANSWER, verifiedHolderLists } from '../engine/content/holder-list';
+import { foldFileRecords, liveUploaders, newestVerifiedFor, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../engine/content/file-index';
 import { SmokeStore, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
 import type { KeyPair } from '../core/crypto';
@@ -46,6 +47,13 @@ export interface NodeStats {
   peerId: string;
   peerCount: number;
 }
+
+/** File records asked of one relay before a read. */
+const SOURCE_ROWS = 10;
+/** After the first listed holder is reachable, how long the other relays get before the read starts. ASSUMED. */
+const LISTS_GRACE_MS = 500;
+/** The most a read waits to learn its sources. ASSUMED. */
+const LEARN_SOURCES_MS = 5_000;
 
 export class NeuronNode extends EventEmitter {
   ledger: EngineLedger;
@@ -162,8 +170,8 @@ export class NeuronNode extends EventEmitter {
     // Presence is asked of the relays, never gossiped (DECISIONS.md D8).
     this.storage.setPresenceTransport({
       post: (env) => postPresence(this.relayResolveBases(), this.ledger.network, env),
-      fetch: (pubs) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
-        (base, ok) => this.reportRelayBase(base, ok)),
+      fetch: (pubs, onBeacons) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
+        (base, ok) => this.reportRelayBase(base, ok), onBeacons),
     });
     // Calibration results likewise (D11): posted by probers, asked about holders.
     this.storage.setCalibrationTransport({
@@ -171,6 +179,8 @@ export class NeuronNode extends EventEmitter {
       fetch: (providers) => fetchCalibration(this.relayResolveBases(), this.ledger.network, providers, undefined, undefined,
         (base, ok) => this.reportRelayBase(base, ok)),
     });
+    // And the owner's signed holder lists of its public files (D32 (a)).
+    this.storage.setHolderListTransport((list) => postHolderList(this.relayResolveBases(), this.ledger.network, list));
     this.storage.setArchiveProbe(async (cid: string, uploaderPub: string) => {
       const { records, answered } = await fetchFileRecords(
         this.relayResolveBases(), this.ledger.network, { cid, limit: 50 });
@@ -783,13 +793,58 @@ export class NeuronNode extends EventEmitter {
 
   /**
    * Before reading a CID this node did not publish: ask the archives who
-   * uploaded it and the relays where those uploaders and the known providers
-   * are, so the read has somewhere to go — what every peer's address on the
-   * peer-addrs topic used to provide (DECISIONS.md D8). Best-effort.
+   * uploaded it and which holders each uploader signed for (D32 (a)), and the
+   * relays where all of those and the known providers are, so the read has
+   * somewhere to go (DECISIONS.md D8). From the raw rows, not `lookupFiles`,
+   * which keeps one uploader per CID. Best-effort.
+   *
+   * Each relay's answer is used as it arrives, or one slow relay would withhold
+   * every other's lists: resolves LISTS_GRACE_MS after the first listed holder's
+   * address, later answers joining in the background; without one, when all are in.
    */
   async learnSourcesFor(cid: string): Promise<void> {
-    const { records } = await this.lookupFiles({ cid, limit: 10 });
-    await this.storage.refreshPresence(records.filter(r => !r.removed).map(r => r.uploaderPub));
+    const network = this.ledger.network;
+    const known = new Map<string, boolean>();
+    const verify = (payload: string, pub: string, signature: string) => {
+      const k = `${pub}|${signature}|${payload}`;
+      let ok = known.get(k);
+      if (ok === undefined) known.set(k, ok = verifyStorageMsg(signature, payload, pub));
+      return ok;
+    };
+    const records: FileRecord[] = [], lists: unknown[] = [];
+    let answers = 0, learning = 0, learned = '';
+    let found = () => {};
+    const firstFound = new Promise<void>(r => { found = r; });
+    const all = Promise.allSettled(this.relayResolveBases().map(async (asked) => {
+      const a = await fetchFileRecords([asked], network, { cid, limit: SOURCE_ROWS, holders: true }, undefined, undefined,
+        (base, ok) => this.reportRelayBase(base, ok));
+      records.push(...a.records.slice(0, SOURCE_ROWS + MAX_LISTS_PER_ANSWER));
+      lists.push(...a.lists);
+      const answer = ++answers;
+      const uploaders = [...(await liveUploaders(records, cid, verify)).keys()];
+      const good = await verifiedHolderLists(lists, records, cid, network, verify);
+      if (answer !== answers) return;                    // a later answer verifies these rows too
+      const what = JSON.stringify([[...uploaders].sort(), good.map(l => l.signature).sort()]);
+      if (what === learned) return;
+      learned = what;
+      const mine = ++learning;
+      await this.storage.learnSources(cid, uploaders, good, found, () => mine === learning);
+    }));
+    await Promise.race([all, firstFound.then(() => new Promise(r => setTimeout(r, LISTS_GRACE_MS)))]);
+  }
+
+  /**
+   * What every read of a CID that may be someone else's does first, from the UI
+   * and the API alike: learn its sources, unless the file is here. Bounded by
+   * LEARN_SOURCES_MS; never throws.
+   */
+  async prepareRead(cid: string, keys?: KeyPair): Promise<void> {
+    if (await this.store.hasLocalBlock(cid).catch(() => false)) {
+      // A manifest kept from an earlier look is not the file. No manifest: the block is all there is.
+      const held = await this.store.checkAvailability(cid, keys).catch(() => undefined);
+      if (!held?.meta || held.available) return;
+    }
+    await Promise.race([this.learnSourcesFor(cid).catch(() => {}), new Promise(r => setTimeout(r, LEARN_SOURCES_MS))]);
   }
 
   /**

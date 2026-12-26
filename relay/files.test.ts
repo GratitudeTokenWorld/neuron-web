@@ -1,10 +1,10 @@
 import './test-data-dir.js';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { payloadFor, tombstoneRetainMs } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import {
-  archiveFileRecord, fileKey, fileStore, retireExpiredTombstones, MAX_FUTURE_SKEW_MS,
+  archiveFileRecord, fileKey, fileStore, retireExpiredTombstones, setFileOpenGate, MAX_FILE_RECORDS, MAX_FUTURE_SKEW_MS,
 } from './files.js';
 
 const NOW = 1_800_000_000_000;
@@ -101,5 +101,22 @@ describe('retireExpiredTombstones', () => {
     expect(fileStore.has(fileKey('testnet', { cid: CID, uploaderPub: a.pub }))).toBe(false);
     expect(fileStore.has(fileKey('testnet', { cid: CID, uploaderPub: b.pub }))).toBe(true);
     expect(fileStore.has(fileKey('testnet', { cid: CID, uploaderPub: c.pub }))).toBe(true);
+  });
+});
+
+describe('the cap', () => {
+  it('a flood of newer records from free keys pushes out its own, not a person\'s', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const person = generateKeyPair(), free = generateKeyPair();
+    setFileOpenGate((_n, pub) => pub === person.pub);
+    try {
+      const r = fileRec(person, NOW - 1_000_000);
+      await archiveFileRecord(r, 'testnet', NOW);
+      const junk = { ...fileRec(free, NOW), network: 'testnet' };
+      for (let i = 0; fileStore.size < MAX_FILE_RECORDS; i++) fileStore.set(`testnet:j${i}:${free.pub}`, junk);
+      expect(await archiveFileRecord(fileRec(free, NOW), 'testnet', NOW)).toBe(true);
+      expect(fileStore.size).toBeLessThan(MAX_FILE_RECORDS);
+      expect(fileStore.has(fileKey('testnet', r))).toBe(true);
+    } finally { setFileOpenGate(() => false); vi.restoreAllMocks(); }
   });
 });

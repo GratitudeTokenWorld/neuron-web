@@ -10,6 +10,7 @@ import { FACE_USE_TTL_MS, pendingFaceUses, releaseStaleFaceUses } from './face-s
 import { usernameRegistry } from './usernames.js';
 import { accountStore } from './accounts.js';
 import { fileStore } from './files.js';
+import { holderListStore } from './holder-lists.js';
 import { keyBlobStore } from './keyblobs.js';
 import { recoveryShareStore } from './recovery.js';
 import { engineBlockStore } from './engine-blocks.js';
@@ -18,6 +19,7 @@ import { FACE_MODEL } from '../src/core/face/sface.js';
 function seedEverything() {
   accountStore.set('testnet:a', { pub: 'a' });
   fileStore.set('testnet:c:a', { cid: 'c', sizeBytes: 1, timestamp: 1, uploaderPub: 'a', signature: 's', network: 'testnet' });
+  holderListStore.set('testnet:c:a', { network: 'testnet', list: { cid: 'c', owner: 'a', timestamp: 1, holders: ['h'], signature: 's' } });
   keyBlobStore.set('testnet:a', { pub: 'a', network: 'testnet' });
   recoveryShareStore.set('testnet:a', { accountId: 'a', nid: 'n', network: 'testnet', shareHex: '00', ts: 1, fails: 0, lockedUntil: 0 });
   engineBlockStore.set('h', { hash: 'h', accountId: 'a', index: 0, shard: 0, network: 'testnet', block: new Uint8Array(0) });
@@ -31,7 +33,7 @@ describe('performNetworkWipe', () => {
     seedEverything();
     recordOperator('op-1');
     performNetworkWipe(getGeneration() + 5, 'test');
-    for (const store of [accountStore, fileStore, keyBlobStore, recoveryShareStore, engineBlockStore, usernameRegistry, pendingFaceUses]) {
+    for (const store of [accountStore, fileStore, holderListStore, keyBlobStore, recoveryShareStore, engineBlockStore, usernameRegistry, pendingFaceUses]) {
       expect(store.size).toBe(0);
     }
     expect(faceDB()).toEqual([]);

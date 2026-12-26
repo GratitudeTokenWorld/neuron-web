@@ -205,7 +205,7 @@ export function wireStoreContent(): void {
       resultEl.innerHTML = `<strong>Stored!</strong> (${visLabel})${streamBadge}&nbsp; CID: <span>${escHtml(cid)}</span> ${cpBtn(cid)}<br>${distInfo}`;
 
       addToContentLibrary({ cid, contentCid, chunkCids, isStream: isStreamFile, name: finalName, contentType, mimeType, sizeBytes: data.length, timestamp: Date.now(), ownerPub: pub, encrypted: isEncrypted });
-      node.storage.announceFile(cid, data.length, mimeType, pub, acc.keys).catch(() => {});
+      node.storage.announceFile(cid, data.length, mimeType, pub, acc.keys, !isEncrypted).catch(() => {});
       toast(`Content stored (${visLabel})`, 'success');
       refreshStorage();
     } catch (err) {

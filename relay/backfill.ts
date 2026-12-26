@@ -13,6 +13,8 @@ import { ARCHIVE_ENABLED, PEER_RELAYS, PROTOCOL_VERSION, dlog } from './config.j
 import { backfill } from './backfill-limiter.js';
 import { accountStore, archiveAccountRecord, hasPendingAccount } from './accounts.js';
 import { archiveFileRecord } from './files.js';
+import { acceptHolderList } from './holder-lists.js';
+import { MAX_LISTS_PER_ANSWER } from '../src/engine/content/holder-list.js';
 import { engineBlockStore } from './engine-blocks.js';
 import { highestIndex } from './block-queries.js';
 
@@ -73,9 +75,12 @@ export function requestRecordBackfill(kind: 'account' | 'file', query: string, n
       const rows = body && Array.isArray(body.records) ? body.records : [];
       let stored = 0;
       for (const r of rows) { if (await archiveFileRecord(r, network)) stored++; }
-      if (stored > 0) {
+      // After the records: a list is admitted only beside its owner's live one.
+      const lists = body && Array.isArray(body.lists) ? body.lists.slice(0, MAX_LISTS_PER_ANSWER) : [];
+      const healed = lists.filter(l => acceptHolderList(l, network) === 'stored').length;
+      if (stored + healed > 0) {
         backfill.settle(key);
-        console.log(`[Backfill] healed ${stored} file record(s) from a peer`);
+        console.log(`[Backfill] healed ${stored} file record(s) and ${healed} holder list(s) from a peer`);
       }
     }
   })();

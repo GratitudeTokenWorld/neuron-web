@@ -134,6 +134,12 @@ export interface TrackedCid {
    * (confirmed-holders.ts → noteAssigned); absent on records saved before it.
    */
   assigned?: Set<string>;
+  /**
+   * The holder list a relay last took, and its timestamp (holder-list-publisher.ts)
+   * — persisted, so a restart does not publish every list again. `shrunkAt`: since
+   * when the proven set is smaller, kept so short sessions add up to the wait.
+   */
+  listed?: { holders: string[]; at: number; shrunkAt?: number };
 }
 
 /**

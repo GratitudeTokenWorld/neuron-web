@@ -696,7 +696,7 @@ ASSUMED: 10 Mbit/s up, 50 down; a passing reader gives a quarter of its upload a
 readers the slowest waits 10 s if readers pass it on and 6.6 hours if not. A reader who gives 10 % and leaves after 5 s passes on 0.6 copies, and
 the gain is gone. A film above about 2.5 Mbit/s is never carried by its viewers alone.
 
-**Decided 2026-12-26 as recommended, (a), (b) and (c) (DECISIONS.md); not built.**
+**Decided 2026-12-26 as recommended, (a), (b) and (c) (DECISIONS.md). (a) is built (ARCHITECTURE §8.5); (b) and (c) are not.**
 
 **D32 (a) — how does a reader find holders?**
 
@@ -719,7 +719,8 @@ owner cannot invent. The rate is to be measured first.
 ## Part 14. Surfaced 2026-12-26 — fast storage for server nodes, and S3 accounts (D33)
 
 What exists: `BlockBackend` (has/get/put/delete by content hash, already a flat key space), `FileSystemBackend` (one
-file per block) and `S3Backend` (no dependency). **Neither is used outside tests**, and there is no program that runs
+file per block) and `S3Backend` (no dependency); since 2026-12-26 also `PackBackend`, `TieredBackend` and `TransferBudget`
+(ARCHITECTURE §8.6). **None is used outside tests**, and there is no program that runs
 a storage node on a Linux server: today only browsers store other people's files.
 
 | question | options | recommendation |

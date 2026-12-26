@@ -173,3 +173,28 @@ describe('OwnFiles.syncFromArchives — a fresh device learns its own files with
     expect(files.ownRecords()).toEqual([{ cid: 'mine', sizeBytes: 100 }]);
   });
 });
+
+describe('the public mark stays on this device and fails closed (D32 (a))', () => {
+  it('is never published, by announce or reannounce', async () => {
+    const { files, published, saved } = ownFiles();
+    await files.announce('open', 1, 'image/png', alicePub, alice, true);
+    await files.reannounce();
+    expect(published).toHaveLength(2);
+    for (const m of published) expect(m).not.toHaveProperty('public');
+    expect(saved.get('open')).toMatchObject({ public: true });
+    const restarted = ownFiles({ saved }).files;
+    await restarted.load();
+    expect(restarted.index.get('open')?.public).toBe(true);
+  });
+
+  it('is absent unless said, and on a record only another device announced; it survives a newer record of the same cid', async () => {
+    const { files } = ownFiles();
+    await files.announce('quiet', 1, undefined, alicePub, alice);
+    files.adopt({ ...announce(alice, 'elsewhere', 5, 1), public: true });
+    expect(files.index.get('quiet')).not.toHaveProperty('public');
+    expect(files.index.get('elsewhere')).not.toHaveProperty('public');
+    await files.announce('open', 1, undefined, alicePub, alice, true);
+    expect(files.adopt(announce(alice, 'open', 1, Date.now() + 1_000))).toBe(true);
+    expect(files.index.get('open')?.public).toBe(true);
+  });
+});

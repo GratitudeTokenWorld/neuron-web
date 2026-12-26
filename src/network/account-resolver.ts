@@ -5,6 +5,7 @@ import { bytesToHex, type Hex } from '../engine/core/hash';
 import type { CheckpointStart, EarlierBlock } from '../ledger/engine/checkpoint-start';
 import { MAX_PACKET_HISTORY, type ClosedSegment, type CounterpartyPacket, type MintProof } from '../engine/core/counterparty-proof';
 import type { FileRecord } from '../engine/content/file-index';
+import { MAX_LISTS_PER_ANSWER } from '../engine/content/holder-list';
 import { presenceRepostMs } from '../engine/content/presence';
 
 /**
@@ -316,7 +317,8 @@ export const PRESENCE_QUERY_MAX = 64;
  * node learns where a provider or uploader can be reached, now that beacons no
  * longer ride a global topic (DECISIONS.md D8). UNVERIFIED: the caller checks
  * each signature (storage/presence-routing.ts). Asked in pages of
- * PRESENCE_QUERY_MAX; never throws.
+ * PRESENCE_QUERY_MAX; never throws. `onBeacons` gets each relay's page as it
+ * arrives, so a hung relay holds back only its own.
  */
 export async function fetchPresence(
   bases: readonly string[],
@@ -325,6 +327,7 @@ export async function fetchPresence(
   fetchFn: typeof fetch = (...args) => fetch(...args),
   timeoutMs = 5_000,
   onBaseResult?: BaseResultReporter,
+  onBeacons?: (beacons: unknown[]) => void,
 ): Promise<unknown[]> {
   const unique = [...new Set(pubs)];
   const pages: string[][] = [];
@@ -340,7 +343,11 @@ export async function fetchPresence(
         if (!res.ok) continue;
         const body = (await res.json()) as { beacons?: unknown };
         // A relay answers at most one beacon per account named; more is not an answer.
-        if (Array.isArray(body.beacons)) out.push(...body.beacons.slice(0, page.length));
+        if (Array.isArray(body.beacons)) {
+          const beacons = body.beacons.slice(0, page.length);
+          out.push(...beacons);
+          onBeacons?.(beacons);
+        }
         ok = true;
       } catch { /* unreachable — absent from the union */ }
     }
@@ -466,6 +473,32 @@ export async function postCalibration(
 }
 
 /**
+ * Hand an owner-signed holder list to every relay (POST /holders, D32 (a)).
+ * Returns how many stored it; never throws. A relay that kept a newer list of
+ * this owner (`stored: false`) does not count: the clock stepped back, and this
+ * set is not out. No retry here: the publisher's tick is it.
+ */
+export async function postHolderList(
+  bases: readonly string[],
+  network: string,
+  list: unknown,
+  fetchFn: typeof fetch = (...args) => fetch(...args),
+  timeoutMs = 5_000,
+): Promise<number> {
+  const results = await Promise.allSettled(bases.map(async (base) => {
+    const res = await fetchFn(`${base}/holders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-network': network },
+      body: JSON.stringify(list),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`holders ${res.status}`);
+    if (((await res.json()) as { stored?: unknown } | null)?.stored !== true) throw new Error('holders: not stored');
+  }));
+  return results.filter(r => r.status === 'fulfilled').length;
+}
+
+/**
  * File-record lookup (GET /files) — the union across relays (ARCHITECTURE.md
  * §8.5). Records are returned UNVERIFIED; `foldFileRecords` verifies them.
  * `archiveTotals` stays per-relay on purpose (live files only): summing relays
@@ -476,20 +509,25 @@ export async function postCalibration(
  * counts the bases that DID answer, so a caller can tell "no records" from "no
  * archive reachable" — an empty result alone cannot (a full withdrawal check
  * once recorded itself complete with every relay down).
+ *
+ * `holders` (with a `cid`) also asks for the owners' holder lists, as unverified
+ * as the rest: `verifiedHolderLists` checks them. At most MAX_LISTS_PER_ANSWER
+ * are taken from each relay, so none can fill the answer.
  */
 export async function fetchFileRecords(
   bases: readonly string[],
   network: string,
-  query: { cid?: string; owner?: string; withdrawn?: boolean; limit?: number } = {},
+  query: { cid?: string; owner?: string; withdrawn?: boolean; limit?: number; holders?: boolean } = {},
   fetchFn: typeof fetch = (...args) => fetch(...args),
   timeoutMs = 5_000,
   onBaseResult?: BaseResultReporter,
-): Promise<{ records: FileRecord[]; archiveTotals: number[]; answered: number }> {
+): Promise<{ records: FileRecord[]; archiveTotals: number[]; answered: number; lists: unknown[] }> {
   const params = new URLSearchParams({ network });
   if (query.cid) params.set('cid', query.cid);
   if (query.owner) params.set('owner', query.owner);
   if (query.withdrawn) params.set('withdrawn', '1');
   if (query.limit !== undefined) params.set('limit', String(query.limit));
+  if (query.cid && query.holders) params.set('holders', '1');
 
   const results = await Promise.allSettled(
     bases.map(async (base) => {
@@ -497,7 +535,7 @@ export async function fetchFileRecords(
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`files ${res.status}`);
-      return (await res.json()) as { records?: FileRecord[]; total?: number };
+      return (await res.json()) as { records?: FileRecord[]; total?: number; lists?: unknown };
     }),
   );
 
@@ -513,12 +551,14 @@ export async function fetchFileRecords(
   const seen = new Set<string>();
   const records: FileRecord[] = [];
   const archiveTotals: number[] = [];
+  const lists: unknown[] = [];
   let answered = 0;
   for (const [i, r] of results.entries()) {
     onBaseResult?.(bases[i]!, r.status === 'fulfilled');
     if (r.status !== 'fulfilled') continue;
     answered++;
     if (typeof r.value?.total === 'number') archiveTotals.push(r.value.total);
+    if (query.holders && Array.isArray(r.value?.lists)) lists.push(...r.value.lists.slice(0, MAX_LISTS_PER_ANSWER));
     for (const rec of r.value?.records ?? []) {
       if (!rec || typeof rec.cid !== 'string') continue;
       const key = `${rec.cid}\u0000${rec.uploaderPub}\u0000${rec.timestamp}\u0000${rec.removed ? 1 : 0}\u0000${rec.signature}`;
@@ -527,7 +567,7 @@ export async function fetchFileRecords(
       records.push(rec);
     }
   }
-  return { records, archiveTotals, answered };
+  return { records, archiveTotals, answered, lists };
 }
 
 /** The segment parts of a proof answer, decoded; malformed ones throw, and are checked in the verifier (light-verify.ts). */

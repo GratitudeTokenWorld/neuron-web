@@ -1,10 +1,10 @@
 import './test-data-dir.js';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { sign } from '../src/engine/core/keys.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { accountStore, archiveAccountRecord, clearAccounts } from './accounts.js';
-import { handleBlock, handleHeadProof, handlePendingSends, handleProviders, handleResolve, handleToken } from './routes-archive.js';
+import { handleBlock, handleFiles, handleHeadProof, handlePendingSends, handleProviders, handleResolve, handleToken } from './routes-archive.js';
 import { nftTokenId } from '../src/engine/core/nft.js';
 import { TestChain, b64Of } from './test-chains.js';
 import { encodeBlock } from '../src/engine/core/block.js';
@@ -14,6 +14,12 @@ import {
   acceptPresence, clearPresence, lookupPresence, sweepPresence, DISCOVERY_LISTED_MS, PRESENCE_TTL_MS,
 } from './presence.js';
 import { IP_LOG_SWEEP_MS } from './rate-limit.js';
+import { archiveFileRecord, clearFiles } from './files.js';
+import { acceptHolderList, clearHolderLists } from './holder-lists.js';
+import { holderListPayload, parseHolderList, MAX_LISTS_PER_ANSWER } from '../src/engine/content/holder-list.js';
+import { payloadFor, type FileRecord } from '../src/engine/content/file-index.js';
+import { generateKeyPair, type KeyPair } from '../src/engine/core/keys.js';
+import { backfill } from './backfill-limiter.js';
 
 /** Run a GET handler against a bare req/res pair; the parsed JSON body and status. */
 function get(handler: (req: IncomingMessage, res: ServerResponse) => void, url: string) {
@@ -247,5 +253,62 @@ describe('/providers lists registered providers this relay has heard from lately
     clearEngineBlocks();
     expect(engineBlockStore.listedProviders('testnet')).toBe(0);
     expect(engineBlockStore.indexEntries).toBe(0);
+  });
+});
+
+describe('/files?holders=1 — the owners\' holder lists, on request (D32 (a))', () => {
+  const CID = 'bafy-popular';
+  const HOLDER = '02' + '1'.repeat(64);
+  const announce = (kp: KeyPair, timestamp: number, removed?: true) => {
+    const r: FileRecord = { cid: CID, sizeBytes: removed ? 0 : 1, timestamp, uploaderPub: kp.pub, signature: '', ...(removed && { removed }) };
+    return archiveFileRecord({ ...r, signature: sign(payloadFor(r), kp.priv) }, 'testnet');
+  };
+  const list = (kp: KeyPair, timestamp: number) => {
+    const l = { cid: CID, owner: kp.pub, timestamp, holders: [HOLDER] };
+    return acceptHolderList({ ...l, signature: sign(holderListPayload(l, 'testnet'), kp.priv) }, 'testnet', Date.now(), () => true);
+  };
+  const ask = (q: string) => get(handleFiles, `/files?network=testnet&${q}`).body as { records: FileRecord[]; lists?: unknown[] };
+  beforeEach(() => { clearFiles(); clearHolderLists(); backfill.clear(); vi.restoreAllMocks(); });
+
+  it('only with holders=1 and a cid: a browse lists no holders', async () => {
+    const kp = generateKeyPair(), now = Date.now();
+    await announce(kp, now - 2);
+    expect(list(kp, now - 1)).toBe('stored');
+    expect(ask(`cid=${CID}`)).not.toHaveProperty('lists');
+    expect(ask('holders=1')).not.toHaveProperty('lists');
+    expect(ask(`owner=${kp.pub}&holders=1`)).not.toHaveProperty('lists');
+    const { lists } = ask(`cid=${CID}&holders=1`);
+    expect(lists!.map(parseHolderList)).toEqual([expect.objectContaining({ owner: kp.pub, holders: [HOLDER] })]);
+  });
+
+  it('strangers announcing the same cid later hide neither the owner\'s list nor the record it stands on', async () => {
+    const owner = generateKeyPair(), now = Date.now();
+    await announce(owner, now - 1_000);
+    list(owner, now - 999);
+    for (let i = 0; i < 60; i++) await announce(generateKeyPair(), now + i);
+    const { records, lists } = ask(`cid=${CID}&holders=1&limit=10`);
+    expect(lists).toHaveLength(1);
+    expect(records.some(r => r.uploaderPub === owner.pub)).toBe(true);
+    expect(records.length).toBeLessThanOrEqual(10 + MAX_LISTS_PER_ANSWER);
+  });
+
+  it('at most five lists; above that every uploader gets its turn', async () => {
+    const now = Date.now(), all = Array.from({ length: 9 }, () => generateKeyPair());
+    for (const kp of all) { await announce(kp, now - 2); list(kp, now - 1); }
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      const { lists } = ask(`cid=${CID}&holders=1`);
+      expect(lists).toHaveLength(MAX_LISTS_PER_ANSWER);
+      for (const l of lists!) seen.add(parseHolderList(l)!.owner);
+    }
+    expect(seen.size).toBe(9);
+  });
+
+  it('a withdrawal ends the answer at once, before any sweep', async () => {
+    const kp = generateKeyPair(), now = Date.now();
+    await announce(kp, now - 3);
+    list(kp, now - 2);
+    await announce(kp, now - 1, true);
+    expect(ask(`cid=${CID}&holders=1`)).toMatchObject({ lists: [], records: [{ removed: true }] });
   });
 });

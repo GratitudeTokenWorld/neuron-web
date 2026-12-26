@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { STREAM_CHUNK_SIZE } from './manifest';
 import {
   PeerFallbacks, planFetch, fetchInStages,
-  MAX_PEER_FALLBACKS, MAX_PARALLEL_FETCH, MESH_FIRST_DEADLINE_MS, STALL_MS, SLOW_MS, type BlockSource,
+  MAX_LISTED_FIRST, MAX_PEER_FALLBACKS, MAX_PARALLEL_FETCH, MESH_FIRST_DEADLINE_MS, MIN_BYTES_PER_S, STALL_MS, SLOW_MS, type BlockSource,
 } from './peer-fetch';
 
 const peers = (n: number, p = 'peer') => Array.from({ length: n }, (_, i) => `${p}-${i}`);
@@ -64,6 +65,121 @@ describe('planFetch — bounded fan-out', () => {
     expect(flat.mesh).toEqual([]);
     expect(flat.custody).toEqual(['prov-1', 'reader-1']);
   });
+
+  it('without a list the plan is what it was before lists: literal cases', () => {
+    const isProvider = (a: string) => a.startsWith('p');
+    for (const listed of [undefined, []]) {
+      expect(planFetch(['p1', 'r1'], ['p2', 'r2'], isProvider, undefined, listed))
+        .toEqual({ candidates: ['p1', 'r1', 'r2', 'p2'], mesh: ['r1', 'r2'], custody: ['p1', 'p2'] });
+      expect(planFetch(undefined, ['a', 'b'], undefined, undefined, listed))
+        .toEqual({ candidates: ['b', 'a'], mesh: [], custody: ['b', 'a'] });
+      expect(planFetch([], [], isProvider, undefined, listed)).toEqual({ candidates: [], mesh: [], custody: [] });
+    }
+  });
+
+  it('listed holders go first, at most 6, and every candidate asked without them is still asked', () => {
+    const isProvider = (a: string) => a.startsWith('prov');
+    for (const [nPrio, nProv, nReader] of [[0, 8, 0], [0, 0, 20], [3, 5, 5], [0, 0, 0], [20, 20, 20]] as const) {
+      const prio = peers(nPrio, 'prov-prio'), fall = [...peers(nProv, 'prov'), ...peers(nReader, 'reader')];
+      const today = planFetch(prio, fall, isProvider);
+      const plan = planFetch(prio, fall, isProvider, undefined, peers(30, 'listed'));
+      expect(plan.mesh.filter(p => p.startsWith('listed'))).toEqual(peers(MAX_LISTED_FIRST, 'listed'));
+      expect(plan.mesh.length).toBeLessThanOrEqual(MAX_PARALLEL_FETCH);
+      expect(plan.candidates.length).toBeLessThanOrEqual(MAX_LISTED_FIRST + MAX_PARALLEL_FETCH);
+      for (const p of today.candidates) expect(plan.candidates).toContain(p);
+      expect(new Set(plan.candidates).size).toBe(plan.candidates.length);
+      expect([...plan.mesh, ...plan.custody]).toEqual(plan.candidates);
+    }
+    expect(planFetch(['prov-1'], ['prov-2'], isProvider, undefined, ['prov-2', 'x']))
+      .toEqual({ candidates: ['prov-2', 'x', 'prov-1'], mesh: ['prov-2', 'x'], custody: ['prov-1'], listed: ['prov-2', 'x'] });
+  });
+});
+
+describe('planFetch — the peer that served the last block', () => {
+  it('goes first even if no list names it, and the plan stays within its 14 probes', () => {
+    const plan = planFetch([], peers(20, 'prov'), a => a.startsWith('prov'), undefined, peers(30, 'listed'), 'prov-0');
+    expect(plan).toMatchObject({ first: 'prov-0', mesh: ['prov-0', ...peers(MAX_LISTED_FIRST - 1, 'listed')] });
+    expect(plan.candidates.length).toBeLessThanOrEqual(MAX_LISTED_FIRST + MAX_PARALLEL_FETCH);
+  });
+});
+
+describe('listed holders cannot hold a read back', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const isProvider = (a: string) => a.startsWith('prov');
+  /** Hostile peers answer the probe first and then send `rate` B/s for ever; honest ones deliver in 300 ms. */
+  async function read(listed: string[], today: string[], rate: number, served?: string) {
+    vi.useFakeTimers();
+    const slow: string[] = [];
+    const t0 = Date.now();
+    let at = Infinity;
+    const got = fetchInStages(planFetch([], today, isProvider, undefined, listed, served), {
+      probe: p => new Promise(r => setTimeout(() => r(undefined), p.startsWith('evil') ? 10 : 50)),
+      whole: (p, progress) => new Promise<string>(r => {
+        if (p.startsWith('evil')) setInterval(() => progress(rate), 1_000);
+        else setTimeout(() => r(p), 300);
+      }),
+      tooSlow: p => { slow.push(p); },
+    }, 600_000, () => {}).then(v => { at = Date.now() - t0; return v; });
+    await vi.advanceTimersByTimeAsync(600_000);
+    return { got: await got, at, slow };
+  }
+
+  it('one byte a second from six of them costs one stall, not minutes', async () => {
+    for (const n of [1, 3, 6]) {
+      const r = await read(peers(n, 'evil'), ['prov-good'], 1);
+      expect(r.got).toBe('prov-good');
+      expect(r.at).toBeLessThan(2 * STALL_MS);
+      expect(r.slow).toEqual(['evil-0']);
+    }
+  });
+
+  it('just above the rate floor they cost SLOW_MS at most, well inside the 20 s availability check', async () => {
+    const r = await read(peers(6, 'evil'), ['prov-good'], MIN_BYTES_PER_S + 1);
+    expect(r.got).toBe('prov-good');
+    expect(r.at).toBeLessThan(SLOW_MS + 1_000);
+  });
+
+  it('a list half hostile still reads inside 20 s when only listed holders have the file', async () => {
+    const r = await read(['evil-0', 'good-0', 'evil-1', 'good-1', 'evil-2', 'good-2'], [], 1);
+    expect(r.got).toBe('good-0');
+    expect(r.at).toBeLessThan(10_000);
+  });
+
+  it('the next block goes to the peer that served the last one, so the cost is paid once', async () => {
+    const r = await read(peers(6, 'evil'), ['prov-good'], MIN_BYTES_PER_S + 1, 'prov-good');
+    expect(r.got).toBe('prov-good');
+    expect(r.at).toBeLessThan(500);
+  });
+
+  it('a last server that is gone is waited for no longer than the mesh deadline', async () => {
+    const r = await read(['good-0'], [], 1, 'evil-gone');
+    expect(r.got).toBe('good-0');
+    expect(r.at).toBeLessThan(MESH_FIRST_DEADLINE_MS + 2 * STALL_MS);
+  });
+
+  it('at the mesh deadline the others are asked, unless a listed download is really moving', async () => {
+    const askedAt = async (rate: number) => {
+      vi.useFakeTimers();
+      const t0 = Date.now();
+      let at = Infinity;
+      void fetchInStages(planFetch([], ['prov-good'], isProvider, undefined, ['listed-0']), {
+        probe: async () => undefined,
+        whole: (p, progress) => new Promise<string>(r => {
+          if (p === 'prov-good') r(p); else setInterval(() => progress(rate / 10), 100);
+        }),
+      }, 60_000, () => { at = Date.now() - t0; });
+      await vi.advanceTimersByTimeAsync(SLOW_MS - 1);
+      vi.useRealTimers();
+      return at;
+    };
+    expect(await askedAt(10)).toBe(MESH_FIRST_DEADLINE_MS);   // not at the stall check, STALL_MS
+    expect(await askedAt(MIN_BYTES_PER_S * 2)).toBe(Infinity);
+  });
+
+  it('the floor is the rate at which a chunk no longer fits a read', () => {
+    expect(MIN_BYTES_PER_S * 600).toBeGreaterThanOrEqual(STREAM_CHUNK_SIZE);
+    expect((MIN_BYTES_PER_S - 1) * 600).toBeLessThan(STREAM_CHUNK_SIZE);
+  });
 });
 
 describe('fetchInStages', () => {
@@ -123,7 +239,7 @@ describe('fetchInStages', () => {
     vi.useFakeTimers();
     const onMiss = vi.fn();
     const pending = fetchInStages({ mesh: ['r1'], custody: ['p1'] }, large((p, progress) => new Promise(r => {
-      const tick = setInterval(progress, 500);
+      const tick = setInterval(() => progress(MIN_BYTES_PER_S), 500);
       setTimeout(() => { clearInterval(tick); r(p); }, 6_000);
     })), 60_000, onMiss);
     await vi.advanceTimersByTimeAsync(6_000);
@@ -170,7 +286,7 @@ describe('fetchInStages', () => {
     const pending = fetchInStages({ mesh: [], custody: ['trickle-1', 'trickle-2', 'good'] }, large((p, progress) => {
       asked.push(p);
       if (p === 'good') return Promise.resolve(p);
-      setInterval(progress, 100);
+      setInterval(() => progress(MIN_BYTES_PER_S), 100);          // above the floor: only the clock can judge it
       return never();
     }), 600_000, () => {});
     await vi.advanceTimersByTimeAsync(SLOW_MS - 1);

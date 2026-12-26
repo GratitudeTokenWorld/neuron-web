@@ -460,15 +460,17 @@ outside tests, by grep (`git grep` for `timestamp`/`ts`/`publishedAt`/
 (same owner), `withdrawal-clock.ts` and `storage-manager` publish times (per
 owner), account records (per-publisher `_version`), key blobs and recovery
 shares (per owner), `recovery-share.ts` (one account's shares),
-`own-files.ts`, provider folds (by chain index). Across signers:
+`own-files.ts`, holder lists per (CID, owner) (`content/holder-list.ts`,
+`relay/holder-lists.ts`), provider folds (by chain index). Across signers:
 
 | site | verdict |
 |---|---|
 | discovery page ranked newest-registration-first (`selectDiscoveryBlocks`, `ProviderIndex`) | **fixed** — T4 ring |
 | stranger's grace from the claimed `registeredAt` (`noteRegistered`) | **fixed** — T4 `min(claimed, first seen)` |
 | discovery tombstones: the newest `limit` deregisters inside a time window | **justified** — a deregister removes only its own signer; future dates are capped at T2; displacing a tombstone delays a client dropping a departed provider, whose own probes evict it (selection only) |
-| relay file store (`MAX_FILE_RECORDS`) and key-blob store (`MAX_KEY_BLOBS`, attested last) evict the oldest claimed time at the cap (`trimOldest`) | **justified** — flood eviction evicts honest rows in any order; a claimed time buys at most T2's 5 min (later ones are refused); arrival order would be the T3-clean key, worth switching to if the stores are touched |
+| relay file store (`MAX_FILE_RECORDS`, keys without an archived open first) and key-blob store (`MAX_KEY_BLOBS`, attested last) evict the oldest claimed time at the cap (`trimOldest`) | **justified** — flood eviction evicts honest rows in any order; a claimed time buys at most T2's 5 min (later ones are refused); arrival order would be the T3-clean key, worth switching to if the stores are touched |
 | `/files` pages (browse, `withdrawn=1`) sorted newest-first across uploaders | **justified** — hint pages; the per-CID and per-owner queries answer authoritatively, and a holder's per-held-CID full check (each `MAX_OFFLINE_MS`) backstops a tombstone pushed off the recent page |
+| relay holder-list store at its cap (`trimFairest`, 2026-12-26) | **compliant** — takes from the humans holding the most lists, oldest arrival first; no signed time is read |
 | `EngineLedger.getAllBlocks` / `getRecentBlocks` sort held blocks by time | **justified** — explorer display of held chains; grants nothing; skew-capped |
 | `FutureDeferrals` evicts the furthest-future block first and judges due blocks oldest-first | **justified** — a later claim only hurts its claimant; cross-chain order does not change any verdict |
 | `p2p/store.ts` `newestKeyBlobByUsername` | **justified** — this device's own blobs |
@@ -1214,6 +1216,7 @@ block-store scans `relay/block-queries.ts`.
 | `GET /block?hash=` | one block, display-only | content hash + signature; never applied to the ledger | one block | keyed |
 | `GET /providers?limit=&salt=` | providers' own signed register/deregister blocks, `limit` from the asker's salt on the relay's keyed ring (T4) of **listed** providers — open archived here, a beacon heard within `DISCOVERY_LISTED_MS` (§8.4) | signatures (`engine/content/provider-discovery.ts`); held separately from chain state (`isAuthoritative`) — feeds selection, never settlement validation | `limit` default 20, cap 50 | indexed (`relay/engine-row-store.ts`): O(limit); the ring's remover is the presence sweep |
 | `GET /files?cid=\|owner=\|withdrawn=1` | uploaders' signed file records; `total` is **this archive's** count, never a network total | uploader signature over a payload **rebuilt from the record's fields** (`engine/content/file-index.ts`) | `limit` default 50, cap 200 | scans the file store; `cid` miss → backfill |
+| `GET /files?cid=&holders=1` | adds `lists`: each live uploader's signed list of the holders it has proven, plus those uploaders' records (D32 (a), §8.5) | owner signature over a payload rebuilt from the fields, and that owner's own live record no newer than the list (`engine/content/holder-list.ts`) | ≤ 5 lists of ≤ 30 holders, ≤ 2,560 B each | as above |
 | `POST`/`GET /keyblob` | an account's v3 encrypted-key blob — owner-signed; it opens nothing without PIN and relay-held share (§10.3) | owner signature over the blob (`engine/core/key-blob-sig.ts`), and the pub against the one `/resolve` names (S25) | per-IP limited — friction, not the boundary | keyed by `network:pub`; by username through a name index; store capped at 100,000 |
 | `/recovery-share/*`, `/face-verify/*` | identity endpoints | see §10 and SUPERNODE.md | per-IP + server-side backoff | — |
 
@@ -1521,8 +1524,9 @@ Zipf workload (`sim/demand-replication.ts`):
 **What we do NOT know, and it is the number that decides this:** the
 opportunistic cache hit rate. Every policy above depends on caches absorbing
 84–95% of reads on hot content, and it has never been measured (§13, R9).
-Worse, readers have no way to find those caches, or even the holders (S63);
-the redesign is PROPOSALS D32, measured in `sim/popular-file.ts`.
+Readers have no way to find those caches either. They do find the holders,
+through the list the owner signs (S63, §8.5); passing popular files on (D32 (b))
+is decided and unbuilt. Measured in `sim/popular-file.ts`.
 
 **Saturation drives replication above the floor** (DECISIONS #23,
 `engine/content/device-capacity.ts` → `planBySaturation`, wired). Each node
@@ -1763,6 +1767,41 @@ retention window.
   `GET /files?owner=` (live and `withdrawn=1`, ≤ 200 each) at start, when a key
   is added and on the discovery poll (`NeuronNode.syncOwnFiles`).
 
+**Who holds a public file: a list its owner signs** (D32 (a), built 2026-12-26;
+`engine/content/holder-list.ts`, `storage/holder-list-publisher.ts`,
+`relay/holder-lists.ts`, `storage/listed-holders.ts`).
+
+- **It names keys, never addresses**, and only holders that passed the owner's
+  own probe. A reader resolves a key through that holder's signed beacon, so an
+  owner cannot aim readers at an address it picks.
+- **Public files only.** Private files have a file record too, so the record is
+  no evidence: `announceFile` takes an explicit flag that defaults to "no list".
+- **Sent on change, and once a day regardless** (a relay may have lost it): at
+  most every 10 min per file. A smaller set waits until it stayed smaller for one
+  lease, counted across restarts (an owner back from an absence must not replace
+  ten names with one) — unless half of it is new, for then the old names are the
+  bad ones.
+- **A list counts for 15 days** (`maxListAgeMs`, half a tombstone's life), at
+  relays and readers: an old record and list replayed after the tombstone retired
+  bring no holder back.
+- **Relays** store it by `POST /holders` only beside a live record of the same
+  owner no newer than the list, and only for an account whose attested open is
+  archived. Removers: the withdrawal (at once in answers, erased by the 60 s
+  sweep), its age, the 20,000-list cap, the wipe. Answers and the cap count
+  humans, not keys: a main and its sub-accounts get one place. At the file
+  store's cap, records of keys without an archived open go first.
+- **A reader** probes up to 6 listed holders with its mesh peers first, then
+  everyone it would have asked anyway: at most 14 probes for a block. Listed
+  holders cannot hold the others back (`fetchInStages`): those are asked at
+  1.5 s unless a listed download is moving, at its first stall or after 8 s at
+  the latest, and are preferred from then on; under 14 KB/s counts as a stall. The peer that served one block
+  is asked first for the next, so trickling holders delay a file once (at most
+  about 8 s with one honest source outside the list), not once per chunk. A
+  holder that fails or trickles is not asked again for that file; listed
+  addresses serve no other file.
+- **Each relay's answer is used as it arrives**, so a hung one withholds only its
+  own. The UI and the public API share the step (`NeuronNode.prepareRead`).
+
 **Why an archive query, not the DHT.** `kadDHT` in this build is client-mode
 only and unused for content, so "use the DHT" is a transport project before it
 is an index one; the verified-archive-query path is built and is what G1 and G3
@@ -1789,13 +1828,32 @@ a simpler job.
 |---|---|---|
 | **Filesystem** | default for any server node; the CI target | zero dependencies — the honest bottom layer (`src/storage/fs-backend.ts`) |
 | **OPFS / IndexedDB** | browsers | exists (`smoke-store.ts`, `smoke/opfs.ts`) |
-| **S3-compatible client** | an operator who wants elastic capacity (Ceph RGW, MinIO, Garage, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors) |
+| **Packed files** (D33) | a Linux server holding many blocks | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/pack-backend.ts`). Whether it beats one file per block by the 1.5× that would justify it is UNMEASURED; if not, it goes |
+| **S3-compatible client** | an operator who wants elastic capacity (Ceph RGW, MinIO, Garage, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors); used by nothing yet, and never run against a real account |
+| **Local disk in front of an account** (D33) | the same operator: popular blocks from disk, the rest from the account | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/tiered-backend.ts`) |
 | **Read-only S3 gateway** | existing tooling reading network content by CID | later, interop only (fits the gateway tier) |
 
 `S3Backend.has()` returns `false` on a network failure as well as on a real
 miss. That is harmless for `put` (it skips dedup and re-uploads), but it is not
 proof of absence: a caller deciding repair or loss from it would start a repair
-against a holder that is fine, so such callers must retry.
+against a holder that is fine, so such callers must retry. `TieredBackend` never
+answers that way: an unreachable account or a used-up budget throws.
+
+**What an account may cost its operator** (`src/storage/transfer-budget.ts`). A
+request is counted before it is sent, so many readers at once cannot pass the
+limit together, and a crash over-counts, never under-counts. No limit has a
+default: `S3_LIMIT_DOWNLOAD` (`500GB`), `S3_LIMIT_READS` and `S3_LIMIT_WRITES`
+are each a number or the word `unlimited`; `S3_LIMIT_PERIOD` is `month` or
+`day`. A tenth of the download and write limits is kept for listing and
+deleting. `S3_MAX_OBJECTS` (10 million) bounds a listing. Known limits: the count
+is one node's, so nodes sharing an account each need their own share; HTTP headers
+are not counted; a request the platform repeats by itself (status 421) is counted
+after the fact.
+
+**Known limits of the packed store:** a pack whose first 24 bytes are damaged
+stops the store from opening, and there is no repair tool; another program can
+still fill the disk; `bytesUsed` counts data, not headers, so very small blocks
+cost more disk than it says.
 
 > **Constraint (Lucian, 2026-08-10): any S3 adapter or gateway is MANUALLY
 > CONFIGURED by the node operator — never a default, never auto-discovered,
@@ -2859,7 +2917,7 @@ baseline*).
 | `reciprocity.ts` | storage with no payment at all, on pairwise reciprocal budgets with an unconditional new-peer floor (CUSTODY-PROOFS.md) | 2026-09-21 |
 | `fan-in.ts` | inbound cost follows the receiver's admission rate, not the audience; a follower count is not computable (§11.1) | 2026-09-21 |
 | `demand-replication.ts` | the cap and the cache hit rate decide performance, not the curve (§8.3) | 2026-09-22 |
-| `popular-file.ts` | copies a popular file needs: finding a holder fails first (S63), then the 8× download waste (S64, fixed), then capacity. 1 MB image, a million readers in a burst, slowest served in 3 s: 9,525 copies as built, 1,191 with one download per read, 219 if readers also pass it on (ASSUMED 10 Mbit/s up, a quarter of it given, 60 s online) | 2026-12-25 |
+| `popular-file.ts` | copies a popular file needs: finding a holder fails first (S63), then the 8× download waste (S64, fixed), then capacity. 1 MB image, a million readers in a burst, slowest served in 3 s: 9,525 copies as built, 1,191 with one download per read, 219 if readers also pass it on (ASSUMED 10 Mbit/s up, a quarter of it given, 60 s online). With the owner's list (D32 (a)) finding a holder no longer depends on network size: 99 % or more with half the list stale, 60 % with 90 % of 10 names stale (DERIVED; the real stale share is unmeasured) | 2026-12-26 |
 | `manifest-encoding.ts` | binary encoding beats gzip on size and cost; compression rejected (§8.1) | 2026-09-22 |
 | `incentive-coverage.ts` | paid purely for serving, rational providers hold `replicas ∝ read rate`, which hands the Zipf tail a fraction of one replica | 2026-09-22 |
 | `reward-formula.ts` | the custody-vs-service weighting, measured with its assumptions explicit (the shipped rule is service-only, DECISIONS #33) | 2026-09-22 |
@@ -2962,7 +3020,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S60 | **Enrolment tells whether a face has an account (2026-12-24, read from code).** The refusal says "Face limit reached"; anyone who passes liveness as that person, or looks like them, learns it. A look-alike who enrols first also blocks the other person at `FACE_MAX` 1. | **open** | `relay/attest.ts` |
 | S61 | **A relay file that could not be read was taken for an empty one, and the next save overwrote it (2026-12-24).** Faces, recovery shares, usernames, key blobs, the directory; an identity key was replaced by a new one; an unreadable generation became 0, so the relay "caught up" with its peers by wiping itself. One bad update would have done it on every relay at once. Now only a missing file means empty; anything else stops the relay with the file untouched (`readStored`). Still true: a generation file that is *missing* beside other data reads as 0. | **FIXED 2026-12-24** | `relay/persist.ts` (`readStored`), every loader |
 | S62 | **A testnet reset also wipes another network's data on the same relay (2026-12-24, read from code).** `performNetworkWipe` clears every store whatever the network, and `followPeerGenerations` runs it on a peer's word. Harmless while testnet is the only network; with mainnet on the same box, a testnet operator or one peer relay erases mainnet's archive and recovery shares there. Faces of another network are kept. | **open** — before mainnet | `relay/generation.ts` |
-| S63 | **Nothing tells a reader who holds someone else's file (2026-12-25, read from code, DERIVED).** Holder addresses are kept only for files this device owns (`gossip-observations.ts`), and a file record names no holder, so any other reader asks the 8 providers it heard from last. With 10 copies that finds a holder 98 % of the time among 30 providers, 7.8 % among 1,000 and 0.08 % among 100,000; 30 copies among 1,000 is 22 %. Test networks are too small to show it. More copies do not fix it. | **open** — needs D32 | `sim/popular-file.ts` |
+| S63 | **Nothing tells a reader who holds someone else's file (2026-12-25, read from code, DERIVED).** Holder addresses are kept only for files this device owns (`gossip-observations.ts`), and a file record names no holder, so any other reader asks the 8 providers it heard from last. With 10 copies that finds a holder 98 % of the time among 30 providers, 7.8 % among 1,000 and 0.08 % among 100,000; 30 copies among 1,000 is 22 %. Test networks are too small to show it. More copies do not fix it. | **FIXED 2026-12-26** by the owner-signed holder list (D32 (a), §8.5). A test with 40 providers fails to read without the list and reads with it (`storage/app-reads.test.ts`); not yet run on live relays. Hardened the same day after an adversarial review (trickling holders, lost lists, replay after the tombstone, one human's 17 keys, a hung relay, short sessions, API reads). Left: a list goes stale while the owner is offline and stops counting after 15 days, so a file whose owner is gone falls back to the providers a reader knows; a list a relay lost comes back within a day; where ONLY listed holders have the file, hostile ones sending just above 14 KB/s can delay it by up to about a minute, once per file (8, 24, 56 s); a relay that lacks the tombstone (rebuilt, or its store past 200,000 records) takes a replayed list for the rest of its 15 days; a reader cannot tell which lists come from one human, only honest relays filter that; a holder the reader does not know as a provider serves unpaid; the list shows everyone who holds a public file; an attested accomplice can still put another's address in its own beacon (S35), one dial and one small request per reader and file | `engine/content/holder-list.ts`, `sim/popular-file.ts` |
 | S64 | **Every block was downloaded from up to 8 peers in full (2026-12-25).** Reads raced whole blocks and the transport cannot cancel a loser, so a read cost its holders up to 8× the bytes, and the reader too; a holder taking a copy did the same to the owner. | **FIXED 2026-12-25**: every candidate is asked for the first 16 KB, one is downloaded from, another joins only if it fails, stalls 2 s or takes 8 s (`smoke/peer-fetch.ts`). A test counts the bytes: 1 MB read from 8 holders sends 1.13 MB, was 8 | `sim/popular-file.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |

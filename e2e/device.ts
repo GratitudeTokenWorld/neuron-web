@@ -410,6 +410,11 @@ export async function uploadFile(
     name, mimeType: 'application/octet-stream', buffer,
   });
   await d.page.fill('#storageContentName', name);
+  // The panel keeps the previous upload's CID until this one finishes; read early, it names the wrong file.
+  await d.page.evaluate(() => {
+    const panel = document.getElementById('storageCidResult');
+    if (panel) { panel.style.display = 'none'; panel.textContent = ''; }
+  });
   await d.page.click('#btnStoreContent');
 
   // Read the CID from the RESULT PANEL, not from the log.
@@ -486,11 +491,14 @@ export async function contentLibrary(d: Device): Promise<string[]> {
  */
 export async function relayFiles(
   base: string, params: Record<string, string> = {},
-): Promise<{ records: { cid: string; removed?: boolean; sizeBytes?: number }[]; total: number }> {
+): Promise<{
+  records: { cid: string; removed?: boolean; sizeBytes?: number }[]; total: number;
+  lists?: { cid: string; owner: string; holders: string[] }[];
+}> {
   const q = new URLSearchParams({ network: 'testnet', ...params });
   const res = await fetch(`${base}/files?${q}`);
   if (!res.ok) throw new Error(`${base}/files → HTTP ${res.status}`);
-  return res.json() as Promise<{ records: { cid: string; removed?: boolean }[]; total: number }>;
+  return res.json() as ReturnType<typeof relayFiles>;
 }
 
 /**

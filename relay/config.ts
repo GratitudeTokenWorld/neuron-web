@@ -36,6 +36,8 @@ export const USERNAMES_FILE = process.env.USERNAMES_FILE || inData('.relay-usern
 // File-record archive: clients keep only their own records and ask `/files`
 // for the rest (src/engine/content/file-index.ts).
 export const FILES_FILE = process.env.FILES_FILE || inData('.relay-files.json');
+// Owner-signed holder lists of those files (holder-lists.ts, D32 (a)).
+export const HOLDER_LISTS_FILE = process.env.HOLDER_LISTS_FILE || inData('.relay-holder-lists.json');
 // TURN shared secret, made on the box by the coturn setup (gitignored). Absent =
 // no TURN here; /turn-credentials 404s and clients fall back to STUN.
 export const TURN_SECRET_FILE = process.env.TURN_SECRET_FILE || inData('.relay-turn-secret');

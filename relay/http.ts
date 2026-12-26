@@ -24,6 +24,7 @@ import {
 import type { JudgeService } from './judge/service.js';
 import type { AttesterKey } from './identity-keys.js';
 import { handlePresenceGet, handlePresencePost } from './presence.js';
+import { handleHolderListPost } from './holder-lists.js';
 import { handleCalibrationGet, handleCalibrationPost } from './calibration.js';
 
 /** What the HTTP layer needs from main(): identities, and the p2p addrs once dialable. */
@@ -101,7 +102,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
     // CORS preflight for the JSON-POST endpoints (recovery-share, keyblob, …;
     // the judge's are its own). GET endpoints stay preflight-free by using query params only.
     if (req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')
-      || req.url?.startsWith('/presence') || req.url?.startsWith('/calibration') || req.url === '/recall' || req.url === '/sub-cut') {
+      || req.url?.startsWith('/presence') || req.url?.startsWith('/calibration') || req.url === '/holders' || req.url === '/recall' || req.url === '/sub-cut') {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       // Must include x-network, or the cross-origin preflight to a SECOND relay
@@ -128,6 +129,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.url?.startsWith('/pending-sends?')) handlePendingSends(req, res);
       else if (req.method === 'POST' && req.url === '/presence') await handlePresencePost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/presence?')) handlePresenceGet(req, res);
+      else if (req.method === 'POST' && req.url === '/holders') await handleHolderListPost(req, res);
       else if (req.method === 'POST' && req.url === '/calibration') await handleCalibrationPost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/calibration?')) handleCalibrationGet(req, res);
       else if (req.method === 'POST' && req.url === '/log-reload') handleLogReload(req, res);

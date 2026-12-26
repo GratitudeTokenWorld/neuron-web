@@ -9,7 +9,6 @@
 import { isClosedHere, outcomeOf } from './send-outcomes.js';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { selectFileRecords, countLiveFiles } from '../src/engine/content/file-index.js';
-import type { FileRecord } from '../src/engine/content/file-index.js';
 import { networkParam } from './http-util.js';
 import { bytesToHex } from '../src/engine/core/hash.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
@@ -17,7 +16,8 @@ import { engineBlockStore } from './engine-blocks.js';
 import {
   buildEarlierAnswer, buildStartAnswer, selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends,
 } from './block-queries.js';
-import { fileStore } from './files.js';
+import { fileStore, type StoredFileRecord } from './files.js';
+import { holderListsFor } from './holder-lists.js';
 import { accountStore, resolveAccount } from './accounts.js';
 import { relayCheckpointPolicy } from './checkpoints.js';
 import { CHECKPOINT_IP_MAX, PRESENCE_IP_WINDOW_MS, checkAndRecordIp, getClientIp, ipCheckpointLog } from './rate-limit.js';
@@ -44,13 +44,13 @@ export function handleProviders(req: IncomingMessage, res: ServerResponse) {
 }
 
 export function handleFiles(req: IncomingMessage, res: ServerResponse) {
-  // File index: GET /files?network=<n>[&cid=<c>][&owner=<p>][&withdrawn=1][&limit=<k>]
+  // File index: GET /files?network=<n>[&cid=<c>[&holders=1]][&owner=<p>][&withdrawn=1][&limit=<k>]
   // (ARCHITECTURE.md §8.5). Serves UPLOADER-signed records the client
   // re-verifies. `total` is THIS archive's live-file count, never a network
   // total (no node knows one).
   const q = query(req);
   const network = networkParam(q);
-  const scoped: FileRecord[] = [];
+  const scoped: StoredFileRecord[] = [];
   for (const rec of fileStore.values()) {
     if (rec.network === network) scoped.push(rec);
   }
@@ -65,12 +65,20 @@ export function handleFiles(req: IncomingMessage, res: ServerResponse) {
   // Only a specific-cid miss is a gap worth backfilling; an unfiltered
   // browse would turn into sync-on-rejoin.
   const askedCid = q.get('cid');
-  if (askedCid && records.length === 0) {
-    requestRecordBackfill('file', `cid=${encodeURIComponent(askedCid)}`, network);
+  // `holders=1` (D32 (a)): the owners' holder lists for that cid, on request only,
+  // from ALL its rows — the newest-first page is one strangers can fill.
+  const rows = askedCid && q.get('holders') === '1' ? scoped.filter(r => r.cid === askedCid) : undefined;
+  const lists = rows && holderListsFor(rows);
+  // A list means nothing to the reader without its owner's record, so that travels too, on the page or not.
+  if (rows && lists) for (const r of rows) {
+    if (lists.some(l => l.owner === r.uploaderPub) && !records.includes(r)) records.push(r);
+  }
+  if (askedCid && (records.length === 0 || (lists?.length === 0 && rows!.some(r => !r.removed)))) {
+    requestRecordBackfill('file', `cid=${encodeURIComponent(askedCid)}${rows ? '&holders=1' : ''}`, network);
   }
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
   // LIVE files, not rows: tombstones are not files.
-  res.end(JSON.stringify({ records, total: countLiveFiles(scoped) }));
+  res.end(JSON.stringify({ records, total: countLiveFiles(scoped), ...(lists && { lists }) }));
 }
 
 export function handleResolve(req: IncomingMessage, res: ServerResponse) {

@@ -67,12 +67,22 @@ export interface BlockRead {
 export interface ReadObserver {
   /** Holders known for this file, asked before the general fallbacks. */
   sourcesFor(root: string, cid: string): string[];
+  /**
+   * Holders this file's owner listed (D32 (a)) and the peer that served its last
+   * block; and word that a listed one could not serve a block, or who did.
+   */
+  listedFor?(root: string): ListedSources;
+  listedFailed?(root: string, addr: string): void;
+  listedServed?(root: string, addr: string): void;
   blockRead(read: BlockRead): void;
   /** One read of the file (not a probe, not a seek): demand, its service time and its size. */
   fileRead(root: string, serviceMs: number, bytes: number): void;
   /** Every source of a block of `root` failed — the bytes hashed wrong or never came. */
   readFailed(root: string): void;
 }
+
+/** Peers a holder list led to for one file, and the one that served its previous block. */
+export interface ListedSources { addrs: readonly string[]; served?: string }
 
 /** Which file a block read belongs to. */
 interface ReadCtx { root: string }
@@ -396,7 +406,12 @@ export class SmokeStore {
     const t0 = Date.now();
     let read: { data: Uint8Array; servedBy?: string };
     try {
-      read = await this.retrieveWithSource(cid, timeoutMs, obs?.sourcesFor(ctx.root, cid));
+      read = await this.retrieveWithSource(cid, timeoutMs, obs?.sourcesFor(ctx.root, cid), {
+        ...(obs?.listedFor?.(ctx.root) ?? { addrs: [] }),
+        failed: (addr) => observe(() => obs?.listedFailed?.(ctx.root, addr)),
+      });
+      const { servedBy } = read;
+      if (servedBy) observe(() => obs?.listedServed?.(ctx.root, servedBy));
     } catch (err) {
       observe(() => obs?.readFailed(ctx.root));
       throw err;
@@ -417,8 +432,10 @@ export class SmokeStore {
    * own disk) — per read, because concurrent reads would swap a shared field.
    * Reports nothing: app reads go through `readBlock`.
    */
-  async retrieveWithSource(cidStr: string, timeoutMs = 600_000, priorityPeers?: string[]):
-    Promise<{ data: Uint8Array; servedBy?: string }> {
+  async retrieveWithSource(
+    cidStr: string, timeoutMs = 600_000, priorityPeers?: string[],
+    listed: ListedSources & { failed: (addr: string) => void } = { addrs: [], failed: () => {} },
+  ): Promise<{ data: Uint8Array; servedBy?: string }> {
     this.assertStarted();
     const path = `/blocks/${cidStr}`;
     const shortCid = cidStr.slice(0, 20);
@@ -437,7 +454,9 @@ export class SmokeStore {
       return { data: new Uint8Array(await opfsFile.arrayBuffer()) };
     }
 
-    const { candidates, mesh, custody } = planFetch(priorityPeers, this.peerFallbacks.all(), this.isProviderAddr);
+    const plan = planFetch(
+      priorityPeers, this.peerFallbacks.all(), this.isProviderAddr, undefined, listed.addrs, listed.served);
+    const { candidates, custody } = plan;
     console.log(`[SmokeStore] retrieve: ${shortCid}… not local — trying ${candidates.length} peer(s)`);
     if (candidates.length === 0) throw new Error(`Block not found locally and no peer fallbacks: ${shortCid}`);
 
@@ -462,7 +481,16 @@ export class SmokeStore {
       }
     });
 
-    const data = await fetchInStages({ mesh, custody }, source, timeoutMs, () =>
+    const isListed = new Set([...listed.addrs, ...(listed.served ? [listed.served] : [])]);
+    const reporting = <T>(peer: string, asked: Promise<T>): Promise<T> => {
+      if (isListed.has(peer)) asked.catch(() => listed.failed(peer));
+      return asked;
+    };
+    const data = await fetchInStages(plan, {
+      probe: (peer) => reporting(peer, source.probe(peer)),
+      whole: (peer, progress) => reporting(peer, source.whole(peer, progress)),
+      tooSlow: (peer) => { if (isListed.has(peer)) listed.failed(peer); },
+    }, timeoutMs, () =>
       console.log(`[SmokeStore] retrieve: ${shortCid}… mesh miss — falling back to ${custody.length} provider(s)`));
     return { data, servedBy };
   }
@@ -510,7 +538,7 @@ export class SmokeStore {
           const { done, value } = await reader.read();
           if (done) break;
           parts.push(value);
-          progress();
+          progress(value.byteLength);
         }
         return checked(peer, concatBytes(parts));
       },

@@ -64,6 +64,7 @@ vi.mock('../network/storage-manager', async () => {
       setArchiveProbe() {}
       setPresenceTransport() {}
       setCalibrationTransport() {}
+      setHolderListTransport() {}
       async refreshPresence() { return 0; }
       async start() {}
       stop() {}
@@ -138,5 +139,28 @@ describe('NeuronChainAPI — declared events reach dApps', () => {
     node.emit('block:conflict', { hash: 'h' });
     expect(got).toEqual([]);
     await api.stop();
+  });
+});
+
+describe('NeuronChainAPI — every read learns the file\'s sources first (S63)', () => {
+  it('for each read method, before the store is asked', async () => {
+    const api = new NeuronChainAPI('testnet');
+    const node = (api as unknown as { node: NeuronNode }).node;
+    const calls: string[] = [];
+    vi.spyOn(node, 'prepareRead').mockImplementation(async (cid) => { calls.push(`learn ${cid}`); });
+    const reads = ['retrieveWithMeta', 'retrieveWithMetaPublic', 'checkAvailability', 'retrieveStream', 'retrieveAuto', 'retrieveJSON', 'retrieveText'];
+    Object.assign(node.store, { isStarted: () => true }, Object.fromEntries(reads.map(m => [m, async (cid: string) => {
+      calls.push(`read ${cid}`);
+      return { data: new Uint8Array(), meta: {} };
+    }])));
+    const keys = {} as never;
+    for (const read of [
+      () => api.retrieveContent('c', keys), () => api.retrieveContentPublic('c'), () => api.checkAvailability('c'), () => api.retrieveStream('c'),
+      () => api.retrieveContentAuto('c'), () => api.retrieveJSON('c', keys), () => api.retrieveText('c', keys),
+    ]) {
+      calls.length = 0;
+      await read();
+      expect(calls).toEqual(['learn c', 'read c']);
+    }
   });
 });

@@ -20,6 +20,8 @@ export interface TrackedCidRecord {
   publishedAt?: number;
   /** Holders the owner assigned (storage/types.ts → TrackedCid.assigned). */
   assignedProviders?: string[];
+  /** The holder list last published (storage/types.ts → TrackedCid.listed). */
+  listed?: { holders: string[]; at: number; shrunkAt?: number };
 }
 
 export interface FileIndexRecord {
@@ -30,6 +32,8 @@ export interface FileIndexRecord {
   uploaderPub: string;
   /** An own withdrawal at `timestamp`, kept so a replayed older announcement is refused (storage/own-files.ts). */
   removed?: boolean;
+  /** Stored unencrypted, so its holders may be listed (D32 (a)). Local only, never announced; absent = not public. */
+  public?: true;
 }
 
 export interface NeuronDB {

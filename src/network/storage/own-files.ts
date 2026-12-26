@@ -20,6 +20,12 @@ export type ArchiveProbe = (cid: string, uploaderPub: string) => Promise<{ prese
  */
 export const MAX_OWN_WITHDRAWALS = 10_000;
 
+/** A record as published: `public` stays on this device (D32 (a)). */
+function announced(rec: FileIndexRecord): Omit<FileIndexRecord, 'public'> {
+  const { public: _local, ...wire } = rec;
+  return wire;
+}
+
 export class OwnFiles {
   readonly index: Map<string, FileIndexRecord> = new Map();
   /**
@@ -97,6 +103,8 @@ export class OwnFiles {
       void this.noteWithdrawn(a.cid, a.uploaderPub, a.timestamp);
     } else {
       const record: FileIndexRecord = { cid: a.cid, sizeBytes: a.sizeBytes, mimeType: a.mimeType, timestamp: a.timestamp, uploaderPub: a.uploaderPub };
+      // The same CID is the same bytes, so what this device knows of its visibility still holds.
+      if (this.index.get(a.cid)?.public) record.public = true;
       this.withdrawn.delete(record.cid);
       this.index.set(record.cid, record);
       this.deps.net.saveFileIndexRecord(record);
@@ -182,18 +190,22 @@ export class OwnFiles {
     }
   }
 
-  async announce(cid: string, sizeBytes: number, mimeType: string | undefined, uploaderPub: string, keys: KeyPair): Promise<void> {
+  /** `isPublic`: stored unencrypted. Private files are announced too, but never get a holder list. */
+  async announce(
+    cid: string, sizeBytes: number, mimeType: string | undefined, uploaderPub: string, keys: KeyPair, isPublic = false,
+  ): Promise<void> {
     const { net } = this.deps;
     const timestamp = Date.now();
     const signature = signStorageMsg(fileAnnouncePayload({ cid, sizeBytes, uploaderPub, timestamp }), keys);
-    const record: FileIndexRecord = { cid, sizeBytes, mimeType, timestamp, uploaderPub };
+    const record: FileIndexRecord = { cid, sizeBytes, mimeType, timestamp, uploaderPub, ...(isPublic && { public: true as const }) };
     this.withdrawn.delete(cid);
     this.index.set(cid, record);
     await net.saveFileIndexRecord(record);
-    net.publishFileAnnouncement({ ...record, signature });
+    const message = { ...announced(record), signature };
+    net.publishFileAnnouncement(message);
     this.deps.emit('file:index-updated');
     void this.confirm(cid, uploaderPub, false, () =>
-      net.publishFileAnnouncement({ ...record, signature }));
+      net.publishFileAnnouncement(message));
     this.deps.broadcastStorageStats(uploaderPub, keys).catch(() => {});
   }
 
@@ -229,7 +241,7 @@ export class OwnFiles {
       const keys = this.deps.localKeys.get(rec.uploaderPub);
       if (!keys) continue;
       const signature = signStorageMsg(fileAnnouncePayload(rec), keys);
-      this.deps.net.publishFileAnnouncement({ ...rec, signature });
+      this.deps.net.publishFileAnnouncement({ ...announced(rec), signature });
     }
   }
 }

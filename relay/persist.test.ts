@@ -7,6 +7,7 @@ import * as config from './config.js';
 import { loadAccounts } from './accounts.js';
 import { loadFaceDB } from './face.js';
 import { loadFiles } from './files.js';
+import { loadHolderLists } from './holder-lists.js';
 import { getGeneration, loadGeneration, loadOperators } from './generation.js';
 import { loadOrCreateAttesterKey, loadOrCreatePrivKey, loadOrCreateSigningKey } from './identity-keys.js';
 import { loadKeyBlobs } from './keyblobs.js';
@@ -67,6 +68,7 @@ describe('every store stops the relay on a file it cannot read, and leaves the f
     ['key blobs', config.KEYBLOBS_FILE, loadKeyBlobs],
     ['accounts', config.ACCOUNTS_FILE, loadAccounts],
     ['file index', config.FILES_FILE, loadFiles],
+    ['holder lists', config.HOLDER_LISTS_FILE, loadHolderLists],
     ['generation', config.GENERATION_FILE, loadGeneration],
     ['operators', config.OPERATORS_FILE, loadOperators],
     ['send outcomes', config.SEND_OUTCOMES_FILE, loadSendOutcomes],

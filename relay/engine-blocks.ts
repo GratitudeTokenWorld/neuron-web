@@ -11,6 +11,7 @@ import { atomicWrite } from './persist.js';
 import { backfill } from './backfill-limiter.js';
 import { noteOpenArchived, pendingFaceUses } from './face-slots.js';
 import { admitPendingAccount, setAccountOpenGate } from './accounts.js';
+import { setFileOpenGate } from './files.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import { isListedForDiscovery, onDiscoveryListingChange, setPresenceGate } from './presence.js';
 import { FutureDeferrals } from '../src/engine/net/future-deferrals.js';
@@ -38,6 +39,7 @@ onDiscoveryListingChange((network, pub) => engineBlockStore.relistProvider(netwo
 // A beacon is held — and a directory record stored — only for an account whose attested open is archived (S40).
 setPresenceGate((network, pub) => engineBlockStore.hasOpen(network, pub));
 setAccountOpenGate((network, pub) => engineBlockStore.hasOpen(network, pub));
+setFileOpenGate((network, pub) => engineBlockStore.hasOpen(network, pub));
 // Set once pubsub exists (p2p.ts).
 let publishConflict: ((network: string, shard: number, a: Uint8Array, b: Uint8Array) => void) | null = null;
 
@@ -74,6 +76,8 @@ function admissibleOpen(block: Block, network: string): boolean {
 
 /** `${network}:${main}` → its sub-accounts archived here. Rebuilt by load, cleared by a wipe; a genesis is never pruned (core/pruning.ts), so nothing else removes one. */
 const subsByParent = new Map<string, Set<string>>();
+/** `${network}:${sub}` → its main: subsByParent's inverse, filled and cleared with it. */
+const mainOfSub = new Map<string, string>();
 
 /**
  * A sub-account genesis: the main's delegation valid, the main's ATTESTED open
@@ -95,6 +99,12 @@ function noteSubArchived(block: Block, network: string): void {
   const set = subsByParent.get(k) ?? new Set();
   set.add(block.accountId);
   subsByParent.set(k, set);
+  mainOfSub.set(`${network}:${block.accountId}`, block.parent);
+}
+
+/** The human's account behind `pub`, by its archived genesis: a sub-account's main, else `pub` itself. */
+export function archivedRootOf(network: string, pub: string): string {
+  return mainOfSub.get(`${network}:${pub}`) ?? pub;
 }
 
 /**
@@ -261,6 +271,6 @@ export function deferredEngineBlockCount(): number { return deferredBlocks.size;
 /** Wipe: the archive (its indexes go with it). */
 export function clearEngineBlocks() {
   engineBlockStore.clear(); engineStoreDirty = true; archiveVersion++;
-  subsByParent.clear();
+  subsByParent.clear(); mainOfSub.clear();
   deferredBlocks.clear();
 }

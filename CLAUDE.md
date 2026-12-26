@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-25, after the new face model; pruning prerequisites 1, 2, 3, 7, 9, the D0b sim, S56, S57, S59, S61, revoked NFTs and D31): **2,844 tests, no expected-fail holes / 254 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-26, with the owner-signed holder lists (D32 (a)) and the storage work then uncommitted beside them): **3,090 tests, one of them Linux-only and skipped elsewhere, no expected-fail holes / 265 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -145,7 +145,8 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   economy/        rewards.ts — SUPERSEDED, sims only
   net/            relay-directory, archive-backfill, window-limiter
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)
-src/storage/      Node block backends: filesystem (default, CI) + opt-in S3 client
+src/storage/      Node block backends: filesystem (default, CI), packed files, opt-in S3 client, disk in front
+                  of an account + its spending limit (all used only by tests so far, §8.6)
 relay/            server.ts (135-line entry; 9090 ws, 9091 tcp, 9092 HTTP; TURN 3478) + one module
                   per area (rate-limit, face, recovery, accounts, files, p2p, …) with tests;
                   judge/ = D14 liveness judge + spot-check (detector workers, tickets, sessions)

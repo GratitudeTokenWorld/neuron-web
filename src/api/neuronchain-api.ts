@@ -150,6 +150,7 @@ export class NeuronChainAPI extends EventEmitter {
   /** Retrieve and decrypt private content by CID. Throws if decryption fails. */
   async retrieveContent(cid: string, keys: KeyPair): Promise<Uint8Array> {
     if (!this.node.store.isStarted()) throw new Error('Node not started');
+    await this.node.prepareRead(cid, keys);
     const result = await this.node.store.retrieveWithMeta(cid, keys);
     if (!result) throw new Error(`Content not found or decryption failed: ${cid}`);
     return result.data;
@@ -176,6 +177,7 @@ export class NeuronChainAPI extends EventEmitter {
   /** Retrieve content stored with `storeContentPublic`. */
   async retrieveContentPublic(cid: string): Promise<Uint8Array> {
     if (!this.node.store.isStarted()) throw new Error('Node not started');
+    await this.node.prepareRead(cid);
     const result = await this.node.store.retrieveWithMetaPublic(cid);
     if (!result) throw new Error(`Content not found: ${cid}`);
     return result.data;
@@ -194,6 +196,7 @@ export class NeuronChainAPI extends EventEmitter {
     meta?: ContentMeta & { contentCid?: string; streamChunks?: StreamChunk[] };
   }> {
     if (!this.node.store.isStarted()) throw new Error('Node not started');
+    await this.node.prepareRead(cid, keys);
     return this.node.store.checkAvailability(cid, keys);
   }
 
@@ -209,6 +212,7 @@ export class NeuronChainAPI extends EventEmitter {
     meta: ContentMeta & { contentCid?: string; streamChunks?: StreamChunk[] };
   } | undefined> {
     if (!this.node.store.isStarted()) throw new Error('Node not started');
+    await this.node.prepareRead(cid, keys);
     return this.node.store.retrieveStream(cid, keys);
   }
 
@@ -218,6 +222,7 @@ export class NeuronChainAPI extends EventEmitter {
     keys?: KeyPair,
   ): Promise<{ data: Uint8Array; mimeType: string; size: number; wasEncrypted: boolean } | undefined> {
     if (!this.node.store.isStarted()) throw new Error('Node not started');
+    await this.node.prepareRead(cid, keys);
     const result = await this.node.store.retrieveAuto(cid, keys);
     if (!result) return undefined;
     return {
@@ -264,6 +269,7 @@ export class NeuronChainAPI extends EventEmitter {
   /** Retrieve and decrypt a JSON object. */
   async retrieveJSON<T>(cid: string, keys: KeyPair): Promise<T | undefined> {
     if (!this.node.store.isStarted()) throw new Error('Node not started');
+    await this.node.prepareRead(cid, keys);
     return this.node.store.retrieveJSON<T>(cid, keys);
   }
 
@@ -275,6 +281,7 @@ export class NeuronChainAPI extends EventEmitter {
 
   async retrieveText(cid: string, keys: KeyPair): Promise<string | undefined> {
     if (!this.node.store.isStarted()) throw new Error('Node not started');
+    await this.node.prepareRead(cid, keys);
     return this.node.store.retrieveText(cid, keys);
   }
 

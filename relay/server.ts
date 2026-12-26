@@ -21,6 +21,7 @@
  *   keyblobs.ts        key-blob archive
  *   accounts.ts        account-record archive + /resolve selection
  *   files.ts           file-record archive + tombstone retirement
+ *   holder-lists.ts    owner-signed holder lists of public files (/holders, D32 (a))
  *   presence.ts        held presence beacons, asked for (/presence, D8)
  *   calibration.ts     held signed calibration results, asked for (/calibration, D11)
  *   engine-blocks.ts   engine-block archive + fork (conflict) detection
@@ -60,6 +61,7 @@ import { identityPolicy } from '../src/engine/core/trusted-attesters.js';
 import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
 import { loadAccounts, saveAccounts, sweepPendingAccounts } from './accounts.js';
 import { TOMBSTONE_SWEEP_MS, loadFiles, retireExpiredTombstones, saveFiles } from './files.js';
+import { loadHolderLists, saveHolderLists, sweepHolderLists } from './holder-lists.js';
 import { IP_LOG_SWEEP_MS, sweepIpLogs } from './rate-limit.js';
 import { onPresenceOpenMissing, sweepPresence } from './presence.js';
 import { sweepProbeResults } from './calibration.js';
@@ -93,6 +95,7 @@ function startTimers() {
   setInterval(() => { sweepPendingAccounts(); }, 60_000).unref?.();
   setInterval(() => { saveFiles().catch(() => {}); }, 5_000);
   setInterval(retireExpiredTombstones, TOMBSTONE_SWEEP_MS).unref?.();
+  setInterval(() => { sweepHolderLists(); saveHolderLists().catch(() => {}); }, TOMBSTONE_SWEEP_MS).unref?.();
   setInterval(() => { saveUsernames().catch(() => {}); }, 5_000);
   // These reject when they cannot write (a referee's answer waits on them), so the timer says so.
   setInterval(() => { Promise.all([saveSendOutcomes(), saveSubCuts(), saveUbiPot()]).catch((e) => console.error('[Relay] referee state not persisted:', e)); }, 5_000);
@@ -131,7 +134,7 @@ async function main() {
   // The engine archive first: the directory admits a record only for an account whose open it holds (S40 (c)).
   // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
   if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUbiPot(); }
-  if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); }
+  if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); await loadHolderLists(); }
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
   if (ARCHIVE_ENABLED) retireExpiredTombstones();

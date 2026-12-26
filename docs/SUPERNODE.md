@@ -38,6 +38,7 @@ Where things live:
 | `face.ts`, `face-slots.ts`, `usernames.ts` | face DB + the raw-descriptor match gate, provisional slots, username registry |
 | `recovery.ts`, `keyblobs.ts` | recovery shares + release backoff, key-blob archive |
 | `accounts.ts`, `files.ts`, `engine-blocks.ts`, `block-queries.ts` | the three archives and the pure queries over block rows |
+| `holder-lists.ts` | owners' signed lists of who holds a public file (D32 (a)) |
 | `backfill.ts`, `backfill-limiter.ts`, `generation.ts` | demand-driven backfill, operators + reset epoch + the wipe |
 | `presence.ts` | providers' signed presence beacons (in memory) and `/presence` |
 | `calibration.ts` | probers' signed calibration results and their open blocks (in memory) and `/calibration` (D11) |
@@ -108,7 +109,8 @@ network in an `x-network` header.
 | `GET /token?id=&network=` | an NFT's mint proof (**G2**): the MINTER's open + head + `nft-mint` blocks with audit paths; 404 when unknown | `verifyMintProof` — token id match, mint inclusion on a verified-human chain |
 | `GET /block?hash=&network=` | one archived block (`{ block }`, base64 of its binary encoding — ARCHITECTURE §4.1.1), for explorer search; 404 when unknown | content hash + account signature; display-only, never applied to the ledger |
 | `GET /providers?network=&limit=&salt=` | storage providers this archive **lists** — registered, its attested open archived here, and a presence beacon heard within `DISCOVERY_LISTED_MS` (90 min; the 10-min presence sweep unlists the silent, the next beacon relists, the register block stays archived; empty after a restart until providers re-post) — `limit` of them from the asker's `salt` on the keyed ring (T4): each one's latest `storage-register`, base64 of the binary block, plus recent `storage-deregister` **tombstones** (clients take the union across relays, so omitting a departed provider is not enough — one relay still serving the stale register would resurrect it). Default 20, cap 50; departures take no slot and stop being served after 2 × `MAX_OFFLINE_MS`. Only these two block types are decoded — `storage-settle` blocks carry receipts, and decoding them per request would be an amplifier. Addresses and bytes held are not here: they travel in the provider's signed off-chain **presence beacon** (`content/presence.ts`) | each block verified client-side (`foldProviderBlocks`) — the relay serves the PROVIDER's own signatures, so it can choose what to show but cannot invent, inflate or forge. Ask several relays for the union |
-| `GET /files?network=[&cid=][&owner=][&withdrawn=1][&limit=]` | `{ records, total }` — file records this archive holds; `total` is **this archive's** live-file count, never a network total. Default 50, cap 200. Withdrawals are served as tombstones (`removed: true`), because absence cannot tell a holder a file was withdrawn; `withdrawn=1` returns ONLY those — how a provider learns to drop content the owner deleted while it was not listening. A tombstone is retained for `max(2 × MAX_OFFLINE_MS, 30 × STORAGE_EPOCH_MS)` (30 days at production timing) and then retired | each record verified client-side (`foldFileRecords`), which REBUILDS the signed payload from the record's own fields — so a relay cannot invent a file, inflate a size, or attribute one to the wrong account |
+| `GET /files?network=[&cid=][&owner=][&withdrawn=1][&limit=][&holders=1]` | `{ records, total }`, and with `cid` + `holders=1` also `lists` (≤ 5 holder lists of live uploaders, one per human, whose records are added to `records`) — file records this archive holds; `total` is **this archive's** live-file count, never a network total. Default 50, cap 200. Withdrawals are served as tombstones (`removed: true`), because absence cannot tell a holder a file was withdrawn; `withdrawn=1` returns ONLY those — how a provider learns to drop content the owner deleted while it was not listening. A tombstone is retained for `max(2 × MAX_OFFLINE_MS, 30 × STORAGE_EPOCH_MS)` (30 days at production timing) and then retired | each record verified client-side (`foldFileRecords`), which REBUILDS the signed payload from the record's own fields — so a relay cannot invent a file, inflate a size, or attribute one to the wrong account |
+| `POST /holders` | store an owner's signed holder list `{ cid, owner, timestamp, holders, signature }` (+ `x-network`; D32 (a), ARCHITECTURE §8.5): 1–30 engine keys in ascending order, ≤ 2,560 B. Newest per (network, CID, owner) wins (older = 200 `stored: false`). 400 malformed, dated > 5 min ahead or older than 15 days; 403 bad signature; 404 when the owner's live file record or attested open is not archived here (the client tries again on its own tick). ≤ 20,000 lists, evicted from the humans holding most (sub-accounts count as their main); erased with the file's withdrawal, at 15 days, or by a wipe | the client verifies the signature and the owner's record again: a relay can withhold a list, never forge one |
 | `POST /presence` | store a holder's own signed presence beacon `{ beacon: { pub, smokeAddr?, countryCode?, capacityGB?, storedBytes?, ts }, signature }` (D8 — this replaced the global `storage/receipts` topic). Only the signed fields are kept; newest `ts` per signer wins (an older one is a 200 no-op); held in memory for `MAX_OFFLINE_MS` (one lease), at most 100,000 beacons (oldest evicted), cleared by a wipe. 400 malformed, more than 60 s ahead, or older than one lease; 403 not signed by `pub`; **404 `{ code: 'no-attested-open' }`** — `pub`'s attested open is not archived here (yet): since 2026-12-20 (§13 S40) a beacon is held only for an account whose index-0 open passed the open rule on this relay, not for a self-signed directory record. The client re-posts the same envelope to that relay after 15 s, 60 s and 5 min; if this relay holds the account's directory record but not its open, it also asks peers for the chain (backfill limiter). Each sweep (10 min) logs `[Presence] posts: <result> <count>… \| held N \| re-post gaps (periods): n= p50= p90= p99= max= >1.5: >2: >3:` — counts only, the `DISCOVERY_LISTED_MS` measurement | — (the client re-verifies every beacon it is served) |
 | `GET /presence?network=&pub=…&pub=…` | `{ beacons }` — the newest beacon held for each named account, 1–64 accounts per request (400 otherwise); nothing for an account with no beacon. Never enumerable: a caller must name whom it asks about | `verifyStorageMsg` over `presencePayload` against the named account's engine key (`ProviderPresence.accept`) — a relay can withhold a beacon or serve an older one, never forge one. Ask several relays |
 | `POST /calibration` | a prober's signed result `{ result: { network, prober, provider, size: 'small', knee, ceiling, judged, samples, ts[, throughput: { bytesPerSec, bytes, samples }] }, signature, open }` (+ `x-network`; D11). `throughput` is the large-file half (signed as `probe-result-v2`; integers; `bytes` ≥ 128 KiB, ≤ one block; `samples` ≥ 3) — held and served with the rest of the result, counted by the client under the same rules. `open` is the prober's own open block (base64 binary), checked under the admission rule (`attestedOpenFor`); a prober whose open is already held may omit it. Refused: malformed (400), another network (400), a provider probing itself (400), dated > 60 s ahead (400), older than one window — 24 h (400), bad signature (403), unattested (403). Newest `ts` per (provider, prober) wins (older = 200 no-op); ≤ 8 probers per provider, the lowest `H(salt ‖ provider ‖ prober)` under this relay's secret per-process salt — a better-ranked prober displaces the worst, never a fresher result (200 `stored:false` when crowded; S39 (b)); ≤ 512 results held per prober (429 past it — one attested account cannot fill the store with made-up provider keys); ≤ 50,000 results in all; swept on the 10-min timer; cleared by a wipe | `checkSignedProbeResult` + `attestedOpenText` again on the client (`CalibrationBook.ingest`) — a relay can withhold a result, never forge one |
@@ -148,6 +150,7 @@ other, and requests with no socket address share one `unknown` bucket.
 | Key-blob reads + writes (`/keyblob`, one shared bucket) | 60 per IP | 429 |
 | Presence beacons posted (`POST /presence`) | 30 per IP **per minute** (a 60 s window, unlike the 24 h ones) | 429 `… beacons per IP per minute` |
 | Presence queries (`GET /presence`) | 120 per IP **per minute**, ≤ 64 accounts each | 429 / 400 |
+| Holder lists posted (`POST /holders`) | 60 per IP **per minute** | 429 |
 | Calibration results posted (`POST /calibration`) | 30 per IP **per minute** | 429 `… results per IP per minute` |
 | Calibration queries (`GET /calibration`) | 60 per IP **per minute**, ≤ 64 providers each | 429 / 400 |
 | Checkpoint cosigning (`GET /checkpoint`) | 10 per IP **per minute**; the cosigner's archive replay (O(archive)) at most once per network per 5 s and only when the archive moved (`REBUILD_MIN_MS`) | 429; a stale replay answers 404 until the next rebuild |
@@ -255,6 +258,7 @@ generates fresh identities and the baked addresses are updated to match
 | `.relay-usernames.json` | username → `{accountId, nid}` registry (the first attested human wins) | username uniqueness resets on this relay — duplicates could be attested, and `/resolve` falls back to its single-claimant rule |
 | `.relay-accounts.json` | account-record archive (G1 directory tier): engine-verified records of accounts whose attested open is archived here, served via `/resolve`; loaded through the same gate (after the engine archive) | re-fills from owners' 20 s publish ticks and backfill-on-miss |
 | `.relay-files.json` | file-record archive: uploader-signed records served via `/files`. Verified on ingest (payload rebuilt from the record's fields) and keyed per (network, CID, uploader), so a forged or foreign record cannot evict a real one. Capped at 200k records | re-fills from owners' re-announcements (every 5 min); until then the Storage tab's file count reads low on this relay |
+| `.relay-holder-lists.json` | owners' signed holder lists (`/files?holders=1`), saved every 60 s | re-fills from peers on a miss, and from owners, who post again daily; until then readers fall back to the providers they know. Unreadable = the relay refuses to start; delete it to re-fill |
 | `.relay-send-outcomes.json`, `.relay-sub-cuts.json` | what this relay committed to as a referee: one outcome per send, and the checkpoint floor and lowest cut per device | **do not delete while the network lives**: the relay would forget what it signed and could sign the opposite. Unreadable = the relay refuses to start |
 | `.relay-ubi-pot.json` | the UBI pot: opens, claimed periods, pooled sends (ARCHITECTURE §4.6) | re-fills from the archive while nothing is pruned. Unreadable = the relay refuses to start; delete it to re-fill |
 | `.relay-operators.json` | the first 3 accountIds attested — the only accounts allowed to wipe this relay | the next 3 accounts attested become operators. Cleared by a reset too (see *Resets*) |
@@ -289,6 +293,7 @@ change one.
 | `JUDGE_QUEUE_MAX` | `slots × 10` | clients waiting in line |
 | `USERNAMES_FILE` | `.relay-usernames.json` | |
 | `FILES_FILE` | `.relay-files.json` | file-record archive |
+| `HOLDER_LISTS_FILE` | `.relay-holder-lists.json` | holder lists |
 | `OPERATORS_FILE` | `.relay-operators.json` | |
 | `GENERATION_FILE` | `.relay-generation.json` | reset epoch |
 | `RELOAD_LOG_FILE` | `reload.log` | `/log-reload` sink |
@@ -468,7 +473,7 @@ list in CLAUDE.md first.
 Each relay judges camera sessions in `JUDGE_WORKERS` detector processes
 (`relay/judge/detect-worker.ts`, detector + face model on tfjs-wasm + jpeg-js, the same
 weights as the client's `public/models`), forked at start under Node's
-permission model: read access to the worker file, `src/core/face/sface.ts`, `node_modules`, the models
+permission model: read access to the worker file, `src/core/face/sface.ts` and `eye-patch.ts`, `node_modules`, the models
 and `package.json` only; no writes, child processes, worker threads or addons;
 an empty environment. A worker that dies is replaced; one that takes over 10 s
 on a frame is killed. Start-up logs `[Judge] N worker process(es) ready`; if the
@@ -709,7 +714,7 @@ Net effect: a reset landing on any one relay propagates to all of them within
   pm2 stop neuron-relay
   cd ~/neuron-web/.relay-data
   rm -f .relay-engine-blocks.bin .relay-engine-blocks.json .relay-keyblobs.json .relay-usernames.json \
-        .relay-accounts.json .relay-files.json .relay-operators.json \
+        .relay-accounts.json .relay-files.json .relay-holder-lists.json .relay-operators.json \
         .relay-recovery-shares.json                         # operators re-elect
   # ^ shares go with the accounts they unlock: a wipe destroys the chains, so
   #   keeping orphaned third factors around would only be attack surface.
@@ -810,7 +815,7 @@ What it heals:
 |---|---|
 | `/head-proof` (chain absent, gappy or behind) | the account's chain, via `engine-delta-req` over gossip |
 | `/resolve` | the account record (by the registry's accountId when the name is attested here) |
-| `/files?cid=` (not an unfiltered browse) | that file record |
+| `/files?cid=` (not an unfiltered browse) | that file record; with `holders=1`, its holder lists too |
 | `/pending-sends` returning nothing, for an account this archive knows | who holds inbound for `pub`, then each named sender's chain |
 
 It is **never a sync-on-rejoin**: that would be `O(archive)` on the answering

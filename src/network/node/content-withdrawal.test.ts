@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 
-const archive = vi.hoisted(() => ({ records: [] as unknown[] }));
+const archive = vi.hoisted(() => ({ records: [] as unknown[], lists: [] as unknown[] }));
 
 vi.mock('../libp2p-network', async () => {
   const { EventEmitter } = await import('../../core/events');
@@ -24,13 +24,18 @@ vi.mock('../libp2p-network', async () => {
 
 vi.mock('../account-resolver', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../account-resolver')>()),
-  fetchFileRecords: async () => ({ records: archive.records, answered: 1, archiveTotals: [] }),
+  fetchFileRecords: async (bases: string[]) => {
+    if (bases.some(b => b.includes('hung'))) await new Promise(r => setTimeout(r, 5_000));
+    return { records: archive.records, lists: archive.lists, answered: 1, archiveTotals: [] };
+  },
 }));
 
 import { generateKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
 import { signStorageMsg } from '../storage-signing';
-import { fileRemovePayload, type FileRecord } from '../../engine/content/file-index';
+import { fileAnnouncePayload, fileRemovePayload, type FileRecord } from '../../engine/content/file-index';
+import { holderListPayload } from '../../engine/content/holder-list';
+import { presencePayload } from '../../engine/content/presence';
 import { NeuronNode } from '../node';
 
 let alice: KeyPair, mallory: KeyPair, alicePub: string, malloryPub: string;
@@ -39,7 +44,7 @@ beforeAll(async () => {
   alicePub = engineAccountId(alice.priv);
   malloryPub = engineAccountId(mallory.priv);
 });
-afterEach(() => { archive.records = []; vi.restoreAllMocks(); });
+afterEach(() => { archive.records = []; archive.lists = []; vi.restoreAllMocks(); vi.useRealTimers(); });
 
 /** A node whose SmokeStore holds `present` as bytes already here (own uploads, or what a holder got). */
 function node(present: string[]) {
@@ -106,5 +111,76 @@ describe('holder: the archive withdrawal sweep is gated like a gossip delete', (
     expect(await n.sweepWithdrawnContent()).toBe(1);
     expect(files.has('/blocks/file')).toBe(false);
     expect(await n.store.listCached()).toEqual([]);
+  });
+});
+
+describe('reader: learnSourcesFor takes every uploader of a CID, and their lists (D32 (a))', () => {
+  it('asks for both uploaders and both lists\' holders; a withdrawn uploader and a forged list bring nothing', async () => {
+    const { n } = node([]);
+    vi.spyOn(n as unknown as { relayResolveBases(): string[] }, 'relayResolveBases').mockReturnValue(['http://a', 'http://b']);
+    const id = (i: number) => '02' + String(i).repeat(64);
+    const t0 = Date.now() - 10_000;
+    const announce = (keys: KeyPair, pub: string) => {
+      const r = { cid: 'file', sizeBytes: 1, uploaderPub: pub, timestamp: t0 };
+      return { ...r, signature: signStorageMsg(fileAnnouncePayload(r), keys) };
+    };
+    const list = (keys: KeyPair, pub: string, holder: string) => {
+      const l = { cid: 'file', owner: pub, timestamp: t0 + 1_000, holders: [holder] };
+      return { ...l, signature: signStorageMsg(holderListPayload(l, 'testnet'), keys) };
+    };
+    const learn = vi.spyOn(n.storage, 'learnSources');
+    const asked = vi.fn(async (_pubs: readonly string[]) => [] as unknown[]);
+    n.storage.setPresenceTransport({ post: async () => {}, fetch: asked });
+
+    archive.records = [announce(alice, alicePub), announce(mallory, malloryPub)];
+    archive.lists = [list(alice, alicePub, id(1)), list(mallory, malloryPub, id(2)), list(mallory, alicePub, id(3))];
+    await n.learnSourcesFor('file');
+    expect([...learn.mock.calls[0]![1]].sort()).toEqual([alicePub, malloryPub].sort());
+    expect([...asked.mock.calls[0]![0]].sort()).toEqual([alicePub, malloryPub, id(1), id(2)].sort());
+    expect(asked).toHaveBeenCalledTimes(1);
+
+    archive.records = [announce(alice, alicePub), tombstone('file', alice, alicePub, t0 + 500), announce(mallory, malloryPub)];
+    await n.learnSourcesFor('file');
+    expect([...asked.mock.calls[1]![0]].sort()).toEqual([malloryPub, id(2)].sort());
+  });
+
+  it('a hung relay does not withhold the lists and addresses another one gave', async () => {
+    const { n } = node([]);
+    vi.spyOn(n as unknown as { relayResolveBases(): string[] }, 'relayResolveBases').mockReturnValue(['http://hung', 'http://ok']);
+    const now = Date.now(), r = { cid: 'file', sizeBytes: 1, uploaderPub: alicePub, timestamp: now - 9 };
+    const l = { cid: 'file', owner: alicePub, timestamp: now - 8, holders: [malloryPub] };
+    archive.records = [{ ...r, signature: signStorageMsg(fileAnnouncePayload(r), alice) }];
+    archive.lists = [{ ...l, signature: signStorageMsg(holderListPayload(l, 'testnet'), alice) }];
+    const b = { pub: malloryPub, smokeAddr: 'addr-holder', ts: now };
+    const env = { beacon: b, signature: signStorageMsg(presencePayload(b), mallory) };
+    // The presence ask hangs on the same relay; the other's beacons come at once.
+    n.storage.setPresenceTransport({ post: async () => {}, fetch: async (_p, onBeacons) => {
+      onBeacons?.([env]);
+      await new Promise(res => setTimeout(res, 5_000));
+      return [env];
+    } });
+    vi.spyOn(n.store, 'getSmokeHostname').mockResolvedValue('addr-self');
+    const t0 = performance.now();
+    await n.learnSourcesFor('file');
+    expect(performance.now() - t0).toBeLessThan(2_000);
+    const obs = (n.storage as unknown as { readObserver(): { listedFor(root: string): { addrs: string[] } } }).readObserver();
+    expect(obs.listedFor('file').addrs).toEqual(['addr-holder']);
+  });
+});
+
+describe('prepareRead', () => {
+  it('asks for a file that is not here, or only its manifest is; not for one that is, nor for a lone block', async () => {
+    const { n } = node(['here']);
+    const learn = vi.spyOn(n, 'learnSourcesFor').mockResolvedValue();
+    const avail = vi.spyOn(n.store, 'checkAvailability');
+    await n.prepareRead('absent');
+    expect(learn).toHaveBeenCalledTimes(1);
+    for (const [answer, asks] of [
+      [{ available: false, isStream: true, meta: {} }, 2], [{ available: true, isStream: true, meta: {} }, 2], [{ available: false, isStream: false }, 2],
+    ] as const) {
+      avail.mockResolvedValue(answer as never);
+      await n.prepareRead('here');
+      expect(learn).toHaveBeenCalledTimes(asks);
+    }
   });
 });

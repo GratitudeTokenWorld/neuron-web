@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import {
   openDevice, openStorageTab, storageStats, uploadFile, contentLibrary,
-  relayFiles, RELAY_BASES, newAccountDevice, testFaceAvailable, TEST_FACE_HINT,
+  relayFiles, RELAY_BASES, newAccountDevice, serveStorage, testFaceAvailable, TEST_FACE_HINT,
   profileDir, E2E_RUN, type Device,
 } from './device';
 
@@ -171,6 +171,54 @@ test.describe('T10 — a client holds only its own files', () => {
       if (!tombstoned) await a.page.waitForTimeout(5_000);
     }
     expect(tombstoned, `no archive shows ${cid.slice(0, 16)} as removed:true`).toBe(true);
+  });
+});
+
+test.describe('T10 — a public file\'s holders are listed by its owner (D32 (a))', () => {
+  let a: Device, b: Device, c: Device;
+
+  test.beforeAll(async () => {
+    test.setTimeout(600_000);
+    test.skip(!await testFaceAvailable(), TEST_FACE_HINT);
+    a = await newAccountDevice('alice');
+    b = await newAccountDevice('bob', { channel: 'msedge' });
+    c = await newAccountDevice('carol');
+  });
+  test.afterAll(async () => { await Promise.all([a?.close(), b?.close(), c?.close()]); });
+
+  const listsOf = async (cid: string) => (await Promise.all(RELAY_BASES.map(
+    (base) => relayFiles(base, { cid, holders: '1' }).then((r) => r.lists ?? []).catch(() => [])))).flat();
+  const upload = async (name: string, visibility: 'public' | 'private') => {
+    await openStorageTab(a);
+    await a.page.selectOption('#storageVisibility', visibility);
+    const cid = await uploadFile(a, name, 32 * 1024);
+    // Proven by the owner's own probe — the only holders a list may name.
+    await a.log.waitFor(new RegExp(`${cid.slice(0, 20)}… now 1 live holder`), 240_000);
+    return cid;
+  };
+
+  test('step 6 — listed once proven, never for a private file, and gone with the file', async () => {
+    test.setTimeout(900_000);
+    const holder = await serveStorage(b);
+    const secret = await upload(`secret-${E2E_RUN}.bin`, 'private');
+    const name = `listed-${E2E_RUN}.bin`;
+    const cid = await upload(name, 'public');
+
+    // A 30 s tick, and one 2 min retry if the relay had not heard of the file yet.
+    await expect.poll(async () => (await listsOf(cid)).flatMap((l) => l.holders), { timeout: 240_000, intervals: [5_000] })
+      .toContain(holder);
+    // The private file was proven first, so its list would be here by now.
+    expect(await listsOf(secret)).toEqual([]);
+
+    // Someone who owns nothing of it reads it.
+    await openStorageTab(c);
+    await c.page.fill('#retrieveCid', cid);
+    await c.page.evaluate(() => (document.querySelector('#btnRetrieveContent') as HTMLButtonElement).click());
+    await expect(c.page.locator('#retrieveResult')).toContainText('public / unencrypted', { timeout: 60_000 });
+
+    await a.page.locator('#contentLibraryList tr', { hasText: name }).getByRole('button', { name: /^remove$/i }).click();
+    await a.page.click('#btnRemoveFileConfirm');
+    await expect.poll(async () => (await listsOf(cid)).length, { timeout: 120_000, intervals: [2_000] }).toBe(0);
   });
 });
 

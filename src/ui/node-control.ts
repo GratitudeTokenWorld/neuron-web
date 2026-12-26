@@ -70,7 +70,7 @@ export async function startNode() {
         if (fileIndex.has(rec.cid)) continue;
         const acc = appState.localAccounts.find(a => a.pub === rec.ownerPub);
         if (!acc) continue;
-        await node.storage.announceFile(rec.cid, rec.sizeBytes, rec.mimeType, rec.ownerPub, acc.keys).catch(() => {});
+        await node.storage.announceFile(rec.cid, rec.sizeBytes, rec.mimeType, rec.ownerPub, acc.keys, rec.encrypted === false).catch(() => {});
       }
     }, 6_000);
     // Heal share custody once the relay set is actually reachable. Delayed so

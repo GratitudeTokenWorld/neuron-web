@@ -20,6 +20,10 @@ import {
   settlementPeriodMs, periodIndexAt, GB_BYTES, MINT_MILLI_PER_GB_SERVED, MIN_SETTLE_BYTES,
 } from '../../engine/content/storage-settlement';
 import type { TrackedCid } from './types';
+import { presencePayload } from '../../engine/content/presence';
+import { holderListPayload, verifiedHolderLists, type HolderList } from '../../engine/content/holder-list';
+import { fileAnnouncePayload } from '../../engine/content/file-index';
+import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 
 /**
  * PROPOSALS D10: an app read — the paths the UI and the API use — reaches the
@@ -60,6 +64,8 @@ interface Peer {
   blocks: Map<string, Uint8Array>;
   /** Serve bytes that do not hash to the CID. */
   corrupt?: boolean;
+  /** Answer probes, then send one byte a second for ever. */
+  trickle?: boolean;
   onReceipt?: (env: unknown) => unknown;
   servedCount: Map<string, number>;
   /** The account really running there: what it proves when asked (S35). */
@@ -96,6 +102,12 @@ const network = {
       const last = /^bytes=0-(\d+)$/.exec(init?.headers?.Range ?? '');
       const n = last ? Math.min(Number(last[1]) + 1, out.byteLength) : out.byteLength;
       if (n === out.byteLength) p.servedCount.set(cid, (p.servedCount.get(cid) ?? 0) + 1);
+      if (p.trickle && !last) {
+        let timer: ReturnType<typeof setInterval>;
+        return new Response(new ReadableStream<Uint8Array>({
+          start(c) { timer = setInterval(() => c.enqueue(new Uint8Array(1)), 1_000); }, cancel() { clearInterval(timer); },
+        }), { status: 200 });
+      }
       return new Response(out.slice(0, n), last
         ? { status: 206, headers: { 'Content-Range': `bytes 0-${n - 1}/${out.byteLength}` } } : { status: 200 });
     },
@@ -162,6 +174,9 @@ function readerDevice(local: Acct[], known: Array<{ pub: string; addr: string }>
     blockRead: (r) => { events.blocks.push({ root: r.root, cid: r.cid, servedBy: r.servedBy }); obs.blockRead(r); },
     fileRead: (root, ms, bytes) => { events.files.push(root); obs.fileRead(root, ms, bytes); },
     readFailed: (root) => { events.failed.push(root); obs.readFailed(root); },
+    listedFor: (root) => obs.listedFor!(root),
+    listedFailed: (root, addr) => obs.listedFailed!(root, addr),
+    listedServed: (root, addr) => obs.listedServed!(root, addr),
   };
   for (const k of known) {
     store.addPeerFallback(k.addr);
@@ -573,4 +588,116 @@ describe('D10 + R0 — real reads settle once per real period, for exactly what 
     const stranger2 = testLedger();
     for (const b of chain2) expect(stranger2.addBlock(b).success).toBe(true);
   }, 120_000);
+});
+
+describe('D32 (a) — a reader finds a file\'s holders from the list its owner signed (S63)', () => {
+  const id = (n: number) => '02' + n.toString(16).padStart(64, 'a');
+  let H: Acct[];
+  beforeAll(async () => { H = await Promise.all(Array.from({ length: 10 }, () => acct())); }, 60_000);
+
+  const beacon = (a: Acct, smokeAddr: string, signer = a) => {
+    const b = { pub: a.pub, smokeAddr, ts: Date.now() };
+    return { beacon: b, signature: signStorageMsg(presencePayload(b), signer.keys) };
+  };
+  /** The owner's list as a reader has it after the relays' answer: verified beside the owner's record. */
+  async function listed(owner: Acct, cid: string, holders: string[]): Promise<HolderList[]> {
+    const l = { cid, owner: owner.pub, timestamp: Date.now(), holders: [...holders].sort() };
+    const rec = { cid, sizeBytes: 1, uploaderPub: owner.pub, timestamp: l.timestamp - 1 };
+    const lists = await verifiedHolderLists(
+      [{ ...l, signature: signStorageMsg(holderListPayload(l, 'testnet'), owner.keys) }],
+      [{ ...rec, signature: signStorageMsg(fileAnnouncePayload(rec), owner.keys) }], cid, 'testnet',
+      (p, pub, sig) => verifyStorageMsg(sig, p, pub));
+    expect(lists).toHaveLength(1);
+    return lists;
+  }
+  /** A reader that knows 40 providers (the last 8 heard from have no copy), none of them a holder. */
+  function stranger(tag: string, beacons: unknown[] = []) {
+    const known = Array.from({ length: 40 }, (_, i) => ({ pub: id(i), addr: `${tag}-other-${i}` }));
+    const asked = new Map<string, number>();
+    for (const k of known) peer(k.addr);
+    const r = readerDevice([R], known);
+    r.sm.setPresenceTransport({
+      post: async () => {},
+      fetch: async (pubs) => (beacons as ReturnType<typeof beacon>[]).filter(b => pubs.includes(b.beacon.pub)),
+    });
+    const http = (r.store as unknown as { network: typeof network }).network.Http;
+    Object.assign(r.store as unknown as Record<string, unknown>, { network: { Http: { fetch: (url: string, init?: object) => {
+      const m = /^http:\/\/([^:/]+):\d+\/block\//.exec(url);
+      if (m) asked.set(m[1]!, (asked.get(m[1]!) ?? 0) + 1);
+      return http.fetch(url, init);
+    } } } });
+    return { ...r, asked };
+  }
+
+  it('without the list the read fails among 40 providers; with it a listed holder serves', async () => {
+    quiet();
+    const p = peer('find-h0');
+    const f = await publicFile(p, bytesOf(100_000, 70));
+    for (const h of [1, 2]) peers.set(`find-h${h}`, { ...p, servedCount: new Map() });
+    const s = stranger('find', H.slice(0, 3).map((h, i) => beacon(h, `find-h${i}`)));
+    await expect(s.store.retrieve(f.root)).rejects.toThrow();
+
+    await s.sm.learnSources(f.root, [], await listed(P, f.root, H.slice(0, 3).map(h => h.pub)));
+    const got = await s.store.retrieveAuto(f.root);
+    expect(got?.data).toEqual(bytesOf(100_000, 70));
+    for (const b of s.events.blocks) expect(b.servedBy).toMatch(/^find-h/);
+  });
+
+  it('a wholly false list costs probes, not the read: today\'s sources still serve it', async () => {
+    quiet();
+    const s = stranger('lie', H.map((h, i) => beacon(h, `lie-h${i}`)));
+    const real = peers.get('lie-other-39')!;
+    const f = await publicFile(real, bytesOf(100_000, 71));
+    H.forEach((_, i) => peer(`lie-h${i}`, i % 2 ? { blocks: real.blocks, corrupt: true } : {}));   // 404, or wrong bytes
+    await s.sm.learnSources(f.root, [], await listed(P, f.root, H.map(h => h.pub)));
+    expect((await s.store.retrieveAuto(f.root))?.data).toEqual(bytesOf(100_000, 71));
+    expect(s.events.blocks.map(b => b.servedBy)).toEqual(['lie-other-39', 'lie-other-39']);
+  });
+
+  it('a holder that no longer has the file is probed once, not once per chunk', async () => {
+    quiet();
+    const good = peer('chunk-h0');
+    const f = await chunkedFile(good, Array.from({ length: 20 }, (_, i) => bytesOf(2_000, 80 + i)));
+    peer('chunk-h1');
+    const s = stranger('chunk', [beacon(H[0]!, 'chunk-h0'), beacon(H[1]!, 'chunk-h1')]);
+    await s.sm.learnSources(f.root, [], await listed(P, f.root, [H[0]!.pub, H[1]!.pub]));
+    await drain((await s.store.retrieveStream(f.root))!.stream);
+    expect(s.asked.get('chunk-h1')).toBe(1);
+    expect(s.asked.get('chunk-h0')).toBe(21);
+  });
+
+  it('listed holders that trickle delay a file once, not once per chunk', async () => {
+    quiet();
+    const s = stranger('drip', H.map((h, i) => beacon(h, `drip-h${i}`)));
+    const real = peers.get('drip-other-39')!;
+    const f = await chunkedFile(real, Array.from({ length: 4 }, (_, i) => bytesOf(40_000, 110 + i)));
+    H.forEach((_, i) => peer(`drip-h${i}`, { blocks: real.blocks, trickle: true }));
+    await s.sm.learnSources(f.root, [], await listed(P, f.root, H.map(h => h.pub)));
+    const t0 = Date.now();
+    await drain((await s.store.retrieveStream(f.root))!.stream);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  }, 60_000);
+
+  it('many keys naming one victim cost it one request per file, and it joins no other read', async () => {
+    quiet();
+    const s = stranger('aim', H.map(h => beacon(h, 'aim-victim')));
+    peer('aim-victim');
+    const f = await publicFile(peers.get('aim-other-39')!, bytesOf(5_000, 72));
+    const other = await publicFile(peers.get('aim-other-39')!, bytesOf(5_000, 73));
+    await s.sm.learnSources(f.root, [], await listed(P, f.root, H.map(h => h.pub)));
+    await s.store.retrieveAuto(f.root);
+    await s.store.retrieveAuto(other.root);
+    expect(s.asked.get('aim-victim')).toBe(1);
+    expect(s.store.getAllPeerFallbacks()).not.toContain('aim-victim');
+  });
+
+  it('a listed key is dialled only at an address it signed itself: none without a beacon, none from a forged one', async () => {
+    quiet();
+    const s = stranger('forge', [beacon(H[0]!, 'forge-victim', H[1]!)]);
+    peer('forge-victim');
+    const f = await publicFile(peers.get('forge-other-39')!, bytesOf(5_000, 74));
+    await s.sm.learnSources(f.root, [], await listed(P, f.root, [H[0]!.pub, H[2]!.pub]));
+    await s.store.retrieveAuto(f.root);
+    expect(s.asked.has('forge-victim')).toBe(false);
+  });
 });

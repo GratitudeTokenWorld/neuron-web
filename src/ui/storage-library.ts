@@ -133,7 +133,7 @@ export function wireStorageLibrary(): void {
 
       // Update global file index: remove old, announce new
       await node.storage.removeFileAnnouncement(cid, record.ownerPub, acc.keys).catch(() => {});
-      node.storage.announceFile(newCid, data.length, mimeType, record.ownerPub, acc.keys).catch(() => {});
+      node.storage.announceFile(newCid, data.length, mimeType, record.ownerPub, acc.keys, record.encrypted === false).catch(() => {});
 
       toast('Content replaced successfully', 'success');
       modal.classList.remove('active');
