@@ -12,13 +12,13 @@ const claimsOf = async (store: SmokeStore, cid: string) => (await store.getClaim
 describe('STUN comes from our own relays, never a third party', () => {
   it('derives stun:<host>:3478 per distinct relay host', () => {
     const servers = stunServersFromBootstrap([
-      '/ip4/185.104.183.95/tcp/9090/ws/p2p/12D3KooWA',
-      '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWA',
+      '/ip4/185.104.183.235/tcp/9090/ws/p2p/12D3KooWA',
+      '/ip4/185.104.183.235/tcp/9091/p2p/12D3KooWA',
       '/dns4/relay.example.org/tcp/443/wss/p2p/12D3KooWB',
       '/ip6/2001:db8::1/tcp/9090/ws/p2p/12D3KooWC',
     ]);
     expect(servers).toEqual([{ urls: [
-      'stun:185.104.183.95:3478',
+      'stun:185.104.183.235:3478',
       'stun:relay.example.org:3478',
       'stun:[2001:db8::1]:3478',
     ] }]);

@@ -1,7 +1,7 @@
 # Proposals awaiting Lucian's decision
 
 Written 2026-09-26 (D0–D9, from research Q1–Q8), extended 2026-10-17 (D10–D12),
-2026-10-19 (D13–D14), 2026-12-19 (D15–D18), 2026-12-20 (D19–D21), 2026-12-21 (D22–D27) and 2026-12-24 (D28–D31, D0b); **open: D22, D23, D26, D32**. **Re-verified against the code 2026-12-15 at HEAD
+2026-10-19 (D13–D14), 2026-12-19 (D15–D18), 2026-12-20 (D19–D21), 2026-12-21 (D22–D27) and 2026-12-24 (D28–D31, D0b); **open: D22, D23, D26, D33**. **Re-verified against the code 2026-12-15 at HEAD
 `a641b40`; D0 and D14 researched 2026-12-19
 ([research/2026-12-19/d0-d14.md](research/2026-12-19/d0-d14.md)).** This is the single list of what awaits Lucian. When he decides, the
 decision moves to [DECISIONS.md](DECISIONS.md) and this file keeps only what is
@@ -696,6 +696,8 @@ ASSUMED: 10 Mbit/s up, 50 down; a passing reader gives a quarter of its upload a
 readers the slowest waits 10 s if readers pass it on and 6.6 hours if not. A reader who gives 10 % and leaves after 5 s passes on 0.6 copies, and
 the gain is gone. A film above about 2.5 Mbit/s is never carried by its viewers alone.
 
+**Decided 2026-12-26 as recommended, (a), (b) and (c) (DECISIONS.md); not built.**
+
 **D32 (a) — how does a reader find holders?**
 
 | option | cost | weakness |
@@ -713,6 +715,25 @@ everyone else only if they switch it on. Never for private files.
 **D32 (c) — the limit of 30.** It stops an owner from conscripting other people's disks by claiming demand.
 *Recommendation:* keep 30 until (a) and (b) work, then let the limit rise with the number of distinct verified humans seen reading, which an
 owner cannot invent. The rate is to be measured first.
+
+## Part 14. Surfaced 2026-12-26 — fast storage for server nodes, and S3 accounts (D33)
+
+What exists: `BlockBackend` (has/get/put/delete by content hash, already a flat key space), `FileSystemBackend` (one
+file per block) and `S3Backend` (no dependency). **Neither is used outside tests**, and there is no program that runs
+a storage node on a Linux server: today only browsers store other people's files.
+
+| question | options | recommendation |
+|---|---|---|
+| Local disk | one file per block (exists) · **blocks packed into large files with an index in memory** (the layout SeaweedFS uses for small files) · run Garage or SeaweedFS beside the node | pack files, written by us: content never changes and is named by its hash, so it is a small piece of code. Hypothesis: beats one file per block and a local S3 server on small reads. Falsifier: a benchmark on the same Linux disk shows less than 1.5× on 16 KB–1 MB blocks; then keep one file per block |
+| Remote accounts | a protocol of our own · **the S3 protocol** (exists) · Apache OpenDAL (Apache 2.0, 50+ services, native binary) | S3: Amazon and the self-hosted stores speak it, so a protocol of ours would be one nobody else understands. OpenDAL only as an optional add-on for services that do not speak S3, never a dependency of the node |
+| Several at once | one backend per node · **a local disk in front of a remote account** | the second: popular blocks from disk, the rest from the account |
+| Offer the network's files as an S3 service to other tools | no · later, read-only | later (§8.6 already allows a read-only gateway) |
+
+To solve with it:
+- **Ten nodes on one S3 account are one copy.** Each passes every check, and the account's closure loses all ten. The
+  failure-domain rule infers this only after they fail together.
+- Remote accounts charge the operator per download; the node must show and cap it.
+- Account secrets stay on the node: never in a log, a record or a browser page.
 
 ## Part 9. Carried over from the deleted HANDOFF.md
 

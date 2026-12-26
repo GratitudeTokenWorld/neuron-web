@@ -142,10 +142,10 @@ export function measureMessageSizes(targets = REDUNDANCY_TARGET): MessageSizes {
     signature: sign(`file:${cid}:4194304:${owner.pub}:${now}`, owner.priv),
   };
 
-  const circuit = (r: string, p: string) => `/ip4/185.104.183.95/tcp/9090/ws/p2p/${r}/p2p-circuit/p2p/${p}`;
+  const circuit = (r: string, p: string) => `/ip4/185.104.183.235/tcp/9090/ws/p2p/${r}/p2p-circuit/p2p/${p}`;
   const peerAddrs = { peerId, addrs: [circuit(relayPeer, peerId), circuit(fakePeerId('relay2'), peerId)], smokeAddr: peerId };
   const relayAnn = {
-    addr: `/ip4/185.104.183.95/tcp/9090/ws/p2p/${relayPeer}`, peerId: relayPeer, timestamp: now,
+    addr: `/ip4/185.104.183.235/tcp/9090/ws/p2p/${relayPeer}`, peerId: relayPeer, timestamp: now,
     pub: '', signature: '', signingPub: provider.pub, faceVerifyUrl: '',
   };
   const del = { cids: [cid, cid], ownerPub: owner.pub, timestamp: now, signature: sign(`delete:${cid},${cid}:${owner.pub}:${now}`, owner.priv) };

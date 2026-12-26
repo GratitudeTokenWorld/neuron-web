@@ -62,8 +62,8 @@ import { subCutRequestPayload } from '../src/engine/core/sub-cut.js';
 const POLICY = identityPolicyFor('testnet');
 
 const RELAYS = [
-  { name: 'relay-1', ssh: 'ubuntu@185.104.183.95', dial: '/ip4/185.104.183.95/tcp/9091/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU', http: 'https://185-104-183-95.nip.io' },
-  { name: 'relay-2', ssh: 'ubuntu@185.104.183.196', dial: '/ip4/185.104.183.196/tcp/9091/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP', http: 'https://185-104-183-196.nip.io' },
+  { name: 'relay-1', ssh: 'ubuntu@185.104.183.235', dial: '/ip4/185.104.183.235/tcp/9091/p2p/12D3KooWAMF9ayzQ5ZzyamP3kfmpW5M5amx5UYPrqeX9TJ8qEKMR', http: 'https://185-104-183-235.nip.io' },
+  { name: 'relay-2', ssh: 'ubuntu@185.104.181.173', dial: '/ip4/185.104.181.173/tcp/9091/p2p/12D3KooWFnPycrNLF6BLmpS2VikcjRoyYLPqShEpZnhyajkFXWJQ', http: 'https://185-104-181-173.nip.io' },
 ];
 const TOPIC = 'neuronchain/v1/testnet/accounts';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

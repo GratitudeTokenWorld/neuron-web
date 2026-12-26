@@ -13,8 +13,8 @@ import { generateKeyPair, publicKeyFromPrivate } from './src/engine/core/keys';
  */
 const BOOTSTRAP_ADDRS = [
   ...(process.env.LOCAL_ONLY ? [] : [
-    '/dns4/185-104-183-95.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWNpWJcz8dcT2kjkXhVXPKvT4brN1bmmKn7LJqXhW5SysU',
-    '/dns4/185-104-183-196.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWGCGJL25LkEb2dZ9B9Vgca6ZU24VKg8a3MEY2s5DpRWTP',
+    '/dns4/185-104-183-235.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWAMF9ayzQ5ZzyamP3kfmpW5M5amx5UYPrqeX9TJ8qEKMR',
+    '/dns4/185-104-181-173.nip.io/tcp/443/wss/http-path/relay-ws/p2p/12D3KooWFnPycrNLF6BLmpS2VikcjRoyYLPqShEpZnhyajkFXWJQ',
   ]),
   ...(process.env.BOOTSTRAP_ADDRS || '').split(',').filter(Boolean),
 ];

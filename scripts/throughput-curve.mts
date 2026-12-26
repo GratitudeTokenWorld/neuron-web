@@ -8,7 +8,7 @@
  * on a cold connection (new TCP+TLS each) and a warm one (keep-alive, after one
  * untimed fetch — calibration-book's warm-up). Prints medians per size.
  *
- *   npx tsx scripts/throughput-curve.mts https://185-104-183-95.nip.io/assets/index-XXXX.js [reps]
+ *   npx tsx scripts/throughput-curve.mts https://185-104-183-235.nip.io/assets/index-XXXX.js [reps]
  */
 import https from 'node:https';
 
