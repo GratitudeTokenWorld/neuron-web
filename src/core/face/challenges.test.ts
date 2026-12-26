@@ -406,10 +406,10 @@ describe('turn slide defence: which term binds (DERIVED from the constants)', ()
     expect(needed).toBeLessThan(YAW_DELTA * HOLD_FRACTION);
   });
 
-  it('the drift at which rotationDominates would first refuse a passing turn is ~0.18 (0.13 held), far past CENTRE_DRIFT_MAX', () => {
+  it('the drift at which rotationDominates would first refuse a passing turn is ~0.20 (0.15 held), far past CENTRE_DRIFT_MAX', () => {
     const bindsAt = YAW_DELTA / (ROTATION_MARGIN * TRANSLATION_YAW_GAIN);
-    expect(bindsAt).toBeCloseTo(0.178, 3);
-    expect(bindsAt * HOLD_FRACTION).toBeCloseTo(0.134, 3);
+    expect(bindsAt).toBeCloseTo(0.199, 3);
+    expect(bindsAt * HOLD_FRACTION).toBeCloseTo(0.149, 3);
     expect(bindsAt * HOLD_FRACTION).toBeGreaterThan(CENTRE_DRIFT_MAX);
   });
 });
