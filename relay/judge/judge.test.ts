@@ -419,6 +419,12 @@ describe('the multi-face log (T1 2026-12-20: 4 of 105 frames during a phone look
     expect(line).toMatch(/^multi stage=action:look-left passed=smile,close-eyes .* second=\[s0\.341\/ov0\.42\/sz0\.31 s0\.52\/ov0\/sz0\.97\] \| /);
     expect(failureLine({ kind: 'multi' }, newSessionStats())).not.toMatch(/second=/);
   });
+
+  it('a timed-out action says how close it came; every other failure says nothing about it', () => {
+    const stats = { ...newSessionStats(), stage: 'action:look-left', near: 0.914, movedFrames: 7 };
+    expect(failureLine({ kind: 'challenge', action: 'look-left' }, stats)).toMatch(/^challenge:look-left stage=action:look-left passed=- near=0\.91 moved=7f /);
+    expect(failureLine({ kind: 'presence' }, newSessionStats())).not.toMatch(/near=/);
+  });
 });
 
 describe('the eye measurement (D0b.8, log only)', () => {

@@ -15,7 +15,7 @@ import { sha256Hex, type FrameSource } from './frames.js';
 import { CALIBRATION_TIMEOUT_MS, FIRST_FACE_TIMEOUT_MS, NeutralCalibrator, type CalibrationStep } from '../../src/core/face/calibration.js';
 import { ACTION_TIMEOUT_MS, ChallengeDetector, CLOSE_HOLD_MS } from '../../src/core/face/challenges.js';
 import {
-  CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN, noFaceMessage, type CaptureCue, type ChallengeAction,
+  CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN, noFaceMessage, type CaptureCue, type ChallengeAction, TURN_IN_PLACE
 } from '../../src/core/face/cues.js';
 import { NO_LOG } from '../../src/core/face/debug.js';
 import { eyeChange, eyeChangeText, type EyePatch } from '../../src/core/face/eye-patch.js';
@@ -44,6 +44,8 @@ export interface SessionStats {
   stage: string;
   /** Actions passed so far, in order: a failure at one action says little without what came before it. */
   passed: string[];
+  /** On an action's timeout only: the closest it came (1 = its limit; the hold may still be missing) and the frames told to stop moving (-1: no timeout). */
+  near: number; movedFrames: number;
   /** eyeChangeText: did the picture change when the eyes closed? Logged to choose a limit from; NOTHING may decide on it yet (D0b.8). */
   eyes: string;
   /** presenceSummary at the end: the no-face run in ms AND frames, the limits, elapsed. */
@@ -58,7 +60,7 @@ export interface SessionStats {
 }
 export const newSessionStats = (): SessionStats => ({
   frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1, seconds: [],
-  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], eyes: 'none', presence: '',
+  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], near: -1, movedFrames: 0, eyes: 'none', presence: '',
 });
 
 export type CaptureFailure =
@@ -83,6 +85,7 @@ export function failureLine(f: CaptureFailure, s: SessionStats): string {
   const luma = s.frames ? Math.round(s.lumaSum / s.frames) : '-';
   const frac = (x: number) => (x < 0 ? '-' : x.toFixed(3));
   return `${f.kind}${r.reason ? `:${r.reason}` : r.action ? `:${r.action}` : ''} stage=${s.stage} passed=${s.passed.join(',') || '-'}`
+    + (s.near < 0 ? '' : ` near=${s.near.toFixed(2)} moved=${s.movedFrames}f`)
     + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks}`
     + ` framegap=${s.maxGapMs}ms size=${s.width}x${s.height} luma=${luma} frac=${frac(s.lastFrac)}/max${frac(s.maxFrac)}`
     + (s.sweepMax >= 0 ? ` sweepDist=${s.sweepMax.toFixed(3)}` : '')
@@ -295,6 +298,7 @@ class Judge {
     const deadline = Date.now() + ACTION_TIMEOUT_MS;
     const detector = new ChallengeDetector(type, neutral, NO_LOG);
     const from = this.frames.length;
+    let near = 0, moved = 0;
     this.stage = `action:${type}`;
     this.ev.cue(detector.initialCue());
     while (Date.now() < deadline) {
@@ -310,8 +314,11 @@ class Judge {
       const step = detector.step(metricsOf(d.pts, sizeOf(d)), d.t);
       this.ev.cue(step.cue);
       if (step.kind === 'pass') return { from, pass: d.idx };
+      if (step.kind === 'progress') { near = Math.max(near, step.progress); if (step.cue.label === TURN_IN_PLACE) moved++; }
       await sleep(step.kind === 'calibrating' ? 30 : detector.pollMs);
     }
+    this.stats.near = near;
+    this.stats.movedFrames = moved;
     this.ev.cue(detector.timeoutCue());
     return null;
   }

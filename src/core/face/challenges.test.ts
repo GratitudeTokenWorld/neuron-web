@@ -121,6 +121,11 @@ describe('near misses and the wrong action do not pass', () => {
     expect(drive(detector('look-left'), 16, held({ yaw: NEUTRAL.yaw + 0.3, skew: SKEW_DELTA * 0.95 })).passed).toBe(false);
   });
 
+  it('a slight turn (measured 0.045-0.084) stays far from passing, however easy the turn is made', () => {
+    expect(drive(detector('look-left'), 16, held({ yaw: NEUTRAL.yaw + 0.084, skew: 0.084 * 1.4 })).passed).toBe(false);
+    expect(YAW_DELTA * HOLD_FRACTION).toBeGreaterThan(0.084 * 1.5);
+  });
+
   it('acceptance is direction-agnostic: either turn passes either prompt (bar uses the sign)', () => {
     expect(drive(detector('look-right'), 16, LIVE['look-left']).passed).toBe(true);
   });
@@ -401,10 +406,10 @@ describe('turn slide defence: which term binds (DERIVED from the constants)', ()
     expect(needed).toBeLessThan(YAW_DELTA * HOLD_FRACTION);
   });
 
-  it('the drift at which rotationDominates would first refuse a passing turn is ~0.21 (0.16 held), far past CENTRE_DRIFT_MAX', () => {
+  it('the drift at which rotationDominates would first refuse a passing turn is ~0.18 (0.13 held), far past CENTRE_DRIFT_MAX', () => {
     const bindsAt = YAW_DELTA / (ROTATION_MARGIN * TRANSLATION_YAW_GAIN);
-    expect(bindsAt).toBeCloseTo(0.21, 2);
-    expect(bindsAt * HOLD_FRACTION).toBeCloseTo(0.157, 3);
+    expect(bindsAt).toBeCloseTo(0.178, 3);
+    expect(bindsAt * HOLD_FRACTION).toBeCloseTo(0.134, 3);
     expect(bindsAt * HOLD_FRACTION).toBeGreaterThan(CENTRE_DRIFT_MAX);
   });
 });

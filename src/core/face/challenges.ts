@@ -44,25 +44,25 @@ export const SMILE_WIDTH_DELTA = 0.0550;
 // Jaw drop over neutral: neutral ~0.1, a deliberate open mouth clears 0.4.
 export const MOUTH_OPEN_DELTA = 0.22;
 // Head turn, jaw-ratio delta. Measured: rest jitter ≤ 0.028, slight turn
-// 0.045-0.084, deliberate 0.105-0.33. Raised 0.13 → 0.22 on request (bar fills
-// ~half as fast); still inside the deliberate band, though the last trace
-// stopped at 0.133 on passing so its ceiling is unknown. Skew runs ~1.4x jaw.
-export const YAW_DELTA = 0.22;
-export const SKEW_DELTA = 0.15;
+// 0.045-0.084, deliberate 0.105-0.33. Raised 0.13 → 0.22 on request, then both
+// signals eased 15% on request (2026-12-26, real users timed out turning); a slight
+// turn still falls short by half. The judge logs `near=` on a timeout: tune from that.
+export const YAW_DELTA = 0.187;
+export const SKEW_DELTA = 0.1275;
 // Max face drift across the frame while turning. A neck pivot moves it ~5-7%,
 // a yaw-faking slide 15-20% (0.035 rejected honest turns). THIS is the slide
 // defence that decides passes: rotationDominates only refuses a turn whose
-// drift exceeds YAW_DELTA / (ROTATION_MARGIN · TRANSLATION_YAW_GAIN) = 0.22 /
-// 1.05 ≈ 0.21 of the frame (≈ 0.16 at HOLD_FRACTION) — DERIVED, and far past
+// drift exceeds YAW_DELTA / (ROTATION_MARGIN · TRANSLATION_YAW_GAIN) = 0.187 /
+// 1.05 ≈ 0.18 of the frame (≈ 0.13 at HOLD_FRACTION) — DERIVED, and far past
 // this 0.08 limit, so at these constants it never binds on a pass (pinned in
 // challenges.test.ts → "turn slide defence"). Without the margin, a pure slide
-// would need ~0.63 of the frame (0.22 / TRANSLATION_YAW_GAIN) to fake YAW_DELTA.
+// would need ~0.53 of the frame (0.187 / TRANSLATION_YAW_GAIN) to fake YAW_DELTA.
 export const CENTRE_DRIFT_MAX = 0.08;
 // Yaw a pure slide explains: ~0.35 jaw-ratio per unit of frame-width drift
 // (60° lens, arm's length); observed yaw must be ROTATION_MARGIN times that.
 // Defence in depth only: inside CENTRE_DRIFT_MAX it can bind only below
-// 3 × 0.35 × 0.08 ≈ 0.084 of yaw (the bar's first ~third), and would become
-// load-bearing for passes only if CENTRE_DRIFT_MAX were raised past ~0.16.
+// 3 × 0.35 × 0.08 ≈ 0.084 of yaw (the bar's first ~45%), and would become
+// load-bearing for passes only if CENTRE_DRIFT_MAX were raised past ~0.13.
 export const TRANSLATION_YAW_GAIN = 0.35;
 export const ROTATION_MARGIN = 3.0;
 // Brow raise as a ~400 ms WINDOWED MEAN over a rolling relaxed reference: per
