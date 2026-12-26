@@ -26,7 +26,7 @@ not the whole matrix; run the whole matrix before a deploy or a phase boundary.
 **Topology under test:** 2 cloud relays (super-node archive + attester each) +
 your local dev relay + 2–3 browser profiles.
 
-> The two cloud relays were rebuilt on 2026-12-19 ([CLOUD.md → Relay boxes](CLOUD.md#relay-boxes));
+> The two cloud relays were rebuilt on 2026-12-26 ([CLOUD.md → Relay boxes](CLOUD.md#relay-boxes));
 > the three before them were deleted on 2026-10-17. A rebuild gets new IPs, so
 > update this table and the baked addresses then ([CLOUD.md → Rebuild checklist](CLOUD.md#rebuild-checklist)).
 > With two cloud relays a production build needs **both** for account creation

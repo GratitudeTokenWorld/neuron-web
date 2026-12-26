@@ -349,19 +349,16 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- **No relay is running: both were removed on 2026-12-21 at Lucian's
-  instruction** (state at removal and how to recreate: CLOUD.md → *Relay
-  boxes*). Until a rebuild the baked addresses and attester keys name dead
-  boxes: real-camera T1/T5, the served app and both probes cannot run, and
-  `npm run dev` needs `LOCAL_ONLY` (+ `TEST_FACE`) to create accounts. When
-  they exist: two relays, quorum and Shamir k both 2, so a production client
+- **Two relays are running since 2026-12-26** (addresses: CLOUD.md → *Relay
+  boxes*), generation 9; each also serves the app at `https://<a-b-c-d>.nip.io`.
+  Quorum and Shamir k are both 2, so a production client
   needs **both** up to open an account or recover on a fresh device; clients
   reach them over TLS (Caddy on 443, `https://<a-b-c-d>.nip.io`,
   `wss://…/relay-ws`); relays federate over plain 9091/9092.
 - To rebuild, follow CLOUD.md → *Rebuild checklist* (create on `public`, bundle
   + setup script, federate, update the baked addresses, verify with both
   probes). No floating IPs; boxes are disposable — build from zero.
-- `p2e-c5a-1` in the same account is not this project's — never touch it.
+- `WoW` and `p2e-c5a-1` in the same account are not this project's — never touch them.
 - If `server create` errors, probe the platform with one boot before debugging.
 
 ## ⚠ Remove before production — including testnet
