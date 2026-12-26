@@ -1,25 +1,15 @@
 /**
- * Every progress status the camera header (#cameraStatus) shows, in one
- * place, so a phone-width check can read them all: each must fit on ONE line
- * at 360 px (e2e/camera-status.spec.ts). Plain text — callers escape and add
- * the spinner. Cue labels are the judge's and the face modules' own.
+ * Every progress status the camera header (#cameraStatus) shows, in one place,
+ * so tests can read them all: each fits on ONE line at 360 px
+ * (e2e/camera-status.spec.ts), and none tells the person how the check works —
+ * no frames, templates, judges or relays (camera-status-text.test.ts). The log
+ * tab keeps the details. Plain text — callers escape and add the spinner.
  */
 export const CAMERA_STATUS = {
-  initializing: 'Initializing…',
-  /** Was "…on this device (the first time can take up to a minute)": two lines on a phone (T1, 2026-12-20). */
-  preparing: 'Preparing face check…',
-  loadingModels: 'Preparing face check…',
+  preparing: 'Preparing…',
   startingCamera: 'Starting camera…',
-  contactingAttesters: 'Contacting relays…',
-  fetchingKeys: 'Fetching your keys…',
-  contactingCustodians: 'Contacting relays…',
-  waitingJudge: 'Waiting for the judge…',
-  judgeQueue: (ahead: number) => `In line: ${ahead} ahead`,
-  template: 'Making face template…',
-  contactingChecker: 'Second check…',
-  checkerConnected: 'Second check: ready',
-  checkerQueue: (ahead: number) => `Second check: ${ahead} ahead`,
-  checkerStarting: 'Second check starting…',
-  sendingFrames: (n: number) => `Sending ${n} frames…`,
-  checkerChecking: (n: number) => `Checking ${n} frames…`,
+  connecting: 'Connecting…',
+  queue: (ahead: number) => `In line: ${ahead} ahead`,
+  calculating: 'Calculating…',
+  checking: 'Checking…',
 } as const;

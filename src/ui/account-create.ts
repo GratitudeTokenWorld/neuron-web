@@ -83,7 +83,7 @@ export function wireAccountCreate(): void {
 
         // D14: a ticket from every attester relay; together they pick who judges
         // this session and who spot-checks it. Only the trusted set counts (D0).
-        setCameraStatus(spin(CAMERA_STATUS.contactingAttesters));
+        setCameraStatus(spin(CAMERA_STATUS.connecting));
         const trusted = node.ledger.identityPolicy.trustedAttesters;
         const tickets = await requestTickets(attesterHttpBases(), network, engineKeys, trusted, REQUIRED_ATTESTERS);
         if ('error' in tickets) {
@@ -141,7 +141,7 @@ export function wireAccountCreate(): void {
       // v3: mint the third factor and Shamir-split it (2-of-n) across the attesters
       // just reached BEFORE sealing the blob. Fewer than REQUIRED_ATTESTERS stored
       // ⇒ no account: a blob without a releasable share is unrecoverable.
-      statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Storing recovery share with attesters...</span>';
+      statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Saving…</span>';
       const recoveryShare = generateRecoveryShare();
       // A retry's new split overwrites the last one on each relay (newest ts wins, routes-identity.ts).
       const shareResult = await storeRecoveryShare(shareBases, accountId, network, recoveryShare, engineKeys.priv);
@@ -153,7 +153,7 @@ export function wireAccountCreate(): void {
       }
       addLog(`Recovery: share ${shareResult.mode === 'shamir' ? `2-of-${shareResult.stored} split` : 'stored'} across ${shareResult.stored} relay(s)`, 'success');
 
-      statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Encrypting keys with face + PIN + share...</span>';
+      statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Calculating…</span>';
       const keyBlob = await createEncryptedKeyBlob(keys, username, faceMap.canonical, faceMap.hash, pin, accountId, recoveryShare);
       // This device has proved itself (it IS the enrollment) — cache the share so
       // PIN/face changes here never need a relay round trip.
@@ -171,7 +171,7 @@ export function wireAccountCreate(): void {
       // Identity is the engine accountId (username is an alias). Deliberately NO
       // encryptedFaceDescriptor: in the PUBLIC record (with pinSalt + pinVerifier)
       // it was a 4-digit wall around a face. The canonical lives only in the blob.
-      statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Creating account on-chain...</span>';
+      statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Creating your account…</span>';
       const account = buildAccount(username, accountId, faceMap.hash, {
         pinSalt,
         pinVerifier: keyBlob.pinVerifier,

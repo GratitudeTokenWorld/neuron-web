@@ -30,7 +30,7 @@ export function wireUpdatePin(): void {
 
     try {
       // Fetch the current encrypted blob from the network.
-      statusEl.innerHTML = '<span class="spinner"></span> Fetching current blob...';
+      statusEl.innerHTML = '<span class="spinner"></span> Preparing…';
       const blobRaw = await node.net.findKeyBlobByUsername(acc.username, acc.pub);
       if (!blobRaw) { toast('Could not fetch key blob from network', 'error'); statusEl.innerHTML = ''; return; }
 

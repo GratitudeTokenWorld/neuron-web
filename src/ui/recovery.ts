@@ -55,7 +55,7 @@ export function wireFaceRecovery(): void {
       await modelsReady(loadModels);
 
       // Fetch encrypted key blob from libp2p network / IndexedDB
-      setCameraStatus(spin(CAMERA_STATUS.fetchingKeys));
+      setCameraStatus(spin(CAMERA_STATUS.connecting));
       // Who owns the name is /resolve's answer (attested registry, relay agreement),
       // not the blob's: anyone can sign a blob that NAMES any username. Unknown or
       // contested (null) ⇒ fall back to the best signature-verified blob.
@@ -151,7 +151,7 @@ export function wireFaceRecovery(): void {
 
       let faceMap: FaceMap;
       if (needsRelease) {
-        setCameraStatus(spin(CAMERA_STATUS.contactingCustodians));
+        setCameraStatus(spin(CAMERA_STATUS.connecting));
         const trusted = node.ledger.identityPolicy.trustedAttesters;
         const tickets = await requestRecoveryTickets(attesterHttpBases(), node.ledger.network, blob.pub, trusted, REQUIRED_ATTESTERS);
         if ('error' in tickets) {
@@ -173,7 +173,7 @@ export function wireFaceRecovery(): void {
           finishRecovery(); $('#btnRecoverFace').removeAttribute('disabled'); return;
         }
         faceMap = r.faceMap;
-        statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Opening the released recovery shares...</span>';
+        statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Checking…</span>';
         const released = await combineReleasedShares(r.shares, tickets.eph!);
         if (!released.ok) {
           addLog(`Recovery: share release incomplete — ${released.reason}`, 'error');
@@ -194,7 +194,7 @@ export function wireFaceRecovery(): void {
         faceMap = r.faceMap;
       }
 
-      statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Decrypting keys with face + PIN...</span>';
+      statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Recovering…</span>';
 
       const recoveryResult = await recoverKeysWithFace(blob, faceMap.canonical, pin, recoveryShare, needsRelease);
       if (recoveryResult?.deviceMatched === false) addLog('Recovery: the relays matched your face; this device\'s own comparison did not', 'info');

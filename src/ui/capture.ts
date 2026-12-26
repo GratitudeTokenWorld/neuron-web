@@ -22,7 +22,7 @@ import { appState } from './state';
 
 export function showCameraModal() {
   $('#cameraModal').classList.add('active');
-  $('#cameraStatus').innerHTML = spin(CAMERA_STATUS.initializing);
+  $('#cameraStatus').innerHTML = spin(CAMERA_STATUS.preparing);
   resetCaptureCue();
 }
 
@@ -259,13 +259,13 @@ export function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
     return '<span style="color:var(--danger)">The face at the start of the check was not the face at the end. Stay in front of the camera, alone, for the whole check.</span>';
   }
   if (f.kind === 'spot') {
-    return '<span style="color:var(--danger)">The second relay could not confirm what the first one saw. Try again, in steady light.</span>';
+    return '<span style="color:var(--danger)">Your face check could not be confirmed. Try again, in steady light.</span>';
   }
   if (f.kind === 'judge') return `<span style="color:var(--danger)">${escHtml(f.error)}</span>`;
   if (f.kind === 'template') {
     return f.reason === 'timeout'
-      ? '<span style="color:var(--danger)">The relay passed your face check, but this device took too long to compute your face template. Close other apps or tabs and try again; the next attempt starts faster.</span>'
-      : `<span style="color:var(--danger)">The relay passed your face check, but this device could not compute your face template${f.detail ? ` (${escHtml(f.detail)})` : ''}. Try again, or use another browser.</span>`;
+      ? '<span style="color:var(--danger)">Your face check passed, but this device took too long to finish. Close other apps or tabs and try again; the next attempt starts faster.</span>'
+      : `<span style="color:var(--danger)">Your face check passed, but this device could not finish it. Try again, or use another browser.</span>`;
   }
   return '<span style="color:var(--danger)">No face detected. Try again with better lighting.</span>';
 }
@@ -398,7 +398,7 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
 
   // Each post-judge step names itself and has a deadline: the judge's last cue ("Captured") stayed up through an
   // unlabelled, unbounded step here (TESTPLAN T1, 2026-12-20).
-  setCameraStatus(spin(CAMERA_STATUS.template));
+  setCameraStatus(spin(CAMERA_STATUS.calculating));
   const samples = judged.receipt.segments.samples
     .map(i => ({ bytes: judged.frames.get(i)!, inputSize: judged.receipt.frames[i]?.s ?? 320 }))
     .filter(f => f.bytes);
@@ -410,7 +410,7 @@ async function judgedRun(video: HTMLVideoElement, t: JudgeTickets, username: str
   const faceMap = template.faceMap;
 
   if (!t.pick.checker) return { faceMap, judged, spot: null };
-  setCameraStatus(spin(CAMERA_STATUS.contactingChecker));
+  setCameraStatus(spin(CAMERA_STATUS.checking));
   const spot = await spotCheck(t, username, judged.receipt, judged.frames, (text) => setCameraStatus(spin(text)));
   judged.frames.clear();
   if (!spot.ok) {

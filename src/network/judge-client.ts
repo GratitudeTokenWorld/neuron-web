@@ -219,7 +219,7 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, dea
       } finally { pumping = false; }
     };
 
-    ws.onopen = () => { ui.status(CAMERA_STATUS.waitingJudge); ws.send(JSON.stringify(hello(t, username))); };
+    ws.onopen = () => { ui.status(CAMERA_STATUS.connecting); ws.send(JSON.stringify(hello(t, username))); };
     ws.onmessage = (ev) => {
       if (typeof ev.data !== 'string') return;
       let m: Record<string, unknown>;
@@ -228,7 +228,7 @@ export function judgeSession(t: JudgeTickets, username: string, ui: JudgeUi, dea
       if (m.type === 'queue') arm(deadlines.queuedMs, 'Waited too long in line for a judge — try again');
       else arm(deadlines.silentMs, 'The judge relay stopped answering — try again');
       switch (m.type) {
-        case 'queue': ui.status(CAMERA_STATUS.judgeQueue(m.ahead as number)); break;
+        case 'queue': ui.status(CAMERA_STATUS.queue(m.ahead as number)); break;
         case 'start': inFlight = Math.max(1, Math.min(8, Number(m.inFlight) || 3)); streaming = true; ui.status(''); void pump(); break;
         case 'cue': ui.cue(m.cue as CaptureCue); break;
         case 'steps': ui.steps(m.done as number, m.active as number, m.total as number); break;
@@ -300,29 +300,29 @@ export function spotCheck(
     let ws: WebSocket;
     try { ws = new WebSocket(wsUrl(base, '/judge/spot')); } catch { finish({ ok: false, error: 'Could not reach the second relay' }); return; }
     arm(deadlines.firstReplyMs, 'The second relay did not answer — try again');
-    ws.onopen = () => { status(CAMERA_STATUS.checkerConnected); ws.send(JSON.stringify({ ...hello(t, username), receipt })); };
+    ws.onopen = () => { status(CAMERA_STATUS.checking); ws.send(JSON.stringify({ ...hello(t, username), receipt })); };
     ws.onmessage = (ev) => {
       if (typeof ev.data !== 'string') return;
       let m: Record<string, unknown>;
       try { m = JSON.parse(ev.data) as Record<string, unknown>; } catch { return; }
       if (m.type === 'queue') {
-        status(CAMERA_STATUS.checkerQueue(m.ahead as number));
+        status(CAMERA_STATUS.queue(m.ahead as number));
         arm(deadlines.queuedMs, 'Waited too long in line for the second check — try again');
       } else if (m.type === 'start') {
-        status(CAMERA_STATUS.checkerStarting);
+        status(CAMERA_STATUS.checking);
         arm(deadlines.firstReplyMs, 'The second relay did not ask for the frames — try again');
       } else if (m.type === 'need') {
         const indices = m.indices as number[];
         const missing = indices.find(i => !frames.has(i));
         if (missing !== undefined) { finish({ ok: false, error: 'The second check asked for a frame this device no longer has' }); return; }
-        status(CAMERA_STATUS.sendingFrames(indices.length));
+        status(CAMERA_STATUS.checking);
         arm(deadlines.verdictMs, 'The second relay did not finish its check in time — try again');
         for (const i of indices) ws.send(frames.get(i)! as Uint8Array<ArrayBuffer>);
         // Sent once the socket's buffer has drained: from here on the wait is the relay's analysis.
         const drained = () => {
           if (settled) return;
           if (ws.bufferedAmount > 0) { setTimeout(drained, 250); return; }
-          status(CAMERA_STATUS.checkerChecking(indices.length));
+          status(CAMERA_STATUS.checking);
         };
         drained();
       } else if (m.type === 'result') {

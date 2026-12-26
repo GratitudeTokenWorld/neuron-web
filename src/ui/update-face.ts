@@ -36,7 +36,7 @@ export function wireUpdateFace(): void {
 
     // Fetch the blob NOW before starting camera so we can detect a missing PIN key
     // early instead of wasting the user's time on a full face scan.
-    statusEl.innerHTML = '<span class="spinner"></span> Fetching key blob...';
+    statusEl.innerHTML = '<span class="spinner"></span> Preparing…';
     const blobRawPre = await node.net.findKeyBlobByUsername(acc.username, acc.pub);
     if (!blobRawPre) { toast('Could not fetch key blob', 'error'); statusEl.innerHTML = ''; return; }
     const blobPre: EncryptedKeyBlob = {
@@ -59,7 +59,7 @@ export function wireUpdateFace(): void {
       return;
     }
 
-    statusEl.innerHTML = '<span class="spinner"></span> Starting camera for face re-enrollment...';
+    statusEl.innerHTML = '<span class="spinner"></span> Starting camera…';
     const video = $<HTMLVideoElement>('#faceVideo');
     showCameraModal();
 
@@ -71,7 +71,7 @@ export function wireUpdateFace(): void {
       appState.cameraStream = await startCamera(video);
       // Judged on the relays, which also add the new face to the one they hold: updating only this
       // device's copy left relay recovery matching the old face (S41 (e)).
-      setCameraStatus(spin(CAMERA_STATUS.contactingAttesters));
+      setCameraStatus(spin(CAMERA_STATUS.connecting));
       const tickets = await requestTickets(attesterHttpBases(), node.ledger.network, engineSigner(acc),
         node.ledger.identityPolicy.trustedAttesters, REQUIRED_ATTESTERS, fetch, 'rebind');
       if ('error' in tickets) {

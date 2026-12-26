@@ -176,8 +176,8 @@ other input size. Also turn on the client trace
    its bar stays empty until the eyes are about half closed); then **capture**
    — hold still for 3 samples. The order is drawn **by the judging relay** and
    each action is revealed only when it starts — check it differs between runs.
-   Before the session: a "Contacting attester relays…" step and, if the judge
-   is busy, "In line for a judge: N ahead"; after it, "Second relay checking…"
+   Before the session: "Connecting…" and, if the judge is busy,
+   "In line: N ahead"; after it, "Calculating…" and "Checking…" (D34)
    for a few seconds while the frames it draws upload.
    **Continuity:** from the first action to the last sample your face may not
    leave the frame for more than **1 s** — gaps between stages included. Worth
@@ -332,7 +332,7 @@ variants are whichever archives the client can reach.
 > the picked judge on the whole session, the picked checker on frames it draws
 > — when the face IT computed matches the account's bound face. One session,
 > the same as enrollment (setup + every expression + one turn + 3 samples),
-> then "Second relay checking…". Watch the relay logs — expect on the judge
+> then "Calculating…" and "Checking…". Watch the relay logs — expect on the judge
 > `[Judge] recovery judged acct=… sweepDist=… release=yes` and
 > `[Recovery] share released by judge acct=… x=N`, on the checker
 > `[Judge] recovery spot-checked acct=… release=yes` and
