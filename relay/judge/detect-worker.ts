@@ -6,15 +6,16 @@
  * no writes, no child processes, no addons) with an empty environment, so a
  * decoder bug cannot reach the relay's keys, shares or face DB (d0-d14 §8 #28).
  *
- * Plain Node (type stripping), not tsx: erasable syntax only, and two files of the
- * repo are imported (face/sface.ts, face/eye-patch.ts, which import nothing), so the permission set stays
- * these three files + node_modules + the model weights. The models are the client's own (`public/models`).
+ * Plain Node (type stripping), not tsx: erasable syntax only, and three files of the
+ * repo are imported (face/sface.ts, eye-patch.ts, contrast.ts, which import nothing), so the permission set stays
+ * these four files + node_modules + the model weights. The models are the client's own (`public/models`).
  */
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { alignFace, FACE_MODEL, loadSface } from '../../src/core/face/sface.ts';
 import { sampleEyes } from '../../src/core/face/eye-patch.ts';
+import { localContrast } from '../../src/core/face/contrast.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -85,7 +86,7 @@ function lumaOf(width: number, height: number, rgb: Uint8Array): number {
   return n ? sum / n : -1;
 }
 
-type Job = { id: number; jpeg: Uint8Array; inputSize: number; withDescriptor: boolean };
+type Job = { id: number; jpeg: Uint8Array; inputSize: number; withDescriptor: boolean; look: 'plain' | 'contrast' };
 
 async function main() {
   const modelDir = process.argv[2];
@@ -99,8 +100,19 @@ async function main() {
       const img = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: false, maxMemoryUsageInMB: 64, maxResolutionInMP: 1 });
       const t = tf.tensor3d(img.data, [img.height, img.width, 3], 'int32');
       try {
-        const q = api.detectAllFaces(t, new api.TinyFaceDetectorOptions({ inputSize: m.inputSize, scoreThreshold: SOLO_SCORE })).withFaceLandmarks();
-        const dets = distinctFaces(await q as Det[]);
+        const options = new api.TinyFaceDetectorOptions({ inputSize: m.inputSize, scoreThreshold: SOLO_SCORE });
+        let dets: Det[] = [];
+        if (m.look !== 'contrast') dets = distinctFaces(await api.detectAllFaces(t, options).withFaceLandmarks() as Det[]);
+        else {
+          const copy = tf.tensor3d(localContrast(img.data, img.width, img.height), [img.height, img.width, 3], 'int32');
+          try {
+            const found = distinctFaces((await api.detectAllFaces(copy, options)).map((d: Det['detection']) => api.extendWithFaceDetection({}, d)) as Det[]);
+            // One face: its landmarks come from the ORIGINAL picture. Several in the copy only stay what they were, a miss.
+            if (found.length === 1) dets = await new api.DetectAllFaceLandmarksTask(found, t, false) as Det[];
+          } finally {
+            copy.dispose();
+          }
+        }
         const base = { width: img.width, height: img.height, luma: lumaOf(img.width, img.height, img.data) };
         if (dets.length > 1) result = { ...base, count: dets.length, second: secondFace(dets) };
         else if (dets.length !== 1 || !dets[0].landmarks) result = { ...base, count: dets.length };

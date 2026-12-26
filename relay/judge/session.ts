@@ -38,6 +38,8 @@ export interface SessionStats {
   noFace: number; multiFrames: number; undecodable: number;
   /** Frames whose face was found only by the second look at the other input size (otherInput). */
   fallbacks: number;
+  /** Frames whose face was found only in the contrast copy, near where it last was. */
+  contrast: number;
   /** Eye span / square side of the last single face, and the largest seen (-1 = none): says "too close" with a number. */
   lastFrac: number; maxFrac: number;
   /** Where the session was when it ended: setup:frame, setup:leg1..3, setup:baseline, action:<name>, rest:<name>, capture:<n>. */
@@ -46,6 +48,8 @@ export interface SessionStats {
   passed: string[];
   /** On an action's timeout only: the closest it came (1 = its limit; the hold may still be missing) and the frames told to stop moving (-1: no timeout). */
   near: number; movedFrames: number;
+  /** On a close-eyes timeout only: ChallengeDetector.eyesText. */
+  eyesNear: string;
   /** eyeChangeText: did the picture change when the eyes closed? Logged to choose a limit from; NOTHING may decide on it yet (D0b.8). */
   eyes: string;
   /** presenceSummary at the end: the no-face run in ms AND frames, the limits, elapsed. */
@@ -60,7 +64,7 @@ export interface SessionStats {
 }
 export const newSessionStats = (): SessionStats => ({
   frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1, seconds: [],
-  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], near: -1, movedFrames: 0, eyes: 'none', presence: '',
+  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, contrast: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], near: -1, movedFrames: 0, eyesNear: '', eyes: 'none', presence: '',
 });
 
 export type CaptureFailure =
@@ -86,7 +90,8 @@ export function failureLine(f: CaptureFailure, s: SessionStats): string {
   const frac = (x: number) => (x < 0 ? '-' : x.toFixed(3));
   return `${f.kind}${r.reason ? `:${r.reason}` : r.action ? `:${r.action}` : ''} stage=${s.stage} passed=${s.passed.join(',') || '-'}`
     + (s.near < 0 ? '' : ` near=${s.near.toFixed(2)} moved=${s.movedFrames}f`)
-    + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks}`
+    + (s.eyesNear ? ` ear=${s.eyesNear}` : '')
+    + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks} contrast=${s.contrast}`
     + ` framegap=${s.maxGapMs}ms size=${s.width}x${s.height} luma=${luma} frac=${frac(s.lastFrac)}/max${frac(s.maxFrac)}`
     + (s.sweepMax >= 0 ? ` sweepDist=${s.sweepMax.toFixed(3)}` : '')
     + ` eyes=[${s.eyes}]`
@@ -124,10 +129,26 @@ export const otherInput = (size: number): 224 | 320 => (size === 224 ? 320 : 224
 /** The size that rescues the depth sweep's close faces — named for the tests. */
 export const FALLBACK_INPUT = 224;
 
+/**
+ * Whether a face found only in the contrast copy may be the one last seen: within its own size of the same place, and
+ * between half and twice as large. The copy also shows "faces" in empty backgrounds more often, and
+ * one of those must not stand in for someone who has left.
+ */
+export function nearLast(pts: readonly Point[], last: readonly Point[]): boolean {
+  const box = (ps: readonly Point[]) => {
+    const xs = ps.map(p => p.x), ys = ps.map(p => p.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, size: Math.max(x1 - x0, y1 - y0) };
+  };
+  const a = box(pts), b = box(last);
+  return Math.hypot(a.x - b.x, a.y - b.y) <= b.size && a.size >= b.size / 2 && a.size <= b.size * 2;
+}
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const sizeOf = (d: { width: number; height: number }) => ({ videoWidth: d.width, videoHeight: d.height });
 
-type Seen = Detection & { idx: number; t: number };
+/** `copy`: found only in the contrast copy. */
+type Seen = Detection & { idx: number; t: number; copy?: boolean };
 
 class Judge {
   readonly frames: FrameRecord[] = [];
@@ -143,6 +164,8 @@ class Judge {
   /** The newest analysed frame's bytes — held only until the next one, for a depth-leg descriptor. */
   private lastBytes: Uint8Array | null = null;
   private lastSize = 320;
+  /** The last single face's landmarks (null before the first): what a face from the contrast copy must be near. */
+  private lastPts: Point[] | null = null;
   /** Eye patches, by frame: open eyes (baseline, and rests other than the one after close-eyes) and the closing itself. */
   private readonly openEyes: EyePatch[] = [];
   private readonly closingEyes: { t: number; eyes: EyePatch }[] = [];
@@ -168,6 +191,7 @@ class Judge {
     const now = Date.now();
     this.stalled = !f;
     if (!f) { this.stats.misses++; markMissed(this.guard); return { count: 0, width: 0, height: 0, luma: -1, idx: -1, t: now - this.began }; }
+    let copy = false;
     let a = await this.det.analyze(f.bytes, inputSize, withDescriptor);
     // A face found at neither size is a miss; one found only at the other size is used, and the frame is recorded
     // at the size that found it, so a checker replays exactly that (spot.ts analyses each frame at its `s`).
@@ -175,6 +199,12 @@ class Judge {
       const other = otherInput(inputSize);
       const b = await this.det.analyze(f.bytes, other, withDescriptor);
       if (b && b.count > 0) { a = b; inputSize = other; this.stats.fallbacks++; }
+      // Then in the contrast copy, to follow a face through an action and the rest after it. Never in setup or for the
+      // samples: a face too dark for the detector must not become the baseline, or the identity that is stored.
+      else if (this.lastPts && !withDescriptor && /^(action|rest):/.test(this.stats.stage)) for (const size of [inputSize, other]) {
+        const c = await this.det.analyze(f.bytes, size, false, 'contrast');
+        if (c?.count === 1 && c.pts && nearLast(c.pts, this.lastPts)) { a = c; inputSize = size; copy = true; this.stats.contrast++; break; }
+      }
     }
     this.lastBytes = f.bytes;
     this.lastSize = inputSize;
@@ -185,7 +215,7 @@ class Judge {
     this.lastHash = h;
     if (this.sameRun >= STATIC_RUN) this.static = true;
     // Recorded whether or not a face was found: the transcript is every frame analysed.
-    const idx = this.frames.push({ h, t, s: inputSize }) - 1;
+    const idx = this.frames.push({ h, t, s: inputSize, ...(copy ? { c: 1 as const } : {}) }) - 1;
     const s = this.stats;
     s.frames++;
     if (this.lastAt) s.maxGapMs = Math.max(s.maxGapMs, done - this.lastAt);
@@ -194,6 +224,7 @@ class Judge {
     s.width = a.width; s.height = a.height; s.lumaSum += a.luma;
     if (a.count === 1 && a.pts) {
       s.faces++;
+      this.lastPts = a.pts;
       s.lastFrac = faceScale(a.pts) / squareSide(a.width, a.height);
       s.maxFrac = Math.max(s.maxFrac, s.lastFrac);
       markSeen(this.guard);
@@ -202,7 +233,7 @@ class Judge {
       if (a.count > 1) { s.multiFrames++; if (a.second && s.seconds.length < 8) s.seconds.push(a.second); } else s.noFace++;
       markMissed(this.guard);
     }
-    return { ...a, idx, t };
+    return { ...a, idx, t, copy };
   }
 
   private keepEyes(eyes: EyePatch, t: number): void {
@@ -230,7 +261,7 @@ class Judge {
       const d = await this.detect(224);
       const verdict = faceCountVerdict(d.count);
       if (verdict === 'multi') { this.multi = true; this.failCue('One face only'); return false; }
-      if (verdict === 'one' && rest) this.addRest(d.idx);
+      if (verdict === 'one' && rest && !d.copy) this.addRest(d.idx);
       if (absenceBroken(guard)) { this.failCue(noFaceMessage(d.luma, 'Out of view')); return false; }
       await sleep(80);
     }
@@ -321,6 +352,7 @@ class Judge {
     }
     this.stats.near = near;
     this.stats.movedFrames = moved;
+    this.stats.eyesNear = detector.eyesText();
     this.ev.cue(detector.timeoutCue());
     return null;
   }

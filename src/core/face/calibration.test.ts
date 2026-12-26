@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
-  NeutralCalibrator, framingIssue, sweepLeg, neutralFrom, yawStable,
+  NeutralCalibrator, framingIssue, sweepLeg, neutralFrom, openEyeJitter, yawStable,
   FRAMES, MIN_FACE_FRAC, MAX_FACE_FRAC, START_MAX_FRAC, LEG_SIZE_RATIO, SHAPE_DELTA, FLAT_SIZE_MIN,
   DETECT_MAX_FRAC, TOO_CLOSE_MEMORY_FRAMES, EDGE_ROOM_MIN,
   MAX_ROLL_DEG, STABLE_YAW_RANGE,
 } from './calibration';
 import type { FaceMetrics } from './landmarks';
 import { FLAT_IMAGE, ONE_FACE } from './cues';
+import { ChallengeDetector } from './challenges';
 import { at, mulberry32 } from './fixtures.test-util';
 
 /**
@@ -58,6 +59,36 @@ describe('framing gate', () => {
   it('the face-size band is the traced 0.15 / 0.32 converted to the square short side', () => {
     expect(MIN_FACE_FRAC).toBeCloseTo(0.15 * 4 / 3, 12);
     expect(MAX_FACE_FRAC).toBeCloseTo(0.32 * 4 / 3, 12);
+  });
+});
+
+describe('a blink during the baseline (2026-12-26: closing the eyes became impossible)', () => {
+  const ears = [0.301, 0.297, 0.304, 0.299, 0.302, 0.296, 0.303, 0.300];
+  const blinked = (depth: number, frames = 1) => ears.map((e, i) => (i >= 3 && i < 3 + frames ? e - depth : e));
+
+  it.each([[0.03, 1], [0.06, 1], [0.1, 1], [0.1, 2]])('%f deep over %i frame(s) is left out of the jitter', (depth, frames) => {
+    expect(openEyeJitter(blinked(depth, frames))).toBeLessThan(0.0035);
+  });
+
+  it('ordinary noise is measured whole, so open eyes in a noisy picture do not pass more easily', () => {
+    const rnd = mulberry32(5);
+    const sd = (v: number[]) => { const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length); };
+    let trimmed = 0;
+    for (let n = 0; n < 2000; n++) {
+      const v = Array.from({ length: FRAMES }, () => 0.3 + 0.012 * Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd()));
+      if (Math.abs(openEyeJitter(v) - sd(v)) > 1e-12) trimmed++;
+    }
+    expect(trimmed / 2000).toBeLessThan(0.1);
+  });
+
+  it('after it, a real closure held passes and open eyes do not, at 3 pictures a second', () => {
+    const run = (drop: number) => {
+      const det = new ChallengeDetector('close-eyes', neutralFrom(blinked(0.08).map(ear => at({ ear }))));
+      for (let i = 0; i < 45; i++) if (det.step(at({ ear: ears[i % 8]! - (i > 5 ? drop : 0) }), 1000 + i * 333).kind === 'pass') return true;
+      return false;
+    };
+    expect(run(0.035)).toBe(true);
+    expect(run(0)).toBe(false);
   });
 });
 

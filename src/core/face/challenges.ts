@@ -158,6 +158,8 @@ export class ChallengeDetector {
   private earOpen = 0; private liftNeutral = 0; private widthNeutral = 0;
   /** Deepest closure seen — reported on timeout so a near-miss is tunable. */
   private earMin = Infinity;
+  /** Close-eyes: the lowest window mean seen, and the open reference and drop it was asked for then. */
+  private eyesBest: { mean: number; open: number; need: number } | null = null;
 
   constructor(
     readonly type: ChallengeAction,
@@ -443,6 +445,8 @@ export class ChallengeDetector {
     const span = hold.bufferSpan;
     this.log.frames(`eyes ear=${ear.toFixed(3)} mean=${windowMean.toFixed(3)} openRef=${openRef.toFixed(3)} threshold=${closedBelow.toFixed(3)} span=${span}ms closure=${closureSpan}ms sampleSpan=${hold.sampleSpan}ms n=${hold.samples.length} fps=${hold.fps.toFixed(1)} held=${held}`);
 
+    if (this.sawEyesOpen && hold.samples.length >= MIN_HOLD_SAMPLES && windowMean < (this.eyesBest?.mean ?? Infinity)) this.eyesBest = { mean: windowMean, open: openRef, need: margin };
+
     const met = this.sawEyesOpen && held && windowMean <= closedBelow;
     if (met) {
       return {
@@ -477,6 +481,12 @@ export class ChallengeDetector {
         guide: 'eyes', left: barPct(progress), right: barPct(progress),
       },
     };
+  }
+
+  /** Close-eyes, for the judge's log on a timeout: how far the eyes were asked to close, and how far they did. '' = no reading. */
+  eyesText(): string {
+    const b = this.eyesBest;
+    return b ? `open${b.open.toFixed(3)}/need${b.need.toFixed(3)}/got${(b.open - b.mean).toFixed(3)}` : '';
   }
 
   /** The close-eyes rolling open-eye reference right now (for tests/traces). */

@@ -13,19 +13,20 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Analysis, Analyzer } from './analyzer.js';
+import type { Analysis, Analyzer, Look } from './analyzer.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
 const WORKER = path.join(HERE, 'detect-worker.ts');
 const FACE_NET = path.join(ROOT, 'src', 'core', 'face', 'sface.ts');
 const EYE_PATCH = path.join(ROOT, 'src', 'core', 'face', 'eye-patch.ts');
+const CONTRAST = path.join(ROOT, 'src', 'core', 'face', 'contrast.ts');
 /** The client's own weights, so judge and browser run one model set. */
 export const MODEL_DIR = path.join(ROOT, 'public', 'models');
 /** A frame that takes this long hung its worker (measured ~130–170 ms a frame, d0-d14 §3.3): kill and replace. */
 export const FRAME_TIMEOUT_MS = 10_000;
 
-type Task = { id: number; jpeg: Uint8Array; inputSize: number; withDescriptor: boolean; resolve: (a: Analysis) => void };
+type Task = { id: number; jpeg: Uint8Array; inputSize: number; withDescriptor: boolean; look: Look; resolve: (a: Analysis) => void };
 type Slot = { proc: ChildProcess; task: Task | null; since: number; timer: NodeJS.Timeout | null };
 
 /** Node's permission flags for a worker: read the code and models, nothing else. */
@@ -35,6 +36,7 @@ export function workerExecArgv(): string[] {
     `--allow-fs-read=${WORKER}`,
     `--allow-fs-read=${FACE_NET}`,
     `--allow-fs-read=${EYE_PATCH}`,
+    `--allow-fs-read=${CONTRAST}`,
     `--allow-fs-read=${path.join(ROOT, 'node_modules')}`,
     `--allow-fs-read=${MODEL_DIR}`,
     // The nearest package.json decides ESM vs CJS for the worker file.
@@ -112,14 +114,14 @@ export class JudgePool implements Analyzer {
         this.log('[Judge] worker hung on a frame — killing it');
         slot.proc.kill('SIGKILL');
       }, FRAME_TIMEOUT_MS);
-      slot.proc.send({ id: t.id, jpeg: t.jpeg, inputSize: t.inputSize, withDescriptor: t.withDescriptor });
+      slot.proc.send({ id: t.id, jpeg: t.jpeg, inputSize: t.inputSize, withDescriptor: t.withDescriptor, look: t.look });
     }
   }
 
-  analyze(jpeg: Uint8Array, inputSize: number, withDescriptor: boolean): Promise<Analysis> {
+  analyze(jpeg: Uint8Array, inputSize: number, withDescriptor: boolean, look: Look = 'plain'): Promise<Analysis> {
     if (this.closing) return Promise.resolve(null);
     return new Promise((resolve) => {
-      this.waiting.push({ id: this.nextId++, jpeg, inputSize, withDescriptor, resolve });
+      this.waiting.push({ id: this.nextId++, jpeg, inputSize, withDescriptor, look, resolve });
       this.pump();
     });
   }

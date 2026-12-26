@@ -131,7 +131,7 @@ Since v3 the judge and the checker also each receive a **Shamir share**
 (leave it running). Every judged session ends in one line on the judge —
 `[Judge] judged acct=… frames=… faces=… framegap=…ms sweepDist=… | <presence>` or
 `[Judge] check failed: <kind> stage=<setup:frame|setup:leg1-3|setup:baseline|action:X|rest:X|capture:N>
-frames=… faces=… noface=… multi=… undecodable=… stalls=… fallback=… framegap=…ms size=… luma=…
+frames=… faces=… noface=… multi=… undecodable=… stalls=… fallback=… contrast=… framegap=…ms size=… luma=…
 frac=<last>/max<largest> [sweepDist=…] | faces=… first=…ms maxgap=…ms missrun=…f nowmiss=…f openGap=…ms
 limit=1000ms+10f ceiling=6000ms elapsed=…ms [lost]` — and one on the checker: `[Judge] spot-checked … (N
 frames, replayed <action>, sweepDist=… restDist=…)` or `spot-check failed:
@@ -143,7 +143,9 @@ saw, `frames` over `elapsed` is the frame rate the thresholds ran at,
 is the run that was still going when it ended), `stage` where it ended, `frac`
 the face size (eye span / square side: the sweep wants ≤ 0.30 at the start and
 ≤ 0.42 at any time), `fallback` frames found only by the second look at the
-other input size. Also turn on the client trace
+other input size, `contrast` frames found only in the contrast copy, and, when
+close-eyes timed out, `ear=open…/need…/got…`: how far the eyes were asked to
+close and how far they did. Also turn on the client trace
 (`localStorage.neuron_debug='1'`) and keep the `[face]` lines.
 
 1. Browser A → Create Account → username `alice` → face + PIN enrollment.

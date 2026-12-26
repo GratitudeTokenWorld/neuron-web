@@ -47,7 +47,7 @@ export async function runSpotCheck(
   const withDescriptor = new Set([...seg.legs, ...seg.samples, ...draw.rests]);
   const seen = new Map<number, Detection>();
   for (const i of draw.indices) {
-    const a = await det.analyze(frames.get(i)!, receipt.frames[i]!.s, withDescriptor.has(i));
+    const a = await det.analyze(frames.get(i)!, receipt.frames[i]!.s, withDescriptor.has(i), receipt.frames[i]!.c ? 'contrast' : 'plain');
     if (a) seen.set(i, a);
   }
   const one = (i: number): Detection | null => {

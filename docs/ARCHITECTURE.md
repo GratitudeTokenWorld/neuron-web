@@ -2568,6 +2568,13 @@ toward a camera and acting passes the checker, whose 1:N gate still allows that
 stranger only `FACE_MAX` accounts. Two relays of one operator in one zone are
 one failure domain (§10.5), so today the checker defends against a broken or
 buggy judge more than a hostile one. It raises the price of a Sybil; it proves
+Still none during an action or the rest after it: both sizes again on a copy with
+its contrast evened out region by region (`core/face/contrast.ts`; turned faces in poor light).
+Only the POSITION comes from the copy — landmarks and descriptor are read from the
+original pixels — and only within the last face's own size of its place (`nearLast`),
+because the copy also shows "faces" in empty backgrounds. The receipt marks such a
+frame (`c`), so the checker looks where the judge did; it may not be a setup, rest or
+sample frame (`receiptProblem`): too dark to detect is too dark to say who it is.
 neither a camera nor a human (§13 S38).
 
 *Cost* (MEASURED 2026-12-20, `scripts/judge-bench.mts` on both `b2i.2c-2g`

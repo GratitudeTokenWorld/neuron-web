@@ -115,6 +115,22 @@ export function yawStable(samples: readonly FaceMetrics[]): boolean {
 }
 
 /**
+ * How much the open eyes jitter, a blink left out: close-eyes asks for 3× this, and one blink among the 8 frames
+ * raised that past a real closure. Only one or two frames far below ALL
+ * the others count as a blink: a looser line also trims ordinary noise, and open eyes then pass more often.
+ */
+export function openEyeJitter(ears: readonly number[]): number {
+  const mean = (xs: readonly number[]) => xs.reduce((a, b) => a + b, 0) / (xs.length || 1);
+  const sd = (xs: readonly number[]) => { const mu = mean(xs); return Math.sqrt(mean(xs.map(x => (x - mu) ** 2))); };
+  const v = [...ears].sort((a, b) => a - b);
+  for (const blinks of [2, 1]) {
+    const rest = v.slice(blinks);
+    if (rest.length >= 5 && v[blinks - 1]! < mean(rest) - Math.max(0.018, 5 * sd(rest))) return sd(rest);
+  }
+  return sd(v);
+}
+
+/**
  * The neutral baseline from a stable window: medians, with EAR at the 70th
  * percentile of OPEN frames so a blink cannot drag the open-eye reference.
  */
@@ -130,11 +146,7 @@ export function neutralFrom(kept: readonly FaceMetrics[]): NeutralBaseline {
     lift: med(m => m.lift), width: med(m => m.width), open: med(m => m.open),
     yaw: med(m => m.yaw), skew: med(m => m.skew), centreX: med(m => m.centreX),
     brow: med(m => m.brow), frac: med(m => m.frac), shape: med(m => m.shape),
-    earSd: (() => {
-      const xs = kept.map(m => m.ear);
-      const mu = xs.reduce((a, b) => a + b, 0) / (xs.length || 1);
-      return Math.sqrt(xs.reduce((a, b) => a + (b - mu) ** 2, 0) / (xs.length || 1));
-    })(),
+    earSd: openEyeJitter(kept.map(m => m.ear)),
   };
 }
 
