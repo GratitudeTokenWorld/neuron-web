@@ -288,7 +288,7 @@ likely, and repair covers it while the other holders live.
 | Declare, get counted, then drop the declaration | the owner should remember a proven group for as long as it remembers the holder; otherwise this works |
 | A relay strips `groupSig` | the beacon's signature covers it, so the beacon fails. It can withhold the whole beacon, as today |
 | Relay withholds the genesis | the provider is not counted until shown; other relays are asked |
-| Leaked bucket read access | the thief can merge itself with the operator, taking its place in files. The operator replaces the group key |
+| Leaked bucket read access | the thief can merge itself with the operator, taking its place in files. Replacing the group key does not undo it today (ARCHITECTURE §13 S68, open) |
 | Ten humans collude, or one buys ten accounts | works. This is the identity problem (CUSTODY-PROOFS Attack 2) |
 | Store nothing, fetch on demand from a real holder | works (Attack 1). Checks prove a block can be produced, not where it is |
 
