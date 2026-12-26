@@ -5,7 +5,7 @@ import {
   MATCH_THRESHOLD, ENROLL_SPREAD_LIMIT, ENROLL_SPREAD_WARN,
 } from './face/matching.js';
 import {
-  createEncryptedKeyBlob, recoverKeysWithFace, updateAttemptStateInBlob,
+  createEncryptedKeyBlob, isBlobPin, recoverKeysWithFace, updateAttemptStateInBlob,
   generateRecoveryShare, deriveCombinedKey,
 } from './face-store.js';
 import { generateAccountKeys } from './account.js';
@@ -194,6 +194,26 @@ describe('pinVersion=3 — the custody split', () => {
     }
     // Wrong person with the right PIN and the right share is still refused.
     expect(await recoverKeysWithFace(blob, descriptor(25), '4821', share)).toBeNull();
+  });
+
+  it('v3: once the relays matched the face, this device\'s own measurement cannot lock the owner out — PIN and share still must be right', async () => {
+    const keys = await generateAccountKeys();
+    const share = generateRecoveryShare();
+    const blob = await createEncryptedKeyBlob(keys, 'v3e', descriptor(26), 'hash', '4821', keys.pub, share);
+    const off = descriptor(27);   // what a device that measures differently makes of the same face
+    expect(await recoverKeysWithFace(blob, off, '4821', share)).toBeNull();
+    const r = await recoverKeysWithFace(blob, off, '4821', share, true);
+    expect(r?.keys.priv).toBe(keys.priv);
+    expect(r?.deviceMatched).toBe(false);
+    expect(await recoverKeysWithFace(blob, off, '9999', share, true)).toBeNull();
+    expect(await recoverKeysWithFace(blob, off, '4821', generateRecoveryShare(), true)).toBeNull();
+  });
+
+  it('isBlobPin tells a wrong PIN before any camera session', async () => {
+    const keys = await generateAccountKeys();
+    const blob = await createEncryptedKeyBlob(keys, 'v3f', descriptor(28), 'hash', '4821', keys.pub, generateRecoveryShare());
+    expect(await isBlobPin(blob, '4821')).toBe(true);
+    expect(await isBlobPin(blob, '4822')).toBe(false);
   });
 
   it('v3: attempt counter round-trips like v2 (same enrollment-key rule)', async () => {

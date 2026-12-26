@@ -286,18 +286,33 @@ export interface RecoveryResult {
   keys: KeyPair;
   faceKey: CryptoKey;
   attemptState: Pick<PinAttemptState, 'failedAttempts' | 'lockedUntil'>;
+  /** v3: whether this device's own face comparison agreed (false only with `relayMatched`). */
+  deviceMatched?: boolean;
+}
+
+/** Is this the blob's PIN? The verifier is in the public blob, so asking BEFORE the camera session gives nothing away. No verifier: true. */
+export async function isBlobPin(blob: Pick<EncryptedKeyBlob, 'pinSalt' | 'pinVerifier'>, pin: string): Promise<boolean> {
+  if (!blob.pinSalt || !blob.pinVerifier) return true;
+  const bits = await derivePinRawBits(pin, Uint8Array.from(atob(blob.pinSalt), c => c.charCodeAt(0)));
+  const key = await crypto.subtle.importKey('raw', bits as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  return (await decryptWithPinKey(blob.pinVerifier, key)) === 'PINOK';
 }
 
 /**
  * Recover keys from a blob with a face scan, PIN and (v3, REQUIRED) the recovery
  * share — from the relay release gate or this device's cache. Reads pinVersion
  * 0–3. Null on wrong face, PIN or share.
+ *
+ * `relayMatched`: both relays just matched this very session's face and released the share for it. The v3 keys derive
+ * from the STORED face, so this device's own comparison then guards nothing — whoever holds PIN and share runs their own
+ * code — and can only lock an owner out on a device whose measurement differs (2026-12-26). Never set it for a cached share.
  */
 export async function recoverKeysWithFace(
   blob: EncryptedKeyBlob,
   newDescriptor: number[],
   pin?: string,
   recoveryShare?: Uint8Array,
+  relayMatched = false,
 ): Promise<RecoveryResult | null> {
   // Live-scan face key: ONLY the legacy v0 path (and a v1 blob lacking a
   // canonical) may use it. The counter is read per-branch under its write key.
@@ -330,7 +345,8 @@ export async function recoverKeysWithFace(
 
     // RAW-descriptor gate (never quantized — ARCHITECTURE.md §10.6). Client-side
     // policy; the enforced face check ran at the relay before it released the share.
-    if (!matchOrLog(storedCanonical, newDescriptor)) return null;
+    const deviceMatched = matchOrLog(storedCanonical, newDescriptor);
+    if (!deviceMatched && !relayMatched) return null;
 
     const storedQuantized = quantizeDescriptor(storedCanonical.descriptor);
     const faceBytes = await deriveFaceRawBits(storedQuantized, blob.pub);
@@ -345,7 +361,7 @@ export async function recoverKeysWithFace(
     } catch { return null; }
 
     const resolvedFaceKey = await deriveFaceKey(storedQuantized, blob.pub);
-    return { keys, faceKey: resolvedFaceKey, attemptState: await readAttemptState(blob, resolvedFaceKey) };
+    return { keys, faceKey: resolvedFaceKey, attemptState: await readAttemptState(blob, resolvedFaceKey), deviceMatched };
   }
 
   // ── Combined-key blob (pinVersion === 2) ───────────────────────────────────

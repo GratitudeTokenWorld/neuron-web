@@ -4,9 +4,9 @@
  * Shared mutable state has one owner: src/ui/state.ts.
  */
 import { AccountWithKeys, buildAccount } from '../core/account';
-import { EncryptedKeyBlob, createEncryptedKeyBlob, generateRecoveryShare, recoverKeysWithFace, updateAttemptStateInBlob, verifyKeyBlobHash } from '../core/face-store';
+import { EncryptedKeyBlob, createEncryptedKeyBlob, generateRecoveryShare, isBlobPin, recoverKeysWithFace, updateAttemptStateInBlob, verifyKeyBlobHash } from '../core/face-store';
 import { type FaceMap, loadModels, startCamera } from '../core/face-verify';
-import { cacheRecoveryShare, derivePinRawBits, getCachedRecoveryShare, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
+import { cacheRecoveryShare, checkPinLockout, derivePinRawBits, getCachedRecoveryShare, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
 import { writeReloadLog } from '../core/reload-monitor';
 import { REQUIRED_ATTESTERS } from '../ledger/engine-ledger';
 import { engineAccountId, engineKeysFromAppPrivate } from '../ledger/key-bridge';
@@ -19,6 +19,7 @@ import { CAMERA_STATUS } from '../core/camera-status-text';
 import { modelsReady } from './post-judge';
 import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
+import { fmtLockRemaining } from './format';
 import { addLog } from './log';
 import { cachePinKey, promptPin, promptSetPin } from './pin';
 import { repairShareRedundancy, shareToHex } from './share-redundancy';
@@ -104,7 +105,14 @@ export function wireFaceRecovery(): void {
       let pin: string | undefined;
       if (blob.pinVersion && blob.pinVersion >= 1) {
         hideCameraModal();
-        const enteredPin = await promptPin('Enter your account PIN', 'Required to recover your keys');
+        const enteredPin = await promptPin('Enter your account PIN', 'Required to recover your keys', async (p) => {
+          // Here, not after the camera: a wrong PIN used to cost the whole face check and read as "face or PIN".
+          const lock = await checkPinLockout(blob.pub);
+          if (lock.locked) return `Too many wrong PINs. Try again in ${fmtLockRemaining(lock.remainingMs)}.`;
+          if (await isBlobPin(blob, p)) return 'ok';
+          await recordPinFailure(blob.pub);
+          return 'Wrong PIN';
+        });
         if (!enteredPin) {
           statusEl.innerHTML = '<span style="color:var(--danger)">PIN entry cancelled.</span>';
           finishRecovery(); $('#btnRecoverFace').removeAttribute('disabled');
@@ -188,15 +196,15 @@ export function wireFaceRecovery(): void {
 
       statusEl.innerHTML = '<span style="color:var(--accent)"><span class="spinner"></span> Decrypting keys with face + PIN...</span>';
 
-      const recoveryResult = await recoverKeysWithFace(blob, faceMap.canonical, pin, recoveryShare);
+      const recoveryResult = await recoverKeysWithFace(blob, faceMap.canonical, pin, recoveryShare, needsRelease);
+      if (recoveryResult?.deviceMatched === false) addLog('Recovery: the relays matched your face; this device\'s own comparison did not', 'info');
 
       if (!recoveryResult) {
-        const msg = (blob.pinVersion && blob.pinVersion >= 1)
-          ? 'Face or PIN did not match. Decryption failed.'
+        const msg = needsRelease
+          ? 'The relays matched your face and the PIN is right, but the keys did not open. Please report this.'
+          : (blob.pinVersion && blob.pinVersion >= 1)
+          ? 'Your face did not match on this device.'
           : 'Face did not match. Decryption failed. Try again with better lighting.';
-        if (blob.pinVersion && blob.pinVersion >= 1 && pin) {
-          await recordPinFailure(blob.pub);
-        }
         statusEl.innerHTML = `<span style="color:var(--danger)">${msg}</span>`;
         toast('Recovery failed', 'error');
         finishRecovery(); $('#btnRecoverFace').removeAttribute('disabled');

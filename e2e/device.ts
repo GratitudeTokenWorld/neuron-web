@@ -603,7 +603,7 @@ export async function enterPin(d: Device, pin: string, title: RegExp): Promise<v
     },
     title.source, { timeout: 240_000 },
   );
-  await d.page.locator('input[type="password"]:visible').last().fill(pin);
+  await d.page.locator('input[inputmode="numeric"]:visible').last().fill(pin);
 
   const deadline = Date.now() + 20_000;
   let clicked = false;

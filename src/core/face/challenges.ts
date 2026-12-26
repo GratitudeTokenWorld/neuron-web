@@ -383,7 +383,9 @@ export class ChallengeDetector {
     this.log.frames(`brow browΔ=${browΔ.toFixed(4)}/${BROW_DELTA} ref=${browRef.toFixed(4)} raw=${browNow.toFixed(4)} n=${browWindow.length}`);
     this.peakRatio = Math.max(this.peakRatio, browΔ / BROW_DELTA);
     const met = browΔ >= BROW_DELTA;
-    if (this.sustained(t, met)) {
+    // Held like a turn: a raise went 27 % past the line and still timed out on dips (2026-12-26). 0.75 of the line is
+    // over three times the highest value seen at rest.
+    if (this.sustained(t, met, browΔ >= BROW_DELTA * HOLD_FRACTION)) {
       return { kind: 'pass', peakRatio: this.peakRatio, cue: { label: 'Eyebrows detected', guide: 'brow', left: 100, right: 100, state: 'ok' } };
     }
     const progress = browΔ / BROW_DELTA;

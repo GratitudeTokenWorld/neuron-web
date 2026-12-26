@@ -15,10 +15,21 @@ import { closeAllDevices, createAccount, enterPin, E2E_RUN, openDevice, pinDialo
 const ident = `rec${E2E_RUN}`;
 const seed = `${ident}-face`;
 
-async function recover(d: Device, username: string, pin: string): Promise<string> {
+async function recover(d: Device, username: string, pin: string, wrongPin?: string): Promise<string> {
   await d.page.click('[data-tab="account"]');
   await d.page.fill('#recoverUsername', username);
   await d.page.click('#btnRecoverFace');
+  if (wrongPin) {
+    await expect.poll(() => pinDialogUp(d, /Enter your account PIN/i), { timeout: 60_000 }).toBe(true);
+    // A password field makes the browser offer to save the PIN, over the face check.
+    expect(await d.page.locator('input[type="password"]').count()).toBe(0);
+    await d.page.locator('input[inputmode="numeric"]:visible').last().fill(wrongPin);
+    // Said in the dialog, which stays open: no face session is spent on a wrong PIN.
+    await expect(d.page.getByText('Wrong PIN', { exact: true })).toBeVisible({ timeout: 30_000 });
+    expect(await pinDialogUp(d, /Enter your account PIN/i)).toBe(true);
+    // The box empties when the shake ends; digits typed before that would be wiped.
+    await expect(d.page.locator('input[inputmode="numeric"]:visible').last()).toHaveValue('');
+  }
   await enterPin(d, pin, /Enter your account PIN/i);
   const status = d.page.locator('#recoverStatus');
   await expect(status).toHaveText(/Account recovered|did not match|does not match|refused|No usable|not reachable|locked|Face check failed|failed/i, { timeout: 180_000 });
@@ -61,7 +72,7 @@ test.describe('T5 — recovery by judged release (synthetic face)', () => {
   test('the owner\'s face on a wiped device recovers it', async () => {
     test.setTimeout(300_000);
     const d = await openDevice('rec-owner', { headless: true, userDataDir: profileDir(`${ident}-b`), fresh: true, testFaceSeed: seed });
-    const text = await recover(d, ident, '1234');
+    const text = await recover(d, ident, '1234', '9999');
     expect(text).toMatch(/Account recovered/);
 
     // S41 (e): the face is updated on the relay and re-sealed here, then a wiped device recovers with it.

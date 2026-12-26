@@ -87,7 +87,10 @@ export function promptPin(
     }
 
     const input = document.createElement('input');
-    input.type = 'password';
+    // Not 'password': the browser then offers to save the PIN, over the face check. Nothing shows it — the input is
+    // invisible and the dots above are drawn.
+    input.type = 'text';
+    input.setAttribute('aria-label', title);
     input.inputMode = 'numeric';
     input.maxLength = 4;
     input.pattern = '[0-9]{4}';

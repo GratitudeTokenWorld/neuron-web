@@ -108,6 +108,8 @@ export interface JudgedSession {
  * slot until the 60 s setup deadline (d0-d14 §3.4 "static-photo DoS").
  */
 export const STATIC_RUN = 10;
+/** Samples retaken when one disagrees with the others, before the capture is refused. */
+const EXTRA_SAMPLES = 3;
 /** Open-eye patches kept per session (2 KB each). */
 const MAX_OPEN_EYES = 40;
 
@@ -323,13 +325,26 @@ class Judge {
     return null;
   }
 
-  /** Three descriptors of the face that passed, each after a watched pause. */
+  /**
+   * Three descriptors of the face that passed, each after a watched pause. One bad still (a blur, a dim frame) is
+   * dropped and retaken: it used to throw away a whole passed session. All are judged live, under the same presence guard,
+   * and the three kept must agree with each other and with the sweep, as before.
+   */
   async samples(guard: PresenceGuard): Promise<{ descriptors: number[][]; idx: number[] } | 'quality' | null> {
     const descriptors: number[][] = [];
     const idx: number[] = [];
-    let retries = 0;
+    let retries = 0, extra = 0;
     const pct = (n: number) => Math.round((n / ENROLLMENT_SAMPLES) * 100);
-    for (let i = 0; i < ENROLLMENT_SAMPLES; i++) {
+    for (;;) {
+      if (descriptors.length === ENROLLMENT_SAMPLES) {
+        if (classifySpread(descriptorSpread(descriptors).max) !== 'reject') break;
+        if (extra++ >= EXTRA_SAMPLES) { this.failCue('Too dark or moving'); return 'quality'; }
+        const apart = descriptors.map(d => descriptors.reduce((s, o) => s + compareFaces(d, o).distance, 0));
+        const worst = apart.indexOf(Math.max(...apart));
+        descriptors.splice(worst, 1);
+        idx.splice(worst, 1);
+      }
+      const i = descriptors.length;
       this.stage = `capture:${i + 1}`;
       this.ev.cue({ label: `Hold still ${i + 1}/${ENROLLMENT_SAMPLES}`, guide: 'hold', left: pct(i), right: pct(i), sub: { done: i, total: ENROLLMENT_SAMPLES } });
       if (!await this.holdPresence(800, guard, false)) return null;
@@ -338,18 +353,13 @@ class Judge {
       if (!d.descriptor) {
         if (retries++ > 10) return null;
         this.ev.cue({ label: noFaceMessage(d.luma, 'Look at the camera'), guide: 'search', left: pct(i), right: pct(i) });
-        i--;
         if (!await this.holdPresence(1000, guard, false)) return null;
         continue;
       }
       descriptors.push(d.descriptor);
       idx.push(d.idx);
     }
-    if (guard.lost || descriptors.length < ENROLLMENT_SAMPLES) return null;
-    if (classifySpread(descriptorSpread(descriptors).max) === 'reject') {
-      this.failCue('Too dark or moving');
-      return 'quality';
-    }
+    if (guard.lost) return null;
     this.ev.cue({ label: 'Captured', guide: 'hold', state: 'ok', left: 100, right: 100, sub: { done: ENROLLMENT_SAMPLES, total: ENROLLMENT_SAMPLES } });
     return { descriptors, idx };
   }

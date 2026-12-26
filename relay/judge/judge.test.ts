@@ -7,7 +7,7 @@ import type { Detection } from './analyzer.js';
 import { runSpotCheck } from './spot.js';
 import { sha256Hex, type FrameSource } from './frames.js';
 import { actionsWellFormed, TRANSCRIPT_RULES } from './service.js';
-import { FakeAnalyzer, ScriptedPerson, frameOf, poseOf as poseOfBytes, REST, type Pose } from './judge-fixtures.test-util.js';
+import { descriptorOf, FakeAnalyzer, ScriptedPerson, frameOf, poseOf as poseOfBytes, REST, type Pose } from './judge-fixtures.test-util.js';
 import { ONE_FACE, type CaptureCue } from '../../src/core/face/cues.js';
 
 /**
@@ -409,6 +409,46 @@ describe('at the relay frame rate (T1 2026-12-20: every real-camera session fail
     // Counts and times only.
     expect(line).not.toMatch(/descriptor|\[-?0\.\d+,/);
   }, 240_000);
+});
+
+describe('the final photos (2026-12-26: a session that had passed everything was refused on one bad still)', () => {
+  /** `who` for the n-th photo taken; every other frame is the same person as the sweep (whose own cue is an unnumbered "Hold still"). */
+  const photos = async (whoOf: (n: number) => number) => {
+    let n = -1;
+    class Blurred extends FakeAnalyzer {
+      override async analyze(jpeg: Uint8Array, size: number, withDescriptor: boolean): Promise<Detection | null> {
+        const d = await super.analyze(jpeg, size, withDescriptor);
+        if (!d || !withDescriptor || !holding) return d;
+        return { ...d, descriptor: descriptorOf(whoOf(++n)) };
+      }
+    }
+    let holding = false;
+    const person = new ScriptedPerson();
+    const onCue = person.onCue;
+    person.onCue = (c) => { if (/^Hold still \d/.test(c.label)) holding = true; onCue(c); };
+    return { ...(await judged(person, new Blurred())), person };
+  };
+
+  it('one bad still is retaken, the receipt keeps three good ones, and the checker agrees', async () => {
+    const { r, person } = await photos(n => (n === 1 ? 2 : 1));
+    if ('failure' in r) throw new Error(JSON.stringify(r.failure));
+    expect(r.descriptors).toEqual([1, 1, 1].map(descriptorOf));
+    const receipt = receiptFor(r);
+    expect(receiptProblem(receipt, TRANSCRIPT_RULES)).toBeUndefined();
+    const draw = drawSpotCheck(r.segments, fixed([0, 0, 1, 2]))!;
+    expect((await runSpotCheck(new FakeAnalyzer(), receipt, draw, uploads(person, draw))).ok).toBe(true);
+  }, 90_000);
+
+  it('photos that never agree are still refused, after a bounded number', async () => {
+    let taken = 0;
+    const { r } = await photos(n => { taken = n + 1; return n + 1; });
+    expect(r).toEqual({ failure: { kind: 'quality' } });
+    expect(taken).toBe(6);
+  }, 90_000);
+
+  it('three photos of someone else agree with each other and are refused against the sweep', async () => {
+    expect((await photos(() => 2)).r).toEqual({ failure: { kind: 'identity' } });
+  }, 90_000);
 });
 
 describe('the multi-face log (T1 2026-12-20: 4 of 105 frames during a phone look-left)', () => {

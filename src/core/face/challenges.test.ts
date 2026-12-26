@@ -156,6 +156,15 @@ describe('SUSTAIN is wall-clock time, not frames', () => {
     const drop = drive(detector('look-left'), 16, e => (e < 500 ? at() : e < 600 ? turnAt(1.1) : turnAt(0.7)));
     expect(drop.passed).toBe(false);
   });
+
+  it('raise-brows hysteresis: a raise that wavers just under the line passes; one that never reaches it does not', () => {
+    for (const fps of [4, 16]) {
+      const waver = (top: number) => drive(detector('raise-brows'), fps, e =>
+        at({ brow: NEUTRAL.brow + (e < 1500 ? 0 : BROW_DELTA * (Math.floor(e / 300) % 2 ? top : 0.85)) }));
+      expect(waver(1.35).passed, `${fps}`).toBe(true);
+      expect(waver(0.95).passed, `${fps}`).toBe(false);
+    }
+  });
 });
 
 describe('rolling references are fed only by NON-action frames', () => {
