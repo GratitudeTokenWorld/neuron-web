@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import type { BlockBackend } from '../engine/content/backend.js';
 import type { Cid } from '../engine/content/cid.js';
 
+const isMiss = (e: unknown): boolean => ['ENOENT', 'EIO', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+
 /**
  * Filesystem block backend — the zero-dependency default and bottom layer of the
  * storage tier (ARCHITECTURE.md §8.6). Outside `src/engine` because it imports
@@ -36,8 +38,9 @@ export class FileSystemBackend implements BlockBackend {
     const path = this.pathFor(cid);
     try {
       return new Uint8Array(await fs.readFile(path));
-    } catch {
-      return undefined; // absent or unreadable — a miss either way
+    } catch (e) {
+      if (isMiss(e)) return undefined; // absent or damaged
+      throw e; // too many open files, no permission: says nothing about the block
     }
   }
 
@@ -60,8 +63,10 @@ export class FileSystemBackend implements BlockBackend {
       await fs.unlink(path);
       if (this.used >= 0) this.used -= size;
       return size;
-    } catch {
-      return 0;
+    } catch (e) {
+      // 0 means "not held": a file the disk refused to remove is still there.
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+      throw e;
     }
   }
 

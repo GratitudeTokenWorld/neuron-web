@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -118,5 +118,21 @@ describe('FileSystemBackend', () => {
     await reopened.open();
     expect(reopened.used()).toBe(usedBefore);
     expect(reopened.available()).toBe(1024 * 1024 - usedBefore);
+  });
+});
+
+describe('FileSystemBackend — a refusal by the disk is not an answer', () => {
+  it('a delete that failed throws; a file that cannot be asked for is not a miss', async () => {
+    const be = new FileSystemBackend(root), bytes = new TextEncoder().encode('kept'), cid = cidOf(bytes), path = join(root, cid.slice(0, 2), cid);
+    await be.put(cid, bytes);
+    await fs.rm(path);
+    await fs.mkdir(path);                                  // unlink refuses a directory
+    await expect(be.delete(cid)).rejects.toThrow();
+    await fs.rm(path, { recursive: true });
+    expect(await be.delete(cid)).toBe(0);
+    const spy = vi.spyOn(fs, 'readFile').mockRejectedValue(Object.assign(new Error('EMFILE'), { code: 'EMFILE' }));
+    await expect(be.get(cid)).rejects.toThrow('EMFILE');
+    spy.mockRestore();
+    expect(await be.get(cid)).toBeUndefined();
   });
 });
