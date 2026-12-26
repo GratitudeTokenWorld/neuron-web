@@ -233,8 +233,6 @@ export interface FrameRecord {
   t: number;
   /** Detector input size used (224 or 320): a re-judge must use the same. */
   s: number;
-  /** 1 = the face was found only in the contrast copy (core/face/contrast.ts): a re-judge looks there, and nowhere else for the others. */
-  c?: 1;
 }
 
 export interface ActionSegment {
@@ -328,7 +326,7 @@ export function receiptProblem(r: unknown, rules: TranscriptRules): string | und
   for (const f of frames) {
     const ff = f as Record<string, unknown>;
     if (!ff || typeof ff.h !== 'string' || !HEX64.test(ff.h) || !Number.isSafeInteger(ff.t) || (ff.t as number) < last
-      || (ff.s !== 224 && ff.s !== 320) || (ff.c !== undefined && ff.c !== 1)) return 'receipt frame record malformed';
+      || (ff.s !== 224 && ff.s !== 320)) return 'receipt frame record malformed';
     last = ff.t as number;
   }
   const n = frames.length;
@@ -348,8 +346,6 @@ export function receiptProblem(r: unknown, rules: TranscriptRules): string | und
     seen.add(aa.action);
   }
   if (!Array.isArray(s.rests) || s.rests.length === 0 || s.rests.length > MAX_REST_FRAMES || !s.rests.every(idx)) return 'receipt rests malformed';
-  // Too dark for the detector is too dark to say whose face it is: such a frame may only follow an action.
-  for (const i of [s.legs, s.baseline, s.samples, s.rests].flat() as number[]) if ((frames[i] as FrameRecord).c) return 'receipt rests on a frame seen only in the contrast copy';
   return undefined;
 }
 

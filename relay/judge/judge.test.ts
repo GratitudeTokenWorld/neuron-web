@@ -3,11 +3,11 @@ import { generateKeyPair } from '../../src/engine/core/keys.js';
 import { drawSpotCheck, receiptProblem, signReceipt, verifyReceipt, type JudgeReceipt, type SpotDraw } from '../../src/core/judge-protocol.js';
 import { judgeSession, challengeOrder, newSessionStats, failureLine, FALLBACK_INPUT, STATIC_RUN, type JudgedSession, type SessionStats } from './session.js';
 import { FACE_ABSENCE_LIMIT_FRAMES, FACE_ABSENCE_LIMIT_MS } from '../../src/core/face/presence.js';
-import type { Detection, Look } from './analyzer.js';
+import type { Detection } from './analyzer.js';
 import { runSpotCheck } from './spot.js';
 import { sha256Hex, type FrameSource } from './frames.js';
 import { actionsWellFormed, TRANSCRIPT_RULES } from './service.js';
-import { descriptorOf, FakeAnalyzer, ScriptedPerson, frameOf, landmarksOf, poseOf as poseOfBytes, REST, type Pose } from './judge-fixtures.test-util.js';
+import { descriptorOf, FakeAnalyzer, ScriptedPerson, frameOf, poseOf as poseOfBytes, REST, type Pose } from './judge-fixtures.test-util.js';
 import { ONE_FACE, TURN_BACK, type CaptureCue } from '../../src/core/face/cues.js';
 
 /**
@@ -406,103 +406,11 @@ describe('at the relay frame rate (T1 2026-12-20: every real-camera session fail
     const { r, stats } = await run(src, new RelayRateAnalyzer());
     expect(r).toEqual({ failure: { kind: 'presence' } });
     const line = failureLine((r as { failure: { kind: 'presence' } }).failure, stats);
-    expect(line).toMatch(/^presence stage=action:[a-z-]+ passed=[a-z,-]+ frames=\d+ faces=\d+ noface=\d+ multi=0 undecodable=0 stalls=0 fallback=\d+ contrast=\d+ turnback=\d+ framegap=\d+ms size=640x480 luma=\d+ frac=0\.\d{3}\/max0\.\d{3} eyes=\[[^\]]+\] \| /);
+    expect(line).toMatch(/^presence stage=action:[a-z-]+ passed=[a-z,-]+ frames=\d+ faces=\d+ noface=\d+ multi=0 undecodable=0 stalls=0 fallback=\d+ turnback=\d+ framegap=\d+ms size=640x480 luma=\d+ frac=0\.\d{3}\/max0\.\d{3} eyes=\[[^\]]+\] \| /);
     expect(line).toMatch(new RegExp(`missrun=${FACE_ABSENCE_LIMIT_FRAMES}f .*openGap=\\d+ms limit=1000ms\\+10f ceiling=6000ms elapsed=\\d+ms lost$`));
     // Counts and times only.
     expect(line).not.toMatch(/descriptor|\[-?0\.\d+,/);
   }, 240_000);
-});
-
-/** A dim room: during the turn a face shows only in the contrast copy; `ghost` is what the copy shows in an empty room. */
-class DimAnalyzer extends FakeAnalyzer {
-  looks: string[] = [];
-  /** `flicker`: during the turn every other frame shows the ghost instead of the person. */
-  constructor(private readonly ghost?: { dx: number; scale: number }, private readonly flicker = false) { super(); }
-  override async analyze(jpeg: Uint8Array, size: number, withDescriptor: boolean, look: Look = 'plain'): Promise<Detection | null> {
-    this.looks.push(look);
-    const p = poseOfBytes(jpeg)!;
-    const none = { width: 640, height: 480, luma: 120, count: 0 };
-    if (p.faces === 0 || (this.flicker && p.turn && (p as Pose & { n: number }).n % 2)) {
-      if (!this.ghost || look === 'plain') return none;
-      const { dx, scale } = this.ghost;
-      return { ...none, count: 1, pts: landmarksOf(REST).map(q => ({ x: 320 + (q.x - 320) * scale + dx, y: 240 + (q.y - 240) * scale })) };
-    }
-    if (p.turn && look === 'plain') return none;
-    return super.analyze(jpeg, size, withDescriptor);
-  }
-}
-
-describe('a face the detector loses in poor light (2026-12-26: head turns on a laptop)', () => {
-  it('is found in the contrast copy, the check passes, and a checker reaches the same result from the recorded frames', async () => {
-    const person = new ScriptedPerson();
-    const stats = newSessionStats();
-    const r = await judgeSession(new DimAnalyzer(), person, { cue: c => person.onCue(c), steps: () => {} }, challengeOrder(), stats);
-    if ('failure' in r) throw new Error(failureLine(r.failure, stats));
-    expect(stats.contrast).toBeGreaterThan(0);
-    const turn = r.segments.actions.findIndex(a => a.action.startsWith('look-'));
-    const draw = drawSpotCheck(r.segments, fixed([turn, 0, 1, 2]))!;
-    expect(draw.action.action).toMatch(/^look-/);
-    const frames = new Map(draw.indices.map(i => [i, person.used[i]!]));
-    expect(await runSpotCheck(new DimAnalyzer(), receiptFor(r), draw, frames)).toMatchObject({ ok: true });
-    // Not one of them carries the baseline, the sweep, a rest frame or the stored face.
-    expect([r.segments.legs, r.segments.baseline, r.segments.samples, r.segments.rests].flat().filter(i => r.frames[i]!.c)).toEqual([]);
-    const marked = r.frames.findIndex(f => f.c);
-    for (const over of [{ rests: [marked] }, { samples: [marked, ...r.segments.samples.slice(1)] }]) {
-      expect(receiptProblem(receiptFor({ ...r, segments: { ...r.segments, ...over } }), TRANSCRIPT_RULES)).toMatch(/contrast copy/);
-    }
-  }, 120_000);
-
-  it('a background "face" the judge turned down is not a face for the checker either', async () => {
-    const ghost = { dx: 250, scale: 1 };
-    const person = new ScriptedPerson();
-    const r = await judgeSession(new DimAnalyzer(ghost, true), person, { cue: c => person.onCue(c), steps: () => {} }, challengeOrder());
-    if ('failure' in r) throw new Error(JSON.stringify(r.failure));
-    const turn = r.segments.actions.findIndex(a => a.action.startsWith('look-'));
-    const { from, pass } = r.segments.actions[turn]!;
-    const turned = r.frames.slice(from, pass + 1).filter((_, i) => poseOfBytes(person.used[from + i]!)!.turn);
-    expect(turned.some(f => !f.c) && turned.some(f => f.c)).toBe(true);
-    const draw = drawSpotCheck(r.segments, fixed([turn, 0, 1, 2]))!;
-    expect(await runSpotCheck(new DimAnalyzer(ghost, true), receiptFor(r), draw, new Map(draw.indices.map(i => [i, person.used[i]!])))).toMatchObject({ ok: true });
-  }, 120_000);
-
-  it('setup and the final photos never use the copy: a face seen only there is not stored', async () => {
-    class OnlyInCopy extends FakeAnalyzer {
-      constructor(private readonly dark: (stage: string) => boolean, private readonly stats: SessionStats) { super(); }
-      override async analyze(jpeg: Uint8Array, size: number, withDescriptor: boolean, look: Look = 'plain'): Promise<Detection | null> {
-        if (this.dark(this.stats.stage) && look === 'plain') return { width: 640, height: 480, luma: 120, count: 0 };
-        return super.analyze(jpeg, size, withDescriptor);
-      }
-    }
-    for (const part of ['setup:leg', 'capture:']) {
-      const stats = newSessionStats();
-      const person = new ScriptedPerson();
-      const r = await judgeSession(new OnlyInCopy(s => s.startsWith(part), stats), person, { cue: c => person.onCue(c), steps: () => {} }, challengeOrder(), stats);
-      expect(r, part).toHaveProperty('failure');
-      expect(stats.contrast, part).toBe(0);
-    }
-  }, 120_000);
-
-  it.each([['elsewhere', { dx: 250, scale: 1 }], ['far too small', { dx: 0, scale: 0.3 }], ['far too large', { dx: 0, scale: 2.5 }]])(
-    'a "face" the copy shows %s does not stand in for someone who left', async (_, ghost) => {
-      let acting = false;
-      const { src } = sporadic(new ScriptedPerson(), () => false, { after: () => acting, who: 1, gap: 1000 });
-      const onCue = src.onCue;
-      src.onCue = (c: CaptureCue) => { if (ACTION_GUIDES.has(c.guide)) acting = true; onCue(c); };
-      const stats = newSessionStats();
-      const r = await judgeSession(new DimAnalyzer(ghost), src as unknown as ScriptedPerson, { cue: src.onCue, steps: () => {} }, challengeOrder(), stats);
-      expect(r).toEqual({ failure: { kind: 'presence' } });
-      expect(stats.contrast).toBe(0);
-    }, 120_000);
-
-  it('an empty stream costs no extra look: the copy is made only once a face has been seen', async () => {
-    const det = new DimAnalyzer({ dx: 0, scale: 1 });
-    const person = new ScriptedPerson();
-    setTimeout(() => { person.closed = true; }, 1500);
-    const { src } = sporadic(person, () => true);
-    await judgeSession(det, src as unknown as ScriptedPerson, { cue: src.onCue, steps: () => {} }, challengeOrder());
-    expect(det.looks.length).toBeGreaterThan(3);
-    expect(new Set(det.looks)).toEqual(new Set(['plain']));
-  }, 30_000);
 });
 
 describe('turning so far that the face disappears (2026-12-26: "out of view" on every laptop turn)', () => {

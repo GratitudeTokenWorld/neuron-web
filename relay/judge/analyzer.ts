@@ -19,12 +19,8 @@ export interface Detection {
 /** null: not a decodable JPEG, or the worker failed on it — a missed frame. */
 export type Analysis = Detection | null;
 
-/** Where a face is looked for: in the picture, or in its contrast copy (core/face/contrast.ts). */
-export type Look = 'plain' | 'contrast';
-
 export interface Analyzer {
-  /** `look` defaults to 'plain'. */
-  analyze(jpeg: Uint8Array, inputSize: number, withDescriptor: boolean, look?: Look): Promise<Analysis>;
+  analyze(jpeg: Uint8Array, inputSize: number, withDescriptor: boolean): Promise<Analysis>;
   /** Frames it can judge at once (worker processes). */
   readonly size: number;
   /** Measured worker time per frame (moving average), null until measured. */
