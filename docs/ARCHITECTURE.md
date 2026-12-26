@@ -1215,6 +1215,7 @@ block-store scans `relay/block-queries.ts`.
 | `GET /token?id=` | NFT mint proof against the **minter's** chain | `verifyMintProof` (shares `verifyChainInclusion` with the send proof) | flat | linear scan for the mint |
 | `GET /block?hash=` | one block, display-only | content hash + signature; never applied to the ledger | one block | keyed |
 | `GET /providers?limit=&salt=` | providers' own signed register/deregister blocks, `limit` from the asker's salt on the relay's keyed ring (T4) of **listed** providers — open archived here, a beacon heard within `DISCOVERY_LISTED_MS` (§8.4) | signatures (`engine/content/provider-discovery.ts`); held separately from chain state (`isAuthoritative`) — feeds selection, never settlement validation | `limit` default 20, cap 50 | indexed (`relay/engine-row-store.ts`): O(limit); the ring's remover is the presence sweep |
+| `GET /providers?pub=…&pub=…` | `genesis`: each named account's genesis block, and its main's for a sub-account (§8.2, D33.2) | the open rule and `subOpenError` (`content/holder-proof.ts`) — a relay can only leave one out | 50 names | indexed: O(names) |
 | `GET /files?cid=\|owner=\|withdrawn=1` | uploaders' signed file records; `total` is **this archive's** count, never a network total | uploader signature over a payload **rebuilt from the record's fields** (`engine/content/file-index.ts`) | `limit` default 50, cap 200 | scans the file store; `cid` miss → backfill |
 | `GET /files?cid=&holders=1` | adds `lists`: each live uploader's signed list of the holders it has proven, plus those uploaders' records (D32 (a), §8.5) | owner signature over a payload rebuilt from the fields, and that owner's own live record no newer than the list (`engine/content/holder-list.ts`) | ≤ 5 lists of ≤ 30 holders, ≤ 2,560 B each | as above |
 | `POST`/`GET /keyblob` | an account's v3 encrypted-key blob — owner-signed; it opens nothing without PIN and relay-held share (§10.3) | owner signature over the blob (`engine/core/key-blob-sig.ts`), and the pub against the one `/resolve` names (S25) | per-IP limited — friction, not the boundary | keyed by `network:pub`; by username through a name index; store capped at 100,000 |
@@ -1398,6 +1399,11 @@ defaults to a **20 s** timeout, not `retrieve`'s 10-minute chunk deadline,
 which once left the UI on "Checking…" for ten minutes and stopped the network
 re-placing content that had gone missing.
 
+Spot checks reach confirmed holders known only from `/providers` too, so an
+away holder is evicted after two failures; when it returns, repair asks it
+again and it counts once more (T9 step 6). Blocks up to `MAX_PUSH_BYTES` are
+pushed again though it still holds them.
+
 **Measured, not asserted** (`src/engine/sim/repair.ts`, which drives the shipping
 `planRepair`/`planRejoin` rather than a model of them). Holding churn, fleet and
 lease fixed and varying only the repair budget, at ~7.9 replica-assignments lost
@@ -1426,8 +1432,9 @@ which is why `durable` is defined on final replica count and not on the ratio.
 must not count as separate replicas". Distinctness is by **failure domain**, not
 by public key. `planRepair` takes a `domainOf` mapper, counts live holders by
 distinct domain, and refuses to place a second copy in a domain already
-represented; `selectProviders` will not offer two keys from one `deviceId`
-(`selectionCandidates`, `storage/selection.ts`); and
+represented; `selectProviders` offers at most one key per domain and per
+`deviceId`, and none in a domain the file's live holders already fill
+(`pickAcrossRegions`, `storage/selection.ts`); and
 `liveHolderCount` (`storage/domains.ts`) counts domains too, so the placement rule and the health
 number cannot disagree.
 
@@ -1442,10 +1449,37 @@ direction — **observation replaces testimony**
 (`engine/content/failure-domain.ts`). Do not ask a node what machine it is on;
 watch when it fails. Two holders that go down together are one domain whatever
 they claim, and the only way to look independent is to *be* independent, which
-costs real separate infrastructure rather than a new identifier. `deviceId`
-survives as a hint that can only **merge** holders, never split them: admitting
-co-location costs the admitter something, so it is believable, while claiming
-separateness is free.
+costs real separate infrastructure rather than a new identifier.
+
+**Only a PROVEN hint merges** (2026-12-26, `content/holder-proof.ts`). Merging is
+transitive and a `deviceId` is public text, so one human's 16 devices copying 16
+strangers' ids once merged all 16 into one copy. Two proofs exist. *One human*:
+a chain's genesis is an attested open, or a device's, which its main key signed.
+*One backing*: a key kept in the device's own storage signs each provider served
+from it, and the provider signs that it accepts the key — both, or a stranger's
+key could collect honest providers. Both travel beside the presence beacon
+(`backings`, up to 4, so a shared bucket's key can join later). A bare `deviceId`
+still keeps two holders naming it off one file, and does nothing else. The
+residual is a nuisance: one human copying your id can take your place in a file,
+once per file. An envelope older than a lease proves nothing, so a relay cannot
+join two providers again with one it kept. What stays: a group once proven is
+never left, not even by replacing the key (§13 S68).
+
+**A holder whose human is not shown counts for nothing** (D33.2,
+`storage/holder-proofs.ts`): not toward the target, the handoff or the release
+of the own copy, and it is chosen for no new copy; it may go on holding and
+serving. Almost every holder is known from a relay page only, so the owner asks
+every relay by name (`GET /providers?pub=…`) for the genesis of each provider and
+holder not shown yet, and checks it with the ledger's rules. A relay that hides
+or falsifies one can only delay the count: one block per relay and account is
+tried, so false ones never displace another relay's genuine one. Whatever is
+newly proven, also by a chain that reached this ledger, drops the cached domains
+and is saved with the holder's files at once. A proof is remembered as long as the provider or
+holder is, so neither a restart nor a dropped
+declaration undoes it. *Repair:* unshown holders are neither dropped nor
+replaced by other unshown ones; shown providers fill the shortfall, and past
+`MAX_REPLICA_TARGET` holders that count for nothing are released first
+(`planRepair`).
 
 Four properties that make it safe rather than merely clever:
 
@@ -1691,7 +1725,8 @@ manifests; a stranger's content is never a candidate, and with no own block of
   provider's own signed register/deregister blocks — the durable half — and the
   caller merges presence over it for the address. Discovered records are held
   separately from chains we hold (`isAuthoritative`): they feed selection, never
-  settlement validation.
+  settlement validation. Asked by name (`pub=`), the same route returns the
+  genesis blocks that show which human each provider is (§8.2).
 - **A page lists the plausibly alive** (2026-12-20). A relay offers a registered
   provider only while it is **listed**: its attested open is archived there AND
   it heard a newer presence beacon from it within `DISCOVERY_LISTED_MS` (three
@@ -2533,6 +2568,13 @@ tolerated gap — after setup or between sweep legs — fails as `identity` (tes
 perform both at the relay frame rate, `relay/judge/judge.test.ts`). A frame with
 no face at the requested input size is looked at once more at the other size
 (320 ↔ 224) and recorded at the size that found it, which the checker replays.
+Still none during an action or the rest after it: both sizes again on a copy with
+its contrast evened out region by region (`core/face/contrast.ts`; turned faces in poor light).
+Only the POSITION comes from the copy — landmarks and descriptor are read from the
+original pixels — and only within the last face's own size of its place (`nearLast`),
+because the copy also shows "faces" in empty backgrounds. The receipt marks such a
+frame (`c`), so the checker looks where the judge did; it may not be a setup, rest or
+sample frame (`receiptProblem`): too dark to detect is too dark to say who it is.
 Setup framing (`calibration.ts`): start at frac ≤ 0.30 with ≥ 0.15 eye spans
 between the face outline and the frame edge, the "back" leg ends ≤ 0.30, and
 "closer" is never cued past 0.42 (`DETECT_MAX_FRAC`) or with the outline cut off
@@ -2568,13 +2610,6 @@ toward a camera and acting passes the checker, whose 1:N gate still allows that
 stranger only `FACE_MAX` accounts. Two relays of one operator in one zone are
 one failure domain (§10.5), so today the checker defends against a broken or
 buggy judge more than a hostile one. It raises the price of a Sybil; it proves
-Still none during an action or the rest after it: both sizes again on a copy with
-its contrast evened out region by region (`core/face/contrast.ts`; turned faces in poor light).
-Only the POSITION comes from the copy — landmarks and descriptor are read from the
-original pixels — and only within the last face's own size of its place (`nearLast`),
-because the copy also shows "faces" in empty backgrounds. The receipt marks such a
-frame (`c`), so the checker looks where the judge did; it may not be a setup, rest or
-sample frame (`receiptProblem`): too dark to detect is too dark to say who it is.
 neither a camera nor a human (§13 S38).
 
 *Cost* (MEASURED 2026-12-20, `scripts/judge-bench.mts` on both `b2i.2c-2g`
@@ -2710,8 +2745,8 @@ cosigners referee the cut, as they do a recall:
   the archive, presence and discovery (a sub's genesis counts as an open for
   `hasOpen`, so one human can list ≤ 17 storage devices).
 - Storage failure domains (`network/storage/domains.ts`): one human's devices
-  and the main share a `human:<main>` hint, which can only MERGE holders — one
-  person's devices are one copy (`failure-domain.test.ts`).
+  and the main are one copy, held chain or not — here the main must be seen to be
+  attested, or the device counts for nothing (§8.2, `holder-counting.test.ts`).
 - **Not collapsed:** the distinct-reader floor (S4) — a settle block is
   validated by every holder, so `rootOf` there would have to be deterministic
   from the receipts alone; it is not passed, and three fresh keys pass the floor
@@ -3029,7 +3064,10 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S62 | **A testnet reset also wipes another network's data on the same relay (2026-12-24, read from code).** `performNetworkWipe` clears every store whatever the network, and `followPeerGenerations` runs it on a peer's word. Harmless while testnet is the only network; with mainnet on the same box, a testnet operator or one peer relay erases mainnet's archive and recovery shares there. Faces of another network are kept. | **open** — before mainnet | `relay/generation.ts` |
 | S63 | **Nothing tells a reader who holds someone else's file (2026-12-25, read from code, DERIVED).** Holder addresses are kept only for files this device owns (`gossip-observations.ts`), and a file record names no holder, so any other reader asks the 8 providers it heard from last. With 10 copies that finds a holder 98 % of the time among 30 providers, 7.8 % among 1,000 and 0.08 % among 100,000; 30 copies among 1,000 is 22 %. Test networks are too small to show it. More copies do not fix it. | **FIXED 2026-12-26** by the owner-signed holder list (D32 (a), §8.5). A test with 40 providers fails to read without the list and reads with it (`storage/app-reads.test.ts`); not yet run on live relays. Hardened the same day after an adversarial review (trickling holders, lost lists, replay after the tombstone, one human's 17 keys, a hung relay, short sessions, API reads). Left: a list goes stale while the owner is offline and stops counting after 15 days, so a file whose owner is gone falls back to the providers a reader knows; a list a relay lost comes back within a day; where ONLY listed holders have the file, hostile ones sending just above 14 KB/s can delay it by up to about a minute, once per file (8, 24, 56 s); a relay that lacks the tombstone (rebuilt, or its store past 200,000 records) takes a replayed list for the rest of its 15 days; a reader cannot tell which lists come from one human, only honest relays filter that; a holder the reader does not know as a provider serves unpaid; the list shows everyone who holds a public file; an attested accomplice can still put another's address in its own beacon (S35), one dial and one small request per reader and file | `engine/content/holder-list.ts`, `sim/popular-file.ts` |
 | S64 | **Every block was downloaded from up to 8 peers in full (2026-12-25).** Reads raced whole blocks and the transport cannot cancel a loser, so a read cost its holders up to 8× the bytes, and the reader too; a holder taking a copy did the same to the owner. | **FIXED 2026-12-25**: every candidate is asked for the first 16 KB, one is downloaded from, another joins only if it fails, stalls 2 s or takes 8 s (`smoke/peer-fetch.ts`). A test counts the bytes: 1 MB read from 8 holders sends 1.13 MB, was 8 | `sim/popular-file.ts` |
+| S65 | **The rules that decide what is a copy did not reach holders known only from a relay page (2026-12-26, MEASURED on the shipping modules)** — nearly all of them in a large network. Three holders that failed together counted as 3 copies, 16 devices of one human as 16, and a confirmed holder was never spot-checked, so nothing renewed its lease. | **FIXED 2026-12-26** (D33.2, §8.2): the rules run over every known provider and holder, and one whose human is not shown is not counted. **Left:** relays must be updated first (SUPERNODE.md → *Mixed versions*); not measured in a running large network | `storage/holder-proofs.ts`, `storage/domains.ts`; `holder-counting.test.ts` |
+| S66 | **Copying public device ids merged honest strangers (2026-12-26, MEASURED).** One human's 16 devices, each naming another provider's `deviceId`, turned 16 honest domains into 1: the owner counted 1 copy and repair found nobody it might add. S65's fix alone would have made this reachable for everyone. | **FIXED 2026-12-26** with S65: only proven hints merge (§8.2). **Left:** a copied id can still keep its owner out of a file that the copier holds; two accounts on one device whose client is too old to sign its device key count twice until it updates | `content/holder-proof.ts` |
 | S67 | **One bad message stopped a whole relay (2026-12-26, MEASURED locally).** `ws` reports an oversized or malformed message as an `'error'` event, and the judge, spot-check and smoke-hub sockets had no listener, so Node ended the process. No ticket or key was needed, and it could be repeated after every restart, which stops sign-up and recovery for everyone. | **FIXED 2026-12-26**, live on both relays: each socket gets its listener before anything else, tested with an oversized and a malformed message (SCREENING §34a) | `relay/judge/service.ts`, `relay/smoke-hub.ts` |
+| S68 | **A proven backing group can never be left (2026-12-26, MEASURED on the shipping modules).** Whoever can read a device's local storage can copy its backing key and sign their own devices with it. Merging is transitive and one human's devices are one, so one human with 2 devices and 8 leaked keys turned 9 domains into 1; after all 8 victims replaced their keys it was still 1, because a group is remembered as long as the holder. So the remedy in `research/2026-12-26/storage-node.md` §5.6 ("replaces the group key") does not work. Effect: undercounting and extra repair, never a lost copy. How a key would leak is ASSUMED. | **open — a decision**: forgetting a group lets a pair drop its declaration to be counted twice, though such a pair can as well never declare. Options: a membership lapses if not proven again within a set time; or the merge through a backing key is not transitive across humans. **Fixed the same day:** envelopes older than a lease are ignored (a 300-day-old one re-joined two people who had moved apart) | `content/holder-proof.ts`, `storage/holder-proofs.ts` (`noteBackings`) |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |

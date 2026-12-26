@@ -309,6 +309,40 @@ export async function fetchProviders(
   return [...byHash.values()];
 }
 
+/** Accounts one `/providers?pub=…` GET may name — relay/routes-archive.ts → MAX_GENESIS_QUERY. */
+export const GENESIS_QUERY_MAX = 50;
+
+/**
+ * The genesis blocks that show which human is behind each of `pubs`
+ * (GET /providers?pub=…): its own, and its main's for a sub-account. EVERY
+ * relay is asked and each one's answer returned apart, so one that hides or
+ * falsifies a genesis is worked around. UNVERIFIED — storage/holder-proofs.ts checks each. A relay older than
+ * this answers a page of providers instead, which carries no `genesis`. At
+ * most GENESIS_QUERY_MAX accounts are asked about; never throws.
+ */
+export async function fetchProviderGenesis(
+  bases: readonly string[],
+  network: string,
+  pubs: readonly string[],
+  fetchFn: typeof fetch = (...args) => fetch(...args),
+  timeoutMs = 5_000,
+  onBaseResult?: BaseResultReporter,
+): Promise<string[][]> {
+  const asked = [...new Set(pubs)].slice(0, GENESIS_QUERY_MAX);
+  if (asked.length === 0) return [];
+  const params = new URLSearchParams({ network, limit: '1' });
+  for (const p of asked) params.append('pub', p);
+  return Promise.all(bases.map(async (base) => {
+    try {
+      const res = await fetchFn(`${base}/providers?${params.toString()}`, { signal: AbortSignal.timeout(timeoutMs) });
+      onBaseResult?.(base, res.ok);
+      const body = res.ok ? (await res.json()) as { genesis?: unknown } | null : null;
+      // A device's genesis and its main's: more than that per account is not an answer.
+      return Array.isArray(body?.genesis) ? body.genesis.slice(0, 2 * asked.length).filter((t): t is string => typeof t === 'string') : [];
+    } catch { onBaseResult?.(base, false); return []; }
+  }));
+}
+
 /** Accounts one /presence GET may name — relay/presence.ts → MAX_PRESENCE_QUERY. */
 export const PRESENCE_QUERY_MAX = 64;
 

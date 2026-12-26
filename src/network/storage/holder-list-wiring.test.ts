@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 
-vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined }));
+vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined, deviceGroupKey: () => undefined }));
 
 import { StorageManager } from '../storage-manager';
 import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
@@ -9,6 +9,7 @@ import { testLedger } from '../../ledger/test-ledger';
 import { receiptSigningPayload, signStorageMsg } from '../storage-signing';
 import type { HolderList } from '../../engine/content/holder-list';
 import type { StorageReceipt } from './types';
+import type { Block } from '../../engine/core/block';
 
 /**
  * D32 (a) through the real StorageManager: a file published as public, a holder
@@ -48,6 +49,7 @@ async function device(disk: { tracked: Map<string, Rec>; files: Map<string, Rec>
     pub: holderPub, deviceId: 'elsewhere', registeredAt: Date.now(), capacityGB: 10, lastActualStoredBytes: 0,
     smokeAddr: 'addr-holder', avgLatencyMs: 0, spotCheckPassRate: 1, score: 1, discovered: true,
   }]);
+  vi.spyOn(ledger, 'getAccountChain').mockImplementation(pub => (pub === holderPub ? [{ type: 'open' } as Block] : []));   // its human is shown
   const sm = new StorageManager(ledger, net as never, store as never, new Map([[ownerPub, owner]]));
   const lists: HolderList[] = [];
   sm.setHolderListTransport(async (l) => { lists.push(l); return 1; });

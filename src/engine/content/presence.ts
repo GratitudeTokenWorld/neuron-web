@@ -12,6 +12,7 @@
  */
 
 import { STORAGE_EPOCH_MS } from './provider-ledger.js';
+import type { Backing } from './holder-proof.js';
 
 /**
  * How often a holder re-posts its beacon (StorageManager's stats timer): 30 min
@@ -57,6 +58,14 @@ export function presencePayload(b: PresenceBeacon): string {
 export interface SignedPresence {
   beacon: PresenceBeacon;
   signature: string;
+  /**
+   * The backing keys that signed this provider, and the provider's signature
+   * over beacon and backings together (holder-proof.ts). Outside `beacon`, so
+   * `signature` stays the v1 one: a relay or client that knows only v1 drops
+   * these two and still routes by the rest.
+   */
+  backings?: Backing[];
+  backingsSignature?: string;
 }
 
 /**

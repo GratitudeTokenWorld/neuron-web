@@ -4,11 +4,13 @@
  * authorise anything.
  */
 
+import { generateKeyPair, publicKeyFromPrivate, type KeyPair } from '../../engine/core/keys';
 import { MAX_REGION_HINT_LENGTH } from '../../engine/content/presence';
 
 /**
  * A stable per-device ID in localStorage (survives reloads, unlike the peerId).
- * ⚠ A HINT only — self-asserted, so it may merge failure domains, never split them.
+ * ⚠ A HINT only — public and self-asserted, so it merges no failure domains
+ * (storage/domains.ts): it keeps two holders naming it off one file, no more.
  */
 export function getDeviceId(): string {
   try {
@@ -16,6 +18,22 @@ export function getDeviceId(): string {
     if (!id) { id = crypto.randomUUID(); localStorage.setItem('neuronchain_device_id', id); }
     return id;
   } catch { return ''; }
+}
+
+/**
+ * This device's backing key (engine/content/holder-proof.ts): it signs every
+ * account that serves from here, so two of them count as one copy. Kept beside
+ * the bytes it speaks for and never sent; whoever has it can only join this
+ * device's group. Undefined without storage: no group is claimed.
+ */
+export function deviceGroupKey(): KeyPair | undefined {
+  try {
+    const priv = localStorage.getItem('neuronchain_device_group');
+    if (priv) return { priv, pub: publicKeyFromPrivate(priv) };
+    const key = generateKeyPair();
+    localStorage.setItem('neuronchain_device_group', key.priv);
+    return key;
+  } catch { return undefined; }
 }
 
 // Longest region hint we will put on the wire (rides the beacon's `countryCode`):

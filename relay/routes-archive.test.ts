@@ -4,7 +4,10 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { sign } from '../src/engine/core/keys.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { accountStore, archiveAccountRecord, clearAccounts } from './accounts.js';
-import { handleBlock, handleFiles, handleHeadProof, handlePendingSends, handleProviders, handleResolve, handleToken } from './routes-archive.js';
+import { handleBlock, handleFiles, handleHeadProof, handlePendingSends, handleProviders, handleResolve, handleToken, MAX_GENESIS_QUERY } from './routes-archive.js';
+import { GENESIS_QUERY_MAX } from '../src/network/account-resolver.js';
+import { createSubOpenBlock } from '../src/engine/core/sub-accounts.js';
+import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import { nftTokenId } from '../src/engine/core/nft.js';
 import { TestChain, b64Of } from './test-chains.js';
 import { encodeBlock } from '../src/engine/core/block.js';
@@ -310,5 +313,32 @@ describe('/files?holders=1 — the owners\' holder lists, on request (D32 (a))',
     list(kp, now - 2);
     await announce(kp, now - 1, true);
     expect(ask(`cid=${CID}&holders=1`)).toMatchObject({ lists: [], records: [{ removed: true }] });
+  });
+});
+
+// ── Which human is behind a provider (D33.2) ─────────────────────────────────
+
+describe('/providers?pub=… shows the human behind each named account', () => {
+  const ask = (...pubs: string[]) => get(handleProviders, `/providers?network=testnet&limit=1${pubs.map(p => `&pub=${p}`).join('')}`);
+  function subOf(main: TestChain) {
+    const keys = generateKeyPair();
+    return { keys, genesis: createSubOpenBlock({ network: 'testnet', child: keys, parent: main.kp, label: 'home', timestamp: 2_000 }, new AccountAccumulator()) };
+  }
+
+  it('an account: its open; a device: its delegation and its main\'s open, each once; nothing about a stranger; no walk', () => {
+    const main = new TestChain();
+    const other = new TestChain();
+    const a = subOf(main), b = subOf(main);
+    for (const x of [main.blocks[0]!, other.blocks[0]!, a.genesis, b.genesis]) archiveEngineBlock(encodeBlock(x), 'testnet');
+    forbidScans(engineBlockStore);
+    expect(ask(other.pub).body).toEqual({ blocks: [], genesis: [b64Of(other.blocks[0]!)] });
+    expect(ask(a.keys.pub, b.keys.pub, main.pub).body.genesis).toEqual([b64Of(a.genesis), b64Of(main.blocks[0]!), b64Of(b.genesis)]);
+    expect(ask(generateKeyPair().pub).body.genesis).toEqual([]);
+    expect(get(handleProviders, `/providers?network=mainnet&pub=${main.pub}`).body.genesis).toEqual([]);
+  });
+
+  it('names at most MAX_GENESIS_QUERY accounts', () => {
+    expect(MAX_GENESIS_QUERY).toBe(GENESIS_QUERY_MAX);
+    expect(ask(...Array.from({ length: MAX_GENESIS_QUERY + 1 }, (_, i) => `p${i}`)).status).toBe(400);
   });
 });

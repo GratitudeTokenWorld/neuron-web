@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 
-vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined }));
+vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined, deviceGroupKey: () => undefined }));
 
 import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId, engineKeysFromAppPrivate } from '../../ledger/key-bridge';
@@ -105,7 +105,8 @@ function node(
     isProviderLive: () => true,
     getStorageProviders: () => [...providers.values()],
     identityPolicy: opts.identityPolicy,
-    getAccountChain: (pub: string) => opts.chains?.get(pub) ?? [],
+    // Each other provider is shown to be its own human (D33.2).
+    getAccountChain: (pub: string) => opts.chains?.get(pub) ?? (pub !== local.pub && providers.has(pub) ? [{ type: 'open' }] : []),
   };
   const store = {
     isStarted: () => true,

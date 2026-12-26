@@ -10,6 +10,7 @@ import {
   onPresenceOpenMissing, logPresenceCounts,
 } from './presence.js';
 import { presenceRepostMs } from '../src/engine/content/presence.js';
+import { backingsPayload, signBacking } from '../src/engine/content/holder-proof.js';
 import { accountStore, archiveAccountRecord, clearAccounts } from './accounts.js';
 import { accountRecordPayload } from '../src/network/account-resolver.js';
 import { archiveEngineBlock, clearEngineBlocks } from './engine-blocks.js';
@@ -69,6 +70,26 @@ describe('relay presence — a beacon is held only as its signer wrote it (D8)',
       { beacon: { pub: 'p'.repeat(129), ts: NOW }, signature: 's' }]) {
       expect(acceptPresence(bad, 'testnet', NOW, known(alice))).toBe('malformed');
     }
+  });
+
+  it('backings: kept as the provider signed them, dropped otherwise, and added to the same beacon posted without them', () => {
+    const plain = beacon(alice, NOW);
+    const backings = [signBacking(generateKeyPair(), 'testnet', alice.pub)];
+    const by = (kp: KeyPair, network = 'testnet') => ({ ...plain, backings, backingsSignature: sign(backingsPayload(network, plain.beacon, backings), kp.priv) });
+    const held = () => lookupPresence('testnet', [alice.pub], NOW)[0];
+    // A stranger hangs keys on alice's beacon, or replays them from elsewhere: the beacon stays, they go.
+    for (const bad of [by(mallory), by(alice, 'mainnet'), { ...plain, backings }, { ...plain, backings: 'x', backingsSignature: 'y' },
+      { ...by(alice), backings: [...backings, ...backings] }]) {
+      clearPresence();
+      expect(acceptPresence(bad, 'testnet', NOW, known(alice))).toBe('stored');
+      expect(held()).toEqual(plain);
+    }
+    // Someone posted alice's beacon stripped before she reached this relay herself.
+    expect(acceptPresence({ ...by(alice), extra: 1 }, 'testnet', NOW, known(alice))).toBe('stored');
+    expect(held()).toEqual(by(alice));
+    expect(acceptPresence(by(alice), 'testnet', NOW, known(alice))).toBe('stale');
+    expect(acceptPresence(plain, 'testnet', NOW, known(alice))).toBe('stale');
+    expect(held()).toEqual(by(alice));
   });
 
   it('never stores fields the signature does not cover', () => {

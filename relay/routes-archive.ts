@@ -14,7 +14,7 @@ import { bytesToHex } from '../src/engine/core/hash.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { engineBlockStore } from './engine-blocks.js';
 import {
-  buildEarlierAnswer, buildStartAnswer, selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends,
+  buildEarlierAnswer, buildStartAnswer, selectGenesisBlocks, selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends,
 } from './block-queries.js';
 import { fileStore, type StoredFileRecord } from './files.js';
 import { holderListsFor } from './holder-lists.js';
@@ -26,6 +26,9 @@ import { requestArchiveBackfill, requestInboundBackfill, requestRecordBackfill }
 
 const query = (req: IncomingMessage) => new URL(req.url!, 'http://localhost').searchParams;
 
+/** Accounts one `/providers?pub=…` may name (account-resolver.ts → GENESIS_QUERY_MAX). */
+export const MAX_GENESIS_QUERY = 50;
+
 export function handleProviders(req: IncomingMessage, res: ServerResponse) {
   // Provider discovery: GET /providers?network=<n>&limit=<k> (ARCHITECTURE.md
   // §8.4). Serves the PROVIDERS' own signed blocks, so a relay can choose
@@ -33,6 +36,17 @@ export function handleProviders(req: IncomingMessage, res: ServerResponse) {
   // the O(N) firehose over HTTP.
   const q = query(req);
   const network = networkParam(q);
+  // GET /providers?network=<n>&pub=<a>&pub=<b>…: which human is behind each
+  // named account — genesis blocks, so nobody has to believe this relay (D33.2).
+  const named = q.getAll('pub');
+  if (named.length > 0) {
+    if (named.length > MAX_GENESIS_QUERY) {
+      res.writeHead(400, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ error: `name at most ${MAX_GENESIS_QUERY} accounts as pub=…` })); return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+    res.end(JSON.stringify({ blocks: [], genesis: selectGenesisBlocks(engineBlockStore, network, named) })); return;
+  }
   const limit = Math.min(Math.max(Number(q.get('limit')) || 20, 1), 50);
   // T4: the asker's salt picks where its page starts on the ring; none given
   // (an old client), a fresh one, so no fixed page exists to aim at.

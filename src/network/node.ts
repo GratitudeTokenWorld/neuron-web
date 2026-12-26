@@ -3,7 +3,7 @@ import { EngineLedger } from '../ledger/engine-ledger';
 import type { QuorumPolicy } from '../engine/core/attestation';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
 import {
-  resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchFileRecords, fetchPresence, postPresence,
+  resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchProviderGenesis, fetchFileRecords, fetchPresence, postPresence,
   fetchCalibration, postCalibration, postHolderList, fetchCheckpointStart, fetchEarlierBlock,
 } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
@@ -168,6 +168,8 @@ export class NeuronNode extends EventEmitter {
     // folds tombstones away, so a withdrawal could never be confirmed and was
     // re-published (as identical bytes gossip dedups) until the attempts ran out.
     // Presence is asked of the relays, never gossiped (DECISIONS.md D8).
+    this.storage.setGenesisTransport((pubs) => fetchProviderGenesis(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
+      (base, ok) => this.reportRelayBase(base, ok)));
     this.storage.setPresenceTransport({
       post: (env) => postPresence(this.relayResolveBases(), this.ledger.network, env),
       fetch: (pubs, onBeacons) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
@@ -762,7 +764,8 @@ export class NeuronNode extends EventEmitter {
       this.storage.applyKnownPresence();
       // Then where they are: beacons are asked of the relays (D8), so a fresh
       // device can address the providers it just discovered.
-      await this.storage.refreshPresence();
+      // And who: a provider counts as a copy only once its human is shown (D33.2).
+      await Promise.all([this.storage.refreshPresence(), this.storage.showHumans()]);
       this.emit('storage:providers-updated');
       return records.length;
     } catch {

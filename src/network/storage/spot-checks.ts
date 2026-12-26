@@ -15,7 +15,7 @@ import { isOtherDevice } from './selection';
 import type { StorageReceipt, TrackedCid } from './types';
 
 export interface SpotCheckDeps {
-  ledger: Pick<EngineLedger, 'storageProviders' | 'getStorageProviders' | 'providerLedger'>;
+  ledger: Pick<EngineLedger, 'getStorageProviders' | 'providerLedger'>;
   store: Pick<SmokeStore, 'isStarted' | 'fetchBlockFromProvider' | 'verifyBlockIntegrity'>;
   localKeys: Map<string, KeyPair>;
   trackedCids: Map<string, TrackedCid>;
@@ -44,7 +44,7 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
   const localDeviceId = deps.localDeviceId();
   for (const [cid, tracked] of deps.trackedCids) {
     const confirmedEntries = Array.from(tracked.confirmedProviders)
-      .map(pub => ({ pub, provider: ledger.storageProviders.get(pub) }))
+      .map(pub => ({ pub, provider: ledger.providerLedger.get(pub) }))   // held or discovered
       .filter((e): e is { pub: string; provider: NonNullable<typeof e.provider> } =>
         !!e.provider?.smokeAddr);
 

@@ -11,19 +11,19 @@ import { FailureCorrelation, inferDomains } from '../../engine/content/failure-d
 export class FailureDomains {
   /**
    * Observed co-failure between holders — how independence is judged
-   * (failure-domain.ts). Fed free by existing spot checks and reads; `deviceId`
-   * is only a hint.
+   * (failure-domain.ts). Fed free by existing spot checks and reads.
    */
   private readonly correlation = new FailureCorrelation();
   private cache?: { map: Map<string, string>; at: number };
 
   constructor(private readonly deps: {
-    /** Every known provider key — inference runs once over these, not per CID. */
+    /** Every known provider and holder, held or discovered — inference runs once over these, not per CID. */
     knownProviders: () => Iterable<string>;
-    providerOf: (pub: string) => { deviceId?: string } | undefined;
-    /** The human behind a key (EngineLedger.rootOf): one person's devices are ONE copy, never several. */
-    rootOf?: (pub: string) => string;
-    hasSubs?: (pub: string) => boolean;
+    providerOf: (pub: string) => object | undefined;
+    /** The attested human behind a key, or undefined while it is not shown (holder-proofs.ts): one person's devices are ONE copy. */
+    humanOf: (pub: string) => string | undefined;
+    /** Backing keys the holder has PROVEN it belongs to. */
+    groupsOf?: (pub: string) => Iterable<string>;
   }) {}
 
   /**
@@ -65,44 +65,37 @@ export class FailureDomains {
   }
 
   /**
-   * Fallback failure domain: `deviceId` when declared, else the pub. Known
-   * ceiling: one operator's many machines or VMs look independent here; that
-   * needs evidence we do not collect (ASN, topology, attested hardware).
+   * Inferred failure domains (failure-domain.ts): proven hints and observed
+   * co-failure merge holders; a `deviceId` anyone may copy does not. Undefined
+   * for a holder whose human is not shown: it counts for nothing (D33.2).
+   * CACHED node-wide — per-CID inference cost 41 ms a call (SCREENING.md §1e),
+   * and week-long co-failure history cannot change materially within a quarter
+   * tick; new proofs and newly known holders rebuild it.
    */
-  private providerDomain(pub: string): string {
-    const p = this.deps.providerOf(pub);
-    return p?.deviceId ? `dev:${p.deviceId}` : `pub:${pub}`;
+  domainOf(): (pub: string) => string | undefined {
+    return pub => {
+      if (this.deps.humanOf(pub) === undefined) return undefined;
+      return this.inferred().get(pub) ?? this.inferred(pub).get(pub);
+    };
   }
 
-  /**
-   * Inferred failure domains (failure-domain.ts): self-asserted `deviceId` may
-   * only MERGE holders; observed co-failure separates them. CACHED node-wide —
-   * per-CID inference cost 41 ms a call (SCREENING.md §1e), and week-long
-   * co-failure history cannot change materially within a quarter tick.
-   */
-  domainOf(): (pub: string) => string {
+  private inferred(missing?: string): Map<string, string> {
     const now = Date.now();
-    const ttl = STORAGE_TICK_MS / 4;
-    if (!this.cache || now - this.cache.at > ttl) {
+    if (!this.cache || missing !== undefined || now - this.cache.at > STORAGE_TICK_MS / 4) {
       this.cache = {
         at: now,
         map: inferDomains({
-          holders: [...this.deps.knownProviders()],
+          // `missing` joins the holders the cache already had, or two unlisted ones would evict each other for ever.
+          holders: [...new Set([...this.deps.knownProviders(), ...(missing !== undefined ? [...(this.cache?.map.keys() ?? []), missing] : [])])],
           correlation: this.correlation,
           declared: pub => {
-            const p = this.deps.providerOf(pub);
-            const root = this.deps.rootOf?.(pub) ?? pub;
-            const hints = p?.deviceId ? [`dev:${p.deviceId}`] : [];
-            // A sub-account's device, and the main's own key when it has devices, share one human's group.
-            if (root !== pub || this.deps.hasSubs?.(pub)) hints.push(`human:${root}`);
-            return hints;
+            const human = this.deps.humanOf(pub);
+            return [...(human !== undefined ? [`human:${human}`] : []), ...[...(this.deps.groupsOf?.(pub) ?? [])].map(g => `backing:${g}`)];
           },
         }),
       };
     }
-    const map = this.cache.map;
-    // An unknown holder still gets a stable identity.
-    return pub => map.get(pub) ?? this.providerDomain(pub);
+    return this.cache.map;
   }
 
   /**
@@ -113,6 +106,6 @@ export class FailureDomains {
   liveHolderCount(confirmed: Iterable<string>, isLive: (pub: string) => boolean): number {
     const live = liveHolders(confirmed, isLive);
     const domain = this.domainOf();
-    return new Set(live.map(domain)).size;
+    return new Set(live.map(domain).filter(d => d !== undefined)).size;
   }
 }

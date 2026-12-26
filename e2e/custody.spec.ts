@@ -206,7 +206,7 @@ test.describe('T9 — the lease is what counts', () => {
     test.skip(timingProfile(b) !== 'fast',
       `needs STORAGE_TIMING=fast (6-minute lease); this stack runs "${timingProfile(b)}" `
       + '(12-hour lease). Restart with: $env:STORAGE_TIMING = \'fast\'; npm run dev');
-    test.setTimeout(900_000);
+    test.setTimeout(1_200_000);
 
     await serveStorage(b);
     const leaseName = `lease-${E2E_RUN}.bin`;
@@ -252,10 +252,12 @@ test.describe('T9 — the lease is what counts', () => {
     // in the row text — only the codec prefix every CID shares does.
     const row = rows.find((r) => r.includes(leaseName));
     expect(row, `no library row for this upload. Rows: ${JSON.stringify(rows)}`).toBeTruthy();
-    // 0 live, and the memory of the confirmation is shown as the sample size
-    // rather than as the count.
-    expect(row!).toMatch(/0 live/);
-    expect(row!).toMatch(/\(\d+ ever\)/);
+    // Alice's own spot checks reach bob though she knows him from /providers
+    // only, so after two failures he is evicted and the row says "Local only";
+    // before that it reads "0 live (1 ever)". Never a live copy, either way.
+    expect(row!).toMatch(/0 live \(\d+ ever\)|Local only/);
+    expect(row!).not.toMatch(/[1-9]\d* live/);
+    await a.log.waitFor(/Evicting .* after 2 consecutive failures/, 5_000);
 
     // Same profile, no reseed: this is bob coming back, not a new device.
     b = await openDevice('bob', { userDataDir: bobDir, headless: true, channel: 'msedge' });
@@ -275,6 +277,13 @@ test.describe('T9 — the lease is what counts', () => {
     // They are UNCOUNTED, not gone: the bytes stay and keep serving while
     // `liveHolders` refuses to count them toward REDUNDANCY_TARGET.
     expect(rejoin).toMatch(/lease lapsed/);
+
+    // Evicted is not banned: repair asks him again, he still has the bytes, and
+    // he counts once more.
+    await expect.poll(async () => {
+      await openStorageTab(a);
+      return (await contentLibrary(a)).find((r) => r.includes(leaseName)) ?? '';
+    }, { timeout: 330_000, intervals: [10_000] }).toMatch(/[1-9]\d* live/);
   });
 });
 

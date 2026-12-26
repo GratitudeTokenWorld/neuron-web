@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { encodeFileManifest } from '../smoke/manifest-codec';
 
-vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined }));
+vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined, deviceGroupKey: () => undefined }));
 
 import { SmokeStore, type ReadObserver } from '../smoke-store';
 import { StorageManager } from '../storage-manager';

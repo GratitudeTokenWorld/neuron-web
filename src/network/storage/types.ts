@@ -2,6 +2,7 @@
  * Wire shapes and shared state types for the storage subsystem.
  */
 
+import type { HolderProof } from './holder-proofs';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { presenceRepostMs } from '../../engine/content/presence';
 
@@ -134,6 +135,12 @@ export interface TrackedCid {
    * (confirmed-holders.ts → noteAssigned); absent on records saved before it.
    */
   assigned?: Set<string>;
+  /**
+   * What each confirmed holder has proven — its human and backing keys
+   * (holder-proofs.ts) — as last saved, so a restart neither waits for a relay
+   * to show them again nor lets a holder drop a declaration.
+   */
+  proofs?: Record<string, HolderProof>;
   /**
    * The holder list a relay last took, and its timestamp (holder-list-publisher.ts)
    * — persisted, so a restart does not publish every list again. `shrunkAt`: since

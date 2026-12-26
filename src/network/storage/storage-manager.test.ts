@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined }));
+vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined, deviceGroupKey: () => undefined }));
 
 import { StorageManager } from '../storage-manager';
 import { generateKeyPair as appKeyPair } from '../../core/crypto';
@@ -21,7 +21,7 @@ afterEach(() => vi.restoreAllMocks());
 /** This node's own key: a receipt it signed is its own spot check. */
 const ME = 'me';
 
-function manager(known: Record<string, { smokeAddr?: string; deviceId?: string }>, opts: { live?: (pub: string) => boolean } = {}) {
+function manager(known: Record<string, { smokeAddr?: string; deviceId?: string; human?: string }>, opts: { live?: (pub: string) => boolean } = {}) {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   const providers = new Map(Object.entries(known).map(([pub, p]) => [pub, { pub, capacityGB: 1, ...p }]));
   const liveness = { record: vi.fn(), sweep: () => 0 };
@@ -35,6 +35,8 @@ function manager(known: Record<string, { smokeAddr?: string; deviceId?: string }
     },
     isProviderLive: opts.live ?? (() => true),
     getStorageProviders: () => [...providers.values()],
+    // A device of `human` where one is named, else its own human.
+    getAccountChain: (pub: string) => [known[pub]?.human ? { type: 'sub-open', parent: known[pub].human } : { type: 'open' }],
   };
   const addPeerFallback = vi.fn();
   const fetched: string[] = [];
@@ -306,11 +308,11 @@ describe('StorageManager — only the owner\'s own observations count (D7)', () 
 describe('StorageManager — the publisher keeps its copy until RELEASE_AT proven domains (D6)', () => {
   const CID = 'own-cid';
 
-  /** Holders h0…h(n-1); `device` gives each its failure domain (default: its own). */
-  function publisher(n: number, device: (i: number) => string = i => `dev-${i}`) {
-    const known: Record<string, { smokeAddr?: string; deviceId?: string }> = {};
+  /** Holders h0…h(n-1); `human` gives each its failure domain (default: its own). */
+  function publisher(n: number, human: (i: number) => string = i => `human-${i}`) {
+    const known: Record<string, { smokeAddr?: string; human?: string }> = {};
     const holders = Array.from({ length: n }, (_, i) => `h${i}`);
-    holders.forEach((h, i) => { known[h] = { smokeAddr: `addr-${h}`, deviceId: device(i) }; });
+    holders.forEach((h, i) => { known[h] = { smokeAddr: `addr-${h}`, human: human(i) }; });
     const m = manager(known);
     const internals = m.sm as unknown as {
       trackedCids: Map<string, TrackedCid>;
@@ -328,11 +330,11 @@ describe('StorageManager — the publisher keeps its copy until RELEASE_AT prove
     expect(p.store.deleteBlock).not.toHaveBeenCalled();
   });
 
-  it('keeps it when 5 holders share one failure domain — five keys on one machine are one copy', async () => {
-    const p = publisher(RELEASE_AT, () => 'one-machine');
+  it('keeps it when 5 holders share one failure domain — one human\'s five devices are one copy', async () => {
+    const p = publisher(RELEASE_AT, () => 'one-human');
     await p.release();
     expect(p.store.deleteBlock).not.toHaveBeenCalled();
-    const four = publisher(RELEASE_AT, i => (i === 4 ? 'dev-0' : `dev-${i}`));   // 5 keys, 4 domains
+    const four = publisher(RELEASE_AT, i => (i === 4 ? 'human-0' : `human-${i}`));   // 5 keys, 4 domains
     await four.release();
     expect(four.store.deleteBlock).not.toHaveBeenCalled();
   });
@@ -383,6 +385,7 @@ describe('StorageManager — the confirmed-holder set of an own CID is bounded',
       },
       isProviderLive: (pub: string) => opts.live.has(pub),
       getStorageProviders: () => [...providers.values()],
+      getAccountChain: (pub: string) => [{ type: 'open', accountId: pub }],
       // The owner's chain is not held here: its coverage is unknown, so repair goes on (D2).
       storageStatus: () => null,
     };

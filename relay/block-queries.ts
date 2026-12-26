@@ -28,6 +28,24 @@ export function selectProviderBlocks(store: EngineRowStore, network: string, lim
   return store.providerRows(network, limit, now, salt).map(b64);
 }
 
+/**
+ * The genesis blocks that show which human is behind each named account: its
+ * own, and its main's for a sub-account — all depth one needs, and the archive
+ * admits no deeper one (engine-blocks.ts → admissibleSubOpen). The asker
+ * verifies both (engine/content/holder-proof.ts). O(1) per name.
+ */
+export function selectGenesisBlocks(store: EngineRowStore, network: string, accounts: readonly string[]): string[] {
+  const out = new Map<string, string>();
+  for (const account of accounts) {
+    const own = store.atIndex(network, account, 0)[0];
+    if (!own) continue;
+    const parent = own.type === 'sub-open' ? decodeBlock(own.block).parent : undefined;
+    const main = parent ? store.atIndex(network, parent, 0)[0] : undefined;
+    for (const row of main ? [own, main] : [own]) if (!out.has(row.hash)) out.set(row.hash, b64(row));
+  }
+  return [...out.values()];
+}
+
 /** A path needs every leaf of its segment, so a gappy/forked chain refuses. */
 export function isContiguous(rows: EngineRow[]) {
   return rows.length > 0 && rows.every((r, i) => r.index === i);

@@ -84,6 +84,10 @@ arrived at independently — *observation replaces testimony*: judge independenc
 on observed co-failure, which cannot be asserted into existence
 (`engine/content/failure-domain.ts`).
 
+"It may only merge, so it is harmless" was wrong too (2026-12-26, S66): merging
+is transitive and the id is public, so copying strangers' ids merged THEM. Ask
+what a lie does to others, not only to its teller.
+
 Same family, 2026-10-17: the relay's smoke hub let any client register any
 address, taking another peer's messages (first live holder now wins; proof of
 address ownership is still open), and `handleReplaceRequest` read a provider

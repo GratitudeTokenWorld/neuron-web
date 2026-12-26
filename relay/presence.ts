@@ -26,6 +26,7 @@ import { verify as engineVerify } from '../src/engine/core/keys.js';
 import {
   presencePayload, presenceRepostMs, MAX_REGION_HINT_LENGTH, PRESENCE_MAX_SKEW_MS, type PresenceBeacon, type SignedPresence,
 } from '../src/engine/content/presence.js';
+import { signedBackings } from '../src/engine/content/holder-proof.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { formatGapSummary, summarizeGaps } from '../src/engine/sim/presence-repost-gaps.js';
 import { accountStore, hasPendingAccount } from './accounts.js';
@@ -148,7 +149,8 @@ function wellFormed(raw: unknown): SignedPresence | null {
     smokeAddr: b.smokeAddr as string | undefined, countryCode: b.countryCode as string | undefined,
     capacityGB: b.capacityGB as number | undefined, storedBytes: b.storedBytes as number | undefined,
   };
-  return { beacon, signature: env!.signature as string };
+  const { backings, backingsSignature } = raw as SignedPresence;
+  return { beacon, signature: env!.signature as string, ...(backings !== undefined ? { backings, backingsSignature } : {}) };
 }
 
 /** Admit a beacon (the rules above); `opened` = has this relay archived the account's attested open. */
@@ -168,6 +170,11 @@ function admit(raw: unknown, network: string, now: number, opened: OpenGate): Pr
   let ok = false;
   try { ok = engineVerify(env.signature, presencePayload(beacon), beacon.pub); } catch { ok = false; }
   if (!ok) return 'bad-signature';
+  // Kept only as the provider signed them, so nobody else can hang keys on its
+  // beacon (holder-proof.ts); dropped otherwise, for the address is still good.
+  const backings = signedBackings(env, network);
+  if (backings.length > 0) env.backings = backings;
+  else { delete env.backings; delete env.backingsSignature; }
   // After the signature, so junk costs a verify only. The open, not the
   // self-signed directory record (S40): a keypair could cycle MAX_PRESENCE.
   const key = keyOf(network, beacon.pub);
@@ -177,6 +184,12 @@ function admit(raw: unknown, network: string, now: number, opened: OpenGate): Pr
     return 'no-attested-open';
   }
   const prev = presenceStore.get(key);
+  // The same beacon again, posted first by someone who left its backings out: only they are new.
+  if (prev?.env.beacon.ts === beacon.ts && backings.length > 0 && !prev.env.backings
+    && presencePayload(prev.env.beacon) === presencePayload(beacon)) {
+    prev.env = env;
+    return 'stored';
+  }
   if (prev && prev.env.beacon.ts >= beacon.ts) return 'stale';   // T3: orders this signer's own beacons only
   if (prev && repostGaps.length < MAX_GAPS_PER_SWEEP) {
     repostGaps.push((now - Math.min(prev.env.beacon.ts, prev.heardAt)) / presenceRepostMs());

@@ -1,0 +1,597 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+const wire = vi.hoisted(() => ({ deviceKey: undefined as { pub: string; priv: string } | undefined, verified: 0 }));
+vi.mock('../node/device', () => ({
+  getDeviceId: () => 'this-device', getRegionHint: () => undefined, deviceGroupKey: () => wire.deviceKey,
+}));
+vi.mock('../../engine/core/keys', async (original) => {
+  const keys = await original<typeof import('../../engine/core/keys')>();
+  return { ...keys, verify: (...a: Parameters<typeof keys.verify>) => { wire.verified++; return keys.verify(...a); } };
+});
+
+import { StorageManager } from '../storage-manager';
+import { runSpotChecks } from './spot-checks';
+import { fetchProviderGenesis } from '../account-resolver';
+import { generateKeyPair as appKeyPair } from '../../core/crypto';
+import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
+import { testLedger } from '../../ledger/test-ledger';
+import { generateKeyPair, sign, type KeyPair } from '../../engine/core/keys';
+import { deriveCommitment } from '../../engine/core/identity';
+import { attestAt } from '../../engine/core/test-identity';
+import { createBlock, createOpenBlock, type Block } from '../../engine/core/block';
+import { blockToBase64 } from '../../engine/core/block-codec';
+import { AccountAccumulator } from '../../engine/core/accumulator';
+import { createSubOpenBlock } from '../../engine/core/sub-accounts';
+import { MAX_REPLICA_TARGET, REDUNDANCY_TARGET, RELEASE_AT } from '../../engine/content/custody';
+import { MIN_JOINT_FAILURES, observationBucketMs } from '../../engine/content/failure-domain';
+import { presencePayload, PRESENCE_MAX_SKEW_MS, type SignedPresence } from '../../engine/content/presence';
+import { backingsPayload, signBacking, MAX_BACKINGS } from '../../engine/content/holder-proof';
+import { MAX_GROUPS_PER_HOLDER } from './holder-proofs';
+import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
+import type { TrackedCid } from './types';
+
+/**
+ * Who counts as a copy when the holders are known from a relay page only —
+ * nearly all of them, in a large network (D33.2, D33.4). The real
+ * StorageManager and EngineLedger; only the wire is faked.
+ */
+
+const retries: Array<() => void> = [];
+afterEach(() => {
+  for (const cancel of retries.splice(0)) cancel();          // a proof schedules a repair 2 s on, past the end of the test
+  vi.useRealTimers(); vi.restoreAllMocks(); wire.deviceKey = undefined;
+});
+
+const CID = 'own-cid';
+const NET = 'testnet';
+interface Acct { keys: KeyPair; pub: string; genesis: Block }
+
+function human(keys: KeyPair = generateKeyPair()): Acct {
+  const now = Date.now();
+  const c = deriveCommitment(`nid-${keys.pub}`, keys.pub);
+  const genesis = createOpenBlock(
+    { accountId: keys.pub, identityCommitment: c, attestations: attestAt(keys.pub, c, now), timestamp: now }, keys.priv, new AccountAccumulator());
+  return { keys, pub: keys.pub, genesis };
+}
+function device(main: { keys: KeyPair }, label: string): Acct {
+  const keys = generateKeyPair();
+  return { keys, pub: keys.pub, genesis: createSubOpenBlock({ network: NET, child: keys, parent: main.keys, label, timestamp: Date.now() }, new AccountAccumulator()) };
+}
+const humans = (n: number) => Array.from({ length: n }, () => human());
+const text = (a: Acct) => blockToBase64(a.genesis);
+
+/** What a relay answers to `/providers?pub=…`, given the accounts it has archived — or admits to. */
+function relayShowing(accounts: readonly Acct[]) {
+  const by = new Map(accounts.map(a => [a.pub, a]));
+  return (pubs: readonly string[]) => {
+    const out = new Set<string>();
+    for (const p of pubs) for (let id: string | undefined = p; id && by.has(id); id = by.get(id)!.genesis.parent) out.add(text(by.get(id)!));
+    return [...out];
+  };
+}
+
+/** One relay, answering with these blocks. */
+const showing = (o: { sm: StorageManager }, answer: (pubs: readonly string[]) => string[]) => o.sm.setGenesisTransport(async pubs => [answer(pubs)]);
+
+function beacon(a: Acct, groups: readonly KeyPair[] = [], ts = Date.now()): SignedPresence {
+  const b = { pub: a.pub, smokeAddr: `addr-${a.pub}`, ts };
+  const env: SignedPresence = { beacon: b, signature: sign(presencePayload(b), a.keys.priv) };
+  if (groups.length === 0) return env;
+  const backings = groups.map(g => signBacking(g, NET, a.pub));
+  return { ...env, backings, backingsSignature: sign(backingsPayload(NET, b, backings), a.keys.priv) };
+}
+
+function owner(opts: { providers: Array<Acct & { deviceId?: string }>; holders?: Acct[]; shown?: readonly Acct[]; persisted?: Record<string, unknown>[] }) {
+  for (const m of ['log', 'warn'] as const) vi.spyOn(console, m).mockImplementation(() => {});
+  const me = human();
+  const ledger = testLedger();
+  const discover = (list = opts.providers) => ledger.setDiscoveredProviders(list.map(p => ({
+    pub: p.pub, deviceId: p.deviceId ?? `dev-${p.pub}`, registeredAt: Date.now(), capacityGB: 10, lastActualStoredBytes: 0,
+    smokeAddr: `addr-${p.pub}`, avgLatencyMs: 0, spotCheckPassRate: 1, score: 1, discovered: true,
+  })));
+  discover();
+  const fetched: string[] = [];
+  const deleted: string[] = [];
+  const asked: string[][] = [];
+  const disk = { shown: opts.shown ?? opts.providers, saved: new Map<string, Record<string, unknown>>() };
+  const store = {
+    isStarted: () => true, addPeerFallback: () => {}, getSmokeHostname: async () => 'addr-me', storageUsedBytes: async () => 0,
+    fetchBlockFromProvider: async (addr: string) => { fetched.push(addr); return new Uint8Array([1]); },
+    verifyBlockIntegrity: async () => true, deleteBlock: async (c: string) => { deleted.push(c); },
+    sendStorageMessage: async () => true, getBlock: async () => null, pushBlock: async () => {}, listCached: async () => [],
+    setProviderClassifier() {}, setBlockPushHandler() {},
+  };
+  const net = {
+    running: true, isRunning: () => true, on: () => {}, loadFileIndex: async () => [],
+    saveTrackedCid: (r: Record<string, unknown>) => { disk.saved.set(r.cid as string, structuredClone(r)); },
+    loadTrackedCids: async () => opts.persisted ?? [],
+  };
+  // KeyPair shapes differ only in what the storage signer derives; these tests sign nothing as the owner but receipts.
+  const appKeys = { pub: me.keys.pub, priv: me.keys.priv } as never;
+  const sm = new StorageManager(ledger, net as never, store as never, new Map([[me.pub, appKeys]]));
+  sm.setGenesisTransport(async (pubs) => { asked.push([...pubs]); return [relayShowing(disk.shown)(pubs)]; });
+  const inner = sm as unknown as {
+    trackedCids: Map<string, TrackedCid>; lastPresenceAsk: number; lastGenesisAsk: number;
+    presence: { accept(raw: unknown): boolean };
+    domains: { record(pub: string, ok: boolean, now: number): void; invalidate(): void };
+    spotCheckDeps: Parameters<typeof runSpotChecks>[0];
+    retryUnconfirmedDistributions(): Promise<void>; releasePublisherCopy(cid: string): Promise<void>;
+    reachableRetry: ReturnType<typeof setTimeout> | null; sweepObservations(now: number): void; saveTracked(cid: string, t: TrackedCid): void;
+    proofs: { size(): number; groupsOf(pub: string): Iterable<string> };
+    targetFor(cid: string, holders: Iterable<string>, now: number): number;
+    calibration: { capacityFor(pub: string): number }; signals: { concurrentReads(cid: string): number };
+  };
+  const tracked: TrackedCid = {
+    ownerPub: me.pub, confirmedProviders: new Set((opts.holders ?? opts.providers).map(p => p.pub)),
+    additionalCids: [], lastDistributed: 0, assigned: new Set(),
+  };
+  if (!opts.persisted) inner.trackedCids.set(CID, tracked);
+  retries.push(() => { if (inner.reachableRetry) clearTimeout(inner.reachableRetry); });
+  const sent: string[][] = [];
+  vi.spyOn(sm as unknown as { buildCacheRequest(...a: unknown[]): Promise<unknown> }, 'buildCacheRequest')
+    .mockImplementation(async (...a) => { const t = (a[4] as { pub: string }[]).map(p => p.pub); sent.push(t); return { timestamp: Date.now(), targetProviders: t }; });
+  const live = () => sm.holderCounts(CID).live;
+  const repair = async () => { inner.lastPresenceAsk = 0; tracked.lastDistributed = 0; await inner.retryUnconfirmedDistributions(); };
+  return { sm, ledger, inner, store, tracked, live, repair, fetched, deleted, asked, sent, disk, discover, me };
+}
+
+describe('holders known from a relay page only', () => {
+  it('16 devices of one human are 1 copy', async () => {
+    const luci = human();
+    const devices = Array.from({ length: 16 }, (_, i) => device(luci, `d${i}`));
+    const o = owner({ providers: devices, shown: [...devices, luci] });
+    await o.sm.showHumans();
+    expect(o.live()).toBe(1);
+  });
+
+  it('the main key counts with its devices', async () => {
+    const luci = human();
+    const o = owner({ providers: [luci, device(luci, 'a'), device(luci, 'b'), human()] });
+    await o.sm.showHumans();
+    expect(o.live()).toBe(2);
+  });
+
+  it('holders that keep failing together are one copy', async () => {
+    const hs = humans(3);
+    const o = owner({ providers: hs });
+    await o.sm.showHumans();
+    expect(o.live()).toBe(3);
+    const now = Date.now();
+    for (let i = 0; i < 2 * MIN_JOINT_FAILURES; i++) for (const h of hs) o.inner.domains.record(h.pub, i % 2 === 0, now - i * observationBucketMs());
+    o.inner.domains.invalidate();
+    expect(o.live()).toBe(1);
+  });
+
+  it('a confirmed holder is spot-checked, and its lease renewed', async () => {
+    const [h] = humans(1);
+    const o = owner({ providers: [h!] });
+    await o.sm.showHumans();
+    vi.spyOn(o.sm, 'handleReceipt').mockResolvedValue();
+    const seen = vi.spyOn(o.ledger.providerLedger.liveness, 'record');
+    await runSpotChecks({ ...o.inner.spotCheckDeps, handleReceipt: async () => {}, liveHolderCount: () => 99 });
+    expect(o.fetched).toEqual([`addr-${h!.pub}`]);
+    expect(seen).toHaveBeenCalledWith(h!.pub, true);
+  });
+});
+
+describe('a provider whose human is not shown (D33.2)', () => {
+  it('is not counted, and counts as soon as it is shown', async () => {
+    const hs = humans(3);
+    const o = owner({ providers: hs, shown: [] });
+    await o.sm.showHumans();
+    expect(o.live()).toBe(0);
+    expect(o.sm.holderCounts(CID).ever).toBe(3);                 // still a holder, still served from
+    o.disk.shown = hs;
+    await o.sm.showHumans();
+    expect(o.live()).toBe(3);
+  });
+
+  it('a device whose main is no attested human is not shown — a delegation is one free signature', async () => {
+    const nobody = { keys: generateKeyPair() };
+    const devices = [device(nobody, 'a'), device(nobody, 'b')];
+    const o = owner({ providers: devices });
+    await o.sm.showHumans();
+    expect(o.live()).toBe(0);
+  });
+
+  it('forged, foreign and tampered genesis blocks show nobody', async () => {
+    const [h, other] = humans(2);
+    const luci = human();
+    const elsewhere = generateKeyPair();
+    const foreign: Acct = { keys: elsewhere, pub: elsewhere.pub, genesis: createSubOpenBlock({ network: 'mainnet', child: elsewhere, parent: luci.keys, label: 'x', timestamp: 1 }, new AccountAccumulator()) };
+    const o = owner({ providers: [h!, foreign] });
+    showing(o, () => [text(other!), text(foreign), text(luci), blockToBase64({ ...h!.genesis, timestamp: 5 }), 'junk', '']);
+    await o.sm.showHumans();
+    expect(o.live()).toBe(0);
+  });
+
+  it('a relay that hides or falsifies a genesis is worked around by another', async () => {
+    const hs = humans(2);
+    const o = owner({ providers: hs });
+    const page = relayShowing(hs);
+    const answer = (url: string): unknown => {
+      const pubs = new URL(url).searchParams.getAll('pub');
+      if (url.startsWith('http://hides')) return { blocks: [], genesis: [] };
+      if (url.startsWith('http://old')) return { blocks: ['a page of providers, as an old relay answers'] };
+      if (url.startsWith('http://lies')) return { blocks: [], genesis: [blockToBase64({ ...hs[0]!.genesis, timestamp: 7 })] };
+      return { blocks: [], genesis: page(pubs) };
+    };
+    const fetchFn = (async (url: string) => {
+      if (url.startsWith('http://down')) throw new Error('down');
+      return { ok: true, json: async () => answer(url) };
+    }) as unknown as typeof fetch;
+    const ask = (bases: string[]) => o.sm.setGenesisTransport(pubs => fetchProviderGenesis(bases, NET, pubs, fetchFn));
+    ask(['http://hides', 'http://old', 'http://lies', 'http://down']);
+    await o.sm.showHumans();
+    expect(o.live()).toBe(0);
+    ask(['http://hides', 'http://old', 'http://lies', 'http://down', 'http://honest']);
+    await o.sm.showHumans();
+    expect(o.live()).toBe(2);
+  });
+
+  it('is asked about once: what is shown is remembered, and only for as long as the provider is', async () => {
+    const hs = humans(2);
+    const o = owner({ providers: hs });
+    await o.sm.showHumans();
+    await o.sm.showHumans();
+    expect(o.asked).toHaveLength(1);
+    const proofs = o.inner.proofs;
+    o.inner.presence.accept(beacon(hs[0]!, [generateKeyPair()]));
+    expect(proofs.size()).toBe(2);
+    expect([...proofs.groupsOf(hs[0]!.pub)]).toHaveLength(1);
+    o.inner.trackedCids.clear();
+    o.ledger.setDiscoveredProviders(hs.map(h => ({ pub: h.pub, deviceId: '', registeredAt: 0, capacityGB: 0, lastActualStoredBytes: 0, avgLatencyMs: 0, spotCheckPassRate: 1, score: 1 })));
+    o.ledger.providerLedger.clear();
+    o.inner.sweepObservations(Date.now());
+    expect(proofs.size()).toBe(0);
+  });
+
+  it('an open nobody attested, or attested for another person, shows nobody', async () => {
+    const h = human();
+    const free = (attestations: Block['attestations'] & object): Acct => {
+      const keys = generateKeyPair();
+      const now = Date.now();
+      const genesis = createOpenBlock(
+        { accountId: keys.pub, identityCommitment: h.genesis.identityCommitment!, attestations, timestamp: now }, keys.priv, new AccountAccumulator());
+      return { keys, pub: keys.pub, genesis };
+    };
+    const fakes = [free([]), free(h.genesis.attestations!), ...Array.from({ length: 6 }, () => free([]))];
+    // A device under a main nobody attested is worth no more.
+    const o = owner({ providers: [...fakes, device(fakes[0]!, 'x')], shown: [...fakes, device(fakes[0]!, 'x')] });
+    await o.sm.showHumans();
+    expect(o.live()).toBe(0);
+    expect(o.sm.selectProviders(10)).toEqual([]);
+  });
+
+  it('a genesis its own account did not sign shows nobody: no main can take a stranger as its device', async () => {
+    const mallory = human();
+    const [victim, victim2, intact] = humans(3);
+    // The main's delegation is genuine; the block is signed by Mallory, not by the key it is about.
+    const stolen = (v: Acct) => {
+      const { hash, signature, accumulatorRoot, ...content } = createSubOpenBlock({ network: NET, child: v.keys, parent: mallory.keys, label: 'x', timestamp: 1 }, new AccountAccumulator());
+      void hash; void signature; void accumulatorRoot;
+      return blockToBase64(createBlock(content, mallory.keys.priv, new AccountAccumulator()));
+    };
+    const o = owner({ providers: [victim!, victim2!, intact!] });
+    showing(o, () => [stolen(victim!), stolen(victim2!), text(mallory), blockToBase64({ ...intact!.genesis, signature: victim!.genesis.signature })]);
+    await o.sm.showHumans();
+    expect(o.live()).toBe(0);
+  });
+
+  it('a relay that sends many false blocks per account cannot crowd out the genuine one', async () => {
+    const hs = humans(6);
+    const by = new Map(hs.map(h => [h.pub, h]));
+    // Keys nobody will ever show keep every ask full, so what one ask misses the next does too.
+    const free = Array.from({ length: 60 }, () => { const keys = generateKeyPair(); return { keys, pub: keys.pub, genesis: hs[0]!.genesis }; });
+    const o = owner({ providers: [...hs, ...free], holders: hs });
+    const page = relayShowing(hs);
+    const fetchFn = (async (url: string) => {
+      const pubs = new URL(url).searchParams.getAll('pub');
+      const lies = pubs.flatMap(p => by.has(p) ? Array.from({ length: 9 }, (_, i) => blockToBase64({ ...by.get(p)!.genesis, signature: sign(`lie ${i}`, by.get(p)!.keys.priv) })) : []);
+      return { ok: true, json: async () => ({ genesis: url.startsWith('http://lies') ? lies : page(pubs) }) };
+    }) as unknown as typeof fetch;
+    o.sm.setGenesisTransport(pubs => fetchProviderGenesis(['http://lies', 'http://honest'], NET, pubs, fetchFn));
+    const from = wire.verified;
+    await o.sm.showHumans();
+    expect(o.live()).toBe(6);
+    expect(wire.verified - from).toBeLessThanOrEqual(6 * 5);     // one false block, the genuine one, its attestations
+  });
+
+  it('one relay may answer with two blocks per account asked, no more', async () => {
+    const fetchFn = (async () => ({ ok: true, json: async () => ({ genesis: Array.from({ length: 500 }, (_, i) => `t${i}`) }) })) as unknown as typeof fetch;
+    expect((await fetchProviderGenesis(['http://a', 'http://b'], NET, ['x', 'y', 'x'], fetchFn)).flat()).toHaveLength(2 * 2 * 2);
+  });
+
+  it('holders are asked about first, and nobody waits for ever behind those no relay shows', async () => {
+    const free = Array.from({ length: 120 }, () => { const keys = generateKeyPair(); return { keys, pub: keys.pub, genesis: undefined as never }; });
+    const holders = free.slice(-3);
+    const o = owner({ providers: free, holders, shown: [] });
+    for (let i = 0; i < 40; i++) await o.sm.showHumans();
+    for (const ask of o.asked) expect(holders.every(h => ask.includes(h.pub))).toBe(true);
+    expect(new Set(o.asked.flat()).size).toBe(120);
+  });
+});
+
+describe('a human shown after the holders were first counted', () => {
+  const setup = () => {
+    const luci = human(), other = human();
+    const devices = Array.from({ length: 12 }, (_, i) => device(luci, `d${i}`));
+    return { luci, other, devices };
+  };
+
+  it('by a relay: its devices become one copy at once', async () => {
+    const { luci, other, devices } = setup();
+    const o = owner({ providers: [...devices, other], shown: [other] });
+    await o.sm.showHumans();
+    expect(o.live()).toBe(1);
+    o.disk.shown = [other, luci, ...devices];
+    await o.sm.showHumans();
+    expect(o.live()).toBe(2);
+  });
+
+  it('by its chain reaching this ledger: one copy at once, and the own copy stays', async () => {
+    const { luci, other, devices } = setup();
+    const o = owner({ providers: [...devices, other], holders: devices, shown: [other] });
+    for (const d of devices) expect(o.ledger.addBlock(d.genesis).success).toBe(true);
+    await o.sm.showHumans();
+    o.sm.selectProviders(10);
+    expect(o.live()).toBe(0);
+    expect(o.ledger.addBlock(luci.genesis).success).toBe(true);
+    expect(o.live()).toBe(1);
+    expect(o.sm.selectProviders(10)).toHaveLength(2);
+    await o.inner.releasePublisherCopy(CID);
+    expect(o.deleted).toEqual([]);
+  });
+});
+
+describe('only proven hints merge (§5.2)', () => {
+  it('16 devices of one human copying 16 honest device ids leave the 16 honest domains alone', async () => {
+    const honest = humans(16);
+    const mallory = human();
+    const copies = honest.map((h, i) => ({ ...device(mallory, `d${i}`), deviceId: `dev-${h.pub}` }));
+    const o = owner({ providers: [...copies, ...honest], holders: [...honest, ...copies], shown: [...honest, ...copies, mallory] });
+    await o.sm.showHumans();
+    expect(o.live()).toBe(17);                                   // 16 honest + one human's 16 devices
+  });
+
+  it('two accounts on one device, which signed both keys, count once — and stay so when one drops the declaration', async () => {
+    const [a, b, c] = humans(3);
+    const o = owner({ providers: [a!, b!, c!] });
+    await o.sm.showHumans();
+    const box = generateKeyPair();
+    o.inner.presence.accept(beacon(a!, [box]));
+    expect(o.live()).toBe(3);                                    // a group of one
+    o.inner.presence.accept(beacon(b!, [box]));
+    expect(o.live()).toBe(2);
+    o.inner.presence.accept(beacon(a!, [], Date.now() + 1_000));
+    o.inner.presence.accept(beacon(b!, [generateKeyPair()], Date.now() + 1_000));
+    o.inner.sweepObservations(Date.now());
+    o.inner.domains.invalidate();
+    expect(o.live()).toBe(2);
+  });
+
+  it('nobody is put in a group without both keys: the group\'s for the provider, the provider\'s for the group', async () => {
+    const [victim, victim2, mallory] = humans(3);
+    const o = owner({ providers: [victim!, victim2!, mallory!] });
+    await o.sm.showHumans();
+    const evil = generateKeyPair();
+    const honestBox = generateKeyPair();
+    for (const v of [victim!, victim2!]) {
+      // Mallory's group key signs the victims, but they never signed the group.
+      const env = beacon(v);
+      const backings = [signBacking(evil, NET, v.pub)];
+      o.inner.presence.accept({ ...env, backings, backingsSignature: sign(backingsPayload(NET, env.beacon, backings), mallory!.keys.priv) });
+      o.inner.presence.accept({ ...env, backings });
+    }
+    expect(o.live()).toBe(3);
+    // Mallory names the honest group: with the victim's own signature replayed, and with none of its own.
+    o.inner.presence.accept(beacon(victim!, [honestBox], Date.now() + 1_000));
+    const env = beacon(mallory!, [], Date.now() + 1_000);
+    for (const backing of [signBacking(honestBox, NET, victim!.pub), signBacking(honestBox, 'mainnet', mallory!.pub)]) {
+      o.inner.presence.accept({ ...env, backings: [backing], backingsSignature: sign(backingsPayload(NET, env.beacon, [backing]), mallory!.keys.priv) });
+    }
+    expect(o.live()).toBe(3);
+  });
+
+  it('a group stripped by one relay is learned from another relay\'s copy of the same beacon', async () => {
+    const [a, b] = humans(2);
+    const o = owner({ providers: [a!, b!] });
+    await o.sm.showHumans();
+    const box = generateKeyPair();
+    const full = [beacon(a!, [box]), beacon(b!, [box])];
+    for (const e of full) o.inner.presence.accept({ beacon: e.beacon, signature: e.signature });
+    expect(o.live()).toBe(2);
+    for (const e of full) o.inner.presence.accept(e);
+    expect(o.live()).toBe(1);
+  });
+
+  it('an envelope older than a lease proves no group: people who moved apart are not joined again by a replay', async () => {
+    const [a, b] = humans(2);
+    const o = owner({ providers: [a!, b!] });
+    await o.sm.showHumans();
+    const box = generateKeyPair();
+    for (const ts of [Date.now() - MAX_OFFLINE_MS - 1_000, Date.now() + PRESENCE_MAX_SKEW_MS + 5_000]) {
+      for (const x of [a!, b!]) o.inner.presence.accept(beacon(x, [box], ts));
+    }
+    expect(o.live()).toBe(2);
+    for (const x of [a!, b!]) o.inner.presence.accept(beacon(x, [box], Date.now() - MAX_OFFLINE_MS / 2));
+    expect(o.live()).toBe(1);
+  });
+
+  it('two accounts served from one device send its key\'s signature, one served elsewhere does not', async () => {
+    const app = await Promise.all([appKeyPair(), appKeyPair(), appKeyPair()]);
+    const [a, b, c] = app.map(k => human(engineKeysFromAppPrivate(k.priv)));
+    const box = owner({ providers: [{ ...a!, deviceId: 'this-device' }, { ...b!, deviceId: 'this-device' }, c!] });
+    // A device's own accounts are chains it holds.
+    vi.spyOn(box.ledger, 'storageProviders', 'get').mockReturnValue(new Map(box.ledger.getStorageProviders().map(p => [p.pub, p])));
+    wire.deviceKey = generateKeyPair();
+    const posted: SignedPresence[] = [];
+    box.sm.setPresenceTransport({ post: async (env: SignedPresence) => { posted.push(env); }, fetch: async () => [] } as never);
+    for (const [i, x] of [a!, b!, c!].entries()) await box.sm.broadcastStorageStats(x.pub, app[i]!);
+    expect(posted.map(e => e.backings?.map(k => k.group))).toEqual([[wire.deviceKey.pub], [wire.deviceKey.pub], undefined]);
+    const reader = owner({ providers: [a!, b!, c!] });
+    await reader.sm.showHumans();
+    for (const e of posted) reader.inner.presence.accept(e);
+    expect(reader.live()).toBe(2);
+  });
+
+  it('groups are kept for known holders only, a few per beacon and per holder', async () => {
+    const [a, outsider] = humans(2);
+    const o = owner({ providers: [a!] });
+    const keys = (n: number) => Array.from({ length: n }, () => generateKeyPair());
+    o.inner.presence.accept(beacon(outsider!, keys(1)));
+    o.inner.presence.accept(beacon(a!, keys(MAX_BACKINGS + 1)));
+    expect(o.inner.proofs.size()).toBe(0);
+    for (let i = 0; i < 4; i++) o.inner.presence.accept(beacon(a!, keys(MAX_BACKINGS), Date.now() + i));
+    expect([...o.inner.proofs.groupsOf(a!.pub)]).toHaveLength(MAX_GROUPS_PER_HOLDER);
+  });
+
+  it('group signatures that prove nothing are checked once per beacon, whoever serves it', async () => {
+    const [a] = humans(1);
+    const o = owner({ providers: [a!] });
+    const cost = (env: SignedPresence) => { const from = wire.verified; o.inner.presence.accept(env); return wire.verified - from; };
+    const plain = beacon(a!, [], Date.now() - 10);
+    cost(plain);
+    const again = cost(plain);
+    const bad = beacon(a!);
+    const backings = Array.from({ length: MAX_BACKINGS }, () => signBacking(generateKeyPair(), 'mainnet', a!.pub));
+    const env = { ...bad, backings, backingsSignature: sign(backingsPayload(NET, bad.beacon, backings), a!.keys.priv) };
+    // A relay's own forgery is not the provider's word: it must not stop the real one from being read.
+    cost({ ...env, backingsSignature: plain.signature });
+    expect(cost(env)).toBeGreaterThan(MAX_BACKINGS);
+    expect(cost(env)).toBe(again);
+    const box = generateKeyPair();
+    o.inner.presence.accept(beacon(a!, [box], bad.beacon.ts + 1));
+    expect([...o.inner.proofs.groupsOf(a!.pub)]).toEqual([box.pub]);
+  });
+
+  it('what is proven after the last save survives a restart too', async () => {
+    const [a, b] = humans(2);
+    const one = owner({ providers: [a!, b!], shown: [] });
+    one.inner.saveTracked(CID, one.tracked);
+    one.disk.shown = [a!, b!];
+    await one.sm.showHumans();
+    const box = generateKeyPair();
+    for (const x of [a!, b!]) one.inner.presence.accept(beacon(x, [box]));
+    await Promise.resolve();
+    const c = human();
+    const two = owner({ providers: [a!, b!, c], shown: [c], persisted: [...one.disk.saved.values()] });
+    await two.sm.showHumans();
+    two.sm.selectProviders(1);                                   // inferred before the saved proofs are read
+    await two.sm.start();
+    expect(two.sm.holderCounts(CID)).toEqual({ live: 1, ever: 2 });
+    two.sm.stop();
+  });
+
+  it('what a holder proved survives the owner\'s restart', async () => {
+    const [a, b] = humans(2);
+    const one = owner({ providers: [a!, b!] });
+    await one.sm.showHumans();
+    const box = generateKeyPair();
+    for (const x of [a!, b!]) one.inner.presence.accept(beacon(x, [box]));
+    one.inner.saveTracked(CID, one.tracked);
+    const two = owner({ providers: [a!, b!], shown: [], persisted: [...one.disk.saved.values()] });
+    await two.sm.start();
+    expect(two.sm.holderCounts(CID)).toEqual({ live: 1, ever: 2 });   // no relay shows anything now
+    two.sm.stop();
+  });
+});
+
+describe('what "not counted" does to repair', () => {
+  it('unshown holders that serve the file do not make up for shown ones that do not', async () => {
+    const shown = humans(RELEASE_AT), unshown = humans(4);
+    const o = owner({ providers: [...shown, ...unshown], shown });
+    await o.sm.showHumans();
+    expect(o.live()).toBe(RELEASE_AT);
+    const serve = o.store.fetchBlockFromProvider;
+    o.store.fetchBlockFromProvider = async addr => { if (addr === `addr-${shown[0]!.pub}`) throw new Error('gone'); return serve(addr); };
+    await o.inner.releasePublisherCopy(CID);
+    expect(o.deleted).toEqual([]);
+    o.store.fetchBlockFromProvider = serve;
+    await o.inner.releasePublisherCopy(CID);
+    expect(o.deleted).toEqual([CID]);
+  });
+
+  it('an unshown holder\'s capacity does not lower the number of copies', async () => {
+    const [shown, unshown] = humans(2);
+    const o = owner({ providers: [shown!, unshown!], shown: [shown!] });
+    await o.sm.showHumans();
+    vi.spyOn(o.inner.signals, 'concurrentReads').mockReturnValue(1_000);
+    vi.spyOn(o.inner.calibration, 'capacityFor').mockImplementation(pub => pub === unshown!.pub ? 1_000_000 : 1);
+    expect(o.inner.targetFor(CID, [shown!.pub, unshown!.pub], Date.now())).toBe(MAX_REPLICA_TARGET);
+  });
+
+  it('a new copy never goes to a human that holds one, and a human\'s spare devices block nobody else', async () => {
+    const mallory = human();
+    const honest = humans(5);
+    const copies = honest.map((h, i) => ({ ...device(mallory, `d${i}`), deviceId: `dev-${h.pub}` }));
+    const spare = device(mallory, 'spare');
+    const o = owner({ providers: [...copies, spare, ...honest], shown: [...copies, spare, mallory, ...honest] });
+    await o.sm.showHumans();
+    const offered = o.sm.selectProviders(10, copies.map(c => c.pub)).map(p => p.pub);
+    expect(offered).not.toContain(spare.pub);
+    expect(offered).toHaveLength(honest.length - 1);              // one counted copy takes one device id
+  });
+
+  it('unshown holders and unshown candidates only: no copy is placed, none dropped, the own copy stays', async () => {
+    const hs = humans(RELEASE_AT + 2);
+    const o = owner({ providers: [...hs, ...humans(20)], holders: hs, shown: [] });
+    for (let i = 0; i < 10; i++) await o.repair();
+    expect(o.sent).toEqual([]);
+    expect(o.tracked.confirmedProviders.size).toBe(hs.length);
+    await o.inner.releasePublisherCopy(CID);
+    expect(o.deleted).toEqual([]);
+  });
+
+  it('a genesis that comes late: repair replaced the unshown holders within the replica limit, and then stops', async () => {
+    const late = humans(25);
+    const spare = humans(40);
+    const o = owner({ providers: [...late, ...spare], holders: late, shown: spare });
+    const everSent = new Set<string>();
+    for (let i = 0; i < 10; i++) {
+      await o.repair();
+      for (const p of o.sent.splice(0).flat()) { everSent.add(p); o.tracked.confirmedProviders.add(p); }   // each one confirms
+      expect(o.tracked.confirmedProviders.size).toBeLessThanOrEqual(MAX_REPLICA_TARGET);
+    }
+    expect(everSent.size).toBe(REDUNDANCY_TARGET);
+    expect(o.live()).toBe(REDUNDANCY_TARGET);
+    o.disk.shown = [...late, ...spare];
+    await o.repair();
+    for (let i = 0; i < 5; i++) await o.repair();
+    expect(o.sent).toEqual([]);
+    expect(o.live()).toBeGreaterThanOrEqual(REDUNDANCY_TARGET);
+  });
+
+  it('one human\'s devices cannot fill the replica limit and so shut repair out', async () => {
+    const mallory = human();
+    const devices = Array.from({ length: MAX_REPLICA_TARGET }, (_, i) => device(mallory, `d${i}`));
+    const honest = humans(12);
+    const o = owner({ providers: [...devices, ...honest], holders: devices, shown: [...devices, mallory, ...honest] });
+    await o.repair();
+    expect(o.sent.flat()).toHaveLength(REDUNDANCY_TARGET - 1);
+    for (const p of o.sent.flat()) { expect(honest.some(h => h.pub === p)).toBe(true); o.tracked.confirmedProviders.add(p); }
+    expect(o.tracked.confirmedProviders.size).toBeLessThanOrEqual(MAX_REPLICA_TARGET);
+    expect(o.live()).toBe(REDUNDANCY_TARGET);
+  });
+
+  it('a new file goes to one device per human, and never to one whose human is not shown', async () => {
+    const mallory = human();
+    const devices = Array.from({ length: 12 }, (_, i) => device(mallory, `d${i}`));
+    const honest = humans(3);
+    const o = owner({ providers: [...devices, ...honest, ...humans(2)], holders: [], shown: [...devices, mallory, ...honest] });
+    await o.sm.showHumans();
+    for (let i = 0; i < 10; i++) expect(o.sm.selectProviders(10)).toHaveLength(4);
+  });
+
+  it('an unproven device id keeps two holders off one file, and does no more', async () => {
+    const [a, b, c] = humans(3);
+    const same = [{ ...a!, deviceId: 'box' }, { ...b!, deviceId: 'box' }, c!];
+    const o = owner({ providers: same, holders: [a!] });
+    await o.sm.showHumans();
+    expect(o.sm.selectProviders(10)).toHaveLength(2);
+    await o.repair();
+    expect(o.sent.flat()).toEqual([c!.pub]);
+    for (const p of [b!, c!]) o.tracked.confirmedProviders.add(p.pub);
+    expect(o.live()).toBe(3);
+  });
+});

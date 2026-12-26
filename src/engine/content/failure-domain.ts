@@ -1,7 +1,8 @@
 /**
  * Failure domains inferred from observed CO-FAILURE, never from testimony:
- * `deviceId` is a self-asserted localStorage UUID (SCREENING.md §1b), so it may
- * only merge holders. Co-availability carries no information (a healthy fleet
+ * `deviceId` is a self-asserted, public UUID (SCREENING.md §1b), so it merges
+ * nobody — copied ids once collapsed 16 honest domains into one; only PROVEN
+ * hints merge (holder-proof.ts). Co-availability carries no information (a healthy fleet
  * is perfectly correlated); only joint DOWN buckets do, scored by phi and
  * withheld below `MIN_JOINT_FAILURES`. Unknown means possibly independent
  * (Principle 1). Design: ARCHITECTURE.md §8.2; residual gaps: §13 R8.
@@ -180,7 +181,8 @@ export class FailureCorrelation {
 /**
  * Group holders into inferred domains: union-find over `sameDomain` (the
  * transitive closure assumes less redundancy, the conservative reading).
- * `declared` (today `deviceId`) can only MERGE — claiming separation is free.
+ * `declared` can only MERGE — claiming separation is free — and is transitive,
+ * so it must return only what the holder has proven (holder-proof.ts).
  */
 export function inferDomains(args: {
   holders: readonly string[];
@@ -200,12 +202,12 @@ export function inferDomains(args: {
   };
   for (const h of holders) parent.set(h, h);
 
-  // Self-asserted hints first — they can only merge.
+  // Proven hints first — they can only merge.
   if (declared) {
     const byDeclared = new Map<string, string>();
     for (const h of holders) {
       const ds = declared(h);
-      // Several hints merge on each: a shared deviceId, or one human's devices (sub-accounts → their main).
+      // Several hints merge on each: one human's devices, or one device's accounts.
       for (const d of typeof ds === 'string' ? [ds] : ds ?? []) {
         const seen = byDeclared.get(d);
         if (seen) union(h, seen); else byDeclared.set(d, h);

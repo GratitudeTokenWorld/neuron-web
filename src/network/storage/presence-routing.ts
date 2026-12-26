@@ -15,13 +15,14 @@ import type { SmokeStore } from '../smoke-store';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import { PresenceStore, presencePayload, PRESENCE_MAX_SKEW_MS, type SignedPresence } from '../../engine/content/presence';
+import { backingsPayload, type Backing } from '../../engine/content/holder-proof';
 
 export class ProviderPresence {
   /** Where providers say they can be reached. */
   private readonly presence = new PresenceStore();
 
   constructor(private readonly deps: {
-    ledger: Pick<EngineLedger, 'storageProviders' | 'providerLedger'>;
+    ledger: Pick<EngineLedger, 'storageProviders' | 'providerLedger' | 'network'>;
     net: Pick<Libp2pNetwork, 'running'>;
     store: Pick<SmokeStore, 'isStarted' | 'storageUsedBytes' | 'getSmokeHostname'>;
     regionHint: () => string | undefined;
@@ -35,6 +36,10 @@ export class ProviderPresence {
     selfAddrOf: (pub: string) => { ts: number; addr: string } | undefined;
     /** Hand a signed beacon to the relays (POST /presence); unset in tests. */
     post?: (envelope: SignedPresence) => Promise<unknown>;
+    /** The backing keys' signatures over this local provider — none when it serves elsewhere. */
+    backingsOf?: (pub: string) => Backing[];
+    /** A verified beacon's envelope, whose backings may prove a group (holder-proofs.ts). */
+    onBackings?: (envelope: SignedPresence) => void;
   }) {}
 
   /**
@@ -56,7 +61,12 @@ export class ProviderPresence {
       storedBytes: actualBytes,
       ts: Date.now(),
     };
-    const envelope: SignedPresence = { beacon, signature: signStorageMsg(presencePayload(beacon), keys) };
+    const backings = this.deps.backingsOf?.(pub) ?? [];
+    const envelope: SignedPresence = {
+      beacon, signature: signStorageMsg(presencePayload(beacon), keys),
+      ...(backings.length > 0
+        ? { backings, backingsSignature: signStorageMsg(backingsPayload(ledger.network, beacon, backings), keys) } : {}),
+    };
     this.accept(envelope);                      // our own routing, without a round trip
     await this.deps.post?.(envelope);
   }
@@ -68,6 +78,11 @@ export class ProviderPresence {
   accept(raw: unknown): boolean {
     const env = raw as SignedPresence | undefined;
     if (!env?.beacon?.pub || typeof env.signature !== 'string') return false;
+    // Before the newest-beacon test: an older relay serves the same beacon without
+    // its backings. Not past a lease, which no honest relay serves: a replayed
+    // old envelope would join two providers that shared a device long ago.
+    const age = Date.now() - env.beacon.ts;
+    if (env.backings !== undefined && age <= MAX_OFFLINE_MS && age >= -PRESENCE_MAX_SKEW_MS) this.deps.onBackings?.(env);
     const err = this.presence.record(
       env,
       (payload, sig, pub) => verifyStorageMsg(sig, payload, pub),

@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-26, with the owner-signed holder lists (D32 (a)) and the storage work then uncommitted beside them): **3,090 tests, one of them Linux-only and skipped elsewhere, no expected-fail holes / 265 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-26): **3,213 tests, one of them Linux-only and skipped elsewhere, no expected-fail holes / 272 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -293,7 +293,7 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   forks by arrival, §31). The main collects the device's NFTs by `nft-receive` of
   the revoke. A sub has no attested open, so no
   face slot and no UBI share; anything else counted per human (storage
-  failure domains) goes through `rootOf`, never the pub.
+  failure domains) goes through the attested human (`rootOf` on held chains, `humanOf` in storage), never the pub.
 - Pruning (`core/pruning.ts`) is a selection only: every store replays
   genesis-forward, so no store may delete on it until §4.6's prerequisites
   hold (all but settles, D26, are built) and the deleting step is written;
@@ -325,8 +325,9 @@ most often broken:
 - Durability is a flow (repair ≥ churn): judge the stock, never the ratio.
 - A lapsed lease stops a copy *counting*, not existing; returning nodes keep
   foreign bytes as uncounted spares. Space is reclaimed under pressure, never on a clock.
-- A copy = a distinct failure domain, inferred from observed co-failure;
-  `deviceId` is a hint that may only merge holders.
+- A copy = a distinct failure domain, inferred from observed co-failure and PROVEN hints (one
+  human, one backing key: `engine/content/holder-proof.ts`). A holder whose human is not shown
+  counts for nothing (D33.2); `deviceId` merges nobody, it only keeps two holders off one file.
 - ≥ `REDUNDANCY_TARGET` (10) copies; demand is a sliding window; growth capped
   at `MAX_REPLICA_TARGET` (30) because the target is attacker-written.
 - Custody follows coverage: past `coveredUntil` the owner repairs only its free

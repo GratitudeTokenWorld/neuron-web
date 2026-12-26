@@ -31,7 +31,8 @@ import { Libp2pNetwork, FileIndexRecord } from './libp2p-network';
 import type { SmokeStore, ReadObserver } from './smoke-store';
 import { KeyPair } from '../core/crypto';
 import { signStorageMsg, verifyReceipt } from './storage-signing';
-import { getDeviceId, getRegionHint } from './node/device';
+import { GENESIS_QUERY_MAX } from './account-resolver';
+import { deviceGroupKey, getDeviceId, getRegionHint } from './node/device';
 // Timing comes from the engine ONLY — a fixed-value copy elsewhere would ignore
 // the `fast` dev profile, and two clocks for one thing has bitten three times.
 import { STORAGE_TICK_MS, MAX_OFFLINE_MS } from '../engine/content/provider-ledger';
@@ -49,12 +50,14 @@ import {
   type StorageReceipt, type CacheRequest, type DeleteRequest, type ReplaceRequest, type TrackedCid,
   type StorageMessageKind,
 } from './storage/types';
-import { selectionCandidates, pickAcrossRegions, fallbackAddrs } from './storage/selection';
+import { selectionCandidates, pickAcrossRegions, fallbackAddrs, declaredDomain } from './storage/selection';
 import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './storage/ownership';
 import { blockToBase64 } from '../engine/core/block-codec';
 import { receiptScore } from './storage/receipts';
 import { answerProviderProof, ProvenProviders } from './storage/provider-proof';
 import { FailureDomains } from './storage/domains';
+import { HolderProofs } from './storage/holder-proofs';
+import { signBacking } from '../engine/content/holder-proof';
 import { CalibrationBook, type CalibrationTransport, type ProberIdentity } from './storage/calibration-book';
 import { ReadEconomy } from './storage/economy';
 import { ProviderPresence } from './storage/presence-routing';
@@ -95,6 +98,12 @@ const SELF_ADDR_MAX_SKEW_MS = 60_000;
  * most this often: one GET per relay a minute, only while it has such work.
  */
 export const PRESENCE_ASK_MIN_MS = 60_000;
+
+/**
+ * The genesis blocks the relays hold for these accounts and their mains — one
+ * list per relay, unverified (account-resolver.ts → fetchProviderGenesis).
+ */
+export type GenesisTransport = (pubs: readonly string[]) => Promise<readonly (readonly string[])[]>;
 
 export class StorageManager extends EventEmitter {
   private ledger: EngineLedger;
@@ -181,6 +190,9 @@ export class StorageManager extends EventEmitter {
   private readonly signals = new CustodySignals();
 
   private readonly domains: FailureDomains;
+  /** Which human and which backing each holder has proven (D33.2): what may count, and what merges. */
+  private readonly proofs: HolderProofs;
+  private genesisTransport?: GenesisTransport;
   private readonly calibration: CalibrationBook;
   private readonly economy: ReadEconomy;
   private readonly proven: ProvenProviders;
@@ -218,12 +230,18 @@ export class StorageManager extends EventEmitter {
     const broadcastStorageStats = (pub: string, keys: KeyPair) => this.broadcastStorageStats(pub, keys);
     const servesHere = (pub: string) => this.servesFromThisDevice(pub);
 
+    this.proofs = new HolderProofs({
+      network: () => this.ledger.network,
+      identityPolicy: () => this.ledger.identityPolicy,
+      heldGenesis: pub => this.ledger.getAccountChain(pub)[0],
+      onProven: pub => { this.domains.invalidate(); this.saveProofsOf(pub); },
+    });
     this.domains = new FailureDomains({
-      knownProviders: () => this.ledger.storageProviders.keys(),
+      // Held or discovered, and own holders: almost no holder's chain is held here.
+      knownProviders: () => this.providersAndHolders(),
       providerOf: pub => this.providerOf(pub),
-      // Optional on the ledger: test doubles predate sub-accounts.
-      rootOf: pub => this.ledger.rootOf?.(pub) ?? pub,
-      hasSubs: pub => (this.ledger.subAccountsOf?.(pub).length ?? 0) > 0,
+      humanOf: pub => this.proofs.humanOf(pub),
+      groupsOf: pub => this.proofs.groupsOf(pub),
     });
     this.observed = new GossipObservations({
       isKnownProvider: pub => !!this.providerOf(pub),
@@ -270,6 +288,16 @@ export class StorageManager extends EventEmitter {
       onReachable: () => this.onProviderReachable(),
       selfAddrOf: pub => this.selfAddrAt.get(pub),
       post: env => this.presenceTransport?.post(env) ?? Promise.resolve(),
+      backingsOf: pub => {
+        // Only for an account whose bytes are HERE: this device's key speaks for this device's storage.
+        const key = this.servesFromThisDevice(pub) ? deviceGroupKey() : undefined;
+        return key ? [signBacking(key, this.ledger.network, pub)] : [];
+      },
+      onBackings: env => {
+        const pub = env.beacon.pub;
+        if (!this.providerOf(pub) && !this.isHolder(pub)) return;   // outsider-keyed state (SCREENING.md §1)
+        this.proofs.noteBackings(env);
+      },
     });
     this.intake = new CacheIntake({
       ledger, net, store, localKeys, emit, sendReceipt,
@@ -310,7 +338,8 @@ export class StorageManager extends EventEmitter {
    * curve is only the fallback while there is no capacity evidence.
    */
   private targetFor(cid: string, holders: Iterable<string>, now: number): number {
-    const live = liveHolders(holders, pub => this.ledger.isProviderLive(pub, now));
+    const live = liveHolders(holders, pub => this.ledger.isProviderLive(pub, now))
+      .filter(pub => this.proofs.humanOf(pub) !== undefined);   // an uncounted copy's capacity must not lower the target
     // Each holder's knee, lowered to what its measured bandwidth sustains for reads of this size (D11).
     const read = this.signals.readShape(cid);
     const capacities = live.map(pub => this.calibration.capacityFor(pub, read, now));
@@ -400,6 +429,8 @@ export class StorageManager extends EventEmitter {
     }
     this.observed.sweep(now);
     this.nominations.sweep(now);
+    // A proof is kept as long as its holder: known, holding, or asked to hold.
+    this.proofs.sweep(pub => !!this.providerOf(pub) || this.isHolder(pub));
     // Co-failure history: silent past retention, or no longer a known provider.
     // `sweepProviderState` only ever forgot CALIBRATED providers.
     const forgotten = this.domains.sweep(now);
@@ -460,6 +491,47 @@ export class StorageManager extends EventEmitter {
     this.holderLists.setTransport(transport);
   }
 
+  /** Wire the genesis query to the relays (node.ts, D33.2). */
+  setGenesisTransport(transport: GenesisTransport): void {
+    this.genesisTransport = transport;
+  }
+
+  /** Every provider known here and every holder of an own CID. O(own + followed + discovery pages). */
+  private providersAndHolders(): Set<string> {
+    const pubs = new Set<string>();
+    for (const t of this.trackedCids.values()) for (const pub of t.confirmedProviders) pubs.add(pub);
+    for (const p of this.ledger.getStorageProviders()) pubs.add(p.pub);
+    return pubs;
+  }
+
+  /** Does `pub` hold, or was it asked to hold, an own CID? */
+  private isHolder(pub: string): boolean {
+    for (const t of this.trackedCids.values()) if (t.confirmedProviders.has(pub) || t.assigned?.has(pub)) return true;
+    return false;
+  }
+
+  /**
+   * Ask the relays which human is behind each provider and holder not shown
+   * yet, and check the answers (holder-proofs.ts). Holders of own content
+   * first; one page of GENESIS_QUERY_MAX per ask, in a random order, so those
+   * no relay ever shows cannot keep the others waiting. Nothing to ask once
+   * all are shown: a proof is remembered.
+   */
+  async showHumans(): Promise<void> {
+    if (!this.genesisTransport) return;
+    const unshown = [...this.providersAndHolders()].filter(pub => this.proofs.humanOf(pub) === undefined);
+    if (unshown.length === 0) return;
+    const order = new Map(unshown.map(pub => [pub, Math.random() + (this.isHolder(pub) ? 0 : 1)]));
+    const asked = unshown.sort((a, b) => order.get(a)! - order.get(b)!).slice(0, GENESIS_QUERY_MAX);
+    const shown = this.proofs.ingest(await this.genesisTransport(asked).catch(() => []), asked);
+    const missing = asked.length - shown;
+    if (missing > 0) {
+      // Say why (SCREENING.md §2): these hold and serve, and count for nothing.
+      console.log(`[StorageManager] ${missing} provider(s) not counted as copies: no relay showed which person is behind them`);
+    }
+    if (shown > 0) this.onProviderReachable();   // what waited for a countable provider need not sit out its backoff
+  }
+
   private lastPresenceAsk = 0;
 
   /**
@@ -471,7 +543,7 @@ export class StorageManager extends EventEmitter {
    */
   private async askPresenceIfStale(): Promise<void> {
     if (Date.now() - this.lastPresenceAsk < PRESENCE_ASK_MIN_MS) return;
-    await this.refreshPresence().catch(() => 0);
+    await Promise.all([this.refreshPresence().catch(() => 0), this.showHumans()]);
   }
 
   /**
@@ -574,8 +646,11 @@ export class StorageManager extends EventEmitter {
         publishedAt: rec.publishedAt,
         assigned: new Set(rec.assignedProviders ?? []),
         listed: rec.listed,
+        proofs: rec.proofs,
       });
+      for (const pub of rec.confirmedProviders) if (rec.proofs?.[pub]) this.proofs.restore(pub, rec.proofs[pub]);
     }
+    this.domains.invalidate();
     // After the own CIDs are known: held bytes no request claimed expire too.
     void this.intake.adoptUnclaimed().catch(() => {});
 
@@ -673,6 +748,8 @@ export class StorageManager extends EventEmitter {
     this.signals.clear();
     this.withdrawalClock.clear();
     this.selfAddrAt.clear();
+    this.proofs.clear();
+    this.domains.invalidate();
   }
 
   // ── Message signing ───────────────────────────────────────────────────────
@@ -741,8 +818,27 @@ export class StorageManager extends EventEmitter {
     return undefined;
   }
 
+  private readonly provenSinceSave = new Set<string>();
+
+  /**
+   * Save what a holder proved with each own file it holds, or a restart would
+   * forget it. A page of proofs is learnt in one go, so each file is written once.
+   */
+  private saveProofsOf(pub: string): void {
+    this.provenSinceSave.add(pub);
+    if (this.provenSinceSave.size > 1) return;
+    queueMicrotask(() => {
+      const pubs = [...this.provenSinceSave];
+      this.provenSinceSave.clear();
+      for (const [cid, t] of this.trackedCids) if (pubs.some(p => t.confirmedProviders.has(p))) this.saveTracked(cid, t);
+    });
+  }
+
   /** Persist one tracked CID as it stands — the one writer, so no field is dropped. */
   private saveTracked(cid: string, tracked: TrackedCid): void {
+    const proofs = Object.fromEntries([...tracked.confirmedProviders]
+      .flatMap(pub => { const p = this.proofs.proofOf(pub); return p ? [[pub, p] as const] : []; }));
+    tracked.proofs = Object.keys(proofs).length > 0 ? proofs : undefined;
     this.net.saveTrackedCid({
       cid, ownerPub: tracked.ownerPub,
       confirmedProviders: Array.from(tracked.confirmedProviders),
@@ -751,6 +847,7 @@ export class StorageManager extends EventEmitter {
       publishedAt: tracked.publishedAt,
       assignedProviders: tracked.assigned ? [...tracked.assigned] : undefined,
       listed: tracked.listed,
+      proofs: tracked.proofs,
     });
   }
 
@@ -971,21 +1068,34 @@ export class StorageManager extends EventEmitter {
 
   /**
    * Select up to `count` live providers, maximising distinct regions
-   * (selection.ts): this device excluded, at most one per declared failure domain.
+   * (selection.ts): this device excluded, and only ones that would COUNT — their
+   * human shown (D33.2), at most one per failure domain and declared device, and
+   * none in one that the file's live `holders` already fill.
    */
-  selectProviders(count: number): StorageProvider[] {
+  selectProviders(count: number, holders: Iterable<string> = []): StorageProvider[] {
     const allProviders = this.ledger.getStorageProviders();
     // A provider with no address cannot be sent its request: no topic reaches
     // it any more (D8). Its beacon, once asked for, makes it a candidate again.
-    const candidates = this.liveCandidates(allProviders).filter(p => !!this.addrOf(p.pub));
+    const reachable = this.liveCandidates(allProviders).filter(p => !!this.addrOf(p.pub));
+    const domainOf = this.domains.domainOf();
+    const candidates = reachable.filter(p => domainOf(p.pub) !== undefined);
+    const used = new Set<string>();
+    for (const pub of liveHolders(holders, p => this.ledger.isProviderLive(p))) {
+      const domain = domainOf(pub);
+      // One device id per counted copy: an unproven id must not shut out more honest providers than that.
+      if (domain === undefined || used.has(domain)) continue;
+      used.add(domain);
+      used.add(declaredDomain(this.providerOf(pub) ?? { pub }));
+    }
 
-    console.log(`[StorageManager] selectProviders: ${allProviders.length} total, ${candidates.length} remote candidates (want ${count})`);
+    console.log(`[StorageManager] selectProviders: ${allProviders.length} total, ${candidates.length} remote candidates (want ${count})`
+      + (reachable.length > candidates.length ? `; ${reachable.length - candidates.length} more not shown to be anyone` : ''));
     if (candidates.length > 0) {
       console.log(`[StorageManager] selectProviders candidates:`, candidates.map(p =>
         `${p.pub.slice(0, 12)}… cap=${p.capacityGB}GB score=${p.score.toFixed(3)} country=${p.countryCode ?? '?'}`));
     }
 
-    return pickAcrossRegions(candidates, count);
+    return pickAcrossRegions(candidates, count, Math.random, { domainOf, used });
   }
 
   /** Remote providers holding a live lease, addressed or not. */
@@ -1057,8 +1167,8 @@ export class StorageManager extends EventEmitter {
         if (shed.length > 0) {
           for (const pub of shed) tracked.confirmedProviders.delete(pub);
           this.saveTracked(cid, tracked);
-          console.log(`[StorageManager] Demand fell for ${cid.slice(0, 16)}… — releasing `
-            + `${shed.length} surplus holder(s), now ${live - shed.length}/${target} `
+          console.log(`[StorageManager] ${cid.slice(0, 16)}… has more holders than it needs — releasing `
+            + `${shed.length}, now ${this.liveHolderCount(tracked.confirmedProviders, now)}/${target} `
             + `(reads/window=${this.signals.reads(cid, now)}); bytes stay as spare redundancy`);
           this.emit('storage:providers-updated', { cid, count: tracked.confirmedProviders.size });
         }
@@ -1077,7 +1187,7 @@ export class StorageManager extends EventEmitter {
       // `planRepair` drops lapsed holders (or the set grows without bound) and
       // picks what the shortfall needs. Select ONCE — it is randomised, so a
       // second call would offer a different set than the plan names.
-      const offered = keys ? this.selectProviders(target) : [];
+      const offered = keys ? this.selectProviders(target, tracked.confirmedProviders) : [];
       const plan = planRepair({
         holders: tracked.confirmedProviders,
         isLive: pub => this.ledger.isProviderLive(pub, now),
@@ -1092,6 +1202,11 @@ export class StorageManager extends EventEmitter {
         this.saveTracked(cid, tracked);
       }
       if (!keys) continue;
+      if (plan.release.length > 0) {
+        for (const pub of plan.release) tracked.confirmedProviders.delete(pub);
+        this.saveTracked(cid, tracked);
+        console.log(`[StorageManager] ${plan.release.length} holder(s) of ${cid.slice(0, 16)}… that count for nothing make room for new copies`);
+      }
       const chosen = new Set(plan.add);
       const additional = offered.filter(p => chosen.has(p.pub));
       if (additional.length === 0) continue;
@@ -1172,7 +1287,7 @@ export class StorageManager extends EventEmitter {
     }
 
     await this.askPresenceIfStale();
-    const providers = this.selectProviders(target);
+    const providers = this.selectProviders(target, existing?.confirmedProviders);
     console.log(`[StorageManager] distributeContent: ${providers.length} provider(s) selected for ${cid.slice(0, 16)}…`);
     if (providers.length === 0) {
       // Staging, not failure: record durably — the bytes exist only here and
@@ -1286,9 +1401,9 @@ export class StorageManager extends EventEmitter {
     // A proof is this node's own observation: it renews those leases.
     for (const pub of proven) this.ledger.providerLedger.liveness.record(pub, true);
     // Counted by failure DOMAIN, as `liveHolderCount` and `planRepair` count:
-    // five keys on one machine are one copy (deviceId may only merge holders).
+    // five keys of one human or on one machine are one copy, an unshown one none.
     const domainOf = this.domains.domainOf();
-    const provenDomains = new Set(proven.map(domainOf)).size;
+    const provenDomains = new Set(proven.map(domainOf).filter(d => d !== undefined)).size;
     if (!mayReleasePublisherCopy(provenDomains)) {
       console.warn(`[StorageManager] Not releasing ${cid.slice(0, 16)}… — `
         + `${proven.length} of ${live} live holder(s) proved they serve it, in ${provenDomains} failure domain(s); `
@@ -1627,7 +1742,8 @@ export class StorageManager extends EventEmitter {
       const all = [...tracked.confirmedProviders];
       const unknown = all.filter(p => !this.providerOf(p)).length;
       const lapsed = all.filter(p => this.providerOf(p) && !this.ledger.isProviderLive(p, now)).length;
-      why = ` (${unknown} unknown, ${lapsed} lease lapsed, the rest share failure domains)`;
+      const unshown = all.filter(p => this.ledger.isProviderLive(p, now) && this.proofs.humanOf(p) === undefined).length;
+      why = ` (${unknown} unknown, ${lapsed} lease lapsed, ${unshown} not shown to be anyone, the rest share failure domains)`;
     }
     console.log(`[StorageManager] ${cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed${why}`);
     if (!wasHandedOff && live >= MIN_REPLICAS) {

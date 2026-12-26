@@ -7,8 +7,9 @@
 import type { StorageProviderState as StorageProvider } from '../../engine/content/provider-ledger';
 
 /**
- * The failure domain a provider DECLARES: `deviceId` when present, else its key
- * (an absent id must not collapse legacy providers into one slot).
+ * The device a provider DECLARES: `deviceId` when present, else its key (an
+ * absent id must not collapse legacy providers into one slot). Unproven, so it
+ * only keeps two of them off one file; it never merges a count (domains.ts).
  */
 export function declaredDomain(p: { pub: string; deviceId?: string }): string {
   return p.deviceId ? `dev:${p.deviceId}` : `pub:${p.pub}`;
@@ -38,12 +39,14 @@ export function selectionCandidates(
 /**
  * Up to `count` candidates, maximising distinct regions: rounds of one
  * weighted-random pick per `countryCode` hint (unknown is one bucket). Weight =
- * min(capacityGB, 100) × max(0.1, score); at most one per declared domain.
+ * min(capacityGB, 100) × max(0.1, score); at most one per failure domain
+ * (`domainOf`) and per declared device, `used` ones included.
  */
 export function pickAcrossRegions(
   candidates: readonly StorageProvider[],
   count: number,
   random: () => number = Math.random,
+  { domainOf, used = [] }: { domainOf?: (pub: string) => string | undefined; used?: Iterable<string> } = {},
 ): StorageProvider[] {
   if (candidates.length === 0) return [];
   const take = Math.min(count, candidates.length);
@@ -58,9 +61,10 @@ export function pickAcrossRegions(
 
   // Skip used pubs AND used machines: two keys on one device add no redundancy.
   const usedPubs = new Set<string>();
-  const usedDomains = new Set<string>();
+  const usedDomains = new Set<string>(used);
+  const domainsOf = (p: StorageProvider) => [declaredDomain(p), domainOf?.(p.pub) ?? p.pub];
   const pickWeighted = (group: StorageProvider[]): StorageProvider | undefined => {
-    const pool = group.filter(p => !usedPubs.has(p.pub) && !usedDomains.has(declaredDomain(p)));
+    const pool = group.filter(p => !usedPubs.has(p.pub) && !domainsOf(p).some(d => usedDomains.has(d)));
     if (pool.length === 0) return undefined;
     const weights = pool.map(p => Math.max(0.01, Math.min(p.capacityGB, 100) * Math.max(0.1, p.score)));
     const total = weights.reduce((a, b) => a + b, 0);
@@ -81,7 +85,7 @@ export function pickAcrossRegions(
       if (picked) {
         selected.push(picked);
         usedPubs.add(picked.pub);
-        usedDomains.add(declaredDomain(picked));
+        for (const d of domainsOf(picked)) usedDomains.add(d);
         addedThisRound++;
       }
     }

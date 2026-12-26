@@ -102,8 +102,9 @@ export interface RepairPlan {
   /** Holders still missing after `add` is placed (0 = the plan restores the target). */
   shortfall: number;
   /**
-   * Assignments handed back because demand fell; the bytes stay as an uncounted
-   * spare. Never takes the object below `REDUNDANCY_TARGET`.
+   * Assignments handed back because demand fell, or because holders that count
+   * for nothing would push the set past `MAX_REPLICA_TARGET`; the bytes stay as
+   * an uncounted spare. Never takes the count below `REDUNDANCY_TARGET`.
    */
   release: string[];
 }
@@ -122,18 +123,19 @@ export function planRepair(args: {
    * A provider's failure domain: a replica counts only on an independent
    * machine, and a distinct key does not prove one (ARCHITECTURE.md §8.2 → *A
    * copy means a distinct failure domain*). Defaults to the pub;
-   * storage-manager passes `inferDomains` (`failure-domain.ts`).
+   * storage-manager passes `inferDomains` (`failure-domain.ts`). Undefined: a
+   * holder whose human is not shown (D33.2) — kept, but neither counted nor added.
    */
-  domainOf?: (pub: string) => string;
+  domainOf?: (pub: string) => string | undefined;
 }): RepairPlan {
   const { holders, isLive, candidates, target = REDUNDANCY_TARGET } = args;
-  const domainOf = args.domainOf ?? ((pub: string) => pub);
+  const domainOf = args.domainOf ?? ((pub: string): string | undefined => pub);
   const all = [...holders];
   const live = all.filter(isLive);
   const drop = all.filter(p => !isLive(p));
 
   // Count by DOMAIN, not by holder: two keys on one machine satisfy one slot.
-  const liveDomains = new Set(live.map(domainOf));
+  const liveDomains = new Set(live.map(domainOf).filter(d => d !== undefined));
   const need = Math.max(0, target - liveDomains.size);
 
   const held = new Set(all);
@@ -144,7 +146,7 @@ export function planRepair(args: {
     if (held.has(c)) continue;
     const d = domainOf(c);
     // A new copy must be a new machine.
-    if (claimedDomains.has(d)) continue;
+    if (d === undefined || claimedDomains.has(d)) continue;
     held.add(c);
     claimedDomains.add(d);
     add.push(c);
@@ -158,6 +160,20 @@ export function planRepair(args: {
   const release = surplus > RELEASE_HYSTERESIS
     ? live.slice(-(surplus - RELEASE_HYSTERESIS))
     : [];
+
+  // Holders that add nothing to the count must not use up the replica limit, or
+  // one human's thirty keys would keep every honest copy out: past it the
+  // unshown go first, then second keys of a domain, newest first.
+  const over = live.length + add.length - Math.max(target, MAX_REPLICA_TARGET);
+  if (over > 0 && release.length === 0) {
+    const seen = new Set<string>();
+    const unshown: string[] = [], extra: string[] = [];
+    for (const p of live) {
+      const d = domainOf(p);
+      if (d === undefined) unshown.push(p); else if (seen.has(d)) extra.push(p); else seen.add(d);
+    }
+    release.push(...[...unshown.reverse(), ...extra.reverse()].slice(0, over));
+  }
 
   return { drop, add, live: liveDomains.size, shortfall: need - add.length, release };
 }

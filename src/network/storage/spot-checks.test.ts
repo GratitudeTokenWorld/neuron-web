@@ -30,9 +30,8 @@ function setup(store: Partial<SpotCheckDeps['store']>) {
   const signals = new CustodySignals();
   const deps = {
     ledger: {
-      storageProviders: new Map([[HOLDER, { pub: HOLDER, smokeAddr: 'holder-addr' }]]),
       getStorageProviders: () => [],
-      providerLedger: { liveness: { record: liveness } },
+      providerLedger: { get: (pub: string) => (pub === HOLDER ? { pub: HOLDER, smokeAddr: 'holder-addr' } : undefined), liveness: { record: liveness } },
     },
     store: { isStarted: () => true, ...store },
     localKeys: new Map([[ownerPub, owner]]),

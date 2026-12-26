@@ -5,7 +5,8 @@ import { FailureDomains } from './domains';
 function domains(known: Set<string>): FailureDomains {
   return new FailureDomains({
     knownProviders: () => known,
-    providerOf: pub => (known.has(pub) ? { deviceId: `dev-${pub}` } : undefined),
+    providerOf: pub => (known.has(pub) ? {} : undefined),
+    humanOf: pub => pub,
   });
 }
 

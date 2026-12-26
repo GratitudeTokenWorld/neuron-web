@@ -658,8 +658,9 @@ two devices.
 6. **Lapsed holders stop counting.** While B's lease is lapsed (and before B
    returns), open A's Storage tab and find the file's row in the content
    library by **filename** (the CID cell is elided). **Pass:** the holders cell
-   reads `0 live (N ever)` — the count that drives repair is live leases, and a
-   holder that once confirmed is explicitly not one. (Do not wait for the
+   shows no live holder: `0 live (N ever)`, or `Local only` once two failed spot
+   checks evicted B (they reach holders known only from `/providers` too). After
+   B returns, repair asks it again and the cell reads `1 live`. (Do not wait for the
    `Re-replication: … at 0/10 live` log line: the loop returns early when no
    provider is live, so in this state it never prints.)
 
