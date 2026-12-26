@@ -1828,7 +1828,7 @@ a simpler job.
 |---|---|---|
 | **Filesystem** | default for any server node; the CI target | zero dependencies — the honest bottom layer (`src/storage/fs-backend.ts`) |
 | **OPFS / IndexedDB** | browsers | exists (`smoke-store.ts`, `smoke/opfs.ts`) |
-| **Packed files** (D33) | a Linux server holding many blocks | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/pack-backend.ts`). Whether it beats one file per block by the 1.5× that would justify it is UNMEASURED; if not, it goes |
+| **Packed files** (D33) | a Linux server holding many blocks | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/pack-backend.ts`). First measurement (WSL, not a real Linux disk): well over the required 1.5× at 16 KB, mixed at 256 KB, below it at 1 MB, and the app's large blocks are 8 MB. So one file per block stays the default; packing is a candidate for small blocks only, pending a run on a real Linux disk (research/2026-12-26/pack-bench.md) |
 | **S3-compatible client** | an operator who wants elastic capacity (Ceph RGW, MinIO, Garage, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors); used by nothing yet, and never run against a real account |
 | **Local disk in front of an account** (D33) | the same operator: popular blocks from disk, the rest from the account | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/tiered-backend.ts`) |
 | **Read-only S3 gateway** | existing tooling reading network content by CID | later, interop only (fits the gateway tier) |
