@@ -6,6 +6,7 @@
 
 import { generateKeyPair, publicKeyFromPrivate, type KeyPair } from '../../engine/core/keys';
 import { MAX_REGION_HINT_LENGTH } from '../../engine/content/presence';
+import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 
 /**
  * A stable per-device ID in localStorage (survives reloads, unlike the peerId).
@@ -24,14 +25,19 @@ export function getDeviceId(): string {
  * This device's backing key (engine/content/holder-proof.ts): it signs every
  * account that serves from here, so two of them count as one copy. Kept beside
  * the bytes it speaks for and never sent; whoever has it can only join this
- * device's group. Undefined without storage: no group is claimed.
+ * device's group. Renewed every storage epoch, so one that leaked stops joining
+ * this device's accounts a lease after the next renewal (S68); readers remember
+ * the old one that long, so accounts that change over apart stay one copy.
+ * Undefined without storage: no group is claimed.
  */
 export function deviceGroupKey(): KeyPair | undefined {
   try {
     const priv = localStorage.getItem('neuronchain_device_group');
-    if (priv) return { priv, pub: publicKeyFromPrivate(priv) };
+    const age = Date.now() - Number(localStorage.getItem('neuronchain_device_group_at') ?? NaN);
+    if (priv && age >= 0 && age < STORAGE_EPOCH_MS) return { priv, pub: publicKeyFromPrivate(priv) };
     const key = generateKeyPair();
     localStorage.setItem('neuronchain_device_group', key.priv);
+    localStorage.setItem('neuronchain_device_group_at', String(Date.now()));
     return key;
   } catch { return undefined; }
 }

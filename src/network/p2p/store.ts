@@ -21,7 +21,7 @@ export interface TrackedCidRecord {
   /** Holders the owner assigned (storage/types.ts → TrackedCid.assigned). */
   assignedProviders?: string[];
   /** What the holders have proven (storage/types.ts → TrackedCid.proofs). */
-  proofs?: Record<string, { human?: string; groups?: string[] }>;
+  proofs?: Record<string, { human?: string; groups?: Record<string, number> }>;
   /** The holder list last published (storage/types.ts → TrackedCid.listed). */
   listed?: { holders: string[]; at: number; shrunkAt?: number };
 }

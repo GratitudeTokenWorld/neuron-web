@@ -235,6 +235,8 @@ export class StorageManager extends EventEmitter {
       identityPolicy: () => this.ledger.identityPolicy,
       heldGenesis: pub => this.ledger.getAccountChain(pub)[0],
       onProven: pub => { this.domains.invalidate(); this.saveProofsOf(pub); },
+      onRenewed: pub => this.saveProofsOf(pub),
+      newestBeaconOf: pub => this.presence.freshestBeacon(pub)?.ts,
     });
     this.domains = new FailureDomains({
       // Held or discovered, and own holders: almost no holder's chain is held here.

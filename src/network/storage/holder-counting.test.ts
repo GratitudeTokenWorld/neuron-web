@@ -26,7 +26,7 @@ import { MAX_REPLICA_TARGET, REDUNDANCY_TARGET, RELEASE_AT } from '../../engine/
 import { MIN_JOINT_FAILURES, observationBucketMs } from '../../engine/content/failure-domain';
 import { presencePayload, PRESENCE_MAX_SKEW_MS, type SignedPresence } from '../../engine/content/presence';
 import { backingsPayload, signBacking, MAX_BACKINGS } from '../../engine/content/holder-proof';
-import { MAX_GROUPS_PER_HOLDER } from './holder-proofs';
+import { MAX_GROUPS_PER_HOLDER, type HolderProof } from './holder-proofs';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import type { TrackedCid } from './types';
 
@@ -81,6 +81,8 @@ function beacon(a: Acct, groups: readonly KeyPair[] = [], ts = Date.now()): Sign
   return { ...env, backings, backingsSignature: sign(backingsPayload(NET, b, backings), a.keys.priv) };
 }
 
+const keysOf = (n: number) => Array.from({ length: n }, () => generateKeyPair());
+
 function owner(opts: { providers: Array<Acct & { deviceId?: string }>; holders?: Acct[]; shown?: readonly Acct[]; persisted?: Record<string, unknown>[] }) {
   for (const m of ['log', 'warn'] as const) vi.spyOn(console, m).mockImplementation(() => {});
   const me = human();
@@ -112,12 +114,12 @@ function owner(opts: { providers: Array<Acct & { deviceId?: string }>; holders?:
   sm.setGenesisTransport(async (pubs) => { asked.push([...pubs]); return [relayShowing(disk.shown)(pubs)]; });
   const inner = sm as unknown as {
     trackedCids: Map<string, TrackedCid>; lastPresenceAsk: number; lastGenesisAsk: number;
-    presence: { accept(raw: unknown): boolean };
+    presence: { accept(raw: unknown): boolean; freshestBeacon(pub: string): { ts: number } | undefined };
     domains: { record(pub: string, ok: boolean, now: number): void; invalidate(): void };
     spotCheckDeps: Parameters<typeof runSpotChecks>[0];
     retryUnconfirmedDistributions(): Promise<void>; releasePublisherCopy(cid: string): Promise<void>;
     reachableRetry: ReturnType<typeof setTimeout> | null; sweepObservations(now: number): void; saveTracked(cid: string, t: TrackedCid): void;
-    proofs: { size(): number; groupsOf(pub: string): Iterable<string> };
+    proofs: { size(): number; groupsOf(pub: string): Iterable<string>; proofOf(pub: string): HolderProof | undefined; restore(pub: string, proof: HolderProof): void };
     targetFor(cid: string, holders: Iterable<string>, now: number): number;
     calibration: { capacityFor(pub: string): number }; signals: { concurrentReads(cid: string): number };
   };
@@ -354,7 +356,7 @@ describe('only proven hints merge (§5.2)', () => {
     expect(o.live()).toBe(17);                                   // 16 honest + one human's 16 devices
   });
 
-  it('two accounts on one device, which signed both keys, count once — and stay so when one drops the declaration', async () => {
+  it('two accounts on one device, which signed both keys, count once — for a lease after one stops naming it', async () => {
     const [a, b, c] = humans(3);
     const o = owner({ providers: [a!, b!, c!] });
     await o.sm.showHumans();
@@ -368,6 +370,164 @@ describe('only proven hints merge (§5.2)', () => {
     o.inner.sweepObservations(Date.now());
     o.inner.domains.invalidate();
     expect(o.live()).toBe(2);
+  });
+
+  describe('a group lapses once its holder has stopped naming it for a lease (S68)', () => {
+    const LEASE = MAX_OFFLINE_MS;
+    /** Holders in one group; `at` says a beacon each, signed `ms` after the start, naming `groups`. */
+    async function grouped(n: number, seen = 1) {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+      const hs = humans(n);
+      const o = owner({ providers: hs });
+      await o.sm.showHumans();
+      const start = Date.now();
+      const say = (ms: number, groups: (i: number) => KeyPair[]) => {
+        vi.setSystemTime(start + ms);
+        hs.forEach((h, i) => o.inner.presence.accept(beacon(h, groups(i))));
+        for (const h of hs) o.ledger.providerLedger.liveness.record(h.pub, true, start + ms);
+      };
+      const live = () => { o.inner.domains.invalidate(); return o.live(); };
+      const box = generateKeyPair();
+      for (let i = 0; i < seen; i++) say(i * LEASE / 4, () => [box]);
+      return { hs, o, say, live, box };
+    }
+
+    it('a leaked key joins its victims no longer than a lease after they replaced it, whatever the thief goes on signing', async () => {
+      const { say, live, box } = await grouped(6);
+      expect(live()).toBe(1);
+      const own = keysOf(6);
+      const next = (i: number) => i === 5 ? [box] : [own[i]!];       // number 5 is the thief
+      say(LEASE - 1, next);
+      expect(live()).toBe(1);
+      say(LEASE + 1, next);
+      expect(live()).toBe(6);
+    });
+
+    it('two accounts that go on naming their device stay one copy, for ever', async () => {
+      const { live, say, box } = await grouped(2, 12);               // three leases
+      expect(live()).toBe(1);
+      for (let i = 0; i < 6; i++) { say(4 * LEASE + i * LEASE * 0.49, () => [box]); expect(live()).toBe(1); }
+    });
+
+    it('a device that renews its key keeps its accounts together, though they change over one after the other', async () => {
+      const { say, live, box } = await grouped(2);
+      let old = box;
+      for (let day = 1; day <= 12; day++) {
+        const key = generateKeyPair();
+        say(day * 2 * LEASE - LEASE / 8, () => [old]);
+        say(day * 2 * LEASE, i => i === 0 ? [key] : [old]);
+        expect(live()).toBe(1);
+        say(day * 2 * LEASE + LEASE / 24, () => [key]);
+        expect(live()).toBe(1);
+        old = key;
+      }
+    });
+
+    it('silence splits nobody: neither the holders\' nor the owner\'s', async () => {
+      const { hs, o, live, say, box } = await grouped(2);
+      vi.setSystemTime(Date.now() + 5 * LEASE);
+      o.inner.sweepObservations(Date.now());
+      for (const h of hs) o.ledger.providerLedger.liveness.record(h.pub, true, Date.now());
+      expect(live()).toBe(1);
+      say(6 * LEASE, () => [box]);
+      expect(live()).toBe(1);
+    });
+
+    it('is joined again, at once, when it is named again', async () => {
+      const { say, o, box, live } = await grouped(2);
+      say(2 * LEASE, () => []);
+      expect(live()).toBe(2);
+      say(2 * LEASE + 1_000, () => [box]);
+      expect(o.live()).toBe(1);                                      // without waiting for the cached domains to expire
+    });
+
+    it('lapses at once when a beacon shows it, without waiting for the cached domains to expire', async () => {
+      const { say, o, live } = await grouped(2);
+      const own = keysOf(2);
+      say(LEASE, i => [own[i]!]);
+      expect(live()).toBe(1);
+      say(LEASE + 1, i => [own[i]!]);                                // names nothing new
+      expect(o.live()).toBe(2);
+    });
+
+    it('an account that goes quiet stays one copy with its device for the rest of its own lease, over a key renewal', async () => {
+      const { hs, o, live, box } = await grouped(2);
+      const [a, b] = hs;
+      const start = Date.now();
+      const next = generateKeyPair();
+      const post = LEASE / 24, quietFrom = LEASE * 0.45, renewed = LEASE / 2;
+      for (let ms = post; ms < quietFrom + LEASE; ms += post) {
+        vi.setSystemTime(start + ms);
+        o.inner.presence.accept(beacon(a!, [ms < renewed ? box : next]));
+        o.ledger.providerLedger.liveness.record(a!.pub, true, start + ms);
+        if (ms < quietFrom) {
+          o.inner.presence.accept(beacon(b!, [box]));
+          o.ledger.providerLedger.liveness.record(b!.pub, true, start + ms);
+        }
+        expect(live(), `${ms / LEASE} leases in`).toBe(1);
+      }
+    });
+
+    it('a lapsed group does not come back when the beacon that showed it has aged out', async () => {
+      const { hs, o, say, live, box } = await grouped(2);
+      say(LEASE + 1, i => i === 0 ? [] : [box]);
+      expect(live()).toBe(2);
+      vi.setSystemTime(Date.now() + 3 * LEASE);
+      o.inner.sweepObservations(Date.now());
+      expect(o.inner.presence.freshestBeacon(hs[0]!.pub)).toBeUndefined();
+      for (const h of hs) o.ledger.providerLedger.liveness.record(h.pub, true, Date.now());
+      expect(live()).toBe(2);
+    });
+
+    it('a replayed beacon never makes a group older than what is known', async () => {
+      const { hs, o, box } = await grouped(1);
+      const known = Date.now() + 1_000;
+      const fresh = owner({ providers: hs });
+      fresh.inner.proofs.restore(hs[0]!.pub, { groups: { [box.pub]: known } });
+      fresh.inner.presence.accept(beacon(hs[0]!, [box], known - 1_000));
+      expect(fresh.inner.proofs.proofOf(hs[0]!.pub)?.groups).toEqual({ [box.pub]: known });
+      expect(o.live()).toBe(1);
+    });
+
+    it('the saved time follows the holder: a restart neither splits nor joins anyone for longer', async () => {
+      const { hs, o, say, box } = await grouped(2);
+      o.inner.saveTracked(CID, o.tracked);
+      for (let i = 1; i <= 36; i++) { say(i * LEASE / 24, () => [box]); await Promise.resolve(); }
+      const restarted = async () => {
+        const two = owner({ providers: hs, persisted: [...o.disk.saved.values()] });
+        await two.sm.start();
+        const now = () => { two.inner.domains.invalidate(); return two.live(); };
+        const hear = (groups: KeyPair[]) => {
+          hs.forEach(h => { two.inner.presence.accept(beacon(h, groups)); two.ledger.providerLedger.liveness.record(h.pub, true, Date.now()); });
+        };
+        return { two, now, hear };
+      };
+      const stripped = await restarted();
+      vi.setSystemTime(Date.now() + LEASE / 24);
+      stripped.hear([]);
+      expect(stripped.now()).toBe(1);
+      vi.setSystemTime(Date.now() + LEASE);
+      stripped.hear([]);
+      expect(stripped.now()).toBe(2);
+      stripped.two.sm.stop();
+    });
+
+    it('a saved proof without times is dropped, and takes no room', async () => {
+      const [a] = humans(1);
+      const o = owner({ providers: [a!] });
+      o.inner.proofs.restore(a!.pub, { groups: ['x', 'y'] as never });
+      expect(o.inner.proofs.groupsOf(a!.pub)).toEqual([]);
+      expect(o.inner.proofs.size()).toBe(0);
+    });
+
+    it('a beacon that names its group costs its two signatures once, however many relays serve it', async () => {
+      const { hs, o, box } = await grouped(1);
+      const cost = (env: SignedPresence) => { const from = wire.verified; o.inner.presence.accept(env); return wire.verified - from; };
+      const again = cost(beacon(hs[0]!, [box], Date.now()));          // already read
+      const env = beacon(hs[0]!, [box], Date.now() + 1_000);
+      expect(cost(env)).toBe(3);
+      expect([cost(env), cost(env)]).toEqual([again, again]);
+    });
   });
 
   it('nobody is put in a group without both keys: the group\'s for the provider, the provider\'s for the group', async () => {

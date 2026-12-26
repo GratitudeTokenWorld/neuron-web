@@ -5,8 +5,9 @@
  * (`GET /providers?pub=…`) and checked here — a relay can only leave a holder
  * uncounted, and any other relay undoes that.
  *
- * Remembered for as long as the holder is (`sweep`), and saved with the files
- * it holds: a holder may not drop a declaration to be counted apart again.
+ * A human is remembered for as long as the holder is (`sweep`), and saved with
+ * the files it holds. A group only while the holder keeps naming it: a backing
+ * key can leak, and one remembered for ever joined its victims for ever (S68).
  */
 
 import type { QuorumPolicy } from '../../engine/core/attestation';
@@ -15,17 +16,21 @@ import { blockFromBase64 } from '../../engine/core/block-codec';
 import { MAX_OPEN_TEXT_CHARS } from '../../engine/core/open-identity';
 import { genesisOwner, provenGroups, shownHuman, MAX_BACKINGS, type GenesisOwner } from '../../engine/content/holder-proof';
 import type { SignedPresence } from '../../engine/content/presence';
+import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 
 /** Groups remembered per holder. Past it none is added: that only leaves the holder's own keys unmerged. */
 export const MAX_GROUPS_PER_HOLDER = 2 * MAX_BACKINGS;
+/** How old a saved time may get. Under a lease, or a restart would split a holder whose next beacon arrives without its groups. */
+const SAVE_EVERY_MS = MAX_OFFLINE_MS / 2;
 
-/** One holder's proofs as saved with a tracked file. */
-export interface HolderProof { human?: string; groups?: string[] }
+/** One holder's proofs as saved with a tracked file; each group with the time of the holder's last beacon that proved it. */
+export interface HolderProof { human?: string; groups?: Record<string, number> }
 
 export class HolderProofs {
   private readonly humans = new Map<string, string>();
-  private readonly groups = new Map<string, Set<string>>();
-  /** Newest beacon of each holder whose group signatures were checked: ones that prove nothing are not checked at every ask. */
+  /** holder → group → its newest beacon that proved it, on the HOLDER's clock. */
+  private readonly groups = new Map<string, Map<string, number>>();
+  /** Newest beacon of each holder whose group signatures were checked: every relay serves every beacon, and one check is enough. */
   private readonly checked = new Map<string, number>();
 
   constructor(private readonly deps: {
@@ -39,6 +44,10 @@ export class HolderProofs {
      * inferred without it is wrong: one human's devices would stay so many copies.
      */
     onProven: (pub: string) => void;
+    /** The holder still names its groups: what is saved about it has grown old. */
+    onRenewed: (pub: string) => void;
+    /** When the holder signed its newest beacon still held; undefined when it is silent. */
+    newestBeaconOf: (pub: string) => number | undefined;
   }) {}
 
   /** The attested human behind a key, or undefined while nobody has shown it (D33.2). */
@@ -46,9 +55,19 @@ export class HolderProofs {
     return this.humans.get(pub) ?? this.resolve(pub, () => undefined);
   }
 
-  /** The groups this holder has proven it belongs to. */
-  groupsOf(pub: string): Iterable<string> {
-    return this.groups.get(pub) ?? [];
+  /**
+   * The groups this holder belongs to: it has signed no beacon more than a lease
+   * newer than its last one that proved the group. Its own two times, so an
+   * owner that was away, or a holder that is silent, splits nobody.
+   */
+  groupsOf(pub: string): string[] {
+    const held = this.groups.get(pub);
+    if (!held) return [];
+    const newest = Math.max(this.deps.newestBeaconOf(pub) ?? -Infinity, this.checked.get(pub) ?? -Infinity);
+    // Deleted, not hidden: once that beacon has aged out, nothing here would say that the group lapsed.
+    for (const [g, at] of [...held]) if (newest - at > MAX_OFFLINE_MS) held.delete(g);
+    if (held.size === 0) this.groups.delete(pub);
+    return [...held.keys()];
   }
 
   private resolve(pub: string, served: (id: string) => GenesisOwner | undefined): string | undefined {
@@ -106,34 +125,40 @@ export class HolderProofs {
     return shown;
   }
 
-  /** Remember the groups a holder's beacon proves. */
+  /**
+   * Remember the groups a holder's beacon proves, and that it still names them.
+   * Read from every new beacon: a time that lags behind the last naming splits
+   * two accounts of one device as soon as one of them goes quiet.
+   */
   noteBackings(env: SignedPresence): void {
     const { pub, ts } = env.beacon;
-    const held = this.groups.get(pub);
-    if (!Array.isArray(env.backings) || (held && held.size >= MAX_GROUPS_PER_HOLDER)) return;
-    // Every relay serves the same beacon each time it is asked: nothing new, nothing to verify.
-    if (held && env.backings.every(b => held.has(b?.group))) return;
-    if (ts <= (this.checked.get(pub) ?? -Infinity)) return;
+    const last = this.checked.get(pub) ?? -Infinity;
+    if (!Array.isArray(env.backings) || ts <= last) return;
     const named = provenGroups(env, this.deps.network());
     if (!named) return;   // not the provider's word, so its own may still come
+    const before = new Set(this.groupsOf(pub));
+    const held = this.groups.get(pub) ?? new Map<string, number>();
+    for (const g of named) if (held.has(g)) held.set(g, Math.max(ts, held.get(g)!));
     this.checked.set(pub, ts);
-    const proven = named.filter(g => !held?.has(g));
-    if (proven.length === 0) return;
-    this.groups.set(pub, new Set([...(held ?? []), ...proven].slice(0, MAX_GROUPS_PER_HOLDER)));
-    this.deps.onProven(pub);
+    this.groupsOf(pub);   // what this beacon lets lapse makes room
+    for (const g of named) if (!held.has(g) && held.size < MAX_GROUPS_PER_HOLDER) held.set(g, ts);
+    if (held.size > 0) this.groups.set(pub, held);
+    if (held.size !== before.size || [...held.keys()].some(g => !before.has(g))) this.deps.onProven(pub);
+    else if (Math.floor(ts / SAVE_EVERY_MS) > Math.floor(last / SAVE_EVERY_MS)) this.deps.onRenewed(pub);
   }
 
   proofOf(pub: string): HolderProof | undefined {
     const human = this.humanOf(pub);
-    const groups = [...this.groupsOf(pub)];
+    const groups = this.groupsOf(pub).map(g => [g, this.groups.get(pub)!.get(g)!] as const);
     if (human === undefined && groups.length === 0) return undefined;
-    return { ...(human !== undefined ? { human } : {}), ...(groups.length > 0 ? { groups } : {}) };
+    return { ...(human !== undefined ? { human } : {}), ...(groups.length > 0 ? { groups: Object.fromEntries(groups) } : {}) };
   }
 
   /** What this node itself verified and saved before a restart. Reports nothing: the caller drops what it inferred. */
   restore(pub: string, proof: HolderProof): void {
     if (proof.human !== undefined) { this.humans.set(pub, proof.human); this.humans.set(proof.human, proof.human); }
-    if (proof.groups?.length) this.groups.set(pub, new Set(proof.groups.slice(0, MAX_GROUPS_PER_HOLDER)));
+    const groups = Object.entries(proof.groups ?? {}).filter(([, at]) => Number.isFinite(at)).slice(0, MAX_GROUPS_PER_HOLDER);
+    if (groups.length > 0) this.groups.set(pub, new Map(groups));
   }
 
   /** Forget everyone `keep` does not name — except the mains the kept ones lead to. */
