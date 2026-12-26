@@ -16,7 +16,7 @@ import { DESCRIPTOR_LENGTH, FACE_MODEL } from '../src/core/face/sface.js';
 export const FACE_MATCH_THRESHOLD = MATCH_THRESHOLD;
 
 /**
- * Persistent face DB: { descriptor: number[128], model, count, network, nid, bound }, matched
+ * Persistent face DB: { descriptor: number[], model, count, network, nid, bound }, matched
  * by distance (findMatchingFace). Never by hash: descriptors shift between
  * sessions, so the same face hashes differently.
  */

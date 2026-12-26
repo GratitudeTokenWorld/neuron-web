@@ -1,8 +1,8 @@
 /**
  * Camera modal, capture audio + cue, and the face-capture flows: judged on the
- * relays (D14) for enrollment (judgedCapture) and share release
- * (judgedRecoveryCapture); local (challengeAndCapture) only where no relay
- * decides anything — change-face and a device that already holds its share.
+ * relays (D14) for enrollment (judgedCapture), share release
+ * (judgedRecoveryCapture) and a changed face (judgedRebindCapture); local
+ * (challengeAndCapture) only on a device that already holds its share.
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */

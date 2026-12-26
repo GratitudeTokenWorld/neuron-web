@@ -2,7 +2,7 @@ import './test-data-dir.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import type { IncomingMessage } from 'http';
 import {
-  isLoopbackIp, isTrustedProxy, getClientIp, checkAndRecordIp, checkIpLimit, recordIpVerification,
+  ipBucket, isLoopbackIp, isTrustedProxy, getClientIp, checkAndRecordIp, checkIpLimit, recordIpVerification,
   ipVerifyLog, IP_WINDOW_MS, IP_MAX_PER_DAY,
 } from './rate-limit.js';
 import type { WindowEntry } from '../src/engine/net/window-limiter.js';
@@ -111,6 +111,17 @@ describe('checkAndRecordIp — release / key-blob windows', () => {
   it('exempts loopback without recording it (so the map cannot grow from dev traffic)', () => {
     for (let i = 0; i < 10; i++) expect(checkAndRecordIp(log, '127.0.0.1', 1, i)).toBe(true);
     expect(log.size).toBe(0);
+  });
+});
+
+describe('ipBucket', () => {
+  it('leaves loopback recognisable, so a bucketed limit exempts it too, and buckets every other IPv6 address by its /64', () => {
+    const log = new Map();
+    for (const ip of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) for (let i = 0; i < 3; i++) expect(checkAndRecordIp(log, ipBucket(ip), 1), ip).toBe(true);
+    expect(log.size).toBe(0);
+    expect(ipBucket('2a02:2f00:1:2:3:4:5:6')).toBe(ipBucket('2a02:2f00:1:2::9'));
+    expect(checkAndRecordIp(log, ipBucket('::2'), 1)).toBe(true);
+    expect(checkAndRecordIp(log, ipBucket('::3'), 1)).toBe(false);
   });
 });
 

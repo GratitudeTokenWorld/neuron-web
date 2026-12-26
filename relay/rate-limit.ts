@@ -123,7 +123,7 @@ export function getClientIp(
  */
 export function ipBucket(ip: string): string {
   const a = ip.replace(/^::ffff:/i, '');
-  if (!a.includes(':')) return a;
+  if (!a.includes(':') || isLoopbackIp(a)) return a;   // a /64 would hide ::1 from the loopback exemption
   const [head, tail] = a.split('::');
   const h = head ? head.split(':') : [];
   const t = tail !== undefined ? (tail ? tail.split(':') : []) : [];
