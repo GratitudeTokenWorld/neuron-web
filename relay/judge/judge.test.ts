@@ -8,7 +8,7 @@ import { runSpotCheck } from './spot.js';
 import { sha256Hex, type FrameSource } from './frames.js';
 import { actionsWellFormed, TRANSCRIPT_RULES } from './service.js';
 import { descriptorOf, FakeAnalyzer, ScriptedPerson, frameOf, landmarksOf, poseOf as poseOfBytes, REST, type Pose } from './judge-fixtures.test-util.js';
-import { ONE_FACE, type CaptureCue } from '../../src/core/face/cues.js';
+import { ONE_FACE, TURN_BACK, type CaptureCue } from '../../src/core/face/cues.js';
 
 /**
  * The judged session and the spot-check, end to end on a scripted person:
@@ -406,7 +406,7 @@ describe('at the relay frame rate (T1 2026-12-20: every real-camera session fail
     const { r, stats } = await run(src, new RelayRateAnalyzer());
     expect(r).toEqual({ failure: { kind: 'presence' } });
     const line = failureLine((r as { failure: { kind: 'presence' } }).failure, stats);
-    expect(line).toMatch(/^presence stage=action:[a-z-]+ passed=[a-z,-]+ frames=\d+ faces=\d+ noface=\d+ multi=0 undecodable=0 stalls=0 fallback=\d+ contrast=\d+ framegap=\d+ms size=640x480 luma=\d+ frac=0\.\d{3}\/max0\.\d{3} eyes=\[[^\]]+\] \| /);
+    expect(line).toMatch(/^presence stage=action:[a-z-]+ passed=[a-z,-]+ frames=\d+ faces=\d+ noface=\d+ multi=0 undecodable=0 stalls=0 fallback=\d+ contrast=\d+ turnback=\d+ framegap=\d+ms size=640x480 luma=\d+ frac=0\.\d{3}\/max0\.\d{3} eyes=\[[^\]]+\] \| /);
     expect(line).toMatch(new RegExp(`missrun=${FACE_ABSENCE_LIMIT_FRAMES}f .*openGap=\\d+ms limit=1000ms\\+10f ceiling=6000ms elapsed=\\d+ms lost$`));
     // Counts and times only.
     expect(line).not.toMatch(/descriptor|\[-?0\.\d+,/);
@@ -503,6 +503,42 @@ describe('a face the detector loses in poor light (2026-12-26: head turns on a l
     expect(det.looks.length).toBeGreaterThan(3);
     expect(new Set(det.looks)).toEqual(new Set(['plain']));
   }, 30_000);
+});
+
+describe('turning so far that the face disappears (2026-12-26: "out of view" on every laptop turn)', () => {
+  /** Turns, is seen turned for one frame, then goes on until the face is gone; `listens` = turns back when told to. */
+  const overTurner = async (listens: boolean) => {
+    const person = new ScriptedPerson();
+    let turnedSeen = 0, told = false;
+    const src = {
+      get closed() { return person.closed; },
+      next: async () => {
+        const f = await person.next();
+        const pose = f && poseOfBytes(f.bytes)!;
+        if (!f || (listens && told)) return f;
+        // Once gone, gone: the scripted person faces the camera for a moment at every new cue.
+        if (turnedSeen < 2 && !(pose!.turn && ++turnedSeen === 2)) return f;
+        return { bytes: frameOf({ ...pose!, faces: 0 }), seq: f.seq };
+      },
+    };
+    const stats = newSessionStats();
+    const r = await judgeSession(new RelayRateAnalyzer(), src as unknown as ScriptedPerson,
+      { cue: c => { if (c.label === TURN_BACK) told = true; person.onCue(c); }, steps: () => {} }, challengeOrder(), stats);
+    return { r, stats, told };
+  };
+
+  it('is told to turn back, does, and passes', async () => {
+    const { r, stats, told } = await overTurner(true);
+    if ('failure' in r) throw new Error(failureLine(r.failure, stats));
+    expect(told).toBe(true);
+    expect(stats.overTurned).toBeGreaterThan(0);
+  }, 240_000);
+
+  it('someone who does not come back still fails: the advice does not extend how long a face may be gone', async () => {
+    const { r, stats } = await overTurner(false);
+    expect(r).toEqual({ failure: { kind: 'presence' } });
+    expect(stats.presence).toMatch(new RegExp(`missrun=${FACE_ABSENCE_LIMIT_FRAMES}f`));
+  }, 240_000);
 });
 
 describe('the final photos (2026-12-26: a session that had passed everything was refused on one bad still)', () => {

@@ -5,7 +5,7 @@ import {
   MOUTH_OPEN_DELTA, CENTRE_DRIFT_MAX, TRANSLATION_YAW_GAIN, ROTATION_MARGIN, BLINK_DROP,
 } from './challenges';
 import { MIN_HOLD_SAMPLES } from '../eye-hold';
-import { TURN_IN_PLACE, type ChallengeAction } from './cues';
+import { TURN_BACK, TURN_IN_PLACE, type ChallengeAction } from './cues';
 import type { FaceMetrics } from './landmarks';
 import { metricsOf } from './landmarks';
 import { NEUTRAL, at, drive, mulberry32, syntheticLandmarks, type Run } from './fixtures.test-util';
@@ -164,6 +164,52 @@ describe('SUSTAIN is wall-clock time, not frames', () => {
       expect(waver(1.35).passed, `${fps}`).toBe(true);
       expect(waver(0.95).passed, `${fps}`).toBe(false);
     }
+  });
+});
+
+describe('a face lost by turning too far (2026-12-26)', () => {
+  const turnedBy = (f: number, over = {}) => at({ yaw: NEUTRAL.yaw + YAW_DELTA * f, skew: SKEW_DELTA * f, ...over });
+  const lostAfter = (f: number, over = {}, type: ChallengeAction = 'look-left') => {
+    const det = detector(type);
+    det.step(at(), 0);
+    det.step(turnedBy(f, over), 300);
+    return Array.from({ length: 5 }, () => det.missed()).findIndex(c => c?.label === TURN_BACK) + 1;
+  };
+
+  it('is told to turn back on the second missed frame, or the fourth when no turn was seen', () => {
+    expect(lostAfter(1.2)).toBe(2);
+    expect(lostAfter(0.7)).toBe(2);
+    expect(lostAfter(0.3)).toBe(4);
+    // A wide turn also carries the eyes sideways: still told, though such a frame cannot pass.
+    expect(lostAfter(1.2, { centreX: 0.5 + CENTRE_DRIFT_MAX + 0.05 })).toBe(2);
+  });
+
+  it('a camera that drops every other frame never sends someone back out of a good turn', () => {
+    const det = detector('look-left');
+    det.step(at(), 0);
+    for (let t = 200; t < 1000; t += 200) {
+      expect(det.missed()).toBeNull();
+      if (det.step(turnedBy(1.1), t).kind === 'pass') return;
+    }
+    throw new Error('the turn did not pass');
+  });
+
+  it('only turns say it, and the arrow points back', () => {
+    for (const type of ['smile', 'close-eyes', 'raise-brows', 'mouth-open'] as const) expect(lostAfter(1.2, {}, type)).toBe(0);
+    const det = detector('look-left');
+    det.step(turnedBy(1.2), 0);
+    det.missed();
+    expect(det.missed()!.dir).toBe('right');
+  });
+
+  it('frames without a face never pass the turn: it takes a face seen turned at both ends of the hold', () => {
+    const det = detector('look-left');
+    det.step(at(), 0);
+    expect(det.step(turnedBy(1.1), 300).kind).toBe('progress');
+    for (let i = 0; i < 4; i++) det.missed();
+    expect(det.step(at(), 1800).kind).toBe('progress');
+    expect(det.step(turnedBy(1.1), 2100).kind).toBe('progress');
+    expect(det.step(turnedBy(0.9), 2500).kind).toBe('pass');
   });
 });
 

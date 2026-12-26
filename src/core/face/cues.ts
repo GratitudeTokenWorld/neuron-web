@@ -92,5 +92,7 @@ export function noFaceMessage(luma: number, fallback: string): string {
 export const TOO_DARK = 'Add more light';
 export const ONE_FACE = 'One face only';
 export const TURN_IN_PLACE = "Turn, don't move";
+/** The face vanished while well turned: past about 45° the detector no longer finds it. */
+export const TURN_BACK = 'Turn back a little';
 export const FLAT_IMAGE = 'Use your real face';
 export const DIM_OR_UNSTEADY = 'Add light, hold still';

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { CAMERA_STATUS } from '../src/core/camera-status-text';
-import { actionPrompt, noFaceMessage, CHALLENGE_EXPRESSIONS, ONE_FACE, TURN_IN_PLACE, FLAT_IMAGE, DIM_OR_UNSTEADY } from '../src/core/face/cues';
+import { actionPrompt, noFaceMessage, CHALLENGE_EXPRESSIONS, ONE_FACE, TURN_BACK, TURN_IN_PLACE, FLAT_IMAGE, DIM_OR_UNSTEADY } from '../src/core/face/cues';
 
 /**
  * Every progress status and capture cue the camera header (#cameraStatus) can
@@ -23,7 +23,7 @@ const CUES: string[] = [
   'Show your face', 'Look at the camera', 'Out of view', 'Waiting for camera…', noFaceMessage(0, ''),
   ONE_FACE, 'Timed out — try again', 'Blink detected', 'Turn detected', 'Smile detected',
   'Mouth open detected', 'Eyebrows detected', 'Eyes closed detected',
-  TURN_IN_PLACE, FLAT_IMAGE, DIM_OR_UNSTEADY,
+  TURN_BACK, TURN_IN_PLACE, FLAT_IMAGE, DIM_OR_UNSTEADY,
 ];
 
 // The installed Chrome, as every spec here (playwright.config.ts: no bundled browser).

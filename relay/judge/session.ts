@@ -50,6 +50,8 @@ export interface SessionStats {
   near: number; movedFrames: number;
   /** On a close-eyes timeout only: ChallengeDetector.eyesText. */
   eyesNear: string;
+  /** Frames without a face in which the person was told to turn back (ChallengeDetector.missed). */
+  overTurned: number;
   /** eyeChangeText: did the picture change when the eyes closed? Logged to choose a limit from; NOTHING may decide on it yet (D0b.8). */
   eyes: string;
   /** presenceSummary at the end: the no-face run in ms AND frames, the limits, elapsed. */
@@ -64,7 +66,7 @@ export interface SessionStats {
 }
 export const newSessionStats = (): SessionStats => ({
   frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1, seconds: [],
-  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, contrast: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], near: -1, movedFrames: 0, eyesNear: '', eyes: 'none', presence: '',
+  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, contrast: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], near: -1, movedFrames: 0, eyesNear: '', overTurned: 0, eyes: 'none', presence: '',
 });
 
 export type CaptureFailure =
@@ -91,7 +93,7 @@ export function failureLine(f: CaptureFailure, s: SessionStats): string {
   return `${f.kind}${r.reason ? `:${r.reason}` : r.action ? `:${r.action}` : ''} stage=${s.stage} passed=${s.passed.join(',') || '-'}`
     + (s.near < 0 ? '' : ` near=${s.near.toFixed(2)} moved=${s.movedFrames}f`)
     + (s.eyesNear ? ` ear=${s.eyesNear}` : '')
-    + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks} contrast=${s.contrast}`
+    + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks} contrast=${s.contrast} turnback=${s.overTurned}`
     + ` framegap=${s.maxGapMs}ms size=${s.width}x${s.height} luma=${luma} frac=${frac(s.lastFrac)}/max${frac(s.maxFrac)}`
     + (s.sweepMax >= 0 ? ` sweepDist=${s.sweepMax.toFixed(3)}` : '')
     + ` eyes=[${s.eyes}]`
@@ -340,6 +342,8 @@ class Judge {
       if (faceCountVerdict(d.count) === 'multi') { this.multi = true; this.failCue('One face only'); return null; }
       if (!d.pts) {
         if (absenceBroken(guard)) { this.failCue(noFaceMessage(d.luma, 'Out of view')); return null; }
+        const cue = detector.missed();
+        if (cue) { this.stats.overTurned++; this.ev.cue(cue); }
         await sleep(100);
         continue;
       }

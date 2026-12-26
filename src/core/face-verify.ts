@@ -573,6 +573,8 @@ export async function detectChallenge(
         onStatus?.({ label: noFaceLabel(video, 'Out of frame / Too dark!'), guide: 'search', state: 'fail', left: 0, right: 0 });
         return false;
       }
+      const cue = detector.missed();
+      if (cue) onStatus?.(cue);
       await sleep(100); continue;
     }
     markSeen(guard);

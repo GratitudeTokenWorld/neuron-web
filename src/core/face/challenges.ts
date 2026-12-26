@@ -13,7 +13,7 @@
  * reasoning sit beside each one. Do not retune from intuition.
  */
 import { closureHold, MIN_HOLD_SAMPLES } from '../eye-hold';
-import { type CaptureCue, type CaptureGuide, type ChallengeAction, actionGuide, actionPrompt, turnSideOf, TURN_IN_PLACE } from './cues';
+import { type CaptureCue, type CaptureGuide, type ChallengeAction, actionGuide, actionPrompt, turnSideOf, TURN_BACK, TURN_IN_PLACE } from './cues';
 import { type FaceLog, NO_LOG } from './debug';
 import type { FaceMetrics, NeutralBaseline } from './landmarks';
 
@@ -141,6 +141,9 @@ export class ChallengeDetector {
   private readonly browRefHist: { t: number; v: number }[] = [];
   private readonly browWindow: { t: number; v: number }[] = [];
   private metSince = 0;
+  /** Turns: how far the last seen face was turned (1 = the limit), whatever its drift, and the frames without a face since. */
+  private turned = 0;
+  private missedRun = 0;
   private browNeutral = 0;
   private earSdNeutral = 0;
   /** Peak weakest-signal ratio seen so far — what onPass reports. */
@@ -194,8 +197,22 @@ export class ChallengeDetector {
     return t - this.metSince >= SUSTAIN_MS;
   }
 
+  /**
+   * A frame with no face. The cue to show, or null to keep the current one. In a turn the usual reason is turning too
+   * far: "Turn head left" stayed up, people turned further, and the check ended as "out of view" (2026-12-26). Never on
+   * a single miss: a camera that drops every other frame would send someone back out of a good turn. Later when no turn
+   * was seen, for a face gone within one frame interval. Advice only: presence.ts still decides what is gone too long.
+   */
+  missed(): CaptureCue | null {
+    if (this.guide !== 'turn') return null;
+    this.missedRun++;
+    if (this.missedRun < (this.turned >= 0.5 ? 2 : 4)) return null;
+    return { label: TURN_BACK, guide: 'turn', dir: this.turnSide === 'left' ? 'right' : 'left', left: 0, right: 0 };
+  }
+
   /** One detected single-face frame at time `t` (ms). */
   step(m: FaceMetrics, t: number): ChallengeStep {
+    this.missedRun = 0;
     // ── Calibration: learn this user's neutral face ───────────────────────────
     const neutral = this.neutral;
     if (neutral && !this.widthNeutral) {
@@ -299,6 +316,7 @@ export class ChallengeDetector {
     const explained = TRANSLATION_YAW_GAIN * driftΔ;
     const rotationDominates = delta >= ROTATION_MARGIN * explained;
     const agree = Math.sign(signed) === Math.sign(skewΔ);
+    this.turned = agree ? Math.min(delta / YAW_DELTA, Math.abs(skewΔ) / SKEW_DELTA) : 0;
     this.log.frames(`turn jawΔ=${signed.toFixed(4)}/±${YAW_DELTA} skewΔ=${skewΔ.toFixed(4)}/±${SKEW_DELTA} drift=${driftΔ.toFixed(4)}/${CENTRE_DRIFT_MAX} explains=${explained.toFixed(4)} agree=${agree}`);
     // Safety terms hold throughout; only the magnitudes get hysteresis, so a
     // slide never sneaks through the hold.
