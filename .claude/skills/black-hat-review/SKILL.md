@@ -18,9 +18,10 @@ users and no real money, and Lucian has said to wipe freely — so **break
 things now**, at the only time breaking them is free. Attack the local stack
 (`LOCAL_ONLY=1`) — the two live cloud relays are shared, so only reach them
 for a cross-relay attack, and say so first — and
-remember its relay exempts loopback from every per-IP limit — a rate-limit
-attack has to arrive from a non-loopback address, or be a unit test against
-`relay/rate-limit.ts`.
+remember its relay exempts loopback from the per-IP caps (not from one live
+judge check per address) — a
+rate-limit attack has to arrive from a non-loopback address, or be a unit test
+against `relay/rate-limit.ts`.
 
 ## How to run a pass
 
@@ -66,8 +67,8 @@ The targets, roughly by what an attacker gains:
   unauthenticated endpoints, amplification (one cheap request causing expensive
   work elsewhere), and anything that makes a relay fetch or broadcast on
   command. The code is one module per concern under `relay/` (routes in
-  `routes-identity.ts` / `routes-archive.ts`, limits in `rate-limit.ts` and
-  `challenges.ts`); the table of what is bounded and how is SUPERNODE.md →
+  `routes-identity.ts` / `routes-archive.ts`, the judge under `judge/`, per-IP
+  limits in `rate-limit.ts`); the table of what is bounded and how is SUPERNODE.md →
   *Limits and refusals* — attack what is missing from it.
 - **Recovery.** The share-release gate is the one rate limit a client wipe
   cannot reset. Attack the ordering, the replay, and the backoff, not the
@@ -106,5 +107,6 @@ one that needs Lucian's decision in docs/PROPOSALS.md.
   covers four fields; everything else in it was unauthenticated, and was being
   read into ledger state.
 - **Dev-only bypasses are real attack surface if they ship.** The synthetic
-  face and the dev relay proxy are both on CLAUDE.md's remove-before-production
-  list. Re-check that list is still true before any build.
+  face, the relay's `/judge/dev-synthetic` route and the dev attester key are on
+  CLAUDE.md's remove-before-production list. Re-check that list is still true
+  before any build.

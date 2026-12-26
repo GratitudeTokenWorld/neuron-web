@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-26): **3,213 tests, one of them Linux-only and skipped elsewhere, no expected-fail holes / 272 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-26): **3,214 tests, one of them Linux-only and skipped elsewhere, no expected-fail holes / 271 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -94,9 +94,9 @@ Baseline (2026-12-26): **3,213 tests, one of them Linux-only and skipped elsewhe
   something in it is denominated independently (DECISIONS.md → D7). Check a
   "grep for absence" can actually match (SCREENING.md).
 - `git grep` for callers before believing a module is wired — several complete,
-  tested modules were connected to nothing. `custody.ts`, `read-receipts.ts`,
-  `file-index.ts` and `attestation.ts` contain NUL bytes, so plain grep treats
-  them as binary; use `git grep` or `grep -a`.
+  tested modules were connected to nothing. `engine/content/custody.ts`,
+  `read-receipts.ts` and `file-index.ts` contain NUL bytes, so plain grep treats
+  them as binary; use `git grep -a` or `grep -a`.
 - The machine is fragile under load: don't run several `tsc`/vitest/build
   processes at once.
 
@@ -120,22 +120,23 @@ argues from a finding, check the finding is still live.
 ## Layout
 
 ```
-src/main.ts       143-line entry: boots, then wires the UI modules in order
+src/main.ts       small entry: boots, then wires the UI modules in order
 src/ui/           the browser UI, one module per area; shared state has ONE owner (ui/state.ts)
 src/api/          neuronchain-api.ts — app-facing API
 src/core/         legacy app core + identity: face-verify (I/O) + face/ (pure liveness and
                   matching decisions, tested at frame rates; sface.ts = the face model), face-store,
-                  pin-crypto, shamir, eye-hold, test-face (dev only)
+                  judge-protocol (D14 tickets/receipts), camera-status-text (D34), pin-crypto,
+                  shamir, eye-hold, test-face (dev only)
 src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-store + smoke/,
                   storage-manager (façade) +
                   storage/ (selection, ownership, economy, spot checks, … — one owner per state),
                   storage-signing (signer + verifier together), account-resolver
-                  (archive queries, every response verified), recovery-share,
-                  smoke-store
+                  (archive queries, every response verified), recovery-share, judge-client
 src/ledger/       EngineLedger — app↔engine bridge (+ engine/ pure rules) + integration tests
 src/engine/       pure, tested core (`@noble/*` only, no browser):
   core/           hashing, keys, blocks, accumulator, attestations, identity,
-                  counterparty-proof, key-blob-sig, sub-accounts, checkpoint, send-outcome, ubi, pruning (rule only), stale-source
+                  open-identity, trusted-attesters, counterparty-proof, key-blob-sig, nft, sub-accounts,
+                  sub-cut, checkpoint, anchor-state, send-outcome, ubi, pruning (rule only), stale-source
   node/           partial replication, delta sync, archival, snapshots
   consensus/      VRF, sortition, committees, weight, slashing, fraud
   content/        CIDs, chunking, provider-ledger (+ lease clock), custody,
@@ -147,7 +148,8 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)
 src/storage/      Node block backends: filesystem (default, CI), packed files, opt-in S3 client, disk in front
                   of an account + its spending limit (all used only by tests so far, §8.6)
-relay/            server.ts (135-line entry; 9090 ws, 9091 tcp, 9092 HTTP; TURN 3478) + one module
+src/storage-node/ rtc-adapter: node-datachannel for smoke on a Linux storage node (proof, unused by the app)
+relay/            server.ts (entry; 9090 ws, 9091 tcp, 9092 HTTP; TURN 3478) + one module
                   per area (rate-limit, face, recovery, accounts, files, p2p, …) with tests;
                   judge/ = D14 liveness judge + spot-check (detector workers, tickets, sessions)
 scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
@@ -198,17 +200,22 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
 - Use `detectAllFaces` and abort on >1 face — `detectSingleFace` returns the
   best of two, which let a photo beside a real head enrol.
 - **"Same human?" is decided on RAW descriptors at `MATCH_THRESHOLD` 0.90**
-  (provisional; averages are scaled back to length 1), in
-  these gates kept in agreement: `compareFaces` (recovery; and on the relays,
-  D14: sweep frames vs the sampled canonical on judge and checker, drawn rest
-  frames on the checker — `relay/judge/session.ts`, `spot.ts`) and
-  `findMatchingFace` (relay, Sybil, judge and checker; and the rebind,
-  `relay/face-rebind.ts`, which only ever ADDS a face) and `matchesHuman` (the
-  recovery release, `relay/recovery.ts` → `releaseOnJudgement`: 1:1, the
-  judge's and the checker's OWN descriptors vs the share's bound nid, or a
-  nearer look-alike locks the owner out, S56). Never quantize before
-  comparing (`quantizeDescriptor` is for key derivation only). A new gate joins
-  this list.
+  (provisional; averages are scaled back to length 1), in these gates kept in
+  agreement — a new gate joins this list:
+  - `compareFaces` (`core/face/matching.ts`): the device's check against the
+    sealed canonical (`matchOrLog`, `face-store.ts`); on judge and checker, the
+    sweep frames vs the sampled canonical, and the checker's drawn rest frames
+    (`relay/judge/session.ts`, `spot.ts`).
+  - `findMatchingFace` (`relay/face.ts`, 1:N): the Sybil gate of every
+    attestation, judge and checker (`relay/attest.ts`), and the rebind
+    (`relay/face-rebind.ts`, beside a 1:1 check against the bound face; it only
+    ever ADDS a face).
+  - `matchesHuman` (1:1): the recovery release (`relay/recovery.ts` →
+    `releaseOnJudgement`), the judge's and the checker's OWN descriptors vs the
+    share's bound nid — a 1:N answer there lets a nearer look-alike lock the
+    owner out (S56).
+
+  Never quantize before comparing (`quantizeDescriptor` is for key derivation only).
 - **Liveness is judged on the relays (D14, `relay/judge/`)**: no endpoint may
   attest — or release a recovery share on — a client-supplied descriptor. The checker's evidence stays independent
   — its own draw after the receipt is fixed, own detector, own descriptor, own
@@ -401,7 +408,8 @@ test from `http://localhost:5173`, never the https tunnel.
   narrative belongs in HISTORY.md or the commit message. Don't restate the
   code, and don't strip a security or measured-threshold rationale.
 - **What a person sees during a face check, sign-up or recovery is generic** ("Calculating…", "Checking…"): never
-  frames, templates, judges or shares. Details go to the log tab (`core/camera-status-text.ts`, D34).
+  frames, templates, judges, relays or shares; an error says what to do, not which part failed. Details go to
+  the log tab (`core/camera-status-text.ts`, D34).
 - Before writing new code, check in order: does it need to exist; does the
   codebase already have it (`git grep`); does the standard library or the
   platform cover it; does an installed dependency. Write the minimum that

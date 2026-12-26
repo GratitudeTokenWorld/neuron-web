@@ -9,14 +9,11 @@
 > decision overtook carry a dated *Superseded* note rather than being
 > rewritten, so the argument stays readable. **Where this file and DECISIONS.md
 > disagree, DECISIONS.md wins; where DECISIONS.md and the code disagree, check
-> the code.** Table below audited against both on 2026-09-23; Open rows and sims
-> re-checked 2026-10-17, and module homes updated for that day's file split
-> (`storage-manager.ts` → `src/network/storage/`, `smoke-store.ts` →
-> `src/network/smoke/`, `engine-ledger.ts` → `src/ledger/engine/`). Heartbeat-era
-> passages that no longer inform anything were cut the same day; the era itself
-> is HISTORY.md §4.4 and §5.1.
+> the code.** The table's module names and wiring were re-checked against the
+> code on 2026-12-26.
+> The heartbeat era is HISTORY.md §4.4 and §5.1.
 
-## Where it landed (2026-09-23, re-audited 2026-10-17)
+## Where it landed (2026-09-23; module names and wiring re-checked 2026-12-26)
 
 Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
 `engine/core/`.
@@ -31,11 +28,11 @@ Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
 | | a read credits the peer that served *that* read | `SmokeStore.retrieveWithSource` returns `{ data, servedBy }`; every app read goes through `SmokeStore.readBlock`, whose `ReadObserver` (installed by StorageManager) passes it to `ReadEconomy.creditServingPeer` — since D10 (2026-12-20, `8b93f72`) real reads are metered. Self-serve mints nothing; a provider counts held or discovered (`ProviderLedger.providerAt`) |
 | | the heartbeat's routing job, off-chain | `content/presence.ts` — signed presence beacon (#29/#40); `network/storage/presence-routing.ts`. Routing only: never custody evidence, never a payment input |
 | | per-file diminishing returns, reader-side, one paid read per file per cache window (#38/#69) | `content/read-credit.ts` + mesh-first `retrieve` |
-| | measured capacity, mandatory at selection (#24) | `content/calibration.ts`; `network/storage/calibration-book.ts` (the prober is the local key only — PROPOSALS.md D11) |
+| | measured capacity, mandatory at selection (#24) | `content/calibration.ts`; `network/storage/calibration-book.ts`. Since D11 (2026-12-20) probers post signed results to the relays and read each other's, counted once per account (`POST`/`GET /calibration`) |
 | | device class → concurrency → saturation replication (#23) | `content/device-capacity.ts` |
 | | failure domains from observed co-failure (#22) | `content/failure-domain.ts`; `network/storage/domains.ts` (unknown providers ignored, swept) |
 | | withdrawal reaches holders that missed the delete gossip | signed tombstones kept 30 storage epochs (`content/file-index.ts` → `tombstoneRetainMs`); holders sweep the recent page and, after a gap longer than a lease, re-check per held CID (`network/node/withdrawal-sweep.ts`). Bytes are dropped only on the provable owner's verified tombstone. Residual, accepted: a holder away longer than the retention can still serve a withdrawn file (S20) |
-| | sub-accounts, `lucian.subaccount1`, weight 0 (#31/#32) | `core/sub-accounts.ts` — **built, unwired** (zero production callers — `sim/sustained-load.test.ts` imports it; DECISIONS.md → *Implemented but NOT wired*) |
+| | sub-accounts as devices (`home.luci`), consensus weight 0 (#31/#32, D21) | `core/sub-accounts.ts` — **wired** since D21: `ledger/engine/block-rules.ts` (sub open, revoke), `ui/devices.ts`, `content/holder-proof.ts` (ARCHITECTURE §10.7). `SubAccountRegistry` (with `distinctHumans`) still has no production caller |
 | | sims | `sim/storage-accounting.ts`, `repair.ts`, `reciprocity.ts`, `incentive-coverage.ts`, `reward-formula.ts`, `token-economy.ts`, `cache-gated-credit.ts`, `reader-concentration.ts`; 2026-09-26 research: `storage-burn.ts`, `mint-integrity.ts`, `liveness-evidence.ts`, `presence-scope.ts` (PROPOSALS.md) |
 | **Rejected** | A1 uploader receipts as the meter | self-reporting with two signatures (screen below) |
 | | A5 sealing / PoRep | excludes phones, browsers, SBCs — Principle 1 |
@@ -49,11 +46,12 @@ Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
 | | `MIN_DISTINCT_READERS = 3` | D4: mine, never decided; a barrier to a new provider earning anything — and **not a security bound**: readers need not be accounts, so three fresh keys pass |
 | | custody gated on the storage commitment | D2 (2026-12-20) put the burn on the storer's chain: every block carries `storedBytes` from its last `storage-commit` (Merkle-sum `publishRoot`) and pays the accrual since its parent, capped at its balance; past coverage the owner repairs only its free prefix (ARCHITECTURE §8.7). Holders do not yet require an inclusion proof against the commit, so an under-declaring client is still stored (ARCHITECTURE §13 S36) |
 | | derived per-pair ceiling (from distinct files held, catalogue size committed in the service record) | designed in D1, not built; D6 removed the flat cap without it |
-| | whose testimony counts toward liveness | for a CID a node tracks, any validly-signed success receipt confirms the holder and marks the provider live (`StorageManager.handleReceipt`) — a fresh key suffices |
+| | whose testimony counts toward liveness | **fixed 2026-12-19 (D7, ARCHITECTURE §13 S11)**: a receipt is only a nomination (`network/storage/nominations.ts`); only the owner's own probe, spot check, read or custody proof records liveness or admits a holder. Until then any validly-signed receipt from a fresh key did |
 | | `distinctHumans` unwired | the distinct-reader floor counts keys, not humans (matters once sub-accounts are wired) |
-| | presence beacons ride the global storage/receipts topic | an `O(N)` shape to revisit (S5) |
+| | presence beacons rode the global storage/receipts topic (S5) | the topic half fixed by D8 (2026-12-19): beacons are posted to and asked of relays (`POST`/`GET /presence`); what is left of S5 is in ARCHITECTURE §13 |
+| | paying for holding (D22) and faster settlement (D23) | not decided — PROPOSALS.md; research in `docs/research/2026-12-21/` |
 | | the settle validator bounded nothing (S9) | 20 forged settles minted 12.6M UNIT (`sim/mint-integrity.ts`). R0 built 2026-12-19 (`650b6ca`): registration, safe-integer counters, `periodIndex` tied to the timestamp. Still: readers need not be accounts; backdating an open is refused by T5 (D0, `dbdd4bb`) |
-| | identity quorum at consensus (S8) | **fixed 2026-12-19 (D0, `dbdd4bb`)**: `checkGenesis` runs the shared open rule (`engine/core/open-identity.ts`) — k = 2 baked attesters bound to the account key, network and time. Residual: until D14 a trusted attestation costs an IP and a client-supplied descriptor |
+| | identity quorum at consensus (S8) | **fixed 2026-12-19 (D0, `dbdd4bb`)**: `checkGenesis` runs the shared open rule (`engine/core/open-identity.ts`) — k = 2 baked attesters bound to the account key, network and time. Since D14 (2026-12-20) the relays judge liveness themselves; no endpoint attests a client-supplied descriptor |
 
 ### What 2026-10-17 changed in the receipt and custody path
 
@@ -212,7 +210,7 @@ Two things that falls out of it:
 
 H1 and H3 are measurable in `sim/` with a read-distribution model. **Neither
 has been run** (re-checked 2026-10-17 — no sim models the read-frequency
-distribution; real reading can be logged since D10, 2026-12-20 — PROPOSALS.md Part 5).
+distribution; real reading can be logged since D10, 2026-12-20 — PROPOSALS.md → *What we do not know yet*).
 Stating them unrun is the point — the design is a hypothesis, not a result.
 
 ---

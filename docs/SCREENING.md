@@ -89,8 +89,9 @@ is transitive and the id is public, so copying strangers' ids merged THEM. Ask
 what a lie does to others, not only to its teller.
 
 Same family, 2026-10-17: the relay's smoke hub let any client register any
-address, taking another peer's messages (first live holder now wins; proof of
-address ownership is still open), and `handleReplaceRequest` read a provider
+address, taking another peer's messages (first live holder wins since then, and
+since 2026-12-19 a register must be signed by the address's own key over the
+socket's nonce — `relay/smoke-hub.ts`), and `handleReplaceRequest` read a provider
 with **no** `deviceId` as "this device" and could publish a custody
 self-receipt it had no right to. An absent identifier must fail closed —
 `servesFromThisDevice` (`network/storage/ownership.ts`).
@@ -114,7 +115,8 @@ confirming that reader-caches scale popular content for free — they do, and th
 is the path that finds them, so it must be **bounded rather than removed**.
 **Fixed:** `network/smoke/peer-fetch.ts` (`PeerFallbacks`) caps the set at
 `MAX_PEER_FALLBACKS` (256, least recently useful evicted) and a read fans out
-to at most `MAX_PARALLEL_FETCH` (8) peers — and the fetch is mesh-first
+to at most `MAX_PARALLEL_FETCH` (8) peers (since S64, 2026-12-25, they are
+asked and one downloads) — and the fetch is mesh-first
 (`a4d87fb`), so providers are asked only on a miss. Since 2026-10-17 an
 address from a gossip receipt becomes a fallback only when it is the address
 already held for a known provider (`storage/gossip-observations.ts`); the
@@ -140,30 +142,17 @@ The general rule: **independence is a measurement, not an assumption baked into
 a deployment diagram.** Any k-of-n claim should name what it is independent
 *of*.
 
-**Attempted fix, 2026-09-22: the laptop as a third node.** Measured what it can
-actually do. At the time all three relays agreed (generation 19 — observed on
-the cloud relays since deleted, 2026-09-23), so the laptop's relay
-federates fine — libp2p dials *outbound* and the gossip meshes merge. But
-inbound is blocked: from relay-1, `http://<laptop>:9090` and `:9092` both
-return `000`, connection refused. So:
-
-| Role | Works? | Why |
-|---|---|---|
-| Third gossip participant / archive | **yes** | outbound dial, mesh merges |
-| Third calibration prober | **yes** | probing is outbound fetches |
-| Storage provider | **yes** | smoke/WebRTC traverses NAT via STUN |
-| Third attester for clients ON the laptop | **yes** | localhost, and this is why dev logs 3 attestations |
-| **Third attester for anyone else** | **no** | clients cannot reach it |
-
-So the laptop closes the prober half (`MIN_DISTINCT_PROBERS`) and adds a genuine
-third failure domain for its own client. It does **not** close the k-of-n
-independence gap for other users, because an attester nobody can reach is not an
-attester. That needs either inbound port-forwarding on Lucian's router, or a
-third relay on a **different hosting provider** — the latter being billable and
-therefore Lucian's call. **Still open for the attester half**: the two boxes
-rebuilt on 2026-12-19 share cloudify's single zone (`nova`), so the attester
-quorum and the share split are still one domain deep (CLOUD.md → *Relay boxes*;
-ARCHITECTURE.md §13 S7).
+**Attempted fix, 2026-09-22: the laptop as a third node.** Its relay federates
+(libp2p dials *outbound*), probes (closing the prober half,
+`MIN_DISTINCT_PROBERS`), provides storage and attests for clients on
+the laptop itself (why dev logs 3 attestations) — but inbound is blocked
+(`http://<laptop>:9090` and `:9092` refused from relay-1), so it is no attester
+for anyone else: an attester nobody can reach is not an attester. That needs
+inbound port-forwarding on Lucian's router, or a third relay on a **different
+hosting provider** (billable, so Lucian's call). **Still open for the attester
+half**: the two boxes rebuilt on 2026-12-26 share cloudify's single zone
+(`nova`), so the attester quorum and the share split are still one domain deep
+(CLOUD.md → *Relay boxes*; ARCHITECTURE.md §13 S7).
 
 ### 1e. The reviewer writes the same defect while documenting it
 
@@ -335,25 +324,25 @@ the identity, so the floor counts keys.
 
 **Open (2026-09-23, S9 added 2026-09-26), each a self-report or a one-sided check:**
 
-- **S2 — the burn is taken as given** (moved 2026-12-20 by D2: the storer
-  declares and pays on its own chain; what is left is ARCHITECTURE §13 S36,
-  holders not checking the declaration). A settle block's `storedBytes` was what
-  the provider says it stores; `validate` cannot obtain the off-chain publish
-  record that `validateSettlement` would check it against. Under-report and
-  the burn shrinks. Marked ⚠ OPEN in `core/block.ts`; `provider-ledger.ts`
-  says "⚠ Taken as given".
+- **S2 — the burn was taken as given**: a settle block's `storedBytes` was
+  what the provider said it stores, so under-reporting shrank the burn. Moved
+  2026-12-20 by D2: the storer declares and pays on its own chain; what is left
+  is ARCHITECTURE §13 S36, holders not checking the declaration.
 - **S4 — the credit window is applied reader-side only**, when the reader signs
   a receipt; validation does not re-apply it. `selectChallenges` is unwired, and
   so is `distinctHumans` (above).
-- **S5 — presence beacons ride the global storage/receipts topic**, which is an
-  `O(N)` shape for a message every provider sends.
+- **S5 — presence beacons rode the global storage/receipts topic**, an `O(N)`
+  shape for a message every provider sends. The topic half was fixed by D8
+  (2026-12-19: beacons are posted to and asked of relays, `POST`/`GET
+  /presence`); what is left is ARCHITECTURE §13 S5.
 - **S9 — the settle validator bounds nothing** (2026-09-26, measured in
   `sim/mint-integrity.ts`). Readers need not be accounts, receipt counters are
   unbounded, `periodIndex` is not tied to time and registration is not
   required: 20 forged settles at one timestamp minted 12.6M UNIT with no byte
   moved. R0 built 2026-12-19 (`650b6ca`, D1); residual in ARCHITECTURE §13 S9.
 
-These are design decisions, not bugs to fix quietly — PROPOSALS.md, Part 4.
+These were design decisions, not bugs to fix quietly (PROPOSALS D0–D9, decided
+2026-12-19 in DECISIONS.md).
 
 ### 12. Numbers without provenance
 
@@ -421,10 +410,10 @@ something else relied on and nothing verified.
   It shipped because the happy path works without verification — the receipts
   were honest in every test. **Fixed:** `verifyReceipt` + `receiptSigningPayload`
   in `storage-signing.ts` (signer and verifier in one module, §3), and only a
-  self-receipt may update a provider's bytes. **Still open:** *whose* testimony
-  counts — for a CID this node tracks, a validly-signed success receipt from
-  any fresh key still confirms the holder and marks the provider live
-  (`StorageManager.handleReceipt`).
+  self-receipt may update a provider's bytes. *Whose* testimony counts stayed
+  open — a validly-signed receipt from any fresh key confirmed a holder and
+  marked it live — until D7 (2026-12-19, S11): a receipt is now only a
+  nomination for the owner's own probe (`network/storage/nominations.ts`).
 - **Two definitions of one clock.** `leaseExpiresAt` and `reclaimLapsedLeases`
   read `lastHeartbeat` after the heartbeat was deleted. The field was always 0,
   so both measured the lease from registration and disagreed with `isLive`,
@@ -454,12 +443,12 @@ definitions of one shape — count them.
 ### 15. Authority taken from whoever spoke (2026-09-26 / 2026-10-17 / 2026-12-15)
 
 Found by the Q1–Q8 research and by auditing the docs against the code
-(PROPOSALS.md → Part 1; ARCHITECTURE.md §13 S12–S16, S25).
+(ARCHITECTURE.md §13 S12–S16, S25).
 
 - **A valid signature taken as authority.** Replace and delete requests checked
   that `ownerPub` signed them — and `ownerPub` was self-asserted, so any keypair
-  could erase any file network-wide. Fixed 2026-09-26 (`provableOwnerOf`, fail
-  closed); delete's *bookkeeping* (stop tracking, forget signals, re-broadcast
+  could erase any file network-wide. Fixed 2026-09-26 (now `provableOwnersOf`,
+  `network/storage/ownership.ts`, fail closed); delete's *bookkeeping* (stop tracking, forget signals, re-broadcast
   the beacon) still ran on a stranger's request until 2026-10-17. A signature
   says who spoke, not that they may.
 - **Security configuration from unsigned gossip.** A `relays` announcement
@@ -705,7 +694,8 @@ family: SUPERNODE.md's manual-wipe recipe zeroed face counts but kept each
 face's F1 bindings to accounts the wipe destroyed (the code path cleared both).
 **Fixed:** the sweep frames — the step a picture cannot pass — must be the
 sampled human (`compareFaces`) on the judge and again on the checker,
-with a test that performs the splice; the recipe clears `bound` too. The
+with a test that performs the splice; the recipe now mirrors the code's wipe
+(`performNetworkWipe`, which since 2026-12-24 erases the testnet faces). The
 threshold on close-range sweep frames is unmeasured (TESTPLAN T1 logs
 `sweepDist`).
 
@@ -716,17 +706,17 @@ And every manual recipe that mirrors a code path: diff it against the code.
 
 ### 24. A time limit moved to a slower clock (2026-12-20)
 
-The presence guard's 1000 ms was measured on the browser at ~80–100 ms a
-sample — about 10 tolerated misses. D14 moved the same module, unchanged, onto
-the relay, which analyses a frame every 365–572 ms: the identical constant now
-meant 2–3 misses, and every one of Lucian's six first real-camera sessions
+The presence guard's 1000 ms was tuned on the browser, where it tolerated about
+10 missed samples. D14 moved the same module, unchanged, onto the relay, which
+analyses a frame every 365–572 ms (MEASURED): the identical constant now meant
+2–3 misses, and every one of Lucian's six first real-camera sessions
 failed `presence`. Every unit test passed, because the scripted person never
 missed a frame and the fake detector took 0 ms. It is the "time-boxed window
 that silently needs a minimum frame rate" CLAUDE.md already named for
 `eye-hold.ts` — reintroduced by moving code, not by writing it. The same move
 hid a second one: setup's 8-frame windows and the depth sweep had been tuned on
-a detector that was never asked about faces cropped by the frame edge (it finds
-0.28 of them at input 320). **Fixed:** absence needs time AND a count of
+a detector that was never asked about faces cropped by the frame edge, which it
+mostly misses. **Fixed:** absence needs time AND a count of
 analysed frames; the relay tests run at 230 ms a frame with runs of misses, and
 the new test fails on the old rule the way T1 did.
 
@@ -742,7 +732,7 @@ that attested a client-supplied descriptor — but recovery, which releases the
 third key factor, still took one: `/recovery-share/release` matched
 client-sent descriptors and a client-computed trajectory (peak ratios, times)
 against the account's face. Anyone holding a victim's descriptor (every relay's
-face DB, any past session's traffic, a photo through face-api) could build the
+face DB, any past session's traffic, a photo run through a public face model) could build the
 proof; it was the same hole as creation's, one door over, and the store kept a
 second copy of it (`descriptor` binding a new custodian). **Fixed:** each
 custodian releases its share only on its own judgement of a live session
@@ -773,13 +763,13 @@ stage ran (here: four `tsc` invocations), not that the last line is quiet.
 
 The first real-camera session the judge PASSED (T1, relay-2 18:43:57) left the
 phone on "Captured" for good, and neither relay logged anything after it. The
-step behind the cue was `faceMapFromFrames` — the browser's first inference of
-the three nets. Before D14 the browser detected throughout the session, so by
+step behind the cue was `faceMapFromFrames` — the browser's first run of the
+face models. Before D14 the browser detected throughout the session, so by
 the time it computed the template every WebGL program was compiled; D14 moved
 detection to the relays and left this as a COLD first run, with no status, no
-deadline and no failure path: 6.1–7.8 s on a desktop GPU (MEASURED,
-`scripts/facemap-cold.mts`; 0.26–0.74 s warm), unmeasured and longer on a
-phone, unbounded if the GPU context is lost. The spot socket after it had no
+deadline and no failure path: several seconds on a desktop GPU, many times
+the warm cost (MEASURED, `scripts/facemap-cold.mts`), unmeasured and longer on
+a phone, unbounded if the GPU context is lost. The spot socket after it had no
 deadline either, and the checker logged refusals and verdicts but not an
 accepted hello, a stalled upload or a stuck analysis — a stall there would
 have been just as silent. **Fixed:** `loadModels` warms every net at every
@@ -921,8 +911,6 @@ it concludes from "absent". If that is ever "allowed", keep a watermark that say
 by replaying the old input after the removal, through every door, and after a
 restart.
 
----
-
 ### 34. A lookup that works only because the test network is small (2026-12-25)
 
 A reader asks the 8 providers it heard from last whether they have a file. Every test network has fewer than about 30 providers and
@@ -965,7 +953,8 @@ Ordered by what would hurt most, not by ease.
    window 28 days instead of 7 (item 8 below, again).
 2. **Scan traffic from many distinct source addresses.** An IPv6 /64 against
    every keyed endpoint: `/resolve`, `/files`, `/pending-sends`, `/head-proof`,
-   `/face-verify/*`. Watch relay RSS, not just response codes.
+   `/presence`, `/holders`, `/calibration`, `/judge/ticket` (`/face-verify/*`
+   when this was written). Watch relay RSS, not just response codes.
 3. **Relay outage and rejoin.** Covered by `scripts/backfill-smoke.mts`. Assert
    the heal, never the ask — the ask passed while nothing was listening.
 4. **Churn above the repair rate.** Judge the replica STOCK, never the

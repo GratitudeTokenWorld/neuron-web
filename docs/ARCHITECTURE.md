@@ -47,7 +47,7 @@ other documents carry what this one deliberately does not:
 | Phase 4 — Scale hardening | **in progress** | archive backfill built (§6.3); still missing: provider-record backfill, adaptive limits/compression, security bounds, a live sustained load test |
 | G1 / G2 / G3 (`O(N)` violations) | **closed** 2026-08-10 / 2026-08-15 | verified archive queries (§7) |
 | Key custody | **v3 split since 2026-08-15** | §10.3 |
-| Infrastructure | **two cloudify relays since 2026-12-19** (the three before them were deleted 2026-10-17); one zone, so §13 S7 stands, and a production client needs both up to open an account or recover on a fresh device | CLOUD.md → *Relay boxes* |
+| Infrastructure | **two cloudify relays, rebuilt from zero 2026-12-26** (generation 9); one zone, so §13 S7 stands, and a production client needs both up to open an account or recover on a fresh device | CLOUD.md → *Relay boxes* |
 
 History: HISTORY.md → *Where this stood* and *The migration plan*.
 
@@ -158,7 +158,7 @@ this design, and they are the form the principles actually take in review.
 - **From Principle 3 (progressive decentralisation).** A shortcut is only
   legitimate with an entry on CLAUDE.md's *Remove before production* list, a
   structural guarantee it cannot ship, and a named replacement beside it — the
-  dev relay proxy is the worked example. And because the operator vote does not
+  synthetic face (`TEST_FACE`, standing in for the camera) is the worked example. And because the operator vote does not
   exist yet, any change to consensus-visible behaviour is a change to something
   that will eventually need ratifying: keep it small, reversible and documented.
 
@@ -253,7 +253,7 @@ Every chain bootstraps centralized and decentralizes; state it honestly:
 
 1. **Genesis:** the team runs a few super-nodes + relays to guarantee
    reachability + durability while load is tiny. (Today: two cloudify relays,
-   rebuilt 2026-12-19 — one operator, one zone; CLOUD.md → *Relay boxes*.)
+   rebuilt 2026-12-26 — one operator, one zone; CLOUD.md → *Relay boxes*.)
    Centralized *by necessity*, openly so.
 2. **Growth:** per-role incentives pull in volunteer storage/relay/validator nodes;
    the team's share shrinks; redundancy targets rise.
@@ -283,7 +283,8 @@ survey*.)
   `open`, `send`, `receive`, `update`, the native NFT types (`nft-mint`,
   `nft-send`, `nft-receive`, `nft-burn`) and the storage types
   (`storage-register`, `storage-deregister`, `storage-settle`,
-  `storage-commit`). A chain has ONE writer; two writers appending at the same
+  `storage-commit`), plus `checkpoint` and `recall` (§4.6) and `sub-open` /
+  `sub-revoke` (§10.7). A chain has ONE writer; two writers appending at the same
   index is equivocation (§5) — which is why only the device that changed the
   publish record writes its `storage-commit` (§9). Every linked block also
   carries the account's `storedBytes` and the `storageCharge` it pays (§9, D2).
@@ -324,9 +325,9 @@ standard padded base64 inside their JSON). A send is 258 B (679 B canonical,
 
 | part | encoding |
 |---|---|
-| header | `u8 version (1)`, `u8 type tag` (open 0, send 1, receive 2, update 3, nft-mint 4, nft-send 5, nft-receive 6, nft-burn 7, storage-register 8, storage-deregister 9, storage-settle 10, storage-commit 11 — append-only), `uv presence mask` over the type's optional fields |
+| header | `u8 version (1)`, `u8 type tag` (open 0, send 1, receive 2, update 3, nft-mint 4, nft-send 5, nft-receive 6, nft-burn 7, storage-register 8, storage-deregister 9, storage-settle 10, storage-commit 11, checkpoint 12, recall 13, sub-open 14, sub-revoke 15 — append-only), `uv presence mask` over the type's optional fields |
 | common | `accountId` 33 B, `index` uv, `previousHash` 32 B, `shard` uv, `timestamp` uv, `balance` ubig |
-| type fields, in schema order, those whose mask bit is set | open: `identityCommitment` 32, `attestations` (≤ 8; each attester 33, type str, typeVersion num, claimHash 32, issuedAt uv, expiresAt uv, sig 64). send: `recipient` 33, `amount` ubig, `recipientName` str, `storedBytes` num, `storageCharge` ubig. receive: `sourceHash` 32, `amount`, `senderPub` 33, `senderName` str. update: `updates` map. nft-mint: `tokenId` 32, `contentRef` str, `nftMeta` map. nft-send: `tokenId`, `recipient`, `recipientName`. nft-receive: `tokenId`, `sourceHash`, `senderPub`, `senderName`. nft-burn: `tokenId`. storage-*: `storage` (own mask: capacityGB, deviceId, periodIndex, receipts ≤ 256 of {reader 33, provider 33, counter, bytesTotal, readsTotal, lastLatencyMs, ts, sig 64}, serviceRoot 32, publishRoot 32, fileCount, deviceClass, declaredConcurrency); settle also `amount`. Every linked type also: `storedBytes`, `storageCharge` |
+| type fields, in schema order, those whose mask bit is set | open: `identityCommitment` 32, `attestations` (≤ 8; each attester 33, type str, typeVersion num, claimHash 32, issuedAt uv, expiresAt uv, sig 64). send: `recipient` 33, `amount` ubig, `recipientName` str. receive: `sourceHash` 32, `amount`, `senderPub` 33, `senderName` str. update: `updates` map. nft-mint: `tokenId` 32, `contentRef` str, `nftMeta` map. nft-send: `tokenId`, `recipient`, `recipientName`. nft-receive: `tokenId`, `sourceHash`, `senderPub`, `senderName`. nft-burn: `tokenId`. storage-*: `storage` (own mask: capacityGB, deviceId, periodIndex, receipts ≤ 256 of {reader 33, provider 33, counter, bytesTotal, readsTotal, lastLatencyMs, ts, sig 64}, serviceRoot 32, publishRoot 32, fileCount, deviceClass, declaredConcurrency); settle also `amount`. checkpoint: the record's bytes (§4.6). recall: `sourceHash`, `amount`, `outcome` bytes. sub-open: `parent` 33, `label` str, `delegation` 64. sub-revoke: `recipient`, `sourceHash`, `cutIndex` uv, `amount`, `outcome` bytes (§10.7). Every linked type (all but the two genesis types) also: `storedBytes` uv, `storageCharge` ubig |
 | trailer | `accumulatorRoot` 32, `hash` 32, `signature` 64 (kept so decoding needs no SHA-256) |
 
 `uv` = minimal LEB128 ≤ 2⁵³−1; `ubig` = minimal LEB128 bigint < 2¹²⁸; `num` =
@@ -348,8 +349,9 @@ receipts, relay attestations) are normalised to their signed fields first
 (`receiptEnvelopeForBlock`, `authorOpenIdentity`).
 
 No compatibility path: a format change is a wipe (SUPERNODE.md → *Resets*);
-the client skips an undecodable IndexedDB row with a warning. A future record
-type (step 2's yearly checkpoint) reuses the primitives in its own tag space.
+the client skips an undecodable IndexedDB row with a warning. The cosigned
+records a block carries as bytes (checkpoint, recall outcome, sub cut) reuse the
+same primitives in their own formats (≤ 8 KiB each).
 
 ### 4.2 Native NFTs (no general VM)
 
@@ -784,22 +786,6 @@ sender frozen, its sub-account cut. The same holds for an NFT's custody.
 - *A cosigner states only its own replay* — and since the same day only
   VALIDATED blocks count in it: S45 and S46 (§13) were ways to feed it others.
 
-**Superseded plan, kept for the record:**
-- *Return-to-sender with a claim window* — the open problem is ordering two
-   chains without a cross-signer timestamp (T3). Proposed rule: a send's
-   window closes at the **sender's** k-th checkpoint after it (its own chain,
-   so every holder agrees); the return is a `send-return` block on the
-   sender's chain naming the send, cosigned by the checkpoint cosigners, who
-   cosign it only if the recipient's chain they hold has no receive of it —
-   and from then refuse to cosign a recipient checkpoint containing a late
-   receive of it. A late receive is then never refused (honest jitter rule)
-   but its credit stays pending forever under D16 (a returned source is never
-   "shown"), which is monotone; the return credits the sender. The test to
-   write first: "return and late claim never both credit", in all replay
-   orders. This leans on the cosigners as the serialisation point for one
-   send — a decision for Lucian (PROPOSALS D21). *Superseded: built as D21
-   below (recall after 360 days, decided 2026-12-20 evening).*
-
 **D21 — wait, recall, pool, UBI (built 2026-12-20, `engine/core/send-outcome.ts`,
 `ubi.ts`, `relay/send-outcomes.ts`; needs a wipe: checkpoint v2, codec tag 13).**
 - *Wait.* A send stays claimable until it is claimed, recalled or pooled.
@@ -871,8 +857,7 @@ sender frozen, its sub-account cut. The same holds for an NFT's custody.
 > **Status (2026-09-23): built.** Implemented in `src/engine/consensus` —
 > ECVRF (RFC 9381), seed, sortition, committees, finality, weight, validators,
 > slashing, fraud proofs, rate limit and per-shard votes, each with tests. The
-> legacy conflict-vote path is deleted; clients still subscribe to its global
-> `votes` topic and ignore it (§6.1).
+> legacy conflict-vote path and its global `votes` topic are deleted (§6.1, S24).
 > (History: HISTORY.md → *Consensus: the legacy vote path and the roadmap*.)
 
 ### 5.1 Design
@@ -1159,7 +1144,7 @@ backfill: principle self-review*.
 
 ### 6.4 libp2p interop workarounds
 
-Three deliberate deviations from libp2p defaults, each of which fails
+Two deliberate deviations from libp2p defaults, each of which fails
 **silently** if removed:
 
 - **gossipsub-compat shims — required on every node type**
@@ -1178,19 +1163,15 @@ Three deliberate deviations from libp2p defaults, each of which fails
   libp2p 3.3.3 and 3.1.7). **Removal test:** only when gossipsub ships real
   libp2p-3.x support, verified by a two-node publish/subscribe smoke test — not
   by reading changelogs.
-- **The browser connection gater is disabled** (`denyDialMultiaddr: () =>
-  false`, `libp2p-network.ts`). libp2p ≥3.3's default browser gater denies every
-  insecure-websocket (`/ws`) and private-address multiaddr, which is the whole
-  dev topology (plain `/ws` to localhost and raw-IP relays): every dial fails
-  with `DialDeniedError` and the node sits at 0 connections. The browser already
-  blocks genuinely forbidden mixed content.
-- **Peer dials try simplified circuit addresses first** (`dialPeer`,
-  `node.ts`): `/p2p/{relay}/p2p-circuit/p2p/{peer}` built from relays we are
-  already connected to, then the advertised addresses. Advertised addresses can
-  carry `wss`/`http-path`/`relay-ws` components that the circuit-relay
-  transport's dial filter rejects on some libp2p/multiaddr version combinations
-  ("Can't interpret protocol p2p-circuit"); the simplified form has none, and
-  reuses the open relay connection.
+- **The browser connection gater is replaced** (`denyDial`,
+  `src/network/p2p/relay-info.ts`, used by `libp2p-network.ts`). libp2p ≥3.3's
+  default browser gater denies every insecure-websocket (`/ws`) and
+  private-address multiaddr, which is the whole dev topology (plain `/ws` to
+  localhost): every dial fails with `DialDeniedError` and the node sits at 0
+  connections. The replacement allows every dial from an `http:` page; from an
+  `https:` page it refuses loopback, private and `localhost` addresses, so a
+  public page never dials the visitor's own device (2026-12-26). The browser
+  already blocks genuinely forbidden mixed content.
 
 ---
 
@@ -1209,10 +1190,10 @@ block-store scans `relay/block-queries.ts`.
 | Endpoint | Answers | Client verifies | Bound (client) | Relay-side cost (as built) |
 |---|---|---|---|---|
 | `GET /resolve?username=\|pub=` | one account record | record self-signature `account:{pub}:{username}:{createdAt}:{faceMapHash}` (`account-resolver.ts`) | `O(contacts resolved)` | keyed by pub; by username via the attested registry, else a linear scan that answers only when exactly one account claims the name (`relay/accounts.ts`, S15); miss → backfill |
-| `GET /pending-sends?pub=` | which senders have sends/`nft-send`s for `pub`, plus `headIndex` of `pub`'s own chain | nothing — a **hint**; each send is then proven via `/head-proof` | `O(own inbound)` | ⚠ linear, uncapped scan of the whole block archive (S5); per-sender-share cap unbuilt (§11.1) |
-| `GET /head-proof?pub=&send=` | `{open, head, send, history, anchorParent?}` + two RFC-6962 audit paths; 409 when the history since the last checkpoint exceeds 1,024 blocks | verified-human genesis, signed head, send inclusion, every step since the anchor (D15) and the send covered by the anchor's cosigned credit (D19, §4.6; `engine/core/counterparty-proof.ts` → `EngineLedger.registerVerifiedSend`) | `O(log n)` + O(blocks since the sender's last checkpoint): ≤ ≈ 66 KB binary for an honest client (256-block segment); 324 KB canonical for a 1,024-block sender that never checkpointed (MEASURED, `sim/counterparty.ts`). Was 4,554 B flat before D19 | filters the whole archive for the account; miss → chain backfill |
+| `GET /pending-sends?pub=` | which senders have sends/`nft-send`s for `pub`, plus `headIndex` of `pub`'s own chain | nothing — a **hint**; each send is then proven via `/head-proof` | `O(own inbound)` | indexed per recipient (`relay/engine-row-store.ts`), but uncapped: every send ever addressed to `pub` (S5); per-sender-share cap unbuilt (§11.1) |
+| `GET /head-proof?pub=&send=` | `{open, head, send, history, anchorParent?}` + two RFC-6962 audit paths; 409 when the history since the last checkpoint exceeds 1,024 blocks | verified-human genesis, signed head, send inclusion, every step since the anchor (D15) and the send covered by the anchor's cosigned credit (D19, §4.6; `engine/core/counterparty-proof.ts` → `EngineLedger.registerVerifiedSend`) | `O(log n)` + O(blocks since the sender's last checkpoint): ≤ ≈ 66 KB binary for an honest client (256-block segment); 324 KB canonical for a 1,024-block sender that never checkpointed (MEASURED, `sim/counterparty.ts`). Was 4,554 B flat before D19 | the account's indexed chain; miss → chain backfill |
 | `GET /checkpoint-start?pub=` / `/checkpoint-earlier?hash=` | what a holder needs to start `pub`'s chain at its latest permanent checkpoint; one block from before a start, with its proof (§4.6) | k cosignatures over the state hash; inclusion in a cosigned segment root (`ledger/engine/checkpoint-start.ts`) | the state left by the prefix, not its length | the account's archived chain; `/checkpoint`'s IP limit |
-| `GET /token?id=` | NFT mint proof against the **minter's** chain | `verifyMintProof` (shares `verifyChainInclusion` with the send proof) | flat | linear scan for the mint |
+| `GET /token?id=` | NFT mint proof against the **minter's** chain | `verifyMintProof` (shares `verifyChainInclusion` with the send proof) | flat | indexed by token id, then the minter's chain |
 | `GET /block?hash=` | one block, display-only | content hash + signature; never applied to the ledger | one block | keyed |
 | `GET /providers?limit=&salt=` | providers' own signed register/deregister blocks, `limit` from the asker's salt on the relay's keyed ring (T4) of **listed** providers — open archived here, a beacon heard within `DISCOVERY_LISTED_MS` (§8.4) | signatures (`engine/content/provider-discovery.ts`); held separately from chain state (`isAuthoritative`) — feeds selection, never settlement validation | `limit` default 20, cap 50 | indexed (`relay/engine-row-store.ts`): O(limit); the ring's remover is the presence sweep |
 | `GET /providers?pub=…&pub=…` | `genesis`: each named account's genesis block, and its main's for a sub-account (§8.2, D33.2) | the open rule and `subOpenError` (`content/holder-proof.ts`) — a relay can only leave one out | 50 names | indexed: O(names) |
@@ -1462,8 +1443,12 @@ key could collect honest providers. Both travel beside the presence beacon
 still keeps two holders naming it off one file, and does nothing else. The
 residual is a nuisance: one human copying your id can take your place in a file,
 once per file. An envelope older than a lease proves nothing, so a relay cannot
-join two providers again with one it kept. What stays: a group once proven is
-never left, not even by replacing the key (§13 S68).
+join two providers again with one it kept. A group counts only while its holder
+goes on naming it: it lapses once the holder has signed a beacon more than a lease
+(`MAX_OFFLINE_MS`) newer than its last one that named the group — the holder's own
+two times, so silence splits nobody — and a device renews its backing key every
+storage epoch (`network/node/device.ts`), so a leaked key stops joining its
+victims within a lease of the next renewal (§13 S68).
 
 **A holder whose human is not shown counts for nothing** (D33.2,
 `storage/holder-proofs.ts`): not toward the target, the handoff or the release
@@ -1745,7 +1730,8 @@ manifests; a stranger's content is never a candidate, and with no own block of
   keypair (the archive admits one at index ≥ 1 without its open), so the
   archived open is what makes an attacker's share of a page its share of
   attested humans; since 2026-12-20 a relay also HOLDS a beacon only for an
-  account whose attested open it has archived (S40), so the presence store —
+  account whose attested open — or, for a device, its sub-open (≤ 16 per main,
+  §10.7) — it has archived (S40), so the presence store —
   routing for everyone, not just the listing — cannot be cycled by keypairs.
   **The window is ASSUMED** (2026-12-20 measurement, `scripts/presence-gaps.mts`,
   `sim/presence-repost-gaps.ts`): on the local stack (loopback, three foreground
@@ -1877,18 +1863,28 @@ answers that way: an unreachable account or a used-up budget throws.
 **What an account may cost its operator** (`src/storage/transfer-budget.ts`). A
 request is counted before it is sent, so many readers at once cannot pass the
 limit together, and a crash over-counts, never under-counts. No limit has a
-default: `S3_LIMIT_DOWNLOAD` (`500GB`), `S3_LIMIT_READS` and `S3_LIMIT_WRITES`
-are each a number or the word `unlimited`; `S3_LIMIT_PERIOD` is `month` or
+default: `S3_LIMIT_DOWNLOAD` (e.g. `500GB`), `S3_LIMIT_READS` and `S3_LIMIT_WRITES`
+are each a number or the word `unlimited`, and a missing one is an error; `S3_LIMIT_PERIOD` is `month` or
 `day`. A tenth of the download and write limits is kept for listing and
 deleting. `S3_MAX_OBJECTS` (10 million) bounds a listing. Known limits: the count
 is one node's, so nodes sharing an account each need their own share; HTTP headers
 are not counted; a request the platform repeats by itself (status 421) is counted
 after the fact.
 
+Account secrets stay on the node: never in a log, a record or a browser page —
+no error, logged or serialised backend carries the keys or a signature
+(`s3-backend.test.ts`, "account secrets stay inside").
+
 **Known limits of the packed store:** a pack whose first 24 bytes are damaged
 stops the store from opening, and there is no repair tool; another program can
 still fill the disk; `bytesUsed` counts data, not headers, so very small blocks
 cost more disk than it says.
+
+A browser page can read and push blocks to such a server over WebRTC
+(`src/storage-node/rtc-adapter.ts`, driven by `scripts/storage-node-proof/`;
+research/2026-12-26/storage-node-browser-proof.md) — a proof, used by nothing in
+the app. Running a server node under a device account is decided (D33.1) and
+unbuilt.
 
 > **Constraint (Lucian, 2026-08-10): any S3 adapter or gateway is MANUALLY
 > CONFIGURED by the node operator — never a default, never auto-discovered,
@@ -1988,7 +1984,9 @@ nodes disagree in the last bit and reject each other's block mid-chain.
 humans that is ~1.1% of world storage, against ~11.4% for 10 GB. The
 asymmetry that makes 1 GB the right starting point: a floor can be raised later
 safely, but lowering one retroactively bills people for data they were told was
-free (`FREE_TIER_BYTES`). It is *not*
+free (`FREE_TIER_BYTES`). As built it is per chain, not per human: each
+account and each device sub-account gets its own 1 GB (`chargeableBytes` on that
+chain's `storedBytes`, `content/storage-charge.ts`). It is *not*
 justified by wash-reading — that finding was muted, and tying the tier to a read
 cap re-imports a rebutted argument as a constraint.
 
@@ -2283,10 +2281,11 @@ stored inside one public object can exceed the strength of its weakest factor**
 
 ### 10.4 Target design
 
-- **Typed attestations** — *built*: `TypedAttestation` in
-  `engine/core/attestation.ts` is `{ attesterPub, sig, type, claimHash }`, so an
-  open block can require a **quorum of heterogeneous attestations** (e.g. ≥1
-  personhood + ≥1 stake), verified by `checkQuorum` in `EngineLedger.openAccount`.
+- **Typed attestations** — *built*: a `TypedAttestation`
+  (`engine/core/attestation.ts`) carries its attester, type, type version, claim
+  hash, window and signature, so an open block can require a **quorum of
+  heterogeneous attestations** (e.g. ≥1 personhood + ≥1 stake), counted by
+  `checkQuorum` inside the open rule (`checkOpenBlock`, §10.2).
 - **Global dedup via an on-chain identity-commitment registry.** Replace per-relay
   face DBs with a single **commitment/nullifier set** (one identity → one
   nullifier), optionally zero-knowledge so the raw biometric never leaves the
@@ -2314,7 +2313,7 @@ false of a *custodian*: `shamirCombine` needs any two shares, so whoever reaches
 two shares has the secret.
 
 *(Every relay set built so far was one cloudify zone — the two boxes rebuilt
-2026-12-19 included — and CLOUD.md's rebuild checklist builds the same, so the
+2026-12-26 included — and CLOUD.md's rebuild checklist builds the same, so the
 finding stands unchanged. With only those two, a production client also has
 no spare custodian: both must release. And
 `custodyIsSplit` is test-only: no runtime path calls it, so nothing prevents
@@ -2403,12 +2402,10 @@ depth-sweep frames (judge and checker, `relay/judge/session.ts`, `spot.ts`) and
 the drawn rest frames (checker). The sweep-frame gate is unmeasured on real
 cameras: close-range frames of one person may sit further from the canonical
 than a cross-session scan does — T1 must log those distances before 0.90 is
-trusted there. A third,
-`dag-ledger.countMatchingFaceAccounts`, went with the `DAGLedger` class on
-2026-09-23. `quantizeDescriptor` (QUANT_BIN 0.1) exists only so key derivation
-reproduces the stored canonical's bins; on a 128-D descriptor of length 1 those
-bins are a large fraction of the per-component RMS (~0.088), so quantizing
-first adds distance. Recovery
+trusted there. `quantizeDescriptor` (QUANT_BIN 0.1) exists only so key
+derivation reproduces the stored canonical's bins; on a descriptor of length 1
+those bins are large beside a single component, so quantizing first adds
+distance. Recovery
 did this and enforced about half the gate of the time, and an account enrolled in dim
 light became unrecoverable in daylight by its own owner while the relay refused
 them a second account for being the same face. Pinned by
@@ -2420,10 +2417,9 @@ counter never decrypted once (fixed 2026-08-15).
 
 **The model (D0b.1, 2026-12-25)** is run by `src/core/face/sface.ts` on the
 tfjs each side already has — WebGL in the browser, WebAssembly in the relay's worker — so no second inference
-engine ships. Five points of the 68 landmarks are fitted to the training template, and every vector is scaled to
-length 1; so is every average, because an unscaled one is shorter the more its samples disagree and sits nearer to
+engine ships. Every vector is scaled to length 1; so is every average, because an unscaled one is shorter the more its samples disagree and sits nearer to
 everyone. `relay/judge/face-net.test.ts` pins the output to the file that was tested, and the weight file to its hash;
-`scripts/face-model/convert-sface.py` rebuilds it. Why this model, and what was measured, is in the private research repo (D0b.9).
+a script in `scripts/face-model/` rebuilds it. Why this model, and what was measured, is in the private research repo (D0b.9).
 
 **The gate, 0.90, is provisional** until it is set on our own webcam captures.
 
@@ -2461,22 +2457,22 @@ so a party replaying the session's receipt and frames receives a share it cannot
 open. A mismatch, or a checker's refused spot-check, is one step of the
 per-account backoff (3 free, 30 s·4ⁿ⁻⁴, 24 h cap), checked at ticket, hello and
 release; 30 release decisions per IP per day. The client unwraps both shares and
-combines them only within one split (same `ts`, distinct x). The local
-canonical used by `recoverKeysWithFace`'s client-side match comes from the
-judge's own sample frames (`faceMapFromFrames`), as at creation. Code:
+combines them only within one split (same `ts`, distinct x). The device's own
+comparison (`recoverKeysWithFace`, on a descriptor from the judge's sample
+frames, `faceMapFromFrames`) then only logs: once both relays matched this
+session and released, it guards nothing and could lock an owner out on another
+device (2026-12-26). It still gates a share cached on the device. Code:
 `relay/recovery.ts` (`releaseGate`, `releaseOnJudgement`), `relay/judge/service.ts`,
 `src/network/judge-client.ts` (`requestRecoveryTickets`),
 `src/network/recovery-share.ts` (`combineReleasedShares`), `src/ui/capture.ts`
 (`judgedRecoveryCapture`). Attacks performed as tests:
 `relay/judge/recovery.test.ts`; residuals: §13 S41.
 
-The client-computed trajectory proof that preceded it
-(`recovery-challenge.ts`, `/recovery-share/challenge|release`) is deleted, and
-so is the store's "bind a nid from a live client descriptor" path: a relay that
-did not attest an account's open cannot become its custodian. Descriptors are
-compared at rest, never at an action peak (one person measured 0.501 apart
-mid-action, past the match gate) — the judge's samples and rest frames are
-taken in holds for that reason.
+No path binds a nid from a client descriptor any more: a relay that did not
+attest an account's open cannot become its custodian. Descriptors are compared
+at rest, never at an action peak (mid-action descriptors of one person were
+measured past the match gate) — the judge's samples and rest frames are taken
+in holds for that reason.
 
 **Change-face is a judged rebind** (2026-12-24; `update-face.ts`,
 `relay/face-rebind.ts`; DECISIONS 2026-12-20, S41 (e)). Until then it re-sealed
@@ -2567,14 +2563,11 @@ on the checker, which also draws rest frames, so a face swapped in across a
 tolerated gap — after setup or between sweep legs — fails as `identity` (tests
 perform both at the relay frame rate, `relay/judge/judge.test.ts`). A frame with
 no face at the requested input size is looked at once more at the other size
-(320 ↔ 224) and recorded at the size that found it, which the checker replays.
-Still none during an action or the rest after it: both sizes again on a copy with
-its contrast evened out region by region (`core/face/contrast.ts`; turned faces in poor light).
-Only the POSITION comes from the copy — landmarks and descriptor are read from the
-original pixels — and only within the last face's own size of its place (`nearLast`),
-because the copy also shows "faces" in empty backgrounds. The receipt marks such a
-frame (`c`), so the checker looks where the judge did; it may not be a setup, rest or
-sample frame (`receiptProblem`): too dark to detect is too dark to say who it is.
+(320 ↔ 224) and recorded at the size that found it, which the checker replays;
+a turned face too dark to find at either size is a miss,
+on purpose (DECISIONS 2026-12-26). A face that disappears while it turns gets the
+cue "Turn back a little" (`core/face/cues.ts`); how far it must turn and how long it
+may be missing are unchanged.
 Setup framing (`calibration.ts`): start at frac ≤ 0.30 with ≥ 0.15 eye spans
 between the face outline and the frame edge, the "back" leg ends ≤ 0.30, and
 "closer" is never cued past 0.42 (`DETECT_MAX_FRAC`) or with the outline cut off
@@ -2597,8 +2590,8 @@ sweep and rest frames to be that human, runs its OWN 1:N gate and signs
 *What this proves, honestly.* Against a modified client and an honest judge:
 the frames showed one face that changed shape like a 3-D head across the depth
 sweep, performed every action the relay asked for in an order it could not know
-ahead, and was the human sampled — so a descriptor is no longer 128 typed
-floats, and a photo, a looped still or a spliced identity fails. The checker
+ahead, and was the human sampled — so a descriptor is no longer typed-in
+numbers, and a photo, a looped still or a spliced identity fails. The checker
 adds independent evidence that the frames the judge named show what the judge
 says, judged by a second detector and a second 1:N gate. It does **not**
 prove: that the frames came from a physical camera (a virtual camera fed a
@@ -2615,12 +2608,12 @@ neither a camera nor a human (§13 S38).
 *Cost* (MEASURED 2026-12-20, `scripts/judge-bench.mts` on both `b2i.2c-2g`
 relays, one worker, six 640×480 JPEGs of real faces): detect + 68 landmarks at
 input 320, median 230–237 ms (p95 305 ms, 4.2–4.3 fps, 253–256 ms of worker CPU a
-frame); at 224, 133–135 ms (7.1–7.2 fps); with the descriptor, 462–500 ms. Worker
-RSS 172 MB loaded, 326–345 MB peak; ready in 0.6–0.7 s; about 1.16 GB stays
-available beside the relay, so a box runs one worker (`JUDGE_WORKERS`=1) and
-judges one session at a time. Outputs are byte-identical (landmarks and
-descriptors to 1e-4) on both boxes and on an x86-64 Windows laptop, so a checker
-does not reject an honest judge's frames for detector drift — ARM is unmeasured.
+frame); at 224, 133–135 ms (7.1–7.2 fps). Worker RSS 172 MB loaded, 326–345 MB
+peak; ready in 0.6–0.7 s; about 1.16 GB stays available beside the relay, so a
+box runs one worker (`JUDGE_WORKERS`=1) and judges one session at a time (all
+measured before the face model changed on 2026-12-25). Landmarks were identical
+to 1e-4 on both boxes and on an x86-64 Windows laptop, so a checker does not
+reject an honest judge's frames for detector drift — ARM is unmeasured.
 DERIVED: a judged session holds one core for its whole length (≤ 70 s setup +
 ≤ 135 s actions; an honest person's length is UNKNOWN until T1); a spot-check
 is ≈ 9–19 s of one core. Uplink: 9.5 KB a frame at ~10 fps from Chrome's
@@ -2638,8 +2631,9 @@ address (/64); hello 10 s, idle 5 s, setup 70 s, actions 135 s, spot upload
 or addons) with an empty environment, so a decoder exploit cannot read the
 relay's keys, shares or face DB.
 
-*Not judged:* change-face (`update-face.ts`) and recovery on a device that
-already holds its share — local operations no relay takes part in (above).
+*Not judged:* recovery on a device that already holds its share — a local
+operation no relay takes part in (above). Change-face is a judged rebind since
+2026-12-24 (above).
 
 *Dev:* the synthetic face (`src/core/test-face.ts`) cannot stream a camera, so
 a `LOCAL_ONLY` + `TEST_FACE=1` relay exposes `POST /judge/dev-synthetic`, which
@@ -2871,8 +2865,9 @@ cost, multiplying the audience by 10⁶ changes it by zero.
 
 **2. The archive's pending-send index is the O(senders) structure.** The client
 is fine; the relay is not, and this is where the cost actually lands. *(Not
-built: `/pending-sends` is still a linear, uncapped scan of the whole block
-archive per request — `findPendingSends`, S5.)* It needs a per-recipient cap — but **a
+built: `/pending-sends` (`findPendingSends`) has been indexed per recipient since
+2026-12-19, but its answer is every send ever addressed to the account, uncapped
+— S5.)* It needs a per-recipient cap — but **a
 bare cap is itself the attack**: with 1,000 slots, 1,000 dust sends from one
 account evict every real pending payment. The cap must therefore carry a
 **per-sender share**, which prices eviction in *identities* rather than in
@@ -2980,7 +2975,8 @@ baseline*).
 | `settlement-cadence.ts` | D23 research (nothing decided): a settle is 248 B + 144 B per receipt and one P-256 check per receipt (716 ms for 256). Live earnings from held receipts equal the next settle to the milli for 0 chain bytes. One constant sets settle period, price period, read window and receipt sweep: at 1 day, 30× price and 300 paid re-reads a month. ASSUMED profiles at 10¹⁰: settles are 421 TB/yr today (+7 % on the payments chain), 1.43 PB weekly, 3.17 PB daily; the 256-receipt cap pays a 7,214-reader provider 32 % of its first year; a fresh mint is not light-spendable before a checkpoint (docs/research/2026-12-21/D23-streaming-settlement.md) | 2026-12-21 |
 | `idle-charge.ts` | D28 research (nothing decided): the 2M idle-balance charge on exact integers. "Half of what lands above the line" needs no clock or step; "once per crossing" is evaded by staying above, "halve the whole excess" depends on batching. With the level = the balance, one person evades it all by sending to their own device and never claiming (D21 limbo); counting own unresolved sends closes it. ASSUMED commerce over 50 years: the rule halves the top 1 % share at every α, spending rate and earning rate tried (rates are parameters — not settled); pot inflow 398–88,404 UNIT per human per year (docs/research/2026-12-21/D28-idle-balance-charge.md) | 2026-12-21, rates 2026-12-24 |
 | `human-count.ts` | D29: counting humans without a scan. Per-attester open logs: head 139–141 B, by-judge sums partition opens exactly, padding audits match 1 − (1 − f)^s; 25.6 KB of heads at 10¹⁰ (ASSUMED 179 attesters). Sampled active share ± 0.92 pt at 16,590 (coverage 99.0 %); an id-prefix slice estimates N to 1.11 % RMS. An account's own clock can date "activity" into a closed window; a cosigned record cannot. Sampling a Pareto(1.5) money sum misses by 2.9 % median, 80 % worst (docs/research/2026-12-21/D29-counting-humans.md) | 2026-12-21 |
-| `face-registry.ts` | D0b: one human, one account beyond two relays. One account per face iff 2k > n + d (n attesters, k signatures, d dishonest or forgetful; exhaustive); two enrolments at once; what an absent relay costs. The face model's own error rates are in the private research repo (D0b.9) |
+| `identity-dedup.ts` | S6: with per-attester face DBs one face opens ⌊N·F/k⌋ accounts (N attesters, F = `FACE_MAX`, quorum k), checked by exhaustive search | 2026-12-19 |
+| `face-registry.ts` | D0b: one human, one account beyond two relays. One account per face iff 2k > n + d (n attesters, k signatures, d dishonest or forgetful; exhaustive); two enrolments at once; what an absent relay costs. The face model's own error rates are in the private research repo (D0b.9) | 2026-12-24 |
 | `governance-vote.ts` | D30: "yes ≥ 50 % + 1 of active" has no no-show paradox but needs 62.5 % turnout at 80 % support — no measured human electorate reaches it; delegation does. Ballot ≈ 512 B (from a MEASURED 261 B cosigned record), 0.29 per shard per second at 10¹⁰. A sampled tally with 2¹⁰ grindable seeds needs a 2.33-pt margin at 16,590 (binomial exact vs Monte-Carlo). One byte dodges the 12-fail bar; a sponsor lockout prices persistence in humans. Chain-by-chain activation reaches 90 % of writers by day 292 (ASSUMED mix) (docs/research/2026-12-21/D30-governance.md) | 2026-12-24 |
 
 ---
@@ -2995,7 +2991,7 @@ stay listed so the fix is not re-derived as a discovery); several need a decisio
 from Lucian rather than code. Principles-level open questions (PRINCIPLES.md →
 *Using this document*) are tracked here too.
 
-### OPEN security findings and risks (audited 2026-09-23, extended 2026-09-26, 2026-10-17, 2026-12-15, 2026-12-19, 2026-12-20, 2026-12-21 and 2026-12-24)
+### OPEN security findings and risks (audited 2026-09-23, extended 2026-09-26, 2026-10-17, 2026-12-15, 2026-12-19, 2026-12-20, 2026-12-21, 2026-12-24, 2026-12-25 and 2026-12-26)
 
 Researched options for S2, S4, S5, S8, S9, S10 (D9), S11 (D7) and R10 — measured, screened and made
 mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
@@ -3004,16 +3000,16 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 |---|---|---|---|
 | S2 | **The settlement burn was taken as given.** A settle block's `storedBytes` — the figure the storage burn was computed from — was accepted as the provider stated it. | **MOVED 2026-12-20 by D2** — the settle no longer burns or carries `storedBytes`; the figure is now the storer's own `storage-commit`, checked at consensus for shape and carried on every block. What remains of the lie (declaring less than you ask holders to keep) is **S36** | `content/storage-charge.ts`, `engine/core/chain-step.ts` |
 | S4 | **The credit bounds hold for honest readers only.** The credit window / one-paid-read-per-file rule is applied reader-side (`READ_CREDIT_IS_APPLIED_READER_SIDE`), so a colluding reader simply does not apply it. The second bound, sampled custody, is unwired: `selectChallenges` has no runtime caller and settlement never consults custody. And the distinct-reader floor (`MIN_DISTINCT_READERS` = 3) counts reader KEYS, because `distinctHumans` (`engine/core/sub-accounts.ts`) has no caller — three fresh keys pass it. | **open** — decision | `content/read-credit.ts`, `content/custody-sampling.ts`, `content/read-receipts.ts` |
-| S5 | **Global topics survive, including one regression.** ~~Presence beacons ride the GLOBAL storage/receipts topic; clients also subscribe to storage cache-/delete-/replace-requests, `files`, `lockouts` and `peer-addrs`.~~ **The topic half is FIXED 2026-12-19 (D8,** `3f867ab`, `c0fd560`, `ba488e2`, `218ba35`, `e5cfbea`, `145b2aa`, `d4aa3c1`; follow-ups `0115feb`, `ff78a74`, `1699b08`, `1ac267b`**)**: a client subscribes at start to `generation` and `relays` only; presence is asked of relays (`GET /presence`), storage requests and receipts go point to point (§6.1). Still open: on the relay, `/pending-sends` is a linear, uncapped scan of the whole `engineBlockStore` per request (`findPendingSends`), and the per-sender-share cap specified in §11.1 is not built. | **open** — the relay half (`/pending-sends`) | `src/network/p2p/topics.ts`, `src/network/storage-manager.ts`, `relay/block-queries.ts` |
-| S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleGossipReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. **Still open:** *whose* testimony counts — any validly-signed receipt from any fresh key still marks a provider live and confirms a holder. | `src/network/storage-manager.ts` |
+| S5 | **Global topics survive, including one regression.** Presence beacons rode the GLOBAL storage/receipts topic, and clients subscribed to storage requests, `files`, `lockouts` and `peer-addrs`. **The topic half is FIXED 2026-12-19 (D8,** `3f867ab` … `d4aa3c1`, follow-ups to `1ac267b`**)**: a client subscribes at start to `generation` and `relays` only; presence is asked of relays (`GET /presence`), storage requests and receipts go point to point (§6.1). Still open: on the relay, `/pending-sends` (`findPendingSends`) is indexed per recipient since 2026-12-19 but answers every send ever addressed to the account, uncapped, and the per-sender-share cap specified in §11.1 is not built. | **open** — the relay half (`/pending-sends`) | `src/network/p2p/topics.ts`, `src/network/storage-manager.ts`, `relay/block-queries.ts` |
+| S1 | **Gossip receipts were unverified.** Any peer could forge "provider X holds CID Y", complete a publish handoff and make the uploader release its own copy. | **FIXED 2026-09-23** — `verifyReceipt` / `receiptSigningPayload` (`src/network/storage-signing.ts`); `handleDeliveredReceipt` drops unverified receipts, and only a self-receipt may update a provider's stored bytes. *Whose* testimony counts was the open half: closed 2026-12-19 by D7 (S11) — a receipt is only a nomination. | `src/network/storage-manager.ts` |
 | S3 | **`STORAGE_TIMING` was unguarded**: `STORAGE_TIMING=fast npm run build` shipped a 6-minute lease. | **FIXED 2026-09-23** — honoured only under `vite serve`, like `TEST_FACE` | `vite.config.ts` |
 | S16 | **`REQUIRED_ATTESTERS` / `LOCAL_ONLY` were honoured in a build** — either lowered a built bundle's attester quorum to 1. Same class as S3. | **FIXED 2026-10-17** — `requiredAttesters()`: a build never requires fewer than 2; only the dev server may go lower | `vite.config.ts` |
 | S6 | **Cross-relay face dedup does not exist.** Each relay keeps its own face DB, so a human who reaches disjoint sets of attesters can hold more than `FACE_MAX` accounts, all of which pass engine nullifier dedup. Until D14 every attester accepted a client-chosen anchor nullifier, so the anchor limited nothing; since 2026-12-20 the judge mints the nullifier after its own match and the checker signs only the judge-signed one (`relay/judge/`). With per-attester face DBs the bound is ⌊N·F/k⌋ accounts per face (N attesters, F = `FACE_MAX`, quorum k; exhaustive search, research/2026-12-19/d0-d14.md §4.6) — F at today's N = k = 2. | **open** — the fix is the global commitment registry (§10.4, D0b); the bound is reproduced in `src/engine/sim/identity-dedup.ts`. Narrowed 2026-12-19 (D0): an attestation now binds one account key and network, and each relay binds a face slot to the first key it attested (F1, `e7aebd1`), so a released slot no longer re-issues for a fresh key; since 2026-12-20 a judge-only slot is given back only when every other attester signs that its pair never completed (§10.2 *Face slots*: the bound is unchanged with honest peers, + 1 a day per face with a lying one). The client-chosen anchor closed with D14. Still open: centroid drift on unconfirmed attempts; the judge and checker keep separate face DBs, so the bound above stands. **Researched 2026-12-24** (D0b): with d dishonest or forgetful attesters the bound is ⌊(N − d)·F/(k − d)⌋, so three relays at k = 2 are safe with honest relays only (a relay rebuilt without a wipe counts as dishonest), four at k = 3 with one bad one; the face model's error rate (S53) limits it before the quorum does | `relay/face.ts` (`findMatchingFace`), `relay/config.ts` (`FACE_MAX`), `relay/attest.ts` |
-| S8 | **Identity was not enforced at consensus.** `addBlock` never counted an open's attestations, no trusted set was configured, and an attestation did not bind the account key, network or time: self-attested, copied, 1970-dated and cross-network opens each took the 1M UNIT grant (measured, research/2026-12-19/d0-d14.md §2.2). | **FIXED 2026-12-19** (D0, `dbdd4bb`): attestation v2 + one open rule (`checkOpenBlock`) in `addBlock`, light verification and relay admission, baked trusted set at k = 2 (§10.2); the former `it.fails` in `src/ledger/identity-consensus.test.ts` pass. **Still open:** ~~a trusted attestation costs an IP and 128 client-supplied floats~~ (closed by D14 2026-12-20: a judged session plus an independent spot-check, S38); both attesters are one operator and one failure domain (§10.5); a set change needs a build + wipe; no public nullifier/registry (D0b), so cross-attester dedup is S6 | `engine/core/open-identity.ts`, `engine/core/attestation.ts`, `engine/core/trusted-attesters.ts` |
+| S8 | **Identity was not enforced at consensus.** `addBlock` never counted an open's attestations, no trusted set was configured, and an attestation did not bind the account key, network or time: self-attested, copied, 1970-dated and cross-network opens each took the 1M UNIT grant (measured, research/2026-12-19/d0-d14.md §2.2). | **FIXED 2026-12-19** (D0, `dbdd4bb`): attestation v2 + one open rule (`checkOpenBlock`) in `addBlock`, light verification and relay admission, baked trusted set at k = 2 (§10.2); the former `it.fails` in `src/ledger/identity-consensus.test.ts` pass. **Still open:** ~~a trusted attestation costs an IP and a client-supplied descriptor~~ (closed by D14 2026-12-20: a judged session plus an independent spot-check, S38); both attesters are one operator and one failure domain (§10.5); a set change needs a build + wipe; no public nullifier/registry (D0b), so cross-attester dedup is S6 | `engine/core/open-identity.ts`, `engine/core/attestation.ts`, `engine/core/trusted-attesters.ts` |
 | S9 | **The settle validator bounded nothing.** Readers need not be accounts, receipt counters were unbounded, `periodIndex` was not tied to time and registration was not required: 20 forged settles at one timestamp minted 12.6M UNIT, and one `bytesTotal = 1e300` receipt 5.6×10²⁹¹ milli-UNIT (`sim/mint-integrity.ts`). | **MITIGATED 2026-12-19** (R0, D1, `650b6ca`) — a settle needs a registered provider, safe non-negative integer counters, and `periodIndex` = the period of its own timestamp; the author runs the same check before signing, and receipt intake refuses counters the validator would refuse a block over. Both measured forgeries are now refused. **Residual:** readers still need not be accounts and the floor counts keys (S4), so one block per real period is bounded only by exact integers; and a chain backdated to 1970 settles once per past period (~691×) until T5 (D0) — pinned in the sim. **Real volume since D10** (2026-12-20, `8b93f72`): app reads now mint; with real reads from three readers a provider settles exactly once per period for exactly the receipts' bytes, a second attempt in the period writes nothing, a stranger accepts the chain, and the next period pays only the delta (`network/storage/app-reads.test.ts`) | `ProviderLedger.validate` (`content/provider-ledger.ts`), `sim/mint-integrity.test.ts`, `network/storage/app-reads.test.ts` |
 | S10 | **Timestamps were unbounded.** Nothing enforced monotone per-chain time or a future bound; a future-dated registration is live to strangers for as long as its date says, and 20 future-dated registrations take every slot of a relay's discovery page. | **FIXED 2026-12-20** (D9: T1–T5, §4.5) — **T1** (`fbe29e0`): `checkLinkedBlock` refuses a block dated before its parent or not a safe non-negative integer; authors write `max(now, head)`; since D15 the same step rule (`engine/core/chain-step.ts`) runs on a G2 claim. **T2** (`fe61404`): a block dated > 5 min past the receiver's clock is deferred at the client's gossip ingest and the relay's `archiveEngineBlock`, never in `addBlock`, on replay or on archive reload. **T4** (2026-12-20): a stranger's grace starts at `min(claimed, first seen)`; a discovery page is a salted slice of a keyed ring and reads no timestamp (H8a/H8b closed, `sim/liveness-evidence.test.ts`). **T5** with D0 (`dbdd4bb`). **T3** is a stated rule with an audit (§4.5): the cross-signer orderings left are justified there. Still: proof-claimed (G2) blocks carry no T2 check | `engine/core/chain-step.ts`, `engine/core/timestamps.ts`, `engine/net/future-deferrals.ts`, `engine/content/provider-discovery.ts`, `engine/content/custody-sampling.ts`, `relay/engine-row-store.ts` |
 | S11 | **Receipts from any key count as liveness evidence.** Measured: a laundering attack suppressed ALL repair (0 honest placements) and lost 13–40 of 40 objects in 90 days while the owner's screen read 10 live holders. | **FIXED 2026-12-19** (D7, `9af3492`) — a receipt is a nomination; only the owner's own probe, spot check, read or custody proof records liveness or admits a holder, and only one it assigned. Since D8 (`d4aa3c1`) a receipt goes only to the owner its request named, and spot-check receipts stay with the owner | `StorageManager.handleReceipt` |
-| S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnerOf`, fail closed; delete's bookkeeping (tracking, file index, signals, beacon re-broadcast) gated on the same proof 2026-10-17 (`711112e`) | `src/network/storage/ownership.ts`, `src/network/storage/delete-replace.ts` |
+| S12 | **Replace/delete requests did not prove ownership** — any keypair could erase any file network-wide. | **FIXED 2026-09-26** — `provableOwnersOf` (one owner per copy until D18), fail closed; delete's bookkeeping (tracking, file index, signals, beacon re-broadcast) gated on the same proof 2026-10-17 (`711112e`) | `src/network/storage/ownership.ts`, `src/network/storage/delete-replace.ts` |
 | S13 | **Gossip could set a relay's signing key and face-verify URL**, redirecting enrolment and the raw face descriptor. | **FIXED 2026-09-26 / 2026-10-17** — keys and URLs only from the relay's own `/relay-info`; and since 2026-10-17 the raw descriptor, release proofs and Shamir shares go only to the baked attesters (`core/attester-candidates.ts`) — a self-announced relay had been a candidate, and share re-splitting, challenge fetch and the v3 share store all used every gossiped relay (an attacker announcing two relays collected the whole third factor) | `src/network/libp2p-network.ts`, `src/core/attester-candidates.ts`, `attesterCandidates` / `attesterHttpBases` (`src/ui/attestation.ts`) |
 | S14 | **File withdrawals compared timestamps across signers** — anyone's future-dated tombstone deleted another person's file on every holder, permanently; the relay archive keyed on the CID alone. | **FIXED 2026-09-26** — per (CID, uploader) in the engine fold, holder sweep and relay archive; relay admission defers records >5 min ahead. Serving (`selectFileRecords` / `countLiveFiles`, so `/files`) still folded per CID until 2026-10-17 (`711112e`) | `engine/content/file-index.ts`, `NeuronNode.sweepWithdrawnContent`, `relay/files.ts` |
 | S17 | **Weight-0 keys held a committee seat.** Sortition floored every weight to one ticket, so any unbonded or slashed key — free to mint — could draw seats and count toward the finality quorum. | **FIXED 2026-10-17** (`934cdca`) — zero weight holds zero tickets; `applyVote` rejects a 0-weight voter | `consensus/sortition.ts`, `consensus/finality.ts` |
@@ -3031,7 +3027,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S29 | **G2 proof claims check no sender arithmetic.** `verifyPacket` checks quorum, signed head and inclusion only: an attested sender holding MINT sends 1,000 × MINT and the recipient's claim credits it (MEASURED ×1001). A holder of the sender's chain refuses the same block. | **FIXED 2026-12-20** (D15) — the packet carries the send's parent; `verifyPacket` checks the step a holder checks (`chain-step.ts`): the ×1001 over-send is refused. Residual: blocks before the parent are unseen (S34) | `engine/core/counterparty-proof.ts`, `engine/core/chain-step.ts`, `src/ledger/identity-consensus.test.ts`, `src/ledger/pending-credits.test.ts` |
 | S30 | **A receive naming a send nobody holds credits on its own word.** `checkLinkedBlock` checks the source only when held: `receive{sourceHash: random, amount: 1e6 × MINT}` is accepted (MEASURED). | **FIXED 2026-12-20** (D16) — the receive stays in its chain, its credit pending until the source is held and backed or proven by G2; a send spending pending credit is not offered (§4.3). Converges on every replay order (40 shuffles tested) and across a reload | `ledger/engine/pending-credits.ts`, `src/ledger/engine-ledger.ts`, `src/ledger/pending-credits.test.ts` |
 | S31 | **Relays speak plain HTTP.** The face-map input (one of v3 custody's three factors) and the Shamir share *store* cross the network in plaintext; only release is ECDH-wrapped. An on-path observer at account creation collects the face factor and both shares, leaving the PIN. | **FIXED 2026-12-19** — Caddy terminates TLS on both relays and every baked address is `https`/`wss` (SUPERNODE.md → *TLS termination*); since D14 no descriptor is uploaded at all — camera frames travel over `wss` to the judge and checker. Residual: a raw-IP `BOOTSTRAP_ADDRS` override is still plain HTTP | `src/ui/account-create.ts`, `src/network/recovery-share.ts`, `relay/recovery.ts` |
-| S32 | **Payload-claimed identities keyed gossip state.** The relay's peer-addrs cache trusted the payload `peerId`, clients took anyone's peer-addrs, the smoke GossipSub hub trusted a signal's claimed `from`, and smoke-hub addresses were first-come. | **FIXED 2026-12-19** — (the peer-addrs half is moot since D8 deleted the topic and the relay cache, `145b2aa`) keyed by the authenticated (StrictSign) sender; clients accept a peer's addrs from that peer or a pinned relay's replay, rewritten to the bare `/p2p/<hop>/p2p-circuit/p2p/<peer>` form, so the sender's transport prefix can never aim a dialer at a host it chose (a hop is reachable only through addresses the receiver already holds: its pinned relays and identify); a smoke-hub register is signed by the address key over a per-socket nonce. Owner-signed own-file announcements, and fresher than any held record or tombstone. | `relay/peer-addr-cache.ts`, `src/network/p2p/gossip.ts`, `relay/smoke-hub.ts`, `src/network/smoke/hubs.ts`, `storage/own-files.ts` |
+| S32 | **Payload-claimed identities keyed gossip state.** The relay's peer-addrs cache trusted the payload `peerId`, clients took anyone's peer-addrs, the smoke GossipSub hub trusted a signal's claimed `from`, and smoke-hub addresses were first-come. | **FIXED 2026-12-19** — the smoke hub keys signals by the authenticated (StrictSign) sender; a smoke-hub register is signed by the address key over a per-socket nonce; own-file announcements are owner-signed and must be fresher than any held record or tombstone. The peer-addrs half went with the topic, the relay cache and the client's peer dials (D8, `145b2aa`). | `src/network/p2p/gossip.ts`, `relay/smoke-hub.ts`, `src/network/smoke/hubs.ts`, `storage/own-files.ts` |
 | S33 | **A send could be received twice.** `checkLinkedBlock` checked that a receive matched its held source, never that the source was unclaimed, so a hand-signed second receive of the same send credited again (and an `nft-receive` re-took a token already sent on). Only the honest author path (`createReceive`) consulted the claimed set. Found by the chain-retention research. | **FIXED 2026-12-19**, re-cut 2026-12-21 — for payments it is a CREDIT rule: only a chain's first receive of a send can release, a repeat joins the chain and stays pending (a refusal would fork a holder that pruned the first receive from one that had not); the guard is per claimant chain (one global flag let a stranger's receive deny the recipient and block the recall — SCREENING §28); and it survives pruning through the stale-source rule (§4.6). An `nft-receive` is still refused when its source is already claimed, by one global flag (S43) | `src/ledger/engine/pending-credits.ts` (`firstClaim`), `src/ledger/engine-ledger.ts` (`claims`), `src/engine/core/stale-source.ts`; `src/ledger/claim-by-recipient.test.ts`, `stale-source.test.ts`, `identity-consensus.test.ts` |
 | S34 | ~~**A light (G2) claim trusts the sender's balance before the send.**~~ The packet shows the send and its parent; a forged credit earlier in the sender's chain (an S30 receive) is invisible to it. Holders of the sender's chain hold that credit pending and do not offer the send (D16), but a recipient claiming by proof credits it, and its own later sends then pass a light check too. MEASURED: an attested sender forges a receive of 1,000 × MINT, sends it; the accomplice's proof claim credits 1,000 × MINT. No bounded packet can see the prefix; closing it needs someone who validated the prefix to vouch (the decided yearly per-account checkpoint, chain retention; or committee finality once validators are live) | **CLOSED 2026-12-20** (D19, §4.6): the packet carries the history since the sender's latest k-cosigned checkpoint (or open); every rise since it is unshown, so the forged 1,000 × MINT is refused, with or without a checkpoint after it. Residuals: k colluding cosigners (= the attester set, one failure domain) can certify forged credit; the cosigner replays its whole archive (O(N), testnet only — at scale the k archive holders of the account, unbuilt) | `engine/core/checkpoint.ts`, `engine/core/counterparty-proof.ts`, `relay/checkpoints.ts`, `src/ledger/checkpoint.test.ts`, `src/ledger/pending-credits.test.ts` |
 | S35 | **A smoke address was not bound to the provider key that claims it.** A presence beacon is signed, but the address in it is whatever the provider writes: an impostor naming an honest provider's address could take its read credit (the receipt named the impostor, the honest peer refused it) and — found while fixing it — its liveness evidence, looking alive on another's service. Nobody minted | **FIXED 2026-12-24**: before a read is credited the serving peer signs the reader's fresh nonce together with its own address (`provider-at-v1`), so an answer cannot be relayed from another address; asked after the read, once per address per day. No proof: no credit and no liveness evidence. Residuals: the claimed address still orders the mesh-first fetch (a hint: it can cost a detour, not credit); a provider on an older client earns nothing from newer readers | `network/storage/provider-proof.ts` + test, `network/storage/app-reads.test.ts` |
@@ -3039,7 +3035,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S37 | **A back-dated delete skips accrual.** Consensus has no "now" (T2 bounds only the future), so a `storage-commit` that lowers `storedBytes` may claim its parent's millisecond and skip the accrual on the deleted bytes since the account's previous block. Bounded by that one interval × the bytes deleted; needs a modified client; the bytes leave the record. MEASURED: 10 GB over the tier, six periods idle → 600,000 milli-UNIT (600 UNIT) not burned | **accepted residual, BOUNDED 2026-12-20** (§4.6): a checkpoint is dated inside k cosigners' windows (T6) and charges accrual up to itself; T1 forbids dating after it earlier. The skip is bounded by the time since the account's last checkpoint (written at least yearly by an honest client) | `src/ledger/storage-charge.test.ts` (*KNOWN RESIDUAL (S37)*), `src/ledger/checkpoint.test.ts` (*S37 bounded*) |
 | S38 | **D14's ceilings (relay-judged liveness, 2026-12-20).** Attacked before and after building (black-hat-review). Closed: a client-supplied descriptor (no endpoint takes one); a looped still (static abort); a picture for the identity behind a live head (sweep-frame identity gate on both relays — a test performs the splice); judge receipts and tickets replayed across accounts, requests, ticket sets or roles (all bound and spent once); frame substitution at the checker (hashes fixed by the judge before the draw); a client steering the pick by `requestId` (commit before nonces). Open, priced: **(a)** judge shopping — a client can discard tickets and ask again, bounded by 40 tickets per address per day, and with two identical relays it only matters if one is hostile; **(b)** a colluding relay can choose its nonce after seeing the other ticket, so it can make itself judge; **(c)** a rogue judge plus recorded video of a real stranger (walking toward a camera, acting) passes the checker, which proves only that the drawn frames are consistent, not that they were live or when — its 1:N gate still caps that stranger at `FACE_MAX`; **(d)** a virtual camera fed a real-time face puppet or deepfake passes both relays (no sensor attestation exists); **(e)** onboarding DoS: one worker per box, a no-face stream holds it until the 60-s setup deadline, so ~36–72 addresses (or /64s) cycling tickets hold one relay's judge all day (40 sessions × 60 s per address per day; half the picks name the other judge); **(f) FIXED 2026-12-20** (`bab0f69`): the ticket request is signed by the account's engine key over (network, account, requestCommit, ts ±2 min) and verified before a ticket is issued, so only the key's holder can replace a live ticket; a replay inside the window returns the same ticket (was: a stranger who learned an account key before its open could replace its live ticket, failing that creation once — d0-d14 §7 step 1.6); **(g)** both relays see the face video (judge: every analysed frame; checker: 30–60), linked to IP, account and username — kept in memory only, logged as counts only | **OPEN** — (a)/(b) need the committee's finalised block in the seed; (c) needs a checker in another failure domain (§10.5) and sensor attestation; (d) has no fix in sight; (e) narrowed 2026-12-24: setup ends 20 s in if no single face was seen (`FIRST_FACE_TIMEOUT_MS`; first faces MEASURED at 0.6–5.0 s, n = 4), so a no-face or two-face stream holds a worker a third as long; a stream that shows one face and then never finishes setup still holds it for 60 s; (f) fixed | `relay/judge/`, `src/core/judge-protocol.ts`, `src/network/judge-client.ts` |
 | S39 | **Shared calibration's price (D11, 2026-12-20).** Signed probe results counted once per attested account, the 3rd-highest knee credited (§8.3). Closed: one local prober counting as three; forged, unattested, self-measured, other-network and replayed-past-the-window results (tests); one attested account filling a relay's store with made-up provider keys (≤ 512 per prober); and, found building it, the ladder never running against a spot-checked holder (every spot-check sample reset the walk's due time, so no holder was ever calibrated — `calibratedAt` now records walks only), and a walk too thin to judge (one batch per rung gave rungs 1 and 2 fewer than `MIN_SAMPLES_PER_LEVEL` = 3 samples; each rung now runs batches of its concurrency until it has 3). Open, priced: **(a)** a ring of 3 attested accounts sets any capacity for a provider — it lowers that provider's copies above the floor, never below 10, never earnings; **(b) FIXED 2026-12-20** (`187afc7`): which ≤ 8 results a relay (and a client book, over its union of relays) keeps per provider is the lowest `H(salt ‖ provider ‖ prober)`, one per prober (its newest replaces its own), under the holder's own secret random salt — posting order, freshness and a key ground before its open buy nothing, so an attacker's expected share of a provider's slots ≈ its share of the attested probers of that provider reaching that holder; the expiry window, the 512-per-prober and 50,000-in-all caps still remove (was: 8 attested accounts posting fresh results crowded honest probers out); **(c)** a prober is not bound to having fetched anything: an attested human may sign a result for a provider it never probed (the 3-human bound is the only bound); **(d) BUILT 2026-12-20**: the throughput half — a prober times 3 × 1 MiB ranged reads of one of its own blocks the provider holds, from the first byte back, signed on the same result and counted by the same rules (§8.3); it only lowers a capacity (`min(knee, throughput × W / S)`), so a 3-account ring inflating it buys nothing, and deflating it costs what (a) costs; **(e) new, priced**: a prober skips its throughput leg once 8 probers already carry a rate for that provider (the fan-in bound), so 8 attested accounts keeping 8 low rates in front of a selector suppress honest legs and set that provider's large-file capacity low — more copies of read-demanded large files it holds, never above 30, never earnings | **open** — (a), (c) accepted (DECISIONS 2026-12-20), (b) fixed, (d) built; (e) for Lucian | `engine/content/probe-result.ts`, `network/storage/calibration-book.ts`, `relay/calibration.ts` |
-| S40 | **The account directory and the presence gate cost a keypair, not a human.** `archiveAccountRecord` admits any self-signed record, and `acceptPresence` gated beacons on that directory; its comments claimed an attested open. The archive likewise admits a `storage-register` at index ≥ 1 whose open it never saw. So keypair Sybils could (a) fill the presence store — `MAX_PRESENCE` 100,000, oldest-update-first eviction, at `PRESENCE_POST_IP_MAX` 30/min per IP: ~3,300 IP-minutes, DERIVED — evicting honest beacons (addresses) between their 30-min re-posts; (b) until 2026-12-20, take discovery slots. Read from code, not attacked | **(a), (b), (c) FIXED 2026-12-20.** (b): `/providers` lists only accounts whose attested open is archived (§8.4). (a): `POST /presence` holds a beacon only when the poster's open (an index-0 row, admitted only through `checkOpenBlock`) is archived on that relay — `EngineRowStore.hasOpen`, the listing's own test (`f4fae1c`). **Bound (DERIVED):** each held beacon is one attested human, so evicting an honest beacon by flooding needs > 100,000 − (honest held) attested opens on that relay, where it needed keypairs and ~3,300 IP-minutes. The race (a beacon before its open) is a distinct 404 `no-attested-open`; the client re-posts the same envelope to that relay at 15 s / 60 s / 5 min, and a relay holding the directory record but not the open asks peers for the chain (one limiter). Tests: `relay/presence.test.ts` → *S40* (directory-only keypairs refused — fails on the old gate; a register without its open refused; the race; a keypair flood evicts nothing). **(c) FIXED 2026-12-20 (decided the same evening):** `archiveAccountRecord` stores a record only when the account's attested open is archived on that relay (`EngineRowStore.hasOpen`, the presence gate's own test), and refuses one over 16 KB. A record that wins the race against its open (the client publishes both at once, on different topics) waits in a pending set — 10,000 in total, 32 per originating gossip peer, 5-min TTL; removers: the open (admitted then), the TTL, a wipe; full = refuse new, never evict — and is admitted when the open lands. Readers, enumerated first: `/resolve` (a pending record is never served); the `/resolve`-miss backfill (a peer's record that lands pending also fetches the account's chain, so the open — and with it the record — arrives); the inbound backfill trigger (`accountStore.has`, now an attested account); the presence trigger (asks peers for a chain when a beacon's record is stored **or pending** — it would otherwise never fire); boot (`loadAccounts`, after the engine archive, through the same gate). **Bound (DERIVED):** each directory entry is an attested open on that relay — a keypair can no longer blank an unregistered name (S15) or grow the file; the pending set is ≤ 10,000 × 16 KB (160 MB at the cap; 48 MB at the largest live record, 4.8 KB, MEASURED 2026-12-20) in memory and never persisted. The per-source cap keys on a libp2p peer id, which is free to mint, so the total cap is the real bound; a flood that fills it delays no honest record past its open (an opened account's record bypasses the set). Tests: `relay/accounts.test.ts` → *S40 (c)*, `relay/presence.test.ts` (the race through the pending set); probe: `g1-resolve-smoke` checks a bare keypair's record is never served and a record published before its open is served only after it | `relay/presence.ts`, `relay/accounts.ts`, `relay/engine-blocks.ts` |
+| S40 | **The account directory and the presence gate cost a keypair, not a human.** `archiveAccountRecord` admits any self-signed record, and `acceptPresence` gated beacons on that directory; its comments claimed an attested open. The archive likewise admits a `storage-register` at index ≥ 1 whose open it never saw. So keypair Sybils could (a) fill the presence store — `MAX_PRESENCE` 100,000, oldest-update-first eviction, at `PRESENCE_POST_IP_MAX` 30/min per IP: ~3,300 IP-minutes, DERIVED — evicting honest beacons (addresses) between their 30-min re-posts; (b) until 2026-12-20, take discovery slots. Read from code, not attacked | **(a), (b), (c) FIXED 2026-12-20.** (b): `/providers` lists only accounts whose attested open is archived (§8.4). (a): `POST /presence` holds a beacon only when the poster's open (an index-0 row, admitted only through `checkOpenBlock`, or a device's sub-open, at most `MAX_SUBS_PER_PARENT` = 16 per attested main) is archived on that relay — `EngineRowStore.hasOpen`, the listing's own test (`f4fae1c`). **Bound (DERIVED):** each held beacon is one attested human (or one of its ≤ 16 devices), so evicting an honest beacon by flooding needs > 100,000 − (honest held) attested opens on that relay, where it needed keypairs and ~3,300 IP-minutes. The race (a beacon before its open) is a distinct 404 `no-attested-open`; the client re-posts the same envelope to that relay at 15 s / 60 s / 5 min, and a relay holding the directory record but not the open asks peers for the chain (one limiter). Tests: `relay/presence.test.ts` → *S40* (directory-only keypairs refused — fails on the old gate; a register without its open refused; the race; a keypair flood evicts nothing). **(c) FIXED 2026-12-20 (decided the same evening):** `archiveAccountRecord` stores a record only when the account's attested open is archived on that relay (`EngineRowStore.hasOpen`, the presence gate's own test), and refuses one over 16 KB. A record that wins the race against its open (the client publishes both at once, on different topics) waits in a pending set — 10,000 in total, 32 per originating gossip peer, 5-min TTL; removers: the open (admitted then), the TTL, a wipe; full = refuse new, never evict — and is admitted when the open lands. Readers, enumerated first: `/resolve` (a pending record is never served); the `/resolve`-miss backfill (a peer's record that lands pending also fetches the account's chain, so the open — and with it the record — arrives); the inbound backfill trigger (`accountStore.has`, now an attested account); the presence trigger (asks peers for a chain when a beacon's record is stored **or pending** — it would otherwise never fire); boot (`loadAccounts`, after the engine archive, through the same gate). **Bound (DERIVED):** each directory entry is an attested open on that relay — a keypair can no longer blank an unregistered name (S15) or grow the file; the pending set is ≤ 10,000 × 16 KB (160 MB at the cap; 48 MB at the largest live record, 4.8 KB, MEASURED 2026-12-20) in memory and never persisted. The per-source cap keys on a libp2p peer id, which is free to mint, so the total cap is the real bound; a flood that fills it delays no honest record past its open (an opened account's record bypasses the set). Tests: `relay/accounts.test.ts` → *S40 (c)*, `relay/presence.test.ts` (the race through the pending set); probe: `g1-resolve-smoke` checks a bare keypair's record is never served and a record published before its open is served only after it | `relay/presence.ts`, `relay/accounts.ts`, `relay/engine-blocks.ts` |
 | S41 | **The D14 recovery step's ceilings (2026-12-20).** Attacked before and after building (black-hat-review; `relay/judge/recovery.test.ts` performs each closed attack). Closed: a client-supplied descriptor (no release takes one; the trajectory endpoints are gone); a session judged for account A releasing B's share (A's live face misses B's `nid`, one backoff step for B); tickets or receipts replayed across requests, roles or purposes (`purpose` signed into tickets and receipts, single spend per role); a stranger replaying the victim's receipt and frames to the checker (the share is wrapped to the `ephPub` in the checker's own ticket — the stranger cannot open it); one relay acting as both judge and checker; a photo (depth sweep), a looped still (static abort), a live head lending its sweep to the victim's picture (sweep identity gate). Open, priced: **(a)** a **rogue custodian** that judged or checked the victim's creation can have kept those frames; picked as judge (½ per ticket set, retried within ticket caps and the backoff), it signs a receipt over them and the honest checker — which re-judges frames, not their liveness or timing (S38 (c)) — releases its share; with its own share and the victim's PIN (600k-iteration PBKDF2 per guess, offline against the public blob's verifier) the account opens. Needs a relay key, the victim's PIN, and recorded frames. Two full sessions (each custodian judging live) would raise this to S38 (d)-class injection — a decision, not built; **(b)** **lockout DoS:** anyone may run a session naming a victim account and fail the match; each failure is a backoff step for the owner (24 h cap). It now costs a full camera session per step (was: one HTTP POST), bounded by 30 release decisions per IP per day; **(c)** recovery tickets are unsigned: they fill the shared 10,000-ticket ceiling at 40 per address /64 per day, as open tickets from throwaway keys already can (S38 (e) class); **(d)** **heal path removed:** a relay that did not attest an account's open cannot become its custodian (the client-descriptor binding was the only way); with every account attested by both baked relays this changes nothing today, and a third attester added later starts with no custodies until a wipe; **(e) FIXED 2026-12-24**: change-face is a judged, account-signed rebind on both relays (§10.6, `relay/face-rebind.ts`), which adds the new face beside the original at most once per human per 180 days. Left open by it: a relay with no face for the account has nothing to match against and refuses, so (d) stands. Noted while building it: `attestFace` still averages every attestation's face into the original, retries of one key included, so repeated attempts can pull it towards one extreme of a person's own range — small, bounded by the per-IP cap, not fixed | **OPEN** — (a) needs Lucian's call (two judged sessions vs. accept), and in the end sensor attestation; (b) accepted at the current cost; (c) as S38 (e); (d) moot while both baked relays attest every open: decide when a third is added; (e) fixed | `relay/recovery.ts`, `relay/judge/service.ts`, `relay/judge/tickets.ts`, `src/network/judge-client.ts` |
 | S42 | **D21's residual exposure: a full holder releases a receive of an old send before the recall reaches it (2026-12-20).** Attacked before and after building (black-hat-review; `ledger/d21.test.ts`, `relay/send-outcomes.test.ts` perform each closed attack). Closed: a recall without k cosignatures, with another send's outcome, a larger amount, before the horizon, twice, or of another chain's send; a back-dated send (the referee's horizon runs from its own first sight); recall and claim both crediting (stratum 1 voids the receive's credit in every replay order; a late recall re-derives D16); a recall under 2k ≤ n (refused); one referee committing claim while the other commits recall (the tentative one converts on signed answers; forged and self answers ignored). **Was open:** a sender and recipient colluding — the recipient writes the receive but never shows it to the referees, waits 360 days, the sender recalls, and the recipient spends the credit at a FULL holder (one that holds the sender's chain) that has not yet seen the recall block. **Fixed 2026-12-21** (`31efa52`): a receive that FIRST reaches a holder when its source is within one cosigner window (15 min) of the recall horizon, or past it, releases only once k designated referees' signed `claim` answers were noted as evidence (`EngineLedger.noteClaimEvidence`, like a G2 proof — never fetched inside the rule); first sight is the holder's own clock, persisted with the row (`seenAt`, `claimShown`), so the gate is the same in every replay order; one bounded `GET /outcome` per such send (`node/claim-evidence.ts`: 8 a sweep, backoff 20 s → 1 h, ≤ 1,024 tracked), never a chain pull; a referee's own view skips the gate (its table is the evidence). **Residual, priced:** (a) a holder that saw the receive YOUNG (before the horizon) and never saw the recall still credits it until the recall block arrives — the referees then held the receive and would have refused the recall unless the recipient showed it to this holder only; one payment's worth, re-derived on arrival. (b) A row with no recorded first sight (written before this fix) is judged as seen now: after a wipe-less upgrade an honest old credit waits for one `/outcome` round trip. (c) The gate needs k referees reachable: with none, an old credit first seen late stays pending (fail closed). Also: the referee table is one entry per archived send, O(archive) (§13 S34); exclusivity is a cosigner property — all k can sign a recall over a claim | **FIXED 2026-12-21** — residuals (a)–(c) | `engine/core/send-outcome.ts`, `relay/send-outcomes.ts`, `ledger/engine-ledger.ts`, `network/node/claim-evidence.ts`; `ledger/s42-claim-evidence.test.ts`, `network/node/claim-evidence.test.ts` |
 | S43 | **An `nft-receive` of an unheld source is applied as custody, and its claim flag is global (2026-12-21).** Found attacking the pruning prerequisites (black-hat-review). `checkLinkedBlock` applies an `nft-receive` whose source it does not hold "optimistically": the receiver's custody is recorded as holding the token and `NftState.claimed` gets the source hash. (a) **Theft on a node's view:** one signature — an `nft-receive` naming any hash — applied before the owner's chain (replay is accountId-sorted; grind a low key) leaves the forger the token's owner there (`deriveNftOwner` keeps the incumbent among two holders); that view then accepts the forger's `nft-send` or `nft-burn`. MEASURED in four arrival orders: forger first → owner = forger in three, owner first → owner kept. (b) **Denial:** a stranger's `nft-receive` naming a real `nft-send`, applied first, makes the true recipient's own fail `source nft-send already received` and truncates their chain. The payment side of (b) was fixed the same day (SCREENING §28); NFTs need D16's shape — custody pending until the source is held or proven, a per-claimant flag — which changes what "owner" means mid-replay | **FIXED 2026-12-24** (D24, §4.2): custody pending until shown, claims per chain; every arrival order agrees. The two pinned cases now pass | `src/ledger/engine/block-rules.ts`, `nft-state.ts`; `src/ledger/open-findings.test.ts`, `src/ledger/nft-custody.test.ts` |
@@ -3067,11 +3063,11 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S65 | **The rules that decide what is a copy did not reach holders known only from a relay page (2026-12-26, MEASURED on the shipping modules)** — nearly all of them in a large network. Three holders that failed together counted as 3 copies, 16 devices of one human as 16, and a confirmed holder was never spot-checked, so nothing renewed its lease. | **FIXED 2026-12-26** (D33.2, §8.2): the rules run over every known provider and holder, and one whose human is not shown is not counted. **Left:** relays must be updated first (SUPERNODE.md → *Mixed versions*); not measured in a running large network | `storage/holder-proofs.ts`, `storage/domains.ts`; `holder-counting.test.ts` |
 | S66 | **Copying public device ids merged honest strangers (2026-12-26, MEASURED).** One human's 16 devices, each naming another provider's `deviceId`, turned 16 honest domains into 1: the owner counted 1 copy and repair found nobody it might add. S65's fix alone would have made this reachable for everyone. | **FIXED 2026-12-26** with S65: only proven hints merge (§8.2). **Left:** a copied id can still keep its owner out of a file that the copier holds; two accounts on one device whose client is too old to sign its device key count twice until it updates | `content/holder-proof.ts` |
 | S67 | **One bad message stopped a whole relay (2026-12-26, MEASURED locally).** `ws` reports an oversized or malformed message as an `'error'` event, and the judge, spot-check and smoke-hub sockets had no listener, so Node ended the process. No ticket or key was needed, and it could be repeated after every restart, which stops sign-up and recovery for everyone. | **FIXED 2026-12-26**, live on both relays: each socket gets its listener before anything else, tested with an oversized and a malformed message (SCREENING §34a) | `relay/judge/service.ts`, `relay/smoke-hub.ts` |
-| S68 | **A proven backing group can never be left (2026-12-26, MEASURED on the shipping modules).** Whoever can read a device's local storage can copy its backing key and sign their own devices with it. Merging is transitive and one human's devices are one, so one human with 2 devices and 8 leaked keys turned 9 domains into 1; after all 8 victims replaced their keys it was still 1, because a group is remembered as long as the holder. So the remedy in `research/2026-12-26/storage-node.md` §5.6 ("replaces the group key") does not work. Effect: undercounting and extra repair, never a lost copy. How a key would leak is ASSUMED. | **open — a decision**: forgetting a group lets a pair drop its declaration to be counted twice, though such a pair can as well never declare. Options: a membership lapses if not proven again within a set time; or the merge through a backing key is not transitive across humans. **Fixed the same day:** envelopes older than a lease are ignored (a 300-day-old one re-joined two people who had moved apart) | `content/holder-proof.ts`, `storage/holder-proofs.ts` (`noteBackings`) |
+| S68 | **A proven backing group can never be left (2026-12-26, MEASURED on the shipping modules).** Whoever can read a device's local storage can copy its backing key and sign their own devices with it. Merging is transitive and one human's devices are one, so one human with 2 devices and 8 leaked keys turned 9 domains into 1; after all 8 victims replaced their keys it was still 1, because a group is remembered as long as the holder. So the remedy in `research/2026-12-26/storage-node.md` §5.6 ("replaces the group key") does not work. Effect: undercounting and extra repair, never a lost copy. How a key would leak is ASSUMED. | **FIXED 2026-12-26** (decided the same day, `27fe845`; published with the next app update): a group lapses once its holder has signed a beacon more than a lease newer than its last one that named it, and a device renews its backing key every storage epoch (`device.ts`). **Left:** a pair can drop its declaration and be counted twice a lease later, but it can as well never declare; a victim whose own clock goes back stays joined for up to two leases. **Fixed the same day:** envelopes older than a lease are ignored (a 300-day-old one re-joined two people who had moved apart) | `content/holder-proof.ts`, `storage/holder-proofs.ts` (`noteBackings`, `groupsOf`), `node/device.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
-| S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-19 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
+| S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-26 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
-| R2 | **Biometric uniqueness at 10B** hits statistical false-match limits even with ZK dedup — pluggable attestations hedge this; don't rely on face alone. Measured 2026-12-24: the limit is at hundreds of people with our model, not billions (S53). | **open** | §10.4 |
+| R2 | **Biometric uniqueness at 10B** hits statistical false-match limits even with ZK dedup — pluggable attestations hedge this; don't rely on face alone. Measured 2026-12-24 and 2026-12-25: the limit is far below 10¹⁰ (S53; the figures are in the private research repo, D0b.9). | **open** | §10.4 |
 | R3 | **Inflation tuning & activity-age gaming.** The capped reward-inflation model (`engine/economy/rewards.ts`) is superseded and has no production caller, so bonding currently has no reward offset at all (payouts unbuilt, §14.5); and "activity-based age" must be defined so participation can't be cheaply simulated by idle/scripted accounts (else age farming returns). | **open** | `engine/economy`, `consensus/weight.ts` |
 | R4 | **The identity-commitment registry is itself global state** — keep it tiny (nullifiers only) and shardable, or anchor it externally if it grows. | **open** — registry unbuilt | `engine/core/identity.ts` |
 | R5 | **Super-node incentives & shard security** (takeover/eclipse) are the make-or-break operational risks. The bonded-stake + slashing + randomized-committee design addresses the economics; the residual risks are **slashing/fraud-proof completeness** (a missed equivocation case = free attack), **randomness liveness/bias** (a stalled or grindable seed breaks committee assignment), and **bonding participation** (too few bonded validators per shard ⇒ small, bribable committees). Also: DHT eclipse resistance, minimum super-nodes per shard, attestation collusion bounds. Budget real design + adversarial-testing time for all of them. | **open** | `src/engine/consensus` |
@@ -3116,11 +3112,9 @@ Not security findings, recorded so they are not lost:
   and `settlementFromReceipts` (`content/storage-settlement.ts` — S2); and
   the post-quantum keys, which are generated and sealed with
   every account while nothing signs or encapsulates with them.
-- Dev and test only: the dev relay proxy does not forward client IPs, so every
-  phone behind it shares one per-IP bucket on the relay (inert since the relays
-  went TLS, and removed before any shipped build — CLAUDE.md). `e2e/device.ts`
-  → `RELAY_BASES` defaults to localhost plus the two TLS relays; the automated
-  rows still run with `E2E_RELAYS=http://localhost:9092`.
+- Dev and test only: `e2e/device.ts` → `RELAY_BASES` defaults to localhost
+  plus the two TLS relays; the automated rows still run with
+  `E2E_RELAYS=http://localhost:9092`.
 - **Behind the TLS proxy libp2p sees every wss client as `127.0.0.1`**
   (2026-12-19), so its per-host inbound limit (5 new connections/s) is one
   bucket for all of them: a connection flood through 443 delays every
@@ -3147,10 +3141,12 @@ Not security findings, recorded so they are not lost:
 - **The relay archive is rewritten whole every save** (`relay/engine-blocks.ts
   → saveEngineBlocks`, every 5 s when dirty): `O(archive)` I/O per save. Binary made the
   file ~6× smaller, not bounded (SUPERNODE.md → per-shard LSM store).
-- **Block validation is `O(chain)`**: the reference accumulator recomputes from
-  every hash per block (64 ms at 16k blocks, MEASURED), and the relay's
-  `/head-proof` rebuilds it per request — ~1.4 s per block for a heavy account
-  after 10 years. A per-year checkpoint (research note) would bound it.
+- **Block validation is `O(segment)`**: the reference accumulator recomputes from
+  every hash since the chain's latest permanent checkpoint per block (64 ms at 16k
+  blocks, MEASURED), and the relay's `/head-proof` rebuilds it per request. Since
+  the tree restarts at each permanent checkpoint (§4.6) that is at most about a
+  year of the account's blocks, not its whole history; an MMR would make it
+  `O(log n)`.
 - `/smoke-hub` + `RelayHub` (the libp2p-less fallback) has no caller; anyone may
   subscribe to `neuronchain/<net>/ws/<peerId>` and read offers (SDP/ICE, i.e. IP
   addresses) — fixing that means encrypting signalling to the target's key.
@@ -3227,8 +3223,9 @@ naming the account. Replica dedup then keys on the shared `nid`.
 The cost is a *pseudonymous device-group tag*: an observer can see that several
 providers are one person, but not which person. **Awaiting Lucian's call on
 whether that is acceptable** — if not, rule 2 cannot be network-enforced and
-becomes an honour-system hint. (Related: `engine/core/sub-accounts.ts` is complete
-and tested with zero callers — §10.7, DECISIONS → *Implemented but NOT wired*.)
+becomes an honour-system hint. (Related: since 2026-12-20 sub-accounts are wired
+and double as per-device accounts, §10.7: each device has its own chain, and its
+`sub-open` names its main publicly — the public delegation of the first bullet.)
 
 **Until then, one device per account serves, and the guard fails CLOSED**
 (`StorageManager.servesFromThisDevice`). It used to be "skip if the device ids
@@ -3263,7 +3260,8 @@ to appeal to.
 - **Weak-subjectivity checkpoints** (§5.5).
 - **Global commitment/nullifier registry** (§10.4).
 - **Quota guard, archival pinning and GC** for media (§8.1).
-- **The binary manifest codec, wired** (§8.1) and **sub-accounts, wired** (§10.7, §14.3).
+- **Server storage nodes** (D33.1, D33.3): the backends of §8.6 are used by
+  nothing yet; linking another physical device by QR (§10.7).
 - **Key blobs as ordinary leased content** with a replication target, instead of
   a relay-only special case (HISTORY.md → *G3*).
 - **An inbox ack** so a sender can see "claimed ✓" (§4.4), and a **windowed

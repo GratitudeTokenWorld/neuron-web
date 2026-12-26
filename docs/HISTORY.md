@@ -141,7 +141,7 @@ Phase status against the plan above, as last maintained in ARCHITECTURE.md.
 | 1 — Partial replication + discovery | **done** | `src/engine/node` — delta sync, archival tiering, snapshots; was live on the cloud relays until they were deleted 2026-09-23 |
 | 2 — Sharded consensus + identity | **done** | `src/engine/consensus` (11 modules / 12 test files); 2-of-2 attester quorum exercised in TESTPLAN T1 |
 | 3 — Storage CDN + tiered nodes | **STARTED 2026-08-10; parity 2026-08-15; repair, handoff, file index and S3 2026-08-15** | backend seam: `BlockBackend` + `MemoryBackend` (engine), a filesystem adapter and an **opt-in S3-compatible** one (`src/storage`, zero-dependency SigV4 pinned to AWS's published vectors). Provider economy on-chain: `storage-*` engine block types (four then; since 2026-09-22 register/deregister/settle), `provider-ledger.ts` (registry + **lease liveness** + settlement validation), provider **discovery** by verified archive query (`GET /providers`). Custody policy in `content/custody.ts` — live-only replica counting, lapsed-holder repair, rejoin handling (discard then; keep-as-spare since 2026-09-21), population-scaled jittered cadences, demand-scaled serving capacity. Publish **handoff** (`awaitHandoff`/`stagingCids`, staging persisted). File index off the global topic → `GET /files` + `file-index.ts`. Repair-vs-churn **measured** in `sim/repair.ts`. Remaining: none of the Phase-3 list |
-| 4 — Scale hardening | **in progress 2026-09-21** | relay federation (`engine/net`), capped inflation (`engine/economy` — since superseded; no production caller, sims only), and **archive backfill for every store** — demand-driven, rate-limited, never a sync-on-rejoin, verified healing in production. Chains heal over gossip (`engine-delta-req` on a `/head-proof` miss); the account directory and file index heal over HTTP from peers (both already expose verified, self-signed records); inbound-transfer discovery heals by asking a peer WHICH SENDERS have sends for a recipient, then backfilling those chains. The self-metered payout was fixed 2026-09-22 (receipt-priced settlement); what is still exploitable is listed in ARCHITECTURE.md §13 and PROPOSALS.md Part 1 (among them the unbounded settle validator and identity unenforced at consensus). Still missing: **provider-record backfill**, adaptive limits/compression, security bounds, and a live sustained load test (`sim/sustained-load.ts` is the simulation) |
+| 4 — Scale hardening | **in progress 2026-09-21** | relay federation (`engine/net`), capped inflation (`engine/economy` — since superseded; no production caller, sims only), and **archive backfill for every store** — demand-driven, rate-limited, never a sync-on-rejoin, verified healing in production. Chains heal over gossip (`engine-delta-req` on a `/head-proof` miss); the account directory and file index heal over HTTP from peers (both already expose verified, self-signed records); inbound-transfer discovery heals by asking a peer WHICH SENDERS have sends for a recipient, then backfilling those chains. The self-metered payout was fixed 2026-09-22 (receipt-priced settlement); what was still exploitable is listed in ARCHITECTURE.md §13 (then among them the unbounded settle validator and identity unenforced at consensus, both fixed 2026-12-19: R0 and D0). Still missing: **provider-record backfill**, adaptive limits/compression, security bounds, and a live sustained load test (`sim/sustained-load.ts` is the simulation) |
 | Verification | **RUN 2026-08-09** | full measured baseline + 10B projection — §2.1 |
 | G1 / G2 (the two live `O(N)` violations) | **CLOSED 2026-08-10** | on-demand `/resolve` + `/pending-sends` + `/block`; proof-packet claims via `/head-proof` + `/token` (payments **and** NFTs); archive-side fork detection. Was deployed on the cloud relays (last deploy `bf5dbce`; relays deleted 2026-09-23), manual matrix green, live probe 55/55 |
 | G3 (a third `O(N)` violation, found later) | **CLOSED 2026-08-15** | the global `keyblobs` topic broadcast every account's encrypted-key blob to every node — G1's shape, hidden behind a security rationale. Replaced by targeted `POST`/`GET /keyblob`. §2.4 |
@@ -227,11 +227,55 @@ count from 182 to 123. (The `DAGLedger` class itself was deleted on 2026-09-23.)
   | `neuron-relay-3` | 80.97.27.187 | `12D3KooWKE1LeYgrwDq2FtNuAcdVRH3QyoNsquE2BCntKpgk1tZV` |
 
 - **2026-12-19** — rebuilt from zero as **two** boxes, the cheapest flavour, at
-  Lucian's instruction (DECISIONS.md → 2026-10-17 table, last row), from local
+  Lucian's instruction (DECISIONS.md → 2026-10-17 table), from local
   `main` at `18c4803`; addresses in CLOUD.md → *Relay boxes*. With two instead
   of three, a production client needs both for account creation and
-  fresh-device recovery. Verified by both live probes (TESTPLAN.md → *Result
-  log*).
+  fresh-device recovery. TLS the same day (Caddy on 443, nip.io hostnames, wss
+  `/relay-ws`), verified: `/relay-info` ready, valid certificates on both
+  hostnames, a libp2p dial over wss to each, STUN/TURN answering from outside,
+  both probes passing over https.
+- **2026-12-19 → 2026-12-21, updates in place** (relay and served app together;
+  both probes green and restart counts steady after 60 s each time): `cae5dbe`,
+  `583dc88` (D1), `d72b5df` (D0, wipe to generation 2), `a6771a4` (TLS; relay-2
+  rebooted for OS updates); on 2026-12-20 `bab0f69`, `cf9dd11` (T1 presence and
+  framing), `22e227c` (S40 presence gate), `be87feb` (D11), `03e3c89` at 13:24 UTC
+  (D14 recovery step, no wipe; g1 73/73), `a3977b1` at 14:30 UTC (D19 checkpoints,
+  wipe to generation 7, relay-1 by hand and relay-2 by the follower; g1 77/77),
+  `d50ba19`, `81a25e8`, `901e852` at 20:33 UTC (sign-up retry reuses its key).
+- **2026-12-20 22:35 UTC** — `da6caea` (D21 recall and UBI pot, sub-accounts,
+  binary manifests) deployed to both boxes and apps with a manual wipe on both to
+  generation 8 (face descriptors and nids kept, counts and bindings zeroed); 0
+  unstable restarts after 60 s; g1-resolve-smoke (86 checks) and backfill-smoke
+  passed.
+- **2026-12-21** — both boxes removed at Lucian's instruction (`eb2e589`).
+- **2026-12-26** — rebuilt as two boxes on a fresh network at generation 9
+  (`47ca823`, updated in place the same day, last to `f593cc6`); addresses in CLOUD.md → *Relay boxes*.
+
+**Relay state and wipes.**
+- Until 2026-12-15 only the three relay key files and the share store were
+  written 0o600; the face DB, username registry and key blobs were 0o644. Since
+  then `atomicWrite` defaults every state file to 0o600.
+- Until 2026-12-24 the manual relay wipe kept face descriptors and nids (counts
+  and bindings zeroed); since the faces-erased-by-reset decision it erases
+  testnet faces like `performNetworkWipe`.
+- Testnet wipes to generations 2–8: the per-generation run-log entries were
+  condensed out of TESTPLAN (full text in git history at `e806414`).
+
+### 1.7 The 2026-09-26 research as one design
+
+*From PROPOSALS.md Part 2, where it stood until every option in it was decided
+(2026-12-19). Reports: [research/2026-09-26/](research/2026-09-26/).*
+
+Lucian asked that the options not contradict each other. Where two streams
+touched, they were reconciled like this:
+
+| shared surface | reconciled |
+|---|---|
+| `storage-settle` content | the settle carries the bound `periodIndex` and **only mints**; the burn moved to a per-block `storageCharge` (A) |
+| timestamps | A needed T1 only, B needed T1, T2 **and T5**, C gave T1–T4. Without T5 a fresh account backdates its `open` to 1970 and claims ~691 periods of credit at once (B, measured); T5 needs the attestation to carry an issue time, so it joined D0 |
+| identity | everything rests on D0; sub-account opens mint no grant (A and B agree) |
+| receipts | money (`ReadReceipt`) and liveness (`StorageReceipt`, nominations only) stay separate kinds |
+| custody | A decides *how many* copies; C decides *which count* (only owner-assigned holders) |
 
 ---
 
@@ -547,6 +591,41 @@ ever asked)` — with a remote trigger. Bounded state over TIME is a different
 property from bounded state at an instant, and the invariant as usually stated
 only covers the second.
 
+### 2.8 D8: the last global topics removed (2026-12-19)
+
+*From PROPOSALS.md Q6, where it stood until 2026-12-26; decision: DECISIONS.md →
+2026-12-19, D8.* Lucian's condition was that no new user may lose a way to
+request anything. So every remaining global topic was checked for who reads it
+on a client, and each replacement was an HTTP ask of a relay, built first:
+build the ask, move the readers, then unsubscribe.
+
+| topic | read on a client by | replaced by |
+|---|---|---|
+| `lockouts` | nobody | deleted (`3f867ab`) |
+| `files` | the account's own records only (a second device) | publish-only; own records from `/files?owner=` (`c0fd560`) |
+| `generation` (every 20 s) | the reset reload | published only on a reset; clients poll the `/relay-info` aggregate (`ba488e2`) |
+| `peer-addrs` | `node.ts` dialled **every** peer it heard of | deleted with its relay cache (`145b2aa`); no reader needed a given peer's libp2p address, so no `/peer-addrs` endpoint was built |
+| `storage/receipts` | receipts, and presence beacons → provider addresses (a publisher needs these) | `POST`/`GET /presence` on the relays (`218ba35`, `e5cfbea`); receipts to the named owner (`d4aa3c1`) |
+| `storage/cache-`, `delete-`, `replace-requests` | the providers each request names | point to point (`d4aa3c1`), on the smoke signalling channel (`1ac267b`) |
+| `relays` | `KnownRelayTable` (how a new user finds relays) | kept: `O(relays)`, not `O(users)` |
+
+**A reader the table missed.** The smoke WebRTC signal topic crossed only on
+the direct links `peer-addrs` made every client dial; deleting `peer-addrs`
+broke every smoke dial between browsers. The custody spec caught it, the unit
+suite did not; relays now mirror the topic (`0115feb`). Three more followed:
+signals through a relay arrive in a burst and every ICE candidate beat its
+description (`ff78a74`); an owner learned of a provider that came up after its
+last ask only at the 10-min poll (`1699b08`); and requests sent as HTTP over a
+WebRTC dial lost holders when a dial failed and stayed failed, so they moved to
+the signalling channel (`1ac267b`). Each removal has a test that its reader
+still gets the data with no topic (`topics.test.ts`, `own-files.test.ts`,
+`libp2p-network.test.ts`, `storage-manager.test.ts`, `delete-replace.test.ts`,
+`relay/presence.test.ts`).
+
+With `peer-addrs` (`145b2aa`) went the client's `O(N)` peer dials, `dialPeer`'s
+"simplified circuit address first" workaround, the relay's `PeerAddrCache` and
+the client-side peer-addrs sanitising (part of S32).
+
 ---
 
 ## 3. Ledger, consensus and networking — the original surveys
@@ -658,6 +737,16 @@ a registered, discoverable federation rather than an env-var list".
 **Reused:** synapse topics, inbox sharding, peer-addr gossip, circuit relay v2,
 token-bucket limiter, `PEER_RELAYS` mesh. **New:** selective subscription, DHT
 server-mode + content routing, deterministic relay federation/directory.
+
+### 3.4 Later ledger notes (2026-12)
+
+- **2026-12-20, superseded the same evening:** a return-to-sender plan with a
+  claim window — a send's window would close at the sender's k-th checkpoint
+  after it, and the return would be a cosigned `send-return` block. Replaced by
+  D21 (recall after 360 days, pool after 10 years).
+- **2026-12-24:** browser runs for start-from-checkpoint (statement v4) and
+  D24/D25/D27: smoke 5/5, transfer 4/4 with a checkpoint, a recall and an NFT
+  round trip; local-only.
 
 ---
 
@@ -893,8 +982,8 @@ counter with no remover (DECISIONS → D6).
 
 ### 4.8 Compressing manifests, screened (proposed by Lucian 2026-09-22)
 
-*DECISIONS #25. Verdict: do not compress; the binary codec it recommended exists
-and is unwired.*
+*DECISIONS #25. Verdict: do not compress; the binary encoding it recommended is,
+since 2026-12-20, the only stored and wire form (`network/smoke/manifest-codec.ts`).*
 
 **Verdict: do not compress. Fix the encoding instead** — it is smaller than the
 compressed form *and* free to read, so compression is a worse version of a
@@ -964,7 +1053,9 @@ of content — `O(own)`, as required.
 the file-record format is next opened, it is opened once and with the numbers
 already known. *(Status 2026-09-23: the binary codec exists as
 `encodeManifest`/`decodeManifest` in `content/chunking.ts`, tested but unwired —
-nothing in `src/network` uses it.)*
+nothing in `src/network` uses it. Since 2026-12-20 the app's manifests
+use their own binary codec, `network/smoke/manifest-codec.ts`; the engine pair
+is still unused.)*
 
 ### 4.9 Saturation-driven replication, screened (proposed by Lucian 2026-09-22)
 
@@ -1056,6 +1147,14 @@ coordination, all local observation.
 The failure-domain rule decided the same day ("a copy means a new NODE") is
 current and lives in ARCHITECTURE.md → §8.2.
 
+### 4.10 T9's flakiness (2026-12-20)
+
+T9 was flaky because of six product defects plus a harness race: signals
+arrived out of order, a dead RTCPeerConnection was kept, the push body had the
+wrong type, push and pull wrote one block, the discovery page churned, and the
+mesh stage gave up too early (SCREENING.md §22). After the fixes it passed 4/4
+twice in a row.
+
 ---
 
 ## 5. Storage economy
@@ -1127,7 +1226,9 @@ attester relays (ARCHITECTURE.md → §10.3). The legacy `RelayCredential`
 credential-quorum verification. **Replace:** per-relay face DB + hash-only ledger
 count → global commitment registry + pluggable attestation quorum. (The
 hash-only ledger count went with `DAGLedger`, 2026-09-23; typed attestations and
-the quorum are built; the global registry is not — ARCHITECTURE.md → §10.4.)
+the quorum are built; the global registry is not — ARCHITECTURE.md → §10.4.
+With it went `dag-ledger.countMatchingFaceAccounts`, a third "same human?"
+gate.)
 
 ### 6.4 Multi-device custody: the original mint premise (2026-08-16)
 
@@ -1139,3 +1240,20 @@ keypair with no personhood — and personhood was what gated minting
 on-chain ceiling. So unlimited unlinked provider identities could mint. The
 premise changed 2026-09-22 when `storage-reward` was deleted; the conclusion
 survives in the form stated there.
+
+### 6.5 Face-check and recovery fixes (2026-12)
+
+- **2026-12-20:** the T1 presence failures on real cameras (an absence guard
+  based only on the clock and tuned to the browser frame rate; a sweep that drove
+  faces too close) were fixed in `922f824` (deployed at `cf9dd11`; SCREENING.md §24).
+- **2026-12-20:** T1 hanging on "Captured" (model warm-up) was fixed by giving
+  every phase a deadline (`4c2f9aa`, deployed at `db565c2`; SCREENING.md §27).
+- **2026-12-20:** Lucian's stuck face slot was released by hand; slots are now
+  given back automatically, at most one per face per day (`424e36b`,
+  `relay/face-slots.ts`).
+- **2026-12-20:** the relay's recovery challenge sessions (`relay/challenges.ts`:
+  ≤ 10,000 open, single use, 15-min TTL, 400 "Invalid, used or expired
+  challengeId") were deleted with the D14 recovery step (`fd0669b`).
+- **2026-12-26:** the judge's second look for a turned face in poor light, on a
+  copy with its contrast evened out (`core/face/contrast.ts`), was removed
+  before it was ever deployed (`f593cc6`); a face too dark to find is a miss again.

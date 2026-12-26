@@ -42,7 +42,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5173/relay-info
 
 ```powershell
 $env:E2E_RELAYS = 'http://localhost:9092'      # on a LOCAL_ONLY stack (see below)
-npm run e2e                     # headless, the whole suite: 23 tests, ~20 min
+npm run e2e                     # headless, the whole suite (13 spec files)
 npm run e2e:headed              # watch it
 npx playwright test e2e/smoke.spec.ts          # harness self-check, needs no account (~5 s)
 npx playwright test e2e/storage-ui.spec.ts     # one area (2–3 min)
@@ -59,10 +59,9 @@ both peers' files side by side — that is how SCREENING.md §22 was found.
 
 Scale the run to the change: `smoke` for anything that touches the UI, the one
 spec for the area changed, the full suite before a deploy or an app-wide
-refactor (T9/T10 wait out real leases even on the fast clock). Last full run:
-**23/23 on 2026-10-17, local-only** — one relay, so nothing cross-relay. Since
-then (2026-12-15, after the cleanup): `smoke` + `storage-ui` +
-`provider-lifecycle` 13/13; T9/T10 not re-run.
+refactor (T9/T10 wait out real leases even on the fast clock). Every run so far
+is local-only (one relay), so nothing cross-relay; the latest per-spec results
+are in docs/TESTPLAN.md → *Result log*.
 
 `e2e/smoke.spec.ts` needs **no account**. Run it first whenever
 anything looks broken: it separates "the harness is wrong" from "the app is
@@ -119,8 +118,10 @@ the fourth hit `Face limit reached (3/3)`, which reads as broken code rather
 than the Sybil cap working. Pass `testFaceSeed` yourself only when a test is
 *about* one human holding several accounts.
 
-**Still manual:** recovery-share release. The synthetic path returns before
-`onPass` fires, so it produces no trajectory proof — by design.
+**Still manual:** a real judged session. With `TEST_FACE=1` the relay's
+`/judge/dev-synthetic` route (LOCAL_ONLY only) replaces the camera session, so
+`e2e/recovery.spec.ts` proves the recovery plumbing and the release match, not
+liveness.
 
 ## The two log streams — confusing them costs a cycle
 
@@ -217,11 +218,19 @@ content and nothing would transfer.
 
 ## Current specs
 
-23 tests in five files; `e2e/capture-session.mts` (`npm run e2e:capture`) is
-the older hand-captured-session route, which no spec uses.
+13 spec files; `e2e/capture-session.mts` (`npm run e2e:capture`) is the older
+hand-captured-session route, which no spec uses.
 
 - `e2e/smoke.spec.ts` — harness self-check, no account needed
 - `e2e/storage-ui.spec.ts` — the display defects of 2026-08-16, as regressions
+- `e2e/camera-status.spec.ts` — every camera status fits one line on a phone
+- `e2e/camera-close.spec.ts` — closing the camera window ends the judged check
+- `e2e/signup-retry.spec.ts` — a sign-up retry reuses its account key
+- `e2e/transfer.spec.ts` — TESTPLAN T3 step 2, recall, an NFT there and back
+- `e2e/recovery.spec.ts` — TESTPLAN T5 headless (dev route, see above), rebind
+- `e2e/devices.spec.ts` — add and revoke a device sub-account
+- `e2e/read-economy.spec.ts` — an app read credits the holder once
+- `e2e/storage-charge.spec.ts` — `storage-commit` and the *Your Storage* panel
 - `e2e/provider-lifecycle.spec.ts` — TESTPLAN T8 steps 1–4 (register →
   discovery via `GET /providers` → deregister → re-register); step 5 is
   unit-pinned in `provider-ledger.test.ts`
@@ -238,7 +247,7 @@ never counts itself, so `Handoff complete` needs the uploader plus TWO other
 live providers. T9 step 5 needs a >6-minute absence under `fast` timing (the
 spec skips itself on the production clock rather than asserting something
 unreachable). T1–T7 involve real faces and stay manual; anything "on every
-relay" is unrun until the cloud relays are rebuilt.
+relay" needs the cloud relays and has not run.
 
 **A restart needs a persistent profile.** `storageState` carries localStorage
 only, so re-opening a context gives a device with an empty IndexedDB — no

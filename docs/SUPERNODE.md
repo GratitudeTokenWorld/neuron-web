@@ -1,8 +1,8 @@
 # Super-node / relay operations
 
-> **Current topology (2026-12-19): two cloudify relays**, `neuron-relay-1` and
+> **Current topology (2026-12-26): two cloudify relays**, `neuron-relay-1` and
 > `neuron-relay-2` ([CLOUD.md → Relay boxes](CLOUD.md#relay-boxes)), rebuilt from
-> zero after the three earlier boxes were deleted on 2026-10-17. A rebuild
+> zero that day. A rebuild
 > ([CLOUD.md → Rebuild checklist](CLOUD.md#rebuild-checklist)) gets new IPs and
 > new identities, so every IP and peerId below is a placeholder. `npm run dev`
 > adds its own local relay; `LOCAL_ONLY=1` makes that the whole network.
@@ -34,10 +34,12 @@ Where things live:
 |---|---|
 | `config.ts` | every environment variable and shared constant |
 | `http.ts`, `routes-archive.ts`, `routes-identity.ts`, `http-util.ts` | the HTTP API (router, archive queries, attestation/recovery/key-blob, body parsing) |
-| `rate-limit.ts`, `challenges.ts` | client IP, the per-IP windows, single-use challenge sessions |
-| `face.ts`, `face-slots.ts`, `usernames.ts` | face DB + the raw-descriptor match gate, provisional slots, username registry |
+| `rate-limit.ts` | client IP and the per-IP windows |
+| `face.ts`, `face-slots.ts`, `face-rebind.ts`, `usernames.ts`, `attest.ts` | face DB + the raw-descriptor match gates, provisional slots, the face rebind, username registry, issuing an attestation |
+| `judge/` | the D14 liveness judge and spot-check: tickets, sessions, detector workers |
 | `recovery.ts`, `keyblobs.ts` | recovery shares + release backoff, key-blob archive |
-| `accounts.ts`, `files.ts`, `engine-blocks.ts`, `block-queries.ts` | the three archives and the pure queries over block rows |
+| `accounts.ts`, `files.ts`, `engine-blocks.ts`, `engine-row-store.ts`, `block-queries.ts` | the three archives, the block store's indexes and the queries over them |
+| `checkpoints.ts`, `send-outcomes.ts`, `sub-cuts.ts`, `ubi-pot.ts` | checkpoint cosigning and the referee's records (D19, D21, D25, the UBI pot) |
 | `holder-lists.ts` | owners' signed lists of who holds a public file (D32 (a)) |
 | `backfill.ts`, `backfill-limiter.ts`, `generation.ts` | demand-driven backfill, operators + reset epoch + the wipe |
 | `presence.ts` | providers' signed presence beacons (in memory) and `/presence` |
@@ -112,7 +114,7 @@ network in an `x-network` header.
 | `GET /providers?network=&pub=…&pub=…` | `{ blocks: [], genesis }` — which human is behind each named account: its genesis block, and its main's for a sub-account; ≤ 50 names (400 otherwise). Clients count a provider as a copy only once this is shown (D33.2) | `content/holder-proof.ts`: the open rule and the main key's delegation. A relay that leaves one out only delays the count; all are asked |
 | `GET /files?network=[&cid=][&owner=][&withdrawn=1][&limit=][&holders=1]` | `{ records, total }`, and with `cid` + `holders=1` also `lists` (≤ 5 holder lists of live uploaders, one per human, whose records are added to `records`) — file records this archive holds; `total` is **this archive's** live-file count, never a network total. Default 50, cap 200. Withdrawals are served as tombstones (`removed: true`), because absence cannot tell a holder a file was withdrawn; `withdrawn=1` returns ONLY those — how a provider learns to drop content the owner deleted while it was not listening. A tombstone is retained for `max(2 × MAX_OFFLINE_MS, 30 × STORAGE_EPOCH_MS)` (30 days at production timing) and then retired | each record verified client-side (`foldFileRecords`), which REBUILDS the signed payload from the record's own fields — so a relay cannot invent a file, inflate a size, or attribute one to the wrong account |
 | `POST /holders` | store an owner's signed holder list `{ cid, owner, timestamp, holders, signature }` (+ `x-network`; D32 (a), ARCHITECTURE §8.5): 1–30 engine keys in ascending order, ≤ 2,560 B. Newest per (network, CID, owner) wins (older = 200 `stored: false`). 400 malformed, dated > 5 min ahead or older than 15 days; 403 bad signature; 404 when the owner's live file record or attested open is not archived here (the client tries again on its own tick). ≤ 20,000 lists, evicted from the humans holding most (sub-accounts count as their main); erased with the file's withdrawal, at 15 days, or by a wipe | the client verifies the signature and the owner's record again: a relay can withhold a list, never forge one |
-| `POST /presence` | store a holder's own signed presence beacon `{ beacon: { pub, smokeAddr?, countryCode?, capacityGB?, storedBytes?, ts }, signature }` (D8 — this replaced the global `storage/receipts` topic). Only the signed fields are kept; `backings` + `backingsSignature` beside the beacon (the device keys that prove two accounts share one device) are kept only if the provider signed them; newest `ts` per signer wins (an older one is a 200 no-op); held in memory for `MAX_OFFLINE_MS` (one lease), at most 100,000 beacons (oldest evicted), cleared by a wipe. 400 malformed, more than 60 s ahead, or older than one lease; 403 not signed by `pub`; **404 `{ code: 'no-attested-open' }`** — `pub`'s attested open is not archived here (yet): since 2026-12-20 (§13 S40) a beacon is held only for an account whose index-0 open passed the open rule on this relay, not for a self-signed directory record. The client re-posts the same envelope to that relay after 15 s, 60 s and 5 min; if this relay holds the account's directory record but not its open, it also asks peers for the chain (backfill limiter). Each sweep (10 min) logs `[Presence] posts: <result> <count>… \| held N \| re-post gaps (periods): n= p50= p90= p99= max= >1.5: >2: >3:` — counts only, the `DISCOVERY_LISTED_MS` measurement | — (the client re-verifies every beacon it is served) |
+| `POST /presence` | store a holder's own signed presence beacon `{ beacon: { pub, smokeAddr?, countryCode?, capacityGB?, storedBytes?, ts }, signature }` (D8 — this replaced the global `storage/receipts` topic). Only the signed fields are kept; `backings` + `backingsSignature` beside the beacon (the device keys that prove two accounts share one device) are kept only if the provider signed them; newest `ts` per signer wins (an older one is a 200 no-op); held in memory for `MAX_OFFLINE_MS` (one lease), at most 100,000 beacons (oldest evicted), cleared by a wipe. 400 malformed, more than 60 s ahead, or older than one lease; 403 not signed by `pub`; **404 `{ code: 'no-attested-open' }`** — `pub`'s attested open is not archived here (yet): since 2026-12-20 (§13 S40) a beacon is held only for an account whose index-0 open passed the open rule on this relay (or a device whose sub-open its attested main signed, ≤ 16 per main), not for a self-signed directory record. The client re-posts the same envelope to that relay after 15 s, 60 s and 5 min; if this relay holds the account's directory record but not its open, it also asks peers for the chain (backfill limiter). Each sweep (10 min) logs `[Presence] posts: <result> <count>… \| held N \| re-post gaps (periods): n= p50= p90= p99= max= >1.5: >2: >3:` — counts only, the `DISCOVERY_LISTED_MS` measurement | — (the client re-verifies every beacon it is served) |
 | `GET /presence?network=&pub=…&pub=…` | `{ beacons }` — the newest beacon held for each named account, 1–64 accounts per request (400 otherwise); nothing for an account with no beacon. Never enumerable: a caller must name whom it asks about | `verifyStorageMsg` over `presencePayload` against the named account's engine key (`ProviderPresence.accept`) — a relay can withhold a beacon or serve an older one, never forge one. Ask several relays |
 | `POST /calibration` | a prober's signed result `{ result: { network, prober, provider, size: 'small', knee, ceiling, judged, samples, ts[, throughput: { bytesPerSec, bytes, samples }] }, signature, open }` (+ `x-network`; D11). `throughput` is the large-file half (signed as `probe-result-v2`; integers; `bytes` ≥ 128 KiB, ≤ one block; `samples` ≥ 3) — held and served with the rest of the result, counted by the client under the same rules. `open` is the prober's own open block (base64 binary), checked under the admission rule (`attestedOpenFor`); a prober whose open is already held may omit it. Refused: malformed (400), another network (400), a provider probing itself (400), dated > 60 s ahead (400), older than one window — 24 h (400), bad signature (403), unattested (403). Newest `ts` per (provider, prober) wins (older = 200 no-op); ≤ 8 probers per provider, the lowest `H(salt ‖ provider ‖ prober)` under this relay's secret per-process salt — a better-ranked prober displaces the worst, never a fresher result (200 `stored:false` when crowded; S39 (b)); ≤ 512 results held per prober (429 past it — one attested account cannot fill the store with made-up provider keys); ≤ 50,000 results in all; swept on the 10-min timer; cleared by a wipe | `checkSignedProbeResult` + `attestedOpenText` again on the client (`CalibrationBook.ingest`) — a relay can withhold a result, never forge one |
 | `GET /calibration?network=&provider=…&provider=…` | `{ results, opens }` — the held results about each named provider (still in the window) and the open block of each prober they name; 1–64 providers per request (400 otherwise). Never enumerable | as above; the client unions every relay's answer and tries every relay's candidate open per prober |
@@ -121,7 +123,7 @@ network in an `x-network` header.
 | `GET /judge/able?account=&purpose=&challenge=` | (+ `x-network`) this relay's signed word on whether it can judge for that account; same per-IP limit | `absenceProblem` (`relay/judge/absence.ts`): the asker's own fresh challenge |
 | `GET /judge/status` | `{ judging, slots, running, waiting, queueMax, frameMs }` — ops only | — |
 | `GET /judge/held?account=<id>` | (+ `x-network`) this relay's statement about one account key, signed by its attester key: `{ attesterPub, network, accountId, spotcheck, any, inflight, at, sig }` — does it hold (or, for a binding of unknown role, may it hold) the spotcheck half of a pair, any face binding at all, an open-purpose judge/spot session for the key still admitted. A peer reads it before giving a judge-only face slot back (`relay/face-slots.ts`); 400 malformed account, 429 over 60 per IP per minute | `verifyHeld` against the baked attester set; the asker accepts it only if `at` is later than its own attestation's window |
-| `WS /judge/session` | the picked **judge**: hello `{type:'hello', purpose?, network, accountId, requestId, tickets, username}` (absent purpose = `open`) → `queue {ahead}` … `start {inFlight}`; the client streams binary JPEG frames, each acked once `got {seq, used}`; the relay sends `cue` / `steps`, then `result {ok, attestation, nullifier, receipt}` or `{ok:false, failure \| refusal, error}`. **Purpose `recovery`:** the hello is refused up front when this relay holds no share for the account or it is locked (`retryAfterS`); on a passed session the relay matches ITS OWN descriptor (sample average) 1:N against the account's bound `nid` and answers `result {ok, receipt, share}` — `share` = `{ephPub, iv, ct, x, ts}`, ECDH-wrapped to the `ephPub` in this relay's own ticket — or `{ok:false, refusal:'face', error:'face does not match this account'}` (one backoff step); nothing is attested. Close codes: 4001 no hello, 4002 waited too long, 4003 idle, 4000 time up, 4403 refused, 4409 one check per address, 4429 rate, 4503 queue full | the `personhood-judged` attestation (v2) + quorum on the open block; the receipt is checked by the checker |
+| `WS /judge/session` | the picked **judge**: hello `{type:'hello', purpose?, network, accountId, requestId, tickets, username}` (absent purpose = `open`) → `queue {ahead}` … `start {inFlight}`; the client streams binary JPEG frames, each acked once `got {seq, used}`; the relay sends `cue` / `steps`, then `result {ok, attestation, nullifier, receipt}` or `{ok:false, failure \| refusal, error}`. **Purpose `recovery`:** the hello is refused up front when this relay holds no share for the account or it is locked (`retryAfterS`); on a passed session the relay matches ITS OWN descriptor (sample average) 1:1 against the account's bound `nid` (`matchesHuman`) and answers `result {ok, receipt, share}` — `share` = `{ephPub, iv, ct, x, ts}`, ECDH-wrapped to the `ephPub` in this relay's own ticket — or `{ok:false, refusal:'face', error:'face does not match this account'}` (one backoff step); nothing is attested. **Purpose `rebind`** (ticket signed by the account key, `relay/face-rebind.ts`): on a passed session the relay adds the face it judged beside the account's bound face if it still matches; nothing is attested or released. Close codes: 4001 no hello, 4002 waited too long, 4003 idle, 4000 time up, 4403 refused, 4409 one check per address, 4429 rate, 4503 queue full | the `personhood-judged` attestation (v2) + quorum on the open block; the receipt is checked by the checker |
 | `WS /judge/spot` | the picked **checker**: hello also carries the judge's `receipt` (its signed `purpose` must be the hello's); after `start` the relay sends `need {indices}` and the client sends those frames in that order; `result {ok, attestation, nullifier}`. **Purpose `recovery`:** after its own spot-check, the checker matches its OWN canonical against the account's `nid` and answers `result {ok, share}` (wrapped to its own ticket's `ephPub`); a failed spot-check or a mismatch is one backoff step | each frame hashed against the receipt before decoding; `personhood-spotcheck` (v2) over the judge's nullifier; a recovery share opens only with the attempt's ephemeral key |
 | `POST /judge/dev-synthetic` | ⚠ **dev only** — attests a synthetic descriptor, or with recovery tickets releases a share on one (the release gate's match still runs): exists only on a `LOCAL_ONLY` + `TEST_FACE=1` relay whose key is in no baked set, and answers only a raw loopback socket without `X-Forwarded-For`; 404 everywhere else (the deploy probe checks it) | — |
 | `POST /keyblob` \| `GET /keyblob?username=\|pub=&network=` | targeted key-blob store/fetch (there is no `keyblobs` gossip topic). **`POST` takes owner-signed blobs only** (since 2026-12-15): `blob.sig` is the account's engine key over `keyblob:{network}:{pub}:{username}:{ts}:{sha256(covered fields)}` (`src/engine/core/key-blob-sig.ts`), and only the signed fields are stored. 403 unsigned or bad signature; 409 `username belongs to another account` (another pub under a name this relay has attested, or already held here by another verified pub); 400 malformed or `ts` more than 5 min ahead; an older `ts` from the same owner is a 200 no-op. `GET` by `pub` is keyed; by `username` it answers with the one holder of the name, never a non-claimant of an attested name | the client verifies the same signature on every fetched blob and prefers the pub `/resolve` names; the blob opens only with face+PIN+share (v3); `linkedAnchor` re-checked against the on-chain record at recovery. A relay can still withhold a blob or serve an older signed one — ask several |
@@ -129,7 +131,7 @@ network in an `x-network` header.
 | `GET /recovery-share/status?accountId=&network=` | `{has, x, ts}` — whether this relay holds a share and from which split. **No secret material** | client-side only: feeds `planShareRefresh`, which decides whether custody redundancy has degraded |
 | `GET /turn-credentials` | time-limited TURN credentials, coturn REST scheme: `username = <unix-expiry>:neuron`, `credential = base64(HMAC-SHA1(secret, username))`, 1 h ttl, `urls` for udp + tcp on `TURN_PORT` at `PUBLIC_HOST` (default: the Host header the client used). **404** when this relay has no `.relay-turn-secret` | — the secret never leaves the box. Unauthenticated on purpose: coturn's `total-quota` caps allocations and the credential expires within the hour; gate it on an account signature if that stops being enough |
 | `POST /log-reload` | dev telemetry sink, appended to `reload.log`; always 204 | — |
-| `WS /smoke-hub` | signalling for the smoke-store content CDN: a client registers a fresh random address and messages are forwarded by address. **First holder wins** — a register for an address a live socket holds is refused and that socket closed (code 4409); an address over 128 chars is refused; a message over 16 MiB closes the socket. Any other upgrade path is destroyed | unauthenticated signalling only; content is verified by CID |
+| `WS /smoke-hub` | signalling for the smoke-store content CDN: the address is a key the client mints per connection, and a register counts only signed by that key over this socket's nonce (else close 4401); messages are forwarded by address. **First holder wins** — a register for an address a live socket holds is refused and that socket closed (code 4409); an address over 128 chars is refused; a message over 16 MiB closes the socket (each socket has an `'error'` listener, S67). Any other upgrade path is destroyed | unauthenticated signalling only; content is verified by CID |
 
 ### Mixed versions: who counts as a copy (2026-12-26)
 
@@ -147,7 +149,8 @@ network in an `x-network` header.
 Per-IP windows are 24 h, in memory (a relay restart resets them) and swept
 every 10 min (`relay/rate-limit.ts`). **Only loopback is exempt**
 (`isLoopbackIp`: `127.0.0.0/8`, `::1`) — a LAN address is limited like any
-other, and requests with no socket address share one `unknown` bucket.
+other, and requests with no socket address share one `unknown` bucket. One
+judge limit differs: one live check per address applies to loopback too.
 
 | What | Limit | Refusal |
 |---|---|---|
@@ -158,7 +161,7 @@ other, and requests with no socket address share one `unknown` bucket.
 | A judged session | hello 10 s; no frame for 5 s; setup 70 s; actions 135 s; spot upload 60 s; ten byte-identical frames end it (`static`) | close 4001 / 4003 / 4000; `result` failure |
 | A streamed frame | ≤ 256 KB and its own JPEG header ≤ 640×1280, checked before any decoder sees it; the worker's decoder refuses > 1 MP again | acked `used: false`, never analysed |
 | A detector worker | one frame at a time; 10 s per frame or it is killed and replaced | the frame counts as missed |
-| Release decisions (a judged recovery session or spot-check reaching the share's 1:N match) | 30 per IP; per account: 3 free failures, then 30 s·4ⁿ⁻⁴ up to 24 h, persisted in the share record — checked at ticket, hello and release | `result` refusal `rate`; 429 / refused hello with `retryAfterS` |
+| Release decisions (a judged recovery session or spot-check reaching the share's 1:1 match) | 30 per IP; per account: 3 free failures, then 30 s·4ⁿ⁻⁴ for failure n, up to 24 h, persisted in the share record — checked at ticket, hello and release | `result` refusal `rate`; 429 `locked - try again in Ns` / refused hello with `retryAfterS` |
 | Key-blob reads + writes (`/keyblob`, one shared bucket) | 60 per IP | 429 |
 | Presence beacons posted (`POST /presence`) | 30 per IP **per minute** (a 60 s window, unlike the 24 h ones) | 429 `… beacons per IP per minute` |
 | Presence queries (`GET /presence`) | 120 per IP **per minute**, ≤ 64 accounts each | 429 / 400 |
@@ -171,9 +174,6 @@ other, and requests with no socket address share one `unknown` bucket.
 | Key-blob write not signed by the account key / name held by another account / `ts` > 5 min ahead | — | 403 / 409 / 400 |
 | Accounts per face (`FACE_MAX`) | 3 testnet (`FACE_MAX_TESTNET`), 1 mainnet — every bound key counts, provisional or not | 429 `Face limit reached (k/N on <network>)`, plus how many are from attempts that have not become accounts |
 | Username held by another human | the first attested human keeps it | 409 `username taken` |
-| Open recovery challenge sessions | 10,000 | 503 + `Retry-After: 60` — new sessions are refused, live ones are never evicted |
-| Recovery challenge session | single use (deleted when spent), 15 min ttl | 400 `Invalid, used or expired challengeId` |
-| Release backoff, per account | 3 free failures, then 30 s · 4ⁿ, capped at 24 h; persisted with the share | 429 `locked - try again in Ns` |
 | JSON body | 64 KiB, and it must be a JSON **object** | 400 (`Request too large`, `Invalid JSON`, `JSON body must be an object`) |
 | File records archived | 200,000; past it the oldest are dropped in batches of 2,000, **with a log line** | — |
 | A file record's timestamp | at most 5 min in the future on first sight | not archived |
@@ -306,6 +306,7 @@ change one.
 | `USERNAMES_FILE` | `.relay-usernames.json` | |
 | `FILES_FILE` | `.relay-files.json` | file-record archive |
 | `HOLDER_LISTS_FILE` | `.relay-holder-lists.json` | holder lists |
+| `SEND_OUTCOMES_FILE` / `SUB_CUTS_FILE` / `UBI_POT_FILE` | `.relay-send-outcomes.json` / `.relay-sub-cuts.json` / `.relay-ubi-pot.json` | referee records and the UBI pot — see *Runtime files* |
 | `OPERATORS_FILE` | `.relay-operators.json` | |
 | `GENERATION_FILE` | `.relay-generation.json` | reset epoch |
 | `RELOAD_LOG_FILE` | `reload.log` | `/log-reload` sink |
@@ -318,7 +319,7 @@ change one.
 | `RELAY_MAX_MEMORY` | `1G` | read by `relay/ecosystem.config.cjs` → pm2 `max_memory_restart` (leak backstop, not a throughput cap). `setup-relay-box.sh` defaults it to `1500M` when `~/.relay-env` sets none |
 
 All `*_FILE` paths default to `$RELAY_DATA_DIR/<name>`; an explicit `*_FILE`
-override wins. `setup-relay-box.sh` reads three variables of its own:
+override wins. `setup-relay-box.sh` reads five variables of its own:
 `RELAY_USER` (default `ubuntu`), `SETUP_TURN` (`0` skips coturn), `PUBLIC_IP`
 (coturn's `external-ip` and the default TLS name; default: the box's outbound
 IPv4, which is right for a box sitting directly on the `public` network),
@@ -357,8 +358,12 @@ IPv4, which is right for a box sitting directly on the `public` network),
 > `pm2 logs` shows `[Relay] Connected to peer relay: …` for each peer.
 > `pm2 save` persists the process list so a reboot restores it.
 
-`LOCAL_ONLY` is a **dev-only** flag (it gates the Vite dev plugin + client build); the
-standalone `npm run relay` ignores it. **Do not set it on the server.**
+`LOCAL_ONLY` is a **dev-only** flag. Besides the Vite dev plugin and client
+build, the relay itself reads it (`relay/server.ts`): it then admits opens it
+attested itself (k from `REQUIRED_ATTESTERS`, default 1), honours
+`RECALL_AFTER_MS`, and with `TEST_FACE=1` serves `/judge/dev-synthetic`. **Never
+set `LOCAL_ONLY`, `TEST_FACE`, `REQUIRED_ATTESTERS` or `RECALL_AFTER_MS` on a
+relay box** (CLAUDE.md → *Remove before production*).
 
 ---
 
@@ -409,6 +414,16 @@ the relays at all: mixed content blocks `ws://` and `http://` from one.
 <a-b-c-d>.nip.io {
 	handle_path /relay-ws* {     # libp2p WebSocket: /dns4/<host>/tcp/443/wss/http-path/relay-ws/p2p/<id>
 		reverse_proxy 127.0.0.1:9090
+	}
+	@app file {                  # the built client (CLOUD.md → App): a path naming a file there
+		root /var/www/neuron-app
+		try_files {path} {path}/index.html
+	}
+	handle @app {
+		header Cache-Control "no-cache"
+		root * /var/www/neuron-app
+		try_files {path} {path}/index.html
+		file_server
 	}
 	handle {                     # everything else: the HTTP API, incl. the /smoke-hub WebSocket
 		reverse_proxy 127.0.0.1:9092
@@ -473,10 +488,10 @@ TLS in the relay's own WebSocket listener (`@libp2p/websockets` accepts
   retire it after repeated failures). Still open on purpose until the 9092 move.
 - **9091** stays: relay↔relay federation and the probes dial it.
 
-If the same host serves the **web app**, build it **without** `LOCAL_ONLY` so
-the bootstrap addrs stay baked: `npm run build` (output in `dist/`), add a
-`handle` for `dist/` ahead of the proxy, and check the remove-before-production
-list in CLAUDE.md first.
+The boxes also serve the **web app** from `/var/www/neuron-app` (the `@app`
+block above); CLOUD.md → *App* has the update steps. Build it **without**
+`LOCAL_ONLY`, so the bootstrap addrs stay baked, and check the
+remove-before-production list in CLAUDE.md first.
 
 ---
 
@@ -496,12 +511,11 @@ Caddy needs nothing new: the catch-all `reverse_proxy 127.0.0.1:9092` carries
 the `/judge/session` and `/judge/spot` websocket upgrades.
 
 Watch: `curl https://<host>/judge/status` (`running`, `waiting`, `frameMs` —
-the moving average per frame, ~230 ms at input 320 on a `b2i.2c-2g`), and the
-log lines `[Judge] judged acct=…`, `[Judge] spot-checked acct=…`, `[Judge]
-check failed: <kind>…` / `spot-check failed: <reason>` (counts, sizes and luma
-only — never a picture, a descriptor or a username). Cost per frame, memory and
-determinism: `npx tsx scripts/judge-bench.mts <640×480 JPEGs…>` on the box
-(ARCHITECTURE §10.6 has the 2026-12-20 numbers).
+the moving average per frame), and the
+log lines `[Judge] judged acct=…`, `[Judge] spot-checked …`, `[Judge]
+check failed: <kind>…` / `spot-check failed: <reason>` (counts, sizes, timings
+and distances only — never a picture, a descriptor or a username). Cost per frame, memory and
+determinism: `npx tsx scripts/judge-bench.mts <640×480 JPEGs…>` on the box.
 
 Deploy probes cannot be judged (no camera): `scripts/probe-identity.mts` asks
 each box over ssh to sign one probe attestation with its own key
@@ -517,7 +531,7 @@ probes needs the ops ssh key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`).
 - `[Relay] Connected to peer relay: …` / `Could not reach peer relay …` — federation (re-dialled every 60 s).
 - `[Attester] personhood-judged|personhood-spotcheck acct=… face=k/MAX` — an account key was attested; `[Attester] released unused username …` — its open block did not arrive within 15 min; `[Attester] released face slot acct=… — judged here, never spot-checked …` — the peers signed that the attempt never completed, so the face may try again.
 - `[Attester] ⚠ an open arrived for acct=… whose face slot was given back …` — a peer's signed "no spotcheck" was false: the slot is re-taken (the count may then exceed FACE_MAX) and **every further release stops** — re-armed at every boot from the kept tombstone, until a wipe. Investigate the peer.
-- `[Recovery] share stored …`, `challenge drawn …`, `share released acct=… x=N`, `release DENIED … (reason)`.
+- `[Recovery] share stored …`, `share released by <judge|checker> acct=… x=N`, `release DENIED … (reason)`.
 - `[Archive] Delta req acct=… shard=… have=… → served N/total` — a peer pulled a chain.
 - `[Archive] CONFLICT acct=… idx=… — publishing evidence` — two blocks at one index; the evidence is gossiped.
 - `[Backfill] healed …` / `asked peers for …` / `a peer knows N sender(s) …` — a miss was repaired from a peer.
@@ -554,11 +568,7 @@ which holds biometrics. Treat both like the identity keys.
   every entry on boot; tampered/corrupt blocks are dropped (counted in the
   `Loaded N engine block(s) (dropped X invalid)` log line), never served.
 - **Every relay state file is written `0o600`** (owner-only) — the default of
-  `atomicWrite` (`relay/persist.ts`) since 2026-12-15. Before that only the
-  three key files and the share store were; the face DB (biometric
-  descriptors), the username registry (nids) and the key blobs were `0o644`,
-  readable by any local user. A file written by an older build keeps its old
-  mode until its next write.
+  `atomicWrite` (`relay/persist.ts`).
   The attester key is consensus-critical (it signs personhood) — guard it, and
   let the **2-attester quorum** (`REQUIRED_ATTESTERS`, floored at 2 in any
   build) be the structural defense so one stolen key isn't enough.
@@ -657,9 +667,12 @@ A network reset is honored **only** when **signed by an operator** — the first
 `OPERATOR_COUNT` (3) accounts this relay ever attests, recorded in
 `.relay-operators.json` and served (with the current `generation`) in
 `/relay-info`. Reset is testnet-only. An operator reset wipes **everything,
-everywhere**: the relay's stores (engine blocks — which includes every
-`storage-*` block — key-blobs, recovery shares, usernames, account records, the
-file-record archive, provisional face slots and the backfill limiter's memory)
+everywhere**: the relay's stores (`relay/generation.ts` →
+`performNetworkWipe`: engine blocks — which includes every `storage-*` block —
+the referee's outcomes and cuts, the UBI pot, key-blobs, recovery shares,
+usernames, account records, the file-record archive, holder lists, presence
+beacons, calibration results, judge tickets, provisional face slots, the
+backfill limiter's memory and the testnet faces)
 **and** every connected client's local data (clients verify the operator
 signature before wiping; late/offline clients converge via the `generation` in
 `/relay-info` on next start/refresh).
@@ -679,11 +692,11 @@ walks the local **provider record**, which the reset has just destroyed, and it
 keeps lapsed bytes as spare redundancy anyway — so without that row they would
 sit there consuming declared capacity forever.
 
-**Faces are erased too** (since 2026-12-24, Lucian's decision): every account is
-gone, so a kept face is the biometric of someone with no account. People enrol
-again and get a new `nid`; no old account is left for a second one to join.
+**Faces are erased too** (DECISIONS 2026-12-24; `eraseTestnetFaces`, the `.bak`
+copy included): every account is gone, so a kept face is the biometric of
+someone with no account. People enrol again and get a new `nid`.
 **Only a reset does this — a software update or restart never deletes a face**,
-and a relay that cannot read a data file stops instead of starting empty.
+and a relay that cannot read a data file stops instead of starting empty (S61).
 Any **non-operator** "Reset Testnet" is **ignored** by the relay
 (`[Archive] Ignored reset — not an authorized operator`) and by all other
 clients — it only clears that one user's own device (which then re-syncs).
@@ -719,22 +732,25 @@ Net effect: a reset landing on any one relay propagates to all of them within
 - **A non-operator reset clears only that browser** — the relays and other
   clients ignore it, and the device keeps the network's current generation so it
   simply re-syncs (`clearAll`).
-- **Bootstrap / manual wipe** (no operators yet, or you want to force one). Bump
-  the generation and zero the face counts as well, or clients will not converge
-  and the face limit will bar accounts that no longer exist:
+- **Bootstrap / manual wipe** (no operators yet, or you want to force one). It
+  must do what `performNetworkWipe` does: bump the generation, or clients will
+  not converge, and erase the testnet faces, or the face limit bars people whose
+  accounts no longer exist. The in-memory stores go with the restart:
   ```bash
   pm2 stop neuron-relay
   cd ~/neuron-web/.relay-data
-  rm -f .relay-engine-blocks.bin .relay-engine-blocks.json .relay-keyblobs.json .relay-usernames.json \
+  rm -f .relay-engine-blocks.bin .relay-keyblobs.json .relay-usernames.json \
         .relay-accounts.json .relay-files.json .relay-holder-lists.json .relay-operators.json \
-        .relay-recovery-shares.json                         # operators re-elect
+        .relay-recovery-shares.json .relay-send-outcomes.json .relay-sub-cuts.json \
+        .relay-ubi-pot.json .relay-face-db.json.bak         # operators re-elect
   # ^ shares go with the accounts they unlock: a wipe destroys the chains, so
   #   keeping orphaned third factors around would only be attack surface.
   node -e 'const f=require("fs");
     f.writeFileSync(".relay-generation.json", String(<NEW_GEN>));
-    const db=JSON.parse(f.readFileSync(".relay-face-db.json","utf8"));
-    for (const e of db) { e.count = 0; e.bound = {}; }   // keep descriptor + nid; F1 bindings name destroyed accounts
-    f.writeFileSync(".relay-face-db.json", JSON.stringify(db));'
+    if (f.existsSync(".relay-face-db.json")) {
+      const db=JSON.parse(f.readFileSync(".relay-face-db.json","utf8"));
+      f.writeFileSync(".relay-face-db.json", JSON.stringify(db.filter(e => e.network !== "testnet")));
+    }'   # as eraseTestnetFaces: testnet faces go, a mainnet one would stay
   cd .. && pm2 start neuron-relay
   ```
   Do it on **one** relay and the generation follower carries it to the others
@@ -756,8 +772,8 @@ verify so nothing is trusted.**
   K holders per account out of an open fleet, each node bounded by its declared
   capacity, largest node's share of the archive → 0 as the fleet grows.
 - **Storage engine:** the archive file here is a testnet stopgap: it is held in
-  RAM, rewritten whole on every save, and every archive query in
-  `relay/block-queries.ts` is a scan of it. At scale, swap `.relay-engine-blocks.bin` for a **per-shard LSM store (RocksDB/LevelDB)
+  RAM and rewritten whole on every save; queries read in-memory indexes
+  (`relay/engine-row-store.ts`, O(the answer)). At scale, swap `.relay-engine-blocks.bin` for a **per-shard LSM store (RocksDB/LevelDB)
   keyed by accountId** — point lookups stay single-digit-ms at TB scale. Queries are
   always per-account key lookups, **never global scans** (global/analytics views belong
   in a separate indexer off the hot path).

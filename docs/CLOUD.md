@@ -96,12 +96,14 @@ day: `g1-resolve-smoke` and `backfill-smoke` all passed, certificates valid, the
 steady after 60 s. Updated in place to `731b697` (log lines only, no wipe) at 12:22 UTC; both probes passed again, run one after
 the other. **Not run:** the cross-relay recall race.
 
-Not ours in the account: the server `WoW` and, if still there, a port named `probe-port`. Never touch them.
+**What the boxes run now:** `f593cc6`, relay and served app, both boxes updated at the same moment on 2026-12-26 (20:29 UTC),
+no wipe. `g1-resolve-smoke` (93 checks, the holder-list route included) and `backfill-smoke` (7) passed, run one after the
+other, and a real recovery in a private window was released by both. Later commits are on GitHub only.
 
-Two boxes — built from zero at Lucian's instruction
-(exactly two, the cheapest flavour). Nothing is backed up: a rebuild gets fresh
-identities and new IPs. The three earlier boxes were deleted on 2026-10-17;
-their addresses are in HISTORY.md → §1.6.
+Not ours in the account: the servers `WoW` and `p2e-c5a-1` and, if still there, a port named `probe-port`. Never touch them.
+
+Exactly two boxes, the cheapest flavour. Nothing is backed up: a rebuild gets
+fresh identities and new IPs. Earlier boxes' addresses are in HISTORY.md → §1.6.
 
 | Box | IPv4 | IPv6 | TLS hostname | peerId |
 |---|---|---|---|---|
@@ -130,11 +132,6 @@ base `https://<host>` from it; `PEER_RELAYS` federation stays on
   derived from their tcp `PEER_RELAYS` (backfill, the generation follower).
   SUPERNODE.md → *TLS termination* lists what closing each needs.
 
-Verified 2026-12-19: `/relay-info` `ready:true` with these peerIds, valid
-certificates on both hostnames, a libp2p dial over wss to each, STUN/TURN
-answering from outside, both probes passing over https (TESTPLAN.md → *Result
-log*).
-
 **App (since 2026-12-20, testnet convenience).** Each box also serves the
 built client at `https://<host>/` from `/var/www/neuron-app` (Caddy serves a
 path only if it names a file there; everything else still goes to the API), so
@@ -151,12 +148,6 @@ ssh -i ~/.ssh/neuron-ops ubuntu@<IP> 'sudo rm -rf /var/www/neuron-app.new && sud
 
 Any static host would do the same job: the client needs nothing from the box
 it is served from (it reaches both relays through the baked addresses).
-
-Deployed 2026-12-20 22:35 UTC: `da6caea` (D21 recall + UBI pot, sub-accounts,
-binary manifests) to both boxes and both served apps, with a manual wipe on
-BOTH boxes to **generation 8** (SUPERNODE.md → *Resets*; face descriptors and
-nids kept, counts and bindings zeroed; nothing kept aside). After 60 s: online,
-0 unstable restarts; `g1-resolve-smoke` 86 checks and `backfill-smoke` passed.
 
 To run without them — a standalone stack, or while a box is down:
 `$env:LOCAL_ONLY='1'; $env:TEST_FACE='1'; npm run dev` and
@@ -231,16 +222,16 @@ IPs/peerIds you get.
    - STUN/TURN from outside: a STUN Binding Request to `<IP>:3478` answers
      Binding Success; an unauthenticated TURN Allocate answers 401 realm `neuron`;
      `/turn-credentials` → 200;
-   - `npx tsx scripts/g1-resolve-smoke.mts` → ALL CHECKS PASSED: 22 checks per
-     relay + 17 network-wide (61 with two relays). Since D14 its probe identity is
+   - `npx tsx scripts/g1-resolve-smoke.mts` → ALL CHECKS PASSED (the count is in
+     the script's header: 31 per relay + 19 network-wide, 81 with two relays). Since D14 its probe identity is
      signed on each box over ssh (`scripts/probe-identity.mts`), so it needs the
      ops key (`PROBE_SSH_KEY`, default `~/.ssh/neuron-ops`), and it checks
      `/judge/status` reports a judge and `/judge/dev-synthetic` is 404. Its cross-relay checks are
      the federation test — not `[Relay] Connected to peer relay: …` in
      `pm2 logs`: only the side that dials logs it, and the 60 s redial skips
      peers already connected (`relay/p2p.ts` → `dialPeerRelays`), so one box of
-     a pair may never log it. `npx tsx scripts/backfill-smoke.mts` → ALL CHECKS
-     PASSED;
+     a pair may never log it. Then, not beside it (it stops relay-2 for ~10 s),
+     `npx tsx scripts/backfill-smoke.mts` → ALL CHECKS PASSED;
    - `generation` agrees across every box's `/relay-info` (0 on a fresh chain is
      correct).
 
@@ -248,8 +239,8 @@ What they run: `b2i.2c-2g`, `base-ubuntu-26.04`, **Node 26**, pm2-managed, an
 archive super-node + attester each ([SUPERNODE.md](SUPERNODE.md), bare-IP
 shape), coturn, security group `neuron-relay`, key `neuron-ops`, no floating IP,
 no volume, reciprocally federated — each box's `PEER_RELAYS` names the other as
-`/ip4/<ip>/tcp/9091/p2p/<peerId>`, kept in **`~/.relay-env`**. Provisioned from
-a git bundle of local `main` at `18c4803`; updated in place to `cae5dbe`, `583dc88` (D1), `d72b5df` (D0, with a testnet wipe to generation 2), then `a6771a4` (TLS, by re-running the setup script) on 2026-12-19 (relay-2 rebooted for its OS updates); on 2026-12-20 to `bab0f69`, then `cf9dd11` (T1 presence + framing fix; both probes green, restart counts steady after 60 s), then `22e227c` (S40 presence gate + the `[Presence]` count line; no wipe; both probes green, restart counts steady after 60 s), `be87feb` (D11), then `03e3c89` at 13:24 UTC (D14 recovery step — each custodian releases only on its own judgement; no wipe: the stored share shape is unchanged; g1 probe 73/73, backfill green, restart counts steady after 60 s), then `a3977b1` at 14:30 UTC (D19 checkpoints — **testnet wipe to generation 7**, relay-1 by hand, relay-2 by the follower; g1 probe 77/77, backfill green, restart counts steady after 60 s), `d50ba19` and `81a25e8` (no wipe), then `901e852` at 20:33 UTC (sign-up retry reuses its key; no wipe; both probes green, restart counts steady after 60 s) — relay and served app together each time. Caddy 2.11 fronts each box (above). SSH:
+`/ip4/<ip>/tcp/9091/p2p/<peerId>`, kept in **`~/.relay-env`**. Caddy 2.11
+fronts each box (above). SSH:
 `ssh -i ~/.ssh/neuron-ops ubuntu@<IP>`. npm on the boxes and locally enforces
 `min-release-age=30` days (repo `.npmrc`); the `react-native-webrtc` peer tree
 is stubbed out via package.json `overrides` (it is never executed).
@@ -280,9 +271,9 @@ in `src/core/shamir.ts`.
 
 ## Account state (2026-12-19)
 
-- **2 neuron servers** (`neuron-relay-1`, `neuron-relay-2`) **+ 1 unrelated**,
-  **0 floating IPs, 0 volumes.** The unrelated server, `p2e-c5a-1`, is not part
-  of this project — never touch it. Keypair: `neuron-ops` (panel-made, kept).
+- **2 neuron servers** (`neuron-relay-1`, `neuron-relay-2`) **+ unrelated ones**,
+  **0 floating IPs, 0 volumes.** The unrelated servers (`WoW`, `p2e-c5a-1`) are
+  not part of this project — never touch them. Keypair: `neuron-ops` (panel-made, kept).
 - Networks: **`public`** (`0a92fd7a-…`, `router:external` + `shared`; boxes boot
   on it directly) and **`neuron-net`** (`10.10.0.0/24`) + **`neuron-router`**,
   left over from an earlier floating-IP layout and unused.
@@ -446,7 +437,7 @@ old IP (dotted and dashed) and peerId in each:
 
 - client bootstrap: `vite.config.ts` (`__BOOTSTRAP_ADDRS__`), `relay/vite-plugin.ts`
 - tests and probes: `e2e/device.ts` (`RELAY_BASES`), `scripts/g1-resolve-smoke.mts`,
-  `scripts/backfill-smoke.mts`,
+  `scripts/backfill-smoke.mts`, `scripts/throughput-curve.mts`,
   `src/network/account-resolver.test.ts`, `src/network/smoke-store.test.ts`
   (relay-1's IP only), `src/engine/sim/presence-scope.ts` (relay-1's IP only)
 - docs: this file, `docs/TESTPLAN.md`
