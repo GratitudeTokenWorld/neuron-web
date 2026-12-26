@@ -459,3 +459,23 @@ describe('the spot path logs every phase and ends every wait (TESTPLAN T1 2026-1
     expect(lines.join('\n')).toMatch(/upload timed out after 300 ms: got 0\/\d+ frames/);
   });
 });
+
+describe('a message no honest client sends', () => {
+  it.each(['/judge/session', '/judge/spot'])('%s: oversized or malformed, without a ticket, closes that socket and the relay goes on', async (path) => {
+    const lines: string[] = [];
+    const key = generateKeyPair();
+    const r = await startRelay(key, () => [key.pub], new FakeAnalyzer(), m => lines.push(m));
+    const hit = (send: (ws: WebSocket) => void) => new Promise<void>((resolve) => {
+      const ws = new WebSocket(`ws://${r.base}${path}`);
+      ws.on('error', () => {});
+      ws.on('open', () => send(ws));
+      ws.on('close', () => resolve());
+    });
+    await hit(ws => ws.send(new Uint8Array(5_000_000)));
+    await hit(ws => (ws as unknown as { _socket: { write(b: Uint8Array): void } })._socket.write(Uint8Array.of(0xff, 0xff)));
+    // Without the relay's own 'error' listener this is an uncaught exception, which fails the run.
+    expect(lines.filter(l => l.includes('socket error')).length).toBe(2);
+    expect((await fetch(`http://${r.base}/judge/status`, { headers: { 'x-network': NET } })).status).toBe(200);
+    r.server.close();
+  });
+});

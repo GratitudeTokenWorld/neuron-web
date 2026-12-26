@@ -34,6 +34,16 @@ export function peerIdFromMultiaddr(addr: string): string {
   return addr.match(/\/p2p\/([A-Za-z0-9]+)/)?.[1] ?? '';
 }
 
+/**
+ * Whether to refuse dialling `addr` from this page. A relay also lists its own loopback address, and libp2p tries every
+ * address it knows when a relay does not answer (a phone waking up): on a public page that is a call to the visitor's OWN
+ * device, for which Chrome asks "access other apps and services on this device". Only a local (http) page may go there.
+ */
+export function denyDial(addr: string, pageProtocol: string): boolean {
+  return pageProtocol === 'https:'
+    && /^\/(ip4\/(0|10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\.|ip6\/(::1?\/|::ffff:|f[cd]|fe[89ab])|dns[46]?\/([^/]+\.)?localhost\/)/i.test(addr);
+}
+
 /** The same-origin relay's dial address as seen from `loc` (the page's location). */
 export function bootstrapAddrFor(loc: { hostname: string; port: string; protocol: string }, peerId: string): string {
   const host = loc.hostname;

@@ -929,6 +929,14 @@ Beside it, the same reads raced whole blocks from all 8 with no way to cancel th
 **Screen for:** any "ask the peers we know" — compute the hit chance at 1,000 and 100,000 peers, not at 10. Any race
 (`Promise.any`, `Promise.race`) — what do the losers cost, and can they be stopped? Count bytes sent, not only time taken.
 
+### 34a. An emitter whose error nobody listens for (2026-12-26)
+
+Node ends the process when an `'error'` event has no listener, so on a server any
+peer-triggered error is a remote off switch (S67: one oversized message, no ticket).
+Size limits make it worse, not better: the limit IS what raises the error. For every
+socket, stream or child process a stranger can reach, ask what handles its `'error'`,
+and test with input past the limit and with bytes that are not the protocol.
+
 ## Stress-test for these
 
 Ordered by what would hurt most, not by ease.

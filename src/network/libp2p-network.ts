@@ -57,7 +57,7 @@ import {
 } from './p2p/known-relays';
 import { capSet, PeerRateLimiter } from './p2p/bounded';
 import {
-  fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction,
+  fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction, denyDial,
 } from './p2p/relay-info';
 import { NeuronStore, type TrackedCidRecord, type FileIndexRecord } from './p2p/store';
 
@@ -279,8 +279,8 @@ export class Libp2pNetwork extends EventEmitter {
     this.libp2p = await createLibp2p({
       // libp2p ≥3.3's default browser gater denies /ws and private addrs — i.e.
       // the whole dev topology (0 connections). The browser already blocks
-      // forbidden mixed content, so gate nothing here.
-      connectionGater: { denyDialMultiaddr: () => false },
+      // forbidden mixed content; what it does not block is this device itself.
+      connectionGater: { denyDialMultiaddr: (ma) => typeof location !== 'undefined' && denyDial(ma.toString(), location.protocol) },
       addresses: {
         // '/p2p-circuit' makes the circuit-relay transport reserve a relay;
         // without it the node never gets a reachable address.

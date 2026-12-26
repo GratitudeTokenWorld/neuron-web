@@ -74,6 +74,8 @@ export function attachSmokeHub(
   const registry = new SmokeHubRegistry<WebSocket>(ws => ws.readyState === 1);
 
   smokeHubWss.on('connection', (ws) => {
+    // Without a listener one oversized or malformed message from anyone ends the whole relay; ws closes the socket itself.
+    ws.on('error', (e) => console.warn(`[SmokeHub] Socket error: ${e.message}`));
     let address: string | null = null;
     // This socket's challenge: single-use, since only the first register counts.
     const nonce = randomBytes(16).toString('hex');

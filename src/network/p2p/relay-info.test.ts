@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { bootstrapAddrFor, aggregateNetworkStatus, generationAction, chooseBootstrapList, type RelayInfo } from './relay-info';
+import { bootstrapAddrFor, denyDial, aggregateNetworkStatus, generationAction, chooseBootstrapList, type RelayInfo } from './relay-info';
 
 describe('bootstrapAddrFor', () => {
   it('localhost dials the relay port directly', () => {
@@ -73,4 +73,21 @@ describe('chooseBootstrapList', () => {
     expect(chooseBootstrapList(base)).toEqual([]);
     expect(chooseBootstrapList({ ...base, inBrowser: false })).toEqual(['/dns4/localhost/tcp/9090/ws']);
   });
+});
+
+describe('denyDial — a public page never calls the visitor\'s own device or home network', () => {
+  const local = [
+    '/ip4/127.0.0.1/tcp/9090/ws/p2p/PID', '/ip4/127.0.0.1/tcp/9090/ws/p2p/PID/p2p-circuit/p2p/PEER', '/ip4/0.0.0.0/tcp/9090/ws',
+    '/ip4/10.0.0.4/tcp/9090/ws', '/ip4/192.168.1.7/tcp/9090/ws', '/ip4/172.16.0.1/tcp/1/ws', '/ip4/172.31.0.1/tcp/1/ws',
+    '/ip4/169.254.1.1/tcp/1/ws', '/ip6/::1/tcp/9090/ws', '/ip6/::/tcp/9090/ws', '/ip6/fe80::1/tcp/1/ws', '/ip6/fd00::1/tcp/1/ws',
+    '/ip6/::ffff:127.0.0.1/tcp/1/ws', '/dns4/localhost/tcp/9090/ws', '/dns/app.localhost/tcp/1/ws',
+  ];
+  const open = [
+    '/dns4/relay.example/tcp/443/wss/http-path/relay-ws/p2p/PID', '/dns4/relay.example/tcp/443/wss/p2p/PID/p2p-circuit/p2p/PEER',
+    '/ip4/172.32.0.1/tcp/1/ws', '/ip4/100.20.0.1/tcp/1/ws', '/ip4/11.0.0.1/tcp/1/ws', '/ip6/2001:db8::1/tcp/1/ws',
+    '/dns4/localhost.example/tcp/443/wss',
+  ];
+  it.each(local)('https page refuses %s', a => { expect(denyDial(a, 'https:')).toBe(true); });
+  it.each(open)('https page may dial %s', a => { expect(denyDial(a, 'https:')).toBe(false); });
+  it.each(local)('the local dev page may dial %s', a => { expect(denyDial(a, 'http:')).toBe(false); });
 });

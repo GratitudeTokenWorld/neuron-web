@@ -150,4 +150,19 @@ describe('/smoke-hub over real sockets', () => {
     expect(await got).toMatchObject({ data: 'hi' });
     back.ws.close(); sender.ws.close();
   });
+
+  it('an oversized or malformed message from a stranger closes that socket and nothing else', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const bystander = await open(); register(bystander); await settle();
+    const big = await open(); big.ws.on('error', () => {});
+    big.ws.send(new Uint8Array(17 * 1024 * 1024));   // the hub's limit is 16 MiB
+    await big.closed;
+    const bad = await open(); bad.ws.on('error', () => {});
+    (bad.ws as unknown as { _socket: { write(b: Uint8Array): void } })._socket.write(Uint8Array.of(0xff, 0xff));   // reserved bits and opcode
+    await bad.closed;
+    // Without the relay's own 'error' listener this is an uncaught exception, which fails the run.
+    expect(warn.mock.calls.filter(a => String(a[0]).includes('Socket error')).length).toBe(2);
+    expect(await stillOpen(bystander)).toBe(true);
+    bystander.ws.close(); warn.mockRestore();
+  });
 });

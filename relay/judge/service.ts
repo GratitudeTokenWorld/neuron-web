@@ -596,7 +596,12 @@ export function createJudgeService(o: JudgeServiceOptions) {
       if (!role) return false;
       if (!o.pool) { socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n'); socket.destroy(); return true; }
       const wss = role === 'judge' ? judgeWss : spotWss;
-      wss.handleUpgrade(req, socket, head, (ws) => onHello(ws, req, role));
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        // ws reports an oversized or malformed message as 'error' and closes the socket itself. With no listener Node ends
+        // the whole relay, and no ticket is needed to get this far.
+        ws.on('error', (e) => log(`[Judge] ${role} socket error: ${e.message}`));
+        onHello(ws, req, role);
+      });
       return true;
     },
     status: () => ({ slots: slots(), running, waiting: line.length, queueMax }),
