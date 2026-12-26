@@ -93,7 +93,8 @@ Rebuilt 2026-12-26 ("Start the 2 nodes again") by the checklist below, at `47ca8
 (they ran some minutes at 0 first, with no face, account or file; then 9 was written to `.relay-generation.json` on both). Same flavour,
 image, network, key and security group as the pair removed on 2026-12-21; new IPs, peerIds and attester keys. Verified the same
 day: `g1-resolve-smoke` and `backfill-smoke` all passed, certificates valid, the app opens from both hosts, restart counts
-steady after 60 s. **Not run:** an account opened on a real camera (T1), the cross-relay recall race.
+steady after 60 s. Updated in place to `731b697` (log lines only, no wipe) at 12:22 UTC; both probes passed again, run one after
+the other. **Not run:** the cross-relay recall race.
 
 Not ours in the account: the server `WoW` and, if still there, a port named `probe-port`. Never touch them.
 
@@ -427,7 +428,8 @@ script, and any `RELAY_MAX_MEMORY`.)
    every start.
 3. STUN/TURN from outside (*TURN* below).
 4. `npx tsx scripts/g1-resolve-smoke.mts` and
-   `npx tsx scripts/backfill-smoke.mts` — each ends **ALL CHECKS PASSED** (both
+   `npx tsx scripts/backfill-smoke.mts`, one AFTER the other (the second stops relay-2 for ~10 s,
+   which fails the first) — each ends **ALL CHECKS PASSED** (both
    sign their probe identity on the boxes over ssh — the ops key must work).
    `curl https://<host>/judge/status` → `judging: true, slots: 1`; the relay log
    shows `[Judge] 1 worker process(es) ready`.
