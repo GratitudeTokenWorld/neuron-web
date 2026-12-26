@@ -190,7 +190,19 @@ const entryDistance = (descriptor: number[], entry: FaceEntry) =>
  * Never answer that with findMatchingFace: a look-alike stored nearer refuses the owner (S56).
  */
 export function matchesHuman(descriptor: number[], nid: string, network: string): boolean {
-  return faceDescriptorDB.some(e => e.nid === nid && e.network === network && entryDistance(descriptor, e) < FACE_MATCH_THRESHOLD);
+  return humanDistance(descriptor, nid, network) < FACE_MATCH_THRESHOLD;
+}
+
+/** The number matchesHuman decides on (Infinity: no such human). Logged, never sent to a client: the gate is set from it. */
+export function humanDistance(descriptor: number[], nid: string, network: string): number {
+  return Math.min(Infinity, ...faceDescriptorDB.filter(e => e.nid === nid && e.network === network).map(e => entryDistance(descriptor, e)));
+}
+
+/** Distance to the nearest stored face of anyone (Infinity: none stored). For the log only; no name goes with it. */
+export function nearestDistance(descriptor: number[], network: string): number {
+  let best = Infinity;
+  for (const e of faceDescriptorDB) if (e.network === network) best = Math.min(best, entryDistance(descriptor, e));
+  return best;
 }
 
 export function findMatchingFace(descriptor: number[], network: string) {

@@ -1,5 +1,5 @@
 import './test-data-dir.js';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { bytesToHex, hexToBytes } from '../src/engine/core/hash.js';
 import { releaseBackoffMs, recoverySharePayload, nidForAccount, recoveryShareStore, releaseOnJudgement, wrapShareForClient } from './recovery.js';
 import { euclideanDistance, findMatchingFace, setFaceDB } from './face.js';
@@ -129,6 +129,17 @@ describe('releaseOnJudgement — is this the ONE human the share is bound to (S5
     expect(euclideanDistance(stranger, at(1.4))).toBeLessThan(MATCH_THRESHOLD);
     expect(await release(stranger)).toMatchObject({ ok: false, refusal: 'face' });
     expect(recoveryShareStore.get(`testnet:${ACCOUNT}`)!.fails).toBe(1);
+  });
+
+  it('logs the distance to the bound human, never the nearer one, and never tells the client', async () => {
+    const lines: string[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((m: string) => { lines.push(m); });
+    try {
+      const ok = await release(at(0.84)), refused = await release(at(1.2));
+      expect(lines[0]).toMatch(/share released by judge .* matchDist=0\.840 /);
+      expect(lines[1]).toMatch(/release DENIED .*matchDist=1\.200/);
+      expect(JSON.stringify([ok, refused])).not.toMatch(/matchDist|0\.84|1\.2/);
+    } finally { log.mockRestore(); }
   });
 
   it('the latest face of a rebind counts; the same nid on another network does not', async () => {

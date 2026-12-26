@@ -404,7 +404,7 @@ describe('at the relay frame rate (T1 2026-12-20: every real-camera session fail
     const { r, stats } = await run(src, new RelayRateAnalyzer());
     expect(r).toEqual({ failure: { kind: 'presence' } });
     const line = failureLine((r as { failure: { kind: 'presence' } }).failure, stats);
-    expect(line).toMatch(/^presence stage=action:[a-z-]+ frames=\d+ faces=\d+ noface=\d+ multi=0 undecodable=0 stalls=0 fallback=\d+ framegap=\d+ms size=640x480 luma=\d+ frac=0\.\d{3}\/max0\.\d{3} \| /);
+    expect(line).toMatch(/^presence stage=action:[a-z-]+ passed=[a-z,-]+ frames=\d+ faces=\d+ noface=\d+ multi=0 undecodable=0 stalls=0 fallback=\d+ framegap=\d+ms size=640x480 luma=\d+ frac=0\.\d{3}\/max0\.\d{3} eyes=\[[^\]]+\] \| /);
     expect(line).toMatch(new RegExp(`missrun=${FACE_ABSENCE_LIMIT_FRAMES}f .*openGap=\\d+ms limit=1000ms\\+10f ceiling=6000ms elapsed=\\d+ms lost$`));
     // Counts and times only.
     expect(line).not.toMatch(/descriptor|\[-?0\.\d+,/);
@@ -413,12 +413,30 @@ describe('at the relay frame rate (T1 2026-12-20: every real-camera session fail
 
 describe('the multi-face log (T1 2026-12-20: 4 of 105 frames during a phone look-left)', () => {
   it('names each runner-up box by score, overlap and size, so a split head can be told from a second face', () => {
-    const stats = { ...newSessionStats(), frames: 105, faces: 101, multiFrames: 2, stage: 'action:look-left',
+    const stats = { ...newSessionStats(), frames: 105, faces: 101, multiFrames: 2, stage: 'action:look-left', passed: ['smile', 'close-eyes'],
       seconds: [{ score: 0.341, overlap: 0.42, size: 0.31 }, { score: 0.52, overlap: 0, size: 0.97 }] };
     const line = failureLine({ kind: 'multi' }, stats);
-    expect(line).toMatch(/^multi stage=action:look-left .* second=\[s0\.341\/ov0\.42\/sz0\.31 s0\.52\/ov0\/sz0\.97\] \| /);
+    expect(line).toMatch(/^multi stage=action:look-left passed=smile,close-eyes .* second=\[s0\.341\/ov0\.42\/sz0\.31 s0\.52\/ov0\/sz0\.97\] \| /);
     expect(failureLine({ kind: 'multi' }, newSessionStats())).not.toMatch(/second=/);
   });
+});
+
+describe('the eye measurement (D0b.8, log only)', () => {
+  const run = async (over: Partial<Pose>) => {
+    const person = new ScriptedPerson(over), stats = newSessionStats();
+    const r = await judgeSession(new FakeAnalyzer(), person, { cue: person.onCue, steps: () => {} }, challengeOrder(), stats);
+    const m = /^closed:([\d.]+)\/([\d.]+) open:([\d.]+)\/([\d.]+) level:[\d.]+\/[\d.]+ n=(\d+)\+(\d+)$/.exec(stats.eyes)!;
+    expect(m, stats.eyes).not.toBeNull();
+    return { r, ratio: [Number(m[1]) / Number(m[3]), Number(m[2]) / Number(m[4])] };
+  };
+
+  it('bare eyes change when they close; behind dark lenses nothing does, and that person still passes', async () => {
+    const [bare, shades] = await Promise.all([run({}), run({ shades: true })]);
+    expect('failure' in bare.r).toBe(false);
+    expect(Math.min(...bare.ratio)).toBeGreaterThan(3);
+    expect(Math.max(...shades.ratio)).toBeLessThan(1.5);
+    expect('failure' in shades.r).toBe(false);   // log only: turning it into a gate is a decision
+  }, 120_000);
 });
 
 describe('challengeOrder', () => {

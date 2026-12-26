@@ -13,7 +13,7 @@ import { deriveCommitment } from '../src/engine/core/identity.js';
 import { FACE_MAX } from './config.js';
 import { averageDescriptors } from '../src/core/face/matching.js';
 import { FACE_MODEL } from '../src/core/face/sface.js';
-import { bindSlot, euclideanDistance, faceDB, FACE_MATCH_THRESHOLD, findMatchingFace, freeSlotIndex, saveFaceDB, slotMeta, validateDescriptor, type FaceEntry } from './face.js';
+import { bindSlot, euclideanDistance, faceDB, FACE_MATCH_THRESHOLD, findMatchingFace, freeSlotIndex, nearestDistance, saveFaceDB, slotMeta, validateDescriptor, type FaceEntry } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry, markUsernamesDirty } from './usernames.js';
 import { recordOperator } from './generation.js';
@@ -48,6 +48,7 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
   const faceMax = FACE_MAX[network];
   // Distance match, never hash (bins flip between sessions).
   const matchedFace = findMatchingFace(descriptor, network);
+  const nearest = nearestDistance(descriptor, network);   // before this face is stored
   const faceCount = matchedFace ? Object.keys(matchedFace.bound ?? {}).length : 0;
   // F1 (D0): the same key retrying reuses its slot; a new key needs a free one. A slot is
   // free only once no key holds it — a provisional one is given back only when its pair
@@ -95,7 +96,7 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
   if (username) { usernameRegistry.set(username, { accountId, nid }); markUsernamesDirty(); }
   recordOperator(accountId);
   const matched = matchedFace ? (boundSlot === undefined ? 'matched' : 'retry') : 'new';
-  console.log(`[Attester] ${req.type} acct=${accountId.slice(0, 12)}… face=${slot + 1}/${faceMax} (${matched})`);
+  console.log(`[Attester] ${req.type} acct=${accountId.slice(0, 12)}… face=${slot + 1}/${faceMax} (${matched}) nearest=${nearest === Infinity ? 'none' : nearest.toFixed(3)}`);
   return { ok: true, nullifier, attestation, slot, faceMax, matched };
 }
 

@@ -17,7 +17,7 @@ import { RECOVERY_SHARES_FILE } from './config.js';
 import { atomicWrite, readStoredList } from './persist.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry } from './usernames.js';
-import { matchesHuman } from './face.js';
+import { humanDistance, matchesHuman } from './face.js';
 import { checkAndRecordIp, ipReleaseLog, RELEASE_IP_MAX_PER_DAY } from './rate-limit.js';
 
 export interface RecoveryShareRecord {
@@ -148,8 +148,9 @@ export async function releaseOnJudgement(o: {
     return { ok: false, error: `Rate limit: max ${RELEASE_IP_MAX_PER_DAY} release attempts per IP per 24h`, refusal: 'rate' };
   }
   const record = recoveryShareStore.get(`${o.network}:${o.accountId}`)!;
+  const matchDist = record.nid ? humanDistance(o.descriptor, record.nid, o.network).toFixed(3) : 'none';
   if (!record.nid || !matchesHuman(o.descriptor, record.nid, o.network)) {
-    recordReleaseFailure(o.accountId, o.network, `${o.role}: face does not match this account`, o.ip);
+    recordReleaseFailure(o.accountId, o.network, `${o.role}: face does not match this account, matchDist=${matchDist}`, o.ip);
     return { ok: false, error: 'face does not match this account', refusal: 'face' };
   }
   record.fails = 0;
@@ -157,7 +158,7 @@ export async function releaseOnJudgement(o: {
   markRecoverySharesDirty();
   // toLowerCase: @noble hexToBytes rejects uppercase hex.
   const wrapped = await wrapShareForClient(record.shareHex, o.ephPub.toLowerCase());
-  console.log(`[Recovery] share released by ${o.role} acct=${o.accountId.slice(0, 12)}… ip=${o.ip}${record.x ? ` x=${record.x}` : ' (legacy full share)'}`);
+  console.log(`[Recovery] share released by ${o.role} acct=${o.accountId.slice(0, 12)}… matchDist=${matchDist} ip=${o.ip}${record.x ? ` x=${record.x}` : ' (legacy full share)'}`);
   // x + ts: the client combines only same-split shares (mixing yields garbage).
   return { ok: true, share: { ...wrapped, ...(record.x ? { x: record.x } : {}), ts: record.ts } };
 }

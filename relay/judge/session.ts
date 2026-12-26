@@ -13,11 +13,12 @@ import { randomInt } from 'node:crypto';
 import type { Analyzer, Detection } from './analyzer.js';
 import { sha256Hex, type FrameSource } from './frames.js';
 import { CALIBRATION_TIMEOUT_MS, FIRST_FACE_TIMEOUT_MS, NeutralCalibrator, type CalibrationStep } from '../../src/core/face/calibration.js';
-import { ACTION_TIMEOUT_MS, ChallengeDetector } from '../../src/core/face/challenges.js';
+import { ACTION_TIMEOUT_MS, ChallengeDetector, CLOSE_HOLD_MS } from '../../src/core/face/challenges.js';
 import {
   CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN, noFaceMessage, type CaptureCue, type ChallengeAction,
 } from '../../src/core/face/cues.js';
 import { NO_LOG } from '../../src/core/face/debug.js';
+import { eyeChange, eyeChangeText, type EyePatch } from '../../src/core/face/eye-patch.js';
 import { faceScale, metricsOf, rollDegrees, type NeutralBaseline, type Point } from '../../src/core/face/landmarks.js';
 import { squareSide } from '../../src/core/capture-guide.js';
 import { averageDescriptors, classifySpread, compareFaces, descriptorSpread, ENROLLMENT_SAMPLES } from '../../src/core/face/matching.js';
@@ -41,6 +42,10 @@ export interface SessionStats {
   lastFrac: number; maxFrac: number;
   /** Where the session was when it ended: setup:frame, setup:leg1..3, setup:baseline, action:<name>, rest:<name>, capture:<n>. */
   stage: string;
+  /** Actions passed so far, in order: a failure at one action says little without what came before it. */
+  passed: string[];
+  /** eyeChangeText: did the picture change when the eyes closed? Logged to choose a limit from; NOTHING may decide on it yet (D0b.8). */
+  eyes: string;
   /** presenceSummary at the end: the no-face run in ms AND frames, the limits, elapsed. */
   presence: string;
   /** Largest sweep-frame distance from the canonical — logged so T1 can measure the gate (a number, not a face). -1 = not reached. */
@@ -53,7 +58,7 @@ export interface SessionStats {
 }
 export const newSessionStats = (): SessionStats => ({
   frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1, seconds: [],
-  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', presence: '',
+  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], eyes: 'none', presence: '',
 });
 
 export type CaptureFailure =
@@ -77,10 +82,11 @@ export function failureLine(f: CaptureFailure, s: SessionStats): string {
   const r = f as { reason?: string; action?: string };
   const luma = s.frames ? Math.round(s.lumaSum / s.frames) : '-';
   const frac = (x: number) => (x < 0 ? '-' : x.toFixed(3));
-  return `${f.kind}${r.reason ? `:${r.reason}` : r.action ? `:${r.action}` : ''} stage=${s.stage}`
+  return `${f.kind}${r.reason ? `:${r.reason}` : r.action ? `:${r.action}` : ''} stage=${s.stage} passed=${s.passed.join(',') || '-'}`
     + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks}`
     + ` framegap=${s.maxGapMs}ms size=${s.width}x${s.height} luma=${luma} frac=${frac(s.lastFrac)}/max${frac(s.maxFrac)}`
     + (s.sweepMax >= 0 ? ` sweepDist=${s.sweepMax.toFixed(3)}` : '')
+    + ` eyes=[${s.eyes}]`
     + (s.seconds.length ? ` second=[${s.seconds.map(x => `s${x.score}/ov${x.overlap}/sz${x.size}`).join(' ')}]` : '')
     + ` | ${s.presence}`;
 }
@@ -99,6 +105,8 @@ export interface JudgedSession {
  * slot until the 60 s setup deadline (d0-d14 §3.4 "static-photo DoS").
  */
 export const STATIC_RUN = 10;
+/** Open-eye patches kept per session (2 KB each). */
+const MAX_OPEN_EYES = 40;
 
 /**
  * Second look, at the other input size, for a frame in which the requested size found no face. TinyFaceDetector
@@ -130,6 +138,9 @@ class Judge {
   /** The newest analysed frame's bytes — held only until the next one, for a depth-leg descriptor. */
   private lastBytes: Uint8Array | null = null;
   private lastSize = 320;
+  /** Eye patches, by frame: open eyes (baseline, and rests other than the one after close-eyes) and the closing itself. */
+  private readonly openEyes: EyePatch[] = [];
+  private readonly closingEyes: { t: number; eyes: EyePatch }[] = [];
   /** Descriptors of the depth sweep's frames (legTags order); null where none came. */
   readonly legDescriptors: (number[] | null)[] = [];
 
@@ -181,11 +192,25 @@ class Judge {
       s.lastFrac = faceScale(a.pts) / squareSide(a.width, a.height);
       s.maxFrac = Math.max(s.maxFrac, s.lastFrac);
       markSeen(this.guard);
+      if (a.eyes) this.keepEyes(a.eyes, t);
     } else {
       if (a.count > 1) { s.multiFrames++; if (a.second && s.seconds.length < 8) s.seconds.push(a.second); } else s.noFace++;
       markMissed(this.guard);
     }
     return { ...a, idx, t };
+  }
+
+  private keepEyes(eyes: EyePatch, t: number): void {
+    const at = this.stats.stage;
+    if (at === 'action:close-eyes') this.closingEyes.push({ t, eyes });
+    else if ((at === 'setup:baseline' || (at.startsWith('rest:') && at !== 'rest:close-eyes')) && this.openEyes.length < MAX_OPEN_EYES) this.openEyes.push(eyes);
+  }
+
+  /** Once close-eyes has passed: its last CLOSE_HOLD_MS are the closed frames, exactly the span the detector required. */
+  noteEyes(): void {
+    if (!this.stats.passed.includes('close-eyes')) return;
+    const end = this.closingEyes.at(-1)?.t ?? 0;
+    this.stats.eyes = eyeChangeText(eyeChange(this.openEyes, this.closingEyes.filter(f => end - f.t <= CLOSE_HOLD_MS).map(f => f.eyes)));
   }
 
   private failCue(label: string): void {
@@ -375,10 +400,13 @@ async function judged(
     if (ended()) return { failure: ended()! };
     if (!seg) return { failure: presence.lost || judge.multi ? gone() : { kind: 'challenge', action } };
     actions.push({ action, ...seg });
+    stats.passed.push(action);
+    judge.noteEyes();
     ev.steps(i + 2, i + 2, total);
     ev.cue({ label: 'Relax your face', guide: 'hold', left: 0, right: 0 });
     judge.stage = `rest:${action}`;
     if (!await judge.holdPresence(1000, presence, true)) return { failure: ended() ?? gone() };
+    judge.noteEyes();
   }
   const s = await judge.samples(presence);
   if (ended()) return { failure: ended()! };

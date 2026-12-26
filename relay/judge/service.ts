@@ -328,7 +328,7 @@ export function createJudgeService(o: JudgeServiceOptions) {
       if (sess.purpose === 'recovery') {
         // This relay's own descriptor of the face that passed — the release gate's only input.
         const rel = await releaseOnJudgement({ accountId, network, descriptor: averageDescriptors(r.descriptors), ephPub: sess.ephPub, ip, role: 'judge' });
-        log(`[Judge] recovery judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} sweepDist=${stats.sweepMax.toFixed(3)} release=${rel.ok ? 'yes' : rel.refusal} | ${stats.presence}`);
+        log(`[Judge] recovery judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} sweepDist=${stats.sweepMax.toFixed(3)} eyes=[${stats.eyes}] release=${rel.ok ? 'yes' : rel.refusal} | ${stats.presence}`);
         if (!rel.ok) { send(ws, { type: 'result', ok: false, refusal: rel.refusal, error: rel.error, retryAfterS: rel.retryAfterS }); return; }
         const receipt = signReceipt({
           purpose: 'recovery', network, accountId, requestId, ticketsDigest, nullifier: '', frames: r.frames, segments: r.segments,
@@ -339,7 +339,7 @@ export function createJudgeService(o: JudgeServiceOptions) {
       }
       if (sess.purpose === 'rebind') {
         const reb = await rebindFace({ accountId, network, descriptor: averageDescriptors(r.descriptors), role: 'judge' });
-        log(`[Judge] rebind judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} sweepDist=${stats.sweepMax.toFixed(3)} rebound=${reb.ok ? 'yes' : reb.refusal} | ${stats.presence}`);
+        log(`[Judge] rebind judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} sweepDist=${stats.sweepMax.toFixed(3)} eyes=[${stats.eyes}] rebound=${reb.ok ? 'yes' : reb.refusal} | ${stats.presence}`);
         if (!reb.ok) { send(ws, { type: 'result', ok: false, refusal: reb.refusal, error: reb.error, retryAfterS: reb.retryAfterS }); return; }
         const receipt = signReceipt({
           purpose: 'rebind', network, accountId, requestId, ticketsDigest, nullifier: '', frames: r.frames, segments: r.segments,
@@ -357,7 +357,7 @@ export function createJudgeService(o: JudgeServiceOptions) {
         purpose: 'open', network, accountId, requestId, ticketsDigest, nullifier: out.nullifier, frames: r.frames, segments: r.segments,
         issuedAt: out.attestation.issuedAt, judgePub: self,
       }, o.attester.priv);
-      log(`[Judge] judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} framegap=${stats.maxGapMs}ms sweepDist=${stats.sweepMax.toFixed(3)} | ${stats.presence}`);
+      log(`[Judge] judged acct=${accountId.slice(0, 12)}… frames=${stats.frames} faces=${stats.faces} framegap=${stats.maxGapMs}ms sweepDist=${stats.sweepMax.toFixed(3)} eyes=[${stats.eyes}] | ${stats.presence}`);
       send(ws, { type: 'result', ok: true, attestation: out.attestation, nullifier: out.nullifier, receipt });
     } finally {
       clearTimeout(timer);

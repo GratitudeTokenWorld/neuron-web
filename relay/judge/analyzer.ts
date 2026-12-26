@@ -1,4 +1,5 @@
 /** What the judge and the checker need from a detector, so a test can stand in for the worker pool. */
+import type { EyePatch } from '../../src/core/face/eye-patch.js';
 import type { Point } from '../../src/core/face/landmarks.js';
 
 /** One decoded frame's faces. `pts` and `descriptor` only when exactly one face was found. */
@@ -6,6 +7,8 @@ export interface Detection {
   count: number;
   pts?: Point[];
   descriptor?: number[];
+  /** Exactly one face, and its eyes inside the picture: for the log's eye measurement only (eye-patch.ts). */
+  eyes?: EyePatch;
   width: number;
   height: number;
   luma: number;

@@ -6,14 +6,15 @@
  * no writes, no child processes, no addons) with an empty environment, so a
  * decoder bug cannot reach the relay's keys, shares or face DB (d0-d14 §8 #28).
  *
- * Plain Node (type stripping), not tsx: erasable syntax only, and one file of the
- * repo is imported (face/sface.ts, which imports nothing), so the permission set stays
- * these two files + node_modules + the model weights. The models are the client's own (`public/models`).
+ * Plain Node (type stripping), not tsx: erasable syntax only, and two files of the
+ * repo are imported (face/sface.ts, face/eye-patch.ts, which import nothing), so the permission set stays
+ * these three files + node_modules + the model weights. The models are the client's own (`public/models`).
  */
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { alignFace, FACE_MODEL, loadSface } from '../../src/core/face/sface.ts';
+import { sampleEyes } from '../../src/core/face/eye-patch.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -107,6 +108,7 @@ async function main() {
           result = {
             ...base, count: 1,
             pts: dets[0].landmarks.positions.map((p) => ({ x: p.x, y: p.y })),
+            eyes: sampleEyes(img.data, img.width, img.height, 3, dets[0].landmarks.positions) ?? undefined,
             descriptor: m.withDescriptor ? await faceNet.embed(alignFace(img.data, img.width, img.height, 3, dets[0].landmarks.positions)) : undefined,
           };
         }

@@ -10,6 +10,7 @@ import type { Analyzer, Detection } from './analyzer.js';
 import type { Frame, FrameSource } from './frames.js';
 import type { CaptureCue } from '../../src/core/face/cues.js';
 import type { Point } from '../../src/core/face/landmarks.js';
+import { sampleEyes } from '../../src/core/face/eye-patch.js';
 
 export interface Pose {
   /** Outer-eye span in px on a 640×480 feed (frac = span / 480). */
@@ -20,6 +21,8 @@ export interface Pose {
   faces: number;
   /** Which human (the fake descriptor). */
   who: number;
+  /** Dark lenses: the landmarks still "close", the picture does not change. */
+  shades?: boolean;
 }
 
 export const REST: Pose = { span: 110, depth: true, smile: false, mouth: false, brows: false, eyesClosed: false, turn: false, faces: 1, who: 1 };
@@ -87,6 +90,28 @@ export function descriptorOf(who: number): number[] {
   return Array.from({ length: 64 }, (_, j) => 3 + (6 * j) / 63).flatMap(w => [Math.cos(w * who) / 8, Math.sin(w * who) / 8]);
 }
 
+/**
+ * The picture around the eyes for `p`: skin, and per eye either a lens, a closed lid with its lash line, or an open
+ * eye (white, iris). `skin` is brightness 0-255; `noise` is per pixel; `gain` is the camera's exposure.
+ */
+export function paintEyes(p: Pose, o: { skin?: number; noise?: number; gain?: number; jitter?: number } = {}): { img: Uint8ClampedArray; pts: Point[] } {
+  const { skin = 150, noise = 3, gain = 1, jitter = 0.7 } = o;
+  const w = 640, h = 480, img = new Uint8ClampedArray(w * h * 3).fill(skin * gain);
+  const pts = landmarksOf(p);
+  for (const [a, b] of [[pts[36]!, pts[39]!], [pts[42]!, pts[45]!]] as const) {
+    const cx = (a.x + b.x) / 2, cy = a.y, half = (b.x - a.x) / 2;
+    for (let y = Math.floor(cy - half * 1.4); y <= cy + half * 1.4; y++) for (let x = Math.floor(cx - half * 1.8); x <= cx + half * 1.8; x++) {
+      const u = (x - cx) / half, v = (y - cy) / half;
+      let c = skin;
+      if (p.shades) c = 18 + 6 * u;
+      else if (p.eyesClosed) c = Math.abs(v - 0.15 * (1 - u * u)) < 0.07 && Math.abs(u) < 1 ? skin * 0.45 : skin * 0.95;
+      else if (Math.abs(v) < 0.42 * (1 - u * u)) c = u * u + v * v < 0.16 ? 35 : skin * 0.5 + 105;
+      for (let k = 0; k < 3; k++) img[(y * w + x) * 3 + k] = (c + (Math.random() - 0.5) * 2 * noise) * gain;
+    }
+  }
+  return { img, pts: pts.map(q => ({ x: q.x + (Math.random() - 0.5) * 2 * jitter, y: q.y + (Math.random() - 0.5) * 2 * jitter })) };
+}
+
 /** The detector, read back from the frame: as deterministic as a pinned wasm build should be. */
 export class FakeAnalyzer implements Analyzer {
   readonly size = 1;
@@ -98,7 +123,8 @@ export class FakeAnalyzer implements Analyzer {
     if (!p) return null;
     const base = { width: 640, height: 480, luma: 120 };
     if (p.faces !== 1) return { ...base, count: p.faces };
-    return { ...base, count: 1, pts: landmarksOf(p), descriptor: withDescriptor ? descriptorOf(p.who) : undefined };
+    const picture = paintEyes(p);
+    return { ...base, count: 1, pts: landmarksOf(p), eyes: sampleEyes(picture.img, 640, 480, 3, picture.pts) ?? undefined, descriptor: withDescriptor ? descriptorOf(p.who) : undefined };
   }
 }
 
