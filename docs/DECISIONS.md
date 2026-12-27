@@ -267,8 +267,11 @@ Direction only: nothing is built, and the open parts are in
 | **Holding is paid, reads are not.** Replaces paying per read (#30, and "no reward if there is no read" behind #33) once built | "Yes this is the right direction and instead of paying for reads which creates many problems we increase the number of copies for popular files" | — |
 | **The storer's 10 UNIT per GB per 30 days goes to the ten holders, 1 each**, instead of being burned (D2) | "I agree with paying 1 unit for the 10 copies" | — |
 | **Holding is proven by bursts of tiny random checks from other devices**, which also show a failing drive; spinning disks are not meant to be used | "A burst of tiny checks is also a good check for drive degradation/health and as for disk drives they should not use it in the first place" | — |
-| **A popular file gets more copies until no device is under heavy load** (extends D32 (c)). Who pays for copies past ten is open | "until the demand will create uniform demand so that no device is under intense operation" | — |
+| **A popular file gets more copies until no device is under heavy load** (extends D32 (c)). | "until the demand will create uniform demand so that no device is under intense operation" | — |
 | **The free gigabyte needs 10 GB offered to the network for free** | "in order to have 1 free GB you need to have 10GB free space yourself to offer for free to the network" | — |
+| **Copies past ten are paid in new UNIT**, at the same 1 UNIT per GB per 30 days, by how much the file is read | "Yes" | — |
+| **Space pays for space 1:10; anything stored beyond that is paid in UNIT.** Whether offered or filled space counts is open | "we could allow users to pay for space with space 1:10 and anything beyond that they gotta pay in units" | — |
+| **Reads stay as an extra check, not a reward** | "we can keep that as an extra check not as a reward system" | — |
 | **The tax above 2M UNIT (D28) is about owning UNIT**, not part of storage rewards | "the taxation system was in general for owning UNIT" | — |
 
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
