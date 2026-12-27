@@ -13,6 +13,7 @@ import { CHALLENGE_WINDOW_MS } from '../../ledger/engine-ledger';
 import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { fetchPendingSends, fetchHeadProof, fetchMintProof, type PendingSendsResult } from '../account-resolver';
 import { claimViaProofWith, ownHeadIsCurrent } from './proof-claim';
+import { gated, type OwnWriteGate } from './own-writes';
 
 export interface ClaimHost {
   ledger: Pick<EngineLedger,
@@ -30,9 +31,14 @@ export interface ClaimHost {
   emit(event: string, data: unknown): void;
   /** D21: has a referee recalled or pooled this send? (asked only for sends past the recall horizon) */
   voidedByReferees?(sendHash: string): Promise<boolean>;
+  /** A server's rule for its own chain (own-writes.ts); none in the browser. */
+  ownWriteGate?(): OwnWriteGate | undefined;
 }
 
 export class Claims {
+  /** Answers a server's gate counted (enough relays stated them); weak, so nothing to sweep. */
+  private readonly counted = new WeakSet<PendingSendsResult>();
+
   constructor(private readonly host: ClaimHost) {}
 
   /**
@@ -47,22 +53,27 @@ export class Claims {
     if (!appKeys) return; // not addressed to a local account
     const signer = engineKeysFromAppPrivate(appKeys.priv);
     const isNft = block.type === 'nft-send';
-    setTimeout(async () => {
+    const claim = async () => {
       if (ledger.isEquivocated(block.accountId)) return; // sender double-spent → don't honor
-      // Never claim on a stale own-head (see ownChainIsCurrent); the entry
-      // survives for the 20 s sweep.
-      if (!(await this.ownChainIsCurrent(block.recipient!))) return;
-      if (!isNft && await this.host.voidedByReferees?.(block.hash)) return;
-      const result = isNft
-        ? await ledger.createReceiveNft(block.recipient!, block.hash, signer)
-        : await ledger.createReceive(block.recipient!, block.hash, signer);
-      if (result.block) {
-        ledger.addBlock(result.block);
-        net.publishEngineBlock(result.block);
-        if (isNft) this.host.emit('nft:received', { from: block.accountId, tokenId: block.tokenId });
-        else this.host.emit('auto:received', { from: block.accountId, amount: Number(block.amount ?? 0) });
-      }
-    }, CHALLENGE_WINDOW_MS);
+      // Refused for now by a server's gate: the entry survives for the sweep, and the refusal cost no request.
+      await gated(this.host.ownWriteGate?.(), block.recipient!, async () => {
+        // Never claim on a stale own-head (see ownChainIsCurrent); the entry
+        // survives for the 20 s sweep.
+        if (!(await this.ownChainIsCurrent(block.recipient!))) return;
+        if (!isNft && await this.host.voidedByReferees?.(block.hash)) return;
+        const result = isNft
+          ? await ledger.createReceiveNft(block.recipient!, block.hash, signer)
+          : await ledger.createReceive(block.recipient!, block.hash, signer);
+        if (result.block) {
+          ledger.addBlock(result.block);
+          net.publishEngineBlock(result.block);
+          if (isNft) this.host.emit('nft:received', { from: block.accountId, tokenId: block.tokenId });
+          else this.host.emit('auto:received', { from: block.accountId, amount: Number(block.amount ?? 0) });
+        }
+      });
+    };
+    // Caught: thrown from a timer it would end a server's process. The entry stays for the sweep.
+    setTimeout(() => { claim().catch((e: unknown) => console.warn(`[Claims] not claimed yet: ${(e as Error).message}`)); }, CHALLENGE_WINDOW_MS);
   }
 
   // Fallback claim path: the receive events fire once per block hash (gossip
@@ -70,6 +81,11 @@ export class Claims {
   // ledger's unclaimed sends however they arrived. Runs 4 s after start, every
   // 20 s, and 1 s after addLocalKey().
   async sweepUnclaimedReceives(): Promise<void> {
+    // Never rejects: it runs from timers, where a throw would end a server's process. The next sweep tries again.
+    try { await this.sweep(); } catch (e) { console.warn(`[Claims] sweep failed: ${(e as Error).message}`); }
+  }
+
+  private async sweep(): Promise<void> {
     const { ledger, net } = this.host;
     for (const [pub, keys] of this.host.localKeys) {
       const signer = engineKeysFromAppPrivate(keys.priv); // localKeys holds app keys; the engine needs engine keys
@@ -77,24 +93,41 @@ export class Claims {
       // the common empty sweep costs nothing.
       const hasWork = ledger.getUnclaimedForAccount(pub).length > 0
         || ledger.getUnclaimedNftsForAccount(pub).length > 0;
-      if (hasWork && !(await this.ownChainIsCurrent(pub))) continue;
+      const gate = this.host.ownWriteGate?.();
+      if (hasWork && !gate && !(await this.ownChainIsCurrent(pub))) continue;
+      // A server's gate takes one block per sweep at most: the next waits for this one to reach its relays. It checks
+      // the head inside the gate, so a refused write costs no request.
+      let current = !gate;
+      const isCurrent = async () => current || (current = await this.ownChainIsCurrent(pub));
+      let refused = false;
       for (const { sendBlockHash, fromPub, amount } of ledger.getUnclaimedForAccount(pub)) {
         if (await this.host.voidedByReferees?.(sendBlockHash)) continue;
-        const result = await ledger.createReceive(pub, sendBlockHash, signer);
-        if (result.block) {
-          ledger.addBlock(result.block);
-          net.publishEngineBlock(result.block);
-          this.host.emit('auto:received', { from: fromPub, amount });
-        }
+        const done = await gated(gate, pub, async () => {
+          if (!await isCurrent()) return false;
+          const result = await ledger.createReceive(pub, sendBlockHash, signer);
+          if (result.block) {
+            ledger.addBlock(result.block);
+            net.publishEngineBlock(result.block);
+            this.host.emit('auto:received', { from: fromPub, amount });
+          }
+          return true;
+        });
+        if (!done) { refused = true; break; }
       }
+      if (refused) continue;
       // NFTs too — needed for same-node transfers, since a node gets none of its own gossip.
       for (const { nftSendHash, fromPub, tokenId } of ledger.getUnclaimedNftsForAccount(pub)) {
-        const result = await ledger.createReceiveNft(pub, nftSendHash, signer, tokenId);
-        if (result.block) {
-          ledger.addBlock(result.block);
-          net.publishEngineBlock(result.block);
-          this.host.emit('nft:received', { from: fromPub, tokenId });
-        }
+        const done = await gated(gate, pub, async () => {
+          if (!await isCurrent()) return false;
+          const result = await ledger.createReceiveNft(pub, nftSendHash, signer, tokenId);
+          if (result.block) {
+            ledger.addBlock(result.block);
+            net.publishEngineBlock(result.block);
+            this.host.emit('nft:received', { from: fromPub, tokenId });
+          }
+          return true;
+        });
+        if (!done) break;
       }
     }
   }
@@ -107,7 +140,15 @@ export class Claims {
   async checkPendingInbound(pub: string): Promise<void> {
     const { ledger } = this.host;
     try {
-      const pending = await fetchPendingSends(this.host.bases(), pub, ledger.network);
+      let pending = await fetchPendingSends(this.host.bases(), pub, ledger.network);
+      // A server counts a head only from enough relays (ownChainIsCurrent): asked once here, for every send below.
+      const gate = this.host.ownWriteGate?.();
+      if (gate && pending.sends.length > 0) {
+        const stated = await gate.relayHeadIndex(pub).catch(() => undefined);
+        if (stated === undefined) return;
+        pending = { ...pending, headIndex: Math.max(pending.headIndex, stated) };
+        this.counted.add(pending);
+      }
       // SAFETY GATE (see ownChainIsCurrent): behind the archive ⇒ resync and let
       // the 60 s backstop claim once current.
       if (!ownHeadIsCurrent(pending.headIndex, ledger.getAccountHead(pub)?.index)) {
@@ -152,12 +193,22 @@ export class Claims {
    * SAFETY GATE for every claim path: true iff our head for `pub` is at least
    * the archives' (`headIndex`). Claiming while behind forks OUR OWN chain,
    * which freezes the account as a double-spender (SUPERNODE.md → headIndex).
-   * Behind ⇒ resync and refuse. No relay answering ⇒ permissive, or claims deadlock.
+   * Behind ⇒ resync and refuse. No relay answering ⇒ permissive in the browser, or claims
+   * deadlock; a server (its gate) refuses unless enough relays answer, since it writes unwatched.
    * `pending`: an answer for `pub` already in hand — checked against the CURRENT
    * local head, so it is the same decision without the round trip.
    */
   async ownChainIsCurrent(pub: string, pending?: PendingSendsResult): Promise<boolean> {
     const { ledger } = this.host;
+    const gate = this.host.ownWriteGate?.();
+    if (gate) {
+      // An answer in hand counts only if the gate counted it: a bare one cannot say how many relays stated it.
+      const headIndex = pending && this.counted.has(pending) ? pending.headIndex : await gate.relayHeadIndex(pub).catch(() => undefined);
+      if (headIndex === undefined) return false;
+      if (ownHeadIsCurrent(headIndex, ledger.getAccountHead(pub)?.index)) return true;
+      this.host.resync(pub);
+      return false;
+    }
     try {
       const { headIndex } = pending ?? await fetchPendingSends(this.host.bases(), pub, ledger.network);
       if (!ownHeadIsCurrent(headIndex, ledger.getAccountHead(pub)?.index)) {

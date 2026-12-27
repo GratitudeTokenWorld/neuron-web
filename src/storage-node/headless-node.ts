@@ -1,10 +1,12 @@
 /**
  * The app's NeuronNode in plain Node, its records in a data directory (storage-node.md §2, §3; ARCHITECTURE §8.6).
  * A chain has one writer: before its first write after a start, the server's own chain is checked against every
- * relay it was given (engine/core/head-check.ts), and the key joins the node only if the check passes.
+ * relay it was given (engine/core/head-check.ts), and the key joins the node only if the check passes. After that,
+ * every own-chain block, the node's automatic ones included, waits for the one before it to be on the publish
+ * quorum (network/node/own-writes.ts).
  */
 import { NeuronNode, useContentStore } from '../network/node';
-import { bakedBootstrapAddrs, useNodeRecords, useServerTransport } from '../network/libp2p-network';
+import { bakedBootstrapAddrs, ServerResetError, useNodeRecords, useServerTransport } from '../network/libp2p-network';
 import type { SmokeStore } from '../network/smoke-store';
 import { useKeyValueStore, type KeyValueStore } from '../network/kv';
 import { generateKeyPair, type KeyPair } from '../core/crypto';
@@ -14,7 +16,9 @@ import { acceptJoinAnswer, encodeJoinRequest, newJoinRequest, parseJoinRequest }
 import { openDataDir } from './data-dir';
 import { checkMarkDir, hasPublished, markPublished } from './published-mark';
 import { installServerConstants, PRODUCTION_RELAYS } from './headless-constants';
-import { onQuorum, publishQuorum, relayHeads, type AskOptions } from './headless-relay-heads';
+import { answeredHeadIndex, onQuorum, publishQuorum, relayHeads, type AskOptions } from './headless-relay-heads';
+import { QuorumWriteGate } from '../network/node/own-writes';
+import { ConfigError } from './program-config';
 
 export interface ServerNodeOptions {
   dataDir: string;
@@ -43,6 +47,8 @@ export interface ServerNode {
   joinRequest(label: string): string;
   join(answer: string): Promise<Outcome>;
   registerProvider(capacityGB: number): Promise<Outcome>;
+  /** The own-chain head every write waits for to reach the publish quorum, and for how long; undefined: none waits. */
+  writesWaiting(): { index: number; waitedMs: number } | undefined;
   stop(): Promise<void>;
 }
 
@@ -58,7 +64,7 @@ function deviceKey(kv: KeyValueStore, network: string, dataDir: string): KeyPair
   if (raw === null) return null;
   // The parser's message would quote the key.
   try { const keys = JSON.parse(raw) as KeyPair; engineKeysFromAppPrivate(keys.priv); return keys; } catch {
-    throw new Error(`the device key for ${network} in ${dataDir} is damaged: not started`);
+    throw new ConfigError(`the device key for ${network} in ${dataDir} is damaged: not started`);
   }
 }
 
@@ -89,7 +95,7 @@ async function startOnce(o: ServerNodeOptions): Promise<ServerNode> {
   try {
     let keys = deviceKey(dir.kv, network, o.dataDir);
     if (!keys) {
-      if (!o.init) throw new Error(`${o.dataDir} holds no device key for ${network}: not started`);
+      if (!o.init) throw new ConfigError(`${o.dataDir} holds no device key for ${network}: not started`);
       keys = await generateKeyPair();
       dir.kv.set(keyName(network), JSON.stringify(keys));
     }
@@ -101,8 +107,19 @@ async function startOnce(o: ServerNodeOptions): Promise<ServerNode> {
     useContentStore(o.contentStore);
     useServerTransport();
     const started = node = new NeuronNode(network);
+    const gate = new QuorumWriteGate({
+      governs: (p) => p === pub,
+      chain: (p) => started.ledger.getAccountChain(p),
+      onQuorum: (hash) => onQuorum(relays, network, hash, quorum, 0, ask),
+      relayHeadIndex: (p) => answeredHeadIndex(relays, network, p, relays.length - quorum + 1, ask),
+      save: (block) => started.net.saveEngineBlock(block),
+      publish: (block) => started.net.publishEngineBlock(block),
+      log,
+    });
+    started.useOwnWriteGate(gate);
     started.net.on('generation:refused', (g) => log(`the network states reset generation ${g}: these records are kept, the operator decides`));
-    await started.start();
+    // Only the operator can answer a reset: no restart helps.
+    await started.start().catch((e: unknown) => { throw e instanceof ServerResetError ? new ConfigError(e.message) : e; });
     // Before any write: relays join a shard's topic only once a peer subscribes to it, and a block sent first is lost.
     started.net.subscribeEngineShard(started.ledger.getShardOf(pub));
 
@@ -122,14 +139,27 @@ async function startOnce(o: ServerNodeOptions): Promise<ServerNode> {
       await new Promise(r => setTimeout(r, 2_000));
     }
     if (!check.write) {
-      throw new Error(`refusing to write (${check.reason}): ${check.detail}${check.reason === 'missing' ? MISSING_HELP : ''}`);
+      const why = `refusing to write (${check.reason}): ${check.detail}`;
+      // `missing` is this disk's own fact. The others are relays' words, and one relay's lie must not stop a node for good.
+      throw check.reason === 'missing' ? new ConfigError(why + MISSING_HELP) : new Error(why);
     }
-    if (head()) started.addLocalKey(pub, appKeys);
+    if (head()) {
+      started.addLocalKey(pub, appKeys);
+      void gate.settle(pub);   // the check asks less than the publish quorum: a head short of it is sent again
+    }
     log(`started as ${pub.slice(0, 12)}… with its chain to #${head()?.index ?? -1}`);
+    if (quorum === relays.length) {
+      log(`each block needs all ${relays.length} relay(s): while any one is down, this node writes nothing (give it more relays)`);
+    }
 
-    /** The publish rule: a block is written only once the one before it is on the quorum. */
-    const headOnQuorum = async () => { const h = head(); return !h || onQuorum(relays, network, h.hash, quorum, within, ask); };
-    const published = async (hash: string): Promise<Outcome> => await onQuorum(relays, network, hash, quorum, within, ask)
+    /** The publish rule (the gate asks once; a command waits up to `within`). */
+    const onQuorumNow = async (hash: string) => {
+      const held = await onQuorum(relays, network, hash, quorum, within, ask);
+      if (held) gate.confirm(pub, hash);
+      return held;
+    };
+    const headOnQuorum = async () => { const h = head(); return !h || onQuorumNow(h.hash); };
+    const published = async (hash: string): Promise<Outcome> => await onQuorumNow(hash)
       ? { ok: true } : { ok: false, error: `written, but fewer than ${quorum} relay(s) hold it yet` };
 
     let stopped = false;
@@ -166,14 +196,13 @@ async function startOnce(o: ServerNodeOptions): Promise<ServerNode> {
         if (!await headOnQuorum()) return { ok: false, error: `the last block is not on ${quorum} relay(s) yet` };
         const r = await started.registerStorage(pub, capacityGB, appKeys);
         if (!r.success) return { ok: false, error: r.error ?? 'not registered' };
-        const block = head()!;
-        await started.net.saveEngineBlock(block);
-        return published(block.hash);
+        return published(head()!.hash);   // saved by the gate before it let the next write in
       },
+      writesWaiting: () => gate.waiting(pub),
       async stop() {
         if (stopped) return;   // a second stop must not free the process for another node while one runs
         stopped = true;
-        try { await started.stop(); await dir.close(); } finally { running = false; }
+        try { await gate.stop(); await started.stop(); await dir.close(); } finally { running = false; }
       },
     };
   } catch (e) {

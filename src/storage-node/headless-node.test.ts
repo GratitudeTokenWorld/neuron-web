@@ -51,6 +51,8 @@ import { topicGeneration } from '../network/p2p/topics';
 import { getDeviceId } from '../network/node/device';
 import { testIdentity } from '../engine/core/test-identity';
 import { testLedger } from '../ledger/test-ledger';
+import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
+import { ConfigError } from './program-config';
 
 // Valid peer IDs (the production relays'), on addresses nothing listens at.
 const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWAMF9ayzQ5ZzyamP3kfmpW5M5amx5UYPrqeX9TJ8qEKMR';
@@ -112,7 +114,7 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-const start = async (extra: { init?: boolean; relays?: string[]; markDir?: string; dataDir?: string; confirmWithinMs?: number } = {}) => {
+const start = async (extra: { init?: boolean; relays?: string[]; markDir?: string; dataDir?: string; confirmWithinMs?: number; log?: (m: string) => void } = {}) => {
   running = await startServerNode({ dataDir, markDir, relays: [A, B], contentStore: noBlocks, log: () => {}, confirmWithinMs: 5_000, ...extra });
   return running;
 };
@@ -184,7 +186,9 @@ describe('startServerNode', () => {
     for (const r of relays) r.blocks.clear();
     await fs.rm(dataDir, { recursive: true });
     await fs.cp(fresh, dataDir, { recursive: true });
-    await expect(start()).rejects.toThrow(/refusing to write \(missing\).*pair the new key again/);
+    const e = await start().then(() => undefined, (x: unknown) => x);
+    expect(e).toBeInstanceOf(ConfigError);
+    expect((e as Error).message).toMatch(/refusing to write \(missing\).*pair the new key again/);
     // An empty mark directory (an unmounted volume's mount point) is refused, not read as "never published".
     await fs.rm(markDir, { recursive: true }); await fs.mkdir(markDir);
     await expect(start()).rejects.toThrow('is not a mark directory');
@@ -217,7 +221,9 @@ describe('startServerNode', () => {
     const head = other.blocks.get(chain[1]!)!;
     other.blocks.delete(head.hash);
     other.blocks.set('f'.repeat(64), { ...head, hash: 'f'.repeat(64) });
-    await expect(start()).rejects.toThrow(/refusing to write \(differs\)/);
+    const e = await start().then(() => undefined, (x: unknown) => x);
+    expect((e as Error).message).toMatch(/refusing to write \(differs\)/);
+    expect(e).not.toBeInstanceOf(ConfigError);   // one relay's word: tried again, never stopped for good
   });
 
   it('no relay reached: unconfirmed, not started', async () => {
@@ -233,6 +239,7 @@ describe('startServerNode', () => {
   });
 
   it('a missing relay list stops the start before anything is created', async () => {
+    await expect(start({ init: true, relays: [] })).rejects.toThrow(ConfigError);
     await expect(start({ init: true, relays: [] })).rejects.toThrow('no relays given');
     expect(existsSync(dataDir)).toBe(false);
     expect(existsSync(markDir)).toBe(false);
@@ -261,6 +268,7 @@ describe('startServerNode', () => {
   it('without init, a data directory with no device key is refused', async () => {
     const dir = await openDataDir(dataDir, { init: true }); await dir.close();
     await fs.mkdir(markDir); await fs.writeFile(join(markDir, 'neuron-marks'), '');
+    await expect(start()).rejects.toThrow(ConfigError);
     await expect(start()).rejects.toThrow('holds no device key');
   });
 
@@ -328,6 +336,151 @@ describe('startServerNode', () => {
     await expect(start({ markDir: link })).rejects.toThrow('inside the data directory');
   });
 
+  describe('every own-chain write waits for the block before it on the publish quorum (network/node/own-writes.ts)', () => {
+    /** The gate's clock (performance.now), moved by hand. */
+    let skew = 0;
+    beforeEach(() => {
+      skew = 0;
+      const real = performance.now.bind(performance);
+      vi.spyOn(performance, 'now').mockImplementation(() => real() + skew);
+    });
+    const keysOf = (s: ServerNode) => s.node.localKeys.get(s.pub)!;
+
+    it('the first write after a start, its head on one relay of two: refused, the head sent again, then written', async () => {
+      const { pub, chain } = await joinedAndRegistered();
+      relays[1]!.blocks.delete(chain[1]!);   // B lags with our prefix: the start passes on A alone (need 1 of 2)
+      const s = await start();
+      expect(await s.node.deregisterStorage(pub, keysOf(s))).toEqual({ success: false, error: expect.stringMatching(/not on enough relays/) });
+      expect(s.node.ledger.getAccountChain(pub)).toHaveLength(2);
+      await vi.waitFor(() => expect(relays[1]!.blocks.has(chain[1]!)).toBe(true));
+      skew += 2_000;
+      expect((await s.node.deregisterStorage(pub, keysOf(s))).success).toBe(true);
+      expect(s.node.ledger.getAccountChain(pub)).toHaveLength(3);
+    });
+
+    it('a block written while a relay missed it is sent again before anything is built on it', async () => {
+      const own = await owner();
+      const s = await start({ init: true, confirmWithinMs: 300 });
+      expect((await s.join(own.answer(s.joinRequest('box')))).ok).toBe(true);
+      relays[1]!.receives = false;
+      expect((await s.registerProvider(1)).ok).toBe(false);
+      const register = s.node.ledger.getAccountHead(s.pub)!;
+      relays[1]!.receives = true;
+      expect((await s.node.deregisterStorage(s.pub, keysOf(s))).success).toBe(false);   // asked about too soon: no request
+      expect(relays[1]!.blocks.has(register.hash)).toBe(false);
+      skew += 2_000;
+      expect((await s.node.deregisterStorage(s.pub, keysOf(s))).success).toBe(false);
+      await vi.waitFor(() => expect(relays[1]!.blocks.has(register.hash)).toBe(true));
+      skew += 4_000;
+      expect((await s.node.deregisterStorage(s.pub, keysOf(s))).success).toBe(true);
+      expect(s.node.ledger.getAccountChain(s.pub).map(b => b.type)).toEqual(['sub-open', 'storage-register', 'storage-deregister']);
+    });
+
+    /** Started with one relay of two up, so the head is short of the quorum and every write waits; then none is up. */
+    async function startWaiting(): Promise<ServerNode> {
+      relays[1]!.up = false;
+      const s = await start();
+      await vi.waitFor(() => expect(s.writesWaiting()?.index).toBe(1));   // the gate asked by itself, with nothing to write
+      relays[0]!.up = false;
+      return s;
+    }
+
+    it('relays down: writes are refused with bounded requests, claims refuse on silence, storage writes wait', async () => {
+      const { pub } = await joinedAndRegistered();
+      const s = await startWaiting();
+      let calls = 0;
+      vi.stubGlobal('fetch', (input: string | URL | Request) => { calls++; return fakeFetch(input); });
+      for (let i = 0; i < 50; i++) expect((await s.node.deregisterStorage(pub, keysOf(s))).success).toBe(false);
+      expect(calls).toBeLessThanOrEqual(2);   // at most the gate's own next round of two relays, never one per write
+      const claims = (s.node as unknown as { claims: { ownChainIsCurrent(p: string): Promise<boolean> } }).claims;
+      expect(await claims.ownChainIsCurrent(pub)).toBe(false);
+      const storage = s.node.storage as unknown as { commits: { commitIfChanged(p: string): Promise<{ waiting?: true }> }; economy: { deps: { ownWriteGate(): unknown } } };
+      expect((await storage.commits.commitIfChanged(pub)).waiting).toBe(true);
+      expect(storage.economy.deps.ownWriteGate()).toBeDefined();
+      expect(s.node.ledger.getAccountChain(pub)).toHaveLength(2);
+    });
+
+    it('the node\'s other own-chain writers ask the gate too: checkpoints, recall, sub revoke', async () => {
+      const { pub } = await joinedAndRegistered();
+      const s = await startWaiting();
+      const signer = engineKeysFromAppPrivate(keysOf(s).priv);
+      const logged = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await s.node.checkpointBeforeSend(pub, signer, 1);
+      expect(logged).toHaveBeenCalledWith(expect.stringMatching(/\[Checkpoint\] not checked: .*not on enough relays/));
+      expect(await s.node.checkpointBeforeNftSend(pub, signer, 'token')).toMatch(/not on enough relays/);
+      expect(await s.node.revokeSub(pub, 'someone', signer)).toEqual({ error: expect.stringMatching(/not on enough relays/) });
+      const chain = s.node.ledger.getAccountChain(pub);
+      const fakeSend = { ...chain[1]!, type: 'send' as const, hash: 'e'.repeat(64) };
+      vi.spyOn(s.node.ledger, 'getAccountChain').mockReturnValue([fakeSend, ...chain]);
+      expect(await s.node.recallSend(pub, fakeSend.hash, signer)).toEqual({ error: expect.stringMatching(/not on enough relays/) });
+    });
+
+    it('a head the command\'s own wait saw on the quorum is not asked about again by the gate', async () => {
+      const own = await owner();
+      const s = await start({ init: true });
+      expect((await s.join(own.answer(s.joinRequest('box')))).ok).toBe(true);
+      const open = s.node.ledger.getAccountHead(s.pub)!.hash;
+      let asked = 0;
+      vi.stubGlobal('fetch', (input: string | URL | Request) => {
+        if (new URL(String(input)).searchParams.get('hash') === open) asked++;
+        return fakeFetch(input);
+      });
+      expect((await s.registerProvider(1)).ok).toBe(true);
+      expect(asked).toBe(2);   // one round of two relays: registerProvider's own wait, and nothing from the gate after it
+    });
+
+    it('claims count a head only from n − quorum + 1 relays: one of three is not enough', async () => {
+      const { pub } = await joinedAndRegistered();
+      const C = '/ip4/10.0.0.3/tcp/9090/ws/p2p/12D3KooWGevVHA9YJu5AS2esekoR2BpUAFPX2jjZwtiytPaH288d';
+      relays.push(relay(C));   // holds nothing yet: it lags with our prefix
+      const s = await start({ relays: [A, B, C] });
+      const claims = (s.node as unknown as { claims: { ownChainIsCurrent(p: string): Promise<boolean> } }).claims;
+      expect(await claims.ownChainIsCurrent(pub)).toBe(true);
+      relays[1]!.up = false; relays[2]!.up = false;
+      expect(await claims.ownChainIsCurrent(pub)).toBe(false);
+    });
+
+    it('a refused head reaches the operator: the log says it, writesWaiting tells a stalled node from an idle one', async () => {
+      const { pub } = await joinedAndRegistered();
+      const said: string[] = [];
+      const s = await start({ log: (m) => said.push(m) });
+      expect(s.writesWaiting()).toBeUndefined();
+      expect(said).toContainEqual(expect.stringMatching(/needs all 2 relay\(s\): while any one is down, this node writes nothing/));
+      for (const r of relays) r.up = false;
+      expect((await s.node.deregisterStorage(pub, keysOf(s))).success).toBe(false);
+      expect(said).toContainEqual(expect.stringMatching(/own chain #1 is not on the publish quorum/));
+      skew += 5_000;
+      expect(s.writesWaiting()).toEqual({ index: 1, waitedMs: expect.any(Number) });
+      expect(s.writesWaiting()!.waitedMs).toBeGreaterThanOrEqual(5_000);
+    });
+
+    it('three relays (quorum 2): one down does not stop the writes, and nothing warns at the start', async () => {
+      const { pub } = await joinedAndRegistered();
+      const C = '/ip4/10.0.0.3/tcp/9090/ws/p2p/12D3KooWGevVHA9YJu5AS2esekoR2BpUAFPX2jjZwtiytPaH288d';
+      relays.push(relay(C));
+      const said: string[] = [];
+      const s = await start({ relays: [A, B, C], log: (m) => said.push(m) });
+      expect(said.filter(m => /needs all/.test(m))).toEqual([]);
+      relays[2]!.up = false;
+      expect((await s.node.deregisterStorage(pub, keysOf(s))).success).toBe(true);
+    });
+
+    it('stop() while writes wait: neither is written, and stop returns', async () => {
+      const { pub } = await joinedAndRegistered();
+      const s = await start();
+      vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+        if (new URL(String(input)).pathname === '/block') await new Promise(r => setTimeout(r, 300));
+        return fakeFetch(input);
+      });
+      const first = s.node.deregisterStorage(pub, keysOf(s));
+      const second = s.node.registerStorage(pub, 2, keysOf(s));
+      await new Promise(r => setTimeout(r, 50));
+      await stop();
+      expect([(await first).success, (await second).success]).toEqual([false, false]);
+      expect(s.node.ledger.getAccountChain(pub)).toHaveLength(2);
+    });
+  });
+
   describe('the network\'s epoch (testnet resets)', () => {
     const generation = (s: ServerNode) => (s.node.net as unknown as { generation: number }).generation;
 
@@ -363,7 +516,9 @@ describe('startServerNode', () => {
       for (const r of relays) r.generation = 9;
       const { pub, chain } = await joinedAndRegistered();
       for (const r of relays) r.generation = stated;
-      await expect(start()).rejects.toThrow(/never reset automatically.*init on an empty one/);
+      const e = await start().then(() => undefined, (x: unknown) => x);
+      expect(e).toBeInstanceOf(ConfigError);   // no restart helps: the program exits 78
+      expect((e as Error).message).toMatch(/never reset automatically.*init on an empty one/);
       for (const r of relays) r.generation = 9;
       const s = await start();
       expect(s.node.ledger.getAccountChain(pub).map(b => b.hash)).toEqual(chain);

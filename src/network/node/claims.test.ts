@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 
 // Counting fakes for the archive queries Claims makes.
 const archive = vi.hoisted(() => ({
@@ -17,6 +17,7 @@ vi.mock('../account-resolver', () => ({
 }));
 
 import { Claims, type ClaimHost } from './claims';
+import { generateKeyPair } from '../../core/crypto';
 
 function host(settled: ReadonlySet<string> = new Set()) {
   const resynced: string[] = [];
@@ -70,5 +71,136 @@ describe('checkPendingInbound — one archive round trip for the own-head gate',
     const { h } = host();
     await new Claims(h).claimViaProof('me', 's1', 'h1');
     expect(archive.pendingCalls).toBe(1);
+  });
+});
+
+describe('a server\'s gate over every claim path (own-writes.ts)', () => {
+  beforeEach(() => {
+    archive.pendingCalls = 0;
+    archive.headProofCalls = 0;
+    archive.headIndex = -1;
+    archive.sends = [{ sender: 's1', blockHash: 'h1', shard: 0, type: 'send' }];
+  });
+
+  /** A host whose ledger offers three payments and three NFTs; the gate lets `allow` writes through. */
+  let appKeys: Awaited<ReturnType<typeof generateKeyPair>>;
+  beforeAll(async () => { appKeys = await generateKeyPair(); });
+
+  function gatedHost(o: { relayHead?: number; allow?: number } = {}) {
+    const created: string[] = [];
+    let runs = 0, allowed = o.allow ?? 0, heads = 0;
+    const gate = {
+      run: async <T>(_pub: string, write: () => Promise<T>) => { runs++; return allowed-- > 0 ? write() : undefined; },
+      relayHeadIndex: async () => { heads++; return o.relayHead; },
+    };
+    const { h, resynced } = host();
+    Object.assign(h, {
+      localKeys: new Map([['me', appKeys]]),
+      ownWriteGate: () => gate,
+      net: { publishEngineBlock: () => {}, saveEngineBlock: async () => {}, subscribeEngineShard: () => {} },
+    });
+    Object.assign(h.ledger, {
+      isEquivocated: () => false,
+      getUnclaimedForAccount: () => [1, 2, 3].map(i => ({ sendBlockHash: `p${i}`, fromPub: 'x', amount: 1 })),
+      getUnclaimedNftsForAccount: () => [1, 2, 3].map(i => ({ nftSendHash: `n${i}`, fromPub: 'x', tokenId: `t${i}` })),
+      createReceive: async (_p: string, hash: string) => { created.push(hash); return { block: { hash: `r-${hash}` } }; },
+      createReceiveNft: async (_p: string, hash: string) => { created.push(hash); return { block: { hash: `r-${hash}` } }; },
+      addBlock: () => ({ success: true }),
+    });
+    return { h, created, resynced, runs: () => runs, heads: () => heads };
+  }
+
+  it('no relay answering: a server claims nothing (the browser stays permissive, above)', async () => {
+    const { h, heads } = gatedHost({ relayHead: undefined, allow: 9 });
+    const claims = new Claims(h);
+    expect(await claims.ownChainIsCurrent('me')).toBe(false);
+    await claims.checkPendingInbound('me');
+    expect(archive.headProofCalls).toBe(0);
+    expect(heads()).toBe(2);                     // one each: the pending sends are not tried one by one
+  });
+
+  it('offline discovery: one counted answer for every send, its head checked against the current local one', async () => {
+    archive.sends = [1, 2, 3].map((i) => ({ sender: `s${i}`, blockHash: `h${i}`, shard: 0, type: 'send' as const }));
+    const { h, heads } = gatedHost({ relayHead: -1 });
+    await new Claims(h).checkPendingInbound('me');
+    expect([archive.headProofCalls, heads()]).toEqual([3, 1]);
+    const behind = gatedHost({ relayHead: 2 });
+    await new Claims(behind.h).checkPendingInbound('me');
+    expect([archive.headProofCalls, behind.resynced]).toEqual([3, ['me']]);
+  });
+
+  it('offline discovery with nothing pending asks the gate nothing', async () => {
+    archive.sends = [];
+    const { h, heads } = gatedHost({ relayHead: -1 });
+    await new Claims(h).checkPendingInbound('me');
+    expect(heads()).toBe(0);
+  });
+
+  it('a server behind the relays resyncs and refuses, whatever answer is in hand', async () => {
+    const { h, resynced } = gatedHost({ relayHead: 4 });
+    expect(await new Claims(h).ownChainIsCurrent('me', { headIndex: -1, sends: [] })).toBe(false);
+    expect(resynced).toEqual(['me']);
+  });
+
+  it('the sweep writes through the gate, and stops asking once it refuses', async () => {
+    const { h, created, runs } = gatedHost({ relayHead: -1, allow: 1 });
+    await new Claims(h).sweepUnclaimedReceives();
+    expect(created).toEqual(['p1']);
+    expect(runs()).toBe(2);                      // the refusal ends this account's sweep: the next sweep retries
+  });
+
+  it('the sweep\'s NFT claims go through the gate too', async () => {
+    const { h, created } = gatedHost({ relayHead: -1, allow: 0 });
+    Object.assign(h.ledger, { getUnclaimedForAccount: () => [] });
+    await new Claims(h).sweepUnclaimedReceives();
+    expect(created).toEqual([]);
+  });
+
+  it('a claim the gate refuses costs no request: the head is asked for only inside the gate', async () => {
+    const refused = gatedHost({ relayHead: -1, allow: 0 });
+    await new Claims(refused.h).sweepUnclaimedReceives();
+    expect([refused.runs(), refused.heads()]).toEqual([1, 0]);
+    const allowed = gatedHost({ relayHead: -1, allow: 2 });
+    await new Claims(allowed.h).sweepUnclaimedReceives();
+    expect(allowed.heads()).toBe(1);             // asked once for the sweep, not once per claim
+  });
+
+  it('inside the gate, a server behind or unanswered claims nothing', async () => {
+    const silent = gatedHost({ relayHead: undefined, allow: 9 });
+    await new Claims(silent.h).sweepUnclaimedReceives();
+    expect([silent.created, silent.runs()]).toEqual([[], 1]);
+    const behind = gatedHost({ relayHead: 4, allow: 9 });
+    await new Claims(behind.h).sweepUnclaimedReceives();
+    expect([behind.created, behind.resynced]).toEqual([[], ['me']]);
+  });
+
+  it('a claim that throws never rejects from its timer: on a server that would end the process', async () => {
+    const said = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { h } = gatedHost({ relayHead: -1, allow: 9 });
+      Object.assign(h.ledger, { createReceive: async () => { throw new Error('EIO'); } });
+      await new Claims(h).sweepUnclaimedReceives();
+      expect(said.mock.calls.flat()).toEqual([expect.stringMatching(/sweep failed: EIO/)]);
+      vi.useFakeTimers();
+      await new Claims(h).autoReceiveEngine({ type: 'send', recipient: 'me', hash: 'p9', accountId: 'x' } as never);
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+      // A rejection left unhandled would fail this run by itself.
+      expect(said.mock.calls.flat().at(-1)).toMatch(/not claimed yet: EIO/);
+    } finally { vi.useRealTimers(); said.mockRestore(); }
+  });
+
+  it('the challenge-window claim goes through the gate; refused, it writes nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      const { h, created, heads } = gatedHost({ relayHead: -1, allow: 0 });
+      await new Claims(h).autoReceiveEngine({ type: 'send', recipient: 'me', hash: 'p9', accountId: 'x' } as never);
+      await vi.runAllTimersAsync();
+      expect([created, heads()]).toEqual([[], 0]);   // refused before any request
+      const behind = gatedHost({ relayHead: 4, allow: 1 });
+      await new Claims(behind.h).autoReceiveEngine({ type: 'send', recipient: 'me', hash: 'p9', accountId: 'x' } as never);
+      await vi.runAllTimersAsync();
+      expect([behind.created, behind.resynced]).toEqual([[], ['me']]);   // let in, the head still checked
+    } finally { vi.useRealTimers(); }
   });
 });

@@ -19,7 +19,8 @@ import { storageChargePeriodMs } from '../../engine/content/storage-charge';
 const P = storageChargePeriodMs();
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-async function setup(files: Array<{ cid: string; sizeBytes: number; timestamp: number }>) {
+type Gate = NonNullable<ConstructorParameters<typeof StorageCommits>[0]['ownWriteGate']>;
+async function setup(files: Array<{ cid: string; sizeBytes: number; timestamp: number }>, ownWriteGate?: Gate) {
   const ledger = testLedger();
   const app = await appKeyPair();
   const keys = engineKeysFromAppPrivate(app.priv);
@@ -27,8 +28,8 @@ async function setup(files: Array<{ cid: string; sizeBytes: number; timestamp: n
   await ledger.openAccount(keys.pub, keys, { nullifier: nid, attestations: attestAt(keys.pub, deriveCommitment(nid, keys.pub)) });
   const record = [...files];
   const commits = new StorageCommits({
-    ledger, localKeys: new Map([[keys.pub, app]]), filesOf: () => record,
-  }, 1_000);
+    ledger, localKeys: new Map([[keys.pub, app]]), filesOf: () => record, ownWriteGate,
+  }, 1_000, 20_000);
   return { ledger, keys, record, commits };
 }
 
@@ -73,6 +74,58 @@ describe('StorageCommits', () => {
     const chain = ledger.getAccountChain(keys.pub);
     expect(chain.filter(b => b.type === 'storage-commit')).toHaveLength(1);
     expect(latestCommit(chain)?.storage?.fileCount).toBe(5);
+  });
+
+  it('a commit a server\'s gate refuses for now is tried again later, never lost, and not after stop()', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    let asked = 0;
+    const gate = { run: async () => { asked++; return undefined; }, relayHeadIndex: async () => undefined };
+    const { ledger, keys, record, commits } = await setup([], () => gate);
+    record.push({ cid: 'a', sizeBytes: 100, timestamp: 1 });
+    expect(await commits.commitIfChanged(keys.pub)).toEqual({ skipped: 'waiting for the relays', waiting: true });
+    asked = 0;
+    commits.schedule(keys.pub);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(asked).toBe(1);
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(asked).toBe(1);                        // not a spin: once per retry interval
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(asked).toBe(2);
+    commits.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asked).toBe(2);
+    expect(ledger.getAccountChain(keys.pub).filter(b => b.type === 'storage-commit')).toHaveLength(0);
+  });
+
+  it('a commit under way when stop() runs arms no retry', async () => {
+    vi.useFakeTimers();
+    let asked = 0, answer!: (v: undefined) => void;
+    const gate = { run: () => { asked++; return new Promise<undefined>(r => { answer = r; }); }, relayHeadIndex: async () => undefined };
+    const { keys, record, commits } = await setup([], () => gate);
+    record.push({ cid: 'a', sizeBytes: 100, timestamp: 1 });
+    commits.schedule(keys.pub);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(asked).toBe(1);
+    commits.stop();
+    answer(undefined);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asked).toBe(1);
+  });
+
+  it('a retried commit is written once the gate lets it', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    let allow = false;
+    const gate = { run: async <T>(_p: string, w: () => Promise<T>) => allow ? w() : undefined, relayHeadIndex: async () => undefined };
+    const { ledger, keys, record, commits } = await setup([], () => gate);
+    record.push({ cid: 'a', sizeBytes: 100, timestamp: 1 });
+    commits.schedule(keys.pub);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ledger.getAccountChain(keys.pub)).toHaveLength(1);
+    allow = true;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(ledger.getAccountChain(keys.pub).filter(b => b.type === 'storage-commit')).toHaveLength(1);
   });
 
   it('commitUpToDate compares the root and the total, not just the total', () => {

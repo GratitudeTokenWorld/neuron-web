@@ -8,6 +8,7 @@ import { bakedBootstrapAddrs, peerIdFromMultiaddr } from '../network/p2p/relay-i
 import { REQUIRED_ATTESTERS, DEV_ATTESTERS, DEV_RECALL_AFTER_MS } from '../ledger/engine/types';
 import { storageTiming, STORAGE_TIMING_PROFILES } from '../engine/content/provider-ledger';
 import { TEST_FACE_BUILD } from '../core/test-face';
+import { ConfigError } from './program-config';
 
 /** vite.config.ts BOOTSTRAP_ADDRS without LOCAL_ONLY (headless-constants.test.ts keeps the two equal). */
 export const PRODUCTION_RELAYS: readonly string[] = [
@@ -38,11 +39,11 @@ export function relayListError(relays: unknown): string | undefined {
  */
 export function installServerConstants(relays: readonly string[] = PRODUCTION_RELAYS): void {
   const bad = relayListError(relays);
-  if (bad) throw new Error(`${bad}: not started`);
+  if (bad) throw new ConfigError(`${bad}: not started`);
   const g = globalThis as Record<string, unknown>;
   for (const [name, value] of Object.entries(PRODUCTION_VALUES)) {
     if (g[name] !== undefined && JSON.stringify(g[name]) !== JSON.stringify(value)) {
-      throw new Error(`${name} is set to a development value: not started`);
+      throw new ConfigError(`${name} is set to a development value: not started`);
     }
   }
   const effective = [

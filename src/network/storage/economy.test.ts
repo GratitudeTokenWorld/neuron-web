@@ -175,6 +175,22 @@ describe('ReadEconomy — receipts are held per local provider', () => {
     expect(e.settlementReceipts(A.pub)).toHaveLength(3);
   });
 
+  it('a settlement a server\'s gate refuses for now is not made, and keeps every receipt for the next tick', async () => {
+    const { e, settle } = economy({ local: [A, B], registered: [A, B] });
+    const asked: string[] = [];
+    (e as unknown as { deps: EconomyDeps }).deps.ownWriteGate = () => ({
+      run: async <T>(pub: string, write: () => Promise<T>) => { asked.push(pub); return pub === A.pub ? undefined : write(); },
+      relayHeadIndex: async () => undefined,
+    });
+    for (const h of honest.slice(0, 3)) e.acceptReadReceipt(receipt(h, A.pub));
+    for (const h of honest.slice(3, 6)) e.acceptReadReceipt(receipt(h, B.pub));
+    atEndOfPeriod();
+    await e.settleIfDue();
+    expect(asked).toEqual([A.pub, B.pub]);       // A's refusal does not stop B's settlement
+    expect(settle.mock.calls.map(c => c[0])).toEqual([B.pub]);
+    expect(e.settlementReceipts(A.pub)).toHaveLength(3);
+  });
+
   it('sweep drops the bucket of an account no longer on this node', () => {
     const { e } = economy({ local: [A] });
     e.acceptReadReceipt(receipt(honest[0]!, A.pub));

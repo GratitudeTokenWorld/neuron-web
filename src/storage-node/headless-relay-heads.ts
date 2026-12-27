@@ -71,3 +71,26 @@ export async function onQuorum(
     await new Promise(r => setTimeout(r, o.pollMs ?? 1_000));
   }
 }
+
+/**
+ * The highest index the relays archive for `pub`, once at least `need` of them answered (head-check.ts: every set
+ * that large meets the quorum holding the newest published block); undefined when fewer did.
+ */
+export async function answeredHeadIndex(
+  relays: readonly string[], network: string, pub: string, need: number, o: AskOptions = {},
+): Promise<number | undefined> {
+  const { fetchFn = (...a) => fetch(...a), timeoutMs = 5_000 } = o;
+  const answers = await Promise.all(relays.map(async (addr) => {
+    const base = relayHttpBase(addr);
+    if (!base) return undefined;
+    try {
+      const res = await fetchFn(`${base}/pending-sends?pub=${encodeURIComponent(pub)}&network=${encodeURIComponent(network)}`,
+        { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) return undefined;
+      const { headIndex } = await res.json() as { headIndex?: unknown };
+      return Number.isSafeInteger(headIndex) && (headIndex as number) >= -1 ? headIndex as number : undefined;
+    } catch { return undefined; }
+  }));
+  const stated = answers.filter((a): a is number => a !== undefined);
+  return stated.length >= Math.max(1, need) ? Math.max(...stated) : undefined;
+}

@@ -78,6 +78,9 @@ let serverTransport = false;
  * each a gossip direct peer; WebSockets only, with no circuit reservation and no libp2p WebRTC, which nothing uses to
  * reach a server and whose native code must not stop it. The browser's start is unchanged.
  */
+/** The network was reset and a server's records were not: only its operator can answer that. */
+export class ServerResetError extends Error {}
+
 export function useServerTransport(on = true): void { serverTransport = on; }
 
 /**
@@ -806,7 +809,7 @@ export class Libp2pNetwork extends EventEmitter {
       this.generation = stated;
       this.saveGeneration();
     } else if (stated >= 0 && stated !== this.generation) {
-      throw new Error(`the network states generation ${stated}, these records ${this.generation}: a server is never reset automatically: not started.`
+      throw new ServerResetError(`the network states generation ${stated}, these records ${this.generation}: a server is never reset automatically: not started.`
         + ' If the network was reset, move this data directory away, start with init on an empty one, and pair the new key');
     }
   }

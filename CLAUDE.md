@@ -62,6 +62,7 @@ silently.
 ```sh
 npm run dev          # Vite dev server + auto-spawned relay
 npm run relay        # standalone relay (tsx relay/server.ts)
+npm run storage-node # a Linux storage node: init | join | run | status (docs/STORAGE-NODE.md; Node 24+)
 npm run build        # → dist/
 npm test             # vitest: src/**/*.test.ts and relay/**/*.test.ts
 npm run typecheck    # engine, storage, relay, app and app-in-Node — all must stay at 0
@@ -75,7 +76,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-27): **3,563 tests, two of them Linux-only and one opt-in (a server on a live local relay, `NEURON_LIVE_RELAY=1`), no expected-fail holes / 292 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding` and `sim/holder-audit` measure wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2026-12-27): **3,668 tests, three of them Linux-only and two opt-in (a server, and its program, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 300 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding` and `sim/holder-audit` measure wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -110,6 +111,7 @@ Baseline (2026-12-27): **3,563 tests, two of them Linux-only and one opt-in (a s
 | [PROPOSALS.md](docs/PROPOSALS.md) | researched options awaiting Lucian (evidence in `docs/research/<date>/`) |
 | [SCREENING.md](docs/SCREENING.md) | defect classes to screen and stress-test for |
 | [CUSTODY-PROOFS.md](docs/CUSTODY-PROOFS.md) | storage custody and proof design |
+| [STORAGE-NODE.md](docs/STORAGE-NODE.md) | running a storage node on a Linux server, for its operator |
 | [SUPERNODE.md](docs/SUPERNODE.md) / [CLOUD.md](docs/CLOUD.md) | relay operations / cloudify provisioning |
 | [TESTPLAN.md](docs/TESTPLAN.md) | the manual + automated E2E matrix (T1–T10) |
 
@@ -148,7 +150,8 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)
 src/storage/      Node block backends: filesystem (default, CI), packed files, opt-in S3 client, disk in front
                   of an account + its spending limit (all used only by tests so far, §8.6)
-src/storage-node/ for a Linux storage node, unused by the app so far (§8.6): rtc-adapter (node-datachannel for smoke),
+src/storage-node/ the Linux storage node (§8.6; docs/STORAGE-NODE.md): headless-program (init, join, run, status)
+                  + program-* (settings, directories, offer, status, how it ends), rtc-adapter (node-datachannel for smoke),
                   block-store (names, ranges, 503) + space (operator's limit, eviction, leases on disk) behind
                   SmokeStore via block-store-served, journal + file-records + data-dir (what the browser keeps in
                   IndexedDB and localStorage), headless-node (the app's node in plain Node; its key joins only once

@@ -1861,7 +1861,7 @@ against a holder that is fine, so such callers must retry. `TieredBackend` never
 answers that way: an unreachable account or a used-up budget throws.
 
 **What a server node puts in front of a backend** (`src/storage-node/`, built and
-attacked 2026-12-27; `block-store-served.ts` puts it behind `SmokeStore`, **no program runs it yet**):
+attacked 2026-12-27; `block-store-served.ts` puts it behind `SmokeStore`):
 - `block-store.ts` translates the app's block names to the backends' hex, reads
   only the range asked for, and answers "not found" only when the backend said
   so: any failure to ask is `503`, or an outage would start repairs. A short
@@ -1889,7 +1889,7 @@ attacked 2026-12-27; `block-store-served.ts` puts it behind `SmokeStore`, **no p
   whole. The defaults for time, memory and parallel pushes are ASSUMED.
 
 **What a server node remembers** (`src/storage-node/`, 2026-12-27, tested on a
-Linux disk, **used by nothing yet**): the network layer reaches its records
+Linux disk): the network layer reaches its records
 through `network/node-records.ts` and its small values through `network/kv.ts`;
 the browser's IndexedDB and localStorage stay the defaults.
 - `journal.ts` / `file-records.ts` keep both in a snapshot plus a journal. A save
@@ -1908,9 +1908,33 @@ the browser's IndexedDB and localStorage stay the defaults.
   take it; any other number stops the start, and nothing is wiped: one relay's word
   must not cost a server its chain. After a real reset the operator starts afresh.
 - Known limits: every record is held in memory; a peer asking for a chain is
-  answered from the ledger, so it can see a block a few milliseconds before it is on disk;
-  what the node writes by itself (claims, settlement, checkpoints) does not yet wait for the
-  block before it to be on a majority of the relays, as joining and registering do.
+  answered from the ledger, so it can see a block a few milliseconds before it is on disk.
+
+**When a server may write its own chain** (`network/node/own-writes.ts`, 2026-12-27; the browser sets no gate and
+writes as before). A block is created only once the one before it is on a majority of the server's relays, one write
+at a time, from creating it until it is saved. This covers what the node writes by itself (claims, settlement,
+commits, checkpoints) and its commands.
+- A block short of the majority is sent again and asked about after 2 s, doubling to 5 min, also when nothing more is
+  to be written. Each refusal is logged, and the status tells a waiting node from an idle one.
+- With two relays the majority is both: while either is down, the server writes nothing. It says so at the start.
+- A claim needs the chain's head stated by enough relays. That number carries no proof, so one configured relay that
+  overstates it stops the claims, and only the claims.
+- A failed save is logged and never thrown, and an unsaved block is not sent.
+- Not covered: two copies of one disk started at the same moment; the app's own create-then-submit calls
+  (`neuronchain-api.ts`, `src/ui/`), which a server does not make.
+
+**The program** (`headless-program-main.ts`, `npm run storage-node -- init|join|run|status`; operators:
+[STORAGE-NODE.md](STORAGE-NODE.md)). Local disk only.
+- Its directories carry markers that only `init` writes, so a disk not mounted never reads as a first start. The
+  block and index markers name one node, and both directories are locked: two nodes never share a block directory.
+- The offer must fit the disk less 256 MB (ASSUMED), and is refused below what is leased for files. The disk is
+  measured every 10 s, and below 256 MB free the node takes in nothing new.
+- It exits 78 on what only the operator can fix (settings, a network reset, a lost chain, key or index), and the
+  service does not restart it. Everything else exits 1 and is retried without a limit, spaced up to 5 min:
+  a start limit would turn a relay outage of minutes into a stop for good. A relay's claim that the chain is
+  behind or different is in the second group, so that one lying relay cannot stop a node for good.
+- Known limits: it cannot tell whether it can be reached from outside; there is no way to hand copies over and
+  leave; its peer ID changes at every start.
 
 **What an account may cost its operator** (`src/storage/transfer-budget.ts`). A
 request is counted before it is sent, so many readers at once cannot pass the
@@ -1935,8 +1959,7 @@ cost more disk than it says.
 A browser page can read and push blocks to such a server over WebRTC
 (`src/storage-node/rtc-adapter.ts`, driven by `scripts/storage-node-proof/`;
 research/2026-12-26/storage-node-browser-proof.md) — a proof, used by nothing in
-the app. Running a server node under a device account is decided (D33.1) and
-unbuilt.
+the app.
 
 > **Constraint (Lucian, 2026-08-10): any S3 adapter or gateway is MANUALLY
 > CONFIGURED by the node operator — never a default, never auto-discovered,

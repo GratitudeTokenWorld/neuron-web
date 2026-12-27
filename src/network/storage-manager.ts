@@ -72,6 +72,7 @@ import { WithdrawalClock } from './storage/withdrawal-clock';
 import { admitConfirmedHolder, noteAssigned } from './storage/confirmed-holders';
 import { Nominations, type Nomination } from './storage/nominations';
 import { StorageCommits } from './storage/storage-commits';
+import type { OwnWriteGate } from './node/own-writes';
 import { HolderListPublisher, type HolderListTransport } from './storage/holder-list-publisher';
 import { ListedHolders, pickAcrossLists } from './storage/listed-holders';
 import type { HolderList } from '../engine/content/holder-list';
@@ -274,7 +275,8 @@ export class StorageManager extends EventEmitter {
       network: () => ledger.network,
       saveTracked: (cid, tracked) => this.saveTracked(cid, tracked),
     });
-    this.commits = new StorageCommits({ ledger, localKeys, filesOf: pub => this.files.filesOf(pub) });
+    const ownWriteGate = () => this.ownWriteGate;
+    this.commits = new StorageCommits({ ledger, localKeys, filesOf: pub => this.files.filesOf(pub), ownWriteGate });
     const isProvider = (pub: string) => (this.providerOf(pub)?.capacityGB ?? 0) > 0;
     this.proven = new ProvenProviders({
       ask: (addr, nonce) => store.askProviderProof(addr, nonce),
@@ -285,6 +287,7 @@ export class StorageManager extends EventEmitter {
       localKeys, ledger, store,
       providerBySmokeAddr: addr => this.proven.at(addr),
       isCut: pub => this.proofs.isCut(pub),
+      ownWriteGate,
     });
     this.presence = new ProviderPresence({
       ledger, net, store,
@@ -474,6 +477,12 @@ export class StorageManager extends EventEmitter {
   }
 
   private calibrationTransport: CalibrationTransport | undefined;
+  private ownWriteGate: OwnWriteGate | undefined;
+
+  /** A server's rule for its own chain, over settlements and commits (node.ts → useOwnWriteGate). */
+  setOwnWriteGate(gate: OwnWriteGate | undefined): void {
+    this.ownWriteGate = gate;
+  }
 
   /** Wire calibration results to the relays (node.ts, DECISIONS.md D11). */
   setCalibrationTransport(transport: CalibrationTransport): void {

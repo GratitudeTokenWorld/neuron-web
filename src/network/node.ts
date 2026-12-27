@@ -28,6 +28,7 @@ import {
   sweepWithdrawn, requireAnswer, WITHDRAWAL_FULL_CHECK_KEY, PER_CID_RECORD_LIMIT, RECENT_WITHDRAWALS_LIMIT,
 } from './node/withdrawal-sweep';
 import { Claims } from './node/claims';
+import { gated, type OwnWriteGate } from './node/own-writes';
 import { ClaimEvidence } from './node/claim-evidence';
 import { ChainStarts } from './node/chain-starts';
 import { checkpointBeforeSend } from './node/checkpoints';
@@ -48,6 +49,9 @@ export interface NodeStats {
   peerId: string;
   peerCount: number;
 }
+
+/** A server's own-chain write refused for now (node/own-writes.ts); the browser never sees it. */
+const WAIT_FOR_RELAYS = 'the last block is not on enough relays yet: try again shortly';
 
 /** File records asked of one relay before a read. */
 const SOURCE_ROWS = 10;
@@ -73,6 +77,8 @@ export class NeuronNode extends EventEmitter {
   private readonly claims: Claims;
   private readonly claimEvidence: ClaimEvidence;
   private readonly starts: ChainStarts;
+  /** A server's rule for its own chain (node/own-writes.ts); never set in the browser. */
+  private ownWriteGate: OwnWriteGate | undefined;
 
   private status: 'stopped' | 'running' | 'validating' = 'stopped';
   private startTime: number | null = null;
@@ -143,6 +149,7 @@ export class NeuronNode extends EventEmitter {
       bases: () => this.relayResolveBases(),
       resync: (accountId, sendHash) => this.engineResyncAccount(accountId, sendHash),
       emit: (event, data) => this.emit(event, data),
+      ownWriteGate: () => this.ownWriteGate,
       // D21: a send old enough to have been recalled is claimed only if no referee voided it.
       voidedByReferees: async (sendHash) => {
         const send = this.ledger.allBlocks.get(sendHash);
@@ -200,6 +207,12 @@ export class NeuronNode extends EventEmitter {
   }
 
   private eventsWired = false;
+
+  /** Every own-chain block this node creates by itself asks `gate` first (a server, before start()). */
+  useOwnWriteGate(gate: OwnWriteGate): void {
+    this.ownWriteGate = gate;
+    this.storage.setOwnWriteGate(gate);
+  }
 
   /** A one-shot timer stop() cancels (lifecycleTimers). */
   private later(fn: () => void, ms: number): void {
@@ -665,9 +678,13 @@ export class NeuronNode extends EventEmitter {
    */
   async checkpointBeforeSend(pub: string, keys: SignerKeys, amount: number): Promise<void> {
     try {
-      const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, BigInt(Math.round(amount)));
-      if (r.block) {
-        const sub = await this.submitBlock(r.block);
+      const written = await gated(this.ownWriteGate, pub, async () => {
+        const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, BigInt(Math.round(amount)));
+        return { r, sub: r.block ? await this.submitBlock(r.block) : undefined };
+      });
+      if (!written) { console.log(`[Checkpoint] not checked: ${WAIT_FOR_RELAYS}`); return; }
+      const { r, sub } = written;
+      if (r.block && sub) {
         console.log(`[Checkpoint] wrote #${r.block.index} (${r.reason})${sub.success ? '' : ` — submit failed: ${sub.error}`}`);
       } else if (r.error) {
         console.log(`[Checkpoint] due (${r.reason}) but not written: ${r.error}`);
@@ -683,10 +700,12 @@ export class NeuronNode extends EventEmitter {
   async recallSend(pub: string, sendHash: string, keys: SignerKeys): Promise<RecallAttempt> {
     const send = this.ledger.getAccountChain(pub).find(b => b.hash === sendHash);
     if (!send || send.type !== 'send') return { error: 'not a send of this account' };
-    const r = await recallSend(this.ledger, this.relayResolveBases(), pub, send, keys);
-    if (!r.block) return r;
-    const sub = await this.submitBlock(r.block);
-    return sub.success ? r : { error: sub.error ?? 'submit failed' };
+    return await gated(this.ownWriteGate, pub, async (): Promise<RecallAttempt> => {
+      const r = await recallSend(this.ledger, this.relayResolveBases(), pub, send, keys);
+      if (!r.block) return r;
+      const sub = await this.submitBlock(r.block);
+      return sub.success ? r : { error: sub.error ?? 'submit failed' };
+    }) ?? { error: WAIT_FOR_RELAYS };
   }
 
   /**
@@ -697,9 +716,13 @@ export class NeuronNode extends EventEmitter {
    */
   async checkpointBeforeNftSend(pub: string, keys: SignerKeys, tokenId: string): Promise<string | undefined> {
     for (let attempt = 0; ; attempt++) {
-      const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, 0n, Date.now(), undefined, tokenId);
-      if (r.block) {
-        const sub = await this.submitBlock(r.block);
+      const written = await gated(this.ownWriteGate, pub, async () => {
+        const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, 0n, Date.now(), undefined, tokenId);
+        return { r, sub: r.block ? await this.submitBlock(r.block) : undefined };
+      });
+      if (!written) return WAIT_FOR_RELAYS;
+      const { r, sub } = written;
+      if (r.block && sub) {
         console.log(`[Checkpoint] wrote #${r.block.index} (${r.reason})${sub.success ? '' : ` — submit failed: ${sub.error}`}`);
         return sub.success ? undefined : sub.error ?? 'checkpoint not accepted';
       }
@@ -718,11 +741,13 @@ export class NeuronNode extends EventEmitter {
    */
   async revokeSub(main: string, sub: string, keys: SignerKeys): Promise<RevokeAttempt> {
     for (let attempt = 0; ; attempt++) {
-      const r = await revokeSub(this.ledger, this.relayResolveBases(), main, sub, keys);
-      if (r.block) {
-        const done = await this.submitBlock(r.block);
-        return done.success ? r : { error: done.error ?? 'submit failed' };
-      }
+      const written = await gated(this.ownWriteGate, main, async () => {
+        const r = await revokeSub(this.ledger, this.relayResolveBases(), main, sub, keys);
+        return { r, done: r.block ? await this.submitBlock(r.block) : undefined };
+      });
+      if (!written) return { error: WAIT_FOR_RELAYS };
+      const { r, done } = written;
+      if (r.block && done) return done.success ? r : { error: done.error ?? 'submit failed' };
       if ((r.floor === undefined && !r.missing) || attempt >= 2) return r;
       if (r.missing) for (const b of this.ledger.getAccountChain(sub)) this.net.publishEngineBlock(b);
       if (r.floor !== undefined) this.engineResyncAccount(sub);
@@ -957,11 +982,13 @@ export class NeuronNode extends EventEmitter {
 
   /** Register as a storage provider. capacityGB = 0 deregisters. */
   async registerStorage(pub: string, capacityGB: number, keys: KeyPair): Promise<{ success: boolean; error?: string }> {
-    const result = await this.ledger.createStorageRegister(
-      pub, capacityGB, engineKeysFromAppPrivate(keys.priv), getDeviceId(),
-    );
-    if (!result.block) return { success: false, error: result.error };
-    const submitResult = await this.submitBlock(result.block);
+    const submitResult = await gated(this.ownWriteGate, pub, async () => {
+      const result = await this.ledger.createStorageRegister(
+        pub, capacityGB, engineKeysFromAppPrivate(keys.priv), getDeviceId(),
+      );
+      if (!result.block) return { success: false, error: result.error };
+      return this.submitBlock(result.block);
+    }) ?? { success: false, error: WAIT_FOR_RELAYS };
     if (submitResult.success) {
       setTimeout(() => this.storage.broadcastStorageStats(pub, keys).catch(() => {}), 2_000);
     }
@@ -978,9 +1005,11 @@ export class NeuronNode extends EventEmitter {
 
   /** Deregister from the storage ledger entirely. */
   async deregisterStorage(pub: string, keys: KeyPair): Promise<{ success: boolean; error?: string }> {
-    const result = await this.ledger.createStorageDeregister(pub, engineKeysFromAppPrivate(keys.priv));
-    if (!result.block) return { success: false, error: result.error };
-    const submitResult = await this.submitBlock(result.block);
+    const submitResult = await gated(this.ownWriteGate, pub, async () => {
+      const result = await this.ledger.createStorageDeregister(pub, engineKeysFromAppPrivate(keys.priv));
+      if (!result.block) return { success: false, error: result.error };
+      return this.submitBlock(result.block);
+    }) ?? { success: false, error: WAIT_FOR_RELAYS };
     if (submitResult.success) {
       setTimeout(() => this.storage.broadcastStorageStats(pub, keys).catch(() => {}), 2_000);
     }

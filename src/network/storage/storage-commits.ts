@@ -15,6 +15,7 @@ import type { Block } from '../../engine/core/block';
 import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { publishCommitment, priorityOrder, type OwnedFile, type PublishCommitment } from '../../engine/content/publish-commitment';
 import { coveredFiles } from '../../engine/content/storage-charge';
+import { gated, type OwnWriteGate } from '../node/own-writes';
 
 /**
  * Quiet time before a changed record is committed, so an upload session of
@@ -24,10 +25,15 @@ import { coveredFiles } from '../../engine/content/storage-charge';
  */
 export const COMMIT_DEBOUNCE_MS = 5_000;
 
+/** A commit a server's gate refused for now is tried again after this long. ASSUMED: the node's 20 s sweep cadence. */
+export const COMMIT_RETRY_MS = 20_000;
+
 export interface CommitDeps {
   ledger: Pick<EngineLedger, 'getAccountHead' | 'getAccountChain' | 'createStorageCommit' | 'storageStatus'>;
   localKeys: Map<string, KeyPair>;
   filesOf: (pub: string) => OwnedFile[];
+  /** A server's rule for its own chain (node/own-writes.ts); none in the browser. */
+  ownWriteGate?: () => OwnWriteGate | undefined;
 }
 
 /** The latest commit on an account's chain (the record it declared), if any. */
@@ -45,28 +51,43 @@ export function commitUpToDate(chain: readonly Block[], c: PublishCommitment): b
 
 export class StorageCommits {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Bumped by stop(): a commit under way when it ran must not arm its retry. */
+  private epoch = 0;
 
-  constructor(private readonly deps: CommitDeps, private readonly debounceMs = COMMIT_DEBOUNCE_MS) {}
+  constructor(
+    private readonly deps: CommitDeps, private readonly debounceMs = COMMIT_DEBOUNCE_MS, private readonly retryMs = COMMIT_RETRY_MS,
+  ) {}
 
   /** This device changed `pub`'s record: commit once it settles. */
-  schedule(pub: string): void {
+  schedule(pub: string, delayMs = this.debounceMs): void {
     const t = this.timers.get(pub);
     if (t) clearTimeout(t);
+    const epoch = this.epoch;
     this.timers.set(pub, setTimeout(() => {
       this.timers.delete(pub);
-      void this.commitIfChanged(pub).catch(err =>
+      void this.commitIfChanged(pub).then(r => {
+        if (r.waiting && epoch === this.epoch && !this.timers.has(pub)) this.schedule(pub, this.retryMs);
+      }, err =>
         console.warn(`[StorageManager] storage commit for ${pub.slice(0, 12)}… failed: ${err instanceof Error ? err.message : String(err)}`));
-    }, this.debounceMs));
+    }, delayMs));
   }
 
-  /** Write a commit if the chain does not already declare this record. Returns the block, or why not. */
-  async commitIfChanged(pub: string): Promise<{ block?: Block; skipped?: string; error?: string }> {
+  /**
+   * Write a commit if the chain does not already declare this record. Returns the block, or why not; `waiting`:
+   * a server's last block is not on its relays yet.
+   */
+  async commitIfChanged(pub: string): Promise<{ block?: Block; skipped?: string; error?: string; waiting?: true }> {
     const keys = this.deps.localKeys.get(pub);
     if (!keys) return { skipped: 'no local key' };
     if (!this.deps.ledger.getAccountHead(pub)) return { skipped: 'account not opened here' };
-    const c = publishCommitment(this.deps.filesOf(pub));
-    if (commitUpToDate(this.deps.ledger.getAccountChain(pub), c)) return { skipped: 'the chain already declares this record' };
-    const res = await this.deps.ledger.createStorageCommit(pub, engineKeysFromAppPrivate(keys.priv), c);
+    const written = await gated(this.deps.ownWriteGate?.(), pub, async () => {
+      const c = publishCommitment(this.deps.filesOf(pub));
+      if (commitUpToDate(this.deps.ledger.getAccountChain(pub), c)) return { c, skipped: 'the chain already declares this record' };
+      return { c, ...await this.deps.ledger.createStorageCommit(pub, engineKeysFromAppPrivate(keys.priv), c) };
+    });
+    if (!written) return { skipped: 'waiting for the relays', waiting: true };
+    const { c, ...res } = written;
+    if ('skipped' in res) return { skipped: res.skipped };
     if (res.error) {
       console.warn(`[StorageManager] storage commit for ${pub.slice(0, 12)}… refused: ${res.error}`);
       return { error: res.error };
@@ -95,6 +116,7 @@ export class StorageCommits {
   }
 
   stop(): void {
+    this.epoch++;
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
   }

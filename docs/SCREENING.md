@@ -929,6 +929,21 @@ Size limits make it worse, not better: the limit IS what raises the error. For e
 socket, stream or child process a stranger can reach, ask what handles its `'error'`,
 and test with input past the limit and with bytes that are not the protocol.
 
+### 35. A server's start that destroys, or that stops for good (2026-12-27)
+
+A server starts with nobody watching, from settings somebody typed. The attack on the storage program, before anyone
+ran it, found four ways that goes wrong:
+- **A limit applied before it is judged.** A slipped decimal point in the offered space deleted every held block at
+  the next start, before any check ran.
+- **A restart limit against somebody else's outage.** Ten failed starts in 15 minutes and systemd gives up, so a relay
+  down for a few minutes would have stopped every node until its operator came.
+- **The reverse: no limit on what no restart can fix.** A wrong address or a network reset then retries for ever. Exit
+  differently for "try again" and "somebody must act".
+- **Two settings files naming one directory.** Each node took the other's blocks for spares and deleted them. A marker
+  must name its owner, not only its kind.
+
+Ask of every start: what does it delete, and who has agreed? What ends the retries, and what starts them again?
+
 ## Stress-test for these
 
 Ordered by what would hurt most, not by ease.

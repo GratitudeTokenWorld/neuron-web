@@ -10,6 +10,7 @@ import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { SmokeStore } from '../smoke-store';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
+import { gated, type OwnWriteGate } from '../node/own-writes';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import {
   ReaderReceiptBook, ReceiptLedger, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, resumeEvidence, isRegressionRefusal,
@@ -36,6 +37,8 @@ export interface EconomyDeps {
   providerBySmokeAddr: (addr: string) => string | undefined | Promise<string | undefined>;
   /** A device its own main has revoked (holder-proofs.ts): what it serves earns nothing new. */
   isCut?: (provider: string) => boolean;
+  /** A server's rule for its own chain (node/own-writes.ts); none in the browser. */
+  ownWriteGate?: () => OwnWriteGate | undefined;
   /** Override `MAX_PENDING_RECEIPTS_PER_PROVIDER` (tests). */
   pendingCapPerProvider?: number;
 }
@@ -293,7 +296,10 @@ export class ReadEconomy {
       const roots = { serviceRoot: serviceRecordRoot(ledger.providerLedger.settledFor(pub)) };
 
       // Blocks are signed with the ENGINE key; the app keypair is a JWK (key-bridge.ts).
-      const res = await ledger.createStorageSettle(pub, engineKeysFromAppPrivate(keys.priv), envelopes, due.periodIndex, roots);
+      const res = await gated(this.deps.ownWriteGate?.(), pub,
+        () => ledger.createStorageSettle(pub, engineKeysFromAppPrivate(keys.priv), envelopes, due.periodIndex, roots));
+      // Not yet (a server's last block is not on its relays): the receipts wait for the next tick.
+      if (!res) continue;
       if (res.error) {
         // Say why (SCREENING.md §2).
         console.warn(`[StorageManager] settlement for ${pub.slice(0, 12)}… refused: ${res.error}`);

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { relayHeads, onQuorum } from './headless-relay-heads';
+import { relayHeads, onQuorum, answeredHeadIndex } from './headless-relay-heads';
 import { blockToBase64 } from '../engine/core/block-codec';
 import { generateKeyPair } from '../engine/core/keys';
 import { testIdentity } from '../engine/core/test-identity';
@@ -52,4 +52,24 @@ describe('onQuorum', () => {
     expect(await onQuorum([RELAY], 'testnet', 'ab', 1, 400, { fetchFn, pollMs: 50 })).toBe(false);
     expect(performance.now() - t0).toBeLessThan(3_000);
   }, 10_000);
+});
+
+describe('answeredHeadIndex', () => {
+  const OTHER = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWFnPycrNLF6BLmpS2VikcjRoyYLPqShEpZnhyajkFXWJQ';
+  const oneAnswers = (async (input: string | URL | Request) => {
+    if (new URL(String(input)).hostname === '10.0.0.1') return json({ headIndex: 3, sends: [] });
+    throw new TypeError('fetch failed');
+  }) as typeof fetch;
+
+  it('counts only when enough relays answered: one of two is not two', async () => {
+    expect(await answeredHeadIndex([RELAY, OTHER], 'testnet', 'ab', 2, { fetchFn: oneAnswers })).toBeUndefined();
+    expect(await answeredHeadIndex([RELAY, OTHER], 'testnet', 'ab', 1, { fetchFn: oneAnswers })).toBe(3);
+  });
+
+  it('silence, a bare array or a bad index is no answer, even when one is needed', async () => {
+    for (const body of [[], { headIndex: 'x' }, { headIndex: -2 }]) {
+      const fetchFn = (async () => json(body)) as typeof fetch;
+      expect(await answeredHeadIndex([RELAY], 'testnet', 'ab', 0, { fetchFn })).toBeUndefined();
+    }
+  });
 });

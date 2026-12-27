@@ -1,0 +1,58 @@
+# The storage node program (src/storage-node/headless-program-main.ts) under systemd.
+# Installed by scripts/setup-storage-node.sh, which adds a drop-in with the repository path, the data,
+# mark and block directories (ReadWritePaths) and the mounts they need (RequiresMountsFor).
+# Before the first start: init and join, as the setup script prints.
+
+[Unit]
+Description=Neuron storage node
+After=network-online.target
+Wants=network-online.target
+# Never gives up: a start fails (exit 1) while the relays do not answer, and with a start limit a relay outage of a
+# few minutes would leave every node stopped until an operator came. The growing delay below spaces the attempts.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=neuron-storage
+Group=neuron-storage
+WorkingDirectory=/opt/neuron-web
+ExecStart=/usr/bin/node --import tsx /opt/neuron-web/src/storage-node/headless-program-main.ts run --config /etc/neuron-storage/config.json
+Restart=on-failure
+RestartSec=15s
+# systemd 254 and later: the delay grows to 5 min over 5 failed starts in a row (older ones keep 15 s).
+RestartSteps=5
+RestartMaxDelaySec=5min
+# 78: a setting the operator must fix (headless-program-main.ts); restarting cannot help.
+RestartPreventExitStatus=78
+# The program gives up its own clean stop after 20 s (program-process.ts).
+TimeoutStopSec=30s
+UMask=0077
+Environment=NODE_ENV=production
+LimitNOFILE=65536
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/neuron-storage
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+# AF_NETLINK: WebRTC (node-datachannel) lists the network interfaces for its candidates.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Not MemoryDenyWriteExecute: Node's JIT writes executable memory. No SystemCallFilter: not tried with the native WebRTC library.
+
+[Install]
+WantedBy=multi-user.target

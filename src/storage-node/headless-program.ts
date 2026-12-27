@@ -1,0 +1,147 @@
+/**
+ * The storage node program's commands (storage-node.md §6, step 8; ARCHITECTURE §8.6): init, join, run, status.
+ * Local disk only. Loaded by headless-program-main.ts once the WebRTC globals are in place.
+ */
+import { join } from 'node:path';
+import { startServerNode, type ServerNode } from './headless-node';
+import { noBlocks } from './headless-no-blocks';
+import { SmokeStore } from '../network/smoke-store';
+import { bakedBootstrapAddrs, peerIdFromMultiaddr } from '../network/p2p/relay-info';
+import { joinFingerprint } from '../engine/core/join-request';
+import type { ServedBlocks } from './block-store-served';
+import { RecordDir } from './file-records-dir';
+import { onQuorum, publishQuorum } from './headless-relay-heads';
+import { ConfigError, deviceLabel, type ProgramConfig } from './program-config';
+import { freeBytes, openStore, prepareStoreDirs, type OpenStore } from './program-dirs';
+import { keepOffer } from './program-offer';
+import { figure, NOT_KNOWN, RelayStanding, serveStatus, statusEndpoint, type StatusFigures } from './program-status';
+import { exitOnSignals, type Ending } from './program-process';
+
+export interface ProgramIo extends Ending {
+  /** What the operator asked for (the join request): stdout. Everything else goes to `log`. */
+  out(s: string): void;
+  /** The owner's answer: from stdin or a file, never the command line, where any user could read it. */
+  readAnswer(): Promise<string>;
+}
+
+const nodeOptions = (cfg: ProgramConfig, io: ProgramIo) => ({
+  dataDir: cfg.dataDir, markDir: cfg.markDir, relays: cfg.relays, log: io.log,
+});
+
+/** Creates the directories and the key, and prints the request the owner pastes under Account → Devices. */
+export async function initCommand(cfg: ProgramConfig, io: ProgramIo): Promise<void> {
+  const label = deviceLabel(cfg);
+  prepareStoreDirs(cfg, true);
+  const s = await startServerNode({ ...nodeOptions(cfg, io), init: true, contentStore: noBlocks });
+  try {
+    if (joined(s)) { io.log('this device has already joined: nothing to do'); return; }
+    io.out(`${s.joinRequest(label)}\n`);
+    io.log(`code ${joinFingerprint(s.pub)}: approve only if the app shows the same code`);
+    io.log('paste the line above under Account → Devices → Add a server, then give the answer to join on its input');
+  } finally { await s.stop(); }
+}
+
+export async function joinCommand(cfg: ProgramConfig, io: ProgramIo): Promise<void> {
+  prepareStoreDirs(cfg, false);
+  const answer = (await io.readAnswer()).trim();
+  if (!answer) throw new ConfigError('no answer given: pipe it in, or name a file with --answer-file');
+  const s = await startServerNode({ ...nodeOptions(cfg, io), contentStore: noBlocks });
+  try {
+    if (joined(s)) { io.log('this device has already joined: nothing to do'); return; }
+    const r = await s.join(answer);
+    if (!r.ok) throw new ConfigError(`not joined: ${r.error}`);
+    const g = s.node.ledger.getAccountChain(s.pub)[0];
+    io.log(`joined as ${g?.label ?? '?'}; start the service now`);
+  } finally { await s.stop(); }
+}
+
+export interface Running {
+  readonly server: ServerNode;
+  readonly blocks: ServedBlocks;
+  stop(): Promise<void>;
+}
+
+/** Starts serving and keeps the offer registered; resolves once the status socket answers. */
+export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Running> {
+  prepareStoreDirs(cfg, false);
+  // Held until exit, before the index or the blocks are touched: a second run on the same settings stops here.
+  const store: OpenStore = await openStore({ ...cfg, log: io.log });
+  let server: ServerNode | undefined;
+  try {
+    const records = await RecordDir.open(join(cfg.dataDir, 'records'));
+    const served = store.blocks;
+    server = await startServerNode({ ...nodeOptions(cfg, io), contentStore: () => new SmokeStore({ blocks: served, records }) });
+    if (!joined(server)) throw new ConfigError('this device has not joined an account: run join first');
+    const s = server;
+    const relays = bakedBootstrapAddrs();
+    const relayIds = new Set(relays.map(peerIdFromMultiaddr));
+    const standing = new RelayStanding(s.node.net);
+    const snapshot = async (): Promise<StatusFigures> => {
+      const ledger = s.node.ledger;
+      const chain = ledger.getAccountChain(s.pub);
+      return {
+        running: true,
+        joined: await figure(() => chain[0]?.type === 'sub-open' ? { as: chain[0].label!, account: chain[0].parent! } : false),
+        registered: await figure(() => { const c = ledger.storageProviders.get(s.pub)?.capacityGB; return c && c > 0 ? { capacityGB: c, onRelays: standing.onRelays } : false; }),
+        waitingForRelays: s.writesWaiting() ?? null,
+        resetTo: standing.resetTo,
+        offeredGB: cfg.offerGB,
+        blocksHeld: await figure(() => { const st = served.keeper.state(); return st.released + st.spare + st.leased; }),
+        bytesHeld: await figure(() => served.bytesUsed()),
+        diskFree: await figure(() => freeBytes(cfg.blocksDir)),
+        bytesServedSinceStart: served.counts.bytesServed,
+        relays: {
+          connected: await figure(() => new Set(s.node.net.libp2p.getConnections().map(c => c.remotePeer.toString()).filter(p => relayIds.has(p))).size),
+          given: relays.length,
+        },
+        lastSettlement: await figure(() => {
+          const last = chain.filter(b => b.type === 'storage-settle').at(-1);
+          return last ? new Date(last.timestamp).toISOString() : 'none yet';
+        }),
+        reachableFromOutside: NOT_KNOWN,
+        peerId: await figure(() => s.node.net.libp2p.peerId.toString()),
+      };
+    };
+    const status = await serveStatus(statusEndpoint(cfg.dataDir), snapshot);
+    let stopped = false;
+    let wake = () => {};
+    const ownChain = () => s.node.ledger.getAccountChain(s.pub);
+    const registerBlock = () => ownChain().filter(b => b.type === 'storage-register').at(-1);
+    void keepOffer(cfg.offerGB, {
+      declared: () => s.node.ledger.storageProviders.get(s.pub)?.capacityGB,
+      register: (gb) => s.registerProvider(gb),
+      registerBlock,
+      onQuorum: (hash) => onQuorum(relays, s.node.ledger.network, hash, publishQuorum(relays.length), 0),
+      resend: (hash) => { const b = ownChain().find(x => x.hash === hash); if (b) s.node.net.publishEngineBlock(b); },
+      onRelays: (held) => { standing.onRelays = held; },
+      log: io.log,
+      sleep: (ms) => new Promise<void>(ok => { const t = setTimeout(ok, ms); wake = () => { clearTimeout(t); ok(); }; }),
+      stopped: () => stopped,
+    });
+    io.log(`running: offering ${cfg.offerGB} GB from ${cfg.blocksDir}`);
+    return {
+      server: s,
+      blocks: served,
+      stop: async () => {
+        if (stopped) return;
+        stopped = true;
+        wake();
+        await status.close();
+        await s.stop();
+        await store.close();
+      },
+    };
+  } catch (e) {
+    await server?.stop().catch(() => {});
+    await store.close().catch(() => {});
+    throw e;
+  }
+}
+
+const joined = (s: ServerNode) => !!s.node.ledger.getAccountHead(s.pub);
+
+/** `run` as the service runs it: until SIGTERM or SIGINT, then a clean stop, then exit. */
+export async function runUntilSignal(cfg: ProgramConfig, io: ProgramIo): Promise<void> {
+  const r = await runCommand(cfg, io);
+  exitOnSignals(() => r.stop(), io);
+}

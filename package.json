@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "relay": "tsx relay/server.ts",
+    "storage-node": "tsx src/storage-node/headless-program-main.ts",
     "tunnel": "npx untun@latest tunnel http://localhost:5173",
     "build": "vite build",
     "preview": "vite preview",
