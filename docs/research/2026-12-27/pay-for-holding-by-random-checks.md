@@ -37,7 +37,7 @@ that fakes holding for itself gets back only its own fee (D22 §2, simulated for
    for that owner. 200 pieces.
 2. A checker with the bytes compares one hash (32 B). One without them needs the
    pieces and Merkle paths against a root the owner signed: about 288 KB (DERIVED).
-3. A deadline of about 2.5 s.
+3. A deadline of about 2.5 s. (Too wide, see *The corrected design*: 1.4 s, for the hash alone; the proofs follow untimed.)
 
 `timed-check.mjs` prints the figures. The disk step (0.13 ms) is MEASURED on one
 PC; the other devices, lines and jitter are ASSUMED.
@@ -261,7 +261,7 @@ do work:
    - Always: the uploader sends every copy itself, ten times the file, and the extra copies of a popular file cannot be made
      while it is away. A plain copy can stand in for safety, unpaid until the uploader replaces it.
 
-**Suggested split (2026-12-27, being attacked):**
+**The split as it was attacked (corrected below):**
 
 | | Method |
 |---|---|
@@ -275,6 +275,57 @@ change every byte.
 An S3-compatible server on the operator's own disk (Garage, SeaweedFS, RustFS)
 adds nothing: the node already uses that disk directly. Floci is a local AWS
 emulator for tests; it can check our client against a second implementation.
+
+## The corrected design
+
+After a second attack by someone who did not design it (2026-12-27, `attack-three.mjs`, `answer-delay.mjs`; figures DERIVED
+from ASSUMED line speeds and online hours).
+
+**What broke:**
+
+- **Checks without warning do not prove storage at other S3 companies.** Cloudflare can fill a missing file on request from
+  a server the operator runs ([Sippy](https://developers.cloudflare.com/r2/data-migration/sippy/)), so the bucket can be
+  empty and the operator sees each read. Backblaze charges for downloads past three times the stored amount and Wasabi may
+  suspend an account, so a day's key in the hands of one bad checker is a bill or a suspension. **Dropped.**
+- **A holder can serve only the checkers.** The draw is public, so it knows them and can refuse all readers.
+- **The time limit of 2.5 s** lets a cheater 20 ms from a copy keep nothing.
+- **A phone online 4 h a day** is seldom online together with its checkers: paid on 26 % of days, and the week rule would
+  punish it in 68 % of months.
+- **Private copies** must never be reused: a new holder could borrow from the old one, which still has the same bytes.
+
+**Which check for which file:**
+
+| | Proof |
+|---|---|
+| **Private files, any storage** | A copy only the owner can make: key = owner, file, holder, generation. No time limit, so the holder may answer any time that day |
+| **Public files on Amazon** | One-minute links with the range signed into each, one set per checker per day, plain bucket addresses only, no redirects, Amazon's date. "Could not reach Amazon" is no verdict |
+| **Public files at other S3 companies** | A copy only the uploader can make (RSA). Slow: about 3 h of one core per GB for ten copies on this PC, not measured in a browser. Without it the copy is a spare and earns nothing |
+| **Public files on a disk** | 100 chained questions, 1.4 s for the hash alone, proofs after. Honest devices make every read **wait 0.1 s** unless a checker of the day asks |
+
+**The wait.** Each question depends on the last answer, so a borrower waits 100 times, however many holders or accounts it
+spreads over. It must then keep 93 % or more itself, even with a copy next door (0 % without the wait). A reader waits
+once per request and can ask for several pieces at once. What is left: a partner with changed software that really holds the
+same file. The random draw makes that rare for ten copies, less so for a popular file with hundreds.
+
+**Serving readers.** The checker also reads through someone else, who was not drawn, so that the holder cannot tell a check
+from a reader. Refusing is a failed check. Not worked out: how the helper is chosen and what it costs.
+
+**Days without a verdict.** A day on which holder and checkers never met is unpaid but is not a failure. Only wrong,
+late or refused answers count towards the week.
+
+**The owner away.** A new private copy needs the owner's key. The owner's own server can hold it; without one, an exact
+duplicate of another holder's copy keeps the file safe and earns nothing until the owner replaces it. Without any repair,
+at 30 % of holders leaving a year, all ten are gone after five years with a chance of 16 %.
+
+**Sharing.** Anyone who can open a private copy can remake it. Among a few people that needs a drawn stranger and a member
+to find each other; a file shared with a large group is treated as public.
+
+**Few devices.** With 3–50 devices, copies cannot be far apart, most places are unproven and three independent checkers may
+not exist. A starting rule is needed; not designed.
+
+**Not accepted from the attack:** that a ring gains by faking reads of its own 1 TB file (12,000 UNIT a month for 300
+people). It assumes the ring wins every draw in its city, while its fee of 10,000 goes to drawn strangers. Its real gain is
+its share of the draw; to be simulated.
 
 ## Space for space
 
