@@ -3,7 +3,7 @@
  * each device its own key and chain, named `label.main`, all one human. The
  * main key creates and revokes them; revoking cuts the device's chain at the
  * head this node holds, cosigned by the referees (D25), and sweeps its balance to the main, which then collects its NFTs (node/claims.ts). Minimal: create on
- * THIS device, list, revoke. Linking another physical device (QR) is not built.
+ * THIS device, approve a server's pasted request (engine/core/join-request.ts), list, revoke. Linking another physical device (QR) is not built.
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
@@ -12,7 +12,8 @@ import { formatUNIT } from '../core/dag-block';
 import { generateKeyPair } from '../core/crypto';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { isValidLabel, subAccountName } from '../engine/core/sub-accounts';
-import { $, escHtml, toast } from './dom';
+import { joinFingerprint, parseJoinRequest } from '../engine/core/join-request';
+import { $, cpBtn, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
 import { appState, node } from './state';
@@ -46,7 +47,38 @@ export function refreshDevices(): void {
   if (tbody.innerHTML !== html) tbody.innerHTML = html;
 }
 
+/** The pasted request without the line breaks a terminal's copy adds; the format itself stays strict. */
+const pastedRequest = () => $<HTMLTextAreaElement>('#joinRequest').value.replace(/[\r\n]+/g, '').trim();
+
+/** What the owner is about to approve: checked before the PIN, and nothing is signed here. */
+function showJoinRequest(): void {
+  const text = pastedRequest();
+  const { request, error } = parseJoinRequest(text);
+  const wrongNet = request && request.network !== node.ledger.network ? `This server is on ${request.network}; you are on ${node.ledger.network}.` : undefined;
+  $('#joinCheck').innerHTML = !text ? ''
+    : !request ? `<span style="color:var(--danger)">This is not a server request (${escHtml(error ?? '')}). Copy the whole line the server printed.</span>`
+    : wrongNet ? `<span style="color:var(--danger)">${escHtml(wrongNet)}</span>`
+    : `Name: <strong>${escHtml(request.label)}</strong><br>Code: <strong class="mono" id="joinCode">${escHtml(joinFingerprint(request.child))}</strong><br><span style="color:var(--text-dim)">Approve only if the server shows the same code.</span>`;
+  $<HTMLButtonElement>('#btnAnswerJoin').disabled = !request || wrongNet !== undefined;
+  $('#joinAnswer').innerHTML = '';
+}
+
 export function wireDevices(): void {
+  $('#joinRequest').addEventListener('input', showJoinRequest);
+  $('#btnAnswerJoin').addEventListener('click', async () => {
+    const main = mains().find(a => a.pub === $<HTMLSelectElement>('#deviceMain').value);
+    if (!main) { toast('Choose a main account', 'error'); return; }
+    const text = pastedRequest();   // what was on screen when approved, not what is there after the PIN
+    if (!await requirePin(main)) return;
+    const r = node.ledger.answerJoinRequest(main.pub, engineSigner(main), text);
+    if (!r.answer || !r.request) { toast(`Not approved: ${r.error}`, 'error'); return; }
+    const name = subAccountName(main.username, r.request.label) ?? r.request.label;
+    $('#joinAnswer').innerHTML = `<label class="form-label" for="joinAnswerText">Answer for ${escHtml(name)}: paste it on the server</label>
+      <textarea class="form-input" id="joinAnswerText" rows="4" readonly>${escHtml(r.answer)}</textarea>${cpBtn(r.answer)}`;
+    toast(`Server ${name} approved`, 'success');
+    addLog(`Server ${name} approved; it joins once it has the answer`, 'success');
+  });
+
   $('#btnAddDevice').addEventListener('click', async () => {
     const main = mains().find(a => a.pub === $<HTMLSelectElement>('#deviceMain').value);
     const label = $<HTMLInputElement>('#deviceLabel').value.trim().toLowerCase();

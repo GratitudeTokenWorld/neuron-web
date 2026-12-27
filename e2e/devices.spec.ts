@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { generateKeyPair } from '../src/engine/core/keys';
+import { acceptJoinAnswer, encodeJoinRequest, joinFingerprint, newJoinRequest } from '../src/engine/core/join-request';
 import { newAccountDevice, testFaceAvailable, TEST_FACE_HINT, enterPin, pinDialogUp, clickForToast, closeAllDevices, type Device } from './device';
 
 /**
@@ -15,6 +17,34 @@ test.describe('device sub-accounts', () => {
     luci = await newAccountDevice('luci');
   });
   test.afterAll(async () => { await closeAllDevices(); });
+
+  test('approve a server: the code matches, the answer fits its request, and a request for another network is refused', async () => {
+    test.setTimeout(120_000);
+    const p = luci.page;
+    await p.click('[data-tab="account"]');
+    await p.click('#joinServer summary');
+    const server = generateKeyPair().pub;
+    await p.fill('#joinRequest', encodeJoinRequest(newJoinRequest('mainnet', server, 'rack1')));
+    await expect(p.locator('#joinCheck')).toContainText('This server is on mainnet');
+    await expect(p.locator('#btnAnswerJoin')).toBeDisabled();
+    await p.fill('#joinRequest', 'neuron-join-request-v1 <b id="hostile">x</b>');
+    await expect(p.locator('#joinCheck')).toContainText('not a server request');
+    await expect(p.locator('#btnAnswerJoin')).toBeDisabled();
+
+    const request = newJoinRequest('testnet', server, 'rack1');
+    const line = encodeJoinRequest(request);
+    await p.fill('#joinRequest', `${line.slice(0, 60)}\n${line.slice(60)}\r\n`);   // as a terminal wraps it
+    await expect(p.locator('#joinCode')).toHaveText(joinFingerprint(server));
+    const approved = clickForToast(luci, '#btnAnswerJoin', 60_000);
+    await p.waitForTimeout(1_500);
+    if (await pinDialogUp(luci, /Enter your PIN/)) await enterPin(luci, '1234', /Enter your PIN/);
+    expect(await approved).toMatch(new RegExp(`Server rack1\\.${luci.username} approved`));
+    const answer = await p.locator('#joinAnswerText').inputValue();
+    expect(acceptJoinAnswer(answer, request)).toEqual({ parent: expect.any(String), delegation: expect.any(String) });
+    // Another request pasted over it must not leave the first answer on screen.
+    await p.fill('#joinRequest', '');
+    await expect(p.locator('#joinAnswerText')).toHaveCount(0);
+  });
 
   test('add a device, list it as label.main, revoke it: its NFT comes back to the main', async () => {
     test.setTimeout(300_000);

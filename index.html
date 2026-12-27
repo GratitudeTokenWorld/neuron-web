@@ -1444,6 +1444,14 @@
           <div class="form-group"><label class="form-label">Device name</label><input type="text" class="form-input" id="deviceLabel" placeholder="home" /></div>
         </div>
         <button class="btn btn-outline" id="btnAddDevice">Add this device as a sub-account</button>
+        <details id="joinServer" style="margin-top:12px;">
+          <summary style="cursor:pointer;font-size:13px;">Add a server</summary>
+          <p style="color:var(--text-dim);font-size:12px;margin:8px 0 12px;">For a server that stores files for you. It prints a request when you set it up; paste it here, compare the code, and give the server the answer. Your main key stays on this device. The server program is not released yet.</p>
+          <div class="form-group"><label class="form-label" for="joinRequest">Request from the server</label><textarea class="form-input" id="joinRequest" rows="3" spellcheck="false" autocomplete="off"></textarea></div>
+          <div id="joinCheck" style="font-size:13px;margin-bottom:12px;"></div>
+          <button class="btn btn-outline" id="btnAnswerJoin" disabled>Approve this server</button>
+          <div id="joinAnswer" style="margin-top:12px;"></div>
+        </details>
         <div class="table-wrap" style="margin-top:12px;">
           <table>
             <thead><tr><th>Name</th><th>Balance</th><th>Status</th><th></th></tr></thead>
@@ -2087,7 +2095,8 @@ function getCount() { return state.counter; }"></textarea>
           <div class="help-section" id="help-devices">
             <h2>Devices (sub-accounts)</h2>
             <p>Accounts tab &#8594; <strong>Devices</strong> gives this device its own key and chain, named <code>device.you</code> (for example <code>home.alice</code>). A device account is created by your main account's signature: it gets no signup grant and no UBI share, and it counts as the same human everywhere a person is counted.</p>
-            <p>If a device is lost, revoke it from the main account (PIN required). The relays cosign the block where its chain is cut; blocks after the cut count for nothing, its balance moves back to the main account and its NFTs are collected by the main account. Linking another phone or computer by QR code is not built yet.</p>
+            <p>If a device is lost, revoke it from the main account (PIN required). The relays cosign the block where its chain is cut; blocks after the cut count for nothing, its balance moves back to the main account and its NFTs are collected by the main account. A revoked device is no longer picked to store other people's files. Linking another phone or computer by QR code is not built yet.</p>
+            <p><strong>Add a server</strong> is for a server that will store files under your account. The server makes its own key and prints a request; you paste it, check that the code shown matches the one on the server, and give it the answer. Neither text is a secret. Approve only a request you made yourself: whoever holds that server's key gets a device under your name. The server program is not released yet.</p>
           </div>
 
           <!-- CONSENSUS -->

@@ -2704,8 +2704,8 @@ device is revoked alone while its person stays one human.
   `delegation` = the main key's signature over `network ‖ parent ‖ child ‖
   label`. Balance 0 (no mint: the human was minted once). Self-contained like an
   open, so it validates in any replay order (`subOpenError`, from `checkGenesis`).
-  The two keys need not meet (`core/join-request.ts`, no page for it yet): the
-  device prints a request, the owner's app answers with the delegation, the
+  The two keys need not meet (`core/join-request.ts`, Accounts → Devices → *Add a server*; no server
+  program prints one yet): the device prints a request, the owner compares a code and the app answers with the delegation, the
   device signs its genesis. The owner's side refuses another network, a name or
   key the main already used (revoked ones too) and a seventeenth device.
 - `sub-revoke` — on the MAIN's chain, signed by the main key: `recipient` = the
