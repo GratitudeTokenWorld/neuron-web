@@ -47,4 +47,30 @@ describe('RecordDir: SmokeStore\'s record files on a server', () => {
     for (const p of keep) await fs.access(p);
     expect(await r.readdir('/cached-meta')).toEqual(['bafkreiabc.tmp']);
   });
+
+  it('uses of one record take turns: each write lands whole, each read sees one version, a failed one stops nobody', async () => {
+    const r = await RecordDir.open(dir);
+    const P = '/cached-meta/bafkreiabc';
+    await r.write(P, bytes('v0'));
+    const seen: string[] = [];
+    let writing = true;
+    const reading = Promise.all([1, 2].map(async () => { while (writing) seen.push(new TextDecoder().decode(await r.read(P))); }));
+    try { for (let i = 1; i <= 40; i++) await r.write(P, bytes(`v${i}`)); } finally { writing = false; }
+    await reading;
+    expect(seen.every(v => /^v\d+$/.test(v))).toBe(true);
+    expect(new TextDecoder().decode(await r.read(P))).toBe('v40');
+
+    const long = 'x'.repeat(50_000);
+    await Promise.all(['a', 'b', 'c'].map(c => r.write(P, bytes(c + long))));
+    expect(new TextDecoder().decode(await r.read(P))).toBe(`c${long}`);
+    const [, , last] = await Promise.all([r.write(P, bytes('d')), r.delete(P), r.read(P)]);
+    expect(last.byteLength).toBe(0);
+
+    await fs.mkdir(join(dir, 'cached-meta', 'bafkreidir'));   // a folder where a record should be: this write fails
+    const bad = r.write('/cached-meta/bafkreidir', bytes('x')), next = r.exists('/cached-meta/bafkreidir');
+    await expect(bad).rejects.toThrow();
+    expect(await next).toBe(true);
+    await expect(r.delete('/cached-meta/bafkreidir')).rejects.toThrow();
+    expect((r as unknown as { busy: Map<string, unknown> }).busy.size).toBe(0);
+  });
 });

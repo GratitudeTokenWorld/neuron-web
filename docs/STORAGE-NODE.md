@@ -4,7 +4,7 @@ A storage node keeps copies of other people's files on your server's disk and se
 one of your devices, so what it earns is on that device's own chain, and your main key never leaves your browser.
 The design is in [ARCHITECTURE.md §8.6](ARCHITECTURE.md).
 
-> New (2026-12-27) and tested on one machine only: not yet over the internet, and not with a file sent from a browser.
+> New (2026-12-27) and tested on one machine only, with real browsers storing and reading files; not yet over the internet.
 > The network is a testnet, so expect resets.
 
 ## What you need
@@ -80,7 +80,16 @@ account holds every block, and your disk keeps the ones people read most.
   `{"accessKeyId": "…", "secretAccessKey": "…"}`. Or let systemd hand it over: see `LoadCredential` in the service file.
   Never put it in `config.json` or in the service's environment; the node refuses to start.
 - **The key needs** permission to list the bucket and to get, put and delete its objects, and nothing else.
-- **Give each node its own bucket or `prefix`**, and turn off Object Lock and versioning: a locked bucket refuses the
+- **Several nodes on one account count as one copy**, because closing the account would lose all of them. The first node
+  puts a small object named `.neuron-group` at the bucket's root, and every node on the bucket uses it. So:
+  - Let every node's key read and write `.neuron-group`, even one limited to its own prefix. Without it, `status` says
+    that the node is counted apart, and people hold fewer real copies than they think.
+  - If you use two buckets of one account, copy the object from one to the other.
+  - **Never make the bucket public.** Whoever can read this object can have their devices counted as one with yours, and
+    you would be given fewer files. To shut someone out, delete the object: the next node to look creates a new one,
+    and the others follow within 3 hours.
+  - Everyone who shares a bucket counts as one person for storage, on all their devices.
+- **Give each node its own `prefix`**, never an empty one on a shared bucket, or its own bucket, and turn off Object Lock and versioning: a locked bucket refuses the
   node's writes, and a versioned one keeps charging you for deleted blocks.
 - **Your own server:** `https` is required, except on the same machine. For a private certificate authority, set
   `NODE_EXTRA_CA_CERTS` in the service. `"allowHttp": true` allows plain `http` on a network only you can reach.

@@ -121,3 +121,16 @@ SERVER_ENV=ONE_CHUNK=1 npx tsx scripts/storage-node-proof/run.mts chromium read 
 ```
 
 Editing anything under `src/` reloads the page mid-run; use a separate copy of the tree if someone else is working in it.
+
+## The whole program with real browsers (2026-12-27)
+
+`scripts/storage-node-proof/program-browser.mts`, on one Windows PC against a local relay, run twice by different agents. All MEASURED.
+- A browser approved the server through Account → Devices, stored a 40 KB and a 20 MB file, and closed. The server's disk held
+  all 6 blocks 4 to 8 s after the second upload.
+- Fresh browsers then read both files with matching hashes, also after the server was restarted: 5 to 6 s and 16 s from click
+  to saved file. Every block came from the server. With the server stopped too, the file was not found, so nothing else had it.
+- Four readers with accounts gave the server one settlement of 78 milli-UNIT, 70 minutes after it started (normal clock; one run).
+- **Found:** a reader that closed mid-download stopped the server, every time (ARCHITECTURE §13 S70, fixed the same day); a record
+  could fail to save on Windows while it was being read (fixed); `init` mixed log lines into the request (fixed).
+- **Left:** read receipts not settled yet are in memory only, so a restart loses them; one block missing from a file makes the
+  server drop the file's other blocks too.

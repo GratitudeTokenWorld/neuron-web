@@ -39,6 +39,7 @@ import { readStatus, statusEndpoint, type StatusFigures } from './program-status
 import { openDataDir } from './data-dir';
 import { BLOCKS_MARK } from './program-dirs';
 import { BUDGET_FILE, OWNER_NOTE } from './program-account';
+import { GROUP_NOTE } from './program-group';
 import { PAUSED_FILE } from './program-pause';
 import { pausedSinceOf } from '../engine/content/presence-pause';
 import type { SignedPresence } from '../engine/content/presence';
@@ -226,7 +227,7 @@ describe.skipIf(!LIVE)('the storage node program in front of an S3 account, on a
     const statusTexts: string[] = [];
     const run = () => program(['run', '--config', config]);
     const stop = async (c: ReturnType<typeof run>) => { signalStop(c); return c.done; };
-    const objects = () => [...f.objects.keys()].filter(k => !k.endsWith(OWNER_NOTE)).sort();
+    const objects = () => [...f.objects.keys()].filter(k => !k.endsWith(OWNER_NOTE) && k !== `.${GROUP_NOTE}`).sort();
     const localBlocks = () => filesUnder(blocksDir).filter(p => !p.endsWith(BLOCKS_MARK)).sort();
     const ready = (s: StatusFigures) => s.registered !== 'not known' && !!s.registered && s.registered.onRelays === true;
     await writeConfig();
@@ -251,6 +252,8 @@ describe.skipIf(!LIVE)('the storage node program in front of an S3 account, on a
     let r = run();
     let s = await status(x => ready(x) && x.account !== null && x.account.bytesInAccount === 0, 'registration, the account listed');
     expect(s.account).toMatchObject({ endpoint: f.url, bucket: 'neuron-live', prefix: 'box', lastAnswer: { state: 'answering' }, bytesOnDisk: 0 });
+    await status(x => x.account !== null && x.account.sharedKey !== 'not known' && x.account.sharedKey.known, 'the shared key');
+    expect(f.objects.get(`.${GROUP_NOTE}`)?.toString()).toMatch(/^neuron storage group\nkey [0-9a-f]{64}\n$/);
     expect(s.paused).toEqual({ paused: false, reasons: [] });
     let serverAddr = s.peerId as string;
 
@@ -378,7 +381,9 @@ describe.skipIf(!LIVE)('the storage node program in front of an S3 account, on a
     // No log line, status or error carried the key, nor the device's keys; each needle can be found where it is.
     const keyText = await fs.readFile(keyFile, 'utf8');
     for (const n of [KEY.secretAccessKey, KEY.accessKeyId]) expect(keyText.includes(n)).toBe(true);
-    const needles = [KEY.secretAccessKey, KEY.accessKeyId, 'Signature=', 'AWS4-HMAC', ...await secretsOf(dataDir)];
+    const groupKey = /key ([0-9a-f]{64})/.exec(f.objects.get(`.${GROUP_NOTE}`)?.toString() ?? '')?.[1];
+    expect(groupKey).toBeDefined();
+    const needles = [KEY.secretAccessKey, KEY.accessKeyId, 'Signature=', 'AWS4-HMAC', groupKey!, ...await secretsOf(dataDir)];
     const seen = `${output.replace(request, '')}\n${statusTexts.join('\n')}`;
     expect(seen.length).toBeGreaterThan(1000);
     for (const n of needles) expect(seen.includes(n), `a log or status carried ${n.slice(0, 8)}…`).toBe(false);

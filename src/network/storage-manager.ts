@@ -213,6 +213,8 @@ export class StorageManager extends EventEmitter {
   private startedAt = 0;
   /** Since when this node has been paused, on its own clock, or 'full' (D33.3, `setPaused`); a browser never is. */
   private paused?: number | 'full';
+  /** The key of the account this server's bytes are in, shared by every node on it (`setAccountGroup`); a browser has none. */
+  private accountGroup?: { pub: string; priv: string };
 
   constructor(
     ledger: EngineLedger,
@@ -299,9 +301,9 @@ export class StorageManager extends EventEmitter {
       selfAddrOf: pub => this.selfAddrAt.get(pub),
       post: env => this.presenceTransport?.post(env) ?? Promise.resolve(),
       backingsOf: pub => {
-        // Only for an account whose bytes are HERE: this device's key speaks for this device's storage.
-        const key = this.servesFromThisDevice(pub) ? deviceGroupKey() : undefined;
-        return key ? [signBacking(key, this.ledger.network, pub)] : [];
+        // Only for an account whose bytes are HERE: this device's key speaks for this device's storage, the account's for its account.
+        if (!this.servesFromThisDevice(pub)) return [];
+        return [deviceGroupKey(), this.accountGroup].flatMap(key => key ? [signBacking(key, this.ledger.network, pub)] : []);
       },
       onBackings: env => {
         const pub = env.beacon.pub;
@@ -430,6 +432,17 @@ export class StorageManager extends EventEmitter {
     }
     if (next === this.paused) return;
     this.paused = next;
+    void this.repostPresence();
+  }
+
+  /**
+   * The shared key of the account a server keeps its bytes in (storage-node.md §5.3), signed beside the device's key in
+   * every beacon from now on, the first one at once: owners then count all nodes on that account as one copy.
+   * Undefined: none, as in the browser.
+   */
+  setAccountGroup(key: { pub: string; priv: string } | undefined): void {
+    if (key?.pub === this.accountGroup?.pub) return;
+    this.accountGroup = key && { pub: key.pub, priv: key.priv };
     void this.repostPresence();
   }
 

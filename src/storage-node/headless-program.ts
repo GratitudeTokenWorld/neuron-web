@@ -15,6 +15,7 @@ import { ConfigError, deviceLabel, type ProgramConfig } from './program-config';
 import { claimStoreAccount, freeBytes, openStore, prepareStoreDirs, type OpenStore } from './program-dirs';
 import { accountFigures, describeAccount, type AccountOptions, type Pause } from './program-account';
 import { watchPause } from './program-pause';
+import { keepSharedKey, type SharedKey } from './program-group';
 import { keepOffer } from './program-offer';
 import { figure, NOT_KNOWN, RelayStanding, serveStatus, statusEndpoint, type StatusFigures } from './program-status';
 import { exitOnSignals, type Ending } from './program-process';
@@ -81,6 +82,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
   const store: OpenStore = await openStore({ ...cfg, log: io.log, account: accountOptions(cfg) });
   let server: ServerNode | undefined;
   let unwatchPause = () => {};
+  let shared: SharedKey | undefined;
   try {
     const records = await RecordDir.open(join(cfg.dataDir, 'records'));
     const served = store.blocks;
@@ -88,6 +90,9 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
     if (!joined(server)) throw new ConfigError('this device has not joined an account: run join first');
     const s = server;
     unwatchPause = watchPause({ pause: () => store.pause(), say: p => s.setPaused(p), dir: cfg.indexDir, log: io.log });
+    const account = store.account;
+    // Past the measured account: a refusal at the bucket's root, as a key limited to its prefix gets, says nothing of the blocks.
+    if (account) shared = keepSharedKey({ remote: account.remote.s3, where: account.where, dir: cfg.indexDir, use: k => s.setAccountGroup(k), log: io.log });
     const relays = bakedBootstrapAddrs();
     const relayIds = new Set(relays.map(peerIdFromMultiaddr));
     const standing = new RelayStanding(s.node.net);
@@ -116,7 +121,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
         reachableFromOutside: NOT_KNOWN,
         peerId: await figure(() => s.node.net.libp2p.peerId.toString()),
         paused: store.pause(),
-        account: store.account ? accountFigures(store.account, await store.tierState().catch(() => undefined)) : null,
+        account: store.account ? accountFigures(store.account, await store.tierState().catch(() => undefined), shared?.figures()) : null,
       };
     };
     const status = await serveStatus(statusEndpoint(cfg.dataDir), snapshot);
@@ -146,6 +151,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
         stopped = true;
         wake();
         unwatchPause();
+        shared?.stop();
         await status.close();
         await s.stop();
         await store.close();
@@ -153,6 +159,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
     };
   } catch (e) {
     unwatchPause();
+    shared?.stop();
     await server?.stop().catch(() => {});
     await store.close().catch(() => {});
     throw e;

@@ -34,6 +34,8 @@ export interface FakeS3Options {
   now?: () => number;
   /** Keys longer than this many per page are continued, as AWS does at 1000. */
   pageSize?: number;
+  /** Access key id → the only key prefix it may touch or list (a policy limited to one prefix); 403 elsewhere. */
+  scopes?: Record<string, string>;
 }
 
 /** AWS's unreserved characters, every other byte %XX (RFC 3986), as the published algorithm encodes. */
@@ -134,7 +136,7 @@ export class FakeS3 {
   url = '';
 
   private constructor(o: FakeS3Options) {
-    this.o = { maxSkewMs: 15 * 60_000, now: Date.now, pageSize: 1000, ...o };
+    this.o = { maxSkewMs: 15 * 60_000, now: Date.now, pageSize: 1000, scopes: {}, ...o };
     this.server.on('connection', (s) => { this.sockets.add(s); s.on('close', () => this.sockets.delete(s)); });
   }
 
@@ -197,7 +199,7 @@ export class FakeS3 {
     const bucket = decodeURIComponent(parts[0] ?? '');
     const key = parts.slice(1).map(decodeURIComponent).join('/');
     const list = method === 'GET' && url.searchParams.get('list-type') === '2';
-    const seen: Seen = { method, key, list, note: !list && /(^|\/)[a-z]+(-[a-z]+)+$/.test(key) };
+    const seen: Seen = { method, key, list, note: !list && /(^|\/)\.?[a-z]+(-[a-z]+)+$/.test(key) };
     const entry: Logged = { ...seen, status: 0, bytesOut: 0 };
     this.log.push(entry);
     if (!complete || (req.headers['content-length'] !== undefined && Number(req.headers['content-length']) !== body.length)) {
@@ -214,6 +216,8 @@ export class FakeS3 {
     const fail = (status: number, code: string) => { entry.status = status; entry.bytesOut = this.error(res, status, code, method === 'HEAD'); };
     if (!v.ok) return fail(v.status, v.code);
     if (bucket !== this.o.bucket) return fail(404, 'NoSuchBucket');
+    const scope = this.o.scopes[v.accessKeyId];
+    if (scope !== undefined && !(list ? url.searchParams.get('prefix') ?? '' : key).startsWith(scope)) return fail(403, 'AccessDenied');
 
     if (list) return this.list(url, res, entry);
     if (!key) return fail(400, 'InvalidRequest');

@@ -263,34 +263,36 @@ export class S3Backend implements BlockBackend {
     if (!res.ok && res.status !== 404) throw refused(what, res);
   }
 
-  // ── the node's own small objects (the owner's marker) ──────────────────────────────────────────────────────────────
+  // ── the node's own small objects (the owner's marker, the bucket's shared key) ──────────────────────────────────────
 
   /**
    * The text of note `name` beside the blocks; undefined when the account says there is none. Counted as upkeep, so a
    * node whose reads are used up can still start.
    */
-  async readNote(name: string): Promise<string | undefined> {
-    const what = `GET ${name}`;
-    const res = await this.send('GET', this.noteKey(name), { what, maxBytes: ERROR_BYTES, kind: 'upkeep' });
+  async readNote(name: string, atRoot = false): Promise<string | undefined> {
+    const what = `GET ${atRoot ? '.' : ''}${name}`;
+    const res = await this.send('GET', this.noteKey(name, atRoot), { what, maxBytes: ERROR_BYTES, kind: 'upkeep' });
     if (res.status === 404 && /<Code>NoSuchKey<\/Code>/.test(new TextDecoder().decode(res.body))) return undefined;
     if (!res.ok) throw refused(what, res);
     return new TextDecoder().decode(res.body);
   }
 
-  /** Writes note `name`; with `onlyIfAbsent`, 'exists' when the account has one already (a store may ignore the condition). */
-  async writeNote(name: string, text: string, onlyIfAbsent: boolean): Promise<'written' | 'exists'> {
-    const what = `PUT ${name}`;
+  /** Writes note `name`; with `onlyIfAbsent`, 'exists' when the account has one already or another write won (a store may ignore the condition). */
+  async writeNote(name: string, text: string, onlyIfAbsent: boolean, atRoot = false): Promise<'written' | 'exists'> {
+    const what = `PUT ${atRoot ? '.' : ''}${name}`;
     const body = new TextEncoder().encode(text);
     if (body.length > ERROR_BYTES) throw new RangeError('S3Backend: a note is at most 4 KB');
-    const res = await this.send('PUT', this.noteKey(name), { what, body, kind: 'upkeep', onlyIfAbsent });
-    if (onlyIfAbsent && res.status === 412) return 'exists';
+    const res = await this.send('PUT', this.noteKey(name, atRoot), { what, body, kind: 'upkeep', onlyIfAbsent });
+    // 409: AWS's answer to the loser of two conditional writes at once; the caller reads back what won.
+    if (onlyIfAbsent && (res.status === 412 || res.status === 409)) return 'exists';
     if (!res.ok) throw refused(what, res);
     return 'written';
   }
 
-  private noteKey(name: string): string {
+  /** `atRoot`: one note for the whole bucket, outside every prefix; its dot keeps it apart from an empty prefix's own notes. */
+  private noteKey(name: string, atRoot: boolean): string {
     if (!NOTE.test(name)) throw new Error(`S3Backend: not a note name: ${name.slice(0, 40)}`);
-    return `${this.prefix}${name}`;
+    return atRoot ? `.${name}` : `${this.prefix}${name}`;
   }
 
   // ── BlockBackend: on its own, a network failure on a read is a miss; a used-up budget always throws ───────────────────

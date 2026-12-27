@@ -8,6 +8,7 @@
  *
  * Exit codes: 0 done, 1 failed (systemd restarts), 3 status found nothing running, 78 a setting to fix (no restart).
  */
+import { Console } from 'node:console';
 import { readFileSync } from 'node:fs';
 import { ConfigError, EXIT_CONFIG, devSwitchError, nodeVersionError, parseArgs, readConfig } from './program-config';
 import { exitOnUnhandled, message } from './program-process';
@@ -50,6 +51,8 @@ async function main(): Promise<void> {
     process.stdout.write(args.json ? `${JSON.stringify(f ?? { running: false })}\n` : formatStatus(f));
     return exit(f ? 0 : 3);
   }
+  // The app's own lines go to the log too: stdout carries only what the operator asked for (init's request).
+  globalThis.console = new Console({ stdout: process.stderr, stderr: process.stderr });
   // Before anything loads smoke, which reads the WebRTC globals as it loads (rtc-adapter.ts).
   const { RTCPeerConnection } = await import('node-datachannel/polyfill');
   const { cleanup } = await import('node-datachannel');

@@ -137,3 +137,20 @@ describe('block server — over a server\'s own blocks', () => {
     expect(t.blocks.intake).not.toHaveBeenCalled();
   });
 });
+
+describe('block server — a read receipt', () => {
+  it('is read no further than its size limit', async () => {
+    const onReceipt = vi.fn(() => ({ ok: true }));
+    const handler = createBlockHandler({
+      fs: {} as never, opfs: {} as never, onReadReceipt: () => onReceipt, onBlockPush: () => undefined,
+    });
+    const post = (body: BodyInit) => handler(new Request('http://peer:5891/receipt', { method: 'POST', body, duplex: 'half' } as RequestInit));
+    let pulled = 0;
+    const endless = new ReadableStream({ pull(c) { if (++pulled > 1000) c.close(); else c.enqueue(new Uint8Array(1024)); } }, { highWaterMark: 0 });
+    expect((await post(endless)).status).toBe(413);
+    expect(pulled).toBeLessThan(10);
+    expect(onReceipt).not.toHaveBeenCalled();
+    expect(await (await post('{"a":"é"}')).json()).toEqual({ ok: true });
+    expect(onReceipt.mock.calls).toEqual([[{ a: 'é' }]]);
+  });
+});

@@ -3,6 +3,14 @@
 `patch-package` applies any `*.patch` file here on `postinstall`. Files renamed to
 `*.patch.disabled` are **preserved but NOT applied** (kept for future use).
 
+## `@sinclair+smoke+0.8.9.patch`
+
+Smoke carries our WebRTC. As shipped, a peer that sent a malformed request or closed
+mid-download stopped a storage server, and a text message could reserve gigabytes
+(ARCHITECTURE.md §13 S70). `src/storage-node/headless-smoke-library.test.ts` fails when the
+patch is not applied. The version is pinned in `package.json`: to upgrade, check
+whether the new release still needs each part, then run `npx patch-package @sinclair/smoke`.
+
 ## `@helia+bitswap+3.1.4.patch.disabled`
 
 Carried over from the old **neuronchain** repo. It patches `@helia/bitswap`'s

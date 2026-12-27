@@ -35,6 +35,7 @@ import { applyGossipsubCompat } from '../network/gossipsub-compat.js';
 import { gossipSubAdapter, type PubsubLike } from '../network/node/peers';
 import { readStatus, statusEndpoint, type StatusFigures } from './program-status';
 import { openDataDir } from './data-dir';
+import { SMOKE_BLOCK_PORT } from '../network/smoke/block-server';
 import { BLOCKS_MARK } from './program-dirs';
 
 // Before smoke is loaded below: the second Node peer reads and pushes over node-datachannel, as the program does.
@@ -133,19 +134,20 @@ const childEnv = () => {
 };
 
 /** The program as systemd runs it; on Windows a signal cannot be sent, so the wrapper raises it on request. */
-function program(args: string[], stdin?: string): ChildProcess & { done: Promise<number>; text: () => string } {
+function program(args: string[], stdin?: string): ChildProcess & { done: Promise<number>; text: () => string; out: () => string } {
   const wrapper = join(root, 'wrapper.mjs');
   const child = spawn(process.execPath, ['--import', 'tsx', wrapper, ...args], {
     cwd: resolve('.'), env: childEnv(), stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-  }) as ChildProcess & { done: Promise<number>; text: () => string };
-  let text = '';
+  }) as ChildProcess & { done: Promise<number>; text: () => string; out: () => string };
+  let text = '', out = '';
   const take = (d: Buffer) => {
     text += String(d); output += String(d);
     if (process.env.NEURON_LIVE_VERBOSE) process.stdout.write(`[program] ${d}`);
   };
-  child.stdout!.on('data', take);
+  child.stdout!.on('data', (d: Buffer) => { out += String(d); take(d); });
   child.stderr!.on('data', take);
   child.text = () => text;
+  child.out = () => out;
   if (stdin !== undefined) child.stdin!.end(stdin); else child.stdin!.end();
   children.add(child);
   child.done = new Promise(ok => child.on('exit', (code) => { children.delete(child); ok(code ?? -1); }));
@@ -214,8 +216,9 @@ describe.skipIf(!LIVE)('the storage node program on a local relay', () => {
 
     const init = program(['init', '--config', config]);
     expect(await init.done).toBe(0);
-    const request = init.text().split('\n').find(l => l.startsWith('neuron-join-request-v1 '))!;
-    expect(request).toBeTruthy();
+    // The request alone, so it can be saved or pasted whole; the app's own lines go to the log.
+    expect(init.out()).toMatch(/^neuron-join-request-v1 \S+ \S+ \S+ \S+\n$/);
+    const request = init.out().trimEnd();
     expect(statSync(join(blocksDir, BLOCKS_MARK)).isFile()).toBe(true);
 
     // Not joined yet: run refuses with the code systemd does not restart on.
@@ -252,6 +255,27 @@ describe.skipIf(!LIVE)('the storage node program on a local relay', () => {
     f = await status(s => s.blocksHeld === 1, 'the block counted');
     expect(f.bytesHeld).toBe(300_000);
     expect(f.bytesServedSinceStart).toBeGreaterThanOrEqual(300_000);
+
+    // A peer that closes mid-block, and one whose request is nonsense: each ends its own request, not the program.
+    const quitter = await smokePeer('quitter');
+    const net = (quitter as unknown as { network: { Net: { connect(o: object): Promise<{ write(b: Uint8Array): Promise<void>; read(): Promise<Uint8Array | null>; close(): Promise<void> }> } } }).network.Net;
+    const ask = async (body: string) => {
+      const s = await waitFor('the quitter\'s channel', 60_000, () => net.connect({ hostname: serverAddr, port: SMOKE_BLOCK_PORT }));
+      const b = new TextEncoder().encode(body), frame = new Uint8Array(8 + b.byteLength);
+      new DataView(frame.buffer).setUint32(4, b.byteLength); frame.set(b, 8);
+      await s.write(frame).catch(() => {});   // the answer may close the channel before the write returns
+      return s;
+    };
+    await (await ask('nonsense')).read();
+    const half = await ask(JSON.stringify({ url: `/block/${cid}`, method: 'GET', headers: {} }));
+    let taken = 0;
+    while (taken < 50_000) taken += (await half.read())!.byteLength;
+    await quitter.stop();
+    await sleep(6_000);
+    expect(r.exitCode).toBeNull();
+    expect(taken).toBeLessThan(200_000);
+    expect(await read()).toBe(cid);
+    expect(r.text()).not.toMatch(/unhandled/);
 
     // The status command itself, as an operator runs it.
     const st = program(['status', '--config', config, '--json']);

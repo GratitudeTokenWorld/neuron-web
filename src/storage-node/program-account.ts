@@ -4,6 +4,7 @@ import { RemoteError, S3Backend, type S3ErrorCode } from '../storage/s3-backend.
 import { TierUnavailableError, type RemoteStore, type TierState } from '../storage/tiered-backend.js';
 import { BudgetExceededError, MAX_BLOCK_BYTES, TransferBudget, type BudgetLimits, type Limit } from '../storage/transfer-budget.js';
 import { ConfigError, secretEnvError, type S3Settings } from './program-config.js';
+import type { GroupFigures } from './program-group.js';
 
 /**
  * An S3 or S3-compatible account behind the storage node program (storage-node.md §6, step 9). Only ever the operator's
@@ -247,9 +248,11 @@ export interface AccountFigures {
   budget: { period: 'day' | 'month'; resetsAt: string; downloadBytes: Row; reads: Row; writes: Row };
   bytesOnDisk: Known<number>;
   bytesInAccount: Known<number>;
+  /** Whether the node names the account's shared key (program-group.ts); never the key. */
+  sharedKey: Known<GroupFigures>;
 }
 
-export function accountFigures(a: Account, tier: TierState | undefined): AccountFigures {
+export function accountFigures(a: Account, tier: TierState | undefined, group?: GroupFigures): AccountFigures {
   const s = a.budget.state();
   const row = (r: { used: number; limit: Limit }): Row => ({ used: r.used, limit: r.limit, left: r.limit === 'unlimited' ? 'unlimited' : Math.max(0, r.limit - r.used) });
   const l = a.remote.last;
@@ -259,5 +262,6 @@ export function accountFigures(a: Account, tier: TierState | undefined): Account
     budget: { period: s.period, resetsAt: new Date(s.resetsAt).toISOString(), downloadBytes: row(s.downloadBytes), reads: row(s.reads), writes: row(s.writes) },
     bytesOnDisk: tier ? tier.local.bytes : 'not known',
     bytesInAccount: tier?.remote ? tier.remote.bytes : 'not known',
+    sharedKey: group ?? 'not known',
   };
 }

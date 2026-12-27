@@ -154,5 +154,6 @@ function accountRows(a: AccountFigures): Array<[string, string]> {
     ['account limits reset', `${a.budget.resetsAt} (each ${a.budget.period})`],
     ['bytes on the disk', bytes(a.bytesOnDisk)],
     ['bytes in the account', bytes(a.bytesInAccount)],
+    ['shared-account key', a.sharedKey === NOT_KNOWN ? NOT_KNOWN : `${a.sharedKey.known ? `known, read ${a.sharedKey.readAt}` : 'none, so owners count this node apart from others on the account'}${a.sharedKey.problem ? `; ${a.sharedKey.problem}` : ''}`],
   ];
 }

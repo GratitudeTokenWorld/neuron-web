@@ -55,6 +55,8 @@ export interface ServerNode {
    * the download limit was used up, count nothing held here.
    */
   setPaused(p: number | 'full' | undefined): void;
+  /** The shared key of the account its blocks are in, named in its beacons beside the device's (StorageManager.setAccountGroup). */
+  setAccountGroup(key: { pub: string; priv: string } | undefined): void;
   stop(): Promise<void>;
 }
 
@@ -206,6 +208,7 @@ async function startOnce(o: ServerNodeOptions): Promise<ServerNode> {
       },
       writesWaiting: () => gate.waiting(pub),
       setPaused: (p) => started.storage.setPaused(p),
+      setAccountGroup: (key) => started.storage.setAccountGroup(key),
       async stop() {
         if (stopped) return;   // a second stop must not free the process for another node while one runs
         stopped = true;

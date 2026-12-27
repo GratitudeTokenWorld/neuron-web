@@ -929,6 +929,12 @@ Size limits make it worse, not better: the limit IS what raises the error. For e
 socket, stream or child process a stranger can reach, ask what handles its `'error'`,
 and test with input past the limit and with bytes that are not the protocol.
 
+The same with a promise nobody awaits (S70, 2026-12-27): a library written for browsers, where a
+rejection only prints a line, ran each request without a `catch`, and on a server one closed tab
+ended the process. The unit tests and the live test all passed; only a real browser leaving
+mid-download showed it. When code moves from the browser to a server, read every call that drops
+its promise, the dependencies' included.
+
 ### 35. A server's start that destroys, or that stops for good (2026-12-27)
 
 A server starts with nobody watching, from settings somebody typed. The attack on the storage program, before anyone

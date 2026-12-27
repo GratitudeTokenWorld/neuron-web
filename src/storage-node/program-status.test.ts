@@ -109,7 +109,7 @@ describe('the account and the pause in the status', () => {
       period: 'month', resetsAt: '2027-01-01T00:00:00.000Z',
       downloadBytes: { used: 2e9, limit: 500e9, left: 498e9 }, reads: { used: 10, limit: 'unlimited', left: 'unlimited' }, writes: { used: 5, limit: 100, left: 95 },
     },
-    bytesOnDisk: NOT_KNOWN, bytesInAccount: NOT_KNOWN, ...over,
+    bytesOnDisk: NOT_KNOWN, bytesInAccount: NOT_KNOWN, sharedKey: NOT_KNOWN, ...over,
   });
 
   it('none with the local disk alone; with one, where it is, its last answer, the limits and the bytes on each side; unmeasured is "not known"', () => {
@@ -130,6 +130,14 @@ describe('the account and the pause in the status', () => {
     expect(measured).toMatch(/bytes on the disk:\s+0 B\n/);
     expect(measured).toMatch(/bytes in the account:\s+3.0 MB\n/);
     expect(formatStatus(figures({ account: account({ lastAnswer: { state: 'silent', at: 'T' } }) }))).toMatch(/account answers:\s+no answer, as of T/);
+  });
+
+  it('whether the account\'s shared key is named, and why not, never the key', () => {
+    expect(formatStatus(figures({ account: account() }))).toMatch(/shared-account key:\s+not known\n/);
+    expect(formatStatus(figures({ account: account({ sharedKey: { known: true, readAt: '2026-12-27T10:00:00.000Z' } }) })))
+      .toMatch(/shared-account key:\s+known, read 2026-12-27T10:00:00.000Z\n/);
+    expect(formatStatus(figures({ account: account({ sharedKey: { known: false, readAt: NOT_KNOWN, problem: 'refused' } }) })))
+      .toMatch(/shared-account key:\s+none, so owners count this node apart from others on the account; refused\n/);
   });
 
   it('says why it takes in nothing new', () => {

@@ -1,0 +1,62 @@
+diff --git a/node_modules/@sinclair/smoke/http/listener.mjs b/node_modules/@sinclair/smoke/http/listener.mjs
+index 3ab6464..e59303b 100644
+--- a/node_modules/@sinclair/smoke/http/listener.mjs
++++ b/node_modules/@sinclair/smoke/http/listener.mjs
+@@ -54,7 +54,8 @@ export class HttpListener {
+     // Internal
+     // ----------------------------------------------------------------
+     #onSocket(socket) {
+-        this.#onRequest(socket);
++        // neuron-web: nothing awaits this; a reader gone mid-response or a malformed request would be an unhandled rejection
++        this.#onRequest(socket).catch(() => socket.close().catch(() => { }));
+     }
+     async #readListenerRequestInit(stream) {
+         const buffer = await stream.read();
+diff --git a/node_modules/@sinclair/smoke/net/socket.mjs b/node_modules/@sinclair/smoke/net/socket.mjs
+index 6302f9a..abbe45a 100644
+--- a/node_modules/@sinclair/smoke/net/socket.mjs
++++ b/node_modules/@sinclair/smoke/net/socket.mjs
+@@ -85,6 +85,9 @@ export class NetSocket {
+         this.#readchannel.error(event);
+     }
+     #onMessage(event) {
++        // neuron-web: smoke sends no text, and new Uint8Array('4000000000') reserves that many bytes
++        if (typeof event.data === 'string')
++            return;
+         if (event.data instanceof ArrayBuffer)
+             this.#peer.bytesReceived += event.data.byteLength;
+         this.#readchannel.send(new Uint8Array(event.data));
+@@ -122,6 +125,7 @@ export class NetSocket {
+         return new Promise((resolve, reject) => {
+             const interval = setInterval(() => {
+                 if (!this.#isDataChannelOpen()) {
++                    clearInterval(interval); // neuron-web: one timer per refused write ran for ever
+                     return reject(new Error('Socket closed unexpectedly'));
+                 }
+                 if (this.#isUnderMinimumThreshold()) {
+@@ -160,7 +164,8 @@ export class NetSocket {
+     async #closeInternal() {
+         const lock = await this.#mutex.lock();
+         try {
+-            if (this.#datachannel.bufferedAmount > 0) {
++            // neuron-web: a closed channel keeps its bufferedAmount, so this retried for ever
++            if (this.#isDataChannelOpen() && this.#datachannel.bufferedAmount > 0) {
+                 setTimeout(() => this.#closeInternal(), 100);
+             }
+             else {
+diff --git a/node_modules/@sinclair/smoke/stream/frames/reader.mjs b/node_modules/@sinclair/smoke/stream/frames/reader.mjs
+index ea7074b..b4fb6ae 100644
+--- a/node_modules/@sinclair/smoke/stream/frames/reader.mjs
++++ b/node_modules/@sinclair/smoke/stream/frames/reader.mjs
+@@ -59,6 +59,11 @@ export class FrameReader {
+                 return null;
+             const [ordinal, length] = header;
+             await this.#checkOrdinal(ordinal);
++            // neuron-web: twice the largest block; a peer could announce 4 GB and have it all kept in memory
++            if (length > 16 * 1024 * 1024) {
++                await this.#read.close();
++                this.#throw('FrameReader received too large a frame');
++            }
+             return await this.#readFrame(length);
+         }
+         finally {

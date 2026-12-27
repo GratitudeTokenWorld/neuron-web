@@ -79,9 +79,9 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
     // is trusted here: consumers re-verify the reader's signature.
     if (pathname === '/receipt' && req.method === 'POST') {
       try {
-        const body = await req.text();
-        if (body.length > 4096) return new Response('Too Large', { status: 413 });
-        const reply = deps.onReadReceipt()?.(JSON.parse(body));
+        const body = await readBounded(req, 4096);
+        if (!body) return new Response('Too Large', { status: 413 });
+        const reply = deps.onReadReceipt()?.(JSON.parse(new TextDecoder().decode(body)));
         return new Response(reply === undefined ? 'OK' : JSON.stringify(reply));
       } catch {
         // Logged so a malformed receipt never looks like one that never arrived.

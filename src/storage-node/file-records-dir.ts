@@ -16,7 +16,17 @@ const TEMP = /^\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.tmp$/;
 const FOLDERS = ['blocks', 'cached', 'cached-meta', 'chunk-index', 'cache-groups', 'listed-by'];
 
 export class RecordDir implements RecordFs {
+  /** File → the last thing asked of it, removed once done: two writes share a temp file, and Windows cannot replace a file being read. */
+  private readonly busy = new Map<string, Promise<unknown>>();
+
   private constructor(private readonly root: string) {}
+
+  private async inTurn<T>(file: string, op: () => Promise<T>): Promise<T> {
+    const turn = (this.busy.get(file) ?? Promise.resolve()).then(op);
+    const done = turn.catch(() => {});
+    this.busy.set(file, done);
+    try { return await turn; } finally { if (this.busy.get(file) === done) this.busy.delete(file); }
+  }
 
   /** Opens `root`, deleting the temp files of writes a crash cut short: only those this class names. */
   static async open(root: string): Promise<RecordDir> {
@@ -52,7 +62,8 @@ export class RecordDir implements RecordFs {
 
   /** Empty when not there, as smoke's FileSystem answers. */
   async read(path: string): Promise<Uint8Array> {
-    try { return new Uint8Array(await fs.readFile(this.fileOf(path))); } catch (e) {
+    const file = this.fileOf(path);
+    try { return new Uint8Array(await this.inTurn(file, () => fs.readFile(file))); } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return new Uint8Array(0);
       throw e;
     }
@@ -61,15 +72,20 @@ export class RecordDir implements RecordFs {
   async write(path: string, data: Uint8Array): Promise<void> {
     const { dir, file } = this.where(path);
     if (!file) throw new Error(`RecordDir: ${path.slice(0, 80)} is a folder`);
-    await fs.mkdir(dir, { recursive: true });
-    const tmp = join(dir, `.${file}.tmp`);
-    const fh = await fs.open(tmp, 'w', 0o600);
-    try { await fh.writeFile(data); await fh.sync(); } finally { await fh.close(); }
-    await fs.rename(tmp, join(dir, file));
-    await syncDir(dir);
+    await this.inTurn(join(dir, file), async () => {
+      await fs.mkdir(dir, { recursive: true });
+      const tmp = join(dir, `.${file}.tmp`);
+      const fh = await fs.open(tmp, 'w', 0o600);
+      try { await fh.writeFile(data); await fh.sync(); } finally { await fh.close(); }
+      await fs.rename(tmp, join(dir, file));
+      await syncDir(dir);
+    });
   }
 
-  async delete(path: string): Promise<void> { await fs.rm(this.fileOf(path), { force: true }); }
+  async delete(path: string): Promise<void> {
+    const file = this.fileOf(path);
+    await this.inTurn(file, () => fs.rm(file, { force: true }));
+  }
 
   async readdir(path: string): Promise<string[]> {
     const { dir, file } = this.where(path);

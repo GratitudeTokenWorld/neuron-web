@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { FakeS3 } from './fake-s3-server.js';
 
 /**
  * A tiny in-memory S3, enough to exercise the adapter end to end without a
@@ -208,6 +209,41 @@ describe('S3Backend — the details that only fail in production', () => {
     await be.put(CID_A, bytes(1)).catch(() => {});
     expect(requests[0]!.url).toContain('//neuron.minio.lan:9000/');
   });
+});
+
+describe('S3Backend — nodes sharing one bucket, their prefixes nested', () => {
+  // A block of the empty prefix lands at `ab/ab…`, inside the prefix "ab"; one of "a" lies under "a/b"'s, and the reverse.
+  for (const [p, q] of [['', 'x'], ['a', 'a/b'], ['ab', ''], ['', 'ab/cd']] as const) {
+    it(`prefixes "${p}" and "${q}": neither lists, counts, deletes or reads the notes of the other's; the root note is one for both`, async () => {
+      const f = await FakeS3.start({ bucket: 'neuron', region: 'us-east-1', keys: { [CONFIG.accessKeyId]: CONFIG.secretAccessKey } });
+      try {
+        const node = (prefix: string) => new S3Backend({ ...CONFIG, endpoint: f.url, prefix }, { budget: UNMETERED });
+        const [one, two] = [node(p), node(q)];
+        const both = 'ab' + 'cd'.repeat(31), onlyOne = 'ab' + '01'.repeat(31), onlyTwo = 'cd' + '23'.repeat(31);
+        await one.put(both, bytes(1, 1)); await one.put(onlyOne, bytes(1, 1, 1));
+        await two.put(both, bytes(2, 2)); await two.put(onlyTwo, bytes(2, 2, 2, 2));
+        await one.writeNote('neuron-blocks', 'one', false); await two.writeNote('neuron-blocks', 'two', false);
+        expect(f.objects.size).toBe(6);
+        expect((await one.list()).sort()).toEqual([both, onlyOne].sort());
+        expect((await two.list()).sort()).toEqual([both, onlyTwo].sort());
+        expect(await node(p).bytesUsed()).toBe(5);
+        expect(await node(q).bytesUsed()).toBe(6);
+        expect([await one.readNote('neuron-blocks'), await two.readNote('neuron-blocks')]).toEqual(['one', 'two']);
+        expect(await one.read(onlyTwo)).toBeUndefined();
+        expect(await one.delete(onlyTwo)).toBe(0);
+        await one.remove(onlyTwo);
+        expect(await one.delete(both)).toBe(2);
+        expect(await two.stat(both)).toBe(2);
+        expect(await two.stat(onlyTwo)).toBe(4);
+        expect(await two.readNote('neuron-blocks')).toBe('two');
+        await one.writeNote('neuron-group', 'shared', true, true);
+        expect(await two.writeNote('neuron-group', 'mine', true, true)).toBe('exists');
+        expect(await two.readNote('neuron-group', true)).toBe('shared');
+        expect(f.objects.get('.neuron-group')?.toString()).toBe('shared');
+        expect(await one.list()).toEqual([onlyOne]);   // never taken for a block either
+      } finally { await f.close(); }
+    });
+  }
 });
 
 describe('s3BackendFromEnv — opt-in, never a default', () => {

@@ -1439,7 +1439,16 @@ a chain's genesis is an attested open, or a device's, which its main key signed.
 *One backing*: a key kept in the device's own storage signs each provider served
 from it, and the provider signs that it accepts the key — both, or a stranger's
 key could collect honest providers. Both travel beside the presence beacon
-(`backings`, up to 4, so a shared bucket's key can join later). A bare `deviceId`
+(`backings`, up to 4). Servers sharing one S3 account name its key the same way
+(D33, `storage-node/program-group.ts`): a random key in one object at the bucket's
+root, which only those who can read the bucket can sign with. A node keeps naming
+the key through every failure to read it, since silence would turn one account into
+several copies; it stops only for another key there or another account in its
+settings. It reads the object every quarter of a lease, so after a replacement all
+have changed over before the old group lapses. Merging joins people, not only the
+servers: everyone on a shared account is one domain on all their devices, which can
+only undercount. A key without access to that object leaves its node counted apart,
+and its status says so. A bare `deviceId`
 still keeps two holders naming it off one file, and does nothing else. The
 residual is a nuisance: one human copying your id can take your place in a file,
 once per file. An envelope older than a lease proves nothing, so a relay cannot
@@ -1918,6 +1927,8 @@ tested against a fake S3 server on Windows and Linux, never a real account):
   retried; so is a wrong clock, which a board without a battery has at boot. A refusal
   only the operator can lift exits 78. A start that listed the account but failed later
   spaces the next listing, or a relay outage would spend the write limit on listings.
+- Servers sharing one account count as one copy (§8.2). The object that says so is read past
+  the account's health figure: a key limited to its prefix is refused there and serves all the same.
 - Known limits: anyone reading cold blocks can use up the account's limit (§13 S69); each
   start lists the whole prefix; a bucket with Object Lock will not work.
 
@@ -3180,6 +3191,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S67 | **One bad message stopped a whole relay (2026-12-26, MEASURED locally).** `ws` reports an oversized or malformed message as an `'error'` event, and the judge, spot-check and smoke-hub sockets had no listener, so Node ended the process. No ticket or key was needed, and it could be repeated after every restart, which stops sign-up and recovery for everyone. | **FIXED 2026-12-26**, live on both relays: each socket gets its listener before anything else, tested with an oversized and a malformed message (SCREENING §34a) | `relay/judge/service.ts`, `relay/smoke-hub.ts` |
 | S68 | **A proven backing group can never be left (2026-12-26, MEASURED on the shipping modules).** Whoever can read a device's local storage can copy its backing key and sign their own devices with it. Merging is transitive and one human's devices are one, so one human with 2 devices and 8 leaked keys turned 9 domains into 1; after all 8 victims replaced their keys it was still 1, because a group is remembered as long as the holder. So the remedy in `research/2026-12-26/storage-node.md` §5.6 ("replaces the group key") does not work. Effect: undercounting and extra repair, never a lost copy. How a key would leak is ASSUMED. | **FIXED 2026-12-26** (decided the same day, `27fe845`, live the same day): a group lapses once its holder has signed a beacon more than a lease newer than its last one that named it, and a device renews its backing key every storage epoch (`device.ts`). **Left:** a pair can drop its declaration and be counted twice a lease later, but it can as well never declare; a victim whose own clock goes back stays joined for up to two leases. **Fixed the same day:** envelopes older than a lease are ignored (a 300-day-old one re-joined two people who had moved apart) | `content/holder-proof.ts`, `storage/holder-proofs.ts` (`noteBackings`, `groupsOf`), `node/device.ts` |
 | S69 | **Readers can use up an operator's S3 limits (2026-12-27, by reading).** A block that is only in the account costs one request and its bytes, and any peer may ask. The limit turns the bill into a pause: nothing is lost, but the server takes no new files, and is replaced once paused longer than a lease. With `"unlimited"` there is no such stop, and the operator pays. | **Open, accepted as the design's ceiling** (`research/2026-12-26/storage-node.md` §4). A limit per reader would help only against few addresses | `smoke/block-server.ts`, `storage/tiered-backend.ts` |
+| S70 | **Any peer could stop a storage server with one message (2026-12-27, MEASURED: 2 of 2 readers that closed mid-download, and one malformed request).** The WebRTC library ran each request without catching its errors, and the program exits on an unhandled one. By reading, a ten-character text message also reserved up to 4 GB, a frame could announce 4 GB, a read receipt had no size limit, and each reader that left kept a timer running, in browsers too. | **FIXED 2026-12-27**, before any server ran for anyone: `patches/@sinclair+smoke+0.8.9.patch` and a bounded receipt, each tested (`storage-node/headless-smoke-library.test.ts`, the live program test). Browsers get it with the next app publish. **Left:** no limit on the requests one connection may have open. |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-26 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
@@ -3376,9 +3388,9 @@ to appeal to.
 - **Weak-subjectivity checkpoints** (§5.5).
 - **Global commitment/nullifier registry** (§10.4).
 - **Quota guard, archival pinning and GC** for media (§8.1).
-- **Server storage nodes** (D33): one account shared by several nodes counted as
-  one copy, and forwarding a server's earnings (D33.1); linking another physical
-  device by QR (§10.7).
+- **Server storage nodes** (D33.1): forwarding a server's earnings, and read
+  receipts that survive a restart before they are settled (they are in memory only);
+  linking another physical device by QR (§10.7).
 - **Key blobs as ordinary leased content** with a replication target, instead of
   a relay-only special case (HISTORY.md → *G3*).
 - **An inbox ack** so a sender can see "claimed ✓" (§4.4), and a **windowed
