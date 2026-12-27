@@ -98,7 +98,7 @@ the other. **Not run:** the cross-relay recall race.
 
 **What the boxes run now:** `f593cc6`, relay and served app, both boxes updated at the same moment on 2026-12-26 (20:29 UTC),
 no wipe. `g1-resolve-smoke` (93 checks, the holder-list route included) and `backfill-smoke` (7) passed, run one after the
-other, and a real recovery in a private window was released by both. The served app is `41477d7` since 21:36 UTC
+other, and a real recovery in a private window was released by both. The served app is `9529318` since 00:08 UTC on 2026-12-27
 (app files only, no restart; opened in a browser from both hosts). Later commits are on GitHub only.
 
 Not ours in the account: the servers `WoW` and `p2e-c5a-1` and, if still there, a port named `probe-port`. Never touch them.
