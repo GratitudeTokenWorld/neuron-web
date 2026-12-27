@@ -39,8 +39,12 @@ export interface TransferMeter {
   reserve(kind: RequestKind, downloadBytes: number): Promise<Reservation>;
 }
 
-/** `upkeep`: listing and deleting. Counted as writes, but readers and uploads cannot use up what is kept for them. */
-export type RequestKind = 'read' | 'write' | 'upkeep';
+/**
+ * `upkeep`: listing and deleting. Counted as writes, but readers and uploads cannot use up what is kept for them.
+ * `root`: reading a leased file's manifest, a few KB. Counted as a read, and served from what is kept once readers have
+ * used up the rest: owners check a holder by it, and one that cannot answer is dropped after two checks (D33.3).
+ */
+export type RequestKind = 'read' | 'write' | 'upkeep' | 'root';
 
 /** Counts nothing and refuses nothing. For tests and tools; a node uses a {@link TransferBudget}, which still counts when unlimited. */
 export const UNMETERED: TransferMeter = { reserve: async () => ({ settle() {} }) };
@@ -72,7 +76,9 @@ export interface BudgetState {
   uncertain: Counts;
 }
 
-interface Stored { v: 1; owner: string; period: 'day' | 'month'; start: number; counted: Counts; claimed: Counts; uncertain: Counts }
+/** `prev`: the period left behind when the clock last moved into a new one, while the clock may still come back to it. */
+interface Stored { v: 1; owner: string; period: 'day' | 'month'; start: number; counted: Counts; claimed: Counts; uncertain: Counts; prev?: { start: number; counted: Counts } }
+interface Prev { start: number; used: Counts; claimed: Counts }
 
 export interface BudgetOptions {
   now?: () => number;
@@ -97,6 +103,11 @@ export class TransferBudget implements TransferMeter {
   /** What the file on disk claims for this period; `used` may not pass it before the file is rewritten. */
   private claimed = zero();
   private uncertain = zero();
+  /**
+   * The period before this one. A clock stepped forward into this period and back (NTP, a board without a clock) must
+   * not open a second limit: while the clock is behind `start`, every request must fit this one too. Replaced at each roll.
+   */
+  private prev: Prev | null = null;
   private refused = 0;
   private saving: Promise<void> | null = null;
   private closed = false;
@@ -117,6 +128,7 @@ export class TransferBudget implements TransferMeter {
     if (d !== 'unlimited' && d > 0 && d < this.blockBytes) {
       throw new Error(`TransferBudget: a download limit of ${d} bytes is below one block (${this.blockBytes})`);
     }
+    if (limits.reads !== 'unlimited') this.kept.reads = Math.floor(limits.reads / 20);   // for roots alone
     for (const c of ['downloadBytes', 'writes'] as const) {
       const l = limits[c];
       if (l !== 'unlimited') this.kept[c] = o.upkeep?.[c] ?? Math.min(Math.floor(l / 2), Math.max(Math.ceil(l / 10), c === 'downloadBytes' ? UPKEEP_BYTES : 0));
@@ -135,6 +147,9 @@ export class TransferBudget implements TransferMeter {
         if (s.period === limits.period) b.start = s.start;
         b.used = { ...s.claimed };
         for (const c of COUNTERS) b.uncertain[c] = s.uncertain[c] + s.claimed[c] - s.counted[c];
+        if (s.prev && s.period === limits.period) b.prev = { start: s.prev.start, used: { ...s.prev.counted }, claimed: { ...s.prev.counted } };
+      } else if (s.period === limits.period) {
+        b.prev = { start: s.start, used: { ...s.claimed }, claimed: { ...s.claimed } };
       }
     }
     await fs.mkdir(dirname(file), { recursive: true });
@@ -148,22 +163,28 @@ export class TransferBudget implements TransferMeter {
     if (!(Number.isSafeInteger(downloadBytes) && downloadBytes >= 0)) throw new Error('TransferBudget: invalid size');
     this.roll();
     const ask = zero();
-    ask[kind === 'read' ? 'reads' : 'writes'] = 1;
+    ask[kind === 'read' || kind === 'root' ? 'reads' : 'writes'] = 1;
     ask.downloadBytes = downloadBytes;
+    const prev = this.behind();
     for (const c of COUNTERS) {
       const limit = this.limits[c];
-      if (ask[c] > 0 && limit !== 'unlimited' && this.used[c] + ask[c] > limit - (kind === 'upkeep' ? 0 : this.kept[c])) {
+      if (ask[c] === 0 || limit === 'unlimited') continue;
+      // Roots leave half of the kept downloads, or a restart could not list the account.
+      const room = limit - (kind === 'upkeep' ? 0 : kind === 'root' ? (c === 'reads' ? 0 : Math.ceil(this.kept[c] / 2)) : this.kept[c]);
+      if (this.used[c] + ask[c] > room || (prev && prev.used[c] + ask[c] > room)) {
         this.refused++;
-        throw new BudgetExceededError(c, periodEnd(this.start, this.limits.period));
+        throw new BudgetExceededError(c, this.used[c] + ask[c] > room ? periodEnd(this.start, this.limits.period) : this.start);
       }
     }
     // Counted before the first await, so requests made together each see the others.
     const start = this.start;
     this.add(ask, 1);
+    if (prev) for (const c of COUNTERS) prev.used[c] += ask[c];
     try {
       await this.cover();
     } catch (e) {
       if (this.start === start) this.add(ask, -1);
+      if (prev && this.prev === prev) for (const c of COUNTERS) prev.used[c] -= ask[c];
       throw e;
     }
     if (this.start !== start) return this.reserve(kind, downloadBytes);   // the period ended while the file was written
@@ -174,15 +195,18 @@ export class TransferBudget implements TransferMeter {
         open = false;
         // More than was reserved is possible only when an account sends more than it announced; it counts too.
         if (this.start === start) this.used.downloadBytes += bytes - downloadBytes;
+        if (prev && this.prev === prev) prev.used.downloadBytes += bytes - downloadBytes;
       },
     };
   }
 
   state(): BudgetState {
     this.roll();
+    const prev = this.behind();
     const row = (c: Counter, need: number) => {
       const limit = this.limits[c];
-      return { used: this.used[c], limit, blocked: limit !== 'unlimited' && this.used[c] + need > limit - this.kept[c] };
+      const over = (used: number) => limit !== 'unlimited' && used + need > limit - this.kept[c];
+      return { used: this.used[c], limit, blocked: over(this.used[c]) || (prev !== null && over(prev.used[c])) };
     };
     const downloadBytes = row('downloadBytes', this.blockBytes), reads = row('reads', 1), writes = row('writes', 1);
     return {
@@ -205,8 +229,15 @@ export class TransferBudget implements TransferMeter {
     for (const c of COUNTERS) this.used[c] += sign * n[c];
   }
 
+  /** The period before, while the clock is behind this one's start. */
+  private behind(): Prev | null {
+    return this.prev && this.now() < this.start ? this.prev : null;
+  }
+
   private roll(): void {
     if (this.now() < periodEnd(this.start, this.limits.period)) return;
+    // What the file claims for the period left behind covers it until the next write.
+    this.prev = { start: this.start, used: { ...this.used }, claimed: { ...this.claimed } };
     this.start = periodStart(this.now(), this.limits.period);
     this.used = zero();
     this.claimed = zero();
@@ -215,7 +246,7 @@ export class TransferBudget implements TransferMeter {
   }
 
   private async cover(): Promise<void> {
-    while (COUNTERS.some(c => this.used[c] > this.claimed[c])) {
+    while (COUNTERS.some(c => this.used[c] > this.claimed[c] || (this.prev !== null && this.prev.used[c] > this.prev.claimed[c]))) {
       if (this.closed) throw new Error('TransferBudget: closed');   // `close` writes the file last, and alone
       this.saving ??= this.write(this.ahead()).finally(() => { this.saving = null; });
       await this.saving;
@@ -243,9 +274,11 @@ export class TransferBudget implements TransferMeter {
 
   private async write(claimed: Counts): Promise<void> {
     const start = this.start;
+    const prev = this.prev, prevCounted = prev ? { ...prev.used } : undefined;
     const s: Stored = {
       v: 1, owner: this.owner, period: this.limits.period, start,
       counted: { ...this.used }, claimed, uncertain: { ...this.uncertain },
+      ...(prev ? { prev: { start: prev.start, counted: prevCounted! } } : {}),
     };
     // Two processes on one file would each spend the whole limit. The later one owns it; the earlier stops here.
     const there = await readState(this.file);
@@ -259,6 +292,7 @@ export class TransferBudget implements TransferMeter {
     this.opened = true;
     await syncDir(dirname(this.file));       // or a power cut could bring back the lower claim
     if (this.start === start) this.claimed = claimed;
+    if (prev) prev.claimed = prevCounted!;
   }
 
   /** Removes what killed processes left: the file is ours now, so no other process has a use for its temporary one. */
@@ -283,7 +317,8 @@ async function readState(file: string): Promise<Stored | null> {
     return Number.isSafeInteger(n) && n! >= 0;
   });
   if (!s || s.v !== 1 || (s.period !== 'day' && s.period !== 'month') || !Number.isSafeInteger(s.start)
-    || !counts(s.counted) || !counts(s.claimed) || !counts(s.uncertain)) {
+    || !counts(s.counted) || !counts(s.claimed) || !counts(s.uncertain)
+    || (s.prev !== undefined && !(Number.isSafeInteger(s.prev?.start) && counts(s.prev?.counted)))) {
     throw new Error(`TransferBudget: ${file} is unreadable; move it away only if the account's usage may start from zero`);
   }
   return s as Stored;
@@ -311,11 +346,7 @@ export function budgetLimitsFromEnv(env: Record<string, string | undefined> = pr
   const read = (name: string, units: boolean): Limit => {
     const v = env[name]?.trim();
     if (!v) throw new Error(`${name} is not set: give a limit, or 'unlimited' to accept any charge`);
-    if (v.toLowerCase() === 'unlimited') return 'unlimited';
-    const m = /^(\d+(?:\.\d+)?)\s*([KMGT]B)?$/i.exec(v);
-    const n = m && (units || !m[2]) ? Math.floor(Number(m[1]) * UNITS[(m[2] ?? '').toUpperCase()]!) : NaN;
-    if (!Number.isSafeInteger(n)) throw new Error(`${name} is not a number${units ? ' (such as 500GB)' : ''} or 'unlimited'`);
-    return n;
+    return parseLimit(name, v, units);
   };
   const period = env.S3_LIMIT_PERIOD?.trim() || 'month';
   if (period !== 'day' && period !== 'month') throw new Error('S3_LIMIT_PERIOD must be day or month');
@@ -323,4 +354,21 @@ export function budgetLimitsFromEnv(env: Record<string, string | undefined> = pr
     period, downloadBytes: read('S3_LIMIT_DOWNLOAD', true),
     reads: read('S3_LIMIT_READS', false), writes: read('S3_LIMIT_WRITES', false),
   };
+}
+
+/**
+ * One limit as an operator writes it: a whole number, with `units` also `500GB` and the like, or the word `unlimited`.
+ * Throws naming `name`; there is no default.
+ */
+export function parseLimit(name: string, value: string | number, units: boolean): Limit {
+  if (typeof value === 'number') {
+    if (Number.isSafeInteger(value) && value >= 0) return value;
+  } else {
+    const v = value.trim();
+    if (v.toLowerCase() === 'unlimited') return 'unlimited';
+    const m = /^(\d+(?:\.\d+)?)\s*([KMGT]B)?$/i.exec(v);
+    const n = m && (units || !m[2]) ? Math.floor(Number(m[1]) * UNITS[(m[2] ?? '').toUpperCase()]!) : NaN;
+    if (Number.isSafeInteger(n)) return n;
+  }
+  throw new Error(`${name} is not a whole number${units ? ' (or such as 500GB)' : ''} or 'unlimited'`);
 }

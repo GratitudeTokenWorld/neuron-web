@@ -2,8 +2,22 @@ import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isValidLabel } from '../engine/core/sub-accounts.js';
+import { parseLimit, type BudgetLimits } from '../storage/transfer-budget.js';
 
-/** The storage node program's settings (storage-node.md §6, step 8): local disk only. */
+/** An S3 or S3-compatible account the operator puts behind the node (step 9). The key is not here: {@link S3Settings.credentialsFile}. */
+export interface S3Settings {
+  endpoint: string;
+  bucket: string;
+  region: string;
+  /** Inside the bucket; '' for none. */
+  prefix: string;
+  /** `endpoint/bucket/key`, which every self-hosted store speaks; false for `bucket.endpoint/key`. */
+  pathStyle: boolean;
+  /** The key's file; undefined: `$CREDENTIALS_DIRECTORY/s3` (systemd LoadCredential=s3:…). */
+  credentialsFile?: string;
+}
+
+/** The storage node program's settings (storage-node.md §6, steps 8 and 9): a local disk, or one in front of an account. */
 export interface ProgramConfig {
   dataDir: string;
   markDir: string;
@@ -19,6 +33,12 @@ export interface ProgramConfig {
   udpPorts?: [number, number];
   /** The device name the join request carries; default the host name when it is a valid one. */
   label?: string;
+  /** Absent: the local disk alone. Present: so are {@link localGB} and {@link budget}, which cost the operator. */
+  s3?: S3Settings;
+  /** With an account: the disk used in front of it, for the blocks read most. */
+  localGB?: number;
+  /** With an account: what it may be charged for in a period. */
+  budget?: BudgetLimits;
 }
 
 export const DEFAULT_CONFIG_PATH = '/etc/neuron-storage/config.json';
@@ -29,10 +49,14 @@ export const EXIT_CONFIG = 78;
 /** Something only the operator can put right: the program exits {@link EXIT_CONFIG}, since no restart helps. */
 export class ConfigError extends Error {}
 
-/** The next step's settings: named, so an operator who sets them learns they do nothing yet. */
-const NOT_YET = new Set(['s3', 'bucket', 'endpoint', 'region', 'accessKeyId', 'secretAccessKey', 'secretFile', 'budgetGB', 'downloadBudgetGB']);
+/** Named, so an operator who puts the key here learns where it goes instead. */
+const SECRET_KEYS = /^(accessKeyId|secretAccessKey|secretKey|accessKey|secret|password|sessionToken)$/i;
+/** Account settings written at the top level: named, so the operator learns they go inside s3. */
+const S3_PARTS = ['bucket', 'endpoint', 'region', 'prefix', 'pathStyle', 'credentialsFile', 'allowHttp'];
 
-const KNOWN = ['dataDir', 'markDir', 'blocksDir', 'offerGB', 'relays', 'udpPorts', 'label'];
+const KNOWN = ['dataDir', 'markDir', 'blocksDir', 'offerGB', 'relays', 'udpPorts', 'label', 's3', 'localGB', 'budget'];
+const S3_KNOWN = ['endpoint', 'bucket', 'region', 'prefix', 'pathStyle', 'credentialsFile', 'allowHttp'];
+const BUDGET_KNOWN = ['period', 'downloadBytes', 'reads', 'writes'];
 
 /** Reads and checks the file; throws a {@link ConfigError} naming the file and the key at fault. */
 export function readConfig(path: string): ProgramConfig {
@@ -50,7 +74,8 @@ export function parseConfig(text: string, source: string): ProgramConfig {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fail('not a JSON object');
   const o = raw as Record<string, unknown>;
   for (const key of Object.keys(o)) {
-    if (NOT_YET.has(key) || /^s3/i.test(key)) fail(`${key}: object storage is not supported yet; only a local disk`);
+    if (SECRET_KEYS.test(key)) fail(`${key}: the account's key never goes in the settings file; name its file in s3.credentialsFile, or use LoadCredential=s3`);
+    if (S3_PARTS.includes(key)) fail(`${key} belongs inside s3`);
     if (!KNOWN.includes(key)) fail(`unknown key ${key}`);
   }
   const dir = (key: string, required: boolean): string | undefined => {
@@ -101,7 +126,92 @@ export function parseConfig(text: string, source: string): ProgramConfig {
   if (within(markDir, dataDir)) fail('markDir must not be inside dataDir, which it guards');
   if (within(blocksDir, indexDir)) fail(`blocksDir must not be inside the index (${indexDir})`);
 
-  return { dataDir, markDir, blocksDir, indexDir, offerGB: o.offerGB as number, relays, udpPorts, label };
+  const account = parseAccount(o, fail);
+  if (account.s3?.credentialsFile && (within(account.s3.credentialsFile, blocksDir) || within(account.s3.credentialsFile, dataDir))) {
+    fail('s3.credentialsFile must not be inside blocksDir or dataDir');
+  }
+
+  return { dataDir, markDir, blocksDir, indexDir, offerGB: o.offerGB as number, relays, udpPorts, label, ...account };
+}
+
+/** This machine only: 127.0.0.0/8, [::1] or localhost. */
+function loopback(endpoint: string): boolean {
+  let host: string;
+  try { host = new URL(endpoint).hostname; } catch { return false; }
+  return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
+}
+
+/** s3, localGB and budget: all three or none, every limit written out. */
+function parseAccount(o: Record<string, unknown>, fail: (m: string) => never): Pick<ProgramConfig, 's3' | 'localGB' | 'budget'> {
+  if (o.s3 === undefined) {
+    for (const key of ['localGB', 'budget']) if (o[key] !== undefined) fail(`${key} is only for an account behind the node: set s3 too, or leave ${key} out`);
+    return {};
+  }
+  const object = (key: string, v: unknown, known: string[]): Record<string, unknown> => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return fail(`${key} must be an object`);
+    for (const k of Object.keys(v)) {
+      if (SECRET_KEYS.test(k)) fail(`${key}.${k}: the account's key never goes in the settings file; name its file in s3.credentialsFile, or use LoadCredential=s3`);
+      if (!known.includes(k)) fail(`unknown key ${key}.${k}`);
+    }
+    return v as Record<string, unknown>;
+  };
+  const s = object('s3', o.s3, S3_KNOWN);
+  const text = (k: string, re: RegExp, what: string): string => {
+    const v = s[k];
+    if (v === undefined) return fail(`s3.${k} is missing (${what}; there is no default)`);
+    if (typeof v !== 'string' || !re.test(v)) return fail(`s3.${k} must be ${what}`);
+    return v;
+  };
+  const endpoint = text('endpoint', /^https?:\/\/[^\s/@?#]+\/?$/, 'the account\'s address, such as https://s3.example.com, without a user name, path or query');
+  if (s.allowHttp !== undefined && typeof s.allowHttp !== 'boolean') fail('s3.allowHttp must be true or false');
+  // Plain http shows the key id and every signed request to the network between, and lets it change any answer.
+  if (/^http:/.test(endpoint) && !loopback(endpoint) && s.allowHttp !== true) {
+    fail('s3.endpoint is http://, which anyone on the way can read and change: use https://, or set s3.allowHttp to true for a network only you can reach');
+  }
+  const bucket = text('bucket', /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, 'a bucket name (3 to 63 of a-z, 0-9, . and -)');
+  const region = text('region', /^[a-z0-9-]{1,40}$/, 'a region name, such as eu-central-1 (us-east-1 for most self-hosted stores)');
+  let prefix = '';
+  if (s.prefix !== undefined) {
+    if (typeof s.prefix !== 'string' || !/^[A-Za-z0-9._\-/]{0,200}$/.test(s.prefix) || /(^|\/)\.\.?(\/|$)/.test(s.prefix)) {
+      fail('s3.prefix must be up to 200 of A-Z, a-z, 0-9, . _ - and /, with no . or .. part');
+    }
+    prefix = s.prefix.replace(/^\/+|\/+$/g, '');
+  }
+  if (s.pathStyle !== undefined && typeof s.pathStyle !== 'boolean') fail('s3.pathStyle must be true or false');
+  let credentialsFile: string | undefined;
+  if (s.credentialsFile !== undefined) {
+    if (typeof s.credentialsFile !== 'string' || !isAbsolute(s.credentialsFile)) fail('s3.credentialsFile must be an absolute path');
+    credentialsFile = resolve(s.credentialsFile as string);
+  }
+
+  if (o.localGB === undefined) fail('localGB is missing (the disk used in front of the account, in GB; there is no default)');
+  if (typeof o.localGB !== 'number' || !Number.isFinite(o.localGB) || o.localGB <= 0) fail('localGB must be a number above 0');
+  if (o.budget === undefined) fail('budget is missing (what the account may be charged for: period, downloadBytes, reads, writes; write "unlimited" for no limit)');
+  const b = object('budget', o.budget, BUDGET_KNOWN);
+  if (b.period !== 'day' && b.period !== 'month') fail('budget.period must be "day" or "month" (no default)');
+  const limit = (k: 'downloadBytes' | 'reads' | 'writes', units: boolean) => {
+    const v = b[k];
+    if (v === undefined) return fail(`budget.${k} is missing: give a limit, or "unlimited" to accept any charge`);
+    if (typeof v !== 'string' && typeof v !== 'number') return fail(`budget.${k} must be a number or "unlimited"`);
+    try { return parseLimit(`budget.${k}`, v, units); } catch (e) { return fail((e as Error).message); }
+  };
+  const budget: BudgetLimits = { period: b.period as 'day' | 'month', downloadBytes: limit('downloadBytes', true), reads: limit('reads', false), writes: limit('writes', false) };
+  return {
+    s3: { endpoint: endpoint.replace(/\/$/, ''), bucket, region, prefix, pathStyle: s.pathStyle !== false, credentialsFile },
+    localGB: o.localGB as number,
+    budget,
+  };
+}
+
+/**
+ * The account's key in the environment, where any user can read it from the unit (`systemctl show`): refused once an
+ * account is set, naming the variable and never its value.
+ */
+const SECRET_ENV = ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
+
+export function secretEnvError(env: NodeJS.ProcessEnv): string | undefined {
+  const set = SECRET_ENV.filter(k => env[k] !== undefined && env[k] !== '');
+  return set.length ? `the account's key is in the environment (${set.join(', ')}): remove it, and name a file in s3.credentialsFile or use LoadCredential=s3: not started` : undefined;
 }
 
 /** The device name for a join request: the configured one, else the host name, else a message saying to set one. */

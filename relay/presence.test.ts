@@ -11,6 +11,7 @@ import {
 } from './presence.js';
 import { presenceRepostMs } from '../src/engine/content/presence.js';
 import { backingsPayload, signBacking } from '../src/engine/content/holder-proof.js';
+import { pauseEntry, pausedSinceOf } from '../src/engine/content/presence-pause.js';
 import { accountStore, archiveAccountRecord, clearAccounts } from './accounts.js';
 import { accountRecordPayload } from '../src/network/account-resolver.js';
 import { archiveEngineBlock, clearEngineBlocks } from './engine-blocks.js';
@@ -90,6 +91,21 @@ describe('relay presence — a beacon is held only as its signer wrote it (D8)',
     expect(acceptPresence(by(alice), 'testnet', NOW, known(alice))).toBe('stale');
     expect(acceptPresence(plain, 'testnet', NOW, known(alice))).toBe('stale');
     expect(held()).toEqual(by(alice));
+  });
+
+  it('a paused provider (D33.3): stored and served with its pause as signed; a stripped copy first does not hide it', () => {
+    const plain = beacon(alice, NOW);
+    const backings = [signBacking(generateKeyPair(), 'testnet', alice.pub), pauseEntry(NOW - 60_000)];
+    const paused = { ...plain, backings, backingsSignature: sign(backingsPayload('testnet', plain.beacon, backings), alice.priv) };
+    expect(acceptPresence(plain, 'testnet', NOW, known(alice))).toBe('stored');
+    expect(acceptPresence(paused, 'testnet', NOW, known(alice))).toBe('stored');
+    const served = JSON.parse(JSON.stringify(lookupPresence('testnet', [alice.pub], NOW)[0]));
+    expect(served).toEqual(paused);
+    expect(pausedSinceOf(served, 'testnet')).toBe(NOW - 60_000);
+    // Mallory cannot pause her: a pause she signs is dropped with the rest of what she hung on.
+    clearPresence();
+    acceptPresence({ ...plain, backings, backingsSignature: sign(backingsPayload('testnet', plain.beacon, backings), mallory.priv) }, 'testnet', NOW, known(alice));
+    expect(pausedSinceOf(lookupPresence('testnet', [alice.pub], NOW)[0]!, 'testnet')).toBeUndefined();
   });
 
   it('never stores fields the signature does not cover', () => {

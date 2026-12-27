@@ -340,7 +340,9 @@ describe('TieredBackend — the local tier', () => {
     for (let n = 10; n < 20; n++) await t.put(block(n).cid, block(n).bytes);
     expect(await local.has(lone.cid)).toBe(true);
     expect(await local.bytesUsed()).toBe(2000);
-    expect((await t.state()).localOnly).toBe(1);
+    // The caller's record of it changes nothing: the account did not list it, so its only copy stays unevictable.
+    await t.vouch(lone.cid, 900);
+    expect((await t.state())).toMatchObject({ localOnly: 1, remote: { blocks: 10 } });
     expect(await t.bytesUsed()).toBe(11_000);
     expect(await t.put(lone.cid, lone.bytes)).toBe(0);
     expect(s3.count('PUT')).toBe(11);

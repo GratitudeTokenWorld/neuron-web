@@ -941,6 +941,9 @@ ran it, found four ways that goes wrong:
   differently for "try again" and "somebody must act".
 - **Two settings files naming one directory.** Each node took the other's blocks for spares and deleted them. A marker
   must name its owner, not only its kind.
+- **Second-hand evidence treated as the disk's own word.** A bucket's listing that gave two blocks the wrong size made
+  the start delete both from the account; one that left blocks out ended their leases. Only the object itself says so.
+- **A start that costs money.** Each one lists the account, so a relay outage with restarts spent the whole write limit.
 
 Ask of every start: what does it delete, and who has agreed? What ends the retries, and what starts them again?
 

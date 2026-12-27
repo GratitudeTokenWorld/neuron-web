@@ -326,6 +326,9 @@ export class SpaceKeeper {
     });
   }
 
+  /** Is `name` a file held here for someone? A file is leased under its root's name. */
+  holdsFile(name: string): boolean { return this.files.has(name); }
+
   /** The owner ended the lease: its blocks are released, the first to go under pressure. */
   release(file: string): Promise<void> { return this.unlease(file, 'released'); }
 
@@ -595,19 +598,28 @@ export class SpaceKeeper {
       lost.push(f);
     }
     for (const [name, b] of [...this.blocks]) {
-      let ok = held.has(name);
-      if (ok && (await this.store.size(name)) !== b.size) {
+      const listed = held.has(name);
+      if (listed && (await this.store.size(name)) === b.size) continue;
+      // An account's listing is not its objects: it never deletes or forgets on its word alone (SCREENING §35).
+      if (await this.store.vouch(name, b.size)) continue;
+      if (listed) {
         this.o.log(`[Space] ${name.slice(0, 20)}… on the disk is not the size indexed: deleted`);
         await this.store.delete(name);
-        ok = false;
       }
-      if (!ok) { lost.push(...this.unrecord(name, recs)); gone.push(name); }
+      lost.push(...this.unrecord(name, recs)); gone.push(name);
     }
     for (const name of held) {
       if (this.blocks.has(name)) continue;
-      const size = await this.store.size(name);
-      if (size === undefined) continue;
-      const bytes = await this.store.read(name, 0, size);
+      let size: number | undefined, bytes: Uint8Array | undefined;
+      try {
+        size = await this.store.size(name);
+        if (size === undefined) continue;
+        bytes = await this.store.read(name, 0, size);
+      } catch (e) {
+        // An account out of reach or out of budget: neither adopted nor deleted, and asked again at the next start.
+        this.o.log(`[Space] ${name.slice(0, 20)}… is not indexed and could not be read now: left as it is (${(e as Error).message})`);
+        continue;
+      }
       if (bytes?.length === size && (await computeCID(bytes)) === name) recs.push(this.setBlock(name, size, 'spare'));
       else {
         this.o.log(`[Space] ${name.slice(0, 20)}… on the disk is not that block: deleted`);

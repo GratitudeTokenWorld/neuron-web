@@ -153,6 +153,15 @@ describe('startServerNode', () => {
     expect(h.subscribed).toContain(topicEngineBlocks('testnet', s.node.ledger.getShardOf(s.pub)));
   });
 
+  it('the operator\'s pause reaches the node\'s beacons (D33.3), and is lifted the same way', async () => {
+    const s = await start({ init: true });
+    const since = Date.now() - 60_000;
+    s.setPaused(since);
+    expect(s.node.storage.pausedAt()).toBe(since);
+    s.setPaused(undefined);
+    expect(s.node.storage.pausedAt()).toBeUndefined();
+  });
+
   it('joins, registers, stops and starts again: same key, same chain, nothing new written', async () => {
     const { pub, chain } = await joinedAndRegistered();
     expect(chain).toHaveLength(2);

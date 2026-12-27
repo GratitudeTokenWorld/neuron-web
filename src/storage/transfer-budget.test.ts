@@ -49,6 +49,24 @@ describe('TransferBudget — the limit is hard', () => {
     expect(b.state()).toMatchObject({ readsBlocked: true, reads: { blocked: true }, writes: { blocked: false, used: 1 } });
   });
 
+  it('a root is read from what is kept once readers have used up the rest, and leaves room for a listing', async () => {
+    const b = await TransferBudget.open(file, { period: 'day', downloadBytes: 1000, reads: 40, writes: 50 }, { now: () => at, blockBytes: 100, upkeep: { downloadBytes: 400, writes: 0 } });
+    for (let i = 0; i < 6; i++) await spend(b, 100);
+    await expect(b.reserve('read', 100)).rejects.toThrow(/downloadBytes/);
+    expect(b.state().readsBlocked).toBe(true);
+    await b.reserve('root', 100);
+    await b.reserve('root', 100);
+    await expect(b.reserve('root', 100)).rejects.toThrow(/downloadBytes/);
+    await b.reserve('upkeep', 200);                                  // the other half: a restart still lists the account
+    for (let i = 0; i < 30; i++) await b.reserve('read', 0);         // 38 of 40 with the eight above
+    await expect(b.reserve('read', 0)).rejects.toThrow(/reads/);
+    await b.reserve('root', 0);
+    await b.reserve('root', 0);
+    await expect(b.reserve('root', 0)).rejects.toThrow(/reads/);     // never past the limit itself
+    expect(b.state().reads.used).toBe(40);
+    await b.close();
+  });
+
   it('says when it resets, and resets then', async () => {
     const b = await open();
     for (let i = 0; i < 10; i++) await spend(b, 100);
@@ -119,6 +137,49 @@ describe('TransferBudget — a restart does not reset it', () => {
     const b = await open();
     expect(b.state().downloadBytes.used).toBe(100);
     expect(b.state().resetsAt).toBe(Date.UTC(2026, 11, 27));
+  });
+
+  it('a clock stepped forward into the next period and back does not hand out a second limit, across a restart too', async () => {
+    const b = await open({ reads: 10 });
+    for (let i = 0; i < 10; i++) await b.reserve('read', 0);
+    at += 2 * DAY;                                   // the next day's period: a fresh count there
+    await b.reserve('read', 0);
+    at = NOON + 3_600_000;                           // the clock comes back to the first day
+    await expect(b.reserve('read', 0)).rejects.toThrow(BudgetExceededError);
+    expect(b.state().reads.blocked).toBe(true);
+    await b.close();
+    const again = await open({ reads: 10 });
+    await expect(again.reserve('read', 0)).rejects.toThrow(BudgetExceededError);
+    expect(again.state().reads.blocked).toBe(true);
+    at = NOON + 2 * DAY;                             // back in the later period: its own count, which kept its read
+    expect(again.state().reads).toMatchObject({ used: 1, blocked: false });
+    await again.reserve('read', 0);
+    await again.close();
+  });
+
+  it('a start in the next period remembers the one it left, for a clock that then comes back', async () => {
+    const b = await open({ reads: 10 });
+    for (let i = 0; i < 10; i++) await b.reserve('read', 0);
+    await b.close();
+    at += 2 * DAY;
+    const later = await open({ reads: 10 });
+    await later.reserve('read', 0);
+    at = NOON;
+    await expect(later.reserve('read', 0)).rejects.toThrow(BudgetExceededError);
+    await later.close();
+  });
+
+  it('a clock behind its period charges the period before as well, so neither passes its limit', async () => {
+    const b = await open({ reads: 10 });
+    for (let i = 0; i < 4; i++) await b.reserve('read', 0);
+    at += DAY;
+    await b.reserve('read', 0);
+    at = NOON;
+    let granted = 0;
+    for (let i = 0; i < 20; i++) { try { await b.reserve('read', 0); granted++; } catch { break; } }
+    expect(granted).toBe(6);                         // 4 + 6 in the first day's period
+    expect(b.state().reads.used).toBe(7);            // and the later period counted them too: over, never under
+    await b.close();
   });
 
   it('stops on a file it cannot read, rather than starting from zero', async () => {

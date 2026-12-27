@@ -22,7 +22,7 @@ import { BudgetExceededError } from './transfer-budget.js';
 
 /** What the tier needs of an account: every method throws when it got no answer. `S3Backend` is one. */
 export interface RemoteStore {
-  read(cid: Cid, size: number): Promise<Uint8Array | undefined>;
+  read(cid: Cid, size: number, root?: boolean): Promise<Uint8Array | undefined>;
   /** Bytes [start, end), inside the object. Optional: without it a range costs the whole block. */
   readRange?(cid: Cid, start: number, end: number): Promise<Uint8Array | undefined>;
   write(cid: Cid, bytes: Uint8Array): Promise<void>;
@@ -48,6 +48,8 @@ export interface TieredOptions {
   verifyLocal?: boolean;
   /** Wait before asking again for a block the account said it lacks or sent damaged; the second such answer is believed. */
   confirmMs?: number;
+  /** Is `cid` the manifest of a file held for someone? Read from the account even once readers have used up its limit (transfer-budget.ts `root`). */
+  isRoot?: (cid: Cid) => boolean;
   /** Milliseconds, only ever compared with itself. */
   now?: () => number;
   log?: (m: string) => void;
@@ -83,6 +85,8 @@ const HOT_SHARE = 0.8;
 const SMALL = 512;
 /** Longest range asked of the account on its own; a longer one fetches the block, which is then kept on the local disk. */
 const DIRECT_RANGE = 64 * 1024;
+/** Largest manifest read from what the budget keeps for roots: anyone can lease a file whose "manifest" is a whole large block. */
+const MAX_ROOT = 64 * 1024;
 
 interface Ranged { getRange(cid: Cid, start: number, end: number): Promise<Uint8Array | undefined> }
 
@@ -121,7 +125,7 @@ export class TieredBackend implements BlockBackend {
 
   private constructor(private readonly local: BlockBackend, private readonly account: RemoteStore, o: TieredOptions) {
     if (!(Number.isSafeInteger(o.localBytes) && o.localBytes >= 0)) throw new Error('TieredBackend: localBytes is required');
-    this.o = { maxDownloads: 8, maxWaiting: 256, verifyLocal: true, confirmMs: 60_000, now: () => performance.now(), log: () => {}, ...o };
+    this.o = { maxDownloads: 8, maxWaiting: 256, verifyLocal: true, confirmMs: 60_000, isRoot: () => false, now: () => performance.now(), log: () => {}, ...o };
   }
 
   /** Local blocks are served at once; the account is listed meanwhile, and again on demand until it answers. */
@@ -199,8 +203,8 @@ export class TieredBackend implements BlockBackend {
       else {
         const from = Math.max(0, Math.min(entry.size, start)), to = Math.max(from, Math.min(entry.size, end));
         if (to === from) return new Uint8Array(0);
-        // Once ranges would cost more than the block, it is fetched and kept instead: never over twice the cheaper way.
-        const whole = (entry.rangeBytes ?? 0) + to - from > entry.size && entry.size <= this.o.localBytes;
+        // Once ranges would cost as much as the block, it is fetched and kept instead: never over twice the cheaper way.
+        const whole = (entry.rangeBytes ?? 0) + to - from >= entry.size && entry.size <= this.o.localBytes;
         if (to - from <= DIRECT_RANGE && !whole) return this.readRange(cid, entry, from, to);
       }
     }
@@ -272,6 +276,22 @@ export class TieredBackend implements BlockBackend {
       if (!entry) return alone ?? 0;
       return alone ?? (entry.damaged ? 0 : entry.size);
     });
+  }
+
+  /**
+   * The caller's own durable record says the account holds `cid` at `size`, and the listing lacks it or gives another
+   * size. A listing may lag, end early or be altered on its way, so it alone never makes a block lost: the block is held
+   * as recorded, and its reads decide, as for any block (two "no such object" or wrong answers, `confirmMs` apart).
+   * Sends nothing. A block on the local disk alone is left as the listing found it.
+   */
+  async vouch(cid: Cid, size: number): Promise<void> {
+    if (!(Number.isSafeInteger(size) && size >= 0)) throw new Error('TieredBackend: bad size');
+    await this.known();
+    if (this.localOnly.has(cid)) return;
+    const e = this.remote.get(cid);
+    if (e && !e.damaged && e.size === size) return;
+    this.o.log(`[Tier] the account's listing ${e ? `gives block ${short(cid)} ${e.size} bytes, not ${size}` : `lacks block ${short(cid)}`}: held as recorded until its reads tell`);
+    this.record(cid, { size });
   }
 
   // ── for the operator ─────────────────────────────────────────────────────
@@ -413,7 +433,7 @@ export class TieredBackend implements BlockBackend {
     let bytes: Uint8Array | undefined;
     let damaged = false;
     try {
-      bytes = await this.account.read(cid, entry.size);
+      bytes = await this.account.read(cid, entry.size, entry.size <= MAX_ROOT && this.o.isRoot(cid));
       damaged = bytes !== undefined && hashOf(bytes) !== cid;
     } catch (e) {
       damaged = e instanceof RemoteError && e.reason === 'wrong-answer';

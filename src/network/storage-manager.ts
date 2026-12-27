@@ -211,6 +211,8 @@ export class StorageManager extends EventEmitter {
   private started = false;
   /** Start time — `selectProviders` skips the lease filter for one tick after it. */
   private startedAt = 0;
+  /** Since when this node has been paused, on its own clock, or 'full' (D33.3, `setPaused`); a browser never is. */
+  private paused?: number | 'full';
 
   constructor(
     ledger: EngineLedger,
@@ -246,6 +248,7 @@ export class StorageManager extends EventEmitter {
       providerOf: pub => this.providerOf(pub),
       humanOf: pub => this.proofs.countedHumanOf(pub),
       groupsOf: pub => this.proofs.groupsOf(pub),
+      uncounted: pub => this.presence.pauseStandingOf(pub) === 'lapsed',
     });
     this.observed = new GossipObservations({
       isKnownProvider: pub => !!this.providerOf(pub),
@@ -305,6 +308,7 @@ export class StorageManager extends EventEmitter {
         if (!this.providerOf(pub) && !this.isHolder(pub)) return;   // outsider-keyed state (SCREENING.md §1)
         this.proofs.noteBackings(env);
       },
+      paused: () => this.paused,
     });
     this.intake = new CacheIntake({
       ledger, net, store, localKeys, emit, sendReceipt,
@@ -345,8 +349,8 @@ export class StorageManager extends EventEmitter {
    * curve is only the fallback while there is no capacity evidence.
    */
   private targetFor(cid: string, holders: Iterable<string>, now: number): number {
-    const live = liveHolders(holders, pub => this.ledger.isProviderLive(pub, now))
-      .filter(pub => this.proofs.countedHumanOf(pub) !== undefined);   // an uncounted copy's capacity must not lower the target
+    const live = liveHolders(holders, pub => this.ledger.isProviderLive(pub, now))   // an uncounted copy's capacity must not lower the target
+      .filter(pub => this.proofs.countedHumanOf(pub) !== undefined && this.presence.pauseStandingOf(pub, now) !== 'lapsed');
     // Each holder's knee, lowered to what its measured bandwidth sustains for reads of this size (D11).
     const read = this.signals.readShape(cid);
     const capacities = live.map(pub => this.calibration.capacityFor(pub, read, now));
@@ -407,6 +411,31 @@ export class StorageManager extends EventEmitter {
    */
   async broadcastStorageStats(pub: string, keys: KeyPair): Promise<void> {
     return this.presence.broadcast(pub, keys);
+  }
+
+  /**
+   * A server's download limit is used up (D33.3), since then on its own clock; undefined when it serves again. Said in
+   * every beacon from now on, the first one at once. It only costs this node: owners stop placing new copies here, and
+   * once it has been paused longer than a lease they stop counting the ones it holds. 'full': it serves everything and
+   * refuses only new blocks (its disk), so nothing new is placed here and what it holds counts however long it lasts.
+   */
+  setPaused(p: number | 'full' | undefined): void {
+    let next = p;
+    if (typeof p === 'number') {
+      if (!Number.isFinite(p)) throw new Error('setPaused: a time in ms');
+      next = Math.min(Math.max(0, Math.floor(p)), Date.now());
+      // While paused the earliest start stands: a later one (a caller saying "now" on every tick) would restart the
+      // lease, so the copies here would never be replaced, and each call would cost a post to every relay.
+      if (typeof this.paused === 'number' && next >= this.paused) return;
+    }
+    if (next === this.paused) return;
+    this.paused = next;
+    void this.repostPresence();
+  }
+
+  /** What `setPaused` last set: since when, on this node's clock, or 'full'; undefined while it takes in new blocks. */
+  pausedAt(): number | 'full' | undefined {
+    return this.paused;
   }
 
   /**
@@ -1109,7 +1138,9 @@ export class StorageManager extends EventEmitter {
     const allProviders = this.ledger.getStorageProviders();
     // A provider with no address cannot be sent its request: no topic reaches
     // it any more (D8). Its beacon, once asked for, makes it a candidate again.
-    const reachable = this.liveCandidates(allProviders).filter(p => !!this.addrOf(p.pub));
+    const addressed = this.liveCandidates(allProviders).filter(p => !!this.addrOf(p.pub));
+    // A paused provider takes in nothing new (D33.3): offering it a copy wastes a transfer and leaves the file short.
+    const reachable = addressed.filter(p => this.presence.pauseStandingOf(p.pub) === 'serving');
     const domainOf = this.domains.domainOf();
     const candidates = reachable.filter(p => domainOf(p.pub) !== undefined);
     const used = new Set<string>();
@@ -1122,7 +1153,8 @@ export class StorageManager extends EventEmitter {
     }
 
     console.log(`[StorageManager] selectProviders: ${allProviders.length} total, ${candidates.length} remote candidates (want ${count})`
-      + (reachable.length > candidates.length ? `; ${reachable.length - candidates.length} more not shown to be anyone` : ''));
+      + (reachable.length > candidates.length ? `; ${reachable.length - candidates.length} more not shown to be anyone` : '')
+      + (addressed.length > reachable.length ? `; ${addressed.length - reachable.length} paused` : ''));
     if (candidates.length > 0) {
       console.log(`[StorageManager] selectProviders candidates:`, candidates.map(p =>
         `${p.pub.slice(0, 12)}… cap=${p.capacityGB}GB score=${p.score.toFixed(3)} country=${p.countryCode ?? '?'}`));
@@ -1436,7 +1468,9 @@ export class StorageManager extends EventEmitter {
     // Counted by failure DOMAIN, as `liveHolderCount` and `planRepair` count:
     // five keys of one human or on one machine are one copy, an unshown one none.
     const domainOf = this.domains.domainOf();
-    const provenDomains = new Set(proven.map(domainOf).filter(d => d !== undefined)).size;
+    // A file still this new is one a paused holder is not counted for (D33.3): its cold blocks may not be readable.
+    const serving = proven.filter(pub => this.presence.pauseStandingOf(pub) === 'serving');
+    const provenDomains = new Set(serving.map(domainOf).filter(d => d !== undefined)).size;
     if (!mayReleasePublisherCopy(provenDomains)) {
       console.warn(`[StorageManager] Not releasing ${cid.slice(0, 16)}… — `
         + `${proven.length} of ${live} live holder(s) proved they serve it, in ${provenDomains} failure domain(s); `
@@ -1777,7 +1811,9 @@ export class StorageManager extends EventEmitter {
       const lapsed = all.filter(p => this.providerOf(p) && !this.ledger.isProviderLive(p, now)).length;
       const unshown = all.filter(p => this.ledger.isProviderLive(p, now) && this.proofs.humanOf(p) === undefined).length;
       const cut = all.filter(p => this.ledger.isProviderLive(p, now) && this.proofs.isCut(p)).length;
-      why = ` (${unknown} unknown, ${lapsed} lease lapsed, ${unshown} not shown to be anyone, ${cut} revoked by their main, the rest share failure domains)`;
+      const paused = all.filter(p => this.ledger.isProviderLive(p, now) && this.presence.pauseStandingOf(p, now) === 'lapsed').length;
+      why = ` (${unknown} unknown, ${lapsed} lease lapsed, ${unshown} not shown to be anyone, ${cut} revoked by their main, `
+        + `${paused} paused longer than a lease, the rest share failure domains)`;
     }
     console.log(`[StorageManager] ${cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed${why}`);
     if (!wasHandedOff && live >= MIN_REPLICAS) {

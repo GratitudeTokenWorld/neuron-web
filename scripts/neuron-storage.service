@@ -5,8 +5,10 @@
 
 [Unit]
 Description=Neuron storage node
-After=network-online.target
-Wants=network-online.target
+# time-sync: an S3 account refuses a request whose clock is off by 15 minutes, as a board without a battery's is at
+# boot. It waits only where a service such as systemd-time-wait-sync is enabled; without one the start is retried.
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
 # Never gives up: a start fails (exit 1) while the relays do not answer, and with a start limit a relay outage of a
 # few minutes would leave every node stopped until an operator came. The growing delay below spaces the attempts.
 StartLimitIntervalSec=0
@@ -28,7 +30,13 @@ RestartPreventExitStatus=78
 TimeoutStopSec=30s
 UMask=0077
 Environment=NODE_ENV=production
+# An S3 account behind the node (optional): never put its key in an Environment= line, which any user can read with
+# systemctl show; the program refuses to start with one there. Name a 0600 file in s3.credentialsFile, or have systemd
+# hand it over, read as root (`init` then needs it too: run it with systemd-run -p LoadCredential=…):
+#LoadCredential=s3:/etc/neuron-storage/s3-credentials.json
 LimitNOFILE=65536
+# A core dump would write the keys to the disk.
+LimitCORE=0
 
 NoNewPrivileges=yes
 ProtectSystem=strict

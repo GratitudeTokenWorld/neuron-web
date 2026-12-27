@@ -1687,6 +1687,19 @@ manifests; a stranger's content is never a candidate, and with no own block of
   read credit (#69), no demand, no repair (D10). It is a walk's leg, so a
   spot check neither triggers one nor moves the walk's due time.
 
+**A paused server** (D33.3, `content/presence-pause.ts`) signs beside its beacon since
+when its download or read limit has been used up. Owners place nothing new on it and
+let no publisher drop its copy on its word; once it has been paused longer than a lease,
+between two times it signed itself, they stop counting it and repair replaces it. It
+stays a holder, so it counts again when it resumes, without being sent the bytes. A
+server that is only full (its disk, or its write limit) signs "since now" each time:
+nothing new, and what it serves counts however long that lasts. The entry travels in
+the signed list of backings, which older relays and apps keep or ignore, and only the
+holder can write it. A pause excuses no check: a holder that cannot answer for a file's
+manifest is dropped after two, so a server's budget keeps a share for manifests (§8.6).
+Limits: a relay serving an old beacon can keep a resumed server uncounted for up to a
+lease, unless another relay answers; apps published before 2026-12-27 ignore the pause.
+
 ### 8.4 Presence and provider discovery
 
 - **Presence** (`content/presence.ts`): a signed, **off-chain** beacon carrying
@@ -1850,8 +1863,8 @@ a simpler job.
 | **Filesystem** | default for any server node; the CI target | zero dependencies — the honest bottom layer (`src/storage/fs-backend.ts`) |
 | **OPFS / IndexedDB** | browsers | exists (`smoke-store.ts`, `smoke/opfs.ts`) |
 | **Packed files** (D33) | a Linux server holding many blocks | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/pack-backend.ts`). First measurement (WSL, not a real Linux disk): well over the required 1.5× at 16 KB, mixed at 256 KB, below it at 1 MB, and the app's large blocks are 8 MB. So one file per block stays the default; packing is a candidate for small blocks only, pending a run on a real Linux disk (research/2026-12-26/pack-bench.md) |
-| **S3-compatible client** | an operator who wants elastic capacity (Ceph RGW, MinIO, Garage, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors); used by nothing yet, and never run against a real account |
-| **Local disk in front of an account** (D33) | the same operator: popular blocks from disk, the rest from the account | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/tiered-backend.ts`) |
+| **S3-compatible client** | an operator who wants elastic capacity (Ceph RGW, MinIO, Garage, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors); never run against a real account |
+| **Local disk in front of an account** (D33) | the same operator: popular blocks from disk, the rest from the account | in the storage node program since 2026-12-27 (`src/storage/tiered-backend.ts`), with a fake S3 server only |
 | **Read-only S3 gateway** | existing tooling reading network content by CID | later, interop only (fits the gateway tier) |
 
 `S3Backend.has()` returns `false` on a network failure as well as on a real
@@ -1887,6 +1900,26 @@ attacked 2026-12-27; `block-store-served.ts` puts it behind `SmokeStore`):
   server lapses, every lease held there does; blocks under 4 KB can take more
   disk than they are charged; adopting blocks without an index reads each one
   whole. The defaults for time, memory and parallel pushes are ASSUMED.
+
+**An S3 account behind a server node** (`src/storage-node/program-account.ts`, 2026-12-27;
+tested against a fake S3 server on Windows and Linux, never a real account):
+- Every setting is the operator's, limits included; none has a default. The key comes
+  from a private file or from systemd, never from the settings or the environment, and
+  reaches no log or status. Plain `http` needs an explicit yes unless it is this machine.
+- One node per bucket and prefix: `init` writes an object naming the node, and `run`
+  refuses another's before it lists anything.
+- The limit is hard, and survives restarts, kill -9 and a clock that jumps. Used up, the
+  node keeps everything, serves what is on its disk, answers `503` for the rest and says
+  it is paused (§8.2). A share is kept back for listings and for the manifests of the
+  files it holds, by which owners check it.
+- **A listing never deletes or ends a lease.** A block it leaves out, or gives another
+  size, is held as the index says until two reads of the block itself deny it.
+- An account that does not answer stops the start before anything is touched, and it is
+  retried; so is a wrong clock, which a board without a battery has at boot. A refusal
+  only the operator can lift exits 78. A start that listed the account but failed later
+  spaces the next listing, or a relay outage would spend the write limit on listings.
+- Known limits: anyone reading cold blocks can use up the account's limit (§13 S69); each
+  start lists the whole prefix; a bucket with Object Lock will not work.
 
 **What a server node remembers** (`src/storage-node/`, 2026-12-27, tested on a
 Linux disk): the network layer reaches its records
@@ -3146,6 +3179,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S66 | **Copying public device ids merged honest strangers (2026-12-26, MEASURED).** One human's 16 devices, each naming another provider's `deviceId`, turned 16 honest domains into 1: the owner counted 1 copy and repair found nobody it might add. S65's fix alone would have made this reachable for everyone. | **FIXED 2026-12-26** with S65: only proven hints merge (§8.2). **Left:** a copied id can still keep its owner out of a file that the copier holds; two accounts on one device whose client is too old to sign its device key count twice until it updates | `content/holder-proof.ts` |
 | S67 | **One bad message stopped a whole relay (2026-12-26, MEASURED locally).** `ws` reports an oversized or malformed message as an `'error'` event, and the judge, spot-check and smoke-hub sockets had no listener, so Node ended the process. No ticket or key was needed, and it could be repeated after every restart, which stops sign-up and recovery for everyone. | **FIXED 2026-12-26**, live on both relays: each socket gets its listener before anything else, tested with an oversized and a malformed message (SCREENING §34a) | `relay/judge/service.ts`, `relay/smoke-hub.ts` |
 | S68 | **A proven backing group can never be left (2026-12-26, MEASURED on the shipping modules).** Whoever can read a device's local storage can copy its backing key and sign their own devices with it. Merging is transitive and one human's devices are one, so one human with 2 devices and 8 leaked keys turned 9 domains into 1; after all 8 victims replaced their keys it was still 1, because a group is remembered as long as the holder. So the remedy in `research/2026-12-26/storage-node.md` §5.6 ("replaces the group key") does not work. Effect: undercounting and extra repair, never a lost copy. How a key would leak is ASSUMED. | **FIXED 2026-12-26** (decided the same day, `27fe845`, live the same day): a group lapses once its holder has signed a beacon more than a lease newer than its last one that named it, and a device renews its backing key every storage epoch (`device.ts`). **Left:** a pair can drop its declaration and be counted twice a lease later, but it can as well never declare; a victim whose own clock goes back stays joined for up to two leases. **Fixed the same day:** envelopes older than a lease are ignored (a 300-day-old one re-joined two people who had moved apart) | `content/holder-proof.ts`, `storage/holder-proofs.ts` (`noteBackings`, `groupsOf`), `node/device.ts` |
+| S69 | **Readers can use up an operator's S3 limits (2026-12-27, by reading).** A block that is only in the account costs one request and its bytes, and any peer may ask. The limit turns the bill into a pause: nothing is lost, but the server takes no new files, and is replaced once paused longer than a lease. With `"unlimited"` there is no such stop, and the operator pays. | **Open, accepted as the design's ceiling** (`research/2026-12-26/storage-node.md` §4). A limit per reader would help only against few addresses | `smoke/block-server.ts`, `storage/tiered-backend.ts` |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-26 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |
 | R1 | **Identity is consensus-critical.** The capped age-weighted model removes the capital dimension, so consensus security reduces to honest human-majority — making the proof-of-personhood + global-dedup layer the most security-critical component. Addressed, not just accepted, by the three-layer defense-in-depth (§5.5). Residual: the personhood/dedup layer still warrants the most adversarial testing of any component, and Layer 3's weak-subjectivity checkpoints reintroduce a small, bounded dose of social trust. | **mitigated** — checkpoints not built | §5.5, §10 |
@@ -3342,8 +3376,9 @@ to appeal to.
 - **Weak-subjectivity checkpoints** (§5.5).
 - **Global commitment/nullifier registry** (§10.4).
 - **Quota guard, archival pinning and GC** for media (§8.1).
-- **Server storage nodes** (D33.1, D33.3): the backends of §8.6 are used by
-  nothing yet; linking another physical device by QR (§10.7).
+- **Server storage nodes** (D33): one account shared by several nodes counted as
+  one copy, and forwarding a server's earnings (D33.1); linking another physical
+  device by QR (§10.7).
 - **Key blobs as ordinary leased content** with a replication target, instead of
   a relay-only special case (HISTORY.md → *G3*).
 - **An inbox ack** so a sender can see "claimed ✓" (§4.4), and a **windowed

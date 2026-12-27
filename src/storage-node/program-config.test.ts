@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { join, resolve } from 'node:path';
-import { ConfigError, devSwitchError, deviceLabel, offerChange, parseArgs, parseConfig, DEFAULT_CONFIG_PATH } from './program-config';
+import { ConfigError, devSwitchError, deviceLabel, offerChange, parseArgs, parseConfig, secretEnvError, DEFAULT_CONFIG_PATH } from './program-config';
 
 const root = resolve('/srv/neuron');
 const base = { dataDir: join(root, 'data'), markDir: join(root, 'marks'), offerGB: 2 };
@@ -23,9 +23,9 @@ describe('the storage node settings', () => {
     expect(refused({ dataDir: base.dataDir, markDir: base.markDir })).toMatch(/offerGB is missing/);
   });
 
-  it('stops on an unknown key, naming it, and on object storage settings as not supported yet', () => {
+  it('stops on an unknown key, naming it', () => {
     expect(refused({ ...base, offerGb: 3 })).toMatch(/unknown key offerGb/);
-    for (const key of ['s3', 'bucket', 'secretAccessKey', 's3Endpoint']) expect(refused({ ...base, [key]: 'x' })).toMatch(new RegExp(`${key}: object storage is not supported yet`));
+    expect(refused({ ...base, s3Endpoint: 'x' })).toMatch(/unknown key s3Endpoint/);
   });
 
   it('stops on a wrong type, naming the key', () => {
@@ -81,5 +81,93 @@ describe('the storage node settings', () => {
     expect(() => parseArgs(['run', '--answer-file', '/a'])).toThrow(/not an option of run/);
     expect(() => parseArgs(['run', '--config'])).toThrow(/needs a value/);
     expect(() => parseArgs(['serve'])).toThrow(/usage/);
+  });
+});
+
+describe('an account behind the node', () => {
+  const s3 = { endpoint: 'https://s3.example.com', bucket: 'my-blocks', region: 'eu-central-1' };
+  const budget = { period: 'month', downloadBytes: '500GB', reads: 1_000_000, writes: 'unlimited' };
+  const account = { ...base, s3, localGB: 20, budget };
+
+  it('absent: the local disk alone, as before', () => {
+    const c = parse(base);
+    expect([c.s3, c.localGB, c.budget]).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('reads the account, the disk in front of it and every limit', () => {
+    const c = parse({ ...account, s3: { ...s3, prefix: '/node-1/', pathStyle: false, credentialsFile: '/etc/neuron-storage/s3.json' } });
+    expect(c.s3).toEqual({ endpoint: 'https://s3.example.com', bucket: 'my-blocks', region: 'eu-central-1', prefix: 'node-1', pathStyle: false, credentialsFile: resolve('/etc/neuron-storage/s3.json') });
+    expect(c.localGB).toBe(20);
+    expect(c.budget).toEqual({ period: 'month', downloadBytes: 500e9, reads: 1_000_000, writes: 'unlimited' });
+    expect(parse(account).s3).toMatchObject({ prefix: '', pathStyle: true, credentialsFile: undefined });
+  });
+
+  it('every setting that costs money is required once s3 is set: no default endpoint, bucket, region, disk or limit', () => {
+    for (const k of ['endpoint', 'bucket', 'region'] as const) {
+      const { [k]: _, ...rest } = s3;
+      expect(refused({ ...account, s3: rest })).toMatch(new RegExp(`s3.${k} is missing .*there is no default`));
+    }
+    const { localGB: _l, ...noLocal } = account;
+    expect(refused(noLocal)).toMatch(/localGB is missing/);
+    const { budget: _b, ...noBudget } = account;
+    expect(refused(noBudget)).toMatch(/budget is missing .*write "unlimited" for no limit/);
+    for (const k of ['period', 'downloadBytes', 'reads', 'writes'] as const) {
+      const { [k]: _, ...rest } = budget;
+      expect(refused({ ...account, budget: rest })).toMatch(new RegExp(`budget.${k}`));
+    }
+  });
+
+  it('localGB and budget alone, without s3, are refused rather than ignored', () => {
+    expect(refused({ ...base, localGB: 5 })).toMatch(/localGB is only for an account behind the node/);
+    expect(refused({ ...base, budget })).toMatch(/budget is only for an account behind the node/);
+  });
+
+  it('unknown keys inside s3 and budget are refused by name; a key is never taken from the settings', () => {
+    expect(refused({ ...account, s3: { ...s3, enpoint: 'x' } })).toMatch(/unknown key s3.enpoint/);
+    expect(refused({ ...account, budget: { ...budget, download: '5GB' } })).toMatch(/unknown key budget.download/);
+    for (const k of ['secretAccessKey', 'accessKeyId', 'secret']) {
+      expect(refused({ ...account, s3: { ...s3, [k]: 'x' } })).toMatch(new RegExp(`s3.${k}: the account's key never goes in the settings file`));
+      expect(refused({ ...account, [k]: 'x' })).toMatch(new RegExp(`${k}: the account's key never goes in the settings file`));
+    }
+    for (const k of ['bucket', 'endpoint', 'region', 'prefix']) expect(refused({ ...account, [k]: 'x' })).toMatch(new RegExp(`${k} belongs inside s3`));
+  });
+
+  it('stops on a wrong value, naming the key', () => {
+    for (const endpoint of ['s3.example.com', 'ftp://s3.example.com', 'https://user:pw@s3.example.com', 'https://s3.example.com/path', 'https://s3.example.com?x=1']) {
+      expect(refused({ ...account, s3: { ...s3, endpoint } })).toMatch(/s3.endpoint must be/);
+    }
+    expect(refused({ ...account, s3: { ...s3, bucket: 'My_Bucket' } })).toMatch(/s3.bucket must be/);
+    expect(refused({ ...account, s3: { ...s3, prefix: 'a/../b' } })).toMatch(/s3.prefix must be/);
+    expect(refused({ ...account, s3: { ...s3, pathStyle: 'yes' } })).toMatch(/s3.pathStyle must be true or false/);
+    expect(refused({ ...account, s3: { ...s3, credentialsFile: 'key.json' } })).toMatch(/s3.credentialsFile must be an absolute path/);
+    expect(refused({ ...account, s3: { ...s3, credentialsFile: join(base.dataDir, 'key.json') } })).toMatch(/must not be inside blocksDir or dataDir/);
+    expect(refused({ ...account, localGB: 0 })).toMatch(/localGB must be a number above 0/);
+    expect(refused({ ...account, budget: { ...budget, period: 'week' } })).toMatch(/budget.period must be "day" or "month"/);
+    expect(refused({ ...account, budget: { ...budget, reads: '5GB' } })).toMatch(/budget.reads is not a whole number/);
+    expect(refused({ ...account, budget: { ...budget, downloadBytes: -1 } })).toMatch(/budget.downloadBytes is not a whole number/);
+    expect(refused({ ...account, budget: { ...budget, writes: null } })).toMatch(/budget.writes must be a number or "unlimited"/);
+    expect(refused({ ...account, s3: 'https://s3.example.com' })).toMatch(/s3 must be an object/);
+  });
+
+  it('plain http only to this machine, or when the operator writes allowHttp: anyone on the way could read the key id and change answers', () => {
+    for (const endpoint of ['http://s3.example.com', 'http://192.168.1.20:9000', 'http://127.0.0.1.example.com']) {
+      expect(refused({ ...account, s3: { ...s3, endpoint } })).toMatch(/s3.endpoint is http:\/\/.*allowHttp/);
+      expect(parse({ ...account, s3: { ...s3, endpoint, allowHttp: true } }).s3!.endpoint).toBe(endpoint);
+      expect(refused({ ...account, s3: { ...s3, endpoint, allowHttp: false } })).toMatch(/s3.endpoint is http:\/\//);
+    }
+    for (const endpoint of ['http://127.0.0.1:9000', 'http://localhost:9000', 'http://[::1]:9000', 'https://192.168.1.20:9000']) {
+      expect(parse({ ...account, s3: { ...s3, endpoint } }).s3!.endpoint).toBe(endpoint);
+    }
+    expect(refused({ ...account, s3: { ...s3, allowHttp: 'yes' } })).toMatch(/s3.allowHttp must be true or false/);
+    expect(refused({ ...account, allowHttp: true })).toMatch(/allowHttp belongs inside s3/);
+  });
+
+  it('refuses the account\'s key in the environment, naming the variable and never its value', () => {
+    expect(secretEnvError({ PATH: '/bin', AWS_REGION: 'eu-west-1' })).toBeUndefined();
+    for (const k of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY']) {
+      const m = secretEnvError({ [k]: 'hunter2-value' });
+      expect(m).toMatch(new RegExp(k));
+      expect(m).not.toMatch(/hunter2/);
+    }
   });
 });

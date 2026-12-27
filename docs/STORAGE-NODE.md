@@ -46,7 +46,49 @@ leave files the service cannot read.
 | `relays` | the relays to use; by default the ones the app uses |
 | `udpPorts` | `[first, last]`: the UDP ports to use, so that a firewall can open just those |
 
-An unknown key stops the start. S3 accounts are not supported yet.
+| `s3`, `localGB`, `budget` | an S3 account behind the node; see below |
+
+An unknown key stops the start.
+
+## An S3 account behind the node
+
+Optional. Any S3-compatible account works: Amazon, Cloudflare R2, Backblaze B2, or your own MinIO, Garage or Ceph. The
+account holds every block, and your disk keeps the ones people read most.
+
+> Tested against a simulated S3 server only, not a real account yet. Start with a low `budget`.
+
+```json
+"offerGB": 500,
+"localGB": 20,
+"s3": {
+  "endpoint": "https://s3.eu-central-1.example.com",
+  "bucket": "my-neuron-blocks",
+  "region": "eu-central-1",
+  "credentialsFile": "/etc/neuron-storage/s3-credentials.json"
+},
+"budget": { "period": "month", "downloadBytes": "200GB", "reads": 1000000, "writes": 500000 }
+```
+
+- **`offerGB`** is then the space you offer in the account, and **`localGB`** the disk in front of it.
+- **`budget`** is what the account may be charged for in a day or a month (UTC). Every limit must be written out; write
+  `"unlimited"` for none, but then anyone who downloads a lot costs you money without a stop. Listing and deleting
+  count as `writes`. Storage itself is not limited here: `offerGB` does that.
+- **When a limit is used up**, the node deletes nothing and serves what is on its disk. It tells the network it is paused,
+  gets no new files, and resumes when the period ends. If it cannot read from the account for more than 12 hours, people
+  stop counting its copies until it resumes.
+- **The key** goes in a file of its own, mode 0600, owned by `neuron-storage`:
+  `{"accessKeyId": "…", "secretAccessKey": "…"}`. Or let systemd hand it over: see `LoadCredential` in the service file.
+  Never put it in `config.json` or in the service's environment; the node refuses to start.
+- **The key needs** permission to list the bucket and to get, put and delete its objects, and nothing else.
+- **Give each node its own bucket or `prefix`**, and turn off Object Lock and versioning: a locked bucket refuses the
+  node's writes, and a versioned one keeps charging you for deleted blocks.
+- **Your own server:** `https` is required, except on the same machine. For a private certificate authority, set
+  `NODE_EXTRA_CA_CERTS` in the service. `"allowHttp": true` allows plain `http` on a network only you can reach.
+  `"pathStyle": false` is for providers that need the bucket in the host name.
+- **The clock must be right** to within 15 minutes, or the account refuses every request. The node keeps trying until it is.
+
+Set this up before `init`, which claims the bucket for this node. Moving an existing node to or from an account is not
+supported yet.
 
 ## Day to day
 

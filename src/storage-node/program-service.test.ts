@@ -40,6 +40,20 @@ describe('the systemd unit and the setup script', () => {
     expect(body.indexOf('process.umask(0o077)')).toBeLessThan(body.indexOf('readConfig('));
   });
 
+  it('give no default account, and never take its key from the environment', () => {
+    expect('Environment=AWS_SECRET_ACCESS_KEY=x').toMatch(/^Environment=(AWS|S3)_/m);   // the check can match
+    expect(directives(unit).join('\n')).not.toMatch(/^Environment=(AWS|S3)_/m);
+    expect(`${unit}${setup}`).not.toMatch(/"(endpoint|bucket)"\s*:/);
+    expect(value('LoadCredential')).toEqual([]);   // an option the operator turns on, never on by default
+    // A key in the environment is refused where the account is opened (program-account.test.ts).
+  });
+
+  it('run says the start went on to run, or every restart after it would wait before listing the account (program-dirs.ts)', () => {
+    const program = readFileSync(new URL('./headless-program.ts', import.meta.url), 'utf8');
+    const body = program.slice(program.indexOf('export async function runCommand'), program.indexOf('export async function runUntilSignal'));
+    expect(body.indexOf('await store.running()')).toBeGreaterThan(body.indexOf('serveStatus('));
+  });
+
   it('the setup script and the program ask for the same Node, and the program says so before it loads anything', () => {
     expect(setup).toContain(`"$NODE_MAJOR" -ge ${MIN_NODE_MAJOR} ]`);
     expect(nodeVersionError('22.24.0')).toMatch(/Node.js 24 or later is needed \(this is 22.24.0\)/);

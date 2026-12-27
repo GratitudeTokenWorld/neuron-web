@@ -14,6 +14,8 @@ export interface RangedBackend extends BlockBackend {
   getRange(cid: string, start: number, end: number): Promise<Uint8Array | undefined>;
   /** False while the disk behind it is gone (fs-backend.ts pinRoot); left out, always there. */
   present?(): Promise<boolean>;
+  /** A backend whose listing is second-hand (an account): hold `cid` at `size` as the index says (tiered-backend.ts). */
+  vouch?(cid: string, size: number): Promise<void>;
 }
 
 export class StoreUnavailableError extends Error {
@@ -26,10 +28,15 @@ function keyOf(name: string): string | undefined {
 }
 
 export class BlockStore {
-  /** Operator's or budget's pause: what is held is still served, nothing new is taken in. */
-  paused = false;
+  private held = false;
+  /** Another reason to pause, asked at every write (the account's spending limit, which ends with its period). */
+  pausedBy?: () => boolean;
 
   constructor(readonly backend: RangedBackend) {}
+
+  /** What is held is still served; nothing new is taken in. Set by the operator's side (the disk watch), or `pausedBy`. */
+  get paused(): boolean { return this.held || (this.pausedBy?.() ?? false); }
+  set paused(v: boolean) { this.held = v; }
 
   async size(name: string): Promise<number | undefined> {
     const key = keyOf(name);
@@ -57,6 +64,17 @@ export class BlockStore {
 
   /** False while the backend's disk is gone: a block missing then is an outage, not a loss. */
   async present(): Promise<boolean> { return (await this.backend.present?.()) ?? true; }
+
+  /**
+   * The index says the store holds `name` at `size`, but its listing does not: true when the backend's listing is
+   * second-hand and the block is now held as indexed; false when the listing is the store's own word (a local disk).
+   */
+  async vouch(name: string, size: number): Promise<boolean> {
+    const key = keyOf(name);
+    if (key === undefined || !this.backend.vouch) return false;
+    await this.backend.vouch(key, size);
+    return true;
+  }
 
   /** The backend's own running count: no walk over the blocks. */
   bytesUsed(): Promise<number> { return this.backend.bytesUsed(); }

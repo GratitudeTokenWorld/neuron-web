@@ -4,6 +4,7 @@ import { existsSync, promises as fs, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigError } from './program-config';
+import type { AccountFigures } from './program-account';
 import { figure, formatStatus, NOT_KNOWN, readStatus, RelayStanding, serveStatus, statusEndpoint, type StatusFigures, type StatusServer } from './program-status';
 
 let root: string;
@@ -14,7 +15,7 @@ afterEach(async () => { await server?.close(); server = undefined; await fs.rm(r
 const figures = (over: Partial<StatusFigures> = {}): StatusFigures => ({
   running: true, joined: { as: 'box', account: 'mainpub' }, registered: { capacityGB: 2, onRelays: true }, waitingForRelays: null, resetTo: null, offeredGB: 2,
   blocksHeld: 3, bytesHeld: 2_500_000, diskFree: 40e9, bytesServedSinceStart: 0, relays: { connected: 1, given: 2 },
-  lastSettlement: 'none yet', reachableFromOutside: NOT_KNOWN, peerId: 'peer', ...over,
+  lastSettlement: 'none yet', reachableFromOutside: NOT_KNOWN, peerId: 'peer', paused: { paused: false, reasons: [] }, account: null, ...over,
 });
 
 describe('the status figures', () => {
@@ -98,5 +99,41 @@ describe('the status socket', () => {
     const endpoint = statusEndpoint(root);
     server = await serveStatus(endpoint, async () => { throw new Error('no'); });
     await expect(readStatus(endpoint, 2_000)).rejects.toThrow();
+  });
+});
+
+describe('the account and the pause in the status', () => {
+  const account = (over: Partial<AccountFigures> = {}): AccountFigures => ({
+    endpoint: 'https://s3.example.com', bucket: 'blocks', prefix: 'node-1', lastAnswer: NOT_KNOWN,
+    budget: {
+      period: 'month', resetsAt: '2027-01-01T00:00:00.000Z',
+      downloadBytes: { used: 2e9, limit: 500e9, left: 498e9 }, reads: { used: 10, limit: 'unlimited', left: 'unlimited' }, writes: { used: 5, limit: 100, left: 95 },
+    },
+    bytesOnDisk: NOT_KNOWN, bytesInAccount: NOT_KNOWN, ...over,
+  });
+
+  it('none with the local disk alone; with one, where it is, its last answer, the limits and the bytes on each side; unmeasured is "not known"', () => {
+    const plain = formatStatus(figures());
+    expect(plain).not.toMatch(/account/);
+    expect(plain).toMatch(/paused:\s+no\n/);
+    const text = formatStatus(figures({ account: account() }));
+    expect(text).toMatch(/account:\s+https:\/\/s3.example.com, bucket blocks, prefix node-1\n/);
+    expect(text).toMatch(/account answers:\s+not known\n/);
+    expect(text).toMatch(/account downloads:\s+2.0 GB of 500.0 GB used, 498.0 GB left\n/);
+    expect(text).toMatch(/account reads:\s+10 of unlimited used, unlimited left\n/);
+    expect(text).toMatch(/account writes:\s+5 of 100 used, 95 left\n/);
+    expect(text).toMatch(/account limits reset:\s+2027-01-01T00:00:00.000Z \(each month\)\n/);
+    expect(text).toMatch(/bytes on the disk:\s+not known\n/);
+    expect(text).toMatch(/bytes in the account:\s+not known\n/);
+    const measured = formatStatus(figures({ account: account({ lastAnswer: { state: 'refusing', status: 403, code: 'AccessDenied', at: '2026-12-27T10:00:00.000Z' }, bytesOnDisk: 0, bytesInAccount: 3e6 }) }));
+    expect(measured).toMatch(/account answers:\s+refusing \(status 403, AccessDenied\), as of 2026-12-27T10:00:00.000Z/);
+    expect(measured).toMatch(/bytes on the disk:\s+0 B\n/);
+    expect(measured).toMatch(/bytes in the account:\s+3.0 MB\n/);
+    expect(formatStatus(figures({ account: account({ lastAnswer: { state: 'silent', at: 'T' } }) }))).toMatch(/account answers:\s+no answer, as of T/);
+  });
+
+  it('says why it takes in nothing new', () => {
+    const p = { paused: true, reasons: [{ why: 'disk' as const }, { why: 'budget' as const, counter: 'downloadBytes' as const, resetsAt: '2027-01-01T00:00:00.000Z' }] };
+    expect(formatStatus(figures({ paused: p }))).toMatch(/paused:\s+yes: the disk under the blocks is nearly full; the account's download limit is used up until 2027-01-01T00:00:00.000Z\n/);
   });
 });

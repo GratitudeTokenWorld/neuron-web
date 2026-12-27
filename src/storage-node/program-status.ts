@@ -4,6 +4,7 @@ import { connect, createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { ConfigError } from './program-config.js';
 import { gb } from './program-dirs.js';
+import { formatPause, type AccountFigures, type Pause } from './program-account.js';
 
 /**
  * What `status` shows about a running storage node, over a socket only its user can open. A figure nobody measured
@@ -33,6 +34,10 @@ export interface StatusFigures {
   /** Nothing measures it yet. */
   reachableFromOutside: Known<boolean>;
   peerId: Known<string>;
+  /** Taking in nothing new, and why; what is held is still served. */
+  paused: Pause;
+  /** The account behind the blocks; null with the local disk alone. */
+  account: AccountFigures | null;
 }
 
 /**
@@ -124,6 +129,30 @@ export function formatStatus(f: StatusFigures | null): string {
     ['relays connected', `${f.relays.connected} of ${f.relays.given}`],
     ['last settlement', f.lastSettlement],
     ['reachable from outside', f.reachableFromOutside === NOT_KNOWN ? NOT_KNOWN : f.reachableFromOutside ? 'yes' : 'no'],
+    ['paused', formatPause(f.paused)],
+    ...f.account ? accountRows(f.account) : [],
   ];
   return rows.map(([k, v]) => `${`${k}:`.padEnd(24)}${v}\n`).join('');
+}
+
+const limit = (l: number | 'unlimited', unit: (n: number) => string) => l === 'unlimited' ? 'unlimited' : unit(l);
+
+function accountRows(a: AccountFigures): Array<[string, string]> {
+  const last = a.lastAnswer === NOT_KNOWN ? NOT_KNOWN
+    : `${a.lastAnswer.state === 'answering' ? 'yes' : a.lastAnswer.state === 'silent' ? 'no answer'
+      : `refusing (status ${a.lastAnswer.status ?? '?'}${a.lastAnswer.code ? `, ${a.lastAnswer.code}` : ''})`}, as of ${a.lastAnswer.at}`;
+  const count = (n: number) => String(n);
+  const row = (r: AccountFigures['budget']['reads'], unit: (n: number) => string) =>
+    `${unit(r.used)} of ${limit(r.limit, unit)} used, ${limit(r.left, unit)} left`;
+  return [
+    ['account', `${a.endpoint}, bucket ${a.bucket}${a.prefix ? `, prefix ${a.prefix}` : ''}`],
+    ['account answers', last],
+    // In the units the limit is written in (500GB = 500e9 bytes, transfer-budget.ts), not the disk's.
+    ['account downloads', row(a.budget.downloadBytes, n => n < 1e6 ? `${n} B` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(1)} GB`)],
+    ['account reads', row(a.budget.reads, count)],
+    ['account writes', row(a.budget.writes, count)],
+    ['account limits reset', `${a.budget.resetsAt} (each ${a.budget.period})`],
+    ['bytes on the disk', bytes(a.bytesOnDisk)],
+    ['bytes in the account', bytes(a.bytesInAccount)],
+  ];
 }

@@ -49,6 +49,12 @@ export interface ServerNode {
   registerProvider(capacityGB: number): Promise<Outcome>;
   /** The own-chain head every write waits for to reach the publish quorum, and for how long; undefined: none waits. */
   writesWaiting(): { index: number; waitedMs: number } | undefined;
+  /**
+   * The download limit is used up since then (this machine's clock), 'full' when only new blocks are refused, undefined
+   * once it takes them again (D33.3): said in the node's beacons, so owners place nothing new here and, a lease after
+   * the download limit was used up, count nothing held here.
+   */
+  setPaused(p: number | 'full' | undefined): void;
   stop(): Promise<void>;
 }
 
@@ -199,6 +205,7 @@ async function startOnce(o: ServerNodeOptions): Promise<ServerNode> {
         return published(head()!.hash);   // saved by the gate before it let the next write in
       },
       writesWaiting: () => gate.waiting(pub),
+      setPaused: (p) => started.storage.setPaused(p),
       async stop() {
         if (stopped) return;   // a second stop must not free the process for another node while one runs
         stopped = true;

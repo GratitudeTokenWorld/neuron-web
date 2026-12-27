@@ -48,10 +48,25 @@ export interface S3BackendDeps {
  */
 export class RemoteError extends Error {
   override readonly name = 'RemoteError';
-  constructor(message: string, readonly reason: 'unreachable' | 'refused' | 'wrong-answer', readonly status?: number) {
+  constructor(message: string, readonly reason: 'unreachable' | 'refused' | 'wrong-answer', readonly status?: number, readonly code?: S3ErrorCode) {
     super(`S3Backend: ${message}`);
   }
 }
+
+/**
+ * The error codes passed on, so an operator learns what to fix. Only these words: a code is the store's text, and one
+ * could repeat the key id, which is letters too.
+ */
+const ERROR_CODES = ['AccessDenied', 'InvalidAccessKeyId', 'SignatureDoesNotMatch', 'RequestTimeTooSkewed', 'NoSuchBucket',
+  'AuthorizationHeaderMalformed', 'PermanentRedirect', 'InvalidBucketName', 'SlowDown', 'InternalError', 'ServiceUnavailable'] as const;
+export type S3ErrorCode = typeof ERROR_CODES[number];
+const codeOf = (page: Uint8Array): S3ErrorCode | undefined => {
+  const c = /<Code>([A-Za-z]{1,64})<\/Code>/.exec(new TextDecoder().decode(page))?.[1];
+  return (ERROR_CODES as readonly string[]).includes(c ?? '') ? c as S3ErrorCode : undefined;
+};
+
+/** A name of the node's own objects beside the blocks: never hex alone, so never a block's key or listed as one. */
+const NOTE = /^[a-z]+(-[a-z]+)+$/;
 
 /** Error pages are read up to this and never shown. */
 const ERROR_BYTES = 4096;
@@ -60,7 +75,7 @@ const LIST_PAGE_BYTES = 2 * 1024 * 1024;
 const PAGE_KEYS = 1000;
 const DEFAULT_MAX_OBJECTS = 10_000_000;
 
-interface Answer { status: number; ok: boolean; headers: Headers; body: Uint8Array }
+interface Answer { status: number; ok: boolean; headers: Headers; body: Uint8Array; code?: S3ErrorCode }
 
 export class S3Backend implements BlockBackend {
   /** `#`, not `private`: a logged or serialised backend must not show the secret. */
@@ -126,7 +141,10 @@ export class S3Backend implements BlockBackend {
   private async send(
     method: 'GET' | 'HEAD' | 'PUT' | 'DELETE',
     key: string,
-    opts: { what: string; maxBytes?: number; exact?: boolean; body?: Uint8Array; query?: Record<string, string>; range?: string },
+    opts: {
+      what: string; maxBytes?: number; exact?: boolean; body?: Uint8Array; query?: Record<string, string>; range?: string;
+      kind?: RequestKind; onlyIfAbsent?: boolean;
+    },
   ): Promise<Answer> {
     const { what, body, query, maxBytes = 0, exact, range } = opts;
     const { url, path, host } = this.urlFor(key);
@@ -135,7 +153,7 @@ export class S3Backend implements BlockBackend {
       method,
       path,
       query,
-      headers: { host },
+      headers: { host, ...(opts.onlyIfAbsent ? { 'if-none-match': '*' } : {}) },
       contentSha256,
       amzDate: amzDate(this.now()),
       region: this.#config.region,
@@ -148,7 +166,7 @@ export class S3Backend implements BlockBackend {
       : '';
     // An upload's or a HEAD's answer is at most an error page, counted once read: used-up downloads must not stop uploads.
     const reserved = maxBytes ? Math.max(maxBytes, ERROR_BYTES) : 0;
-    const kind: RequestKind = method === 'PUT' ? 'write' : method === 'DELETE' || query ? 'upkeep' : 'read';
+    const kind: RequestKind = opts.kind ?? (method === 'PUT' ? 'write' : method === 'DELETE' || query ? 'upkeep' : 'read');
     const held = await this.budget.reserve(kind, reserved);
     try {
       const res = await this.fetchFn(url + qs, {
@@ -176,7 +194,7 @@ export class S3Backend implements BlockBackend {
       if (!read.more) held.settle(read.bytes.length);
       else if (res.ok && maxBytes) throw new RemoteError(`${what} was longer than it may be`, 'wrong-answer', res.status);
       else if (!reserved) held.settle(ERROR_BYTES);
-      return { status: res.status, ok: res.ok, headers: res.headers, body: read.bytes };
+      return { status: res.status, ok: res.ok, headers: res.headers, body: read.bytes, code: res.ok ? undefined : codeOf(read.bytes) };
     } catch (e) {
       if (e instanceof RemoteError) throw e;
       throw new RemoteError(`${what} got no answer (${transportCode(e)})`, 'unreachable');
@@ -190,17 +208,20 @@ export class S3Backend implements BlockBackend {
     const what = `HEAD ${short(cid)}`;
     const res = await this.send('HEAD', this.keyFor(cid), { what });
     if (res.status === 404) return undefined;
-    if (!res.ok) throw refused(what, res.status);
+    if (!res.ok) throw refused(what, res);
     return Number(res.headers.get('content-length') ?? 0);
   }
 
-  /** The bytes as sent, NOT checked against the hash. Give the size when known: it is what the budget is charged up front. */
-  async read(cid: Cid, size?: number): Promise<Uint8Array | undefined> {
+  /**
+   * The bytes as sent, NOT checked against the hash. Give the size when known: it is what the budget is charged up front.
+   * `root`: a leased file's manifest, which may use what the budget keeps for it (transfer-budget.ts).
+   */
+  async read(cid: Cid, size?: number, root = false): Promise<Uint8Array | undefined> {
     const what = `GET ${short(cid)}`;
-    const res = await this.send('GET', this.keyFor(cid), { what, maxBytes: size ?? this.maxBlockBytes, exact: size !== undefined });
+    const res = await this.send('GET', this.keyFor(cid), { what, maxBytes: size ?? this.maxBlockBytes, exact: size !== undefined, ...(root ? { kind: 'root' } : {}) });
     // The bucket gone, or a proxy's page, is a 404 too, and says nothing about this block.
     if (res.status === 404 && /<Code>NoSuchKey<\/Code>/.test(new TextDecoder().decode(res.body))) return undefined;
-    if (!res.ok) throw refused(what, res.status);
+    if (!res.ok) throw refused(what, res);
     return res.body;
   }
 
@@ -213,7 +234,7 @@ export class S3Backend implements BlockBackend {
     const what = `GET ${short(cid)} ${start}-${end - 1}`;
     const res = await this.send('GET', this.keyFor(cid), { what, maxBytes: end - start, exact: true, range: `bytes=${start}-${end - 1}` });
     if (res.status === 404 && /<Code>NoSuchKey<\/Code>/.test(new TextDecoder().decode(res.body))) return undefined;
-    if (res.status !== 206 && !(res.status === 200 && start === 0)) throw res.ok ? new RemoteError(`${what} came whole`, 'wrong-answer', res.status) : refused(what, res.status);
+    if (res.status !== 206 && !(res.status === 200 && start === 0)) throw res.ok ? new RemoteError(`${what} came whole`, 'wrong-answer', res.status) : refused(what, res);
     return res.body;
   }
 
@@ -233,13 +254,43 @@ export class S3Backend implements BlockBackend {
     if (bytes.length > this.maxBlockBytes) throw new RangeError(`S3Backend: ${short(cid)} is too large (${bytes.length} bytes; at most ${this.maxBlockBytes})`);
     const what = `PUT ${short(cid)}`;
     const res = await this.send('PUT', this.keyFor(cid), { what, body: bytes });
-    if (!res.ok) throw refused(what, res.status);
+    if (!res.ok) throw refused(what, res);
   }
 
   private async erase(cid: Cid): Promise<void> {
     const what = `DELETE ${short(cid)}`;
     const res = await this.send('DELETE', this.keyFor(cid), { what });
-    if (!res.ok && res.status !== 404) throw refused(what, res.status);
+    if (!res.ok && res.status !== 404) throw refused(what, res);
+  }
+
+  // ── the node's own small objects (the owner's marker) ──────────────────────────────────────────────────────────────
+
+  /**
+   * The text of note `name` beside the blocks; undefined when the account says there is none. Counted as upkeep, so a
+   * node whose reads are used up can still start.
+   */
+  async readNote(name: string): Promise<string | undefined> {
+    const what = `GET ${name}`;
+    const res = await this.send('GET', this.noteKey(name), { what, maxBytes: ERROR_BYTES, kind: 'upkeep' });
+    if (res.status === 404 && /<Code>NoSuchKey<\/Code>/.test(new TextDecoder().decode(res.body))) return undefined;
+    if (!res.ok) throw refused(what, res);
+    return new TextDecoder().decode(res.body);
+  }
+
+  /** Writes note `name`; with `onlyIfAbsent`, 'exists' when the account has one already (a store may ignore the condition). */
+  async writeNote(name: string, text: string, onlyIfAbsent: boolean): Promise<'written' | 'exists'> {
+    const what = `PUT ${name}`;
+    const body = new TextEncoder().encode(text);
+    if (body.length > ERROR_BYTES) throw new RangeError('S3Backend: a note is at most 4 KB');
+    const res = await this.send('PUT', this.noteKey(name), { what, body, kind: 'upkeep', onlyIfAbsent });
+    if (onlyIfAbsent && res.status === 412) return 'exists';
+    if (!res.ok) throw refused(what, res);
+    return 'written';
+  }
+
+  private noteKey(name: string): string {
+    if (!NOTE.test(name)) throw new Error(`S3Backend: not a note name: ${name.slice(0, 40)}`);
+    return `${this.prefix}${name}`;
   }
 
   // ── BlockBackend: on its own, a network failure on a read is a miss; a used-up budget always throws ───────────────────
@@ -309,7 +360,7 @@ export class S3Backend implements BlockBackend {
       if (this.prefix) query.prefix = this.prefix;
       if (token) query['continuation-token'] = token;
       const res = await this.send('GET', '', { what: 'LIST', maxBytes: LIST_PAGE_BYTES, query });
-      if (!res.ok) throw refused('LIST', res.status);
+      if (!res.ok) throw refused('LIST', res);
       const xml = new TextDecoder().decode(res.body);
       const broken = () => new RemoteError('LIST was not a complete listing', 'wrong-answer', res.status);
       if (!/<ListBucketResult[\s>]/.test(xml) || !/<\/ListBucketResult>\s*$/.test(xml)) throw broken();
@@ -339,7 +390,8 @@ export class S3Backend implements BlockBackend {
 }
 
 const short = (cid: Cid): string => `${cid.slice(0, 12)}…`;
-const refused = (what: string, status: number): RemoteError => new RemoteError(`${what} returned ${status}`, 'refused', status);
+const refused = (what: string, res: Answer): RemoteError =>
+  new RemoteError(`${what} returned ${res.status}${res.code ? ` (${res.code})` : ''}`, 'refused', res.status, res.code);
 
 /** Only a code made of the platform's own words; the message beside it may quote a header or an address. */
 function transportCode(e: unknown): string {

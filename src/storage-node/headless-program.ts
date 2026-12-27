@@ -1,6 +1,6 @@
 /**
- * The storage node program's commands (storage-node.md §6, step 8; ARCHITECTURE §8.6): init, join, run, status.
- * Local disk only. Loaded by headless-program-main.ts once the WebRTC globals are in place.
+ * The storage node program's commands (storage-node.md §6, steps 8 and 9; ARCHITECTURE §8.6): init, join, run, status.
+ * A local disk, or one in front of the operator's S3 account. Loaded by headless-program-main.ts once the WebRTC globals are in place.
  */
 import { join } from 'node:path';
 import { startServerNode, type ServerNode } from './headless-node';
@@ -12,7 +12,9 @@ import type { ServedBlocks } from './block-store-served';
 import { RecordDir } from './file-records-dir';
 import { onQuorum, publishQuorum } from './headless-relay-heads';
 import { ConfigError, deviceLabel, type ProgramConfig } from './program-config';
-import { freeBytes, openStore, prepareStoreDirs, type OpenStore } from './program-dirs';
+import { claimStoreAccount, freeBytes, openStore, prepareStoreDirs, type OpenStore } from './program-dirs';
+import { accountFigures, describeAccount, type AccountOptions, type Pause } from './program-account';
+import { watchPause } from './program-pause';
 import { keepOffer } from './program-offer';
 import { figure, NOT_KNOWN, RelayStanding, serveStatus, statusEndpoint, type StatusFigures } from './program-status';
 import { exitOnSignals, type Ending } from './program-process';
@@ -28,10 +30,19 @@ const nodeOptions = (cfg: ProgramConfig, io: ProgramIo) => ({
   dataDir: cfg.dataDir, markDir: cfg.markDir, relays: cfg.relays, log: io.log,
 });
 
+/** The account's settings, when the operator gave one. */
+const accountOptions = (cfg: ProgramConfig): (AccountOptions & { localGB: number }) | undefined =>
+  cfg.s3 ? { s3: cfg.s3, budget: cfg.budget!, localGB: cfg.localGB! } : undefined;
+
 /** Creates the directories and the key, and prints the request the owner pastes under Account → Devices. */
 export async function initCommand(cfg: ProgramConfig, io: ProgramIo): Promise<void> {
   const label = deviceLabel(cfg);
   prepareStoreDirs(cfg, true);
+  const account = accountOptions(cfg);
+  if (account) {
+    await claimStoreAccount({ ...cfg, account });
+    io.log(`${describeAccount(account.s3)} holds this node's blocks`);
+  }
   const s = await startServerNode({ ...nodeOptions(cfg, io), init: true, contentStore: noBlocks });
   try {
     if (joined(s)) { io.log('this device has already joined: nothing to do'); return; }
@@ -58,6 +69,8 @@ export async function joinCommand(cfg: ProgramConfig, io: ProgramIo): Promise<vo
 export interface Running {
   readonly server: ServerNode;
   readonly blocks: ServedBlocks;
+  /** Whether the node takes in nothing new and why, as of now (the disk, the account's limits). */
+  paused(): Pause;
   stop(): Promise<void>;
 }
 
@@ -65,14 +78,16 @@ export interface Running {
 export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Running> {
   prepareStoreDirs(cfg, false);
   // Held until exit, before the index or the blocks are touched: a second run on the same settings stops here.
-  const store: OpenStore = await openStore({ ...cfg, log: io.log });
+  const store: OpenStore = await openStore({ ...cfg, log: io.log, account: accountOptions(cfg) });
   let server: ServerNode | undefined;
+  let unwatchPause = () => {};
   try {
     const records = await RecordDir.open(join(cfg.dataDir, 'records'));
     const served = store.blocks;
     server = await startServerNode({ ...nodeOptions(cfg, io), contentStore: () => new SmokeStore({ blocks: served, records }) });
     if (!joined(server)) throw new ConfigError('this device has not joined an account: run join first');
     const s = server;
+    unwatchPause = watchPause({ pause: () => store.pause(), say: p => s.setPaused(p), dir: cfg.indexDir, log: io.log });
     const relays = bakedBootstrapAddrs();
     const relayIds = new Set(relays.map(peerIdFromMultiaddr));
     const standing = new RelayStanding(s.node.net);
@@ -100,6 +115,8 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
         }),
         reachableFromOutside: NOT_KNOWN,
         peerId: await figure(() => s.node.net.libp2p.peerId.toString()),
+        paused: store.pause(),
+        account: store.account ? accountFigures(store.account, await store.tierState().catch(() => undefined)) : null,
       };
     };
     const status = await serveStatus(statusEndpoint(cfg.dataDir), snapshot);
@@ -118,20 +135,24 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
       sleep: (ms) => new Promise<void>(ok => { const t = setTimeout(ok, ms); wake = () => { clearTimeout(t); ok(); }; }),
       stopped: () => stopped,
     });
-    io.log(`running: offering ${cfg.offerGB} GB from ${cfg.blocksDir}`);
+    io.log(`running: offering ${cfg.offerGB} GB from ${cfg.blocksDir}${store.account ? ` (${cfg.localGB} GB of it) in front of ${describeAccount(store.account.where)}` : ''}`);
+    await store.running();
     return {
       server: s,
       blocks: served,
+      paused: () => store.pause(),
       stop: async () => {
         if (stopped) return;
         stopped = true;
         wake();
+        unwatchPause();
         await status.close();
         await s.stop();
         await store.close();
       },
     };
   } catch (e) {
+    unwatchPause();
     await server?.stop().catch(() => {});
     await store.close().catch(() => {});
     throw e;

@@ -24,6 +24,11 @@ export class FailureDomains {
     humanOf: (pub: string) => string | undefined;
     /** Backing keys the holder has PROVEN it belongs to. */
     groupsOf?: (pub: string) => Iterable<string>;
+    /**
+     * Holders kept but not counted for now: paused longer than a lease (D33.3). Asked on every lookup, never cached,
+     * and outside `declared`, so a holder that resumes counts at once and still merges with its human's other keys.
+     */
+    uncounted?: (pub: string) => boolean;
   }) {}
 
   /**
@@ -67,14 +72,15 @@ export class FailureDomains {
   /**
    * Inferred failure domains (failure-domain.ts): proven hints and observed
    * co-failure merge holders; a `deviceId` anyone may copy does not. Undefined
-   * for a holder whose human is not shown: it counts for nothing (D33.2).
+   * for a holder whose human is not shown: it counts for nothing (D33.2); so does one
+   * paused longer than a lease (D33.3).
    * CACHED node-wide — per-CID inference cost 41 ms a call (SCREENING.md §1e),
    * and week-long co-failure history cannot change materially within a quarter
    * tick; new proofs and newly known holders rebuild it.
    */
   domainOf(): (pub: string) => string | undefined {
     return pub => {
-      if (this.deps.humanOf(pub) === undefined) return undefined;
+      if (this.deps.humanOf(pub) === undefined || this.deps.uncounted?.(pub)) return undefined;
       return this.inferred().get(pub) ?? this.inferred(pub).get(pub);
     };
   }

@@ -15,11 +15,16 @@ import type { SmokeStore } from '../smoke-store';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import { PresenceStore, presencePayload, PRESENCE_MAX_SKEW_MS, type SignedPresence } from '../../engine/content/presence';
-import { backingsPayload, type Backing } from '../../engine/content/holder-proof';
+import { backingsPayload, MAX_BACKINGS, type Backing } from '../../engine/content/holder-proof';
+import { pauseEntry, pausedSinceOf, pauseStanding, type PauseStanding } from '../../engine/content/presence-pause';
 
 export class ProviderPresence {
   /** Where providers say they can be reached. */
   private readonly presence = new PresenceStore();
+  /** Providers whose newest beacon says they are paused (D33.3): its time and theirs, both on their clock. Swept with it. */
+  private readonly pauses = new Map<string, { ts: number; since: number }>();
+  /** The time of this node's last beacon. */
+  private lastSent = 0;
 
   constructor(private readonly deps: {
     ledger: Pick<EngineLedger, 'storageProviders' | 'providerLedger' | 'network'>;
@@ -40,6 +45,8 @@ export class ProviderPresence {
     backingsOf?: (pub: string) => Backing[];
     /** A verified beacon's envelope, whose backings may prove a group (holder-proofs.ts). */
     onBackings?: (envelope: SignedPresence) => void;
+    /** Since when this node has been paused, on its own clock, or 'full' (D33.3); unset in the browser, which never is. */
+    paused?: () => number | 'full' | undefined;
   }) {}
 
   /**
@@ -48,6 +55,10 @@ export class ProviderPresence {
    * askers find it (no topic carries it).
    */
   async broadcast(pub: string, keys: KeyPair): Promise<void> {
+    // Two in one millisecond (a pause and its end) would leave the first standing: a relay keeps what it has.
+    const now = Date.now();
+    const ts = this.lastSent >= now && this.lastSent - now < 1_000 ? this.lastSent + 1 : now;
+    this.lastSent = ts;
     const { store, net, ledger } = this.deps;
     if (!store.isStarted() || !net.running) return;
     const actualBytes = await store.storageUsedBytes();
@@ -59,9 +70,12 @@ export class ProviderPresence {
       countryCode: this.deps.regionHint(),
       capacityGB: provider?.capacityGB,
       storedBytes: actualBytes,
-      ts: Date.now(),
+      ts,
     };
-    const backings = this.deps.backingsOf?.(pub) ?? [];
+    const paused = this.deps.paused?.();
+    // 'full' says "since this very beacon", so the pause never grows as long as a lease.
+    const pause = paused === undefined ? [] : [pauseEntry(paused === 'full' ? ts : Math.min(paused, ts))];
+    const backings = [...(this.deps.backingsOf?.(pub) ?? []).slice(0, MAX_BACKINGS - pause.length), ...pause];
     const envelope: SignedPresence = {
       beacon, signature: signStorageMsg(presencePayload(beacon), keys),
       ...(backings.length > 0
@@ -91,11 +105,14 @@ export class ProviderPresence {
     );
     if (err) {
       // Every relay serves the same beacon, so the second copy of it is the norm.
-      if (this.presence.get(env.beacon.pub, Date.now(), Infinity)?.ts !== env.beacon.ts) {
-        console.warn(`[StorageManager] ${err}`);
-      }
+      const held = this.presence.get(env.beacon.pub, Date.now(), Infinity);
+      if (held?.ts !== env.beacon.ts) console.warn(`[StorageManager] ${err}`);
+      // The same beacon, first seen from someone who left the provider's signed list out: only its pause is new.
+      else if (!this.pauses.has(env.beacon.pub) && presencePayload(held) === presencePayload(env.beacon)) this.notePause(env);
       return true;   // handled, just refused
     }
+    this.pauses.delete(env.beacon.pub);
+    this.notePause(env);
     // Any provider we know of, including DISCOVERED ones (other shards — almost
     // all of them), or cross-shard holders never get an address.
     const p = this.deps.ledger.providerLedger.get(env.beacon.pub);
@@ -132,6 +149,21 @@ export class ProviderPresence {
     }
   }
 
+  private notePause(env: SignedPresence): void {
+    const since = pausedSinceOf(env, this.deps.ledger.network);
+    if (since !== undefined) this.pauses.set(env.beacon.pub, { ts: env.beacon.ts, since });
+  }
+
+  /**
+   * What the provider's newest beacon still held says of its pause (presence-pause.ts). Its age is the reader's to
+   * judge (one lease, as for routing); the length of the pause is the provider's, between two times it signed.
+   */
+  pauseStandingOf(pub: string, now: number = Date.now()): PauseStanding {
+    const b = this.presence.get(pub, now, MAX_OFFLINE_MS);
+    const p = this.pauses.get(pub);
+    return b && p ? pauseStanding(p.ts, p.since, MAX_OFFLINE_MS) : 'serving';
+  }
+
   /** May a beacon signed at `ts` set this provider's address: within one lease, and newer than its applied self-receipt? */
   private routes(pub: string, ts: number, now: number): boolean {
     return now - ts <= MAX_OFFLINE_MS && ts > (this.deps.selfAddrOf(pub)?.ts ?? -Infinity);
@@ -145,5 +177,6 @@ export class ProviderPresence {
   /** A beacon older than one lease cannot be dialled with any confidence. */
   sweep(now: number): void {
     this.presence.sweep(now, MAX_OFFLINE_MS);
+    for (const [pub, p] of [...this.pauses]) if (this.presence.get(pub, now, MAX_OFFLINE_MS)?.ts !== p.ts) this.pauses.delete(pub);
   }
 }

@@ -28,6 +28,8 @@ import { requestTickets, devSyntheticJudgement } from '../network/judge-client';
 import { syntheticDescriptor } from '../core/test-face';
 import { topicEngineBlocks } from '../network/p2p/topics';
 import { applyGossipsubCompat } from '../network/gossipsub-compat.js';
+import { pausedSinceOf } from '../engine/content/presence-pause';
+import type { SignedPresence } from '../engine/content/presence';
 
 const LIVE = process.env.NEURON_LIVE_RELAY === '1';
 const PORT = Number(process.env.NEURON_LIVE_PORT) || 19190;
@@ -51,6 +53,9 @@ async function waitFor<T>(what: string, ms: number, probe: () => Promise<T | und
 }
 
 const relayHolds = async (hash: string) => (await fetch(`${HTTP}/block?hash=${hash}&network=testnet`)).ok;
+/** What the relay serves of `pub`'s presence, as any owner asking it reads it. */
+const servedBeacon = async (pub: string) =>
+  ((await (await fetch(`${HTTP}/presence?pub=${pub}&network=testnet`)).json()) as { beacons: SignedPresence[] }).beacons[0];
 const relayHead = async (pub: string) => ((await (await fetch(`${HTTP}/pending-sends?pub=${pub}&network=testnet`)).json()) as { headIndex: number }).headIndex;
 
 /** The owner's browser: an account opened on a synthetic face, its open gossiped to the relay. */
@@ -170,5 +175,35 @@ describe.skipIf(!LIVE)('a server node on a local relay', () => {
     lines.splice(1, 0, 'not json');
     await fs.writeFile(log, lines.join('\n'));
     await expect(start()).rejects.toThrow(/unreadable/);
+  }, 240_000);
+
+  it('a paused server (D33.3): the relay serves its pause as signed, the first start stands, and it is lifted the same way', async () => {
+    // Reads as started, with an address, so the node posts beacons; it still holds and stores nothing.
+    const addressed = () => new Proxy(noBlocks(), {
+      get: (t, k) => k === 'isStarted' ? () => true : k === 'getSmokeHostname' ? async () => 'live-test-addr' : Reflect.get(t, k),
+    });
+    const owner = await localTestAccount();
+    const s = running = await startServerNode({
+      dataDir: join(root, 'paused'), markDir: join(root, 'paused-marks'), init: true, relays: [relayAddr], contentStore: addressed,
+    });
+    expect(await s.join(owner.answer(s.joinRequest('box')))).toEqual({ ok: true });
+    expect(await s.registerProvider(1)).toEqual({ ok: true });
+    expect((s.node.net as unknown as { generation: number }).generation).toBe(9);
+
+    const since = Date.now() - 60_000;
+    s.setPaused(since);
+    s.setPaused(Date.now());   // said again: changes nothing
+    const served = await waitFor('the relay to serve the pause', 30_000, async () => {
+      const b = await servedBeacon(s.pub);
+      return b && pausedSinceOf(b, 'testnet') !== undefined ? b : undefined;
+    });
+    expect(pausedSinceOf(served, 'testnet')).toBe(since);
+    expect(served.beacon.smokeAddr).toBe('live-test-addr');
+    s.setPaused(undefined);
+    await waitFor('the relay to serve a beacon without it', 30_000, async () => {
+      const b = await servedBeacon(s.pub);
+      return b && b.beacon.ts > served.beacon.ts && pausedSinceOf(b, 'testnet') === undefined ? true : undefined;
+    });
+    await running.stop(); running = null;
   }, 240_000);
 });
