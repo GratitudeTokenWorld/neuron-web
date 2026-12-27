@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { join, resolve } from 'node:path';
-import { ConfigError, devSwitchError, deviceLabel, offerChange, parseArgs, parseConfig, secretEnvError, DEFAULT_CONFIG_PATH } from './program-config';
+import { ConfigError, devSwitchError, deviceLabel, offerChange, ownNetwork, parseArgs, parseConfig, secretEnvError, DEFAULT_CONFIG_PATH } from './program-config';
 
 const root = resolve('/srv/neuron');
 const base = { dataDir: join(root, 'data'), markDir: join(root, 'marks'), offerGB: 2 };
@@ -85,7 +85,7 @@ describe('the storage node settings', () => {
 });
 
 describe('an account behind the node', () => {
-  const s3 = { endpoint: 'https://s3.example.com', bucket: 'my-blocks', region: 'eu-central-1' };
+  const s3 = { endpoint: 'https://192.168.1.20:9000', bucket: 'my-blocks', region: 'eu-central-1' };
   const budget = { period: 'month', downloadBytes: '500GB', reads: 1_000_000, writes: 'unlimited' };
   const account = { ...base, s3, localGB: 20, budget };
 
@@ -96,13 +96,13 @@ describe('an account behind the node', () => {
 
   it('reads the account, the disk in front of it and every limit', () => {
     const c = parse({ ...account, s3: { ...s3, prefix: '/node-1/', pathStyle: false, credentialsFile: '/etc/neuron-storage/s3.json' } });
-    expect(c.s3).toEqual({ endpoint: 'https://s3.example.com', bucket: 'my-blocks', region: 'eu-central-1', prefix: 'node-1', pathStyle: false, credentialsFile: resolve('/etc/neuron-storage/s3.json') });
+    expect(c.s3).toEqual({ endpoint: 'https://192.168.1.20:9000', bucket: 'my-blocks', region: 'eu-central-1', prefix: 'node-1', pathStyle: false, credentialsFile: resolve('/etc/neuron-storage/s3.json') });
     expect(c.localGB).toBe(20);
     expect(c.budget).toEqual({ period: 'month', downloadBytes: 500e9, reads: 1_000_000, writes: 'unlimited' });
     expect(parse(account).s3).toMatchObject({ prefix: '', pathStyle: true, credentialsFile: undefined });
   });
 
-  it('every setting that costs money is required once s3 is set: no default endpoint, bucket, region, disk or limit', () => {
+  it('no default endpoint, bucket, region or disk; a budget is optional, but one that is given names every limit', () => {
     for (const k of ['endpoint', 'bucket', 'region'] as const) {
       const { [k]: _, ...rest } = s3;
       expect(refused({ ...account, s3: rest })).toMatch(new RegExp(`s3.${k} is missing .*there is no default`));
@@ -110,7 +110,8 @@ describe('an account behind the node', () => {
     const { localGB: _l, ...noLocal } = account;
     expect(refused(noLocal)).toMatch(/localGB is missing/);
     const { budget: _b, ...noBudget } = account;
-    expect(refused(noBudget)).toMatch(/budget is missing .*write "unlimited" for no limit/);
+    expect(parse(noBudget).budget).toEqual({ period: 'month', downloadBytes: 'unlimited', reads: 'unlimited', writes: 'unlimited' });
+    expect(refused({ ...account, budget: null })).toMatch(/budget must be an object/);
     for (const k of ['period', 'downloadBytes', 'reads', 'writes'] as const) {
       const { [k]: _, ...rest } = budget;
       expect(refused({ ...account, budget: rest })).toMatch(new RegExp(`budget.${k}`));
@@ -149,8 +150,22 @@ describe('an account behind the node', () => {
     expect(refused({ ...account, s3: 'https://s3.example.com' })).toMatch(/s3 must be an object/);
   });
 
+  it('only a server of the operator\'s own: rented storage is refused, whatever its name looks like', () => {
+    const rented = ['https://s3.eu-central-1.amazonaws.com', 'https://x.r2.cloudflarestorage.com', 'https://s3.example.com', 'https://52.95.1.1',
+      'https://172.32.0.1', 'https://172.15.0.1', 'https://100.128.0.1', 'https://192.169.0.1', 'https://[2600:1f00::1]', 'https://[fec0::1]',
+      'http://127.0.0.1.example.com', 'https://10.0.0.1.example.com', 'https://local.example.com', 'https://amazonaws.com.', 'https://localhost.example.com', 'https://[::ffff:52.95.1.1]'];
+    for (const endpoint of rented) {
+      expect([endpoint, ownNetwork(endpoint)]).toEqual([endpoint, false]);
+      expect(refused({ ...account, s3: { ...s3, endpoint, allowHttp: true } })).toMatch(/s3.endpoint must be a server of your own .*rented storage/);
+    }
+    for (const endpoint of ['https://10.1.2.3:9000', 'https://172.16.0.1', 'https://172.31.255.1', 'https://192.168.1.20', 'https://169.254.3.4', 'https://100.64.0.1',
+      'https://[fd12:3456::1]:9000', 'https://[fe80::1]', 'https://nas.local', 'https://S3.LAN:9000', 'https://box.home.arpa', 'https://floci:4566', 'http://127.0.0.1:4566', 'https://localhost']) {
+      expect([endpoint, ownNetwork(endpoint)]).toEqual([endpoint, true]);
+    }
+  });
+
   it('plain http only to this machine, or when the operator writes allowHttp: anyone on the way could read the key id and change answers', () => {
-    for (const endpoint of ['http://s3.example.com', 'http://192.168.1.20:9000', 'http://127.0.0.1.example.com']) {
+    for (const endpoint of ['http://s3.home.arpa', 'http://192.168.1.20:9000', 'http://minio:9000']) {
       expect(refused({ ...account, s3: { ...s3, endpoint } })).toMatch(/s3.endpoint is http:\/\/.*allowHttp/);
       expect(parse({ ...account, s3: { ...s3, endpoint, allowHttp: true } }).s3!.endpoint).toBe(endpoint);
       expect(refused({ ...account, s3: { ...s3, endpoint, allowHttp: false } })).toMatch(/s3.endpoint is http:\/\//);

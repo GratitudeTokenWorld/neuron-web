@@ -84,9 +84,8 @@ cat <<EOF
 Set up. Next:
   1. Add "offerGB" (the space you offer, in GB) to $CONF_DIR/config.json; optionally "label", "relays", "udpPorts".
      Open the udpPorts range (UDP, inbound) in the firewall if you set one.
-     Optionally an S3 or S3-compatible account of yours behind the node: add "s3" (endpoint, bucket, region, optional
-     prefix, pathStyle, credentialsFile), "localGB" (the disk in front of it) and "budget" (period, downloadBytes, reads,
-     writes: each a number or "unlimited"). None has a default. The key goes in its own file, owned by $SVC_USER, mode 0600:
+     Optionally your own S3-style server behind the node (never rented storage): add "s3" (endpoint, bucket, region,
+     optional prefix, pathStyle, credentialsFile) and "localGB" (the disk in front of it); docs/STORAGE-NODE.md. The key goes in its own file, owned by $SVC_USER, mode 0600:
        {"accessKeyId": "...", "secretAccessKey": "..."}
      never in config.json or the unit's environment. One bucket and prefix per node.
   2. $RUN init'

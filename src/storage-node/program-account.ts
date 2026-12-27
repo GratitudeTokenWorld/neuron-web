@@ -7,8 +7,8 @@ import { ConfigError, secretEnvError, type S3Settings } from './program-config.j
 import type { GroupFigures } from './program-group.js';
 
 /**
- * An S3 or S3-compatible account behind the storage node program (storage-node.md §6, step 9). Only ever the operator's
- * choice: nothing here has a default endpoint, bucket, limit or key.
+ * An S3-style server of the operator's own behind the storage node program (storage-node.md §6, step 9; rented storage is
+ * refused in program-config.ts). Only ever the operator's choice: nothing here has a default endpoint, bucket or key.
  */
 
 /** The spending count, beside the space index: both are this node's alone, under the same lock. */

@@ -151,8 +151,8 @@ this design, and they are the form the principles actually take in review.
   decides recoverability.
 - **From Principle 2 (free and open).** The storage layer may never *require* an
   object store and no default config may point at a commercial one (the
-  filesystem backend is the zero-dependency bottom layer and the CI target; S3
-  is opt-in and operator-configured). Engine modules stay dependency-light
+  filesystem backend is the zero-dependency bottom layer and the CI target; an
+  S3-style server is opt-in, and only the operator's own: rented storage is refused). Engine modules stay dependency-light
   (`@noble/*` only) for the same reason: every dependency is a party that could
   later charge rent or vanish.
 - **From Principle 3 (progressive decentralisation).** A shortcut is only
@@ -1447,7 +1447,7 @@ a chain's genesis is an attested open, or a device's, which its main key signed.
 *One backing*: a key kept in the device's own storage signs each provider served
 from it, and the provider signs that it accepts the key — both, or a stranger's
 key could collect honest providers. Both travel beside the presence beacon
-(`backings`, up to 4). Servers sharing one S3 account name its key the same way
+(`backings`, up to 4). Nodes sharing one S3-style server name its key the same way
 (D33, `storage-node/program-group.ts`): a random key in one object at the bucket's
 root, which only those who can read the bucket can sign with. A node keeps naming
 the key through every failure to read it, since silence would turn one account into
@@ -1880,8 +1880,8 @@ a simpler job.
 | **Filesystem** | default for any server node; the CI target | zero dependencies — the honest bottom layer (`src/storage/fs-backend.ts`) |
 | **OPFS / IndexedDB** | browsers | exists (`smoke-store.ts`, `smoke/opfs.ts`) |
 | **Packed files** (D33) | a Linux server holding many blocks | built and attacked 2026-12-26, **used by nothing yet** (`src/storage/pack-backend.ts`). First measurement (WSL, not a real Linux disk): well over the required 1.5× at 16 KB, mixed at 256 KB, below it at 1 MB, and the app's large blocks are 8 MB. So one file per block stays the default; packing is a candidate for small blocks only, pending a run on a real Linux disk (research/2026-12-26/pack-bench.md) |
-| **S3-compatible client** | an operator who wants elastic capacity (Ceph RGW, MinIO, Garage, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors); never run against a real account |
-| **Local disk in front of an account** (D33) | the same operator: popular blocks from disk, the rest from the account | in the storage node program since 2026-12-27 (`src/storage/tiered-backend.ts`), with a fake S3 server only |
+| **S3-compatible client** | an operator who already runs their own S3-style server (floci, Garage, SeaweedFS, Ceph RGW, …) | **opt-in** (`src/storage/s3-backend.ts`, zero-dependency SigV4 pinned to AWS's published vectors); run against floci 2.7.0. Rented storage is refused (DECISIONS 2026-12-27) |
+| **Local disk in front of that server** (D33) | the same operator: popular blocks from disk, the rest from the server | in the storage node program since 2026-12-27 (`src/storage/tiered-backend.ts`) |
 | **Read-only S3 gateway** | existing tooling reading network content by CID | later, interop only (fits the gateway tier) |
 
 `S3Backend.has()` returns `false` on a network failure as well as on a real
@@ -1919,14 +1919,19 @@ attacked 2026-12-27; `block-store-served.ts` puts it behind `SmokeStore`):
   disk than they are charged; adopting blocks without an index reads each one
   whole. The defaults for time, memory and parallel pushes are ASSUMED.
 
-**An S3 account behind a server node** (`src/storage-node/program-account.ts`, 2026-12-27;
-tested against a fake S3 server on Windows and Linux, never a real account):
-- Every setting is the operator's, limits included; none has a default. The key comes
+**The operator's own S3-style server behind a node** (`src/storage-node/program-account.ts`, 2026-12-27;
+tested against a fake S3 server on Windows and Linux, and against floci,
+`research/2026-12-27/own-s3-server.mts`). "Account" in the code means this server:
+- **Rented storage is refused** (`ownNetwork`, `program-config.ts`): the address must be on this machine or a private
+  network. This keeps honest setups to the rule; it proves nothing, since a proxy at home can hide a cloud. Such a
+  copy therefore passes the same timed check as a disk (D22). MEASURED on floci, one PC: 100 chained questions
+  1.05 s, slowest of nine 1.57 s, with every block on the server.
+- Every setting is the operator's; only the limits have a default, which is none. The key comes
   from a private file or from systemd, never from the settings or the environment, and
   reaches no log or status. Plain `http` needs an explicit yes unless it is this machine.
 - One node per bucket and prefix: `init` writes an object naming the node, and `run`
   refuses another's before it lists anything.
-- The limit is hard, and survives restarts, kill -9 and a clock that jumps. Used up, the
+- A limit, when set, is hard, and survives restarts, kill -9 and a clock that jumps. Used up, the
   node keeps everything, serves what is on its disk, answers `503` for the rest and says
   it is paused (§8.2). A share is kept back for listings and for the manifests of the
   files it holds, by which owners check it.
@@ -1977,7 +1982,7 @@ commits, checkpoints) and its commands.
   (`neuronchain-api.ts`, `src/ui/`), which a server does not make.
 
 **The program** (`headless-program-main.ts`, `npm run storage-node -- init|join|run|status`; operators:
-[STORAGE-NODE.md](STORAGE-NODE.md)). Blocks on its disk, or in an S3 account behind it.
+[STORAGE-NODE.md](STORAGE-NODE.md)). Blocks on its disk, or on the operator's own S3-style server behind it.
 - Its directories carry markers that only `init` writes, so a disk not mounted never reads as a first start. The
   block and index markers name one node, and both directories are locked: two nodes never share a block directory.
 - The offer must fit the disk less 256 MB (ASSUMED), and is refused below what is leased for files. The disk is
@@ -2030,6 +2035,9 @@ the app.
 > one operator's private choice, so no provider can become load-bearing for the
 > network, and an operator who attaches one is still bound by the lease rules
 > above (declared capacity, proven custody, repaired around when offline).
+>
+> **Narrowed 2026-12-27:** only a server of the operator's own. Rented storage
+> (Amazon and the like) is refused: people earn with their own disks.
 >
 > Corollary for reviewers: nothing in the core may *require* an object store to
 > be present, and no default config may point at one. We do **not** implement
@@ -3207,7 +3215,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S66 | **Copying public device ids merged honest strangers (2026-12-26, MEASURED).** One human's 16 devices, each naming another provider's `deviceId`, turned 16 honest domains into 1: the owner counted 1 copy and repair found nobody it might add. S65's fix alone would have made this reachable for everyone. | **FIXED 2026-12-26** with S65: only proven hints merge (§8.2). **Left:** a copied id can still keep its owner out of a file that the copier holds; two accounts on one device whose client is too old to sign its device key count twice until it updates | `content/holder-proof.ts` |
 | S67 | **One bad message stopped a whole relay (2026-12-26, MEASURED locally).** `ws` reports an oversized or malformed message as an `'error'` event, and the judge, spot-check and smoke-hub sockets had no listener, so Node ended the process. No ticket or key was needed, and it could be repeated after every restart, which stops sign-up and recovery for everyone. | **FIXED 2026-12-26**, live on both relays: each socket gets its listener before anything else, tested with an oversized and a malformed message (SCREENING §34a) | `relay/judge/service.ts`, `relay/smoke-hub.ts` |
 | S68 | **A proven backing group can never be left (2026-12-26, MEASURED on the shipping modules).** Whoever can read a device's local storage can copy its backing key and sign their own devices with it. Merging is transitive and one human's devices are one, so one human with 2 devices and 8 leaked keys turned 9 domains into 1; after all 8 victims replaced their keys it was still 1, because a group is remembered as long as the holder. So the remedy in `research/2026-12-26/storage-node.md` §5.6 ("replaces the group key") does not work. Effect: undercounting and extra repair, never a lost copy. How a key would leak is ASSUMED. | **FIXED 2026-12-26** (decided the same day, `27fe845`, live the same day): a group lapses once its holder has signed a beacon more than a lease newer than its last one that named it, and a device renews its backing key every storage epoch (`device.ts`). **Left:** a pair can drop its declaration and be counted twice a lease later, but it can as well never declare; a victim whose own clock goes back stays joined for up to two leases. **Fixed the same day:** envelopes older than a lease are ignored (a 300-day-old one re-joined two people who had moved apart) | `content/holder-proof.ts`, `storage/holder-proofs.ts` (`noteBackings`, `groupsOf`), `node/device.ts` |
-| S69 | **Readers can use up an operator's S3 limits (2026-12-27, by reading).** A block that is only in the account costs one request and its bytes, and any peer may ask. The limit turns the bill into a pause: nothing is lost, but the server takes no new files, and is replaced once paused longer than a lease. With `"unlimited"` there is no such stop, and the operator pays. | **Open, accepted as the design's ceiling** (`research/2026-12-26/storage-node.md` §4). A limit per reader would help only against few addresses | `smoke/block-server.ts`, `storage/tiered-backend.ts` |
+| S69 | **Readers can use up the limits an operator set on their own S3-style server (2026-12-27, by reading).** A block that is only there costs one request and its bytes, and any peer may ask. A used-up limit is a pause: nothing is lost, but the node takes no new files, and is replaced once paused longer than a lease. | **Accepted**: since rented storage is refused there is no bill, and the default is no limit | `smoke/block-server.ts`, `storage/tiered-backend.ts` |
 | S70 | **Any peer could stop a storage server with one message (2026-12-27, MEASURED: 2 of 2 readers that closed mid-download, and one malformed request).** The WebRTC library ran each request without catching its errors, and the program exits on an unhandled one. By reading, a ten-character text message also reserved up to 4 GB, a frame could announce 4 GB, a read receipt had no size limit, and each reader that left kept a timer running, in browsers too. | **FIXED 2026-12-27**, before any server ran for anyone: `patches/@sinclair+smoke+0.8.9.patch` and a bounded receipt, each tested (`storage-node/headless-smoke-library.test.ts`, the live program test). Browsers get it with the next app publish. **Left:** no limit on the requests one connection may have open. |
 | S15 | **Username resolution ranks by self-reported `createdAt` across accounts** — a relay serving a later-dated record could redirect a name. Read from code, not yet attacked. | **FIXED 2026-10-17** (attacked first: the test reproduced the redirect) — records grouped by pub; two pubs for one name resolve to nothing, with the conflict reported, never the later one; the relay's attested registry claim is final; `node.resolveAccount` no longer falls back to the cached binding on a conflict. Ceiling: an attacker answering EVERY query still wins (needs client-side attestation checks, D0) | `resolveAccountFromRelays` (`src/network/account-resolver.ts`), `resolveAccount` (`relay/accounts.ts`), `src/network/node/account-resolution.ts` |
 | S7 | **The 2-of-n custody split is one failure domain deep** (§10.5). Every relay set built so far was one cloudify zone (the two boxes rebuilt 2026-12-26 included), and the rebuild checklist builds the same, so the finding stands unchanged. `custodyIsSplit` is tested but has no runtime caller, so nothing enforces the rule it states. | **open** — needs custodians on separate infrastructure | `src/core/shamir.ts` |

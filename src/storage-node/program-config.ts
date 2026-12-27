@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { isValidLabel } from '../engine/core/sub-accounts.js';
 import { parseLimit, type BudgetLimits } from '../storage/transfer-budget.js';
 
-/** An S3 or S3-compatible account the operator puts behind the node (step 9). The key is not here: {@link S3Settings.credentialsFile}. */
+/** An S3-style server of the operator's own behind the node (step 9), never rented storage: {@link ownNetwork}. The key is not here: {@link S3Settings.credentialsFile}. */
 export interface S3Settings {
   endpoint: string;
   bucket: string;
@@ -33,11 +33,11 @@ export interface ProgramConfig {
   udpPorts?: [number, number];
   /** The device name the join request carries; default the host name when it is a valid one. */
   label?: string;
-  /** Absent: the local disk alone. Present: so are {@link localGB} and {@link budget}, which cost the operator. */
+  /** Absent: the local disk alone. Present: so is {@link localGB}, which costs the operator disk. */
   s3?: S3Settings;
   /** With an account: the disk used in front of it, for the blocks read most. */
   localGB?: number;
-  /** With an account: what it may be charged for in a period. */
+  /** With an account: what the node may ask of it in a period; default no limit, since the operator's own server sends no bill. */
   budget?: BudgetLimits;
 }
 
@@ -57,6 +57,7 @@ const S3_PARTS = ['bucket', 'endpoint', 'region', 'prefix', 'pathStyle', 'creden
 const KNOWN = ['dataDir', 'markDir', 'blocksDir', 'offerGB', 'relays', 'udpPorts', 'label', 's3', 'localGB', 'budget'];
 const S3_KNOWN = ['endpoint', 'bucket', 'region', 'prefix', 'pathStyle', 'credentialsFile', 'allowHttp'];
 const BUDGET_KNOWN = ['period', 'downloadBytes', 'reads', 'writes'];
+const NO_LIMIT = { period: 'month', downloadBytes: 'unlimited', reads: 'unlimited', writes: 'unlimited' };
 
 /** Reads and checks the file; throws a {@link ConfigError} naming the file and the key at fault. */
 export function readConfig(path: string): ProgramConfig {
@@ -141,7 +142,26 @@ function loopback(endpoint: string): boolean {
   return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
 }
 
-/** s3, localGB and budget: all three or none, every limit written out. */
+/**
+ * An address only the operator's own machines can have: this machine, a private or link-local range, a private overlay
+ * network (100.64.0.0/10), or a name no public server answers to. Rented storage is refused (DECISIONS 2026-12-27:
+ * people earn with their own disks, not a cloud company's). It keeps honest setups to the rule and is no proof: a proxy
+ * at home can hide a cloud, so a copy behind s3 must pass the same checks as one on a disk.
+ */
+export function ownNetwork(endpoint: string): boolean {
+  let host: string;
+  try { host = new URL(endpoint).hostname.replace(/\.$/, ''); } catch { return false; }
+  if (loopback(endpoint)) return true;
+  const v4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
+  if (v4) {
+    const a = Number(v4[1]), b = Number(v4[2]);
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (host.startsWith('[')) return /^\[(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host);
+  return host !== '' && (!host.includes('.') || /\.(local|lan|internal|home\.arpa)$/.test(host));
+}
+
+/** s3 and localGB: both or neither; budget is optional, but every limit in it is written out. */
 function parseAccount(o: Record<string, unknown>, fail: (m: string) => never): Pick<ProgramConfig, 's3' | 'localGB' | 'budget'> {
   if (o.s3 === undefined) {
     for (const key of ['localGB', 'budget']) if (o[key] !== undefined) fail(`${key} is only for an account behind the node: set s3 too, or leave ${key} out`);
@@ -162,7 +182,10 @@ function parseAccount(o: Record<string, unknown>, fail: (m: string) => never): P
     if (typeof v !== 'string' || !re.test(v)) return fail(`s3.${k} must be ${what}`);
     return v;
   };
-  const endpoint = text('endpoint', /^https?:\/\/[^\s/@?#]+\/?$/, 'the account\'s address, such as https://s3.example.com, without a user name, path or query');
+  const endpoint = text('endpoint', /^https?:\/\/[^\s/@?#]+\/?$/, 'the account\'s address, such as https://192.168.1.20:9000, without a user name, path or query');
+  if (!ownNetwork(endpoint)) {
+    fail('s3.endpoint must be a server of your own on this machine or your own network, such as http://127.0.0.1:9000 or https://192.168.1.20:9000: rented storage (Amazon and the like) is not supported');
+  }
   if (s.allowHttp !== undefined && typeof s.allowHttp !== 'boolean') fail('s3.allowHttp must be true or false');
   // Plain http shows the key id and every signed request to the network between, and lets it change any answer.
   if (/^http:/.test(endpoint) && !loopback(endpoint) && s.allowHttp !== true) {
@@ -186,12 +209,11 @@ function parseAccount(o: Record<string, unknown>, fail: (m: string) => never): P
 
   if (o.localGB === undefined) fail('localGB is missing (the disk used in front of the account, in GB; there is no default)');
   if (typeof o.localGB !== 'number' || !Number.isFinite(o.localGB) || o.localGB <= 0) fail('localGB must be a number above 0');
-  if (o.budget === undefined) fail('budget is missing (what the account may be charged for: period, downloadBytes, reads, writes; write "unlimited" for no limit)');
-  const b = object('budget', o.budget, BUDGET_KNOWN);
+  const b = object('budget', o.budget === undefined ? NO_LIMIT : o.budget, BUDGET_KNOWN);
   if (b.period !== 'day' && b.period !== 'month') fail('budget.period must be "day" or "month" (no default)');
   const limit = (k: 'downloadBytes' | 'reads' | 'writes', units: boolean) => {
     const v = b[k];
-    if (v === undefined) return fail(`budget.${k} is missing: give a limit, or "unlimited" to accept any charge`);
+    if (v === undefined) return fail(`budget.${k} is missing: give a limit, or "unlimited"`);
     if (typeof v !== 'string' && typeof v !== 'number') return fail(`budget.${k} must be a number or "unlimited"`);
     try { return parseLimit(`budget.${k}`, v, units); } catch (e) { return fail((e as Error).message); }
   };

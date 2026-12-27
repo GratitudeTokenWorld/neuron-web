@@ -77,7 +77,7 @@ src/engine/                  the pure, tested core (@noble/* only, runs in Node)
                read receipts and settlement, file index
   net/         relay directory, archive backfill limiter, bounded stores
   sim/         reproducible scale and economy measurements
-src/storage/                 Node-side block backends: filesystem (default), packed files, S3 (opt-in);
+src/storage/                 Node-side block backends: filesystem (default), packed files, your own S3-style server (opt-in);
                              used only by tests so far
 src/storage-node/            WebRTC adapter for a Linux storage node (a proof, unused by the app)
 relay/                       relay / super-node: server.ts entry + one module per concern

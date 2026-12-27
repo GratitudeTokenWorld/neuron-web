@@ -30,7 +30,7 @@ RestartPreventExitStatus=78
 TimeoutStopSec=30s
 UMask=0077
 Environment=NODE_ENV=production
-# An S3 account behind the node (optional): never put its key in an Environment= line, which any user can read with
+# Your own S3-style server behind the node (optional): never put its key in an Environment= line, which any user can read with
 # systemctl show; the program refuses to start with one there. Name a 0600 file in s3.credentialsFile, or have systemd
 # hand it over, read as root (`init` then needs it too: run it with systemd-run -p LoadCredential=…):
 #LoadCredential=s3:/etc/neuron-storage/s3-credentials.json

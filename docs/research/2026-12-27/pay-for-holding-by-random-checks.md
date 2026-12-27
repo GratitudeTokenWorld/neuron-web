@@ -15,7 +15,7 @@
 | Part | Broken by | What replaces it |
 |---|---|---|
 | The timed check proves the holder **keeps** the bytes | The time limit must let the slowest honest phone pass. A fast cheater uses that slack: with a copy 10 ms away it stores **nothing** and passes; at 20 ms it must keep 50–60 %, at 40 ms 80 % or more | It proves only that the bytes are **near**. So copies of a file must sit far apart, on holders nobody chose. For private files, a different copy per holder ends borrowing altogether |
-| The slow lock for S3 accounts | Keep every 64th locked value (1.6 % of the space) and recompute the rest when asked. Larger parts do not help | **Dropped.** The checker asks the S3 provider directly instead (*Storage on an S3 account*) |
+| The slow lock for S3 accounts | Keep every 64th locked value (1.6 % of the space) and recompute the rest when asked. Larger parts do not help | **Dropped**, and since then rented storage too (*Storage on an S3 account*) |
 | Owners pick their holders | A group stores files it can compute from a key, on its own members: free answers that buy time to borrow the rest | A public random draw that anyone can recheck picks the holders |
 | Free space and place are stated by the device | 10 liars claiming 40 TB each in remote places took **73 %** of all copies; with claims capped at 100 GB still 9 %, four times their share | Free space capped per **human**; a place counts only once proven |
 | A quick answer that contradicts a claim exposes it | A liar delays its answers to fit the place it claims | Proof the other way round: quick answers to at least two checkers whose own place is proven, starting from the relays. All unproven devices together get one copy per file at most |
@@ -195,86 +195,20 @@ shelf, for all owners**: each question then lands in a different file, and the
 borrower must fetch each. The holder signs a list of what it keeps; what is not
 on it is not paid. A shelf too small to protect earns next to nothing.
 
-## Storage on an S3 account
+## Storage on an S3 account: dropped
 
-MEASURED, same buckets: 50 questions one after another take 9–12 s; 50 at once
-take 0.23–0.25 s. So such a node must be asked all at once, and then timing no
-longer catches a borrower, who can also fetch all at once.
+Decided 2026-12-27: no rented storage. An S3-style server is allowed only on the operator's own machines and takes the timed
+check like any disk. The methods worked out for rented accounts (links and dates at Amazon, a day's key for other
+providers, a copy locked with the uploader's RSA key) are in this file's git history (`310a4d7`), with their measurements in
+`uploader-lock.mjs`, `lock-browser.mjs` and `slow-lock.py`.
 
-**A slow lock made by the node itself was tried and dropped.** The node would transform its copy with its own ID, slow to
-make and quick to undo (a chained modular square root, `slow-lock.py`: 4.3 s to lock 1 MB, 14 ms to undo it, MEASURED).
-Each value depends only on the one before, so a cheater stores every 64th and recomputes the rest from the nearest one.
-That holds whatever the speed. Known designs that resist it need much memory and time (the sealing rejected in
-CUSTODY-PROOFS A5).
+MEASURED on floci 2.7.0, one PC, every block on the server and none on the node's disk (`own-s3-server.mts`): 100 chained
+questions take 1.05 s, slowest of nine 1.57 s. That fits the limit of 2.5 s. A server on another machine of the same house
+adds its line to every question, so it should be wired (not measured).
 
-**Proposed instead (2026-12-27, not attacked, not tried on a real account): ask the provider, not the node.** The checker
-names 100 random pieces. The node answers with 100 signed links that work for a minute and only for those pieces (S3's
-ordinary presigned URLs). The checker opens them **at the provider itself**, over TLS, and compares the bytes. The node
-cannot answer from anywhere else, because it does not answer at all. Timing no longer matters, and it works for private,
-public and small files alike.
-
-The provider also states when each object was stored (`Last-Modified`; MEASURED on a public bucket: present on a 1 KB
-range, and readable by a browser). So filling the bucket just before a check shows: the date is new, and only the days
-since it are paid. This proves more than the timed check does on a disk.
-
-| Way around it | Closed by |
-|---|---|
-| Two holders point at one object | The object's name must contain the holder's own ID, so each needs its own object |
-| An upload in parts keeps the date it was **started** ([S3](https://alexwlchan.net/til/2025/s3-multipart-upload-date/)): start early, send the bytes only when asked | Only objects uploaded in one piece count. The ETag of the others ends in `-<parts>` (MEASURED). Our blocks are at most 8 MB, so one piece is enough |
-| A name that looks like a bucket but runs the owner's program ([Object Lambda](https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-use.html), `--ol-s3`) or points elsewhere | Names with a suffix the provider reserves are refused |
-| The node runs its own "S3 provider" that lies | Only listed providers count this way. A server on the operator's own disk takes the timed check like any disk |
-
-The cost: a list of accepted providers, changed by the vote on versions. No node needs any of them, so none is a required
-party, but the proof trusts what they say. Each must be checked first: Backblaze lets approved customers
-[set the date themselves](https://www.backblaze.com/blog/seamless-data-migration-with-custom-upload-timestamps/), so it
-does not qualify as it is. All copies at one provider share its failures, so at most two of a file's ten should be there
-(ASSUMED). The provider and the bucket's owner can see the checker's address. About 9,000 tiny reads per node per 30 days,
-below one US cent at Amazon's list price (from memory).
-
-Unknown until tried on a real account: that a signed link can be tied to one range, that the date and ETag reach a browser
-on a private bucket, and the same for each other provider.
-
-### Providers whose date cannot be trusted
-
-Lucian, 2026-12-27: Amazon's date is good enough; for the rest, an unforgeable timestamp, a signed hash, or something only
-the uploader can generate, for private and public files alike.
-
-**A timestamp, hash or signature added to the file or its manifest proves who made it and what it says, not that the file
-is still there.** It is small, so a cheater keeps it, deletes the file, and fetches the file again when asked. Two things
-do work:
-
-1. **Check without warning.** Each morning the node gives the day's three checkers, encrypted to them, a key that can only
-   read and ends that day. They go to the provider at a moment of their own choosing, all pieces at once (0.25 s, MEASURED on
-   Amazon). The node learns of it afterwards, so there is no time to put a file back, and no date is needed. The results
-   are given out at the end of the day. Cost: a dishonest checker can download the whole shelf at the node's expense. That
-   suits providers that do not charge for downloads; at Amazon, which does, the links and the date are safer. The list of
-   accepted providers stays: the answer must come from a real one.
-2. **Copies only the uploader can make.** Each holder gets a version of the file that needs the uploader's private key to
-   make and only the public key to undo. A holder that deleted its version cannot rebuild it from anyone's copy, so no list,
-   date or time limit is needed, on any provider or disk, and holders near each other cannot borrow. This is known as
-   replica encoding ([Damgård, Ganesh, Orlandi 2018](https://eprint.iacr.org/2018/654); its first proof was
-   [found flawed and the question reworked](https://eprint.iacr.org/2020/617) in 2020).
-   - Private files: ordinary encryption with a key per holder does the same, at about 1.4 GB/s (MEASURED).
-   - Public files: one pass of RSA-2048 makes 0.88 MB/s and undoes 6.2 MB/s per core on this PC (MEASURED,
-     `uploader-lock.mjs`). Ten copies of 1 GB take about 3 h on one core (DERIVED); the published schemes need several passes,
-     and a browser is slower.
-   - Always: the uploader sends every copy itself, ten times the file, and the extra copies of a popular file cannot be made
-     while it is away. A plain copy can stand in for safety, unpaid until the uploader replaces it.
-
-**The split as it was attacked (corrected below):**
-
-| | Method |
-|---|---|
-| **A. Private files, on any storage** | Each holder's copy is encrypted with a key of its own, derived from the owner's key and the copy's number. The owner signs the fingerprint of every copy. The holder answers questions about its own copy; no time limit |
-| **B. Public files on an S3 account** | The checker reads the pieces at the provider. Amazon: one-minute links, one per piece, and Amazon's date. Others: a read-only key for the day, used without warning |
-| **C. Public files on a disk** | The timed chain of 100 questions, copies far apart, holders drawn at random |
-
-A string that is only added to a copy does not help: a cheater keeps the string, fetches the file and adds it. It has to
-change every byte.
-
-An S3-compatible server on the operator's own disk (Garage, SeaweedFS, RustFS)
-adds nothing: the node already uses that disk directly. Floci is a local AWS
-emulator for tests; it can check our client against a second implementation.
+What this gives up: nothing can prove that a server at home is not a front for a cloud. Such a node pays for 100 round trips
+to that cloud in every check: 1.3 s or more from the same country, 3.0–3.4 s from Frankfurt (MEASURED, `real-delays.mjs`). So a
+front with a very near cloud can pass. It really holds the file then, only not at home.
 
 ## The corrected design
 
@@ -298,9 +232,7 @@ from ASSUMED line speeds and online hours).
 | | Proof |
 |---|---|
 | **Private files, any storage** | A copy only the owner can make: key = owner, file, holder, generation. No time limit, so the holder may answer any time that day |
-| **Public files on Amazon** | One-minute links with the range signed into each, one set per checker per day, plain bucket addresses only, no redirects, Amazon's date. "Could not reach Amazon" is no verdict |
-| **Public files at other S3 companies** | A copy only the uploader can make (RSA). Slow: about 3 h of one core per GB for ten copies on this PC, not measured in a browser. Without it the copy is a spare and earns nothing |
-| **Public files on a disk** | 100 chained questions, 2.5 s for the hash alone, proofs after. Honest devices make every read **wait 0.2 s** unless a checker of the day asks (values from *Measured*, below) |
+| **Public files, on a disk or the operator's own S3-style server** | 100 chained questions, 2.5 s for the hash alone, proofs after. Honest devices make every read **wait 0.2 s** unless a checker of the day asks (values from *Measured*, below) |
 
 **The wait.** Each question depends on the last answer, so a borrower waits 100 times, however many holders or accounts it
 spreads over. It must then keep about 94 % itself, even with a copy next door (0 % without the wait). A reader waits
@@ -352,15 +284,7 @@ mobile connection. With a wait of **0.2 s** a borrower must then keep 94–96 % 
 with 0.1 s. Price for readers (DERIVED from the fetch plan): a small file takes about three requests in a row, so 0.6 s more
 unless the manifest and the first piece are asked for together.
 
-**Copies only the uploader can make**, in a browser (`lock-browser.mjs`):
-
-| | Private (AES) | Public (RSA-2048), one thread | 8 threads |
-|---|---|---|---|
-| Chrome | 760 MB/s | make 0.16, open 7.9 MB/s | make 0.77 MB/s |
-| Firefox | 765 MB/s | make 0.06, open 2.5 MB/s | – |
-
-Ten copies of a 3 MB photo: 39 s on 8 threads, 3 min on one. Of a 1 GB video: 3.6 h, 17 h. One pass only; the published
-schemes need more. Fit for photos, not for video.
+**Private copies** (`lock-browser.mjs`): AES in a browser runs at about 760 MB/s, so ten copies of a 1 GB video take 13 s.
 
 **Phones** (`online-hours.mjs`). Drawing checkers among devices that were online 16 h or more a day pays a phone that is on
 2 h a day on 98 % of days, against 16 % when checkers are phones too. Private files need no meeting at all.
@@ -375,7 +299,7 @@ continent. Copies within 1,000 km of each other are common (53 % at 10 devices),
 check. Below 4 people three independent checkers do not exist. **Starting rule proposed:** below 20 devices, pay with
 one pass from whoever is there, and let a stated place count until quick answers contradict it.
 
-**Still not measured:** a real phone, a memory card, a real S3 account, a partner that helps a cheater, and how a check is
+**Still not measured:** a real phone, a memory card (`phone-test.mjs` is a page for both), a partner that helps a cheater, and how a check is
 hidden among ordinary reads.
 
 ## Space for space
@@ -412,4 +336,4 @@ of days; at 70 %, on 78 %.
 - Days without enough checkers: more candidates would help honest holders and colluders alike.
 - What keeps a holder serving readers: checks that look like ordinary reads.
 - A burst touches few pieces, so finding rot needs a slow scan by the device too.
-- Real timings on a phone and an SD card.
+- Real timings on a phone and an SD card (`phone-test.mjs`).

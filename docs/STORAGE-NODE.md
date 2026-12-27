@@ -46,33 +46,37 @@ leave files the service cannot read.
 | `relays` | the relays to use; by default the ones the app uses |
 | `udpPorts` | `[first, last]`: the UDP ports to use, so that a firewall can open just those |
 
-| `s3`, `localGB`, `budget` | an S3 account behind the node; see below |
+| `s3`, `localGB`, `budget` | your own S3-style server behind the node; see below |
 
 An unknown key stops the start.
 
-## An S3 account behind the node
+## Your own S3-style server behind the node
 
-Optional. Any S3-compatible account works: Amazon, Cloudflare R2, Backblaze B2, or your own MinIO, Garage or Ceph. The
-account holds every block, and your disk keeps the ones people read most.
+Optional, and only useful if you already run one, for example floci, Garage, SeaweedFS or Ceph. It holds every block, and
+the node's own disk keeps the ones people read most. With a plain disk, leave this out.
 
-> Tested against a simulated S3 server only, not a real account yet. Start with a low `budget`.
+**Rented storage is not supported.** The network is for people who earn with their own disks, so the node refuses to start
+unless `endpoint` is on this machine or on your own network: a private address, a name without a dot, or one ending in
+`.local`, `.lan`, `.internal` or `.home.arpa`.
+
+> Tested with floci and with a simulated server. floci is made for testing software: check that yours keeps its files on
+> disk before you rely on it.
 
 ```json
 "offerGB": 500,
 "localGB": 20,
 "s3": {
-  "endpoint": "https://s3.eu-central-1.example.com",
+  "endpoint": "http://127.0.0.1:4566",
   "bucket": "my-neuron-blocks",
-  "region": "eu-central-1",
+  "region": "us-east-1",
   "credentialsFile": "/etc/neuron-storage/s3-credentials.json"
-},
-"budget": { "period": "month", "downloadBytes": "200GB", "reads": 1000000, "writes": 500000 }
+}
 ```
 
-- **`offerGB`** is then the space you offer in the account, and **`localGB`** the disk in front of it.
-- **`budget`** is what the account may be charged for in a day or a month (UTC). Every limit must be written out; write
-  `"unlimited"` for none, but then anyone who downloads a lot costs you money without a stop. Listing and deleting
-  count as `writes`. Storage itself is not limited here: `offerGB` does that.
+- **`offerGB`** is then the space you offer on that server, and **`localGB`** the disk in front of it.
+- **`budget`** is optional: what the node may ask of the server in a day or a month (UTC), such as
+  `{ "period": "month", "downloadBytes": "200GB", "reads": 1000000, "writes": "unlimited" }`. Without it there is no limit.
+  Listing and deleting count as `writes`.
 - **When a limit is used up**, the node deletes nothing and serves what is on its disk. It tells the network it is paused,
   gets no new files, and resumes when the period ends. If it cannot read from the account for more than 12 hours, people
   stop counting its copies until it resumes.
@@ -80,23 +84,23 @@ account holds every block, and your disk keeps the ones people read most.
   `{"accessKeyId": "…", "secretAccessKey": "…"}`. Or let systemd hand it over: see `LoadCredential` in the service file.
   Never put it in `config.json` or in the service's environment; the node refuses to start.
 - **The key needs** permission to list the bucket and to get, put and delete its objects, and nothing else.
-- **Several nodes on one account count as one copy**, because closing the account would lose all of them. The first node
+- **Several nodes on one server count as one copy**, because losing the server would lose all of them. The first node
   puts a small object named `.neuron-group` at the bucket's root, and every node on the bucket uses it. So:
   - Let every node's key read and write `.neuron-group`, even one limited to its own prefix. Without it, `status` says
     that the node is counted apart, and people hold fewer real copies than they think.
-  - If you use two buckets of one account, copy the object from one to the other.
+  - If you use two buckets of one server, copy the object from one to the other.
   - **Never make the bucket public.** Whoever can read this object can have their devices counted as one with yours, and
     you would be given fewer files. To shut someone out, delete the object: the next node to look creates a new one,
     and the others follow within 3 hours.
   - Everyone who shares a bucket counts as one person for storage, on all their devices.
 - **Give each node its own `prefix`**, never an empty one on a shared bucket, or its own bucket, and turn off Object Lock and versioning: a locked bucket refuses the
-  node's writes, and a versioned one keeps charging you for deleted blocks.
-- **Your own server:** `https` is required, except on the same machine. For a private certificate authority, set
+  node's writes, and a versioned one keeps deleted blocks on your disk.
+- **`https`** is required, except on the same machine. For a private certificate authority, set
   `NODE_EXTRA_CA_CERTS` in the service. `"allowHttp": true` allows plain `http` on a network only you can reach.
-  `"pathStyle": false` is for providers that need the bucket in the host name.
-- **The clock must be right** to within 15 minutes, or the account refuses every request. The node keeps trying until it is.
+  `"pathStyle": false` is for servers that need the bucket in the host name.
+- **The clock must be right** to within 15 minutes, or the server refuses every request. The node keeps trying until it is.
 
-Set this up before `init`, which claims the bucket for this node. Moving an existing node to or from an account is not
+Set this up before `init`, which claims the bucket for this node. Moving an existing node to or from such a server is not
 supported yet.
 
 ## Day to day

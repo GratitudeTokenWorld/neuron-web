@@ -76,7 +76,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-27): **3,859 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3 account, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 314 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding` and `sim/holder-audit` measure wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2026-12-27): **3,860 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 314 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding` and `sim/holder-audit` measure wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -148,10 +148,10 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   economy/        rewards.ts — SUPERSEDED, sims only
   net/            relay-directory, archive-backfill, window-limiter
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)
-src/storage/      Node block backends: filesystem (default, CI), packed files (used by nothing yet), opt-in S3 client,
+src/storage/      Node block backends: filesystem (default, CI), packed files (used by nothing yet), opt-in client for the operator's own S3-style server,
                   disk in front of an account + its spending limit (§8.6)
 src/storage-node/ the Linux storage node (§8.6; docs/STORAGE-NODE.md): headless-program (init, join, run, status)
-                  + program-* (settings, directories, offer, S3 account and the key its nodes share, pause, forward (earnings to the owner), status, how it ends), rtc-adapter (node-datachannel for smoke),
+                  + program-* (settings, directories, offer, the operator's own S3-style server and the key its nodes share, pause, forward (earnings to the owner), status, how it ends), rtc-adapter (node-datachannel for smoke),
                   block-store (names, ranges, 503) + space (operator's limit, eviction, leases on disk) behind
                   SmokeStore via block-store-served, journal + file-records + data-dir (what the browser keeps in
                   IndexedDB and localStorage), headless-node (the app's node in plain Node; its key joins only once
@@ -352,7 +352,7 @@ most often broken:
 - `@sinclair/smoke` is patched (`patches/`, version pinned; §13 S70): on a server its uncaught rejection ends the
   process, so whatever a peer can trigger there needs a `catch`.
 - Backends are operator-configured: nothing in core may require an object
-  store, and no default may point at one.
+  store, and no default may point at one. Rented storage is refused (`ownNetwork`): only the operator's own server.
 - `storage-manager.ts` is the façade over `network/storage/`; it has many
   callers through `node.storage` — enumerate them before changing what it broadcasts.
 
