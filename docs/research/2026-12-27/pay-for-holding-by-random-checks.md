@@ -15,7 +15,7 @@
 | Part | Broken by | What replaces it |
 |---|---|---|
 | The timed check proves the holder **keeps** the bytes | The time limit must let the slowest honest phone pass. A fast cheater uses that slack: with a copy 10 ms away it stores **nothing** and passes; at 20 ms it must keep 50–60 %, at 40 ms 80 % or more | It proves only that the bytes are **near**. So copies of a file must sit far apart, on holders nobody chose. For private files, a different copy per holder ends borrowing altogether |
-| The slow lock for S3 accounts | Keep every 64th locked value (1.6 % of the space) and recompute the rest when asked. Larger parts do not help | **Dropped.** An S3 node can prove holding only for copies the owner locked for it alone |
+| The slow lock for S3 accounts | Keep every 64th locked value (1.6 % of the space) and recompute the rest when asked. Larger parts do not help | **Dropped.** The checker asks the S3 provider directly instead (*Storage on an S3 account*) |
 | Owners pick their holders | A group stores files it can compute from a key, on its own members: free answers that buy time to borrow the rest | A public random draw that anyone can recheck picks the holders |
 | Free space and place are stated by the device | 10 liars claiming 40 TB each in remote places took **73 %** of all copies; with claims capped at 100 GB still 9 %, four times their share | Free space capped per **human**; a place counts only once proven |
 | A quick answer that contradicts a claim exposes it | A liar delays its answers to fit the place it claims | Proof the other way round: quick answers to at least two checkers whose own place is proven, starting from the relays. All unproven devices together get one copy per file at most |
@@ -105,7 +105,7 @@ the first extra copy, and must really hold the copies. This needs readers counte
 as humans, which the code does not do (§13 S4), and signed read notes, kept as a
 count of demand and no longer as money.
 
-**Penalty** (decided 2026-12-27 that there is one; the size is proposed). Extra copies earn only when proven, so faked reads
+**Penalty** (decided 2026-12-27). Extra copies earn only when proven, so faked reads
 alone earn nothing. Two limits: a group that passes the checks with one shared copy is never caught, so its penalty never
 comes; the public draw covers that, because the extra copies then land mostly on strangers and the group gets only its
 share of the draw. And a phone that is off looks like a cheat, so the penalty must not take an honest owner's savings:
@@ -207,9 +207,32 @@ Each value depends only on the one before, so a cheater stores every 64th and re
 That holds whatever the speed. Known designs that resist it need much memory and time (the sealing rejected in
 CUSTODY-PROOFS A5).
 
-**What remains:** an S3 node is paid for copies the **owner** locked for it alone (*A different copy per holder*). No one
-else has those bytes, so no time limit is needed, and small files are covered too. Price: the owner uploads each such copy,
-and it works for private files only. A public file on an S3 account counts as a copy but its holding cannot be proven.
+**Proposed instead (2026-12-27, not attacked, not tried on a real account): ask the provider, not the node.** The checker
+names 100 random pieces. The node answers with 100 signed links that work for a minute and only for those pieces (S3's
+ordinary presigned URLs). The checker opens them **at the provider itself**, over TLS, and compares the bytes. The node
+cannot answer from anywhere else, because it does not answer at all. Timing no longer matters, and it works for private,
+public and small files alike.
+
+The provider also states when each object was stored (`Last-Modified`; MEASURED on a public bucket: present on a 1 KB
+range, and readable by a browser). So filling the bucket just before a check shows: the date is new, and only the days
+since it are paid. This proves more than the timed check does on a disk.
+
+| Way around it | Closed by |
+|---|---|
+| Two holders point at one object | The object's name must contain the holder's own ID, so each needs its own object |
+| An upload in parts keeps the date it was **started** ([S3](https://alexwlchan.net/til/2025/s3-multipart-upload-date/)): start early, send the bytes only when asked | Only objects uploaded in one piece count. The ETag of the others ends in `-<parts>` (MEASURED). Our blocks are at most 8 MB, so one piece is enough |
+| A name that looks like a bucket but runs the owner's program ([Object Lambda](https://docs.aws.amazon.com/AmazonS3/latest/userguide/olap-use.html), `--ol-s3`) or points elsewhere | Names with a suffix the provider reserves are refused |
+| The node runs its own "S3 provider" that lies | Only listed providers count this way. A server on the operator's own disk takes the timed check like any disk |
+
+The cost: a list of accepted providers, changed by the vote on versions. No node needs any of them, so none is a required
+party, but the proof trusts what they say. Each must be checked first: Backblaze lets approved customers
+[set the date themselves](https://www.backblaze.com/blog/seamless-data-migration-with-custom-upload-timestamps/), so it
+does not qualify as it is. All copies at one provider share its failures, so at most two of a file's ten should be there
+(ASSUMED). The provider and the bucket's owner can see the checker's address. About 9,000 tiny reads per node per 30 days,
+below one US cent at Amazon's list price (from memory).
+
+Unknown until tried on a real account: that a signed link can be tied to one range, that the date and ETag reach a browser
+on a private bucket, and the same for each other provider.
 
 An S3-compatible server on the operator's own disk (Garage, SeaweedFS, RustFS)
 adds nothing: the node already uses that disk directly. Floci is a local AWS
