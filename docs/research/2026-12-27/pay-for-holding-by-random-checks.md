@@ -286,6 +286,28 @@ unless the manifest and the first piece are asked for together.
 
 **Private copies** (`lock-browser.mjs`): AES in a browser runs at about 760 MB/s, so ten copies of a 1 GB video take 13 s.
 
+**A busy device** (`busy-holder.mjs`, asked by Lucian: do many uploaders make the answers slower?). Checks are per device, not
+per uploader: three checkers a day, 100 questions over everything it keeps, whoever uploaded it. But checks or readers that
+arrive together do slow it down. Slowest answer in seconds, Chrome on this PC:
+
+| | Files | Small blocks | Files, CPU 6 times slower | Small blocks, CPU 6 times slower |
+|---|---|---|---|---|
+| 1 check | 0.06 | 0.18 | 0.19 | 0.83 |
+| 3 at once | 0.13 | 0.51 | 0.52 | **2.44** |
+| 10 at once | 0.32 | 1.76 | 1.29 | **8.44** |
+| 30 at once | 0.68 | **4.96** | **4.49** | **25.76** |
+| 1 check beside 4 readers without a pause | 0.72 | 0.36 | 2.12 | 1.97 |
+| 1 check beside 16 | 1.00 | 0.87 | **6.39** | **5.29** |
+
+**Rule proposed:** a device takes **one check at a time** and holds back readers while it lasts (about a second). A second
+checker is told "busy" before it has shown its nonce, so the holder learns nothing it could prepare, and tries again
+later. "Busy" is no verdict: a device that always says it is never paid. Only a check from one of the day's three drawn
+checkers counts as one, or anyone could keep it busy. The figures then stay those of the first row.
+
+**Today's owner checks do grow with the number of files**: each owner asks each holder for every file's root about once an
+hour and for a random part about four times a day. They are not timed to 2.5 s. The daily check should replace them for
+holders it covers, or a device with many files answers mostly checks (not designed yet).
+
 **Phones** (`online-hours.mjs`). Drawing checkers among devices that were online 16 h or more a day pays a phone that is on
 2 h a day on 98 % of days, against 16 % when checkers are phones too. Private files need no meeting at all.
 

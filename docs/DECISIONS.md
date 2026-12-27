@@ -280,6 +280,7 @@ Direction only: nothing is built, and the open parts are in
 | **Checkers are drawn among devices online 16 hours a day or more** | ditto | — |
 | **Extra copies are made and paid only for the parts of a file that are really read** | ditto | — |
 | **With fewer than 20 devices, one passed check makes a paid day** | ditto | — |
+| **A day on which a device and its checkers were never online together is unpaid, but is not a failed day** | "I agree about the phone example and your recommendation" | — |
 | **The tax above 2M UNIT (D28) is about owning UNIT**, not part of storage rewards | "the taxation system was in general for owning UNIT" | — |
 
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
