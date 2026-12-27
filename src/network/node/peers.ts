@@ -8,6 +8,7 @@ import type { GossipSubAdapter } from '../smoke/hubs';
 export interface PubsubLike {
   publish(topic: string, data: Uint8Array): Promise<unknown>;
   subscribe(topic: string): void;
+  getSubscribers(topic: string): unknown[];
   addEventListener(event: string, handler: EventListener): void;
   removeEventListener(event: string, handler: EventListener): void;
 }
@@ -22,6 +23,7 @@ export function gossipSubAdapter(pubsub: PubsubLike, peerId: string, networkId: 
     networkId,
     publish: (topic, data) => { pubsub.publish(topic, data).catch(() => {}); },
     subscribe: (topic) => pubsub.subscribe(topic),
+    subscribers: (topic) => pubsub.getSubscribers(topic).length,
     addEventListener: (evt, cb) => pubsub.addEventListener(evt, cb),
     removeEventListener: (evt, cb) => pubsub.removeEventListener(evt, cb),
   };

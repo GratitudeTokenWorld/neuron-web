@@ -378,3 +378,53 @@ describe('SmokeStore reads a block once, however many peers have it (sim/popular
     expect(total()).toBeLessThanOrEqual(8 * PROBE_BYTES);
   });
 });
+
+describe('SmokeStore — a read ends at the last byte the peer declared, not when the channel closes', () => {
+  /** One holder, the REAL block handler, whose channel close never arrives (Chromium reports it ~200 ms late). */
+  async function lateClose(size: number) {
+    const block = new Uint8Array(size).map((_, i) => i * 7);
+    const cid = await computeCID(block);
+    const serve = createBlockHandler({
+      fs: { exists: async (p: string) => p === `/blocks/${cid}`, read: async () => block } as never,
+      opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+    });
+    const { store } = storeWith(async (url, init) => {
+      const res = await serve(new Request(url, init));
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (sent < bytes.byteLength) { c.enqueue(bytes.subarray(sent, sent + 65_536)); sent += 65_536; return; }
+          return new Promise(() => {});
+        },
+      });
+      return new Response(body, res);
+    });
+    const { files, store: over } = storeOverMemoryFs();
+    Object.assign(store as unknown as Record<string, unknown>, {
+      fs: (over as unknown as { fs: unknown }).fs, writes: { write: async (p: string, d: Uint8Array) => { files.set(p, d); } },
+      opfs: { read: async () => undefined, exists: async () => false, write: async () => {} },
+    });
+    return { store, cid, block };
+  }
+
+  it('a probe and a whole 1 MB block both finish without the close', async () => {
+    const { store, cid, block } = await lateClose(1_000_000);
+    expect((await store.retrieveWithSource(cid, 1_000, ['h0'])).data).toEqual(block);
+  });
+
+  it('the spot-check read also ends at the declared length, inside its timeout', async () => {
+    const { store, cid, block } = await lateClose(300_000);
+    expect(await store.fetchBlockFromProvider('h0', cid, 1_000)).toEqual(block);
+  });
+
+  it('a 0-byte block is read: the 416 `bytes */0` every server gives its Range is the empty body, still hash-checked', async () => {
+    const { store, cid } = await lateClose(0);
+    expect((await store.retrieveWithSource(cid, 1_000, ['h0'])).data).toEqual(new Uint8Array(0));
+    const { store: liar, cid: other } = await lateClose(1);  // a block that is not empty: its CID refuses the empty body
+    (liar as unknown as { network: { Http: { fetch: unknown } } }).network.Http.fetch =
+      async () => new Response('', { status: 416, headers: { 'Content-Range': 'bytes */0' } });
+    await expect(liar.retrieveWithSource(other, 1_000, ['h0'])).rejects.toThrow(/do not match the CID/);
+    expect(await store.fetchBlockFromProvider('h0', cid, 1_000)).toEqual(new Uint8Array(0));
+  });
+});

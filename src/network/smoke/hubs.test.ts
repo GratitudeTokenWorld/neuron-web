@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { GossipSubHub, RelayHub, webrtcSignalTopic, SIGNAL_GAP_MS, MAX_HELD_SIGNALS, type GossipSubAdapter } from './hubs';
+import {
+  GossipSubHub, RelayHub, webrtcSignalTopic, SIGNAL_GAP_MS, MAX_HELD_SIGNALS, SUBSCRIBER_WAIT_MS, MAX_WAITING_TARGETS, MAX_WAITING_SIGNALS, MAX_WAITING_BYTES,
+  type GossipSubAdapter,
+} from './hubs';
 import { verifyHubRegister } from './hub-register';
 
 function fakeAdapter(peerId: string) {
@@ -258,5 +261,124 @@ describe('the signal topic crosses the relays', () => {
     const { PROTOCOL_VERSION } = await import('../p2p/topics');
     expect(isMirrorable(webrtcSignalTopic('testnet', '12D3KooWAbc'), PROTOCOL_VERSION)).toBe(true);
     expect(isMirrorable(webrtcSignalTopic('mainnet', '12D3KooWAbc'), PROTOCOL_VERSION)).toBe(true);
+  });
+});
+
+describe('GossipSubHub — a first signal waits until gossip knows someone forwards the topic', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** An adapter whose gossip knows `subs` subscribers per topic; `learn` is the relay's subscription arriving. */
+  function gossip(peerId = 'me') {
+    const base = fakeAdapter(peerId);
+    const target = new EventTarget();
+    const subs = new Map<string, number>();
+    const listening = new Set<EventListener>();   // subscription-change listeners still attached
+    const adapter: GossipSubAdapter = {
+      ...base.adapter,
+      subscribers: (topic) => subs.get(topic) ?? 0,
+      addEventListener: (e, h) => {
+        if (e === 'subscription-change') { listening.add(h); target.addEventListener(e, h); } else base.adapter.addEventListener(e, h);
+      },
+      removeEventListener: (e, h) => {
+        if (e === 'subscription-change') { listening.delete(h); target.removeEventListener(e, h); } else base.adapter.removeEventListener(e, h);
+      },
+    };
+    const learn = (topic: string) => { subs.set(topic, 1); target.dispatchEvent(new Event('subscription-change')); };
+    const seqs = () => base.published.map(p => (JSON.parse(new TextDecoder().decode(p.data)) as { data: unknown }).data);
+    return { adapter, published: base.published, learn, seqs, subs, listening };
+  }
+  const them = webrtcSignalTopic('testnet', 'them');
+
+  it('holds the offer and what follows it, then publishes them in order the moment the subscription is known', async () => {
+    vi.useFakeTimers();
+    const { adapter, learn, seqs } = gossip();
+    const hub = new GossipSubHub(adapter);
+    hub.send({ to: 'them', data: 'offer' });
+    hub.send({ to: 'them', data: 'cand1' });
+    hub.send({ to: 'them', data: 'cand2' });
+    expect(seqs()).toEqual([]);                    // published now, these would reach nobody
+    expect(hub.waitingTargets).toBe(1);
+    await vi.advanceTimersByTimeAsync(40);
+    learn(webrtcSignalTopic('testnet', 'other'));  // another topic: still waiting
+    expect(seqs()).toEqual([]);
+    learn(them);
+    expect(seqs()).toEqual(['offer', 'cand1', 'cand2']);
+    expect(hub.waitingTargets).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);            // the release took its fallback timer with it
+    hub.send({ to: 'them', data: 'cand3' });       // known now: at once
+    expect(seqs()).toEqual(['offer', 'cand1', 'cand2', 'cand3']);
+  });
+
+  it('a target nobody forwards gets its signals after SUBSCRIBER_WAIT_MS, as today, and leaves no state behind', async () => {
+    vi.useFakeTimers();
+    const { adapter, seqs } = gossip();
+    const hub = new GossipSubHub(adapter);
+    hub.send({ to: 'them', data: 'offer' });
+    await vi.advanceTimersByTimeAsync(SUBSCRIBER_WAIT_MS - 1);
+    expect(seqs()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seqs()).toEqual(['offer']);
+    expect(hub.waitingTargets).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('is bounded: past MAX_WAITING_TARGETS a new target goes at once; MAX_WAITING_SIGNALS for one target releases them', () => {
+    vi.useFakeTimers();
+    const { adapter, published } = gossip();
+    const hub = new GossipSubHub(adapter);
+    for (let i = 0; i < MAX_WAITING_TARGETS; i++) hub.send({ to: `t${i}`, data: i });
+    expect(hub.waitingTargets).toBe(MAX_WAITING_TARGETS);
+    expect(published).toHaveLength(0);
+    hub.send({ to: 'one-more', data: 'x' });
+    expect(published).toHaveLength(1);
+    for (let i = 1; i < MAX_WAITING_SIGNALS; i++) hub.send({ to: 't0', data: i });
+    expect(published).toHaveLength(1 + MAX_WAITING_SIGNALS);
+    expect(hub.waitingTargets).toBe(MAX_WAITING_TARGETS - 1);
+  });
+
+  it('dispose drops what waits and its timers; an adapter that cannot tell subscribers never holds', async () => {
+    vi.useFakeTimers();
+    const { adapter, published, learn, listening } = gossip();
+    const hub = new GossipSubHub(adapter);
+    hub.send({ to: 'them', data: 'offer' });
+    expect(listening.size).toBe(1);
+    hub.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(hub.waitingTargets).toBe(0);
+    expect(listening.size).toBe(0);                // else pubsub keeps a dead hub and calls it on every change
+    learn(them);
+    await vi.advanceTimersByTimeAsync(SUBSCRIBER_WAIT_MS);
+    expect(published).toHaveLength(0);
+    const plain = fakeAdapter('me');
+    new GossipSubHub(plain.adapter).send({ to: 'them', data: 'offer' });
+    expect(plain.published).toHaveLength(1);
+  });
+
+  it('an adapter whose subscriber count throws is treated as served: nothing is held', () => {
+    vi.useFakeTimers();
+    const { adapter, published } = gossip();
+    const hub = new GossipSubHub({ ...adapter, subscribers: () => { throw new Error('not started'); } });
+    hub.send({ to: 'them', data: 'offer' });
+    expect(published).toHaveLength(1);
+    expect(hub.waitingTargets).toBe(0);
+  });
+
+  it('caps the bytes held: 64 KB storage messages stop waiting past MAX_WAITING_BYTES, in order, and the cap frees on release', async () => {
+    vi.useFakeTimers();
+    const { adapter, seqs } = gossip();
+    const hub = new GossipSubHub(adapter);
+    const big = (i: number) => ({ i, pad: 'x'.repeat(64_000) });
+    const n = Math.floor(MAX_WAITING_BYTES / 64_100);       // whole messages that fit under the cap
+    for (let i = 0; i < n; i++) hub.send({ to: `t${i}`, data: big(i) });
+    expect(seqs()).toHaveLength(0);
+    hub.send({ to: 'over', data: big(n) });                  // a new target past the cap: at once
+    expect(seqs()).toHaveLength(1);
+    hub.send({ to: 't0', data: big(n + 1) });                // an existing one past the cap: released with what it held, in order
+    expect(seqs().slice(1).map(d => (d as { i: number }).i)).toEqual([0, n + 1]);
+    hub.send({ to: 'fresh', data: big(n + 2) });             // room again
+    expect(seqs()).toHaveLength(3);
+    expect(hub.waitingTargets).toBe(n);
+    await vi.advanceTimersByTimeAsync(SUBSCRIBER_WAIT_MS);
+    expect(hub.waitingTargets).toBe(0);
   });
 });

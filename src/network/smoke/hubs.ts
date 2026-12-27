@@ -13,8 +13,10 @@ export interface GossipSubAdapter {
   networkId: string;
   publish(topic: string, data: Uint8Array): void | Promise<void>;
   subscribe(topic: string): void;
-  addEventListener(event: 'message', handler: EventListener): void;
-  removeEventListener(event: 'message', handler: EventListener): void;
+  /** Peers gossip knows subscribe to `topic`; absent = signals are never held for one. */
+  subscribers?(topic: string): number;
+  addEventListener(event: 'message' | 'subscription-change', handler: EventListener): void;
+  removeEventListener(event: 'message' | 'subscription-change', handler: EventListener): void;
 }
 
 export function webrtcSignalTopic(networkId: string, targetPeerId: string): string {
@@ -41,6 +43,25 @@ export const MAX_ORDERED_SENDERS = 1_024;
 /** Signals held back across all senders; past it, arrivals are handed on as they come. */
 export const MAX_HELD_SIGNALS = 256;
 
+/**
+ * How long a target's first signals wait for gossip to learn that a peer (the
+ * relay) subscribes to its topic. Published before that they reach nobody:
+ * 30/50 first dials of a fresh Chromium page (research/2026-12-26/storage-node-browser-proof.md);
+ * the relay's subscriptions arrived 0-52 ms after the connection (MEASURED there).
+ * Well inside smoke's 4 s dial window, so a target nobody serves still fails at 4 s. ASSUMED.
+ * Storage messages (storage-channel.ts, up to 64 KB each) go through send() too, so they wait as well.
+ */
+export const SUBSCRIBER_WAIT_MS = 1_000;
+
+/** Targets whose signals may wait at once; past it, signals to a new target are published at once. */
+export const MAX_WAITING_TARGETS = 64;
+
+/** Signals one target may hold; reaching it publishes them all. */
+export const MAX_WAITING_SIGNALS = 64;
+
+/** Bytes waiting across all targets: the signal counts alone allow 64 × 64 × 64 KB of storage messages. */
+export const MAX_WAITING_BYTES = 1 << 20;
+
 type Signal = { to: string; from: string; data: unknown };
 type Envelope = Signal & { sid?: unknown; seq?: unknown };
 
@@ -60,11 +81,44 @@ export class GossipSubHub {
   /** Sender → its ordering state (LRU, MAX_ORDERED_SENDERS). */
   readonly #order = new Map<string, SenderOrder>();
   #held = 0;
+  /** Target → signals waiting for its topic to have a subscriber, in send order (removed on release). */
+  readonly #waiting = new Map<string, { topic: string; payloads: Uint8Array[]; timer: ReturnType<typeof setTimeout> }>();
+  #subListener: EventListener | null = null;
+  #waitingBytes = 0;
 
-  constructor(adapter: GossipSubAdapter, private readonly gapMs = SIGNAL_GAP_MS) {
+  constructor(adapter: GossipSubAdapter, private readonly gapMs = SIGNAL_GAP_MS, private readonly waitMs = SUBSCRIBER_WAIT_MS) {
     this.#adapter = adapter;
     this.#myTopic = webrtcSignalTopic(adapter.networkId, adapter.peerId);
     try { adapter.subscribe(this.#myTopic); } catch { /* ignore */ }
+    if (adapter.subscribers) {
+      this.#subListener = () => {
+        for (const [to, w] of this.#waiting) if (this.#subscribers(w.topic) > 0) this.#release(to);
+      };
+      adapter.addEventListener('subscription-change', this.#subListener);
+    }
+  }
+
+  /** Targets with signals waiting for a subscriber. */
+  get waitingTargets(): number { return this.#waiting.size; }
+
+  #subscribers(topic: string): number {
+    try { return this.#adapter.subscribers?.(topic) ?? 1; } catch { return 1; }
+  }
+
+  #publish(topic: string, payload: Uint8Array): void {
+    try {
+      const r = this.#adapter.publish(topic, payload);
+      if (r instanceof Promise) r.catch(() => {});
+    } catch { /* ignore */ }
+  }
+
+  /** Publish everything waiting for `to`, in order. */
+  #release(to: string): void {
+    const w = this.#waiting.get(to);
+    if (!w) return;
+    clearTimeout(w.timer);
+    this.#waiting.delete(to);
+    for (const p of w.payloads) { this.#waitingBytes -= p.byteLength; this.#publish(w.topic, p); }
   }
 
   async configuration(): Promise<RTCConfiguration> {
@@ -86,10 +140,22 @@ export class GossipSubHub {
     this.#sendSeq.set(message.to, seq + 1);
     if (this.#sendSeq.size > MAX_ORDERED_SENDERS) this.#sendSeq.delete(this.#sendSeq.keys().next().value as string);
     const payload = enc2.encode(JSON.stringify({ from: this.#adapter.peerId, to: message.to, sid: this.#sid, seq, data: message.data }));
-    try {
-      const r = this.#adapter.publish(topic, payload);
-      if (r instanceof Promise) r.catch(() => {});
-    } catch { /* ignore */ }
+    // Behind an earlier waiting signal, or nobody known to forward the topic yet: wait (SUBSCRIBER_WAIT_MS).
+    const w = this.#waiting.get(message.to);
+    if (w) {
+      w.payloads.push(payload);
+      this.#waitingBytes += payload.byteLength;
+      if (w.payloads.length >= MAX_WAITING_SIGNALS || this.#waitingBytes > MAX_WAITING_BYTES) this.#release(message.to);
+      return;
+    }
+    if (this.#subListener && this.#waiting.size < MAX_WAITING_TARGETS
+      && this.#waitingBytes + payload.byteLength <= MAX_WAITING_BYTES && this.#subscribers(topic) === 0) {
+      const to = message.to;
+      this.#waitingBytes += payload.byteLength;
+      this.#waiting.set(to, { topic, payloads: [payload], timer: setTimeout(() => this.#release(to), this.waitMs) });
+      return;
+    }
+    this.#publish(topic, payload);
   }
 
   receive(callback: (message: Signal) => unknown): void {
@@ -176,6 +242,13 @@ export class GossipSubHub {
       this.#adapter.removeEventListener('message', this.#msgListener);
       this.#msgListener = null;
     }
+    if (this.#subListener) {
+      this.#adapter.removeEventListener('subscription-change', this.#subListener);
+      this.#subListener = null;
+    }
+    for (const w of this.#waiting.values()) clearTimeout(w.timer);
+    this.#waiting.clear();
+    this.#waitingBytes = 0;
     for (const o of this.#order.values()) if (o.timer) clearTimeout(o.timer);
     this.#order.clear();
     this.#held = 0;

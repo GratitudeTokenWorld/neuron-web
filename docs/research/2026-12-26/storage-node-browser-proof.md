@@ -21,8 +21,12 @@ All MEASURED. A dial fails at smoke's own 4 s limit, so a successful one cannot 
 averaged away. The evidence puts the fault in the page's signalling, before the server takes part: in the run of 40, 16 dials
 failed and the server logged 16 times that the page's first signal (the offer) never arrived while later ones did. Waiting until
 gossip knows the relay forwards the server's topic (0-52 ms) gave 40/40. DERIVED: the offer is published to nobody. That path does
-not involve the server's library, so a browser holder should suffer the same; that was not measured. **Fix it before step 8**:
-hold the first signal until the topic has a subscriber, or send it again.
+not involve the server's library, so a browser holder should suffer the same; that was not measured.
+
+**Fixed 2026-12-27** (`GossipSubHub`, `smoke/hubs.ts`): signals to a topic nobody is known to forward wait for a subscriber, 1 s at
+most (ASSUMED), 1 MiB in total; storage messages wait the same way. Same harness, before and after on the same evening (MEASURED):
+Chromium 27/40 → 40/40, repeated twice; Firefox 38/40 → 40/40. The falsifier is no longer met. 64 first messages from throwaway keys
+can fill the hold; the next one then goes out at once, as before the fix.
 
 ## Speed
 
@@ -35,7 +39,7 @@ Linux server, about 0 ms round trip, MB/s = 10⁶ bytes, medians, whole request 
 | Chromium, +50 ms round trip | 2.4 s† | 215 ms | 0.23 | 0.61 | 2.3 | 1.1 | 1.7 |
 | Firefox, +50 ms round trip | 2.5 s† | 317 ms | 0.55 | 1.1 | 1.8 | 1.1 | 2.0 |
 
-All MEASURED. Attempts per cell: 40 probes, 20/20/8 reads, 10 pushes. A push of 1 MB + 1 byte is refused (413), as designed.
+All MEASURED, before the fixes of 2026-12-27 (see *Where the time goes*). Attempts per cell: 40 probes, 20/20/8 reads, 10 pushes. A push of 1 MB + 1 byte is refused (413), as designed.
 \* The three failures follow a reload whose offer was lost: the page reuses the dead connection until `DialHealth` drops it.
 † One dial each, probe included; a second Firefox session's first dial at this setting failed.
 
@@ -47,7 +51,7 @@ on Windows, 1.1 ms on Linux, and smoke waits for one before every message.
 | Cost | Evidence | What a fix gives |
 |---|---|---|
 | **Gossip adds about 1 s each way to a dial.** Client and server mark the relay a *direct peer*; gossipsub ignores mesh requests from direct peers, so messages wait for the 1 s heartbeat | arrivals sit on a 1 s tick (MEASURED); gossipsub code read | MEASURED: server alone without it, dial 1.7 → 0.7 s (10/10). Both ends (DERIVED): near the 0.1 s of the WebSocket. This is the app's setting too, and its comment says messages may not flow without it, so it needs its own test |
-| **Chromium waits about 200 ms after the last byte, on most requests.** The app reads until the channel closes, not until the known length | 256 KB: last byte 19 ms, end 213-221 ms; Firefox 27 and 76 ms | MEASURED gap, so 256 KB would go from 1.2 to about 13 MB/s (DERIVED). Fix is in our reader: stop at `Content-Range` / `Content-Length` |
+| **Chromium waits about 200 ms after the last byte, on most requests.** The app reads until the channel closes, not until the known length | 256 KB: last byte 19 ms, end 213-221 ms; Firefox 27 and 76 ms | MEASURED gap, so 256 KB would go from 1.2 to about 13 MB/s (DERIVED). **Fixed 2026-12-27** (`smoke/read-body.ts`; whole-block reads ask a range to the end, so every server states the length). MEASURED, Chromium: 16 KB probe 212 → 8 ms, 1 MB 274 → 51 ms |
 | **A timer wait before every message**, also when nothing is queued, plus one per frame. 64 KB pieces make 4 waits for 2 useful messages | 8 MB = 256 full messages + 128 of 8 bytes, 640 ms | MEASURED: block handed over in one piece, 640 → 350 ms (about 13 → 24 MB/s). Fix is on our side of the seam |
 | smoke's 64 KB queue | raw channel, same connection: 32 KB to 4 MB queues all 29-32 MB/s (Chromium), 23-26 (Firefox) | **nothing**: the design's suspicion about the queue is wrong; the timer is the cost |
 
@@ -101,7 +105,8 @@ how many connections strangers may open either.
 - Firefox's page crashed once ("Target crashed"), while pushing to the Windows server; that server's Firefox push is unmeasured. Not investigated.
 - The one Firefox failure among 100 dials from a running page was not traced.
 - No hostile client was tried.
-- The first-dial fix, the direct-peer setting and the read-until-length change touch the browser app and are not made.
+- The direct-peer setting is unchanged. The two fixes of 2026-12-27 were measured on one PC with no added delay, not over a real distance.
+- A read accepts any number of bytes until its time runs out; no size cap exists.
 
 ## Repeat it
 

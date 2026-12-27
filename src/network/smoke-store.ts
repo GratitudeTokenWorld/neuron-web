@@ -23,6 +23,7 @@ import {
   isChunked, splitChunks, chunksForRange, sliceChunk, manifestSubCids,
 } from './smoke/manifest';
 import { GossipSubAdapter, GossipSubHub, RelayHub } from './smoke/hubs';
+import { readBody } from './smoke/read-body';
 import { withStorageChannel, storageSignal, type SignalHub } from './smoke/storage-channel';
 import { PeerFallbacks, planFetch, fetchInStages, PROBE_BYTES, type BlockSource } from './smoke/peer-fetch';
 import { DialHealth, isDialTimeout } from './smoke/dial-health';
@@ -86,6 +87,12 @@ export interface ListedSources { addrs: readonly string[]; served?: string }
 
 /** Which file a block read belongs to. */
 interface ReadCtx { root: string }
+
+/** A Range to the end: every server then states the length (Content-Range), so readBody ends at the last byte. */
+const WHOLE_RANGE = { Range: `bytes=0-${Number.MAX_SAFE_INTEGER}` };
+
+// A 0-byte block has no byte 0: every server answers a Range for it 416 with Content-Range "bytes */0".
+const isEmptyBlock = (r: Response) => r.status === 416 && r.headers.get('content-range') === 'bytes */0';
 
 /** Run an observer callback: a fault in the economy never fails the read it reports. */
 function observe(fn: () => void): void {
@@ -516,31 +523,25 @@ export class SmokeStore {
       let resp: Response;
       try { resp = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cid}`, init); }
       catch (e) { throw new Error(`peer ${peer.slice(0, 8)}: ${smokeErrStr(e)}`); }
-      if (!resp.ok) throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`);
+      if (!resp.ok && !isEmptyBlock(resp)) throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`);
       return resp;
     };
     return {
       probe: async (peer) => {
         const resp = await ask(peer, { headers: { Range: `bytes=0-${PROBE_BYTES - 1}` } });
+        if (isEmptyBlock(resp)) { resp.body?.cancel().catch(() => {}); return checked(peer, new Uint8Array(0)); }
         const total = Number(/\/(\d+)$/.exec(resp.headers.get('content-range') ?? '')?.[1] ?? NaN);
         // Drained even when the block is larger: an unread body stays queued on the shared channel.
-        const head = new Uint8Array(await resp.arrayBuffer());
+        const head = await readBody(resp);
         // 200 = Range not honoured: that was the whole block.
         return resp.status === 200 || total <= head.byteLength ? checked(peer, head) : undefined;
       },
       whole: async (peer, progress) => {
         console.log(`[SmokeStore] ${what}: fetching ${short} from ${peer.slice(0, 12)}`);
-        const resp = await ask(peer);
+        const resp = await ask(peer, { headers: WHOLE_RANGE });
+        if (isEmptyBlock(resp)) { resp.body?.cancel().catch(() => {}); return checked(peer, new Uint8Array(0)); }
         if (!resp.body) throw new Error(`peer ${peer.slice(0, 8)} sent no body`);
-        const reader = resp.body.getReader();
-        const parts: Uint8Array[] = [];
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          parts.push(value);
-          progress(value.byteLength);
-        }
-        return checked(peer, concatBytes(parts));
+        return checked(peer, await readBody(resp, progress));
       },
     };
   }
@@ -1051,10 +1052,11 @@ export class SmokeStore {
       setTimeout(() => reject(new Error(`spot-check timeout after ${timeoutMs}ms`)), timeoutMs));
     const fetch = async (): Promise<Uint8Array> => {
       let resp: Response;
-      try { resp = await this.peerFetch(smokeAddr, url); }
+      try { resp = await this.peerFetch(smokeAddr, url, { headers: WHOLE_RANGE }); }
       catch (e) { throw new Error(`spot-check peer ${smokeAddr.slice(0, 8)}: ${smokeErrStr(e)}`); }
+      if (isEmptyBlock(resp)) { resp.body?.cancel().catch(() => {}); return new Uint8Array(0); }
       if (!resp.ok) throw new Error(`spot-check peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`);
-      return new Uint8Array(await resp.arrayBuffer());
+      return readBody(resp);
     };
     return Promise.race([fetch(), timeout]);
   }
