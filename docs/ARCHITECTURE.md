@@ -1860,6 +1860,29 @@ proof of absence: a caller deciding repair or loss from it would start a repair
 against a holder that is fine, so such callers must retry. `TieredBackend` never
 answers that way: an unreachable account or a used-up budget throws.
 
+**What a server node puts in front of a backend** (`src/storage-node/`, built and
+attacked 2026-12-27, **used by nothing yet**):
+- `block-store.ts` translates the app's block names to the backends' hex, reads
+  only the range asked for, and answers "not found" only when the backend said
+  so: any failure to ask is `503`, or an outage would start repairs. A short
+  range of a block that is only in the account is asked of the account alone,
+  through the same download limit as whole blocks; once ranges would cost more
+  than the block, it is fetched whole and kept.
+- `space.ts` enforces the operator's limit, which has no default. A push is
+  counted while it arrives, and frees nothing until its bytes are shown to be the
+  named block. Under pressure only, blocks go released first, then spares, oldest
+  first; a leased block goes only when the limit was lowered, and its file then
+  loses custody whole and is reported. The index is a snapshot plus a journal,
+  flushed before each answer. The node refuses to start over an index it cannot
+  read, over blocks with no index, or when most indexed blocks are missing (a
+  disk not mounted): starting would end every lease.
+- Known limits: a held block is checked by size, not by hash, so damage of equal
+  length is found only by a reader; a disk that disappears while the node runs
+  still reads as "not found" in the filesystem backend; interrupted writes leave
+  `.tmp` files that nothing counts or removes; blocks under 4 KB can take more
+  disk than they are charged; adopting blocks without an index reads each one
+  whole. The defaults for time, memory and parallel pushes are ASSUMED.
+
 **What an account may cost its operator** (`src/storage/transfer-budget.ts`). A
 request is counted before it is sent, so many readers at once cannot pass the
 limit together, and a crash over-counts, never under-counts. No limit has a

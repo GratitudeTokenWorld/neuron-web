@@ -30,7 +30,7 @@ describe('block names', () => {
   it('refuses every other name', () => {
     const cid = CID.parse(HELLO), digest = cid.multihash.digest;
     const other: Record<string, unknown> = {
-      'CIDv0': CID.createV0(cid.multihash).toString(),
+      'CIDv0': CID.createV0(cid.multihash as Parameters<typeof CID.createV0>[0]).toString(),
       'dag-pb': CID.createV1(0x70, cid.multihash).toString(),
       'another hash of 32 bytes': CID.createV1(0x55, create(0x1b, digest)).toString(),
       'a short digest': CID.createV1(0x55, create(0x12, digest.slice(0, 20))).toString(),

@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import type { FileHandle } from 'node:fs/promises';
 import type { BlockBackend } from '../engine/content/backend.js';
 import type { Cid } from '../engine/content/cid.js';
 
@@ -41,6 +42,38 @@ export class FileSystemBackend implements BlockBackend {
     } catch (e) {
       if (isMiss(e)) return undefined; // absent or damaged
       throw e; // too many open files, no permission: says nothing about the block
+    }
+  }
+
+  async sizeOf(cid: Cid): Promise<number | undefined> {
+    const path = this.pathFor(cid);
+    try { return (await fs.stat(path)).size; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw e;
+    }
+  }
+
+  /** Bytes [start, end) of a block, clipped to it; only those are read. NOT checked against the hash: the reader checks what it asked for. */
+  async getRange(cid: Cid, start: number, end: number): Promise<Uint8Array | undefined> {
+    const path = this.pathFor(cid);
+    let fh: FileHandle;
+    try { fh = await fs.open(path, 'r'); } catch (e) {
+      if (isMiss(e)) return undefined;
+      throw e;
+    }
+    try {
+      const size = (await fh.stat()).size;
+      const from = Math.max(0, Math.min(size, start)), to = Math.max(from, Math.min(size, end));
+      const out = new Uint8Array(to - from);
+      let got = 0;
+      while (got < out.length) {
+        const { bytesRead } = await fh.read(out, got, out.length - got, from + got);
+        if (bytesRead === 0) break;
+        got += bytesRead;
+      }
+      return got === out.length ? out : out.subarray(0, got);
+    } finally {
+      await fh.close();
     }
   }
 

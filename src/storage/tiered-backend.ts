@@ -23,6 +23,8 @@ import { BudgetExceededError } from './transfer-budget.js';
 /** What the tier needs of an account: every method throws when it got no answer. `S3Backend` is one. */
 export interface RemoteStore {
   read(cid: Cid, size: number): Promise<Uint8Array | undefined>;
+  /** Bytes [start, end), inside the object. Optional: without it a range costs the whole block. */
+  readRange?(cid: Cid, start: number, end: number): Promise<Uint8Array | undefined>;
   write(cid: Cid, bytes: Uint8Array): Promise<void>;
   remove(cid: Cid): Promise<void>;
   entries(): Promise<{ cid: Cid; size: number }[]>;
@@ -70,7 +72,7 @@ export interface TierState {
  * `askAgainAt`: the account gave a wrong answer or none for this block once. `refusals`: it refused this one so many
  * times in a row, which says nothing about whether it has it; no reader asks again before `retryAt`.
  */
-interface Entry { size: number; damaged?: boolean; leaving?: boolean; askAgainAt?: number; refusals?: number; retryAt?: number }
+interface Entry { size: number; damaged?: boolean; leaving?: boolean; askAgainAt?: number; refusals?: number; retryAt?: number; rangeBytes?: number }
 interface InHand { bytes: Promise<Uint8Array | undefined>; done: Promise<void> }
 
 const FREE_FAILURES = 3;
@@ -79,6 +81,10 @@ const MAX_PAUSE_MS = 60_000;
 const HOT_SHARE = 0.8;
 /** What a block costs in memory, and on disk beside its data, however few bytes it has. */
 const SMALL = 512;
+/** Longest range asked of the account on its own; a longer one fetches the block, which is then kept on the local disk. */
+const DIRECT_RANGE = 64 * 1024;
+
+interface Ranged { getRange(cid: Cid, start: number, end: number): Promise<Uint8Array | undefined> }
 
 export class TieredBackend implements BlockBackend {
   /** What the account holds. Removed by `delete`, by the account saying "no such object", and by a listing without it. */
@@ -167,6 +173,60 @@ export class TieredBackend implements BlockBackend {
       }
     }
     throw new TierUnavailableError(`block ${short(cid)} cannot be read from the local disk`, 'local');
+  }
+
+  /** The block's size; undefined when it is not held. Throws as `has` does before the first listing. */
+  async sizeOf(cid: Cid): Promise<number | undefined> {
+    if (!this.isLocal(cid)) await this.known();
+    const size = this.good(cid)?.size ?? this.localOnly.get(cid);
+    if (size) return size;
+    return this.isLocal(cid) ? (await this.get(cid))?.length : size;
+  }
+
+  /**
+   * Bytes [start, end) of a block, clipped to it. A short range of a block not on the local disk is asked of the account
+   * alone, so a 16 KB probe costs 16 KB, not the block. NOT checked against the hash: the reader checks what it asked for.
+   */
+  async getRange(cid: Cid, start: number, end: number): Promise<Uint8Array | undefined> {
+    const local = this.local as Partial<Ranged>;
+    if (this.isLocal(cid) && local.getRange) {
+      const bytes = await local.getRange.call(this.local, cid, start, end).catch(() => undefined);
+      if (bytes) { this.touch(cid); return bytes; }
+    } else if (!this.isLocal(cid) && !this.inHand.has(cid) && this.account.readRange) {
+      await this.known();
+      const entry = this.good(cid);
+      if (!entry) { if (!this.isLocal(cid)) return undefined; }
+      else {
+        const from = Math.max(0, Math.min(entry.size, start)), to = Math.max(from, Math.min(entry.size, end));
+        if (to === from) return new Uint8Array(0);
+        // Once ranges would cost more than the block, it is fetched and kept instead: never over twice the cheaper way.
+        const whole = (entry.rangeBytes ?? 0) + to - from > entry.size && entry.size <= this.o.localBytes;
+        if (to - from <= DIRECT_RANGE && !whole) return this.readRange(cid, entry, from, to);
+      }
+    }
+    return (await this.get(cid))?.subarray(start, end);
+  }
+
+  /** One range from the account, under the same download slots, pauses and per-block waits as a whole read. */
+  private async readRange(cid: Cid, entry: Entry, from: number, to: number): Promise<Uint8Array> {
+    this.mayAsk(cid, entry);
+    this.checkBusy();
+    await this.takeSlot();
+    try {
+      this.checkPause();   // again, outside the catch: a pause is not one more failure
+      let bytes: Uint8Array | undefined;
+      try { bytes = await this.account.readRange!(cid, from, to); } catch (e) {
+        if (e instanceof RemoteError && e.reason === 'refused') this.refused(entry, e);
+        else if (!(e instanceof RemoteError && e.reason === 'wrong-answer')) this.failed(e);
+        throw unavailable(e);
+      }
+      this.failures = 0;
+      entry.refusals = entry.retryAt = undefined;
+      if (bytes) { entry.rangeBytes = (entry.rangeBytes ?? 0) + bytes.length; return bytes; }
+    } finally {
+      this.freeSlot();
+    }
+    throw suspect(cid);   // one "no such object" is not believed: the whole-block read confirms a loss
   }
 
   put(cid: Cid, bytes: Uint8Array): Promise<number> {
@@ -323,14 +383,18 @@ export class TieredBackend implements BlockBackend {
 
   private download(cid: Cid, entry: Entry): InHand {
     this.checkPause();
-    if (this.running >= this.o.maxDownloads && this.waiting.length >= this.o.maxWaiting) {
-      throw new TierUnavailableError('too many blocks are being fetched from the account', 'busy');
-    }
+    this.checkBusy();
     // The slot is kept until the local copy is written, so a slow disk slows downloads instead of filling memory.
     const slot = this.takeSlot();
     const held = this.hold(cid, entry, slot.then(() => this.fetch(cid, entry)));
     void held.done.then(() => this.freeSlot());
     return held;
+  }
+
+  private checkBusy(): void {
+    if (this.running >= this.o.maxDownloads && this.waiting.length >= this.o.maxWaiting) {
+      throw new TierUnavailableError('too many blocks are being fetched from the account', 'busy');
+    }
   }
 
   private takeSlot(): Promise<void> {
@@ -345,10 +409,7 @@ export class TieredBackend implements BlockBackend {
 
   private async fetch(cid: Cid, entry: Entry): Promise<Uint8Array | undefined> {
     this.checkPause();   // again: the account may have failed while this waited for its slot
-    if (entry.askAgainAt !== undefined && this.o.now() < entry.askAgainAt) throw suspect(cid);
-    if (entry.retryAt !== undefined && this.o.now() < entry.retryAt) {
-      throw new TierUnavailableError(`the account refuses block ${short(cid)}; asking again later`, 'unreachable');
-    }
+    this.mayAsk(cid, entry);
     let bytes: Uint8Array | undefined;
     let damaged = false;
     try {
@@ -363,7 +424,7 @@ export class TieredBackend implements BlockBackend {
     }
     this.failures = 0;
     entry.refusals = entry.retryAt = undefined;
-    if (bytes && !damaged) { entry.askAgainAt = undefined; return bytes; }
+    if (bytes && !damaged) { entry.askAgainAt = entry.rangeBytes = undefined; return bytes; }
     if (this.remote.get(cid) !== entry) return undefined;   // written again or deleted meanwhile
     // A proxy's page or a store restarting gives the same answers once, so a loss is believed the second time. Until
     // then nobody asks: every reader of this block would spend budget on the same bad answer.
@@ -401,6 +462,14 @@ export class TieredBackend implements BlockBackend {
     this.failures++;
     if (this.failures >= FREE_FAILURES) {
       this.pauseUntil = this.o.now() + pauseAfter(this.failures);
+    }
+  }
+
+  /** Not before the wait this block's last bad answer or refusals set. */
+  private mayAsk(cid: Cid, entry: Entry): void {
+    if (entry.askAgainAt !== undefined && this.o.now() < entry.askAgainAt) throw suspect(cid);
+    if (entry.retryAt !== undefined && this.o.now() < entry.retryAt) {
+      throw new TierUnavailableError(`the account refuses block ${short(cid)}; asking again later`, 'unreachable');
     }
   }
 

@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-26): **3,214 tests, one of them Linux-only and skipped elsewhere, no expected-fail holes / 271 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-27): **3,333 tests, one of them Linux-only and skipped elsewhere, no expected-fail holes / 276 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -148,7 +148,8 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)
 src/storage/      Node block backends: filesystem (default, CI), packed files, opt-in S3 client, disk in front
                   of an account + its spending limit (all used only by tests so far, §8.6)
-src/storage-node/ rtc-adapter: node-datachannel for smoke on a Linux storage node (proof, unused by the app)
+src/storage-node/ for a Linux storage node, unused by the app so far (§8.6): rtc-adapter (node-datachannel for smoke),
+                  block-store (names, ranges, 503), space (operator's limit, eviction, leases on disk)
 relay/            server.ts (entry; 9090 ws, 9091 tcp, 9092 HTTP; TURN 3478) + one module
                   per area (rate-limit, face, recovery, accounts, files, p2p, …) with tests;
                   judge/ = D14 liveness judge + spot-check (detector workers, tickets, sessions)

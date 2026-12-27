@@ -15,12 +15,12 @@ function hex(bytes: Uint8Array): string {
 
 async function sha256(data: Uint8Array | string): Promise<Uint8Array> {
   const bytes = typeof data === 'string' ? encoder.encode(data) : data;
-  return new Uint8Array(await webcrypto.subtle.digest('SHA-256', bytes as unknown as BufferSource));
+  return new Uint8Array(await webcrypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
 }
 
 async function hmac(key: Uint8Array, data: string): Promise<Uint8Array> {
   const k = await webcrypto.subtle.importKey(
-    'raw', key as unknown as BufferSource, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'],
+    'raw', key as Uint8Array<ArrayBuffer>, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'],
   );
   return new Uint8Array(await webcrypto.subtle.sign('HMAC', k, encoder.encode(data)));
 }
@@ -108,7 +108,7 @@ export async function signRequest(args: SignRequestArgs): Promise<Record<string,
     hex(await sha256(canonicalRequest)),
   ].join('\n');
 
-  let key = encoder.encode(`AWS4${secretAccessKey}`);
+  let key: Uint8Array = encoder.encode(`AWS4${secretAccessKey}`);
   for (const part of [date, region, service, 'aws4_request']) key = await hmac(key, part);
   const signature = hex(await hmac(key, stringToSign));
 

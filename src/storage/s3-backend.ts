@@ -126,9 +126,9 @@ export class S3Backend implements BlockBackend {
   private async send(
     method: 'GET' | 'HEAD' | 'PUT' | 'DELETE',
     key: string,
-    opts: { what: string; maxBytes?: number; exact?: boolean; body?: Uint8Array; query?: Record<string, string> },
+    opts: { what: string; maxBytes?: number; exact?: boolean; body?: Uint8Array; query?: Record<string, string>; range?: string },
   ): Promise<Answer> {
-    const { what, body, query, maxBytes = 0, exact } = opts;
+    const { what, body, query, maxBytes = 0, exact, range } = opts;
     const { url, path, host } = this.urlFor(key);
     const contentSha256 = await payloadHash(body);
     const headers = await signRequest({
@@ -154,7 +154,7 @@ export class S3Backend implements BlockBackend {
       const res = await this.fetchFn(url + qs, {
         method,
         // identity: a compressed answer would make the bytes read differ from the bytes charged.
-        headers: { ...headers, 'accept-encoding': 'identity' },
+        headers: { ...headers, 'accept-encoding': 'identity', ...(range ? { range } : {}) },
         body: body ? (body.slice().buffer as ArrayBuffer) : undefined,
         redirect: 'manual',
         signal: AbortSignal.timeout(this.timeoutMs),
@@ -201,6 +201,19 @@ export class S3Backend implements BlockBackend {
     // The bucket gone, or a proxy's page, is a 404 too, and says nothing about this block.
     if (res.status === 404 && /<Code>NoSuchKey<\/Code>/.test(new TextDecoder().decode(res.body))) return undefined;
     if (!res.ok) throw refused(what, res.status);
+    return res.body;
+  }
+
+  /**
+   * Bytes [start, end) of the object, which must lie inside it; only those are charged and read. NOT checked against
+   * the hash. An answer of another length (a store that ignores ranges) throws a wrong answer.
+   */
+  async readRange(cid: Cid, start: number, end: number): Promise<Uint8Array | undefined> {
+    if (!(Number.isSafeInteger(start) && Number.isSafeInteger(end) && 0 <= start && start < end)) throw new RangeError('S3Backend: empty or bad range');
+    const what = `GET ${short(cid)} ${start}-${end - 1}`;
+    const res = await this.send('GET', this.keyFor(cid), { what, maxBytes: end - start, exact: true, range: `bytes=${start}-${end - 1}` });
+    if (res.status === 404 && /<Code>NoSuchKey<\/Code>/.test(new TextDecoder().decode(res.body))) return undefined;
+    if (res.status !== 206 && !(res.status === 200 && start === 0)) throw res.ok ? new RemoteError(`${what} came whole`, 'wrong-answer', res.status) : refused(what, res.status);
     return res.body;
   }
 

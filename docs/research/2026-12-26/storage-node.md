@@ -116,7 +116,8 @@ and `new NeuronNode('testnet')` constructs. It has not been started there.
 | Build constants | `__BOOTSTRAP_ADDRS__` and others, read through `typeof` | set as globals from the config before the first import. The attester set is not a setting: it stays baked |
 | libp2p transports | `webRTC()` and `circuitRelayTransport()` | leave out on a server: WebSocket or TCP to the relays is enough. A missing native file must not stop the program |
 
-**Backend gaps that would break the first real write:**
+**Backend gaps that would break the first real write** (closed on the server side 2026-12-27 by `src/storage-node/`, not yet wired to
+the app's block handler; `storageUsedBytes` in the browser still walks):
 - **Block names do not match.** The app's names are CIDv1 (`bafkrei...`, `smoke/cid.ts`); `FileSystemBackend` and `S3Backend`
   accept only hex. MEASURED: both throw `invalid cid` on a real one. `TieredBackend` compares with a hex hash
   (`hashOf`), so it would call every real block damaged. Fix once, at the seam: translate CIDv1 (raw, sha2-256) to its hex digest
@@ -312,8 +313,8 @@ Each step is usable and testable alone. "Rules" are the CLAUDE.md rules it touch
 | 1 | **Browser proof.** Adapter + a throwaway Node server holding three blocks; Chromium and Firefox read by probe, whole block and push, on Linux x64 and one ARM board. Measure MB/s there | hashes right; dial under 4 s; result table. **Falsifier:** no reliable connection means HTTPS must come first | estimates are measured; Playwright for what a browser must answer |
 | 2 | **Holder counting (§5.1)** | unit: discovered holders merge on co-failure; are spot-checked; 16 subs of one human are 1; unknown root not counted; a relay hiding the genesis | copy = failure domain; `O(own + followed)`; enumerate `/providers` readers |
 | 3 | **Proven merges only (§5.2)**, in the same release as 2 | the 16-device attack leaves 16 domains; two local accounts on one device still count once | `deviceId` may only merge; a signature proves who, not a right |
-| 4 | **Block store seam**: `BlockFs`, name translation, size and range, `503`, byte count | one shared contract test over smoke, file, pack and tiered stores with real CIDs; a 16 KB probe reads 16 KB | no object store required; nothing in core needs S3 |
-| 5 | **Space limit and eviction** | request larger than free space is refused mid-stream; eviction order released, spare, leased; never on a clock | space is reclaimed under pressure only; custody is all-or-nothing |
+| 4 ✓ | **Block store seam** (built; the contract test covers file, pack and tiered, not smoke's browser store): `BlockFs`, name translation, size and range, `503`, byte count | one shared contract test over smoke, file, pack and tiered stores with real CIDs; a 16 KB probe reads 16 KB | no object store required; nothing in core needs S3 |
+| 5 ✓ | **Space limit and eviction** (built) | request larger than free space is refused mid-stream; eviction order released, spare, leased; never on a clock | space is reclaimed under pressure only; custody is all-or-nothing |
 | 6 | **Record store and headless start**: `NeuronStore` interface, key-value store, relay peers, no browser globals | kill during a write, restart, same chain; start with an unreadable file **stops** | never start empty and overwrite (S61); store only accepted blocks |
 | 7 | **Sub-account joining** | main key never leaves the browser; wrong network, label or key refused; a 17th refused; lock; restored old snapshot refuses to write; revoked node not selected | one-human rule; one writer per chain; no `sub` of a `sub` |
 | 8 | **The program**: `storage-node/` entry, config, status, systemd unit, local disk only | end to end on a local stack: browser publishes, node holds, publisher closes, second browser reads, node settles | public text rules; dev switches never on a server |
