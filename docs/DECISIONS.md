@@ -281,6 +281,7 @@ Direction only: nothing is built, and the open parts are in
 | **Extra copies are made and paid only for the parts of a file that are really read** | ditto | — |
 | **With fewer than 20 devices, one passed check makes a paid day** | ditto | — |
 | **A day on which a device and its checkers were never online together is unpaid, but is not a failed day** | "I agree about the phone example and your recommendation" | — |
+| **A device takes one check at a time, and downloads from it pause while the check lasts.** A second checker is told "busy" and comes back later; that is no verdict | "1. yes" | — (measured: `research/2026-12-27/busy-holder.mjs`) |
 | **The tax above 2M UNIT (D28) is about owning UNIT**, not part of storage rewards | "the taxation system was in general for owning UNIT" | — |
 
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)

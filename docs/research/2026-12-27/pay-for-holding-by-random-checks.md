@@ -299,7 +299,7 @@ arrive together do slow it down. Slowest answer in seconds, Chrome on this PC:
 | 1 check beside 4 readers without a pause | 0.72 | 0.36 | 2.12 | 1.97 |
 | 1 check beside 16 | 1.00 | 0.87 | **6.39** | **5.29** |
 
-**Rule proposed:** a device takes **one check at a time** and holds back readers while it lasts (about a second). A second
+**Rule (decided 2026-12-27):** a device takes **one check at a time** and holds back readers while it lasts (about a second). A second
 checker is told "busy" before it has shown its nonce, so the holder learns nothing it could prepare, and tries again
 later. "Busy" is no verdict: a device that always says it is never paid. Only a check from one of the day's three drawn
 checkers counts as one, or anyone could keep it busy. The figures then stay those of the first row.
