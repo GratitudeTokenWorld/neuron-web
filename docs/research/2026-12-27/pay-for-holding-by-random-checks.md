@@ -37,7 +37,7 @@ that fakes holding for itself gets back only its own fee (D22 §2, simulated for
    for that owner. 200 pieces.
 2. A checker with the bytes compares one hash (32 B). One without them needs the
    pieces and Merkle paths against a root the owner signed: about 288 KB (DERIVED).
-3. A deadline of about 2.5 s. (Too wide, see *The corrected design*: 1.4 s, for the hash alone; the proofs follow untimed.)
+3. A deadline of about 2.5 s. (For the hash alone, the proofs follow untimed, and only together with the wait: *The corrected design*.)
 
 `timed-check.mjs` prints the figures. The disk step (0.13 ms) is MEASURED on one
 PC; the other devices, lines and jitter are ASSUMED.
@@ -300,10 +300,10 @@ from ASSUMED line speeds and online hours).
 | **Private files, any storage** | A copy only the owner can make: key = owner, file, holder, generation. No time limit, so the holder may answer any time that day |
 | **Public files on Amazon** | One-minute links with the range signed into each, one set per checker per day, plain bucket addresses only, no redirects, Amazon's date. "Could not reach Amazon" is no verdict |
 | **Public files at other S3 companies** | A copy only the uploader can make (RSA). Slow: about 3 h of one core per GB for ten copies on this PC, not measured in a browser. Without it the copy is a spare and earns nothing |
-| **Public files on a disk** | 100 chained questions, 1.4 s for the hash alone, proofs after. Honest devices make every read **wait 0.1 s** unless a checker of the day asks |
+| **Public files on a disk** | 100 chained questions, 2.5 s for the hash alone, proofs after. Honest devices make every read **wait 0.2 s** unless a checker of the day asks (values from *Measured*, below) |
 
 **The wait.** Each question depends on the last answer, so a borrower waits 100 times, however many holders or accounts it
-spreads over. It must then keep 93 % or more itself, even with a copy next door (0 % without the wait). A reader waits
+spreads over. It must then keep about 94 % itself, even with a copy next door (0 % without the wait). A reader waits
 once per request and can ask for several pieces at once. What is left: a partner with changed software that really holds the
 same file. The random draw makes that rare for ten copies, less so for a popular file with hundreds.
 
@@ -321,11 +321,62 @@ at 30 % of holders leaving a year, all ten are gone after five years with a chan
 to find each other; a file shared with a large group is treated as public.
 
 **Few devices.** With 3–50 devices, copies cannot be far apart, most places are unproven and three independent checkers may
-not exist. A starting rule is needed; not designed.
+not exist. A starting rule is proposed below.
 
 **Not accepted from the attack:** that a ring gains by faking reads of its own 1 TB file (12,000 UNIT a month for 300
 people). It assumes the ring wins every draw in its city, while its fee of 10,000 goes to drawn strangers. Its real gain is
-its share of the draw; to be simulated.
+its share of the draw (simulated below: nothing at 300 people, but a gain at 3,000, with a fix).
+
+## Measured, 2026-12-27
+
+**The chain over the app's own transport** (`chain-over-webrtc.mts` + `.sh`: WebRTC between three nodes on Linux, distance
+set by the kernel; Node, 1.5 GB of random data read cold). Seconds for 100 questions, as the checker sees them:
+
+| Distance (round trip) | Honest | Borrowing, best case (changed software on both ends) | Borrowing through the app's block server | With a wait of 0.1 s |
+|---|---|---|---|---|
+| 0 ms | 0.02–0.03 | 0.07–0.09 | 0.20–0.23 | – |
+| 10 ms | 0.04 | 1.11–1.14 | 2.2 | 11.3–12.3 |
+| 20 ms | 0.04–0.09 | 2.14–2.19 | 4.3 | 12.4–14.4 |
+| 40 ms | 0.10 | – | – | 14.4–18.4 |
+
+- Honest with 500 reads a second (a slow memory card) or a tenth of one CPU core, 20 ms away: 0.15–0.25 s.
+- Real lines, one open connection to servers (`real-delays.mjs`): same country 1.3–1.5 s, Frankfurt 3.0–3.4, Ireland
+  4.9–5.9, US east 12.8.
+- In a browser (`read-browser.mjs`): parts stored as files 0.07–0.11 s, 0.21–0.36 with Chrome's CPU slowed six times.
+  Smaller blocks in IndexedDB 0.20–0.42, and **0.96–1.15 s** slowed, because each read brings the whole block.
+- So the phone model above (0.94 s) was three to nine times too slow, except for small blocks in IndexedDB. No real phone or
+  memory card was measured.
+
+**Limit and wait.** An honest device needs at most about 1.2 s plus its line, so a limit of **2.5 s** leaves room for a bad
+mobile connection. With a wait of **0.2 s** a borrower must then keep 94–96 % itself (`answer-delay.mjs`, DERIVED); 85–91 %
+with 0.1 s. Price for readers (DERIVED from the fetch plan): a small file takes about three requests in a row, so 0.6 s more
+unless the manifest and the first piece are asked for together.
+
+**Copies only the uploader can make**, in a browser (`lock-browser.mjs`):
+
+| | Private (AES) | Public (RSA-2048), one thread | 8 threads |
+|---|---|---|---|
+| Chrome | 760 MB/s | make 0.16, open 7.9 MB/s | make 0.77 MB/s |
+| Firefox | 765 MB/s | make 0.06, open 2.5 MB/s | – |
+
+Ten copies of a 3 MB photo: 39 s on 8 threads, 3 min on one. Of a 1 GB video: 3.6 h, 17 h. One pass only; the published
+schemes need more. Fit for photos, not for video.
+
+**Phones** (`online-hours.mjs`). Drawing checkers among devices that were online 16 h or more a day pays a phone that is on
+2 h a day on 98 % of days, against 16 % when checkers are phones too. Private files need no meeting at all.
+
+**Faked demand** (`faked-demand.mjs`). Rings of 30 or 300 people gain nothing at any network size tried. A ring of 3,000 in
+one city gains 800–1,500 UNIT per person per month with 1 TB files in a network of 100,000 to 1 million people, because one
+person's 2 GB of reading makes copies of the whole terabyte. **Fix: extra copies are made and paid per part that was read, not
+per file.** The gain is then 0 for large files and at most about 3 UNIT per person per month.
+
+**Few devices** (`small-network.ts`). From 10 devices up a file gets its ten copies; from 20 up 9 % or less of files sit mostly on one
+continent. Copies within 1,000 km of each other are common (53 % at 10 devices), which the wait makes harmless for the
+check. Below 4 people three independent checkers do not exist. **Starting rule proposed:** below 20 devices, pay with
+one pass from whoever is there, and let a stated place count until quick answers contradict it.
+
+**Still not measured:** a real phone, a memory card, a real S3 account, a partner that helps a cheater, and how a check is
+hidden among ordinary reads.
 
 ## Space for space
 

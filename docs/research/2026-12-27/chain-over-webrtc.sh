@@ -1,0 +1,6 @@
+B=/srv/neuron-check; export PATH=$B/node24/bin:/usr/sbin:/usr/bin:/sbin:/bin; cp "$(dirname "$0")/chain.mts" $B/w/; cd $B/w
+ns() { ip netns add $1; i="ip netns exec $1"; $i ip link set lo up; $i ip link add d0 type dummy; $i ip addr add 10.9.0.1/24 dev d0; $i ip link set d0 up; $i ip route add default dev d0; [ $2 -gt 0 ] && $i tc qdisc add dev lo root netem delay $(($2*500))us limit 10000; }
+D=/dev/$(lsblk -no PKNAME $(df --output=source $B | tail -1) 2>/dev/null | head -1); [ "$D" = /dev/ ] && D=$(df --output=source $B | tail -1); echo "disk $D"; echo 3 > /proc/sys/vm/drop_caches
+for r in 10 20 40; do ( ns neuron-check-$r $r; timeout 50 ip netns exec neuron-check-$r node --import tsx chain.mts $r $B/big raw:100,http:100,http 2>&1 | grep -a "^rtt\|^Error"; ip netns del neuron-check-$r ) & done
+slow() { ns neuron-check-s$1 20; timeout 70 systemd-run --wait --pipe --collect -q -p CPUQuota=$2 -p "IOReadIOPSMax=$D $3" -p NetworkNamespacePath=/run/netns/neuron-check-s$1 -p WorkingDirectory=$B/w -E PATH=$PATH node --import tsx chain.mts "20, CPU $2, $3 reads/s" $B/big own 2>&1 | grep -a "^rtt\|rror"; ip netns del neuron-check-s$1; }
+slow 1 100% 500 & slow 2 20% 1500 & slow 3 10% 500 & wait; ip netns list | grep neuron-check
