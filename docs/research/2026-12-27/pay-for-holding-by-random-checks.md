@@ -98,18 +98,84 @@ them is paid. Nobody is shut out: without offering space, 1 GB costs 10 UNIT per
 30 days, and the signup grant covers that for about 8,200 years (DERIVED). An
 empty offer cannot be proven cheaply; a false one fails once files arrive.
 
+## How many questions, and why more than one
+
+One question separates a holder from a borrower by one round trip, about 20 ms,
+which ordinary delays hide. Each further question adds a round trip for the
+borrower and almost nothing for the holder. `question-count.mjs` (ASSUMED device
+speeds and jitter; three bursts a day, the middle one counts):
+
+| questions in a burst | honest phone, slowest 0.1 % of days | borrower 10 / 20 / 40 ms away, fastest 1 % |
+|---|---|---|
+| 25 | 0.65 s | 0.24 / 0.47 / 0.94 s |
+| 50 | 0.92 s | 0.48 / 0.96 / 1.92 s |
+| 100 | 0.94 s | 0.98 / 1.95 / 3.91 s |
+| 200 | 1.64 s | 1.97 / 3.95 / 7.89 s |
+
+**100 is enough** for a source 20 ms away or more. All 100 go over one
+connection, so this is not 100 connections. Over 30 days a holder missing 0.1 %
+of its data passes unnoticed with a chance of about 1 in 8,000 (DERIVED).
+
+## Small files
+
+MEASURED from this PC to public S3 buckets in the US (`network-speed.mjs`),
+connection already open: up to 1 MB in 0.2 s, 3 MB in 0.4 s, 10 MB in 1.1–1.8 s,
+30 MB in 2.8–5.5 s. A nearer source is faster. So no deadline protects a file
+under about 10 MB by itself. **The burst must range over the holder's whole
+shelf, for all owners**: each question then lands in a different file, and the
+borrower must fetch each. The holder signs a list of what it keeps; what is not
+on it is not paid. A shelf too small to protect earns next to nothing.
+
 ## Storage on an S3 account
 
-A small request takes roughly 100–200 ms (ASSUMED, not measured by us), so 200 in
-a row take 20–40 s and the timed check always fails. Such a node could hold only
-copies locked per holder, which need no deadline.
+MEASURED, same buckets: 50 questions one after another take 9–12 s; 50 at once
+take 0.23–0.25 s. So such a node must be asked all at once, and then timing no
+longer catches a borrower, who can also fetch all at once.
+
+**Slow lock (proposed, not attacked).** The node itself transforms its copy with
+its own ID, in a way that is slow to make and quick to undo (a chained modular
+square root), and signs the fingerprint of the result at intake. A checker undoes
+the asked pieces and compares them with the owner's fingerprint of the original
+and with the signed one. A borrower must redo a whole 1 MB part per question.
+
+- MEASURED (`slow-lock.py`, Python's C arithmetic, one core): 4.3 s to lock 1 MB,
+  14 ms to undo it. 50 questions cost a borrower about 215 core-seconds; the
+  honest node answers in a quarter of a second.
+- 100 GB takes about 15 h on 8 cores, once (DERIVED).
+- Optimised code may be many times faster for both sides (not measured), which
+  would need larger parts.
+- Unlike a copy locked by the owner it needs no extra uploads and works for
+  public and small files. Without the signed fingerprint it is worthless: a
+  borrower would invent the previous link and redo one piece only.
+- It differs from the sealing rejected in CUSTODY-PROOFS (A5) in needing no
+  memory, and only nodes that fail the timed check need it.
+
+An S3-compatible server on the operator's own disk (Garage, SeaweedFS, RustFS)
+adds nothing: the node already uses that disk directly. Floci is a local AWS
+emulator for tests; it can check our client against a second implementation.
+
+## Space for space
+
+Holders of files that were paid for with space would receive no UNIT if the two
+were kept apart. One account does both: everyone earns 1 per GB held and pays 10
+per GB stored, and only the difference moves. 10 GB held then pays for 1 GB
+stored by itself. It counts **filled** space, because an empty offer brings in
+nothing and cannot be proven; the signup grant bridges the gap.
+
+## Who checks (proposed, not attacked)
+
+Each day three devices are drawn for each holder from a public random number, so
+nobody picks their checker. Each asks one burst and signs the result; two of
+three decide the day. The holder is paid once per 30 days for the share of days
+passed, with the signed results behind one record. A successful read is a further
+sign that the file is there. A checker without the bytes needs the pieces and
+their proofs, about 150 KB a burst (DERIVED, 1 KB pieces).
 
 ## Open
 
-- Who checks while the owner is away, and how a result becomes a payment
-  without trusting one checker.
+- An attack on all of the above by someone who did not design it.
+- Whether checkers can be bought or taken offline, and what a day without
+  enough checkers counts as.
 - What keeps a holder serving readers: checks that look like ordinary reads.
-- Small files, which timing does not protect.
-- A burst touches few pieces, so finding rot needs a slow scan of the whole disk
-  by the device itself as well.
-- Real timings on a phone and an SD card.
+- A burst touches few pieces, so finding rot needs a slow scan by the device too.
+- Real timings on a phone and an SD card, and optimised slow-lock speed.
