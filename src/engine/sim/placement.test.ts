@@ -1,0 +1,43 @@
+import { describe, it, expect } from 'vitest';
+import { farthest, fillNetwork, heatCopies, km, mostFree, network, rng, serve, spread, today } from './placement';
+
+const run = (rule: Parameters<typeof fillNetwork>[0]) => fillNetwork(rule, { devices: 1000, target: 0.3 });
+
+describe('where copies go', () => {
+  it('measures distance on the globe', () => {
+    expect(km({ lat: 51.5, lon: -0.1 }, { lat: 40.7, lon: -74 })).toBeGreaterThan(5500);
+    expect(km({ lat: 51.5, lon: -0.1 }, { lat: 40.7, lon: -74 })).toBeLessThan(5650);
+  });
+
+  it('spread(8): as even as geography alone within 15 %, and every device size fills alike', () => {
+    const both = run(spread(8)), geo = run(farthest);
+    expect(both.placed).toBe(1);
+    expect(both.apartKm).toBeGreaterThan(0.85 * geo.apartKm);
+    expect(both.oneContinent).toBeLessThan(0.01);
+    expect(Math.abs(both.fillSmall - both.fillServer)).toBeLessThan(0.08);
+  });
+
+  it('beats today on spread, on distance to a reader and on filling the devices that offer most', () => {
+    const both = run(spread(8)), now = run(today);
+    expect(both.apartKm).toBeGreaterThan(now.apartKm);
+    expect(both.readerKm).toBeLessThan(now.readerKm);
+    expect(now.fillSmall).toBeGreaterThan(2 * now.fillServer);
+  });
+
+  it('the most free space first, with no geography, puts many files mostly on one continent and starves small devices', () => {
+    const r = run(mostFree);
+    expect(r.oneContinent).toBeGreaterThan(0.1);
+    expect(r.fillSmall).toBeLessThan(0.01);
+  });
+
+  it('extra copies by heat keep the busiest copy near the mean wherever the readers are, and keep the first ten', () => {
+    for (const hot of ['Asia/Kolkata', 'America/Sao_Paulo', 'Australia/Sydney']) {
+      const rand = rng(3), ds = network(3000, rand), h = { hot, share: 0.6, copies: 100 };
+      const base = spread(8)(ds, 10, 1, rand), hotter = heatCopies(ds, base, h, rand);
+      expect(hotter.slice(0, 10)).toEqual(base);
+      expect(new Set(hotter).size).toBe(100);
+      expect(serve(hotter, h, 5000, rand).busiest).toBeLessThan(3);
+      expect(serve(spread(8)(ds, 100, 1, rand), h, 5000, rand).busiest).toBeGreaterThan(6);
+    }
+  });
+});

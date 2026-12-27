@@ -52,8 +52,19 @@ on Windows, 1.1 ms on Linux, and smoke waits for one before every message.
 |---|---|---|
 | **Gossip adds about 1 s each way to a dial.** Client and server mark the relay a *direct peer*; gossipsub ignores mesh requests from direct peers, so messages wait for the 1 s heartbeat | arrivals sit on a 1 s tick (MEASURED); gossipsub code read | MEASURED: server alone without it, dial 1.7 → 0.7 s (10/10). Both ends (DERIVED): near the 0.1 s of the WebSocket. This is the app's setting too, and its comment says messages may not flow without it, so it needs its own test |
 | **Chromium waits about 200 ms after the last byte, on most requests.** The app reads until the channel closes, not until the known length | 256 KB: last byte 19 ms, end 213-221 ms; Firefox 27 and 76 ms | MEASURED gap, so 256 KB would go from 1.2 to about 13 MB/s (DERIVED). **Fixed 2026-12-27** (`smoke/read-body.ts`; whole-block reads ask a range to the end, so every server states the length). MEASURED, Chromium: 16 KB probe 212 → 8 ms, 1 MB 274 → 51 ms |
-| **A timer wait before every message**, also when nothing is queued, plus one per frame. 64 KB pieces make 4 waits for 2 useful messages | 8 MB = 256 full messages + 128 of 8 bytes, 640 ms | MEASURED: block handed over in one piece, 640 → 350 ms (about 13 → 24 MB/s). Fix is on our side of the seam |
+| **A timer wait before every message**, also when nothing is queued, plus one per frame. 64 KB pieces make 4 waits for 2 useful messages | 8 MB = 256 full messages + 128 of 8 bytes, 640 ms | MEASURED: block handed over in one piece, 640 → 350 ms (about 13 → 24 MB/s). **Fixed 2026-12-27** in the patched library: a message goes out at once while the queue has room (figures below) |
 | smoke's 64 KB queue | raw channel, same connection: 32 KB to 4 MB queues all 29-32 MB/s (Chromium), 23-26 (Firefox) | **nothing**: the design's suspicion about the queue is wrong; the timer is the cost |
+
+**After the fix, on a Windows server** (MEASURED on one PC, no network between):
+
+| | 16 KB | 1 MB | 8 MB |
+|---|---|---|---|
+| Chromium | 61 → 2.8 ms | 152 → 26 ms | 7,629 → 175 ms |
+| Firefox | not compared | 576 → 41 ms | 7,794 → 278 ms |
+
+A push of 1 MB: about 200 → 35 ms. Eight 1 MB reads at once by the Node library: 3,236 → 240 ms. All of these were taken before
+the end of an answer changed (SCREENING.md §36). That change was then stress-tested with 300 KB reads by the Node library: none lost of 2,796 on
+Linux and 1,634 on Windows, about 9 ms each one at a time; browsers were not measured again.
 
 **With 50 ms of distance none of this is the limit.** A raw channel without smoke then gives 3-6 MB/s in Chromium and 1.6-2.0 in Firefox,
 against 2.3 and 1.8 through smoke. A larger first window and send buffer (`setSctpSettings`) did not help. Cause not isolated: it may be the
@@ -132,5 +143,5 @@ Editing anything under `src/` reloads the page mid-run; use a separate copy of t
 - Four readers with accounts gave the server one settlement of 78 milli-UNIT, 70 minutes after it started (normal clock; one run).
 - **Found:** a reader that closed mid-download stopped the server, every time (ARCHITECTURE §13 S70, fixed the same day); a record
   could fail to save on Windows while it was being read (fixed); `init` mixed log lines into the request (fixed).
-- **Left:** read receipts not settled yet are in memory only, so a restart loses them; one block missing from a file makes the
-  server drop the file's other blocks too.
+- Both faults this run left open are fixed since (same day): receipts not settled yet survive a restart, and a file that loses
+  one block keeps the others as spares. The run itself was not repeated on the fixed code.

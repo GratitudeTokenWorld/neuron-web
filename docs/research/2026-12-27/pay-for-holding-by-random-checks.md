@@ -1,12 +1,27 @@
 # Pay for holding, proven by random checks
 
 > **Status, 2026-12-27: a draft. The direction is decided (DECISIONS
-> 2026-12-27); the open parts are not. Nothing is built, and nobody has attacked
-> it yet.** He asked to go back from paying per read to
+> 2026-12-27); the open parts are not. Nothing is built. It was attacked once by
+> someone who did not design it: see *What the attack broke*.** He asked to go back from paying per read to
 > proof of storage: random daily checks between devices, timed so that a holder
 > cannot fetch the bytes first. Earlier evidence:
 > [D22](../2026-12-21/D22-paying-for-holding.md). The tax above 2M UNIT is about
 > owning UNIT and is not part of this.
+
+## What the attack broke
+
+2026-12-27, scripts `attack-slack.mjs` and `attack-capture.ts`; figures DERIVED from the ASSUMED speeds below.
+
+| Part | Broken by | What replaces it |
+|---|---|---|
+| The timed check proves the holder **keeps** the bytes | The time limit must let the slowest honest phone pass. A fast cheater uses that slack: with a copy 10 ms away it stores **nothing** and passes; at 20 ms it must keep 50–60 %, at 40 ms 80 % or more | It proves only that the bytes are **near**. So copies of a file must sit far apart, on holders nobody chose. For private files, a different copy per holder ends borrowing altogether |
+| The slow lock for S3 accounts | Keep every 64th locked value (1.6 % of the space) and recompute the rest when asked. Larger parts do not help | **Dropped.** An S3 node can prove holding only for copies the owner locked for it alone |
+| Owners pick their holders | A group stores files it can compute from a key, on its own members: free answers that buy time to borrow the rest | A public random draw that anyone can recheck picks the holders |
+| Free space and place are stated by the device | 10 liars claiming 40 TB each in remote places took **73 %** of all copies; with claims capped at 100 GB still 9 %, four times their share | Free space capped per **human**; a place counts only once proven |
+| A quick answer that contradicts a claim exposes it | A liar delays its answers to fit the place it claims | Proof the other way round: quick answers to at least two checkers whose own place is proven, starting from the relays. All unproven devices together get one copy per file at most |
+| Faked popularity gains at most 2 UNIT per person | True up to about 10 GB per file; 100–200 for a 100 GB file | One human counts for at most 2 GB of a file per day, and only with a receipt the holder signed too |
+
+Not settled: a popular file has copies close to each other, so its holders can borrow from one another whatever the draw does.
 
 ## The money
 
@@ -63,9 +78,11 @@ worth having to find damage early: a holder reporting its own loss is believable
 ## A gap in today's code
 
 `runSpotChecks` (`src/network/storage/spot-checks.ts`) fetches only each file's
-primary CID. For a file with a manifest that is the manifest; `additionalCids`,
-the data blocks, are never checked. A holder can drop them and keep its lease.
-Worth fixing whatever is decided here.
+primary CID. For a file with a manifest that is the manifest, so a holder could drop
+the data blocks and keep its lease. **Since 2026-12-27** (`storage/data-checks.ts`) the owner also
+compares 16 KB at a random place in a random data block, about four times a day per file. This finds holders that
+**lost** data. It does not stop one that keeps nothing on purpose: 16 KB can be fetched when asked, from another
+holder or from the owner itself, because nothing is timed.
 
 ## Copies past ten
 
@@ -83,13 +100,65 @@ it, so no new transfer is needed. Copies past ten earn the same 1 UNIT per GB pe
 
 **Faking it** (DERIVED): each verified human counts once per file per day, and
 for at most 100 GB a day (ASSUMED cap). A ring then gains at most 2 UNIT per
-person per 30 days, whatever its size, needs over 500 people per 1 GB file before
+person per 30 days for files up to about 10 GB (more for larger ones: *What the attack broke*), needs over 500 people per 1 GB file before
 the first extra copy, and must really hold the copies. This needs readers counted
 as humans, which the code does not do (§13 S4), and signed read notes, kept as a
 count of demand and no longer as money.
 
+**Penalty** (decided 2026-12-27 that there is one; the size is proposed). Extra copies earn only when proven, so faked reads
+alone earn nothing. Two limits: a group that passes the checks with one shared copy is never caught, so its penalty never
+comes; the public draw covers that, because the extra copies then land mostly on strangers and the group gets only its
+share of the draw. And a phone that is off looks like a cheat, so the penalty must not take an honest owner's savings:
+- a failed day is not paid;
+- failing for a week loses the unpaid earnings of that month, and that person's devices are not drawn for 30 days;
+- nothing is taken from the balance already earned.
+
+With the draw, the cap per person no longer protects the pay. It still stops a group from filling strangers' disks with a
+file nobody wants.
+
 Rejected: sharing the 10 UNIT among all copies (a popular file would pay each
 holder less) and billing the owner (strangers could run up the bill).
+
+## Where copies go
+
+Lucian, 2026-12-27: an even geographic spread first, then the most free space; a popular file's extra copies where its
+demand is.
+
+**Today** (`storage/selection.ts`): one copy per time zone in turn, weighted by the space *offered* up to 100 GB. Every
+zone counts as equally far, so Paris, Berlin and Bucharest are three places; the space still free is not looked at.
+
+**Proposed rule, for the first ten copies.** The first goes to a device drawn by free space. For each further copy, draw
+8 devices by free space and keep the one farthest from the copies already placed. Drawing at random also keeps one device
+that claims the most space from being every file's first choice.
+
+`src/engine/sim/placement.ts`, 1,000 devices, 30 % full. Inputs ASSUMED (23 places by rough internet population; 80 %
+small devices, 15 % computers, 5 % servers), results DERIVED:
+
+| Rule | Distance between copies | Reader to nearest copy | Files mostly on one continent | Full: small devices / servers |
+|---|---|---|---|---|
+| Today | 3,062 km | 1,716 km | 1 % | 70 % / 13 % |
+| Most free space first | 2,016 km | 1,439 km | 29 % | 0 % / 47 % |
+| Farthest apart only | 4,234 km | 961 km | 0 % | 49 % / 17 % |
+| **Both: best of 8** | 3,684 km | **851 km** | 0 % | **30 % / 28 %** |
+
+So the two wishes do not fight: every device fills in proportion to what it offers, and so earns in proportion, and the
+spread stays within 13 % of the best possible. The limit is supply: the continent with the fewest devices is 84 % full while the network
+is 30 % full. When a region is full, copies go to the next farthest place.
+
+**Extra copies by heat.** Each goes to the place with the most reads per copy already there, to a device drawn by free
+space. The first ten never move. With 100 copies and 60 % of the readers in one place, the busiest copy serves 2 times the
+average, against 10 to 30 times when the extra copies are only spread evenly.
+
+**Open:**
+- **A device states its own place** (its time zone), and nothing proves it. A quick answer proves it is near whoever asked,
+  since signals have a top speed; nothing proves it is far, because a device can always answer late. The daily
+  checks give these times for free. A lie can crowd copies into one real place, so a place counts only once quick answers
+  prove it, and unproven devices get at most one copy per file together.
+- **Free space is stated too**, and claiming more captures copies (*What the attack broke*). The draw needs a ceiling per
+  human (1 TB ASSUMED), on the space offered minus what the holder has signed for.
+- **The heat map needs reads by region**: only a region, never a person, one count per human, and a region only once ten
+  humans read there that day.
+- Time zones need rough coordinates; the public time zone database has them, and no lookup service is needed.
 
 ## The free gigabyte
 
@@ -132,23 +201,15 @@ MEASURED, same buckets: 50 questions one after another take 9–12 s; 50 at once
 take 0.23–0.25 s. So such a node must be asked all at once, and then timing no
 longer catches a borrower, who can also fetch all at once.
 
-**Slow lock (proposed, not attacked).** The node itself transforms its copy with
-its own ID, in a way that is slow to make and quick to undo (a chained modular
-square root), and signs the fingerprint of the result at intake. A checker undoes
-the asked pieces and compares them with the owner's fingerprint of the original
-and with the signed one. A borrower must redo a whole 1 MB part per question.
+**A slow lock made by the node itself was tried and dropped.** The node would transform its copy with its own ID, slow to
+make and quick to undo (a chained modular square root, `slow-lock.py`: 4.3 s to lock 1 MB, 14 ms to undo it, MEASURED).
+Each value depends only on the one before, so a cheater stores every 64th and recomputes the rest from the nearest one.
+That holds whatever the speed. Known designs that resist it need much memory and time (the sealing rejected in
+CUSTODY-PROOFS A5).
 
-- MEASURED (`slow-lock.py`, Python's C arithmetic, one core): 4.3 s to lock 1 MB,
-  14 ms to undo it. 50 questions cost a borrower about 215 core-seconds; the
-  honest node answers in a quarter of a second.
-- 100 GB takes about 15 h on 8 cores, once (DERIVED).
-- Optimised code may be many times faster for both sides (not measured), which
-  would need larger parts.
-- Unlike a copy locked by the owner it needs no extra uploads and works for
-  public and small files. Without the signed fingerprint it is worthless: a
-  borrower would invent the previous link and redo one piece only.
-- It differs from the sealing rejected in CUSTODY-PROOFS (A5) in needing no
-  memory, and only nodes that fail the timed check need it.
+**What remains:** an S3 node is paid for copies the **owner** locked for it alone (*A different copy per holder*). No one
+else has those bytes, so no time limit is needed, and small files are covered too. Price: the owner uploads each such copy,
+and it works for private files only. A public file on an S3 account counts as a copy but its holding cannot be proven.
 
 An S3-compatible server on the operator's own disk (Garage, SeaweedFS, RustFS)
 adds nothing: the node already uses that disk directly. Floci is a local AWS
@@ -159,23 +220,33 @@ emulator for tests; it can check our client against a second implementation.
 Holders of files that were paid for with space would receive no UNIT if the two
 were kept apart. One account does both: everyone earns 1 per GB held and pays 10
 per GB stored, and only the difference moves. 10 GB held then pays for 1 GB
-stored by itself. It counts **filled** space, because an empty offer brings in
-nothing and cannot be proven; the signup grant bridges the gap.
+stored by itself. It counts **filled** space (decided 2026-12-27), because an
+empty offer brings in nothing and cannot be proven; the signup grant bridges the
+gap. Counted per human, or every extra device would add its own allowance.
 
-## Who checks (proposed, not attacked)
+## Who checks, and how a check becomes a payment (proposed)
 
-Each day three devices are drawn for each holder from a public random number, so
-nobody picks their checker. Each asks one burst and signs the result; two of
-three decide the day. The holder is paid once per 30 days for the share of days
-passed, with the signed results behind one record. A successful read is a further
-sign that the file is there. A checker without the bytes needs the pieces and
-their proofs, about 150 KB a burst (DERIVED, 1 KB pieces).
+1. **The draw.** The relays' cosigners each sign the day's number in a way that has only one valid result; the results
+   together are the day's public random number. For each holder it names **three humans** (not devices: one person may have
+   many) nearest to a hash of it, outside the holder's own household.
+2. **The check.** Each may ask at any time that day, with retries. Its own secret nonce keeps the holder from preparing the
+   answers. The holder answers 100 questions over the list of **assigned** files it signed that morning, with the pieces and
+   their proofs: 130–160 KB.
+3. **The result.** The checker signs pass or fail and gives it to the holder. A day with two passes out of three is paid.
+4. **The payment.** Once per 30 days the holder writes one claim on its own chain, with the signed passes behind it; anyone
+   can recompute the draw. The storer's fee is destroyed on the storer's chain and the same amount is created on the
+   holders', never more, so nothing has to move between chains.
+5. **Why check at all?** A device is paid only if it also did the checks it was drawn for.
+
+DERIVED: about 1 MB and 20 messages per device per day, whatever the size of the network. If 10 % of all humans cheat
+together, 2.8 % of the bad days pass; at 20 %, 10.4 %. If checkers answer 90 % of the time, an honest holder is paid on 97 %
+of days; at 70 %, on 78 %.
 
 ## Open
 
-- An attack on all of the above by someone who did not design it.
-- Whether checkers can be bought or taken offline, and what a day without
-  enough checkers counts as.
+- Popular files: holders near each other can borrow (*What the attack broke*).
+- Whether the time limit can be tighter for devices that proved fast, so a fast cheater gets less slack.
+- Days without enough checkers: more candidates would help honest holders and colluders alike.
 - What keeps a holder serving readers: checks that look like ordinary reads.
 - A burst touches few pieces, so finding rot needs a slow scan by the device too.
-- Real timings on a phone and an SD card, and optimised slow-lock speed.
+- Real timings on a phone and an SD card.

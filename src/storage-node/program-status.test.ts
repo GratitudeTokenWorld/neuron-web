@@ -15,7 +15,7 @@ afterEach(async () => { await server?.close(); server = undefined; await fs.rm(r
 const figures = (over: Partial<StatusFigures> = {}): StatusFigures => ({
   running: true, joined: { as: 'box', account: 'mainpub' }, registered: { capacityGB: 2, onRelays: true }, waitingForRelays: null, resetTo: null, offeredGB: 2,
   blocksHeld: 3, bytesHeld: 2_500_000, diskFree: 40e9, bytesServedSinceStart: 0, relays: { connected: 1, given: 2 },
-  lastSettlement: 'none yet', reachableFromOutside: NOT_KNOWN, peerId: 'peer', paused: { paused: false, reasons: [] }, account: null, ...over,
+  lastSettlement: 'none yet', lastForwarded: 'none yet', reachableFromOutside: NOT_KNOWN, peerId: 'peer', paused: { paused: false, reasons: [] }, account: null, ...over,
 });
 
 describe('the status figures', () => {
@@ -45,6 +45,14 @@ describe('the status figures', () => {
     expect(known).toMatch(/served since start:\s+0 B/);
     expect(formatStatus(figures({ joined: false, registered: false }))).toMatch(/joined:\s+no\nregistered:\s+no/);
     expect(formatStatus(null)).toBe('not running\n');
+  });
+
+  it('the last forward to the account: none yet, or how much and when, and collected only where it is known', () => {
+    expect(formatStatus(figures())).toMatch(/last forwarded:\s+none yet/);
+    const f = { amount: '878', at: '2026-12-27T10:00:00.000Z', hash: 'ab', collected: NOT_KNOWN } as const;
+    expect(formatStatus(figures({ lastForwarded: f }))).toMatch(/last forwarded:\s+878 milli-UNIT to the account at 2026-12-27T10:00:00.000Z, collected: not known/);
+    expect(formatStatus(figures({ lastForwarded: { ...f, collected: true } }))).toMatch(/collected: yes/);
+    expect(formatStatus(figures({ lastForwarded: NOT_KNOWN }))).toMatch(/last forwarded:\s+not known/);
   });
 });
 

@@ -254,3 +254,141 @@ describe('ReadEconomy.creditServingPeer — attribution is per read', () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+describe('ReadEconomy.keepReceiptsIn — a server keeps receipts over a restart', () => {
+  /** The program's key-value store, counting writes. */
+  const memoryKv = () => {
+    const m = new Map<string, string>();
+    let writes = 0;
+    return { get: (k: string) => m.get(k) ?? null, set: (k: string, v: string) => { writes++; m.set(k, v); }, writes: () => writes, m };
+  };
+  const KEY = 'storage_node_receipts_testnet';
+  const stored = (kv: ReturnType<typeof memoryKv>) => JSON.parse(kv.get(KEY) ?? '[]') as SignedReceipt[];
+  const flushTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+  it('receipts accepted before a restart are read back, verified, and settle as before', () => {
+    const kv = memoryKv();
+    const { e } = economy();
+    const keep = e.keepReceiptsIn(kv, KEY);
+    const rs = honest.slice(0, 3).map(h => receipt(h, A.pub));
+    for (const r of rs) e.acceptReadReceipt(r);
+    keep.stop();
+    const { e: after } = economy();
+    after.keepReceiptsIn(kv, KEY);
+    expect(after.pendingCount(A.pub)).toBe(3);
+    expect(new Set(after.settlementReceipts(A.pub).map(r => r.signature))).toEqual(new Set(rs.map(r => r.signature)));
+  });
+
+  it('batched: many receipts within the flush interval are one write, and a flush with nothing new writes nothing', () => {
+    flushTimers();
+    const kv = memoryKv();
+    const { e } = economy();
+    const keep = e.keepReceiptsIn(kv, KEY, 60_000);
+    for (const h of honest) e.acceptReadReceipt(receipt(h, A.pub));
+    expect(kv.writes()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(kv.writes()).toBe(1);
+    expect(stored(kv)).toHaveLength(honest.length);
+    keep.flush();
+    expect(kv.writes()).toBe(1);
+  });
+
+  it('read back re-verified: an altered receipt, one for a provider not on this node, and one already settled are dropped, and the copy is rewritten', () => {
+    const kv = memoryKv();
+    const good = receipt(honest[0]!, A.pub);
+    const altered = { ...receipt(honest[1]!, A.pub) };
+    altered.receipt = { ...altered.receipt, bytesTotal: altered.receipt.bytesTotal * 10 };
+    const foreign = receipt(honest[2]!, outsider.pub);
+    const settledAlready = receipt(honest[3]!, A.pub);
+    kv.set(KEY, JSON.stringify([good, altered, foreign, settledAlready]));
+    const { e } = economy();
+    const baselines = new Map([[honest[3]!.pub, settledAlready.receipt.bytesTotal]]);
+    (e as unknown as { deps: EconomyDeps }).deps.ledger.providerLedger.settledFor = () => baselines;
+    e.keepReceiptsIn(kv, KEY);
+    expect(e.settlementReceipts(A.pub).map(r => r.signature)).toEqual([good.signature]);
+    expect(e.pendingCount(A.pub)).toBe(1);
+    expect(stored(kv).map(r => r.signature)).toEqual([good.signature]);
+  });
+
+  it('what a settlement spent leaves the copy at the next write', async () => {
+    const kv = memoryKv();
+    const { e } = economy({ registered: [A] });
+    const keep = e.keepReceiptsIn(kv, KEY);
+    for (const h of honest.slice(0, 3)) e.acceptReadReceipt(receipt(h, A.pub));
+    keep.flush();
+    expect(stored(kv)).toHaveLength(3);
+    atEndOfPeriod();
+    await e.settleIfDue();
+    keep.flush();
+    expect(stored(kv)).toEqual([]);
+  });
+
+  it('what a sweep dropped leaves the copy at the next write', () => {
+    const kv = memoryKv();
+    const { e } = economy({ local: [A] });
+    const keep = e.keepReceiptsIn(kv, KEY);
+    e.acceptReadReceipt(receipt(honest[0]!, A.pub));
+    keep.flush();
+    (e as unknown as { deps: EconomyDeps }).deps.localKeys.delete(A.pub);
+    e.sweep(Date.now());
+    keep.flush();
+    expect(stored(kv)).toEqual([]);
+  });
+
+  it('something unreadable under the key stops the caller instead of starting empty over it (S61)', () => {
+    for (const bad of ['not json', '{"a":1}']) {
+      const kv = memoryKv();
+      kv.set(KEY, bad);
+      expect(() => economy().e.keepReceiptsIn(kv, KEY)).toThrow(`the read receipts under ${KEY} are unreadable`);
+      expect(kv.get(KEY)).toBe(bad);
+    }
+  });
+
+  it('only the signed fields are written or read back: a reader cannot choose what fills the disk', () => {
+    const kv = memoryKv();
+    const { e } = economy();
+    const keep = e.keepReceiptsIn(kv, KEY);
+    const pad = 'x'.repeat(4_000);
+    const r = receipt(honest[0]!, A.pub);
+    e.acceptReadReceipt({ ...r, pad, receipt: { ...r.receipt, pad } });
+    keep.flush();
+    expect(kv.get(KEY)).not.toContain(pad);
+    expect(stored(kv).map(x => x.signature)).toEqual([r.signature]);
+    // A copy written with padding (a hand edit, an older build) comes back without it.
+    const old = memoryKv();
+    old.set(KEY, JSON.stringify([{ ...r, pad, receipt: { ...r.receipt, pad } }]));
+    const { e: after } = economy();
+    after.keepReceiptsIn(old, KEY);
+    expect(JSON.stringify(after.settlementReceipts(A.pub))).not.toContain(pad);
+    expect(after.pendingCount(A.pub)).toBe(1);
+  });
+
+  it('a set kept changing every minute is written no more than the day\'s budget allows', () => {
+    flushTimers();
+    const kv = memoryKv();
+    const { e } = economy();
+    const bytesPerDay = 1024 * 1024;
+    e.keepReceiptsIn(kv, KEY, 60_000, bytesPerDay);
+    for (const h of honest) e.acceptReadReceipt(receipt(h, A.pub));
+    vi.advanceTimersByTime(60_000);
+    expect(kv.writes()).toBe(1);
+    const restMs = kv.get(KEY)!.length * 86_400_000 / bytesPerDay;
+    expect(restMs).toBeGreaterThan(3 * 60_000);
+    const minutes = 30;
+    for (let i = 0; i < minutes; i++) {
+      e.acceptReadReceipt(receipt(honest[0]!, A.pub, { counter: i + 2, bytesTotal: 30 * MiB + i + 1 }));
+      vi.advanceTimersByTime(60_000);
+    }
+    expect(kv.writes() - 1).toBeLessThanOrEqual(Math.ceil(minutes * 60_000 / restMs));
+    expect(kv.writes()).toBeGreaterThan(1);
+    expect(stored(kv).find(x => x.receipt.reader === honest[0]!.pub)!.receipt.counter).toBeGreaterThan(1);
+  });
+
+  it('without keepReceiptsIn (the browser) a receipt sets no timer and is written nowhere', () => {
+    flushTimers();
+    const { e } = economy();
+    e.acceptReadReceipt(receipt(honest[0]!, A.pub));
+    expect(vi.getTimerCount()).toBe(0);
+    expect(e.pendingCount(A.pub)).toBe(1);
+  });
+});

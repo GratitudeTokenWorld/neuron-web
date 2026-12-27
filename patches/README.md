@@ -7,7 +7,10 @@
 
 Smoke carries our WebRTC. As shipped, a peer that sent a malformed request or closed
 mid-download stopped a storage server, and a text message could reserve gigabytes
-(ARCHITECTURE.md §13 S70). `src/storage-node/headless-smoke-library.test.ts` fails when the
+(ARCHITECTURE.md §13 S70). It also waited for a timer before every message, which on Windows
+made a large block about 40 times slower; now it waits only while the send queue is full.
+And the reader ends each answer (SCREENING.md §36): an empty frame marks the end, the reader closes, and the server closes
+by itself after a second only if the reader never does, as readers without this patch do. `src/storage-node/headless-smoke-library.test.ts` fails when the
 patch is not applied. The version is pinned in `package.json`: to upgrade, check
 whether the new release still needs each part, then run `npx patch-package @sinclair/smoke`.
 

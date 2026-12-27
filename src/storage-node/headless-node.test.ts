@@ -43,7 +43,7 @@ import { NeuronStore } from '../network/p2p/store';
 import { SmokeStore } from '../network/smoke-store';
 import { parseEngineBlockMessage } from '../network/p2p/gossip';
 import { topicEngineBlocks } from '../network/p2p/topics';
-import { blockToBase64 } from '../engine/core/block-codec';
+import { blockToBase64, bytesToBase64 } from '../engine/core/block-codec';
 import type { Block } from '../engine/core/block';
 import { generateKeyPair, sign } from '../engine/core/keys';
 import { encode, resetPayload } from '../network/p2p/gossip';
@@ -53,6 +53,16 @@ import { testIdentity } from '../engine/core/test-identity';
 import { testLedger } from '../ledger/test-ledger';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { ConfigError } from './program-config';
+import { accountRecordPayload } from '../network/account-resolver';
+import { generateKeyPair as appKeyPair } from '../core/crypto';
+import { signStorageMsg } from '../network/storage-signing';
+import { receiptPayload, type ReadReceipt, type SignedReceipt } from '../engine/content/read-receipts';
+import { periodIndexAt, settlementPeriodMs } from '../engine/content/storage-settlement';
+import { STORAGE_EPOCH_MS } from '../engine/content/provider-ledger';
+import { checkpointPolicyFrom, cosign, encodeStatement } from '../engine/core/checkpoint';
+import { testIdentityPolicy, TEST_ATTESTERS } from '../engine/core/test-identity';
+import { cosignSubCut } from '../engine/core/sub-cut';
+import { MIN_FORWARD_MILLI } from './program-forward';
 
 // Valid peer IDs (the production relays'), on addresses nothing listens at.
 const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWAMF9ayzQ5ZzyamP3kfmpW5M5amx5UYPrqeX9TJ8qEKMR';
@@ -62,7 +72,13 @@ interface FakeRelay {
   base: string; peerId: string; up: boolean; generation: number; blocks: Map<string, Block>;
   /** Gossip reaches it (it still answers queries when false). */ receives?: boolean;
   /** It answers /relay-info as this peer. */ answersAs?: string; operators?: string[];
+  /** What it answers /providers with (genesis blocks and revokes, base64). */ genesis?: string[];
 }
+/** Signed account records the relays answer /resolve with, by pub. */
+const accountRecords = new Map<string, Record<string, unknown>>();
+/** What relay `i` answers /checkpoint with; none: 404. Every ask is counted. */
+let checkpointAnswer: ((i: number) => unknown) | undefined;
+let checkpointAsks = 0;
 let relays: FakeRelay[];
 const relay = (addr: string): FakeRelay => ({
   base: `http://${addr.split('/')[2]}:9092`, peerId: addr.split('/p2p/')[1]!, up: true, generation: 0, blocks: new Map(),
@@ -77,6 +93,15 @@ async function fakeFetch(input: string | URL | Request): Promise<Response> {
   if (url.pathname === '/pending-sends') {
     const own = [...r.blocks.values()].filter(b => b.accountId === url.searchParams.get('pub'));
     return json({ headIndex: Math.max(-1, ...own.map(b => b.index)), sends: [] });
+  }
+  if (url.pathname === '/resolve') {
+    const rec = accountRecords.get(url.searchParams.get('pub') ?? '');
+    return rec ? json(rec) : json({ error: 'not found' }, 404);
+  }
+  if (url.pathname === '/providers') return json({ genesis: r.genesis ?? [] });
+  if (url.pathname === '/checkpoint') {
+    checkpointAsks++;
+    return checkpointAnswer ? json(checkpointAnswer(relays.indexOf(r))) : json({ error: 'not found' }, 404);
   }
   if (url.pathname === '/block') {
     const b = r.blocks.get(url.searchParams.get('hash') ?? '');
@@ -94,6 +119,8 @@ beforeEach(async () => {
   dataDir = join(root, 'data');
   markDir = join(root, 'marks');
   relays = [relay(A), relay(B)];
+  accountRecords.clear();
+  checkpointAnswer = undefined; checkpointAsks = 0;
   h.subscribed = [];
   vi.stubGlobal('fetch', fakeFetch);
   h.onPublish = (_topic, data) => {
@@ -124,7 +151,9 @@ async function owner() {
   const ledger = testLedger();
   const main = generateKeyPair();
   await ledger.openAccount(main.pub, main, testIdentity(main.pub, `nid-${main.pub.slice(0, 8)}#0`));
-  return { answer: (request: string) => ledger.answerJoinRequest(main.pub, main, request).answer!, main };
+  const rec = { pub: main.pub, username: `own${main.pub.slice(2, 8)}`, createdAt: 1, faceMapHash: '' };
+  accountRecords.set(main.pub, { ...rec, _sig: sign(accountRecordPayload(rec as never), main.priv) });
+  return { answer: (request: string) => ledger.answerJoinRequest(main.pub, main, request).answer!, main, ledger };
 }
 
 async function joinedAndRegistered() {
@@ -592,4 +621,116 @@ describe('startServerNode', () => {
     await expect(start({ confirmWithinMs: 3_000 })).rejects.toThrow(/unconfirmed/);
     expect(performance.now() - t0).toBeLessThan(12_000);
   }, 20_000);
+});
+
+describe('a server forwards its earnings to its main account (D33.1)', () => {
+  const MiB = 1024 * 1024;
+  /** Three readers' signed receipts for `provider`, each for `mib` MiB. */
+  async function receipts(provider: string, mib = 300): Promise<SignedReceipt[]> {
+    return Promise.all([0, 1, 2].map(async () => {
+      const keys = await appKeyPair();
+      const r: ReadReceipt = { reader: engineKeysFromAppPrivate(keys.priv).pub, provider, counter: 1, bytesTotal: mib * MiB, readsTotal: 1, lastLatencyMs: 10, ts: Date.now() };
+      return { receipt: r, signature: signStorageMsg(receiptPayload(r), keys) };
+    }));
+  }
+  /** A settlement on the server's chain, saved and gossiped as its gate would. */
+  async function settle(s: ServerNode): Promise<Block> {
+    const keys = engineKeysFromAppPrivate(s.node.localKeys.get(s.pub)!.priv);
+    const r = await s.node.ledger.createStorageSettle(s.pub, keys, await receipts(s.pub), periodIndexAt(Date.now(), settlementPeriodMs(STORAGE_EPOCH_MS)));
+    expect(r.error).toBeUndefined();
+    await s.node.net.saveEngineBlock(r.block!);
+    s.node.net.publishEngineBlock(r.block!);
+    await vi.waitFor(() => { for (const x of relays) expect(x.blocks.has(r.block!.hash)).toBe(true); });
+    return r.block!;
+  }
+
+  it('sends what it can spend to the main in its genesis, once: again, or after a restart, it sends nothing', async () => {
+    const { pub, own } = await joinedAndRegistered();
+    const s = await start();
+    const settled = await settle(s);
+    expect(settled.amount!).toBeGreaterThanOrEqual(MIN_FORWARD_MILLI);
+    const r = await s.forwardEarnings();
+    // A checkpoint only to cover this send would help nobody: a device's sends are never light-claimed.
+    expect(checkpointAsks).toBe(0);
+    expect(r).toHaveProperty('sent');
+    const head = s.node.ledger.getAccountHead(pub)!;
+    expect([head.type, head.recipient, head.amount, head.balance]).toEqual(['send', own.main.pub, settled.amount, 0n]);
+    expect(r).toEqual({ sent: { amount: settled.amount, hash: head.hash } });
+    // Saved, then gossiped: both relays hold it.
+    await vi.waitFor(() => { for (const x of relays) expect(x.blocks.has(head.hash)).toBe(true); });
+    expect(await s.forwardEarnings()).toEqual({ wait: 'forwarded less than a day ago' });
+    await stop();
+    const again = await start();
+    expect(again.node.ledger.getAccountHead(pub)!.hash).toBe(head.hash);
+    expect(await again.forwardEarnings()).toEqual({ wait: 'forwarded less than a day ago' });
+    expect(again.node.ledger.getAccountHead(pub)!.hash).toBe(head.hash);
+  });
+
+  it('a year after its genesis, the yearly checkpoint is written first, and saved before it is gossiped (ARCHITECTURE §4.6)', async () => {
+    const { pub } = await joinedAndRegistered();
+    const s = await start();
+    await settle(s);
+    // The server's cosigners are the baked relays: here, the test attesters stand in for them.
+    vi.spyOn(s.node.ledger, 'checkpointPolicy', 'get').mockReturnValue(checkpointPolicyFrom(testIdentityPolicy('testnet')));
+    checkpointAnswer = (i) => {
+      const st = s.node.ledger.checkpointStatement(pub)!;
+      return { statement: bytesToBase64(encodeStatement(st)), cosig: cosign(st, TEST_ATTESTERS[i]!, Date.now()) };
+    };
+    const order: string[] = [];
+    const save = s.node.net.saveEngineBlock.bind(s.node.net), publish = s.node.net.publishEngineBlock.bind(s.node.net);
+    vi.spyOn(s.node.net, 'saveEngineBlock').mockImplementation(async (b) => { order.push(`save ${b.type}`); return save(b); });
+    vi.spyOn(s.node.net, 'publishEngineBlock').mockImplementation((b) => { order.push(`publish ${b.type}`); return publish(b); });
+    const real = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + 366 * 24 * 3600_000);
+    expect(await s.forwardEarnings()).toHaveProperty('sent');
+    expect(s.node.ledger.getAccountChain(pub).slice(-2).map(b => b.type)).toEqual(['checkpoint', 'send']);
+    // A power cut between a gossip and its save would leave the relays ahead of the disk: the node would never write again.
+    expect(order.filter(e => e.endsWith('checkpoint'))[0]).toBe('save checkpoint');
+  });
+
+  it('never a send while the block before it is on fewer relays than the publish quorum', async () => {
+    const { pub } = await joinedAndRegistered();
+    const s = await start();
+    relays[1]!.receives = false;
+    const keys = engineKeysFromAppPrivate(s.node.localKeys.get(pub)!.priv);
+    const r = await s.node.ledger.createStorageSettle(pub, keys, await receipts(pub), periodIndexAt(Date.now(), settlementPeriodMs(STORAGE_EPOCH_MS)));
+    await s.node.net.saveEngineBlock(r.block!);
+    s.node.net.publishEngineBlock(r.block!);
+    expect(await s.forwardEarnings()).toEqual({ wait: 'the last block is not on 2 relay(s) yet' });
+    expect(s.node.ledger.getAccountHead(pub)!.hash).toBe(r.block!.hash);
+  });
+
+  it('a revoked device sends nothing: a cut on a chain held here, or a revoke a relay served', async () => {
+    const { pub, own } = await joinedAndRegistered();
+    const s = await start();
+    await settle(s);
+    const cut = vi.spyOn(s.node.ledger, 'cutOffOf').mockReturnValueOnce({ index: 1, hash: 'ab'.repeat(32) });
+    expect(await s.forwardEarnings()).toEqual({ revoked: true });
+    cut.mockRestore();
+    expect(await s.forwardEarnings()).toEqual({ revoked: true });   // for good: not asked again
+    expect(s.node.ledger.getAccountHead(pub)!.type).toBe('storage-settle');
+    await stop();
+
+    // The main revokes it on its own chain, with the referees' cut; the relays serve that revoke with the genesis.
+    for (const b of (await start()).node.ledger.getAccountChain(pub)) own.ledger.addBlock(b);
+    const t = Date.now(), head = own.ledger.getAccountHead(pub)!;
+    const statement = { network: 'testnet', main: own.main.pub, sub: pub, cutIndex: head.index, cutHash: head.hash };
+    const revoke = own.ledger.createSubRevoke(own.main.pub, own.main, { statement, cosigs: TEST_ATTESTERS.map(a => cosignSubCut(statement, a, t)) });
+    expect(revoke.error).toBeUndefined();
+    relays[0]!.genesis = [blockToBase64(revoke.block!)];
+    // The server's referees are the baked relays: here, the test attesters stand in for them.
+    vi.spyOn(running!.node.ledger, 'checkpointPolicy', 'get').mockReturnValue(checkpointPolicyFrom(testIdentityPolicy('testnet')));
+    expect(await running!.forwardEarnings()).toEqual({ revoked: true });
+    expect(running!.node.ledger.getAccountHead(pub)!.type).toBe('storage-settle');
+  });
+
+  it('the receipts readers handed it survive a restart, and are read back', async () => {
+    const { pub } = await joinedAndRegistered();
+    const s = await start();
+    const economy = (n: ServerNode) => (n.node.storage as unknown as { economy: { acceptReadReceipt(e: unknown): unknown; pendingCount(p: string): number } }).economy;
+    for (const r of await receipts(pub, 10)) economy(s).acceptReadReceipt(r);
+    expect(economy(s).pendingCount(pub)).toBe(3);
+    await stop();
+    expect(economy(await start()).pendingCount(pub)).toBe(3);
+  });
 });

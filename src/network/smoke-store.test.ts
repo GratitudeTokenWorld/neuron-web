@@ -428,6 +428,31 @@ describe('SmokeStore — a read ends at the last byte the peer declared, not whe
     expect(await store.fetchBlockFromProvider('h0', cid, 1_000)).toEqual(block);
   });
 
+  it('a check that times out cuts the peer off, instead of reading on behind its back', async () => {
+    let cut = 0;
+    const { store } = storeWith(async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}), cancel() { cut++; } })));
+    await expect(store.fetchBlockFromProvider('h0', 'bafkcid', 30)).rejects.toThrow('timeout after 30ms');
+    await expect(store.fetchRangeFromProvider('h0', 'bafkcid', 0, 16, 30)).rejects.toThrow('timeout after 30ms');
+    expect(cut).toBe(2);
+  });
+
+  it('a range answer longer than asked is refused', async () => {
+    const { store } = storeWith(async () => new Response(new Uint8Array(100), { status: 206 }));
+    await expect(store.fetchRangeFromProvider('h0', 'bafkcid', 0, 16, 1_000)).rejects.toThrow('sent over 16 bytes');
+  });
+
+  it('a damaged own copy in the small store is gone once a good one is put in its place', async () => {
+    const { store, files } = storeOverMemoryFs();
+    files.set('/blocks/part', new Uint8Array(3));
+    const large = new Map<string, Uint8Array>();
+    Object.assign(store as unknown as Record<string, unknown>, {
+      opfs: { write: async (c: string, d: Uint8Array) => { large.set(c, d); }, delete: async (c: string) => { large.delete(c); } },
+    });
+    await store.replaceBlock('part', new Uint8Array([7]));
+    expect(files.has('/blocks/part')).toBe(false);
+    expect(large.get('part')).toEqual(new Uint8Array([7]));
+  });
+
   it('a 0-byte block is read: the 416 `bytes */0` every server gives its Range is the empty body, still hash-checked', async () => {
     const { store, cid } = await lateClose(0);
     expect((await store.retrieveWithSource(cid, 1_000, ['h0'])).data).toEqual(new Uint8Array(0));
@@ -584,6 +609,51 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
     t.files.set('/listed-by/member', new TextEncoder().encode(JSON.stringify(['root', 'own-upload'])));
     (t.blocks as LocalBlocks).onBlocksGone!(['member', 'not-cached']);
     await vi.waitFor(() => expect(heard).toEqual([['member', 'root']]));
+  });
+
+  describe('a file whose custody was lost', () => {
+    const owner = { uploaderPub: 'alice', publishedAt: 1_000 };
+    /** Root `r` listing `a` and `g`, all filed for alice; `g`'s bytes are gone, `r` and `a` are here. */
+    async function lostFile(counted: string[] = []) {
+      const t = injected();
+      Object.assign(t.blocks, { counted: (c: string) => counted.includes(c) });
+      const store = new SmokeStore({ blocks: t.blocks, records: t.records });
+      Object.assign(store as unknown as Record<string, unknown>, { fs: t.records, started: true });
+      for (const c of ['r', 'a', 'g']) { await store.markCached(c); await store.recordOwner(c, owner); }
+      await store.saveCacheGroup('r', ['a', 'g']);
+      t.held.set('r', new Uint8Array([1])); t.held.set('a', new Uint8Array([2]));
+      return { ...t, store };
+    }
+
+    it('keeps what is left and every record; its root goes, so no check or probe is answered for it', async () => {
+      const t = await lostFile();
+      await t.store.dropLost('r');
+      expect([t.held.has('r'), t.held.has('a')]).toEqual([false, true]);
+      // A withdrawal still reaches it all: markers, claims and the root's group stay.
+      expect((await t.store.listCached()).sort()).toEqual(['a', 'g', 'r']);
+      expect(await t.store.cascadeOf('r', 'alice')).toEqual(['a', 'g']);
+      // Filed is not held: a repair fetches what is gone and reuses what is here.
+      expect(await Promise.all(['r', 'a', 'g'].map(c => t.store.isCached(c)))).toEqual([false, true, false]);
+      await t.store.cache('a', 1_000, undefined, owner);   // no peer to fetch from: it must be here
+      await expect(t.store.cache('r', 1_000, undefined, owner)).rejects.toThrow(/not found locally/);
+    });
+
+    it('a root a file held whole counts stays', async () => {
+      const t = await lostFile(['r']);
+      await t.store.dropLost('r');
+      expect([t.held.has('r'), t.held.has('a')]).toEqual([true, true]);
+    });
+
+    it('its records go with its last block, and a lone block\'s with it', async () => {
+      const t = await lostFile();
+      await t.store.dropLost('r');
+      t.held.delete('a');
+      await t.store.dropLost('r');
+      expect([...t.files.keys()]).toEqual([]);
+      const u = await lostFile();
+      await u.store.dropLost('a');
+      expect([u.held.has('a'), await u.store.getClaims('a'), u.held.has('r')]).toEqual([false, null, true]);
+    });
   });
 
   it('a server\'s start reports a CID filed as cached whose bytes are gone (lost before a kill); an outage reports nothing', async () => {

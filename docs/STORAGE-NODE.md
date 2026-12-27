@@ -103,14 +103,20 @@ supported yet.
 
 - `status` shows what the node holds, whether the relays have its registration, and whether its own writes are
   waiting for a relay. A figure it cannot measure reads "not known".
+- **What it earns** goes to your main account by itself, at most once a day and from 0.1 UNIT up. `status` shows the last
+  one, and your browser collects it. There is no setting for the address.
 - `journalctl -u neuron-storage` shows the log. It never contains keys.
 - **Never run two copies of the same `dataDir`**, for example a server and its restored backup. Two writers on one
   account freeze it for good. A backup older than the last block refuses to start for this reason.
 - **Lowering `offerGB`** works down to what the node holds for files. Below that it refuses to start, because it would
   delete copies that people count on. There is no command yet to hand those copies over and leave.
+- **A damaged or missing block** takes its file off the list of what you hold; the file's other blocks stay as spares and
+  are reused if the block comes back.
 - **While a relay is down**, the node keeps serving files. It writes nothing new to its chain until most of its relays
   hold its last block; with two relays, that means both.
 - **When it refuses to start**, the log says why. The service retries what may pass by itself, such as a relay outage or
   a disk not mounted yet, for as long as it takes. It stops (exit code 78) on what only you can fix.
+- **If it says that its read receipts are unreadable**, the disk or the records in `dataDir` are damaged. It stops rather than
+  lose income without telling you. Check the disk first.
 - **After a network reset** it stops and keeps its data. Move `dataDir`, `markDir` and `blocksDir` away, and set it up
   again as a new device.

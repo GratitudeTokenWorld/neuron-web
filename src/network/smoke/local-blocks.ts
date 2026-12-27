@@ -31,6 +31,8 @@ export interface LocalBlocks {
   lease?(file: string, cids: readonly string[]): Promise<string[]>;
   /** Every lease lapsed: its blocks stay, as spares. */
   lapseAll?(): Promise<void>;
+  /** A file held whole here counts this block. */
+  counted?(cid: string): boolean;
   /** Files whose custody was lost here (a block evicted or gone); set by the store. */
   onCustodyLost?: (files: string[]) => void;
   /** Every block gone without the store deleting it (evicted, spares too, or lost from the disk); set by the store. */

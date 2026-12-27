@@ -31,6 +31,8 @@ export interface StatusFigures {
   relays: { connected: Known<number>; given: number };
   /** ISO time of the chain's last settlement, or "none yet". */
   lastSettlement: Known<string>;
+  /** The chain's last send to its main account (program-forward.ts): milli-UNIT, ISO time, and whether the main collected it. */
+  lastForwarded: Known<{ amount: string; at: string; hash: string; collected: Known<true> } | 'none yet'>;
   /** Nothing measures it yet. */
   reachableFromOutside: Known<boolean>;
   peerId: Known<string>;
@@ -128,11 +130,17 @@ export function formatStatus(f: StatusFigures | null): string {
     ['served since start', bytes(f.bytesServedSinceStart)],
     ['relays connected', `${f.relays.connected} of ${f.relays.given}`],
     ['last settlement', f.lastSettlement],
+    ['last forwarded', forwarded(f.lastForwarded)],
     ['reachable from outside', f.reachableFromOutside === NOT_KNOWN ? NOT_KNOWN : f.reachableFromOutside ? 'yes' : 'no'],
     ['paused', formatPause(f.paused)],
     ...f.account ? accountRows(f.account) : [],
   ];
   return rows.map(([k, v]) => `${`${k}:`.padEnd(24)}${v}\n`).join('');
+}
+
+function forwarded(f: StatusFigures['lastForwarded']): string {
+  if (f === NOT_KNOWN || f === 'none yet') return f;
+  return `${f.amount} milli-UNIT to the account at ${f.at}, collected: ${f.collected === true ? 'yes' : NOT_KNOWN}`;
 }
 
 const limit = (l: number | 'unlimited', unit: (n: number) => string) => l === 'unlimited' ? 'unlimited' : unit(l);

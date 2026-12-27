@@ -1271,6 +1271,14 @@ the registry, lease clock and settlement validation in the pure
 (selection, ownership, handoff, cache intake, spot checks, economy, … — one
 owner per piece of state, each with its own tests).
 
+0. **A check covers the data, not only the list of it** (`storage/data-checks.ts`, 2026-12-27). The hourly spot check
+   asks for a file's root, which for a large file only lists its parts. About four times a day per file, and at the next
+   sweep after a failure, the owner also asks each holder for 16 KB at a random place in a random part and compares
+   it with its own copy (hashed first when an answer differs, and replaced if it is the damaged one), or with one part
+   fetched whole and hash-checked (at most one a sweep). Wrong bytes end the
+   holder's place for that file at once, two misses in a row do too; the lease is untouched. A paused holder is not
+   asked. It finds holders that lost data; one that fetches the answer from another holder, or from the owner, passes,
+   because nothing is timed.
 1. **A node holds foreign content under a LEASE, not a deed.** The lease is
    renewed by **observed service** — successful reads and spot checks recorded by
    `CustodyLiveness` (`content/custody-sampling.ts`); `ProviderLedger.leaseClock(pub)`
@@ -1894,7 +1902,8 @@ attacked 2026-12-27; `block-store-served.ts` puts it behind `SmokeStore`):
   counted while it arrives, and frees nothing until its bytes are shown to be the
   named block. Under pressure only, blocks go released first, then spares, oldest
   first; a leased block goes only when the limit was lowered, and its file then
-  loses custody whole and is reported. The index is a snapshot plus a journal,
+  stops counting, is reported and answers no check; its other blocks stay as spares
+  for a repair to reuse (`SmokeStore.dropLost`). The index is a snapshot plus a journal,
   flushed before each answer. The node refuses to start over an index it cannot
   read, over blocks with no index, or when most indexed blocks are missing (a
   disk not mounted): starting would end every lease.
@@ -1968,7 +1977,7 @@ commits, checkpoints) and its commands.
   (`neuronchain-api.ts`, `src/ui/`), which a server does not make.
 
 **The program** (`headless-program-main.ts`, `npm run storage-node -- init|join|run|status`; operators:
-[STORAGE-NODE.md](STORAGE-NODE.md)). Local disk only.
+[STORAGE-NODE.md](STORAGE-NODE.md)). Blocks on its disk, or in an S3 account behind it.
 - Its directories carry markers that only `init` writes, so a disk not mounted never reads as a first start. The
   block and index markers name one node, and both directories are locked: two nodes never share a block directory.
 - The offer must fit the disk less 256 MB (ASSUMED), and is refused below what is leased for files. The disk is
@@ -1977,7 +1986,15 @@ commits, checkpoints) and its commands.
   service does not restart it. Everything else exits 1 and is retried without a limit, spaced up to 5 min:
   a start limit would turn a relay outage of minutes into a stop for good. A relay's claim that the chain is
   behind or different is in the second group, so that one lying relay cannot stop a node for good.
-- Known limits: it cannot tell whether it can be reached from outside; there is no way to hand copies over and
+- **Earnings go to the owner** (D33.1, `program-forward.ts`). All the chain can spend goes to the `parent` in its own
+  genesis, never to an address from a setting or a relay: at most once a day by the chain's own timestamps, and not
+  below 0.1 UNIT (both ASSUMED). It is an own-chain write like the others, so it waits for the quorum. A revoked
+  device forwards nothing more; a relay can hide the revoke, which costs a send that backs nothing (§10.7).
+- **Read receipts survive a restart**: only their signed fields are written, at most once a minute and within
+  64 MiB a day, because a stranger can keep the set changing. On reading back, each is checked as on arrival. A crash loses
+  what came since the last write; an unreadable record stops the start.
+- Known limits: a forward due right after a yearly checkpoint may wait an hour; a file that lost a block is reported
+  again at each start; it cannot tell whether it can be reached from outside; there is no way to hand copies over and
   leave; its peer ID changes at every start.
 
 **What an account may cost its operator** (`src/storage/transfer-budget.ts`). A
@@ -3388,9 +3405,9 @@ to appeal to.
 - **Weak-subjectivity checkpoints** (§5.5).
 - **Global commitment/nullifier registry** (§10.4).
 - **Quota guard, archival pinning and GC** for media (§8.1).
-- **Server storage nodes** (D33.1): forwarding a server's earnings, and read
-  receipts that survive a restart before they are settled (they are in memory only);
-  linking another physical device by QR (§10.7).
+- **Server storage nodes** (D33.1): handing copies over before leaving, and an HTTPS
+  fast path.
+- **Linking another physical device by QR** (§10.7).
 - **Key blobs as ordinary leased content** with a replication target, instead of
   a relay-only special case (HISTORY.md → *G3*).
 - **An inbox ack** so a sender can see "claimed ✓" (§4.4), and a **windowed

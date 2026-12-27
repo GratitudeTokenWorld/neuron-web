@@ -1,5 +1,24 @@
+diff --git a/node_modules/@sinclair/smoke/http/fetch.mjs b/node_modules/@sinclair/smoke/http/fetch.mjs
+index 701bd49..84e25bd 100644
+--- a/node_modules/@sinclair/smoke/http/fetch.mjs
++++ b/node_modules/@sinclair/smoke/http/fetch.mjs
+@@ -140,8 +140,14 @@ export async function fetch(net, endpoint, requestInit = {}) {
+             const next = await duplex.read();
+             if (next === null)
+                 return controller.close();
++            // neuron-web: an empty frame is the end of the body, and the reader closes (listener.mjs, #finish)
++            if (next.byteLength === 0) {
++                controller.close();
++                return duplex.close().catch(() => { });
++            }
+             controller.enqueue(next);
+         },
++        cancel: () => duplex.close().catch(() => { }),
+     });
+     return new Response(readable, responseInit);
+ }
 diff --git a/node_modules/@sinclair/smoke/http/listener.mjs b/node_modules/@sinclair/smoke/http/listener.mjs
-index 3ab6464..e59303b 100644
+index 3ab6464..0796cc2 100644
 --- a/node_modules/@sinclair/smoke/http/listener.mjs
 +++ b/node_modules/@sinclair/smoke/http/listener.mjs
 @@ -54,7 +54,8 @@ export class HttpListener {
@@ -12,8 +31,39 @@ index 3ab6464..e59303b 100644
      }
      async #readListenerRequestInit(stream) {
          const buffer = await stream.read();
+@@ -76,16 +77,28 @@ export class HttpListener {
+         const headerEncoded = Buffer.encode(headerData);
+         await stream.write(headerEncoded);
+         if (response.body === null) {
+-            return await stream.close();
++            return await this.#finish(stream);
+         }
+         const reader = response.body.getReader();
+         while (true) {
+             const next = await reader.read();
+-            if (next.value !== undefined)
++            if (next.value !== undefined && next.value.byteLength > 0)
+                 await stream.write(next.value);
+             if (next.done)
+                 break;
+         }
++        await this.#finish(stream);
++    }
++    // neuron-web: the reader closes, once it has everything. The WebRTC library of a server drops what it sent just
++    // before a close (measured on Linux, 9 % of reads on one machine), and its bufferedAmount says nothing. An empty
++    // frame marks the end; a reader that never closes (an older one) is closed after a second.
++    async #finish(stream) {
++        await stream.write(new Uint8Array(0));
++        let timer;
++        const late = new Promise((resolve) => { timer = setTimeout(resolve, 1000); });
++        const gone = (async () => { while (await stream.read() !== null) { } })().catch(() => { });
++        await Promise.race([gone, late]);
++        clearTimeout(timer);
+         await stream.close();
+     }
+     // ----------------------------------------------------------------
 diff --git a/node_modules/@sinclair/smoke/net/socket.mjs b/node_modules/@sinclair/smoke/net/socket.mjs
-index 6302f9a..abbe45a 100644
+index 6302f9a..5f4e4e8 100644
 --- a/node_modules/@sinclair/smoke/net/socket.mjs
 +++ b/node_modules/@sinclair/smoke/net/socket.mjs
 @@ -85,6 +85,9 @@ export class NetSocket {
@@ -26,15 +76,75 @@ index 6302f9a..abbe45a 100644
          if (event.data instanceof ArrayBuffer)
              this.#peer.bytesReceived += event.data.byteLength;
          this.#readchannel.send(new Uint8Array(event.data));
-@@ -122,6 +125,7 @@ export class NetSocket {
+@@ -118,17 +121,30 @@ export class NetSocket {
+     #isDataChannelOpen() {
+         return this.#datachannel.readyState === 'open';
+     }
+-    async #waitForMinimumWriteThreshold() {
++    // neuron-web: a write waited one timer tick before every message, also with nothing queued (15.6 ms on Windows).
++    // Now only a full queue waits: woken when this channel drains, or at the next tick, as before, while other
++    // channels of the peer hold the bytes. A close wakes it too; every listener and timer goes with the wait.
++    #waitForMinimumWriteThreshold() {
          return new Promise((resolve, reject) => {
-             const interval = setInterval(() => {
-                 if (!this.#isDataChannelOpen()) {
-+                    clearInterval(interval); // neuron-web: one timer per refused write ran for ever
-                     return reject(new Error('Socket closed unexpectedly'));
-                 }
-                 if (this.#isUnderMinimumThreshold()) {
-@@ -160,7 +164,8 @@ export class NetSocket {
+-            const interval = setInterval(() => {
+-                if (!this.#isDataChannelOpen()) {
+-                    return reject(new Error('Socket closed unexpectedly'));
+-                }
+-                if (this.#isUnderMinimumThreshold()) {
+-                    clearInterval(interval);
+-                    resolve();
+-                }
+-            });
++            const channel = this.#datachannel;
++            let timer;
++            const done = (error) => {
++                channel.removeEventListener('bufferedamountlow', check);
++                channel.removeEventListener('close', check);
++                if (error) reject(error); else resolve();
++            };
++            const check = () => {
++                clearTimeout(timer);
++                if (!this.#isDataChannelOpen())
++                    return done(new Error('Socket closed unexpectedly'));
++                if (this.#isUnderMinimumThreshold())
++                    return done();
++                timer = setTimeout(check);
++            };
++            channel.bufferedAmountLowThreshold = Math.max(0, this.#maximumBufferedAmount() - this.#sendMessageSize() - 1);
++            channel.addEventListener('bufferedamountlow', check);
++            channel.addEventListener('close', check);
++            check();
+         });
+     }
+     // ----------------------------------------------------------------
+@@ -138,16 +154,18 @@ export class NetSocket {
+         const lock = await this.#mutex.lock();
+         try {
+             const reader = new Buffer.Reader(value);
+-            while (this.#isDataChannelOpen()) {
+-                await this.#waitForMinimumWriteThreshold();
++            // neuron-web: the bytes are taken first, so a write whose last byte went out never waits, and never fails
++            // because the other side closed right after it; one with bytes left on a closed channel still does
++            while (true) {
+                 const buffer = reader.read(this.#sendMessageSize());
+-                if (this.#isDataChannelOpen() && buffer !== null) {
+-                    this.#peer.bytesSent += buffer.byteLength;
+-                    this.#datachannel.send(buffer);
+-                }
+-                else {
++                if (buffer === null)
+                     break;
+-                }
++                if (!this.#isUnderMinimumThreshold())
++                    await this.#waitForMinimumWriteThreshold();
++                if (!this.#isDataChannelOpen())
++                    throw new Error('Socket closed unexpectedly');
++                this.#peer.bytesSent += buffer.byteLength;
++                this.#datachannel.send(buffer);
+             }
+         }
+         finally {
+@@ -160,7 +178,8 @@ export class NetSocket {
      async #closeInternal() {
          const lock = await this.#mutex.lock();
          try {

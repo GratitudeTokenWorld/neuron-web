@@ -153,9 +153,10 @@ New code: `createSubOpenFromDelegation(child, parentPub, label, signature)`; the
 a request signed gains a device under the victim's name, so the page must say what is being signed. The delegation must accept
 only this exact text, never a general "sign this".
 
-**Payouts.** Keep a small float, send the rest to the main account daily. The payee is the `parent` in the genesis,
+**Payouts.** (Built 2026-12-27, `program-forward.ts`: no float, since nothing is ever charged to a server's chain; at most daily,
+and not below 0.1 UNIT.) Everything goes to the main account. The payee is the `parent` in the genesis,
 never a setting, so an edited config cannot redirect it. Light claims of a sub's sends are refused (§10.7), so the
-owner's browser must pull the sub's chain; the client already falls back to that. This needs a test.
+owner's browser must pull the sub's chain; the client already falls back to that (tested in Node, `sub-forward-collect.test.ts`; not yet over a real network).
 
 **Dangers specific to a server:**
 - **Copied disks freeze the account.** Two machines writing one chain fork it, permanently. A restored snapshot does the
@@ -187,11 +188,11 @@ owner's browser must pull the sub's chain; the client already falls back to that
 **Secrets.** S3 keys come from systemd `LoadCredential` or a 0600 file, never from command-line arguments. The process
 refuses to start if the file is readable by others. They stay in one object that is never logged or serialised, and
 errors carry a status code, never a signed URL or header. The bucket policy in the guide: one bucket, get/put/delete/list
-only. The node key is a file on the server: anyone with root has it, so the float is small.
+only. The node key is a file on the server: anyone with root has it, so no float is kept there.
 
 **Seeing the state.** `neuron-storage status [--json]` over a Unix socket in `dataDir`: registered or not, last beacon taken
 by each relay, blocks and bytes held, disk free, budget used and when it resets, bytes served, receipts waiting, last settlement,
-float, relays connected, reachable from outside yes/no/**not known**. Something not measured is shown as not known, never
+last forward, relays connected, reachable from outside yes/no/**not known**. Something not measured is shown as not known, never
 as 0. No web page and no open port. The owner's browser shows what the chain and beacon already say.
 
 **Budget used up.** The node keeps its bytes but cannot serve cold ones. It should answer `503`, keep serving what is on

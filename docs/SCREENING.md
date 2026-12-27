@@ -953,6 +953,18 @@ ran it, found four ways that goes wrong:
 
 Ask of every start: what does it delete, and who has agreed? What ends the retries, and what starts them again?
 
+### 36. A needless wait that was hiding a race (2026-12-27)
+
+The WebRTC library waited one timer tick before every message. Taking the wait out made transfers up to 40 times faster on
+Windows, and all 3,825 tests passed there. On Linux 130 of 1,403 reads then came back empty: the server closed its channel
+within milliseconds of the last bytes, and its native library threw them away. The old wait had hidden that, not
+prevented it: the old code lost one read too.
+- **Run a transport change on every system it ships on, with thousands of reads**, not a handful. One live test caught this by luck.
+- **Don't trust "nothing buffered" as "delivered".** That figure was 0 straight after every send.
+- **Let the receiver end the exchange.** It alone knows that everything arrived; a longer delay only makes the loss rarer.
+- **Cut short is not tampered.** The reader handed on 0 bytes of a declared 300 KB, and the hash check would have
+  dropped an honest holder for it. A body shorter than declared is a lost connection.
+
 ## Stress-test for these
 
 Ordered by what would hurt most, not by ease.

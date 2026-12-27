@@ -8,9 +8,11 @@
 import type { KeyPair } from '../../core/crypto';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { SmokeStore } from '../smoke-store';
+import type { KeyValueStore } from '../kv';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { gated, type OwnWriteGate } from '../node/own-writes';
+import { receiptEnvelopeForBlock } from '../../engine/core/block-codec';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import {
   ReaderReceiptBook, ReceiptLedger, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, resumeEvidence, isRegressionRefusal,
@@ -28,6 +30,18 @@ import {
  * held (`ReadEconomy.acceptReadReceipt`).
  */
 export const MAX_PENDING_RECEIPTS_PER_PROVIDER = 4 * MAX_RECEIPTS_PER_SETTLEMENT;
+
+/** How long a changed set of receipts waits in memory before a server writes it out (keepReceiptsIn). ASSUMED. */
+export const RECEIPT_FLUSH_MS = 60_000;
+/**
+ * The most a server writes of its receipts a day, whoever keeps the set changing: a full set (~400 B a receipt
+ * at the cap, MEASURED 415,745 B) is then written every ~9 min instead of every minute (DERIVED). ASSUMED.
+ */
+export const RECEIPT_WRITE_BYTES_PER_DAY = 64 * 1024 * 1024;
+const DAY_MS = 86_400_000;
+
+/** Where a server keeps its receipts over a restart, and how often it writes them (ReadEconomy.keepReceiptsIn). */
+export interface KeptReceipts { flush(): void; stop(): void }
 
 export interface EconomyDeps {
   localKeys: Map<string, KeyPair>;
@@ -85,6 +99,10 @@ export class ReadEconomy {
    */
   private readonly pending = new Map<string, Map<string, SignedReceipt>>();
   private readonly pendingCap: number;
+  /** A server's copy of `pending` on disk; none in the browser, which keeps receipts in memory only. */
+  private kept?: {
+    store: KeyValueStore; key: string; flushMs: number; bytesPerDay: number; dirty: boolean; timer?: ReturnType<typeof setTimeout>;
+  };
 
   constructor(private readonly deps: EconomyDeps) {
     this.pendingCap = Math.max(1, deps.pendingCapPerProvider ?? MAX_PENDING_RECEIPTS_PER_PROVIDER);
@@ -172,7 +190,7 @@ export class ReadEconomy {
    * if it supersedes. If it regresses below what we hold, return the reader's own
    * higher receipts so it can resume (`resumeEvidence`) rather than stall.
    */
-  acceptReadReceipt(raw: unknown): { resume: SignedReceipt[] } | undefined {
+  acceptReadReceipt(raw: unknown, quiet = false): { resume: SignedReceipt[] } | undefined {
     const { localKeys, ledger } = this.deps;
     const env = raw as SignedReceipt | undefined;
     if (!env?.receipt || typeof env.signature !== 'string') return undefined;
@@ -180,7 +198,7 @@ export class ReadEconomy {
     // Only an account on THIS node can settle a receipt, so one naming anyone
     // else is refused before it costs a signature check or a slot.
     if (typeof provider !== 'string' || !localKeys.has(provider)) {
-      console.warn(`[StorageManager] read receipt refused: provider ${String(provider).slice(0, 12)}… is not an account on this node`);
+      if (!quiet) console.warn(`[StorageManager] read receipt refused: provider ${String(provider).slice(0, 12)}… is not an account on this node`);
       return undefined;
     }
 
@@ -208,14 +226,15 @@ export class ReadEconomy {
     const err = full
       ? `${this.pendingCap} receipts already pending for this provider, none worth less than this one`
       : this.inboundReceipts.record(env.receipt, () => verified);
-    if (err) console.warn(`[StorageManager] read receipt refused: ${err}`);
+    if (err) { if (!quiet) console.warn(`[StorageManager] read receipt refused: ${err}`); }
     else {
-      console.log(`[StorageManager] read receipt from ${reader.slice(0, 12)}… for ${provider.slice(0, 12)}…: `
+      if (!quiet) console.log(`[StorageManager] read receipt from ${reader.slice(0, 12)}… for ${provider.slice(0, 12)}…: `
         + `${env.receipt.bytesTotal} B over ${env.receipt.readsTotal} read(s)`);
       let b = bucket;
       if (!b) this.pending.set(provider, (b = new Map()));
       if (victim !== undefined) b.delete(victim);
       b.set(reader, env);
+      this.changed();
     }
 
     const candidates: SignedReceipt[] = [];
@@ -316,6 +335,7 @@ export class ReadEconomy {
           if (bucket.get(env.receipt.reader) === env) bucket.delete(env.receipt.reader);
         }
         if (bucket.size === 0) this.pending.delete(pub);
+        this.changed();
       }
     }
   }
@@ -330,12 +350,84 @@ export class ReadEconomy {
     for (const book of this.readerBooks.values()) book.sweep(now, period);
     // Pending envelopes follow the ledger: a pair it dropped, or an account no
     // longer on this node, has nothing left to settle.
+    const before = this.heldCount();
     for (const [provider, bucket] of [...this.pending]) {
       if (!this.deps.localKeys.has(provider)) { this.pending.delete(provider); continue; }
       for (const reader of [...bucket.keys()]) {
         if (!this.inboundReceipts.pair(reader, provider)) bucket.delete(reader);
       }
       if (bucket.size === 0) this.pending.delete(provider);
+    }
+    if (this.heldCount() !== before) this.changed();
+  }
+
+  private heldCount(): number {
+    let n = 0;
+    for (const b of this.pending.values()) n += b.size;
+    return n;
+  }
+
+  /**
+   * A server keeps the receipts readers handed it over a restart: those `store` holds under `key` are read back now,
+   * each verified and admitted as on arrival (provider on this node, signature, caps), and only those still owed;
+   * then the set is written whole at most once per `flushMs` while it changes, and never more than `bytesPerDay` a
+   * day, and by `flush`. A crash loses what
+   * arrived since the last write; a reader's next receipt carries its totals again. Call once the ledger and the local
+   * keys are loaded. Something unreadable under `key` stops the caller (S61): nothing is started empty over it.
+   * Only the signed fields are written: a reader chooses everything else in its envelope.
+   */
+  keepReceiptsIn(store: KeyValueStore, key: string, flushMs = RECEIPT_FLUSH_MS, bytesPerDay = RECEIPT_WRITE_BYTES_PER_DAY): KeptReceipts {
+    const raw = store.get(key);
+    let stored: unknown[] = [];
+    if (raw !== null) {
+      let v: unknown;
+      try { v = JSON.parse(raw); } catch { v = undefined; }
+      if (!Array.isArray(v)) throw new Error(`the read receipts under ${key} are unreadable`);
+      stored = v;
+    }
+    const settled = (p: string) => this.deps.ledger.providerLedger.settledFor(p);
+    for (const env of stored.map(receiptEnvelopeForBlock)) {
+      const p = env?.receipt.provider;
+      if (!env || typeof p !== 'string' || unsettledCredit(env, settled(p)) <= 0) continue;
+      this.acceptReadReceipt(env, true);
+    }
+    const kept = this.heldCount();
+    if (stored.length > 0) console.log(`[StorageManager] ${kept} of ${stored.length} kept read receipt(s) read back`);
+    this.kept = { store, key, flushMs, bytesPerDay, dirty: kept !== stored.length };
+    if (this.kept.dirty) this.flushReceipts();
+    return { flush: () => this.flushReceipts(), stop: () => { this.flushReceipts(); clearTimeout(this.kept?.timer); this.kept = undefined; } };
+  }
+
+  /** `pending` changed: a server writes it out within `flushMs`, never once per receipt. */
+  private changed(): void {
+    const k = this.kept;
+    if (!k) return;
+    k.dirty = true;
+    if (!k.timer) this.flushAfter(k.flushMs);
+  }
+
+  private flushAfter(ms: number): void {
+    const k = this.kept!;
+    k.timer = setTimeout(() => this.flushReceipts(), ms);
+    (k.timer as { unref?: () => void }).unref?.();
+  }
+
+  private flushReceipts(): void {
+    const k = this.kept;
+    if (!k) return;
+    clearTimeout(k.timer);
+    k.timer = undefined;
+    if (!k.dirty) return;
+    const all = [...this.pending.values()].flatMap(b => [...b.values()].map(receiptEnvelopeForBlock).filter(e => e !== null));
+    try {
+      const text = JSON.stringify(all);
+      k.store.set(k.key, text);
+      k.dirty = false;
+      // Nothing more until the day's budget allows this size again: a stranger can keep the set changing.
+      this.flushAfter(Math.max(k.flushMs, text.length * DAY_MS / k.bytesPerDay));
+    } catch (e) {
+      // Say why (SCREENING.md §2); still dirty, so the next change or flush writes it.
+      console.warn(`[StorageManager] read receipts not written: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 }

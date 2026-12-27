@@ -59,12 +59,14 @@ import { FailureDomains } from './storage/domains';
 import { HolderProofs } from './storage/holder-proofs';
 import { signBacking } from '../engine/content/holder-proof';
 import { CalibrationBook, type CalibrationTransport, type ProberIdentity } from './storage/calibration-book';
-import { ReadEconomy } from './storage/economy';
+import { ReadEconomy, type KeptReceipts } from './storage/economy';
+import type { KeyValueStore } from './kv';
 import { ProviderPresence } from './storage/presence-routing';
 import { OwnFiles } from './storage/own-files';
 import { CacheIntake } from './storage/cache-intake';
 import { applyWithdrawal, handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
 import { runSpotChecks, type SpotCheckDeps } from './storage/spot-checks';
+import { runDataChecks, type DataCheckDeps } from './storage/data-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
 import { cachePayload, deletePayload, replacePayload } from './storage/payloads';
 import { GossipObservations } from './storage/gossip-observations';
@@ -207,6 +209,7 @@ export class StorageManager extends EventEmitter {
   private readonly intake: CacheIntake;
   private readonly withdrawal: WithdrawalDeps;
   private readonly spotCheckDeps: SpotCheckDeps;
+  private readonly dataCheckDeps: DataCheckDeps;
 
   private started = false;
   /** Start time — `selectProviders` skips the lease filter for one tick after it. */
@@ -343,6 +346,13 @@ export class StorageManager extends EventEmitter {
       handleReceipt: receipt => this.handleReceipt(receipt),
       localDeviceId: getDeviceId,
     };
+    this.dataCheckDeps = {
+      ledger, store,
+      trackedCids: this.trackedCids,
+      cidStuckCount: this.cidStuckCount,
+      signals: this.signals,
+      pauseStandingOf: pub => this.presence.pauseStandingOf(pub),
+    };
   }
 
   /**
@@ -404,6 +414,11 @@ export class StorageManager extends EventEmitter {
    */
   settlementReceipts(provider: string): SignedReceipt[] {
     return this.economy.settlementReceipts(provider);
+  }
+
+  /** A server keeps the receipts readers handed it over a restart (ReadEconomy.keepReceiptsIn); the browser does not. */
+  keepReceiptsIn(store: KeyValueStore, key: string): KeptReceipts {
+    return this.economy.keepReceiptsIn(store, key);
   }
 
   /**
@@ -1003,13 +1018,13 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * Files this node's disk lost on its own (a server evicting under a lowered limit, or a disk gone): dropped as a
-   * lapsed lease's discards were, so no receipt or proof claims them, and presence re-posted.
+   * Files this node's disk lost on its own (a server evicting under a lowered limit, or a disk gone): no receipt or
+   * proof claims them, what is left of them stays as spares (SmokeStore.dropLost), and presence is re-posted.
    */
   private async dropLostCustody(files: string[]): Promise<void> {
-    console.warn(`[StorageManager] Custody lost here for ${files.length} file(s): no longer held`);
+    console.warn(`[StorageManager] Custody lost here for ${files.length} file(s): no longer counted; what is left stays as spares`);
     for (const cid of files) {
-      await this.store.deleteBlock(cid).catch(() => {});
+      await this.store.dropLost(cid).catch(() => {});
       this.signals.forget(cid);
     }
     await this.broadcastStorageStatsForLocalProviders().catch(() => {});
@@ -1027,6 +1042,7 @@ export class StorageManager extends EventEmitter {
     const delay = pollIntervalMs(spotCheckBaseMs(), population);
     this.spotCheckTimer = setTimeout(() => {
       runSpotChecks(this.spotCheckDeps)
+        .then(() => runDataChecks(this.dataCheckDeps))
         .then(() => this.runDueCalibration())
         .then(() => this.settleIfDue())
         .catch(() => {})

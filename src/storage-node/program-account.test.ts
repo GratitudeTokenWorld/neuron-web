@@ -160,7 +160,7 @@ describe('the account\'s key', () => {
     const figures = accountFigures(a, undefined);
     const status = JSON.stringify(figures) + formatStatus({
       running: true, joined: false, registered: false, waitingForRelays: null, resetTo: null, offeredGB: 1, blocksHeld: 0, bytesHeld: 0,
-      diskFree: 0, bytesServedSinceStart: 0, relays: { connected: 0, given: 1 }, lastSettlement: 'none yet', reachableFromOutside: 'not known',
+      diskFree: 0, bytesServedSinceStart: 0, relays: { connected: 0, given: 1 }, lastSettlement: 'none yet', lastForwarded: 'none yet', reachableFromOutside: 'not known',
       peerId: 'p', paused: pauseOf(false, a.budget), account: figures,
     });
     const everything = [...logs, status, inspect(a, { depth: 10, showHidden: true }), JSON.stringify(a),

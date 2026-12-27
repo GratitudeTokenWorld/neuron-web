@@ -267,6 +267,10 @@ describe.skipIf(!LIVE)('the storage node program in front of an S3 account, on a
     const read = async (cid: string) => computeCID(await waitFor('a read', 60_000, () => reader.fetchBlockFromProvider(serverAddr, cid, 20_000)));
     const getsBefore = f.log.filter(l => l.method === 'GET' && !l.list && !l.note).length;
     for (const b of blocks) expect(await read(b.cid)).toBe(b.cid);
+    // What an owner's data check asks for (storage/data-checks.ts): a few bytes at any place, exactly those.
+    for (const b of blocks) for (const at of [0, 123_457, 300_000 - 16_384]) {
+      expect(Buffer.compare(await reader.fetchRangeFromProvider(serverAddr, b.cid, at, at + 16_384), b.bytes.subarray(at, at + 16_384))).toBe(0);
+    }
     expect(f.log.filter(l => l.method === 'GET' && !l.list && !l.note).length).toBeGreaterThanOrEqual(getsBefore + 2);
     s = await status(x => x.blocksHeld === 3, 'three blocks held');
     expect(s.account).toMatchObject({ bytesInAccount: 900_000 });

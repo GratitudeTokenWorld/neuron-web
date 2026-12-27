@@ -106,6 +106,19 @@ const WHOLE_RANGE = { Range: `bytes=0-${Number.MAX_SAFE_INTEGER}` };
 // A 0-byte block has no byte 0: every server answers a Range for it 416 with Content-Range "bytes */0".
 const isEmptyBlock = (r: Response) => r.status === 416 && r.headers.get('content-range') === 'bytes */0';
 
+/** An answer whose body nobody reads: ends its channel now, or the peer keeps it open for a second. */
+const unread = (r: Response): void => { r.body?.cancel().catch(() => {}); };
+
+/** `read`, given up after `ms`: its signal then cuts the peer off, or the answer would go on filling memory. */
+async function within<T>(ms: number, what: string, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ctl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reject(new Error(`${what} timeout after ${ms}ms`)); ctl.abort(); }, ms);
+  });
+  try { return await Promise.race([read(ctl.signal), timeout]); } finally { clearTimeout(timer); }
+}
+
 /** Run an observer callback: a fault in the economy never fails the read it reports. */
 function observe(fn: () => void): void {
   try { fn(); } catch (err) {
@@ -318,7 +331,7 @@ export class SmokeStore {
       method: 'POST', body: JSON.stringify(envelope),
     });
     // The provider's reply is untrusted: the caller verifies anything it uses.
-    if (Number(res.headers.get('content-length') ?? 0) > 8192) return undefined;
+    if (Number(res.headers.get('content-length') ?? 0) > 8192) { unread(res); return undefined; }
     const text = await res.text().catch(() => '');
     if (!text.startsWith('{') || text.length > 8192) return undefined;
     try { return JSON.parse(text) as unknown; } catch { return undefined; }
@@ -328,7 +341,7 @@ export class SmokeStore {
   async askProviderProof(peer: string, nonce: string, timeoutMs = 8_000): Promise<unknown> {
     const ask = async (): Promise<unknown> => {
       const res = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/provider/${nonce}`);
-      if (!res.ok || Number(res.headers.get('content-length') ?? 0) > 4096) return undefined;
+      if (!res.ok || Number(res.headers.get('content-length') ?? 0) > 4096) { unread(res); return undefined; }
       const text = await res.text();
       return text.length > 4096 ? undefined : JSON.parse(text) as unknown;
     };
@@ -593,13 +606,13 @@ export class SmokeStore {
       let resp: Response;
       try { resp = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/block/${cid}`, init); }
       catch (e) { throw new Error(`peer ${peer.slice(0, 8)}: ${smokeErrStr(e)}`); }
-      if (!resp.ok && !isEmptyBlock(resp)) throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`);
+      if (!resp.ok && !isEmptyBlock(resp)) { unread(resp); throw new Error(`peer ${peer.slice(0, 8)} returned ${resp.status}`); }
       return resp;
     };
     return {
       probe: async (peer) => {
         const resp = await ask(peer, { headers: { Range: `bytes=0-${PROBE_BYTES - 1}` } });
-        if (isEmptyBlock(resp)) { resp.body?.cancel().catch(() => {}); return checked(peer, new Uint8Array(0)); }
+        if (isEmptyBlock(resp)) { unread(resp); return checked(peer, new Uint8Array(0)); }
         const total = Number(/\/(\d+)$/.exec(resp.headers.get('content-range') ?? '')?.[1] ?? NaN);
         // Drained even when the block is larger: an unread body stays queued on the shared channel.
         const head = await readBody(resp);
@@ -609,7 +622,7 @@ export class SmokeStore {
       whole: async (peer, progress) => {
         console.log(`[SmokeStore] ${what}: fetching ${short} from ${peer.slice(0, 12)}`);
         const resp = await ask(peer, { headers: WHOLE_RANGE });
-        if (isEmptyBlock(resp)) { resp.body?.cancel().catch(() => {}); return checked(peer, new Uint8Array(0)); }
+        if (isEmptyBlock(resp)) { unread(resp); return checked(peer, new Uint8Array(0)); }
         if (!resp.body) throw new Error(`peer ${peer.slice(0, 8)} sent no body`);
         return checked(peer, await readBody(resp, progress));
       },
@@ -1092,6 +1105,7 @@ export class SmokeStore {
       } catch (e) {
         throw new Error(`push ${peerSmokeAddr.slice(0, 8)}: ${smokeErrStr(e)}`);
       }
+      unread(resp);
       if (!resp.ok) throw new Error(`push ${peerSmokeAddr.slice(0, 8)} returned ${resp.status}`);
     };
     await Promise.race([push(), timeout]);
@@ -1100,17 +1114,34 @@ export class SmokeStore {
   async fetchBlockFromProvider(smokeAddr: string, cidStr: string, timeoutMs = 8_000): Promise<Uint8Array> {
     this.assertStarted();
     const url = `http://${smokeAddr}:${SMOKE_BLOCK_PORT}/block/${cidStr}`;
-    const timeout = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`spot-check timeout after ${timeoutMs}ms`)), timeoutMs));
-    const fetch = async (): Promise<Uint8Array> => {
+    return within(timeoutMs, 'spot-check', async (signal) => {
       let resp: Response;
       try { resp = await this.peerFetch(smokeAddr, url, { headers: WHOLE_RANGE }); }
       catch (e) { throw new Error(`spot-check peer ${smokeAddr.slice(0, 8)}: ${smokeErrStr(e)}`); }
-      if (isEmptyBlock(resp)) { resp.body?.cancel().catch(() => {}); return new Uint8Array(0); }
-      if (!resp.ok) throw new Error(`spot-check peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`);
-      return readBody(resp);
-    };
-    return Promise.race([fetch(), timeout]);
+      if (isEmptyBlock(resp)) { unread(resp); return new Uint8Array(0); }
+      if (!resp.ok) { unread(resp); throw new Error(`spot-check peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
+      return readBody(resp, undefined, { signal });
+    });
+  }
+
+  /** Bytes [start, end) of a block at one provider, as it sent them: the caller compares them (storage/data-checks.ts). */
+  async fetchRangeFromProvider(smokeAddr: string, cidStr: string, start: number, end: number, timeoutMs = 8_000): Promise<Uint8Array> {
+    this.assertStarted();
+    return within(timeoutMs, 'range', async (signal) => {
+      const resp = await this.peerFetch(smokeAddr, `http://${smokeAddr}:${SMOKE_BLOCK_PORT}/block/${cidStr}`,
+        { headers: { Range: `bytes=${start}-${end - 1}` } });
+      if (!resp.ok) { unread(resp); throw new Error(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
+      if (resp.status !== 200) return readBody(resp, undefined, { signal, max: end - start });
+      return (await readBody(resp, undefined, { signal })).slice(start, end);   // Range not honoured: the whole block
+    });
+  }
+
+  /** Puts verified bytes in the place of a damaged local copy of one of this device's own blocks. */
+  async replaceBlock(cidStr: string, data: Uint8Array): Promise<void> {
+    this.assertStarted();
+    // The browser reads its small store first, so a damaged copy there would hide the new one. A server's write repairs in place.
+    if (!this.blocks.serve) await this.blocks.delete(cidStr);
+    await this.blocks.write(cidStr, data, 'large', true);
   }
 
   /**
@@ -1140,7 +1171,7 @@ export class SmokeStore {
       try { resp = await this.peerFetch(smokeAddr, url, { headers: { Range: `bytes=0-${bytes - 1}` } }); }
       catch (e) { throw new Error(`throughput peer ${smokeAddr.slice(0, 8)}: ${smokeErrStr(e)}`); }
       const t0 = performance.now();
-      if (!resp.ok || !resp.body) throw new Error(`throughput peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`);
+      if (!resp.ok || !resp.body) { unread(resp); throw new Error(`throughput peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
       const range = /\/(\d+)$/.exec(resp.headers.get('content-range') ?? '');
       reader = resp.body.getReader();
       let got = 0;
@@ -1220,9 +1251,26 @@ export class SmokeStore {
     return out;
   }
 
+  /** On a server also its bytes: a file whose custody was lost keeps its records for a withdrawal to reach (dropLost). */
   async isCached(cidStr: string): Promise<boolean> {
     this.assertStarted();
-    try { return await this.fs.exists(`/cached/${cidStr}`); } catch { return false; }
+    try {
+      return await this.fs.exists(`/cached/${cidStr}`) && (!this.blocks.lease || await this.blocks.has(cidStr));
+    } catch { return false; }
+  }
+
+  /**
+   * A file whose custody this node lost on its own (a block evicted or gone): the blocks left stay, uncounted, for a
+   * repair or a returning block to reuse. Its root goes unless a file held whole counts it: every spot check and
+   * probe asks for the root, and a file not whole must answer none. Its records stay for a withdrawal to reach, and
+   * go with its last block.
+   */
+  async dropLost(root: string): Promise<void> {
+    this.assertStarted();
+    let left = false;
+    for (const c of await this.reachedBy(root)) if (c !== root && await this.blocks.has(c)) { left = true; break; }
+    if (!left) return this.deleteBlock(root);
+    if (!this.blocks.counted?.(root)) await this.blocks.delete(root);
   }
 
   async listCached(): Promise<string[]> {

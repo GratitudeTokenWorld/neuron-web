@@ -17,6 +17,7 @@ import { accountFigures, describeAccount, type AccountOptions, type Pause } from
 import { watchPause } from './program-pause';
 import { keepSharedKey, type SharedKey } from './program-group';
 import { keepOffer } from './program-offer';
+import { forwardFigures, keepForwarding } from './program-forward';
 import { figure, NOT_KNOWN, RelayStanding, serveStatus, statusEndpoint, type StatusFigures } from './program-status';
 import { exitOnSignals, type Ending } from './program-process';
 
@@ -118,6 +119,11 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
           const last = chain.filter(b => b.type === 'storage-settle').at(-1);
           return last ? new Date(last.timestamp).toISOString() : 'none yet';
         }),
+        lastForwarded: await figure(() => {
+          const f = forwardFigures(chain);
+          // Collected is known only where the main's chain is held here, which a server's ledger rarely does.
+          return f === 'none yet' ? f : { ...f, collected: ledger.isSendClaimed(f.hash) ? true : NOT_KNOWN };
+        }),
         reachableFromOutside: NOT_KNOWN,
         peerId: await figure(() => s.node.net.libp2p.peerId.toString()),
         paused: store.pause(),
@@ -126,7 +132,12 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
     };
     const status = await serveStatus(statusEndpoint(cfg.dataDir), snapshot);
     let stopped = false;
-    let wake = () => {};
+    const wakers = new Set<() => void>();
+    const sleep = (ms: number) => new Promise<void>(ok => {
+      const wake = () => { clearTimeout(t); wakers.delete(wake); ok(); };
+      const t = setTimeout(wake, ms);
+      wakers.add(wake);
+    });
     const ownChain = () => s.node.ledger.getAccountChain(s.pub);
     const registerBlock = () => ownChain().filter(b => b.type === 'storage-register').at(-1);
     void keepOffer(cfg.offerGB, {
@@ -137,9 +148,10 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
       resend: (hash) => { const b = ownChain().find(x => x.hash === hash); if (b) s.node.net.publishEngineBlock(b); },
       onRelays: (held) => { standing.onRelays = held; },
       log: io.log,
-      sleep: (ms) => new Promise<void>(ok => { const t = setTimeout(ok, ms); wake = () => { clearTimeout(t); ok(); }; }),
+      sleep,
       stopped: () => stopped,
     });
+    void keepForwarding({ forward: () => s.forwardEarnings(), log: io.log, sleep, stopped: () => stopped });
     io.log(`running: offering ${cfg.offerGB} GB from ${cfg.blocksDir}${store.account ? ` (${cfg.localGB} GB of it) in front of ${describeAccount(store.account.where)}` : ''}`);
     await store.running();
     return {
@@ -149,7 +161,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
       stop: async () => {
         if (stopped) return;
         stopped = true;
-        wake();
+        for (const wake of [...wakers]) wake();
         unwatchPause();
         shared?.stop();
         await status.close();

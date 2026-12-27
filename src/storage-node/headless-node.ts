@@ -18,7 +18,11 @@ import { checkMarkDir, hasPublished, markPublished } from './published-mark';
 import { installServerConstants, PRODUCTION_RELAYS } from './headless-constants';
 import { answeredHeadIndex, onQuorum, publishQuorum, relayHeads, type AskOptions } from './headless-relay-heads';
 import { QuorumWriteGate } from '../network/node/own-writes';
+import { checkpointBeforeSend, checkpointDue } from '../network/node/checkpoints';
+import { fetchProviderGenesis, relayHttpBase } from '../network/account-resolver';
+import type { KeptReceipts } from '../network/storage/economy';
 import { ConfigError } from './program-config';
+import { forwardPlan, revokeServed, type ForwardResult } from './program-forward';
 
 export interface ServerNodeOptions {
   dataDir: string;
@@ -57,6 +61,8 @@ export interface ServerNode {
   setPaused(p: number | 'full' | undefined): void;
   /** The shared key of the account its blocks are in, named in its beacons beside the device's (StorageManager.setAccountGroup). */
   setAccountGroup(key: { pub: string; priv: string } | undefined): void;
+  /** One try at sending what the chain can spend to the main account in its genesis (program-forward.ts), as one own-chain write. */
+  forwardEarnings(): Promise<ForwardResult>;
   stop(): Promise<void>;
 }
 
@@ -66,6 +72,7 @@ const MISSING_HELP = '. If it never finished joining, or its records are gone fo
 
 const keyName = (network: string) => `storage_node_key_${network}`;
 const requestName = (network: string) => `storage_node_join_request_${network}`;
+const receiptsName = (network: string) => `storage_node_receipts_${network}`;
 
 function deviceKey(kv: KeyValueStore, network: string, dataDir: string): KeyPair | null {
   const raw = kv.get(keyName(network));
@@ -151,9 +158,12 @@ async function startOnce(o: ServerNodeOptions): Promise<ServerNode> {
       // `missing` is this disk's own fact. The others are relays' words, and one relay's lie must not stop a node for good.
       throw check.reason === 'missing' ? new ConfigError(why + MISSING_HELP) : new Error(why);
     }
+    let kept: KeptReceipts | undefined;
     if (head()) {
       started.addLocalKey(pub, appKeys);
       void gate.settle(pub);   // the check asks less than the publish quorum: a head short of it is sent again
+      // Before the node takes a receipt: what readers handed it before a restart is income not yet settled.
+      kept = started.storage.keepReceiptsIn(dir.kv, receiptsName(network));
     }
     log(`started as ${pub.slice(0, 12)}… with its chain to #${head()?.index ?? -1}`);
     if (quorum === relays.length) {
@@ -169,6 +179,16 @@ async function startOnce(o: ServerNodeOptions): Promise<ServerNode> {
     const headOnQuorum = async () => { const h = head(); return !h || onQuorumNow(h.hash); };
     const published = async (hash: string): Promise<Outcome> => await onQuorumNow(hash)
       ? { ok: true } : { ok: false, error: `written, but fewer than ${quorum} relay(s) hold it yet` };
+
+    // A revoke is for good: once seen, nothing more is asked or sent.
+    const bases = () => relays.map(relayHttpBase).filter((b): b is string => !!b);
+    let revoked = false;
+    const isRevoked = async (main: string): Promise<boolean> => {
+      if (revoked || started.ledger.cutOffOf(pub)) return revoked = true;
+      const answers = await fetchProviderGenesis(bases(), network, [pub], ask.fetchFn);
+      return revoked = revokeServed(answers, pub, main, started.ledger.checkpointPolicy);
+    };
+    const spendable = () => BigInt(started.ledger.getAccountBalance(pub));
 
     let stopped = false;
     return {
@@ -209,10 +229,36 @@ async function startOnce(o: ServerNodeOptions): Promise<ServerNode> {
       writesWaiting: () => gate.waiting(pub),
       setPaused: (p) => started.storage.setPaused(p),
       setAccountGroup: (key) => started.storage.setAccountGroup(key),
+      async forwardEarnings(): Promise<ForwardResult> {
+        const first = forwardPlan(started.ledger.getAccountChain(pub), spendable(), Date.now());
+        if (!('amount' in first)) return first;
+        if (await isRevoked(first.to)) return { revoked: true };
+        // createSend names the payee only once this ledger knows its account.
+        if (!await started.resolveAccount(first.to)) return { error: 'the account could not be looked up on the relays' };
+        // The yearly checkpoint makes old blocks prunable (ARCHITECTURE §4.6); one written only to cover the send
+        // would not help: light claims of a device's sends are refused anyway (§10.7).
+        // Added to the ledger only: the gate saves it before it gossips it, so the relays are never ahead of the disk.
+        const due = checkpointDue(started.ledger.getAccountChain(pub), first.amount, Date.now());
+        if (due === 'period' || due === 'length') {
+          const cp = await gate.run(pub, async () => {
+            const r = await checkpointBeforeSend(started.ledger, bases(), pub, engine, first.amount, Date.now(), ask.fetchFn);
+            return r.block ? null : r.error ?? null;   // createCheckpoint adds it to the ledger; the gate saves it
+          });
+          if (cp) log(`checkpoint before the forward not written: ${cp}`);
+          // The gate lets no write past a head the quorum does not hold yet: waited for as registerProvider does.
+          else if (!await headOnQuorum()) return { wait: `the checkpoint is not on ${quorum} relay(s) yet` };
+        }
+        // Nothing but a forward spends from this chain, so what it can spend has only grown since `first`.
+        const r = await gate.run(pub, async (): Promise<ForwardResult> => {
+          const res = await started.ledger.createSend(pub, first.to, Number(first.amount), engine);
+          return res.block ? { sent: { amount: first.amount, hash: res.block.hash } } : { error: res.error ?? 'not sent' };
+        });
+        return r ?? { wait: `the last block is not on ${quorum} relay(s) yet` };
+      },
       async stop() {
         if (stopped) return;   // a second stop must not free the process for another node while one runs
         stopped = true;
-        try { await gate.stop(); await started.stop(); await dir.close(); } finally { running = false; }
+        try { await gate.stop(); await started.stop(); kept?.stop(); await dir.close(); } finally { running = false; }
       },
     };
   } catch (e) {

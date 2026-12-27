@@ -9,6 +9,7 @@ import { computeCID } from '../network/smoke/cid';
 import { FileSystemBackend } from '../storage/fs-backend';
 import { ServedBlocks } from './block-store-served';
 import { RecordDir } from './file-records-dir';
+import { hexOfBlockName } from '../storage/block-name';
 
 /** The app's SmokeStore and block handler on a server's disk and records, real files, no transport. */
 
@@ -131,6 +132,49 @@ describe('a server node: SmokeStore on ServedBlocks and RecordDir', () => {
     const lost: string[][] = [];
     n.store.onCustodyLost = (f) => lost.push(f);
     expect(lost).toEqual([[aCid]]);
+  });
+});
+
+describe('a server node: one lost block does not cost a file', () => {
+  async function* chunks(bytes: Uint8Array, size = 1000) { for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size); }
+  const block = async (size: number) => { const bytes = new Uint8Array(randomBytes(size)); return { bytes, name: await computeCID(bytes) }; };
+
+  it('the rest stays as spares, also over a restart, its root goes, and the block put back makes the file whole without fetching the rest', async () => {
+    let n = await node();
+    const drops: Promise<void>[] = [];
+    const listen = () => { n.store.onCustodyLost = files => { for (const f of files) drops.push(n.store.dropLost(f)); }; };
+    listen();
+    const owner = { uploaderPub: 'alice', publishedAt: 1_000 };
+    const [r, a, g] = await Promise.all([block(600), block(2000), block(2000)]);
+    for (const x of [r, a, g]) { await n.blocks.write(x.name, x.bytes); await n.store.markCached(x.name); await n.store.recordOwner(x.name, owner); }
+    await n.store.saveCacheGroup(r.name, [a.name, g.name]);
+    expect(await n.store.noteLease(r.name, [r.name, a.name, g.name])).toEqual([]);
+    expect(n.blocks.counted(r.name)).toBe(true);
+
+    const hex = hexOfBlockName(g.name);
+    await fs.rm(join(dir, 'blocks', hex.slice(0, 2), hex));
+    expect(await n.store.hasLocalBlock(g.name)).toBe(false);
+    await vi.waitFor(() => expect(drops.length).toBeGreaterThan(0));
+    await Promise.all(drops.splice(0));
+    const kept = () => [r, a, g].map(x => n.blocks.keeper.classOf(x.name));
+    expect(kept()).toEqual([undefined, 'spare', undefined]);
+    expect(await n.store.noteLease(r.name, [r.name, a.name, g.name])).toEqual([r.name, g.name]);
+
+    // Over a restart the loss is told again and changes nothing: what is left stays, the records too.
+    await stopAll();
+    n = await node();
+    listen();
+    await Promise.all(drops.splice(0));
+    expect(kept()).toEqual([undefined, 'spare', undefined]);
+    expect(await n.store.cascadeOf(r.name, 'alice')).toEqual([a.name, g.name]);
+
+    const write = vi.spyOn(n.blocks, 'write');
+    await n.blocks.intake(g.name, chunks(g.bytes), 1_048_576, () => true);   // the block back, pushed
+    for (const c of [r, a, g]) {
+      if (!(await n.store.isCached(c.name))) await n.store.cache(c.name, 1_000, undefined, owner).catch(() => n.blocks.write(c.name, c.bytes));
+    }
+    expect(write.mock.calls.map(c => c[0])).toEqual([r.name]);   // only the root fetched again; `a` reused
+    expect(await n.store.noteLease(r.name, [r.name, a.name, g.name])).toEqual([]);
   });
 });
 

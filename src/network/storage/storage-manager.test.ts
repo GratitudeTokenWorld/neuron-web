@@ -49,6 +49,7 @@ function manager(known: Record<string, { smokeAddr?: string; deviceId?: string; 
     fetchBlockFromProvider: vi.fn(async (addr: string) => { fetched.push(addr); return new Uint8Array([1]); }),
     verifyBlockIntegrity: vi.fn(async (_cid: string, _bytes: Uint8Array) => true),
     deleteBlock: vi.fn(async (_cid: string) => {}),
+    dropLost: vi.fn(async (_cid: string) => {}),
   };
   const net = { saveTrackedCid: () => {} };
   const sm = new StorageManager(ledger as never, net as never, store as never, new Map([[ME, {} as never]]));
@@ -519,19 +520,20 @@ describe('StorageManager — what a server\'s space keeper reports', () => {
     const net = { running: true, isRunning: () => true, on: () => {}, saveTrackedCid: () => {}, loadTrackedCids: async () => [], loadFileIndex: async () => [] };
     const store: Record<string, unknown> = {
       setProviderClassifier() {}, setBlockPushHandler() {}, addPeerFallback() {}, isStarted: () => true,
-      getSmokeHostname: async () => 'me-addr', listCached: async () => [], deleteBlock: vi.fn(async () => {}),
+      getSmokeHostname: async () => 'me-addr', listCached: async () => [], deleteBlock: vi.fn(async () => {}), dropLost: vi.fn(async () => {}),
     };
     const sm = new StorageManager(testLedger(), net as never, store as never, new Map());
     vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
     try {
       await sm.start();
       (store.onCustodyLost as (f: string[]) => void)(['root']);
-      await vi.waitFor(() => expect(store.deleteBlock).toHaveBeenCalledWith('root'));
+      await vi.waitFor(() => expect(store.dropLost).toHaveBeenCalledWith('root'));
+      expect(store.deleteBlock).not.toHaveBeenCalled();
       sm.stop();
     } finally { vi.useRealTimers(); }
   });
 
-  it('a file whose custody was lost is dropped as a lapsed lease\'s discards are, and presence moves', async () => {
+  it('a file whose custody was lost is handed to the store as lost, never deleted whole, and presence moves', async () => {
     const { sm, store } = manager({});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const updated = vi.fn();
@@ -540,7 +542,7 @@ describe('StorageManager — what a server\'s space keeper reports', () => {
     const forget = vi.spyOn(inner.signals, 'forget');
     const broadcast = vi.spyOn(inner, 'broadcastStorageStatsForLocalProviders').mockResolvedValue();
     await (sm as unknown as { dropLostCustody(f: string[]): Promise<void> }).dropLostCustody(['root-a', 'root-b']);
-    expect(store.deleteBlock.mock.calls).toEqual([['root-a'], ['root-b']]);
+    expect([store.dropLost.mock.calls, store.deleteBlock.mock.calls]).toEqual([[['root-a'], ['root-b']], []]);
     // Its demand and read signals go with it, and the new holdings are posted.
     expect(forget.mock.calls).toEqual([['root-a'], ['root-b']]);
     expect(broadcast).toHaveBeenCalledTimes(1);

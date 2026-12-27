@@ -134,6 +134,8 @@ export class ServedBlocks implements LocalBlocks {
     for (const [file] of this.keeper.leases()) if (!file.startsWith(OWN)) await this.keeper.lapse(file);
   }
 
+  counted(cid: string): boolean { return this.keeper.classOf(cid) === 'leased'; }
+
   close(): Promise<void> { return this.keeper.close(); }
 }
 

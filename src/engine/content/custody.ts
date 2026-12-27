@@ -445,6 +445,9 @@ export class CustodySignals {
     return n;
   }
 
+  /** Failures in a row so far. */
+  failuresOf(cid: string, pub: string): number { return this.failures.get(this.key(cid, pub)) ?? 0; }
+
   /** Has this holder failed often enough to lose the assignment? */
   shouldEvict(cid: string, pub: string): boolean {
     return (this.failures.get(this.key(cid, pub)) ?? 0) >= FAILURES_BEFORE_EVICTION;
