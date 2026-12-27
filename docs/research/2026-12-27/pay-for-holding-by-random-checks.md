@@ -261,8 +261,16 @@ do work:
    - Always: the uploader sends every copy itself, ten times the file, and the extra copies of a popular file cannot be made
      while it is away. A plain copy can stand in for safety, unpaid until the uploader replaces it.
 
-**Suggested:** 1 for S3 accounts now, with Amazon's date where it exists; 2 for private files later, if borrowing between
-holders turns out to matter.
+**Suggested split (2026-12-27, being attacked):**
+
+| | Method |
+|---|---|
+| **A. Private files, on any storage** | Each holder's copy is encrypted with a key of its own, derived from the owner's key and the copy's number. The owner signs the fingerprint of every copy. The holder answers questions about its own copy; no time limit |
+| **B. Public files on an S3 account** | The checker reads the pieces at the provider. Amazon: one-minute links, one per piece, and Amazon's date. Others: a read-only key for the day, used without warning |
+| **C. Public files on a disk** | The timed chain of 100 questions, copies far apart, holders drawn at random |
+
+A string that is only added to a copy does not help: a cheater keeps the string, fetches the file and adds it. It has to
+change every byte.
 
 An S3-compatible server on the operator's own disk (Garage, SeaweedFS, RustFS)
 adds nothing: the node already uses that disk directly. Floci is a local AWS
