@@ -468,3 +468,28 @@ describe('turn slide defence: which term binds (DERIVED from the constants)', ()
     expect(bindsAt * HOLD_FRACTION).toBeGreaterThan(CENTRE_DRIFT_MAX);
   });
 });
+
+describe('the head turn in the judge\'s log: had they moved before it, or did the turn carry the face?', () => {
+  const turned = (k: number, centreX: number) => at({ yaw: NEUTRAL.yaw + YAW_DELTA * k, skew: SKEW_DELTA * k, centreX });
+
+  it('someone who moved between setup and the turn starts past the limit', () => {
+    const det = detector('look-left');
+    expect(drive(det, 4, e => (e < 500 ? at({ centreX: 0.62 }) : turned(1.5, 0.64))).passed).toBe(false);
+    expect(det.turnText()).toBe('face0.300 start0.120 far1.50@0.140 inplace0.00');
+  });
+
+  it('someone whose turn carried the face starts in place and drifts at the furthest point', () => {
+    const det = detector('look-left');
+    expect(drive(det, 4, e => (e < 500 ? at() : e < 750 ? turned(0.8, 0.55) : turned(2, 0.61))).passed).toBe(false);
+    expect(det.turnText()).toBe('face0.300 start0.000 far2.00@0.110 inplace0.80');
+  });
+
+  it('is there for a turn that passed, and empty for every other action', () => {
+    const det = detector('look-left');
+    expect(drive(det, 8, LIVE['look-left']).passed).toBe(true);
+    expect(det.turnText()).toMatch(/^face0\.300 start0\.000 far1\.\d\d@0\.0\d\d inplace1\.\d\d$/);
+    const smile = detector('smile');
+    drive(smile, 8, LIVE.smile);
+    expect(smile.turnText()).toBe('');
+  });
+});

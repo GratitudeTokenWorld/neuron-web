@@ -48,6 +48,8 @@ export interface SessionStats {
   near: number; movedFrames: number;
   /** On a close-eyes timeout only: ChallengeDetector.eyesText. */
   eyesNear: string;
+  /** ChallengeDetector.turnText of the head turn, passed or not. Log only. */
+  turn: string;
   /** Frames without a face in which the person was told to turn back (ChallengeDetector.missed). */
   overTurned: number;
   /** eyeChangeText: did the picture change when the eyes closed? Logged to choose a limit from; NOTHING may decide on it yet (D0b.8). */
@@ -64,7 +66,7 @@ export interface SessionStats {
 }
 export const newSessionStats = (): SessionStats => ({
   frames: 0, faces: 0, misses: 0, maxGapMs: 0, lumaSum: 0, width: 0, height: 0, sweepMax: -1, seconds: [],
-  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], near: -1, movedFrames: 0, eyesNear: '', overTurned: 0, eyes: 'none', presence: '',
+  noFace: 0, multiFrames: 0, undecodable: 0, fallbacks: 0, lastFrac: -1, maxFrac: -1, stage: 'queued', passed: [], near: -1, movedFrames: 0, eyesNear: '', turn: '', overTurned: 0, eyes: 'none', presence: '',
 });
 
 export type CaptureFailure =
@@ -80,19 +82,21 @@ export type CaptureFailure =
   | { kind: 'identity' }
   | { kind: 'closed' };
 
+export const meanLuma = (s: SessionStats): string => (s.frames ? String(Math.round(s.lumaSum / s.frames)) : '-');
+
 /**
  * The `[Judge] check failed` line: the outcome, the stage it ended in, why frames missed, the face size, and the
  * presence numbers (no-face run in ms AND frames, limits, elapsed). Counts and times only — never an image or a descriptor.
  */
 export function failureLine(f: CaptureFailure, s: SessionStats): string {
   const r = f as { reason?: string; action?: string };
-  const luma = s.frames ? Math.round(s.lumaSum / s.frames) : '-';
   const frac = (x: number) => (x < 0 ? '-' : x.toFixed(3));
   return `${f.kind}${r.reason ? `:${r.reason}` : r.action ? `:${r.action}` : ''} stage=${s.stage} passed=${s.passed.join(',') || '-'}`
     + (s.near < 0 ? '' : ` near=${s.near.toFixed(2)} moved=${s.movedFrames}f`)
     + (s.eyesNear ? ` ear=${s.eyesNear}` : '')
+    + (s.turn ? ` turn=[${s.turn}]` : '')
     + ` frames=${s.frames} faces=${s.faces} noface=${s.noFace} multi=${s.multiFrames} undecodable=${s.undecodable} stalls=${s.misses} fallback=${s.fallbacks} turnback=${s.overTurned}`
-    + ` framegap=${s.maxGapMs}ms size=${s.width}x${s.height} luma=${luma} frac=${frac(s.lastFrac)}/max${frac(s.maxFrac)}`
+    + ` framegap=${s.maxGapMs}ms size=${s.width}x${s.height} luma=${meanLuma(s)} frac=${frac(s.lastFrac)}/max${frac(s.maxFrac)}`
     + (s.sweepMax >= 0 ? ` sweepDist=${s.sweepMax.toFixed(3)}` : '')
     + ` eyes=[${s.eyes}]`
     + (s.seconds.length ? ` second=[${s.seconds.map(x => `s${x.score}/ov${x.overlap}/sz${x.size}`).join(' ')}]` : '')
@@ -321,6 +325,7 @@ class Judge {
       }
       // The recorded offset, not Date.now(): a re-judge replays exactly these times.
       const step = detector.step(metricsOf(d.pts, sizeOf(d)), d.t);
+      this.stats.turn = detector.turnText() || this.stats.turn;
       this.ev.cue(step.cue);
       if (step.kind === 'pass') return { from, pass: d.idx };
       if (step.kind === 'progress') { near = Math.max(near, step.progress); if (step.cue.label === TURN_IN_PLACE) moved++; }

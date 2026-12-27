@@ -144,6 +144,9 @@ export class ChallengeDetector {
   /** Turns: how far the last seen face was turned (1 = the limit), whatever its drift, and the frames without a face since. */
   private turned = 0;
   private missedRun = 0;
+  /** Turns, for the judge's log (turnText): the first frame's drift, the furthest turn whatever its drift, the furthest in place. */
+  private turnStart = -1;
+  private turnFar = 0; private turnFarDrift = 0; private turnInPlace = 0;
   private browNeutral = 0;
   private earSdNeutral = 0;
   /** Peak weakest-signal ratio seen so far — what onPass reports. */
@@ -318,6 +321,9 @@ export class ChallengeDetector {
     const agree = Math.sign(signed) === Math.sign(skewΔ);
     this.turned = agree ? Math.min(delta / YAW_DELTA, Math.abs(skewΔ) / SKEW_DELTA) : 0;
     this.log.frames(`turn jawΔ=${signed.toFixed(4)}/±${YAW_DELTA} skewΔ=${skewΔ.toFixed(4)}/±${SKEW_DELTA} drift=${driftΔ.toFixed(4)}/${CENTRE_DRIFT_MAX} explains=${explained.toFixed(4)} agree=${agree}`);
+    if (this.turnStart < 0) this.turnStart = driftΔ;
+    if (this.turned > this.turnFar) { this.turnFar = this.turned; this.turnFarDrift = driftΔ; }
+    if (stayedPut) this.turnInPlace = Math.max(this.turnInPlace, this.turned);
     // Safety terms hold throughout; only the magnitudes get hysteresis, so a
     // slide never sneaks through the hold.
     const safe = agree && stayedPut && rotationDominates;
@@ -505,6 +511,16 @@ export class ChallengeDetector {
   eyesText(): string {
     const b = this.eyesBest;
     return b ? `open${b.open.toFixed(3)}/need${b.need.toFixed(3)}/got${(b.open - b.mean).toFixed(3)}` : '';
+  }
+
+  /**
+   * A head turn, for the judge's log: face size at rest, drift from the setup position on the action's first frame, the
+   * furthest turn (1 = the limit) with the drift it had, and the furthest within the drift limit. Tells someone who had
+   * already moved from someone whose turn itself carried the face past the limit. '' = no reading.
+   */
+  turnText(): string {
+    if (this.turnStart < 0) return '';
+    return `face${this.neutral ? this.neutral.frac.toFixed(3) : '-'} start${this.turnStart.toFixed(3)} far${this.turnFar.toFixed(2)}@${this.turnFarDrift.toFixed(3)} inplace${this.turnInPlace.toFixed(2)}`;
   }
 
   /** The close-eyes rolling open-eye reference right now (for tests/traces). */

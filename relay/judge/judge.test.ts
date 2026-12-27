@@ -502,6 +502,8 @@ describe('the multi-face log (T1 2026-12-20: 4 of 105 frames during a phone look
     const stats = { ...newSessionStats(), stage: 'action:look-left', near: 0.914, movedFrames: 7 };
     expect(failureLine({ kind: 'challenge', action: 'look-left' }, stats)).toMatch(/^challenge:look-left stage=action:look-left passed=- near=0\.91 moved=7f /);
     expect(failureLine({ kind: 'presence' }, newSessionStats())).not.toMatch(/near=/);
+    expect(failureLine({ kind: 'challenge', action: 'look-left' }, { ...stats, turn: 'face0.290 start0.010 far2.00@0.110 inplace0.91' })).toContain(' turn=[face0.290 start0.010 far2.00@0.110 inplace0.91] ');
+    expect(failureLine({ kind: 'presence' }, newSessionStats())).not.toMatch(/turn=/);
   });
 });
 

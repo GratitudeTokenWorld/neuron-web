@@ -276,11 +276,13 @@ set by the kernel; Node, 1.5 GB of random data read cold). Seconds for 100 quest
   4.9–5.9, US east 12.8.
 - In a browser (`read-browser.mjs`): parts stored as files 0.07–0.11 s, 0.21–0.36 with Chrome's CPU slowed six times.
   Smaller blocks in IndexedDB 0.20–0.42, and **0.96–1.15 s** slowed, because each read brings the whole block.
-- So the phone model above (0.94 s) was three to nine times too slow, except for small blocks in IndexedDB. No real phone or
-  memory card was measured.
+- So the phone model above (0.94 s) was three to nine times too slow in a browser on a PC, except for small blocks in IndexedDB.
+- **A real phone** (`phone-test.mjs`, MEASURED 2026-12-27: one Android phone, 8 cores, Chrome 157, which reports 4 GB of memory; the
+  test alone, no line in between): parts stored as files 0.79 s, slowest 1.08; smaller blocks in IndexedDB 1.22 s, slowest 1.47.
+  About ten times slower than the PC, and near the phone model after all. One phone, not an old one, no memory card, no iPhone.
 
-**Limit and wait.** An honest device needs at most about 1.2 s plus its line, so a limit of **2.5 s** leaves room for a bad
-mobile connection. With a wait of **0.2 s** a borrower must then keep 94–96 % itself (`answer-delay.mjs`, DERIVED); 85–91 %
+**Limit and wait.** An honest device needs at most about 1.5 s plus its line (the phone above), so a limit of **2.5 s** leaves about 1 s for a bad
+mobile connection and for a slower phone, less than assumed when it was chosen. With a wait of **0.2 s** a borrower must then keep 94–96 % itself (`answer-delay.mjs`, DERIVED); 85–91 %
 with 0.1 s. Price for readers (DERIVED from the fetch plan): a small file takes about three requests in a row, so 0.6 s more
 unless the manifest and the first piece are asked for together.
 
@@ -321,7 +323,7 @@ continent. Copies within 1,000 km of each other are common (53 % at 10 devices),
 check. Below 4 people three independent checkers do not exist. **Starting rule proposed:** below 20 devices, pay with
 one pass from whoever is there, and let a stated place count until quick answers contradict it.
 
-**Still not measured:** a real phone, a memory card (`phone-test.mjs` is a page for both), a partner that helps a cheater, and how a check is
+**Still not measured:** an old phone, a memory card, an iPhone (`phone-test.mjs` is a page for all three), a partner that helps a cheater, and how a check is
 hidden among ordinary reads.
 
 ## Space for space
