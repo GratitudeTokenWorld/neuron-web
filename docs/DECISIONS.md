@@ -257,6 +257,20 @@ His words for the list: "Your recommendations go for all, except for 1, research
 | **Revoking a lost device also covers the NFTs on it** | **built 2026-12-24** (ARCHITECTURE §10.7) |
 | **2026-12-26 — the two relays rebuilt** on a fresh network, generation 9 ("Start the 2 nodes again"; CLOUD.md → *Relay boxes*) | built `47ca823`; updated in place the same day, last to `f593cc6` |
 
+### 2026-12-27 — storage rewards, back to paying for holding
+
+Direction only: nothing is built, and the open parts are in
+[the draft](research/2026-12-27/pay-for-holding-by-random-checks.md).
+
+| decision | his words | built |
+|---|---|---|
+| **Holding is paid, reads are not.** Replaces paying per read (#30, and "no reward if there is no read" behind #33) once built | "Yes this is the right direction and instead of paying for reads which creates many problems we increase the number of copies for popular files" | — |
+| **The storer's 10 UNIT per GB per 30 days goes to the ten holders, 1 each**, instead of being burned (D2) | "I agree with paying 1 unit for the 10 copies" | — |
+| **Holding is proven by bursts of tiny random checks from other devices**, which also show a failing drive; spinning disks are not meant to be used | "A burst of tiny checks is also a good check for drive degradation/health and as for disk drives they should not use it in the first place" | — |
+| **A popular file gets more copies until no device is under heavy load** (extends D32 (c)). Who pays for copies past ten is open | "until the demand will create uniform demand so that no device is under intense operation" | — |
+| **The free gigabyte needs 10 GB offered to the network for free** | "in order to have 1 free GB you need to have 10GB free space yourself to offer for free to the network" | — |
+| **The tax above 2M UNIT (D28) is about owning UNIT**, not part of storage rewards | "the taxation system was in general for owning UNIT" | — |
+
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
 
 Paths are under `src/engine/content/` unless given. After the 2026-10-17

@@ -1,7 +1,8 @@
 # Pay for holding, proven by random checks
 
-> **Status, 2026-12-27: a draft for Lucian. Nothing here is decided or built,
-> and nobody has attacked it yet.** He asked to go back from paying per read to
+> **Status, 2026-12-27: a draft. The direction is decided (DECISIONS
+> 2026-12-27); the open parts are not. Nothing is built, and nobody has attacked
+> it yet.** He asked to go back from paying per read to
 > proof of storage: random daily checks between devices, timed so that a holder
 > cannot fetch the bytes first. Earlier evidence:
 > [D22](../2026-12-21/D22-paying-for-holding.md). The tax above 2M UNIT is about
@@ -66,12 +67,49 @@ primary CID. For a file with a manifest that is the manifest; `additionalCids`,
 the data blocks, are never checked. A holder can drop them and keep its lease.
 Worth fixing whatever is decided here.
 
+## Copies past ten
+
+**Rule proposed:** one copy per 50 GB read a day, never fewer than ten. 50 GB a
+day is about 5 Mbit/s of upload (ASSUMED). A device that just read the file keeps
+it, so no new transfer is needed. Copies past ten earn the same 1 UNIT per GB per
+30 days, in new UNIT, by the day, and end when demand falls.
+
+| file | copies | new UNIT that day | paying per read |
+|---|---|---|---|
+| 3 MB photo, 1M readers a day | 60 | 0.01 | 3,000 |
+| 1 GB video, 500 a day | 10 | 0 | 500 |
+| 1 GB video, 10,000 a day | 200 | 6 | 10,000 |
+| 1 GB video, 1M a day | 20,000 | 667 | 1,000,000 |
+
+**Faking it** (DERIVED): each verified human counts once per file per day, and
+for at most 100 GB a day (ASSUMED cap). A ring then gains at most 2 UNIT per
+person per 30 days, whatever its size, needs over 500 people per 1 GB file before
+the first extra copy, and must really hold the copies. This needs readers counted
+as humans, which the code does not do (§13 S4), and signed read notes, kept as a
+count of demand and no longer as money.
+
+Rejected: sharing the 10 UNIT among all copies (a popular file would pay each
+holder less) and billing the owner (strangers could run up the bill).
+
+## The free gigabyte
+
+Ten offered gigabytes hold other people's free files, unpaid; anything beyond
+them is paid. Nobody is shut out: without offering space, 1 GB costs 10 UNIT per
+30 days, and the signup grant covers that for about 8,200 years (DERIVED). An
+empty offer cannot be proven cheaply; a false one fails once files arrive.
+
+## Storage on an S3 account
+
+A small request takes roughly 100–200 ms (ASSUMED, not measured by us), so 200 in
+a row take 20–40 s and the timed check always fails. Such a node could hold only
+copies locked per holder, which need no deadline.
+
 ## Open
 
-- Who pays for a popular file's extra copies. Newly created UNIT rewards faked
-  popularity; readers' devices passing the file on, unpaid (D32 (b)), does not.
-- Whether holding someone's free gigabyte pays.
 - Who checks while the owner is away, and how a result becomes a payment
   without trusting one checker.
 - What keeps a holder serving readers: checks that look like ordinary reads.
-- Real timings on a phone, an SD card and a spinning disk.
+- Small files, which timing does not protect.
+- A burst touches few pieces, so finding rot needs a slow scan of the whole disk
+  by the device itself as well.
+- Real timings on a phone and an SD card.
