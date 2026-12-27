@@ -57,7 +57,7 @@ import {
 } from './p2p/known-relays';
 import { capSet, PeerRateLimiter } from './p2p/bounded';
 import {
-  fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction, denyDial,
+  fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction, denyDial, askRelays, serverRelayView,
 } from './p2p/relay-info';
 import { NeuronStore } from './p2p/store';
 import type { NodeRecords, TrackedCidRecord, FileIndexRecord } from './node-records';
@@ -70,6 +70,15 @@ let recordsFor: (network: string) => NodeRecords = (network) => new NeuronStore(
 
 /** Where nodes built after this keep their records; IndexedDB by default. A server sets it before building its node. */
 export function useNodeRecords(factory: (network: string) => NodeRecords): void { recordsFor = factory; }
+
+let serverTransport = false;
+
+/**
+ * For nodes started after this: a server (storage-node/). Its relays are the baked list (set from its configuration),
+ * each a gossip direct peer; WebSockets only, with no circuit reservation and no libp2p WebRTC, which nothing uses to
+ * reach a server and whose native code must not stop it. The browser's start is unchanged.
+ */
+export function useServerTransport(on = true): void { serverTransport = on; }
 
 /**
  * How often this node checks it still holds a circuit-relay reservation — the
@@ -106,6 +115,8 @@ export class Libp2pNetwork extends EventEmitter {
   /** accountIds allowed to reset the network (union across relays' /relay-info). */
   private operators: string[] = [];
   private generation = 0;
+  /** Started under useServerTransport. */
+  private server = false;
   private watchedInboxes: Set<string> = new Set();
   private rateLimiter = new PeerRateLimiter();
   private circuitCheckTimer: ReturnType<typeof setInterval> | null = null;
@@ -252,14 +263,17 @@ export class Libp2pNetwork extends EventEmitter {
     await this.store.open();
     await this.loadKnownRelaysFromDB();
 
-    const relayInfo = await fetchRelayInfo();
-    if (!relayInfo) console.warn('[Libp2p] Could not fetch relay info - bootstrap will be skipped');
+    this.server = serverTransport;
+    const server = serverTransport ? serverRelayView(await askRelays(bakedBootstrapAddrs())) : null;
+    const relayInfo = server ? null : await fetchRelayInfo();
+    if (!relayInfo && !server) console.warn('[Libp2p] Could not fetch relay info - bootstrap will be skipped');
     // Catch up to the NETWORK's reset epoch (a device that missed a reset while
     // offline). Aggregated across relays.
-    const status = await fetchNetworkStatus(relayInfo ?? undefined);
+    const status = server ? server.status : await fetchNetworkStatus(relayInfo ?? undefined);
     this.operators = status.operators;
     const networkGeneration = status.generation;
-    const action = generationAction(this.network, this.generation, networkGeneration);
+    const action = server ? 'none' : generationAction(this.network, this.generation, networkGeneration);
+    if (server) this.checkServerGeneration(networkGeneration);
     if (action === 'reset') {
       await this.applyReset(networkGeneration);
       // Emit, as the gossip and poll paths do: `applyReset` clears only IndexedDB;
@@ -274,7 +288,7 @@ export class Libp2pNetwork extends EventEmitter {
 
     // directPeers forces a gossipsub stream to the relay regardless of mesh
     // heuristics; without it no messages flow between browser peers.
-    const gsDirectPeers = relayInfo ? [{
+    const gsDirectPeers = server ? server.directPeers.map(p => ({ id: peerIdFromString(p.peerId), addrs: [multiaddr(p.addr)] })) : relayInfo ? [{
       id: peerIdFromString(relayInfo.peerId),
       addrs: [multiaddr(relayInfo.bootstrapAddr.replace(`/p2p/${relayInfo.peerId}`, ''))],
     }] : [];
@@ -291,7 +305,7 @@ export class Libp2pNetwork extends EventEmitter {
       addresses: {
         // '/p2p-circuit' makes the circuit-relay transport reserve a relay;
         // without it the node never gets a reachable address.
-        listen: ['/p2p-circuit'],
+        listen: server ? [] : ['/p2p-circuit'],
       },
       transports: [
         // dialFilter uses matches(), not the default exactMatch, which rejects
@@ -307,8 +321,10 @@ export class Libp2pNetwork extends EventEmitter {
           };
         })(),
         // Without this, @libp2p/webrtc defaults to Google/Twilio/Cloudflare/Mozilla STUN.
-        webRTC({ rtcConfiguration: { iceServers: stunServersFromBootstrap(bakedBootstrapAddrs()) } }),
-        circuitRelayTransport(),
+        ...(server ? [] : [
+          webRTC({ rtcConfiguration: { iceServers: stunServersFromBootstrap(bakedBootstrapAddrs()) } }),
+          circuitRelayTransport(),
+        ]),
       ],
       connectionEncrypters: [noise()],
       streamMuxers: [yamux()],
@@ -369,22 +385,16 @@ export class Libp2pNetwork extends EventEmitter {
     // No peer-addrs broadcast (DECISIONS.md D8): nothing needs every peer's
     // address. A node is reached through its relay — smoke signalling rides
     // the relays' gossip, and a holder's address is its presence beacon.
-    this.libp2p.addEventListener('self:peer:update', () => this.checkCircuitAddrs());
-    this.circuitCheckTimer = setInterval(() => this.checkCircuitAddrs(), CIRCUIT_CHECK_MS);
+    if (!server) {
+      this.libp2p.addEventListener('self:peer:update', () => this.checkCircuitAddrs());
+      this.circuitCheckTimer = setInterval(() => this.checkCircuitAddrs(), CIRCUIT_CHECK_MS);
+    }
 
     // Refresh operators + reset epoch every 2 min, read as an aggregate across
     // relays: the way a client learns a reset it missed. The generation topic
     // carries only the operator-signed reset itself (clearAll), once — nothing
     // republishes the epoch on a timer (DECISIONS.md D8).
-    this.relayInfoTimer = setInterval(async () => {
-      const info = await fetchRelayInfo(1, 0);
-      const status = await fetchNetworkStatus(info ?? undefined);
-      this.operators = status.operators;
-      if (generationAction(this.network, this.generation, status.generation) === 'reset') {
-        await this.applyReset(status.generation);
-        this.emit('generation:changed', true);
-      }
-    }, 120_000);
+    this.relayInfoTimer = setInterval(() => this.refreshNetworkStatus(), 120_000);
 
     // Ping WebSocket (relay) peers every 10 s: NATs drop idle connections after
     // 20-30 s. WebRTC peers are excluded by the /ws filter.
@@ -401,7 +411,7 @@ export class Libp2pNetwork extends EventEmitter {
 
     // fetchRelayInfo exhausted its retries (relay still starting, e.g. right
     // after a reset): one more attempt 3 s in.
-    if (!relayInfo) {
+    if (!relayInfo && !server) {
       this.later(async () => {
         if (!this.running) return;
         const info = await fetchRelayInfo(3, 2000);
@@ -412,7 +422,7 @@ export class Libp2pNetwork extends EventEmitter {
           } catch { /* ignore - bootstrap will retry automatically */ }
         }
       }, 3000);
-    } else {
+    } else if (relayInfo) {
       this.pinnedRelays.add(relayInfo.bootstrapAddr);
       lsAddRelayAddr(relayInfo.bootstrapAddr);
     }
@@ -529,8 +539,7 @@ export class Libp2pNetwork extends EventEmitter {
           network: this.network, generation: this.generation, operators: this.operators, now: Date.now(),
         });
         if (generation === null) return;
-        await this.applyReset(generation);
-        this.emit('generation:changed', true);
+        await this.adoptReset(generation);
         return;
       }
 
@@ -775,6 +784,45 @@ export class Libp2pNetwork extends EventEmitter {
     this.publish(topicGeneration(this.network), payload);
     await this.applyReset(this.generation);
     return true;
+  }
+
+  /** The 2-min refresh of operators and reset epoch (aggregate across relays); a server asks only its own relays. */
+  async refreshNetworkStatus(): Promise<void> {
+    const status = this.server ? serverRelayView(await askRelays(bakedBootstrapAddrs())).status
+      : await fetchNetworkStatus((await fetchRelayInfo(1, 0)) ?? undefined);
+    this.operators = status.operators;
+    const action = generationAction(this.network, this.generation, status.generation);
+    if (action === 'reset' || (this.server && action !== 'none')) await this.adoptReset(status.generation);
+  }
+
+  /**
+   * A server's epoch at start, from a majority of its relays (−1: none states one). Records that never had an epoch
+   * take it; afterwards another number is a reset (or a renumbering) of the network, which only the operator acts on.
+   */
+  private checkServerGeneration(stated: number): void {
+    if (this.network !== 'testnet') return;
+    if (kv().get(this.genKey) === null) {
+      if (stated < 0) throw new Error('no majority of the relays states the network\'s generation, and these records have none yet: not started');
+      this.generation = stated;
+      this.saveGeneration();
+    } else if (stated >= 0 && stated !== this.generation) {
+      throw new Error(`the network states generation ${stated}, these records ${this.generation}: a server is never reset automatically: not started.`
+        + ' If the network was reset, move this data directory away, start with init on an empty one, and pair the new key');
+    }
+  }
+
+  /**
+   * A reset learned from the network. A server never wipes on its own: its records hold a chain the relays still
+   * serve, and with them gone its key refuses every start (published-mark.ts). It says so; the operator decides.
+   */
+  private async adoptReset(generation: number): Promise<void> {
+    if (this.server) {
+      console.error(`[Libp2p] The network states generation ${generation}, these records ${this.generation}: a server is never reset automatically`);
+      this.emit('generation:refused', generation);
+      return;
+    }
+    await this.applyReset(generation);
+    this.emit('generation:changed', true);
   }
 
   /**

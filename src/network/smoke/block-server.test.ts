@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createBlockHandler, MAX_PUSH_BYTES, type BlockPushHandler } from './block-server';
 import { computeCID } from './cid';
+import { BlockRefusedError, type LocalBlocks } from './local-blocks';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -83,5 +84,56 @@ describe('block server — a pushed block', () => {
     expect(res.status).toBe(400);
     expect(onPush.admit).not.toHaveBeenCalled();
     expect(onPush.received).not.toHaveBeenCalled();
+  });
+});
+
+describe('block server — over a server\'s own blocks', () => {
+  /** A LocalBlocks that serves and takes pushes itself; the browser's stores must stay untouched. */
+  function overServerBlocks(intake: LocalBlocks['intake']) {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const touched: string[] = [];
+    const blocks = {
+      serve: vi.fn(async (req: Request) => new Response(`served ${req.headers.get('range')}`, { status: 206 })),
+      intake: vi.fn(intake),
+    } as unknown as LocalBlocks;
+    const onPush = { admit: vi.fn(async () => true), received: vi.fn() };
+    const browser = new Proxy({}, { get: (_t, k) => { touched.push(String(k)); return async () => { throw new Error('browser store used'); }; } });
+    const handler = createBlockHandler({
+      fs: browser as never, opfs: browser as never, blocks, onReadReceipt: () => undefined, onBlockPush: () => onPush,
+    });
+    return { handler, blocks, onPush, touched };
+  }
+
+  it('a read goes to the server\'s blocks with its Range; a push is streamed to them with admit, then handed on', async () => {
+    const t = overServerBlocks(async (_cid, body, max, admit) => {
+      let n = 0;
+      for await (const c of body as AsyncIterable<Uint8Array>) n += c.length;
+      expect(max).toBe(MAX_PUSH_BYTES);
+      return (await admit(n)) ? n : 0;
+    });
+    const res = await t.handler(new Request('http://peer:5891/block/bafkreiabc', { headers: { Range: 'bytes=0-15' } }));
+    expect([res.status, await res.text()]).toEqual([206, 'served bytes=0-15']);
+    const bytes = new TextEncoder().encode('pushed');
+    const push = await t.handler(new Request('http://peer:5891/block/bafkreiabc', { method: 'POST', body: bytes }));
+    expect(push.status).toBe(200);
+    expect(t.onPush.admit.mock.calls).toEqual([['bafkreiabc', 6]]);
+    expect(t.onPush.received.mock.calls).toEqual([['bafkreiabc', 6]]);
+    expect(t.touched).toEqual([]);
+  });
+
+  it('a refusal answers its own status and hands nothing on; a declared size past the cap is refused unread', async () => {
+    for (const status of [403, 413, 503, 507]) {
+      const t = overServerBlocks(async () => { throw new BlockRefusedError(status, 'no'); });
+      const res = await t.handler(new Request('http://peer:5891/block/bafkreiabc', { method: 'POST', body: new Uint8Array(3) }));
+      expect(res.status).toBe(status);
+      expect(t.onPush.received).not.toHaveBeenCalled();
+    }
+    const t = overServerBlocks(async () => 0);
+    const res = await t.handler(new Request('http://peer:5891/block/bafkreiabc', {
+      method: 'POST', body: new Uint8Array(3), headers: { 'content-length': String(MAX_PUSH_BYTES + 1) },
+    }));
+    expect(res.status).toBe(413);
+    expect(t.blocks.intake).not.toHaveBeenCalled();
   });
 });

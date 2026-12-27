@@ -14,5 +14,6 @@
   "include": ["src/storage/**/*.ts", "src/engine/content/**/*.ts", "src/storage-node/**/*.ts"],
   // Own exclude: the inherited one names src/storage and would empty this config, as it did until 2026-12-27.
   // The WebRTC adapter fills in browser types, so it stays with tsconfig.json, which excludes the rest of storage-node.
-  "exclude": ["src/storage-node/rtc-adapter*.ts"]
+  // headless-* run the app's network code, so they need browser and node types: tsconfig.headless.json.
+  "exclude": ["src/storage-node/rtc-adapter*.ts", "src/storage-node/headless-*.ts"]
 }

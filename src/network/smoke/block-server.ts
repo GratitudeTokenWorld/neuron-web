@@ -4,10 +4,10 @@
  * for spot-checks), blocks pushed by uploaders, and point-to-point read receipts.
  */
 
-import type { FileSystem } from '@sinclair/smoke';
 import { computeCID } from './cid';
 import { OPFS_WRITE_THRESHOLD, parseByteRange } from './manifest';
 import type { OpfsBlocks } from './opfs';
+import { BlockRefusedError, type LocalBlocks, type RecordFs } from './local-blocks';
 
 /** Virtual HTTP port each SmokeStore node serves blocks on. */
 export const SMOKE_BLOCK_PORT = 5891;
@@ -32,8 +32,10 @@ export interface BlockPushHandler {
 }
 
 export interface BlockServerDeps {
-  fs: FileSystem.FileSystem;
+  fs: Pick<RecordFs, 'exists' | 'read' | 'readdir' | 'write'>;
   opfs: OpfsBlocks;
+  /** A server's disk: when it serves and takes pushes itself, `fs` and `opfs` hold no blocks. */
+  blocks?: LocalBlocks;
   /** Read at request time: the store's handlers are set after `start()`. */
   onReadReceipt: () => ((envelope: unknown) => unknown) | undefined;
   /** Which provider accounts run here, signed over the asker's nonce (storage/provider-proof.ts). */
@@ -107,6 +109,14 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
         if (!onPush) return new Response('Not accepting pushes', { status: 403 });
         const declared = Number(req.headers.get('content-length'));
         if (Number.isFinite(declared) && declared > MAX_PUSH_BYTES) return new Response('Too Large', { status: 413 });
+        if (deps.blocks?.intake) {
+          // Counted as it arrives against the space offered; admitted once shown to be the block, then written.
+          const whole = req.body ? undefined : new Uint8Array(await req.arrayBuffer());
+          const body = req.body ?? (async function* () { yield whole!; })();
+          const size = await deps.blocks.intake(cid, body, MAX_PUSH_BYTES, (bytes) => onPush.admit(cid, bytes));
+          onPush.received(cid, size);
+          return new Response('OK', { status: 200 });
+        }
         const data = await readBounded(req, MAX_PUSH_BYTES);
         if (!data) return new Response('Too Large', { status: 413 });
         const computedCid = await computeCID(data);
@@ -128,9 +138,12 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
         return new Response('OK', { status: 200 });
       } catch (e) {
         console.warn(`[SmokeStore] push-receive error for ${cid.slice(0, 20)}…:`, e instanceof Error ? e.message : String(e));
+        if (e instanceof BlockRefusedError) return new Response(e.message, { status: e.status });
         return new Response('Internal Error', { status: 500 });
       }
     }
+
+    if (deps.blocks?.serve) return deps.blocks.serve(req);
 
     try {
       // smoke FS (small blocks / manifests)

@@ -667,6 +667,7 @@ export class StorageManager extends EventEmitter {
     this.store.onProviderProof = async (nonce) => answerProviderProof(
       nonce, await this.store.getSmokeHostname(), this.localKeys, pub => (this.providerOf(pub)?.capacityGB ?? 0) > 0);
     this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
+    this.store.onCustodyLost = (files) => { void this.dropLostCustody(files); };
     // Every app read reports here (PROPOSALS D10).
     this.store.readObserver = this.readObserver();
 
@@ -935,6 +936,8 @@ export class StorageManager extends EventEmitter {
       const plan = planRejoin({ offlineMs: now - since, held: await this.store.listCached() });
       // Logged even when nothing is discarded — the normal case now.
       if (plan.lapsed) console.log(`[StorageManager] Rejoin ${pub.slice(0, 12)}…: ${plan.reason}`);
+      // A server's space keeper: the leased blocks become spares, kept but first to go under pressure.
+      if (plan.lapsed) await this.store.noteLapsed().catch(() => {});
       if (plan.discard.length === 0) continue;
 
       // `listCached()` is foreign content only, so own uploads are never touched.
@@ -946,6 +949,20 @@ export class StorageManager extends EventEmitter {
       await this.broadcastStorageStats(pub, keys).catch(() => {});
       this.emit('storage:providers-updated');
     }
+  }
+
+  /**
+   * Files this node's disk lost on its own (a server evicting under a lowered limit, or a disk gone): dropped as a
+   * lapsed lease's discards were, so no receipt or proof claims them, and presence re-posted.
+   */
+  private async dropLostCustody(files: string[]): Promise<void> {
+    console.warn(`[StorageManager] Custody lost here for ${files.length} file(s): no longer held`);
+    for (const cid of files) {
+      await this.store.deleteBlock(cid).catch(() => {});
+      this.signals.forget(cid);
+    }
+    await this.broadcastStorageStatsForLocalProviders().catch(() => {});
+    this.emit('storage:providers-updated');
   }
 
   /**

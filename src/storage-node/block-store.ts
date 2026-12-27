@@ -4,7 +4,7 @@ import { hexOfBlockName, blockNameOfHex } from '../storage/block-name.js';
 
 /**
  * What smoke's block handler (network/smoke/block-server.ts) needs from a server's disk, served by the Node backends
- * in src/storage: blocks by their app name (CIDv1), size, range reads, the backend's own byte count. Wired to nothing yet.
+ * in src/storage: blocks by their app name (CIDv1), size, range reads, the backend's own byte count. Wired to smoke by block-store-served.ts.
  *
  * "Not held" is said only by `undefined`; anything that throws means the block could not be asked for now, which the
  * handler answers with 503: an outage read as "not found" starts repairs and recounts copies that are fine.
@@ -12,6 +12,8 @@ import { hexOfBlockName, blockNameOfHex } from '../storage/block-name.js';
 export interface RangedBackend extends BlockBackend {
   sizeOf(cid: string): Promise<number | undefined>;
   getRange(cid: string, start: number, end: number): Promise<Uint8Array | undefined>;
+  /** False while the disk behind it is gone (fs-backend.ts pinRoot); left out, always there. */
+  present?(): Promise<boolean>;
 }
 
 export class StoreUnavailableError extends Error {
@@ -53,6 +55,9 @@ export class BlockStore {
     return key === undefined ? 0 : this.backend.delete(key);
   }
 
+  /** False while the backend's disk is gone: a block missing then is an outage, not a loss. */
+  async present(): Promise<boolean> { return (await this.backend.present?.()) ?? true; }
+
   /** The backend's own running count: no walk over the blocks. */
   bytesUsed(): Promise<number> { return this.backend.bytesUsed(); }
 
@@ -79,8 +84,14 @@ function rangeOf(header: string | null, size: number): [number, number] | 'unsat
 
 export interface ServeCounts { bytesServed: number; unavailable: number }
 
+/** What {@link serveBlock} reads: a BlockStore, or a server's blocks in front of one (block-store-served.ts). */
+export interface SizedReader {
+  size(name: string): Promise<number | undefined>;
+  read(name: string, start: number, end: number): Promise<Uint8Array | null | undefined>;
+}
+
 /** GET or HEAD `/block/<cid>`, with a Range header as block-server.ts reads it. Any failure to ask is 503, never 404. */
-export async function serveBlock(store: BlockStore, req: Request, counts?: ServeCounts): Promise<Response> {
+export async function serveBlock(store: SizedReader, req: Request, counts?: ServeCounts): Promise<Response> {
   const pathname = new URL(req.url).pathname;
   const name = pathname.startsWith('/block/') ? pathname.slice('/block/'.length) : '';
   if (!name || (req.method !== 'GET' && req.method !== 'HEAD')) return new Response('Not Found', { status: 404 });
@@ -98,7 +109,7 @@ export async function serveBlock(store: BlockStore, req: Request, counts?: Serve
     if (req.method === 'HEAD') return new Response(null, { status, headers });
     const bytes = await store.read(name, start, end);
     // Gone between the two calls (evicted or deleted): that is a real miss.
-    if (bytes === undefined) return new Response('Not Found', { status: 404 });
+    if (bytes == null) return new Response('Not Found', { status: 404 });
     if (bytes.length !== end - start) throw new StoreUnavailableError('short read');
     if (counts) counts.bytesServed += bytes.length;
     return new Response(bytes.slice().buffer as ArrayBuffer, { status, headers });

@@ -19,7 +19,7 @@ import { KeyPair, deriveContentKey, encryptBytes, decryptBytes } from '../core/c
 import { computeCID, verifyCID, concatBytes, smokeErrStr } from './smoke/cid';
 import { decodeFileManifest, encodeFileManifest, tryDecodeFileManifest } from './smoke/manifest-codec';
 import {
-  ContentMeta, StreamChunk, FullMeta, STREAM_CHUNK_SIZE, OPFS_WRITE_THRESHOLD,
+  ContentMeta, StreamChunk, FullMeta, STREAM_CHUNK_SIZE,
   isChunked, splitChunks, chunksForRange, sliceChunk, manifestSubCids,
 } from './smoke/manifest';
 import { GossipSubAdapter, GossipSubHub, RelayHub } from './smoke/hubs';
@@ -29,11 +29,23 @@ import { PeerFallbacks, planFetch, fetchInStages, PROBE_BYTES, type BlockSource 
 import { DialHealth, isDialTimeout } from './smoke/dial-health';
 import { PathWrites } from './smoke/path-writes';
 import { OpfsBlocks } from './smoke/opfs';
+import { BrowserBlocks } from './smoke/browser-blocks';
+import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/local-blocks';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 import { admitClaim, withdrawClaim, claimOf, coveredBy, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
 import { MAX_REQUEST_CIDS } from './storage/payloads';
 
-export type { ContentMeta, StreamChunk, GossipSubAdapter };
+export type { ContentMeta, StreamChunk, GossipSubAdapter, LocalBlocks, RecordFs };
+
+/** What a node off the browser gives: none is guessed there. The browser's defaults stay its own. */
+export interface SmokeStoreOptions {
+  /** The relay's `/smoke-hub`; needed only when `start()` is given no gossip adapter. */
+  hubUrl?: string;
+  /** Block bytes; default the browser's smoke FS + OPFS. */
+  blocks?: LocalBlocks;
+  /** The record files; default the browser's IndexedDB. Given, `blocks` must be too. */
+  records?: RecordFs;
+}
 export { STREAM_CHUNK_SIZE };
 export { stunServersFromBootstrap, setTurnCredentialBases } from './smoke/ice';
 
@@ -107,8 +119,9 @@ export class SmokeStore {
   private network!: Network;
   /** The signalling hub smoke uses, with the storage channel split off it. */
   private hub?: SignalHub;
-  private fs!: FileSystem.FileSystem;
-  private hubUrl: string;
+  private fs!: RecordFs;
+  private hubUrl: string | undefined;
+  private readonly records?: RecordFs;
   private started = false;
   /** Set by StorageManager; every app read path reports through `readBlock`. */
   readObserver?: ReadObserver;
@@ -149,26 +162,91 @@ export class SmokeStore {
   /** Large blocks; every call is a miss when OPFS is unavailable. */
   private opfs = new OpfsBlocks();
 
+  /** Every block's bytes: the browser's two stores, or a server's disk. */
+  private readonly blocks: LocalBlocks;
+
+  /** Set by StorageManager: files this node lost custody of on its own (a server's eviction or lost disk). */
+  get onCustodyLost(): ((files: string[]) => void) | undefined { return this.lostListener; }
+  set onCustodyLost(fn: ((files: string[]) => void) | undefined) {
+    this.lostListener = fn;
+    if (fn && this.pendingLost.length) fn(this.pendingLost.splice(0));
+  }
+  private lostListener?: (files: string[]) => void;
+  /** Losses found before StorageManager listens: handed over once it does. */
+  private pendingLost: string[] = [];
+  /** Blocks a server's disk lost before `start()` opened the records that say which files they belong to. */
+  private goneBeforeStart: string[] = [];
+
   /** Called when a block arrives via push (POST); StorageManager issues a receipt. */
   private blockPushHandler?: BlockPushHandler;
 
-  constructor(hubUrl?: string) {
-    this.hubUrl = hubUrl ?? SmokeStore.defaultHubUrl();
+  constructor(options?: string | SmokeStoreOptions) {
+    const o = typeof options === 'string' ? { hubUrl: options } : options ?? {};
+    if (o.records && !o.blocks) throw new Error('SmokeStore: records given without blocks');
+    this.hubUrl = o.hubUrl ?? SmokeStore.defaultHubUrl();
+    this.records = o.records;
+    this.blocks = o.blocks ?? new BrowserBlocks({
+      fs: () => this.fs as FileSystem.FileSystem, opfs: () => this.opfs, write: (p, d) => this.writes.write(p, d),
+    });
+    if (o.blocks) {
+      o.blocks.onCustodyLost = (files) => this.reportLost(files);
+      o.blocks.onBlocksGone = (cids) => {
+        if (this.started) void this.lostWithBlocks(cids);
+        else this.goneBeforeStart.push(...cids);
+      };
+    }
   }
 
-  private static defaultHubUrl(): string {
-    if (typeof window === 'undefined') return 'ws://localhost:9092/smoke-hub';
+  private reportLost(files: string[]): void {
+    if (!files.length) return;
+    if (this.lostListener) this.lostListener(files);
+    else this.pendingLost.push(...files);
+  }
+
+  /**
+   * A block gone takes with it every file this node lists as cached that reaches it: itself, and each root listing it.
+   * Spares included: a lapsed file's records stay, so its bytes going must be told or the node keeps claiming them.
+   */
+  private async lostWithBlocks(cids: string[]): Promise<void> {
+    try {
+      const files = new Set<string>();
+      for (const c of cids) {
+        for (const r of [c, ...await this.listingRoots(c)]) if (await this.fs.exists(`/cached/${r}`)) files.add(r);
+      }
+      this.reportLost([...files]);
+    } catch (e) {
+      console.warn(`[SmokeStore] could not tell which files ${cids.length} lost block(s) belonged to: ${smokeErrStr(e)}`);
+    }
+  }
+
+  /** A server's start: a CID filed as cached whose bytes are not here was lost before the loss was handled (a kill). */
+  private async reportMissingCached(): Promise<void> {
+    const missing: string[] = [];
+    try {
+      for (const c of await this.fs.readdir('/cached')) if (!(await this.blocks.has(c))) missing.push(c);
+    } catch (e) {
+      // An outage is not a loss: nothing is reported, the next start asks again.
+      console.warn(`[SmokeStore] cached files not checked against the disk: ${smokeErrStr(e)}`);
+      return;
+    }
+    if (missing.length) await this.lostWithBlocks(missing);
+  }
+
+  /** The page's own relay; off a page there is none to guess. */
+  private static defaultHubUrl(): string | undefined {
+    if (typeof window === 'undefined') return undefined;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}/smoke-hub`;
   }
 
   async start(gsAdapter?: GossipSubAdapter): Promise<void> {
     if (this.started) return;
+    if (!gsAdapter && !this.hubUrl) throw new Error('SmokeStore: no signalling hub given');
 
-    const raw = gsAdapter ? new GossipSubHub(gsAdapter) : new RelayHub(this.hubUrl);
+    const raw = gsAdapter ? new GossipSubHub(gsAdapter) : new RelayHub(this.hubUrl!);
     this.hub = withStorageChannel(raw as unknown as SignalHub, () => this.onStorageMessage);
     this.network = new Network({ hub: this.hub as never });
-    this.fs = await FileSystem.open('neuronchain-smoke-blocks');
+    this.fs = this.records ?? await FileSystem.open('neuronchain-smoke-blocks');
     await this.fs.mkdir('/blocks');
     await this.fs.mkdir('/cached');
     await this.fs.mkdir('/cached-meta');
@@ -176,18 +254,22 @@ export class SmokeStore {
     await this.fs.mkdir('/cache-groups');
     await this.fs.mkdir('/listed-by');
 
-    await this.opfs.open();
+    await this.blocks.open();
 
     this.network.Http.listen({ port: SMOKE_BLOCK_PORT }, createBlockHandler({
       fs: this.fs,
       opfs: this.opfs,
+      blocks: this.blocks,
       onReadReceipt: () => this.onReadReceipt,
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
       write: (p, d) => this.writes.write(p, d),
     }));
 
+    if (this.blocks.lease) await this.reportMissingCached();
     this.started = true;
+    const early = this.goneBeforeStart.splice(0);
+    if (early.length) await this.lostWithBlocks(early);
     console.log('[SmokeStore] Started, hub:', gsAdapter ? 'GossipSub' : this.hubUrl);
   }
 
@@ -381,7 +463,7 @@ export class SmokeStore {
     const cid = await computeCID(data);
     console.log(`[SmokeStore] store: CID=${cid.slice(0, 20)}… writing to IDB (${mb} MB)`);
     try {
-      await this.writes.write(`/blocks/${cid}`, data);
+      await this.blocks.write(cid, data, 'small', true);
       console.log(`[SmokeStore] store: IDB write done in ${(performance.now() - t0).toFixed(0)} ms`);
     } catch (err) {
       console.error(`[SmokeStore] store: IDB write FAILED for ${mb} MB block`, err);
@@ -444,21 +526,13 @@ export class SmokeStore {
     listed: ListedSources & { failed: (addr: string) => void } = { addrs: [], failed: () => {} },
   ): Promise<{ data: Uint8Array; servedBy?: string }> {
     this.assertStarted();
-    const path = `/blocks/${cidStr}`;
     const shortCid = cidStr.slice(0, 20);
 
-    if (await this.fs.exists(path)) {
-      console.log(`[SmokeStore] retrieve: smoke FS hit for ${shortCid}…`);
-      const t0 = performance.now();
-      const data = await this.fs.read(path);
-      console.log(`[SmokeStore] retrieve: read ${(data.byteLength / 1_048_576).toFixed(2)} MB in ${(performance.now() - t0).toFixed(0)} ms`);
-      return { data };   // served from our own disk — nobody to credit
-    }
-
-    const opfsFile = await this.opfs.read(cidStr);
-    if (opfsFile) {
-      console.log(`[SmokeStore] retrieve: OPFS hit for ${shortCid}… (${(opfsFile.size / 1_048_576).toFixed(2)} MB)`);
-      return { data: new Uint8Array(await opfsFile.arrayBuffer()) };
+    const t0Local = performance.now();
+    const local = await this.blocks.read(cidStr);
+    if (local) {
+      console.log(`[SmokeStore] retrieve: local hit for ${shortCid}…, ${(local.byteLength / 1_048_576).toFixed(2)} MB in ${(performance.now() - t0Local).toFixed(0)} ms`);
+      return { data: local };   // served from our own disk — nobody to credit
     }
 
     const plan = planFetch(
@@ -476,15 +550,11 @@ export class SmokeStore {
       servedBy ??= peer;
       const mb = (data.byteLength / 1_048_576).toFixed(2);
       console.log(`[SmokeStore] retrieve: received ${mb} MB from ${peer.slice(0, 12)} in ${(performance.now() - t0).toFixed(0)} ms`);
-      if (data.byteLength >= OPFS_WRITE_THRESHOLD) {
-        await this.opfs.write(cidStr, data);
-      } else {
-        try {
-          await this.writes.write(path, data);
-        } catch (err) {
-          console.error(`[SmokeStore] retrieve: IDB write FAILED for ${mb} MB`, err);
-          throw err;
-        }
+      try {
+        await this.keepRead(cidStr, data);
+      } catch (err) {
+        console.error(`[SmokeStore] retrieve: local write FAILED for ${mb} MB`, err);
+        throw err;
       }
     });
 
@@ -544,6 +614,17 @@ export class SmokeStore {
         return checked(peer, await readBody(resp, progress));
       },
     };
+  }
+
+  /**
+   * Keeps bytes a read fetched. A server refusing them (full, its disk gone) is logged: the verified bytes are still
+   * the answer, and the peer that served them did nothing wrong. Only `cache()`, which takes custody, must fail.
+   */
+  private async keepRead(cid: string, data: Uint8Array, place?: 'large'): Promise<void> {
+    try { await this.blocks.write(cid, data, place); } catch (e) {
+      if (!(e instanceof BlockRefusedError)) throw e;
+      console.warn(`[SmokeStore] ${cid.slice(0, 20)}… read, but not kept here: ${e.message}`);
+    }
   }
 
   async verifyBlockIntegrity(cidStr: string, data: Uint8Array): Promise<boolean> {
@@ -619,7 +700,7 @@ export class SmokeStore {
       const slice = slices[idx];
       const stored = aesKey ? await encryptBytes(slice, aesKey) : slice;
       const cid = await computeCID(stored);
-      await this.opfs.write(cid, stored);
+      await this.blocks.write(cid, stored, 'large', true);
       chunks.push({ cid, size: stored.byteLength });
       console.log(`[SmokeStore] storeChunks: chunk ${idx} CID=${cid.slice(0, 16)}… (${(stored.byteLength / 1_048_576).toFixed(2)} MB)`);
     }
@@ -674,10 +755,7 @@ export class SmokeStore {
       const aesKey = await deriveContentKey(keys);
       const parts: Uint8Array[] = [];
       for (const chunk of meta.streamChunks) {
-        const opfsFile = await this.opfs.read(chunk.cid);
-        const raw = opfsFile
-          ? new Uint8Array(await opfsFile.arrayBuffer())
-          : await this.readBlock(chunk.cid, ctx);
+        const raw = await this.blocks.read(chunk.cid) ?? await this.readBlock(chunk.cid, ctx);
         const plain = await decryptBytes(raw, aesKey);
         if (!plain) return undefined;
         parts.push(plain);
@@ -735,11 +813,7 @@ export class SmokeStore {
       if (meta.streamChunks?.length) {
         const parts: Uint8Array[] = [];
         for (const chunk of meta.streamChunks) {
-          const opfsFile = await this.opfs.read(chunk.cid);
-          const raw = opfsFile
-            ? new Uint8Array(await opfsFile.arrayBuffer())
-            : await this.readBlock(chunk.cid, ctx);
-          parts.push(raw);
+          parts.push(await this.blocks.read(chunk.cid) ?? await this.readBlock(chunk.cid, ctx));
         }
         const data = concatBytes(parts);
         this.noteFileRead(metaCid, t0, data.byteLength);
@@ -793,15 +867,13 @@ export class SmokeStore {
 
     if (isStream) {
       const firstCid = meta.streamChunks![0].cid;
-      const available = await this.opfs.exists(firstCid) ||
-        await this.fs.exists(`/blocks/${firstCid}`);
+      const available = await this.blocks.has(firstCid);
       return { available, isStream: true, meta };
     }
 
     const contentCid = meta.contentCid;
     if (!contentCid) return { available: false, isStream: false, meta };
-    const available = await this.fs.exists(`/blocks/${contentCid}`) ||
-      await this.opfs.exists(contentCid);
+    const available = await this.blocks.has(contentCid);
     return { available, isStream: false, meta };
   }
 
@@ -859,13 +931,10 @@ export class SmokeStore {
         if (chunkIdx >= chunks.length) { controller.close(); return; }
         const chunk = chunks[chunkIdx++];
         try {
-          let raw: Uint8Array;
-          const opfsFile = await store.opfs.read(chunk.cid);
-          if (opfsFile) {
-            raw = new Uint8Array(await opfsFile.arrayBuffer());
-          } else {
+          let raw = await store.blocks.read(chunk.cid);
+          if (!raw) {
             raw = await store.readBlock(chunk.cid, ctx);
-            await store.opfs.write(chunk.cid, raw);
+            await store.keepRead(chunk.cid, raw, 'large');
           }
           if (aesKey) {
             const plain = await decryptBytes(raw, aesKey);
@@ -905,10 +974,7 @@ export class SmokeStore {
 
     for (const { index, plainOffset } of chunksForRange(meta.size, chunks.length, start, end)) {
       const chunk = chunks[index];
-      const opfsFile = await this.opfs.read(chunk.cid);
-      const raw = opfsFile
-        ? new Uint8Array(await opfsFile.arrayBuffer())
-        : await this.readBlock(chunk.cid, ctx);
+      const raw = await this.blocks.read(chunk.cid) ?? await this.readBlock(chunk.cid, ctx);
       const plain = aesKey ? await decryptBytes(raw, aesKey) : raw;
       if (!plain) throw new Error(`Decryption failed for chunk ${chunk.cid}`);
       parts.push(sliceChunk(plain, plainOffset, start, end));
@@ -923,12 +989,8 @@ export class SmokeStore {
 
   async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, owner?: CachedOwner, extraFallbacks?: string[]): Promise<void> {
     this.assertStarted();
-    const blockPath = `/blocks/${cidStr}`;
 
-    const alreadyInSmokeFs = await this.fs.exists(blockPath);
-    const alreadyInOPFS = !alreadyInSmokeFs && await this.opfs.exists(cidStr);
-
-    if (!alreadyInSmokeFs && !alreadyInOPFS) {
+    if (!(await this.blocks.has(cidStr))) {
       // Only the uploader address and confirmed-provider fallbacks — the untargeted
       // peerFallbacks set mostly 404s or times out for any given CID.
       const extra = (extraFallbacks ?? []).filter(p => p !== peerHostname);
@@ -941,12 +1003,7 @@ export class SmokeStore {
       }
 
       const data = await fetchInStages({ mesh: [], custody: candidates }, this.blockSource(cidStr, 'cache'), timeoutMs, () => {});
-
-      if (data.byteLength >= OPFS_WRITE_THRESHOLD) {
-        await this.opfs.write(cidStr, data);
-      } else {
-        await this.writes.write(blockPath, data);
-      }
+      await this.blocks.write(cidStr, data);
     }
 
     await this.writes.write(`/cached/${cidStr}`, new Uint8Array(0));
@@ -1010,18 +1067,13 @@ export class SmokeStore {
   /** Are a block's bytes here (smoke FS or OPFS)? Reads none of them. */
   async hasLocalBlock(cid: string): Promise<boolean> {
     this.assertStarted();
-    return await this.fs.exists(`/blocks/${cid}`) || await this.opfs.exists(cid);
+    return this.blocks.has(cid);
   }
 
   /** Read a block from local storage only (smoke FS + OPFS); null if absent. */
   async getBlock(cid: string): Promise<Uint8Array | null> {
     this.assertStarted();
-    if (await this.fs.exists(`/blocks/${cid}`)) {
-      return this.fs.read(`/blocks/${cid}`);
-    }
-    const opfsFile = await this.opfs.read(cid);
-    if (opfsFile) return new Uint8Array(await opfsFile.arrayBuffer());
-    return null;
+    return this.blocks.read(cid);
   }
 
   /** Push a block to a peer's smoke HTTP server over outbound WebRTC. */
@@ -1119,7 +1171,7 @@ export class SmokeStore {
     if (chunkCids) {
       for (const cid of chunkCids) {
         if (await this.listedByAnotherRoot(cid, cidStr)) continue;
-        await this.opfs.delete(cid);
+        await this.blocks.delete(cid);
       }
     }
     // Caching node: cascade to sub-CIDs via cache-group index — only those
@@ -1144,12 +1196,12 @@ export class SmokeStore {
    */
   async deleteHeld(cidStr: string): Promise<void> {
     this.assertStarted();
-    await this.opfs.delete(cidStr);
+    await this.blocks.delete(cidStr);
     // Its indexes go below: it no longer lists what they named.
     for (const m of await this.reachedBy(cidStr)) {
       await this.writeListingRoots(m, (await this.listingRoots(m)).filter(r => r !== cidStr));
     }
-    for (const dir of ['/blocks', '/cached', '/cached-meta', '/cache-groups', '/chunk-index', '/listed-by']) {
+    for (const dir of ['/cached', '/cached-meta', '/cache-groups', '/chunk-index', '/listed-by']) {
       try { await this.fs.delete(`${dir}/${cidStr}`); } catch { /* already gone */ }
     }
   }
@@ -1198,7 +1250,7 @@ export class SmokeStore {
         continue;
       }
       try {
-        const raw = await this.fs.read(`/blocks/${cid}`);
+        const raw = await this.blocks.read(cid);
         if (raw) {
           const parsed = tryDecodeFileManifest(raw);   // undefined: raw content, not a public manifest
           if (parsed) for (const c of manifestSubCids(parsed as unknown as Record<string, unknown>)) knownSubCids.add(c);
@@ -1222,30 +1274,31 @@ export class SmokeStore {
   /** Wipe all stored content — own blocks AND cached files. Used on testnet reset. */
   async clearAllContent(): Promise<void> {
     this.assertStarted();
-    for (const dir of ['/blocks', '/cached', '/cached-meta', '/chunk-index', '/cache-groups', '/listed-by'] as const) {
+    for (const dir of ['/cached', '/cached-meta', '/chunk-index', '/cache-groups', '/listed-by'] as const) {
       try {
         const names = await this.fs.readdir(dir);
         for (const name of names) await this.fs.delete(`${dir}/${name}`).catch(() => {});
       } catch { /* dir may not exist */ }
     }
-    await this.opfs.clear();
+    await this.blocks.clear();
   }
 
-  /** Estimate local storage used in bytes (smoke FS blocks + OPFS large blocks). */
+  /** Bytes of blocks held here: the browser walks its stores, a server's backend keeps the count. */
   async storageUsedBytes(): Promise<number> {
     this.assertStarted();
-    let total = 0;
-    try {
-      const names = await this.fs.readdir('/blocks');
-      for (const name of names) {
-        try {
-          const s = await this.fs.stat(`/blocks/${name}`);
-          if (s.type === 'file') total += s.size;
-        } catch { /* skip */ }
-      }
-    } catch { /* skip */ }
-    total += await this.opfs.totalBytes();
-    return total;
+    return this.blocks.bytesUsed();
+  }
+
+  /** `file` (its root CID) is held here whole for its owners. Resolves with the CIDs not held; on a browser, none. */
+  async noteLease(file: string, cids: readonly string[]): Promise<string[]> {
+    this.assertStarted();
+    return (await this.blocks.lease?.(file, cids)) ?? [];
+  }
+
+  /** This node's leases lapsed while it was away: what it holds stays, uncounted. */
+  async noteLapsed(): Promise<void> {
+    this.assertStarted();
+    await this.blocks.lapseAll?.();
   }
 
   private assertStarted(): void {

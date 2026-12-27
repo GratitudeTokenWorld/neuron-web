@@ -122,6 +122,57 @@ export async function fetchNetworkStatus(primary?: { generation?: number; operat
   return aggregateNetworkStatus(primary, answers);
 }
 
+/** One relay a server was given, as it answered (askRelays). */
+export interface ServerRelayAnswer {
+  addr: string;
+  /** From the address: the ID the noise handshake will hold the relay to. */
+  peerId: string;
+  /** Its /relay-info, when it answered under the peer ID its address names. */
+  info?: { generation?: number; operators?: string[]; signingPub?: string };
+  /** It answered under another peer ID: a stale address, or not that relay. */
+  mismatch?: true;
+}
+
+/**
+ * A server has no page and no same-origin relay: it asks each relay it was given (baked or
+ * operator-configured) for its identity and epoch, one request per relay.
+ */
+export async function askRelays(
+  addrs: readonly string[], fetchFn: typeof fetch = (...a) => fetch(...a), timeoutMs = 4000,
+): Promise<ServerRelayAnswer[]> {
+  return Promise.all(addrs.map(async (addr): Promise<ServerRelayAnswer> => {
+    const peerId = peerIdFromMultiaddr(addr);
+    const base = relayHttpBase(addr);
+    if (!peerId || !base) return { addr, peerId };
+    try {
+      const res = await fetchFn(`${base}/relay-info`, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) return { addr, peerId };
+      const json = await res.json() as { peerId?: string; generation?: number; operators?: string[]; signingPub?: string };
+      if (json.peerId !== peerId) return { addr, peerId, mismatch: true };
+      return { addr, peerId, info: { generation: json.generation, operators: json.operators, signingPub: json.signingPub } };
+    } catch { return { addr, peerId }; }
+  }));
+}
+
+/**
+ * A server's gossip direct peers and network epoch from its relays' answers. An unreached relay
+ * stays a direct peer (gossipsub keeps dialling it); one that answered as another peer does not,
+ * and neither does its epoch. The epoch is the one a majority of ALL the relays given state, −1 when none has that:
+ * a server acts on no smaller number, so one relay can neither stop it nor renumber it.
+ */
+export function serverRelayView(answers: readonly ServerRelayAnswer[]): {
+  directPeers: { peerId: string; addr: string }[]; status: NetworkStatus;
+} {
+  const named = answers.filter(a => a.peerId && !a.mismatch);
+  const infos = named.flatMap(a => a.info ? [a.info] : []);
+  const stated = infos.map(i => i.generation).find((g): g is number =>
+    Number.isSafeInteger(g) && infos.filter(i => i.generation === g).length * 2 > answers.length);
+  return {
+    directPeers: named.map(a => ({ peerId: a.peerId, addr: a.addr.replace(`/p2p/${a.peerId}`, '') })),
+    status: { generation: stated ?? -1, operators: aggregateNetworkStatus(undefined, infos).operators },
+  };
+}
+
 export type GenerationAction = 'reset' | 'snap-down' | 'none';
 
 /**

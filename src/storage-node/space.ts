@@ -9,7 +9,8 @@ import { syncDir } from '../storage/sync-dir.js';
 import { StoreUnavailableError, type BlockStore } from './block-store.js';
 
 /**
- * The space a server node offers, enforced (research/2026-12-26/storage-node.md §6 step 5). Wired to nothing yet.
+ * The space a server node offers, enforced (research/2026-12-26/storage-node.md §6 step 5). Smoke reaches it through
+ * block-store-served.ts.
  *
  * - The limit is the operator's; there is no default. A block is charged at least {@link MIN_CHARGE}; `maxBlocks`
  *   bounds the index's memory, which the byte limit alone does not.
@@ -20,7 +21,9 @@ import { StoreUnavailableError, type BlockStore } from './block-store.js';
  *   by nobody), each oldest first, and leased blocks only when nothing else is left, which only a lower limit or a
  *   start over the limit may do. Every file leasing such a block then loses its custody whole, and
  *   `onCustodyLost` says so, so the holder can tell the network.
- * - A file's lease is all or nothing: every block must be held, or nothing changes.
+ * - A file's lease is all or nothing: every block must be on the disk at its indexed size, or nothing changes.
+ * - A disk gone while running (the store not `present`) is an outage: nothing is written, evicted or forgotten, and no
+ *   lease is granted.
  * - State is a snapshot plus a journal of absolute records, each flushed before the call resolves. A torn last line
  *   (a kill during a write) was never acknowledged and is dropped; anything else unreadable stops the program, which
  *   never starts empty over a file it could not read (S61), nor over a store full of blocks with no index at all, nor
@@ -44,6 +47,11 @@ export class SpaceRefusedError extends Error {
   constructor(message: string, readonly tooLarge = false) { super(message); }
 }
 
+/** The caller's `admit` said no: nothing was written. */
+export class NotAdmittedError extends Error {
+  override readonly name = 'NotAdmittedError';
+}
+
 export interface SpaceOptions {
   /** Most bytes the node holds. Required. */
   limitBytes: number;
@@ -62,6 +70,8 @@ export interface SpaceOptions {
   /** Start although most indexed blocks are gone from the store: they are forgotten and their files reported lost. */
   acceptLoss?: boolean;
   onCustodyLost?: (files: string[]) => void;
+  /** Every block forgotten without the holder asking (evicted, or gone from the disk), spares included. */
+  onBlocksGone?: (names: string[]) => void;
   log?: (m: string) => void;
 }
 
@@ -102,7 +112,7 @@ export class SpaceKeeper {
     }
     this.o = {
       maxBlocks: Math.floor(totalmem() / 16 / ENTRY_HEAP), maxIntakes: 16, idleMs: 30_000, totalMs: 600_000, adopt: false, acceptLoss: false,
-      onCustodyLost: () => {}, log: () => {}, ...o,
+      onCustodyLost: () => {}, onBlocksGone: () => {}, log: () => {}, ...o,
     };
     this.limit = o.limitBytes;
   }
@@ -151,9 +161,12 @@ export class SpaceKeeper {
   /**
    * Reads a pushed block, counting it as it comes. Resolves with the bytes added (0: already held). Throws
    * {@link SpaceRefusedError} once it passes the room a push may have or `maxBytes`, or stalls; nothing is written or
-   * counted then, and nothing is evicted.
+   * counted then, and nothing is evicted. `admit`, asked once the bytes are shown to be the block, can refuse it
+   * ({@link NotAdmittedError}); a block already held is not asked about. `leaseAs`: leased under that file in the same
+   * record, so nothing can evict it in between; not when it was held already.
    */
-  async intake(name: string, body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>, maxBytes: number): Promise<number> {
+  async intake(name: string, body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>, maxBytes: number,
+    admit?: (size: number) => boolean | Promise<boolean>, leaseAs?: string): Promise<number> {
     const reader = 'getReader' in body ? body.getReader() : null;
     const iter = reader ? null : body[Symbol.asyncIterator]();
     let held = 0, done = false, counted = false;
@@ -161,8 +174,10 @@ export class SpaceKeeper {
       if (this.store.paused) throw new StoreUnavailableError('paused: taking in nothing new');
       let hex: string;
       try { hex = hexOfBlockName(name); } catch { throw new Error(`not a block name: ${name.slice(0, 80)}`); }
-      if (await this.intact(name)) return 0;
-      const repair = this.blocks.has(name);   // the copy on the disk is damaged; its room is counted already
+      if (!(await this.store.present())) throw new StoreUnavailableError('the disk is not there');
+      // Held already: still read and hashed, so a garbage body sets nothing off for a block held here.
+      const already = await this.intact(name);
+      const repair = !already && this.blocks.has(name);   // the copy on the disk is damaged; its room is counted already
       if (this.intakes >= this.o.maxIntakes) throw new StoreUnavailableError('busy: too many pushes at once');
       this.intakes++; counted = true;
       const hash = createHash('sha256');
@@ -175,14 +190,16 @@ export class SpaceKeeper {
         total += r.value.length;
         if (total > maxBytes) throw new SpaceRefusedError(`larger than ${maxBytes} bytes`, true);
         const need = charge(total) - held;
-        if (need > 0 && !repair) {
+        if (need > 0 && !repair && !already) {
           if (this.leasedCharged + this.reserved + need > this.limit) throw new SpaceRefusedError('no room left');
           this.reserved += need; held += need;
         }
         hash.update(r.value);
-        parts.push(r.value);
+        if (!already) parts.push(r.value);
       }
       if (hash.digest('hex') !== hex) throw new Error(`the bytes given are not block ${name.slice(0, 20)}…`);
+      if (already) return 0;
+      if (admit && !(await admit(total))) throw new NotAdmittedError(`${name.slice(0, 20)}… is not taken in here`);
       const bytes = new Uint8Array(total);
       let at = 0;
       for (const p of parts) { bytes.set(p, at); at += p.length; }
@@ -193,7 +210,9 @@ export class SpaceKeeper {
         await this.evict(charge(total), 1, false);
         if (!this.fits(charge(total), 1)) throw new SpaceRefusedError('no room left');
         const added = await this.store.write(name, bytes);
-        await this.commit([this.setBlock(name, total, 'spare')]);
+        const recs = [this.setBlock(name, total, 'spare')];
+        if (leaseAs) recs.push(this.rec(['f', 0, leaseAs, [name]]));
+        await this.commit(recs);
         return added;
       });
     } finally {
@@ -222,15 +241,21 @@ export class SpaceKeeper {
 
   /** The right bytes over a damaged copy. The index stays as it is, leases too: same name, same bytes, same size. */
   private async replace(name: string, bytes: Uint8Array): Promise<number> {
+    // Missing because the disk is gone is an outage: index and leases stay for when it is back.
+    if (!(await this.store.present())) throw new StoreUnavailableError('the disk is not there');
     await this.store.delete(name);
     try {
       const added = await this.store.write(name, bytes);
       this.o.log(`[Space] ${name.slice(0, 20)}… was damaged on the disk and is replaced`);
       return added;
     } catch (e) {
+      if (!(await this.store.present().catch(() => false))) throw new StoreUnavailableError('the disk is not there');
       const recs: Rec[] = [];
       const files = this.unrecord(name, recs);
-      try { await this.commit(recs); } finally { if (files.length) this.o.onCustodyLost(files); }
+      try { await this.commit(recs); } finally {
+        if (files.length) this.o.onCustodyLost(files);
+        this.o.onBlocksGone([name]);
+      }
       throw e;
     }
   }
@@ -243,6 +268,13 @@ export class SpaceKeeper {
       if (!FILE.test(file) || !names.length || new Set(names).size !== names.length) throw new Error('SpaceKeeper: bad lease');
       const missing = names.filter(n => !this.blocks.has(n));
       if (missing.length) return missing;
+      // Indexed is not enough: the receipt that follows says the bytes are on the disk.
+      const damaged: string[] = [];
+      for (const n of names) if (!(await this.intact(n))) damaged.push(n);
+      if (damaged.length) {
+        if (!(await this.store.present())) throw new StoreUnavailableError('the disk is not there');
+        return damaged;
+      }
       if (names.some(n => { const f = this.blocks.get(n)!.files; return !f.has(file) && f.size >= MAX_FILES_PER_BLOCK; })) {
         throw new Error(`SpaceKeeper: a block already counts for ${MAX_FILES_PER_BLOCK} files`);
       }
@@ -251,6 +283,46 @@ export class SpaceKeeper {
       recs.push(...this.orphans(before, 'released'));
       await this.commit(recs);
       return [];
+    });
+  }
+
+  /**
+   * The holder deleted the block itself (a withdrawal, its own copy handed off). Files counting it end as released,
+   * not as lost: the caller chose this, so nothing is reported. Resolves with the bytes freed.
+   */
+  remove(name: string): Promise<number> {
+    return this.run(async () => {
+      const freed = await this.store.delete(name);   // a refusal stops here: still held, still counted
+      const b = this.blocks.get(name);
+      if (!b) return freed;
+      const recs: Rec[] = [];
+      for (const f of [...b.files]) {
+        const rest = this.files.get(f)!.filter(n => n !== name);
+        recs.push(this.rec(['x', 0, f]), ...this.orphans(rest, 'released'));
+      }
+      recs.push(this.rec(['d', 0, name]));
+      await this.commit(recs);
+      return freed;
+    });
+  }
+
+  /**
+   * A block the store did not have when read. With the disk there it is lost: forgotten and told now, not at the next
+   * start. Resolves true when it is (or was) gone, false when it cannot be said: the disk is not there, or it has it.
+   */
+  forgetLost(name: string): Promise<boolean> {
+    return this.run(async () => {
+      if (!this.blocks.has(name)) return true;
+      // The disk last: gone between the two answers, it must not turn an outage into a loss.
+      if ((await this.store.size(name)) !== undefined || !(await this.store.present())) return false;
+      const recs: Rec[] = [];
+      const files = this.unrecord(name, recs);
+      try { await this.commit(recs); } finally {
+        if (files.length) this.o.onCustodyLost(files);
+        this.o.onBlocksGone([name]);
+      }
+      this.o.log(`[Space] ${name.slice(0, 20)}… is gone from the disk${files.length ? `, custody lost: ${files.length} file(s)` : ''}`);
+      return true;
     });
   }
 
@@ -290,7 +362,8 @@ export class SpaceKeeper {
 
   /** Until `bytes` more in `blocks` more fit: released, then spare, oldest first; leased last and only if allowed. */
   private async evict(bytes: number, blocks: number, leasedToo: boolean): Promise<string[]> {
-    const lost: string[] = [];
+    const lost: string[] = [], gone: string[] = [];
+    let checked = false;
     // Leased blocks oldest first, sorted once and only when it comes to them; those orphaned meanwhile are in `queue`.
     let leased: Iterator<string> | null = null;
     const next = (): string | undefined => {
@@ -307,16 +380,21 @@ export class SpaceKeeper {
       while (!this.fits(bytes, blocks)) {
         const name = next();
         if (name === undefined) break;
+        // With the disk gone a delete finds nothing, and forgetting the block would turn an outage into a loss.
+        if (!checked && !(await this.store.present())) throw new StoreUnavailableError('the disk is not there: nothing evicted');
+        checked = true;
         const { size } = this.blocks.get(name)!;
         await this.store.delete(name);   // a refusal stops here: the block is still held and still counted
         const recs: Rec[] = [];
         const files = this.unrecord(name, recs);
         lost.push(...files);
+        gone.push(name);
         await this.commit(recs);
         this.o.log(`[Space] evicted ${name.slice(0, 20)}… (${size} bytes)${files.length ? `, custody lost: ${files.length} file(s)` : ''}`);
       }
     } finally {
       if (lost.length) this.o.onCustodyLost(lost);
+      if (gone.length) this.o.onBlocksGone(gone);
     }
     return lost;
   }
@@ -510,7 +588,7 @@ export class SpaceKeeper {
   private async reconcile(names: string[]): Promise<void> {
     const held = new Set(names);
     const recs: Rec[] = [];
-    const lost: string[] = [];
+    const lost: string[] = [], gone: string[] = [];
     for (const [f, ns] of [...this.files]) {
       if (ns.every(n => this.blocks.has(n))) continue;
       recs.push(this.rec(['x', 0, f]), ...this.orphans(ns, 'spare'));
@@ -523,7 +601,7 @@ export class SpaceKeeper {
         await this.store.delete(name);
         ok = false;
       }
-      if (!ok) lost.push(...this.unrecord(name, recs));
+      if (!ok) { lost.push(...this.unrecord(name, recs)); gone.push(name); }
     }
     for (const name of held) {
       if (this.blocks.has(name)) continue;
@@ -538,6 +616,7 @@ export class SpaceKeeper {
     }
     await this.commit(recs);
     if (lost.length) { this.o.log(`[Space] ${lost.length} leased file(s) are missing blocks`); this.o.onCustodyLost(lost); }
+    if (gone.length) this.o.onBlocksGone(gone);
     if (recs.length) this.o.log(`[Space] index and store reconciled: ${recs.length} change(s)`);
     await this.evict(0, 0, true);
   }

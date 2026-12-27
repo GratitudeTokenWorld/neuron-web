@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { bootstrapAddrFor, denyDial, aggregateNetworkStatus, generationAction, chooseBootstrapList, type RelayInfo } from './relay-info';
+import {
+  bootstrapAddrFor, denyDial, aggregateNetworkStatus, generationAction, chooseBootstrapList, askRelays, serverRelayView, type RelayInfo,
+} from './relay-info';
 
 describe('bootstrapAddrFor', () => {
   it('localhost dials the relay port directly', () => {
@@ -90,4 +92,61 @@ describe('denyDial — a public page never calls the visitor\'s own device or ho
   it.each(local)('https page refuses %s', a => { expect(denyDial(a, 'https:')).toBe(true); });
   it.each(open)('https page may dial %s', a => { expect(denyDial(a, 'https:')).toBe(false); });
   it.each(local)('the local dev page may dial %s', a => { expect(denyDial(a, 'http:')).toBe(false); });
+});
+
+describe('a server\'s relays: askRelays + serverRelayView', () => {
+  const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/PeerA', B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/PeerB', C = '/ip4/10.0.0.3/tcp/9090/ws/p2p/PeerC';
+  const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+  it('asks every relay at its own HTTP base, and keeps an unreached one as a direct peer', async () => {
+    const asked: string[] = [];
+    const answers = await askRelays([A, B, C], async (url) => {
+      asked.push(String(url));
+      if (String(url).startsWith('http://10.0.0.1:9092')) return reply({ peerId: 'PeerA', generation: 4, operators: ['op1'] });
+      if (String(url).startsWith('http://10.0.0.2:9092')) return reply({ peerId: 'PeerB', generation: 7, operators: ['op2'] });
+      throw new Error('unreachable');
+    });
+    expect(asked.sort()).toEqual(['http://10.0.0.1:9092/relay-info', 'http://10.0.0.2:9092/relay-info', 'http://10.0.0.3:9092/relay-info']);
+    const view = serverRelayView(answers);
+    expect(view.directPeers).toEqual([
+      { peerId: 'PeerA', addr: '/ip4/10.0.0.1/tcp/9090/ws' }, { peerId: 'PeerB', addr: '/ip4/10.0.0.2/tcp/9090/ws' },
+      { peerId: 'PeerC', addr: '/ip4/10.0.0.3/tcp/9090/ws' },
+    ]);
+    // No majority of the three states one number: none is acted on.
+    expect(view.status).toEqual({ generation: -1, operators: ['op1', 'op2'] });
+  });
+
+  it('the epoch is what a majority of ALL its relays state: never one relay\'s, nor the only one reached', async () => {
+    const stated = async (...gens: (number | null)[]) => serverRelayView(await askRelays([A, B, C].slice(0, gens.length), async (url) => {
+      const i = ['10.0.0.1', '10.0.0.2', '10.0.0.3'].findIndex(ip => String(url).includes(ip));
+      if (gens[i] === null) throw new Error('unreachable');
+      return reply({ peerId: ['PeerA', 'PeerB', 'PeerC'][i], generation: gens[i] });
+    })).status.generation;
+    expect(await stated(9, 9)).toBe(9);
+    expect(await stated(9, 99)).toBe(-1);
+    expect(await stated(9, null)).toBe(-1);
+    expect(await stated(99, 9, 9)).toBe(9);
+    expect(await stated(9, 9, null)).toBe(9);
+  });
+
+  it('a relay answering as another peer is neither a direct peer nor counted for the epoch', async () => {
+    const answers = await askRelays([A, B, C], async (url) => String(url).includes('10.0.0.1')
+      ? reply({ peerId: 'PeerA', generation: 1 }) : reply({ peerId: 'Someone', generation: 99, operators: ['evil'] }));
+    const view = serverRelayView(answers);
+    expect(view.directPeers.map(p => p.peerId)).toEqual(['PeerA']);
+    expect(view.status).toEqual({ generation: -1, operators: [] });
+  });
+
+  it('no relay answered: generation -1, so no reset or snap-down is decided on silence', async () => {
+    const view = serverRelayView(await askRelays([A], async () => reply({}, 503)));
+    expect(view.status.generation).toBe(-1);
+    expect(generationAction('testnet', 3, view.status.generation)).toBe('none');
+  });
+
+  it('an address without a peer ID is neither asked nor a direct peer; one without an HTTP base is not asked', async () => {
+    let calls = 0;
+    const view = serverRelayView(await askRelays(['/ip4/10.0.0.1/tcp/9090/ws', '/ip4/10.0.0.1/tcp/9091/p2p/PeerT'], async () => { calls++; return reply({}); }));
+    expect(calls).toBe(0);
+    expect(view.directPeers.map(p => p.peerId)).toEqual(['PeerT']);
+  });
 });

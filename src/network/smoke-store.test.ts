@@ -6,6 +6,7 @@ import { DIAL_TIMEOUT_MS } from './smoke/dial-health';
 import { PROBE_BYTES } from './smoke/peer-fetch';
 import { createBlockHandler } from './smoke/block-server';
 import { computeCID } from './smoke/cid';
+import { BlockRefusedError, type LocalBlocks } from './smoke/local-blocks';
 
 const claimsOf = async (store: SmokeStore, cid: string) => (await store.getClaims(cid))?.claims;
 
@@ -45,6 +46,15 @@ function storeOverMemoryFs() {
 }
 
 describe('SmokeStore — who a held copy is held FOR', () => {
+  it('an own upload of 4 MB or more, not chunked, is kept in the smoke FS as before, never OPFS', async () => {
+    const { store, files } = storeOverMemoryFs();
+    Object.assign(store as unknown as Record<string, unknown>, { writes: { write: async (p: string, d: Uint8Array) => { files.set(p, d); } } });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const cid = await store.store(new Uint8Array(4 * 1024 * 1024 + 7));
+    expect(files.has(`/blocks/${cid}`)).toBe(true);
+    vi.restoreAllMocks();
+  });
+
   it('caching bytes already here records the signed owner and the publish time it signed', async () => {
     const { store, files } = storeOverMemoryFs();
     files.set('/blocks/c', new Uint8Array([1]));
@@ -427,4 +437,214 @@ describe('SmokeStore — a read ends at the last byte the peer declared, not whe
     await expect(liar.retrieveWithSource(other, 1_000, ['h0'])).rejects.toThrow(/do not match the CID/);
     expect(await store.fetchBlockFromProvider('h0', cid, 1_000)).toEqual(new Uint8Array(0));
   });
+});
+
+describe('SmokeStore — blocks and records given, off a browser', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Blocks in memory that keep their own count, and records in memory: what a server injects. */
+  function injected() {
+    const held = new Map<string, Uint8Array>();
+    const blocks = {
+      open: vi.fn(async () => {}),
+      has: async (c: string) => held.has(c),
+      read: async (c: string) => held.get(c) ?? null,
+      write: vi.fn(async (c: string, d: Uint8Array) => { held.set(c, d); }),
+      delete: vi.fn(async (c: string) => { held.delete(c); }),
+      clear: vi.fn(async () => held.clear()),
+      bytesUsed: vi.fn(async () => 1234),
+      lease: vi.fn(async (_f: string, cids: readonly string[]) => cids.filter(c => !held.has(c))),
+      lapseAll: vi.fn(async () => {}),
+    } satisfies LocalBlocks;
+    const files = new Map<string, Uint8Array>();
+    const records = {
+      mkdir: vi.fn(async () => {}),
+      exists: async (p: string) => files.has(p),
+      read: async (p: string) => files.get(p) ?? new Uint8Array(0),
+      write: async (p: string, d: Uint8Array) => { files.set(p, d); },
+      delete: async (p: string) => { files.delete(p); },
+      readdir: vi.fn(async (dir: string) => [...files.keys()].filter(p => p.startsWith(`${dir}/`)).map(p => p.slice(dir.length + 1))),
+      dispose: () => {},
+    };
+    return { held, blocks, files, records };
+  }
+  const gossip = { peerId: 'me', networkId: 'testnet', publish: () => {}, subscribe: () => {}, addEventListener: () => {}, removeEventListener: () => {} };
+
+  it('no hub is guessed off a page: start without one and without gossip refuses', async () => {
+    await expect(new SmokeStore().start()).rejects.toThrow(/no signalling hub given/);
+    expect(() => new SmokeStore({ records: injected().records })).toThrow(/records given without blocks/);
+  });
+
+  it('starts on the given records and blocks, never IndexedDB, and every block call goes to them', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    // smoke builds a loopback pair at construction; nothing here dials.
+    vi.stubGlobal('RTCPeerConnection', class extends EventTarget { close() {} });
+    const { held, blocks, files, records } = injected();
+    const store = new SmokeStore({ blocks, records });
+    await store.start(gossip);
+    try {
+      expect(blocks.open).toHaveBeenCalledTimes(1);
+      expect(records.mkdir).toHaveBeenCalledWith('/cached-meta');
+      records.readdir.mockClear();   // start() lists /cached once, to check it against the disk
+      const cid = await store.store(new TextEncoder().encode('kept here'));
+      expect(blocks.write.mock.calls[0]?.[0]).toBe(cid);
+      expect(await store.retrieve(cid)).toEqual(new TextEncoder().encode('kept here'));
+      expect(await store.hasLocalBlock(cid)).toBe(true);
+      // The count is the backend's: no folder walked.
+      expect(await store.storageUsedBytes()).toBe(1234);
+      expect(records.readdir).not.toHaveBeenCalled();
+      expect(await store.noteLease(cid, [cid, 'bafkreimissing'])).toEqual(['bafkreimissing']);
+      await store.noteLapsed();
+      expect(blocks.lapseAll).toHaveBeenCalledTimes(1);
+      await store.markCached(cid);
+      await store.deleteHeld(cid);
+      expect(blocks.delete).toHaveBeenCalledWith(cid);
+      expect([held.has(cid), files.has(`/cached/${cid}`)]).toEqual([false, false]);
+      await store.clearAllContent();
+      expect(blocks.clear).toHaveBeenCalledTimes(1);
+    } finally { await store.stop(); vi.unstubAllGlobals(); }
+  });
+
+  it('a loss the blocks report reaches whoever the storage manager set, even one found before it was set', () => {
+    const { blocks } = injected();
+    const store = new SmokeStore({ blocks });
+    const heard: string[][] = [];
+    store.onCustodyLost = (f) => heard.push(f);
+    (blocks as LocalBlocks).onCustodyLost?.(['root']);
+    expect(heard).toEqual([['root']]);
+  });
+
+  it('a browser store leases nothing and has nothing to lapse', async () => {
+    const store = new SmokeStore('ws://unused');
+    Object.assign(store as unknown as Record<string, unknown>, { started: true });
+    expect(await store.noteLease('root', ['root'])).toEqual([]);
+    await store.noteLapsed();
+  });
+
+  /** A store over injected blocks and records, as if started, whose peers answer from `serve`. */
+  async function servedBy(block: Uint8Array) {
+    const cid = await computeCID(block);
+    const serve = createBlockHandler({
+      fs: { exists: async (p: string) => p === `/blocks/${cid}`, read: async () => block } as never,
+      opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+    });
+    const t = injected();
+    const store = new SmokeStore({ blocks: t.blocks, records: t.records });
+    Object.assign(store as unknown as Record<string, unknown>, {
+      fs: t.records, started: true,
+      network: { Http: { fetch: (url: string, init?: RequestInit) => serve(new Request(url, init)) }, WebRtc: { terminate: async () => {} } },
+    });
+    return { ...t, store, cid };
+  }
+  const quiet = () => { for (const k of ['log', 'warn', 'error'] as const) vi.spyOn(console, k).mockImplementation(() => {}); };
+
+  it('cache() of bytes not here writes them to the blocks before filing the CID as cached; a refused write files nothing', async () => {
+    quiet();
+    const block = new Uint8Array(3000).map((_, i) => i);
+    const t = await servedBy(block);
+    await t.store.cache(t.cid, 5_000, 'h0');
+    expect([t.held.get(t.cid), t.files.has(`/cached/${t.cid}`)]).toEqual([block, true]);
+    const u = await servedBy(block);
+    u.blocks.write.mockRejectedValueOnce(new BlockRefusedError(507, 'no room left'));
+    await expect(u.store.cache(u.cid, 5_000, 'h0')).rejects.toThrow('no room left');
+    expect(u.files.has(`/cached/${u.cid}`)).toBe(false);
+  });
+
+  it('a read this server refuses to keep (full) still returns the verified bytes and blames no peer; any other write failure fails as before', async () => {
+    quiet();
+    const block = new Uint8Array(3000).map((_, i) => i * 3);
+    const t = await servedBy(block);
+    t.blocks.write.mockRejectedValueOnce(new BlockRefusedError(507, 'no room left'));
+    const failed = vi.fn();
+    const read = await t.store.retrieveWithSource(t.cid, 5_000, ['h0'], { addrs: ['h0'], failed });
+    expect([read.data, read.servedBy, failed.mock.calls]).toEqual([block, 'h0', []]);
+    const u = await servedBy(block);
+    u.blocks.write.mockRejectedValueOnce(new Error('quota'));
+    await expect(u.store.retrieveWithSource(u.cid, 1_000, ['h0'])).rejects.toThrow();
+  });
+
+  it('getBlock reads the given blocks only; store() writes an own upload as its own', async () => {
+    const t = injected();
+    const store = new SmokeStore({ blocks: t.blocks, records: t.records });
+    Object.assign(store as unknown as Record<string, unknown>, { fs: t.records, started: true });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const cid = await store.store(new TextEncoder().encode('mine'));
+    expect((t.blocks.write.mock.calls as unknown[][]).map(c => [c[0], c[3]])).toEqual([[cid, true]]);
+    expect(await store.getBlock(cid)).toEqual(new TextEncoder().encode('mine'));
+    expect(await store.getBlock('bafkreiabsent')).toBeNull();
+  });
+
+  it('a block gone takes every cached file that reaches it: itself, and each root listing it; others are not told', async () => {
+    const t = injected();
+    const store = new SmokeStore({ blocks: t.blocks, records: t.records });
+    Object.assign(store as unknown as Record<string, unknown>, { fs: t.records, started: true });
+    const heard: string[][] = [];
+    store.onCustodyLost = f => heard.push(f);
+    for (const p of ['/cached/root', '/cached/member', '/cached/lone']) t.files.set(p, new Uint8Array(0));
+    t.files.set('/listed-by/member', new TextEncoder().encode(JSON.stringify(['root', 'own-upload'])));
+    (t.blocks as LocalBlocks).onBlocksGone!(['member', 'not-cached']);
+    await vi.waitFor(() => expect(heard).toEqual([['member', 'root']]));
+  });
+
+  it('a server\'s start reports a CID filed as cached whose bytes are gone (lost before a kill); an outage reports nothing', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('RTCPeerConnection', class extends EventTarget { close() {} });
+    try {
+      for (const outage of [false, true]) {
+        const t = injected();
+        t.held.set('kept', new Uint8Array(1));
+        for (const p of ['/cached/gone', '/cached/kept']) t.files.set(p, new Uint8Array(0));
+        // An outage met part-way: what was found missing before it is not reported either.
+        if (outage) t.blocks.has = async (c: string) => { if (c === 'gone') return false; throw new Error('disk not there'); };
+        const store = new SmokeStore({ blocks: t.blocks, records: t.records });
+        const heard: string[][] = [];
+        store.onCustodyLost = f => heard.push(f);
+        await store.start(gossip);
+        await store.stop();
+        expect(heard).toEqual(outage ? [] : [['gone']]);
+      }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('a chunked own upload writes every block as its own, chunks and manifest', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const t = injected();
+    const store = new SmokeStore({ blocks: t.blocks, records: t.records });
+    Object.assign(store as unknown as Record<string, unknown>, { fs: t.records, started: true });
+    await store.storeWithMetaPublic(new Uint8Array(8 * 1024 * 1024 + 1), { name: 'big', mimeType: 'application/octet-stream' });
+    expect((t.blocks.write.mock.calls as unknown[][]).map(c => c[3])).toEqual([true, true, true]);
+  });
+
+  it('a streamed chunk fetched from a peer is kept here; a server refusing it still streams it', async () => {
+    quiet();
+    for (const refuse of [false, true]) {
+      const t = injected();
+      const store = new SmokeStore({ blocks: t.blocks, records: t.records });
+      Object.assign(store as unknown as Record<string, unknown>, { fs: t.records, started: true });
+      const data = new Uint8Array(8 * 1024 * 1024 + 1);
+      data[3] = 7; data[data.length - 1] = 9;
+      const { cid } = await store.storeWithMetaPublic(data, { name: 'big', mimeType: 'application/octet-stream' });
+      const chunkCids = [...t.held.keys()].filter(c => c !== cid);
+      const remote = new Map(chunkCids.map(c => [c, t.held.get(c)!]));
+      for (const c of chunkCids) t.held.delete(c);
+      const serve = createBlockHandler({
+        fs: { exists: async (p: string) => remote.has(p.slice('/blocks/'.length)), read: async (p: string) => remote.get(p.slice('/blocks/'.length))! } as never,
+        opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+      });
+      Object.assign(store as unknown as Record<string, unknown>, {
+        network: { Http: { fetch: (url: string, init?: RequestInit) => serve(new Request(url, init)) }, WebRtc: { terminate: async () => {} } },
+      });
+      store.addPeerFallback('h0');
+      t.blocks.write.mockClear();
+      if (refuse) t.blocks.write.mockRejectedValue(new BlockRefusedError(507, 'no room left'));
+      const got = await store.retrieveStream(cid);
+      const out = new Uint8Array(await new Response(got!.stream).arrayBuffer());
+      // By hash: toEqual on 8 MB lists every byte, and ran out of a 2 GB heap on Linux.
+      expect([out.byteLength, await computeCID(out)]).toEqual([data.byteLength, await computeCID(data)]);
+      // Each fetched chunk is offered to the blocks (by the read, and again by the stream: the browser's own repeat).
+      expect([...new Set(t.blocks.write.mock.calls.map(c => c[0]))].sort()).toEqual([...chunkCids].sort());
+      expect(chunkCids.every(c => t.held.has(c))).toBe(!refuse);
+    }
+  }, 120_000);
 });

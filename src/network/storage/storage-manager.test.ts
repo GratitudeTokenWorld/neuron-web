@@ -10,6 +10,7 @@ import { MAX_REPLICA_TARGET, RELEASE_AT } from '../../engine/content/custody';
 import { presencePayload, type SignedPresence } from '../../engine/content/presence';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import type { StorageReceipt, TrackedCid } from './types';
+import { testLedger } from '../../ledger/test-ledger';
 
 /**
  * Wiring of the outsider-keyed gossip state into StorageManager.handleReceipt
@@ -509,5 +510,52 @@ describe('presence is asked of the relays, never gossiped (D8)', () => {
     sm.setPresenceTransport({ post: async () => {}, fetch });
     expect(await sm.refreshPresence()).toBe(0);
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('StorageManager — what a server\'s space keeper reports', () => {
+  it('start() listens for losses on the store', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const net = { running: true, isRunning: () => true, on: () => {}, saveTrackedCid: () => {}, loadTrackedCids: async () => [], loadFileIndex: async () => [] };
+    const store: Record<string, unknown> = {
+      setProviderClassifier() {}, setBlockPushHandler() {}, addPeerFallback() {}, isStarted: () => true,
+      getSmokeHostname: async () => 'me-addr', listCached: async () => [], deleteBlock: vi.fn(async () => {}),
+    };
+    const sm = new StorageManager(testLedger(), net as never, store as never, new Map());
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
+    try {
+      await sm.start();
+      (store.onCustodyLost as (f: string[]) => void)(['root']);
+      await vi.waitFor(() => expect(store.deleteBlock).toHaveBeenCalledWith('root'));
+      sm.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a file whose custody was lost is dropped as a lapsed lease\'s discards are, and presence moves', async () => {
+    const { sm, store } = manager({});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const updated = vi.fn();
+    sm.on('storage:providers-updated', updated);
+    const inner = sm as unknown as { signals: { forget(c: string): void }; broadcastStorageStatsForLocalProviders(): Promise<void> };
+    const forget = vi.spyOn(inner.signals, 'forget');
+    const broadcast = vi.spyOn(inner, 'broadcastStorageStatsForLocalProviders').mockResolvedValue();
+    await (sm as unknown as { dropLostCustody(f: string[]): Promise<void> }).dropLostCustody(['root-a', 'root-b']);
+    expect(store.deleteBlock.mock.calls).toEqual([['root-a'], ['root-b']]);
+    // Its demand and read signals go with it, and the new holdings are posted.
+    expect(forget.mock.calls).toEqual([['root-a'], ['root-b']]);
+    expect(broadcast).toHaveBeenCalledTimes(1);
+    expect(updated).toHaveBeenCalledTimes(1);
+  });
+
+  it('a lease that lapsed while away is told to the store, which keeps its blocks as spares; one that did not is not', async () => {
+    for (const [awayMs, told] of [[MAX_OFFLINE_MS + 60_000, 1], [60_000, 0]] as const) {
+      const { sm, store } = manager({ [ME]: { deviceId: 'this-device' } });
+      const noteLapsed = vi.fn(async () => {});
+      Object.assign(store, { noteLapsed, listCached: async () => ['held'] });
+      (sm as unknown as { ledger: { providerLedger: Record<string, unknown> } }).ledger.providerLedger.leaseClock = () => Date.now() - awayMs;
+      await sm.reclaimLapsedLeases();
+      expect(noteLapsed).toHaveBeenCalledTimes(told);
+      expect(store.deleteBlock).not.toHaveBeenCalled();
+    }
   });
 });

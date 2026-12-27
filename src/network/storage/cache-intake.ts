@@ -101,7 +101,7 @@ export interface CustodyDeps {
   ledger: Pick<EngineLedger, 'storageProviders'>;
   net: Pick<Libp2pNetwork, 'running'>;
   sendReceipt: SendReceipt;
-  store: Pick<SmokeStore, 'getClaims' | 'saveCacheGroup' | 'storageUsedBytes' | 'getSmokeHostname'>;
+  store: Pick<SmokeStore, 'getClaims' | 'saveCacheGroup' | 'storageUsedBytes' | 'getSmokeHostname'> & Partial<Pick<SmokeStore, 'noteLease'>>;
 }
 
 /**
@@ -141,6 +141,9 @@ export async function confirmCustody(
       + (missing ? `, ${missing} not here or held for no one yet` : '')
       + (full ? `, ${full} held for ${MAX_CLAIMANTS_PER_CID} other claimants already, none displaceable (DECISIONS.md D18)` : '');
   }
+  // A server's space keeper must count the file as leased before a receipt claims it: else it is evictable.
+  const notHeld = await store.noteLease?.(primary, cids) ?? [];
+  if (notHeld.length > 0) return `${notHeld.length}/${cids.length} CID(s) claimed but not on this node's disk`;
   if (!net.running || !provider.keys) return 'the network is not running, or there is no key to sign with';
   const actualStoredBytes = await store.storageUsedBytes();
   const p = ledger.storageProviders.get(provider.pub);

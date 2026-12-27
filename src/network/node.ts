@@ -56,6 +56,11 @@ const LISTS_GRACE_MS = 500;
 /** The most a read waits to learn its sources. ASSUMED. */
 const LEARN_SOURCES_MS = 5_000;
 
+let contentStoreFor: () => SmokeStore = () => new SmokeStore();
+
+/** Where nodes built after this keep their blocks; smoke's browser store by default. A server sets it before building its node. */
+export function useContentStore(factory: () => SmokeStore): void { contentStoreFor = factory; }
+
 export class NeuronNode extends EventEmitter {
   ledger: EngineLedger;
   net: Libp2pNetwork;
@@ -124,7 +129,7 @@ export class NeuronNode extends EventEmitter {
     super();
     this.ledger = new EngineLedger(network, undefined, identityPolicy);
     this.net = new Libp2pNetwork(network);
-    this.store = new SmokeStore();
+    this.store = contentStoreFor();
     this.relays = new RelayBases({
       knownRelayAddrs: () => this.net.getKnownRelays().map((r) => r.addr),
       bootstrapAddrs: () => bakedBootstrapAddrs(),

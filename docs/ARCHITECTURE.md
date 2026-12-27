@@ -1861,7 +1861,7 @@ against a holder that is fine, so such callers must retry. `TieredBackend` never
 answers that way: an unreachable account or a used-up budget throws.
 
 **What a server node puts in front of a backend** (`src/storage-node/`, built and
-attacked 2026-12-27, **used by nothing yet**):
+attacked 2026-12-27; `block-store-served.ts` puts it behind `SmokeStore`, **no program runs it yet**):
 - `block-store.ts` translates the app's block names to the backends' hex, reads
   only the range asked for, and answers "not found" only when the backend said
   so: any failure to ask is `503`, or an outage would start repairs. A short
@@ -1876,10 +1876,15 @@ attacked 2026-12-27, **used by nothing yet**):
   flushed before each answer. The node refuses to start over an index it cannot
   read, over blocks with no index, or when most indexed blocks are missing (a
   disk not mounted): starting would end every lease.
+- A file is leased, and a receipt sent, only when every block is on the disk at
+  its indexed size. The node's own uploads are pinned as they are written.
+- The filesystem root is pinned at open (device and inode). While it is gone or
+  replaced, held blocks answer `503` and nothing is written, evicted, leased or
+  forgotten. A block missing from a disk that is there is a loss: `404`, and every
+  file listed as held that reaches it is reported, then or at the next start.
 - Known limits: a held block is checked by size, not by hash, so damage of equal
-  length is found only by a reader; a disk that disappears while the node runs
-  still reads as "not found" in the filesystem backend; interrupted writes leave
-  `.tmp` files that nothing counts or removes; blocks under 4 KB can take more
+  length is found only by a reader; when one of several provider accounts on a
+  server lapses, every lease held there does; blocks under 4 KB can take more
   disk than they are charged; adopting blocks without an index reads each one
   whole. The defaults for time, memory and parallel pushes are ASSUMED.
 
@@ -1896,8 +1901,16 @@ the browser's IndexedDB and localStorage stay the defaults.
   is missing, unmarked or has lost its records, and lets one process hold it (Linux and Windows).
 - A server gossips a block only once it is saved: one that peers hold and a
   restart loses forks its chain. A browser gossips first, as before.
+- `headless-node.ts` runs the app's node on these, one per process. Its key joins
+  the node only once the relays confirm the chain on disk (`engine/core/head-check.ts`);
+  a mark kept outside the data directory says that the key has published.
+- The reset epoch is the one a majority of its relays state. Records with no epoch
+  take it; any other number stops the start, and nothing is wiped: one relay's word
+  must not cost a server its chain. After a real reset the operator starts afresh.
 - Known limits: every record is held in memory; a peer asking for a chain is
-  answered from the ledger, so it can see a block a few milliseconds before it is on disk.
+  answered from the ledger, so it can see a block a few milliseconds before it is on disk;
+  what the node writes by itself (claims, settlement, checkpoints) does not yet wait for the
+  block before it to be on a majority of the relays, as joining and registering do.
 
 **What an account may cost its operator** (`src/storage/transfer-budget.ts`). A
 request is counted before it is sent, so many readers at once cannot pass the

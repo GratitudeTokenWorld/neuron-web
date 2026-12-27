@@ -136,3 +136,71 @@ describe('FileSystemBackend — a refusal by the disk is not an answer', () => {
     expect(await be.get(cid)).toBeUndefined();
   });
 });
+
+describe('FileSystemBackend — leftovers of interrupted writes', () => {
+  it('removes only the temp files put names, and keeps every block and every other file', async () => {
+    const be = new FileSystemBackend(root), bytes = new TextEncoder().encode('kept'), cid = cidOf(bytes);
+    await be.put(cid, bytes);
+    const shard = join(root, cid.slice(0, 2));
+    const own = join(shard, `${cid.slice(0, 2)}${'0'.repeat(62)}.tmp`);
+    const foreign = [join(shard, 'notes.tmp'), join(shard, `${cid}.tmp.keep`), join(shard, `ff${'0'.repeat(62)}.tmp`)];
+    await fs.mkdir(join(root, 'other'), { recursive: true });
+    foreign.push(join(root, 'other', `${'0'.repeat(64)}.tmp`));
+    for (const p of [own, ...foreign]) await fs.writeFile(p, 'x');
+    expect(await be.removeLeftovers()).toBe(1);
+    await expect(fs.access(own)).rejects.toThrow();
+    for (const p of foreign) await fs.access(p);
+    expect(await be.get(cid)).toEqual(bytes);
+    expect(await new FileSystemBackend(join(root, 'absent')).removeLeftovers()).toBe(0);
+  });
+});
+
+describe('FileSystemBackend — leftovers: what is tolerated and what is never read', () => {
+  it('a temp file gone before it is unlinked (another cleaner) is no error; other unlink errors are', async () => {
+    const be = new FileSystemBackend(root), bytes = new TextEncoder().encode('kept'), cid = cidOf(bytes);
+    await be.put(cid, bytes);
+    await fs.writeFile(join(root, cid.slice(0, 2), `${cid.slice(0, 2)}${'1'.repeat(62)}.tmp`), 'x');
+    const unlink = vi.spyOn(fs, 'unlink').mockRejectedValueOnce(Object.assign(new Error('gone'), { code: 'ENOENT' }));
+    expect(await be.removeLeftovers()).toBe(0);
+    unlink.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    await expect(be.removeLeftovers()).rejects.toThrow('denied');
+    unlink.mockRestore();
+  });
+
+  it('only two-hex shard folders are opened: an operator\'s other folders are never listed', async () => {
+    const be = new FileSystemBackend(root);
+    await fs.mkdir(join(root, 'backups'), { recursive: true });
+    await fs.mkdir(join(root, 'ab'), { recursive: true });
+    const readdir = vi.spyOn(fs, 'readdir');
+    await be.removeLeftovers();
+    expect(readdir.mock.calls.map(c => String(c[0]))).toEqual([root, join(root, 'ab')]);
+    readdir.mockRestore();
+  });
+});
+
+describe('FileSystemBackend — a pinned root', () => {
+  it('is made at pin; while gone or replaced it is not present and a put fails without re-creating it', async () => {
+    const at = join(root, 'disk'), be = new FileSystemBackend(at), bytes = new TextEncoder().encode('b'), cid = cidOf(bytes);
+    await be.pinRoot();
+    expect(await be.present()).toBe(true);
+    await fs.rename(at, join(root, 'away'));
+    expect(await be.present()).toBe(false);
+    await expect(be.put(cid, bytes)).rejects.toThrow(/root is gone/);
+    await expect(fs.access(at)).rejects.toThrow();
+    await fs.mkdir(at);                                // another directory where it was: an unmounted mountpoint
+    expect(await be.present()).toBe(false);
+    await expect(be.put(cid, bytes)).rejects.toThrow(/root is gone/);
+    await fs.rmdir(at); await fs.rename(join(root, 'away'), at);
+    expect(await be.present()).toBe(true);
+    expect(await be.put(cid, bytes)).toBe(1);
+    // Gone after the check: the shard is made without its parents, so the root is still not re-created.
+    await fs.rename(at, join(root, 'away'));
+    vi.spyOn(be, 'present').mockResolvedValueOnce(true);
+    await expect(be.put(cidOf(new Uint8Array([7])), new Uint8Array([7]))).rejects.toThrow();
+    await expect(fs.access(at)).rejects.toThrow();
+    // Never pinned: present, and a put makes what it needs, as before.
+    const loose = new FileSystemBackend(join(root, 'loose', 'deep'));
+    expect(await loose.present()).toBe(true);
+    expect(await loose.put(cid, bytes)).toBe(1);
+  });
+});

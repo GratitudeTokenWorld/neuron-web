@@ -4,7 +4,9 @@ import type { FileHandle } from 'node:fs/promises';
 import type { BlockBackend } from '../engine/content/backend.js';
 import type { Cid } from '../engine/content/cid.js';
 
-const isMiss = (e: unknown): boolean => ['ENOENT', 'EIO', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+/** ENOTDIR: a file where a folder was; Windows says ENOENT for it. Whether the root itself is gone is `present`'s to say. */
+const isAbsent = (e: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
+const isMiss = (e: unknown): boolean => isAbsent(e) || ['EIO', 'EISDIR'].includes((e as NodeJS.ErrnoException).code ?? '');
 
 /**
  * Filesystem block backend — the zero-dependency default and bottom layer of the
@@ -15,6 +17,8 @@ const isMiss = (e: unknown): boolean => ['ENOENT', 'EIO', 'EISDIR'].includes((e 
 export class FileSystemBackend implements BlockBackend {
   /** Cached total; -1 until the first scan (see {@link bytesUsed}). */
   private used = -1;
+  /** The root's device and inode once {@link pinRoot} ran; then a put never re-creates it. */
+  private rootId?: string;
 
   constructor(private readonly root: string) {}
 
@@ -48,7 +52,7 @@ export class FileSystemBackend implements BlockBackend {
   async sizeOf(cid: Cid): Promise<number | undefined> {
     const path = this.pathFor(cid);
     try { return (await fs.stat(path)).size; } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      if (isAbsent(e)) return undefined;
       throw e;
     }
   }
@@ -77,11 +81,40 @@ export class FileSystemBackend implements BlockBackend {
     }
   }
 
+  /**
+   * Makes the root if missing and remembers which directory it is. After this a root gone or replaced (a disk pulled,
+   * or unmounted under its mountpoint) is not {@link present}, and a put fails instead of writing to the disk beneath.
+   */
+  async pinRoot(): Promise<void> {
+    await fs.mkdir(this.root, { recursive: true });
+    this.rootId = await this.idOfRoot();
+  }
+
+  /** Whether the pinned root is still the directory it was; true when never pinned. */
+  async present(): Promise<boolean> {
+    return this.rootId === undefined || (await this.idOfRoot()) === this.rootId;
+  }
+
+  private async idOfRoot(): Promise<string | undefined> {
+    try {
+      const s = await fs.stat(this.root, { bigint: true });
+      return s.isDirectory() ? `${s.dev}:${s.ino}` : undefined;
+    } catch (e) {
+      if (isAbsent(e)) return undefined;
+      throw e;
+    }
+  }
+
   /** Temp file + atomic rename: a crash mid-write never leaves a truncated block. */
   async put(cid: Cid, bytes: Uint8Array): Promise<number> {
     if (await this.has(cid)) return 0; // content-addressed dedup
     const path = this.pathFor(cid);
-    await fs.mkdir(join(this.root, cid.slice(0, 2)), { recursive: true });
+    if (this.rootId === undefined) await fs.mkdir(join(this.root, cid.slice(0, 2)), { recursive: true });
+    else {
+      if (!(await this.present())) throw new Error('the store\'s root is gone or not the one it was: is its disk mounted?');
+      // Not recursive: a root gone since the check is an error, never re-created.
+      await fs.mkdir(join(this.root, cid.slice(0, 2))).catch((e: NodeJS.ErrnoException) => { if (e.code !== 'EEXIST') throw e; });
+    }
     const tmp = `${path}.tmp`;
     await fs.writeFile(tmp, bytes);
     await fs.rename(tmp, path);
@@ -114,6 +147,28 @@ export class FileSystemBackend implements BlockBackend {
     }
     this.used = total;
     return total;
+  }
+
+  /**
+   * Deletes the temp files of writes a crash interrupted: only `<shard>/<cid>.tmp` as {@link put} names them, never
+   * another file. At start only, before any put: a put under way has one too. Resolves with how many went.
+   */
+  async removeLeftovers(): Promise<number> {
+    let removed = 0;
+    let shards: string[];
+    try { shards = await fs.readdir(this.root); } catch { return 0; }
+    for (const shard of shards) {
+      if (!/^[0-9a-f]{2}$/i.test(shard)) continue;
+      let names: string[];
+      try { names = await fs.readdir(join(this.root, shard)); } catch { continue; }
+      for (const name of names) {
+        if (!/^[0-9a-f]{4,}\.tmp$/i.test(name) || name.slice(0, 2) !== shard) continue;
+        try { await fs.unlink(join(this.root, shard, name)); removed++; } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        }
+      }
+    }
+    return removed;
   }
 
   async list(): Promise<Cid[]> {

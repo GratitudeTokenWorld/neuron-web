@@ -270,7 +270,7 @@ describe('SpaceKeeper: the eviction order is kept, not sorted per push', () => {
     const on = new Map<string, number>();
     for (let i = 0; i < n; i++) on.set(`bafkrei${String(i).padStart(20, '0')}`, size);
     const s = {
-      paused: false, failNext: false, gone: [] as string[],
+      paused: false, failNext: false, gone: [] as string[], present: async () => true,
       names: async () => [...on.keys()], size: async (k: string) => on.get(k),
       write: async (k: string, b: Uint8Array) => { on.set(k, b.length); return b.length; },
       delete: async (k: string) => { if (s.failNext) { s.failNext = false; throw new Error('refused'); } s.gone.push(k); on.delete(k); return size; },
@@ -387,12 +387,15 @@ describe('SpaceKeeper: a push frees nothing until its bytes are the block', () =
     expect(await held(blocks.map(y => y.name))).toEqual([true, true, true, true]);
   });
 
-  it('a re-push of a held block reads nothing, evicts nothing and adds nothing', async () => {
+  it('a re-push of a held block is read and checked, but evicts nothing and adds nothing; garbage for it is refused', async () => {
     const blocks = await fill();
     const b = body(blocks[1]!.bytes);
     expect(await keeper.intake(blocks[1]!.name, b.gen, 1_048_576)).toBe(0);
-    expect(b.pulled).toBe(0);
-    expect(keeper.state()).toMatchObject({ charged: 8_000, released: 1, spare: 3 });
+    expect(b.pulled).toBe(2);
+    expect(keeper.state()).toMatchObject({ charged: 8_000, released: 1, spare: 3, reserved: 0 });
+    const admit = vi.fn(() => true);
+    await expect(keeper.intake(blocks[1]!.name, body(new Uint8Array(3)).gen, 1_048_576, admit)).rejects.toThrow(/not block/);
+    expect(admit).not.toHaveBeenCalled();
   });
 
   it('leased room is no room: a push past what evicting could free is refused mid-stream', async () => {
@@ -730,4 +733,130 @@ describe.each(['fs', 'pack'])('SpaceKeeper: killed during writes (%s)', (kind) =
       }
     }
   }, 120_000);
+});
+
+describe('SpaceKeeper: what the holder removes and admits itself', () => {
+  it('remove() deletes the block; files counting it end released, reported as lost by nobody', async () => {
+    await open({ limitBytes: 10_000 });
+    const a = await block(), b = await block();
+    await take(a); await take(b);
+    expect(await keeper.lease('file', [a.name, b.name])).toEqual([]);
+    expect(await keeper.remove(a.name)).toBe(1000);
+    expect(await held([a.name, b.name])).toEqual([false, true]);
+    expect(keeper.classOf(a.name)).toBeUndefined();
+    expect(keeper.classOf(b.name)).toBe('released');
+    expect(keeper.leases()).toEqual([]);
+    expect(lost).toEqual([]);
+    await reopen({ limitBytes: 10_000 });
+    expect([keeper.classOf(a.name), keeper.classOf(b.name), keeper.state().charged]).toEqual([undefined, 'released', 1000]);
+  });
+
+  it('a block admit refuses is read whole but neither written nor counted', async () => {
+    await open({ limitBytes: 10_000 });
+    const a = await block(3000);
+    const sizes: number[] = [];
+    await expect(keeper.intake(a.name, body(a.bytes).gen, 1_048_576, s => { sizes.push(s); return false; }))
+      .rejects.toThrow(/not taken in/);
+    expect(sizes).toEqual([3000]);
+    expect(await held([a.name])).toEqual([false]);
+    expect(keeper.state()).toMatchObject({ charged: 0, reserved: 0 });
+    expect(await keeper.intake(a.name, body(a.bytes).gen, 1_048_576, async () => true)).toBe(3000);
+  });
+});
+
+describe('SpaceKeeper: a disk gone while running is an outage, never a loss', () => {
+  /** The pinned root moved away, and a file put where it was (a mountpoint the service cannot write). */
+  async function vanish() {
+    await fs.rename(join(dir, 'blocks'), join(dir, 'away'));
+    await fs.writeFile(join(dir, 'blocks'), 'not the disk');
+  }
+  async function back() { await fs.rm(join(dir, 'blocks')); await fs.rename(join(dir, 'away'), join(dir, 'blocks')); }
+  async function pinned(o: Partial<SpaceOptions> = {}) {
+    const be = new FileSystemBackend(join(dir, 'blocks'));
+    await be.pinRoot();
+    store = new BlockStore(be);
+    await open(o);
+  }
+
+  it('a lease over blocks not on the disk is refused as unavailable, never granted', async () => {
+    await pinned();
+    const a = await block(), b = await block(); await take(a); await take(b);
+    await vanish();
+    await expect(keeper.lease('f', [a.name, b.name])).rejects.toBeInstanceOf(StoreUnavailableError);
+    expect(keeper.leases()).toEqual([]);
+    await back();
+    expect(await keeper.lease('f', [a.name, b.name])).toEqual([]);
+  });
+
+  it('one indexed block missing from a disk that is there is not held: no lease', async () => {
+    await pinned();
+    const a = await block(), b = await block(); await take(a); await take(b);
+    await fs.rm(pathOf(a.name));
+    expect(await keeper.lease('f', [a.name, b.name])).toEqual([a.name]);
+    expect(keeper.leases()).toEqual([]);
+  });
+
+  it('a re-push of a held block reports nothing lost and forgets nothing; every lease is there when the disk is back', async () => {
+    await pinned();
+    const a = await block(), b = await block(); await take(a); await take(b);
+    await keeper.lease('f', [a.name, b.name]);
+    await vanish();
+    await expect(take(a)).rejects.toBeInstanceOf(StoreUnavailableError);
+    await expect(keeper.setLimit(0)).rejects.toBeInstanceOf(StoreUnavailableError);
+    expect([lost, keeper.leases()]).toEqual([[], [['f', [a.name, b.name]]]]);
+    await back();
+    expect([keeper.classOf(a.name), keeper.classOf(b.name)]).toEqual(['leased', 'leased']);
+  });
+
+  it('a new push is refused and no root is made where the disk was', async () => {
+    await pinned();
+    await fs.rename(join(dir, 'blocks'), join(dir, 'away'));
+    const c = await block();
+    await expect(take(c)).rejects.toBeInstanceOf(StoreUnavailableError);
+    await expect(store.write(c.name, c.bytes)).rejects.toThrow(/root is gone/);
+    await expect(fs.access(join(dir, 'blocks'))).rejects.toThrow();
+  });
+
+  it('a disk that goes between the push\'s check and the repair, or during it, leaves index and leases as they were', async () => {
+    await pinned();
+    const a = await block(3_000); await take(a);
+    await keeper.lease('f', [a.name]);
+    await fs.truncate(pathOf(a.name), 100);
+    const present = vi.spyOn(store, 'present').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(take(a)).rejects.toBeInstanceOf(StoreUnavailableError);
+    present.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    vi.spyOn(store, 'write').mockRejectedValueOnce(new Error('EIO'));
+    await expect(take(a)).rejects.toBeInstanceOf(StoreUnavailableError);
+    expect([lost, keeper.leases(), keeper.classOf(a.name)]).toEqual([[], [['f', [a.name]]], 'leased']);
+  });
+
+  it('a delete of a block on the disk but never indexed frees it and changes nothing else', async () => {
+    await open();
+    const a = await block(), stray = await block(700);
+    await take(a);
+    await store.write(stray.name, stray.bytes);
+    expect(await keeper.remove(stray.name)).toBe(700);
+    expect([await store.size(stray.name), keeper.classOf(a.name), keeper.state().charged]).toEqual([undefined, 'spare', 1000]);
+  });
+
+  it('blocks forgotten at start (gone from the disk while down) are told too', async () => {
+    const gone: string[][] = [];
+    await open();
+    const a = await block(), b = await block(); await take(a); await take(b);
+    await keeper.close(); await store.delete(a.name);
+    await open({ onBlocksGone: n => gone.push(n) });
+    expect(gone).toEqual([[a.name]]);
+  });
+
+  it('every block forgotten without the holder asking is told, spares included; a delete by the holder is not', async () => {
+    const gone: string[][] = [];
+    await open({ limitBytes: 3_000, onBlocksGone: n => gone.push(n) });
+    const [a, b, c, d, e] = await Promise.all([block(), block(), block(), block(), block()]);
+    for (const x of [a, b, c]) await take(x!);
+    await keeper.remove(c!.name);
+    await take(d!);
+    expect(gone).toEqual([]);
+    await take(e!);
+    expect(gone).toEqual([[a!.name]]);
+  });
 });

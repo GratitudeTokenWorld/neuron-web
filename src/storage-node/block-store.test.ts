@@ -227,6 +227,9 @@ describe('serveBlock: what each answer means', () => {
     await store.write(b.name, b.bytes);
     vi.spyOn(store, 'read').mockResolvedValue(undefined);
     expect((await get(store, b.name)).status).toBe(404);
+    // A server's blocks say "not held" with null (LocalBlocks): the same miss, not an outage.
+    const nulls = { size: async () => 1_000, read: async () => null };
+    expect((await serveBlock(nulls, new Request(`http://node/block/${b.name}`))).status).toBe(404);
   });
 
   it('HEAD reads no bytes and sends none', async () => {
