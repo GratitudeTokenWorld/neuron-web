@@ -1,0 +1,11 @@
+{
+  // The app's network code running in Node over storage-node/ records: browser AND node types, which neither
+  // tsconfig.json (browser) nor tsconfig.storage.json (node) may have alone.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["src/network/file-records-restart.test.ts"],
+  "exclude": []
+}

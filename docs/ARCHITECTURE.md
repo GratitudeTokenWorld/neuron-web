@@ -1883,6 +1883,22 @@ attacked 2026-12-27, **used by nothing yet**):
   disk than they are charged; adopting blocks without an index reads each one
   whole. The defaults for time, memory and parallel pushes are ASSUMED.
 
+**What a server node remembers** (`src/storage-node/`, 2026-12-27, tested on a
+Linux disk, **used by nothing yet**): the network layer reaches its records
+through `network/node-records.ts` and its small values through `network/kv.ts`;
+the browser's IndexedDB and localStorage stay the defaults.
+- `journal.ts` / `file-records.ts` keep both in a snapshot plus a journal. A save
+  resolves once it is on the disk (about 5 ms, MEASURED on ext4 in WSL), and every record read
+  back is checked, a block against its hash. An unfinished last write is dropped and kept beside the
+  file; anything else unreadable, missing or older than its pair stops the
+  start. A failed write stops the program.
+- `data-dir.ts` creates a directory only when told to initialise one, refuses one that
+  is missing, unmarked or has lost its records, and lets one process hold it (Linux and Windows).
+- A server gossips a block only once it is saved: one that peers hold and a
+  restart loses forks its chain. A browser gossips first, as before.
+- Known limits: every record is held in memory; a peer asking for a chain is
+  answered from the ledger, so it can see a block a few milliseconds before it is on disk.
+
 **What an account may cost its operator** (`src/storage/transfer-budget.ts`). A
 request is counted before it is sent, so many readers at once cannot pass the
 limit together, and a crash over-counts, never under-counts. No limit has a
@@ -2688,6 +2704,10 @@ device is revoked alone while its person stays one human.
   `delegation` = the main key's signature over `network ‖ parent ‖ child ‖
   label`. Balance 0 (no mint: the human was minted once). Self-contained like an
   open, so it validates in any replay order (`subOpenError`, from `checkGenesis`).
+  The two keys need not meet (`core/join-request.ts`, no page for it yet): the
+  device prints a request, the owner's app answers with the delegation, the
+  device signs its genesis. The owner's side refuses another network, a name or
+  key the main already used (revoked ones too) and a seventeenth device.
 - `sub-revoke` — on the MAIN's chain, signed by the main key: `recipient` = the
   sub, `cutIndex` + `sourceHash` = the last sub block the main honours, `amount`
   = the sub's balance there, credited to the main, and `outcome` = the referees'
@@ -2696,6 +2716,9 @@ device is revoked alone while its person stays one human.
   `open` (a sub cannot revoke), it revokes a given sub once, balance rises by
   exactly `amount` (`subRevokeError`). **Authority is the main key on its own
   chain; nothing is ranked by time across signers (T3).**
+  A revoked device also stops storing for others: relays no longer list it as a
+  provider (from the next relay update), and a client shown the revoke, with its
+  referees' cut, does not select it, count its copies or pay it for new reads.
 - Stratum 1 again (like D21): the cut is a static fact of a held main chain,
   honoured only when the revoker is the sub's own parent. The sub's blocks past
   the cut back nothing (`isBacked` false), so a thief's sends after the cut leave

@@ -1,9 +1,9 @@
 import './test-data-dir.js';
 import { describe, it, expect } from 'vitest';
-import { decodeBlock, encodeBlock } from '../src/engine/core/block.js';
+import { createBlock, decodeBlock, encodeBlock } from '../src/engine/core/block.js';
 import type { Block } from '../src/engine/core/block.js';
 import { BlockCodecError, bytesToBase64 } from '../src/engine/core/block-codec.js';
-import { MerkleTree } from '../src/engine/core/accumulator.js';
+import { AccountAccumulator, MerkleTree } from '../src/engine/core/accumulator.js';
 import { selectDiscoveryBlocks } from '../src/engine/content/provider-discovery.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
@@ -11,6 +11,8 @@ import {
   buildEarlierAnswer, buildHeadProof, buildStartAnswer, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous, selectProviderBlocks,
 } from './block-queries.js';
 import { TestChain, b64Of } from './test-chains.js';
+import { generateKeyPair } from '../src/engine/core/keys.js';
+import { createSubOpenBlock } from '../src/engine/core/sub-accounts.js';
 import { MAX_FUTURE_SKEW_MS } from './files.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { all, checkpoint, mint, open, pub, send } from '../src/ledger/test-chains.js';
@@ -414,5 +416,61 @@ describe('/checkpoint-start and /checkpoint-earlier, as the client reads them', 
     expect(buildStartAnswer(engineBlockStore, 'testnet', pub(alice), policy)).toBeNull();
     expect(buildEarlierAnswer(engineBlockStore, 'testnet', alice.blocks[0]!.hash, policy.periodMs)).toBeNull();
     clearEngineBlocks();
+  });
+});
+
+// ── A device its main revoked (storage-node.md §3) ───────────────────────────
+
+describe('discovery leaves out a device its own main revoked', () => {
+  function device(main: TestChain) {
+    const keys = generateKeyPair();
+    const acc = new AccountAccumulator();
+    const genesis = createSubOpenBlock({ network: 'testnet', child: keys, parent: main.kp, label: 'rack1', timestamp: 2_000 }, acc);
+    const register = createBlock({
+      accountId: keys.pub, index: 1, type: 'storage-register', previousHash: genesis.hash, shard: genesis.shard, timestamp: NOW - 1_000,
+      balance: 0n, storage: { capacityGB: 5, deviceId: 'rack' },
+    }, keys.priv, acc);
+    return { keys, genesis, register };
+  }
+  const revoke = (by: TestChain, dev: ReturnType<typeof device>) => by.append('sub-revoke', {
+    recipient: dev.keys.pub, sourceHash: dev.genesis.hash, cutIndex: 0, amount: 0n,
+  });
+  const listed = (store: EngineRowStore) => selectProviderBlocks(store, 'testnet', 50, NOW).map(t => decodeBlock(Buffer.from(t, 'base64')).accountId);
+
+  it('listed until its main\'s revoke is archived, in either order; a stranger\'s revoke delists nothing', () => {
+    const main = new TestChain(), stranger = new TestChain();
+    const dev = device(main), early = device(main);
+    const store = new EngineRowStore(LIST_ALL);
+    const put = (b: Block) => store.set(b.hash, rowOf(b, 'testnet'));
+    for (const b of [main.blocks[0]!, stranger.blocks[0]!, dev.genesis, dev.register]) put(b);
+    expect(listed(store)).toEqual([dev.keys.pub]);
+    put(revoke(stranger, dev));
+    expect(listed(store)).toEqual([dev.keys.pub]);
+    const cut = revoke(main, dev);
+    put(cut);
+    expect(listed(store)).toEqual([]);
+    store.delete(cut.hash);
+    expect(listed(store)).toEqual([dev.keys.pub]);
+    // The revoke archived before the device's own genesis.
+    put(revoke(main, early));
+    for (const b of [early.register, early.genesis]) put(b);
+    expect(listed(store)).toEqual([dev.keys.pub]);
+    store.clear();
+    expect(store.indexEntries).toBe(0);
+  });
+
+  it('the revoke index is counted, and emptied row by row (the remover test)', () => {
+    const main = new TestChain(), [s1, s2] = [new TestChain(), new TestChain()];
+    const dev = device(main);
+    const store = new EngineRowStore(LIST_ALL);
+    const put = (b: Block) => store.set(b.hash, rowOf(b, 'testnet'));
+    for (const b of [main.blocks[0]!, s1.blocks[0]!, s2.blocks[0]!, dev.genesis, dev.register]) put(b);
+    const grows = (b: Block) => { const n = store.indexEntries; put(b); return store.indexEntries - n; };
+    // Two like rows; only the first opens the sub's revoke bucket.
+    expect(grows(revoke(s1, dev))).toBe(grows(revoke(s2, dev)) + 1);
+    put(revoke(main, dev));
+    expect(store.revokesOf('testnet', dev.keys.pub)).toHaveLength(1);
+    for (const key of [...store.keys()]) store.delete(key);
+    expect(store.indexEntries).toBe(0);
   });
 });

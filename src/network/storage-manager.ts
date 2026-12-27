@@ -237,12 +237,13 @@ export class StorageManager extends EventEmitter {
       onProven: pub => { this.domains.invalidate(); this.saveProofsOf(pub); },
       onRenewed: pub => this.saveProofsOf(pub),
       newestBeaconOf: pub => this.presence.freshestBeacon(pub)?.ts,
+      heldCut: (sub, main) => this.ledger.revokedBy(sub, main),
     });
     this.domains = new FailureDomains({
       // Held or discovered, and own holders: almost no holder's chain is held here.
       knownProviders: () => this.providersAndHolders(),
       providerOf: pub => this.providerOf(pub),
-      humanOf: pub => this.proofs.humanOf(pub),
+      humanOf: pub => this.proofs.countedHumanOf(pub),
       groupsOf: pub => this.proofs.groupsOf(pub),
     });
     this.observed = new GossipObservations({
@@ -283,6 +284,7 @@ export class StorageManager extends EventEmitter {
     this.economy = new ReadEconomy({
       localKeys, ledger, store,
       providerBySmokeAddr: addr => this.proven.at(addr),
+      isCut: pub => this.proofs.isCut(pub),
     });
     this.presence = new ProviderPresence({
       ledger, net, store,
@@ -341,7 +343,7 @@ export class StorageManager extends EventEmitter {
    */
   private targetFor(cid: string, holders: Iterable<string>, now: number): number {
     const live = liveHolders(holders, pub => this.ledger.isProviderLive(pub, now))
-      .filter(pub => this.proofs.humanOf(pub) !== undefined);   // an uncounted copy's capacity must not lower the target
+      .filter(pub => this.proofs.countedHumanOf(pub) !== undefined);   // an uncounted copy's capacity must not lower the target
     // Each holder's knee, lowered to what its measured bandwidth sustains for reads of this size (D11).
     const read = this.signals.readShape(cid);
     const capacities = live.map(pub => this.calibration.capacityFor(pub, read, now));
@@ -521,12 +523,15 @@ export class StorageManager extends EventEmitter {
    */
   async showHumans(): Promise<void> {
     if (!this.genesisTransport) return;
-    const unshown = [...this.providersAndHolders()].filter(pub => this.proofs.humanOf(pub) === undefined);
-    if (unshown.length === 0) return;
-    const order = new Map(unshown.map(pub => [pub, Math.random() + (this.isHolder(pub) ? 0 : 1)]));
-    const asked = unshown.sort((a, b) => order.get(a)! - order.get(b)!).slice(0, GENESIS_QUERY_MAX);
+    const known = [...this.providersAndHolders()].filter(pub => !this.proofs.isCut(pub));
+    const unshown = new Set(known.filter(pub => this.proofs.humanOf(pub) === undefined));
+    // Shown devices after those, in what room is left: their main's revoke comes after the genesis that showed them.
+    const devices = known.filter(pub => !unshown.has(pub) && this.proofs.isDevice(pub));
+    if (unshown.size === 0 && devices.length === 0) return;
+    const order = new Map([...unshown, ...devices].map(pub => [pub, Math.random() + (unshown.has(pub) ? (this.isHolder(pub) ? 0 : 1) : 2)]));
+    const asked = [...order.keys()].sort((a, b) => order.get(a)! - order.get(b)!).slice(0, GENESIS_QUERY_MAX);
     const shown = this.proofs.ingest(await this.genesisTransport(asked).catch(() => []), asked);
-    const missing = asked.length - shown;
+    const missing = asked.filter(pub => unshown.has(pub)).length - shown;
     if (missing > 0) {
       // Say why (SCREENING.md §2): these hold and serve, and count for nothing.
       console.log(`[StorageManager] ${missing} provider(s) not counted as copies: no relay showed which person is behind them`);
@@ -1745,7 +1750,8 @@ export class StorageManager extends EventEmitter {
       const unknown = all.filter(p => !this.providerOf(p)).length;
       const lapsed = all.filter(p => this.providerOf(p) && !this.ledger.isProviderLive(p, now)).length;
       const unshown = all.filter(p => this.ledger.isProviderLive(p, now) && this.proofs.humanOf(p) === undefined).length;
-      why = ` (${unknown} unknown, ${lapsed} lease lapsed, ${unshown} not shown to be anyone, the rest share failure domains)`;
+      const cut = all.filter(p => this.ledger.isProviderLive(p, now) && this.proofs.isCut(p)).length;
+      why = ` (${unknown} unknown, ${lapsed} lease lapsed, ${unshown} not shown to be anyone, ${cut} revoked by their main, the rest share failure domains)`;
     }
     console.log(`[StorageManager] ${cid.slice(0, 20)}… now ${live} live holder(s) of ${tracked.confirmedProviders.size} confirmed${why}`);
     if (!wasHandedOff && live >= MIN_REPLICAS) {

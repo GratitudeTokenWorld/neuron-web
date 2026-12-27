@@ -228,17 +228,38 @@ export function subOpenError(block: BlockContent, network: string): string | und
   return undefined;
 }
 
+/** The main key's delegation of `child` under `label` on `network`: the only text a join has the main key sign. */
+export function signDelegation(network: string, parent: Pick<KeyPair, 'pub' | 'priv'>, child: string, label: string): string {
+  return sign(delegationPayload(network, parent.pub, child, label), parent.priv);
+}
+
 /** The sub's genesis: the main key signs the delegation, the sub key signs the block. */
 export function createSubOpenBlock(
   params: { network: string; child: KeyPair; parent: KeyPair; label: string; timestamp: number; numShards?: number },
   acc: AccountAccumulator,
 ): Block {
-  const { network, child, parent, label } = params;
-  return createBlock({
+  const { parent, ...rest } = params;
+  return createSubOpenFromDelegation(
+    { ...rest, parent: parent.pub, delegation: signDelegation(params.network, parent, params.child.pub, params.label) }, acc);
+}
+
+/**
+ * The sub's genesis from a delegation signed elsewhere (join-request.ts), so
+ * only the sub key is here. Throws, before `acc` is touched, on what `subOpenError` refuses.
+ */
+export function createSubOpenFromDelegation(
+  params: { network: string; child: KeyPair; parent: string; label: string; delegation: string; timestamp: number; numShards?: number },
+  acc: AccountAccumulator,
+): Block {
+  const { network, child, parent, label, delegation } = params;
+  const content: BlockContent = {
     accountId: child.pub, index: 0, type: 'sub-open', previousHash: GENESIS_PREV,
     shard: getShard(child.pub, params.numShards ?? DEFAULT_NUM_SHARDS), timestamp: params.timestamp, balance: 0n,
-    parent: parent.pub, label, delegation: sign(delegationPayload(network, parent.pub, child.pub, label), parent.priv),
-  }, child.priv, acc);
+    parent, label, delegation,
+  };
+  const err = subOpenError(content, network);
+  if (err) throw new Error(err);
+  return createBlock(content, child.priv, acc);
 }
 
 /**

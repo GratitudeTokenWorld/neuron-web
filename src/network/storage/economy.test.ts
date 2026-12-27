@@ -211,6 +211,21 @@ describe('ReadEconomy.creditServingPeer — attribution is per read', () => {
     expect(sent).toContainEqual({ peer: 'addr-2', provider: P2.pub });
   });
 
+  it('a device its main revoked is credited nothing for a new read', async () => {
+    const send = vi.fn(async () => undefined);
+    const P1 = honest[0]!, revoked = honest[1]!;
+    const e = new ReadEconomy({
+      localKeys: new Map([[A.pub, A.keys]]),
+      ledger: { providerLedger: { liveness: { record: () => {} } } },
+      store: { sendReadReceipt: send },
+      providerBySmokeAddr: (addr: string) => (addr === 'addr-1' ? P1.pub : revoked.pub),
+      isCut: (pub: string) => pub === revoked.pub,
+    } as unknown as EconomyDeps);
+    await e.creditServingPeer('cid-1', 1000, 5, 'addr-1');
+    await e.creditServingPeer('cid-2', 1000, 5, 'addr-2');
+    expect(send.mock.calls.map(c => (c as unknown as [string, SignedReceipt])[1].receipt.provider)).toEqual([P1.pub]);
+  });
+
   it('a local read (no server) credits nobody', async () => {
     const send = vi.fn();
     const e = new ReadEconomy({

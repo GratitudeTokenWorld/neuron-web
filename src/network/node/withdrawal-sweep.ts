@@ -13,7 +13,7 @@
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import { newestVerifiedFor, verifiedWithdrawals, type FileRecord } from '../../engine/content/file-index';
 
-/** localStorage key: when this device last checked every held CID for a withdrawal. */
+/** Key-value key: when this device last checked every held CID for a withdrawal. */
 export const WITHDRAWAL_FULL_CHECK_KEY = 'neuronchain_withdrawal_full_check';
 
 /** Concurrent per-CID queries during a full check. */

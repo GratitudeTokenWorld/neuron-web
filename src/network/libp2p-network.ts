@@ -59,10 +59,17 @@ import { capSet, PeerRateLimiter } from './p2p/bounded';
 import {
   fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction, denyDial,
 } from './p2p/relay-info';
-import { NeuronStore, type TrackedCidRecord, type FileIndexRecord } from './p2p/store';
+import { NeuronStore } from './p2p/store';
+import type { NodeRecords, TrackedCidRecord, FileIndexRecord } from './node-records';
+import { kv } from './kv';
 
 export { bakedBootstrapAddrs, peerIdFromMultiaddr } from './p2p/relay-info';
-export type { FileIndexRecord } from './p2p/store';
+export type { FileIndexRecord } from './node-records';
+
+let recordsFor: (network: string) => NodeRecords = (network) => new NeuronStore(network);
+
+/** Where nodes built after this keep their records; IndexedDB by default. A server sets it before building its node. */
+export function useNodeRecords(factory: (network: string) => NodeRecords): void { recordsFor = factory; }
 
 /**
  * How often this node checks it still holds a circuit-relay reservation — the
@@ -87,7 +94,7 @@ export type DialTarget = Parameters<Awaited<ReturnType<typeof createLibp2p>>['di
 
 export class Libp2pNetwork extends EventEmitter {
   libp2p!: Awaited<ReturnType<typeof createLibp2p>>;
-  private store: NeuronStore;
+  private store: NodeRecords;
   private network: string;
   running = false;
   private startedAt: number | null = null;
@@ -131,12 +138,12 @@ export class Libp2pNetwork extends EventEmitter {
     super();
     this.network = network;
     this.loadGeneration();
-    this.store = new NeuronStore(network);
+    this.store = recordsFor(network);
   }
 
   private get genKey(): string { return `neuronchain_generation_${this.network}`; }
-  private loadGeneration(): void { try { this.generation = parseInt(localStorage.getItem(this.genKey) || '0', 10) || 0; } catch { this.generation = 0; } }
-  private saveGeneration(): void { try { localStorage.setItem(this.genKey, String(this.generation)); } catch {} }
+  private loadGeneration(): void { try { this.generation = parseInt(kv().get(this.genKey) || '0', 10) || 0; } catch { this.generation = 0; } }
+  private saveGeneration(): void { try { kv().set(this.genKey, String(this.generation)); } catch {} }
 
   getAccountVersionCounter(): number { return this.store.getAccountVersionCounter(); }
   getEngineBlockVersionCounter(): number { return this.store.getEngineBlockVersionCounter(); }
@@ -605,13 +612,16 @@ export class Libp2pNetwork extends EventEmitter {
     for (const topic of engineShardTopics(this.network, shard)) pubsub.subscribe(topic);
   }
 
-  /** Gossip an engine block (binary, stamped with our epoch) on its shard topic and persist it. */
+  /** Gossip an engine block (binary, stamped with our epoch) on its shard topic and persist it: saved first where the records ask for it. */
   publishEngineBlock(block: EngineBlock): void {
     if (!this.running) return;
     this.processedEngineBlocks.add(block.hash);
     capSet(this.processedEngineBlocks);
-    this.publishBytes(topicEngineBlocks(this.network, block.shard), encodeBlockMessage(this.generation, encodeBlock(block)));
-    this.saveEngineBlock(block).catch(() => {});
+    const bytes = encodeBlockMessage(this.generation, encodeBlock(block));
+    const gossip = () => this.publishBytes(topicEngineBlocks(this.network, block.shard), bytes);
+    if (!this.store.saveBeforeGossip) { gossip(); this.saveEngineBlock(block).catch(() => {}); return; }
+    this.saveEngineBlock(block).then(gossip,
+      (e: unknown) => console.error(`[Libp2p] block ${block.hash.slice(0, 12)} not saved, so not gossiped: ${(e as Error).message}`));
   }
 
   /** Gossip double-spend evidence (two conflicting blocks) on the equivocator's shard. */
@@ -773,8 +783,9 @@ export class Libp2pNetwork extends EventEmitter {
    */
   private async applyReset(generation: number): Promise<void> {
     this.generation = generation;
-    this.saveGeneration();
+    // Cleared before the new generation is saved: a kill between them repeats the reset instead of keeping dead chains.
     await this.store.clearForReset();
+    this.saveGeneration();
     this.processedEngineBlocks.clear();
   }
 

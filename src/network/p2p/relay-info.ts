@@ -6,6 +6,7 @@
 
 import { relayHttpBase } from '../account-resolver.js';
 import { lsLoadRelayAddrs } from './known-relays';
+import { kv } from '../kv';
 
 export interface RelayInfo {
   peerId: string;
@@ -155,7 +156,7 @@ export function buildBootstrapList(relayInfo: RelayInfo | null): string[] {
   let custom: string[] | null = null;
   if (inBrowser) {
     try {
-      const raw = localStorage.getItem('neuronchain_bootstrap');
+      const raw = kv().get('neuronchain_bootstrap');
       if (raw) {
         const parsed = JSON.parse(raw) as string[];
         if (Array.isArray(parsed)) custom = parsed;

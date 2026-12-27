@@ -337,6 +337,18 @@ describe('/providers?pub=… shows the human behind each named account', () => {
     expect(get(handleProviders, `/providers?network=mainnet&pub=${main.pub}`).body.genesis).toEqual([]);
   });
 
+  it('a device its main revoked: its delegation and the revoke, after every genesis, and no more blocks than two per name', () => {
+    const main = new TestChain();
+    const cut = subOf(main), kept = subOf(main);
+    for (const x of [main.blocks[0]!, cut.genesis, kept.genesis]) archiveEngineBlock(encodeBlock(x), 'testnet');
+    const rv = main.append('sub-revoke', { recipient: cut.keys.pub, sourceHash: cut.genesis.hash, cutIndex: 0, amount: 0n });
+    archiveEngineBlock(encodeBlock(rv), 'testnet');
+    forbidScans(engineBlockStore);
+    // Without its main's open, an older client shows nobody behind it; a newer one reads the revoke.
+    expect(ask(cut.keys.pub).body.genesis).toEqual([b64Of(cut.genesis), b64Of(rv)]);
+    expect(ask(cut.keys.pub, kept.keys.pub).body.genesis).toEqual([b64Of(cut.genesis), b64Of(kept.genesis), b64Of(main.blocks[0]!), b64Of(rv)]);
+  });
+
   it('names at most MAX_GENESIS_QUERY accounts', () => {
     expect(MAX_GENESIS_QUERY).toBe(GENESIS_QUERY_MAX);
     expect(ask(...Array.from({ length: MAX_GENESIS_QUERY + 1 }, (_, i) => `p${i}`)).status).toBe(400);

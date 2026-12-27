@@ -9,34 +9,12 @@ import { writeReloadLog } from '../../core/reload-monitor';
 import { encodeBlock, decodeBlock, type Block as EngineBlock } from '../../engine/core/block';
 import type { KnownRelayRecord } from './known-relays';
 import type { StoredStart } from '../node/chain-starts';
+import { kv } from '../kv';
+import {
+  isCurrentGeneration, sortEngineBlocks, type NodeRecords, type TrackedCidRecord, type FileIndexRecord,
+} from '../node-records';
 
-export interface TrackedCidRecord {
-  cid: string;
-  ownerPub: string;
-  additionalCids: string[];
-  confirmedProviders: string[];
-  lastDistributed: number;
-  /** The owner's newest publish of this CID (storage/types.ts → TrackedCid.publishedAt). */
-  publishedAt?: number;
-  /** Holders the owner assigned (storage/types.ts → TrackedCid.assigned). */
-  assignedProviders?: string[];
-  /** What the holders have proven (storage/types.ts → TrackedCid.proofs). */
-  proofs?: Record<string, { human?: string; groups?: Record<string, number> }>;
-  /** The holder list last published (storage/types.ts → TrackedCid.listed). */
-  listed?: { holders: string[]; at: number; shrunkAt?: number };
-}
-
-export interface FileIndexRecord {
-  cid: string;
-  sizeBytes: number;
-  mimeType?: string;
-  timestamp: number;
-  uploaderPub: string;
-  /** An own withdrawal at `timestamp`, kept so a replayed older announcement is refused (storage/own-files.ts). */
-  removed?: boolean;
-  /** Stored unencrypted, so its holders may be listed (D32 (a)). Local only, never announced; absent = not public. */
-  public?: true;
-}
+export { isCurrentGeneration, sortEngineBlocks, type TrackedCidRecord, type FileIndexRecord } from '../node-records';
 
 export interface NeuronDB {
   // `blocks`, `votes` and `contracts` are legacy stores nothing reads or writes
@@ -158,32 +136,19 @@ function decodeRows(rows: readonly NeuronDB['engineblocks'][]): EngineBlock[] {
   return out;
 }
 
-/**
- * A record from an EARLIER generation describes an account a reset destroyed;
- * serving it once routed a transfer to a dead pub. Unstamped records count as current.
- */
-export function isCurrentGeneration(acc: Record<string, unknown>, generation: number): boolean {
-  return !(typeof acc._gen === 'number' && acc._gen < generation);
-}
-
-/** Sorted by (accountId, index) so opens precede dependents. */
-export function sortEngineBlocks(blocks: EngineBlock[]): EngineBlock[] {
-  return blocks.sort((a, b) => a.accountId === b.accountId ? a.index - b.index : (a.accountId < b.accountId ? -1 : 1));
-}
-
-/** A localStorage-backed integer, read once at construction. */
+/** A key-value integer (localStorage in the browser), read once at construction. */
 class LsCounter {
   value = 0;
   constructor(private readonly key: string) {
-    try { this.value = parseInt(localStorage.getItem(key) || '0', 10) || 0; } catch { this.value = 0; }
+    try { this.value = parseInt(kv().get(key) || '0', 10) || 0; } catch { this.value = 0; }
   }
-  save(): void { try { localStorage.setItem(this.key, String(this.value)); } catch {} }
+  save(): void { try { kv().set(this.key, String(this.value)); } catch {} }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyDB = IDBPDatabase<any>;
 
-export class NeuronStore {
+export class NeuronStore implements NodeRecords {
   db!: IDBPDatabase<NeuronDB>;
   private accountVersion: LsCounter;
   private engineBlockVersion: LsCounter;

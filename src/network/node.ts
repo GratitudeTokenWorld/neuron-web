@@ -20,6 +20,7 @@ import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { sign as engineSign, verify as engineVerify } from '../engine/core/keys';
 import { type CommitteeVote } from '../engine/consensus/finality';
 import { getDeviceId } from './node/device';
+import { kv } from './kv';
 import { ledgerAccountFrom, ownAccountRecord, signAccountData, verifyAccountData } from './node/account-records';
 import { resolveAccountWith } from './node/account-resolution';
 import { publishBlocks, PublishScheduler } from './node/publish';
@@ -890,10 +891,10 @@ export class NeuronNode extends EventEmitter {
         return r.deleted.includes(cid) ? 'deleted' : r.released.includes(cid) ? 'released' : undefined;
       },
       lastFullCheck: () => {
-        try { return Number(localStorage.getItem(WITHDRAWAL_FULL_CHECK_KEY) || 0); } catch { return 0; }
+        try { return Number(kv().get(WITHDRAWAL_FULL_CHECK_KEY) || 0); } catch { return 0; }
       },
       recordFullCheck: (at) => {
-        try { localStorage.setItem(WITHDRAWAL_FULL_CHECK_KEY, String(at)); } catch { /* best effort */ }
+        try { kv().set(WITHDRAWAL_FULL_CHECK_KEY, String(at)); } catch { /* best effort */ }
       },
       now: () => Date.now(),
       // fetchFileRecords never throws; requireAnswer throws when no archive

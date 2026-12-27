@@ -1,6 +1,8 @@
+import { kv } from '../kv';
+
 /**
- * The community relay registry: in-memory table rules plus the localStorage
- * address cache read by buildBootstrapList before IndexedDB is open. The caller
+ * The community relay registry: in-memory table rules plus the key-value
+ * (localStorage) address cache read by buildBootstrapList before IndexedDB is open. The caller
  * persists what these methods return; nothing here touches IDB.
  */
 
@@ -46,7 +48,7 @@ export interface KnownRelayRecord {
 /** Trailing `/p2p/<id>` of a relay addr, or '' (a relay addr without one is undialable). */
 export function relayPeerIdFromAddr(addr: string): string {
   const m = addr.match(/\/p2p\/([^/]+)$/);
-  return m ? m[1] : '';
+  return m?.[1] ?? '';
 }
 
 export function isRelayEvictable(r: Pick<KnownRelayRecord, 'failCount' | 'lastSeen'>, now: number): boolean {
@@ -256,10 +258,10 @@ const KNOWN_RELAYS_KEY = 'neuronchain_known_relays';
 const LS_RELAY_CAP = 30;
 
 export function lsLoadRelayAddrs(): string[] {
-  try { return JSON.parse(localStorage.getItem(KNOWN_RELAYS_KEY) || '[]') as string[]; } catch { return []; }
+  try { return JSON.parse(kv().get(KNOWN_RELAYS_KEY) || '[]') as string[]; } catch { return []; }
 }
 export function lsSaveRelayAddrs(addrs: string[]): void {
-  try { localStorage.setItem(KNOWN_RELAYS_KEY, JSON.stringify(addrs.slice(-LS_RELAY_CAP))); } catch {}
+  try { kv().set(KNOWN_RELAYS_KEY, JSON.stringify(addrs.slice(-LS_RELAY_CAP))); } catch {}
 }
 export function lsAddRelayAddr(addr: string): void {
   const existing = lsLoadRelayAddrs();

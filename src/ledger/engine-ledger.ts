@@ -10,7 +10,8 @@ import {
   type StoragePayload,
 } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
-import { createSubOpenBlock, MAX_SUBS_PER_PARENT, subAccountName } from '../engine/core/sub-accounts.js';
+import { createSubOpenFromDelegation, subAccountName } from '../engine/core/sub-accounts.js';
+import { acceptJoinAnswer, answerJoinRequest, encodeJoinRequest, newJoinRequest, type JoinRequest } from '../engine/core/join-request.js';
 import type { KeyPair } from '../engine/core/keys.js';
 import { authorTimestamp } from '../engine/core/timestamps.js';
 import {
@@ -272,6 +273,10 @@ export class EngineLedger extends EventEmitter {
     const r = parent ? this.subRevokes.get(pub)?.find(x => x.main === parent) : undefined;
     return r ? { index: r.cutIndex, hash: r.cutHash } : parent ? this.#cutOverlay(pub) : undefined;
   }
+  /** Has `main` revoked `sub` on a main chain held here? Needs neither the sub's chain nor a time (storage holders, §8.2). */
+  revokedBy(sub: string, main: string): boolean {
+    return this.subRevokes.get(sub)?.some(r => r.main === main) ?? false;
+  }
   /** Cuts a referee signed before their `sub-revoke` is archived (relay/sub-cuts.ts); none on a client. */
   #cutOverlay: (sub: string) => { index: number; hash: string } | undefined = () => undefined;
   setCutOverlay(fn: (sub: string) => { index: number; hash: string } | undefined): void { this.#cutOverlay = fn; }
@@ -290,13 +295,35 @@ export class EngineLedger extends EventEmitter {
    * the main key signs the delegation, the child key its genesis. No mint.
    */
   createSubAccount(mainPub: string, mainKeys: SignerKeys, childKeys: SignerKeys, label: string, now = Date.now()): { block?: Block; error?: string } {
+    // The join below with both ends on this device: one path, whether the device key is here or on a server.
+    let request: JoinRequest;
+    try { request = newJoinRequest(this.network, childKeys.pub, label); } catch (e) { return { error: (e as Error).message }; }
+    const a = this.answerJoinRequest(mainPub, mainKeys, encodeJoinRequest(request));
+    return a.answer ? this.openFromJoinAnswer(childKeys, request, a.answer, now) : { error: a.error };
+  }
+
+  /** The owner's side of a join (join-request.ts): `mainPub`'s delegation of the device a pasted request names. */
+  answerJoinRequest(mainPub: string, mainKeys: SignerKeys, requestText: string): { answer?: string; request?: JoinRequest; error?: string } {
     const main = this.held.get(mainPub)?.chain[0];
     if (!main) return { error: 'Account not opened' };
     if (main.type !== 'open') return { error: 'only a main account creates sub-accounts (depth one)' };
-    if ((this.subsByParent.get(mainPub)?.size ?? 0) >= MAX_SUBS_PER_PARENT) return { error: `at most ${MAX_SUBS_PER_PARENT} sub-accounts` };
-    const block = createSubOpenBlock({
-      network: this.network, child: childKeys as KeyPair, parent: mainKeys as KeyPair, label, timestamp: now, numShards: this.numShards,
-    }, new AccountAccumulator(this.checkpointPolicy.periodMs));
+    return answerJoinRequest(requestText, {
+      network: this.network, parent: { pub: mainPub, priv: mainKeys.priv }, devices: this.subAccountsOf(mainPub),
+    });
+  }
+
+  /** The device's side: its own `sub-open` from the owner's answer to `request`, added here. */
+  openFromJoinAnswer(childKeys: SignerKeys, request: JoinRequest, answerText: string, now = Date.now()): { block?: Block; error?: string } {
+    if (childKeys.pub !== request.child) return { error: 'the request is for another device key' };
+    const d = acceptJoinAnswer(answerText, request);
+    if (!d.delegation) return { error: d.error };
+    let block: Block;
+    try {
+      block = createSubOpenFromDelegation({
+        network: this.network, child: childKeys as KeyPair, parent: d.parent!, label: request.label, delegation: d.delegation,
+        timestamp: now, numShards: this.numShards,
+      }, new AccountAccumulator(this.checkpointPolicy.periodMs));
+    } catch (e) { return { error: (e as Error).message }; }
     const r = this.addBlock(block);
     return r.success ? { block } : { error: r.error };
   }

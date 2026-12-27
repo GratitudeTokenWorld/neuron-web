@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BudgetExceededError, TransferBudget, budgetLimitsFromEnv, type BudgetLimits } from './transfer-budget.js';
 
+// Hundreds of durable writes: about 5 ms each on a Linux disk.
+vi.setConfig({ testTimeout: 60_000 });
+
 const LIMITS: BudgetLimits = { period: 'day', downloadBytes: 1000, reads: 200, writes: 50 };
 const NOON = Date.UTC(2026, 11, 26, 12);
 const DAY = 86_400_000;

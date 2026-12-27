@@ -17,11 +17,12 @@ import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { testLedger } from '../../ledger/test-ledger';
 import { generateKeyPair, sign, type KeyPair } from '../../engine/core/keys';
 import { deriveCommitment } from '../../engine/core/identity';
-import { attestAt } from '../../engine/core/test-identity';
+import { attestAt, TEST_ATTESTERS } from '../../engine/core/test-identity';
 import { createBlock, createOpenBlock, type Block } from '../../engine/core/block';
 import { blockToBase64 } from '../../engine/core/block-codec';
 import { AccountAccumulator } from '../../engine/core/accumulator';
 import { createSubOpenBlock } from '../../engine/core/sub-accounts';
+import { cosignSubCut, subCutToHex } from '../../engine/core/sub-cut';
 import { MAX_REPLICA_TARGET, REDUNDANCY_TARGET, RELEASE_AT } from '../../engine/content/custody';
 import { MIN_JOINT_FAILURES, observationBucketMs } from '../../engine/content/failure-domain';
 import { presencePayload, PRESENCE_MAX_SKEW_MS, type SignedPresence } from '../../engine/content/presence';
@@ -755,3 +756,173 @@ describe('what "not counted" does to repair', () => {
     expect(o.live()).toBe(3);
   });
 });
+
+describe('a revoked device (storage-node.md §3)', () => {
+  /**
+   * `main`'s signed `sub-revoke` of `dev`, as a relay serves it, with its referees' cut; its place in the main's
+   * chain is not what a holder checks. `outcome: null` leaves the cut out.
+   */
+  const revokeText = (main: { keys: KeyPair; pub: string; genesis: Block }, dev: Acct, signer = main.keys,
+    cut: { network?: string; referees?: readonly KeyPair[]; outcome?: null } = {}) => {
+    const ts = Date.now();
+    const statement = { ...cutStatement(main.pub, dev), network: cut.network ?? NET };
+    const outcome = cut.outcome === null ? undefined
+      : subCutToHex({ statement, cosigs: (cut.referees ?? TEST_ATTESTERS).map(a => cosignSubCut(statement, a, ts)) });
+    return blockToBase64(createBlock({
+      accountId: main.pub, index: 1, type: 'sub-revoke', previousHash: main.genesis.hash, shard: main.genesis.shard, timestamp: ts,
+      balance: main.genesis.balance, recipient: dev.pub, sourceHash: dev.genesis.hash, cutIndex: 0, amount: 0n, ...(outcome ? { outcome } : {}),
+    }, signer.priv, new AccountAccumulator()));
+  };
+
+  function setup() {
+    const luci = human();
+    const [dev, other] = [device(luci, 'rack1'), device(luci, 'rack2')];
+    const hs = humans(2);
+    const o = owner({ providers: [dev, ...hs], shown: [dev, other, luci, ...hs] });
+    vi.spyOn(o.sm as unknown as { addrOf(pub: string): string }, 'addrOf').mockImplementation(pub => `addr-${pub}`);
+    return { luci, dev, other, hs, o };
+  }
+
+  it('a cut shown by a relay: not counted, not selected, and asked about again once shown', async () => {
+    const { luci, dev, hs, o } = setup();
+    await o.sm.showHumans();
+    expect(o.live()).toBe(3);
+    // Shown already: the next ask names it again, or a later revoke would never be seen.
+    showing(o, pubs => [...relayShowing([dev, luci, ...hs])(pubs), ...(pubs.includes(dev.pub) ? [revokeText(luci, dev)] : [])]);
+    await o.sm.showHumans();
+    expect(o.live()).toBe(2);
+    for (let i = 0; i < 10; i++) expect(o.sm.selectProviders(10).map(p => p.pub)).not.toContain(dev.pub);
+  });
+
+  it('a revoke signed by anyone but the device\'s own main cuts nothing', async () => {
+    const { luci, dev, other, hs, o } = setup();
+    const mallory = human();
+    const otherAcct = { keys: other.keys, pub: other.pub, genesis: other.genesis };
+    // One relay each: a relay's first revoke of a device is the only one of its read.
+    const page = relayShowing([dev, luci, ...hs]);
+    o.sm.setGenesisTransport(async pubs => [revokeText(mallory, dev), revokeText(otherAcct, dev), revokeText(luci, dev, mallory.keys), 'junk']
+      .map(r => [...page(pubs), r]));
+    await o.sm.showHumans();
+    await o.sm.showHumans();
+    expect(o.live()).toBe(3);
+  });
+
+  it('a relay\'s revokes are read once per device asked about: a forgery first spends its turn, and an unasked device is not cut', async () => {
+    const { luci, dev, other, hs, o } = setup();
+    const page = relayShowing([dev, luci, ...hs]);
+    const isCut = (pub: string) => (o.inner.proofs as unknown as { isCut(p: string): boolean }).isCut(pub);
+    showing(o, pubs => [...page(pubs), text(other), revokeText(luci, other), revokeText(luci, dev, human().keys), revokeText(luci, dev)]);
+    await o.sm.showHumans();
+    await o.sm.showHumans();
+    expect([isCut(dev.pub), isCut(other.pub), o.live()]).toEqual([false, false, 3]);
+    // From a second relay, the genuine one is read.
+    o.sm.setGenesisTransport(async pubs => [[...page(pubs), revokeText(luci, dev, human().keys)], [...page(pubs), revokeText(luci, dev)]]);
+    await o.sm.showHumans();
+    expect(isCut(dev.pub)).toBe(true);
+  });
+
+  it('a revoke whose cut is for another network, by other referees, or missing cuts nothing: the block names no network', async () => {
+    const { luci, dev, hs, o } = setup();
+    const page = relayShowing([dev, luci, ...hs]);
+    o.sm.setGenesisTransport(async pubs => [
+      revokeText(luci, dev, luci.keys, { network: 'mainnet' }),
+      revokeText(luci, dev, luci.keys, { referees: [generateKeyPair(), generateKeyPair()] }),   // an earlier relay generation's keys
+      revokeText(luci, dev, luci.keys, { outcome: null }),
+    ].map(r => [...page(pubs), r]));
+    await o.sm.showHumans();
+    await o.sm.showHumans();
+    expect(o.live()).toBe(3);
+    // The same main's revoke with this network's cut does.
+    showing(o, pubs => [...page(pubs), revokeText(luci, dev)]);
+    await o.sm.showHumans();
+    expect(o.live()).toBe(2);
+  });
+
+  it('a cut holder\'s capacity does not lower the replica target', async () => {
+    const { luci, dev, hs, o } = setup();
+    vi.spyOn(o.inner.signals, 'concurrentReads').mockReturnValue(1_000);
+    vi.spyOn(o.inner.calibration, 'capacityFor').mockImplementation(pub => pub === dev.pub ? 1_000_000 : 1);
+    const holders = [dev.pub, hs[0]!.pub];
+    await o.sm.showHumans();
+    expect(o.inner.targetFor(CID, holders, Date.now())).toBeLessThan(MAX_REPLICA_TARGET);   // counted, it does
+    showing(o, pubs => [...relayShowing([dev, luci, ...hs])(pubs), ...(pubs.includes(dev.pub) ? [revokeText(luci, dev)] : [])]);
+    await o.sm.showHumans();
+    expect(o.inner.targetFor(CID, holders, Date.now())).toBe(MAX_REPLICA_TARGET);
+  });
+
+  it('a cut in a main chain held here: not counted and not selected, with no relay asked', async () => {
+    const { luci, dev, hs, o } = setup();
+    await o.sm.showHumans();
+    expect(o.live()).toBe(3);
+    const rv = createBlock({
+      accountId: luci.pub, index: 1, type: 'sub-revoke', previousHash: luci.genesis.hash, shard: luci.genesis.shard, timestamp: luci.genesis.timestamp + 1000,
+      balance: luci.genesis.balance, recipient: dev.pub, sourceHash: dev.genesis.hash, cutIndex: 0, amount: 0n,
+      outcome: subCutToHex({ statement: cutStatement(luci.pub, dev), cosigs: TEST_ATTESTERS.map(a => cosignSubCut(cutStatement(luci.pub, dev), a, luci.genesis.timestamp + 1000)) }),
+    }, luci.keys.priv, accOf(luci.genesis));
+    expect(o.ledger.replayPersisted([luci.genesis, rv]).failed).toBe(0);
+    showing(o, relayShowing([dev, luci, ...hs]));
+    expect(o.live()).toBe(2);
+    for (let i = 0; i < 10; i++) expect(o.sm.selectProviders(10).map(p => p.pub)).not.toContain(dev.pub);
+  });
+
+  it('is not paid for new reads: the economy is told it is cut', async () => {
+    const { luci, dev, hs, o } = setup();
+    showing(o, pubs => [...relayShowing([dev, luci, ...hs])(pubs), ...(pubs.includes(dev.pub) ? [revokeText(luci, dev)] : [])]);
+    await o.sm.showHumans();
+    const isCut = (o.sm as unknown as { economy: { deps: { isCut(pub: string): boolean } } }).economy.deps.isCut;
+    expect([dev.pub, hs[0]!.pub].map(isCut)).toEqual([true, false]);
+  });
+
+  it('what is known to be cut is saved with the file it holds, and survives a restart', async () => {
+    const { luci, dev, hs, o } = setup();
+    await o.sm.showHumans();
+    showing(o, pubs => [...relayShowing([dev, luci, ...hs])(pubs), ...(pubs.includes(dev.pub) ? [revokeText(luci, dev)] : [])]);
+    await o.sm.showHumans();
+    await Promise.resolve();                                     // the save is batched into a microtask
+    expect(JSON.stringify([...o.disk.saved.values()])).toContain('"cut":true');
+    // No relay serves the revoke now: what was saved is all that cuts it.
+    const fresh = owner({ providers: [dev, ...hs], shown: [dev, luci, ...hs], persisted: [...o.disk.saved.values()] });
+    await fresh.sm.start();
+    await fresh.sm.showHumans();
+    expect(fresh.live()).toBe(2);
+    fresh.sm.stop();
+  });
+
+  it('the cut is forgotten with the holder, and cleared with the rest', async () => {
+    const { luci, dev, hs, o } = setup();
+    showing(o, pubs => [...relayShowing([dev, luci, ...hs])(pubs), ...(pubs.includes(dev.pub) ? [revokeText(luci, dev)] : [])]);
+    await o.sm.showHumans();
+    const proofs = o.inner.proofs as unknown as { isCut(pub: string): boolean; sweep(keep: (pub: string) => boolean): void; clear(): void; size(): number };
+    expect(proofs.isCut(dev.pub)).toBe(true);
+    // Its human and groups are not remembered (the relay shows no main here): the cut is what `size` counts.
+    const only = owner({ providers: [dev, ...hs], shown: [...hs] });
+    const p = only.inner.proofs as unknown as typeof proofs & { restore(pub: string, proof: HolderProof): void };
+    p.restore(dev.pub, { cut: true });
+    expect(p.size()).toBe(1);
+    p.sweep(pub => pub !== dev.pub);
+    expect([p.size(), p.isCut(dev.pub)]).toEqual([0, false]);
+    p.restore(dev.pub, { cut: true });
+    p.clear();
+    expect([p.size(), p.isCut(dev.pub)]).toEqual([0, false]);
+    // Kept, it stays.
+    proofs.sweep(() => true);
+    expect(proofs.isCut(dev.pub)).toBe(true);
+  });
+
+  it('shown devices asked again never crowd out the unshown: those are asked first', async () => {
+    const mains = humans(4);
+    const devices = mains.flatMap(m => Array.from({ length: 15 }, (_, i) => device(m, `d${i}`)));
+    const unshown = humans(3);
+    const o = owner({ providers: [...devices, ...unshown], shown: [...devices, ...mains] });
+    for (const d of devices) o.inner.proofs.restore(d.pub, { human: d.genesis.parent! });
+    for (let i = 0; i < 8; i++) {
+      await o.sm.showHumans();
+      const asked = o.asked.at(-1)!;
+      expect(asked).toHaveLength(50);
+      for (const u of unshown) expect(asked).toContain(u.pub);
+    }
+  });
+});
+
+const accOf = (genesis: Block) => { const acc = new AccountAccumulator(); acc.append(genesis); return acc; };
+const cutStatement = (main: string, dev: Acct) => ({ network: NET, main, sub: dev.pub, cutIndex: 0, cutHash: dev.genesis.hash });

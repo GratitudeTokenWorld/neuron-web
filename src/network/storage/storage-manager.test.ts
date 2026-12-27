@@ -37,6 +37,7 @@ function manager(known: Record<string, { smokeAddr?: string; deviceId?: string; 
     getStorageProviders: () => [...providers.values()],
     // A device of `human` where one is named, else its own human.
     getAccountChain: (pub: string) => [known[pub]?.human ? { type: 'sub-open', parent: known[pub].human } : { type: 'open' }],
+    revokedBy: () => false,
   };
   const addPeerFallback = vi.fn();
   const fetched: string[] = [];
@@ -386,6 +387,7 @@ describe('StorageManager — the confirmed-holder set of an own CID is bounded',
       isProviderLive: (pub: string) => opts.live.has(pub),
       getStorageProviders: () => [...providers.values()],
       getAccountChain: (pub: string) => [{ type: 'open', accountId: pub }],
+      revokedBy: () => false,
       // The owner's chain is not held here: its coverage is unknown, so repair goes on (D2).
       storageStatus: () => null,
     };

@@ -46,6 +46,7 @@ interface Filing {
   inbound?: Bucket;
   claim?: Bucket;
   mint?: Bucket;
+  revoke?: Bucket;
   provider?: { network: string; account: string };
 }
 
@@ -279,6 +280,8 @@ export class EngineRowStore extends Map<string, EngineRow> {
   readonly #claims = new Map<string, Bucket>();
   /** `${network}\0${tokenId}` → keys of its nft-mint rows. */
   readonly #mints = new Map<string, Bucket>();
+  /** `${network}\0${sub}` → keys of the sub-revoke rows naming that sub, by whoever signed them. */
+  readonly #revokes = new Map<string, Bucket>();
   readonly #providers = new Map<string, ProviderIndex>();
   readonly #listed: DiscoveryListed;
 
@@ -305,12 +308,13 @@ export class EngineRowStore extends Map<string, EngineRow> {
 
   override clear(): void {
     super.clear();
-    this.#filed.clear(); this.#accounts.clear(); this.#inbound.clear(); this.#claims.clear(); this.#mints.clear(); this.#providers.clear();
+    this.#filed.clear(); this.#accounts.clear(); this.#inbound.clear(); this.#claims.clear(); this.#mints.clear(); this.#revokes.clear();
+    this.#providers.clear();
   }
 
   /** Entries held across every index — zero whenever the store is empty (the remover test). */
   get indexEntries(): number {
-    let n = this.#filed.size + this.#accounts.size + this.#inbound.size + this.#claims.size + this.#mints.size;
+    let n = this.#filed.size + this.#accounts.size + this.#inbound.size + this.#claims.size + this.#mints.size + this.#revokes.size;
     for (const b of this.#accounts.values()) n += b.at.size;
     for (const p of this.#providers.values()) n += p.size;
     return n;
@@ -357,6 +361,19 @@ export class EngineRowStore extends Map<string, EngineRow> {
   /** The rows provider discovery serves (provider-discovery.ts → selectDiscoveryBlocks), in its order. */
   providerRows(network: string, limit: number, now: number, salt = ''): EngineRow[] {
     return (this.#providers.get(network)?.select(limit, now, salt) ?? []).map(k => super.get(k)!);
+  }
+
+  /**
+   * The sub-revoke rows of `sub` signed by its own main (the parent its first
+   * archived genesis names), in archive order; a stranger's revoke cuts nothing. O(rows naming it).
+   */
+  revokesOf(network: string, sub: string): EngineRow[] {
+    const rows = this.#inArchiveOrder(this.#revokes.get(at(network, sub))?.keys);
+    const genesis = rows.length ? this.atIndex(network, sub, 0)[0] : undefined;
+    if (genesis?.type !== 'sub-open') return [];
+    let parent: string | undefined;
+    try { parent = decodeBlock(genesis.block).parent; } catch { return []; }
+    return rows.filter(r => r.accountId === parent);
   }
 
   /** Registered providers currently listed for discovery in `network` (diagnostics, tests). */
@@ -410,6 +427,10 @@ export class EngineRowStore extends Map<string, EngineRow> {
     if (row.type === 'nft-mint' && isStr(row.tokenId)) {
       filing.mint = fileIn(this.#mints, at(network, row.tokenId), key, newBucket);
     }
+    if (row.type === 'sub-revoke' && isStr(row.recipient)) {
+      filing.revoke = fileIn(this.#revokes, at(network, row.recipient), key, newBucket);
+      this.#providers.get(network)?.relist(row.recipient);
+    }
     if (row.type === 'storage-register' || row.type === 'storage-deregister') {
       const s = storageRow(key, filing.seq, row);
       if (s) {
@@ -417,7 +438,8 @@ export class EngineRowStore extends Map<string, EngineRow> {
         let providers = this.#providers.get(network);
         if (!providers) {
           this.#providers.set(network, providers = new ProviderIndex(
-            this.discoveryRingKey, a => this.#opened(network, a) && this.#listed(network, a)));
+            // A device its main revoked earns nothing new, so it is offered to nobody (storage-node.md §3).
+            this.discoveryRingKey, a => this.#opened(network, a) && this.#listed(network, a) && this.revokesOf(network, a).length === 0));
         }
         providers.add(s.account, s.row, seq === undefined);
       }
@@ -442,6 +464,11 @@ export class EngineRowStore extends Map<string, EngineRow> {
     if (filing.inbound) unfileFrom(this.#inbound, filing.inbound, key);
     if (filing.claim) unfileFrom(this.#claims, filing.claim, key);
     if (filing.mint) unfileFrom(this.#mints, filing.mint, key);
+    if (filing.revoke) {
+      unfileFrom(this.#revokes, filing.revoke, key);
+      const { network, recipient } = super.get(key)!;
+      this.#providers.get(network)?.relist(recipient!);
+    }
     if (filing.provider) {
       const providers = this.#providers.get(filing.provider.network)!;
       providers.remove(filing.provider.account, key);

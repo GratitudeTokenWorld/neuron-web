@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -10,6 +10,9 @@ import { FileSystemBackend } from './fs-backend.js';
 import { S3Backend } from './s3-backend.js';
 import { TieredBackend, TierUnavailableError, type TieredOptions } from './tiered-backend.js';
 import { TransferBudget, UNMETERED, type BudgetLimits, type TransferMeter } from './transfer-budget.js';
+
+// Hundreds of durable writes: about 5 ms each on a Linux disk.
+vi.setConfig({ testTimeout: 60_000 });
 
 const KEY_ID = 'AKIDEXAMPLE', SECRET = 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY';
 const cidOf = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');

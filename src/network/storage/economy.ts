@@ -34,6 +34,8 @@ export interface EconomyDeps {
   store: Pick<SmokeStore, 'sendReadReceipt'>;
   /** Which registered provider PROVED it is behind a smoke address (storage/provider-proof.ts) — never who claims it. */
   providerBySmokeAddr: (addr: string) => string | undefined | Promise<string | undefined>;
+  /** A device its own main has revoked (holder-proofs.ts): what it serves earns nothing new. */
+  isCut?: (provider: string) => boolean;
   /** Override `MAX_PENDING_RECEIPTS_PER_PROVIDER` (tests). */
   pendingCapPerProvider?: number;
 }
@@ -119,6 +121,7 @@ export class ReadEconomy {
     // another device, or a second local account), so reader and provider are
     // one party. No receipt — not even from another local key.
     if (localKeys.has(provider)) return;
+    if (this.deps.isCut?.(provider)) return;
     // A read is the cheapest custody proof — it happened anyway, and the bytes
     // hashed to the CID or `retrieve` would have thrown.
     ledger.providerLedger.liveness.record(provider, true);

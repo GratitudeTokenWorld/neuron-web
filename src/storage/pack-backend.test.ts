@@ -9,6 +9,9 @@ import { PackBackend, type PackOptions } from './pack-backend.js';
 import { ContentStore } from '../engine/content/content-store.js';
 import { cidOf } from '../engine/content/cid.js';
 
+// Hundreds of durable writes: about 5 ms each on a Linux disk.
+vi.setConfig({ testTimeout: 60_000 });
+
 vi.setConfig({ testTimeout: 60_000 });     // hundreds of real files and flushes: slow on a busy disk, never stuck
 
 /** The private parts a crash or a full disk has to be staged through. */

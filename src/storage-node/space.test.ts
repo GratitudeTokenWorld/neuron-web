@@ -13,6 +13,9 @@ import { hexOfBlockName } from '../storage/block-name.js';
 import { BlockStore, StoreUnavailableError } from './block-store.js';
 import { MIN_CHARGE, SpaceKeeper, SpaceRefusedError, type SpaceOptions } from './space.js';
 
+// Hundreds of durable writes: about 5 ms each on a Linux disk.
+vi.setConfig({ testTimeout: 60_000 });
+
 let dir: string;
 let store: BlockStore;
 let keeper: SpaceKeeper;

@@ -33,17 +33,24 @@ export function selectProviderBlocks(store: EngineRowStore, network: string, lim
  * own, and its main's for a sub-account — all depth one needs, and the archive
  * admits no deeper one (engine-blocks.ts → admissibleSubOpen). The asker
  * verifies both (engine/content/holder-proof.ts). O(1) per name.
+ *
+ * A device its main revoked gets that revoke instead of the main's open, after
+ * every genesis: a client that reads revokes counts it for nothing, an older
+ * one shows nobody behind it, and an answer stays within two blocks per name.
  */
 export function selectGenesisBlocks(store: EngineRowStore, network: string, accounts: readonly string[]): string[] {
   const out = new Map<string, string>();
+  const revokes = new Map<string, string>();
   for (const account of accounts) {
     const own = store.atIndex(network, account, 0)[0];
     if (!own) continue;
     const parent = own.type === 'sub-open' ? decodeBlock(own.block).parent : undefined;
-    const main = parent ? store.atIndex(network, parent, 0)[0] : undefined;
+    const cut = parent ? store.revokesOf(network, account)[0] : undefined;
+    const main = parent && !cut ? store.atIndex(network, parent, 0)[0] : undefined;
     for (const row of main ? [own, main] : [own]) if (!out.has(row.hash)) out.set(row.hash, b64(row));
+    if (cut) revokes.set(cut.hash, b64(cut));
   }
-  return [...out.values()];
+  return [...out.values(), ...revokes.values()];
 }
 
 /** A path needs every leaf of its segment, so a gappy/forked chain refuses. */

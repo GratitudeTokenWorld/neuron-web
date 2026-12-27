@@ -6,7 +6,8 @@ import { deriveCommitment } from '../engine/core/identity.js';
 import { createOpenBlock, createBlock, GENESIS_PREV, type Block } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { attestAt, testIdentityPolicy, TEST_ATTESTERS } from '../engine/core/test-identity.js';
-import { createSubOpenBlock, delegationPayload } from '../engine/core/sub-accounts.js';
+import { createSubOpenBlock, delegationPayload, MAX_SUBS_PER_PARENT } from '../engine/core/sub-accounts.js';
+import { encodeJoinRequest, newJoinRequest } from '../engine/core/join-request.js';
 import { checkpointToHex, cosign } from '../engine/core/checkpoint.js';
 import { cosignSubCut, subCutToHex, type SubCutRecord } from '../engine/core/sub-cut.js';
 import { getShard } from '../engine/core/partition.js';
@@ -193,5 +194,64 @@ describe('the author path', () => {
     expect(l.getPendingCredit(main.pub)).toBe(0);
     expect(l.subAccountsOf(main.pub)[0]).toMatchObject({ label: 'phone', cutIndex: 1 });
     expect(l.createSubRevoke(main.pub, main, cut).error).toMatch(/already revoked/);
+  });
+});
+
+describe('joining a device whose key is elsewhere (join-request.ts)', () => {
+  async function opened(l: EngineLedger) {
+    const main = generateKeyPair();
+    const c = deriveCommitment(`m-${main.pub.slice(0, 8)}#0`, main.pub);
+    await l.openAccount(main.pub, main, { nullifier: `m-${main.pub.slice(0, 8)}#0`, attestations: attestAt(main.pub, c) });
+    return main;
+  }
+
+  it('the owner\'s ledger answers, the server\'s ledger opens: each holds only its own key', async () => {
+    const browser = ledger(), server = ledger();
+    const main = await opened(browser);
+    const device = generateKeyPair();
+    const request = newJoinRequest('testnet', device.pub, 'rack1');
+    const a = browser.answerJoinRequest(main.pub, main, encodeJoinRequest(request));
+    expect(a.error).toBeUndefined();
+    const r = server.openFromJoinAnswer(device, request, a.answer!);
+    expect(r.error).toBeUndefined();
+    // The owner's node accepts the server's genesis, and it counts as the owner's human.
+    expect(browser.addBlock(r.block!).success).toBe(true);
+    expect(browser.rootOf(device.pub)).toBe(main.pub);
+    expect(browser.subAccountsOf(main.pub).map(s => s.label)).toEqual(['rack1']);
+  });
+
+  it('refuses a seventeenth device, a sub answering, and an answer for another key', async () => {
+    const l = ledger();
+    const main = await opened(l);
+    for (let i = 0; i < MAX_SUBS_PER_PARENT; i++) expect(l.createSubAccount(main.pub, main, generateKeyPair(), `d${i}`).error).toBeUndefined();
+    const req = encodeJoinRequest(newJoinRequest('testnet', generateKeyPair().pub, 'one-more'));
+    expect(l.answerJoinRequest(main.pub, main, req).error).toMatch(/at most 16/);
+    expect(l.createSubAccount(main.pub, main, generateKeyPair(), 'one-more').error).toMatch(/at most 16/);
+    const sub = l.subAccountsOf(main.pub)[0]!.pub;
+    expect(l.answerJoinRequest(sub, main, req).error).toMatch(/depth one/);
+    const l2 = ledger();
+    const main2 = await opened(l2);
+    const request = newJoinRequest('testnet', generateKeyPair().pub, 'rack1');
+    const answer = l2.answerJoinRequest(main2.pub, main2, encodeJoinRequest(request)).answer!;
+    expect(l2.openFromJoinAnswer(generateKeyPair(), request, answer).error).toMatch(/another device key/);
+  });
+
+  it('refuses a second device under a name the main already uses, locally or from a pasted request', async () => {
+    const l = ledger();
+    const main = await opened(l);
+    expect(l.createSubAccount(main.pub, main, generateKeyPair(), 'home').error).toBeUndefined();
+    expect(l.createSubAccount(main.pub, main, generateKeyPair(), 'home').error).toMatch(/already has a device named home/);
+    const req = encodeJoinRequest(newJoinRequest('testnet', generateKeyPair().pub, 'home'));
+    expect(l.answerJoinRequest(main.pub, main, req).error).toMatch(/already has a device named home/);
+    expect(l.subAccountsOf(main.pub).map(s => s.label)).toEqual(['home']);
+  });
+
+  it('refuses a key that is already one of its devices, under any name: it could sign two geneses', async () => {
+    const l = ledger();
+    const main = await opened(l);
+    const device = generateKeyPair();
+    expect(l.createSubAccount(main.pub, main, device, 'home').error).toBeUndefined();
+    const req = encodeJoinRequest(newJoinRequest('testnet', device.pub, 'other'));
+    expect(l.answerJoinRequest(main.pub, main, req)).toEqual({ error: expect.stringMatching(/needs a new key/) });
   });
 });

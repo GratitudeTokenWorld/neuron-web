@@ -161,8 +161,12 @@ owner's browser must pull the sub's chain; the client already falls back to that
 - **Copied disks freeze the account.** Two machines writing one chain fork it, permanently. A restored snapshot does the
   same. So: a lock on the data directory; before the first write after a start, ask the relays for the chain's head and
   refuse to write if ours is behind or cannot be confirmed; document "never clone the data directory".
-- **A revoked server may stay selectable.** I found no use of the cut in the provider list, the relay's listing or
-  selection (DERIVED). Its unpaid earnings do stop. Confirm with a test, then fix.
+  Built 2026-12-27 as rules only (`data-dir.ts`, `engine/core/head-check.ts`; no program calls them): the check catches a restored
+  snapshot and a copy started later. **It cannot see two copies that ask at the same time**; that needs a relay to order
+  the first write after a start. Its caller must pass one answer per known relay, the unreached included, keep the mark that
+  the key has published outside `dataDir`, write a block only once the one before is on the publish quorum, and start
+  from a restored backup only with every relay reached.
+- **A revoked server stayed selectable** (confirmed, fixed 2026-12-27): it is no longer listed, selected, counted or paid.
 - Sixteen devices per human also limits one operator to 16 nodes.
 
 ## 4. Operator settings
@@ -315,8 +319,8 @@ Each step is usable and testable alone. "Rules" are the CLAUDE.md rules it touch
 | 3 | **Proven merges only (§5.2)**, in the same release as 2 | the 16-device attack leaves 16 domains; two local accounts on one device still count once | `deviceId` may only merge; a signature proves who, not a right |
 | 4 ✓ | **Block store seam** (built; the contract test covers file, pack and tiered, not smoke's browser store): `BlockFs`, name translation, size and range, `503`, byte count | one shared contract test over smoke, file, pack and tiered stores with real CIDs; a 16 KB probe reads 16 KB | no object store required; nothing in core needs S3 |
 | 5 ✓ | **Space limit and eviction** (built) | request larger than free space is refused mid-stream; eviction order released, spare, leased; never on a clock | space is reclaimed under pressure only; custody is all-or-nothing |
-| 6 | **Record store and headless start**: `NeuronStore` interface, key-value store, relay peers, no browser globals | kill during a write, restart, same chain; start with an unreadable file **stops** | never start empty and overwrite (S61); store only accepted blocks |
-| 7 | **Sub-account joining** | main key never leaves the browser; wrong network, label or key refused; a 17th refused; lock; restored old snapshot refuses to write; revoked node not selected | one-human rule; one writer per chain; no `sub` of a `sub` |
+| 6 (half) | **Record store and headless start**: `NeuronStore` interface, key-value store (both built 2026-12-27); relay peers, no browser globals (open) | kill during a write, restart, same chain; start with an unreadable file **stops** | never start empty and overwrite (S61); store only accepted blocks |
+| 7 (half) | **Sub-account joining** (rules, head check and the revoked node built 2026-12-27; the owner's page and the server's side open) | main key never leaves the browser; wrong network, label or key refused; a 17th refused; lock; restored old snapshot refuses to write; revoked node not selected | one-human rule; one writer per chain; no `sub` of a `sub` |
 | 8 | **The program**: `storage-node/` entry, config, status, systemd unit, local disk only | end to end on a local stack: browser publishes, node holds, publisher closes, second browser reads, node settles | public text rules; dev switches never on a server |
 | 9 | **S3**: tiered store, budget, secrets, `paused` | fake S3 server: outage gives 503 and no deletion; budget cannot be passed by parallel reads; grep logs and status for the secret, and check the grep can match | operator-configured, never a default; secrets |
 | 10 | **Group key (§5.3)** | two nodes, one bucket, one copy; stranger refused; race on first start converges; dropped declaration still merged | declarations only merge |

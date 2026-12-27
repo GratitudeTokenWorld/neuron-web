@@ -7,16 +7,17 @@
 import { generateKeyPair, publicKeyFromPrivate, type KeyPair } from '../../engine/core/keys';
 import { MAX_REGION_HINT_LENGTH } from '../../engine/content/presence';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
+import { kv } from '../kv';
 
 /**
- * A stable per-device ID in localStorage (survives reloads, unlike the peerId).
+ * A stable per-device ID in the key-value store (survives reloads, unlike the peerId).
  * ⚠ A HINT only — public and self-asserted, so it merges no failure domains
  * (storage/domains.ts): it keeps two holders naming it off one file, no more.
  */
 export function getDeviceId(): string {
   try {
-    let id = localStorage.getItem('neuronchain_device_id');
-    if (!id) { id = crypto.randomUUID(); localStorage.setItem('neuronchain_device_id', id); }
+    let id = kv().get('neuronchain_device_id');
+    if (!id) { id = crypto.randomUUID(); kv().set('neuronchain_device_id', id); }
     return id;
   } catch { return ''; }
 }
@@ -32,12 +33,12 @@ export function getDeviceId(): string {
  */
 export function deviceGroupKey(): KeyPair | undefined {
   try {
-    const priv = localStorage.getItem('neuronchain_device_group');
-    const age = Date.now() - Number(localStorage.getItem('neuronchain_device_group_at') ?? NaN);
+    const priv = kv().get('neuronchain_device_group');
+    const age = Date.now() - Number(kv().get('neuronchain_device_group_at') ?? NaN);
     if (priv && age >= 0 && age < STORAGE_EPOCH_MS) return { priv, pub: publicKeyFromPrivate(priv) };
     const key = generateKeyPair();
-    localStorage.setItem('neuronchain_device_group', key.priv);
-    localStorage.setItem('neuronchain_device_group_at', String(Date.now()));
+    kv().set('neuronchain_device_group', key.priv);
+    kv().set('neuronchain_device_group_at', String(Date.now()));
     return key;
   } catch { return undefined; }
 }

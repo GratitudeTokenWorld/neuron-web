@@ -64,7 +64,7 @@ npm run dev          # Vite dev server + auto-spawned relay
 npm run relay        # standalone relay (tsx relay/server.ts)
 npm run build        # → dist/
 npm test             # vitest: src/**/*.test.ts and relay/**/*.test.ts
-npm run typecheck    # engine, storage, relay and app layer — all must stay at 0
+npm run typecheck    # engine, storage, relay, app and app-in-Node — all must stay at 0
 npm run e2e          # Playwright (e2e/), see .claude/skills/e2e-browser-test
 ```
 
@@ -75,7 +75,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-27): **3,333 tests, one of them Linux-only and skipped elsewhere, no expected-fail holes / 276 files**, typecheck clean (all four configs), build clean. `sim/manifest-encoding` measures wall-clock time and can miss its threshold under full-suite load; it passes alone.
+Baseline (2026-12-27): **3,432 tests, two of them Linux-only and skipped elsewhere, no expected-fail holes / 282 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding` and `sim/holder-audit` measure wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -149,7 +149,8 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
 src/storage/      Node block backends: filesystem (default, CI), packed files, opt-in S3 client, disk in front
                   of an account + its spending limit (all used only by tests so far, §8.6)
 src/storage-node/ for a Linux storage node, unused by the app so far (§8.6): rtc-adapter (node-datachannel for smoke),
-                  block-store (names, ranges, 503), space (operator's limit, eviction, leases on disk)
+                  block-store (names, ranges, 503), space (operator's limit, eviction, leases on disk),
+                  journal + file-records + data-dir (what the browser keeps in IndexedDB and localStorage)
 relay/            server.ts (entry; 9090 ws, 9091 tcp, 9092 HTTP; TURN 3478) + one module
                   per area (rate-limit, face, recovery, accounts, files, p2p, …) with tests;
                   judge/ = D14 liveness judge + spot-check (detector workers, tickets, sessions)
@@ -159,7 +160,7 @@ scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
 ## The migration seam — read before editing app code
 
 - `npm run typecheck` covers everything — engine, storage, relay and the app
-  layer — and all four are at **0 errors** (2026-12-15). Vite doesn't
+  layer, plus the network code run in Node (`tsconfig.headless.json`) — and all five are at **0 errors** (2026-12-27). Vite doesn't
   typecheck, so run it; never add an error, `@ts-ignore` or blanket `any`.
 - The legacy block and vote path is deleted (types, topics, IndexedDB readers);
   the app speaks engine `Block`/`LedgerAccount`. `core/dag-block.ts` now holds
