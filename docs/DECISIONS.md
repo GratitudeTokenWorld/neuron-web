@@ -275,7 +275,7 @@ Direction only: nothing is built, and the open parts are in
 | **Where copies go: an even geographic spread comes first.** Among devices that keep it even, those with the most free space are preferred, because their owners invested more | "An algorithm that geographically distributes copies uniformly is the most important thing"; "prioritise giving copies to nodes with highest free space first … but not at the cost of" it | — (simulated: `sim/placement.ts`) |
 | **A popular file's extra copies go where its demand is**, by a heat map, keeping the even spread | "extra copies can be made depending on which area most demand comes from, here we need sort of a heatmap algorithm" | — (simulated) |
 | **A holder that cannot prove it has the files is penalised**, which is also the answer to faked popularity: extra copies earn only when proven. A failed day is not paid; a week of failures loses the unpaid earnings of that month and stops new files for that person's devices for 30 days; UNIT already earned is never taken | "faking popularity earns nothing if" "they can't really prove they have the files and we can penalise them"; "I agree with the penalty rules" | — |
-| **S3 accounts must be usable reliably for every kind of file**, not only private ones, and not left out. How is open (D22) | "not settled on S3, we must find a way to reliably use them for all type of files" | — |
+| **S3 accounts must be usable reliably for every kind of file**, not only private ones, and not left out. For Amazon: the checker reads the pieces at Amazon itself, whose own date shows since when a file is there. For the other providers how is open (D22) | "not settled on S3, we must find a way to reliably use them for all type of files"; "The idea is good for amazon since they don't lie about the time stamp" | — |
 | **The tax above 2M UNIT (D28) is about owning UNIT**, not part of storage rewards | "the taxation system was in general for owning UNIT" | — |
 
 ## Decision → implementation map (audited 2026-09-23; paths re-checked 2026-12-15)
@@ -292,7 +292,7 @@ them. Every row was checked in the code, not recalled.
 | earlier | superseded by | note |
 |---|---|---|
 | 29: claim manually every 24 h **and** auto every 30 days | **31**: auto-only, no manual claim at all | 365 claims/user/year is too many |
-| 29: penalise earnings on a read/write failure | **30/B4**: no failure penalty | self-limiting successful reads are enough |
+| 29: penalise earnings on a read/write failure | **30/B4**: no failure penalty; reversed 2026-12-27 with paying for holding | self-limiting successful reads were enough while reads were paid |
 | 32: the reward should cover the cost of running the device | **33**: forget device running costs | and no device-type weighting anywhere |
 | 34: free tier of "1 GB or even 10" | **68**: 1 GB | fleet-footprint measurement decided it |
 | my 128 MB / 1 GB flat per-pair caps | **70**: no flat cap | three numbers, all wrong in shape |

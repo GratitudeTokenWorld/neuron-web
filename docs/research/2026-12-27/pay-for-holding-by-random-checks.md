@@ -234,6 +234,36 @@ below one US cent at Amazon's list price (from memory).
 Unknown until tried on a real account: that a signed link can be tied to one range, that the date and ETag reach a browser
 on a private bucket, and the same for each other provider.
 
+### Providers whose date cannot be trusted
+
+Lucian, 2026-12-27: Amazon's date is good enough; for the rest, an unforgeable timestamp, a signed hash, or something only
+the uploader can generate, for private and public files alike.
+
+**A timestamp, hash or signature added to the file or its manifest proves who made it and what it says, not that the file
+is still there.** It is small, so a cheater keeps it, deletes the file, and fetches the file again when asked. Two things
+do work:
+
+1. **Check without warning.** Each morning the node gives the day's three checkers, encrypted to them, a key that can only
+   read and ends that day. They go to the provider at a moment of their own choosing, all pieces at once (0.25 s, MEASURED on
+   Amazon). The node learns of it afterwards, so there is no time to put a file back, and no date is needed. The results
+   are given out at the end of the day. Cost: a dishonest checker can download the whole shelf at the node's expense. That
+   suits providers that do not charge for downloads; at Amazon, which does, the links and the date are safer. The list of
+   accepted providers stays: the answer must come from a real one.
+2. **Copies only the uploader can make.** Each holder gets a version of the file that needs the uploader's private key to
+   make and only the public key to undo. A holder that deleted its version cannot rebuild it from anyone's copy, so no list,
+   date or time limit is needed, on any provider or disk, and holders near each other cannot borrow. This is known as
+   replica encoding ([Damgård, Ganesh, Orlandi 2018](https://eprint.iacr.org/2018/654); its first proof was
+   [found flawed and the question reworked](https://eprint.iacr.org/2020/617) in 2020).
+   - Private files: ordinary encryption with a key per holder does the same, at about 1.4 GB/s (MEASURED).
+   - Public files: one pass of RSA-2048 makes 0.88 MB/s and undoes 6.2 MB/s per core on this PC (MEASURED,
+     `uploader-lock.mjs`). Ten copies of 1 GB take about 3 h on one core (DERIVED); the published schemes need several passes,
+     and a browser is slower.
+   - Always: the uploader sends every copy itself, ten times the file, and the extra copies of a popular file cannot be made
+     while it is away. A plain copy can stand in for safety, unpaid until the uploader replaces it.
+
+**Suggested:** 1 for S3 accounts now, with Amazon's date where it exists; 2 for private files later, if borrowing between
+holders turns out to matter.
+
 An S3-compatible server on the operator's own disk (Garage, SeaweedFS, RustFS)
 adds nothing: the node already uses that disk directly. Floci is a local AWS
 emulator for tests; it can check our client against a second implementation.
