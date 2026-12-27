@@ -249,7 +249,8 @@ count from 182 to 123. (The `DAGLedger` class itself was deleted on 2026-09-23.)
   passed.
 - **2026-12-21** — both boxes removed at Lucian's instruction (`eb2e589`).
 - **2026-12-26** — rebuilt as two boxes on a fresh network at generation 9
-  (`47ca823`, updated in place the same day, last to `f593cc6`); addresses in CLOUD.md → *Relay boxes*.
+  (`47ca823`, updated in place the same day, last to `f593cc6`).
+- **2026-12-28** — both boxes removed at Lucian's instruction; state at removal in CLOUD.md → *Relay boxes*.
 
 **Relay state and wipes.**
 - Until 2026-12-15 only the three relay key files and the share store were

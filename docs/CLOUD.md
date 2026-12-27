@@ -3,9 +3,8 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2026-12-26): two relay boxes are live** — `neuron-relay-1` and
-`neuron-relay-2` ([Relay boxes](#relay-boxes)), rebuilt from zero at Lucian's
-instruction. To rebuild, follow the [Rebuild checklist](#rebuild-checklist).
+**State (2026-12-28): no relay is running** — both boxes were removed at Lucian's
+instruction ([Relay boxes](#relay-boxes): state at removal). To rebuild, follow the [Rebuild checklist](#rebuild-checklist).
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
 (read-only `list`/`show` are fine).
 
@@ -88,6 +87,23 @@ boots straight onto it and its interface carries the public address. If
 `server create --network public` errors, create the same spec in the panel.
 
 ## Relay boxes
+
+> **⚠ REMOVED 2026-12-28 at Lucian's instruction ("remove the 2 relays for now") — no relay is running.** The text and table
+> below describe the boxes as they were, kept to rebuild from. Until then the served app and the phone test page are gone, T1/T5
+> and both probes cannot run, and `npm run dev` creates accounts only with `LOCAL_ONLY` (+ `TEST_FACE`). The local E2E stack is
+> unaffected.
+>
+> **State at removal** (no secret, face or share was copied; the four testers' accounts went with the boxes):
+>
+> | | |
+> |---|---|
+> | Servers | `neuron-relay-1`, `neuron-relay-2`; flavor `b2i.2c-2g` (2 vCPU, 2 GB RAM, 40 GB disk); image `base-ubuntu-26.04` (`e321df69-7b8f-4d0b-9375-88a10eb42527`); network `public`; key `neuron-ops`; security group `neuron-relay`; no volume, no floating IP; created 2026-12-26 |
+> | Kept in the project | security group `neuron-relay` and key pair `neuron-ops`, both needed by a rebuild |
+> | Code and network | relay `f593cc6` + the log lines of `701eedb`; app `9529318`; generation 9 |
+>
+> **To recreate:** *Rebuild checklist* below: new IPs, peerIds and attester keys, so update the baked addresses and
+> `engine/core/trusted-attesters.ts`, and start a fresh network at a generation above 9 so old browser data is dropped. Build from
+> `main`: it holds relay changes that never ran on a box (block queries, row store, rate limits), so run both probes.
 
 Rebuilt 2026-12-26 ("Start the 2 nodes again") by the checklist below, at `47ca823`, on a fresh network at **generation 9**
 (they ran some minutes at 0 first, with no face, account or file; then 9 was written to `.relay-generation.json` on both). Same flavour,

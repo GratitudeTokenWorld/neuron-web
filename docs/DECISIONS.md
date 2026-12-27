@@ -256,6 +256,7 @@ His words for the list: "Your recommendations go for all, except for 1, research
 | **Many relays: each account has a small referee group assigned by a fixed rule from its ID**, and more than half of that group signs; never "the relays that know the account" (an account could choose its judges). How a group changes when a relay leaves for good is open | — (today the group is the whole baked set) |
 | **Revoking a lost device also covers the NFTs on it** | **built 2026-12-24** (ARCHITECTURE §10.7) |
 | **2026-12-26 — the two relays rebuilt** on a fresh network, generation 9 ("Start the 2 nodes again"; CLOUD.md → *Relay boxes*) | built `47ca823`; updated in place the same day, last to `f593cc6` |
+| **2026-12-28 — both relays removed** ("remove the 2 relays for now") | done; no relay is running (CLOUD.md → *Relay boxes*) |
 
 ### 2026-12-27 — storage rewards, back to paying for holding
 
