@@ -471,11 +471,11 @@ check(
 
   // Holder lists (D32 (a)): served on request, taken only from the file's owner, and only if its open is archived.
   {
-    const { holderListPayload } = await import('../src/engine/content/holder-list.js');
-    const l = { cid, owner: fileKeys.pub, timestamp: Date.now(), holders: ['02' + '1'.repeat(64)] };
-    const post = (r: { http: string }, signer: { priv: string }) => fetch(`${r.http}/holders`, {
+    const { holderListPayload, partsHash } = await import('../src/engine/content/holder-list.js');
+    const l = { cid, owner: fileKeys.pub, timestamp: Date.now(), holders: ['02' + '1'.repeat(64)], standIns: ['02' + '2'.repeat(64)], parts: partsHash([]) };
+    const post = (r: { http: string }, signer: { priv: string }, list: Parameters<typeof holderListPayload>[0] = l) => fetch(`${r.http}/holders`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': 'testnet' },
-      body: JSON.stringify({ ...l, signature: sign(holderListPayload(l, 'testnet'), signer.priv) }),
+      body: JSON.stringify({ ...list, signature: sign(holderListPayload(list, 'testnet'), signer.priv) }),
     });
     for (const r of RELAYS) {
       const forged = await post(r, generateKeyPair());
@@ -483,6 +483,8 @@ check(
       const bare = await post(r, fileKeys);
       const code = (await bare.json() as { code?: string }).code;
       check(bare.status === 404 && code === 'no-attested-open', `${r.name} refuses a holder list from an account with no attested open (got ${bare.status} ${code})`);
+      const hidden = await post(r, fileKeys, { ...l, private: true });
+      check(hidden.status === 400, `${r.name} refuses the list of a private file (400, got ${hidden.status})`);
       const body = await (await fetch(`${r.http}/files?network=testnet&cid=${encodeURIComponent(cid)}&holders=1`)).json() as { lists?: unknown[] };
       check(Array.isArray(body.lists) && body.lists.length === 0, `${r.name} answers holders=1 with a list array, empty here`);
     }
