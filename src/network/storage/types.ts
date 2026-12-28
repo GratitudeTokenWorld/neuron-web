@@ -66,8 +66,6 @@ export interface CacheRequest {
   /**
    * Where the holder sends its receipt: the owner's smoke address now, set even
    * once its copy is released (DECISIONS.md D8 — no topic carries receipts).
-   * Unsigned routing: a wrong one only loses a receipt, and the owner's next
-   * request carries its address again.
    */
   replyAddr?: string;
   /**
@@ -77,7 +75,7 @@ export interface CacheRequest {
    */
   ownerOpen?: string;
   timestamp: number;
-  /** Engine signature by uploaderPub over `cachePayload` — `cid` and `additionalCids`. */
+  /** Engine signature by uploaderPub over `cachePayload`: every field but `ownerOpen`, and the network. */
   signature: string;
 }
 
@@ -109,7 +107,7 @@ export interface ReplaceRequest {
   uploaderSmokeAddr?: string;
   /** The owner's open block, as on CacheRequest.ownerOpen. */
   ownerOpen?: string;
-  /** As on CacheRequest.replyAddr. */
+  /** As on CacheRequest.replyAddr. Unsigned here, like `uploaderSmokeAddr`: a wrong one loses a receipt, or a pull of bytes that are hash-checked. */
   replyAddr?: string;
   timestamp: number;
   /** Engine signature by ownerPub over `replacePayload` — both CID lists, additional CIDs included. */

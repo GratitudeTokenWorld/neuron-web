@@ -18,12 +18,12 @@ import { verifyStorageMsg } from '../storage-signing';
 import { applyDelete, ownershipOf, pickReplaceHolder, type OwnerRecord } from './ownership';
 import { attestedClaimant } from './claims';
 import { confirmCustody, type SendReceipt } from './cache-intake';
-import { deletePayload, replacePayload, requestCids, MAX_REQUEST_CIDS } from './payloads';
+import { cacheRequestExpired, deletePayload, replacePayload, requestCids, MAX_REQUEST_CIDS } from './payloads';
 import { staleCacheRequest, staleWithdrawal, type WithdrawalClock } from './withdrawal-clock';
 import type { DeleteRequest, ReplaceRequest } from './types';
 
 export interface WithdrawalDeps {
-  ledger: Pick<EngineLedger, 'storageProviders' | 'identityPolicy'>;
+  ledger: Pick<EngineLedger, 'storageProviders' | 'identityPolicy' | 'network'>;
   net: Pick<Libp2pNetwork, 'running'>;
   sendReceipt: SendReceipt;
   store: Pick<SmokeStore, 'isStarted' | 'deleteHeld' | 'cascadeOf' | 'isCached' | 'cache' | 'getSmokeHostname'
@@ -75,7 +75,7 @@ export async function handleDeleteRequest(req: DeleteRequest, deps: WithdrawalDe
   if (!req.cids.every(c => typeof c === 'string' && c)) return;
   if (!req.ownerPub || !req.signature) return;
 
-  const payload = deletePayload(req.cids, req.ownerPub, req.timestamp);
+  const payload = deletePayload(deps.ledger.network, req.cids, req.ownerPub, req.timestamp);
   if (!verifyStorageMsg(req.signature, payload, req.ownerPub)) {
     console.warn('[StorageManager] Rejected delete request - invalid signature');
     return;
@@ -121,9 +121,13 @@ export async function handleReplaceRequest(req: ReplaceRequest, deps: Withdrawal
   const newCids = requestCids(req.newCid, req.newAdditionalCids);
   if (!oldCids || !newCids || !req.ownerPub || !req.signature) return;
 
-  const payload = replacePayload(oldCids, newCids, req.ownerPub, req.timestamp);
+  const payload = replacePayload(deps.ledger.network, oldCids, newCids, req.ownerPub, req.timestamp);
   if (!verifyStorageMsg(req.signature, payload, req.ownerPub)) {
     console.warn('[StorageManager] Rejected replace request - invalid signature');
+    return;
+  }
+  if (cacheRequestExpired(req.timestamp, Date.now())) {   // it brings a file in, like a cache request
+    console.warn(`[StorageManager] Rejected replace of ${req.oldCid.slice(0, 16)}…: signed too long ago — a replay`);
     return;
   }
 

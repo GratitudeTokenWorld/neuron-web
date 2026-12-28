@@ -169,7 +169,7 @@ describe('delete/replace handlers', () => {
     const uploader: Record<string, string> = { 'old-meta': alicePub, 'old-content': alicePub };
     const provider = { deviceId: opts.deviceId, capacityGB: 10 };
     const deps: WithdrawalDeps = {
-      ledger: { storageProviders: new Map([[holderPub, provider]]) } as unknown as WithdrawalDeps['ledger'],
+      ledger: { storageProviders: new Map([[holderPub, provider]]), network: 'testnet' } as unknown as WithdrawalDeps['ledger'],
       net: { running: true } as unknown as WithdrawalDeps['net'],
       sendReceipt: (_to: string | undefined, r: StorageReceipt) => { published.push(r); },
       store: {
@@ -205,14 +205,14 @@ describe('delete/replace handlers', () => {
 
   const deleteReq = (cids: string[], ownerPub: string, signer: KeyPair): DeleteRequest => {
     const timestamp = 1;
-    return { cids, ownerPub, timestamp, signature: signStorageMsg(`delete:${cids.join(',')}:${ownerPub}:${timestamp}`, signer) };
+    return { cids, ownerPub, timestamp, signature: signStorageMsg(`delete-v2:testnet:${cids.join(',')}:${ownerPub}:${timestamp}`, signer) };
   };
   const replaceReq = (ownerPub: string, signer: KeyPair): ReplaceRequest => {
-    const timestamp = 1;
+    const timestamp = Date.now();
     return {
       oldCid: 'old-meta', oldAdditionalCids: ['old-content'], newCid: 'new-meta', newAdditionalCids: ['new-content'],
       ownerPub, timestamp, uploaderSmokeAddr: 'smoke://alice',
-      signature: signStorageMsg(replacePayload(['old-meta', 'old-content'], ['new-meta', 'new-content'], ownerPub, timestamp), signer),
+      signature: signStorageMsg(replacePayload('testnet', ['old-meta', 'old-content'], ['new-meta', 'new-content'], ownerPub, timestamp), signer),
     };
   };
 

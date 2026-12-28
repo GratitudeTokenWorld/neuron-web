@@ -13,7 +13,7 @@ import type { Libp2pNetwork } from '../libp2p-network';
 import type { CachedOwner, SmokeStore } from '../smoke-store';
 import { verifyStorageMsg } from '../storage-signing';
 import { askedRedundancyTarget, signReceipt } from './receipts';
-import { cachePayload, requestCids } from './payloads';
+import { cachePayload, cacheRequestExpired, requestCids } from './payloads';
 import { staleCacheRequest, type WithdrawalClock } from './withdrawal-clock';
 import { attestedClaimant, claimOf, heldForSomeone, MAX_CLAIMANTS_PER_CID } from './claims';
 import type { CacheRequest, StorageReceipt } from './types';
@@ -26,7 +26,7 @@ import type { CacheRequest, StorageReceipt } from './types';
 export type SendReceipt = (to: string | undefined, receipt: StorageReceipt) => void;
 
 export interface IntakeDeps {
-  ledger: Pick<EngineLedger, 'storageProviders' | 'identityPolicy'>;
+  ledger: Pick<EngineLedger, 'storageProviders' | 'identityPolicy' | 'network'>;
   net: Pick<Libp2pNetwork, 'running'>;
   sendReceipt: SendReceipt;
   store: SmokeStore;
@@ -399,8 +399,12 @@ export class CacheIntake {
     }
 
     const allCids = requestCids(req.cid, req.additionalCids);
-    if (!allCids || !verifyStorageMsg(req.signature, cachePayload(allCids, req.uploaderPub, req.timestamp), req.uploaderPub)) {
+    if (!allCids || !verifyStorageMsg(req.signature, cachePayload(ledger.network, req), req.uploaderPub)) {
       console.warn('[StorageManager] Rejected cache request - invalid signature');
+      return;
+    }
+    if (cacheRequestExpired(req.timestamp, Date.now())) {
+      console.warn(`[StorageManager] Rejected cache request for ${req.cid.slice(0, 16)}…: signed too long ago — a replay`);
       return;
     }
 

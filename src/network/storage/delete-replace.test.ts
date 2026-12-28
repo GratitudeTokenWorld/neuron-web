@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHint: () => undefined, deviceGroupKey: () => undefined }));
 
@@ -7,7 +7,7 @@ import { engineAccountId, engineKeysFromAppPrivate } from '../../ledger/key-brid
 import { signStorageMsg, receiptSigningPayload } from '../storage-signing';
 import { StorageManager } from '../storage-manager';
 import { SmokeStore } from '../smoke-store';
-import { cachePayload, deletePayload, replacePayload, MAX_REQUEST_CIDS } from './payloads';
+import { cachePayload, deletePayload, replacePayload, MAX_REQUEST_CIDS, type CacheTerms } from './payloads';
 import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
 import { PRESENCE_ASK_MIN_MS } from '../storage-manager';
 import { UNCLAIMED_TTL_MS, MAX_UNCLAIMED_BYTES } from './cache-intake';
@@ -22,6 +22,8 @@ import { generateKeyPair as engineKeyPair } from '../../engine/core/keys';
 import { deriveCommitment } from '../../engine/core/identity';
 import { attestAt, testIdentityPolicy } from '../../engine/core/test-identity';
 import { presencePayload, type SignedPresence } from '../../engine/content/presence';
+import { maxListAgeMs } from '../../engine/content/holder-list';
+import { tombstoneRetainMs } from '../../engine/content/file-index';
 
 /**
  * A captured owner-signed delete (or replace) must not destroy a copy the owner
@@ -29,6 +31,11 @@ import { presencePayload, type SignedPresence } from '../../engine/content/prese
  * StorageManager — the cache-request intake and the withdrawal handlers share
  * whatever this node remembers — with only the store and network faked.
  */
+
+/** The network all requests here are signed for. */
+const NET = 'testnet';
+/** Requests here are signed at small round times; the clock stands near them, or they would count as replays (cacheRequestExpired). */
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: 10_000_000 }); });
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -94,6 +101,7 @@ function node(
     ...extraProviders.map(p => [p.pub, { capacityGB: 10, score: 1, smokeAddr: `addr-${p.pub.slice(0, 6)}`, ...p }] as const),
   ]);
   const ledger = {
+    network: NET,
     on: () => {},
     storageProviders: providers,
     providerLedger: {
@@ -209,11 +217,13 @@ function node(
   };
 }
 
-const cacheReq = (cids: string[], signer: KeyPair, signerPub: string, timestamp: number, targets = [holderPub]): CacheRequest => ({
-  cid: cids[0], additionalCids: cids.length > 1 ? cids.slice(1) : undefined,
-  targetProviders: targets, uploaderPub: signerPub, uploaderSmokeAddr: 'smoke-owner', timestamp,
-  signature: signStorageMsg(cachePayload(cids, signerPub, timestamp), signer),
-});
+const cacheReq = (cids: string[], signer: KeyPair, signerPub: string, timestamp: number, targets = [holderPub], network = NET, more: Partial<CacheTerms> = {}): CacheRequest => {
+  const terms = {
+    cid: cids[0], additionalCids: cids.length > 1 ? cids.slice(1) : undefined,
+    targetProviders: targets, uploaderPub: signerPub, uploaderSmokeAddr: 'smoke-owner', timestamp, ...more,
+  };
+  return { ...terms, signature: signStorageMsg(cachePayload(network, terms), signer) };
+};
 
 /**
  * The real SmokeStore over an in-memory smoke FS (OPFS unopened: every call a
@@ -237,13 +247,42 @@ function realStore(present: string[] = []) {
   return { store, files };
 }
 const deleteReq = (cids: string[], signer: KeyPair, signerPub: string, timestamp: number): DeleteRequest => ({
-  cids, ownerPub: signerPub, timestamp, signature: signStorageMsg(deletePayload(cids, signerPub, timestamp), signer),
+  cids, ownerPub: signerPub, timestamp, signature: signStorageMsg(deletePayload(NET, cids, signerPub, timestamp), signer),
 });
 const replaceReq = (oldCids: string[], newCids: string[], signer: KeyPair, signerPub: string, timestamp: number): ReplaceRequest => ({
   oldCid: oldCids[0], oldAdditionalCids: oldCids.length > 1 ? oldCids.slice(1) : undefined,
   newCid: newCids[0], newAdditionalCids: newCids.length > 1 ? newCids.slice(1) : undefined,
   ownerPub: signerPub, uploaderSmokeAddr: 'smoke-owner', timestamp,
-  signature: signStorageMsg(replacePayload(oldCids, newCids, signerPub, timestamp), signer),
+  signature: signStorageMsg(replacePayload(NET, oldCids, newCids, signerPub, timestamp), signer),
+});
+
+describe('holder: a captured request works nowhere but where its owner sent it', () => {
+  const taken = async (change: (r: CacheRequest) => CacheRequest) => {
+    const h = node({ pub: holderPub, keys: holder });
+    await h.cacheRequest(change(cacheReq(['file'], alice, alicePub, 1_000)));
+    return h.held.has('file');
+  };
+
+  it('taken in as signed, and with nothing in it changed', async () => {
+    expect(await taken(r => r)).toBe(true);
+    // Passed on to a provider the owner did not name.
+    expect(await taken(() => ({ ...cacheReq(['file'], alice, alicePub, 1_000, [malloryPub]), targetProviders: [holderPub] }))).toBe(false);
+    // Aimed at other addresses, or its receipt led away.
+    expect(await taken(r => ({ ...r, uploaderSmokeAddr: 'victim' }))).toBe(false);
+    expect(await taken(r => ({ ...r, confirmedProviderSmokeAddrs: ['victim'] }))).toBe(false);
+    expect(await taken(r => ({ ...r, replyAddr: 'mallory' }))).toBe(false);
+    expect(await taken(r => ({ ...r, redundancyTarget: 30 }))).toBe(false);
+    // Signed for another network.
+    expect(await taken(() => cacheReq(['file'], alice, alicePub, 1_000, [holderPub], 'mainnet'))).toBe(false);
+  });
+
+  it('after the time a list counts it is a replay: the withdrawal of the file may be forgotten by then', async () => {
+    vi.setSystemTime(1_000 + maxListAgeMs());
+    expect(await taken(r => r)).toBe(true);
+    vi.setSystemTime(1_001 + maxListAgeMs());
+    expect(await taken(r => r)).toBe(false);
+    expect(maxListAgeMs()).toBeLessThan(tombstoneRetainMs());
+  });
 });
 
 describe('holder: a replayed delete after the owner re-publishes', () => {
@@ -1139,7 +1178,7 @@ describe('storage messages go point to point to the parties they name — no top
 
   it('a holder\'s custody receipt goes to the address the request named, and nowhere else', async () => {
     const h = node({ pub: holderPub, keys: holder });
-    await h.sm.onStorageMessage('cache', { ...cacheReq(['file'], alice, alicePub, 1_000), replyAddr: 'owner-now' });
+    await h.sm.onStorageMessage('cache', cacheReq(['file'], alice, alicePub, 1_000, [holderPub], NET, { replyAddr: 'owner-now' }));
     expect(h.held.has('file')).toBe(true);
     expect(h.sent.map(m => [m.to, m.kind])).toEqual([['owner-now', 'receipt']]);
     expect(h.receipts[0]).toMatchObject({ cid: 'file', providerPub: holderPub, success: true });

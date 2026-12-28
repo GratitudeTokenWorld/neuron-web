@@ -5,9 +5,13 @@
  * Every CID a request makes a node take in or destroy is signed: the additional
  * CIDs once rode outside the signature, so a captured request could be made to
  * cache, or delete, anything an attacker listed. CIDs contain no ',' or ':'.
+ * So are the network, and in a cache request whom it asks and which addresses
+ * it sends them to: a captured request once worked at any provider its bearer named.
  */
 
+import { maxListAgeMs } from '../../engine/content/holder-list';
 import { STREAM_CHUNK_SIZE } from '../smoke/manifest';
+import type { CacheRequest } from './types';
 
 /**
  * Largest file one request may name whole (decided 2026-12-19). The upload path
@@ -23,16 +27,27 @@ export const MAX_REQUEST_FILE_BYTES = 16 * 1024 ** 3;
  */
 export const MAX_REQUEST_CIDS = MAX_REQUEST_FILE_BYTES / STREAM_CHUNK_SIZE + 1;
 
-/** `cids` = [primary, ...additionalCids]. */
-export const cachePayload = (cids: readonly string[], uploaderPub: string, timestamp: number): string =>
-  `cache:${cids.join(',')}:${uploaderPub}:${timestamp}`;
+/** Everything a holder acts on. `ownerOpen` stands outside: it proves itself (types.ts). JSON, so no value can run into the next. */
+export type CacheTerms = Pick<CacheRequest, 'cid' | 'additionalCids' | 'uploaderPub' | 'timestamp' | 'targetProviders' | 'uploaderSmokeAddr'
+  | 'replyAddr' | 'confirmedProviderCount' | 'redundancyTarget' | 'confirmedProviderSmokeAddrs'>;
+
+export const cachePayload = (network: string, r: CacheTerms): string => 'cache-v2:' + JSON.stringify([
+  network, r.cid, r.additionalCids ?? [], r.uploaderPub, r.timestamp, r.targetProviders, r.uploaderSmokeAddr ?? null,
+  r.replyAddr ?? null, r.confirmedProviderCount ?? null, r.redundancyTarget ?? null, r.confirmedProviderSmokeAddrs ?? [],
+]);
+
+/**
+ * A cache request counts as long as a holder list, and for its reason: the owner's withdrawal is forgotten after twice that
+ * time, and then nothing else would stop a replay from bringing the file back. The owner signs a new one at each round.
+ */
+export const cacheRequestExpired = (timestamp: number, now: number): boolean => now - timestamp > maxListAgeMs();
 
 /** `oldCids` / `newCids` = [primary, ...additional] of each version. */
-export const replacePayload = (oldCids: readonly string[], newCids: readonly string[], ownerPub: string, timestamp: number): string =>
-  `replace:${oldCids.join(',')}:${newCids.join(',')}:${ownerPub}:${timestamp}`;
+export const replacePayload = (network: string, oldCids: readonly string[], newCids: readonly string[], ownerPub: string, timestamp: number): string =>
+  `replace-v2:${network}:${oldCids.join(',')}:${newCids.join(',')}:${ownerPub}:${timestamp}`;
 
-export const deletePayload = (cids: readonly string[], ownerPub: string, timestamp: number): string =>
-  `delete:${cids.join(',')}:${ownerPub}:${timestamp}`;
+export const deletePayload = (network: string, cids: readonly string[], ownerPub: string, timestamp: number): string =>
+  `delete-v2:${network}:${cids.join(',')}:${ownerPub}:${timestamp}`;
 
 /**
  * [primary, ...additional] off the wire, or undefined when malformed or longer

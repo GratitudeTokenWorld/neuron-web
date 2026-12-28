@@ -380,17 +380,42 @@ is really bad and we must find a solution for it". A holder with files of 100 ow
 500,000 and reads about 2 GB an hour from its disk (4 KB each, DERIVED: about a minute on an SSD, **over an hour on a hard disk**: a holder that full
 of small files answers part of it, and the rest is drawn again). It finds losses, not cheats: those need the timed check.
 
-**The owner away (proposed 2026-12-28, not attacked, not built).** The checks and the repair run on the owner's device. A phone that opens
-the app ten minutes a day repairs in those ten minutes; one lost at sea repairs nothing, and ten copies melt away. So the holders must do it:
-1. *Who is gone.* The holders of a file know each other from the owner's signed list. Whether they are switched on, the relays already tell (signs of life,
-   read as an aggregate): no connection to anybody is needed. Whether they still have the file, one holder asks the next on the list with the
-   question above, once a day; it has the file, so it knows the right answer.
-2. *Who acts.* The first holder in an order drawn from the file's name; the second waits an hour longer, and so on, so one silent holder stops nothing.
-3. *By what right.* The owner signs a standing order with the upload: this file, ten copies, paid until a date. A new device accepts a copy on that order,
-   if the file is not withdrawn. The owner, once back, checks the new holders like any other.
-4. *Whom it asks.* The picking rule below, checkable by the others; or a cheater among the ten would fill the list with its friends.
-What it must survive: a holder that reports the others gone; two that act at once (more copies than ten: the owner or the fee sheds them); an order
-used after the file was deleted.
+**The owner away (second design, 2026-12-28; the first one fell to an attack the same day).** The checks and the repair run on the owner's
+device. A phone that opens the app ten minutes a day repairs in those ten minutes; one lost at sea repairs nothing, and ten copies melt away.
+So the holders must do it.
+
+*What fell.* The first design let one holder declare another gone and pick the replacement, on a standing order of the owner's. Nobody could
+check either: a false "gone" gave an honest holder's place to a friend (F1), every device knows other providers, so no pick can be shown
+wrong (F4), two replacements for one place could not be put in order, the order outlived a deletion (F3), and the owner, once back, would have
+refused the new holders (F7).
+
+*Now: the owner names the stand-ins itself, and nobody can put anybody out.*
+1. *The list.* The list of holders the owner signs (D32 (a)) also names up to 20 **stand-ins**, picked by the owner like the holders, in an order. They store nothing
+   and need not know of it. The owner sends the list to the holders when it changes. For a public file the relays have it too, as today; a list of
+   a private file says so in the signed part, and relays refuse it.
+2. *Who watches, and when.* A holder that had no question from the owner for a day watches in its place: once a day it asks other holders of the
+   same files the shelf question (one question a pair of devices, for all the files both have; at most 200 devices a day, the longest unasked
+   first), signed with its own key and with the list beside it. It has the file, so it knows the right answer. The owner's first question ends the watching.
+3. *What counts as missing.* "Not here", or a wrong answer: at once. Silence: only by what this holder has itself seen: 3 days with eight or more
+   holders still answering, 24 hours with six or seven, 12 hours with fewer. When nobody answers, or more than a fifth of all the devices it
+   watches (ten or more) fell silent within the same day, it waits unless five or fewer are left: that is an outage, not a loss.
+4. *What it does.* With fewer than ten left it calls the next stand-in on the list, one a file and hour; the second holder on the list waits an hour longer, and so on.
+   **It puts nobody out**, and nobody else learns what it thinks of the others.
+5. *The stand-in looks for itself.* It takes the file only if: the list names it and is signed by the owner, for this network, and not older than allowed; the caller is on
+   the list too; the relays have the owner's live record of the file and none that answers has a withdrawal; fewer than ten others on the list give the right
+   answer to its own question (it fetches the root block first, so it knows the right one). Then it fetches the file from the holders and answers like any of them.
+6. *Readers and the owner.* A reader that finds no holder tries the stand-ins on the same list. The owner, back, asks the stand-ins of its short files too, fetches
+   the file from those that have it, as from any new holder (D7), and counts them: it chose them itself.
+
+*What a liar can do:* call stand-ins without need. Each looks for itself, so with ten good copies nothing happens; while some are switched off, extra copies
+arise, never more than the 20 the owner named. Nobody loses a place, and no place can be given to a friend.
+
+*How long it lasts.* With 30 names and 30 % of devices leaving a year, a file whose owner never returns is gone after five years with a chance of 0.4 %, against
+16 % without repair (DERIVED: 0.83 to the 30th and the 10th power). It ends sooner if the list expires: a list counts for 15 days today, because relays forget a deletion
+after 30. Proposed: a list counts for a year after the owner was last on, a deletion is remembered for two (about 24 times as many remembered
+deletions; the relays' limit of 200,000 records stays).
+
+*Not paid.* A stand-in earns nothing until the payment is built.
 
 **The fee in escrow** (Lucian, 2026-12-28: "should work like an escrow"; the terms below agreed the same day, not attacked yet). It replaces "only
 what was already destroyed" in (d)4.
@@ -401,6 +426,10 @@ what was already destroyed" in (d)4.
 3. *A day nobody earned* goes to the device that took the copy over from the day it did, or else back to the storer. This must not make
    failure pay: the storer never judges a holder's day (the drawn checkers do), or it would call its holders missing to get its money back.
 4. *Deleted early:* the days not yet begun come back to the storer.
+*After the attack of 2026-12-28* (the terms stay, how they are built changes): the lock takes the whole amount out of the storer's spendable balance at once, into a
+record of its own that referees signed, for as many periods as the storer chooses; otherwise a storer that is away cannot lock again and its files
+lose their cover after 30 days. Each day of each place is released once, against that record, so two claimants cannot both be paid for it. Days are the referees'
+numbered days, never anyone's clock. A device that is told to be online and says "busy" to its checkers for a week needs a rule still: only a "busy" it signed may count against it.
 Only the ten copies are in escrow. Extra copies are nobody's order, so nobody can lock money for them: they stay paid in new UNIT.
 
 **Popular files: more than ten, for nobody knows how long** (asked by Lucian, 2026-12-28; proposed, not attacked).
@@ -410,8 +439,8 @@ Only the ten copies are in escrow. Extra copies are nobody's order, so nobody ca
    (ASSUMED), a tenth a day, so an evening rush does not copy and drop the same bytes every day. The first ten never end.
 3. *Ended is not deleted.* The device keeps the bytes as an unpaid spare until it needs the space, as today, so a file that becomes popular
    again gets its copies back without a transfer.
-4. *Who watches them.* Not the ten: a file with 20,000 copies would bury them. The holders stand in a ring, in an order drawn from the file's name and
-   the day's number, and each checks the next two. The work per device is the same for ten copies and for 20,000.
+4. *Who watches them.* Not the ten: a file with 20,000 copies would bury them. The day's drawn checkers, like for any copy on a holder's shelf. (A ring in
+   which each holder checks the next two was dropped after the attack: everyone would need the list of all copies, and two friends next to each other vouch for one another.)
 5. *A lost extra copy is not repaired.* The day's count asks for as many as are missing; only the ten are owed to somebody.
 Today extra copies end at once when reading falls and never pass 30 (`MAX_REPLICA_TARGET`), because the number of readers can still be faked. The limit can
 go when each verified human counts once a day per file and an extra copy earns only when it passes its check.
@@ -428,8 +457,8 @@ so one refusing holder costs a moment, not the file. Private files have one read
 
 Decided since (Lucian, 2026-12-28): **a refusal means the device does not have the file.** What the owner itself is told is built. A reader's
 word cannot simply count, or three strangers could cost an honest device its place by saying so. Proposed: a reader that a listed holder
-refuses tells the owner, which asks that holder at once; "not here" ends it. If it serves the owner and yet three different humans report a refusal within a
-day, it loses the place for that file, no more: no penalty, no other file. So lying costs three humans their word for one copy that is made again.
+refuses tells the owner, which asks that holder at once; "not here" ends it. Nothing else does. (Three humans' reports together were to be enough; dropped after
+the attack: the same three could cost any holder any file, every day, for nothing.)
 
 **(c) A partner who has the file answers for the cheater.** Timing does not see it. It is bounded for the ten copies, and
 closed for the extra ones by paying for something else:

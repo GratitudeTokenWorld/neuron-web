@@ -1424,25 +1424,25 @@ export class StorageManager extends EventEmitter {
   ): Promise<CacheRequest> {
     const ts = Date.now();
     const cids = [cid, ...additionalCids];
-    const signature = this.signMsg(cachePayload(cids, uploaderPub, ts), keys);
     // Our own signed publish: a delete of these CIDs signed before it is stale here too.
     this.withdrawalClock.note(cids, uploaderPub, ts, 'publish');
     const ownAddr = await this.store.getSmokeHostname();
     const uploaderSmokeAddr = this.releasedCids.has(cid) ? undefined : ownAddr;
     const fallbacks = this.buildFallbackAddrs(cid, uploaderSmokeAddr);
-    return {
+    const terms = {
       cid,
       additionalCids: additionalCids.length > 0 ? additionalCids : undefined,
       targetProviders: targets.map(p => p.pub),
       uploaderPub,
       uploaderSmokeAddr,
       replyAddr: ownAddr,
-      ownerOpen: this.ownerOpenOf(uploaderPub),
       timestamp: ts,
-      signature,
       confirmedProviderCount: live,
       redundancyTarget: target,
       confirmedProviderSmokeAddrs: fallbacks.length > 0 ? fallbacks : undefined,
+    };
+    return {
+      ...terms, ownerOpen: this.ownerOpenOf(uploaderPub), signature: this.signMsg(cachePayload(this.ledger.network, terms), keys),
     };
   }
 
@@ -1683,7 +1683,7 @@ export class StorageManager extends EventEmitter {
   publishDelete(cids: string[], ownerPub: string, keys: KeyPair): string[] {
     if (cids.length > 0) cids = [cids[0], ...cids.slice(1).filter(c => !this.listedByOtherOwnFile(c, cids[0]))];
     const ts = Date.now();
-    const signature = this.signMsg(deletePayload(cids, ownerPub, ts), keys);
+    const signature = this.signMsg(deletePayload(this.ledger.network, cids, ownerPub, ts), keys);
     this.withdrawalClock.note(cids, ownerPub, ts, 'withdrawal');
     // Its holders, read before forgetting the file forgets them.
     const holders = new Set(cids.flatMap(c => this.holdersOf(c)));
@@ -1709,7 +1709,7 @@ export class StorageManager extends EventEmitter {
     const ts = Date.now();
     const oldCids = [oldCid, ...oldAdditionalCids];
     const newCids = [newCid, ...newAdditionalCids];
-    const signature = this.signMsg(replacePayload(oldCids, newCids, ownerPub, ts), keys);
+    const signature = this.signMsg(replacePayload(this.ledger.network, oldCids, newCids, ownerPub, ts), keys);
     this.withdrawalClock.note(oldCids, ownerPub, ts, 'withdrawal');
     this.withdrawalClock.note(newCids, ownerPub, ts, 'publish');
     const uploaderSmokeAddr = await this.store.getSmokeHostname();
