@@ -55,16 +55,16 @@ import { liveIdentity } from './probe-identity.mjs';
 const RELAYS = {
   keep: {
     name: 'relay-1',
-    ip: '185.104.183.235',
-    dial: '/ip4/185.104.183.235/tcp/9091/p2p/12D3KooWAMF9ayzQ5ZzyamP3kfmpW5M5amx5UYPrqeX9TJ8qEKMR',
-    http: 'https://185-104-183-235.nip.io',
+    ip: '185.104.181.231',
+    dial: '/ip4/185.104.181.231/tcp/9091/p2p/12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8',
+    http: 'https://185-104-181-231.nip.io',
   },
   // The one we take down, so it is the one with the hole.
   target: {
     name: 'relay-2',
-    ip: '185.104.181.173',
-    dial: '/ip4/185.104.181.173/tcp/9091/p2p/12D3KooWFnPycrNLF6BLmpS2VikcjRoyYLPqShEpZnhyajkFXWJQ',
-    http: 'https://185-104-181-173.nip.io',
+    ip: '185.104.181.58',
+    dial: '/ip4/185.104.181.58/tcp/9091/p2p/12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS',
+    http: 'https://185-104-181-58.nip.io',
   },
 };
 

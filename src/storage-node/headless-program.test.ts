@@ -57,8 +57,8 @@ import { receiptPayload, type ReadReceipt } from '../engine/content/read-receipt
 import { periodIndexAt, settlementPeriodMs } from '../engine/content/storage-settlement';
 import { STORAGE_EPOCH_MS } from '../engine/content/provider-ledger';
 
-const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWAMF9ayzQ5ZzyamP3kfmpW5M5amx5UYPrqeX9TJ8qEKMR';
-const B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWFnPycrNLF6BLmpS2VikcjRoyYLPqShEpZnhyajkFXWJQ';
+const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8';
+const B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS';
 const KEY = { accessKeyId: 'AKIDNEURONPROGRAM', secretAccessKey: 'neuron/Program+Secret/0123456789/abcdefgh' };
 const SCOPED = { accessKeyId: 'AKIDNEURONLIMITED', secretAccessKey: 'neuron/Limited+Secret/0123456789/abcdefgh' };
 

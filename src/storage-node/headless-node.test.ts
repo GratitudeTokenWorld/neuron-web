@@ -65,8 +65,8 @@ import { cosignSubCut } from '../engine/core/sub-cut';
 import { MIN_FORWARD_MILLI } from './program-forward';
 
 // Valid peer IDs (the production relays'), on addresses nothing listens at.
-const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWAMF9ayzQ5ZzyamP3kfmpW5M5amx5UYPrqeX9TJ8qEKMR';
-const B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWFnPycrNLF6BLmpS2VikcjRoyYLPqShEpZnhyajkFXWJQ';
+const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8';
+const B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS';
 
 interface FakeRelay {
   base: string; peerId: string; up: boolean; generation: number; blocks: Map<string, Block>;
