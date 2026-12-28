@@ -145,6 +145,22 @@ So the two wishes do not fight: every device fills in proportion to what it offe
 spread stays within 13 % of the best possible. The limit is supply: the continent with the fewest devices is 84 % full while the network
 is 30 % full. When a region is full, copies go to the next farthest place.
 
+**First in, first out** (Lucian, 2026-12-28: "picking should be FIFO but respecting the uniform and high free space priority
+distribution"). For each copy draw 16 devices by free space, keep those at least half as far from the copies already placed as
+the farthest of them, and of these take the one that has waited longest since its last file, waiting counted times free space
+(`queued` in `placement.ts`; same network as above, DERIVED):
+
+| Rule | Between copies | Reader to nearest | Mostly on one continent | Small devices / servers | Fullest continent |
+|---|---|---|---|---|---|
+| Best of 8, no line | 3,684 km | 851 km | 0 % | 30 % / 28 % | 84 % |
+| The line first, then distance | 2,423 km | 1,375 km | **20 %** | 29 % / 30 % | 32 % |
+| Distance, free space, then plain waiting | 3,656 km | 862 km | 0 % | **69 % / 16 %** | 88 % |
+| **Distance, free space, then waiting × free space** | 3,633 km | 846 km | 0 % | 26 % / 29 % | 72 % |
+
+A line for the whole network would need a list of it, so the 16 are drawn from the devices the picker knows. The line does not
+stop a group: 50 devices of 1,000 that each state 1 TB get 26 % of all copies, by their space, and at least half the copies of 8 % of files, with
+or without it; none got a file whole. That is for proven space and the limit per human.
+
 **Extra copies by heat.** Each goes to the place with the most reads per copy already there, to a device drawn by free
 space. The first ten never move. With 100 copies and 60 % of the readers in one place, the busiest copy serves 2 times the
 average, against 10 to 30 times when the extra copies are only spread evenly.
@@ -358,14 +374,47 @@ second one and has not been attacked again. Figures: `open-parts.mjs`,
 and `attack-open-parts.mjs` for the attacks; all DERIVED.
 
 **(a) Many uploaders, many files. Built 2026-12-28** (`storage/spot-checks.ts`), because it helps without any reward. An owner
-asks each **holder** for four of its files an hour, or as many as bring every file round in a week (in a large network the owner's
-hours stretch to six, and the week to six weeks): two drawn blind, the rest
-longest unasked first. One "not found" from a holder that answers opens a pass over everything it keeps for that owner, at most
-once a day. A holder with files of 100 owners, 5,000 each, gets 154,000 questions a day instead of 14 million. Price: one single
-lost file among 1,000 is noticed within a week of the owner's device being on, not within two hours; a holder that lost a tenth,
-in about three hours. The blind part is needed: the holder sees every question, and with the fixed order alone it could keep 4
-files of 400 and never be caught (measured on the first version). When the timed daily check exists it proves the shelf as a
-whole; the owner's own questions stay, because only they notice **one** missing file, and because the owner believes itself (D7).
+asks each **holder** one question an hour about **all** its files there: 8 bytes a block, compared among the ten holders
+(ARCHITECTURE §8.2, item 0). The first version, a few files an hour by turns, noticed one lost file in a week, or six in a large network; Lucian: "that downside
+is really bad and we must find a solution for it". A holder with files of 100 owners, 5,000 each, now answers 1,100 questions an hour in place of
+500,000 and reads about 2 GB an hour from its disk (4 KB each, DERIVED: about a minute on an SSD, **over an hour on a hard disk**: a holder that full
+of small files answers part of it, and the rest is drawn again). It finds losses, not cheats: those need the timed check.
+
+**The owner away (proposed 2026-12-28, not attacked, not built).** The checks and the repair run on the owner's device. A phone that opens
+the app ten minutes a day repairs in those ten minutes; one lost at sea repairs nothing, and ten copies melt away. So the holders must do it:
+1. *Who is gone.* The holders of a file know each other from the owner's signed list. Whether they are switched on, the relays already tell (signs of life,
+   read as an aggregate): no connection to anybody is needed. Whether they still have the file, one holder asks the next on the list with the
+   question above, once a day; it has the file, so it knows the right answer.
+2. *Who acts.* The first holder in an order drawn from the file's name; the second waits an hour longer, and so on, so one silent holder stops nothing.
+3. *By what right.* The owner signs a standing order with the upload: this file, ten copies, paid until a date. A new device accepts a copy on that order,
+   if the file is not withdrawn. The owner, once back, checks the new holders like any other.
+4. *Whom it asks.* The picking rule below, checkable by the others; or a cheater among the ten would fill the list with its friends.
+What it must survive: a holder that reports the others gone; two that act at once (more copies than ten: the owner or the fee sheds them); an order
+used after the file was deleted.
+
+**The fee in escrow** (Lucian, 2026-12-28: "should work like an escrow"; the terms below agreed the same day, not attacked yet). It replaces "only
+what was already destroyed" in (d)4.
+1. *Locked.* Storing 10 GB locks 100 UNIT for 30 days: the storer still owns it and cannot spend it, and the holders see that it is there. It is
+   locked again each 30 days; if the balance does not suffice, the file is covered until the last lock ends.
+2. *Released by the day.* A day a holder passed belongs to it for good, whatever the storer does later. The holder collects once a month
+   at most; the app shows the days as they come.
+3. *A day nobody earned* goes to the device that took the copy over from the day it did, or else back to the storer. This must not make
+   failure pay: the storer never judges a holder's day (the drawn checkers do), or it would call its holders missing to get its money back.
+4. *Deleted early:* the days not yet begun come back to the storer.
+Only the ten copies are in escrow. Extra copies are nobody's order, so nobody can lock money for them: they stay paid in new UNIT.
+
+**Popular files: more than ten, for nobody knows how long** (asked by Lucian, 2026-12-28; proposed, not attacked).
+1. *No duration is guessed.* An extra copy is a **one-day term**. Each day the count of real readers says how many copies the file needs; that many terms are
+   renewed, and the rest end. A file popular for a year has its terms renewed 365 times.
+2. *Up fast, down slowly.* New copies within the hour in which reading rises; an ended one only after demand has been lower for three days
+   (ASSUMED), a tenth a day, so an evening rush does not copy and drop the same bytes every day. The first ten never end.
+3. *Ended is not deleted.* The device keeps the bytes as an unpaid spare until it needs the space, as today, so a file that becomes popular
+   again gets its copies back without a transfer.
+4. *Who watches them.* Not the ten: a file with 20,000 copies would bury them. The holders stand in a ring, in an order drawn from the file's name and
+   the day's number, and each checks the next two. The work per device is the same for ten copies and for 20,000.
+5. *A lost extra copy is not repaired.* The day's count asks for as many as are missing; only the ten are owed to somebody.
+Today extra copies end at once when reading falls and never pass 30 (`MAX_REPLICA_TARGET`), because the number of readers can still be faked. The limit can
+go when each verified human counts once a day per file and an extra copy earns only when it passes its check.
 
 **(b) Serves checkers, refuses readers: seen, not punished.** The first idea was that the day's checker also reads 64 KB in
 disguise, and a refusal fails the holder. It does not work:
@@ -376,8 +425,11 @@ disguise, and a refusal fails the holder. It does not work:
 
 Proposed instead: **the ten copies are paid for keeping, not for serving.** A reader that is refused goes to the next of the ten,
 so one refusing holder costs a moment, not the file. Private files have one reader, the owner, whose hourly questions are reads.
-Each device remembers who refused it, for its own choice of holder. Disguised reads are built as a measurement only: if many
-holders refuse, that is known before anyone decides on a penalty.
+
+Decided since (Lucian, 2026-12-28): **a refusal means the device does not have the file.** What the owner itself is told is built. A reader's
+word cannot simply count, or three strangers could cost an honest device its place by saying so. Proposed: a reader that a listed holder
+refuses tells the owner, which asks that holder at once; "not here" ends it. If it serves the owner and yet three different humans report a refusal within a
+day, it loses the place for that file, no more: no penalty, no other file. So lying costs three humans their word for one copy that is made again.
 
 **(c) A partner who has the file answers for the cheater.** Timing does not see it. It is bounded for the ten copies, and
 closed for the extra ones by paying for something else:

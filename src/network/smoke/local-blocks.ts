@@ -7,6 +7,8 @@
 export interface LocalBlocks {
   open(): Promise<void>;
   has(cid: string): Promise<boolean>;
+  /** Its size in bytes, undefined when not held. Throws when it cannot be asked now. */
+  size(cid: string): Promise<number | undefined>;
   /** Bytes [start, end) of the block, the whole block when left out; null when not held. Throws when it cannot be asked now. */
   read(cid: string, start?: number, end?: number): Promise<Uint8Array | null>;
   /**

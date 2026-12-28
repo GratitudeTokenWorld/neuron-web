@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { farthest, fillNetwork, heatCopies, km, mostFree, network, rng, serve, spread, today } from './placement';
+import { farthest, fillNetwork, heatCopies, km, line, mostFree, network, queued, ringCapture, rng, serve, spread, today } from './placement';
 
 const run = (rule: Parameters<typeof fillNetwork>[0]) => fillNetwork(rule, { devices: 1000, target: 0.3 });
 
@@ -28,6 +28,27 @@ describe('where copies go', () => {
     const r = run(mostFree);
     expect(r.oneContinent).toBeGreaterThan(0.1);
     expect(r.fillSmall).toBeLessThan(0.01);
+  });
+
+  it('first in, first out under spread and free space: as even as spread(8), and every device size fills alike', () => {
+    const fifo = run(queued()), now = run(spread(8));
+    expect(fifo.placed).toBe(1);
+    expect(fifo.apartKm).toBeGreaterThan(0.95 * now.apartKm);
+    expect(fifo.oneContinent).toBeLessThan(0.01);
+    expect(Math.abs(fifo.fillSmall - fifo.fillServer)).toBeLessThan(0.08);
+    expect(fifo.fillMostArea).toBeLessThan(now.fillMostArea);
+  });
+
+  it('the line before the spread, or waiting without the space, breaks what comes first', () => {
+    expect(run(line()).oneContinent).toBeGreaterThan(0.1);
+    const plain = run(queued(16, 0.5, false));
+    expect(plain.fillSmall).toBeGreaterThan(2 * plain.fillServer);
+  });
+
+  it('a group that joins the line together gets no file whole, but its share by the space it states', () => {
+    const r = ringCapture(queued(), { ring: 50, files: 600 });
+    expect(r.all).toBe(0);
+    expect(r.copies).toBeGreaterThan(0.15);   // 5 % of the devices: why stated space must be capped and proven
   });
 
   it('extra copies by heat keep the busiest copy near the mean wherever the readers are, and keep the first ten', () => {

@@ -66,6 +66,10 @@ import { OwnFiles } from './storage/own-files';
 import { CacheIntake } from './storage/cache-intake';
 import { applyWithdrawal, handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
 import { runSpotChecks, SpotCheckMemory, type SpotCheckDeps } from './storage/spot-checks';
+import { mayAskShelf } from './storage/shelf-gate';
+import { shelfPayload } from './smoke/shelf';
+import { DroppedCopies } from './storage/dropped-copies';
+import { runShelfChecks, ShelfMemory, type ShelfCheckDeps } from './storage/shelf-checks';
 import { DataCheckMemory, runDataChecks, type DataCheckDeps } from './storage/data-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
 import { cachePayload, deletePayload, replacePayload } from './storage/payloads';
@@ -101,6 +105,11 @@ const SELF_ADDR_MAX_SKEW_MS = 60_000;
  * most this often: one GET per relay a minute, only while it has such work.
  */
 export const PRESENCE_ASK_MIN_MS = 60_000;
+
+/** The first shelf check after the start. ASSUMED: the relays and the holders' addresses are known by then. */
+const FIRST_SHELF_CHECK_MS = 90_000;
+/** Files whose new copies are being pushed at one time. ASSUMED: each is ≤ 1 MB a block to up to ten devices, and a phone does it too. */
+const MAX_REPAIR_PUSHES = 16;
 
 /**
  * The genesis blocks the relays hold for these accounts and their mains — one
@@ -210,6 +219,12 @@ export class StorageManager extends EventEmitter {
   private readonly withdrawal: WithdrawalDeps;
   private readonly spotCheckDeps: SpotCheckDeps;
   private readonly dataCheckDeps: DataCheckDeps;
+  private readonly shelfCheckDeps: ShelfCheckDeps;
+  /** Who lost which own file lately: asked again for it only when nobody else is left. */
+  private readonly dropped = new DroppedCopies();
+  /** Pushes of repaired copies under way: a holder that lost everything must not start them all at once. */
+  private pushing = 0;
+  private shelfTimer: ReturnType<typeof setTimeout> | null = null;
 
   private started = false;
   /** Start time — `selectProviders` skips the lease filter for one tick after it. */
@@ -350,8 +365,10 @@ export class StorageManager extends EventEmitter {
         if (t && t.confirmedProviders.size > 0) this.afterEvidence(cid, t, t.confirmedProviders.size, this.isHandedOff(cid), false);
       },
       localDeviceId: getDeviceId,
+      noteDropped: (cid, pub) => this.dropped.note(cid, pub),
       memory: spotMemory,
     };
+    const dataMemory = new DataCheckMemory();
     this.dataCheckDeps = {
       ledger, store,
       trackedCids: this.trackedCids,
@@ -359,7 +376,25 @@ export class StorageManager extends EventEmitter {
       signals: this.signals,
       pauseStandingOf: pub => this.presence.pauseStandingOf(pub),
       isThere: pub => spotMemory.there.has(pub),
-      memory: new DataCheckMemory(),
+      noteDropped: (cid, pub) => this.dropped.note(cid, pub),
+      memory: dataMemory,
+    };
+    this.shelfCheckDeps = {
+      ledger, store,
+      memory: new ShelfMemory(),
+      trackedCids: this.trackedCids,
+      pauseStandingOf: pub => this.presence.pauseStandingOf(pub),
+      isMine: owner => this.localKeys.has(owner),
+      sign: q => {
+        const keys = this.localKeys.get(q.owner);
+        return keys && { ...q, sig: this.signMsg(shelfPayload(q), keys) };
+      },
+      lost: (cid, pub, why) => this.copyLost(cid, pub, why),
+      doubt: (pub, cids) => {
+        if (!spotMemory.there.has(pub)) return;   // away: its lease decides
+        spotMemory.doubt(pub, cids);
+        dataMemory.doubt(pub, cids.filter(cid => (this.trackedCids.get(cid)?.additionalCids.length ?? 0) > 0));
+      },
     };
   }
 
@@ -740,6 +775,7 @@ export class StorageManager extends EventEmitter {
     this.store.onReadReceipt = (env) => this.economy.acceptReadReceipt(env);
     this.store.onProviderProof = async (nonce) => answerProviderProof(
       nonce, await this.store.getSmokeHostname(), this.localKeys, pub => (this.providerOf(pub)?.capacityGB ?? 0) > 0);
+    this.store.mayAskShelf = async (q) => mayAskShelf(q, { address: await this.store.getSmokeHostname(), claims: cid => this.store.getClaims(cid) });
     this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
     this.store.onCustodyLost = (files) => { void this.dropLostCustody(files); };
     // Every app read reports here (PROPOSALS D10).
@@ -787,6 +823,7 @@ export class StorageManager extends EventEmitter {
     }, 30_000);
 
     this.scheduleNextSpotCheck();
+    this.scheduleNextShelfCheck(true);
 
     // Sweep observations and re-emit so time-based figures stay current.
     // Re-post presence on the same cadence: a relay holds beacons in memory, so
@@ -808,6 +845,7 @@ export class StorageManager extends EventEmitter {
     if (!this.started) return;
     this.started = false;
     if (this.spotCheckTimer) { clearTimeout(this.spotCheckTimer); this.spotCheckTimer = null; }
+    if (this.shelfTimer) { clearTimeout(this.shelfTimer); this.shelfTimer = null; }
     if (this.repairTimer) { clearTimeout(this.repairTimer); this.repairTimer = null; }
     if (this.statsRefreshInterval) { clearInterval(this.statsRefreshInterval); this.statsRefreshInterval = null; }
     if (this.reannounceInterval) { clearInterval(this.reannounceInterval); this.reannounceInterval = null; }
@@ -984,10 +1022,28 @@ export class StorageManager extends EventEmitter {
     tracked.lastDistributed = 0;
     console.warn(`[StorageManager] Read failed for ${cid.slice(0, 16)}… — repairing now `
       + `(${this.liveHolderCount(tracked.confirmedProviders)} live holder(s))`);
+    this.repairSoon();
+  }
+
+  /** One repair pass a second from now, however many losses ask for it. */
+  private repairSoon(): void {
     this.repairTimer ??= setTimeout(() => {
       this.repairTimer = null;
       void this.retryUnconfirmedDistributions();
     }, 1_000);
+  }
+
+  /** A holder shown not to have an own file: it counts no more, and the copy is made again now, not at the next tick. */
+  private copyLost(cid: string, pub: string, why: string): void {
+    const tracked = this.trackedCids.get(cid);
+    if (!tracked?.confirmedProviders.delete(pub)) return;
+    console.warn(`[StorageManager] ${pub.slice(0, 12)}… no longer counts for ${cid.slice(0, 16)}…: ${why}`);
+    this.dropped.note(cid, pub);
+    this.cidStuckCount.delete(cid);
+    tracked.lastDistributed = 0;
+    this.saveTracked(cid, tracked);
+    this.emit('storage:providers-updated', { cid, count: tracked.confirmedProviders.size });
+    if (this.started) this.repairSoon();
   }
 
   /**
@@ -1056,6 +1112,20 @@ export class StorageManager extends EventEmitter {
         .catch(() => {})
         .finally(() => this.scheduleNextSpotCheck());
     }, delay);
+  }
+
+  /**
+   * Hourly whatever the size of the network: a sweep costs one question per holder, O(own). The first comes soon after
+   * the start, because many people open the app for minutes, not hours.
+   */
+  private scheduleNextShelfCheck(first = false): void {
+    if (!this.started) return;
+    const base = first ? Math.min(FIRST_SHELF_CHECK_MS, spotCheckBaseMs()) : spotCheckBaseMs();
+    this.shelfTimer = setTimeout(() => {
+      runShelfChecks(this.shelfCheckDeps)
+        .catch(err => console.warn('[StorageManager] a shelf check stopped:', err))
+        .finally(() => this.scheduleNextShelfCheck());
+    }, pollIntervalMs(base, 1));
   }
 
   /** Calibrate ONE stale provider per sweep, on the spot-check timer (calibration-book.ts). */
@@ -1169,9 +1239,9 @@ export class StorageManager extends EventEmitter {
    * Select up to `count` live providers, maximising distinct regions
    * (selection.ts): this device excluded, and only ones that would COUNT — their
    * human shown (D33.2), at most one per failure domain and declared device, and
-   * none in one that the file's live `holders` already fill.
+   * none in one that the file's live `holders` already fill. `after`: taken only when the others do not suffice.
    */
-  selectProviders(count: number, holders: Iterable<string> = []): StorageProvider[] {
+  selectProviders(count: number, holders: Iterable<string> = [], after: ReadonlySet<string> = new Set()): StorageProvider[] {
     const allProviders = this.ledger.getStorageProviders();
     // A provider with no address cannot be sent its request: no topic reaches
     // it any more (D8). Its beacon, once asked for, makes it a candidate again.
@@ -1197,7 +1267,10 @@ export class StorageManager extends EventEmitter {
         `${p.pub.slice(0, 12)}… cap=${p.capacityGB}GB score=${p.score.toFixed(3)} country=${p.countryCode ?? '?'}`));
     }
 
-    return pickAcrossRegions(candidates, count, Math.random, { domainOf, used });
+    const picked = pickAcrossRegions(candidates.filter(p => !after.has(p.pub)), count, Math.random, { domainOf, used });
+    if (picked.length >= count || after.size === 0) return picked;
+    for (const p of picked) { used.add(domainOf(p.pub)!); used.add(declaredDomain(p)); }
+    return [...picked, ...pickAcrossRegions(candidates.filter(p => after.has(p.pub)), count - picked.length, Math.random, { domainOf, used })];
   }
 
   /** Remote providers holding a live lease, addressed or not. */
@@ -1239,6 +1312,7 @@ export class StorageManager extends EventEmitter {
     // Removers for windowed state, on a loop that already runs (SCREENING.md §1).
     this.signals.sweepDemand();
     this.sweepProviderState();
+    this.dropped.sweep(Date.now());
     void this.intake.sweepUnclaimed(Date.now()).catch(() => {});
     if (this.trackedCids.size === 0) return;
     await this.askPresenceIfStale();
@@ -1281,6 +1355,7 @@ export class StorageManager extends EventEmitter {
       const stuckCount = this.cidStuckCount.get(cid) ?? 0;
       const minWaitMs = Math.min(25_000 * Math.pow(2, stuckCount), 5 * 60_000);
       if (now - tracked.lastDistributed < minWaitMs) continue;
+      if (this.pushing >= MAX_REPAIR_PUSHES) return;
 
       // Re-placing needs the owner's key; dropping lapsed holders does not — so
       // a CID whose owner is not loaded here is still pruned.
@@ -1289,7 +1364,7 @@ export class StorageManager extends EventEmitter {
       // `planRepair` drops lapsed holders (or the set grows without bound) and
       // picks what the shortfall needs. Select ONCE — it is randomised, so a
       // second call would offer a different set than the plan names.
-      const offered = keys ? this.selectProviders(target, tracked.confirmedProviders) : [];
+      const offered = keys ? this.selectProviders(target, tracked.confirmedProviders, this.dropped.of(cid, now)) : [];
       const plan = planRepair({
         holders: tracked.confirmedProviders,
         isLive: pub => this.ledger.isProviderLive(pub, now),
@@ -1315,13 +1390,19 @@ export class StorageManager extends EventEmitter {
 
       tracked.lastDistributed = now;
       noteAssigned(tracked.assigned ??= new Set(), additional.map(p => p.pub), tracked.confirmedProviders);
-      const request = await this.buildCacheRequest(cid, tracked.ownerPub, keys, tracked.additionalCids, additional, live, target);
+      this.pushing++;   // taken before the wait: another pass may run beside this one
+      const pushed = () => {
+        // The rest of a pass cut short above goes on as soon as there is room.
+        if (this.pushing-- === MAX_REPAIR_PUSHES && this.started) this.repairSoon();
+      };
+      const request = await this.buildCacheRequest(cid, tracked.ownerPub, keys, tracked.additionalCids, additional, live, target)
+        .catch((e: unknown) => { pushed(); throw e; });
       tracked.publishedAt = Math.max(tracked.publishedAt ?? request.timestamp, request.timestamp);
       // Not if a withdrawal forgot the CID during the await — that would re-track it.
       if (this.trackedCids.get(cid) === tracked) this.saveTracked(cid, tracked);
       const fallbackCount = request.confirmedProviderSmokeAddrs?.length ?? 0;
       this.deliver('cache', request, request.targetProviders);
-      pushBlocksToProviders(this.store, cid, tracked.additionalCids, additional).catch(() => {});
+      void pushBlocksToProviders(this.store, cid, tracked.additionalCids, additional).catch(() => {}).finally(pushed);
       console.log(`[StorageManager] Re-replication: ${cid.slice(0, 16)}... at ${live}/${target} live `
         + `(${tracked.confirmedProviders.size} confirmed ever) → adding ${additional.length} providers `
         + `(${fallbackCount} fallback addr(s), wait was ${(minWaitMs / 1000).toFixed(0)}s)`);

@@ -45,6 +45,24 @@ export class SpotCheckMemory {
   fullPass = new Map<string, { began: number; left: Set<string> }>();
   /** Holders whose lease the last sweep renewed. */
   there = new Set<string>();
+
+  /** `pub` did not say whether it has these files (shelf-checks.ts): each is asked for by a fetch, once a day at most. */
+  doubt(pub: string, cids: readonly string[]): void { this.doubts.add(this.fullPass, this.sweep, pub, cids); }
+  private readonly doubts = new Doubts();
+}
+
+/** Adds doubted files to a holder's pass, each once in FULL_PASS_EVERY sweeps: a slow holder says nothing every hour. */
+export class Doubts {
+  private readonly at = new Map<string, number>();
+
+  add(passes: Map<string, { began: number; left: Set<string> }>, sweep: number, pub: string, cids: readonly string[]): void {
+    for (const [k, was] of this.at) if (sweep - was >= FULL_PASS_EVERY) this.at.delete(k);
+    const due = cids.filter(cid => !this.at.has(`${cid} ${pub}`));
+    if (due.length === 0) return;
+    const pass = passes.get(pub) ?? { began: sweep, left: new Set<string>() };
+    passes.set(pub, pass);
+    for (const cid of due) { pass.left.add(cid); this.at.set(`${cid} ${pub}`, sweep); }
+  }
 }
 
 export interface SpotCheckDeps {
@@ -59,6 +77,8 @@ export interface SpotCheckDeps {
   recordProbe: (pub: string, level: number, ok: boolean, latencyMs: number) => void;
   liveHolderCount: (confirmed: Iterable<string>) => number;
   handleReceipt: (receipt: StorageReceipt) => Promise<void>;
+  /** It said, or was shown, that it does not have a file it held: others are asked for the next copy first. */
+  noteDropped?: (cid: string, pub: string) => void;
   /** Judge a file on what is already known, without asking anyone: whether it is handed off, whether repair is due. */
   reconsider: (cid: string) => void;
   localDeviceId: () => string;
@@ -141,18 +161,19 @@ export async function runSpotChecks(deps: SpotCheckDeps): Promise<void> {
       } else {
         // Wrong bytes are proof, not a flaky link — evict at once.
         console.warn(`[StorageManager] CID integrity failure from ${pub.slice(0, 12)}… - block is tampered`);
-        if (wasConfirmed) signals.recordFailure(cid, pub);
+        if (wasConfirmed) { signals.recordFailure(cid, pub); deps.noteDropped?.(cid, pub); }
         evict();
       }
     } catch (err) {
       silent = !(err instanceof PeerRefusal);
-      // Only a confirmed holder can be evicted (an unconfirmed probe failing is
-      // expected), and only after FAILURES_BEFORE_EVICTION consecutive failures —
-      // one flaky WebRTC dial is not evidence.
+      // Only a confirmed holder can be evicted (an unconfirmed probe failing is expected). "Not found" is its own word
+      // and enough (DECISIONS 2026-12-28); silence only FAILURES_BEFORE_EVICTION times in a row: one flaky dial is no evidence.
       if (wasConfirmed) {
         const streak = signals.recordFailure(cid, pub);
-        if (signals.shouldEvict(cid, pub)) {
-          console.warn(`[StorageManager] Evicting ${pub.slice(0, 12)}… from ${cid.slice(0, 16)}… after ${streak} consecutive failures`);
+        if (!silent || signals.shouldEvict(cid, pub)) {
+          console.warn(`[StorageManager] Evicting ${pub.slice(0, 12)}… from ${cid.slice(0, 16)}… after `
+            + (silent ? `${streak} checks in a row without an answer` : 'it said it does not have it'));
+          if (!silent) deps.noteDropped?.(cid, pub);
           evict();
         }
       }

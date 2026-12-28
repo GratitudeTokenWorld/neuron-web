@@ -7,6 +7,7 @@
 import { computeCID } from './cid';
 import { OPFS_WRITE_THRESHOLD, parseByteRange } from './manifest';
 import type { OpfsBlocks } from './opfs';
+import { parseShelfQuestion, SHELF_BODY_MAX, type ShelfQuestion } from './shelf';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './local-blocks';
 
 /** Virtual HTTP port each SmokeStore node serves blocks on. */
@@ -36,6 +37,8 @@ export interface BlockServerDeps {
   opfs: OpfsBlocks;
   /** A server's disk: when it serves and takes pushes itself, `fs` and `opfs` hold no blocks. */
   blocks?: LocalBlocks;
+  /** Answers a question about many blocks at once (shelf.ts); undefined = busy, or not for this asker. */
+  shelf?: (q: ShelfQuestion) => Promise<Uint8Array | undefined>;
   /** Read at request time: the store's handlers are set after `start()`. */
   onReadReceipt: () => ((envelope: unknown) => unknown) | undefined;
   /** Which provider accounts run here, signed over the asker's nonce (storage/provider-proof.ts). */
@@ -93,6 +96,15 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
     if (pathname.startsWith('/provider/') && req.method === 'GET') {
       const answer = await deps.onProviderProof?.()?.(pathname.slice('/provider/'.length)).catch(() => undefined);
       return answer === undefined ? new Response('Not Found', { status: 404 }) : new Response(JSON.stringify(answer));
+    }
+
+    if (pathname === '/shelf' && req.method === 'POST' && deps.shelf) {
+      const body = await readBounded(req, SHELF_BODY_MAX).catch(() => null);
+      const q = body && parseShelfQuestion(new TextDecoder().decode(body));
+      if (!q) return new Response('Bad Request', { status: 400 });
+      const answer = await deps.shelf(q).catch(() => undefined);
+      return answer ? new Response(answer as Uint8Array<ArrayBuffer>, { headers: { 'Content-Length': String(answer.byteLength) } })
+        : new Response('Busy', { status: 503 });
     }
 
     const cid = pathname.startsWith('/block/') ? pathname.slice('/block/'.length) : '';
@@ -162,7 +174,9 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
             { status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${data.byteLength}` } },
           );
         }
-        return new Response(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
+        // The length is said, or a body cut short would pass for the whole block, and an honest holder for a liar.
+        return new Response(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer,
+          { headers: { 'Content-Length': String(data.byteLength) } });
       }
 
       // OPFS (large chunks)
@@ -182,12 +196,14 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
           { headers: { 'Content-Length': String(opfsFile.size) } });
       }
 
+      if (!opfs.available) return new Response('Unavailable', { status: 503 });
       const blockCount = (await fs.readdir('/blocks').catch(() => [])).length;
       console.warn(`[SmokeStore] serve 404: ${cid.slice(0, 20)}… not in smoke FS or OPFS (smoke FS has ${blockCount} block(s))`);
       return new Response('Not Found', { status: 404 });
     } catch (e) {
+      // Not 404: "not found" costs a holder its place at once, and this is only a read that failed.
       console.warn(`[SmokeStore] serve error for ${cid.slice(0, 20)}…:`, e instanceof Error ? e.message : String(e));
-      return new Response('Not Found', { status: 404 });
+      return new Response('Unavailable', { status: 503 });
     }
   };
 }

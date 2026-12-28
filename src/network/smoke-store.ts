@@ -32,6 +32,7 @@ import { OpfsBlocks } from './smoke/opfs';
 import { BrowserBlocks } from './smoke/browser-blocks';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/local-blocks';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
+import { localShelfWord, shelfAnswerer, SHELF_WAIT_MS, SHELF_WORD, shelfWords, type ShelfQuestion } from './smoke/shelf';
 import { admitClaim, withdrawClaim, claimOf, coveredBy, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
 import { MAX_REQUEST_CIDS } from './storage/payloads';
 
@@ -150,6 +151,9 @@ export class SmokeStore {
 
   /** Set by StorageManager: prove which provider accounts run here (storage/provider-proof.ts). */
   onProviderProof?: (nonce: string) => Promise<unknown>;
+
+  /** Set by StorageManager: who asks this shelf question (storage/shelf-gate.ts)? None set: nobody is answered. */
+  mayAskShelf?: (q: ShelfQuestion) => Promise<'human' | 'key' | undefined>;
 
   /** Set by StorageManager: storage messages sent to this node (smoke/storage-channel.ts). */
   onStorageMessage?: (kind: string, msg: unknown) => void;
@@ -272,10 +276,12 @@ export class SmokeStore {
 
     await this.blocks.open();
 
+    const answerShelf = shelfAnswerer(this.blocks);
     this.network.Http.listen({ port: SMOKE_BLOCK_PORT }, createBlockHandler({
       fs: this.fs,
       opfs: this.opfs,
       blocks: this.blocks,
+      shelf: async (q) => { const who = await this.mayAskShelf?.(q); return who && answerShelf(q, who === 'human'); },
       onReadReceipt: () => this.onReadReceipt,
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
@@ -545,7 +551,7 @@ export class SmokeStore {
     const shortCid = cidStr.slice(0, 20);
 
     const t0Local = performance.now();
-    const local = await this.blocks.read(cidStr);
+    const local = await this.localBlock(cidStr);
     if (local) {
       console.log(`[SmokeStore] retrieve: local hit for ${shortCid}…, ${(local.byteLength / 1_048_576).toFixed(2)} MB in ${(performance.now() - t0Local).toFixed(0)} ms`);
       return { data: local };   // served from our own disk — nobody to credit
@@ -771,7 +777,7 @@ export class SmokeStore {
       const aesKey = await deriveContentKey(keys);
       const parts: Uint8Array[] = [];
       for (const chunk of meta.streamChunks) {
-        const raw = await this.blocks.read(chunk.cid) ?? await this.readBlock(chunk.cid, ctx);
+        const raw = await this.localBlock(chunk.cid) ?? await this.readBlock(chunk.cid, ctx);
         const plain = await decryptBytes(raw, aesKey);
         if (!plain) return undefined;
         parts.push(plain);
@@ -829,7 +835,7 @@ export class SmokeStore {
       if (meta.streamChunks?.length) {
         const parts: Uint8Array[] = [];
         for (const chunk of meta.streamChunks) {
-          parts.push(await this.blocks.read(chunk.cid) ?? await this.readBlock(chunk.cid, ctx));
+          parts.push(await this.localBlock(chunk.cid) ?? await this.readBlock(chunk.cid, ctx));
         }
         const data = concatBytes(parts);
         this.noteFileRead(metaCid, t0, data.byteLength);
@@ -947,7 +953,7 @@ export class SmokeStore {
         if (chunkIdx >= chunks.length) { controller.close(); return; }
         const chunk = chunks[chunkIdx++];
         try {
-          let raw = await store.blocks.read(chunk.cid);
+          let raw = await store.localBlock(chunk.cid);
           if (!raw) {
             raw = await store.readBlock(chunk.cid, ctx);
             await store.keepRead(chunk.cid, raw, 'large');
@@ -990,7 +996,7 @@ export class SmokeStore {
 
     for (const { index, plainOffset } of chunksForRange(meta.size, chunks.length, start, end)) {
       const chunk = chunks[index];
-      const raw = await this.blocks.read(chunk.cid) ?? await this.readBlock(chunk.cid, ctx);
+      const raw = await this.localBlock(chunk.cid) ?? await this.readBlock(chunk.cid, ctx);
       const plain = aesKey ? await decryptBytes(raw, aesKey) : raw;
       if (!plain) throw new Error(`Decryption failed for chunk ${chunk.cid}`);
       parts.push(sliceChunk(plain, plainOffset, start, end));
@@ -1086,7 +1092,15 @@ export class SmokeStore {
     return this.blocks.has(cid);
   }
 
-  /** Read a block from local storage only (smoke FS + OPFS); null if absent. */
+  /** For a read that can go to the network instead: a local store that fails is a miss. */
+  private localBlock(cid: string): Promise<Uint8Array | null> {
+    return this.blocks.read(cid).catch((e) => {
+      console.warn(`[SmokeStore] ${cid.slice(0, 16)}… could not be read here: ${smokeErrStr(e)}`);
+      return null;
+    });
+  }
+
+  /** Read a block from local storage only (smoke FS + OPFS); null if absent, throws when that cannot be said. */
   async getBlock(cid: string): Promise<Uint8Array | null> {
     this.assertStarted();
     return this.blocks.read(cid);
@@ -1127,13 +1141,32 @@ export class SmokeStore {
     });
   }
 
+  /** One question about up to SHELF_LINES blocks (smoke/shelf.ts): a word for each. Throws on no answer, "busy", or one of another length. */
+  async askShelf(smokeAddr: string, q: ShelfQuestion, timeoutMs = SHELF_WAIT_MS): Promise<string[]> {
+    this.assertStarted();
+    return within(timeoutMs, 'shelf question', async (signal) => {
+      const resp = await this.peerFetch(smokeAddr, `http://${smokeAddr}:${SMOKE_BLOCK_PORT}/shelf`,
+        { method: 'POST', body: new TextEncoder().encode(JSON.stringify(q)) });
+      if (!resp.ok) { unread(resp); throw new Error(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
+      const words = shelfWords(await readBody(resp, undefined, { signal, max: q.blocks.length * SHELF_WORD }), q.blocks.length);
+      if (!words) throw new Error(`peer ${smokeAddr.slice(0, 8)} did not answer for every block`);
+      return words;
+    });
+  }
+
+  /** What this device itself would answer for a block. */
+  localShelfWord(nonce: string, cid: string): Promise<string> {
+    this.assertStarted();
+    return localShelfWord(this.blocks, nonce, cid);
+  }
+
   /** Bytes [start, end) of a block at one provider, as it sent them: the caller compares them (storage/data-checks.ts). */
   async fetchRangeFromProvider(smokeAddr: string, cidStr: string, start: number, end: number, timeoutMs = 8_000): Promise<Uint8Array> {
     this.assertStarted();
     return within(timeoutMs, 'range', async (signal) => {
       const resp = await this.peerFetch(smokeAddr, `http://${smokeAddr}:${SMOKE_BLOCK_PORT}/block/${cidStr}`,
         { headers: { Range: `bytes=${start}-${end - 1}` } });
-      if (!resp.ok) { unread(resp); throw new Error(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
+      if (!resp.ok) { unread(resp); throw new (resp.status === 404 ? PeerRefusal : Error)(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
       if (resp.status !== 200) return readBody(resp, undefined, { signal, max: end - start });
       return (await readBody(resp, undefined, { signal })).slice(start, end);   // Range not honoured: the whole block
     });

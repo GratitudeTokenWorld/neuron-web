@@ -1271,25 +1271,30 @@ the registry, lease clock and settlement validation in the pure
 (selection, ownership, handoff, cache intake, spot checks, economy, … — one
 owner per piece of state, each with its own tests).
 
-0. **Checks go by holder, not by file** (`storage/spot-checks.ts`, 2026-12-28). Each sweep (hourly up to 100 known providers, then rarer, at most 6 h apart) asks each holder for four
-   of this owner's roots, or as many as bring every file round in 168 sweeps: two drawn blind, the rest longest unasked first;
-   before, every file was asked for at every holder every hour, so a device keeping files of many uploaders answered mostly
-   checks. The blind part stops a holder that keeps only the files due next (it sees the order). One "not found"
-   from a holder that answers opens a pass over all it has of this owner, at most every 24 sweeps and at most two minutes of
-   each; one that gives no answer twice, and nothing else, is left until the next sweep. A sweep says one thing about the holder
-   itself: its lease is renewed if it served something and was not silent as often as it answered, so a holder that hides losses
-   behind silence loses its place instead. A 503 (a server that cannot read its disk now) is silence, not "not found". One lost file among many is noticed within a week (six at the widest spacing) instead of two sweeps, if the owner's device stays on: the order is
-   kept in memory, and after a restart it begins at random. Files nobody was asked about are still
-   judged each sweep on what is known (repair, hand-off).
-   **A check covers the data, not only the list of it** (`storage/data-checks.ts`, 2026-12-27). The root of a large file only
-   lists its parts. About four times a day per file (at a holder of many files: a few files a sweep, each about weekly), and at the next
-   sweep after a failure (which makes all files of that holder due, once a day at most), the owner also asks each holder for 16 KB at a random place in a random part and compares
-   it with its own copy (hashed first when an answer differs, and replaced if it is the damaged one), or with one part
-   fetched whole and hash-checked (at most one a sweep for all files, drawn at random; so once this device has given up its own
-   copies, data checks are rare: 1,000 such files take turns over about six weeks). Wrong bytes end the
-   holder's place for that file at once, two misses in a row do too; the lease is untouched. A paused holder is not
-   asked, nor one the same sweep did not find there (its lease decides). It finds holders that lost data; one that fetches the answer from another holder, or from the owner, passes,
-   because nothing is timed.
+0. **Every file at every holder that is serving is asked for each hour, one question a holder** (`storage/shelf-checks.ts`,
+   `smoke/shelf.ts`, 2026-12-28). The owner sends a fresh number and up to 500 block names; the holder answers 8 bytes a block:
+   a digest of 4 KB at a place the number decides, "not here", or "cannot say now". 5,000 files are about 40 KB of answers.
+   All holders of a file read the same place, so the owner compares their answers and needs no copy of its own; where they
+   differ it fetches that block whole, at most four a sweep. Nobody loses a place on another's word, a majority's included, only
+   against bytes that hash to the block. A large file's root is asked for each time, each part about daily on average. A holder gets two minutes a sweep; what a very
+   full one cannot answer in it is drawn again the next time. The first sweep comes 90 s after the
+   app starts, then hourly whatever the size of the network. **"Not here" ends the place at once** (DECISIONS 2026-12-28), in the other checks
+   too, and the copy is made again within seconds, at devices that did not drop this file in the last day if there are any
+   (`dropped-copies.ts`), 16 files at a time. A server or browser whose disk fails to answer says so (503), never "not found".
+   One that is there but says nothing of a file in two sweeps running is asked for the file itself by the two checks below
+   (`doubt`, once a day a file), so keeping quiet hides no loss. Only an owner with a file here is answered, by its signature over
+   the question and the address asked (`shelf-gate.ts`), one question at a time; a key gets a file here for nothing, so owners shown to be people
+   go first and the others (a device's own account among them) have eight of the 32 places in the line. A holder that gets its answer from another one passes: nothing is timed.
+   **Blind spot:** all this runs on the owner's device; while that is off nobody looks.
+   **Fetches** (`storage/spot-checks.ts`): each sweep (hourly up to 100 known providers, at most 6 h apart) four roots a holder are
+   fetched whole and hashed, two drawn blind, the rest longest unasked first. They renew the lease, and find holders that all answer the
+   same wrong thing. One "not found" opens a pass over all it has of this owner, at most every 24 sweeps and two minutes a sweep. A
+   holder that gives no answer twice, and nothing else, is left until the next sweep; the lease is renewed if it served something and
+   was not silent as often as it answered.
+   **Parts** (`storage/data-checks.ts`): a few files a sweep, 16 KB at a random place in a random part, compared with the owner's own copy
+   (hashed first when an answer differs, and replaced if it is the damaged one) or with one part fetched whole, at most one a sweep.
+   Wrong bytes or "not found" end the place at once, two silences in a row do too; the lease is untouched. A paused holder is not
+   asked, nor one the same sweep did not find there (its lease decides).
 1. **A node holds foreign content under a LEASE, not a deed.** The lease is
    renewed by **observed service** — successful reads and spot checks recorded by
    `CustodyLiveness` (`content/custody-sampling.ts`); `ProviderLedger.leaseClock(pub)`
@@ -1391,7 +1396,7 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
 **Repair triggers.** Repair fires on USE (a failed read calls
 `repairOnReadFailure` — a read is the cheapest liveness check there is, because
 it was going to happen anyway) and on consecutive spot-check failures —
-`FAILURES_BEFORE_EVICTION` = 2, because one failed WebRTC dial through a flaky
+`FAILURES_BEFORE_EVICTION` = 2 for silence ("not found" is enough once), because one failed WebRTC dial through a flaky
 relay is not evidence of loss and evicting on it made every relay hiccup start a
 repair round against holders that were fine. Because repair rides the read
 failure, the read must fail in bounded time: `SmokeStore.checkAvailability`

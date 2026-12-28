@@ -1,6 +1,9 @@
 /** Large blocks in the Origin Private File System. Every method is a no-op/miss when OPFS is unavailable. */
 
 export class OpfsBlocks {
+  /** False: what is stored here cannot be looked up now, so "not here" would be a guess. */
+  get available(): boolean { return this.dir !== null; }
+
   /** Null if OPFS unavailable. */
   private dir: FileSystemDirectoryHandle | null = null;
 
@@ -27,12 +30,16 @@ export class OpfsBlocks {
     }
   }
 
+  /** Null when it is not here; any other failure throws, or an honest holder would say it lost a file it has. */
   async read(cid: string): Promise<File | null> {
     if (!this.dir) return null;
     try {
       const fh = await this.dir.getFileHandle(cid);
       return await fh.getFile();
-    } catch { return null; }
+    } catch (e) {
+      if ((e as { name?: unknown } | null)?.name === 'NotFoundError') return null;
+      throw e;
+    }
   }
 
   async exists(cid: string): Promise<boolean> {

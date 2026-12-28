@@ -6,11 +6,11 @@
  * another holder or from the owner itself: nothing is timed (research/2026-12-27/pay-for-holding…).
  */
 
-import type { SmokeStore } from '../smoke-store';
+import { PeerRefusal, type SmokeStore } from '../smoke-store';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { CustodySignals } from '../../engine/content/custody';
 import type { PauseStanding } from '../../engine/content/presence-pause';
-import { checksFor, FULL_PASS_EVERY } from './spot-checks';
+import { checksFor, Doubts, FULL_PASS_EVERY } from './spot-checks';
 import type { TrackedCid } from './types';
 
 /** Bytes asked for. ASSUMED: small beside one packet train, far too many to guess. */
@@ -27,6 +27,9 @@ export const DATA_BUDGET_MS = 2 * 60_000;
 export class DataCheckMemory {
   sweep = 0;
   pass = new Map<string, { began: number; left: Set<string> }>();
+  /** As SpotCheckMemory.doubt; only for files with parts. */
+  doubt(pub: string, cids: readonly string[]): void { this.doubts.add(this.pass, this.sweep, pub, cids); }
+  private readonly doubts = new Doubts();
 }
 
 export interface DataCheckDeps {
@@ -39,6 +42,8 @@ export interface DataCheckDeps {
   pauseStandingOf: (pub: string) => PauseStanding;
   /** This sweep's root checks found it there. One that is away is left to its lease: here it would lose its place file by file. */
   isThere: (pub: string) => boolean;
+  /** As SpotCheckDeps.noteDropped. */
+  noteDropped?: (cid: string, pub: string) => void;
   memory: DataCheckMemory;
   random?: () => number;
 }
@@ -52,7 +57,7 @@ export const streak = (cid: string): string => `${cid}\0data`;
 /**
  * One sweep, after the spot checks. A file is due at a holder by chance, or at once while that holder has an open
  * failure on it. A failure makes all its other files due too, once a day at most: parts are lost together.
- * Wrong bytes evict at once; silence or "not found" after the usual number of failures in a row. When this device
+ * Wrong bytes or "not found" evict at once; silence after the usual number of failures in a row. When this device
  * does not have the part itself, it is fetched whole from one holder and hash-checked: at most one a sweep (≤ 8 MB).
  * Its own copy is not taken for right either: before anyone is blamed it is hashed, and a damaged one is replaced.
  */
@@ -65,7 +70,10 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
   for (const t of deps.trackedCids.values()) {
     if (t.additionalCids.length > 0) for (const pub of t.confirmedProviders) files.set(pub, (files.get(pub) ?? 0) + 1);
   }
-  for (const pub of memory.pass.keys()) if (!files.has(pub)) memory.pass.delete(pub);
+  for (const [pub, pass] of memory.pass) {
+    if (!files.has(pub)) memory.pass.delete(pub);
+    else for (const cid of pass.left) if (!deps.trackedCids.get(cid)?.confirmedProviders.has(pub)) pass.left.delete(cid);
+  }
   const suspect = (pub: string) => {
     if (sweep - (memory.pass.get(pub)?.began ?? -FULL_PASS_EVERY) < FULL_PASS_EVERY) return;
     const left = new Set<string>();
@@ -102,11 +110,12 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
       deps.cidStuckCount.delete(cid);   // repair runs promptly
       tracked.lastDistributed = 0;
     };
-    const wrong = (pub: string) => { suspect(pub); signals.recordFailure(streak(cid), pub); drop(pub, 'it sent wrong bytes for a part of the file'); };
-    const missed = (pub: string) => {
+    const wrong = (pub: string) => { suspect(pub); signals.recordFailure(streak(cid), pub); deps.noteDropped?.(cid, pub); drop(pub, 'it sent wrong bytes for a part of the file'); };
+    const missed = (pub: string, refused: boolean) => {
       suspect(pub);
       const n = signals.recordFailure(streak(cid), pub);
-      if (signals.shouldEvict(streak(cid), pub)) drop(pub, `it did not give a part of the file ${n} times in a row`);
+      if (refused) { deps.noteDropped?.(cid, pub); drop(pub, 'it says it does not have a part of the file'); }
+      else if (signals.shouldEvict(streak(cid), pub)) drop(pub, `it did not give a part of the file ${n} times in a row`);
     };
 
     const part = parts[Math.floor(random() * parts.length)]!;
@@ -116,7 +125,7 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
       mayFetch = false;
       const { pub, addr } = holders[Math.floor(random() * holders.length)]!;
       let bytes: Uint8Array;
-      try { bytes = await store.fetchBlockFromProvider(addr, part, 60_000); } catch { missed(pub); return null; }
+      try { bytes = await store.fetchBlockFromProvider(addr, part, 60_000); } catch (e) { missed(pub, e instanceof PeerRefusal); return null; }
       if (!await store.verifyBlockIntegrity(part, bytes)) { wrong(pub); return null; }
       signals.recordSuccess(streak(cid), pub);
       return { from: pub, bytes };
@@ -130,8 +139,9 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
     const start = Math.floor(random() * Math.max(1, right.byteLength - DATA_CHECK_BYTES + 1));
     const want = right.subarray(start, start + DATA_CHECK_BYTES);
     const answers = await Promise.all(due.filter(h => h.pub !== fetched?.from).map(async ({ pub, addr }) => {
-      const got = await store.fetchRangeFromProvider(addr, part, start, start + want.byteLength).catch(() => null);
-      return { pub, got, same: got?.byteLength === want.byteLength && got.every((b, i) => b === want[i]) };
+      let refused = false;
+      const got = await store.fetchRangeFromProvider(addr, part, start, start + want.byteLength).catch(e => { refused = e instanceof PeerRefusal; return null; });
+      return { pub, got, refused, same: got?.byteLength === want.byteLength && got.every((b, i) => b === want[i]) };
     }));
 
     if (!fetched && answers.some(a => !a.same) && !await store.verifyBlockIntegrity(part, right)) {
@@ -141,10 +151,10 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
       continue;
     }
     for (const { pub } of due) memory.pass.get(pub)?.left.delete(cid);
-    for (const { pub, got, same } of answers) {
+    for (const { pub, got, same, refused } of answers) {
       if (same) signals.recordSuccess(streak(cid), pub);
       else if (got) wrong(pub);
-      else missed(pub);
+      else missed(pub, refused);
     }
   }
 }

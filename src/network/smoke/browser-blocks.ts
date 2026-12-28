@@ -24,12 +24,23 @@ export class BrowserBlocks implements LocalBlocks {
   async read(cid: string, start?: number, end?: number): Promise<Uint8Array | null> {
     const fs = this.src.fs();
     if (await fs.exists(`/blocks/${cid}`)) {
-      const data = await fs.read(`/blocks/${cid}`);
-      return start === undefined && end === undefined ? data : data.subarray(start ?? 0, end);
+      if (start === undefined && end === undefined) return fs.read(`/blocks/${cid}`);
+      return new Uint8Array(await new Response(fs.readable(`/blocks/${cid}`, start, end)).arrayBuffer());   // only the range is read
     }
     const file = await this.src.opfs().read(cid);
     if (!file) return null;
     return new Uint8Array(await (start === undefined && end === undefined ? file : file.slice(start ?? 0, end)).arrayBuffer());
+  }
+
+  async size(cid: string): Promise<number | undefined> {
+    const fs = this.src.fs(), opfs = this.src.opfs();
+    if (await fs.exists(`/blocks/${cid}`)) {
+      const s = await fs.stat(`/blocks/${cid}`);
+      return s.type === 'file' ? s.size : undefined;
+    }
+    const file = await opfs.read(cid);
+    if (!file && !opfs.available) throw new Error('large blocks cannot be looked up now');
+    return file?.size;
   }
 
   write(cid: string, data: Uint8Array, place?: 'small' | 'large'): Promise<void> {

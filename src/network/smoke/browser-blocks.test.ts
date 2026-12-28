@@ -8,11 +8,13 @@ function browser() {
   const fs = {
     exists: async (p: string) => small.has(p),
     read: async (p: string) => small.get(p)!,
+    readable: (p: string, s?: number, e?: number) => new Blob([small.get(p)! as BlobPart]).slice(s, e).stream(),
     delete: async (p: string) => { if (!small.delete(p)) throw new Error('ENOENT'); },
     readdir: async () => [...small.keys()].map(p => p.slice('/blocks/'.length)),
     stat: async (p: string) => ({ type: 'file', size: small.get(p)!.byteLength }),
   };
   const opfs = {
+    available: true,
     open: vi.fn(async () => {}),
     exists: async (c: string) => large.has(c),
     read: async (c: string) => (large.has(c) ? new Blob([large.get(c)! as BlobPart]) as File : null),
@@ -50,7 +52,12 @@ describe('BrowserBlocks — where the browser keeps a block', () => {
       expect(await t.blocks.read(c, 10, 20)).toEqual(bytes(100).subarray(10, 20));
       expect(await t.blocks.read(c, 90)).toEqual(bytes(100).subarray(90));
       expect(await t.blocks.has(c)).toBe(true);
+      expect(await t.blocks.size(c)).toBe(100);
     }
+    expect(await t.blocks.size('none')).toBeUndefined();
+    t.opfs.available = false;   // large blocks cannot be looked up: not the same as not held
+    await expect(t.blocks.size('none')).rejects.toThrow();
+    expect(await t.blocks.size('s')).toBe(100);
     expect(await t.blocks.read('none')).toBeNull();
     expect(await t.blocks.has('none')).toBe(false);
   });

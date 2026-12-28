@@ -1,0 +1,132 @@
+/**
+ * One question about many blocks: "do you have these, and what is in them?". The answer is 8 bytes a block, so an
+ * owner asks a holder for ALL its files at once (storage/shelf-checks.ts) where a fetch each would take hours.
+ * Every holder of a block gets the same nonce and so reads the same place in it: their answers can be compared
+ * without the asker having the bytes. It proves nothing against a holder that asks another one: nothing is timed.
+ *
+ * Only an owner with files here is answered, by its signature (`shelfPayload`; checked in storage/shelf-gate.ts), and
+ * owners shown to be people first: it costs a disk read a block, and there is one queue.
+ */
+
+import { sha256 } from '@noble/hashes/sha2';
+import type { LocalBlocks } from './local-blocks';
+
+/** Blocks in one question: 500 names are about 32 KB. */
+export const SHELF_LINES = 500;
+export const SHELF_BODY_MAX = 48 * 1024;
+/** Bytes read of each block. ASSUMED: one disk page. */
+export const SHELF_BYTES = 4096;
+/** Bytes of an answer per block. */
+export const SHELF_WORD = 8;
+/** Owners waiting for the one being answered, each with one question; more are told "busy". */
+export const SHELF_WAITING = 32;
+/** Of those, how many may be keys not shown to be a person's (a device's own account among them). */
+export const SHELF_KEYS_WAITING = 8;
+/** How long an asker waits, and the most one question may take here: past either nobody reads the answer. */
+export const SHELF_WAIT_MS = 30_000;
+const SHELF_WORK_MS = 20_000;
+/** Of the names a question starts with, how many the holder looks up to find one it holds for this owner. */
+export const SHELF_ROOTS = 8;
+
+/** "Not here", and "cannot say now" (the disk did not answer): a digest is either by chance once in 2^64. */
+export const GONE = '0'.repeat(SHELF_WORD * 2);
+export const UNSURE = 'f'.repeat(SHELF_WORD * 2);
+
+/** `to`: the address asked, signed, so a holder cannot pass on the question it got. */
+export interface ShelfQuestion { owner: string; to: string; ts: number; nonce: string; blocks: string[]; sig: string }
+
+export const shelfPayload = (q: Omit<ShelfQuestion, 'sig'>): string => `shelf-v1|${q.owner}|${q.to}|${q.ts}|${q.nonce}|${q.blocks.join(',')}`;
+
+/** A block name, or a nonce, is letters and digits only: both go into a path or a hash. */
+const NAME = /^[A-Za-z0-9]{1,128}$/;
+
+export function parseShelfQuestion(text: string): ShelfQuestion | null {
+  let q: Partial<ShelfQuestion> | null;
+  try { q = JSON.parse(text) as Partial<ShelfQuestion> | null; } catch { return null; }
+  if (!q || typeof q !== 'object' || typeof q.nonce !== 'string' || !/^[0-9a-f]{32}$/.test(q.nonce) || !Array.isArray(q.blocks)) return null;
+  if (q.blocks.length === 0 || q.blocks.length > SHELF_LINES || !q.blocks.every(b => typeof b === 'string' && NAME.test(b))) return null;
+  const { owner, to, ts, sig } = q;
+  if (typeof owner !== 'string' || !NAME.test(owner) || typeof to !== 'string' || to.length > 128 || to.includes('|')) return null;
+  if (!Number.isSafeInteger(ts) || typeof sig !== 'string' || sig.length > 512) return null;
+  return { owner, to, ts: ts!, nonce: q.nonce, blocks: q.blocks, sig };
+}
+
+const enc = new TextEncoder();
+const hex = (b: Uint8Array): string => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+
+/** Where in a block of `size` bytes this nonce reads. */
+export function shelfRange(nonce: string, cid: string, size: number): [number, number] {
+  const h = sha256(enc.encode(`${nonce} ${cid} at`));
+  const places = Math.max(1, size - SHELF_BYTES + 1);
+  const start = Number(new DataView(h.buffer, h.byteOffset).getBigUint64(0) % BigInt(places));
+  return [start, Math.min(size, start + SHELF_BYTES)];
+}
+
+/** The answer for a block of `size` bytes whose asked range holds `bytes`. The size is in it: a cut-off copy differs. */
+export function shelfWord(nonce: string, cid: string, size: number, bytes: Uint8Array): string {
+  const head = enc.encode(`${nonce} ${cid} ${size} `);
+  const all = new Uint8Array(head.length + bytes.length);
+  all.set(head); all.set(bytes, head.length);
+  return hex(sha256(all).subarray(0, SHELF_WORD));
+}
+
+/** The same from the whole block. */
+export function shelfWordOf(nonce: string, cid: string, whole: Uint8Array): string {
+  const [start, end] = shelfRange(nonce, cid, whole.byteLength);
+  return shelfWord(nonce, cid, whole.byteLength, whole.subarray(start, end));
+}
+
+/** This device's own answer for one block. */
+export async function localShelfWord(blocks: Pick<LocalBlocks, 'size' | 'read'>, nonce: string, cid: string): Promise<string> {
+  try {
+    const size = await blocks.size(cid);
+    if (size === undefined) return GONE;
+    const [start, end] = shelfRange(nonce, cid, size);
+    const bytes = await blocks.read(cid, start, end);
+    if (!bytes) return GONE;
+    return bytes.byteLength === end - start ? shelfWord(nonce, cid, size, bytes) : UNSURE;
+  } catch { return UNSURE; }   // an outage is not a loss
+}
+
+/**
+ * Answers questions one at a time, one per owner, so any number of askers costs one disk read at a time; undefined = busy
+ * or too late. Owners shown to be people (`human`) go before the others: a key with a file here is free to make, so keys
+ * alone could stand in line for ever, and they get only a few of the places.
+ */
+export function shelfAnswerer(
+  blocks: Pick<LocalBlocks, 'size' | 'read'>, now: () => number = Date.now,
+): (q: Pick<ShelfQuestion, 'owner' | 'nonce' | 'blocks'>, human: boolean) => Promise<Uint8Array | undefined> {
+  const people: Array<() => Promise<void>> = [], keys: Array<() => Promise<void>> = [], waiting = new Set<string>();
+  let busy = false;
+  const work = async () => {
+    if (busy) return;
+    busy = true;
+    try { for (let job = people.shift() ?? keys.shift(); job; job = people.shift() ?? keys.shift()) await job(); } finally { busy = false; }
+  };
+  return (q, human) => {
+    if (waiting.has(q.owner) || waiting.size >= SHELF_WAITING || (!human && keys.length >= SHELF_KEYS_WAITING)) return Promise.resolve(undefined);
+    waiting.add(q.owner);
+    const askedAt = now();
+    return new Promise((done) => {
+      (human ? people : keys).push(async () => {
+        const until = Math.min(askedAt + SHELF_WAIT_MS, now() + SHELF_WORK_MS);
+        let out: Uint8Array | undefined = new Uint8Array(q.blocks.length * SHELF_WORD);
+        for (const [i, cid] of q.blocks.entries()) {
+          if (now() > until) { out = undefined; break; }
+          out.set(bytesOf(await localShelfWord(blocks, q.nonce, cid)), i * SHELF_WORD);
+        }
+        waiting.delete(q.owner);
+        done(out);
+      });
+      void work();
+    });
+  };
+}
+
+const bytesOf = (word: string): Uint8Array => Uint8Array.from({ length: SHELF_WORD }, (_, i) => parseInt(word.slice(i * 2, i * 2 + 2), 16));
+
+/** The words of an answer, or null when it is not one word per block asked. */
+export function shelfWords(answer: Uint8Array, blocks: number): string[] | null {
+  if (answer.byteLength !== blocks * SHELF_WORD) return null;
+  return Array.from({ length: blocks }, (_, i) => hex(answer.subarray(i * SHELF_WORD, (i + 1) * SHELF_WORD)));
+}

@@ -164,25 +164,29 @@ describe('runSpotChecks — the work is per holder, not per file', () => {
     expect([...t.trackedCids.values()].filter(x => !x.confirmedProviders.has('a')).length).toBeLessThanOrEqual(2);
   });
 
-  it('a holder that lost half of the files is found out within two sweeps, for all of them', async () => {
+  it('one "not found" is enough, one silence is not (DECISIONS 2026-12-28)', async () => {
+    const t = shelf(2, ['a'], (_, cid) => (cid === 'file-0' ? 'gone' : 'away'));
+    await t.run();
+    expect(t.trackedCids.get('file-0')!.confirmedProviders.has('a')).toBe(false);
+    expect(t.trackedCids.get('file-1')!.confirmedProviders.has('a')).toBe(true);
+  });
+
+  it('a holder that lost half of the files is found out in the sweep that meets the first loss, for all of them', async () => {
     const lost = (cid: string) => Number(cid.slice(5)) % 2 === 1;
     const t = shelf(200, ['a'], (_, cid) => (lost(cid) ? 'gone' : true));
-    // The first sweep whose sample meets a loss (a sample of four misses a half with chance 1/16), and the one after it.
+    // A sample of four misses a half with chance 1/16.
     let sweeps = 0;
     while (t.asked.length <= CHECKS_PER_HOLDER && sweeps < 20) { await t.run(); sweeps++; }
     expect(t.asked).toHaveLength(200);
-    await t.run();
     expect([...t.trackedCids].filter(([c, x]) => lost(c) && x.confirmedProviders.has('a'))).toEqual([]);
     expect(t.lease).toEqual([['a', true]]);
     expect([...t.trackedCids].filter(([c, x]) => !lost(c) && !x.confirmedProviders.has('a'))).toEqual([]);
   });
 
-  it('a holder that answers but has nothing left is found out as fast, and its lease ends', async () => {
+  it('a holder that answers but has nothing left is out of every file in one sweep', async () => {
     const t = shelf(200, ['a'], () => 'gone');
     await t.run();
     expect(t.asked).toHaveLength(200);
-    expect(t.lease).toEqual([['a', false]]);
-    await t.run();
     expect(t.lease).toEqual([['a', false]]);
     expect([...t.trackedCids.values()].some(x => x.confirmedProviders.has('a'))).toBe(false);
   });
@@ -311,5 +315,29 @@ describe('runSpotChecks — the work is per holder, not per file', () => {
     await t.run();
     expect(t.asked[0]).toEqual({ pub: 's', cid: 'file-37' });
     expect(t.asked).toHaveLength(CHECKS_PER_HOLDER);
+  });
+});
+
+describe('SpotCheckMemory.doubt — a holder that did not say what it has', () => {
+  it('is asked for every doubted file by a fetch, so keeping quiet hides no loss', async () => {
+    const t = shelf(200, ['a'], (_, cid) => (cid === 'file-150' ? 'gone' : true));
+    await t.run();
+    t.deps.memory.doubt('a', t.cids);
+    await t.run();
+    expect(t.asked.length).toBe(200);
+    expect([...t.trackedCids].filter(([, x]) => !x.confirmedProviders.has('a')).map(([c]) => c)).toEqual(['file-150']);
+  });
+
+  it('each file once a day, however often it is doubted: a slow holder is not fetched from without end', () => {
+    const m = new SpotCheckMemory();
+    const left = () => [...m.fullPass.get('a')!.left];
+    m.doubt('a', ['x', 'y']);
+    expect(left()).toEqual(['x', 'y']);
+    m.fullPass.get('a')!.left.delete('x');
+    for (let i = 1; i < FULL_PASS_EVERY; i++) { m.sweep++; m.doubt('a', ['x', 'y', 'z']); }
+    expect(left()).toEqual(['y', 'z']);
+    m.sweep++;
+    m.doubt('a', ['x']);
+    expect(left()).toEqual(['y', 'z', 'x']);
   });
 });

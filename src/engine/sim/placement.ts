@@ -20,7 +20,13 @@ export const PLACES: readonly Place[] = [
   ['Asia/Tokyo', 'AS', 35.7, 139.7, 3], ['Asia/Dubai', 'AS', 25.2, 55.3, 3], ['Australia/Sydney', 'OC', -33.9, 151.2, 1],
 ].map(([zone, area, lat, lon, share]) => ({ zone, area, lat, lon, share }) as Place);
 
-export interface Device { place: Place; lat: number; lon: number; offered: number; used: number }
+export interface Device {
+  place: Place; lat: number; lon: number; offered: number; used: number;
+  /** When it last got a file, or joined: its place in the line (`line`). */
+  since?: number;
+  /** One of a group that joined to get whole files among themselves (`ringCapture`). */
+  ring?: boolean;
+}
 
 export function rng(seed: number): () => number {
   let a = seed >>> 0;
@@ -97,6 +103,76 @@ export const spread = (d: number): Rule => (ds, copies, size, rand) => {
   }
   return out;
 };
+
+/**
+ * First in, first out, under the even spread and the free space (Lucian, 2026-12-28): for each copy draw `d` devices by
+ * free space, keep those at least `near` times as far as the farthest of them, and of these the one that has waited
+ * longest gets it. `near` 1 is `spread`. Waiting is counted times the free space: a server is due more often than a
+ * phone, and by plain waiting the small devices fill up twice as fast (`space` false).
+ */
+export function queued(d = 16, near = 0.5, space = true): Rule {
+  let now = 0;
+  const waited = (x: Device) => (now - (x.since ?? 0)) * (space ? free(x) : 1);
+  return (ds, copies, size, rand) => {
+    now++;
+    const left = ds.filter(x => free(x) >= size), out: Device[] = [];
+    while (out.length < copies && left.length) {
+      const seen = new Set<Device>();
+      for (let i = 0; i < d; i++) seen.add(draw(left, free, rand)!);
+      const far = [...seen].map(c => ({ c, km: out.length ? Math.min(...out.map(x => km(x, c))) : 0 }));
+      const most = Math.max(...far.map(x => x.km));
+      const best = far.filter(x => x.km >= near * most).reduce((a, x) => waited(x.c) > waited(a.c) ? x : a).c;
+      left.splice(left.indexOf(best), 1);
+      best.since = now;
+      out.push(best);
+    }
+    return out;
+  };
+}
+
+/**
+ * The line alone: of the `head` devices that waited longest (times their free space, unless `space` is false) the one
+ * farthest from the copies already placed. Kept because it was measured and is worse: see the test.
+ */
+export function line(o: { head?: number; space?: boolean } = {}): Rule {
+  let now = 0;
+  return (ds, copies, size) => {
+    now++;
+    const out: Device[] = [], turn = (d: Device) => (now - (d.since ?? 0)) * (o.space === false ? 1 : free(d));
+    const left = ds.filter(x => free(x) >= size).map(d => ({ d, t: turn(d) })).sort((a, b) => b.t - a.t).map(x => x.d);
+    while (out.length < copies && left.length) {
+      const near = (c: Device) => Math.min(...out.map(x => km(x, c)));
+      const best = out.length ? left.slice(0, o.head ?? 8).reduce((a, c) => near(c) > near(a) ? c : a) : left[0]!;
+      left.splice(left.indexOf(best), 1);
+      best.since = now;
+      out.push(best);
+    }
+    return out;
+  };
+}
+
+/**
+ * A group of `ring` devices among `devices`, joining together in the middle of the run, one in each place in turn, each
+ * offering 1 TB. Of the files placed after that: the share of all copies the group got, and of files where it got at
+ * least half, or all, of the copies (such a file needs no real copy anywhere).
+ */
+export function ringCapture(rule: Rule, o: { devices?: number; ring?: number; files?: number; size?: number; seed?: number } = {}): { copies: number; half: number; all: number } {
+  const { devices = 1000, ring = 20, files = 3000, size = 1, seed = 1 } = o;
+  const rand = rng(seed), ds = network(devices - ring, rand);
+  let got = 0, half = 0, all = 0;
+  for (let f = 0; f < files * 2; f++) {
+    if (f === files) for (let i = 0; i < ring; i++) {
+      const place = PLACES[i % PLACES.length]!;
+      ds.push({ place, lat: place.lat, lon: place.lon, offered: 1000, used: 0, since: f, ring: true });
+    }
+    const at = rule(ds, 10, size, rand);
+    for (const d of at) d.used += size;
+    if (f < files) continue;
+    const n = at.filter(d => d.ring).length;
+    got += n / 10; if (n >= 5) half++; if (n === 10) all++;
+  }
+  return { copies: got / files, half: half / files, all: all / files };
+}
 
 export interface PlacementResult {
   /** Mean distance between a copy and the nearest other copy of its file. */

@@ -744,6 +744,18 @@ describe('what "not counted" does to repair', () => {
     for (let i = 0; i < 10; i++) expect(o.sm.selectProviders(10)).toHaveLength(4);
   });
 
+  it('a device that dropped this file lately is asked again only when the others do not suffice', async () => {
+    const hs = humans(4), after = new Set([hs[0]!.pub, hs[1]!.pub]);
+    const o = owner({ providers: hs, holders: [] });
+    await o.sm.showHumans();
+    for (let i = 0; i < 10; i++) {
+      expect(o.sm.selectProviders(2, [], after).map(p => p.pub).sort()).toEqual([hs[2]!.pub, hs[3]!.pub].sort());
+      const all = o.sm.selectProviders(10, [], after).map(p => p.pub);
+      expect(new Set(all).size).toBe(4);
+      expect(all.slice(0, 2).some(p => after.has(p))).toBe(false);
+    }
+  });
+
   it('an unproven device id keeps two holders off one file, and does no more', async () => {
     const [a, b, c] = humans(3);
     const same = [{ ...a!, deviceId: 'box' }, { ...b!, deviceId: 'box' }, c!];

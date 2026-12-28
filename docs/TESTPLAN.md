@@ -632,14 +632,13 @@ two devices.
    the meantime — repair is triggered by USE, not by watching.
 4. **One flaky fetch is not data loss.** Watch a spot-check round while B is
    briefly unreachable (e.g. its relay reconnects). **Pass:** no eviction on the
-   first failure; only a second consecutive failure logs
-   `Evicting <pub>… from <cid>… after 2 consecutive failures`. A single failure
-   followed by a success must leave the holder set unchanged.
-   ⚠ **Not really tested yet.** The spec's only check for this step is
-   `none(/Evicting .* after 1 consecutive failure/)`, which can never fail:
-   eviction fires only at a streak of ≥ 2 (`FAILURES_BEFORE_EVICTION`), and the
-   line always says "failures". Run this step by hand until the spec drives a
-   real flaky-then-recovered holder.
+   first unanswered check; only a second in a row logs
+   `Evicting <pub>… from <cid>… after 2 checks in a row without an answer`. A single one
+   followed by a success must leave the holder set unchanged. (A holder that answers that it does not have the
+   file loses its place at once: `… after it said it does not have it`.)
+   ⚠ **Tested only in part.** The spec checks that no healthy holder is evicted
+   (`none(/Evicting /)`); it does not make one check fail and the next succeed.
+   Run this step by hand until it does.
 5. **Rejoin past the lease KEEPS.** A returning node retains the bytes as
    uncounted spare redundancy and says so
    (`keeping N CID(s) as uncounted spare redundancy`). The lapse stops the copy

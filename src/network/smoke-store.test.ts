@@ -481,6 +481,7 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
     const blocks = {
       open: vi.fn(async () => {}),
       has: async (c: string) => held.has(c),
+      size: async (c: string) => held.get(c)?.byteLength,
       read: async (c: string) => held.get(c) ?? null,
       write: vi.fn(async (c: string, d: Uint8Array) => { held.set(c, d); }),
       delete: vi.fn(async (c: string) => { held.delete(c); }),

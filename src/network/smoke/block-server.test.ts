@@ -138,6 +138,22 @@ describe('block server — over a server\'s own blocks', () => {
   });
 });
 
+describe('block server — the browser\'s stores', () => {
+  it('"not found" only when it looked and it is not there: a failed read or a closed store is 503', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const get = async (fs: object, opfs: object) => (await createBlockHandler({
+      fs: { exists: async () => false, readdir: async () => [], ...fs } as never, opfs: { available: true, read: async () => null, ...opfs } as never,
+      onReadReceipt: () => undefined, onBlockPush: () => undefined,
+    })(new Request('http://peer:5891/block/bafkreiabc'))).status;
+    const fail = async () => { throw new Error('disk'); };
+    expect(await get({}, {})).toBe(404);
+    expect(await get({ exists: fail }, {})).toBe(503);
+    expect(await get({ exists: async () => true, read: fail }, {})).toBe(503);
+    expect(await get({}, { read: fail })).toBe(503);
+    expect(await get({}, { available: false })).toBe(503);
+  });
+});
+
 describe('block server — a read receipt', () => {
   it('is read no further than its size limit', async () => {
     const onReceipt = vi.fn(() => ({ ok: true }));

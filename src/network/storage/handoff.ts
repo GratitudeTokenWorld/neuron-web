@@ -57,7 +57,7 @@ export async function pushBlocksToProviders(
   await Promise.allSettled(providers.map(async provider => {
     if (!provider.smokeAddr) return;
     for (const c of allCids) {
-      const data = await store.getBlock(c);
+      const data = await store.getBlock(c).catch(() => null);
       if (!data) { console.warn(`[StorageManager] Push: block ${c.slice(0, 16)}… not found locally`); continue; }
       if (data.byteLength > MAX_PUSH_BYTES) {
         console.log(`[StorageManager] Push: skipping ${c.slice(0, 16)}… (${(data.byteLength / 1_048_576).toFixed(1)} MB — provider will pull)`);

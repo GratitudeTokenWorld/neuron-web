@@ -3,6 +3,7 @@ import { CustodySignals } from '../../engine/content/custody';
 import { FAILURES_BEFORE_EVICTION } from '../../engine/content/custody-sampling';
 import { DATA_CHECK_BYTES, DATA_CHECK_SHARE, DATA_BUDGET_MS, DataCheckMemory, dataCheckShare, runDataChecks, streak, type DataCheckDeps } from './data-checks';
 import { CHECKS_PER_HOLDER, COVER_SWEEPS, FULL_PASS_EVERY, runSpotChecks, SpotCheckMemory, type SpotCheckDeps } from './spot-checks';
+import { PeerRefusal } from '../smoke-store';
 import type { TrackedCid } from './types';
 
 afterEach(() => vi.restoreAllMocks());
@@ -75,6 +76,12 @@ describe('the data of a file, not only its root', () => {
     const t = setup({ good: bytesOf, liar: cid => bytesOf(cid).fill(0) });
     await t.run();
     expect([...t.tracked.confirmedProviders]).toEqual(['good']);
+  });
+
+  it('"not found" costs the place at once, silence does not', async () => {
+    const t = setup({ good: bytesOf, off: () => new Error('timeout'), gone: () => new PeerRefusal('404') });
+    await t.run();
+    expect([...t.tracked.confirmedProviders]).toEqual(['good', 'off']);
   });
 
   it('an answer shorter than asked is wrong too', async () => {

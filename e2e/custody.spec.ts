@@ -161,9 +161,42 @@ test.describe('T9 — repair', () => {
 
     // STEP 3 (repair on a failed read once the publisher holds nothing) needs a
     // release, so six accounts — not run here; TESTPLAN T9 step 3.
-    // ⚠ STEP 4 is still VACUOUS — eviction fires only at a streak of ≥ 2
-    // (FAILURES_BEFORE_EVICTION) and the real line says "failures". TESTPLAN T9 step 4.
-    a.log.none(/Evicting .* after 1 consecutive failure/);
+    // STEP 4 in part: no healthy holder was evicted, for silence or for a refusal. Nothing here makes
+    // one check fail and the next succeed. TESTPLAN T9 step 4.
+    a.log.none(/Evicting /);
+  });
+
+  test('a copy gone from a holder that is there is noticed by the next shelf check, and made again', async () => {
+    test.setTimeout(900_000);
+    const cid = await uploadFile(a, `lost-${E2E_RUN}.bin`, 64 * 1024), short = cid.slice(0, 16);
+    await a.log.waitFor(new RegExp(`Handoff complete for ${short}`), 300_000);
+
+    // Out of carol's own storage, behind the app's back: her records still say she has it.
+    const path = `/blocks/${cid}`;
+    const inStore = (remove: boolean) => c.page.evaluate(async ({ path, remove }) => {
+      const done = <T,>(r: IDBRequest<T>) => new Promise<T>((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+      const db = await done(indexedDB.open('neuronchain-smoke-blocks'));
+      try {
+        const files = db.transaction('file', 'readwrite').objectStore('file');
+        const had = (await done(files.count(path))) > 0;
+        if (remove) await done(files.delete(path));
+        return had;
+      } finally { db.close(); }
+    }, { path, remove });
+    expect(await inStore(true), 'the block was not where this test looks for it').toBe(true);
+    expect(await inStore(false)).toBe(false);
+
+    // Whichever check comes first: with two files the spot checks ask for all of them too.
+    await a.log.waitFor(new RegExp(`(no longer counts for|Evicting .* from) ${short}.*does not have it`), 180_000);
+    // She is asked again, being the only one left who can hold it: the bytes are back, and count.
+    await expect.poll(() => inStore(false), { timeout: 180_000, intervals: [2_000] }).toBe(true);
+    await expect.poll(async () => {
+      await openStorageTab(a);
+      return (await contentLibrary(a)).find((r) => r.includes(`lost-${E2E_RUN}`)) ?? '';
+    }, { timeout: 180_000, intervals: [5_000] }).toMatch(/2 live/);
+    // The question itself crossed between real browsers, and bob, who has the file, was not blamed.
+    await a.log.waitFor(/Shelf check: 2 file\(s\) at 2 holder\(s\), 2 answered/, 120_000);
+    expect(a.log.all(new RegExp(`(no longer counts for|Evicting .* from) `))).toHaveLength(1);
   });
 
   // What this test verified end to end before D6 (passed 2026-09-26, local-only,
@@ -257,7 +290,7 @@ test.describe('T9 — the lease is what counts', () => {
     // before that it reads "0 live (1 ever)". Never a live copy, either way.
     expect(row!).toMatch(/0 live \(\d+ ever\)|Local only/);
     expect(row!).not.toMatch(/[1-9]\d* live/);
-    await a.log.waitFor(new RegExp(`Evicting .* from ${cid.slice(0, 16)}… after 2 consecutive failures`), 5_000);
+    await a.log.waitFor(new RegExp(`Evicting .* from ${cid.slice(0, 16)}… after 2 checks in a row without an answer`), 5_000);
 
     // Same profile, no reseed: this is bob coming back, not a new device.
     b = await openDevice('bob', { userDataDir: bobDir, headless: true, channel: 'msedge' });
