@@ -143,17 +143,19 @@ export interface TrackedCid {
    * The holder list a relay last took, and its timestamp (holder-list-publisher.ts)
    * — persisted, so a restart does not publish every list again. `shrunkAt`: since
    * when the proven set is smaller, kept so short sessions add up to the wait.
+   * `toldAt`: when it was last sent to the holders themselves.
    */
-  listed?: { holders: string[]; at: number; shrunkAt?: number };
+  listed?: { holders: string[]; standIns?: string[]; at: number; shrunkAt?: number; toldAt?: number };
 }
 
 /**
  * Storage messages, delivered POINT TO POINT to the parties they name
  * (DECISIONS.md D8): a cache, delete or replace request to its holders, a
- * receipt to the owner — over smoke at the recipient's presence address
+ * receipt to the owner, a holder list to those it names, a call to a stand-in
+ * (watch.ts, stand-in.ts) — over smoke at the recipient's presence address
  * (smoke/storage-channel.ts: the signalling channel), never on a topic.
  */
-export type StorageMessageKind = 'cache' | 'delete' | 'replace' | 'receipt';
+export type StorageMessageKind = 'cache' | 'delete' | 'replace' | 'receipt' | 'list' | 'stand-in';
 
 // Shape checks only, before a handler that verifies the signature.
 type Rec = Record<string, unknown>;

@@ -34,7 +34,7 @@ describe('a list this relay missed is fetched from a peer when asked for (D32 (a
     archiveEngineBlock(encodeBlock(c.blocks[0]!), 'testnet');
     const r: FileRecord = { cid: CID, sizeBytes: 1, timestamp: now - 9, uploaderPub: c.pub, signature: '' };
     const record = { ...r, signature: sign(payloadFor(r), c.kp.priv) };
-    const l = { cid: CID, owner: c.pub, timestamp: now, holders: ['02' + '1'.repeat(64)] };
+    const l = { cid: CID, owner: c.pub, timestamp: now, holders: ['02' + '1'.repeat(64)], standIns: [], parts: '0'.repeat(64) };
     const list = { ...l, signature: sign(holderListPayload(l, 'testnet'), c.kp.priv) };
     const forged = { ...list, timestamp: now + 1 };
     let answer: unknown = { records: [record], lists: [forged] };

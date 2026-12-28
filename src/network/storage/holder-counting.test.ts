@@ -756,6 +756,24 @@ describe('what "not counted" does to repair', () => {
     }
   });
 
+  it('the stand-ins the owner named come first, in its order, by the same rules as anyone', async () => {
+    const hs = humans(8), [a, b, c, d] = hs, pub = (x: Acct | undefined) => x!.pub;
+    const unshown = human(), twin = { ...human(), deviceId: `dev-${pub(a)}` };
+    const o = owner({ providers: [...hs, unshown, twin], shown: [...hs, twin], holders: [d!] });
+    await o.sm.showHumans();
+    const first = [pub(unshown), pub(c), pub(d), pub(a), pub(twin), pub(b)];
+    for (let i = 0; i < 10; i++) {
+      expect(o.sm.selectProviders(2, [pub(d)], new Set(), first).map(p => p.pub)).toEqual([pub(c), pub(a)]);
+      const all = o.sm.selectProviders(10, [pub(d)], new Set([pub(c)]), first).map(p => p.pub);
+      expect(all.slice(0, 2)).toEqual([pub(a), pub(b)]);         // one that dropped the file is no first choice
+      expect(all.at(-1)).toBe(pub(c));
+      expect(new Set(all).size).toBe(7);
+    }
+    o.tracked.listed = { holders: [pub(d)], standIns: [pub(b), pub(c)], at: 1 };
+    await o.repair();
+    expect(o.sent[0]!.slice(0, 2)).toEqual([pub(b), pub(c)]);     // and that is what the repair of an owner back asks for
+  });
+
   it('an unproven device id keeps two holders off one file, and does no more', async () => {
     const [a, b, c] = humans(3);
     const same = [{ ...a!, deviceId: 'box' }, { ...b!, deviceId: 'box' }, c!];

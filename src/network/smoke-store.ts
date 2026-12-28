@@ -33,7 +33,9 @@ import { BrowserBlocks } from './smoke/browser-blocks';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/local-blocks';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 import { localShelfWord, shelfAnswerer, SHELF_WAIT_MS, SHELF_WORD, shelfWords, type ShelfQuestion } from './smoke/shelf';
-import { admitClaim, withdrawClaim, claimOf, coveredBy, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
+import { admitClaim, withdrawClaim, withList, claimOf, coveredBy, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
+import type { ShelfPass } from './storage/shelf-gate';
+import type { HolderList } from '../engine/content/holder-list';
 import { MAX_REQUEST_CIDS } from './storage/payloads';
 
 export type { ContentMeta, StreamChunk, GossipSubAdapter, LocalBlocks, RecordFs };
@@ -131,6 +133,8 @@ function observe(fn: () => void): void {
 
 /** "Not found" from a peer that is there. Not a 503: a server says that when it cannot read its disk now, which is no loss. */
 export class PeerRefusal extends Error {}
+/** The peer replied, and will not answer this question, or not now: it is there. */
+export class PeerBusy extends Error {}
 
 export class SmokeStore {
   private network!: Network;
@@ -152,8 +156,8 @@ export class SmokeStore {
   /** Set by StorageManager: prove which provider accounts run here (storage/provider-proof.ts). */
   onProviderProof?: (nonce: string) => Promise<unknown>;
 
-  /** Set by StorageManager: who asks this shelf question (storage/shelf-gate.ts)? None set: nobody is answered. */
-  mayAskShelf?: (q: ShelfQuestion) => Promise<'human' | 'key' | undefined>;
+  /** Set by StorageManager: may this asker be answered, and about what (storage/shelf-gate.ts)? None set: nobody is. */
+  mayAskShelf?: (q: ShelfQuestion) => Promise<ShelfPass | undefined>;
 
   /** Set by StorageManager: storage messages sent to this node (smoke/storage-channel.ts). */
   onStorageMessage?: (kind: string, msg: unknown) => void;
@@ -282,8 +286,8 @@ export class SmokeStore {
       opfs: this.opfs,
       blocks: this.blocks,
       shelf: async (q) => {
-        const who = await this.mayAskShelf?.(q);
-        return who && answerShelf(q, who === 'human', async cid => !!claimOf(await this.readClaims(cid), q.owner));
+        const pass = await this.mayAskShelf?.(q);
+        return pass && answerShelf(q, pass.human, pass.mine);
       },
       onReadReceipt: () => this.onReadReceipt,
       onProviderProof: () => this.onProviderProof,
@@ -1042,7 +1046,7 @@ export class SmokeStore {
   }
 
   /** The same, but a store that does not answer throws: it is not "held for nobody". */
-  private async readClaims(cidStr: string): Promise<ClaimSet | null> {
+  async readClaims(cidStr: string): Promise<ClaimSet | null> {
     if (!(await this.fs.exists(`/cached-meta/${cidStr}`))) return null;
     return parseClaimSet(JSON.parse(new TextDecoder().decode(await this.fs.read(`/cached-meta/${cidStr}`))));
   }
@@ -1052,8 +1056,20 @@ export class SmokeStore {
    * same owner's newer publish raises its time). Returns how it went — 'full'
    * means the copy is not held for this owner.
    */
-  async recordOwner(cid: string, owner: CachedOwner): Promise<AdmitOutcome> {
+  recordOwner(cid: string, owner: CachedOwner): Promise<AdmitOutcome> {
     this.assertStarted();
+    return this.changingClaims(cid, () => this.admitOwner(cid, owner));
+  }
+
+  /** One change to a CID's claims at a time: each reads the set and writes it back. */
+  private readonly claimChanges = new Map<string, Promise<unknown>>();
+  private async changingClaims<T>(cid: string, change: () => Promise<T>): Promise<T> {
+    const mine = (this.claimChanges.get(cid) ?? Promise.resolve()).then(change, change);
+    this.claimChanges.set(cid, mine);
+    try { return await mine; } finally { if (this.claimChanges.get(cid) === mine) this.claimChanges.delete(cid); }
+  }
+
+  private async admitOwner(cid: string, owner: CachedOwner): Promise<AdmitOutcome> {
     const r = admitClaim(await this.getClaims(cid), owner);
     if (r.outcome === 'kept' || r.outcome === 'full') return r.outcome;
     await this.writes.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
@@ -1064,20 +1080,36 @@ export class SmokeStore {
     return r.outcome;
   }
 
+  /** Keep `list` as its owner's newest for the file (claims.ts → withList); false when it is not. The caller has verified it. */
+  recordList(list: HolderList): Promise<boolean> {
+    this.assertStarted();
+    return this.changingClaims(list.cid, async () => {
+      const set = withList(await this.readClaims(list.cid), list);
+      if (set) await this.writes.write(`/cached-meta/${list.cid}`, new TextEncoder().encode(JSON.stringify(set)));
+      return !!set;
+    });
+  }
+
+  /** The other blocks filed under this root here: a copy's group, or an own file's chunks. */
+  partsOf(root: string): Promise<string[]> {
+    this.assertStarted();
+    return this.reachedBy(root);
+  }
+
   /**
    * A verified withdrawal by `owner`: remove only its claim. True when that
    * empties the set (and it was never pinned) — the bytes are the caller's to
-   * delete then, and only then.
+   * delete then, and only then. The record goes here, or a list arriving before
+   * the bytes went would write the withdrawn claim back.
    */
-  async releaseClaim(cid: string, owner: string): Promise<boolean> {
+  releaseClaim(cid: string, owner: string): Promise<boolean> {
     this.assertStarted();
-    const prev = await this.getClaims(cid);
-    const r = withdrawClaim(prev, owner);
-    if (!r.removed) return false;
-    if (!r.bytesGo) {
-      await this.writes.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
-    }
-    return r.bytesGo;
+    return this.changingClaims(cid, async () => {
+      const r = withdrawClaim(await this.getClaims(cid), owner);
+      if (r.removed && !r.bytesGo) await this.writes.write(`/cached-meta/${cid}`, new TextEncoder().encode(JSON.stringify(r.set)));
+      if (r.bytesGo) await this.fs.delete(`/cached-meta/${cid}`).catch(() => { /* already gone */ });
+      return r.bytesGo;
+    });
   }
 
   /** Register who admits, and is told of, blocks pushed (POST). With none, pushes are refused. */
@@ -1152,7 +1184,7 @@ export class SmokeStore {
     return within(timeoutMs, 'shelf question', async (signal) => {
       const resp = await this.peerFetch(smokeAddr, `http://${smokeAddr}:${SMOKE_BLOCK_PORT}/shelf`,
         { method: 'POST', body: new TextEncoder().encode(JSON.stringify(q)) });
-      if (!resp.ok) { unread(resp); throw new Error(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
+      if (!resp.ok) { unread(resp); throw new PeerBusy(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
       const words = shelfWords(await readBody(resp, undefined, { signal, max: q.blocks.length * SHELF_WORD }), q.blocks.length);
       if (!words) throw new Error(`peer ${smokeAddr.slice(0, 8)} did not answer for every block`);
       return words;

@@ -12,6 +12,7 @@ import { MAX_LISTS_PER_ANSWER, verifiedHolderLists } from '../engine/content/hol
 import { foldFileRecords, liveUploaders, newestVerifiedFor, FILE_QUERY_LIMIT_MAX, type FileRecord } from '../engine/content/file-index';
 import { SmokeStore, setTurnCredentialBases } from './smoke-store';
 import { StorageManager } from './storage-manager';
+import type { RelayWord } from './storage/watch';
 import type { KeyPair } from '../core/crypto';
 import { EventEmitter } from '../core/events';
 import { multiaddr } from '@multiformats/multiaddr';
@@ -196,6 +197,7 @@ export class NeuronNode extends EventEmitter {
     });
     // And the owner's signed holder lists of its public files (D32 (a)).
     this.storage.setHolderListTransport((list) => postHolderList(this.relayResolveBases(), this.ledger.network, list));
+    this.storage.setRelayWord((cid, owner) => this.relayWordOn(cid, owner));
     this.storage.setArchiveProbe(async (cid: string, uploaderPub: string) => {
       const { records, answered } = await fetchFileRecords(
         this.relayResolveBases(), this.ledger.network, { cid, limit: 50 });
@@ -899,6 +901,24 @@ export class NeuronNode extends EventEmitter {
       ]);
       return [...live.records, ...withdrawn.records] as unknown as Record<string, unknown>[];
     });
+  }
+
+  /**
+   * What the relays say about one owner's file, or undefined unless EVERY known one answered, and as many as an account
+   * needs attesters: "no withdrawal" from some says nothing about the others (storage/watch.ts). A dead one is retired
+   * from the table after a few failures (`reportRelayBase`), the baked ones never.
+   */
+  private async relayWordOn(cid: string, owner: string): Promise<RelayWord | undefined> {
+    const all = this.relayResolveBases(), named = all.filter(b => b !== ''), asked = named.length > 0 ? named : all;
+    const network = this.ledger.network;
+    const enough = Object.values(this.ledger.identityPolicy.require).reduce((n, r) => n + r.min, 0);
+    const { records, lists, answered } = await fetchFileRecords(asked, network, { cid, owner, holders: true, limit: 5 }, undefined, undefined,
+      (base, ok) => this.reportRelayBase(base, ok));
+    if (answered < asked.length || answered < enough) return undefined;
+    const verify = (payload: string, pub: string, signature: string) => verifyStorageMsg(signature, payload, pub);
+    const newest = await newestVerifiedFor(records, cid, owner, verify);
+    const list = (await verifiedHolderLists(lists, records, cid, network, verify)).find(l => l.owner === owner);
+    return { ...(newest?.removed ? { withdrawnAt: newest.timestamp } : {}), ...(list ? { list } : {}) };
   }
 
   /**

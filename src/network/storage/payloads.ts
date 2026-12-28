@@ -9,7 +9,7 @@
  * it sends them to: a captured request once worked at any provider its bearer named.
  */
 
-import { maxListAgeMs } from '../../engine/content/holder-list';
+import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { STREAM_CHUNK_SIZE } from '../smoke/manifest';
 import type { CacheRequest } from './types';
 
@@ -37,10 +37,11 @@ export const cachePayload = (network: string, r: CacheTerms): string => 'cache-v
 ]);
 
 /**
- * A cache request counts as long as a holder list, and for its reason: the owner's withdrawal is forgotten after twice that
- * time, and then nothing else would stop a replay from bringing the file back. The owner signs a new one at each round.
+ * A cache request counts for 15 days, far less than its owner's withdrawal is remembered (`tombstoneRetainMs`): past that
+ * nothing else would stop a replay from bringing the file back. The owner signs a new one at each round.
  */
-export const cacheRequestExpired = (timestamp: number, now: number): boolean => now - timestamp > maxListAgeMs();
+export const maxRequestAgeMs = (): number => Math.max(MAX_OFFLINE_MS, 15 * STORAGE_EPOCH_MS);
+export const cacheRequestExpired = (timestamp: number, now: number): boolean => now - timestamp > maxRequestAgeMs();
 
 /** `oldCids` / `newCids` = [primary, ...additional] of each version. */
 export const replacePayload = (network: string, oldCids: readonly string[], newCids: readonly string[], ownerPub: string, timestamp: number): string =>

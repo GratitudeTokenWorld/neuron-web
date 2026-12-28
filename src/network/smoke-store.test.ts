@@ -82,6 +82,7 @@ describe('SmokeStore — who a held copy is held FOR', () => {
     expect(await store.releaseClaim('c', 'bob')).toBe(false);              // alice still claims it
     expect(await claimsOf(store, 'c')).toEqual([{ uploaderPub: 'alice', publishedAt: 2_000 }]);
     expect(await store.releaseClaim('c', 'alice')).toBe(true);
+    expect(await store.getClaims('c')).toBeNull();                         // gone at once: a list on its way finds no claim to join
   });
 
   it('the set is capped: past MAX_CLAIMANTS_PER_CID a newcomer without an attested open is not recorded', async () => {

@@ -11,7 +11,7 @@
  * block goes there, so hostile listed holders delay a file once, not once a chunk.
  */
 
-import { MAX_LISTED_HOLDERS, type HolderList } from '../../engine/content/holder-list';
+import { MAX_LISTED_HOLDERS } from '../../engine/content/holder-list';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 
 export const MAX_LISTED_ROOTS = 256;
@@ -22,7 +22,7 @@ export const MAX_LISTED_ROOTS = 256;
  * the holders.
  */
 export function pickAcrossLists(
-  lists: readonly Pick<HolderList, 'holders'>[], skip: (pub: string) => boolean, random: () => number = Math.random,
+  lists: readonly { holders: readonly string[] }[], skip: (pub: string) => boolean, random: () => number = Math.random,
 ): string[] {
   const shuffled = lists.map(({ holders }) => {
     const a = [...holders];

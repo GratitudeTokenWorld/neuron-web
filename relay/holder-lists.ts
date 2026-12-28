@@ -41,7 +41,7 @@ const keyOf = (network: string, l: HolderList) => fileKey(network, { cid: l.cid,
 const humanOf = (h: HeldList) => `${h.network}:${archivedRootOf(h.network, h.list.owner)}`;
 
 export type HolderListResult =
-  | 'stored' | 'stale' | 'malformed' | 'future' | 'expired' | 'no-live-record' | 'bad-signature' | 'no-attested-open';
+  | 'stored' | 'stale' | 'malformed' | 'private' | 'future' | 'expired' | 'no-live-record' | 'bad-signature' | 'no-attested-open';
 
 /** Admit a list, the cheapest check first; `opened` = is this account's attested open archived here (S40). */
 export function acceptHolderList(
@@ -50,6 +50,7 @@ export function acceptHolderList(
 ): HolderListResult {
   const list = ARCHIVE_ENABLED ? parseHolderList(raw) : null;
   if (!list) return 'malformed';
+  if (list.private) return 'private';
   if (list.timestamp > now + MAX_FUTURE_SKEW_MS) return 'future';
   if (listExpired(list, now)) return 'expired';
   const key = keyOf(network, list);
@@ -120,7 +121,8 @@ export async function saveHolderLists() {
 const REPLY: Record<HolderListResult, [number, string?]> = {
   stored: [200],
   stale: [200],                 // the owner's own older copy: not an error
-  malformed: [400, 'cid, owner, timestamp, holders (1–30 ascending account ids) and signature required'],
+  malformed: [400, 'cid, owner, timestamp, holders (ascending account ids), standIns (account ids; 30 in all), parts and signature required'],
+  private: [400, 'the list of a private file is for its holders only'],
   future: [400, 'list timestamp is in the future'],
   expired: [400, 'list is too old to be served; sign a new one'],
   'no-live-record': [404, 'no live file record of this owner, no newer than the list, is archived here'],

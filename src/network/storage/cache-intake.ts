@@ -112,7 +112,8 @@ export interface CustodyDeps {
  * alone), and one for a copy not held for that owner makes it count a copy
  * whose claimants can delete it. Also files the primary's cache group with the
  * CIDs held for the same owner; every member is gated again on delete.
- * Returns why no receipt went out, or undefined when one did.
+ * Returns why no receipt went out, or undefined when one did — or, for a
+ * `spare` (stand-in.ts), when all is held: that is told to nobody and leased to nobody.
  */
 export async function confirmCustody(
   deps: CustodyDeps,
@@ -121,6 +122,7 @@ export async function confirmCustody(
   provider: { pub: string; keys: KeyPair | undefined },
   latencyMs: number,
   replyTo: string | undefined,
+  spare = false,
 ): Promise<string | undefined> {
   const { store, net, ledger } = deps;
   // 'mine' | 'none' (not here, or held for no one yet) | 'full' (held for others, no room for this owner)
@@ -141,6 +143,7 @@ export async function confirmCustody(
       + (missing ? `, ${missing} not here or held for no one yet` : '')
       + (full ? `, ${full} held for ${MAX_CLAIMANTS_PER_CID} other claimants already, none displaceable (DECISIONS.md D18)` : '');
   }
+  if (spare) return undefined;
   // A server's space keeper must count the file as leased before a receipt claims it: else it is evictable.
   const notHeld = await store.noteLease?.(primary, cids) ?? [];
   if (notHeld.length > 0) return `${notHeld.length}/${cids.length} CID(s) claimed but not on this node's disk`;
@@ -423,6 +426,30 @@ export class CacheIntake {
       uploaderPub: req.uploaderPub, publishedAt: req.timestamp,
       attested: attestedClaimant(req.ownerOpen, req.uploaderPub, ledger.identityPolicy),
     };
+    await this.takeIn(req, allCids, owner, myProviderPub);
+  }
+
+  /**
+   * Take a file in without its owner's request, because its owner's list names this device a stand-in (stand-in.ts, which
+   * has checked it). True once all of it is here, held for the owner since the list was signed.
+   */
+  async takeInSpare(
+    file: { cid: string; parts: readonly string[]; owner: string; listedAt: number }, sources: readonly string[], myProviderPub: string,
+  ): Promise<boolean> {
+    const cids = [file.cid, ...file.parts];
+    const stale = staleCacheRequest(this.deps.clock, cids, file.owner, file.listedAt);
+    if (stale) { console.warn(`[StorageManager] Not standing in for ${file.cid.slice(0, 16)}…: ${stale}`); return false; }
+    return this.takeIn(
+      { cid: file.cid, uploaderPub: file.owner, timestamp: file.listedAt, uploaderSmokeAddr: sources[0], confirmedProviderSmokeAddrs: sources.slice(1) },
+      cids, { uploaderPub: file.owner, publishedAt: file.listedAt, attested: true }, myProviderPub, true);
+  }
+
+  /** Fetch what is missing of a verified request, and confirm. True once all of it is held for `owner`. */
+  private async takeIn(
+    req: Pick<CacheRequest, 'cid' | 'uploaderPub' | 'timestamp' | 'uploaderSmokeAddr' | 'replyAddr' | 'confirmedProviderSmokeAddrs'>,
+    allCids: string[], owner: CachedOwner, myProviderPub: string, spare = false,
+  ): Promise<boolean> {
+    const { localKeys, store } = this.deps;
     // Before any fetch: a replayed delete arriving mid-download must already
     // meet this publish (withdrawal-clock.ts) — the rest is noted as recorded.
     for (const c of allCids) await this.notePublished(c, owner);
@@ -437,7 +464,7 @@ export class CacheIntake {
     if (inFlight) {
       if (replyAddr) inFlight.replyAddr = replyAddr;
       console.log(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… already caching for this uploader, skipping duplicate`);
-      return;
+      return false;
     }
     if (!mine) this.takingIn.set(req.uploaderPub, (mine = new Map()));
     const entry = { cids: new Set(allCids), publishedAt: req.timestamp, replyAddr };
@@ -472,13 +499,13 @@ export class CacheIntake {
         // A withdrawal that landed while this CID was being taken in: one
         // check before the fetch is not enough — chunks take minutes each.
         const withdrawn = staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp);
-        if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return; }
+        if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return false; }
       }
 
       if (ownUploads.length > 0) {
         console.warn(`[StorageManager] handleCacheRequest: not taking in ${ownUploads.length} CID(s) of ${req.cid.slice(0, 16)}… `
           + `for ${req.uploaderPub.slice(0, 12)}… — this node's own upload. No receipt`);
-        return;
+        return false;
       }
       // A push may have landed after its pull failed: no claim awaited it, so
       // it is held for no one until this request records its owner.
@@ -490,27 +517,29 @@ export class CacheIntake {
         this.releaseUnclaimed(c);
       }
       const withdrawn = staleCacheRequest(this.deps.clock, allCids, req.uploaderPub, req.timestamp);
-      if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return; }
+      if (withdrawn) { await this.abandon(allCids, owner, withdrawn); return false; }
       // Custody is all-or-nothing: no receipt for a partial file, or the owner
       // would count us and stop retrying. The next round fetches only what is missing.
       if (missing.length > 0) {
         console.warn(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… incomplete — `
           + `${allCids.length - missing.length}/${allCids.length} held, ${missing.length} still missing. `
           + `No receipt sent; will retry.`);
-        return;
+        return false;
       }
       const latencyMs = Date.now() - start;
       const why = await confirmCustody(this.deps, allCids, req.uploaderPub,
-        { pub: myProviderPub, keys: localKeys.get(myProviderPub) }, latencyMs, entry.replyAddr);
+        { pub: myProviderPub, keys: localKeys.get(myProviderPub) }, latencyMs, entry.replyAddr, spare);
       if (why) {
         console.warn(`[StorageManager] handleCacheRequest: ${req.cid.slice(0, 16)}… held, but no receipt for `
           + `${req.uploaderPub.slice(0, 12)}…: ${why}`);
-        return;
+        return false;
       }
       console.log(`[StorageManager] Cached ${req.cid.slice(0, 16)}... in ${latencyMs}ms`);
       this.deps.emit('storage:cached', { pub: myProviderPub, cid: req.cid });
+      return true;
     } catch (err) {
       console.warn(`[StorageManager] Failed to cache ${req.cid.slice(0, 16)}...: ${errStr(err)}`);
+      return false;
     } finally {
       mine.delete(req.cid);
       if (mine.size === 0 && this.takingIn.get(req.uploaderPub) === mine) this.takingIn.delete(req.uploaderPub);
@@ -523,7 +552,7 @@ export class CacheIntake {
    * by a key that copied the CIDs off gossip and named a dead address — would
    * take the owner's later push for itself.
    */
-  private async fetchFor(c: string, req: CacheRequest, claim: Claim, providedFallbacks: string[]): Promise<boolean> {
+  private async fetchFor(c: string, req: Pick<CacheRequest, 'uploaderSmokeAddr'>, claim: Claim, providedFallbacks: string[]): Promise<boolean> {
     const { store } = this.deps;
     this.awaitBytes(c, claim);
     console.log(`[StorageManager] handleCacheRequest: caching ${c.slice(0, 20)}…`);

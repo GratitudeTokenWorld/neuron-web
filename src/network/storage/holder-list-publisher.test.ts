@@ -2,11 +2,11 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
 import { verifyStorageMsg } from '../storage-signing';
-import { holderListPayload, maxListAgeMs, type HolderList } from '../../engine/content/holder-list';
+import { holderListPayload, maxListAgeMs, parseHolderList, partsHash, type HolderList } from '../../engine/content/holder-list';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import type { FileIndexRecord } from '../libp2p-network';
 import type { TrackedCid } from './types';
-import { HolderListPublisher, LIST_RETRY_MS, MAX_LIST_POSTS_PER_TICK, listMinIntervalMs, listRepostMs } from './holder-list-publisher';
+import { HolderListPublisher, LIST_RETRY_MS, MAX_LIST_POSTS_PER_TICK, STAND_INS, listFillingMs, listMinIntervalMs, listRepostMs, listTellMs, standInLookMs } from './holder-list-publisher';
 
 const T0 = 1_800_000_000_000;
 const TICK = 30_000;
@@ -23,11 +23,15 @@ function setup() {
   const files = new Map<string, FileIndexRecord>();
   const posted: HolderList[] = [];
   const saved: Array<{ cid: string; listed: TrackedCid['listed'] }> = [];
-  const state = { relays: 1, live: (_p: string) => true };
+  const told: HolderList[] = [];
+  const state = { relays: 1, live: (_p: string) => true, others: [] as string[], reach: 1 };
   const deps = {
     tracked, fileRecord: (cid: string) => files.get(cid), keysOf: (p: string) => (p === owner ? keys : undefined),
     isLive: (p: string) => state.live(p), network: () => 'testnet',
     saveTracked: (cid: string, t: TrackedCid) => { saved.push({ cid, listed: t.listed }); },
+    pickStandIns: (_cid: string, _t: TrackedCid, taken: readonly string[], count: number) =>
+      state.others.filter(p => state.live(p) && !taken.includes(p)).slice(0, count),
+    tell: (l: HolderList) => { told.push(l); return state.reach * l.holders.length; },
   };
   const make = () => {
     const p = new HolderListPublisher(deps);
@@ -40,7 +44,7 @@ function setup() {
     files.set(cid, { cid, sizeBytes: 1, timestamp: T0 - 1_000, uploaderPub: owner, ...rec });
     return t;
   };
-  return { tracked, files, posted, saved, state, make, add, pub: make() };
+  return { tracked, files, posted, told, saved, state, make, add, pub: make() };
 }
 
 describe('HolderListPublisher — what is listed', () => {
@@ -51,18 +55,98 @@ describe('HolderListPublisher — what is listed', () => {
     const [l] = s.posted;
     expect(l).toMatchObject({ cid: 'file', owner, timestamp: T0, holders: ids(3) });   // assigned but unproven: not named
     expect(verifyStorageMsg(l!.signature, holderListPayload(l!, 'testnet'), owner)).toBe(true);
-    expect(s.saved).toEqual([{ cid: 'file', listed: { holders: ids(3), at: T0 } }]);
+    expect(s.saved).toEqual([{ cid: 'file', listed: { holders: ids(3), standIns: [], at: T0, toldAt: T0 } }]);
+    expect(s.told).toEqual([l]);
   });
 
-  it('never a private file, an unmarked one, another account\'s, one with no key here, or one with no holder', async () => {
+  it('never another account\'s file, one with no key here, or one with no holder', async () => {
     const s = setup();
-    s.add('unmarked', ids(3), {});
     s.add('foreign', ids(3), { public: true, uploaderPub: 'someone' });
     s.add('no-key', ids(3), { public: true, uploaderPub: 'other' }).ownerPub = 'other';
     s.add('empty', []);
     s.add('unannounced', ids(3)); s.files.delete('unannounced');
     expect(await s.pub.publishDue(T0)).toBe(0);
     expect(s.posted).toEqual([]);
+    expect(s.told).toEqual([]);
+  });
+
+  it('a file not marked public goes to its holders, marked private, and never to a relay; they are told again after a week', async () => {
+    const s = setup();
+    s.add('unmarked', ids(3), {}).additionalCids = ['p2', 'p1'];
+    expect(await s.pub.publishDue(T0)).toBe(1);
+    expect(s.told).toHaveLength(1);
+    expect(parseHolderList(s.told[0])).toMatchObject({ private: true, holders: ids(3), parts: partsHash(['p1', 'p2']) });
+    expect(verifyStorageMsg(s.told[0]!.signature, holderListPayload(s.told[0]!, 'testnet'), owner)).toBe(true);
+    await s.make().publishDue(T0 + listTellMs() - 1);
+    expect(s.told).toHaveLength(1);
+    await s.make().publishDue(T0 + listTellMs());
+    expect(s.told).toHaveLength(2);
+    expect(s.posted).toEqual([]);
+  });
+
+  it('a private list that reached nobody is not recorded, and tried again', async () => {
+    const s = setup();
+    const t = s.add('f', ids(3), {});
+    s.state.reach = 0;
+    expect(await s.pub.publishDue(T0)).toBe(0);
+    expect(t.listed).toBeUndefined();
+    s.state.reach = 1;
+    expect(await s.pub.publishDue(T0 + LIST_RETRY_MS)).toBe(1);
+  });
+});
+
+describe('HolderListPublisher — stand-ins', () => {
+  it('names twenty in the order picked, and may later count them: it assigned them itself', async () => {
+    const s = setup();
+    const t = s.add('file', ids(10));
+    s.state.others = ids(40, 100).reverse();
+    await s.pub.publishDue(T0);
+    expect(s.posted[0]!.standIns).toEqual(s.state.others.slice(0, STAND_INS));
+    expect([...t.assigned!]).toEqual(s.state.others.slice(0, STAND_INS));
+  });
+
+  it('a file with thirty holders has none, one with three has twenty', async () => {
+    const s = setup();
+    s.state.others = ids(40, 100);
+    s.add('popular', ids(30)); s.add('young', ids(3));
+    await s.pub.publishDue(T0);
+    expect(Object.fromEntries(s.posted.map(l => [l.cid, l.standIns.length]))).toEqual({ popular: 0, young: 20 });
+  });
+
+  it('they stay while half are there; then the gone ones are replaced, the others keep their place', async () => {
+    const s = setup();
+    s.add('file', ids(10));
+    s.state.others = ids(40, 100);
+    await s.pub.publishDue(T0);
+    s.state.live = p => !ids(10, 100).includes(p);
+    await s.pub.publishDue(T0 + standInLookMs());
+    expect(s.posted).toHaveLength(1);
+    s.state.live = p => !ids(11, 100).includes(p);
+    await s.pub.publishDue(T0 + 2 * standInLookMs());
+    expect(s.posted[1]!.standIns).toEqual([...ids(9, 111), ...ids(11, 120)]);
+    expect(s.told).toHaveLength(2);
+  });
+
+  it('in a small network it does not sign again and again for want of others', async () => {
+    const s = setup();
+    s.add('file', ids(10));
+    s.state.others = ids(2, 100);
+    for (let i = 0; i < 20; i++) await s.pub.publishDue(T0 + i * standInLookMs());
+    expect(s.posted).toHaveLength(1);
+    s.state.live = () => false;
+    for (let i = 20; i < 24; i++) await s.pub.publishDue(T0 + i * standInLookMs() - 1);
+    expect(s.posted).toHaveLength(1);
+  });
+
+  it('a stand-in that became a holder is no stand-in any more', async () => {
+    const s = setup();
+    const t = s.add('file', ids(10));
+    s.state.others = ids(20, 100);
+    await s.pub.publishDue(T0);
+    t.confirmedProviders.add(id(100));
+    await s.pub.publishDue(T0 + listMinIntervalMs());
+    expect(s.posted[1]!.holders).toContain(id(100));
+    expect(s.posted[1]!.standIns).toEqual(ids(19, 101));
   });
 });
 
@@ -88,7 +172,7 @@ describe('HolderListPublisher — when', () => {
 
   it('re-posts wait behind sets that changed', async () => {
     const s = setup();
-    for (let i = 0; i < 30; i++) s.add(`old${i}`, ids(1)).listed = { holders: ids(1), at: T0 - listRepostMs() - i };
+    for (let i = 0; i < 30; i++) s.add(`old${i}`, ids(1), { public: true, timestamp: 1 }).listed = { holders: ids(1), at: T0 - listRepostMs() - i };
     s.add('new', ids(2));
     await s.pub.publishDue(T0);
     expect(s.posted.map(l => l.cid).slice(0, 3)).toEqual(['new', 'old29', 'old28']);
@@ -112,15 +196,20 @@ describe('HolderListPublisher — when', () => {
     expect(s.posted[2]!.holders).toEqual(ids(3, 50));
   });
 
-  it('growth waits for the interval', async () => {
+  it('growth waits for the interval, a short one until there are ten', async () => {
     const s = setup();
     const t = s.add('file', ids(3));
     await s.pub.publishDue(T0);
-    t.confirmedProviders.add(id(4));
-    await s.pub.publishDue(T0 + listMinIntervalMs() - 1);
+    t.confirmedProviders = new Set(ids(10));
+    await s.pub.publishDue(T0 + listFillingMs() - 1);
     expect(s.posted).toHaveLength(1);
-    await s.pub.publishDue(T0 + listMinIntervalMs());
-    expect(s.posted[1]!.holders).toEqual(ids(4));
+    await s.pub.publishDue(T0 + listFillingMs());
+    expect(s.posted[1]!.holders).toEqual(ids(10));
+    t.confirmedProviders.add(id(11));
+    await s.pub.publishDue(T0 + listFillingMs() + listMinIntervalMs() - 1);
+    expect(s.posted).toHaveLength(2);
+    await s.pub.publishDue(T0 + listFillingMs() + listMinIntervalMs());
+    expect(s.posted[2]!.holders).toEqual(ids(11));
   });
 
   it('an owner back from an absence does not swap ten holders for one; a lasting shrink is published after a lease', async () => {

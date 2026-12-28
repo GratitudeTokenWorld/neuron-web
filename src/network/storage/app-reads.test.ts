@@ -600,8 +600,8 @@ describe('D32 (a) — a reader finds a file\'s holders from the list its owner s
     return { beacon: b, signature: signStorageMsg(presencePayload(b), signer.keys) };
   };
   /** The owner's list as a reader has it after the relays' answer: verified beside the owner's record. */
-  async function listed(owner: Acct, cid: string, holders: string[]): Promise<HolderList[]> {
-    const l = { cid, owner: owner.pub, timestamp: Date.now(), holders: [...holders].sort() };
+  async function listed(owner: Acct, cid: string, holders: string[], standIns: string[] = []): Promise<HolderList[]> {
+    const l = { cid, owner: owner.pub, timestamp: Date.now(), holders: [...holders].sort(), standIns, parts: '0'.repeat(64) };
     const rec = { cid, sizeBytes: 1, uploaderPub: owner.pub, timestamp: l.timestamp - 1 };
     const lists = await verifiedHolderLists(
       [{ ...l, signature: signStorageMsg(holderListPayload(l, 'testnet'), owner.keys) }],
@@ -641,6 +641,20 @@ describe('D32 (a) — a reader finds a file\'s holders from the list its owner s
     const got = await s.store.retrieveAuto(f.root);
     expect(got?.data).toEqual(bytesOf(100_000, 70));
     for (const b of s.events.blocks) expect(b.servedBy).toMatch(/^find-h/);
+  });
+
+  it('with its holders gone, a stand-in that took the file over is found; with three there, stand-ins are left alone', async () => {
+    quiet();
+    const took = peer('stood-h3'), f = await publicFile(took, bytesOf(50_000, 75));
+    const s = stranger('stood', [beacon(H[3]!, 'stood-h3')]);
+    await s.sm.learnSources(f.root, [], await listed(P, f.root, H.slice(0, 3).map(h => h.pub), [H[3]!.pub]));
+    expect((await s.store.retrieveAuto(f.root))?.data).toEqual(bytesOf(50_000, 75));
+
+    const all = stranger('there', H.slice(0, 4).map((h, i) => beacon(h, `there-h${i}`)));
+    for (let i = 0; i < 4; i++) peer(`there-h${i}`, { blocks: took.blocks });
+    await all.sm.learnSources(f.root, [], await listed(P, f.root, H.slice(0, 3).map(h => h.pub), [H[3]!.pub]));
+    expect((all.sm as unknown as { readObserver(): { listedFor(root: string): { addrs: string[] } } }).readObserver().listedFor(f.root).addrs)
+      .not.toContain('there-h3');
   });
 
   it('a wholly false list costs probes, not the read: today\'s sources still serve it', async () => {

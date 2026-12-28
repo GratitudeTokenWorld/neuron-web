@@ -19,7 +19,7 @@ import { FACE_MODEL } from '../src/core/face/sface.js';
 function seedEverything() {
   accountStore.set('testnet:a', { pub: 'a' });
   fileStore.set('testnet:c:a', { cid: 'c', sizeBytes: 1, timestamp: 1, uploaderPub: 'a', signature: 's', network: 'testnet' });
-  holderListStore.set('testnet:c:a', { network: 'testnet', list: { cid: 'c', owner: 'a', timestamp: 1, holders: ['h'], signature: 's' } });
+  holderListStore.set('testnet:c:a', { network: 'testnet', list: { cid: 'c', owner: 'a', timestamp: 1, holders: ['h'], standIns: [], parts: '', signature: 's' } });
   keyBlobStore.set('testnet:a', { pub: 'a', network: 'testnet' });
   recoveryShareStore.set('testnet:a', { accountId: 'a', nid: 'n', network: 'testnet', shareHex: '00', ts: 1, fails: 0, lockedUntil: 0 });
   engineBlockStore.set('h', { hash: 'h', accountId: 'a', index: 0, shard: 0, network: 'testnet', block: new Uint8Array(0) });

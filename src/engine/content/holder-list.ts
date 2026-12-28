@@ -7,9 +7,16 @@
  * It names KEYS, never addresses: an address comes from the holder's own signed
  * beacon, so an owner cannot aim readers at a party of its choosing.
  *
+ * It also names the STAND-INS: who takes the file over, in that order, when
+ * holders go while the owner is away (network/storage/watch.ts). The owner picks
+ * them itself, so no holder can give a place to a friend. Holders keep the list
+ * of a file they hold, private ones included; relays only those of public files.
+ *
  * Pure; verification is injected, as in file-index.ts.
  */
 
+import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { MAX_REPLICA_TARGET } from './custody.js';
 import { liveUploaders, tombstoneRetainMs, type FileRecord } from './file-index.js';
 
@@ -22,24 +29,38 @@ export interface HolderList {
   timestamp: number;
   /** Engine ids, strictly ascending. */
   holders: string[];
+  /** Engine ids in the order they are called, none of them a holder. */
+  standIns: string[];
+  /** `partsHash` of the file's other blocks: whoever passes the file on can add none and leave none out. */
+  parts: string;
+  /** Not a public file: for its holders only, and no relay takes it. */
+  private?: true;
   signature: string;
 }
 
+/** Holders and stand-ins together. */
 export const MAX_LISTED_HOLDERS = MAX_REPLICA_TARGET;
-/** As JSON. A full list with the longest CID is 2,466 B. */
-export const MAX_HOLDER_LIST_BYTES = 2_560;
+/** As JSON. A full list with the longest CID is 2,569 B. */
+export const MAX_HOLDER_LIST_BYTES = 2_688;
 /** Lists of different owners one archive answers for a CID; also what a reader takes from one archive. */
 export const MAX_LISTS_PER_ANSWER = 5;
 
 const CID = /^[A-Za-z0-9-]{1,128}$/;      // no '|': it separates the signed fields
 const ENGINE_ID = /^0[23][0-9a-f]{64}$/;
 const SIGNATURE = /^[0-9a-f]{128}$/;
+const DIGEST = /^[0-9a-f]{64}$/;
 
 type Verify = (payload: string, pub: string, signature: string) => Promise<boolean> | boolean;
 
 /** The exact bytes the owner signs. The network is in them, so a testnet list is no mainnet list. */
 export function holderListPayload(l: Omit<HolderList, 'signature'>, network: string): string {
-  return `holders-v1|${network}|${l.cid}|${l.owner}|${l.timestamp}|${l.holders.join(',')}`;
+  return `holders-v2|${network}|${l.cid}|${l.owner}|${l.timestamp}|${l.holders.join(',')}|${l.standIns.join(',')}|${l.parts}`
+    + `|${l.private ? 'private' : 'public'}`;
+}
+
+/** The blocks a file has besides its root, as a set: in no order, each once. */
+export function partsHash(cids: Iterable<string>): string {
+  return bytesToHex(sha256(utf8ToBytes([...new Set(cids)].sort().join(','))));
 }
 
 /** A well-formed list holding only the signed fields, or null. No crypto. */
@@ -57,8 +78,16 @@ export function parseHolderList(raw: unknown): HolderList | null {
     // Strictly ascending: no duplicate, and one encoding per set.
     if (typeof h !== 'string' || !ENGINE_ID.test(h) || (i > 0 && h <= (holders[i - 1] as string))) return null;
   }
+  if (!Array.isArray(r.standIns) || holders.length + r.standIns.length > MAX_LISTED_HOLDERS) return null;
+  const named = new Set(holders);
+  for (const s of r.standIns as unknown[]) {
+    if (typeof s !== 'string' || !ENGINE_ID.test(s) || named.has(s)) return null;
+    named.add(s);
+  }
+  if (typeof r.parts !== 'string' || !DIGEST.test(r.parts) || (r.private !== undefined && r.private !== true)) return null;
   const list: HolderList = {
-    cid: r.cid, owner: r.owner, timestamp: r.timestamp as number, holders: [...holders] as string[], signature: r.signature,
+    cid: r.cid, owner: r.owner, timestamp: r.timestamp as number, holders: [...holders] as string[],
+    standIns: [...r.standIns] as string[], parts: r.parts, ...(r.private ? { private: true as const } : {}), signature: r.signature,
   };
   return JSON.stringify(list).length <= MAX_HOLDER_LIST_BYTES ? list : null;
 }
@@ -72,10 +101,9 @@ export function chooseHolders(confirmed: Iterable<string>, isLive: (pub: string)
 }
 
 /**
- * How long a list counts, for relays and readers alike. Must stay below the
- * tombstone's life: past that, an old record and list replayed together would
- * bring a withdrawn file's holders back. ASSUMED: half of it (15 days), 15 times
- * the owner's re-post period.
+ * How long a list counts, for relays, readers and stand-ins alike: a year, for as
+ * long as the owner may be away and its file still be kept whole. Must stay below
+ * the tombstone's life: past that, an old list would bring a withdrawn file back.
  */
 export function maxListAgeMs(): number { return tombstoneRetainMs() / 2; }
 export function listExpired(list: Pick<HolderList, 'timestamp'>, now: number): boolean {
@@ -99,7 +127,7 @@ export async function verifiedHolderLists(
   const newest = new Map<string, HolderList>();
   for (const raw of lists) {
     const l = parseHolderList(raw);
-    if (!l || l.cid !== cid || listExpired(l, now) || !listStandsOn(uploaders.get(l.owner), l)) continue;
+    if (!l || l.private || l.cid !== cid || listExpired(l, now) || !listStandsOn(uploaders.get(l.owner), l)) continue;
     if ((newest.get(l.owner)?.timestamp ?? -1) >= l.timestamp) continue;
     if (await verify(holderListPayload(l, network), l.owner, l.signature)) newest.set(l.owner, l);
   }

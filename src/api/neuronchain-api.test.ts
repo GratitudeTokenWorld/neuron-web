@@ -66,7 +66,7 @@ vi.mock('../network/storage-manager', async () => {
       setGenesisTransport() {}
       async showHumans() {}
       setCalibrationTransport() {}
-      setHolderListTransport() {}
+      setHolderListTransport() {} setRelayWord() {}
       async refreshPresence() { return 0; }
       async start() {}
       stop() {}

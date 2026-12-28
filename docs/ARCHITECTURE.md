@@ -1282,10 +1282,21 @@ owner per piece of state, each with its own tests).
    too, and the copy is made again within seconds, at devices that did not drop this file in the last day if there are any
    (`dropped-copies.ts`), 16 files at a time. A server or browser whose disk fails to answer says so (503), never "not found".
    One that is there but says nothing of a file in two sweeps running is asked for the file itself by the two checks below
-   (`doubt`, once a day a file), so keeping quiet hides no loss. Only an owner with a file here is answered, by its signature over
-   the question and the address asked (`shelf-gate.ts`), one question at a time; a key gets a file here for nothing, so owners shown to be people
+   (`doubt`, once a day a file), so keeping quiet hides no loss. What is in a block hears only the owner it is held for, by its signature over
+   the question and the address asked (`shelf-gate.ts`), one question at a time; anyone hears "not here" of what is not, as from a request for
+   the block, so a device that lost everything says so. Owners shown to be people
    go first and the others (a device's own account among them) have eight of the 32 places in the line. A holder that gets its answer from another one passes: nothing is timed.
-   **Blind spot:** all this runs on the owner's device; while that is off nobody looks.
+   **While the owner is away its holders do this** (`storage/watch.ts`, `storage/stand-in.ts`, 2026-12-29). The owner's signed list (§8.5)
+   names, beside the holders, **stand-ins** in an order, 30 names in all; the holders keep it with their claim, for private files too.
+   A holder whose owner has asked it nothing for a day asks the others the shelf question every hour, for the files both are named for. "Not here" or a wrong
+   answer counts at once; silence, or "cannot say" about that file each time, after three misses and 3 days with eight or more right answers, 1 day with six or seven, 12 h with fewer;
+   when more than a fifth of ten or more devices fell silent within a day, silence is an outage. With fewer than ten copies it calls
+   the next stand-in, one a file and hour, but only if every relay it knows answers and none has a withdrawal. It puts nobody out and picks
+   nobody. The stand-in looks for itself (the list, the relays, the owner's person, the answers of the others, the blocks said to be missing) and takes
+   the file as a spare; one still fetching says "cannot say", and is waited for half a day while five or more copies are left. The owner, back, prefers its
+   stand-ins in repair, so one that has the file only confirms it. Two holders whose lists differ exchange them (`storage/list-exchange.ts`). A liar can have copies made
+   that are not needed, never past the 30 names, and can take no place from anybody. Not covered: an owner that lost its device does not know the holders of its
+   private files; a holder of 500,000 small files needs about eleven days a round. A stand-in that took a file goes on asking about it when the owner is back, until the owner counts it or signs a new list. It earns nothing. The whole path on complete devices: `storage/owner-away.test.ts`.
    **Fetches** (`storage/spot-checks.ts`): each sweep (hourly up to 100 known providers, at most 6 h apart) four roots a holder are
    fetched whole and hashed, two drawn blind, the rest longest unasked first. They renew the lease, and find holders that all answer the
    same wrong thing. One "not found" opens a pass over all it has of this owner, at most every 24 sweeps and two minutes a sweep. A
@@ -1839,23 +1850,27 @@ retention window.
   `GET /files?owner=` (live and `withdrawn=1`, ≤ 200 each) at start, when a key
   is added and on the discovery poll (`NeuronNode.syncOwnFiles`).
 
-**Who holds a public file: a list its owner signs** (D32 (a), built 2026-12-26;
+**Who holds a file: a list its owner signs** (D32 (a), built 2026-12-26; stand-ins and private files 2026-12-29;
 `engine/content/holder-list.ts`, `storage/holder-list-publisher.ts`,
 `relay/holder-lists.ts`, `storage/listed-holders.ts`).
 
 - **It names keys, never addresses**, and only holders that passed the owner's
   own probe. A reader resolves a key through that holder's signed beacon, so an
   owner cannot aim readers at an address it picks.
-- **Public files only.** Private files have a file record too, so the record is
-  no evidence: `announceFile` takes an explicit flag that defaults to "no list".
+- **It also names stand-ins**, whom the holders call when copies are lost while the
+  owner is away (§8.2, item 0), and the hash of the file's other blocks, so whoever
+  passes the file on can add none and leave none out.
+- **Relays get those of public files only.** Private files have a file record too, so the record is
+  no evidence: `announceFile` takes an explicit flag that defaults to "private". A private
+  file's list says so in its signed part, goes to its holders alone, and relays and readers refuse it.
 - **Sent on change, and once a day regardless** (a relay may have lost it): at
   most every 10 min per file. A smaller set waits until it stayed smaller for one
   lease, counted across restarts (an owner back from an absence must not replace
   ten names with one) — unless half of it is new, for then the old names are the
   bad ones.
-- **A list counts for 15 days** (`maxListAgeMs`, half a tombstone's life), at
-  relays and readers: an old record and list replayed after the tombstone retired
-  bring no holder back.
+- **A list counts for a year** (`maxListAgeMs`, half a tombstone's life; 15 days until 2026-12-29), at
+  relays, readers and stand-ins, so a file outlives its owner's absence that long: an old record and
+  list replayed after the tombstone retired bring no holder back.
 - **Relays** store it by `POST /holders` only beside a live record of the same
   owner no newer than the list, and only for an account whose attested open is
   archived. Removers: the withdrawal (at once in answers, erased by the 60 s
@@ -3187,7 +3202,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S17 | **Weight-0 keys held a committee seat.** Sortition floored every weight to one ticket, so any unbonded or slashed key — free to mint — could draw seats and count toward the finality quorum. | **FIXED 2026-10-17** (`934cdca`) — zero weight holds zero tickets; `applyVote` rejects a 0-weight voter | `consensus/sortition.ts`, `consensus/finality.ts` |
 | S18 | **A failed spot check renewed the lease.** `CustodyLiveness` timed the lease from the latest observation, success or failure. | **FIXED 2026-10-17** (`934cdca`) — the lease clock is the last success, else first sight | `content/custody-sampling.ts` |
 | S19 | **Replace requests: "was I a holder" failed open** — a provider with no `deviceId` counted as this device, so it could publish a custody self-receipt. | **FIXED 2026-10-17** (`f0d2729`) — uses `servesFromThisDevice` | `handleReplaceRequest` (`src/network/storage/delete-replace.ts`) |
-| S20 | **Withdrawn content can resurface.** Tombstones were kept for 2 × `MAX_OFFLINE_MS` (24 h), a window justified by "rejoin discards foreign bytes" — reversed 2026-09-21. A holder offline longer than that returns, keeps the bytes as spares, never sees the withdrawal and goes on serving the file. Same window for deregister tombstones in provider discovery (less harmful). | **MITIGATED 2026-10-17** — tombstones kept 30 storage epochs (30 days, `tombstoneRetainMs`), not 24 h; after a gap longer than a lease a holder re-checks every held CID instead of trusting the 200-newest page. Residual, accepted: a holder away > 30 days can still serve a withdrawn file — "no record" is not proof of withdrawal (private content is never announced), and permanent tombstones grow without bound | `content/file-index.ts`, `relay/files.ts`, `content/provider-discovery.ts`, `src/network/node/withdrawal-sweep.ts` |
+| S20 | **Withdrawn content can resurface.** Tombstones were kept for 2 × `MAX_OFFLINE_MS` (24 h), a window justified by "rejoin discards foreign bytes" — reversed 2026-09-21. A holder offline longer than that returns, keeps the bytes as spares, never sees the withdrawal and goes on serving the file. Same window for deregister tombstones in provider discovery (less harmful). | **MITIGATED 2026-10-17, 2026-12-29** — tombstones kept 730 storage epochs (two years, `tombstoneRetainMs`; 30 days until 2026-12-29), not 24 h; after a gap longer than a lease a holder re-checks every held CID instead of trusting the 200-newest page. Residual, accepted: a holder away for more than two years can still serve a withdrawn file — "no record" is not proof of withdrawal (private content is never announced), and permanent tombstones grow without bound | `content/file-index.ts`, `relay/files.ts`, `content/provider-discovery.ts`, `src/network/node/withdrawal-sweep.ts` |
 | S21 | **Relay per-IP limits exempted more than localhost.** The exemption also covered `'unknown'` and every RFC 1918 address, so a relay on a home or office LAN (Principle 1's single-board computer) never limited its LAN clients, attestation cap included. | **FIXED 2026-10-17** — `isLoopbackIp`: only 127/8 and ::1 are exempt; `'unknown'` is one shared, limited bucket (verified live: a LAN address hits 429); `X-Forwarded-For` is honoured only from loopback or `TRUSTED_PROXIES` | `relay/rate-limit.ts` (`isLoopbackIp`) |
 | S22 | **Two third-party services every client touched.** A country lookup sent each client's IP to `ipapi.co` at startup; the STUN-only fallback was `stun.l.google.com`. A required-in-practice outside party, an IP leak, and a dependency that can charge or vanish (Principles 1–2). | **FIXED 2026-10-17** (Lucian: fix) — the region hint is the device's IANA time zone (no network); STUN is `stun:<relay>:3478` from the baked relays (coturn on every box, scripted), and libp2p's built-in Google/Twilio/Cloudflare/Mozilla STUN defaults are overridden. `git grep stun:` finds only that helper | `network/node/device.ts` (`regionHintFrom`), `network/smoke/ice.ts` (`stunServersFromBootstrap`) |
 | S23 | **A fresh node applied any peer's snapshot unverified.** On an empty ledger it fetched any announced snapshot CID (60 s, unbounded size) and registered every account record in it with no `_sig` check, first record seen winning, so an attacker could pre-claim username→pub mappings on a new device (recovery by that name then fails; a send to it goes to the attacker). Not attacked live. Snapshot *creation* could never succeed (bigint `JSON.stringify`), so no honest node produced one. | **FIXED 2026-10-17** — the app-layer snapshot feature and the client's `snapshots` topic are deleted (Lucian: option A; the engine's sharded `engine/node/snapshot.ts` is a different thing and stays). The relay's leftover `snapshots` subscription went in the 2026-12-15 cleanup | — (deleted) |

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  MAX_HOLDER_LIST_BYTES, MAX_LISTED_HOLDERS, chooseHolders, holderListPayload, maxListAgeMs, parseHolderList, verifiedHolderLists, type HolderList,
+  MAX_HOLDER_LIST_BYTES, MAX_LISTED_HOLDERS, chooseHolders, holderListPayload, maxListAgeMs, parseHolderList, partsHash, verifiedHolderLists, type HolderList,
 } from './holder-list.js';
 import { payloadFor, tombstoneRetainMs, type FileRecord } from './file-index.js';
 import { generateKeyPair, sign, verify as engineVerify, type KeyPair } from '../core/keys.js';
@@ -12,7 +12,7 @@ const ids = (n: number) => Array.from({ length: n }, (_, i) => id(i + 1));
 const verify = (payload: string, pub: string, sig: string) => { try { return engineVerify(sig, payload, pub); } catch { return false; } };
 
 function list(kp: KeyPair, timestamp = NOW, over: Partial<HolderList> = {}, network = 'testnet'): HolderList {
-  const l = { cid: CID, owner: kp.pub, timestamp, holders: ids(3), ...over };
+  const l = { cid: CID, owner: kp.pub, timestamp, holders: ids(3), standIns: [id(9), id(8)], parts: partsHash(['p1', 'p2']), ...over };
   return { ...l, signature: sign(holderListPayload(l, network), kp.priv) };
 }
 function record(kp: KeyPair, timestamp: number, removed?: true): FileRecord {
@@ -36,16 +36,18 @@ describe('parseHolderList', () => {
       { holders: [id(171).toUpperCase()] }, { holders: ['02ab'] }, { holders: ['ws://victim.example'] }, { holders: 'x' },
       { cid: 'a|b' }, { cid: '' }, { cid: 'a'.repeat(129) },
       { owner: 'someone' }, { signature: 'ff' }, { timestamp: 0 }, { timestamp: 1.5 }, { timestamp: Infinity }, { timestamp: '1' },
+      { standIns: undefined }, { standIns: [id(8), id(8)] }, { standIns: [id(3)] }, { standIns: ['x'] },   // twice, or a holder
+      { standIns: Array.from({ length: 28 }, (_, i) => id(i + 4)) }, { parts: '' }, { parts: undefined }, { private: false }, { private: 1 },
     ];
     for (const over of bad) expect(parseHolderList({ ...l, ...over }), JSON.stringify(over)).toBeNull();
     for (const raw of [null, 7, 'x', []]) expect(parseHolderList(raw)).toBeNull();
   });
 
   it('the largest legal list fits the byte cap', () => {
-    const biggest = { ...list(alice), cid: 'a'.repeat(128), timestamp: Number.MAX_SAFE_INTEGER, holders: ids(MAX_LISTED_HOLDERS) };
+    const biggest = { ...list(alice), cid: 'a'.repeat(128), timestamp: Number.MAX_SAFE_INTEGER, holders: ids(10), standIns: ids(MAX_LISTED_HOLDERS).slice(10), private: true as const };
     expect(new TextEncoder().encode(JSON.stringify(biggest)).length).toBeLessThanOrEqual(MAX_HOLDER_LIST_BYTES);
     expect(parseHolderList(biggest)).toEqual(biggest);
-    expect(JSON.stringify({ ...list(alice), holders: ids(10) }).length).toBeLessThan(1_050);
+    expect(JSON.stringify({ ...list(alice), holders: ids(10) }).length).toBeLessThan(1_300);
   });
 
   it('every field, and the network, changes the signed bytes', () => {
@@ -53,7 +55,9 @@ describe('parseHolderList', () => {
     const all = [
       holderListPayload(l, 'testnet'), holderListPayload(l, 'mainnet'), holderListPayload({ ...l, cid: 'other' }, 'testnet'),
       holderListPayload({ ...l, owner: bob.pub }, 'testnet'), holderListPayload({ ...l, timestamp: 1 }, 'testnet'),
-      holderListPayload({ ...l, holders: ids(2) }, 'testnet'),
+      holderListPayload({ ...l, holders: ids(2) }, 'testnet'), holderListPayload({ ...l, standIns: [id(8), id(9)] }, 'testnet'),
+      holderListPayload({ ...l, standIns: [] }, 'testnet'), holderListPayload({ ...l, parts: partsHash([]) }, 'testnet'),
+      holderListPayload({ ...l, private: true }, 'testnet'),
     ];
     expect(new Set(all).size).toBe(all.length);
   });
@@ -109,7 +113,7 @@ describe('chooseHolders', () => {
     for (const p of live) expect(got).toContain(p);
     expect(got).toEqual([...got].sort());
     expect(chooseHolders([...all].reverse(), p => live.has(p))).toEqual(got);
-    expect(parseHolderList({ ...list(alice), holders: got })).not.toBeNull();
+    expect(parseHolderList({ ...list(alice), holders: got, standIns: [] })).not.toBeNull();
   });
 
   it('keeps lapsed holders while there is room, and drops what is no engine id', () => {

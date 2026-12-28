@@ -21,7 +21,7 @@ export interface TrackedCidRecord {
   /** What the holders have proven (storage/types.ts → TrackedCid.proofs). */
   proofs?: Record<string, { human?: string; groups?: Record<string, number> }>;
   /** The holder list last published (storage/types.ts → TrackedCid.listed). */
-  listed?: { holders: string[]; at: number; shrunkAt?: number };
+  listed?: { holders: string[]; standIns?: string[]; at: number; shrunkAt?: number; toldAt?: number };
 }
 
 export interface FileIndexRecord {

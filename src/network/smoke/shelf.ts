@@ -4,8 +4,9 @@
  * Every holder of a block gets the same nonce and so reads the same place in it: their answers can be compared
  * without the asker having the bytes. It proves nothing against a holder that asks another one: nothing is timed.
  *
- * Only an owner with files here is answered, by its signature (`shelfPayload`; checked in storage/shelf-gate.ts), and
- * owners shown to be people first: it costs a disk read a block, and there is one queue.
+ * What is in a block hears only the owner it is held for, by its signature (`shelfPayload`; checked in
+ * storage/shelf-gate.ts), and, for a file whose list of holders names it, another holder that looks after the file while
+ * its owner is away (storage/watch.ts); owners shown to be people first: it costs a disk read a block, and there is one queue.
  */
 
 import { sha256 } from '@noble/hashes/sha2';
@@ -32,10 +33,15 @@ export const SHELF_ROOTS = 8;
 export const GONE = '0'.repeat(SHELF_WORD * 2);
 export const UNSURE = 'f'.repeat(SHELF_WORD * 2);
 
-/** `to`: the address asked, signed, so a holder cannot pass on the question it got. */
-export interface ShelfQuestion { owner: string; to: string; ts: number; nonce: string; blocks: string[]; sig: string }
+/**
+ * `owner`: who asks. `to`: the address asked, signed, so a holder cannot pass on the question it got.
+ * `lists`: a holder asks, about files it holds for others. One number a block: at a file's root, when the list it goes by
+ * was signed; at the file's parts, which follow it, 0.
+ */
+export interface ShelfQuestion { owner: string; to: string; ts: number; nonce: string; blocks: string[]; lists?: number[]; sig: string }
 
-export const shelfPayload = (q: Omit<ShelfQuestion, 'sig'>): string => `shelf-v1|${q.owner}|${q.to}|${q.ts}|${q.nonce}|${q.blocks.join(',')}`;
+export const shelfPayload = (q: Omit<ShelfQuestion, 'sig'>): string =>
+  `shelf-${q.lists ? 'w1' : 'v1'}|${q.owner}|${q.to}|${q.ts}|${q.nonce}|${q.blocks.join(',')}${q.lists ? `|${q.lists.join(',')}` : ''}`;
 
 /** A block name, or a nonce, is letters and digits only: both go into a path or a hash. */
 const NAME = /^[A-Za-z0-9]{1,128}$/;
@@ -48,7 +54,11 @@ export function parseShelfQuestion(text: string): ShelfQuestion | null {
   const { owner, to, ts, sig } = q;
   if (typeof owner !== 'string' || !NAME.test(owner) || typeof to !== 'string' || to.length > 128 || to.includes('|')) return null;
   if (!Number.isSafeInteger(ts) || typeof sig !== 'string' || sig.length > 512) return null;
-  return { owner, to, ts: ts!, nonce: q.nonce, blocks: q.blocks, sig };
+  const { lists } = q;
+  if (lists !== undefined) {
+    if (!Array.isArray(lists) || lists.length !== q.blocks.length || !lists.every(n => Number.isSafeInteger(n) && n >= 0) || !lists[0]) return null;
+  }
+  return { owner, to, ts: ts!, nonce: q.nonce, blocks: q.blocks, ...(lists ? { lists } : {}), sig };
 }
 
 const enc = new TextEncoder();
@@ -90,7 +100,7 @@ export async function localShelfWord(blocks: Pick<LocalBlocks, 'size' | 'read'>,
 
 /**
  * `mine`: is this block held for that asker? Of any other it hears "not here", like of one that is not: or whoever has one
- * file here could find out which others this device holds, private ones too.
+ * file here could find out which others this device holds, private ones too. When it throws, the answer is "cannot say".
  *
  * Answers questions one at a time, one per owner, so any number of askers costs one disk read at a time; undefined = busy
  * or too late. Owners shown to be people (`human`) go before the others: a key with a file here is free to make, so keys

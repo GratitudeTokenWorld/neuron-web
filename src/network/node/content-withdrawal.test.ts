@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 
-const archive = vi.hoisted(() => ({ records: [] as unknown[], lists: [] as unknown[] }));
+const archive = vi.hoisted(() => ({ records: [] as unknown[], lists: [] as unknown[], answered: 1 }));
 
 vi.mock('../libp2p-network', async () => {
   const { EventEmitter } = await import('../../core/events');
@@ -26,7 +26,7 @@ vi.mock('../account-resolver', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../account-resolver')>()),
   fetchFileRecords: async (bases: string[]) => {
     if (bases.some(b => b.includes('hung'))) await new Promise(r => setTimeout(r, 5_000));
-    return { records: archive.records, lists: archive.lists, answered: 1, archiveTotals: [] };
+    return { records: archive.records, lists: archive.lists, answered: archive.answered, archiveTotals: [] };
   },
 }));
 
@@ -44,7 +44,7 @@ beforeAll(async () => {
   alicePub = engineAccountId(alice.priv);
   malloryPub = engineAccountId(mallory.priv);
 });
-afterEach(() => { archive.records = []; archive.lists = []; vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { archive.records = []; archive.lists = []; archive.answered = 1; vi.restoreAllMocks(); vi.useRealTimers(); });
 
 /** A node whose SmokeStore holds `present` as bytes already here (own uploads, or what a holder got). */
 function node(present: string[]) {
@@ -143,7 +143,7 @@ describe('reader: learnSourcesFor takes every uploader of a CID, and their lists
       return { ...r, signature: signStorageMsg(fileAnnouncePayload(r), keys) };
     };
     const list = (keys: KeyPair, pub: string, holder: string) => {
-      const l = { cid: 'file', owner: pub, timestamp: t0 + 1_000, holders: [holder] };
+      const l = { cid: 'file', owner: pub, timestamp: t0 + 1_000, holders: [holder], standIns: [], parts: '0'.repeat(64) };
       return { ...l, signature: signStorageMsg(holderListPayload(l, 'testnet'), keys) };
     };
     const learn = vi.spyOn(n.storage, 'learnSources');
@@ -166,7 +166,7 @@ describe('reader: learnSourcesFor takes every uploader of a CID, and their lists
     const { n } = node([]);
     vi.spyOn(n as unknown as { relayResolveBases(): string[] }, 'relayResolveBases').mockReturnValue(['http://hung', 'http://ok']);
     const now = Date.now(), r = { cid: 'file', sizeBytes: 1, uploaderPub: alicePub, timestamp: now - 9 };
-    const l = { cid: 'file', owner: alicePub, timestamp: now - 8, holders: [malloryPub] };
+    const l = { cid: 'file', owner: alicePub, timestamp: now - 8, holders: [malloryPub], standIns: [], parts: '0'.repeat(64) };
     archive.records = [{ ...r, signature: signStorageMsg(fileAnnouncePayload(r), alice) }];
     archive.lists = [{ ...l, signature: signStorageMsg(holderListPayload(l, 'testnet'), alice) }];
     const b = { pub: malloryPub, smokeAddr: 'addr-holder', ts: now };
@@ -183,6 +183,36 @@ describe('reader: learnSourcesFor takes every uploader of a CID, and their lists
     expect(performance.now() - t0).toBeLessThan(2_000);
     const obs = (n.storage as unknown as { readObserver(): { listedFor(root: string): { addrs: string[] } } }).readObserver();
     expect(obs.listedFor('file').addrs).toEqual(['addr-holder']);
+  });
+});
+
+describe('holder: what the relays say of a file whose owner is away', () => {
+  const list = (over: object = {}) => {
+    const l = { cid: 'file', owner: alicePub, timestamp: Date.now(), holders: [malloryPub], standIns: [], parts: '0'.repeat(64), ...over };
+    return { ...l, signature: signStorageMsg(holderListPayload(l, 'testnet'), alice) };
+  };
+  const wordOf = (bases: string[], answered: number) => {
+    const { n } = node([]);
+    vi.spyOn(n as unknown as { relayResolveBases(): string[] }, 'relayResolveBases').mockReturnValue(bases);
+    archive.answered = answered;
+    return (n as unknown as { relayWordOn(c: string, o: string): Promise<unknown> }).relayWordOn('file', alicePub);
+  };
+
+  it('counts only when every relay answered, and as many as an account needs', async () => {
+    expect(await wordOf(['http://a', 'http://b'], 2)).toEqual({});
+    expect(await wordOf(['http://a', 'http://b'], 1)).toBeUndefined();
+    expect(await wordOf(['http://a', 'http://b', 'http://c'], 2)).toBeUndefined();
+    expect(await wordOf(['http://a'], 1)).toBeUndefined();
+  });
+
+  it('gives the owner\'s own newest withdrawal, or its newest list; never another key\'s', async () => {
+    const t = Date.now() - 5_000, a = { cid: 'file', sizeBytes: 1, uploaderPub: alicePub, timestamp: t };
+    const announced = { ...a, signature: signStorageMsg(fileAnnouncePayload(a), alice) }, l = list();
+    archive.records = [announced, tombstone('file', mallory, malloryPub, t + 9)];
+    archive.lists = [l, { ...list({ timestamp: l.timestamp + 5 }), signature: '0'.repeat(128) }];
+    expect(await wordOf(['http://a', 'http://b'], 2)).toEqual({ list: l });
+    archive.records = [announced, tombstone('file', alice, alicePub, t + 9)];
+    expect(await wordOf(['http://a', 'http://b'], 2)).toEqual({ withdrawnAt: t + 9 });
   });
 });
 

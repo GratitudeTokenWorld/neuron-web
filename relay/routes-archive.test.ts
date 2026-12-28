@@ -267,7 +267,7 @@ describe('/files?holders=1 — the owners\' holder lists, on request (D32 (a))',
     return archiveFileRecord({ ...r, signature: sign(payloadFor(r), kp.priv) }, 'testnet');
   };
   const list = (kp: KeyPair, timestamp: number) => {
-    const l = { cid: CID, owner: kp.pub, timestamp, holders: [HOLDER] };
+    const l = { cid: CID, owner: kp.pub, timestamp, holders: [HOLDER], standIns: [], parts: '0'.repeat(64) };
     return acceptHolderList({ ...l, signature: sign(holderListPayload(l, 'testnet'), kp.priv) }, 'testnet', Date.now(), () => true);
   };
   const ask = (q: string) => get(handleFiles, `/files?network=testnet&${q}`).body as { records: FileRecord[]; lists?: unknown[] };

@@ -231,15 +231,15 @@ describe('countLiveFiles', () => {
 });
 
 describe('tombstone retention follows the live storage clock', () => {
-  it('is 30 epochs under either profile — never frozen at import', () => {
+  it('is two years of epochs under either profile — never frozen at import', () => {
     try {
       applyStorageTiming('fast');
-      expect(tombstoneRetainMs()).toBe(30 * STORAGE_EPOCH_MS);
-      expect(tombstoneRetainMs()).toBe(30 * 12 * 60 * 1000);
+      expect(tombstoneRetainMs()).toBe(730 * STORAGE_EPOCH_MS);
+      expect(tombstoneRetainMs()).toBe(730 * 12 * 60 * 1000);
     } finally {
       applyStorageTiming('normal');
     }
-    expect(tombstoneRetainMs()).toBe(30 * 24 * 60 * 60 * 1000);
+    expect(tombstoneRetainMs()).toBe(730 * 24 * 60 * 60 * 1000);
   });
 });
 

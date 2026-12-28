@@ -7,9 +7,10 @@ import { engineAccountId, engineKeysFromAppPrivate } from '../../ledger/key-brid
 import { signStorageMsg, receiptSigningPayload } from '../storage-signing';
 import { StorageManager } from '../storage-manager';
 import { SmokeStore } from '../smoke-store';
-import { cachePayload, deletePayload, replacePayload, MAX_REQUEST_CIDS, type CacheTerms } from './payloads';
+import { cachePayload, deletePayload, replacePayload, MAX_REQUEST_CIDS, type CacheTerms, maxRequestAgeMs } from './payloads';
 import { handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './delete-replace';
 import { PRESENCE_ASK_MIN_MS } from '../storage-manager';
+import { SHELF_CLOCK_MS } from './shelf-gate';
 import { UNCLAIMED_TTL_MS, MAX_UNCLAIMED_BYTES } from './cache-intake';
 import { MAX_WITHDRAWAL_RECORDS } from './withdrawal-clock';
 import type { CacheRequest, DeleteRequest, ReplaceRequest, StorageReceipt } from './types';
@@ -22,8 +23,8 @@ import { generateKeyPair as engineKeyPair } from '../../engine/core/keys';
 import { deriveCommitment } from '../../engine/core/identity';
 import { attestAt, testIdentityPolicy } from '../../engine/core/test-identity';
 import { presencePayload, type SignedPresence } from '../../engine/content/presence';
-import { maxListAgeMs } from '../../engine/content/holder-list';
 import { tombstoneRetainMs } from '../../engine/content/file-index';
+import { holderListPayload, partsHash, type HolderList } from '../../engine/content/holder-list';
 
 /**
  * A captured owner-signed delete (or replace) must not destroy a copy the owner
@@ -276,12 +277,13 @@ describe('holder: a captured request works nowhere but where its owner sent it',
     expect(await taken(() => cacheReq(['file'], alice, alicePub, 1_000, [holderPub], 'mainnet'))).toBe(false);
   });
 
-  it('after the time a list counts it is a replay: the withdrawal of the file may be forgotten by then', async () => {
-    vi.setSystemTime(1_000 + maxListAgeMs());
+  it('after 15 days it is a replay, long before the withdrawal of the file may be forgotten', async () => {
+    vi.setSystemTime(1_000 + maxRequestAgeMs());
     expect(await taken(r => r)).toBe(true);
-    vi.setSystemTime(1_001 + maxListAgeMs());
+    vi.setSystemTime(1_001 + maxRequestAgeMs());
     expect(await taken(r => r)).toBe(false);
-    expect(maxListAgeMs()).toBeLessThan(tombstoneRetainMs());
+    expect(maxRequestAgeMs()).toBe(15 * 86_400_000);
+    expect(maxRequestAgeMs()).toBeLessThan(tombstoneRetainMs());
   });
 });
 
@@ -833,6 +835,65 @@ describe('holder: a cache group never carries a delete past the per-CID checks (
     await h.del(deleteReq(['meta'], alice, alicePub, 2_000));          // the UI names only the root of a streamed file
     for (const c of ['meta', 'c1', 'c2']) expect(await store.isCached(c)).toBe(false);
     expect(await store.listCached()).toEqual([]);
+  });
+});
+
+describe('stand-in and holder: the owner\'s list (real SmokeStore)', () => {
+  type Intake = { takeInSpare(f: { cid: string; parts: string[]; owner: string; listedAt: number }, sources: string[], me: string): Promise<boolean> };
+  const spare = (h: ReturnType<typeof node>, listedAt: number) =>
+    (h.intake as unknown as Intake).takeInSpare({ cid: 'm', parts: ['c1', 'c2'], owner: alicePub, listedAt }, ['caller', 'other'], holderPub);
+  const list = (timestamp: number, over: Partial<HolderList> = {}, signer = alice): HolderList => {
+    const l = { cid: 'm', owner: alicePub, timestamp, holders: [holderPub], standIns: [bobPub], parts: partsHash(['c1', 'c2']), ...over };
+    return { ...l, signature: signStorageMsg(holderListPayload(l, NET), signer) };
+  };
+
+  it('a spare is all of the file, held for its owner; nobody is told, and the owner\'s delete takes it away', async () => {
+    const { store } = realStore(['m', 'c1', 'c2']);
+    const h = node({ pub: holderPub, keys: holder }, [], { store });
+    expect(await spare(h, 1_000)).toBe(true);
+    expect(h.receipts).toEqual([]);
+    expect(await store.partsOf('m')).toEqual(expect.arrayContaining(['c1', 'c2']));
+    for (const c of ['m', 'c1', 'c2']) expect((await store.getClaims(c))?.claims).toEqual([{ uploaderPub: alicePub, publishedAt: 1_000, attested: true }]);
+    await h.del(deleteReq(['m'], alice, alicePub, 2_000));
+    for (const c of ['m', 'c1', 'c2']) expect(await store.isCached(c)).toBe(false);
+    expect(await spare(h, 1_500)).toBe(false);                      // a list from before the delete brings nothing back
+  });
+
+  it('a file of which a part cannot be had is not taken', async () => {
+    const h = node({ pub: holderPub, keys: holder }, [], { pullFails: true });
+    h.held.add('m');
+    expect(await spare(h, 1_000)).toBe(false);
+  });
+
+  it('a list is kept with the copy when it is the owner\'s newest; one that goes by an older one is sent it', async () => {
+    const { store } = realStore(['m', 'c1', 'c2']);
+    const h = node({ pub: holderPub, keys: holder }, [{ pub: bobPub, deviceId: 'dev-bob' }, { pub: malloryPub, deviceId: 'dev-m' }], { store });
+    const now = 10_000_000, kept = async () => (await store.getClaims('m'))?.claims[0]?.list?.timestamp;
+    const hear = async (msg: unknown) => { await h.sm.onStorageMessage('list', msg); return kept(); };
+    expect(await hear(list(now))).toBeUndefined();                  // not held here
+    await h.cacheRequest(cacheReq(['m', 'c1', 'c2'], alice, alicePub, 1_000));
+    expect(await hear(list(now, {}, mallory))).toBeUndefined();     // not the owner's signature
+    expect(await hear(list(now + 2 * SHELF_CLOCK_MS))).toBeUndefined();      // from the future
+    expect(await hear(list(now))).toBe(now);
+    expect(await hear(list(now - 5))).toBe(now);
+    const sentLists = () => h.sent.filter(s => s.kind === 'list').map(s => [s.to, (s.msg as HolderList).timestamp]);
+    expect(sentLists()).toEqual([]);
+    // Another holder shows its older one: it is sent the newer, if that list names it and it signed for asking here, now.
+    const show = async (from: string, keys: KeyPair, o: { to?: string; ts?: number } = {}) => {
+      const l = list(now - 5), c = { from, to: o.to ?? holderPub, ts: o.ts ?? now };
+      const sig = signStorageMsg(`show-list-v1|${NET}|${l.signature}|${from}|${c.to}|${c.ts}`, keys);
+      await hear({ ...l, ...c, showSig: sig });
+      return sentLists().length;
+    };
+    expect(await show(malloryPub, mallory)).toBe(0);                 // not named
+    expect(await show(bobPub, mallory)).toBe(0);                     // another's name
+    expect(await show(bobPub, bob, { to: malloryPub })).toBe(0);     // shown to somebody else
+    expect(await show(bobPub, bob, { ts: now - 2 * SHELF_CLOCK_MS })).toBe(0);
+    expect(await show(bobPub, bob)).toBe(1);
+    expect(await show(bobPub, bob)).toBe(1);                         // once an hour
+    expect(sentLists()).toEqual([[`addr-${bobPub.slice(0, 6)}`, now]]);
+    vi.setSystemTime(now + 3_600_000);
+    expect(await show(bobPub, bob)).toBe(2);
   });
 });
 

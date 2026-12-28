@@ -23,13 +23,14 @@
 
 import { attestedOpenText, MAX_OPEN_TEXT_CHARS } from '../../engine/core/open-identity';
 import type { QuorumPolicy } from '../../engine/core/attestation';
+import { parseHolderList, type HolderList } from '../../engine/content/holder-list';
 
 /**
  * Claimants kept per held CID. ASSUMED, not measured: identical bytes held for
  * more than 16 owners at ONE holder needs a file most owners re-upload (each
  * owner places ~10 of N holders), and the 17th only places elsewhere. Large
  * enough that locking out an attested owner takes 16 attested humans per CID;
- * small enough that the record stays ≤ ~2 KB (16 × a 64-char key + two numbers).
+ * small enough that the record stays ≤ ~2 KB (16 × a 64-char key + two numbers), and a file's root ≤ ~45 KB with 16 lists.
  */
 export const MAX_CLAIMANTS_PER_CID = 16;
 
@@ -43,6 +44,8 @@ export interface Claim {
   publishedAt: number;
   /** Proved one-human-one-account with its open block when it claimed (see the header). */
   attested?: boolean;
+  /** On a file's root: the newest holder list this claimant signed for it, verified on arrival (watch.ts). Goes with the claim. */
+  list?: HolderList;
 }
 
 export interface ClaimSet {
@@ -60,7 +63,8 @@ export function parseClaimSet(raw: unknown): ClaimSet | null {
     const o = c as Record<string, unknown> | null;
     if (!o || typeof o.uploaderPub !== 'string' || !o.uploaderPub) return undefined;
     const publishedAt = typeof o.publishedAt === 'number' && Number.isFinite(o.publishedAt) ? o.publishedAt : 0;
-    return { uploaderPub: o.uploaderPub, publishedAt, ...(o.attested === true ? { attested: true } : {}) };
+    const list = o.list === undefined ? null : parseHolderList(o.list);
+    return { uploaderPub: o.uploaderPub, publishedAt, ...(o.attested === true ? { attested: true } : {}), ...(list ? { list } : {}) };
   };
   if (!Array.isArray(r.claims)) return null;
   const claims = r.claims.map(claim).filter((c): c is Claim => !!c).slice(0, MAX_CLAIMANTS_PER_CID);
@@ -98,7 +102,7 @@ export function admitClaim(
     if (publishedAt === prev.publishedAt && attested === (prev.attested === true)) {
       return { set: { claims, ...(pinned ? { pinned } : {}) }, outcome: 'kept' };
     }
-    claims[i] = { uploaderPub: prev.uploaderPub, publishedAt, ...(attested ? { attested: true } : {}) };
+    claims[i] = { uploaderPub: prev.uploaderPub, publishedAt, ...(attested ? { attested: true } : {}), ...(prev.list ? { list: prev.list } : {}) };
     return { set: { claims, ...(pinned ? { pinned } : {}) }, outcome: 'raised' };
   }
   const fresh: Claim = { uploaderPub: claim.uploaderPub, publishedAt: claim.publishedAt, ...(claim.attested ? { attested: true } : {}) };
@@ -110,6 +114,13 @@ export function admitClaim(
   const displaced = claims[victim]!.uploaderPub;
   claims.splice(victim, 1);
   return { set: { claims: [...claims, fresh], pinned: true }, outcome: 'displaced', displaced };
+}
+
+/** `list` as its owner's newest, or undefined when it has no claim here or a list as new. The caller has verified it. */
+export function withList(set: ClaimSet | null | undefined, list: HolderList): ClaimSet | undefined {
+  const mine = claimOf(set, list.owner);
+  if (!mine || (mine.list && mine.list.timestamp >= list.timestamp)) return undefined;
+  return { ...set!, claims: set!.claims.map(c => (c === mine ? { ...c, list } : c)) };
 }
 
 /**

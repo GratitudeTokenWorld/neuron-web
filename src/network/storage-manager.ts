@@ -67,7 +67,10 @@ import { CacheIntake } from './storage/cache-intake';
 import { applyWithdrawal, handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
 import { runSpotChecks, SpotCheckMemory, type SpotCheckDeps } from './storage/spot-checks';
 import { mayAskShelf } from './storage/shelf-gate';
-import { shelfPayload } from './smoke/shelf';
+import { shelfPayload, type ShelfQuestion } from './smoke/shelf';
+import { callPayload, Watch, type RelayWord } from './storage/watch';
+import { StandIn } from './storage/stand-in';
+import { ListExchange } from './storage/list-exchange';
 import { DroppedCopies } from './storage/dropped-copies';
 import { runShelfChecks, ShelfMemory, type ShelfCheckDeps } from './storage/shelf-checks';
 import { DataCheckMemory, runDataChecks, type DataCheckDeps } from './storage/data-checks';
@@ -82,6 +85,7 @@ import type { OwnWriteGate } from './node/own-writes';
 import { HolderListPublisher, type HolderListTransport } from './storage/holder-list-publisher';
 import { ListedHolders, pickAcrossLists } from './storage/listed-holders';
 import type { HolderList } from '../engine/content/holder-list';
+import { kv } from './kv';
 
 // Replication constants and repair rules live in engine/content/custody.ts —
 // pure and tested, which this file is not.
@@ -225,6 +229,12 @@ export class StorageManager extends EventEmitter {
   /** Pushes of repaired copies under way: a holder that lost everything must not start them all at once. */
   private pushing = 0;
   private shelfTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The files held here whose owner is away, and the calls of others that hold one (watch.ts, stand-in.ts). */
+  private readonly watch: Watch;
+  private readonly standIn: StandIn;
+  private readonly lists: ListExchange;
+  private watchTimer: ReturnType<typeof setTimeout> | null = null;
+  private relayWord: (cid: string, owner: string) => Promise<RelayWord | undefined> = async () => undefined;
 
   private started = false;
   /** Start time — `selectProviders` skips the lease filter for one tick after it. */
@@ -297,6 +307,9 @@ export class StorageManager extends EventEmitter {
       isLive: (pub, now) => ledger.isProviderLive(pub, now),
       network: () => ledger.network,
       saveTracked: (cid, tracked) => this.saveTracked(cid, tracked),
+      pickStandIns: (cid, tracked, taken, count) =>
+        this.selectProviders(count, taken, this.dropped.of(cid), [...tracked.assigned ?? []]).map(p => p.pub),
+      tell: list => this.deliver('list', list, list.holders).length,
     });
     const ownWriteGate = () => this.ownWriteGate;
     this.commits = new StorageCommits({ ledger, localKeys, filesOf: pub => this.files.filesOf(pub), ownWriteGate });
@@ -350,6 +363,44 @@ export class StorageManager extends EventEmitter {
       isOwnUpload: cid => this.ownCids.has(cid),
       broadcastLocalProviders: () => this.broadcastStorageStatsForLocalProviders(),
     };
+    const asHolder = {
+      addrOf: (pub: string) => this.addrOf(pub),
+      sign: (q: Omit<ShelfQuestion, 'sig'>) => ({ ...q, sig: this.signMsg(shelfPayload(q), this.localKeys.get(q.owner)!) }),
+      findAddresses: (pubs: string[]) => this.findAddresses(pubs),
+      relayWord: (cid: string, owner: string) => this.relayWord(cid, owner),
+    };
+    this.watch = new Watch({
+      ...asHolder, store,
+      memory: { get: key => kv().get(key), set: (key, value) => kv().set(key, value) },
+      me: () => this.servingPub(),
+      withdrawn: (cid, owner, at) => this.applyArchiveWithdrawal(cid, owner, at),
+      keepList: list => store.recordList(list),
+      showList: (to, list) => this.lists.show(to, list),
+      call: (to, c) => { void this.callStandIn(to, c); },
+    });
+    this.standIn = new StandIn({
+      ...asHolder, store,
+      network: () => this.ledger.network,
+      me: async () => { const pub = this.servingPub(), addr = pub && await store.getSmokeHostname(); return pub && addr ? { pub, addr } : undefined; },
+      hasRoom: async () => {
+        const p = this.ledger.storageProviders.get(this.servingPub() ?? '');
+        return !!p && this.paused === undefined && await store.storageUsedBytes() < p.capacityGB * 1024 ** 3;
+      },
+      isPerson: owner => this.isPerson(owner),
+      takeIn: async (list, parts, sources) => {
+        const pub = this.servingPub();
+        return !!pub && this.intake.takeInSpare({ cid: list.cid, parts, owner: list.owner, listedAt: list.timestamp }, sources, pub);
+      },
+      taken: cid => { this.watch.noteFile(cid); void this.broadcastStorageStatsForLocalProviders(); },
+    });
+    this.lists = new ListExchange({
+      ...asHolder, store, standIn: this.standIn,
+      network: () => this.ledger.network,
+      me: () => this.servingPub(),
+      sign: (payload, me) => this.signMsg(payload, this.localKeys.get(me)!),
+      send: (to, msg) => { this.deliver('list', msg, [to]); },
+      kept: cid => this.watch.noteFile(cid),
+    });
     const spotMemory = new SpotCheckMemory();
     this.spotCheckDeps = {
       ledger, store, localKeys,
@@ -648,6 +699,37 @@ export class StorageManager extends EventEmitter {
     if (shown > 0) this.onProviderReachable();   // what waited for a countable provider need not sit out its backoff
   }
 
+  /** Ask the relays where these can be reached: their own signed beacons, used through `addrOf` only. */
+  private async findAddresses(pubs: string[]): Promise<void> {
+    if (pubs.length === 0 || !this.presenceTransport) return;
+    for (const env of await this.presenceTransport.fetch(pubs).catch(() => [])) this.presence.accept(env);
+  }
+
+  /** Is this account a person's, or a device of one? Asked of the relays, and checked here (holder-proofs.ts). */
+  private async isPerson(pub: string): Promise<boolean> {
+    if (this.proofs.countedHumanOf(pub) === undefined && this.genesisTransport) {
+      this.proofs.ingest(await this.genesisTransport([pub]).catch(() => []), [pub]);
+    }
+    return this.proofs.countedHumanOf(pub) !== undefined;
+  }
+
+  /** The provider account served from this device. */
+  private servingPub(): string | undefined {
+    return [...this.localKeys.keys()].find(pub => this.isServing(pub) && this.servesFromThisDevice(pub));
+  }
+
+  /** Wire what the relays, all of them, say about a file (node.ts). */
+  setRelayWord(ask: (cid: string, owner: string) => Promise<RelayWord | undefined>): void {
+    this.relayWord = ask;
+  }
+
+  private async callStandIn(to: string, c: { list: HolderList; parts: string[]; missing: string[] }): Promise<void> {
+    const from = this.servingPub(), keys = from && this.localKeys.get(from), addr = await this.store.getSmokeHostname();
+    if (!from || !keys || !addr) return;
+    const call = { ...c, from, addr, to, ts: Date.now() };
+    this.deliver('stand-in', { ...call, sig: this.signMsg(callPayload(this.ledger.network, call), keys) }, [to]);
+  }
+
   private lastPresenceAsk = 0;
 
   /**
@@ -721,14 +803,18 @@ export class StorageManager extends EventEmitter {
     onFound: () => void = () => {}, isCurrent: () => boolean = () => true,
   ): Promise<void> {
     const keys = pickAcrossLists(lists, pub => this.localKeys.has(pub));
+    // Stand-ins may have it when its holders are gone (watch.ts); most do not, so they are asked only then.
+    const standIns = pickAcrossLists(lists.map(l => ({ holders: l.standIns })), pub => this.localKeys.has(pub) || keys.includes(pub));
     const own = await this.store.getSmokeHostname().catch(() => undefined);
     const note = (final: boolean) => {
-      const addrs = keys.map(pub => this.addrOf(pub)).filter((a): a is string => !!a && a !== own);
+      const addrsOf = (pubs: string[]) => pubs.map(pub => this.addrOf(pub)).filter((a): a is string => !!a && a !== own);
+      let addrs = addrsOf(keys);
+      if (final && addrs.length < 3) addrs = [...addrs, ...addrsOf(standIns)];
       if (!isCurrent() || (addrs.length === 0 && !final)) return;
       this.listed.set(cid, addrs);
       if (addrs.length > 0) onFound();
     };
-    await this.refreshPresence(uploaders, keys, () => note(false));
+    await this.refreshPresence(uploaders, [...keys, ...standIns], () => note(false));
     note(true);
   }
 
@@ -775,7 +861,12 @@ export class StorageManager extends EventEmitter {
     this.store.onReadReceipt = (env) => this.economy.acceptReadReceipt(env);
     this.store.onProviderProof = async (nonce) => answerProviderProof(
       nonce, await this.store.getSmokeHostname(), this.localKeys, pub => (this.providerOf(pub)?.capacityGB ?? 0) > 0);
-    this.store.mayAskShelf = async (q) => mayAskShelf(q, { address: await this.store.getSmokeHostname(), claims: cid => this.store.getClaims(cid) });
+    this.store.mayAskShelf = async (q) => mayAskShelf(q, {
+      address: await this.store.getSmokeHostname(),
+      claims: cid => this.store.readClaims(cid), partsOf: root => this.store.partsOf(root), takingIn: root => this.standIn.takingIn(root),
+      ownerAsked: owner => this.watch.ownerAsked(owner),
+      outdated: (asker, list) => { void this.lists.handOver(asker, list); },
+    });
     this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
     this.store.onCustodyLost = (files) => { void this.dropLostCustody(files); };
     // Every app read reports here (PROPOSALS D10).
@@ -824,6 +915,7 @@ export class StorageManager extends EventEmitter {
 
     this.scheduleNextSpotCheck();
     this.scheduleNextShelfCheck(true);
+    this.scheduleNextWatch();
 
     // Sweep observations and re-emit so time-based figures stay current.
     // Re-post presence on the same cadence: a relay holds beacons in memory, so
@@ -846,6 +938,7 @@ export class StorageManager extends EventEmitter {
     this.started = false;
     if (this.spotCheckTimer) { clearTimeout(this.spotCheckTimer); this.spotCheckTimer = null; }
     if (this.shelfTimer) { clearTimeout(this.shelfTimer); this.shelfTimer = null; }
+    if (this.watchTimer) { clearTimeout(this.watchTimer); this.watchTimer = null; }
     if (this.repairTimer) { clearTimeout(this.repairTimer); this.repairTimer = null; }
     if (this.statsRefreshInterval) { clearInterval(this.statsRefreshInterval); this.statsRefreshInterval = null; }
     if (this.reannounceInterval) { clearInterval(this.reannounceInterval); this.reannounceInterval = null; }
@@ -865,6 +958,9 @@ export class StorageManager extends EventEmitter {
     this.files.clear();
     this.holderLists.clear();
     this.listed.clear();
+    this.watch.clear();
+    this.standIn.clear();
+    this.lists.clear();
     this.signals.clear();
     this.withdrawalClock.clear();
     this.selfAddrAt.clear();
@@ -1128,6 +1224,16 @@ export class StorageManager extends EventEmitter {
     }, pollIntervalMs(base, 1));
   }
 
+  /** Hourly, like the owner's own check it stands in for. */
+  private scheduleNextWatch(): void {
+    if (!this.started) return;
+    this.watchTimer = setTimeout(() => {
+      this.watch.round()
+        .catch(err => console.warn('[StorageManager] a round of watching stopped:', err))
+        .finally(() => this.scheduleNextWatch());
+    }, pollIntervalMs(spotCheckBaseMs(), 1));
+  }
+
   /** Calibrate ONE stale provider per sweep, on the spot-check timer (calibration-book.ts). */
   private async runDueCalibration(): Promise<void> {
     if (!this.started) return;
@@ -1182,6 +1288,12 @@ export class StorageManager extends EventEmitter {
           return;
         case 'receipt':
           if (isStorageReceipt(m)) this.handleDeliveredReceipt(m as unknown as StorageReceipt);
+          return;
+        case 'list':
+          await this.lists.heard(m);
+          return;
+        case 'stand-in':
+          await this.standIn.called(m);
           return;
         default:
           console.warn(`[StorageManager] Ignored a storage message of unknown kind "${String(kind).slice(0, 32)}"`);
@@ -1240,8 +1352,11 @@ export class StorageManager extends EventEmitter {
    * (selection.ts): this device excluded, and only ones that would COUNT — their
    * human shown (D33.2), at most one per failure domain and declared device, and
    * none in one that the file's live `holders` already fill. `after`: taken only when the others do not suffice.
+   * `first`: before anyone else, in this order — a file's stand-ins were picked by the same rule, and may have it by now.
    */
-  selectProviders(count: number, holders: Iterable<string> = [], after: ReadonlySet<string> = new Set()): StorageProvider[] {
+  selectProviders(
+    count: number, holders: Iterable<string> = [], after: ReadonlySet<string> = new Set(), first: readonly string[] = [],
+  ): StorageProvider[] {
     const allProviders = this.ledger.getStorageProviders();
     // A provider with no address cannot be sent its request: no topic reaches
     // it any more (D8). Its beacon, once asked for, makes it a candidate again.
@@ -1269,10 +1384,17 @@ export class StorageManager extends EventEmitter {
         `${p.pub.slice(0, 12)}… cap=${p.capacityGB}GB score=${p.score.toFixed(3)} country=${p.countryCode ?? '?'}`));
     }
 
-    const picked = pickSpread(candidates.filter(p => !after.has(p.pub)), count, Math.random, { domainOf, used, near });
+    const picked: StorageProvider[] = [], take = (p: StorageProvider) => {
+      picked.push(p); near.push(p); used.add(domainOf(p.pub)!); used.add(declaredDomain(p));
+    };
+    for (const pub of first) {
+      const p = candidates.find(c => c.pub === pub);
+      if (picked.length < count && p && !after.has(pub) && !used.has(domainOf(pub)!) && !used.has(declaredDomain(p))) take(p);
+    }
+    const rest = pickSpread(candidates.filter(p => !after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near });
+    rest.forEach(take);
     if (picked.length >= count || after.size === 0) return picked;
-    for (const p of picked) { used.add(domainOf(p.pub)!); used.add(declaredDomain(p)); }
-    return [...picked, ...pickSpread(candidates.filter(p => after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near: [...near, ...picked] })];
+    return [...picked, ...pickSpread(candidates.filter(p => after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near })];
   }
 
   /** Remote providers holding a live lease, addressed or not. */
@@ -1366,7 +1488,7 @@ export class StorageManager extends EventEmitter {
       // `planRepair` drops lapsed holders (or the set grows without bound) and
       // picks what the shortfall needs. Select ONCE — it is randomised, so a
       // second call would offer a different set than the plan names.
-      const offered = keys ? this.selectProviders(target, tracked.confirmedProviders, this.dropped.of(cid, now)) : [];
+      const offered = keys ? this.selectProviders(target, tracked.confirmedProviders, this.dropped.of(cid, now), tracked.listed?.standIns) : [];
       const plan = planRepair({
         holders: tracked.confirmedProviders,
         isLive: pub => this.ledger.isProviderLive(pub, now),

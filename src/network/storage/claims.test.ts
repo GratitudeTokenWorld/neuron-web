@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  admitClaim, withdrawClaim, parseClaimSet, claimOf, heldForSomeone, coveredBy, attestedClaimant,
+  admitClaim, withdrawClaim, withList, parseClaimSet, claimOf, heldForSomeone, coveredBy, attestedClaimant,
   MAX_CLAIMANTS_PER_CID, MAX_OWNER_OPEN_CHARS, type ClaimSet,
 } from './claims';
 import { generateKeyPair } from '../../engine/core/keys';
@@ -109,6 +109,30 @@ describe('the claimant set per held CID (D18)', () => {
     expect(coveredBy({ claims: [{ uploaderPub: 'k1', publishedAt: 5 }] }, root)).toBe(false);   // published again after
     expect(coveredBy({ claims: [{ uploaderPub: 'other', publishedAt: 0 }] }, root)).toBe(false);
     expect(coveredBy({ claims: [], pinned: true }, root)).toBe(false);
+  });
+});
+
+describe('the owner\'s list of the file, kept with its claim', () => {
+  const A = '02' + 'a'.repeat(64), B = '02' + 'b'.repeat(64);
+  const list = (owner: string, timestamp: number) =>
+    ({ cid: 'root', owner, timestamp, holders: ['02' + '1'.repeat(64)], standIns: [], parts: '0'.repeat(64), signature: 'f'.repeat(128) });
+  const two = () => admitClaim(admitClaim(null, { uploaderPub: A, publishedAt: 1 }).set, { uploaderPub: B, publishedAt: 1 }).set;
+
+  it('only the owner\'s own claim takes it, only the newest, and it outlives a newer publish and a restart', () => {
+    let set = withList(two(), list(A, 5))!;
+    expect(set.claims.map(c => c.list?.timestamp)).toEqual([5, undefined]);
+    expect(withList(set, list(A, 5))).toBeUndefined();
+    expect(withList(set, list(A, 4))).toBeUndefined();
+    expect(withList(set, list('02' + 'c'.repeat(64), 9))).toBeUndefined();
+    set = admitClaim(set, { uploaderPub: A, publishedAt: 9 }).set;
+    expect(claimOf(parseClaimSet(JSON.parse(JSON.stringify(set))), A)).toEqual({ uploaderPub: A, publishedAt: 9, list: list(A, 5) });
+  });
+
+  it('goes with the claim, and a damaged one leaves the claim', () => {
+    const set = withList(two(), list(A, 5))!;
+    expect(admitClaim(withdrawClaim(set, A).set, { uploaderPub: A, publishedAt: 10 }).set.claims.some(c => c.list)).toBe(false);
+    const bad = { claims: [{ uploaderPub: A, publishedAt: 1, list: { ...list(A, 5), holders: 'x' } }] };
+    expect(parseClaimSet(bad)!.claims).toEqual([{ uploaderPub: A, publishedAt: 1 }]);
   });
 });
 

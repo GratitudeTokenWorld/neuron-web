@@ -26,7 +26,7 @@ const alice = generateKeyPair(), bob = generateKeyPair();
 const yes = () => true;
 
 function list(kp: KeyPair, timestamp: number, over: Partial<HolderList> = {}): HolderList {
-  const l = { cid: CID, owner: kp.pub, timestamp, holders: [id(1), id(2)], ...over };
+  const l = { cid: CID, owner: kp.pub, timestamp, holders: [id(1), id(2)], standIns: [id(5)], parts: 'ab'.repeat(32), ...over };
   return { ...l, signature: sign(holderListPayload(l, 'testnet'), kp.priv) };
 }
 function row(kp: KeyPair, timestamp: number, removed?: true, cid = CID): Promise<boolean> {
@@ -49,6 +49,7 @@ describe('acceptHolderList', () => {
     expect(accept(list(alice, NOW))).toBe('no-live-record');
     await row(alice, NOW - 1);
     expect(accept({ ...list(alice, NOW), holders: ['victim-address'] })).toBe('malformed');
+    expect(accept(list(alice, NOW, { private: true }))).toBe('private');
     expect(accept(list(alice, NOW + MAX_FUTURE_SKEW_MS + 1))).toBe('future');
     expect(accept(list(alice, NOW - 2))).toBe('no-live-record');                                    // from before the announcement
     expect(accept(list(alice, NOW, { cid: 'another' }))).toBe('no-live-record');
