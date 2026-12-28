@@ -9,7 +9,7 @@ import { verify as engineVerify } from '../src/engine/core/keys.js';
 import { MAX_FUTURE_SKEW_MS } from '../src/engine/core/timestamps.js';
 import { isWellFormedFileRecord, payloadFor, tombstoneExpired } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
-import { trimOldest } from '../src/engine/net/bounded-store.js';
+import { trimFairest } from '../src/engine/net/bounded-store.js';
 import { ARCHIVE_ENABLED, FILES_FILE, dlog } from './config.js';
 import { atomicWrite, readStoredList } from './persist.js';
 
@@ -18,7 +18,7 @@ export type StoredFileRecord = FileRecord & { network: string };
 
 export const fileStore = new Map<string, StoredFileRecord>();
 let filesDirty = false;
-// Big but bounded, and never silent: past this the oldest are dropped AND logged.
+// Big but bounded, and never silent: past this the humans with most records lose their oldest, AND it is logged.
 export const MAX_FILE_RECORDS = 200_000;
 // Overflow trims to MAX - headroom, so the full-store sort runs once per 2,000
 // writes rather than on every gossiped record (bounded-store.ts).
@@ -66,9 +66,9 @@ export function retireExpiredTombstones(now = Date.now()) {
   }
 }
 
-/** Is this account's open archived here (engine-blocks.ts → engineBlockStore.hasOpen); set there. */
-let opened: (network: string, pub: string) => boolean = () => false;
-export function setFileOpenGate(fn: typeof opened) { opened = fn; }
+/** The human behind this account, or undefined when its open is not archived here; set by engine-blocks.ts. */
+let humanOf: (network: string, pub: string) => string | undefined = () => undefined;
+export function setFileHumans(fn: typeof humanOf) { humanOf = fn; }
 
 /** Verify a file record's signature against the uploader's ENGINE id (compressed hex, not a JWK). */
 function verifyFileSignature(signature: unknown, pub: unknown, payload: string) {
@@ -93,15 +93,17 @@ export async function archiveFileRecord(rec: unknown, network: string, now = Dat
   if (existing && Number(existing.timestamp) >= Number(rec.timestamp)) return false;
   if (!verifyFileSignature(rec.signature, rec.uploaderPub, payloadFor(rec))) return false;
   // A tombstone is stored, not deleted: an absent row cannot tell a holder it was withdrawn.
+  fileStore.delete(key);   // insertion order = last update here
   fileStore.set(key, { ...rec, network });
   filesDirty = true;
   // O(1) per write: expired tombstones go on TOMBSTONE_SWEEP_MS, and the cap
-  // sorts only when a write pushes the store past it (amortized by headroom).
-  // Keys without an archived open go first: they are free, and a flood of them
-  // pushed out people's records, and with a record its holder list.
-  const dropped = trimOldest(fileStore, MAX_FILE_RECORDS, FILE_TRIM_HEADROOM,
-    (r) => Number(r.timestamp) - (opened(r.network, r.uploaderPub) ? 0 : Number.MAX_SAFE_INTEGER));
-  if (dropped > 0) console.log(`[Archive] File store at cap — dropped ${dropped} record(s), accounts without an open first`);
+  // scans only when a write pushes the store past it (amortized by headroom).
+  // Shares are per human, and keys without an archived open, which are free, have one human's share together. By the
+  // signers' own times, one person's flood pushed out everybody's older records: those of owners long away, and the
+  // tombstones that keep a deleted file deleted.
+  const dropped = trimFairest(fileStore, MAX_FILE_RECORDS, FILE_TRIM_HEADROOM,
+    (r) => `${r.network}:${humanOf(r.network, r.uploaderPub) ?? ''}`);
+  if (dropped > 0) console.log(`[Archive] File store at cap — dropped ${dropped} record(s), from the humans with most`);
   dlog(`[Archive] Stored file record cid=${String(rec.cid).slice(0, 16)}…${rec.removed ? ' (withdrawn)' : ''}`);
   return true;
 }

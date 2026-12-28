@@ -19,7 +19,6 @@ async function doRemoveFromLibrary(cid: string): Promise<void> {
     const keys = node.localKeys.get(record.ownerPub);
     if (keys) {
       await node.deleteContent(cids, record.ownerPub, keys).catch(() => {});
-      await node.storage.removeFileAnnouncement(cid, record.ownerPub, keys).catch(() => {});
     } else {
       for (const c of cids) await node.store.deleteBlock(c).catch(() => {});
     }
@@ -131,8 +130,6 @@ export function wireStorageLibrary(): void {
       removeFromContentLibrary(cid);
       addToContentLibrary({ ...record, cid: newCid, contentCid: newContentCid, chunkCids: newChunkCids, isStream: newIsStream, sizeBytes: data.length, mimeType, timestamp: Date.now() });
 
-      // Update global file index: remove old, announce new
-      await node.storage.removeFileAnnouncement(cid, record.ownerPub, acc.keys).catch(() => {});
       node.storage.announceFile(newCid, data.length, mimeType, record.ownerPub, acc.keys, record.encrypted === false).catch(() => {});
 
       toast('Content replaced successfully', 'success');

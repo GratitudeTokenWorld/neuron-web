@@ -51,6 +51,15 @@ describe('where copies go', () => {
     expect(r.copies).toBeGreaterThan(0.15);   // 5 % of the devices: why stated space must be capped and proven
   });
 
+  it('a device\'s own word on how long it waited cannot be used: a group that lies about it gets most copies', () => {
+    const o = { ring: 50, files: 600 };
+    const none = ringCapture(spread(16), o), honest = ringCapture(queued(), o), lie = ringCapture(queued(), { ...o, lie: true });
+    expect(none.copies).toBeLessThan(0.45);
+    expect(honest.copies).toBeLessThan(0.45);
+    expect(lie.copies).toBeGreaterThan(0.6);
+    expect(lie.half).toBeGreaterThan(0.85);
+  });
+
   it('extra copies by heat keep the busiest copy near the mean wherever the readers are, and keep the first ten', () => {
     for (const hot of ['Asia/Kolkata', 'America/Sao_Paulo', 'Australia/Sydney']) {
       const rand = rng(3), ds = network(3000, rand), h = { hot, share: 0.6, copies: 100 };

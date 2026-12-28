@@ -26,6 +26,8 @@ export interface Device {
   since?: number;
   /** One of a group that joined to get whole files among themselves (`ringCapture`). */
   ring?: boolean;
+  /** Says it has waited for ever, whatever it got (`ringCapture` with `lie`). */
+  liar?: boolean;
 }
 
 export function rng(seed: number): () => number {
@@ -59,7 +61,7 @@ export function network(n: number, rand: () => number): Device[] {
 export type Rule = (devices: readonly Device[], copies: number, size: number, rand: () => number) => Device[];
 const free = (d: Device) => d.offered - d.used;
 
-/** The app today (selection.ts → pickAcrossRegions): one per time zone in turn, by offered space up to 100 GB. */
+/** The app until 2026-12-29: one per time zone in turn, by offered space up to 100 GB. */
 export const today: Rule = (ds, copies, size, rand) => {
   const zones = new Map<string, Device[]>();
   for (const d of ds) if (free(d) >= size) (zones.get(d.place.zone) ?? zones.set(d.place.zone, []).get(d.place.zone)!).push(d);
@@ -84,7 +86,7 @@ export const mostFree: Rule = (ds, copies, size) =>
 export const farthest: Rule = (ds, copies, size, rand) => spread(Infinity)(ds, copies, size, rand);
 
 /**
- * Lucian's order made into one rule: for each copy, draw `d` devices by FREE space and keep the one farthest from the
+ * The app (network/storage/selection.ts → pickSpread, with 16). Lucian's order made into one rule: for each copy, draw `d` devices by FREE space and keep the one farthest from the
  * copies already placed. `d` is the balance: 1 = free space only, all = geography only.
  */
 export const spread = (d: number): Rule => (ds, copies, size, rand) => {
@@ -112,7 +114,7 @@ export const spread = (d: number): Rule => (ds, copies, size, rand) => {
  */
 export function queued(d = 16, near = 0.5, space = true): Rule {
   let now = 0;
-  const waited = (x: Device) => (now - (x.since ?? 0)) * (space ? free(x) : 1);
+  const waited = (x: Device) => x.liar ? Infinity : (now - (x.since ?? 0)) * (space ? free(x) : 1);
   return (ds, copies, size, rand) => {
     now++;
     const left = ds.filter(x => free(x) >= size), out: Device[] = [];
@@ -156,14 +158,14 @@ export function line(o: { head?: number; space?: boolean } = {}): Rule {
  * offering 1 TB. Of the files placed after that: the share of all copies the group got, and of files where it got at
  * least half, or all, of the copies (such a file needs no real copy anywhere).
  */
-export function ringCapture(rule: Rule, o: { devices?: number; ring?: number; files?: number; size?: number; seed?: number } = {}): { copies: number; half: number; all: number } {
+export function ringCapture(rule: Rule, o: { devices?: number; ring?: number; files?: number; size?: number; seed?: number; lie?: boolean } = {}): { copies: number; half: number; all: number } {
   const { devices = 1000, ring = 20, files = 3000, size = 1, seed = 1 } = o;
   const rand = rng(seed), ds = network(devices - ring, rand);
   let got = 0, half = 0, all = 0;
   for (let f = 0; f < files * 2; f++) {
     if (f === files) for (let i = 0; i < ring; i++) {
       const place = PLACES[i % PLACES.length]!;
-      ds.push({ place, lat: place.lat, lon: place.lon, offered: 1000, used: 0, since: f, ring: true });
+      ds.push({ place, lat: place.lat, lon: place.lon, offered: 1000, used: 0, since: f, ring: true, liar: o.lie });
     }
     const at = rule(ds, 10, size, rand);
     for (const d of at) d.used += size;

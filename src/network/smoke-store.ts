@@ -281,7 +281,10 @@ export class SmokeStore {
       fs: this.fs,
       opfs: this.opfs,
       blocks: this.blocks,
-      shelf: async (q) => { const who = await this.mayAskShelf?.(q); return who && answerShelf(q, who === 'human'); },
+      shelf: async (q) => {
+        const who = await this.mayAskShelf?.(q);
+        return who && answerShelf(q, who === 'human', async cid => !!claimOf(await this.readClaims(cid), q.owner));
+      },
       onReadReceipt: () => this.onReadReceipt,
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
@@ -1035,11 +1038,13 @@ export class SmokeStore {
   /** Who a held CID is held for — its claimant set (storage/claims.ts), or null when none was recorded. */
   async getClaims(cidStr: string): Promise<ClaimSet | null> {
     this.assertStarted();
-    try {
-      if (!(await this.fs.exists(`/cached-meta/${cidStr}`))) return null;
-      const bytes = await this.fs.read(`/cached-meta/${cidStr}`);
-      return parseClaimSet(JSON.parse(new TextDecoder().decode(bytes)));
-    } catch { return null; }
+    return this.readClaims(cidStr).catch(() => null);
+  }
+
+  /** The same, but a store that does not answer throws: it is not "held for nobody". */
+  private async readClaims(cidStr: string): Promise<ClaimSet | null> {
+    if (!(await this.fs.exists(`/cached-meta/${cidStr}`))) return null;
+    return parseClaimSet(JSON.parse(new TextDecoder().decode(await this.fs.read(`/cached-meta/${cidStr}`))));
   }
 
   /**

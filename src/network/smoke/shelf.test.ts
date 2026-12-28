@@ -92,6 +92,15 @@ describe('one question about many blocks', () => {
     expect(order.slice(0, 3)).toEqual(['k0', 'alice', 'bob']);   // the one being answered is finished
   });
 
+  it('of a block held for somebody else it says what it says of one it has not; of one it cannot look up, that it cannot', async () => {
+    const answer = shelfAnswerer(disk({ mine: bytes(100), theirs: bytes(100) }));
+    const got = await answer({ owner: 'o', nonce: NONCE, blocks: ['mine', 'theirs', 'none', 'broken'] }, true, async (cid) => {
+      if (cid === 'broken') throw new Error('disk');
+      return cid === 'mine';
+    });
+    expect(shelfWords(got!, 4)).toEqual([shelfWordOf(NONCE, 'mine', bytes(100)), GONE, GONE, UNSURE]);
+  });
+
   it('over the block server: one word a block; busy is 503; a malformed or oversized question is 400', async () => {
     const held = { b1: bytes(10_000), b2: bytes(20) };
     const answerer = shelfAnswerer(disk(held));

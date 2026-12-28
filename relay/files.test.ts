@@ -4,7 +4,7 @@ import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { payloadFor, tombstoneRetainMs } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import {
-  archiveFileRecord, fileKey, fileStore, retireExpiredTombstones, setFileOpenGate, MAX_FILE_RECORDS, MAX_FUTURE_SKEW_MS,
+  archiveFileRecord, fileKey, fileStore, retireExpiredTombstones, setFileHumans, MAX_FILE_RECORDS, MAX_FUTURE_SKEW_MS,
 } from './files.js';
 
 const NOW = 1_800_000_000_000;
@@ -108,7 +108,7 @@ describe('the cap', () => {
   it('a flood of newer records from free keys pushes out its own, not a person\'s', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const person = generateKeyPair(), free = generateKeyPair();
-    setFileOpenGate((_n, pub) => pub === person.pub);
+    setFileHumans((_n, pub) => (pub === person.pub ? pub : undefined));
     try {
       const r = fileRec(person, NOW - 1_000_000);
       await archiveFileRecord(r, 'testnet', NOW);
@@ -117,6 +117,22 @@ describe('the cap', () => {
       expect(await archiveFileRecord(fileRec(free, NOW), 'testnet', NOW)).toBe(true);
       expect(fileStore.size).toBeLessThan(MAX_FILE_RECORDS);
       expect(fileStore.has(fileKey('testnet', r))).toBe(true);
-    } finally { setFileOpenGate(() => false); vi.restoreAllMocks(); }
+    } finally { setFileHumans(() => undefined); vi.restoreAllMocks(); }
+  });
+
+  it('one person\'s flood, over any number of devices, pushes out neither the records of an owner long away nor its deletions', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const away = generateKeyPair(), phone = generateKeyPair(), laptop = generateKeyPair();
+    setFileHumans((_n, pub) => (pub === away.pub ? 'away' : 'flooder'));
+    try {
+      const kept = fileRec(away, NOW - 1_000_000_000), gone = fileRec(away, NOW - 1_000_000_000, { cid: 'bafy-other', removed: true });
+      for (const r of [kept, gone]) expect(await archiveFileRecord(r, 'testnet', NOW)).toBe(true);
+      const junk = [phone, laptop].map(by => ({ ...fileRec(by, NOW), network: 'testnet' }));
+      for (let i = 0; fileStore.size < MAX_FILE_RECORDS; i++) fileStore.set(`testnet:j${i}`, junk[i % 2]!);
+      expect(await archiveFileRecord(fileRec(phone, NOW), 'testnet', NOW)).toBe(true);
+      expect(fileStore.size).toBeLessThan(MAX_FILE_RECORDS);
+      expect(fileStore.has(fileKey('testnet', kept))).toBe(true);
+      expect(fileStore.get(fileKey('testnet', gone))?.removed).toBe(true);
+    } finally { setFileHumans(() => undefined); vi.restoreAllMocks(); }
   });
 });

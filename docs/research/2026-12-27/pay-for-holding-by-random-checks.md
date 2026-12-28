@@ -161,6 +161,12 @@ A line for the whole network would need a list of it, so the 16 are drawn from t
 stop a group: 50 devices of 1,000 that each state 1 TB get 26 % of all copies, by their space, and at least half the copies of 8 % of files, with
 or without it; none got a file whole. That is for proven space and the limit per human.
 
+**The line cannot be built on a device's word** (2026-12-29, `ringCapture`, DERIVED). An uploader does not see when others last gave a device something. If the
+device says it, the same 50 devices, claiming to have waited for ever, get **70 %** of the copies, at least half the copies of 94 % of files and 4 % of
+files whole; honest about it, 29 %; without any line, 33 %. So the app now picks by distance and free space (`selection.ts` → `pickSpread`), and the
+line waits for evidence: the relays could note when a device last signed for a new file, from the receipts uploaders already get, which it cannot deny. That fits the step in which
+places and space are proven, (3) below. Without the line one device in twenty waits 3,150 files for its next one, with it 1,310 (`waited.mts`, 5,000 files).
+
 **Extra copies by heat.** Each goes to the place with the most reads per copy already there, to a device drawn by free
 space. The first ten never move. With 100 copies and 60 % of the readers in one place, the busiest copy serves 2 times the
 average, against 10 to 30 times when the extra copies are only spread evenly.
@@ -389,31 +395,36 @@ check either: a false "gone" gave an honest holder's place to a friend (F1), eve
 wrong (F4), two replacements for one place could not be put in order, the order outlived a deletion (F3), and the owner, once back, would have
 refused the new holders (F7).
 
-*Now: the owner names the stand-ins itself, and nobody can put anybody out.*
-1. *The list.* The list of holders the owner signs (D32 (a)) also names up to 20 **stand-ins**, picked by the owner like the holders, in an order. They store nothing
-   and need not know of it. The owner sends the list to the holders when it changes. For a public file the relays have it too, as today; a list of
-   a private file says so in the signed part, and relays refuse it.
-2. *Who watches, and when.* A holder that had no question from the owner for a day watches in its place: once a day it asks other holders of the
-   same files the shelf question (one question a pair of devices, for all the files both have; at most 200 devices a day, the longest unasked
-   first), signed with its own key and with the list beside it. It has the file, so it knows the right answer. The owner's first question ends the watching.
-3. *What counts as missing.* "Not here", or a wrong answer: at once. Silence: only by what this holder has itself seen: 3 days with eight or more
-   holders still answering, 24 hours with six or seven, 12 hours with fewer. When nobody answers, or more than a fifth of all the devices it
+*Now: the owner names the stand-ins itself, and nobody can put anybody out.* Attacked too (2026-12-29); what follows has the corrections in it.
+1. *The list.* The list of holders the owner signs (D32 (a)) also names **stand-ins**, picked by the owner like the holders, in an order, 30 names in all. They store
+   nothing and need not know of it. The owner sends the list to the holders when it changes. For a public file the relays have it too, as today; a list of
+   a private file says so in the signed part, and relays refuse it. The newest list counts: a holder shown a newer one takes it, and answers nobody whom its own does not name.
+2. *Who watches, and when.* A holder that had no question from the owner for a day watches in its place: it asks the others of the file's 30 names
+   the shelf question, one question a pair of devices for all the files both are named for, signed with its own key; no list travels with it, only its date. It has the file,
+   so it knows the right answer. (The owner's own visit of a few minutes is enough to repair: it only sends out requests, and the new holders fetch from the old ones.)
+3. *What counts as missing.* "Not here", or a wrong answer: at once. Silence: three unanswered questions in a row, over at least 3 days when eight or more
+   answer, 24 hours with six or seven, 12 hours with fewer. When nobody answers, or more than a fifth of all the devices it
    watches (ten or more) fell silent within the same day, it waits unless five or fewer are left: that is an outage, not a loss.
-4. *What it does.* With fewer than ten left it calls the next stand-in on the list, one a file and hour; the second holder on the list waits an hour longer, and so on.
-   **It puts nobody out**, and nobody else learns what it thinks of the others.
-5. *The stand-in looks for itself.* It takes the file only if: the list names it and is signed by the owner, for this network, and not older than allowed; the caller is on
-   the list too; the relays have the owner's live record of the file and none that answers has a withdrawal; fewer than ten others on the list give the right
-   answer to its own question (it fetches the root block first, so it knows the right one). Then it fetches the file from the holders and answers like any of them.
-6. *Readers and the owner.* A reader that finds no holder tries the stand-ins on the same list. The owner, back, asks the stand-ins of its short files too, fetches
+   Stand-ins that have the file count like holders, so the calls end when ten are there.
+4. *A deletion looks like a loss.* When more than half of the names say "not here", and always before a call, the holder first asks the relays for a withdrawal. It goes on only
+   if every relay it knows answered, two at least, and none has one. If one has, it drops the file itself.
+5. *What it does.* With fewer than ten it calls the next stand-in on the list, one a file and hour, and names the blocks it found missing. **It puts nobody out.**
+6. *The stand-in looks for itself.* It takes the file only if: the owner's list, newest it can find among those it asks, names it and the caller; the owner is
+   shown to be a person; it has offered room; every relay answers and none has a withdrawal; and, for the root **and each block named by the
+   caller** (which it fetches first, so it knows the right answer), fewer than ten others answer rightly. If silence alone makes them fewer than ten and more than four are left, it asks again 12 hours
+   later before it takes anything. What it takes is a spare: the first to go when its owner needs the room.
+7. *Readers and the owner.* A reader that finds no holder tries the stand-ins on the same list. The owner, back, asks the stand-ins of its short files too, fetches
    the file from those that have it, as from any new holder (D7), and counts them: it chose them itself.
 
-*What a liar can do:* call stand-ins without need. Each looks for itself, so with ten good copies nothing happens; while some are switched off, extra copies
-arise, never more than the 20 the owner named. Nobody loses a place, and no place can be given to a friend.
+*What a liar can do:* call stand-ins without need. Each looks for itself, so with ten good copies nothing happens; while many are switched off for
+half a day, extra copies arise, never past the 30 names. Nobody loses a place, and no place can be given to a friend.
 
-*How long it lasts.* With 30 names and 30 % of devices leaving a year, a file whose owner never returns is gone after five years with a chance of 0.4 %, against
-16 % without repair (DERIVED: 0.83 to the 30th and the 10th power). It ends sooner if the list expires: a list counts for 15 days today, because relays forget a deletion
-after 30. Proposed: a list counts for a year after the owner was last on, a deletion is remembered for two (about 24 times as many remembered
-deletions; the relays' limit of 200,000 records stays).
+*How long it lasts* (DERIVED, 30 % of devices leaving a year, an owner that never returns): lost after five years with a chance of 16 % without repair, 6.4 % if a
+list counts for a year, 0.4 % if it counted for all five. Today a list counts for 15 days, because relays forget a deletion after 30. Proposed: a year after the owner was last on, and a deletion remembered for
+two. The relays' record store keeps shares per human since 2026-12-29, so a flood no longer pushes deletions out.
+
+*Not solved:* an owner that lost its device does not know who holds its **private** files, stand-ins or not (the relays have no list of them); such a list, locked with the owner's key, could be kept there. A holder
+of 500,000 small files watches slowly: about eleven days a round. Whoever holds a place and answers by asking another holder still passes; only the timed check sees that.
 
 *Not paid.* A stand-in earns nothing until the payment is built.
 

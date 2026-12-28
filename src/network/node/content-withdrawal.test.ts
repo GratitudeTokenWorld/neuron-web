@@ -69,10 +69,28 @@ const tombstone = (cid: string, signer: KeyPair, signerPub: string, timestamp: n
   signature: signStorageMsg(fileRemovePayload(cid, signerPub, timestamp), signer),
 });
 
+describe('owner\'s node: a deletion reaches the relays, whoever asked for it', () => {
+  it('delete and replace each post the withdrawal of the old root, once', async () => {
+    const { n } = node(['m1', 'c', 'm2']);
+    const posted: Array<{ cid: string; removed?: boolean }> = [];
+    (n.storage as unknown as { net: { publishFileAnnouncement(r: never): void } }).net.publishFileAnnouncement = r => { posted.push(r); };
+    await n.deleteContent(['m1', 'c'], alicePub, alice);
+    expect(posted.map(r => [r.cid, r.removed])).toEqual([['m1', true]]);
+    posted.length = 0;
+    vi.spyOn(n.storage, 'replaceContent').mockResolvedValue({ providers: [] });
+    await n.replaceContent(['m2', 'c'], ['m3', 'c'], alicePub, alice);
+    expect(posted.map(r => [r.cid, r.removed])).toEqual([['m2', true]]);
+    posted.length = 0;
+    await n.replaceContent(['m3', 'c'], ['m3', 'd'], alicePub, alice);   // the same root goes on
+    expect(posted).toEqual([]);
+  });
+});
+
 describe('owner\'s node: replaceContent', () => {
   it('keeps the bytes the new version still lists (same content, new meta)', async () => {
     const { n, files } = node(['m1', 'c', 'm2']);
     vi.spyOn(n.storage, 'replaceContent').mockResolvedValue({ providers: [] });
+    vi.spyOn(n.storage, 'removeFileAnnouncement').mockResolvedValue();
     await n.replaceContent(['m1', 'c'], ['m2', 'c'], alicePub, alice);
     expect(files.has('/blocks/m1')).toBe(false);
     expect(files.has('/blocks/c')).toBe(true);

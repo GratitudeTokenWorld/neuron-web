@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import type { StorageProviderState } from '../../engine/content/provider-ledger';
-import { selectionCandidates, pickAcrossRegions, fallbackAddrs, declaredDomain } from './selection';
+import { km, network } from '../../engine/sim/placement';
+import { selectionCandidates, pickSpread, fallbackAddrs, declaredDomain } from './selection';
 
 const P = (pub: string, o: Partial<StorageProviderState> = {}): StorageProviderState =>
-  ({ pub, deviceId: '', capacityGB: 10, score: 1, ...o }) as StorageProviderState;
+  ({ pub, deviceId: '', capacityGB: 10, lastActualStoredBytes: 0, score: 1, ...o }) as StorageProviderState;
 
 /** A seeded PRNG, so a "never" assertion is checked over many draws rather than one. */
 function prng(seed: number): () => number {
@@ -37,7 +38,7 @@ describe('selectionCandidates', () => {
   });
 });
 
-describe('pickAcrossRegions', () => {
+describe('pickSpread', () => {
   it('never offers two keys on one declared device (one failure domain)', () => {
     const fleet = [
       P('a1', { deviceId: 'box-a', countryCode: 'X' }),
@@ -46,7 +47,7 @@ describe('pickAcrossRegions', () => {
       P('b1', { deviceId: 'box-b', countryCode: 'X' }),
     ];
     for (let seed = 0; seed < 200; seed++) {
-      const picked = pickAcrossRegions(fleet, 4, prng(seed));
+      const picked = pickSpread(fleet, 4, prng(seed));
       const domains = picked.map(declaredDomain);
       expect(new Set(domains).size).toBe(domains.length);
       expect(picked).toHaveLength(2);
@@ -55,25 +56,65 @@ describe('pickAcrossRegions', () => {
 
   it('treats providers without a deviceId as distinct domains', () => {
     const fleet = [P('l1'), P('l2'), P('l3')];
-    expect(pickAcrossRegions(fleet, 3, prng(1))).toHaveLength(3);
+    expect(pickSpread(fleet, 3, prng(1))).toHaveLength(3);
   });
 
   it('never returns more than asked, and nothing from nothing', () => {
     const fleet = [P('a', { deviceId: 'a' }), P('b', { deviceId: 'b' }), P('c', { deviceId: 'c' })];
-    expect(pickAcrossRegions(fleet, 2, prng(2))).toHaveLength(2);
-    expect(pickAcrossRegions([], 5)).toEqual([]);
+    expect(pickSpread(fleet, 2, prng(2))).toHaveLength(2);
+    expect(pickSpread([], 5)).toEqual([]);
   });
 
-  it('spreads across regions before doubling up in one', () => {
-    const fleet = [
-      P('x1', { deviceId: 'x1', countryCode: 'X', capacityGB: 100 }),
-      P('x2', { deviceId: 'x2', countryCode: 'X', capacityGB: 100 }),
-      P('y1', { deviceId: 'y1', countryCode: 'Y', capacityGB: 1 }),
-    ];
-    for (let seed = 0; seed < 50; seed++) {
-      const regions = pickAcrossRegions(fleet, 2, prng(seed)).map(p => p.countryCode);
-      expect(regions.sort()).toEqual(['X', 'Y']);
+  const at = (pub: string, countryCode: string | undefined, o: Partial<StorageProviderState> = {}) => P(pub, { deviceId: pub, countryCode, ...o });
+  /** How often each was picked in 300 draws of `count`. */
+  const tally = (fleet: StorageProviderState[], count: number, o: Parameters<typeof pickSpread>[3] = {}) => {
+    const n = new Map(fleet.map(p => [p.pub, 0]));
+    for (let seed = 0; seed < 300; seed++) for (const p of pickSpread(fleet, count, prng(seed), o)) n.set(p.pub, n.get(p.pub)! + 1);
+    return Object.fromEntries(n);
+  };
+
+  it('puts copies far apart: neighbours in different time zones are not far, another continent is', () => {
+    const fleet = [at('paris', 'Europe/Paris'), at('berlin', 'Europe/Berlin'), at('rome', 'Europe/Rome'), at('sydney', 'Australia/Sydney')];
+    for (let seed = 0; seed < 100; seed++) expect(pickSpread(fleet, 2, prng(seed)).map(p => p.pub)).toContain('sydney');
+  });
+
+  it('a repair looks at where the copies are that are left', () => {
+    const fleet = [at('paris', 'Europe/Paris'), at('tokyo', 'Asia/Tokyo')];
+    expect(tally(fleet, 1, { near: [{ countryCode: 'Europe/London' }] })).toEqual({ paris: 0, tokyo: 300 });
+    expect(tally(fleet, 1, { near: [{ countryCode: 'Asia/Seoul' }] })).toEqual({ paris: 300, tokyo: 0 });
+  });
+
+  it('by free space where distance does not decide: what is full counts as full, and a claim counts to 1 TB', () => {
+    const GB = 1024 ** 3;
+    const n = tally([at('full', 'Europe/Paris', { capacityGB: 500, lastActualStoredBytes: 499 * GB }), at('free', 'Europe/Paris', { capacityGB: 100 })], 1);
+    expect(n.free!).toBeGreaterThan(280);
+    const big = tally([at('boast', 'Europe/Paris', { capacityGB: 1e9 }), at('server', 'Europe/Paris', { capacityGB: 1_000 })], 1);
+    expect(Math.min(big.boast!, big.server!)).toBeGreaterThan(110);
+  });
+
+  it('one that tells no place is asked, but a crowd of them does not get the places its number would bring', () => {
+    const quiet = Array.from({ length: 20 }, (_, i) => at(`q${i}`, undefined));
+    const fleet = [...quiet, at('london', 'Europe/London'), at('tokyo', 'Asia/Tokyo'), at('lima', 'America/Lima')];
+    const n = tally(fleet, 3, { near: [{ countryCode: 'Europe/London' }] });
+    const share = quiet.reduce((a, q) => a + n[q.pub]!, 0) / 900;
+    expect(share).toBeLessThan(0.55);      // of the devices they are 87 %
+    expect(share).toBeGreaterThan(0.1);
+    expect(pickSpread(quiet, 10, prng(1))).toHaveLength(10);
+  });
+
+  it('fills a modelled network as measured (sim/placement.ts → spread)', () => {
+    const rand = prng(7), ds = network(400, rand);
+    const fleet = ds.map((d, i) => at(`d${i}`, d.place.zone, { capacityGB: d.offered }));
+    let apart = 0, mostlyOne = 0;
+    for (let f = 0; f < 300; f++) {
+      const got = pickSpread(fleet, 10, rand).map(p => ds[Number(p.pub.slice(1))]!);
+      apart += got.reduce((a, d) => a + Math.min(...got.filter(x => x !== d).map(x => km(x, d))), 0) / 10;
+      const areas = new Map<string, number>();
+      for (const d of got) areas.set(d.place.area, (areas.get(d.place.area) ?? 0) + 1);
+      if (Math.max(...areas.values()) > 5) mostlyOne++;
     }
+    expect(apart / 300).toBeGreaterThan(3_300);
+    expect(mostlyOne).toBe(0);
   });
 });
 

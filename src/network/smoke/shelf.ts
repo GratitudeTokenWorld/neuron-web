@@ -89,13 +89,16 @@ export async function localShelfWord(blocks: Pick<LocalBlocks, 'size' | 'read'>,
 }
 
 /**
+ * `mine`: is this block held for that asker? Of any other it hears "not here", like of one that is not: or whoever has one
+ * file here could find out which others this device holds, private ones too.
+ *
  * Answers questions one at a time, one per owner, so any number of askers costs one disk read at a time; undefined = busy
  * or too late. Owners shown to be people (`human`) go before the others: a key with a file here is free to make, so keys
  * alone could stand in line for ever, and they get only a few of the places.
  */
 export function shelfAnswerer(
   blocks: Pick<LocalBlocks, 'size' | 'read'>, now: () => number = Date.now,
-): (q: Pick<ShelfQuestion, 'owner' | 'nonce' | 'blocks'>, human: boolean) => Promise<Uint8Array | undefined> {
+): (q: Pick<ShelfQuestion, 'owner' | 'nonce' | 'blocks'>, human: boolean, mine?: (cid: string) => Promise<boolean>) => Promise<Uint8Array | undefined> {
   const people: Array<() => Promise<void>> = [], keys: Array<() => Promise<void>> = [], waiting = new Set<string>();
   let busy = false;
   const work = async () => {
@@ -103,7 +106,7 @@ export function shelfAnswerer(
     busy = true;
     try { for (let job = people.shift() ?? keys.shift(); job; job = people.shift() ?? keys.shift()) await job(); } finally { busy = false; }
   };
-  return (q, human) => {
+  return (q, human, mine = async () => true) => {
     if (waiting.has(q.owner) || waiting.size >= SHELF_WAITING || (!human && keys.length >= SHELF_KEYS_WAITING)) return Promise.resolve(undefined);
     waiting.add(q.owner);
     const askedAt = now();
@@ -113,7 +116,8 @@ export function shelfAnswerer(
         let out: Uint8Array | undefined = new Uint8Array(q.blocks.length * SHELF_WORD);
         for (const [i, cid] of q.blocks.entries()) {
           if (now() > until) { out = undefined; break; }
-          out.set(bytesOf(await localShelfWord(blocks, q.nonce, cid)), i * SHELF_WORD);
+          const word = await mine(cid).then(yes => (yes ? localShelfWord(blocks, q.nonce, cid) : GONE), () => UNSURE);
+          out.set(bytesOf(word), i * SHELF_WORD);
         }
         waiting.delete(q.owner);
         done(out);

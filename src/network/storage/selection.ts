@@ -1,9 +1,10 @@
 /**
  * Provider selection, pure: which providers may be offered a CID and how they
- * are spread across regions and failure domains. The caller supplies the clock,
+ * are spread over the world and over failure domains. The caller supplies the clock,
  * the lease test and this device's id, so this runs without a browser.
  */
 
+import { kmApart } from '../../engine/content/places';
 import type { StorageProviderState as StorageProvider } from '../../engine/content/provider-ledger';
 
 /**
@@ -36,60 +37,51 @@ export function selectionCandidates(
   });
 }
 
+/** Devices drawn for each copy, of which the farthest gets it. MEASURED in sim/placement.ts: 1 is free space alone, all is distance alone. */
+const DRAWN = 16;
+/** Free space counted for one device at most. ASSUMED: it is only stated, and claiming more captures copies. */
+const MAX_FREE_GB = 1_000;
+
+/** What it says is still free, in GB; never nothing, for a full device can make room by dropping spares. */
+function freeGB(p: StorageProvider): number {
+  return Math.max(0.01, Math.min(MAX_FREE_GB, p.capacityGB - p.lastActualStoredBytes / 1024 ** 3));
+}
+
 /**
- * Up to `count` candidates, maximising distinct regions: rounds of one
- * weighted-random pick per `countryCode` hint (unknown is one bucket). Weight =
- * min(capacityGB, 100) × max(0.1, score); at most one per failure domain
- * (`domainOf`) and per declared device, `used` ones included.
+ * Up to `count` candidates, far apart first and then by free space (Lucian, 2026-12-27/28): for each copy a few devices
+ * are drawn by free space × score, and the one farthest from the copies there are (`near` included) is taken. At most
+ * one per failure domain (`domainOf`) and per declared device, `used` ones included.
+ *
+ * Who waited longest is not asked: it can only be the device's own word, and 5 % of the devices, lying about it, get
+ * 70 % of the copies, against 33 % (sim/placement.ts → ringCapture).
  */
-export function pickAcrossRegions(
+export function pickSpread(
   candidates: readonly StorageProvider[],
   count: number,
   random: () => number = Math.random,
-  { domainOf, used = [] }: { domainOf?: (pub: string) => string | undefined; used?: Iterable<string> } = {},
+  { domainOf, used = [], near = [] }: {
+    domainOf?: (pub: string) => string | undefined; used?: Iterable<string>; near?: ReadonlyArray<{ countryCode?: string }>;
+  } = {},
 ): StorageProvider[] {
-  if (candidates.length === 0) return [];
-  const take = Math.min(count, candidates.length);
-
-  const byCountry = new Map<string, StorageProvider[]>();
-  for (const p of candidates) {
-    const cc = p.countryCode ?? '__';
-    const group = byCountry.get(cc) ?? [];
-    group.push(p);
-    byCountry.set(cc, group);
-  }
-
-  // Skip used pubs AND used machines: two keys on one device add no redundancy.
-  const usedPubs = new Set<string>();
+  // Two keys on one device add no redundancy.
   const usedDomains = new Set<string>(used);
   const domainsOf = (p: StorageProvider) => [declaredDomain(p), domainOf?.(p.pub) ?? p.pub];
-  const pickWeighted = (group: StorageProvider[]): StorageProvider | undefined => {
-    const pool = group.filter(p => !usedPubs.has(p.pub) && !domainsOf(p).some(d => usedDomains.has(d)));
-    if (pool.length === 0) return undefined;
-    const weights = pool.map(p => Math.max(0.01, Math.min(p.capacityGB, 100) * Math.max(0.1, p.score)));
+  const placed = near.map(p => p.countryCode), selected: StorageProvider[] = [];
+  while (selected.length < count) {
+    const pool = candidates.filter(p => !selected.includes(p) && !domainsOf(p).some(d => usedDomains.has(d)));
+    if (pool.length === 0) break;
+    const weights = pool.map(p => freeGB(p) * Math.max(0.1, p.score));
     const total = weights.reduce((a, b) => a + b, 0);
-    let r = random() * total;
-    for (let i = 0; i < pool.length; i++) {
-      r -= weights[i];
-      if (r <= 0) return pool[i];
+    let best = pool[pool.length - 1]!, far = -1;
+    for (let n = placed.length === 0 ? 1 : DRAWN; n > 0; n--) {
+      let r = random() * total, i = 0;
+      while (i < pool.length - 1 && (r -= weights[i]!) > 0) i++;
+      const km = Math.min(...placed.map(z => kmApart(z, pool[i]!.countryCode)));
+      if (km > far) { far = km; best = pool[i]!; }
     }
-    return pool[pool.length - 1];
-  };
-
-  const selected: StorageProvider[] = [];
-  while (selected.length < take) {
-    let addedThisRound = 0;
-    for (const group of byCountry.values()) {
-      if (selected.length >= take) break;
-      const picked = pickWeighted(group);
-      if (picked) {
-        selected.push(picked);
-        usedPubs.add(picked.pub);
-        for (const d of domainsOf(picked)) usedDomains.add(d);
-        addedThisRound++;
-      }
-    }
-    if (addedThisRound === 0) break; // all candidates exhausted
+    selected.push(best);
+    placed.push(best.countryCode);
+    for (const d of domainsOf(best)) usedDomains.add(d);
   }
   return selected;
 }

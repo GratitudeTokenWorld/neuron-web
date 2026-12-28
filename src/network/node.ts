@@ -1031,6 +1031,8 @@ export class NeuronNode extends EventEmitter {
       await this.store.deleteBlock(cid);
     }
     this.storage.publishDelete(cids, ownerPub, keys);
+    // Told to the relays here, not by the caller: a holder that was off learns it nowhere else.
+    if (cids[0]) await this.storage.removeFileAnnouncement(cids[0], ownerPub, keys);
   }
 
   /**
@@ -1049,10 +1051,12 @@ export class NeuronNode extends EventEmitter {
     for (const cid of oldCids) {
       if (!kept.has(cid)) await this.store.deleteBlock(cid);
     }
-    return this.storage.replaceContent(
+    const result = await this.storage.replaceContent(
       oldCids[0], newCids[0], ownerPub, keys,
       oldCids.slice(1), newCids.slice(1),
     );
+    if (oldCids[0] && !kept.has(oldCids[0])) await this.storage.removeFileAnnouncement(oldCids[0], ownerPub, keys);
+    return result;
   }
 
   // ── Community relay registry ──────────────────────────────────────────────
