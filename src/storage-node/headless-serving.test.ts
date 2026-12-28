@@ -142,7 +142,7 @@ describe('a server node: one lost block does not cost a file', () => {
   it('the rest stays as spares, also over a restart, its root goes, and the block put back makes the file whole without fetching the rest', async () => {
     let n = await node();
     const drops: Promise<void>[] = [];
-    const listen = () => { n.store.onCustodyLost = files => { for (const f of files) drops.push(n.store.dropLost(f)); }; };
+    const listen = () => { n.store.onCustodyLost = files => { for (const f of files) drops.push(n.store.dropLost(f).catch(() => {})); }; };   // caught as in the app: a loss may be told while the node stops
     listen();
     const owner = { uploaderPub: 'alice', publishedAt: 1_000 };
     const [r, a, g] = await Promise.all([block(600), block(2000), block(2000)]);

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -300,8 +300,7 @@ describe('a declaration never stops the node: what keeps the last key, and what 
     await fs.mkdir(join(root, 'a'));
     const s = keepSharedKey({ remote: backend(f, 'a'), where: { endpoint: f.url, bucket: 'shared' }, dir: join(root, 'a'), use: () => {}, log: () => {}, everyMs: 50 });
     kept.push(s);
-    await new Promise(r => setTimeout(r, 400));
-    expect(f.log.filter(l => l.method === 'GET' && l.key === ROOT_KEY).length).toBeGreaterThan(3);
+    await vi.waitFor(() => expect(f.log.filter(l => l.method === 'GET' && l.key === ROOT_KEY).length).toBeGreaterThan(3), { timeout: 10_000 });
   });
 });
 

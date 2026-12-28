@@ -10,15 +10,24 @@ import type { SmokeStore } from '../smoke-store';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { CustodySignals } from '../../engine/content/custody';
 import type { PauseStanding } from '../../engine/content/presence-pause';
+import { checksFor, FULL_PASS_EVERY } from './spot-checks';
 import type { TrackedCid } from './types';
 
 /** Bytes asked for. ASSUMED: small beside one packet train, far too many to guess. */
 export const DATA_CHECK_BYTES = 16 * 1024;
-/**
- * Share of the hourly sweeps in which a file is checked: about 4 times a day. ASSUMED. Every answer of a node on an S3
- * account is a paid read, so hourly checks of each file would spend its budget (STORAGE-NODE.md).
- */
+/** Share of the hourly sweeps in which a file is checked at a holder of few files: about 4 times a day. ASSUMED. */
 export const DATA_CHECK_SHARE = 1 / 6;
+/** The share at a holder of `files` of this owner: like the root checks, a few files a sweep, and each about weekly (spot-checks.ts). */
+export const dataCheckShare = (files: number): number => Math.min(DATA_CHECK_SHARE, checksFor(files) / Math.max(1, files));
+
+/** Time one sweep may spend on open failures and passes; files due by chance are few and always asked. */
+export const DATA_BUDGET_MS = 2 * 60_000;
+
+/** In memory only. holder → its last pass over all files it has of ours: the sweep it began in, and the files still to ask. */
+export class DataCheckMemory {
+  sweep = 0;
+  pass = new Map<string, { began: number; left: Set<string> }>();
+}
 
 export interface DataCheckDeps {
   ledger: { providerLedger: Pick<EngineLedger['providerLedger'], 'get'> };
@@ -28,6 +37,9 @@ export interface DataCheckDeps {
   signals: Pick<CustodySignals, 'recordSuccess' | 'recordFailure' | 'shouldEvict' | 'failuresOf'>;
   /** A paused holder may be unable to read its parts and says so (D33.3): the length of its pause decides, not this. */
   pauseStandingOf: (pub: string) => PauseStanding;
+  /** This sweep's root checks found it there. One that is away is left to its lease: here it would lose its place file by file. */
+  isThere: (pub: string) => boolean;
+  memory: DataCheckMemory;
   random?: () => number;
 }
 
@@ -38,27 +50,51 @@ export interface DataCheckDeps {
 export const streak = (cid: string): string => `${cid}\0data`;
 
 /**
- * One sweep, after the spot checks. A file is due by chance, or at once while a holder of it has an open failure.
+ * One sweep, after the spot checks. A file is due at a holder by chance, or at once while that holder has an open
+ * failure on it. A failure makes all its other files due too, once a day at most: parts are lost together.
  * Wrong bytes evict at once; silence or "not found" after the usual number of failures in a row. When this device
  * does not have the part itself, it is fetched whole from one holder and hash-checked: at most one a sweep (≤ 8 MB).
  * Its own copy is not taken for right either: before anyone is blamed it is hashed, and a damaged one is replaced.
  */
 export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
-  const { store, signals, random = Math.random } = deps;
+  const { store, signals, memory, random = Math.random } = deps;
   if (!store.isStarted()) return;
+  const sweep = ++memory.sweep, until = Date.now() + DATA_BUDGET_MS;
   let mayFetch = true;
+  const files = new Map<string, number>();
+  for (const t of deps.trackedCids.values()) {
+    if (t.additionalCids.length > 0) for (const pub of t.confirmedProviders) files.set(pub, (files.get(pub) ?? 0) + 1);
+  }
+  for (const pub of memory.pass.keys()) if (!files.has(pub)) memory.pass.delete(pub);
+  const suspect = (pub: string) => {
+    if (sweep - (memory.pass.get(pub)?.began ?? -FULL_PASS_EVERY) < FULL_PASS_EVERY) return;
+    const left = new Set<string>();
+    for (const [cid, t] of deps.trackedCids) if (t.additionalCids.length > 0 && t.confirmedProviders.has(pub)) left.add(cid);
+    memory.pass.set(pub, { began: sweep, left });
+  };
 
-  for (const [cid, tracked] of deps.trackedCids) {
+  // At random, open failures first: a file whose part is not here needs the one fetch of the sweep, and in a fixed order
+  // the first files would take it every time.
+  const order = [...deps.trackedCids];
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [order[i], order[j]] = [order[j]!, order[i]!];
+  }
+  const failing = ([cid, t]: [string, TrackedCid]) => [...t.confirmedProviders].some(pub => signals.failuresOf(streak(cid), pub) > 0);
+  for (const [cid, tracked] of [...order.filter(failing), ...order.filter(f => !failing(f))]) {
     const parts = tracked.additionalCids;
     if (parts.length === 0) continue;   // the root is the whole file, and the spot check hashes it
     const holders = [...tracked.confirmedProviders].flatMap(pub => {
       const addr = deps.ledger.providerLedger.get(pub)?.smokeAddr;
       // One that just failed to serve the root is being counted out by the spot check already.
-      return addr && signals.failuresOf(cid, pub) === 0 && deps.pauseStandingOf(pub) === 'serving' ? [{ pub, addr }] : [];
+      return addr && signals.failuresOf(cid, pub) === 0 && deps.isThere(pub) && deps.pauseStandingOf(pub) === 'serving' ? [{ pub, addr }] : [];
     });
     if (holders.length === 0) continue;
-    const failing = holders.some(h => signals.failuresOf(streak(cid), h.pub) > 0);
-    if (!failing && random() >= DATA_CHECK_SHARE) continue;
+    // One draw for the file, so holders of equal share are asked together, for the same bytes.
+    const draw = random(), late = Date.now() >= until;
+    const due = holders.filter(({ pub }) => draw < dataCheckShare(files.get(pub) ?? 1)
+      || (!late && (signals.failuresOf(streak(cid), pub) > 0 || memory.pass.get(pub)?.left.has(cid))));
+    if (due.length === 0) continue;
 
     const drop = (pub: string, why: string) => {
       console.warn(`[StorageManager] ${pub.slice(0, 12)}… no longer counts for ${cid.slice(0, 16)}…: ${why}`);
@@ -66,8 +102,9 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
       deps.cidStuckCount.delete(cid);   // repair runs promptly
       tracked.lastDistributed = 0;
     };
-    const wrong = (pub: string) => { signals.recordFailure(streak(cid), pub); drop(pub, 'it sent wrong bytes for a part of the file'); };
+    const wrong = (pub: string) => { suspect(pub); signals.recordFailure(streak(cid), pub); drop(pub, 'it sent wrong bytes for a part of the file'); };
     const missed = (pub: string) => {
+      suspect(pub);
       const n = signals.recordFailure(streak(cid), pub);
       if (signals.shouldEvict(streak(cid), pub)) drop(pub, `it did not give a part of the file ${n} times in a row`);
     };
@@ -92,7 +129,7 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
 
     const start = Math.floor(random() * Math.max(1, right.byteLength - DATA_CHECK_BYTES + 1));
     const want = right.subarray(start, start + DATA_CHECK_BYTES);
-    const answers = await Promise.all(holders.filter(h => h.pub !== fetched?.from).map(async ({ pub, addr }) => {
+    const answers = await Promise.all(due.filter(h => h.pub !== fetched?.from).map(async ({ pub, addr }) => {
       const got = await store.fetchRangeFromProvider(addr, part, start, start + want.byteLength).catch(() => null);
       return { pub, got, same: got?.byteLength === want.byteLength && got.every((b, i) => b === want[i]) };
     }));
@@ -103,6 +140,7 @@ export async function runDataChecks(deps: DataCheckDeps): Promise<void> {
       if (good) await store.replaceBlock(part, good.bytes).catch(e => console.warn('[StorageManager] the damaged part could not be replaced:', e));
       continue;
     }
+    for (const { pub } of due) memory.pass.get(pub)?.left.delete(cid);
     for (const { pub, got, same } of answers) {
       if (same) signals.recordSuccess(streak(cid), pub);
       else if (got) wrong(pub);

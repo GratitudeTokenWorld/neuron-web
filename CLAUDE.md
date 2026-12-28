@@ -76,7 +76,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-27): **3,863 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 314 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding` and `sim/holder-audit` measure wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2026-12-28): **3,888 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 314 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -367,10 +367,8 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- **No relay is running: both were removed on 2026-12-28 at Lucian's instruction** (state at removal and how to
-  recreate: CLOUD.md → *Relay boxes*). Until a rebuild the baked addresses and attester keys name dead boxes: the
-  served app, real-camera T1/T5 and both probes cannot run, and `npm run dev` needs `LOCAL_ONLY` (+ `TEST_FACE`) to
-  create accounts. When they exist: two relays, each also serving the app at `https://<a-b-c-d>.nip.io`;
+- Two relays run since 2026-12-28 (generation 10; CLOUD.md → *Relay boxes*), each also serving the app at
+  `https://<a-b-c-d>.nip.io`. Creating these two and deploying to them need no question (DECISIONS 2026-12-28);
   quorum and Shamir k are both 2, so a production client
   needs **both** up to open an account or recover on a fresh device; clients
   reach them over TLS (Caddy on 443, `https://<a-b-c-d>.nip.io`,

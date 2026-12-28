@@ -167,8 +167,8 @@ export interface LaunderingResult {
  * `REDUNDANCY_TARGET` honest holders.
  *
  * The owner's own state is the SHIPPING classes: one `CustodyLiveness` and one
- * `CustodySignals`, driven exactly as `runSpotChecks` and `handleReceipt`
- * drive them. Repair and release are the shipping `planRepair`.
+ * `CustodySignals`, driven as `handleReceipt` drives them, and as `runSpotChecks`
+ * did until 2026-12-28 (step 2). Repair and release are the shipping `planRepair`.
  */
 export function runLaunderingScenario(cfg: LaunderingConfig): LaunderingResult {
   const {
@@ -236,7 +236,9 @@ export function runLaunderingScenario(cfg: LaunderingConfig): LaunderingResult {
     const serves = (p: string, o: number) =>
       p.startsWith('h') && !departed.has(p) && online.get(p) === true && held.get(p)?.has(o) === true;
 
-    // 2 — the owner's spot checks, exactly as runSpotChecks treats a CONFIRMED holder.
+    // 2 — the owner's spot checks as they were until 2026-12-28: every file at every confirmed holder, each sweep.
+    // runSpotChecks now asks each holder for a few files, so the counts here are not a projection of today's repair;
+    // whose testimony may count, the question of this model, does not depend on it.
     for (let o = 0; o < objects; o++) {
       for (const p of [...confirmed[o]!]) {
         if (serves(p, o)) {

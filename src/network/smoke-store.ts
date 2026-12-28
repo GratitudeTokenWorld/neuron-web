@@ -128,6 +128,9 @@ function observe(fn: () => void): void {
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
+/** "Not found" from a peer that is there. Not a 503: a server says that when it cannot read its disk now, which is no loss. */
+export class PeerRefusal extends Error {}
+
 export class SmokeStore {
   private network!: Network;
   /** The signalling hub smoke uses, with the storage channel split off it. */
@@ -1119,7 +1122,7 @@ export class SmokeStore {
       try { resp = await this.peerFetch(smokeAddr, url, { headers: WHOLE_RANGE }); }
       catch (e) { throw new Error(`spot-check peer ${smokeAddr.slice(0, 8)}: ${smokeErrStr(e)}`); }
       if (isEmptyBlock(resp)) { unread(resp); return new Uint8Array(0); }
-      if (!resp.ok) { unread(resp); throw new Error(`spot-check peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
+      if (!resp.ok) { unread(resp); throw new (resp.status === 404 ? PeerRefusal : Error)(`spot-check peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
       return readBody(resp, undefined, { signal });
     });
   }

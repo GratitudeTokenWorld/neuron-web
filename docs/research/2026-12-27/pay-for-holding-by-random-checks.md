@@ -239,8 +239,7 @@ spreads over. It must then keep about 94 % itself, even with a copy next door (0
 once per request and can ask for several pieces at once. What is left: a partner with changed software that really holds the
 same file. The random draw makes that rare for ten copies, less so for a popular file with hundreds.
 
-**Serving readers.** The checker also reads through someone else, who was not drawn, so that the holder cannot tell a check
-from a reader. Refusing is a failed check. Not worked out: how the helper is chosen and what it costs.
+**Serving readers.** The first idea, a disguised read whose refusal is a failed check, does not work (*The four open parts*, (b)).
 
 **Days without a verdict.** A day on which holder and checkers never met is unpaid but is not a failure. Only wrong,
 late or refused answers count towards the week.
@@ -306,9 +305,8 @@ checker is told "busy" before it has shown its nonce, so the holder learns nothi
 later. "Busy" is no verdict: a device that always says it is never paid. Only a check from one of the day's three drawn
 checkers counts as one, or anyone could keep it busy. The figures then stay those of the first row.
 
-**Today's owner checks do grow with the number of files**: each owner asks each holder for every file's root about once an
-hour and for a random part about four times a day. They are not timed to 2.5 s. The daily check should replace them for
-holders it covers, or a device with many files answers mostly checks (not designed yet).
+**The owner checks grew with the number of files** (every file's root about hourly, a random part four times a day). Since
+2026-12-28 they go by holder (*The four open parts*, (a)).
 
 **Phones** (`online-hours.mjs`). Drawing checkers among devices that were online 16 h or more a day pays a phone that is on
 2 h a day on 98 % of days, against 16 % when checkers are phones too. Private files need no meeting at all.
@@ -353,11 +351,93 @@ DERIVED: about 1 MB and 20 messages per device per day, whatever the size of the
 together, 2.8 % of the bad days pass; at 20 %, 10.4 %. If checkers answer 90 % of the time, an honest holder is paid on 97 %
 of days; at 70 %, on 78 %.
 
+## The four open parts, worked out (proposed 2026-12-28, not decided)
+
+Rewritten twice the same day, after two attacks on the code of (a) and on the design of (b) to (d). The text below answers the
+second one and has not been attacked again. Figures: `open-parts.mjs`,
+and `attack-open-parts.mjs` for the attacks; all DERIVED.
+
+**(a) Many uploaders, many files. Built 2026-12-28** (`storage/spot-checks.ts`), because it helps without any reward. An owner
+asks each **holder** for four of its files an hour, or as many as bring every file round in a week: two drawn blind, the rest
+longest unasked first. One "not found" from a holder that answers opens a pass over everything it keeps for that owner, at most
+once a day. A holder with files of 100 owners, 5,000 each, gets 154,000 questions a day instead of 14 million. Price: one single
+lost file among 1,000 is noticed within a week of the owner's device being on, not within two hours; a holder that lost a tenth,
+in about three hours. The blind part is needed: the holder sees every question, and with the fixed order alone it could keep 4
+files of 400 and never be caught (measured on the first version). When the timed daily check exists it proves the shelf as a
+whole; the owner's own questions stay, because only they notice **one** missing file, and because the owner believes itself (D7).
+
+**(b) Serves checkers, refuses readers: seen, not punished.** The first idea was that the day's checker also reads 64 KB in
+disguise, and a refusal fails the holder. It does not work:
+- The holder can tell. An ordinary reader takes whole files in many requests and signs a receipt; the disguised one asks once. A
+  holder that serves the first request of every stranger and refuses the rest passes always.
+- It harms the honest. The read goes through a relay, and a relay that drops it makes an honest checker sign a failure. With
+  two relays, one of them hostile, an honest holder is paid on 43 % of days instead of 97 %.
+
+Proposed instead: **the ten copies are paid for keeping, not for serving.** A reader that is refused goes to the next of the ten,
+so one refusing holder costs a moment, not the file. Private files have one reader, the owner, whose hourly questions are reads.
+Each device remembers who refused it, for its own choice of holder. Disguised reads are built as a measurement only: if many
+holders refuse, that is known before anyone decides on a penalty.
+
+**(c) A partner who has the file answers for the cheater.** Timing does not see it. It is bounded for the ten copies, and
+closed for the extra ones by paying for something else:
+- *The first ten copies* of public files (private ones differ per holder). The cheater's shelf is drawn by strangers' files, so
+  its partners must hold those too. A ring with 1 % of the space the draw sees saves 4 % of its disks, 5 % a fifth, 10 % a third;
+  above that the 2.5 s run out. The share counts by what the draw believes. By **stated** space, 1 % of humans claiming the
+  limit of 1 TB each against honest offers of 50 GB are 17 %. So the draw must weigh space **filled and proven**, plus
+  a small allowance to start with.
+- *Extra copies* stay as decided: receipts decide only **how many** are due, the draw decides **who** holds them, and each is checked
+  like the ten. Paying them by bytes served was tried on paper and dropped: a receipt can be signed without a byte moving, and a
+  reader chooses whom it signs for, so 1,000 cheating humans would gain 40 UNIT a month per 2 GB file they upload. One box holding
+  many extra copies remains possible; the draw makes it rare.
+
+**(d) From check to payment.**
+1. *Who may check:* humans whose device was online 16 h or more the day before, by signed signs of life to their referees; one seat per
+   human, whatever number of devices. A human is on the list if most of
+   the referees saw them, so no single one can hold the list back.
+2. *Which pool:* not the account's own group. A device's ID can be picked by trial, and a ring of 10,000 humans could
+   fill half of one group. So the pool follows from the human's attested account opening and a number published **after** it, new each
+   period.
+3. *The draw:* the referees publish the day's number. It must come out the same whichever majority signs, or the last one to
+   publish chooses between two numbers by staying silent: so a threshold signature (one shared key, any majority gives the same
+   result), not the separate signatures of `consensus/vrf.ts`. How the shared key is made is to be designed. Three exact seats per holder follow, and
+   anyone can recompute them from the signed list. Exact seats are needed: letting checkers draw themselves pays an honest
+   holder on 75 % of days, or lets 10 % cheaters pass three times as often.
+4. *What is paid: only what was already destroyed.* The owner's `storage-commit` carries the root of a list with one line per
+   **file and holder**: name, size, holder, the holder's signature. At most ten holders a file, and the sizes must add up to the bytes
+   the owner states, times the copies: otherwise an owner lists a friend with a huge number and gets its fee back. Each later
+   block of the owner destroys the fee for the time since the block before it, and exactly **that amount** is shared among the lines in
+   force in between, by size, times the holder's share of paid days. A line counts only for days on which the file was in the list the
+   holder signed that morning, or it could keep one file and be paid for all. So ten lists written in an hour share one
+   hour's fee, an owner that stays silent pays nothing until it writes again, and the free gigabyte needs no rule: its bytes are in the
+   list, the fee does not cover them. No holder gets more than 1 UNIT per GB per 30 days. What is not claimed stays destroyed.
+   (The first version paid by the list and the calendar: 100 lists in an hour would have created 100 times the fee.)
+   The time between two blocks is the owner's own clock, and an owner that dates every block like the one before pays nothing. So
+   the fee is settled between checkpoints, which carry the referees' time; past 30 days without one the files are not covered.
+5. *The claim:* once in 30 days the holder shows its referees the signed passes and, per owner, the cosigned stretch of its chain
+   with the fee and the branch. They keep, before signing, up to which block of each
+   owner this holder was paid, and sign only what comes after, so no stretch is paid twice; the claim carries the root of these
+   marks. They sign one number; the claim on the chain is that number, the root and their signatures, about 500 bytes. The evidence is larger than the 80 KB counted before, because it now includes the owners' chains: to be measured.
+   This trusts the referees as far as checkpoints already do (2k > n).
+6. *Small meanness:* a checker that is told "busy" all day has done its duty; a holder may fetch its verdict from the checker's
+   referees; the owner's list goes to the holders with the commit, and a holder not given its branch by the next one drops the file.
+
+**Not solved: who picks the holders.** The owner's device picks them. A ring can so fill half its shelves with files it can compute
+from a key, whose answers cost no time, and use the time won to borrow strangers' files. A draw that anyone can recheck must not
+need a list of the whole network. A first idea fell at once: 40
+candidates from the file's name and today's number, of which the owner picks ten. With 10 % of a pool a ring needs about 200 tries of
+the name to get ten of its own among them. What is left to try: the owner writes the name first, the candidates follow from a
+number published **later**, and the ten among them follow from a fixed rule over proven places and proven filled space, not from
+the owner's choice. Until the final holders are known the file sits on ordinary, unpaid copies. To be attacked before it is built.
+
+**Order of building**, each useful alone: (1) (a), done; (2) the timed check, with disguised reads as a measurement: results
+logged, nobody paid; (3) the candidates' draw, proven space and places, a limit per human; (4) pay for the ten copies by rule (d)4,
+needs a wipe; (5) extra copies. Nothing is paid before (3): with owners picking holders and space only stated, the attacks at the
+top of this page work.
+
 ## Open
 
 - Popular files: holders near each other can borrow (*What the attack broke*).
 - Whether the time limit can be tighter for devices that proved fast, so a fast cheater gets less slack.
 - Days without enough checkers: more candidates would help honest holders and colluders alike.
-- What keeps a holder serving readers: checks that look like ordinary reads.
 - A burst touches few pieces, so finding rot needs a slow scan by the device too.
 - Real timings on a phone and an SD card (`phone-test.mjs`).

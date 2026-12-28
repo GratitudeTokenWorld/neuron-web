@@ -65,8 +65,8 @@ import { ProviderPresence } from './storage/presence-routing';
 import { OwnFiles } from './storage/own-files';
 import { CacheIntake } from './storage/cache-intake';
 import { applyWithdrawal, handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
-import { runSpotChecks, type SpotCheckDeps } from './storage/spot-checks';
-import { runDataChecks, type DataCheckDeps } from './storage/data-checks';
+import { runSpotChecks, SpotCheckMemory, type SpotCheckDeps } from './storage/spot-checks';
+import { DataCheckMemory, runDataChecks, type DataCheckDeps } from './storage/data-checks';
 import { proveCustody, pushBlocksToProviders } from './storage/handoff';
 import { cachePayload, deletePayload, replacePayload } from './storage/payloads';
 import { GossipObservations } from './storage/gossip-observations';
@@ -335,6 +335,7 @@ export class StorageManager extends EventEmitter {
       isOwnUpload: cid => this.ownCids.has(cid),
       broadcastLocalProviders: () => this.broadcastStorageStatsForLocalProviders(),
     };
+    const spotMemory = new SpotCheckMemory();
     this.spotCheckDeps = {
       ledger, store, localKeys,
       trackedCids: this.trackedCids,
@@ -344,7 +345,12 @@ export class StorageManager extends EventEmitter {
       recordProbe: (pub, level, ok, latencyMs) => this.calibration.recordProbe(pub, level, ok, latencyMs),
       liveHolderCount: confirmed => this.liveHolderCount(confirmed),
       handleReceipt: receipt => this.handleReceipt(receipt),
+      reconsider: cid => {
+        const t = this.trackedCids.get(cid);
+        if (t && t.confirmedProviders.size > 0) this.afterEvidence(cid, t, t.confirmedProviders.size, this.isHandedOff(cid), false);
+      },
       localDeviceId: getDeviceId,
+      memory: spotMemory,
     };
     this.dataCheckDeps = {
       ledger, store,
@@ -352,6 +358,8 @@ export class StorageManager extends EventEmitter {
       cidStuckCount: this.cidStuckCount,
       signals: this.signals,
       pauseStandingOf: pub => this.presence.pauseStandingOf(pub),
+      isThere: pub => spotMemory.there.has(pub),
+      memory: new DataCheckMemory(),
     };
   }
 
@@ -1828,7 +1836,7 @@ export class StorageManager extends EventEmitter {
   }
 
   /** What follows any own observation of an own CID: handoff, release, repair pacing, persistence. */
-  private afterEvidence(cid: string, tracked: TrackedCid, prevSize: number, wasHandedOff: boolean): void {
+  private afterEvidence(cid: string, tracked: TrackedCid, prevSize: number, wasHandedOff: boolean, mayRelease = true): void {
     const live = this.liveHolderCount(tracked.confirmedProviders);
     // Say why a confirmed holder does not count (SCREENING.md §2): unknown to
     // discovery, lease lapsed, or sharing a failure domain with another.
@@ -1855,8 +1863,9 @@ export class StorageManager extends EventEmitter {
       }
     }
     // Try on EVERY qualifying observation, not just the transition: a release
-    // declined for unproven custody must be retried.
-    if (live >= RELEASE_AT) void this.releasePublisherCopy(cid);
+    // declined for unproven custody must be retried. Not for a file nobody was asked about (`reconsider`): proving
+    // asks every holder, and after a restart that would be all files at once.
+    if (mayRelease && live >= RELEASE_AT) void this.releasePublisherCopy(cid);
     // Still short: make it eligible again ~5 s from now (the backoff was just cleared).
     if (live < this.targetFor(cid, tracked.confirmedProviders, Date.now())) {
       tracked.lastDistributed = Date.now() - 20_000;

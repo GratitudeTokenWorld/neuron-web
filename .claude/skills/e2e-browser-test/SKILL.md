@@ -19,8 +19,8 @@ would fight the first for ports 9090–9092 (the relay exits 1 on a port
 conflict) and for `.relay-data/`, which holds the local relay's identity, face
 DB and recovery shares.
 
-No cloud relay is running since 2026-12-28 (docs/CLOUD.md). The automated suite runs on
-the standalone stack, which also keeps tests off shared relays' Sybil quota:
+The automated suite runs on the standalone stack, not on the cloud relays (docs/CLOUD.md):
+that keeps tests off shared relays' Sybil quota. Start it with:
 
 ```powershell
 # PowerShell is primary. `VAR=x cmd` is bash-only and silently sets NOTHING here.

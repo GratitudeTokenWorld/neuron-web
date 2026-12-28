@@ -257,7 +257,7 @@ test.describe('T9 — the lease is what counts', () => {
     // before that it reads "0 live (1 ever)". Never a live copy, either way.
     expect(row!).toMatch(/0 live \(\d+ ever\)|Local only/);
     expect(row!).not.toMatch(/[1-9]\d* live/);
-    await a.log.waitFor(/Evicting .* after 2 consecutive failures/, 5_000);
+    await a.log.waitFor(new RegExp(`Evicting .* from ${cid.slice(0, 16)}… after 2 consecutive failures`), 5_000);
 
     // Same profile, no reseed: this is bob coming back, not a new device.
     b = await openDevice('bob', { userDataDir: bobDir, headless: true, channel: 'msedge' });

@@ -3,10 +3,9 @@
 Runbook for provisioning super-nodes / relays on the cloudify.ro platform, which
 exposes a standard **OpenStack** API (Keystone v3 + Nova + Neutron + Cinder + Glance).
 
-**State (2026-12-28): no relay is running** — both boxes were removed at Lucian's
-instruction ([Relay boxes](#relay-boxes): state at removal). To rebuild, follow the [Rebuild checklist](#rebuild-checklist).
+**State (2026-12-28): two relays are running**, rebuilt that day ([Relay boxes](#relay-boxes)).
 **Confirm with Lucian before creating, resizing or deleting any cloud resource**
-(read-only `list`/`show` are fine).
+(read-only `list`/`show` are fine). Creating these two boxes and deploying to them need no question since 2026-12-28 (DECISIONS).
 
 ## Access
 
@@ -88,36 +87,14 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-> **⚠ REMOVED 2026-12-28 at Lucian's instruction ("remove the 2 relays for now") — no relay is running.** The text and table
-> below describe the boxes as they were, kept to rebuild from. Until then the served app and the phone test page are gone, T1/T5
-> and both probes cannot run, and `npm run dev` creates accounts only with `LOCAL_ONLY` (+ `TEST_FACE`). The local E2E stack is
-> unaffected.
->
-> **State at removal** (no secret, face or share was copied; the four testers' accounts went with the boxes):
->
-> | | |
-> |---|---|
-> | Servers | `neuron-relay-1`, `neuron-relay-2`; flavor `b2i.2c-2g` (2 vCPU, 2 GB RAM, 40 GB disk); image `base-ubuntu-26.04` (`e321df69-7b8f-4d0b-9375-88a10eb42527`); network `public`; key `neuron-ops`; security group `neuron-relay`; no volume, no floating IP; created 2026-12-26 |
-> | Kept in the project | security group `neuron-relay` and key pair `neuron-ops`, both needed by a rebuild |
-> | Code and network | relay `f593cc6` + the log lines of `701eedb`; app `9529318`; generation 9 |
->
-> **To recreate:** *Rebuild checklist* below: new IPs, peerIds and attester keys, so update the baked addresses and
-> `engine/core/trusted-attesters.ts`, and start a fresh network at a generation above 9 so old browser data is dropped. Build from
-> `main`: it holds relay changes that never ran on a box (block queries, row store, rate limits), so run both probes.
+Rebuilt 2026-12-28 by the checklist below, at `2add68b`, on a fresh network at **generation 10** (no account, no face). The pair
+before them, at generation 9, had been removed earlier the same day at Lucian's instruction; nothing was copied from it. Flavor
+`b2i.2c-2g` (2 vCPU, 2 GB RAM, 40 GB disk), image `base-ubuntu-26.04` (`e321df69-7b8f-4d0b-9375-88a10eb42527`), network `public`,
+key `neuron-ops`, security group `neuron-relay`; no volume, no floating IP. Verified the same day: `g1-resolve-smoke` (93 checks)
+and `backfill-smoke` passed, certificates valid, STUN and TURN answer, no relay restarts. **Not run:** the cross-relay recall race.
 
-Rebuilt 2026-12-26 ("Start the 2 nodes again") by the checklist below, at `47ca823`, on a fresh network at **generation 9**
-(they ran some minutes at 0 first, with no face, account or file; then 9 was written to `.relay-generation.json` on both). Same flavour,
-image, network, key and security group as the pair removed on 2026-12-21; new IPs, peerIds and attester keys. Verified the same
-day: `g1-resolve-smoke` and `backfill-smoke` all passed, certificates valid, the app opens from both hosts, restart counts
-steady after 60 s. Updated in place to `731b697` (log lines only, no wipe) at 12:22 UTC; both probes passed again, run one after
-the other. **Not run:** the cross-relay recall race.
-
-**What the boxes run now:** `f593cc6`, relay and served app, both boxes updated at the same moment on 2026-12-26 (20:29 UTC),
-no wipe. `g1-resolve-smoke` (93 checks, the holder-list route included) and `backfill-smoke` (7) passed, run one after the
-other, and a real recovery in a private window was released by both. The served app is `9529318` since 00:08 UTC on 2026-12-27
-(app files only, no restart; opened in a browser from both hosts). Since 21:42 and 21:43 UTC on 2026-12-27 the relay program is
-`f593cc6` plus the log lines of `701eedb` only (`3c71335` on the boxes, checked out as the branch `relay-log-only`; `main` on the boxes stays at `f593cc6`, so
-before the next full update run `git checkout main` there). Later commits are on GitHub only.
+A rebuild gets new IPs, peerIds and attester keys, so update the baked addresses and `engine/core/trusted-attesters.ts`, and
+start at a generation above the last one so old browser data is dropped.
 
 Not ours in the account: the servers `WoW` and `p2e-c5a-1` and, if still there, a port named `probe-port`. Never touch them.
 
@@ -126,8 +103,8 @@ fresh identities and new IPs. Earlier boxes' addresses are in HISTORY.md → §1
 
 | Box | IPv4 | IPv6 | TLS hostname | peerId |
 |---|---|---|---|---|
-| `neuron-relay-1` | 185.104.183.235 | 2a06:1fc0:0:1::7c9 | `185-104-183-235.nip.io` | `12D3KooWAMF9ayzQ5ZzyamP3kfmpW5M5amx5UYPrqeX9TJ8qEKMR` |
-| `neuron-relay-2` | 185.104.181.173 | 2a06:1fc0:0:1::2a5 | `185-104-181-173.nip.io` | `12D3KooWFnPycrNLF6BLmpS2VikcjRoyYLPqShEpZnhyajkFXWJQ` |
+| `neuron-relay-1` | 185.104.181.231 | 2a06:1fc0:0:1::83e | `185-104-181-231.nip.io` | `12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8` |
+| `neuron-relay-2` | 185.104.181.58 | 2a06:1fc0:0:1::51a | `185-104-181-58.nip.io` | `12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS` |
 
 **TLS (since 2026-12-19).** Each box runs Caddy on 443 for its hostname:
 `https://<host>/…` → the HTTP API (9092, including the `/smoke-hub`
@@ -454,11 +431,12 @@ HTTP API `https://<a-b-c-d>.nip.io`), and its federation address
 `/ip4/<IP>/tcp/9091/p2p/<peerId>`. They are baked into these files — replace the
 old IP (dotted and dashed) and peerId in each:
 
-- client bootstrap: `vite.config.ts` (`__BOOTSTRAP_ADDRS__`), `relay/vite-plugin.ts`
+- client bootstrap: `vite.config.ts` (`__BOOTSTRAP_ADDRS__`), `relay/vite-plugin.ts`; the storage node:
+  `src/storage-node/headless-constants.ts`
 - tests and probes: `e2e/device.ts` (`RELAY_BASES`), `scripts/g1-resolve-smoke.mts`,
   `scripts/backfill-smoke.mts`, `scripts/throughput-curve.mts`,
-  `src/network/account-resolver.test.ts`, `src/network/smoke-store.test.ts`
-  (relay-1's IP only), `src/engine/sim/presence-scope.ts` (relay-1's IP only)
+  `src/network/account-resolver.test.ts`, `relay/judge/service.test.ts`, `src/storage-node/*.test.ts`,
+  `src/network/smoke-store.test.ts` (relay-1's IP only), `src/engine/sim/presence-scope.ts` (relay-1's IP only)
 - docs: this file, `docs/TESTPLAN.md`
 - the box's **attester key** (a rebuild only): *Baked attester keys* below
 
@@ -469,8 +447,8 @@ baked values for a dev stack without any edit (`E2E_RELAYS` for the specs).
 ### Baked attester keys
 
 Since D0 (2026-12-19) consensus trusts only the attester keys baked into
-`src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.183.235`)
-`033e555c…`, relay-2 (`185.104.181.173`) `030a76e3…`. Each relay's key lives in
+`src/engine/core/trusted-attesters.ts` (k = 2): relay-1 (`185.104.181.231`)
+`03b8c52b…`, relay-2 (`185.104.181.58`) `03441c61…`. Each relay's key lives in
 `.relay-data/.relay-attester-key.json` and survives wipes, so a redeploy keeps
 it; a **rebuilt** box gets a new key. After a rebuild: read the new key from
 `curl https://<a-b-c-d>.nip.io/relay-info` (`attesterPub`) or the relay's startup log

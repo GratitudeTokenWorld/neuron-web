@@ -1271,13 +1271,24 @@ the registry, lease clock and settlement validation in the pure
 (selection, ownership, handoff, cache intake, spot checks, economy, … — one
 owner per piece of state, each with its own tests).
 
-0. **A check covers the data, not only the list of it** (`storage/data-checks.ts`, 2026-12-27). The hourly spot check
-   asks for a file's root, which for a large file only lists its parts. About four times a day per file, and at the next
-   sweep after a failure, the owner also asks each holder for 16 KB at a random place in a random part and compares
+0. **Checks go by holder, not by file** (`storage/spot-checks.ts`, 2026-12-28). Each sweep (hourly) asks each holder for four
+   of this owner's roots, or as many as bring every file round in 168 sweeps: two drawn blind, the rest longest unasked first;
+   before, every file was asked for at every holder every hour, so a device keeping files of many uploaders answered mostly
+   checks. The blind part stops a holder that keeps only the files due next (it sees the order). One "not found"
+   from a holder that answers opens a pass over all it has of this owner, at most every 24 sweeps and at most two minutes of
+   each; one that gives no answer twice, and nothing else, is left until the next sweep. A sweep says one thing about the holder
+   itself: its lease is renewed if it served something and was not silent as often as it answered, so a holder that hides losses
+   behind silence loses its place instead. A 503 (a server that cannot read its disk now) is silence, not "not found". One lost file among many is noticed within a week instead of two hours, if the owner's device stays on: the order is
+   kept in memory, and after a restart it begins at random. Files nobody was asked about are still
+   judged each sweep on what is known (repair, hand-off).
+   **A check covers the data, not only the list of it** (`storage/data-checks.ts`, 2026-12-27). The root of a large file only
+   lists its parts. About four times a day per file (at a holder of many files: a few files a sweep, each about weekly), and at the next
+   sweep after a failure (which makes all files of that holder due, once a day at most), the owner also asks each holder for 16 KB at a random place in a random part and compares
    it with its own copy (hashed first when an answer differs, and replaced if it is the damaged one), or with one part
-   fetched whole and hash-checked (at most one a sweep). Wrong bytes end the
+   fetched whole and hash-checked (at most one a sweep for all files, drawn at random; so once this device has given up its own
+   copies, data checks are rare: 1,000 such files take turns over about six weeks). Wrong bytes end the
    holder's place for that file at once, two misses in a row do too; the lease is untouched. A paused holder is not
-   asked. It finds holders that lost data; one that fetches the answer from another holder, or from the owner, passes,
+   asked, nor one the same sweep did not find there (its lease decides). It finds holders that lost data; one that fetches the answer from another holder, or from the owner, passes,
    because nothing is timed.
 1. **A node holds foreign content under a LEASE, not a deed.** The lease is
    renewed by **observed service** — successful reads and spot checks recorded by

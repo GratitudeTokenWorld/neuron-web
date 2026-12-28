@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { SmokeStore, stunServersFromBootstrap } from './smoke-store';
+import { PeerRefusal, SmokeStore, stunServersFromBootstrap } from './smoke-store';
 import { MAX_CLAIMANTS_PER_CID } from './storage/claims';
 import { parseStorageSignal, MAX_STORAGE_MSG_BYTES } from './smoke/storage-channel';
 import { DIAL_TIMEOUT_MS } from './smoke/dial-health';
@@ -426,6 +426,14 @@ describe('SmokeStore — a read ends at the last byte the peer declared, not whe
   it('the spot-check read also ends at the declared length, inside its timeout', async () => {
     const { store, cid, block } = await lateClose(300_000);
     expect(await store.fetchBlockFromProvider('h0', cid, 1_000)).toEqual(block);
+  });
+
+  it('only "not found" is a refusal: a server that cannot read its disk now has lost nothing', async () => {
+    for (const [status, refused] of [[404, true], [503, false], [500, false]] as const) {
+      const { store } = storeWith(async () => new Response('x', { status }));
+      const e = await store.fetchBlockFromProvider('h0', 'bafkcid', 1_000).catch((err: unknown) => err);
+      expect([status, e instanceof Error, e instanceof PeerRefusal]).toEqual([status, true, refused]);
+    }
   });
 
   it('a check that times out cuts the peer off, instead of reading on behind its back', async () => {
