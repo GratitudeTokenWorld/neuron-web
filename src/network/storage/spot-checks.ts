@@ -23,7 +23,8 @@ import type { StorageReceipt, TrackedCid } from './types';
 export const CHECKS_PER_HOLDER = 4;
 /** Of those, drawn at random from all it has; the rest are the ones asked longest ago. */
 export const BLIND_CHECKS = 2;
-/** Sweeps within which every file of a holder is asked for once: a week of hourly sweeps, if this device stays on. ASSUMED. */
+/** Sweeps within which every file of a holder is asked for once: a week of hourly sweeps if this device stays on, up to six in a large
+ * network, whose sweeps are up to 6 h apart (`pollIntervalMs`). ASSUMED. */
 export const COVER_SWEEPS = 168;
 /** Sweeps between two full passes at one holder: failing one file an hour must not buy an hourly pass. */
 export const FULL_PASS_EVERY = 24;

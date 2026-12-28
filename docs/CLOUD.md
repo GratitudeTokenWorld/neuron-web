@@ -91,7 +91,8 @@ Rebuilt 2026-12-28 by the checklist below, at `2add68b`, on a fresh network at *
 before them, at generation 9, had been removed earlier the same day at Lucian's instruction; nothing was copied from it. Flavor
 `b2i.2c-2g` (2 vCPU, 2 GB RAM, 40 GB disk), image `base-ubuntu-26.04` (`e321df69-7b8f-4d0b-9375-88a10eb42527`), network `public`,
 key `neuron-ops`, security group `neuron-relay`; no volume, no floating IP. Verified the same day: `g1-resolve-smoke` (93 checks)
-and `backfill-smoke` passed, certificates valid, STUN and TURN answer, no relay restarts. **Not run:** the cross-relay recall race.
+and `backfill-smoke` passed, certificates valid, STUN and TURN answer, no relay restarts. The served app is `88f224b`
+(opened from both hosts in a browser, connected to both relays). **Not run:** the cross-relay recall race.
 
 A rebuild gets new IPs, peerIds and attester keys, so update the baked addresses and `engine/core/trusted-attesters.ts`, and
 start at a generation above the last one so old browser data is dropped.

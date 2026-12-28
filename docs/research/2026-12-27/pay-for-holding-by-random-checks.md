@@ -358,7 +358,8 @@ second one and has not been attacked again. Figures: `open-parts.mjs`,
 and `attack-open-parts.mjs` for the attacks; all DERIVED.
 
 **(a) Many uploaders, many files. Built 2026-12-28** (`storage/spot-checks.ts`), because it helps without any reward. An owner
-asks each **holder** for four of its files an hour, or as many as bring every file round in a week: two drawn blind, the rest
+asks each **holder** for four of its files an hour, or as many as bring every file round in a week (in a large network the owner's
+hours stretch to six, and the week to six weeks): two drawn blind, the rest
 longest unasked first. One "not found" from a holder that answers opens a pass over everything it keeps for that owner, at most
 once a day. A holder with files of 100 owners, 5,000 each, gets 154,000 questions a day instead of 14 million. Price: one single
 lost file among 1,000 is noticed within a week of the owner's device being on, not within two hours; a holder that lost a tenth,

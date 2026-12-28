@@ -1271,14 +1271,14 @@ the registry, lease clock and settlement validation in the pure
 (selection, ownership, handoff, cache intake, spot checks, economy, … — one
 owner per piece of state, each with its own tests).
 
-0. **Checks go by holder, not by file** (`storage/spot-checks.ts`, 2026-12-28). Each sweep (hourly) asks each holder for four
+0. **Checks go by holder, not by file** (`storage/spot-checks.ts`, 2026-12-28). Each sweep (hourly up to 100 known providers, then rarer, at most 6 h apart) asks each holder for four
    of this owner's roots, or as many as bring every file round in 168 sweeps: two drawn blind, the rest longest unasked first;
    before, every file was asked for at every holder every hour, so a device keeping files of many uploaders answered mostly
    checks. The blind part stops a holder that keeps only the files due next (it sees the order). One "not found"
    from a holder that answers opens a pass over all it has of this owner, at most every 24 sweeps and at most two minutes of
    each; one that gives no answer twice, and nothing else, is left until the next sweep. A sweep says one thing about the holder
    itself: its lease is renewed if it served something and was not silent as often as it answered, so a holder that hides losses
-   behind silence loses its place instead. A 503 (a server that cannot read its disk now) is silence, not "not found". One lost file among many is noticed within a week instead of two hours, if the owner's device stays on: the order is
+   behind silence loses its place instead. A 503 (a server that cannot read its disk now) is silence, not "not found". One lost file among many is noticed within a week (six at the widest spacing) instead of two sweeps, if the owner's device stays on: the order is
    kept in memory, and after a restart it begins at random. Files nobody was asked about are still
    judged each sweep on what is known (repair, hand-off).
    **A check covers the data, not only the list of it** (`storage/data-checks.ts`, 2026-12-27). The root of a large file only
