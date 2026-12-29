@@ -92,7 +92,7 @@ before them, at generation 9, had been removed earlier the same day at Lucian's 
 `b2i.2c-2g` (2 vCPU, 2 GB RAM, 40 GB disk), image `base-ubuntu-26.04` (`e321df69-7b8f-4d0b-9375-88a10eb42527`), network `public`,
 key `neuron-ops`, security group `neuron-relay`; no volume, no floating IP. Verified the same day: `g1-resolve-smoke` (93 checks)
 and `backfill-smoke` passed, certificates valid, STUN and TURN answer, no relay restarts. Relay program and app
-updated to `b7e8f88` on both on 2026-12-29, the app alone to `f600f67` later that day (no relay code changed) (95 checks and `backfill-smoke` passed; opened from both hosts in a browser,
+updated to `811e92d` on both on 2026-12-29, relay and app; two minutes later both had found the same number of the day (`[Day]` in the log) (95 checks and `backfill-smoke` passed; opened from both hosts in a browser,
 connected to both relays). **Not run:** the cross-relay recall race.
 
 A rebuild gets new IPs, peerIds and attester keys, so update the baked addresses and `engine/core/trusted-attesters.ts`, and
