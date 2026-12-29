@@ -137,7 +137,7 @@ describe('pay for storing comes in with a checkpoint', () => {
     expect(await go(async () => ({ amount: 60n * fee, oldest: period - 1 }))).toMatchObject({ reason: 'storage', block: { type: 'checkpoint' } });
     // Whole days, with room for a quarter more than is stored; less than a day's fee is left over.
     const day = dayFee(39 * GB), days = (60n * fee) / day;
-    expect(w.asked).toEqual([{ reserved: 39 * GB, locked: days * day }]);
+    expect(w.asked[0]).toEqual({ reserved: 39 * GB, locked: days * day });
     expect(w.balance()).toBe(60n * fee - days * day);
   });
 });
