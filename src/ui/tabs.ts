@@ -11,7 +11,7 @@ import { $, $$ } from './dom';
 import { refreshExplorer } from './explorer';
 import { refreshNode } from './node-tab';
 import { node } from './state';
-import { refreshArchiveFileCount, refreshStorage } from './storage-tab';
+import { refreshArchiveFileCount, refreshStorage, refreshStoragePay } from './storage-tab';
 import { refreshTransfer } from './transfer-view';
 
 export function wireTabs(): void {
@@ -67,6 +67,7 @@ export function refreshTab() {
       refreshStorage();
       void node.refreshStorageProviders();
       void refreshArchiveFileCount();
+      void refreshStoragePay();
       break;
   }
 }

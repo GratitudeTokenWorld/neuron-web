@@ -263,6 +263,23 @@ export function fmtPeriod(ms: number): string {
 
 const unit = (milli: number | bigint) => (Number(milli) / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 });
 
+/** What an account earned by keeping other people's files (StorageManager.payFigures). */
+export interface PayView { username: string; days: number; soFar: bigint; ready?: bigint }
+
+/** One account's pay. `null`: the relays have not all said, which is not nothing. The data-* attributes carry the raw figures. */
+export function payHtml(username: string, v: Omit<PayView, 'username'> | null): string {
+  const row = (label: string, value: string) =>
+    `<div style="display:flex;justify-content:space-between;gap:12px;padding:3px 0;"><span style="color:var(--text-dim)">${label}</span><span>${value}</span></div>`;
+  const ready = v?.ready === undefined ? '' : ` data-ready-milli="${v.ready}"`;
+  return `<div class="storage-pay" data-known="${v !== null}"${v ? ` data-so-far-milli="${v.soFar}"${ready}` : ''} style="font-size:13px;margin-bottom:8px;">`
+    + `<div style="font-weight:600;margin-bottom:6px;">${escHtml(username)}</div>`
+    + row('Earned so far, paid when the month ends', v ? `${unit(v.soFar)} UNIT <span style="color:var(--text-muted);font-size:11px">(${v.days} day(s) counted this month)</span>` : '—')
+    + (v && v.ready === undefined
+      ? row('Ready', 'goes to your main account')
+      : row('Ready', v ? `${unit(v.ready!)} UNIT${v.ready! > 0n ? ' <span style="color:var(--text-muted);font-size:11px">(added to your balance as soon as you need it)</span>' : ''}` : '—'))
+    + '</div>';
+}
+
 /**
  * The "Your storage" panel: free tier, stored, rate, what is set aside, and covered-until
  * or lapsed (custody follows coverage). The data-* attributes carry the raw

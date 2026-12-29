@@ -1,9 +1,15 @@
 import './test-data-dir.js';
 import './test-peer.js';
 import '../relay/test-chains.js';   // trusts the test attesters at admission
+import { promises as fs } from 'fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { encodeBlock } from '../src/engine/core/block.js';
-import { dayFee } from '../src/engine/content/escrow.js';
+import { closedPayload } from '../src/engine/content/day-pay.js';
+import { dayFee, PERIOD_DAYS } from '../src/engine/content/escrow.js';
+import { decodeStatement } from '../src/engine/core/checkpoint.js';
+import { sign } from '../src/engine/core/keys.js';
+import { DAY_PAY_FILE } from './config.js';
+import { clearDayPay, loadDayPay } from './day-pay.js';
 import { dayOf } from '../src/engine/content/checker-draw.js';
 import { GB_BYTES as GB } from '../src/engine/content/storage-settlement.js';
 import { TEST_ATTESTERS } from '../src/engine/core/test-identity.js';
@@ -25,6 +31,48 @@ const store = (c: Chain, ts: number, others: Chain[] = [], days = 90n) => {
   at(c, ts, { type: 'storage-commit', storedBytes: 31 * GB, storage: { publishRoot: 'ab'.repeat(32), fileCount: 1 } }, 0n);
   checkpointAt(c, ledgerOf(...others, c), ts + 1, {}, { reserved: 31 * GB, locked: days * F });
 };
+
+describe('a checkpoint a relay signs', () => {
+  /** Closed periods as this relay has them on disk, under the names of `by`. */
+  const closed = async (rows: Array<[number, string, bigint, bigint]>, by = TEST_ATTESTERS) => {
+    const periods = [...new Set(rows.map(([p]) => p))].map(p => {
+      const of = rows.filter(r => r[0] === p).sort((a, b) => (a[1] < b[1] ? -1 : 1)), map = new Map(of.map(([, who, earned, back]) => [who, { earned, back }]));
+      return [p, of.map(([, who, e, b]) => [who, String(e), String(b)]), by.map(a => [a.pub, sign(closedPayload(N, p, map), a.priv)])];
+    });
+    await fs.writeFile(DAY_PAY_FILE, JSON.stringify([[N, { first: Math.min(...periods.map(([p]) => p as number)), lines: [], shelves: [], statements: [], months: [], closed: periods }]]));
+    clearDayPay(); await loadDayPay();
+  };
+  const now = Date.now(), period = Math.floor(dayOf(now) / PERIOD_DAYS);
+  const ask = (c: Chain, wish?: { reserved: number; locked: bigint }) => {
+    const v = cosignerView(N, engineBlockStore, now), h = head(c), r = cosignCheckpoint(v.ledger, engineBlockStore, N, pub(c), h.index, h.hash, TEST_ATTESTERS[0]!, now, v.pot, wish);
+    return r.ok ? decodeStatement(r.statement) : r.error;
+  };
+
+  it('collects what its person is owed, and says through when; a device of theirs, or a stranger, collects nothing', async () => {
+    const a = open(T0), d = sub(a, 'phone', T0 + 1000), b = open(T0);
+    put(a, d, b);
+    await closed([[period - 2, pub(a), 500n, 40n], [period - 1, pub(a), 7n, 0n], [period - 1, pub(d), 9n, 0n]]);
+    expect(ask(a)).toMatchObject({ paid: 547n, paidThrough: period - 1 });
+    expect(ask(d)).toMatchObject({ paid: 0n, paidThrough: 0 });
+    expect(ask(b)).toMatchObject({ paid: 0n, paidThrough: 0 });
+  });
+
+  it('collects nothing the other referee has not signed', async () => {
+    const a = open(T0); put(a);
+    await closed([[period - 1, pub(a), 500n, 0n]], [TEST_ATTESTERS[0]!]);
+    expect(ask(a)).toMatchObject({ paid: 0n, paidThrough: 0 });
+    await closed([[period - 1, pub(a), 500n, 0n]]);
+    expect(ask(a)).toMatchObject({ paid: 500n });
+  });
+
+  it('locks what it collects at once, and not a milli more than there is', async () => {
+    const a = open(T0), F31 = dayFee(31 * GB), rich = 200n * F31; put(a);
+    await closed([[period - 1, pub(a), rich, 0n]]);
+    const all = head(a).balance + rich;
+    expect(ask(a, { reserved: 31 * GB, locked: all })).toMatchObject({ paid: rich, locked: all });
+    expect(ask(a, { reserved: 31 * GB, locked: all + 1n })).toMatch(/more than there is to spend/);
+  });
+});
 
 describe('what the archive says about storers', () => {
   it('each lock pays from the day after its checkpoint until it is dry', () => {

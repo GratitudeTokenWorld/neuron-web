@@ -1640,19 +1640,21 @@ function getCount() { return state.counter; }"></textarea>
       <div class="card">
         <div class="card-title">Serve Storage - Earn UNIT</div>
         <p style="color:var(--text-dim);font-size:13px;margin-bottom:16px;">
-          Allocate local disk space to the NeuronChain network. You are paid for bytes you actually serve to readers, attested by the readers themselves and settled automatically about once every 30 days. Declared capacity and storing alone earn nothing.
+          Give disk space to the network and keep other people's files on it. You are paid for every day a file is kept and a check finds it there. Space you offer but that nobody uses earns nothing.
         </p>
 
         <!-- Earning formula -->
         <div style="background:var(--surface2);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px;font-size:13px;line-height:1.9;">
-          <strong>Settlement (per 30-day period)</strong><br>
-          <code style="font-size:12px;">minted = 1 UNIT &times; GB served</code><br>
+          <strong>What it pays (per 30 days)</strong><br>
+          <code style="font-size:12px;">1 UNIT &times; GB kept for somebody who pays for it</code><br>
           <span style="color:var(--text-muted);font-size:12px;">
-            GB served = reader-signed receipts, from at least 3 distinct readers &nbsp;&bull;&nbsp;
-            what you store is paid separately, from your own balance (Your Storage, below) &nbsp;&bull;&nbsp;
-            score (placement only, never pay) = latency_factor &times; spot_check_factor
+            it comes from the people whose files you keep &nbsp;&bull;&nbsp;
+            keeping 10 GB pays for 1 GB of your own; from what you earn beyond that, a tenth is burned &nbsp;&bull;&nbsp;
+            pay nobody collects for a year expires
           </span>
         </div>
+
+        <div id="storagePay" style="margin-bottom:16px;"><span style="color:var(--text-muted)">&mdash;</span></div>
 
         <!-- My provider stats (shown when serving) -->
         <div id="myStorageStats" style="display:none;margin-bottom:16px;">

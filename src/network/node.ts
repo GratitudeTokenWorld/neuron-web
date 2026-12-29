@@ -687,7 +687,7 @@ export class NeuronNode extends EventEmitter {
   async checkpointBeforeSend(pub: string, keys: SignerKeys, amount: number): Promise<void> {
     try {
       const written = await gated(this.ownWriteGate, pub, async () => {
-        const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, BigInt(Math.round(amount)));
+        const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, BigInt(Math.round(amount)), undefined, undefined, undefined, () => this.storage.readyPay(pub));
         return { r, sub: r.block ? await this.submitBlock(r.block) : undefined };
       });
       if (!written) { console.log(`[Checkpoint] not checked: ${WAIT_FOR_RELAYS}`); return; }
@@ -705,11 +705,11 @@ export class NeuronNode extends EventEmitter {
     const keys = this.localKeys.get(pub);
     if (!keys) return undefined;
     const written = await gated(this.ownWriteGate, pub, async () => {
-      const r = await checkpointForStorage(this.ledger, this.relayResolveBases(), pub, engineKeysFromAppPrivate(keys.priv), undefined, undefined, mine);
+      const r = await checkpointForStorage(this.ledger, this.relayResolveBases(), pub, engineKeysFromAppPrivate(keys.priv), undefined, undefined, mine, () => this.storage.readyPay(pub));
       return { r, sub: r.block ? await this.submitBlock(r.block) : undefined };
     });
     if (!written) return WAIT_FOR_RELAYS;
-    if (written.r.block && written.sub?.success) console.log(`[Checkpoint] wrote #${written.r.block.index} (storage)`);
+    if (written.r.block && written.sub?.success) console.log(`[Checkpoint] wrote #${written.r.block.index} (${written.r.reason})`);
     return written.r.error ?? (written.sub && !written.sub.success ? written.sub.error ?? 'not accepted' : undefined);
   }
 

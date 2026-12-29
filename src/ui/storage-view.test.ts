@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { ContentRecord } from './content-library';
 import {
   holdersCellHtml, librarySizeText, libraryRowHtml, myProviderStatsRowHtml, providerRowHtml,
-  storageNetworkFigures, storageStatBarHtml, myStorageHtml, type ProviderView,
+  storageNetworkFigures, storageStatBarHtml, myStorageHtml, payHtml, type ProviderView,
 } from './storage-view.js';
 import { HOSTILE, callRecorder, handlersOf, hasInjectedMarkup, runHandler } from './test-html.js';
 
@@ -177,6 +177,23 @@ describe('content library rows', () => {
     const lost = holdersCellHtml({ live: 0, ever: 4 });
     expect(lost).toContain('0 live');
     expect(lost).toContain('(4 ever)');
+  });
+});
+
+describe('payHtml — what was earned by keeping files', () => {
+  it('shows what is ready and what is still coming, and never a zero nobody measured', () => {
+    const html = payHtml('luci', { days: 12, soFar: 1500n, ready: 2_000n });
+    expect(html).toContain('data-ready-milli="2000"');
+    expect(html).toContain('data-so-far-milli="1500"');
+    expect(html).toContain('12 day(s)');
+    const none = payHtml('luci', null);
+    expect(none).toContain('data-known="false"');
+    expect(none).not.toMatch(/0 UNIT|data-ready|data-so-far/);
+    expect(payHtml('luci', { days: 0, soFar: 0n, ready: 0n })).toContain('0 UNIT');
+  });
+  it('sends a device of an account to its main, and lets no name inject markup', () => {
+    expect(payHtml('home.luci', { days: 1, soFar: 5n })).toContain('goes to your main account');
+    expect(hasInjectedMarkup(payHtml(HOSTILE.tag, null))).toBe(false);
   });
 });
 

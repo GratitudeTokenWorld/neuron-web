@@ -4,8 +4,8 @@ import { hashHex, utf8ToBytes } from '../core/hash.js';
 import { signDayShelf } from './day-check.js';
 import { shelfRootOf } from './shelf-root.js';
 import {
-  addDay, agreedStorers, closedPayload, closeMonth, isShelfOf, MAX_LINES, parseLines, parseShelfPost, parseStatement, shelfLines, signLines, signStatement, statementToWire,
-  type DayStatement, type HeldLine, type Month, type PaidHolder, type Storer,
+  addDay, agreedStorers, closedPayload, closeMonth, isShelfOf, MAX_LINES, parseLines, parseShelfPost, parseStatement, paySoFar, readyPay, shelfLines, signLines, signStatement, statementToWire,
+  type DayStatement, type HeldLine, type Month, type MyPay, type PaidHolder, type Storer,
 } from './day-pay.js';
 
 const N = 'testnet', keys = Array.from({ length: 8 }, generateKeyPair).sort((a, b) => (a.pub < b.pub ? -1 : 1));
@@ -93,6 +93,27 @@ describe('a day', () => {
     expect(burned).toBe(60n);
     expect(closedPayload(N, 3, rows)).not.toBe(closedPayload(N, 3, new Map([...rows].slice(1))));
     expect(closedPayload(N, 3, rows)).not.toBe(closedPayload(N, 4, rows));
+  });
+});
+
+describe('what a person can collect', () => {
+  type Pay = NonNullable<MyPay['pay']>;
+  const said = (closed: Pay['closed'], open: Pay['open'] = []): MyPay => ({ held: [], given: [], pay: { closed, open } });
+  it('is what the referee that knows least has, after what was collected, not expired, and nothing past a period still open', () => {
+    const rows: Pay['closed'] = [[87, '1', '0'], [88, '10', '1'], [90, '100', '0'], [98, '1000', '0']];
+    expect(readyPay([said(rows), said(rows)], 0, 100)).toEqual({ amount: 1111n, oldest: 88 });
+    expect(readyPay([said(rows)], 88, 100)).toEqual({ amount: 1100n, oldest: 90 });
+    expect(readyPay([said(rows), said(rows.slice(0, 3))], 88, 100)).toEqual({ amount: 100n, oldest: 90 });
+    expect(readyPay([said(rows, [[97, 29, '5', '0', '0'], [100, 3, '5', '0', '0']])], 88, 100)).toEqual({ amount: 100n, oldest: 90 });
+    expect(readyPay([said(rows), said([])], 0, 100)).toBeUndefined();
+    expect(readyPay([said(rows), { held: [], given: [] }], 0, 100)).toBeUndefined();
+    expect([readyPay([said(rows)], 98, 100), readyPay([], 0, 100)]).toEqual([undefined, undefined]);
+  });
+  it('and so far: as if every open period ended now, its burn taken off', () => {
+    const a = said([], [[99, 30, '1000', '0', '0'], [100, 3, '1000', '400', '7']]), b = said([], [[100, 2, '1000', '400', '7']]);
+    expect(paySoFar([a], 100)).toEqual({ days: 3, amount: 900n + 947n });
+    expect(paySoFar([a, b], 100)).toEqual({ days: 2, amount: 947n });
+    expect([paySoFar([], 100), paySoFar([said([])], 100)]).toEqual([undefined, { days: 0, amount: 0n }]);
   });
 });
 

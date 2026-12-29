@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { all, mint, nftReceive, nftSend, open, pub } from '../../ledger/test-chains';
-import { checkpointDue, checkpointBeforeSend, custodyIsShown, fetchCosignatures, CHECKPOINT_SOFT_BLOCKS } from './checkpoints';
+import { checkpointDue, checkpointBeforeSend, checkpointForStorage, MIN_COLLECT_MILLI, custodyIsShown, fetchCosignatures, CHECKPOINT_SOFT_BLOCKS } from './checkpoints';
 import { testLedger } from '../../ledger/test-ledger';
 import { generateKeyPair } from '../../engine/core/keys';
 import { deriveCommitment } from '../../engine/core/identity';
@@ -8,6 +8,10 @@ import { attestAt, TEST_ATTESTERS } from '../../engine/core/test-identity';
 import { cosign, encodeStatement, type CheckpointStatement } from '../../engine/core/checkpoint';
 import { bytesToBase64 } from '../../engine/core/block-codec';
 import type { Block } from '../../engine/core/block';
+import { COLLECT_PERIODS, dayFee, payPeriodOf } from '../../engine/content/escrow';
+import { dayOf } from '../../engine/content/checker-draw';
+import { GB_BYTES as GB } from '../../engine/content/storage-settlement';
+import type { LockWish } from '../../engine/core/storage-lock';
 
 async function account() {
   const l = testLedger();
@@ -80,6 +84,61 @@ describe('gathering cosignatures', () => {
     expect(both.reason).toBe('period');
     expect(both.block?.type).toBe('checkpoint');
     expect(st.seq).toBe(1);
+  });
+});
+
+describe('pay for storing comes in with a checkpoint', () => {
+  const period = payPeriodOf(dayOf(Date.now()));
+  /** Both relays, paying `paid`; `asked`: how often they were asked for a checkpoint. */
+  async function paying(paid: bigint) {
+    const { l, pub, keys } = await account(), asked: LockWish[] = [];
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string) as { locked?: string; reserved?: number }, wish = body.locked === undefined ? undefined : { locked: BigInt(body.locked), reserved: body.reserved! };
+      asked.push(wish ?? { reserved: 0, locked: 0n });
+      const s = l.checkpointStatement(pub, undefined, undefined, Date.now(), { wish, paid: { paid, paidThrough: period - 1 } })!;
+      return new Response(JSON.stringify({ statement: bytesToBase64(encodeStatement(s)), cosig: cosign(s, TEST_ATTESTERS[url.startsWith('http://r1') ? 0 : 1]!, Date.now()) }));
+    }) as unknown as typeof fetch;
+    return { l, pub, keys, asked, fetchFn, bases: ['http://r1', 'http://r2'], balance: () => BigInt(l.getAccountBalance(pub)) };
+  }
+  const never = async () => { throw new Error('asked'); };
+
+  it('before a payment that needs it, and only then', async () => {
+    const w = await paying(500n), had = w.balance(), send = (amount: bigint, pay: () => Promise<{ amount: bigint; oldest: number } | undefined>) =>
+      checkpointBeforeSend(w.l, w.bases, w.pub, w.keys, amount, Date.now(), w.fetchFn, undefined, pay);
+    expect(await send(had, never)).toEqual({});
+    expect(await send(had + 501n, async () => ({ amount: 500n, oldest: period - 1 }))).toEqual({});
+    expect(await send(had + 1n, async () => undefined)).toEqual({});
+    expect(w.asked).toEqual([]);
+    expect(await send(had + 500n, async () => ({ amount: 500n, oldest: period - 1 }))).toMatchObject({ reason: 'pay', block: { type: 'checkpoint' } });
+    expect(w.balance()).toBe(had + 500n);
+  });
+
+  it('on its own only when it is about to expire and worth a block; another device of the account waits a period longer', async () => {
+    const w = await paying(500n), look = (age: number, mine: boolean, amount = 500n) =>
+      checkpointForStorage(w.l, w.bases, w.pub, w.keys, Date.now(), w.fetchFn, mine, async () => ({ amount, oldest: period - age }));
+    expect(await look(COLLECT_PERIODS - 3, true)).toEqual({});
+    expect(await look(COLLECT_PERIODS - 2, false)).toEqual({});
+    expect(await look(COLLECT_PERIODS, true, MIN_COLLECT_MILLI - 1n)).toEqual({});
+    expect(w.asked).toEqual([]);
+    expect(await look(COLLECT_PERIODS - 2, true)).toMatchObject({ reason: 'pay', block: { type: 'checkpoint' } });
+    const other = await paying(500n);
+    expect(await checkpointForStorage(other.l, other.bases, other.pub, other.keys, Date.now(), other.fetchFn, false, async () => ({ amount: 500n, oldest: period - COLLECT_PERIODS + 1 }))).toMatchObject({ reason: 'pay' });
+  });
+
+  it('pays the storage fee in the same block when there is nothing else to pay it with', async () => {
+    const fee = dayFee(31 * GB), w = await paying(60n * fee);
+    await w.l.createStorageCommit(w.pub, w.keys, { publishRoot: 'ab'.repeat(32), fileCount: 1, storedBytes: 31 * GB });
+    const to = generateKeyPair();
+    w.l.registerAccount({ pub: to.pub, username: 'b' } as Parameters<typeof w.l.registerAccount>[0]);
+    expect((await w.l.createSend(w.pub, to.pub, Number(w.balance()), w.keys)).error).toBeUndefined();
+    expect(w.balance()).toBe(0n);
+    const go = (pay?: () => Promise<{ amount: bigint; oldest: number } | undefined>) => checkpointForStorage(w.l, w.bases, w.pub, w.keys, Date.now(), w.fetchFn, true, pay);
+    expect(await go()).toEqual({});
+    expect(await go(async () => ({ amount: 60n * fee, oldest: period - 1 }))).toMatchObject({ reason: 'storage', block: { type: 'checkpoint' } });
+    // Whole days, with room for a quarter more than is stored; less than a day's fee is left over.
+    const day = dayFee(39 * GB), days = (60n * fee) / day;
+    expect(w.asked).toEqual([{ reserved: 39 * GB, locked: days * day }]);
+    expect(w.balance()).toBe(60n * fee - days * day);
   });
 });
 

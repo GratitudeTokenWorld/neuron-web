@@ -6,7 +6,7 @@
 import { storageTiming } from '../engine/content/provider-ledger';
 import { loadContentLibrary } from './content-library';
 import { $, escHtml } from './dom';
-import { libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, providerRowHtml, storageNetworkFigures, storageStatBarHtml } from './storage-view';
+import { libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, storageStatBarHtml } from './storage-view';
 import { appState, node } from './state';
 
 export function setStorageTypeFields(type: string): void {
@@ -29,6 +29,14 @@ export async function refreshArchiveFileCount(): Promise<void> {
     archiveFileCount = Math.max(...archiveTotals);
     refreshStorage();
   } catch { /* offline — leave the last measurement, or "—" */ }
+}
+
+/** What each account here earned, asked of the relays when the Storage tab opens, never on a timer. */
+export async function refreshStoragePay(): Promise<void> {
+  const el = document.getElementById('storagePay');
+  if (!el) return;
+  const rows = await Promise.all(appState.localAccounts.map(async a => payHtml(a.username, await node.storage.payFigures(a.pub).catch(() => undefined) ?? null)));
+  el.innerHTML = rows.join('') || '<span style="color:var(--text-muted)">No account opened on this device</span>';
 }
 
 export function refreshStorage() {

@@ -11,7 +11,7 @@
 
 import { hashHex, utf8ToBytes, type Hex } from '../core/hash.js';
 import { sign, verify } from '../core/keys.js';
-import { closeRow, PAID_COPIES, splitDay, type Row, type Share } from './escrow.js';
+import { closeRow, COLLECT_PERIODS, PAID_COPIES, splitDay, type Row, type Share } from './escrow.js';
 import { parseDayShelf, type DayShelf } from './day-check.js';
 import { shelfRootOf, type ShelfLine } from './shelf-root.js';
 
@@ -112,6 +112,29 @@ export function parseMyPay(raw: unknown): MyPay | undefined {
   const row = (x: unknown, counts: number, amounts: number): boolean => Array.isArray(x) && x.length === counts + amounts && x.slice(0, counts).every(isCount) && x.slice(counts).every(a => typeof a === 'string' && AMOUNT.test(a));
   const pay = r.pay && Array.isArray(r.pay.closed) && Array.isArray(r.pay.open) && r.pay.closed.every(x => row(x, 1, 2)) && r.pay.open.every(x => row(x, 2, 3)) ? r.pay : undefined;
   return { held: r.held, given: r.given, ...(pay ? { pay } : {}) };
+}
+
+/** What the next checkpoint of the person's main chain collects, and the oldest period in it. */
+export interface ReadyPay { amount: bigint; oldest: number }
+/** As all these referees have it, for a chain that has collected `through`; undefined: nothing. None past a period still under way (escrow.ts `collectable`). */
+export function readyPay(answers: readonly MyPay[], through: number, period: number): ReadyPay | undefined {
+  let least: ReadyPay | undefined;
+  for (const { pay } of answers) {
+    const until = Math.min(period, ...(pay?.open ?? []).map(([p]) => p));
+    const rows = (pay?.closed ?? []).filter(([p]) => p > through && p >= period - COLLECT_PERIODS && p < until);
+    const amount = rows.reduce((n, [, earned, back]) => n + BigInt(earned) + BigInt(back), 0n);
+    if (amount === 0n) return undefined;
+    if (!least || amount < least.amount) least = { amount, oldest: Math.min(...rows.map(([p]) => p)) };
+  }
+  return least;
+}
+/** What the periods not closed yet would come to if they ended now, and the days counted of `period`, the one under way. The least of the answers. */
+export function paySoFar(answers: readonly MyPay[], period: number): { days: number; amount: bigint } | undefined {
+  const all = answers.map(({ pay }) => ({
+    days: pay?.open.find(([p]) => p === period)?.[1] ?? 0,
+    amount: (pay?.open ?? []).reduce((n, [, , gross, spent, back]) => { const { row } = closeRow(BigInt(gross), BigInt(spent), BigInt(back)); return n + row.earned + row.back; }, 0n),
+  }));
+  return all.length === 0 ? undefined : all.reduce((a, b) => (b.amount < a.amount || (b.amount === a.amount && b.days < a.days) ? b : a));
 }
 
 // ── A referee's statement about a day ────────────────────────────────────────

@@ -78,7 +78,10 @@ import { PayRelays } from './storage/pay-relays';
 import { PieceNotes } from './storage/piece-notes';
 import { fileBlocks } from './smoke/pieces';
 import type { PieceBlock } from '../engine/content/line-names';
-import type { MyPay } from '../engine/content/day-pay';
+import { paySoFar, readyPay, type MyPay, type ReadyPay } from '../engine/content/day-pay';
+import { payPeriodOf } from '../engine/content/escrow';
+import { dayOf } from '../engine/content/checker-draw';
+import { anchorBefore } from '../engine/core/checkpoint';
 import { priorityOrder } from '../engine/content/publish-commitment';
 import { storageLockOf } from '../engine/core/storage-lock';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
@@ -827,6 +830,18 @@ export class StorageManager extends EventEmitter {
 
   /** What each referee has of this account in the daily pay: its lines, and its person's pay. Undefined: one of them did not answer. */
   async myPay(pub: string): Promise<MyPay[] | undefined> { return this.localKeys.has(pub) ? this.payRelays.mine(pub) : undefined; }
+  /** What the next checkpoint of this account would collect; undefined: nothing, or the relays did not all say. Only a person's main chain collects. */
+  async readyPay(pub: string, now = Date.now()): Promise<ReadyPay | undefined> {
+    const anchor = this.ledger.isSubAccount(pub) ? undefined : anchorBefore(this.ledger.getAccountChain(pub), Infinity), said = anchor && await this.myPay(pub);
+    return said && readyPay(said, anchor!.paidThrough, payPeriodOf(dayOf(now)));
+  }
+  /** This account's pay as the Storage tab shows it; undefined: the relays did not all say. `ready` is absent on a device of an account: its main collects. */
+  async payFigures(pub: string, now = Date.now()): Promise<{ days: number; soFar: bigint; ready?: bigint } | undefined> {
+    const said = await this.myPay(pub), period = payPeriodOf(dayOf(now)), open = said && paySoFar(said, period);
+    if (!open) return undefined;
+    const anchor = this.ledger.isSubAccount(pub) ? undefined : anchorBefore(this.ledger.getAccountChain(pub), Infinity);
+    return { days: open.days, soFar: open.amount, ...(anchor ? { ready: readyPay(said, anchor.paidThrough, period)?.amount ?? 0n } : {}) };
+  }
 
   private linesSoon(): void {
     if (!this.started) return;

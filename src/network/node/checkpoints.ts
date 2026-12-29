@@ -22,6 +22,8 @@ import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { sign } from '../../engine/core/keys';
 import { dayOf } from '../../engine/content/checker-draw';
 import { lockPlan, storageLockOf, type LockWish } from '../../engine/core/storage-lock';
+import { COLLECT_PERIODS, payPeriodOf } from '../../engine/content/escrow';
+import type { ReadyPay } from '../../engine/content/day-pay';
 import { kv } from '../kv';
 
 export { CHECKPOINT_SOFT_BLOCKS };
@@ -132,14 +134,16 @@ type CheckpointLedger = Pick<EngineLedger, 'getAccountChain' | 'getAccountBalanc
  */
 export async function checkpointBeforeSend(
   ledger: CheckpointLedger, bases: readonly string[], pub: string, keys: SignerKeys, amount: bigint, now = Date.now(),
-  fetchFn?: typeof fetch, tokenId?: string,
+  fetchFn?: typeof fetch, tokenId?: string, pay?: () => Promise<ReadyPay | undefined>,
 ): Promise<{ block?: Block; reason?: string; error?: string }> {
   const chain = ledger.getAccountChain(pub);
   const custody = tokenId !== undefined && chain.length > 0 && !custodyIsShown(chain, tokenId);
-  const reason = custody ? 'custody' : checkpointDue(chain, amount, now);
+  // Pay comes in with a checkpoint: asked for only when the send needs it.
+  const balance = BigInt(ledger.getAccountBalance(pub)), ready = chain.length > 0 && balance < amount ? await pay?.() : undefined;
+  const reason = custody ? 'custody' : ready && balance + ready.amount >= amount ? 'pay' : checkpointDue(chain, amount, now);
   if (!reason) return {};
   // A checkpoint written anyway also keeps the storage lock filled, from what the send leaves.
-  return { reason, ...await write(ledger, bases, keys, lockPlanOf(ledger, pub, now, amount)?.wish, now, fetchFn, tokenId === undefined || !custody ? undefined : tokenId) };
+  return { reason, ...await write(ledger, bases, keys, lockPlanOf(ledger, pub, now, amount - (ready?.amount ?? 0n))?.wish, now, fetchFn, tokenId === undefined || !custody ? undefined : tokenId) };
 }
 
 /** What `pub`'s next checkpoint should do about its storage lock (storage-lock.ts); undefined: nothing. */
@@ -150,12 +154,20 @@ export function lockPlanOf(
   return s && lockPlan(s, dayOf(now), BigInt(ledger.getAccountBalance(pub)) - keep, mine);
 }
 
-/** The checkpoint that pays for what `pub` stores, when that is worth a block of its own: it stores more than is reserved, or the lock runs low. */
+/** Less than this is not worth a block: it comes in with the next one, or expires. ASSUMED; a tenth of a gigabyte kept for a month. */
+export const MIN_COLLECT_MILLI = 100n;
+
+/**
+ * The checkpoint that pays for what `pub` stores, when that is worth a block of its own: it stores more than is reserved, or the lock runs low. Or that collects
+ * pay about to expire: two periods before, one for a device that did not write the account's last commit. Any other checkpoint collects as well.
+ */
 export async function checkpointForStorage(
   ledger: CheckpointLedger, bases: readonly string[], pub: string, keys: SignerKeys, now = Date.now(), fetchFn?: typeof fetch, mine = true,
+  pay?: () => Promise<ReadyPay | undefined>,
 ): Promise<{ block?: Block; reason?: string; error?: string }> {
-  const plan = lockPlanOf(ledger, pub, now, 0n, mine);
-  return plan?.due ? { reason: 'storage', ...await write(ledger, bases, keys, plan.wish, now, fetchFn) } : {};
+  const ready = await pay?.(), plan = lockPlanOf(ledger, pub, now, -(ready?.amount ?? 0n), mine);
+  const expiring = ready && ready.amount >= MIN_COLLECT_MILLI && payPeriodOf(dayOf(now)) - ready.oldest >= COLLECT_PERIODS - (mine ? 2 : 1);
+  return plan?.due || expiring ? { reason: plan?.due ? 'storage' : 'pay', ...await write(ledger, bases, keys, plan?.wish, now, fetchFn) } : {};
 }
 
 async function write(
