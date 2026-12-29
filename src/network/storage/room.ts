@@ -24,6 +24,7 @@ const SHARE = 10, SHARE_LEAST = 1024 ** 3;
 interface Aged {
   /** Tenths of a day without a line. */ age: number; /** The day it was last counted. */ on: number;
   /** It is on a line of all relays now: it counts, whatever its age. */ listed: boolean;
+  /** Taken over while its owner was away, who could give no line for it. */ slow?: boolean;
   /** The last day somebody was given a piece of it. */ read: number; /** Of it alone: blocks a listed file has too are not in it. */ bytes: number;
 }
 
@@ -69,6 +70,17 @@ export class Room {
     return [...files].filter(([, u]) => this.isSpare(u, days)).sort(([, a], [, b]) => a.read - b.read || b.age - a.age);
   }
 
+  /**
+   * This device took a file over for its absent owner (stand-in.ts). It ages slowly, or repair would be undone within days of an absence; not for as long as the
+   * absence lasts, for an owner with one friend among its holders can have stand-ins called whenever it likes.
+   */
+  tookOver(root: string): Promise<void> {
+    return this.alone(async () => {
+      const files = await this.known(), day = this.deps.today();
+      if (!files.has(root)) await this.note(files, root, { age: 0, on: day, listed: false, slow: true, read: day, bytes: 0 });
+    });
+  }
+
   /** What is held that counts: for the beacon, the receipts, and whether there is room. */
   async usedBytes(): Promise<number> {
     const used = await this.deps.store.storageUsedBytes(), files = await this.known();
@@ -111,7 +123,7 @@ export class Room {
         const was = files.get(root);
         if (!was) continue;
         if (!was.listed) await store.noteLease(root, blocks);
-        const u: Aged = { ...was, listed: true, bytes: 0, age: was.on === day ? was.age : was.age + LISTED, on: day };
+        const u: Aged = { ...was, listed: true, slow: false, bytes: 0, age: was.on === day ? was.age : was.age + LISTED, on: day };
         if (u.age > 0) await this.note(files, root, u); else await this.forget(files, root);
       }
       for (const root of files.keys()) if (!here.has(root)) await this.forget(files, root);
@@ -119,8 +131,8 @@ export class Room {
         const blocks = [root, ...await store.partsOf(root)], was = files.get(root), read = blocks.some(b => served.has(b));
         let bytes = 0;
         for (const b of blocks) if (!counted.has(b)) { counted.add(b); bytes += await store.blockSize(b).catch(() => undefined) ?? 0; }
-        const older = !was || was.on === day ? 0 : doubtful.has(root) ? SOME_RELAYS : NO_LINE;
-        const u: Aged = { age: Math.min((was?.age ?? 0) + older, SHARE_AFTER_DAYS * NO_LINE), on: day, listed: false, read: read ? day : was?.read ?? 0, bytes };
+        const older = !was || was.on === day ? 0 : doubtful.has(root) || was.slow ? SOME_RELAYS : NO_LINE;
+        const u: Aged = { age: Math.min((was?.age ?? 0) + older, SHARE_AFTER_DAYS * NO_LINE), on: day, listed: false, ...(was?.slow ? { slow: true } : {}), read: read ? day : was?.read ?? 0, bytes };
         await this.note(files, root, u);
         if (this.isSpare(u)) await store.noteSpare(root);
       }

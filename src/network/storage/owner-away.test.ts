@@ -10,6 +10,8 @@ import { HOUR, net, world } from './test-world';
 import { SmokeStore } from '../smoke-store';
 import { StorageManager } from '../storage-manager';
 import { runShelfChecks } from './shelf-checks';
+import type { Room, RoomDeps } from './room';
+import { dayOf } from '../../engine/content/checker-draw';
 import { runTimedChecks, TIMED_SWEEPS } from './timed-checks';
 import { deletePayload } from './payloads';
 import { signStorageMsg } from '../storage-signing';
@@ -53,6 +55,11 @@ describe('ten complete devices hold a file whose owner is away', () => {
     await vi.waitFor(async () => expect(await w.having()).toHaveLength(10), { timeout: 15_000 });
     const took = w.others.find(d => d.pub === list.standIns[0])!;
     expect((await w.having()).map(d => d.pub)).toContain(took.pub);
+    // It is on no line, and still counts days later: repair is not undone (room.ts).
+    const { room } = took.sm as unknown as { room: { deps: RoomDeps; round: Room['round']; usedBytes: Room['usedBytes'] } }, today = dayOf(Date.now());
+    Object.assign(room.deps, { linesKeptDays: () => 100, isMine: () => false });
+    for (let i = 1; i <= 10; i++) await room.round(new Set(), new Set(), today + i);
+    expect(await room.usedBytes()).toBeGreaterThanOrEqual(150_000);
     await w.hours(30);
     expect(await w.having()).toHaveLength(10);             // and no second one
     expect(w.owner.sm.holderCounts(w.root).ever).toBe(10);

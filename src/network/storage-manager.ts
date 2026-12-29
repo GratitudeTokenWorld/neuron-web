@@ -446,7 +446,7 @@ export class StorageManager extends EventEmitter {
         const pub = this.servingPub();
         return !!pub && this.intake.takeInSpare({ cid: list.cid, parts, owner: list.owner, listedAt: list.timestamp }, sources, pub);
       },
-      taken: cid => { this.watch.noteFile(cid); void this.broadcastStorageStatsForLocalProviders(); },
+      taken: cid => { this.watch.noteFile(cid); void this.room.tookOver(cid).catch(() => {}); void this.broadcastStorageStatsForLocalProviders(); },
     });
     this.lists = new ListExchange({
       ...asHolder, store, standIn: this.standIn,

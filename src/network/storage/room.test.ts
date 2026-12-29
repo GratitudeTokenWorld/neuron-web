@@ -60,6 +60,21 @@ describe('files on no line of their owner\'s', () => {
     expect(await d.used()).toBe(0);
   });
 
+  it('one taken over for an absent owner keeps its place for a month; once on a line it is like any other', async () => {
+    const d = device(100, true);
+    d.put('b', 20);
+    await d.room.tookOver('b');
+    await d.days(20);
+    d.restart();
+    await d.days(9);
+    expect(await d.used()).toBe(20);
+    await d.days(1);
+    expect([await d.used(), [...d.spare]]).toEqual([0, ['b']]);
+    await d.days(20, ['b']);
+    await d.days(4);
+    expect(await d.used()).toBe(0);
+  });
+
   it('asked for twice in a day it is a day older once', async () => {
     const d = device(100, true);
     d.put('b', 20);

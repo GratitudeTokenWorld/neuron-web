@@ -179,12 +179,19 @@ One agent, with scripts that ran; each is now a test. The arithmetic of the lock
 
 Two of a day's three drawn checkers who work together can call a day failed; it takes seven such days in a period, and the draw is new each day.
 
-### Step 7, how a stand-in could be paid (2026-12-29, not built, not attacked)
+### Step 7, stand-ins: protected, not paid (built 2026-12-29)
 
-A stand-in takes a file while the owner is away, so the owner cannot sign a line for it then; and a relay may not be told the file's name. So the owner signs ahead: beside each file's list of holders a **ticket** `(owner, leaf,
-bytes, stand-ins, time)`, where the leaf is the file's place in a line, its blocks named under a secret of that file which only holders and stand-ins get with the list. A stand-in that has the file hands the referees its tickets; they make
-its line from the leaves, and it goes on its shelf and is checked like any other. It is paid from what the owner's holders did not earn that day, in the order of the list, never more: with ten good copies there is nothing left, so taking a
-file without need earns nothing. Cost: one more signature a file when it is published, about 300 bytes a file at its holders, and at the referees only the tickets in use. The owner, back, gives it a line, and the ticket ends with that.
+A stand-in takes a file over while the owner is away, so there is no line for it, and a file on no line is a spare after three days: repair would be undone. So its copy ages ten times slower (`room.ts` → `tookOver`): a month
+in its place, then among the first to go for a file that needs the room. Not for as long as the absence lasts: an owner with one friend among its holders can have stand-ins called whenever it likes.
+
+**Paying it was attacked before it was built, and broken.** The design: the owner signs a ticket beside each file's list of holders, with which a stand-in goes to the referees and is paid from what the holders did not earn that day.
+- What is left of a day's fee is the whole account's, not the file's, and there is always some, for the app reserves a quarter more than it stores. A stand-in for a file with ten good copies would be paid.
+- The referees cannot see how many copies a file has: names in lines and tickets are under different secrets.
+- A ticket of a deleted private file goes on paying, for no relay hears of the deletion.
+- 10,000 files are 10,000 signatures and up to 30 MB for the owner (DERIVED).
+
+A repaired version could pay a stand-in only in place of a line all referees saw unpaid for some days running, with one leaf a file and stand-in. It is worth building only if stand-ins keep a large share of the paid copies. That share depends
+on how long owners are away and how often holders leave for good, and neither has been measured. Until then a stand-in earns nothing, and the fee of a copy that is gone goes back to the owner.
 
 ### Step 8, what the week rule can reach (built)
 

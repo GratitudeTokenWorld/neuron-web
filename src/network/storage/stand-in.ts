@@ -7,8 +7,8 @@
  *  - fewer than ten of those named give the right answer for the file's root, and for each block the caller misses, which it
  *    fetches first so that it knows what is right. If silence alone makes them fewer than ten, and more than four are there,
  *    right or refusing to say (one that goes by another list refuses, and has the file), it looks again half a day later.
- * What it takes is a spare, the first to go when its owner needs the room, and is not counted until the file's owner, back,
- * has seen it here itself (DECISIONS.md D7).
+ * What it takes is on no line, for its owner is away: it keeps its place for a month, then it is among the first to go for one that needs the room (room.ts). Its owner,
+ * back, counts it once it has seen it here itself (DECISIONS.md D7).
  */
 
 import { bytesToHex, randomBytes } from '@noble/hashes/utils';
