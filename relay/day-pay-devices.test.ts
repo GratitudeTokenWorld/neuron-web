@@ -250,7 +250,7 @@ describe('an account on two devices', () => {
     await w.owner.inner.ownerLines.round();
     const deps = (w.owner.inner.ownerLines as unknown as { deps: OwnerLinesDeps }).deps, seen = { withdrawal: 0, own: [w.root, more] };
     const phone = new OwnerLines({ ...deps, deviceId: () => 'a new phone', filesOf: () => [], isLive: () => true, isOwn: (_, c) => seen.own.includes(c), lastWithdrawal: () => seen.withdrawal,
-      blocksOf: async (_, f) => fileBlocks(f.cid, (await w.owner.store.getBlock(f.cid) ?? await w.held[0]!.store.getBlock(f.cid))!, f.cid === more ? [] : undefined, w.owner.app) });
+      blocksOf: async (_, f) => fileBlocks(f.cid, (await w.others.find(d => d.pub === f.holders[0])!.store.getBlock(f.cid))!, f.cid === more ? [] : undefined, w.owner.app) });
     const lines = () => w.relays[0]!.pay.linesFor(N, w.owner.pub, archive).given.filter(l => l.bytes > 0);
     return { ...w, more, phone, seen, lines };
   }
