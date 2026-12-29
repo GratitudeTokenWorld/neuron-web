@@ -495,6 +495,7 @@ describe('presence is asked of the relays, never gossiped (D8)', () => {
       providerLedger: { get: (p: string) => providers.get(p), allProviders: () => [...providers.values()] },
     } as never, { running: true } as never, {
       isStarted: () => true, storageUsedBytes: async () => 7, getSmokeHostname: async () => 'addr-me',
+      notes: { list: async () => [], read: async () => undefined, write: async () => {}, drop: async () => {} },
     } as never, new Map([[pub, keys]]));
     sm.setPresenceTransport({ post: async (env) => { posted.push(env as SignedPresence); }, fetch: async () => [] });
     await sm.broadcastStorageStats(pub, keys);

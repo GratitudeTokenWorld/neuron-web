@@ -99,6 +99,7 @@ function owner(opts: { providers: Array<Acct & { deviceId?: string }>; holders?:
   const disk = { shown: opts.shown ?? opts.providers, saved: new Map<string, Record<string, unknown>>() };
   const store = {
     isStarted: () => true, addPeerFallback: () => {}, getSmokeHostname: async () => 'addr-me', storageUsedBytes: async () => 0,
+    notes: { list: async () => [], read: async () => undefined, write: async () => {}, drop: async () => {} },
     fetchBlockFromProvider: async (addr: string) => { fetched.push(addr); return new Uint8Array([1]); },
     verifyBlockIntegrity: async () => true, deleteBlock: async (c: string) => { deleted.push(c); },
     sendStorageMessage: async () => true, getBlock: async () => null, pushBlock: async () => {}, listCached: async () => [],

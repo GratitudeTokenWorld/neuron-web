@@ -62,6 +62,7 @@ function quiet() { for (const m of ['log', 'warn'] as const) vi.spyOn(console, m
 const net = () => ({ running: true, isRunning: () => true, on: () => {}, loadFileIndex: async () => [], saveTrackedCid: () => {}, loadTrackedCids: async () => [] });
 const store = () => ({
   isStarted: () => true, addPeerFallback: () => {}, getSmokeHostname: async () => 'addr', storageUsedBytes: async () => 0,
+  notes: { list: async () => [], read: async () => undefined, write: async () => {}, drop: async () => {} },
   fetchBlockFromProvider: async () => new Uint8Array([1]), verifyBlockIntegrity: async () => true, deleteBlock: async () => {},
   sendStorageMessage: async () => true, getBlock: async () => null, pushBlock: async () => {}, listCached: async () => [],
   setProviderClassifier() {}, setBlockPushHandler() {},

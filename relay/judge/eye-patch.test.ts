@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { eyeChange, eyeChangeText, sampleEyes, type EyePatch } from '../../src/core/face/eye-patch.js';
 import { paintEyes, REST, type Pose } from './judge-fixtures.test-util.js';
 
 /** Painted eyes: these prove the arithmetic, not that a limit exists. Real cameras decide that (D0b.8). */
+// The same grain in every run: by chance a picture may come out past a bound.
+beforeEach(() => { let s = 7; vi.spyOn(Math, 'random').mockImplementation(() => (s = (s * 48271) % 2147483647) / 2147483647); });
 type Paint = Parameters<typeof paintEyes>[1];
 const patches = (n: number, over: Partial<Pose>, o: Paint = {}): EyePatch[] => Array.from({ length: n }, () => {
   const p = paintEyes({ ...REST, ...over }, o);

@@ -154,6 +154,19 @@ describe('two relays close a period', () => {
     expect(pay(relays[1], h1)).toEqual({ paid: 2700n, paidThrough: P });
   });
 
+  it('one that lost its disk years later has every closed period back, or it would sign no checkpoint with pay in it', async () => {
+    await tick(D * DAY); lines(D * DAY);
+    await days(D, D + 30);
+    for (let i = 0; i < 3; i++) await tick(after(D + 30) + i * 60_000);
+    const late = (P + 10) * 30;
+    for (let i = 0; i < 25; i++) await tick(after(late - 1) + i * 60_000);
+    relays[1].mod = await start(relays[1].key, relays[1].file.replace('.json', '-new.json'));
+    for (let i = 0; i < 12; i++) await tick(after(late) + i * 60_000);
+    const both = relays.map(r => pay(r, h1, P - 1, late * DAY));
+    expect(both[0]!.paid).toBe(2700n);
+    expect(both[1]).toEqual(both[0]);
+  });
+
   it('one that lost its disk after the last day of a period signs nothing of days the other has not been asked about', async () => {
     await tick(D * DAY); lines(D * DAY);
     await days(D, D + 30);                                    // the second one closed the period; the first has not heard so

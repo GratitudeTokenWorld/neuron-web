@@ -943,6 +943,13 @@ prevented it: the old code lost one read too.
 - **Cut short is not tampered.** The reader handed on 0 bytes of a declared 300 KB, and the hash check would have
   dropped an honest holder for it. A body shorter than declared is a lost connection.
 
+### 37. A list that is short taken for a deletion (2026-12-29)
+
+Holders delete files that are on no owner's line. The lines come from the relays, and only those that all relays show alike counted, which was right for
+pay (it costs a day) and wrong for deleting: one relay leaving lines out would have emptied every device within weeks. Found by the attack before it was
+live. **Ask of every deletion: who can make this list shorter, and does it look different when one source is broken than when the thing is really gone?**
+Here it does: a broken relay is missing many people's lines, an owner that cheats only its own.
+
 ## Stress-test for these
 
 Ordered by what would hurt most, not by ease.

@@ -4,7 +4,8 @@
  * says it has left, goes first when a file needs the room, and all of them together may take a tenth of what is offered. The copies of a popular
  * file past the ten its owner lists live here too: those somebody still reads stay longest.
  *
- * Only what ALL referees say counts, and only once each has kept lines for a month: a relay that lost its disk would else empty every device.
+ * A line counts when ALL referees show it: one that is at some of them only pays nobody. That lets a relay that lost or left out lines empty every device, so this waits until
+ * each has kept lines for a month, and stops while many people's are missing (day-shelf.ts → relaysDiffer).
  */
 
 import type { SmokeStore } from '../smoke-store';

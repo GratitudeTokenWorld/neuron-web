@@ -2,7 +2,7 @@
  * The owner's side of the daily pay (engine/content/day-pay.ts; docs/research/2026-12-29/check-to-payment.md §2): who keeps what of this account's files,
  * signed, at every relay. Without a line a holder earns nothing from it, and keeps it only while it has room to spare (room.ts); so the free gigabyte has lines too.
  *
- * Once an hour, and only what changed. A holder is asked which files it has only when one is to be added: what is taken away it finds out by itself.
+ * Once an hour, and only what changed. A holder is asked which files it has when one is to be added, or one it still keeps leaves the line; what was deleted it finds out by itself.
  */
 
 import { LINE_AGAIN_DAYS, MAX_LINES, partOf, signLines, type Line, type LinesPost } from '../../engine/content/day-pay';
@@ -213,7 +213,8 @@ export class OwnerLines {
     if (same(all)) return undefined;
     const kept = this.agreed.get(key);
     let set = files;
-    if (files.length > 0 && (!kept || !files.every(f => kept.has(f.cid)))) {
+    const now = new Set(files.map(f => f.cid));
+    if (files.length > 0 && (!kept || !files.every(f => kept.has(f.cid)) || [...kept].some(c => !now.has(c) && deps.isOwn(owner.pub, c)))) {
       const to = deps.addrOf(holder);
       if (!to) throw new Error('its address is not known');
       const bits = await this.ask(to, owner, part, holder, files.map(f => f.cid), files.map(f => fileWord(secret, blocks.get(f.cid)!)).join(''));

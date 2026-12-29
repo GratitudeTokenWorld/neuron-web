@@ -473,6 +473,7 @@ export class StorageManager extends EventEmitter {
       ...drawn, pieces, book,
       lines: async me => (await this.payRelays.mine(me))?.map(p => p.held),
       post: p => this.payRelays.shelf(p),
+      personOf: pub => this.proofs.humanOf(pub),
       listed: (files, day) => this.room.round(files, day),
     });
     store.onServed = cid => this.room.read(cid);

@@ -23,7 +23,7 @@ export const LINE_BODY_MAX = 5 * 1024 * 1024;
 const MISSES = 1_000;
 /** Hashed while an owner waits for the answer; the rest in the hourly round. */
 const HASHED_AT_ONCE = 512 * 1024 ** 2;
-const ASKED_AGAIN_MS = 60_000, SETS = 2;
+const ASKED_AGAIN_MS = 60_000, SETS = 2, FORGOTTEN_AFTER_DAYS = 3;
 
 /** `words`: one of `fileWord` for each file, joined. No files: which are on that part's line, asked by a device that did not place them (owner-lines.ts). */
 export interface LineAsk { owner: string; part: string; holder: string; to: string; ts: number; files: string[]; words: string; sig: string }
@@ -52,7 +52,8 @@ export interface LineBookDeps {
 export class LineBook {
   private busy = false;
   private readonly asked = new Map<string, number>();
-  private unlined = new Set<string>();
+  /** Without a line, and since which day. */
+  private unlined = new Map<string, number>();
   constructor(private readonly deps: LineBookDeps) {}
 
   /** A bit for each file asked about: here, whole, for this owner, and the same. Undefined: busy, or not for this asker. */
@@ -155,11 +156,24 @@ export class LineBook {
     return blocks && namedBlocks(pairSecret(this.deps.network(), me, owner), [blocks]);
   }
 
-  /** Once a day: whoever has had no line since the last time is forgotten; not at once, for one just asked about is still on its way. */
-  async forget(lines: ReadonlyArray<{ owner: string; part: string }>): Promise<void> {
+  private async without(lines: ReadonlyArray<{ owner: string; part: string }>): Promise<string[]> {
     const lined = new Set(lines.map(keyOf));
-    const without = (await this.deps.store.notes.list('agreed')).filter(o => !lined.has(o));
-    for (const o of without) if (this.unlined.has(o)) await this.deps.store.notes.drop('agreed', o);
-    this.unlined = new Set(without);
+    return (await this.deps.store.notes.list('agreed')).filter(o => !lined.has(o));
+  }
+  /** Owners that have agreed on a line with this holder, still have a file of it here, and are on none of these. */
+  async lineless(lines: ReadonlyArray<{ owner: string; part: string }>): Promise<string[]> {
+    const out = new Set<string>();
+    for (const key of await this.without(lines)) {
+      const owner = key.slice(0, key.indexOf('-'));
+      for (const f of out.has(owner) ? [] : (await this.sets(key)).flat()) if (await this.isFor(f, owner)) { out.add(owner); break; }
+    }
+    return [...out];
+  }
+
+  /** Who has had no line for some days is forgotten; not at once: the owner does not ask again for a line that is still on its way to one relay. */
+  async forget(lines: ReadonlyArray<{ owner: string; part: string }>, day: number): Promise<void> {
+    const since = new Map((await this.without(lines)).map(o => [o, this.unlined.get(o) ?? day]));
+    for (const [o, d] of since) if (day - d >= FORGOTTEN_AFTER_DAYS) { await this.deps.store.notes.drop('agreed', o); since.delete(o); }
+    this.unlined = since;
   }
 }

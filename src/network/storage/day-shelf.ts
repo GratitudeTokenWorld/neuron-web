@@ -25,7 +25,7 @@ export const dayAskPayload = (q: Omit<DayAsk, 'sig'>): string => `day-ask-v1|${q
 export interface DayShelfDeps {
   store: Pick<SmokeStore, 'isStarted' | 'listCached' | 'notes' | 'besideChecks' | 'getSmokeHostname' | 'dropGoing'>;
   pieces: Pick<PieceNotes, 'round' | 'path'>;
-  book: Pick<LineBook, 'blocksFor' | 'named' | 'forget'>;
+  book: Pick<LineBook, 'blocksFor' | 'named' | 'forget' | 'lineless'>;
   network: () => string;
   /** The provider account served from this device. */
   me: () => string | undefined;
@@ -33,7 +33,9 @@ export interface DayShelfDeps {
   referees: () => ReadonlySet<string>;
   /** The lines this account has at each referee; undefined when one did not answer. */
   lines: (me: string) => Promise<HeldLine[][] | undefined>;
-  /** Once a day: the files here that are on a line all relays show alike, paid for or free. */
+  /** The person behind an account, where that is known. */
+  personOf: (pub: string) => string | undefined;
+  /** The files here that are on a line all relays show alike, paid for or free. Not called while `relaysDiffer`. */
   listed?: (files: ReadonlySet<string>, day: number) => Promise<void>;
   /** What each referee says to the shelf, by its address; undefined: no answer. */
   post: (p: ShelfPost) => Promise<Array<[relay: string, answer: string | undefined]>>;
@@ -48,6 +50,18 @@ export function linesOfAll(answers: ReadonlyArray<readonly HeldLine[]>): HeldLin
     const o = m.get(key);
     return o?.number === l.number && o.person === l.person && o.filesRoot === l.filesRoot && o.bytes === l.bytes;
   })).map(([key, l]) => (rest.some(m => m.get(key)!.free) ? { ...l, free: true as const } : l));
+}
+
+/** Persons, and their share, whose lines are missing at some relay before that is the relays' doing and not theirs. ASSUMED: far above what churn makes. */
+const DIFFER_LEAST = 3, DIFFER_OF = 5;
+/**
+ * One relay that leaves lines out, or two that lost them, would make spares of everybody's files and have them deleted (room.ts). One owner that gives its line to
+ * one relay only does that to its own files. They are told apart by how many persons it is: `lineless`, owners that had a line and are on none now, count too.
+ */
+export function relaysDiffer(answers: ReadonlyArray<readonly HeldLine[]>, alike: readonly HeldLine[], lineless: readonly string[]): boolean {
+  const key = (l: HeldLine) => `${l.owner} ${l.part}`, same = new Set(alike.map(key)), all = new Set(lineless), missing = new Set(lineless);
+  for (const l of answers.flat()) { if (l.bytes === 0) continue; all.add(l.person); if (!same.has(key(l))) missing.add(l.person); }
+  return missing.size >= DIFFER_LEAST && missing.size * DIFFER_OF > all.size;
 }
 
 export class DayShelfKeeper {
@@ -129,9 +143,11 @@ export class DayShelfKeeper {
       if (line.free) continue;
       if (lines.length < MAX_SHELF_LINES) lines.push({ line, blocks: here.blocks }); else more++;
     }
-    await book.forget(all);
+    const lineless = (await book.lineless(shown.flat())).map(o => this.deps.personOf(o) ?? o), differ = relaysDiffer(shown, all, lineless);
+    if (differ) console.warn('[StorageManager] The relays do not show the same lines for many people: every file here counts as before');
+    else await book.forget(shown.flat(), day);
     if (unlike + more > 0) console.log(`[StorageManager] ${unlike} line(s) are not what is here, ${more} too many: not on today's shelf`);
-    await this.deps.listed?.(listed, day).catch(e => console.warn('[StorageManager] what is on no line is not counted:', e));
+    if (!differ) await this.deps.listed?.(listed, day).catch(e => console.warn('[StorageManager] what is on no line is not counted:', e));
     if (lines.length === 0) return;
     const shelf = await this.build(lines, me, network, salt);
     const signed = signDayShelf({ network, day, holder: me, root: shelf.root }, p => this.deps.sign(p, me));

@@ -70,6 +70,7 @@ function owner(opts: { providers: Acct[]; holders?: Acct[]; app?: Awaited<Return
   const deleted: string[] = [];
   const store = {
     isStarted: () => true, addPeerFallback: () => {}, getSmokeHostname: async () => 'addr-me', storageUsedBytes: async () => 0,
+    notes: { list: async () => [], read: async () => undefined, write: async () => {}, drop: async () => {} },
     fetchBlockFromProvider: async (_addr: string): Promise<Uint8Array> => new Uint8Array([1]),
     verifyBlockIntegrity: async () => true, deleteBlock: async (c: string) => { deleted.push(c); },
     sendStorageMessage: async () => true, getBlock: async () => null, pushBlock: async () => {}, listCached: async () => [],
@@ -353,7 +354,7 @@ describe('saying it: the server sets it, the browser never does', () => {
       ledger: { ...testLedger(), network: NET, storageProviders: new Map(), providerLedger: { get: () => undefined } },
       store: { isStarted: () => true, storageUsedBytes: async () => 0, getSmokeHostname: async () => 'a' }, net: { running: true },
       regionHint: () => undefined, selfAddrOf: () => undefined, post: async (e: SignedPresence) => { posted.push(e); },
-      backingsOf: () => groups, paused: () => paused,
+      backingsOf: () => groups, paused: () => paused, usedBytes: async () => 0,
     } as never);
     const at = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(at);
@@ -374,7 +375,7 @@ describe('saying it: the server sets it, the browser never does', () => {
     const p = new ProviderPresence({
       ledger: { ...testLedger(), network: NET, storageProviders: { get: () => ({ capacityGB: room }) }, providerLedger: { get: () => undefined } },
       store: { isStarted: () => true, storageUsedBytes: async () => 0, getSmokeHostname: async () => 'a' }, net: { running: true },
-      regionHint: () => undefined, selfAddrOf: () => undefined, post: async (e: SignedPresence) => { posted.push(e); }, backingsOf: () => [], paused: () => paused,
+      regionHint: () => undefined, selfAddrOf: () => undefined, post: async (e: SignedPresence) => { posted.push(e); }, backingsOf: () => [], paused: () => paused, usedBytes: async () => 0,
     } as never);
     const day = 20_000, at = day * STORAGE_EPOCH_MS + 5, now = vi.spyOn(Date, 'now').mockReturnValue(at);
     await p.broadcast(me.pub, app);

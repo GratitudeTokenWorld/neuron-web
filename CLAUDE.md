@@ -76,7 +76,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-29): **3,958 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 328 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2026-12-29): **3,982 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 330 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -350,7 +350,8 @@ most often broken:
 - Custody follows coverage: past `coveredUntil` the owner repairs only its free
   prefix; nothing is deleted, nothing is owed (ARCHITECTURE §8.7).
 - Every owner gives lines, the free gigabyte too. A file on no line is a spare: uncounted, first to go, a tenth of the offer at most
-  (`storage/room.ts`, §13 S36), and only once EVERY referee has kept lines 30 days: a relay that lost its disk must never empty devices.
+  (`storage/room.ts`, §13 S36), and only once EVERY referee has kept lines 30 days
+  and while they show alike (`relaysDiffer`): a relay that lost or omits lines must never empty devices.
 - Money is taken only for wrong answers; hanging up proves nothing and costs new files, on every referee's word (§9).
 - While an owner is away its files' holders watch each other and call the stand-ins its signed list names
   (`storage/watch.ts`, `stand-in.ts`; §8.2 item 0): nobody puts a holder out or picks a replacement, a stand-in takes nothing on a

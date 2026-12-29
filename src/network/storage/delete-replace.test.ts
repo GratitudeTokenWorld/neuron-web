@@ -112,7 +112,7 @@ function node(
     },
     isProviderLive: () => true,
     getStorageProviders: () => [...providers.values()],
-    identityPolicy: opts.identityPolicy,
+    identityPolicy: opts.identityPolicy ?? { trustedAttesters: new Set() },
     // Each other provider is shown to be its own human (D33.2).
     getAccountChain: (pub: string) => opts.chains?.get(pub) ?? (pub !== local.pub && providers.has(pub) ? [{ type: 'open' }] : []),
   };
@@ -138,6 +138,7 @@ function node(
     releaseClaim,
     saveCacheGroup: async () => {},
     storageUsedBytes: async () => 0,
+    notes: { list: async () => [], read: async () => undefined, write: async () => {}, drop: async () => {} },
     deleteBlock: async (c: string) => { held.delete(c); meta.delete(c); },
     deleteHeld: async (c: string) => { held.delete(c); meta.delete(c); },
     cascadeOf: async () => [],
