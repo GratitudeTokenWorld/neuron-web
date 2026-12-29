@@ -57,6 +57,17 @@ describe('a cut racing a checkpoint', () => {
     expect(ask(luci, home, paid).ok).toBe(true);
   });
 
+  it('a checkpoint on the chain is not cut away: closes may have paid from the lock it filled', () => {
+    const { luci, home, paid } = funded();
+    archive(...all(luci, home));
+    const a = cosignHead(home), b = cosignHead(home, R2);
+    if (!a.ok || !b.ok) throw new Error('refused');
+    const at = append(home, { type: 'checkpoint', balance: head(home).balance, checkpoint: checkpointToHex({ statement: decodeStatement(a.statement), cosigs: [a.cosig, b.cosig] }) }, a.cosig.issuedAt - head(home).timestamp);
+    archive(at);
+    expect(ask(luci, home, paid)).toMatchObject({ ok: false, status: 409, floor: at.index });
+    expect(ask(luci, home, at).ok).toBe(true);
+  });
+
   it('cut first: no checkpoint of the sub past it, published or withheld', () => {
     const { luci, home, got, paid } = funded();
     archive(...all(luci, home));

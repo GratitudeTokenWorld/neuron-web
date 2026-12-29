@@ -702,6 +702,9 @@ export class EngineLedger extends EventEmitter {
     return head ? head.balance - this.credits.pendingOf(pub) : 0n;
   }
 
+  /** Every account whose chain is held here; `accounts` has only those with a profile. */
+  heldAccounts(): IterableIterator<string> { return this.held.keys(); }
+
   getAccountChain(pub: string): readonly Block[] {
     return this.held.get(pub)?.chain ?? [];
   }

@@ -68,6 +68,9 @@ export const ATTENDANCE_FILE = process.env.ATTENDANCE_FILE || inData('.relay-att
 export const HEARD_FILE = process.env.HEARD_FILE || inData('.relay-heard.json');
 // The drawn people's results of today and yesterday (day-checks.ts).
 export const DAY_CHECKS_FILE = process.env.DAY_CHECKS_FILE || inData('.relay-day-checks.json');
+// Who keeps what for whom, the shelves and statements of the period, and what closed periods pay (day-pay.ts).
+export const OWN_CHECKS_FILE = process.env.OWN_CHECKS_FILE || inData('.relay-own-checks.json');
+export const DAY_PAY_FILE = process.env.DAY_PAY_FILE || inData('.relay-day-pay.json');
 /** `/log-reload` bounds — see the handler. */
 export const RELOAD_LOG_MAX_LINE = 1_024;
 export const RELOAD_LOG_MAX_BYTES = 1_048_576;

@@ -189,7 +189,7 @@ export class NeuronNode extends EventEmitter {
       fetch: (pubs, onBeacons) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
         (base, ok) => this.reportRelayBase(base, ok), onBeacons),
     });
-    this.storage.setFeeLocker(pub => this.lockStorageFee(pub));
+    this.storage.setFeeLocker((pub, mine) => this.lockStorageFee(pub, mine));
     this.storage.setSeatsTransport({
       seats: (ask) => fetchSeats(this.relayResolveBases(), this.ledger.network, ask),
       report: (r) => postCheckResult(this.relayResolveBases(), this.ledger.network, r),
@@ -700,11 +700,11 @@ export class NeuronNode extends EventEmitter {
   }
 
   /** Lock the fee for what `pub` stores, if a checkpoint for it is due (engine/core/storage-lock.ts). Resolves to why it must wait. */
-  private async lockStorageFee(pub: string): Promise<string | undefined> {
+  private async lockStorageFee(pub: string, mine: boolean): Promise<string | undefined> {
     const keys = this.localKeys.get(pub);
     if (!keys) return undefined;
     const written = await gated(this.ownWriteGate, pub, async () => {
-      const r = await checkpointForStorage(this.ledger, this.relayResolveBases(), pub, engineKeysFromAppPrivate(keys.priv));
+      const r = await checkpointForStorage(this.ledger, this.relayResolveBases(), pub, engineKeysFromAppPrivate(keys.priv), undefined, undefined, mine);
       return { r, sub: r.block ? await this.submitBlock(r.block) : undefined };
     });
     if (!written) return WAIT_FOR_RELAYS;

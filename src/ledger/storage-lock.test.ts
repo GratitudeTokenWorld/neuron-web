@@ -1,11 +1,11 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { EngineLedger } from './engine-ledger.js';
-import { append, head, open, pub, sub, type Chain } from './test-chains.js';
+import { append, head, open, pub, send, sub, type Chain } from './test-chains.js';
 import { at, buildWorld, checkpointAt, DAY, random, worldLedger } from './test-world.js';
 import { MINT } from './engine/types.js';
 import { attestAt, TEST_ATTESTERS, testIdentityPolicy } from '../engine/core/test-identity.js';
 import { balanceAfter, checkpointFromHex, checkpointToHex, cosign, type CheckpointStatement } from '../engine/core/checkpoint.js';
-import { coveredUntil, lockPlan, REFILL_DAYS, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
+import { coveredUntil, lockOn, lockPlan, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
 import { dayFee, GRACE_DAYS, lockError as lockErrorOf, payPeriodOf, raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
 import { FREE_TIER_BYTES, GB_BYTES as GB } from '../engine/content/storage-settlement.js';
@@ -51,6 +51,15 @@ const F31 = dayFee(31 * GB);                                 // 10 UNIT a day
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('two devices of one account', () => {
+  it('do not refill at the same time: the one that did not write the last commit waits two weeks, or a day of grace', () => {
+    const at = (left: number, mine: boolean) => lockPlan({ lock: { locked: BigInt(left) * F31, bytes: 31 * GB, day: 100 }, stored: 31 * GB }, 100, 10n ** 9n, mine)!.due;
+    expect([at(REFILL_DAYS - 1, true), at(REFILL_DAYS - 1, false), at(OTHERS_REFILL_DAYS, false), at(OTHERS_REFILL_DAYS - 1, false)]).toEqual([true, false, false, true]);
+    const short = (day: number, mine: boolean) => lockPlan({ lock: { locked: 0n, bytes: 0, day: 99 }, stored: 31 * GB, overSince: 100 }, day, 10n ** 9n, mine)!.due;
+    expect([short(100, true), short(100, false), short(101, false)]).toEqual([true, false, true]);
+  });
+});
+
 describe('what a commit burns', () => {
   it('three days of what it adds, from the balance, and nothing for time passing or for less', () => {
     const a = open(T0);
@@ -85,7 +94,44 @@ describe('what a commit burns', () => {
   });
 });
 
+describe('three days of grace', () => {
+  it('are not bought with credit nobody has shown: forged UNIT would store anything, again and again', () => {
+    const a = open(T0), b = open(T0);
+    send(a, b, MINT);
+    at(a, T0 + 2000, { type: 'receive', sourceHash: 'cd'.repeat(32), amount: 10n ** 15n }, 10n ** 15n);
+    for (let t = T0 + 10_000; t < T0 + 9 * DAY; t += 3 * DAY) {
+      commit(a, t, 1_000_000 * GB);
+      const s = storageLockOf(a.blocks)!;
+      expect(s.overSince).toBeUndefined();
+      expect(coveredUntil(s)).toBeLessThan(t);
+      commit(a, t + 1, GB);
+      checkpointAt(a, holder(a, b), t + 2, {}, { reserved: 0, locked: 0n });       // the forged credit is still in what this leaves
+    }
+  });
+  it('are, with what a checkpoint or the opening vouched for, also after a payment came in', () => {
+    const a = open(T0), b = open(T0), s = send(b, a, 1000n);
+    at(a, T0 + 2000, { type: 'receive', sourceHash: s.hash, amount: 1000n }, 1000n);
+    commit(a, T0 + 3000, 31 * GB);
+    expect(storageLockOf(a.blocks)!.overSince).toBe(dayOf(T0));
+  });
+  it('a second commit paid with unshown credit takes the grace of the first', () => {
+    const a = open(T0);
+    commit(a, T0 + 1, 31 * GB);
+    at(a, T0 + 2, { type: 'receive', sourceHash: 'cd'.repeat(32), amount: 10n ** 15n }, 10n ** 15n);
+    commit(a, T0 + 3, 2_000_000 * GB);            // more than its own UNIT covers
+    expect(storageLockOf(a.blocks)!.overSince).toBeUndefined();
+  });
+});
+
 describe('the lock', () => {
+  it('that pays a day is the one of the last checkpoint of a day before, whatever came since', () => {
+    const a = open(T0), day = dayOf(T0);
+    commit(a, T0 + 1, 31 * GB);
+    lock(a, T0 + 2, 31 * GB, 90n * F31);
+    lock(a, T0 + 5 * DAY, 31 * GB, 40n * F31);
+    expect([day, day + 1, day + 5, day + 6].map(d => lockOn(a.blocks, d)?.locked)).toEqual([undefined, 90n * F31, 90n * F31, 40n * F31]);
+  });
+
   it('goes in from the balance, drains by the day whatever else is written, and comes out down to a month', () => {
     const a = open(T0);
     commit(a, T0 + 1, 31 * GB);

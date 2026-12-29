@@ -38,17 +38,21 @@ reserve more bytes than are stored: what no line covers goes back at the close. 
 
 ## 2. What is paid for
 
-**Not on the chain (2026-12-29):** the lines change with every copy that moves, and a block for each would be the largest cost of all this. The owner signs `(day, number, linesRoot, linesTotal)` and leaves it with every referee; a referee takes one root per number, and a close counts those all of them have. Valid only if `linesTotal ≤ 10 × reserved`. It is the Merkle sum tree there is (`publish-commitment.ts`: each node hashes **both** sums below it; one that
-hashes only their total lets one fee pay any number of lines); one leaf per holder: `(holder account, filesRoot, bytes)`. `filesRoot` is the same kind of tree over `(block name, size)` of all this holder
-keeps for this owner, and `bytes` is its sum. A block's name is the hash of the whole block and proves no piece of it, so its leaf also has the root over its pieces of 1 KB; the holder works that out itself before it accepts the line. Because of the total, a holder's pay for a day, `bytes ÷ (10 × storedBytes) × fee`, never depends on another's.
+Third version, 2026-12-29, written after the lock was built. The one before had each holder send a monthly report with a proof for every line, had the referees sign receipts for them, and exchange the heads of all chains. **If
+the owners leave their lines with the referees, a referee can work out a holder's shelf root by itself**, and all of that goes.
 
-- Space for space (decided 2026-12-27; before the burn, 2026-12-29): the burn is taken at the close, from what a person's devices earned beyond what its own storing paid others in that period (`closeRow`). Ten GB held pay for one.
+- **A line** is `(owner, holder, number, filesRoot, bytes)`: this holder keeps these blocks for this owner. Nothing of it is on the chain: lines change with every copy that moves. The owner signs what changed, all its holders in one message, and
+  sends it to every referee, at most about once a day. A referee keeps the newest line of each pair, and the one before it for three days; `bytes` 0 ends it. Only owners who pay have lines.
+- `number` is the owner's own clock, which orders nobody's lines but its own.
+- A referee refuses lines that together say more than `10 × reserved` of the owner's last checkpoint. So an owner that lists a friend with a large number has no room for its real holders, who see at the referees that they have no line, and
+  keep only the free gigabyte (three days of grace).
+- `filesRoot` is the sum tree over `(name, root over its pieces of 1 KB, size)` of each block. The name is `hash(secret of the pair, block)`, the secret from both keys (ECDH), so neither a referee nor a checker learns which files they are. The root over the pieces comes
+  with the file's manifest, 32 bytes for each 8 MB: the owner makes it at the upload and need not have the file later; the holder works it out from the bytes it got, and takes no line that is not so.
+- How owner and holder come to one set: the owner asks its holder, over the connection they have, which of its blocks it keeps; only if the root is not the one of the line there is does the holder send the list.
+- *Pay for a day:* `bytes ÷ (10 × reserved) × fee`, of `max(10 × reserved, all lines paid that day)` when a changed line counts beside the new one. A holder's pay never depends on another's otherwise.
+- *Space for space* (decided 2026-12-27; before the burn, 2026-12-29): the burn is taken at the close, from what a person's devices earned beyond what its own storing paid others in that period (`closeRow`). Ten GB held pay for one.
   Its cost, seen after the answer: a burn on everything earned made self-made files dear, this one does not. A group that has more people than its shelves have strangers can dilute the walk with them for nothing. A line for the owner's own person never pays.
-- The owner sends each holder its leaf and branch. A holder's app keeps an owner's files only while its line covers what it keeps (three days of grace). An
-  owner that lists a friend with a large number has no room left for its real holders, and loses its copies.
-- A stand-in has a line in a second tree of the same commit, in order; it is paid from what the owner's holders did not earn that day.
-- Private files: relays see names of encrypted blocks, holder accounts and sizes, not file names. Every holder keeps the same encrypted bytes today
-  (a copy that differs per holder, agreed on 2026-12-27, would keep stand-ins from repairing): so private files take the timed check like public ones.
+- A stand-in is paid from what the owner's holders did not earn that day (step 7).
 
 ## 3. Who checks
 
@@ -78,14 +82,22 @@ The shelf root is written to disk before it is signed, or a restart would sign t
 
 ## 5. The close
 
-In the period after, a holder sends **every** referee its report: the shelf roots, the leaves with their branches (changes after the first), the results about it and those it gave as a checker. Each referee signs
-a receipt. At the end:
-1. each publishes the signed list of reports it has receipted; those on **all** lists count, so all count the same. In the same step they exchange the head of every account that counts, and fetch what they lack: a block that reached only one of them would give two results. Of a fork the common part counts. Left out in spite of a receipt: that is proof against that referee.
-2. each computes, for every storer and day covered by its chain: each line whose holder's day was paid and whose `filesRoot` is on that day's shelf (the previous commit's
-   line counts too, the smaller of the two, since a commit may arrive after the morning); then stand-ins; the rest is the storer's again. A shelf leaf the holder cannot
-   show to be a line of some commit of that owner of the last three days makes its whole day unpaid, or self-made owners would dilute the walk; one that is only outdated is just not paid;
-3. one row per **person**: `(earned, given back)`, a tenth burned of what was earned beyond what its own storing paid, all their devices together, so a stolen server cannot collect. The rows' root is signed by k referees and archived with the rows. Only then the reports are dropped.
-   A referee that lost its disk reads the rows again.
+**The shelf.** Each day a holder sends every referee its signed shelf root, that day's salt and the `(owner, number)` of the lines on it. A referee makes the root again from its own lines and takes the shelf only if it is the same: no line that is
+not there, none given up more than two days ago. One a holder and day. So two referees that took the same root hold the same lines, and nothing about them has to be compared.
+
+**Below 20 people** the referees check, and need no connection to the holder: with its half-hourly sign of life a holder asks "now?". At a moment only the referee knows it answers with its number (its one VRF value for that shelf), the hash must be there within 2.5 s, the proof after it.
+
+**The day's statement.** An hour after midnight each referee signs, once, for the day before:
+- the holders it would pay: `(holder, person, shelf root)` with two drawn passes, or its own pass below 20 people;
+- the storers: `(owner, person, fee, reserved)`, the fee from its own archive and what it cosigned and has not seen (`closedOn`).
+
+They exchange them as they do the attendance lists: on disk before it is shown, the first one stands, and a referee that lost its disk takes back from the others what it had signed. **Paid is what all statements name with the same person and root; a storer's fee is the least of them, `reserved` the most.** So a
+difference between two archives costs the one account that caused it, never the others, and no heads are exchanged. A day a referee was down has no holders in its statement: the fees go back.
+
+**The month.** What a day pays is added up for each person: earned, paid to others, back. When every day of a period is in, a row each is `closeRow`, and the referees sign the root over all rows. Kept twelve periods; the statements and shelves go once the period is closed.
+
+**Collecting** is the statement's `paid` and `paidThrough`, exactly like `ubi`: the closed periods since the last time, twelve back at most, and never past one whose root is not signed by all. Only a person's main chain collects. What is not collected in twelve periods expires (2026-12-29): nothing is written for it, and the rows are dropped. A closed row can be paid once,
+because `paidThrough` only rises along the chain.
 
 No penalty for a drawn checker that does nothing, until step 4 has measured how often that happens: every rule tried lets a dishonest holder put its own refusal on an honest checker. More seats are the first answer.
 
@@ -94,8 +106,8 @@ because `paidThrough` only rises along the chain.
 
 ## Costs, DERIVED, with one signature check at 2.96 ms (MEASURED on this laptop, plain JavaScript)
 
-Per holder and month: a report of 40 to 550 KB (10 owners to 1,000 that change often), about 0.6 s of referee time. Signs of life are checked today already. Referees do this for the whole network, as with checkpoints
-today: 10,000 holders are about 2 hours of one core and up to 5 GB a month. At scale it moves to the per-account referee groups, with the list and the ring per pool, and the day's number becomes a
+Per holder and day: a shelf of 80 bytes a line (8 KB for 100 owners), one signature check, one hash a line. Per owner and day at most one message with what changed. Per referee: about 150 bytes for each pair of owner and holder, and a statement of about 200 bytes a holder and 150 a storer a
+day. 10,000 holders with 100 owners each: 150 MB of lines, 80 MB of shelves coming in and 4 MB of statement a day, half a minute of signature checks. At scale it moves to the per-account referee groups, with the list and the ring per pool, and the day's number becomes a
 threshold signature so that one absent referee stops nothing.
 
 ## Known and left
@@ -121,4 +133,4 @@ day's ring and send each checker its seats with the neighbours' proofs, or every
    - *Block names are hidden from the checker* as owners are: a relay tells anybody whose file a name is. So the owner's line (step 5) needs a secret name for each block too, which the owner sends its holder.
    - *The holder answers for each person once a day*, or a checker could have a phone prove itself every ten minutes.
    - *A checker writes down that it gave its number before it gives it*, or a restart would give the holder a second try.
-5. The chain: statement fields, D2's charge out. **A wipe. Written 2026-12-29 on the branch `storage-pay`, not deployed.** 6. Close and collect. 7. Stand-ins paid. 8. The week rule. 9. Extra copies, their own design.
+5. The chain: statement fields, D2's charge out. **A wipe. Written 2026-12-29 on the branch `storage-pay`, not deployed.** 6. Close and collect, by daily statements. 7. Stand-ins paid. 8. The week rule. 9. Extra copies, their own design.

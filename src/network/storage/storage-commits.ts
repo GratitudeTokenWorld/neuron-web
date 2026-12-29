@@ -17,6 +17,7 @@ import { publishCommitment, priorityOrder, type OwnedFile, type PublishCommitmen
 import { coveredFiles } from '../../engine/content/storage-charge';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { gated, type OwnWriteGate } from '../node/own-writes';
+import { kv } from '../kv';
 
 /**
  * Quiet time before a changed record is committed, so an upload session of
@@ -32,14 +33,16 @@ export const COMMIT_RETRY_MS = 20_000;
 /** How often a lock is looked at for running low; it is refilled with a month left. ASSUMED. */
 export const LOCK_LOOK_MS = () => STORAGE_EPOCH_MS / 4;
 
+const WROTE = 'neuronchain_wrote_commit:';
+
 export interface CommitDeps {
   ledger: Pick<EngineLedger, 'getAccountHead' | 'getAccountChain' | 'createStorageCommit' | 'storageStatus'>;
   localKeys: Map<string, KeyPair>;
   filesOf: (pub: string) => OwnedFile[];
   /** A server's rule for its own chain (node/own-writes.ts); none in the browser. */
   ownWriteGate?: () => OwnWriteGate | undefined;
-  /** Writes the checkpoint that locks the fee for what `pub` stores, if one is due (node/checkpoints.ts). An error: not now. */
-  lockFee?: (pub: string) => Promise<string | undefined>;
+  /** Writes the checkpoint that locks the fee for what `pub` stores, if one is due (node/checkpoints.ts); `mine`: this device wrote its last commit. An error: not now. */
+  lockFee?: (pub: string, mine: boolean) => Promise<string | undefined>;
 }
 
 /** The latest commit on an account's chain (the record it declared), if any. */
@@ -59,6 +62,8 @@ export class StorageCommits {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Bumped by stop(): a commit under way when it ran must not arm its retry. */
   private epoch = 0;
+  /** The last commit this device wrote for each account. */
+  private readonly wrote = new Map<string, string>();
   private readonly locks = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
@@ -82,8 +87,8 @@ export class StorageCommits {
   }
 
   /**
-   * Look at `pub`'s lock after `delayMs`, and from then on now and then: it is refilled long before it runs dry. Another device of the
-   * account may look at the same moment, so each waits a little of its own, and the relays answer one of them (relay/unseen-locks.ts).
+   * Look at `pub`'s lock after `delayMs`, and from then on now and then: it is refilled long before it runs dry, by the device that wrote the last
+   * commit; another one of the account only when that has not for two weeks (storage-lock.ts), or both would write and fork the chain.
    */
   scheduleLock(pub: string, delayMs = LOCK_LOOK_MS()): void {
     if (!this.deps.lockFee || !this.deps.localKeys.has(pub)) return;
@@ -91,11 +96,20 @@ export class StorageCommits {
     this.locks.set(pub, setTimeout(() => {
       this.locks.delete(pub);
       const epoch = this.epoch;
-      void this.deps.lockFee!(pub).catch((e: unknown) => String(e)).then(err => {
+      void this.deps.lockFee!(pub, this.wroteLast(pub)).catch((e: unknown) => String(e)).then(err => {
         if (err) console.log(`[StorageManager] storage fee of ${pub.slice(0, 12)}… not locked yet: ${err}`);
         if (epoch === this.epoch && !this.locks.has(pub)) this.scheduleLock(pub, err ? Math.min(LOCK_LOOK_MS(), 60 * this.retryMs) : undefined);
       });
     }, delayMs * (1 + Math.random() / 2)));
+  }
+
+  private wroteLast(pub: string): boolean {
+    const last = latestCommit(this.deps.ledger.getAccountChain(pub));
+    try { return !!last && kv().get(WROTE + pub) === last.hash; } catch { return this.wrote.get(pub) === last?.hash; }
+  }
+  private noteWrote(pub: string, hash: string): void {
+    this.wrote.set(pub, hash);
+    try { kv().set(WROTE + pub, hash); } catch { /* no storage: known for this run */ }
   }
 
   /**
@@ -119,6 +133,7 @@ export class StorageCommits {
       return { error: res.error };
     }
     console.log(`[StorageManager] Storage committed for ${pub.slice(0, 12)}…: ${c.fileCount} file(s), ${c.storedBytes} B`);
+    if (res.block) this.noteWrote(pub, res.block.hash);
     return { block: res.block };
   }
 

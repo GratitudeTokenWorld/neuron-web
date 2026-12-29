@@ -90,6 +90,8 @@ export function decideSubCut(
     if ((r.type === 'send' || r.type === 'nft-send' || r.type === 'nft-burn') && r.index > floor && r.index <= (rec.cut?.index ?? Infinity)
       && outcomeOf(req.network, r.hash)?.kind === 'claim') floor = r.index;
   }
+  // A checkpoint this referee signed and that is on the chain: closes may have paid days from the lock it filled, out of a balance a cut under it would hand to the main again.
+  if (rec.covered !== undefined && rows.some(r => r.index === rec.covered! + 1 && r.type === 'checkpoint')) floor = Math.max(floor, rec.covered + 1);
   if (req.cutIndex < floor) return { ok: false, status: 409, error: `the sub-account is checkpointed, or paid or passed an NFT to someone, through #${floor}`, floor };
   if (!rec.cut || req.cutIndex < rec.cut.index) {
     table.set(key(req.network, req.sub), { ...rec, cut: { index: req.cutIndex, hash: req.cutHash } });

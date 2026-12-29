@@ -23,8 +23,11 @@ import {
 } from './routes-identity.js';
 import type { JudgeService } from './judge/service.js';
 import type { AttesterKey } from './identity-keys.js';
-import { handleDay } from './attendance.js';
-import { handleCheckResult, handleSeats } from './day-checks.js';
+import { handleDay, humansOn, refereesOf } from './attendance.js';
+import { DRAWN_FROM, handleCheckResult, handleSeats } from './day-checks.js';
+import { handleDayPay, handleLines, handleMyPay, handleShelf, handleShelfDay } from './day-pay.js';
+import { archiveOf } from './day-pay-archive.js';
+import { handleOwnCheck } from './own-checks.js';
 import { handlePresenceGet, handlePresencePost } from './presence.js';
 import { handleHolderListPost } from './holder-lists.js';
 import { handleCalibrationGet, handleCalibrationPost } from './calibration.js';
@@ -104,7 +107,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
     // CORS preflight for the JSON-POST endpoints (recovery-share, keyblob, …;
     // the judge's are its own). GET endpoints stay preflight-free by using query params only.
     if (req.url?.startsWith('/recovery-share') || req.url?.startsWith('/keyblob')
-      || req.url?.startsWith('/presence') || req.url?.startsWith('/calibration') || req.url === '/holders' || req.url === '/check-result' || req.url === '/recall' || req.url === '/sub-cut') {
+      || req.url?.startsWith('/presence') || req.url?.startsWith('/calibration') || req.url === '/holders' || req.url === '/check-result' || req.url === '/lines' || req.url?.startsWith('/own-') || req.url === '/shelf' || req.url === '/checkpoint' || req.url === '/recall' || req.url === '/sub-cut') {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       // Must include x-network, or the cross-origin preflight to a SECOND relay
@@ -134,6 +137,12 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.method === 'GET' && req.url?.startsWith('/day?')) handleDay(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/seats?')) handleSeats(req, res, ctx.attester);
       else if (req.method === 'POST' && req.url === '/check-result') await handleCheckResult(req, res);
+      else if (req.method === 'POST' && req.url === '/lines') await handleLines(req, res, archiveOf);
+      else if (req.method === 'POST' && req.url === '/shelf') await handleShelf(req, res, archiveOf);
+      else if (req.method === 'POST' && req.url?.startsWith('/own-')) await handleOwnCheck(req, res, ctx.attester, n => humansOn(n) < DRAWN_FROM);
+      else if (req.method === 'GET' && req.url?.startsWith('/my-pay?')) handleMyPay(req, res, archiveOf, refereesOf);
+      else if (req.method === 'GET' && req.url?.startsWith('/day-pay?')) handleDayPay(req, res);
+      else if (req.method === 'GET' && req.url?.startsWith('/shelf-day?')) handleShelfDay(req, res);
       else if (req.method === 'POST' && req.url === '/holders') await handleHolderListPost(req, res);
       else if (req.method === 'POST' && req.url === '/calibration') await handleCalibrationPost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/calibration?')) handleCalibrationGet(req, res);

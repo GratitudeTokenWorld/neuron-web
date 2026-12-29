@@ -72,6 +72,9 @@ import { loadSubCuts, saveSubCuts } from './sub-cuts.js';
 import { loadUnseen, saveUnseen, sweepUnseen } from './unseen-locks.js';
 import { loadUbiPot, saveUbiPot } from './ubi-pot.js';
 import { dayChecksTick, loadDayChecks, saveDayChecks } from './day-checks.js';
+import { dayPayTick, loadDayPay, saveDayPay, setOwnKey } from './day-pay.js';
+import { closingOf } from './day-pay-archive.js';
+import { loadOwnChecks, saveOwnChecks } from './own-checks.js';
 import { attendanceTick, loadAttendance, isRevoked, noteHeard, personsOf, refereesOf, saveAttendance } from './attendance.js';
 import { relayCheckpointPolicy, setD21Overrides } from './checkpoints.js';
 import { attachSmokeHub } from './smoke-hub.js';
@@ -137,14 +140,15 @@ async function main() {
   await loadRecoveryShares();
   // The engine archive first: the directory admits a record only for an account whose open it holds (S40 (c)).
   // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
-  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUnseen(); await loadUbiPot(); await loadAttendance(); await loadDayChecks(); }
+  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUnseen(); await loadUbiPot(); await loadAttendance(); await loadDayChecks(); await loadDayPay(); await loadOwnChecks(); }
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); await loadHolderLists(); }
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
   if (ARCHIVE_ENABLED) retireExpiredTombstones();
   if (ARCHIVE_ENABLED) setInterval(() => sweepUnseen((network, pub) => engineBlockStore.head(network, pub)), 3_600_000).unref?.();
-  // Who is there, and the day's number: logged and served, used by nothing yet (attendance.ts).
+  // Who is there, the day's number, and what the day pays (attendance.ts, day-checks.ts, day-pay.ts).
   if (ARCHIVE_ENABLED) {
+    setOwnKey(attester.pub);
     onHeard(noteHeard);
     setInterval(() => {
       for (const network of ['testnet', 'mainnet']) {
@@ -152,6 +156,7 @@ async function main() {
           missing: pub => requestArchiveBackfill(pub, network, -1), ask: askPeers })
           .catch(e => console.error(`[Day] ${network}: this step failed, tried again in a minute:`, e));
         dayChecksTick(network).catch(e => console.error('[Relay] the drawn checks are not persisted:', e));
+        dayPayTick(network, closingOf(network, attester, askPeers)).catch(e => console.error(`[Pay] ${network}: this step failed, tried again in a minute:`, e));
       }
       saveAttendance().catch(e => console.error('[Relay] who was heard is not persisted:', e));
     }, Math.min(60_000, STORAGE_EPOCH_MS / 48)).unref?.();
@@ -229,6 +234,8 @@ async function main() {
     httpServer.close();
     await saveAttendance().catch(() => {});
     await saveDayChecks().catch(() => {});
+    await saveDayPay().catch(() => {});
+    await saveOwnChecks().catch(() => {});
     await node.stop();
     process.exit(0);
   };

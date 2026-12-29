@@ -28,7 +28,8 @@ import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { MAX_ATTESTATION_TTL_MS } from '../src/engine/core/attestation.js';
 import type { LockWish } from '../src/engine/core/storage-lock.js';
 import { verify } from '../src/engine/core/keys.js';
-import { mayAsk, noteUnseen, saveUnseen } from './unseen-locks.js';
+import { payOf } from './day-pay.js';
+import { mayAsk, noteAnswered, noteUnseen, saveUnseen } from './unseen-locks.js';
 import { ubiClaimOf, type PotEvents } from '../src/engine/core/ubi.js';
 import {
   commitPool, decideRecall, isClosedHere, RECALL_REQUEST_SKEW_MS, saveSendOutcomes, sendOutcomesVersion, signedAnswer,
@@ -129,6 +130,8 @@ export function cosignCheckpoint(
   if (cut && through > cut.index) return { ok: false, status: 409, error: `this sub-account was revoked at #${cut.index}` };
   // The lock as asked: checked and written down before anything is committed for this statement.
   const before = anchorBefore(chain, through + 1)!.lock, today = dayOf(now), draft = ledger.checkpointStatement(pub, through, undefined, now, { wish })!;
+  // Closed periods nobody collected yet: only a person's main chain does.
+  const paid = ledger.isSubAccount(pub) ? undefined : payOf(network, pub, draft.paidThrough, [...policy.cosigners], now);
   const next = { locked: draft.locked, bytes: draft.reserved, day: today };
   if (today < before.day) return { ok: false, status: 409, error: 'the last checkpoint is of a later day' };
   if ((chain[chain.length - 1]!.storedBytes ?? 0) > Math.max(next.bytes, FREE_TIER_BYTES)) return { ok: false, status: 400, error: 'reserves less than is stored' };
@@ -140,7 +143,7 @@ export function cosignCheckpoint(
     .filter(b => now >= b.timestamp + policy.poolAfterMs)
     .sort((a, b) => (a.hash < b.hash ? -1 : 1)).slice(0, MAX_POOLED);
   const pooled = commitPool(network, poolable, now).sort();
-  const statement = ledger.checkpointStatement(pub, through, { ...ubiClaimOf(chain, pot, policy, now), pooled }, now, { wish })!;
+  const statement = ledger.checkpointStatement(pub, through, { ...ubiClaimOf(chain, pot, policy, now), pooled }, now, { wish, paid })!;
   if (statement.pendingReceives.length > MAX_PENDING_LISTED) return { ok: false, status: 409, error: 'too many unshown receives to state' };
   // An empty lock pays for nothing, whatever is said over it.
   if (before.locked > 0n && !noteUnseen(network, pub, through, next)) return { ok: false, status: 409, error: 'asked too often over one block' };
@@ -183,13 +186,14 @@ export async function handleCheckpoint(req: IncomingMessage, res: ServerResponse
   const view = cosignerView(network as 'testnet' | 'mainnet');
   const out: CosignOutcome = mayAsk(network, pub, through, from, now)
     ? cosignCheckpoint(view.ledger, engineBlockStore, network, pub, through, hash, key, now, view.pot, read.wish)
-    : { ok: false, status: 409, error: 'another device of this account is writing: try again in a minute' };
+    : { ok: false, status: 409, error: 'another device of this account is writing: try again in a quarter of an hour' };
   if (!out.ok) {
     console.log(`[Checkpoint] refused ${pub.slice(0, 12)}… #${through}: ${out.error}`);
     res.writeHead(out.status, headers);
     res.end(JSON.stringify({ error: out.error }));
     return;
   }
+  noteAnswered(network, pub, through, from, now);
   console.log(`[Checkpoint] cosigned ${pub.slice(0, 12)}… through #${through}`);
   // What was committed for this statement must be durable before it is signed out (D21, D25, the lock).
   await Promise.all([saveSendOutcomes(), saveSubCuts(), saveUnseen()]).then(() => {

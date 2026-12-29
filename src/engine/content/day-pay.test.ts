@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { generateKeyPair, sign } from '../core/keys.js';
+import { hashHex, utf8ToBytes } from '../core/hash.js';
+import { signDayShelf } from './day-check.js';
+import { shelfRootOf } from './shelf-root.js';
+import {
+  addDay, agreedStorers, closedPayload, closeMonth, isShelfOf, MAX_LINES, parseLines, parseShelfPost, parseStatement, shelfLines, signLines, signStatement, statementToWire,
+  type DayStatement, type HeldLine, type Month, type PaidHolder, type Storer,
+} from './day-pay.js';
+
+const N = 'testnet', keys = Array.from({ length: 8 }, generateKeyPair).sort((a, b) => (a.pub < b.pub ? -1 : 1));
+const [A, B, H1, H2, H3, R1, R2] = keys as [typeof keys[0], ...typeof keys];
+const root = (s: string) => hashHex(utf8ToBytes(s)), by = (k: { priv: string }) => (p: string) => sign(p, k.priv);
+const holder = (k: { pub: string }, r = root('r'), person = k.pub): PaidHolder => ({ holder: k.pub, person, root: r });
+const storer = (k: { pub: string }, fee: bigint, reserved = 100, person = k.pub): Storer => ({ owner: k.pub, person, fee, reserved });
+const both = (one: [PaidHolder[], Storer[]], two = one): DayStatement[] => [[R1, one], [R2, two]].map(([r, s]) => {
+  const [holders, storers] = s as typeof one;
+  return signStatement({ network: N, day: 5, holders, storers }, r as typeof R1);
+});
+
+describe('lines', () => {
+  const post = () => signLines({ network: N, owner: A.pub, number: 7, lines: [H2, H1].map(h => ({ holder: h.pub, filesRoot: root('f'), bytes: 10 })) }, by(A));
+  it('are the owner\'s, for this network, each holder once', () => {
+    expect(parseLines(JSON.parse(JSON.stringify(post())), N)).toEqual(post());
+    const p = post(), bad: unknown[] = [null, {}, { ...p, number: 8 }, { ...p, owner: B.pub }, { ...p, lines: [] }, { ...p, lines: [p.lines[1], p.lines[0]] }, { ...p, lines: [p.lines[0], p.lines[0]] },
+      { ...p, lines: [{ ...p.lines[0], bytes: 11 }, p.lines[1]] }, { ...p, sig: p.sig.slice(2) }, { ...p, lines: Array(MAX_LINES + 1).fill(p.lines[0]) }, { ...p, lines: [null] }];
+    for (const x of bad) expect(parseLines(x, N)).toBeNull();
+    expect(parseLines(p, 'mainnet')).toBeNull();
+    expect(parseLines(signLines({ ...p, lines: [{ holder: H1.pub, filesRoot: root('f'), bytes: -1 }] }, by(A)), N)).toBeNull();
+  });
+});
+
+describe('a shelf', () => {
+  const lines: HeldLine[] = [A, B].map((o, i) => ({ owner: o.pub, person: o.pub, number: i, filesRoot: root(`f${i}`), bytes: 100 + i }));
+  const salt = 'ab'.repeat(16);
+  const post = () => ({ shelf: signDayShelf({ network: N, day: 5, holder: H1.pub, root: shelfRootOf(shelfLines(N, H1.pub, salt, lines)) }, by(H1)), salt, lines: lines.map(l => [l.owner, l.number]) });
+  it('has the root a referee makes from its own lines, and from no others', () => {
+    const p = parseShelfPost(JSON.parse(JSON.stringify(post())), N, 5)!;
+    expect(isShelfOf(p, lines)).toBe(true);
+    expect(isShelfOf(p, [...lines].reverse())).toBe(true);
+    for (const other of [[], [lines[0]!], [{ ...lines[0]!, bytes: 101 }, lines[1]!], [{ ...lines[0]!, number: 9 }, lines[1]!], [{ ...lines[0]!, filesRoot: root('x') }, lines[1]!],
+      [{ ...lines[0]!, person: B.pub }, lines[1]!]]) expect(isShelfOf(p, other)).toBe(false);
+  });
+  it('shows a checker neither owner nor person, and other names the next day', () => {
+    const text = JSON.stringify(shelfLines(N, H1.pub, salt, lines));
+    for (const k of [A, B]) expect(text).not.toContain(k.pub);
+    expect(shelfLines(N, H1.pub, 'cd'.repeat(16), lines).map(l => l.owner)).not.toEqual(shelfLines(N, H1.pub, salt, lines).map(l => l.owner));
+  });
+  it('of another day, another signer, or out of order is none', () => {
+    const p = post();
+    expect(parseShelfPost(p, N, 6)).toBeNull();
+    for (const x of [null, { ...p, salt: 'x' }, { ...p, lines: [...p.lines].reverse() }, { ...p, lines: [] }, { ...p, shelf: { ...p.shelf, holder: H2.pub } }]) expect(parseShelfPost(x, N, 5)).toBeNull();
+  });
+});
+
+describe('a day', () => {
+  const lines = (of: Record<string, Array<[string, number]>>) => (h: string) => (of[h] ?? []).map(([owner, bytes]) => ({ owner, bytes }));
+  const total = (m: Month) => [...m.values()].reduce((s, x) => s + x.gross + x.back, 0n);
+
+  it('pays each holder for its bytes of ten copies, gives the rest back, and loses nothing', () => {
+    const m: Month = new Map();
+    addDay(m, both([[holder(H1), holder(H2)], [storer(A, 1000n)]]), lines({ [H1.pub]: [[A.pub, 100]], [H2.pub]: [[A.pub, 50]] }));
+    expect([m.get(H1.pub)!.gross, m.get(H2.pub)!.gross, m.get(A.pub)]).toEqual([100n, 50n, { gross: 0n, spent: 150n, back: 850n }]);
+    expect(total(m)).toBe(1000n);
+  });
+
+  it('pays only whom all referees name with the same person and shelf, and a storer by the least fee', () => {
+    const of = lines({ [H1.pub]: [[A.pub, 100]], [H2.pub]: [[A.pub, 100]], [H3.pub]: [[A.pub, 100]] }), m: Month = new Map();
+    addDay(m, both([[holder(H1), holder(H2), holder(H3)], [storer(A, 1000n), storer(B, 70n)]], [[holder(H1), holder(H2, root('other')), holder(H3, root('r'), A.pub)], [storer(A, 600n, 200)]]), of);
+    expect([...m.keys()].sort()).toEqual([A.pub, H1.pub].sort());
+    expect([m.get(H1.pub)!.gross, m.get(A.pub)!.back]).toEqual([30n, 570n]);            // 600 × 100 / (10 × 200)
+    expect(agreedStorers(both([[], [storer(A, 5n)]], [[], [storer(A, 5n, 100, B.pub)]]))).toEqual([]);
+  });
+
+  it('pays nothing for one\'s own files, on whichever of one\'s devices, nor for an owner with no lock', () => {
+    const m: Month = new Map();
+    addDay(m, both([[holder(H1, root('r'), A.pub), holder(H2)], [storer(A, 1000n)]]), lines({ [H1.pub]: [[A.pub, 100]], [H2.pub]: [[B.pub, 100]] }));
+    expect([...m]).toEqual([[A.pub, { gross: 0n, spent: 0n, back: 1000n }]]);
+  });
+
+  it('shares the fee when old and new lines together are more than ten copies: never more than there is', () => {
+    const m: Month = new Map(), all = [H1, H2, H3];
+    addDay(m, both([all.map(h => holder(h)), [storer(A, 999n)]]), lines(Object.fromEntries(all.map(h => [h.pub, [[A.pub, 1000]]]))));
+    expect(all.map(h => m.get(h.pub)!.gross)).toEqual([333n, 333n, 333n]);
+    expect(total(m)).toBe(999n);
+  });
+
+  it('comes to rows: a tenth burned of what was earned beyond what one\'s own storing paid', () => {
+    const m: Month = new Map([[A.pub, { gross: 1000n, spent: 400n, back: 5n }], [B.pub, { gross: 100n, spent: 400n, back: 0n }], [H1.pub, { gross: 0n, spent: 9n, back: 0n }]]);
+    const { rows, burned } = closeMonth(m);
+    expect([...rows]).toEqual([[A.pub, { earned: 940n, back: 5n }], [B.pub, { earned: 100n, back: 0n }]]);
+    expect(burned).toBe(60n);
+    expect(closedPayload(N, 3, rows)).not.toBe(closedPayload(N, 3, new Map([...rows].slice(1))));
+    expect(closedPayload(N, 3, rows)).not.toBe(closedPayload(N, 4, rows));
+  });
+});
+
+describe('a statement', () => {
+  it('is a referee\'s own, in one form', () => {
+    const [s] = both([[holder(H1), holder(H2)], [storer(A, 10n ** 20n)]]) as [DayStatement], wire = () => JSON.parse(JSON.stringify(statementToWire(s))) as Record<string, unknown>, refs = [R1.pub, R2.pub];
+    expect(parseStatement(wire(), N, refs)).toEqual(s);
+    for (const over of [{ day: 6 }, { referee: R2.pub }, { referee: H1.pub }, { holders: [] }, { holders: [...s.holders].reverse() }, { storers: [{ ...storer(A, 1n), fee: '1' }] }, { storers: [{ ...storer(A, 1n), fee: '01' }] }, { storers: null }]) {
+      expect(parseStatement({ ...wire(), ...over }, N, refs)).toBeNull();
+    }
+    expect(parseStatement(wire(), 'mainnet', refs)).toBeNull();
+    expect(parseStatement(null, N, refs)).toBeNull();
+  });
+});

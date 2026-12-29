@@ -500,7 +500,7 @@ object, length-prefixed bytes in the codec); the block itself is hashed and
 signed like every block. The decoder accepts one encoding per record: unknown
 version, non-minimal varint, unsorted or repeated signer, a count outside 1..8,
 truncation and trailing bytes are refused. MEASURED (`sim/chain-retention.ts`,
-`measureBuiltCheckpoint`): record 467 B, block **684 B** binary, 696 B as a
+`measureBuiltCheckpoint`): record 467 B, block **689 B** binary, 696 B as a
 relay record, 872 B as an IndexedDB row (v3 added 37 B, v4 64 B) — under the decided ~1 KB per account
 per year.
 

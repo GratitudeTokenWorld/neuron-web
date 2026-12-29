@@ -331,7 +331,7 @@ export class StorageManager extends EventEmitter {
     const ownWriteGate = () => this.ownWriteGate;
     this.commits = new StorageCommits({
       ledger, localKeys, filesOf: pub => this.files.filesOf(pub), ownWriteGate,
-      lockFee: async pub => this.feeLocker?.(pub),
+      lockFee: async (pub, mine) => this.feeLocker?.(pub, mine),
     });
     const isProvider = (pub: string) => (this.providerOf(pub)?.capacityGB ?? 0) > 0;
     this.proven = new ProvenProviders({
@@ -772,8 +772,8 @@ export class StorageManager extends EventEmitter {
   setSeatsTransport(t: SeatsTransport): void { this.seatsTransport = t; }
 
   /** Writes the checkpoint that locks an account's storage fee (node.ts); resolves to why not. */
-  setFeeLocker(f: (pub: string) => Promise<string | undefined>): void { this.feeLocker = f; }
-  private feeLocker?: (pub: string) => Promise<string | undefined>;
+  setFeeLocker(f: (pub: string, mine: boolean) => Promise<string | undefined>): void { this.feeLocker = f; }
+  private feeLocker?: (pub: string, mine: boolean) => Promise<string | undefined>;
 
   /** Wire what the relays, all of them, say about a file (node.ts). */
   setRelayWord(ask: (cid: string, owner: string) => Promise<RelayWord | undefined>): void {

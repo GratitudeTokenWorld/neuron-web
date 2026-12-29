@@ -1,0 +1,93 @@
+import './test-data-dir.js';
+import './test-peer.js';
+import { randomBytes } from 'crypto';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { generateKeyPair, sign } from '../src/engine/core/keys.js';
+import { encodeWalk, numberOfWalk, ownAskPayload, signAnswer, signDayShelf } from '../src/engine/content/day-check.js';
+import { onShelf, signLines, type HeldLine } from '../src/engine/content/day-pay.js';
+import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
+import { pathInGroups, pieceGroups, rootOfGroups, Shelf, type WalkStep } from '../src/engine/content/shelf-root.js';
+import { acceptLines, acceptShelf, clearDayPay } from './day-pay.js';
+import { answerOwn, askOwn, clearOwnChecks, loadOwnChecks, ownPassed, proveOwn } from './own-checks.js';
+import { dayPassed } from './day-checks.js';
+
+/** A holder with one real block, checked by a relay as in a network of fewer than 20 people. */
+const N = 'testnet', DAY = STORAGE_EPOCH_MS, D = 20_000, NOON = D * DAY + DAY / 2;
+const relay = generateKeyPair(), owner = generateKeyPair(), h = generateKeyPair(), archive = { personOf: (p: string) => p, reservedOf: () => 1e9 };
+const block = new Uint8Array(randomBytes(300_000)), groups = pieceGroups(block), salt = 'ab'.repeat(16);
+let shelf: Shelf, signed: ReturnType<typeof signDayShelf>, random: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  clearDayPay(); clearOwnChecks();
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  random = vi.spyOn(Date, 'now').mockReturnValue(NOON);
+  const blocks = [{ cid: 'realname', name: 'hidden', size: block.length, pieces: rootOfGroups(groups) }];
+  const line = { person: onShelf(salt, owner.pub), owner: onShelf(salt, owner.pub), commit: onShelf(salt, `${N}|${owner.pub}|${h.pub}|${NOON}`), blocks };
+  shelf = new Shelf([line]);
+  const held: HeldLine = { owner: owner.pub, person: owner.pub, number: NOON, filesRoot: shelf.lines[0]!.filesRoot, bytes: block.length };
+  expect(acceptLines(N, signLines({ network: N, owner: owner.pub, number: NOON, lines: [{ holder: h.pub, filesRoot: held.filesRoot, bytes: held.bytes }] }, p => sign(p, owner.priv)), archive, NOON)).toBe('stored');
+  signed = signDayShelf({ network: N, day: D, holder: h.pub, root: shelf.root }, p => sign(p, h.priv));
+  expect(acceptShelf(N, { shelf: signed, salt, lines: [[owner.pub, NOON]] }, archive, NOON)).toBe('stored');
+});
+afterEach(() => { random.mockRestore(); vi.restoreAllMocks(); });
+
+const ask = (now: number, by = h, few = true) => askOwn(N, { holder: h.pub, ts: now, sig: sign(ownAskPayload(N, h.pub, now), by.priv) }, relay, few, now);
+/** Asks through the day until the number comes. */
+async function number(): Promise<{ pi: string; at: number }> {
+  for (let at = NOON; ; at += DAY / 48) { const a = await ask(at); if ('pi' in a) return { pi: a.pi, at }; expect(a).toEqual({ wait: true }); }
+}
+const read = async (_: string, start: number, end: number) => block.slice(start, end);
+async function walk(pi: string, from = read) {
+  const number = numberOfWalk(signed, relay.pub, pi)!, w = (await shelf.walk(number, from))!;
+  const steps = await shelf.prove(w.read, async (_, i) => pathInGroups(groups, i, block.slice(Math.floor(i / 64) * 65536, Math.floor(i / 64) * 65536 + 65536)));
+  return { hash: w.hash, answer: { holder: h.pub, hash: w.hash, sig: signAnswer(signed, number, w.hash, p => sign(p, h.priv)) }, steps };
+}
+
+describe('the relay checks by itself while there are few people', () => {
+  it('the number comes at a moment of the day it does not tell, once; the hash and the proof make the pass', async () => {
+    const { pi, at } = await number(), w = await walk(pi);
+    expect(await ask(at + 1)).toEqual({ over: true });
+    const got = answerOwn(N, w.answer, NOON + 2_400);        // sent at `Date.now()`, which stands at noon here
+    if (dayOf(at) === D && 'token' in got) {
+      expect(answerOwn(N, w.answer, NOON + 2_400)).toEqual({ refused: 'no number is out' });
+      expect(proveOwn(N, h.pub, 'x', encodeWalk(w.steps), NOON + 3_000)).toEqual({ refused: 'no walk to prove' });
+      expect(proveOwn(N, h.pub, got.token, encodeWalk(w.steps), NOON + 3_000)).toEqual({ passed: true });
+    } else throw new Error('no token');
+    expect(ownPassed(N, D, h.pub)).toBe(shelf.root.hash);
+    expect([dayPassed(N, D, h.pub, shelf.root.hash, 19), dayPassed(N, D, h.pub, 'cd'.repeat(32), 19), dayPassed(N, D, h.pub, shelf.root.hash, 20), dayPassed(N, D + 1, h.pub, shelf.root.hash, 19)]).toEqual([true, false, false, false]);
+  });
+
+  it('late, or over other bytes, or with another\'s signature, is no pass; and there is no second try', async () => {
+    const { pi, at } = await number(), w = await walk(pi);
+    expect(answerOwn(N, { ...w.answer, sig: '00'.repeat(64) }, NOON + 100)).toEqual({ refused: 'malformed' });
+    expect(answerOwn(N, w.answer, NOON + 2_501)).toEqual({ refused: 'too late' });
+    expect(answerOwn(N, w.answer, NOON + 100)).toEqual({ refused: 'no number is out' });
+    expect(await ask(at + 1)).toEqual({ over: true });
+    expect(ownPassed(N, D, h.pub)).toBeUndefined();
+  });
+
+  it('a holder that lacks the bytes can answer, but not prove', async () => {
+    const { pi } = await number(), w = await walk(pi, async (_, s, e) => new Uint8Array(e - s)), got = answerOwn(N, w.answer, NOON + 100) as { token: string };
+    expect(proveOwn(N, h.pub, got.token, encodeWalk(w.steps), NOON + 200)).toEqual({ passed: false });
+    expect(proveOwn(N, h.pub, got.token, encodeWalk(w.steps as WalkStep[]), NOON + 300)).toEqual({ refused: 'no walk to prove' });
+    expect(ownPassed(N, D, h.pub)).toBeUndefined();
+  });
+
+  it('a restart gives no second number', async () => {
+    const { at } = await number();
+    vi.resetModules();
+    const again = await import('./own-checks.js'), pay = await import('./day-pay.js');
+    await again.loadOwnChecks(); pay.acceptLines(N, null, archive);
+    clearOwnChecks(); await loadOwnChecks();
+    expect(await ask(at + 1)).toEqual({ over: true });
+  });
+
+  it('only the holder itself is answered, only while there are few, and only with a shelf', async () => {
+    expect(await ask(NOON, owner)).toEqual({ refused: 'malformed' });
+    expect(await ask(NOON, h, false)).toEqual({ refused: 'people are drawn' });
+    clearDayPay();
+    expect(await ask(NOON)).toEqual({ refused: 'no shelf of today' });
+    expect(await askOwn(N, null, relay, true, NOON)).toEqual({ refused: 'malformed' });
+  });
+});
+const dayOf = (t: number) => Math.floor(t / DAY);

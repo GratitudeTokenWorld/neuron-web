@@ -76,7 +76,7 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
       rows.push([name, one]);
       console.log(`  fresh node, one ${name.padEnd(8)} account aged 10 y: ${(one / KB).toFixed(1)} KB  (10^10 such accounts: ${(one * 1e10 / TB / 1024).toFixed(2)} PB)`);
     }
-    // MEASURED shape: the record is ~250 B of statement + 2 × ~109 B cosignatures, the block 684 B binary.
+    // MEASURED shape: the record is ~250 B of statement + 2 × ~109 B cosignatures, the block 689 B binary.
     expect(built.recordBytes).toBeLessThan(480);   // 467 since v4: + 64 B of genesis and state hash (403 in v3)
     expect(ck.binary).toBeLessThan(700);
     // The decided "~1 KB per account per year" for the kept-forever record holds with the real encoding.

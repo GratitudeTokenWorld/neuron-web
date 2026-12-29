@@ -22,11 +22,24 @@ import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { sign } from '../../engine/core/keys';
 import { dayOf } from '../../engine/content/checker-draw';
 import { lockPlan, storageLockOf, type LockWish } from '../../engine/core/storage-lock';
+import { kv } from '../kv';
 
 export { CHECKPOINT_SOFT_BLOCKS };
 
-/** Names this running app to the relays: they answer one device of an account at a time (relay/unseen-locks.ts). */
-const THIS_DEVICE = bytesToHex(randomBytes(8));
+/** Names this device to the relays: they answer one of an account at a time (relay/unseen-locks.ts). Kept, or a page loaded again would wait for itself. */
+const thisDevice = (() => {
+  let id: string | undefined;
+  return (): string => {
+    if (id) return id;
+    const KEY = 'neuronchain_checkpoint_device';
+    try { id = kv().get(KEY) ?? undefined; } catch { /* no storage: a name for this run */ }
+    if (!id || !/^[0-9a-f]{16}$/.test(id)) {
+      id = bytesToHex(randomBytes(8));
+      try { kv().set(KEY, id); } catch { /* as above */ }
+    }
+    return id;
+  };
+})();
 
 /**
  * Why a checkpoint is due before sending `amount` from `chain`'s head, or
@@ -80,7 +93,7 @@ export async function fetchCosignatures(
   bases: readonly string[], keys: SignerKeys, through: number, hash: string, network: string,
   fetchFn: typeof fetch = (...args) => fetch(...args), timeoutMs = 8_000, wish?: LockWish,
 ): Promise<{ statement: CheckpointStatement; cosigs: Cosignature[] } | null> {
-  const ask = { network, pub: keys.pub, through, hash, ...wish, from: THIS_DEVICE, ts: Date.now() };
+  const ask = { network, pub: keys.pub, through, hash, ...wish, from: thisDevice(), ts: Date.now() };
   const body = JSON.stringify({ ...ask, ...(wish ? { locked: String(wish.locked) } : {}), sig: sign(checkpointAskPayload(ask), keys.priv) });
   const answers = await Promise.allSettled(bases.map(async (base) => {
     const res = await fetchFn(`${base}/checkpoint`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(timeoutMs) });
@@ -130,16 +143,18 @@ export async function checkpointBeforeSend(
 }
 
 /** What `pub`'s next checkpoint should do about its storage lock (storage-lock.ts); undefined: nothing. */
-export function lockPlanOf(ledger: Pick<EngineLedger, 'getAccountChain' | 'getAccountBalance'>, pub: string, now = Date.now(), keep = 0n): ReturnType<typeof lockPlan> {
+export function lockPlanOf(
+  ledger: Pick<EngineLedger, 'getAccountChain' | 'getAccountBalance'>, pub: string, now = Date.now(), keep = 0n, mine = true,
+): ReturnType<typeof lockPlan> {
   const s = storageLockOf(ledger.getAccountChain(pub));
-  return s && lockPlan(s, dayOf(now), BigInt(ledger.getAccountBalance(pub)) - keep);
+  return s && lockPlan(s, dayOf(now), BigInt(ledger.getAccountBalance(pub)) - keep, mine);
 }
 
 /** The checkpoint that pays for what `pub` stores, when that is worth a block of its own: it stores more than is reserved, or the lock runs low. */
 export async function checkpointForStorage(
-  ledger: CheckpointLedger, bases: readonly string[], pub: string, keys: SignerKeys, now = Date.now(), fetchFn?: typeof fetch,
+  ledger: CheckpointLedger, bases: readonly string[], pub: string, keys: SignerKeys, now = Date.now(), fetchFn?: typeof fetch, mine = true,
 ): Promise<{ block?: Block; reason?: string; error?: string }> {
-  const plan = lockPlanOf(ledger, pub, now);
+  const plan = lockPlanOf(ledger, pub, now, 0n, mine);
   return plan?.due ? { reason: 'storage', ...await write(ledger, bases, keys, plan.wish, now, fetchFn) } : {};
 }
 

@@ -13,7 +13,7 @@ import { GB_BYTES as GB } from '../src/engine/content/storage-settlement.js';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { clearCosignerLedgers, cosignCheckpoint, cosignerView, readCheckpointAsk } from './checkpoints.js';
-import { clearUnseen, loadUnseen, MAX_UNSEEN, mayAsk, noteUnseen, OTHER_DEVICE_WAIT_MS, saveUnseen, sweepUnseen, unseenLocks } from './unseen-locks.js';
+import { clearUnseen, loadUnseen, MAX_UNSEEN, mayAsk, noteAnswered, noteUnseen, OTHER_DEVICE_WAIT_MS, saveUnseen, sweepUnseen, unseenLocks } from './unseen-locks.js';
 import { TestChain } from './test-chains.js';
 
 const [R1, R2] = TEST_ATTESTERS as [typeof TEST_ATTESTERS[0], typeof TEST_ATTESTERS[0]];
@@ -74,15 +74,15 @@ describe('a relay remembers what it signed about a lock', () => {
     expect(ask(c, night + 59_999)).toMatchObject({ ok: false, error: expect.stringMatching(/day is ending/) });
   });
 
-  it('as many as a month over one block, the same one once; kept over a restart, and nothing unreadable is passed over', async () => {
+  it('a bounded number over one block, the same one once; kept over a restart, and nothing unreadable is passed over', async () => {
     for (let i = 0; i < MAX_UNSEEN; i++) expect(noteUnseen('testnet', 'x', 4, { locked: 5n, bytes: 1, day: i })).toBe(true);
     expect(noteUnseen('testnet', 'x', 4, { locked: 5n, bytes: 1, day: 0 })).toBe(true);
-    expect(noteUnseen('testnet', 'x', 4, { locked: 5n, bytes: 1, day: 99 })).toBe(false);
-    expect(noteUnseen('testnet', 'x', 5, { locked: 5n, bytes: 1, day: 99 })).toBe(true);        // the chain went on
+    expect(noteUnseen('testnet', 'x', 4, { locked: 5n, bytes: 1, day: 999 })).toBe(false);
+    expect(noteUnseen('testnet', 'x', 5, { locked: 5n, bytes: 1, day: 999 })).toBe(true);        // the chain went on
     const file = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'unseen-')), 'u.json');
     await saveUnseen(file);
     clearUnseen(); await loadUnseen(file);
-    expect(unseenLocks('testnet', 'x', 5)).toEqual([{ locked: 5n, bytes: 1, day: 99 }]);
+    expect(unseenLocks('testnet', 'x', 5)).toEqual([{ locked: 5n, bytes: 1, day: 999 }]);
     await fs.writeFile(file, '[["testnet:x",5,[["1","a",3]]]]');
     await expect(loadUnseen(file)).rejects.toThrow();
   });
@@ -110,12 +110,11 @@ describe('who may ask', () => {
     expect(readCheckpointAsk(null as never, now)).toMatchObject({ status: 400 });
   });
 
-  it('one device of an account at a time: the other waits a minute, or for the next block', () => {
-    expect(mayAsk('testnet', 'p', 3, 'a', 0)).toBe(true);
-    expect(mayAsk('testnet', 'p', 3, 'b', 1000)).toBe(false);
-    expect(mayAsk('testnet', 'p', 3, 'a', 2000)).toBe(true);
-    expect(mayAsk('testnet', 'q', 3, 'b', 2000)).toBe(true);
-    expect(mayAsk('testnet', 'p', 4, 'b', 3000)).toBe(true);
-    expect(mayAsk('testnet', 'p', 4, 'a', 3000 + OTHER_DEVICE_WAIT_MS)).toBe(true);
+  it('one device of an account at a time: once one has a signature the other waits until that is void, or for the next block', () => {
+    const may = (pub: string, through: number, from: string, at: number) => mayAsk('testnet', pub, through, from, at);
+    expect([may('p', 3, 'a', 0), may('p', 3, 'b', 0)]).toEqual([true, true]);      // refused ones hold nobody up
+    noteAnswered('testnet', 'p', 3, 'a', 0);
+    expect([may('p', 3, 'b', OTHER_DEVICE_WAIT_MS - 1), may('p', 3, 'a', 2000), may('q', 3, 'b', 2000), may('p', 4, 'b', 3000)]).toEqual([false, true, true, true]);
+    expect(may('p', 3, 'b', OTHER_DEVICE_WAIT_MS)).toBe(true);
   });
 });

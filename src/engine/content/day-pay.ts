@@ -1,0 +1,190 @@
+/**
+ * What a passed day pays, from the owners' lines to the rows of a closed period (docs/research/2026-12-29/check-to-payment.md §2, §5).
+ *
+ *   lines      an owner to the referees: who keeps what of mine. Never on the chain: they change with every copy that moves.
+ *   shelf      a holder to the referees, once a day: the lines it is checked over. A referee makes the root again from its own lines.
+ *   statement  a referee to the others, once a day: whom it would pay, and what each storer's lock pays for the day.
+ *   rows       what the days of a period come to for each person; signed by every referee, collected by a checkpoint.
+ *
+ * Paid is what ALL statements name alike, so a difference between two archives costs the account that caused it and nobody else.
+ */
+
+import { hashHex, utf8ToBytes, type Hex } from '../core/hash.js';
+import { sign, verify } from '../core/keys.js';
+import { closeRow, PAID_COPIES, splitDay, type Row, type Share } from './escrow.js';
+import { parseDayShelf, type DayShelf } from './day-check.js';
+import { shelfRootOf, type ShelfLine } from './shelf-root.js';
+
+const KEY = /^0[23][0-9a-f]{64}$/, HASH = /^[0-9a-f]{64}$/, SIG = /^[0-9a-f]{128}$/, SALT = /^[0-9a-f]{32}$/, AMOUNT = /^(0|[1-9]\d{0,30})$/;
+const isKey = (x: unknown): x is Hex => typeof x === 'string' && KEY.test(x);
+const isHash = (x: unknown): x is Hex => typeof x === 'string' && HASH.test(x);
+const isCount = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0;
+const signed = (sig: unknown, payload: string, by: Hex): sig is Hex => typeof sig === 'string' && SIG.test(sig) && verify(sig, payload, by);
+const rising = <T>(xs: readonly T[], by: (x: T) => string): boolean => xs.every((x, i) => i === 0 || by(xs[i - 1]!) < by(x));
+
+// ── Lines ────────────────────────────────────────────────────────────────────
+
+/** Holders in one message; an owner of more sends several. ASSUMED. */
+export const MAX_LINES = 200;
+/** `bytes` 0: it keeps nothing for me any more. */
+export interface Line { holder: Hex; filesRoot: Hex; bytes: number }
+/** `number`: the owner's clock. The newest line of an owner and a holder counts; it orders nothing of anybody else. */
+export interface LinesPost { network: string; owner: Hex; number: number; lines: Line[]; sig: Hex }
+
+const linesPayload = (p: Omit<LinesPost, 'sig'>): string =>
+  `lines-v1|${p.network}|${p.owner}|${p.number}|${p.lines.map(l => `${l.holder},${l.filesRoot},${l.bytes}`).join('|')}`;
+
+export function signLines(p: Omit<LinesPost, 'sig'>, signer: (payload: string) => Hex): LinesPost {
+  const post = { ...p, lines: [...p.lines].sort((a, b) => (a.holder < b.holder ? -1 : 1)) };
+  return { ...post, sig: signer(linesPayload(post)) };
+}
+
+export function parseLines(raw: unknown, network: string): LinesPost | null {
+  const p = raw as LinesPost | null;
+  if (!p || p.network !== network || !isKey(p.owner) || !isCount(p.number) || !Array.isArray(p.lines) || p.lines.length === 0 || p.lines.length > MAX_LINES) return null;
+  if (!p.lines.every(l => l && isKey(l.holder) && isHash(l.filesRoot) && isCount(l.bytes)) || !rising(p.lines, l => l.holder)) return null;
+  const post = { network, owner: p.owner, number: p.number, lines: p.lines.map(({ holder, filesRoot, bytes }) => ({ holder, filesRoot, bytes })) };
+  return signed(p.sig, linesPayload(post), p.owner) ? { ...post, sig: p.sig } : null;
+}
+
+// ── The day's shelf ──────────────────────────────────────────────────────────
+
+/** A line as it stands on a shelf; `person`: the human behind the owner. */
+export interface HeldLine { owner: Hex; person: Hex; number: number; filesRoot: Hex; bytes: number }
+
+/** What a checker sees in place of an owner or a person: a name that changes each day. */
+export const onShelf = (salt: string, x: string): Hex => hashHex(utf8ToBytes(`on-shelf-v1|${salt}|${x}`));
+
+/** The lines in the form the shelf's tree is made of, so owner and referee come to one root. */
+export function shelfLines(network: string, holder: Hex, salt: string, lines: readonly HeldLine[]): ShelfLine[] {
+  return lines.map(l => ({
+    person: onShelf(salt, l.person), owner: onShelf(salt, l.owner), filesRoot: l.filesRoot, bytes: l.bytes,
+    commit: onShelf(salt, `${network}|${l.owner}|${holder}|${l.number}`),
+  })).sort((a, b) => (`${a.person}.${a.owner}` < `${b.person}.${b.owner}` ? -1 : 1));
+}
+
+/** Owners on one shelf: what fits in a request (relay/http-util.ts); a holder of more leaves the smallest off. */
+export const MAX_SHELF_LINES = 600;
+export interface ShelfPost { shelf: DayShelf; salt: string; lines: Array<[owner: Hex, number: number]> }
+
+/** `holder` is taken from the post: its signature is under the root. */
+export function parseShelfPost(raw: unknown, network: string, day: number): ShelfPost | null {
+  const p = raw as ShelfPost | null;
+  if (!p || typeof p.salt !== 'string' || !SALT.test(p.salt) || !Array.isArray(p.lines) || p.lines.length === 0 || p.lines.length > MAX_SHELF_LINES) return null;
+  if (!p.lines.every(l => Array.isArray(l) && l.length === 2 && isKey(l[0]) && isCount(l[1])) || !rising(p.lines, l => l[0])) return null;
+  if (!isKey(p.shelf?.holder)) return null;
+  const shelf = parseDayShelf(p.shelf, network, day, p.shelf.holder);
+  return shelf && { shelf, salt: p.salt, lines: p.lines.map(([o, n]) => [o, n]) };
+}
+
+/** Is the signed root the one of these lines? */
+export function isShelfOf(post: ShelfPost, lines: readonly HeldLine[]): boolean {
+  const { shelf } = post;
+  let root;
+  try { root = shelfRootOf(shelfLines(shelf.network, shelf.holder, post.salt, lines)); } catch { return false; }
+  return root.hash === shelf.root.hash && root.people === shelf.root.people && root.bytes === shelf.root.bytes;
+}
+
+// ── A referee's statement about a day ────────────────────────────────────────
+
+/** Holders or storers in one statement. ASSUMED, as for the attendance lists: past it the referees need groups of accounts. */
+export const MAX_STATED = 20_000;
+export interface PaidHolder { holder: Hex; person: Hex; root: Hex }
+/** `fee`: what the lock pays for the day (escrow.ts `closedOn`), of `reserved` bytes. */
+export interface Storer { owner: Hex; person: Hex; fee: bigint; reserved: number }
+export interface DayStatement { network: string; day: number; referee: Hex; holders: PaidHolder[]; storers: Storer[]; sig: Hex }
+
+const statementHash = (s: Omit<DayStatement, 'sig'>): Hex => hashHex(utf8ToBytes(`day-pay-v1|${s.network}|${s.day}|${s.referee}`
+  + `|${s.holders.map(h => `${h.holder},${h.person},${h.root}`).join(';')}|${s.storers.map(o => `${o.owner},${o.person},${o.fee},${o.reserved}`).join(';')}`));
+
+export function signStatement(s: Omit<DayStatement, 'sig' | 'referee'>, referee: { pub: Hex; priv: Hex }): DayStatement {
+  const out = {
+    network: s.network, day: s.day, referee: referee.pub,
+    holders: [...s.holders].sort((a, b) => (a.holder < b.holder ? -1 : 1)), storers: [...s.storers].sort((a, b) => (a.owner < b.owner ? -1 : 1)),
+  };
+  return { ...out, sig: sign(statementHash(out), referee.priv) };
+}
+
+/** JSON has no big numbers. */
+export const statementToWire = (s: DayStatement): unknown => ({ ...s, storers: s.storers.map(o => ({ ...o, fee: String(o.fee) })) });
+
+export function parseStatement(raw: unknown, network: string, referees: readonly Hex[]): DayStatement | null {
+  const s = raw as (Omit<DayStatement, 'storers'> & { storers: Array<Omit<Storer, 'fee'> & { fee: string }> }) | null;
+  if (!s || s.network !== network || !isCount(s.day) || !referees.includes(s.referee) || !Array.isArray(s.holders) || !Array.isArray(s.storers)) return null;
+  if (s.holders.length > MAX_STATED || s.storers.length > MAX_STATED) return null;
+  if (!s.holders.every(h => h && isKey(h.holder) && isKey(h.person) && isHash(h.root)) || !rising(s.holders, h => h.holder)) return null;
+  if (!s.storers.every(o => o && isKey(o.owner) && isKey(o.person) && typeof o.fee === 'string' && AMOUNT.test(o.fee) && isCount(o.reserved)) || !rising(s.storers, o => o.owner)) return null;
+  const out = {
+    network, day: s.day, referee: s.referee, holders: s.holders.map(({ holder, person, root }) => ({ holder, person, root })),
+    storers: s.storers.map(({ owner, person, fee, reserved }) => ({ owner, person, fee: BigInt(fee), reserved })),
+  };
+  return signed(s.sig, statementHash(out), s.referee) ? { ...out, sig: s.sig } : null;
+}
+
+// ── What it comes to ─────────────────────────────────────────────────────────
+
+/** The holders every statement names, with the same person and the same shelf. */
+export function agreedHolders(statements: readonly DayStatement[]): PaidHolder[] {
+  const [first, ...rest] = statements.map(s => new Map(s.holders.map(h => [h.holder, h])));
+  return [...first?.values() ?? []].filter(h => rest.every(m => { const o = m.get(h.holder); return o?.person === h.person && o.root === h.root; }));
+}
+
+/** The storers every statement names: the least fee, over the most bytes. One that is missing in a statement has shown its chain to only some of them. */
+export function agreedStorers(statements: readonly DayStatement[]): Storer[] {
+  const [first, ...rest] = statements.map(s => new Map(s.storers.map(o => [o.owner, o])));
+  const out: Storer[] = [];
+  for (const o of first?.values() ?? []) {
+    const all = [o, ...rest.map(m => m.get(o.owner))];
+    if (!all.every((x): x is Storer => x?.person === o.person)) continue;
+    out.push({ ...o, fee: all.reduce((m, x) => (x.fee < m ? x.fee : m), o.fee), reserved: Math.max(...all.map(x => x.reserved)) });
+  }
+  return out;
+}
+
+/** A person's period so far, before the burn. */
+export interface Sum { gross: bigint; spent: bigint; back: bigint }
+export type Month = Map<Hex, Sum>;
+
+/**
+ * Adds a day to its period. `linesOf`: the lines of a shelf all referees took, by its root. Every storer's fee is handed out or goes back, to the milli. A line
+ * for the owner's own person earns nothing, and what an owner without a lock lists does not either.
+ */
+export function addDay(month: Month, statements: readonly DayStatement[], linesOf: (holder: Hex, root: Hex) => ReadonlyArray<{ owner: Hex; bytes: number }>): void {
+  const sum = (person: Hex): Sum => { let s = month.get(person); if (!s) month.set(person, s = { gross: 0n, spent: 0n, back: 0n }); return s; };
+  const storers = new Map(agreedStorers(statements).map(o => [o.owner, o])), shares = new Map<Hex, Share[]>();
+  for (const h of agreedHolders(statements)) {
+    for (const { owner, bytes } of linesOf(h.holder, h.root)) {
+      const o = storers.get(owner);
+      if (!o || o.person === h.person) continue;
+      const l = shares.get(owner);
+      if (l) l.push({ holder: h.person, bytes }); else shares.set(owner, [{ holder: h.person, bytes }]);
+    }
+  }
+  for (const o of storers.values()) {
+    if (o.fee === 0n) continue;
+    const lines = shares.get(o.owner) ?? [], listed = lines.reduce((n, l) => n + l.bytes, 0);
+    // A line given up counts a day or two beside the one in its place: then all of them share.
+    const { earned, back } = splitDay(o.fee, Math.max(o.reserved, Math.ceil(listed / PAID_COPIES)), lines);
+    for (const [person, n] of earned) sum(person).gross += n;
+    const s = sum(o.person);
+    s.back += back;
+    s.spent += o.fee - back;
+  }
+}
+
+export type Rows = Map<Hex, Row>;
+/** A period whose days are all in. People it comes to nothing for have no row. */
+export function closeMonth(month: Month): { rows: Rows; burned: bigint } {
+  const rows: Rows = new Map();
+  let burned = 0n;
+  for (const [person, s] of [...month].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const c = closeRow(s.gross, s.spent, s.back);
+    burned += c.burned;
+    if (c.row.earned > 0n || c.row.back > 0n) rows.set(person, c.row);
+  }
+  return { rows, burned };
+}
+
+/** What each referee signs about a closed period; `rows` in the order of {@link closeMonth}. */
+export const closedPayload = (network: string, period: number, rows: Rows): string =>
+  `pay-closed-v1|${network}|${period}|${hashHex(utf8ToBytes([...rows].map(([p, r]) => `${p},${r.earned},${r.back}`).join('|')))}`;

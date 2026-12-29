@@ -1,0 +1,37 @@
+/** What this relay's archive says to the daily pay (day-pay.ts): whose device a key is, what a storer has reserved, what its lock pays for a day. */
+import { closedOn } from '../src/engine/content/escrow.js';
+import type { Storer } from '../src/engine/content/day-pay.js';
+import type { Hex } from '../src/engine/core/hash.js';
+import { lockOn, storageLockOf } from '../src/engine/core/storage-lock.js';
+import { humansOn, isRevoked, personsOf, refereesOf } from './attendance.js';
+import { cosignerLedger } from './checkpoints.js';
+import type { Archive, Closing } from './day-pay.js';
+import { dayPassed } from './day-checks.js';
+import { unseenLocks } from './unseen-locks.js';
+
+type Network = 'testnet' | 'mainnet';
+const onePerson = (network: string, pub: Hex): Hex | undefined => { const p = personsOf(network, pub); return p.length === 1 ? p[0] : undefined; };
+
+export const archiveOf = (network: string): Archive => ({
+  personOf: pub => (isRevoked(network, pub) ? undefined : onePerson(network, pub)),
+  reservedOf: owner => storageLockOf(cosignerLedger(network as Network).getAccountChain(owner))?.lock.bytes ?? 0,
+});
+
+/**
+ * Every account with a lock that pays for `day`. A revoked device's too: nobody holds for it any more, so what its lock still has goes back day by day to its
+ * human, whose other device could not take it out. Its chain counts to the cut only.
+ */
+export function storersOn(network: string, day: number): Storer[] {
+  const ledger = cosignerLedger(network as Network), out: Storer[] = [];
+  for (const pub of ledger.heldAccounts()) {
+    const whole = ledger.getAccountChain(pub), cut = ledger.cutOffOf(pub), chain = cut ? whole.filter(b => b.index <= cut.index) : whole;
+    const lock = lockOn(chain, day), person = lock && lock.locked > 0n && !ledger.isEquivocated(pub) ? onePerson(network, pub) : undefined;
+    const fee = person ? closedOn(lock!, unseenLocks(network, pub, whole[whole.length - 1]!.index), day) : 0n;
+    if (fee > 0n) out.push({ owner: pub, person: person!, fee, reserved: lock!.bytes });
+  }
+  return out;
+}
+
+export const closingOf = (network: string, me: Closing['me'], ask: Closing['ask']): Closing => ({
+  ...archiveOf(network), me, ask, referees: refereesOf(network), passed: (day, holder, root) => dayPassed(network, day, holder, root, humansOn(network)), storers: day => storersOn(network, day),
+});

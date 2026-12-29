@@ -17,6 +17,8 @@ import { clearUnseen } from './unseen-locks.js';
 import { clearUbiPot } from './ubi-pot.js';
 import { clearAttendance } from './attendance.js';
 import { clearDayChecks } from './day-checks.js';
+import { clearDayPay } from './day-pay.js';
+import { clearOwnChecks } from './own-checks.js';
 import { clearKeyBlobs } from './keyblobs.js';
 import { clearRecoveryShares } from './recovery.js';
 import { clearUsernames } from './usernames.js';
@@ -70,6 +72,8 @@ export function performNetworkWipe(newGeneration: number, source: string) {
   clearUbiPot();
   clearAttendance();
   clearDayChecks();
+  clearDayPay();
+  clearOwnChecks();
   backfill.clear();   // the generation changed; what we could not find no longer means anything
   clearKeyBlobs();
   clearRecoveryShares();

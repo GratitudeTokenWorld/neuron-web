@@ -7,7 +7,7 @@ import { dayOf } from '../content/checker-draw.js';
 import { STORAGE_EPOCH_MS } from '../content/provider-ledger.js';
 import { storedBytesOf } from '../content/storage-charge.js';
 import { FREE_TIER_BYTES, GB_BYTES } from '../content/storage-settlement.js';
-import { anchorBefore } from './checkpoint.js';
+import { anchorBefore, checkpointFromHex, lightBackingError } from './checkpoint.js';
 import type { Block } from './block.js';
 
 export interface StorageLock {
@@ -15,19 +15,31 @@ export interface StorageLock {
   lock: Lock;
   /** What the account states now. */
   stored: number;
-  /** The day of the first commit after that checkpoint that stated more than it pays for: its grace runs from there. */
+  /**
+   * The day of the first commit after that checkpoint that stated more than it pays for: its grace runs from there. Absent too when a commit since then paid for
+   * its grace with credit no checkpoint has vouched for: that may be forged (D16), and three days bought with it, again and again, are storage for nothing.
+   */
   overSince?: number;
 }
 
 export function storageLockOf(chain: readonly Block[]): StorageLock | undefined {
   const head = chain[chain.length - 1], anchor = anchorBefore(chain, Infinity);
   if (!head || !anchor) return undefined;
-  const paid = Math.max(anchor.lock.bytes, FREE_TIER_BYTES);
-  let over: Block | undefined;
-  for (let i = chain.length - 1; i >= 0 && chain[i]!.hash !== anchor.hash; i--) {
-    if (chain[i]!.type === 'storage-commit' && storedBytesOf(chain[i]!) > paid) over = chain[i];
+  const paid = Math.max(anchor.lock.bytes, FREE_TIER_BYTES), since = chain.slice(chain.findIndex(b => b.hash === anchor.hash));
+  const over = since.find((b, i) => i > 0 && b.type === 'storage-commit' && storedBytesOf(b) > paid);
+  const backed = !over || since.every((b, i) => i === 0 || !b.storageCharge || !lightBackingError(since.slice(0, i + 1), pendingAt(since[0]!)));
+  return { lock: anchor.lock, stored: storedBytesOf(head), ...(over && backed ? { overSince: dayOf(over.timestamp) } : {}) };
+}
+const pendingAt = (anchor: Block): bigint => (anchor.type === 'checkpoint' ? checkpointFromHex(anchor.checkpoint).statement.pending : 0n);
+
+/** The lock that pays for `day`: the one left by the last checkpoint of a day before (escrow.ts). */
+export function lockOn(chain: readonly Block[], day: number): Lock | undefined {
+  for (let i = chain.length - 1; i >= 0; i--) {
+    if (chain[i]!.type !== 'checkpoint' && chain[i]!.index !== 0) continue;
+    const a = anchorBefore(chain, chain[i]!.index + 1);
+    if (a && a.lock.day < day) return a.lock;
   }
-  return { lock: anchor.lock, stored: storedBytesOf(head), ...(over ? { overSince: dayOf(over.timestamp) } : {}) };
+  return undefined;
 }
 
 /** milli-UNIT still in escrow on `day`. */
@@ -49,14 +61,17 @@ export interface LockWish { reserved: number; locked: bigint }
 /** Days a storer locks when it writes a checkpoint for it, and the days left at which it writes the next: six blocks a year for one that does not grow. ASSUMED. */
 export const LOCK_DAYS = 90;
 export const REFILL_DAYS = PERIOD_DAYS;
+/** A device that did not write the account's last commit refills only then: two that do it at the same time fork the chain, and that freezes the account. */
+export const OTHERS_REFILL_DAYS = PERIOD_DAYS / 2;
 /** Room reserved beyond what is stored, so that it writes a checkpoint per quarter it grows, not per upload. What is not used comes back at the close. */
 const ROOM = 1.25;
 
 /**
  * What a checkpoint written now should say, and whether it is worth a block of its own (`due`). Undefined: nothing to pay for and nothing to take back.
  * `spendable`: the balance less what is pending. With little to spend it locks fewer days, and without a day's fee it changes nothing.
+ * `mine`: this device wrote the account's last commit; another one waits, for the one that did.
  */
-export function lockPlan(s: StorageLock, day: number, spendable: bigint): { wish: LockWish; due: boolean } | undefined {
+export function lockPlan(s: StorageLock, day: number, spendable: bigint, mine = true): { wish: LockWish; due: boolean } | undefined {
   const left = lockLeft(s.lock, day), funds = left + (spendable > 0n ? spendable : 0n);
   if (s.stored <= FREE_TIER_BYTES) return left > 0n || s.lock.bytes > 0 ? { wish: { reserved: 0, locked: 0n }, due: false } : undefined;
   const short = s.stored > s.lock.bytes;
@@ -70,5 +85,5 @@ export function lockPlan(s: StorageLock, day: number, spendable: bigint): { wish
   // Never takes back on its own what still pays: only a smaller store does.
   const locked = target > left || (reserved < s.lock.bytes && days >= BigInt(PERIOD_DAYS)) ? target : left;
   const lasts = s.lock.bytes > 0 && !short ? left / dayFee(s.lock.bytes) : 0n;
-  return { wish: { reserved, locked }, due: short || (lasts < BigInt(REFILL_DAYS) && locked >= left + fee) };
+  return { wish: { reserved, locked }, due: short ? mine || s.overSince === undefined || day > s.overSince : lasts < BigInt(mine ? REFILL_DAYS : OTHERS_REFILL_DAYS) && locked >= left + fee };
 }

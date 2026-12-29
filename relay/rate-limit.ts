@@ -61,6 +61,9 @@ export const ipCalibrationGetLog = new Map<string, WindowEntry>();  // per PRESE
 /** `GET /seats` (hourly) and `POST /check-result` (one a check) together; a home may have several devices. */
 export const DAY_CHECK_IP_MAX = 30;
 export const ipDayCheckLog = new Map<string, WindowEntry>();        // per PRESENCE_IP_WINDOW_MS
+/** `POST /lines` (about one a day), `POST /shelf` and `GET /my-pay` (hourly until all relays have them) together. ASSUMED. */
+export const DAY_PAY_IP_MAX = 30;
+export const ipDayPayLog = new Map<string, WindowEntry>();          // per PRESENCE_IP_WINDOW_MS
 export const ipHolderListPostLog = new Map<string, WindowEntry>();  // per PRESENCE_IP_WINDOW_MS
 /** Checkpoint cosign requests per IP per minute: each may cost the relay a ledger rebuild (relay/checkpoints.ts). */
 export const CHECKPOINT_IP_MAX = 10;
@@ -89,6 +92,7 @@ export function sweepIpLogs() {
     + sweepExpiredWindows(ipCalibrationPostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCalibrationGetLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipDayCheckLog, PRESENCE_IP_WINDOW_MS)
+    + sweepExpiredWindows(ipDayPayLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipHolderListPostLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipCheckpointLog, PRESENCE_IP_WINDOW_MS)
     + sweepExpiredWindows(ipHeldLog, PRESENCE_IP_WINDOW_MS)

@@ -15,6 +15,7 @@ import { verify } from '../src/engine/core/keys.js';
 import { heardOn, isRevoked, personsOf, ringOf } from './attendance.js';
 import { DAY_CHECKS_FILE } from './config.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
+import { ownPassed } from './own-checks.js';
 import { durableSaver, readStored } from './persist.js';
 import { checkAndRecordIp, DAY_CHECK_IP_MAX, getClientIp, ipDayCheckLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
 
@@ -77,6 +78,16 @@ export function acceptResult(network: string, raw: unknown, now = Date.now()): R
   days.set(key, day);
   saver.mark();
   return 'stored';
+}
+
+/** Below this many people in the network the relays check alone: three drawn ones would soon all be friends (DECISIONS 2026-12-29). */
+export const DRAWN_FROM = 20;
+/** Did this holder pass that day over this shelf: before two drawn people, or before this relay while there are few? */
+export function dayPassed(network: string, day: number, holder: Hex, root: Hex, humans: number): boolean {
+  if (humans < DRAWN_FROM) return ownPassed(network, day, holder) === root;
+  let n = 0;
+  for (const r of days.get(`${network} ${day}`)?.results.values() ?? []) if (r.holder === holder && r.shelf === root && r.verdict === 'pass') n++;
+  return n >= 2;
 }
 
 /** What the day would have paid: a holder that two drawn people passed over the same shelf. */

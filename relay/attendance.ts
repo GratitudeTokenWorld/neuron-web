@@ -19,6 +19,7 @@ import { admissionPolicyFor, engineBlockStore } from './engine-blocks.js';
 import { networkParam } from './http-util.js';
 import { durableSaver, readStored } from './persist.js';
 import { getClientIp, isLoopbackIp } from './rate-limit.js';
+import { potEventsOf } from './ubi-pot.js';
 
 /** Days of what was signed: a relay whose midnight came before the other's value still finishes the day, and a peer that was down finds it. */
 const DAYS_KEPT = 2;
@@ -68,6 +69,8 @@ export function noteHeard(network: string, pub: Hex, ts: number, checkMe: unknow
 /** The account behind a device, by each first block archived here: none, one, or two of a key that signed two. */
 export const personsOf = (network: string, pub: Hex): Hex[] =>
   [...new Set(engineBlockStore.atIndex(network, pub, 0).map(r => (r.type === 'sub-open' ? decodeBlock(r.block).parent! : pub)))];
+/** People with an account here: by their attested openings, never by who is there today. */
+export const humansOn = (network: string): number => [...potEventsOf(network).opens.values()].reduce((s, n) => s + n, 0);
 /** A stolen device its main has revoked stands for nobody. */
 export const isRevoked = (network: string, pub: Hex): boolean => engineBlockStore.revokesOf(network, pub).length > 0;
 
@@ -188,10 +191,13 @@ for (const p of PEER_RELAYS) {
   PEER_HOSTS.add(host!);
   if (kind?.startsWith('dns')) void lookup(host!, { all: true }).then(as => as.forEach(a => PEER_HOSTS.add(a.address)), () => {});
 }
+/** Does another relay of this network ask? */
+export function isPeerRelay(req: IncomingMessage): boolean { const ip = getClientIp(req); return isLoopbackIp(ip) || PEER_HOSTS.has(ip); }
+
 /** GET /day?network=<n>&day=<d>: this relay's list, and its value once it holds everybody's list. For the other relays only: it says who was at home for most of a day. */
 export function handleDay(req: IncomingMessage, res: ServerResponse): void {
-  const json = { 'Content-Type': 'application/json' }, ip = getClientIp(req);
-  if (!isLoopbackIp(ip) && !PEER_HOSTS.has(ip)) { res.writeHead(403, json); res.end('{}'); return; }
+  const json = { 'Content-Type': 'application/json' };
+  if (!isPeerRelay(req)) { res.writeHead(403, json); res.end('{}'); return; }
   const q = new URL(req.url!, 'http://localhost').searchParams, network = networkParam(q);
   const s = nets.get(network)?.shown.get(Number(q.get('day')));
   res.writeHead(s ? 200 : 404, json);
