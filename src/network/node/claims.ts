@@ -67,8 +67,8 @@ export class Claims {
         if (result.block) {
           ledger.addBlock(result.block);
           net.publishEngineBlock(result.block);
-          if (isNft) this.host.emit('nft:received', { from: block.accountId, tokenId: block.tokenId });
-          else this.host.emit('auto:received', { from: block.accountId, amount: Number(block.amount ?? 0) });
+          if (isNft) this.host.emit('nft:received', { from: block.accountId, to: block.recipient, tokenId: block.tokenId });
+          else this.host.emit('auto:received', { from: block.accountId, to: block.recipient, amount: Number(block.amount ?? 0) });
         }
       });
     };
@@ -108,7 +108,7 @@ export class Claims {
           if (result.block) {
             ledger.addBlock(result.block);
             net.publishEngineBlock(result.block);
-            this.host.emit('auto:received', { from: fromPub, amount });
+            this.host.emit('auto:received', { from: fromPub, to: pub, amount });
           }
           return true;
         });
@@ -123,7 +123,7 @@ export class Claims {
           if (result.block) {
             ledger.addBlock(result.block);
             net.publishEngineBlock(result.block);
-            this.host.emit('nft:received', { from: fromPub, tokenId });
+            this.host.emit('nft:received', { from: fromPub, to: pub, tokenId });
           }
           return true;
         });

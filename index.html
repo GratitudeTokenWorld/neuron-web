@@ -1880,12 +1880,12 @@
           <div class="help-nav-group">
             <div class="help-nav-group-label">Build</div>
             <a class="help-nav-link" href="#help-nft">NFTs</a>
-            <a class="help-nav-link" href="#help-api">Content API</a>
-            <a class="help-nav-sub" href="#help-api-store">Storing Content</a>
-            <a class="help-nav-sub" href="#help-api-retrieve">Retrieving Content</a>
-            <a class="help-nav-sub" href="#help-api-distribute">Distributing &amp; Deleting</a>
-            <a class="help-nav-sub" href="#help-api-replace">Replacing Content</a>
-            <a class="help-nav-sub" href="#help-api-ref">API Reference</a>
+            <a class="help-nav-link" href="#help-api">API for Apps</a>
+            <a class="help-nav-sub" href="#help-api-examples">Examples</a>
+            <a class="help-nav-sub" href="#help-api-ref">Methods</a>
+            <a class="help-nav-sub" href="#help-api-events">Events</a>
+            <a class="help-nav-sub" href="#help-api-errors">Error Codes</a>
+            <a class="help-nav-sub" href="#help-api-types">Types</a>
           </div>
           <div class="help-nav-group">
             <div class="help-nav-group-label">Reference</div>
@@ -2185,35 +2185,12 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
        ▼           ▼           ▼
    bafkrei…    bafkrei…    bafkrei…
    AES-GCM     AES-GCM     AES-GCM     (private only — public chunks are raw bytes)</pre>
-            <p>The <code>cid</code> returned is always the <strong>manifest CID</strong>. To distribute large files to providers, pass <strong>all chunk CIDs</strong> alongside the manifest CID:</p>
-<pre class="help-pre"><span class="hp-kw">const</span> handle = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContent</span>(videoBytes, <span class="hp-str">'video/mp4'</span>, keys);
-<span class="hp-cmt">// handle.isStream === true for large files; handle.chunkCids has all chunk CIDs</span>
-<span class="hp-kw">const</span> cids = handle.isStream
-  ? [handle.cid, ...(handle.chunkCids ?? [])]
-  : [handle.cid, handle.contentCid].<span class="hp-fn">filter</span>(Boolean);
-<span class="hp-kw">await</span> api.<span class="hp-fn">distributeContent</span>(cids, myPub, keys);</pre>
+            <p>The CID of a file is always that of its <strong>manifest</strong>; publishing sends the manifest and every chunk to the holders.</p>
             <h3>Retrieving large files</h3>
-            <p>Use <code>checkAvailability</code> to probe whether a file is locally available without loading it. For video and audio, the <strong>Play</strong> button routes through the Service Worker range-request proxy — the browser can seek to any position without buffering the whole file. For downloads, <code>retrieveStream</code> yields one decrypted chunk at a time.</p>
-<pre class="help-pre"><span class="hp-kw">const</span> info = <span class="hp-kw">await</span> api.<span class="hp-fn">checkAvailability</span>(cid, keys);
-<span class="hp-cmt">// info.available — true if retrievable now</span>
-<span class="hp-cmt">// info.isStream  — true if file uses OPFS chunks (&gt; 8 MB)</span>
-<span class="hp-cmt">// info.meta      — { mimeType, size, name, … }</span>
-
-<span class="hp-kw">if</span> (info.isStream) {
-  <span class="hp-cmt">// Play via Service Worker, inside this app only — fully seekable, no full-file buffer</span>
-  videoEl.src = <span class="hp-str">`/__nc_stream__/${cid}`</span>;  <span class="hp-cmt">// SW intercepts, serves Range responses</span>
-
-  <span class="hp-cmt">// Or download: pull-based stream, one decrypted 8 MB chunk at a time</span>
-  <span class="hp-kw">const</span> result = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveStream</span>(cid, keys);
-  <span class="hp-kw">const</span> reader = result.stream.<span class="hp-fn">getReader</span>();
-  <span class="hp-kw">while</span> (<span class="hp-kw">true</span>) {
-    <span class="hp-kw">const</span> { done, value } = <span class="hp-kw">await</span> reader.<span class="hp-fn">read</span>(); <span class="hp-kw">if</span> (done) <span class="hp-kw">break</span>;
-    <span class="hp-cmt">// value — decrypted Uint8Array chunk, pipe to file picker or accumulate</span>
-  }
-}</pre>
+            <p>For video and audio, the <strong>Play</strong> button goes through a Service Worker, so the browser can seek to any position without loading the whole file. This works only inside this app so far. Another app reads a large file piece by piece with <code>openFile</code> (<a href="#help-api">API for Apps</a>).</p>
             <h4>How the Service Worker proxy works</h4>
             <p><code>/sw.js</code> is registered at startup. When a <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> element requests <code>/__nc_stream__/{cid}</code>, the SW intercepts each <code>Range</code> request, asks the main thread for the relevant bytes via a <code>MessageChannel</code>, and returns a <code>206 Partial Content</code> response. The main thread reads the matching OPFS chunk(s), decrypts if private, and sends back only the requested byte slice — so scrubbing a 2 GB video only reads the 8 MB chunk covering that timestamp.</p>
-            <p>The Storage tab UI uses <code>checkAvailability</code> when you click <strong>Retrieve &amp; Decrypt</strong>. For large files it shows a placeholder with the file type icon, size, and <strong>Play</strong> / <strong>Download</strong> buttons. Small files are previewed inline as before.</p>
+            <p>When you click <strong>Retrieve &amp; Decrypt</strong>, the Storage tab shows for large files a placeholder with the file type icon, size, and <strong>Play</strong> / <strong>Download</strong> buttons. Small files are previewed inline as before.</p>
             <h3>Visibility modes</h3>
             <table class="help-table">
               <thead><tr><th>Mode</th><th>Storage</th><th>Who can read</th><th>Use for</th></tr></thead>
@@ -2299,7 +2276,7 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
             <h3>Content deletion</h3>
             <p>The owner sends a signed <code>DeleteRequest</code> to every holder it knows of. A node that holds a copy verifies the ECDSA signature and drops the blocks only when the signer is the uploader it cached them for - a valid signature from anyone else does nothing. Because a request can be missed, relay archives also keep the signed withdrawal for 30 days; a holder that was offline checks for it when it returns and drops the file then.</p>
             <h3>Content replacement</h3>
-            <p>The owner stores new content locally (obtaining a new CID), then calls <code>replaceContent(oldCids, newCids, ownerPub, keys)</code>. This sends a signed <code>ReplaceRequest</code> to the old version's holders. Every provider that holds the old CID for that owner verifies the signature, drops the old blocks, and fetches the new blocks from the owner via smoke Http. A <code>CacheRequest</code> is simultaneously sent to ensure the new content reaches the full redundancy target. Pay follows by itself: a node is paid for the days it kept each version.</p>
+            <p>The owner's device stores the new version, which has a new CID, and sends a signed <code>ReplaceRequest</code> to the old version's holders. Every provider that holds the old CID for that owner verifies the signature, drops the old blocks, and fetches the new blocks from the owner via smoke Http. A <code>CacheRequest</code> is simultaneously sent to ensure the new content reaches the full redundancy target. Pay follows by itself: a node is paid for the days it kept each version.</p>
           </div>
 
           <!-- NFTS -->
@@ -2322,257 +2299,300 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
 
           <!-- CONTENT API -->
           <div class="help-section" id="help-api">
-            <h2>Content API</h2>
-            <p>The <code>NeuronChainAPI</code> facade in <code>src/api/neuronchain-api.ts</code> is an early interface for building apps on NeuronChain: it can still change, and it is imported from the source, not from a package. Instantiate with a network name — the node starts internally:</p>
-<pre class="help-pre"><span class="hp-kw">import</span> { NeuronChainAPI } <span class="hp-kw">from</span> <span class="hp-str">'./src/api/neuronchain-api'</span>;
-<span class="hp-kw">const</span> api = <span class="hp-kw">new</span> <span class="hp-cls">NeuronChainAPI</span>(<span class="hp-str">'testnet'</span>); <span class="hp-cmt">// or 'mainnet'</span>
-<span class="hp-kw">await</span> api.<span class="hp-fn">start</span>();
-api.<span class="hp-fn">registerKey</span>(myPub, myKeys); <span class="hp-cmt">// allows auto-receive for local accounts</span>
-<span class="hp-cmt">// api.stop() stops the node; api.getStats() and api.network report its state</span></pre>
+            <h2>API for Apps</h2>
+            <p>What this app does, another app can do through <code>NeuronChainAPI</code> (<code>src/api/neuronchain-api.ts</code>). It is imported from the source for now; a package comes later.</p>
+<!-- api-reference:begin (npm run api-docs) -->
+<p>An app names an account by its public key; the key pair is given once, to <code>registerKey</code>. A method returns its result or throws a <code>NeuronError</code>: decide by its <code>code</code>, the text may change. Amounts are whole milli-UNIT (1 UNIT = 1,000). What this device cannot know is left out, never shown as 0. While the network is in development the API may still change (<code>NeuronChainAPI.VERSION</code>).</p>
+<div class="help-callout">The same key must <strong>never</strong> be used in two places at once: two blocks for one place in a chain freeze the account for good.</div>
+<div id="help-api-examples">
+<h3>Examples</h3>
+<h4>Start, and hand over an account</h4>
+<pre class="help-pre">const api = new NeuronChainAPI('testnet');
+await api.start();
+const me = api.registerKey(keys);          // the account's public key; its private key is not needed again
+console.log(api.getAccount(me));           // { pub, known, username?, balance?, pending?, frozen }</pre>
+<h4>Pay, and tell "refused" from "try again"</h4>
+<pre class="help-pre">try {
+  const block = await api.send({ from: me, to: 'maria', amount: parseUNIT('1.5') });
+  console.log('sent', block.hash);
+} catch (e) {
+  if (!(e instanceof NeuronError)) throw e;
+  if (e.code === 'NOT_ENOUGH_RELAYS' || e.code === 'BUSY') console.log('Nothing was sent. Try again in', e.retryAfterMs ?? 5_000, 'ms');
+  else console.log('Refused:', e.message);
+}</pre>
+<h4>Publish a file, wait until it is safe, replace it, remove it</h4>
+<pre class="help-pre">const bytes = new Uint8Array(await input.arrayBuffer());
+const cost = api.estimatePublish(bytes.length, me);     // what it burns now, and the fee for each 30 days
+if (!cost.canPlace) return;
+const file = await api.publishFile(bytes, { owner: me, mimeType: input.type, name: input.name, visibility: 'public' });
+const { safe } = await api.waitUntilSafe(file.cid);     // until then, keep this page open
+console.log(file.cid, safe);
 
-            <div id="help-api-store">
-              <h3>Storing Content</h3>
-              <p>All store methods return a <code>ContentHandle</code>: <code>{ cid, contentCid?, chunkCids?, isStream, size, mimeType, timestamp }</code>. Files ≤ 8 MB set <code>contentCid</code>; files &gt; 8 MB set <code>isStream: true</code> and <code>chunkCids</code>. Pass all relevant CIDs to <code>distributeContent</code> so providers can serve the file completely.</p>
-              <h4>Public content (unencrypted)</h4>
-<pre class="help-pre"><span class="hp-cmt">// Store a JSON object — anyone with the CID can read it</span>
-<span class="hp-kw">const</span> handle = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContentPublic</span>(
-  <span class="hp-kw">new</span> TextEncoder().<span class="hp-fn">encode</span>(JSON.<span class="hp-fn">stringify</span>({ title: <span class="hp-str">'Hello'</span> })),
-  <span class="hp-str">'application/json'</span>,
-  <span class="hp-str">'my-post'</span>,   <span class="hp-cmt">// optional name</span>
-);
-console.<span class="hp-fn">log</span>(handle.cid);         <span class="hp-cmt">// meta CID — share this</span>
-console.<span class="hp-fn">log</span>(handle.contentCid);  <span class="hp-cmt">// inner content CID — pass to distributeContent too</span>
+const next = await api.replaceFile(file.cid, new TextEncoder().encode('a new version'), { mimeType: 'text/plain' });
+await api.removeFile(next.cid);                         // for good</pre>
+<h4>Read a file</h4>
+<pre class="help-pre">const { data, mimeType } = await api.readFile(cid, { owner: me });   // `owner` only for a private file
+img.src = URL.createObjectURL(new Blob([data.slice()], { type: mimeType }));
 
-<span class="hp-cmt">// Store a file from &lt;input type="file"&gt;</span>
-<span class="hp-kw">const</span> file   = fileInput.files[0];
-<span class="hp-kw">const</span> handle = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContentPublic</span>(<span class="hp-kw">new</span> Uint8Array(<span class="hp-kw">await</span> file.<span class="hp-fn">arrayBuffer</span>()), file.type, file.name);</pre>
-              <h4>Private content (AES-256-GCM encrypted)</h4>
-<pre class="help-pre"><span class="hp-cmt">// myKeys = { pub, priv, epub, epriv, pqPub?, pqPriv? }</span>
-<span class="hp-kw">const</span> handle = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContent</span>(
-  imageBytes,         <span class="hp-cmt">// Uint8Array</span>
-  <span class="hp-str">'image/jpeg'</span>,
-  myKeys,
-  <span class="hp-str">'profile-photo'</span>,  <span class="hp-cmt">// optional name</span>
-);
-<span class="hp-cmt">// Encrypted before touching IndexedDB or any peer - only your keys can decrypt it</span></pre>
-              <h4>JSON and text helpers (encrypted)</h4>
-<pre class="help-pre"><span class="hp-cmt">// Store any JSON-serialisable value</span>
-<span class="hp-kw">const</span> cid = <span class="hp-kw">await</span> api.<span class="hp-fn">storeJSON</span>({ title: <span class="hp-str">'Hello'</span>, tags: [<span class="hp-str">'web3'</span>] }, myKeys);
-
-<span class="hp-cmt">// Store raw text (HTML, CSS, JS, markdown)</span>
-<span class="hp-kw">const</span> cid = <span class="hp-kw">await</span> api.<span class="hp-fn">storeText</span>(<span class="hp-str">'&lt;html&gt;&lt;body&gt;My dApp&lt;/body&gt;&lt;/html&gt;'</span>, myKeys);</pre>
-              <div class="help-callout">These helpers return a plain CID string (not a ContentHandle). The JSON is serialised to UTF-8 and encrypted — no separate meta block is created for JSON/text helpers.</div>
-            </div>
-
-            <div id="help-api-retrieve">
-              <h3>Retrieving Content — small files (≤ 8 MB)</h3>
-<pre class="help-pre"><span class="hp-cmt">// Public — throws if not found</span>
-<span class="hp-kw">const</span> bytes = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveContentPublic</span>(cid);
-<span class="hp-kw">const</span> text  = <span class="hp-kw">new</span> TextDecoder().<span class="hp-fn">decode</span>(bytes);
-
-<span class="hp-cmt">// Private — decrypts with your keys; throws if decryption fails</span>
-<span class="hp-kw">const</span> bytes = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveContent</span>(privateCid, myKeys);
-
-<span class="hp-cmt">// Auto-detect — tries decryption first (if keys given), falls back to public read</span>
-<span class="hp-cmt">// Returns { data, mimeType, size, wasEncrypted } or undefined if not found</span>
-<span class="hp-kw">const</span> result = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveContentAuto</span>(cid, myKeys);
-<span class="hp-kw">if</span> (result) {
-  <span class="hp-kw">const</span> blob = <span class="hp-kw">new</span> Blob([result.data], { type: result.mimeType });
-  img.src = URL.<span class="hp-fn">createObjectURL</span>(blob);
+const large = await api.openFile(cid);                               // piece by piece, never whole in memory
+for (let reader = large.stream.getReader(), r = await reader.read(); !r.done; r = await reader.read()) console.log(r.value.length);</pre>
+<h4>Mint an NFT and give it away</h4>
+<pre class="help-pre">const { tokenId } = await api.mintNft({ owner: me, contentRef: cid, meta: { name: 'Cover art' } });
+await api.transferNft({ from: me, tokenId, to: 'maria' });</pre>
+<h4>Listen</h4>
+<pre class="help-pre">const stop = api.on('auto:received', ({ from, to, amount }) =&gt; console.log(`${to} received ${amount} milli-UNIT from ${from}`));
+api.on('generation:reset', () =&gt; console.log('The test network was reset: everything on this device is gone, start again'));
+api.on('account:equivocated', ({ pub }) =&gt; console.log(`${pub} is frozen`));
+// later:
+stop();</pre>
+</div>
+<div id="help-api-ref">
+<h3>Methods</h3>
+<h4>The node</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">start(): Promise&lt;void&gt;</td><td>Connects to the network and catches up with the accounts registered here.</td></tr>
+<tr><td class="mono">stop(): Promise&lt;void&gt;</td><td>Leaves the network. Nothing is received or served until the next start.</td></tr>
+<tr><td class="mono">network: NetworkType</td><td>'testnet' or 'mainnet'.</td></tr>
+<tr><td class="mono">getStats(): NodeStats</td><td>Status, connected peers and running time of this node.</td></tr>
+<tr><td class="mono">getLedgerStats(): LedgerCounts</td><td>Counts over the chains this device holds: its own and those it follows, not the network's.</td></tr>
+<tr><td class="mono">listRelays(): Relay[]</td><td>The relays this device knows, with when each was last reached.</td></tr>
+<tr><td class="mono">on&lt;E extends keyof ApiEvents&gt;(event: E, listener: (data: ApiEvents[E]) =&gt; void): () =&gt; void</td><td>Calls <code>listener</code> for each such event; returns what ends that.</td></tr>
+</tbody>
+</table>
+<h4>Accounts</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">registerKey(keys: KeyPair): string</td><td>Hands over an account's key: from then on this node signs for it when asked, and takes in what is sent to it. Returns its public key. ⚠ The same key must never be used in two places at once: two blocks for one place in the chain freeze the account for good.</td></tr>
+<tr><td class="mono">getAccount(pub: string): AccountView</td><td>Balance, name and state of an account, as far as this device knows them.</td></tr>
+<tr><td class="mono">resolveAccount(nameOrKey: string): Promise&lt;string | null&gt;</td><td>The public key behind a username or key, asked of the relays and verified if this device does not know it. Null: no relay knows it.</td></tr>
+<tr><td class="mono">listDevices(pub: string): Device[]</td><td>The devices and servers under an account, revoked ones included.</td></tr>
+</tbody>
+</table>
+<h4>Payments</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">send(o: { from: string; to: string; amount: number | bigint }): Promise&lt;Block&gt;</td><td><code>amount</code>: whole milli-UNIT, never rounded (parseUNIT converts what a person typed). <code>to</code>: a username or public key.</td></tr>
+<tr><td class="mono">listWaitingSends(pub: string): WaitingSend[]</td><td>Payments of this account that nobody has taken yet, with the time from which each can be recalled.</td></tr>
+<tr><td class="mono">recallPayment(o: { from: string; sendHash: string }): Promise&lt;Block&gt;</td><td>Takes back such a payment. Too early is NOT_PERMITTED, with the wait in <code>retryAfterMs</code>.</td></tr>
+<tr><td class="mono">listIncoming(pub: string): Incoming</td><td>What was sent to this account and not taken in yet; the node does that by itself.</td></tr>
+</tbody>
+</table>
+<h4>NFTs</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">mintNft(o: { owner: string; contentRef: string; meta?: Record&lt;string, string&gt; }): Promise&lt;{ tokenId: string }&gt;</td><td><code>contentRef</code>: usually a file's CID, but any text may be it.</td></tr>
+<tr><td class="mono">transferNft(o: { from: string; tokenId: string; to: string }): Promise&lt;Block&gt;</td><td>Gives it to a username or public key; the receiver's node takes it in by itself.</td></tr>
+<tr><td class="mono">burnNft(o: { owner: string; tokenId: string }): Promise&lt;Block&gt;</td><td>Destroys it for good.</td></tr>
+<tr><td class="mono">claimNft(o: { owner: string; tokenId: string }): Promise&lt;Block&gt;</td><td>Takes in an NFT of <code>listIncoming</code> at once instead of waiting for the node.</td></tr>
+<tr><td class="mono">listNfts(owner: string): Nft[]</td><td>The NFTs an account owns, as far as this device holds the chains.</td></tr>
+<tr><td class="mono">listPendingNfts(owner: string): { tokenId: string }[]</td><td>Received, but its transfer is not shown to this device yet: not owned, and not movable, until it is.</td></tr>
+</tbody>
+</table>
+<h4>Files</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">publishFile(data: Uint8Array, o: PublishOptions): Promise&lt;PublishedFile&gt;</td><td>Stores a file, gives it to its holders and enters it in its owner's record. Private unless <code>visibility</code> is 'public'.</td></tr>
+<tr><td class="mono">replaceFile(cid: string, data: Uint8Array, o?: Partial&lt;PublishOptions&gt;): Promise&lt;PublishedFile&gt;</td><td>Puts a new version in place of an own file; the holders drop the old one. It keeps the old one's visibility, name and type unless told otherwise.</td></tr>
+<tr><td class="mono">removeFile(cid: string, owner?: string): Promise&lt;void&gt;</td><td>Deletes an own file here, at its holders and at the relays. Cannot be undone.</td></tr>
+<tr><td class="mono">redistributeFile(cid: string, owner?: string): Promise&lt;{ sentTo: number; warning?: string }&gt;</td><td>Gives an own file to its holders again.</td></tr>
+<tr><td class="mono">estimatePublish(size: number, owner: string): PublishEstimate</td><td>What publishing a file of this size costs, before anything is signed.</td></tr>
+<tr><td class="mono">waitUntilSafe(cid: string, timeoutMs?: number): Promise&lt;{ safe: boolean; copies: number }&gt;</td><td>Waits until enough holders have shown that they keep the file, so this device may be switched off.</td></tr>
+<tr><td class="mono">listMyFiles(owner: string, page: Page = {}): OwnFile[]</td><td>An account's own files, newest first. <code>before</code>: the <code>publishedAt</code> of the last one of the page before.</td></tr>
+<tr><td class="mono">readFile(cid: string, o: { owner?: string } = {}): Promise&lt;FileContent&gt;</td><td>Reads a whole file. A private one needs <code>owner</code>, an account registered here. For a large one, <code>openFile</code>.</td></tr>
+<tr><td class="mono">openFile(cid: string, o: { owner?: string } = {}): Promise&lt;FileStream&gt;</td><td>Reads a file piece by piece, so that a large one is never in memory as a whole.</td></tr>
+<tr><td class="mono">checkFile(cid: string, o: { owner?: string; localOnly?: boolean } = {}): Promise&lt;FileCheck&gt;</td><td>Is the file on this device, and what does it say of itself? Asks the network for the description if it is not here, for some seconds; with <code>localOnly</code> it asks nobody.</td></tr>
+<tr><td class="mono">lookupFiles(o: { cid?: string; owner?: string; limit?: number } = {}): Promise&lt;FileRecord[]&gt;</td><td>Files announced in the network, asked of the relays and verified: by CID, by owner, or the newest.</td></tr>
+</tbody>
+</table>
+<h4>Offering storage</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">serveStorage(o: { account: string; capacityGB: number }): Promise&lt;void&gt;</td><td>Offers space on this device to others under <code>account</code>, or changes how much. Paid from the storers' fees for each day the checks are passed.</td></tr>
+<tr><td class="mono">stopServing(account: string): Promise&lt;void&gt;</td><td>Stops offering it.</td></tr>
+<tr><td class="mono">listStorageProviders(o: { live?: boolean; limit?: number } = {}): StorageProvider[]</td><td>Providers this device knows, best first. <code>live</code>: only those seen serving now, the ones that count as copies.</td></tr>
+<tr><td class="mono">getStorageAccount(pub: string): StorageAccount | null</td><td>What an account stores, what it pays and until when that is covered. Null: this device does not hold its chain.</td></tr>
+<tr><td class="mono">getStoragePay(pub: string): Promise&lt;StoragePay | null&gt;</td><td>What an account registered here has earned by keeping files. Null: the relays did not all say.</td></tr>
+</tbody>
+</table>
+<h4>Blocks</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">getBlock(hash: string): Block | undefined</td><td>A block of a chain this device holds.</td></tr>
+<tr><td class="mono">lookupBlock(hash: string): Promise&lt;Block | null&gt;</td><td>Any block, asked of the relays if it is not here; its hash and signature are checked. Null: no relay has it.</td></tr>
+<tr><td class="mono">getBlockStatus(hash: string): BlockStatus</td><td>'unknown' for a block this device does not hold.</td></tr>
+<tr><td class="mono">getChain(pub: string, { limit, before = Infinity }: Page = {}): Block[]</td><td>An account's blocks as far as this device holds them, newest first. <code>before</code>: the index of the last one of the page before.</td></tr>
+<tr><td class="mono">getRecentBlocks(limit = 50): Block[]</td><td>Blocks of the chains this device holds, newest first.</td></tr>
+</tbody>
+</table>
+</div>
+<div id="help-api-events">
+<h3>Events</h3>
+<p><code>on(event, listener)</code> returns the function that takes the listener off again.</p>
+<table class="help-table">
+<thead><tr><th>Event</th><th>Payload</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="mono">node:started</td><td class="mono">{}</td><td>The node runs.</td></tr>
+<tr><td class="mono">node:stopped</td><td class="mono">{}</td><td>The node was stopped.</td></tr>
+<tr><td class="mono">peer:connected</td><td class="mono">{ peerId: string }</td><td>A connection to a relay or another device opened.</td></tr>
+<tr><td class="mono">peer:disconnected</td><td class="mono">{ peerId: string }</td><td>A connection closed.</td></tr>
+<tr><td class="mono">relays:updated</td><td class="mono">{}</td><td>The list of known relays changed.</td></tr>
+<tr><td class="mono">generation:reset</td><td class="mono">{}</td><td>The network was reset and all data on this device wiped; its registered keys are gone too.</td></tr>
+<tr><td class="mono">generation:refused</td><td class="mono">{ generation: number }</td><td>A reset was offered and refused: not signed by those who may, or not newer.</td></tr>
+<tr><td class="mono">block:added</td><td class="mono">Block</td><td>A block joined a chain this device holds.</td></tr>
+<tr><td class="mono">block:confirmed</td><td class="mono">Block</td><td>Accepted by this device; <code>block:final</code> is stronger.</td></tr>
+<tr><td class="mono">block:final</td><td class="mono">{ hash: string }</td><td>A committee of the network has agreed on it.</td></tr>
+<tr><td class="mono">block:rejected</td><td class="mono">{ hash: string }</td><td>A committee decided against it.</td></tr>
+<tr><td class="mono">account:synced</td><td class="mono">{ pub: string; username?: string }</td><td>Something new is known of an account.</td></tr>
+<tr><td class="mono">account:equivocated</td><td class="mono">{ pub: string }</td><td>It signed two blocks for one place in its chain: frozen for good.</td></tr>
+<tr><td class="mono">resync</td><td class="mono">{ newAccounts: number; newBlocks: number }</td><td>Blocks or accounts arrived that were missed while away.</td></tr>
+<tr><td class="mono">inbox:signal</td><td class="mono">{ from: string; amount: number }</td><td>Something is on its way to an account registered here. <code>amount</code> is 0 for an NFT.</td></tr>
+<tr><td class="mono">auto:received</td><td class="mono">{ from: string; to: string; amount: number }</td><td>A payment was taken in.</td></tr>
+<tr><td class="mono">nft:received</td><td class="mono">{ from: string; to: string; tokenId: string }</td><td>An NFT was taken in.</td></tr>
+<tr><td class="mono">file:index-updated</td><td class="mono">{}</td><td>The list of an account's own files changed.</td></tr>
+<tr><td class="mono">storage:staging</td><td class="mono">{ cid: string; copies: number }</td><td>A file given out has too few proven copies so far: keep this device on.</td></tr>
+<tr><td class="mono">storage:handoff-complete</td><td class="mono">{ cid: string; copies: number }</td><td>It has enough: this device may be switched off.</td></tr>
+<tr><td class="mono">storage:publisher-released</td><td class="mono">{ cid: string; copies: number }</td><td>Its copies no longer need this device's own.</td></tr>
+<tr><td class="mono">storage:registered</td><td class="mono">{ pub: string; capacityGB: number }</td><td>An account offers storage, or changed how much.</td></tr>
+<tr><td class="mono">storage:deregistered</td><td class="mono">{ pub: string }</td><td>An account stopped offering storage.</td></tr>
+<tr><td class="mono">storage:providers-updated</td><td class="mono">{}</td><td>The known providers, or the copies of a file, changed.</td></tr>
+<tr><td class="mono">storage:cached</td><td class="mono">{ pub: string; cid: string }</td><td>This device took a file to keep for its owner.</td></tr>
+<tr><td class="mono">storage:replaced</td><td class="mono">{ pub: string; oldCid: string; newCid: string }</td><td>This device, as a holder, changed a file for its new version.</td></tr>
+<tr><td class="mono">storage:deleted</td><td class="mono">{ ownerPub: string; cids: string[] }</td><td>This device, as a holder, dropped files their owner removed.</td></tr>
+</tbody>
+</table>
+</div>
+<div id="help-api-errors">
+<h3>Error codes</h3>
+<table class="help-table">
+<thead><tr><th>Code</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="mono">NOT_STARTED</td><td>The node is not started, or was stopped.</td></tr>
+<tr><td class="mono">NOT_FOUND</td><td>No such account, file, NFT or payment, or nobody who has it answered.</td></tr>
+<tr><td class="mono">UNKNOWN_ACCOUNT</td><td>This device does not have the key of that account, or does not hold its chain.</td></tr>
+<tr><td class="mono">INVALID_INPUT</td><td>An argument is not what the method takes. Trying again cannot help.</td></tr>
+<tr><td class="mono">INSUFFICIENT_BALANCE</td><td>Less can be spent than that. What was received but is not shown to this device yet does not count.</td></tr>
+<tr><td class="mono">NOT_ENOUGH_RELAYS</td><td>Too few relays answered or agreed. Nothing was done; try again.</td></tr>
+<tr><td class="mono">NO_PROVIDERS</td><td>No device can take the file now.</td></tr>
+<tr><td class="mono">USER_REJECTED</td><td>The person said no.</td></tr>
+<tr><td class="mono">NOT_PERMITTED</td><td>The network's rules do not allow it, or not yet: then <code>retryAfterMs</code> says how long.</td></tr>
+<tr><td class="mono">LIMIT_REACHED</td><td>More than this app may do.</td></tr>
+<tr><td class="mono">BUSY</td><td>Something must happen first that happens by itself; try again.</td></tr>
+<tr><td class="mono">ACCOUNT_FROZEN</td><td>The account signed two blocks for one place in its chain. Nothing can be done with it any more.</td></tr>
+<tr><td class="mono">NETWORK_RESET</td><td>The test network was reset; everything on this device is gone.</td></tr>
+<tr><td class="mono">INTERNAL</td><td>Anything else. The text says what.</td></tr>
+</tbody>
+</table>
+</div>
+<div id="help-api-types">
+<h3>Types</h3>
+<pre class="help-pre">interface AccountView {
+  pub: string;
+  /** Does this device hold the account's chain? If not, what follows is absent: unknown, not zero. */
+  known: boolean;
+  username?: string;
+  /** Milli-UNIT that can be spent. */
+  balance?: number;
+  /** Milli-UNIT received whose payment is not shown to this device yet: not spendable. */
+  pending?: number;
+  /** It signed two blocks for one place in its chain, and is frozen for good. */
+  frozen: boolean;
 }
 
-<span class="hp-cmt">// JSON and text helpers (encrypted)</span>
-<span class="hp-kw">const</span> post = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveJSON</span>(cid, myKeys);  <span class="hp-cmt">// returns parsed object or undefined</span>
-<span class="hp-kw">const</span> html = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveText</span>(cid, myKeys);   <span class="hp-cmt">// returns string or undefined</span></pre>
-              <h3>Retrieving Content — large files (&gt; 8 MB, OPFS stream)</h3>
-              <p>Use <code>checkAvailability</code> first to know if the file is ready. For video/audio playback use the Service Worker URL — the browser can seek freely. For download or custom processing use <code>retrieveStream</code> for a pull-based <code>ReadableStream&lt;Uint8Array&gt;</code> that yields one decrypted 8 MB chunk per pull.</p>
-<pre class="help-pre"><span class="hp-cmt">// Step 1 — is it on this device? (may take some seconds)</span>
-<span class="hp-kw">const</span> { available, isStream, meta } = <span class="hp-kw">await</span> api.<span class="hp-fn">checkAvailability</span>(cid, myKeys);
-<span class="hp-kw">if</span> (!available) { console.<span class="hp-fn">warn</span>(<span class="hp-str">'Not found locally'</span>); }
+interface FileContent {
+  data: Uint8Array;
+  mimeType: string;
+  size: number;
+  name?: string;
+  visibility: Visibility;
+}
 
-<span class="hp-cmt">// Step 2a — play video/audio, inside this app only: Service Worker serves Range requests</span>
-videoEl.src = <span class="hp-str">`/__nc_stream__/${cid}`</span>;
-videoEl.<span class="hp-fn">play</span>();
+interface FileStream {
+  /** Decrypted pieces, each fetched when it is asked for. */
+  stream: ReadableStream&lt;Uint8Array&gt;;
+  mimeType: string;
+  size: number;
+  name?: string;
+  visibility: Visibility;
+}
 
-<span class="hp-cmt">// Step 2b — download: pull one decrypted 8 MB chunk at a time</span>
-<span class="hp-kw">const</span> result = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveStream</span>(cid, myKeys);
-<span class="hp-cmt">// result.stream — ReadableStream&lt;Uint8Array&gt;</span>
-<span class="hp-cmt">// result.meta   — { mimeType, size, name, encrypted, … }</span>
+interface Nft { tokenId: string; contentRef: string; meta: Record&lt;string, string&gt;; minter: string }
 
-<span class="hp-cmt">// Pipe to a file download (Streams API)</span>
-<span class="hp-kw">const</span> fh = <span class="hp-kw">await</span> window.<span class="hp-fn">showSaveFilePicker</span>({ suggestedName: result.meta.name });
-<span class="hp-kw">await</span> result.stream.<span class="hp-fn">pipeTo</span>(<span class="hp-kw">await</span> fh.<span class="hp-fn">createWritable</span>());</pre>
-              <p>Retrieval checks OPFS first (instant if local), then fetches from peers over WebRTC. Every chunk verifies <code>SHA-256(bytes) === chunkCID</code> automatically.</p>
-            </div>
+type BlockStatus = ReturnType&lt;NeuronNode['ledger']['getBlockStatus']&gt;;
 
-            <div id="help-api-distribute">
-              <h3>Distributing &amp; Deleting Content</h3>
-<pre class="help-pre"><span class="hp-cmt">// Push CIDs to up to 10 providers (spread across regions, weighted by score &#215; capacity)</span>
-<span class="hp-kw">await</span> api.<span class="hp-fn">distributeContent</span>([cid, imgCid], myPub, myKeys);
+type LedgerCounts = ReturnType&lt;NeuronNode['ledger']['getStats']&gt; &amp; { sizeBytes: number };
 
-<span class="hp-cmt">// Delete locally + broadcast signed delete to all known holders</span>
-<span class="hp-kw">await</span> api.<span class="hp-fn">deleteContent</span>([cid], myPub, myKeys);
-<span class="hp-cmt">// Holders verify your signature - only you can delete your content</span></pre>
-              <h4>Complete end-to-end workflow</h4>
-<pre class="help-pre"><span class="hp-cmt">// 1. Upload media</span>
-<span class="hp-kw">const</span> { cid, contentCid } = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContentPublic</span>(bytes, <span class="hp-str">'image/jpeg'</span>, <span class="hp-str">'cover'</span>);
-<span class="hp-kw">const</span> cids = [cid, contentCid].<span class="hp-fn">filter</span>(Boolean);
+type StorageAccount = NonNullable&lt;ReturnType&lt;NeuronNode['storage']['storageAccount']&gt;&gt;;
 
-<span class="hp-cmt">// 2. Anchor on-chain as a native NFT</span>
-<span class="hp-kw">const</span> { tokenId } = <span class="hp-kw">await</span> api.<span class="hp-fn">mintNft</span>(myPub, cid, { name: <span class="hp-str">'Cover art'</span> }, myKeys);
+type StoragePay = NonNullable&lt;Awaited&lt;ReturnType&lt;NeuronNode['storage']['payFigures']&gt;&gt;&gt;;
 
-<span class="hp-cmt">// 3. Distribute to providers for redundancy</span>
-<span class="hp-kw">await</span> api.<span class="hp-fn">distributeContent</span>(cids, myPub, myKeys);
+interface WaitingSend {
+  sendHash: string;
+  to: string;
+  amount: number;
+  sentAt: number;
+  /** From then on NeuronChainAPI.recallPayment may take it back, in ms since 1970. */
+  recallableAt: number;
+}
 
-<span class="hp-cmt">// 4. Any peer can retrieve it</span>
-<span class="hp-kw">const</span> data = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveContentPublic</span>(cid);
+interface Incoming { payments: { from: string; amount: number }[]; nfts: { from: string; tokenId: string }[] }
 
-<span class="hp-cmt">// 5. Delete when no longer needed</span>
-<span class="hp-kw">await</span> api.<span class="hp-fn">deleteContent</span>(cids, myPub, myKeys);</pre>
-            </div>
+interface FileCheck { here: boolean; mimeType?: string; size?: number; name?: string }
 
-            <div id="help-api-replace">
-              <h3>Replacing Content</h3>
-              <p>Because CIDs are SHA-256 hashes they are immutable - changing the bytes creates a new CID. <code>replaceContent</code> lets you publish a new version while automatically retiring the old one from all providers.</p>
-              <ol>
-                <li>Store the new version locally to get a new CID</li>
-                <li>Call <code>replaceContent</code> with the old and new CID arrays</li>
-                <li>Providers that hold the old blocks drop them and cache the new ones</li>
-                <li>No payment adjustment is needed: a node is paid for the days it kept each version</li>
-              </ol>
-<pre class="help-pre"><span class="hp-cmt">// Store updated image</span>
-<span class="hp-kw">const</span> newHandle = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContent</span>(newImageBytes, <span class="hp-str">'image/jpeg'</span>, myKeys);
+interface Device { pub: string; label: string; balance: number; revoked: boolean }
 
-<span class="hp-cmt">// Replace the old version across the network</span>
-<span class="hp-kw">const</span> { providers } = <span class="hp-kw">await</span> api.<span class="hp-fn">replaceContent</span>(
-  [oldHandle.cid, oldHandle.contentCid].<span class="hp-fn">filter</span>(Boolean),  <span class="hp-cmt">// old CIDs</span>
-  [newHandle.cid, newHandle.contentCid].<span class="hp-fn">filter</span>(Boolean),  <span class="hp-cmt">// new CIDs</span>
-  myPub, myKeys,
-);
-<span class="hp-cmt">// Old blocks gone from all providers; new blocks now replicated to ${providers.length} nodes</span>
+interface Relay { address: string; lastSeen: number; failures: number }
 
-<span class="hp-cmt">// An NFT's contentRef is fixed at mint: to point a token at the new CID, mint a new one</span>
+interface Page { limit?: number; before?: number }
 
-<span class="hp-cmt">// Each provider that held the old version raises 'storage:replaced' ({ pub, oldCid, newCid })</span>
-<span class="hp-cmt">// through its own node's API — your node raises it only if it is one of those providers</span></pre>
-              <div class="help-callout">Pass <strong>both</strong> the meta CID and the inner <code>contentCid</code> in each array so providers drop and re-cache the complete two-block envelope.</div>
-            </div>
+type Visibility = 'private' | 'public';
 
-            <div id="help-api-ref">
-              <h3>API Reference</h3>
-              <h4>Content</h4>
-              <table class="help-table">
-                <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
-                <tbody>
-                  <tr><td class="mono">storeContentPublic(data, mime, name?)</td><td class="mono">ContentHandle</td><td>Store unencrypted content; anyone with the CID can read it</td></tr>
-                  <tr><td class="mono">storeContent(data, mime, keys, name?)</td><td class="mono">ContentHandle</td><td>Store AES-256-GCM encrypted content</td></tr>
-                  <tr><td class="mono">storeJSON(data, keys)</td><td class="mono">string (CID)</td><td>Serialise + encrypt a JSON value; returns CID directly</td></tr>
-                  <tr><td class="mono">storeText(text, keys)</td><td class="mono">string (CID)</td><td>Encrypt a text string (HTML, CSS, JS, markdown); returns CID directly</td></tr>
-                  <tr><td class="mono">retrieveContentPublic(cid)</td><td class="mono">Uint8Array</td><td>Fetch unencrypted content; throws if not found</td></tr>
-                  <tr><td class="mono">retrieveContent(cid, keys)</td><td class="mono">Uint8Array</td><td>Fetch and decrypt private content; throws if decryption fails</td></tr>
-                  <tr><td class="mono">retrieveContentAuto(cid, keys?)</td><td class="mono">{ data, mimeType, size, wasEncrypted } | undefined</td><td>Auto-detect visibility; tries decryption first, falls back to public. Small files only — use retrieveStream for &gt; 8 MB files.</td></tr>
-                  <tr><td class="mono">checkAvailability(cid, keys?)</td><td class="mono">{ available, isStream, meta? }</td><td>Says whether the file is on this device, without loading it. It may take some seconds: for a file that is not here it asks the relays for sources first. <code>isStream</code> is true for &gt; 8 MB OPFS files. Use before showing a placeholder or setting a stream URL.</td></tr>
-                  <tr><td class="mono">retrieveStream(cid, keys?)</td><td class="mono">{ stream: ReadableStream, meta } | undefined</td><td>Pull-based stream: one decrypted 8 MB chunk per <code>reader.read()</code>. Best for download / custom processing. For video/audio playback use the Service Worker URL (<code>/__nc_stream__/{cid}</code>) instead — it serves HTTP Range requests so the browser can seek freely. The stream URL works only inside this app: the API does not set it up for others yet.</td></tr>
-                  <tr><td class="mono">retrieveJSON&lt;T&gt;(cid, keys)</td><td class="mono">T | undefined</td><td>Decrypt and parse a stored JSON value</td></tr>
-                  <tr><td class="mono">retrieveText(cid, keys)</td><td class="mono">string | undefined</td><td>Decrypt and return a stored text string</td></tr>
-                  <tr><td class="mono">distributeContent(cids, pub, keys)</td><td class="mono">{ providers, error? }</td><td>Ask up to 10 providers (weighted-random, spread across regions) to fetch and hold the CIDs; pass both meta CID and contentCid. <code>cids</code> may be one CID or an array</td></tr>
-                  <tr><td class="mono">deleteContent(cids, pub, keys)</td><td class="mono">void</td><td>Delete locally and broadcast a signed delete; holders act on it only for the uploader they cached for</td></tr>
-                  <tr><td class="mono">replaceContent(oldCids, newCids, pub, keys)</td><td class="mono">{ providers, error? }</td><td>Delete the old CIDs locally, ask their holders to drop them and cache the new version in their place</td></tr>
-                </tbody>
-              </table>
-              <h4>Transfers</h4>
-              <table class="help-table">
-                <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
-                <tbody>
-                  <tr><td class="mono">send(from, to, amount, keys)</td><td class="mono">{ block?, error? }</td><td>Send UNIT; <code>amount</code> is a whole number of milli-UNIT (<code>parseUNIT('1.5')</code> gives 1500, and throws on what it cannot read exactly). <code>to</code> is a username or public key and is resolved from the relay archives if unknown locally</td></tr>
-                </tbody>
-              </table>
-              <h4>Accounts</h4>
-              <table class="help-table">
-                <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
-                <tbody>
-                  <tr><td class="mono">registerKey(pub, keys)</td><td class="mono">void</td><td>Load a local key so the node auto-receives transfers for that account</td></tr>
-                  <tr><td class="mono">getBalance(pub)</td><td class="mono">number</td><td>Balance in milli-UNIT. <code>0</code> for an account whose chain this node does not hold - that is "unknown", not "empty"</td></tr>
-                  <tr><td class="mono">getBalanceFormatted(pub)</td><td class="mono">string</td><td>Human-readable balance e.g. <code>'1,000.000 UNIT'</code></td></tr>
-                  <tr><td class="mono">getAccount(pub)</td><td class="mono">LedgerAccount | undefined</td><td>Account record by public key, if this node knows it</td></tr>
-                  <tr><td class="mono">getAccountByUsername(name)</td><td class="mono">LedgerAccount | undefined</td><td>Account record by username, if this node knows it</td></tr>
-                  <tr><td class="mono">resolveAddress(identifier)</td><td class="mono">string | null</td><td>Resolve username or public key to a public key - synchronous, from local records only</td></tr>
-                  <tr><td class="mono">resolveAccount(identifier)</td><td class="mono">Promise&lt;string | null&gt;</td><td>As above, but fetches and verifies an unknown account from the relay archives. <code>null</code> if no relay has a verifiable record, or if relays disagree about who holds the name</td></tr>
-                </tbody>
-              </table>
-              <h4>NFTs (native)</h4>
-              <table class="help-table">
-                <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
-                <tbody>
-                  <tr><td class="mono">mintNft(pub, contentRef, meta, keys)</td><td class="mono">{ tokenId?, error? }</td><td>Mint a token bound to a content reference (typically a CID) and string metadata</td></tr>
-                  <tr><td class="mono">transferNft(pub, tokenId, to, keys)</td><td class="mono">{ ok?, error? }</td><td>Send an owned token to a username or public key; the recipient's node claims it</td></tr>
-                  <tr><td class="mono">burnNft(pub, tokenId, keys)</td><td class="mono">{ ok?, error? }</td><td>Permanently destroy an owned token</td></tr>
-                  <tr><td class="mono">listNfts(ownerPub)</td><td class="mono">{ tokenId, contentRef, meta, minter }[]</td><td>Tokens the account owns, as far as this node's chains show</td></tr>
-                  <tr><td class="mono">listPendingNfts(ownerPub)</td><td class="mono">{ tokenId, receiveHash, sourceHash }[]</td><td>Tokens the account received whose transfer is not proven to this node yet: not owned, not movable</td></tr>
-                </tbody>
-              </table>
-              <h4>Storage Ledger</h4>
-              <table class="help-table">
-                <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
-                <tbody>
-                  <tr><td class="mono">registerStorage(pub, capacityGB, keys)</td><td class="mono">{ success, error? }</td><td>Register as a provider (publishes a <code>storage-register</code> block). The node accepts uploads immediately; presence beacons, custody sampling and the daily checks then run automatically while the node is running.</td></tr>
-                  <tr><td class="mono">deregisterStorage(pub, keys)</td><td class="mono">{ success, error? }</td><td>Leave the storage ledger (publishes a <code>storage-deregister</code> block; the provider entry is removed)</td></tr>
-                  <tr><td class="mono">getStorageProviders()</td><td class="mono">StorageProvider[]</td><td>All registered providers this node knows, best score first - <strong>not</strong> lease-filtered, so it includes lapsed ones</td></tr>
-                  <tr><td class="mono">getLiveStorageProviders()</td><td class="mono">StorageProvider[]</td><td>Providers whose lease holds now (observed serving) - the set that counts toward redundancy</td></tr>
-                  <tr><td class="mono">getStorageProvider(pub)</td><td class="mono">StorageProvider | undefined</td><td>Single provider's profile (undefined if not registered)</td></tr>
-                  <tr><td class="mono">distributeContent(cids, uploaderPub, keys)</td><td class="mono">{ providers, error? }</td><td>Hand stored CIDs to up to 10 providers; pass both the meta CID and the inner contentCid</td></tr>
-                </tbody>
-              </table>
-              <h4>Block Explorer</h4>
-              <table class="help-table">
-                <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
-                <tbody>
-                  <tr><td class="mono">getBlock(hash)</td><td class="mono">Block | undefined</td><td>Block by hash, among the chains this node holds</td></tr>
-                  <tr><td class="mono">getChain(pub)</td><td class="mono">readonly Block[]</td><td>An account chain in order (empty if this node does not hold it)</td></tr>
-                  <tr><td class="mono">getRecentBlocks(limit?)</td><td class="mono">Block[]</td><td>Up to <code>limit</code> blocks (default 50) from the chains this node holds, <strong>newest first</strong> by timestamp</td></tr>
-                  <tr><td class="mono">getLedgerStats()</td><td class="mono">LedgerStats</td><td>{ network, totalAccounts, totalBlocks, finalBlocks, confirmedBlocks, pendingBlocks, rejectedBlocks } — counted over the chains this node holds, not the whole network</td></tr>
-                </tbody>
-              </table>
-              <h4>Events</h4>
-<pre class="help-pre"><span class="hp-cmt">// Ledger</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'block:added'</span>,            (block)   =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'block:confirmed'</span>,        (block)   =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'block:rejected'</span>,         ({ hash }) =&gt; { });  <span class="hp-cmt">// lost to a committee decision</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'block:final'</span>,            ({ hash }) =&gt; { });  <span class="hp-cmt">// a committee quorum finalized it</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'account:synced'</span>,         (account) =&gt; { });
+interface PublishOptions {
+  /** The account it belongs to; its key must be registered here. */
+  owner: string;
+  mimeType: string;
+  name?: string;
+  /** Who can read it: its owner, or anybody who has the CID. Private unless it says 'public'. */
+  visibility?: Visibility;
+}
 
-<span class="hp-cmt">// Storage ledger — a storage block applied here (one of yours, or one this node received)</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:registered'</span>,     ({ pub, capacityGB }) =&gt; { });  <span class="hp-cmt">// storage-register</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:deregistered'</span>,   ({ pub }) =&gt; { });  <span class="hp-cmt">// storage-deregister</span>
+interface OwnFile {
+  cid: string;
+  owner: string;
+  size: number;
+  mimeType?: string;
+  /** Absent if another device published it, so that this one cannot tell. */
+  visibility?: Visibility;
+  publishedAt: number;
+  /** Copies whose holders this device knows to be there now. Absent if another device looks after the file. */
+  copies?: number;
+}
 
-<span class="hp-cmt">// Storage custody — this node, as a provider</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:cached'</span>,         ({ pub, cid }) =&gt; { });  <span class="hp-cmt">// cached content for its owner</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:replaced'</span>,       ({ pub, oldCid, newCid }) =&gt; { });  <span class="hp-cmt">// dropped the old version, cached the new</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:deleted'</span>,        ({ ownerPub, cids }) =&gt; { });  <span class="hp-cmt">// dropped content its owner withdrew</span>
+interface PublishedFile extends OwnFile {
+  name?: string;
+  visibility: Visibility;
+  /** Holders it was sent to. Being sent is not being kept: waitUntilSafe. */
+  sentTo: number;
+  /** Why it could not be sent to all it should; it is stored here and goes out later. */
+  warning?: string;
+}
 
-<span class="hp-cmt">// Messaging / receive</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'inbox:signal'</span>,           (signal) =&gt; { });  <span class="hp-cmt">// incoming transfer notification</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'auto:received'</span>,          ({ from, amount }) =&gt; { });  <span class="hp-cmt">// a send was auto-claimed</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'nft:received'</span>,           ({ from, tokenId }) =&gt; { });  <span class="hp-cmt">// an NFT sent to you was claimed</span>
-
-<span class="hp-cmt">// Network</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'peer:connected'</span>,         (peerId) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'peer:disconnected'</span>,      (peerId) =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'node:started'</span>,           () =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'node:stopped'</span>,           () =&gt; { });
-api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,                  ({ newAccounts, newBlocks }) =&gt; { });
-</pre>
-              <h4>ContentHandle type</h4>
-<pre class="help-pre"><span class="hp-kw">interface</span> ContentHandle {
-  cid:          string;   <span class="hp-cmt">// meta CID — share this; e.g. an NFT's contentRef</span>
-  contentCid?:  string;   <span class="hp-cmt">// inner content CID (small files) — pass alongside cid to distributeContent</span>
-  chunkCids?:   string[]; <span class="hp-cmt">// chunk CIDs (files &gt; 8 MB) — pass [cid, ...chunkCids] to distributeContent</span>
-  isStream:     boolean;  <span class="hp-cmt">// true when the file uses the OPFS chunked path (&gt; 8 MB)</span>
-  size:         number;   <span class="hp-cmt">// original byte length before encryption</span>
-  mimeType:     string;
-  timestamp:    number;   <span class="hp-cmt">// Unix ms</span>
+interface PublishEstimate {
+  /** Is there room for it on at least two devices now? */
+  canPlace: boolean;
+  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
+  burnedNow: bigint;
+  feePer30Days: bigint;
 }</pre>
-            </div>
+</div>
+<!-- api-reference:end -->
           </div>
 
           <!-- QUANTUM CRYPTO -->
@@ -2697,9 +2717,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
           var links    = sidebar ? Array.from(sidebar.querySelectorAll('.help-nav-link, .help-nav-sub')) : [];
           var sections = Array.from(document.querySelectorAll(
             '#helpContent .help-section, ' +
-            '#helpContent #help-api-store, #helpContent #help-api-retrieve, ' +
-            '#helpContent #help-api-distribute, #helpContent #help-api-replace, ' +
-            '#helpContent #help-api-ref'
+            '#helpContent [id^="help-api-"]'
           ));
 
           function setActive(id) {

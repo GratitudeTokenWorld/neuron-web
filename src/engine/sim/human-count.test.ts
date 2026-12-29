@@ -203,7 +203,7 @@ describe('the candidates at 10⁹ and 10¹⁰ (DERIVED from the labelled inputs)
 
   it('MEASURED inputs: an open block and a checkpoint block', () => {
     console.log(`\n  open ${openBytes} B, checkpoint ${checkpointBytes} B (binary)`);
-    expect(checkpointBytes).toBe(689);                                     // 620 B in statement v3: + the genesis and the state hash (§4.6)
+    expect([688, 689]).toContain(checkpointBytes);   // one byte less in 2 of 100 runs: a number in shortest form. 620 B in statement v3: + the genesis and the state hash (§4.6)
     expect(openBytes).toBe(566);
   });
 

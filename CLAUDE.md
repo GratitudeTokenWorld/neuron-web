@@ -65,6 +65,7 @@ npm run relay        # standalone relay (tsx relay/server.ts)
 npm run storage-node # a Linux storage node: init | join | run | status (docs/STORAGE-NODE.md; Node 24+)
 npm run build        # → dist/
 npm test             # vitest: src/**/*.test.ts and relay/**/*.test.ts
+npm run api-docs     # docs/API.md and the API part of the Docs tab, from the comments in src/api and src/app (a test fails when they are behind)
 npm run typecheck    # engine, storage, relay, app and app-in-Node — all must stay at 0
 npm run e2e          # Playwright (e2e/), see .claude/skills/e2e-browser-test
 ```

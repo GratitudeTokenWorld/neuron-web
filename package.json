@@ -15,6 +15,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit -p tsconfig.engine.json && tsc --noEmit -p tsconfig.storage.json && tsc --noEmit -p tsconfig.relay.json && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.headless.json",
     "postinstall": "patch-package",
+    "api-docs": "tsx scripts/write-api-docs.mts",
     "e2e": "playwright test",
     "e2e:capture": "tsx e2e/capture-session.mts",
     "e2e:headed": "playwright test --headed"

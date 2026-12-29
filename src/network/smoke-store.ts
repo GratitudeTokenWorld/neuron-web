@@ -988,7 +988,9 @@ export class SmokeStore {
             } else if (smallMeta.contentCid) {
               data = await store.readBlock(smallMeta.contentCid, ctx);
             }
-            if (data) { noteOnce(data.byteLength); controller.enqueue(data); }
+            if (!data) throw new Error('The content could not be read');   // an empty stream would pass for an empty file
+            noteOnce(data.byteLength);
+            controller.enqueue(data);
             controller.close();
           } catch (e) { controller.error(e); }
         },

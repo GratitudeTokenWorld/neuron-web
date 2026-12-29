@@ -3,15 +3,13 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { parseUnitAmount } from '../core/amount';
-import { formatUNIT } from '../core/dag-block';
+import { formatUNIT, NeuronError, parseUnitAmount } from '../api/neuronchain-api';
 import { $, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
-import { appState, node } from './state';
+import { api, appState, node } from './state';
 import { refreshTab } from './tabs';
 import { refreshPendingSends } from './transfer-view';
-import { engineSigner } from './wallet';
 
 export function wireTransfer(): void {
   // D21: a payment to an account this device never saw active may never be claimed — say so BEFORE sending.
@@ -40,15 +38,16 @@ export function wireTransfer(): void {
     if (!sender || !btn.dataset.send) return;
     if (!await requirePin(sender)) return;
     btn.disabled = true;
-    const r = await node.recallSend(sender.pub, btn.dataset.send, engineSigner(sender));
-    if (r.block) {
-      toast(`Recalled ${formatUNIT(Number(r.block.amount ?? 0n))} UNIT`, 'success');
-      addLog(`Recall: ${formatUNIT(Number(r.block.amount ?? 0n))} UNIT back to ${sender.username}`, 'success');
+    try {
+      const block = await api.recallPayment({ from: sender.pub, sendHash: btn.dataset.send });
+      toast(`Recalled ${formatUNIT(Number(block.amount ?? 0n))} UNIT`, 'success');
+      addLog(`Recall: ${formatUNIT(Number(block.amount ?? 0n))} UNIT back to ${sender.username}`, 'success');
       refreshTab();
-    } else {
-      const when = r.eligibleAt ? ` — a referee allows it from ${new Date(r.eligibleAt).toLocaleString()}` : '';
-      toast(`Recall refused: ${r.error}${when}`, 'error');
-      addLog(`Recall refused: ${r.error}${when}`, 'error');
+    } catch (e) {
+      const wait = e instanceof NeuronError ? e.retryAfterMs : undefined;
+      const when = wait ? ` — a referee allows it from ${new Date(Date.now() + wait).toLocaleString()}` : '';
+      toast(`Recall refused: ${(e as Error).message}${when}`, 'error');
+      addLog(`Recall refused: ${(e as Error).message}${when}`, 'error');
       btn.disabled = false;
       refreshPendingSends();
     }
@@ -63,25 +62,20 @@ export function wireTransfer(): void {
     const sender = appState.localAccounts.find((a) => a.pub === fromPub);
     if (!sender) { toast('Sender not found', 'error'); return; }
 
+    const amount = parseUnitAmount(amountInput);
+    if (amount === undefined) { toast('Invalid amount', 'error'); return; }
     // PIN required for all transfers
     if (!await requirePin(sender)) return;
 
-    // G1: the recipient's record is no longer gossiped to everyone — resolve it
-    // on demand (local ledger/cache hit first, then relay /resolve + verify).
-    if (!(await node.resolveAccount(to.toLowerCase()))) { toast('Recipient not found', 'error'); return; }
-
-    const amount = parseUnitAmount(amountInput);
-    if (amount === undefined) { toast('Invalid amount', 'error'); return; }
-    await node.checkpointBeforeSend(sender.pub, engineSigner(sender), amount);   // D19: best effort
-    const result = await node.ledger.createSend(sender.pub, to.toLowerCase(), amount, engineSigner(sender));
-    if (result.error) { toast(result.error, 'error'); return; }
-    const sub = await node.submitBlock(result.block!);
-    if (sub.success) {
+    const btn = $<HTMLButtonElement>('#btnSendTx');
+    btn.disabled = true;   // the relays may be asked first: a second press would pay twice
+    try {
+      await api.send({ from: sender.pub, to, amount });
       toast(`Sent ${formatUNIT(amount)} UNIT to ${to}`, 'success');
       addLog(`Send: ${formatUNIT(amount)} UNIT to ${to}`, 'success');
       $<HTMLInputElement>('#txAmount').value = '';
       $<HTMLInputElement>('#txTo').value = '';
       refreshTab();
-    } else { toast(`Failed: ${sub.error}`, 'error'); }
+    } catch (e) { toast((e as Error).message, 'error'); } finally { btn.disabled = false; }
   });
 }

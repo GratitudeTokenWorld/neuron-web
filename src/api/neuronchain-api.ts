@@ -1,429 +1,293 @@
 /**
- * NeuronChain dApp API — a stable facade over NeuronNode for dApps.
+ * NeuronChainAPI — the network for other people's apps, and for this one's screens.
  *
  *   const api = new NeuronChainAPI('testnet');
  *   await api.start();
- *   await api.send(fromPub, toPub, 100_000, keys);                 // milli-UNIT
- *   const { cid } = await api.storeContent(bytes, 'image/jpeg', keys);
- *   await api.mintNft(fromPub, cid, { name: 'x' }, keys);           // native NFT
- *   api.on('block:confirmed', (block) => console.log(block));
+ *   const me = api.registerKey(keys);
+ *   await api.send({ from: me, to: 'maria', amount: parseUNIT('1.5') });
+ *   const file = await api.publishFile(bytes, { owner: me, mimeType: 'image/jpeg', visibility: 'public' });
+ *   await api.mintNft({ owner: me, contentRef: file.cid, meta: { name: 'x' } });
+ *   const stop = api.on('auto:received', ({ from, amount }) => console.log(from, amount));
  *
- * There are no smart contracts, by design (ARCHITECTURE.md §4.2): use the native NFT methods for ownership.
+ * Rules: a method returns its result or throws a NeuronError, whose `code` never changes meaning. An account is named by its
+ * public key; its private key is given once, to registerKey. Amounts are whole milli-UNIT. What this device cannot know is
+ * left out, never shown as 0. The API may still change while the network is in development ({@link VERSION}).
+ *
+ * There are no smart contracts, by design (ARCHITECTURE.md §4.2): NFTs are part of the chain itself.
  */
 
-import { NeuronNode } from '../network/node';
-import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
+import { NeuronNode, type NodeStats } from '../network/node';
 import { parseUNIT, parseUnitAmount } from '../core/amount';
 import { formatUNIT } from '../core/dag-block';
+import type { KeyPair } from '../core/crypto';
+import type { NetworkType, StorageProvider } from '../core/dag-ledger';
 import type { Block } from '../engine/core/block';
-import { KeyPair } from '../core/crypto';
-import { NetworkType, StorageProvider } from '../core/dag-ledger';
-import { ContentMeta, StreamChunk } from '../network/smoke-store';
-import { EventEmitter } from '../core/events';
-import { Files, type OwnFile, type PublishedFile, type PublishEstimate, type PublishOptions } from '../app/files';
-import { NeuronError, type ErrorCode } from '../app/errors';
+import type { FileRecord } from '../engine/content/file-index';
+import { FILE_QUERY_LIMIT_MAX } from '../engine/content/file-index';
+import { engineAccountId } from '../ledger/key-bridge';
+import type { ContentMeta } from '../network/smoke-store';
+import { identifier, keysOf } from '../app/accounts';
+import { NeuronError, refusal, ERRORS, type ErrorCode } from '../app/errors';
+import { Files, type OwnFile, type PublishedFile, type PublishEstimate, type PublishOptions, type Visibility } from '../app/files';
+import { Payments } from '../app/payments';
+import { ApiEventSource, type ApiEvents } from './events';
 
-export { formatUNIT, parseUNIT, parseUnitAmount };
-export { NeuronError };
-export type { ContentMeta, ErrorCode, OwnFile, PublishedFile, PublishEstimate, PublishOptions, StreamChunk };
+export { formatUNIT, parseUNIT, parseUnitAmount, NeuronError, ERRORS };
+export type { ApiEvents, Block, ErrorCode, FileRecord, KeyPair, NetworkType, NodeStats, OwnFile, PublishedFile, PublishEstimate, PublishOptions, StorageProvider, Visibility };
 
-export interface ContentHandle {
-  /** Meta CID (SHA-256) — e.g. an NFT's contentRef */
-  cid: string;
-  /** Inner content CID for small files — pass with cid to distributeContent */
-  contentCid?: string;
-  /**
-   * Chunk CIDs for large files (> 8 MB) stored in OPFS.
-   * Pass [cid, ...chunkCids] to distributeContent so providers cache all chunks.
-   */
-  chunkCids?: string[];
-  /** true when the file uses the OPFS streaming path (size > 8 MB) */
-  isStream: boolean;
-  /** Original byte length before encryption */
-  size: number;
-  mimeType: string;
-  timestamp: number;
+export interface AccountView {
+  pub: string;
+  /** Does this device hold the account's chain? If not, what follows is absent: unknown, not zero. */
+  known: boolean;
+  username?: string;
+  /** Milli-UNIT that can be spent. */
+  balance?: number;
+  /** Milli-UNIT received whose payment is not shown to this device yet: not spendable. */
+  pending?: number;
+  /** It signed two blocks for one place in its chain, and is frozen for good. */
+  frozen: boolean;
 }
 
-export type { StorageProvider };
+export interface FileContent {
+  data: Uint8Array;
+  mimeType: string;
+  size: number;
+  name?: string;
+  visibility: Visibility;
+}
 
-const WRONG_KEY = 'This key does not belong to this account';
+export interface FileStream {
+  /** Decrypted pieces, each fetched when it is asked for. */
+  stream: ReadableStream<Uint8Array>;
+  mimeType: string;
+  size: number;
+  name?: string;
+  visibility: Visibility;
+}
 
-export class NeuronChainAPI extends EventEmitter {
-  private node: NeuronNode;
-  private files: Files;
+export interface Nft { tokenId: string; contentRef: string; meta: Record<string, string>; minter: string }
+export type BlockStatus = ReturnType<NeuronNode['ledger']['getBlockStatus']>;
+export type LedgerCounts = ReturnType<NeuronNode['ledger']['getStats']> & { sizeBytes: number };
+export type StorageAccount = NonNullable<ReturnType<NeuronNode['storage']['storageAccount']>>;
+export type StoragePay = NonNullable<Awaited<ReturnType<NeuronNode['storage']['payFigures']>>>;
+export interface WaitingSend {
+  sendHash: string;
+  to: string;
+  amount: number;
+  sentAt: number;
+  /** From then on {@link NeuronChainAPI.recallPayment} may take it back, in ms since 1970. */
+  recallableAt: number;
+}
+export interface Incoming { payments: { from: string; amount: number }[]; nfts: { from: string; tokenId: string }[] }
+export interface FileCheck { here: boolean; mimeType?: string; size?: number; name?: string }
+export interface Device { pub: string; label: string; balance: number; revoked: boolean }
+export interface Relay { address: string; lastSeen: number; failures: number }
+export interface Page { limit?: number; before?: number }
+
+/** Entries a list gives when nothing is said, and at most. */
+const PAGE = 100, PAGE_MAX = 1_000;
+const pageSize = (limit = PAGE): number => {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new NeuronError('INVALID_INPUT', 'limit must be a whole number');
+  return Math.min(limit, PAGE_MAX);
+};
+
+export class NeuronChainAPI {
+  /** Of the names, arguments, events and error codes of this class. 0: it may change until the network leaves development. */
+  static readonly VERSION = '0.1.0';
+
+  private readonly node: NeuronNode;
+  private readonly files: Files;
+  private readonly payments: Payments;
+  private readonly events: ApiEventSource;
 
   /** A network's name starts a node of its own; a node that exists is used as it is. */
   constructor(network: NetworkType | NeuronNode = 'testnet') {
-    super();
     this.node = typeof network === 'string' ? new NeuronNode(network) : network;
     this.files = new Files(this.node);
-    // Each must have an emitter behind NeuronNode — a declared event that never
-    // fires is a silent bug in every dApp waiting on it.
-    const events = [
-      'block:added', 'block:confirmed', 'block:rejected',
-      // Ledger: a committee quorum finalized a block ({ hash }).
-      'block:final',
-      'account:synced', 'peer:connected', 'peer:disconnected',
-      'inbox:signal', 'auto:received', 'resync',
-      // A local account claimed an NFT sent to it ({ from, tokenId }).
-      'nft:received',
-      // Ledger: a register/deregister block was applied.
-      'storage:registered', 'storage:deregistered',
-      // This node, as a holder: cached content, replaced it, or deleted it on
-      // its owner's withdrawal ({ ownerPub, cids }).
-      'storage:cached', 'storage:replaced', 'storage:deleted',
-      'node:started', 'node:stopped',
-    ];
-    for (const ev of events) {
-      this.node.on(ev, (...args: unknown[]) => this.emit(ev, ...args));
-    }
+    this.payments = new Payments(this.node);
+    this.events = new ApiEventSource(this.node);
   }
 
-  // ── Lifecycle ─────────────────────────────────────────────────────────────
+  // ── The node ──────────────────────────────────────────────────────────────
 
-  async start(): Promise<void> { await this.node.start(); }
-  async stop(): Promise<void>  { await this.node.stop(); }
-
-  getStats() { return this.node.getStats(); }
+  /** Connects to the network and catches up with the accounts registered here. */
+  start(): Promise<void> { return this.node.start(); }
+  /** Leaves the network. Nothing is received or served until the next start. */
+  stop(): Promise<void> { return this.node.stop(); }
+  /** 'testnet' or 'mainnet'. */
   get network(): NetworkType { return this.node.ledger.network; }
+  /** Status, connected peers and running time of this node. */
+  getStats(): NodeStats { return this.node.getStats(); }
+  /** Counts over the chains this device holds: its own and those it follows, not the network's. */
+  getLedgerStats(): LedgerCounts { return { ...this.node.ledger.getStats(), sizeBytes: this.node.ledger.estimateBlockchainSizeBytes() }; }
+  /** The relays this device knows, with when each was last reached. */
+  listRelays(): Relay[] { return this.node.getKnownRelays().map(r => ({ address: r.addr, lastSeen: r.lastSeen, failures: r.failCount })); }
 
-  // ── Keys ──────────────────────────────────────────────────────────────────
+  /** Calls `listener` for each such event; returns what ends that. */
+  on<E extends keyof ApiEvents>(event: E, listener: (data: ApiEvents[E]) => void): () => void { return this.events.on(event, listener); }
 
-  /** Register a local key so the node can auto-receive */
-  registerKey(pub: string, keys: KeyPair): void {
-    this.node.addLocalKey(pub, keys);
-  }
-
-  // ── Accounts ─────────────────────────────────────────────────────────────
-
-  getBalance(pub: string): number { return this.node.ledger.getAccountBalance(pub); }
-  getBalanceFormatted(pub: string): string { return formatUNIT(this.getBalance(pub)); }
-
-  getAccount(pub: string) { return this.node.ledger.getAccountByPub(pub); }
-  getAccountByUsername(username: string) { return this.node.ledger.getAccountByUsername(username); }
-  /** Synchronous, local-only. Prefer {@link resolveAccount} which also fetches
-   *  unknown counterparties on demand (G1 — records are no longer gossiped). */
-  resolveAddress(identifier: string): string | null { return this.node.ledger.resolveToPublicKey(identifier); }
-  /** Resolve a username/accountId, fetching + verifying from a relay directory
-   *  if unknown locally. Returns null if no relay has a verifiable record. */
-  resolveAccount(identifier: string): Promise<string | null> { return this.node.resolveAccount(identifier); }
-
-  // ── Transfers ─────────────────────────────────────────────────────────────
+  // ── Accounts ──────────────────────────────────────────────────────────────
 
   /**
-   * Send UNIT from one account to another.
-   * `amount` is in milli-UNIT, a whole positive number (parseUNIT() converts what a person typed). Never rounded: anything else is refused.
+   * Hands over an account's key: from then on this node signs for it when asked, and takes in what is sent to it. Returns its public key.
+   * ⚠ The same key must never be used in two places at once: two blocks for one place in the chain freeze the account for good.
    */
-  async send(
-    fromPub: string,
-    toIdentifier: string,
-    amount: number | bigint,
-    keys: KeyPair,
-  ): Promise<{ block?: Block; error?: string }> {
-    // G1: records are not gossiped — resolve on demand so createSend's sync lookup succeeds.
-    if (!(await this.node.resolveAccount(toIdentifier))) return { error: 'Recipient not found' };
-    const signer = engineKeysFromAppPrivate(keys.priv);
-    if (signer.pub !== fromPub) return { error: WRONG_KEY };
-    await this.node.checkpointBeforeSend(fromPub, signer, amount);   // D19: best effort
-    const result = await this.node.ledger.createSend(fromPub, toIdentifier, amount, signer);
-    if (!result.block) return result;
-    const submitResult = await this.node.submitBlock(result.block);
-    if (!submitResult.success) return { error: submitResult.error };
-    return { block: result.block };
+  registerKey(keys: KeyPair): string {
+    let pub: string;
+    try { pub = engineAccountId(keys.priv); } catch { throw new NeuronError('INVALID_INPUT', 'This is not a key pair'); }
+    this.node.addLocalKey(pub, keys);
+    return pub;
   }
 
-  // ── Files, each as one operation ──────────────────────────────────────────
-  // The account's key must be registered (registerKey). These throw NeuronError.
+  /** Balance, name and state of an account, as far as this device knows them. */
+  getAccount(pub: string): AccountView {
+    const { ledger } = this.node, known = ledger.knowsAccountBalance(pub), username = ledger.getAccountByPub(pub)?.username;
+    return {
+      pub, known, frozen: ledger.isEquivocated(pub), ...(username ? { username } : {}),
+      ...(known ? { balance: ledger.getAccountBalance(pub), pending: ledger.getPendingCredit(pub) } : {}),
+    };
+  }
 
-  /** Store a file, give it to its holders and enter it in its owner's record. Private unless `visibility` is 'public'. */
+  /** The public key behind a username or key, asked of the relays and verified if this device does not know it. Null: no relay knows it. */
+  resolveAccount(nameOrKey: string): Promise<string | null> { return this.node.resolveAccount(identifier(nameOrKey)); }
+  /** The devices and servers under an account, revoked ones included. */
+  listDevices(pub: string): Device[] {
+    return this.node.ledger.subAccountsOf(pub).map(d => ({ pub: d.pub, label: d.label, balance: d.balance, revoked: d.cutIndex !== undefined }));
+  }
+
+  // ── Payments ──────────────────────────────────────────────────────────────
+
+  /** `amount`: whole milli-UNIT, never rounded (parseUNIT converts what a person typed). `to`: a username or public key. */
+  send(o: { from: string; to: string; amount: number | bigint }): Promise<Block> { return this.payments.send(o.from, o.to, o.amount); }
+  /** Payments of this account that nobody has taken yet, with the time from which each can be recalled. */
+  listWaitingSends(pub: string): WaitingSend[] {
+    const { ledger } = this.node;
+    return ledger.ownUnclaimedSends(pub).map(b => ({
+      sendHash: b.hash, to: b.recipient ?? '', amount: Number(b.amount), sentAt: b.timestamp, recallableAt: b.timestamp + ledger.checkpointPolicy.recallAfterMs,
+    }));
+  }
+  /** Takes back such a payment. Too early is NOT_PERMITTED, with the wait in `retryAfterMs`. */
+  recallPayment(o: { from: string; sendHash: string }): Promise<Block> { return this.payments.recall(o.from, o.sendHash); }
+  /** What was sent to this account and not taken in yet; the node does that by itself. */
+  listIncoming(pub: string): Incoming {
+    const { ledger } = this.node;
+    return {
+      payments: ledger.getUnclaimedForAccount(pub).map(u => ({ from: u.fromPub, amount: u.amount })),
+      nfts: ledger.getUnclaimedNftsForAccount(pub).map(u => ({ from: u.fromPub, tokenId: u.tokenId })),
+    };
+  }
+
+  // ── NFTs ──────────────────────────────────────────────────────────────────
+
+  /** `contentRef`: usually a file's CID, but any text may be it. */
+  async mintNft(o: { owner: string; contentRef: string; meta?: Record<string, string> }): Promise<{ tokenId: string }> {
+    return { tokenId: (await this.payments.mintNft(o.owner, o.contentRef, o.meta)).tokenId };
+  }
+  /** Gives it to a username or public key; the receiver's node takes it in by itself. */
+  transferNft(o: { from: string; tokenId: string; to: string }): Promise<Block> { return this.payments.transferNft(o.from, o.tokenId, o.to); }
+  /** Destroys it for good. */
+  burnNft(o: { owner: string; tokenId: string }): Promise<Block> { return this.payments.burnNft(o.owner, o.tokenId); }
+  /** Takes in an NFT of {@link listIncoming} at once instead of waiting for the node. */
+  claimNft(o: { owner: string; tokenId: string }): Promise<Block> { return this.payments.claimNft(o.owner, o.tokenId); }
+  /** The NFTs an account owns, as far as this device holds the chains. */
+  listNfts(owner: string): Nft[] { return this.node.ledger.getNftsOwnedBy(owner); }
+  /** Received, but its transfer is not shown to this device yet: not owned, and not movable, until it is. */
+  listPendingNfts(owner: string): { tokenId: string }[] { return this.node.ledger.getPendingNftsForAccount(owner).map(p => ({ tokenId: p.tokenId })); }
+
+  // ── Files ─────────────────────────────────────────────────────────────────
+
+  /** Stores a file, gives it to its holders and enters it in its owner's record. Private unless `visibility` is 'public'. */
   publishFile(data: Uint8Array, o: PublishOptions): Promise<PublishedFile> { return this.files.publish(data, o); }
-  /** Put a new version in place of an own file; the holders drop the old one. It keeps the old one's visibility, name and type unless told otherwise. */
+  /** Puts a new version in place of an own file; the holders drop the old one. It keeps the old one's visibility, name and type unless told otherwise. */
   replaceFile(cid: string, data: Uint8Array, o?: Partial<PublishOptions>): Promise<PublishedFile> { return this.files.replace(cid, data, o); }
-  /** Delete an own file here, at its holders and at the relays. Cannot be undone. */
+  /** Deletes an own file here, at its holders and at the relays. Cannot be undone. */
   removeFile(cid: string, owner?: string): Promise<void> { return this.files.remove(cid, owner); }
-  /** Give an own file to its holders again. */
+  /** Gives an own file to its holders again. */
   redistributeFile(cid: string, owner?: string): Promise<{ sentTo: number; warning?: string }> { return this.files.redistribute(cid, owner); }
   /** What publishing a file of this size costs, before anything is signed. */
   estimatePublish(size: number, owner: string): PublishEstimate { return this.files.estimate(size, owner); }
-  /** Wait until enough holders have shown that they keep the file. */
+  /** Waits until enough holders have shown that they keep the file, so this device may be switched off. */
   waitUntilSafe(cid: string, timeoutMs?: number): Promise<{ safe: boolean; copies: number }> { return this.files.waitUntilSafe(cid, timeoutMs); }
-  /** An account's own files, newest first, a page at a time. */
-  listMyFiles(owner: string, page?: { limit?: number; before?: number }): OwnFile[] { return this.files.list(owner, page); }
+  /** An account's own files, newest first. `before`: the `publishedAt` of the last one of the page before. */
+  listMyFiles(owner: string, page: Page = {}): OwnFile[] { return this.files.list(owner, { ...page, limit: pageSize(page.limit) }); }
 
-  // ── Content storage (smoke - IndexedDB + HTTP-over-WebRTC) ───────────────
-
-  /** Store any bytes encrypted under the account's content key; returns a ContentHandle. */
-  async storeContent(
-    data: Uint8Array,
-    mimeType: string,
-    keys: KeyPair,
-    name?: string,
-  ): Promise<ContentHandle> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    const result = await this.node.store.storeWithMeta(data, { mimeType, name }, keys);
-    const chunks = result.meta.streamChunks;
-    return {
-      cid: result.cid,
-      contentCid: result.meta.contentCid,
-      chunkCids: chunks?.map(c => c.cid),
-      isStream: !!chunks?.length,
-      size: data.length, mimeType, timestamp: result.meta.timestamp,
-    };
+  /** Reads a whole file. A private one needs `owner`, an account registered here. For a large one, {@link openFile}. */
+  async readFile(cid: string, o: { owner?: string } = {}): Promise<FileContent> {
+    const { stream, visibility, ...meta } = await this.openFile(cid, o);
+    return { data: new Uint8Array(await new Response(stream as ReadableStream<Uint8Array<ArrayBuffer>>).arrayBuffer()), ...meta, visibility };
   }
 
-  /** Retrieve and decrypt private content by CID. Throws if decryption fails. */
-  async retrieveContent(cid: string, keys: KeyPair): Promise<Uint8Array> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
+  /** Reads a file piece by piece, so that a large one is never in memory as a whole. */
+  async openFile(cid: string, o: { owner?: string } = {}): Promise<FileStream> {
+    const keys = this.readKeys(o.owner);
     await this.node.prepareRead(cid, keys);
-    const result = await this.node.store.retrieveWithMeta(cid, keys);
-    if (!result) throw new Error(`Content not found or decryption failed: ${cid}`);
-    return result.data;
-  }
-
-  /** Store public (unencrypted) content: anyone with the CID can read it. */
-  async storeContentPublic(
-    data: Uint8Array,
-    mimeType: string,
-    name?: string,
-  ): Promise<ContentHandle> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    const result = await this.node.store.storeWithMetaPublic(data, { mimeType, name });
-    const chunks = result.meta.streamChunks;
-    return {
-      cid: result.cid,
-      contentCid: result.meta.contentCid,
-      chunkCids: chunks?.map(c => c.cid),
-      isStream: !!chunks?.length,
-      size: data.length, mimeType, timestamp: result.meta.timestamp,
-    };
-  }
-
-  /** Retrieve content stored with `storeContentPublic`. */
-  async retrieveContentPublic(cid: string): Promise<Uint8Array> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    await this.node.prepareRead(cid);
-    const result = await this.node.store.retrieveWithMetaPublic(cid);
-    if (!result) throw new Error(`Content not found: ${cid}`);
-    return result.data;
+    const r = await this.node.store.retrieveStream(cid, keys);
+    if (!r) throw new NeuronError('NOT_FOUND', 'No device that has this file answered, or it is private to another account');
+    return { stream: r.stream, ...about(r.meta), visibility: r.meta.encrypted ? 'private' : 'public' };
   }
 
   /**
-   * Is content available locally? Reads only the manifest and probes the first
-   * chunk. `isStream` = stored via OPFS (> 8 MB); use `retrieveStream` for those.
+   * Is the file on this device, and what does it say of itself? Asks the network for the description if it is not here, for some seconds;
+   * with `localOnly` it asks nobody.
    */
-  async checkAvailability(
-    cid: string,
-    keys?: KeyPair,
-  ): Promise<{
-    available: boolean;
-    isStream: boolean;
-    meta?: ContentMeta & { contentCid?: string; streamChunks?: StreamChunk[] };
-  }> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    await this.node.prepareRead(cid, keys);
-    return this.node.store.checkAvailability(cid, keys);
+  async checkFile(cid: string, o: { owner?: string; localOnly?: boolean } = {}): Promise<FileCheck> {
+    const keys = this.readKeys(o.owner), { store } = this.node;
+    if (o.localOnly && !await store.hasLocalBlock(cid)) return { here: false };
+    if (!o.localOnly) await this.node.prepareRead(cid, keys);
+    const r = await store.checkAvailability(cid, keys);
+    return { here: r.available, ...(r.meta ? about(r.meta) : {}) };
   }
 
-  /**
-   * Pull-based stream of decrypted (or raw) chunks: each 8 MB chunk is read and
-   * decrypted only when pulled. Small files come as one chunk; undefined if not found.
-   */
-  async retrieveStream(
-    cid: string,
-    keys?: KeyPair,
-  ): Promise<{
-    stream: ReadableStream<Uint8Array>;
-    meta: ContentMeta & { contentCid?: string; streamChunks?: StreamChunk[] };
-  } | undefined> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    await this.node.prepareRead(cid, keys);
-    return this.node.store.retrieveStream(cid, keys);
+  /** Files announced in the network, asked of the relays and verified: by CID, by owner, or the newest. */
+  async lookupFiles(o: { cid?: string; owner?: string; limit?: number } = {}): Promise<FileRecord[]> {
+    return (await this.node.lookupFiles({ ...o, limit: Math.min(pageSize(o.limit), FILE_QUERY_LIMIT_MAX) })).records;
   }
 
-  /** Retrieve public or private content: tries decryption (with keys), then a public read. */
-  async retrieveContentAuto(
-    cid: string,
-    keys?: KeyPair,
-  ): Promise<{ data: Uint8Array; mimeType: string; size: number; wasEncrypted: boolean } | undefined> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    await this.node.prepareRead(cid, keys);
-    const result = await this.node.store.retrieveAuto(cid, keys);
-    if (!result) return undefined;
-    return {
-      data: result.data,
-      mimeType: result.meta.mimeType,
-      size: result.meta.size,
-      wasEncrypted: result.wasEncrypted,
-    };
+  // ── Offering storage ──────────────────────────────────────────────────────
+
+  /** Offers space on this device to others under `account`, or changes how much. Paid from the storers' fees for each day the checks are passed. */
+  async serveStorage(o: { account: string; capacityGB: number }): Promise<void> {
+    const r = await this.node.registerStorage(o.account, o.capacityGB, keysOf(this.node, o.account));
+    if (!r.success) throw refusal(r.error);
+  }
+  /** Stops offering it. */
+  async stopServing(account: string): Promise<void> {
+    const r = await this.node.deregisterStorage(account, keysOf(this.node, account));
+    if (!r.success) throw refusal(r.error);
+  }
+  /** Providers this device knows, best first. `live`: only those seen serving now, the ones that count as copies. */
+  listStorageProviders(o: { live?: boolean; limit?: number } = {}): StorageProvider[] {
+    const { ledger } = this.node;
+    return (o.live ? ledger.liveStorageProviders() : ledger.getStorageProviders()).slice(0, pageSize(o.limit));
+  }
+  /** What an account stores, what it pays and until when that is covered. Null: this device does not hold its chain. */
+  getStorageAccount(pub: string): StorageAccount | null { return this.node.storage.storageAccount(pub); }
+  /** What an account registered here has earned by keeping files. Null: the relays did not all say. */
+  async getStoragePay(pub: string): Promise<StoragePay | null> {
+    keysOf(this.node, pub);
+    return await this.node.storage.payFigures(pub) ?? null;
   }
 
-  /**
-   * Delete locally, stop tracking the file, and send caching providers a signed
-   * delete (they verify the owner's signature, and ignore it for a copy you
-   * re-published after signing it). Pass the meta CID first and the inner
-   * content CID if known. Each holder that drops it raises `storage:deleted` on its own node.
-   */
-  async deleteContent(cids: string[], ownerPub: string, keys: KeyPair): Promise<void> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    return this.node.deleteContent(cids, ownerPub, keys);
-  }
+  // ── Blocks ────────────────────────────────────────────────────────────────
 
-  /**
-   * Replace content network-wide: old CIDs deleted locally, a signed
-   * ReplaceRequest tells holders to drop them and cache the new ones, which also
-   * go out via the normal CacheRequest path. Store the new data first, then pass
-   * both handles' [cid, contentCid].
-   */
-  async replaceContent(
-    oldCids: string[],
-    newCids: string[],
-    ownerPub: string,
-    keys: KeyPair,
-  ): Promise<{ providers: string[]; error?: string }> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    return this.recorded(newCids, ownerPub, keys, () => this.node.replaceContent(oldCids, newCids, ownerPub, keys));
-  }
-
-  /**
-   * Distributes, and enters the file in its owner's signed record: only a file in it is on a line, and a holder treats one on no line as a spare
-   * (ARCHITECTURE.md §9). Described before it is sent out, while its first block is surely here. Public only if it is readable without a key.
-   */
-  private async recorded<T>(cids: string[], owner: string, keys: KeyPair, distribute: () => Promise<T>): Promise<T> {
-    const { store, storage } = this.node, [cid] = cids;
-    if (!cid || storage.getFileIndex().get(cid)?.uploaderPub === owner) return distribute();
-    const { meta } = await store.checkAvailability(cid, keys);
-    let size = meta?.size;
-    if (!Number.isSafeInteger(size) || size! < 0) {      // JSON and text have no description
-      size = 0;
-      for (const c of cids) size += await store.blockSize(c) ?? 0;
-    }
-    const result = await distribute();
-    await storage.announceFile(cid, size!, meta?.mimeType, owner, keys, meta?.encrypted === false);
-    return result;
-  }
-
-  /** Store a JSON object encrypted. Returns CID. */
-  async storeJSON(data: unknown, keys: KeyPair): Promise<string> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    return this.node.store.storeJSON(data, keys);
-  }
-
-  /** Retrieve and decrypt a JSON object. */
-  async retrieveJSON<T>(cid: string, keys: KeyPair): Promise<T | undefined> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    await this.node.prepareRead(cid, keys);
-    return this.node.store.retrieveJSON<T>(cid, keys);
-  }
-
-  /** Store raw text (HTML, CSS, JS, markdown) encrypted. Returns CID. */
-  async storeText(text: string, keys: KeyPair): Promise<string> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    return this.node.store.storeText(text, keys);
-  }
-
-  async retrieveText(cid: string, keys: KeyPair): Promise<string | undefined> {
-    if (!this.node.store.isStarted()) throw new Error('Node not started');
-    await this.node.prepareRead(cid, keys);
-    return this.node.store.retrieveText(cid, keys);
-  }
-
-  // ── Native NFTs ──────────────────────────────────────────────────────────────
-  // Native ownership keys on the account chain, not contracts.
-
-  /** Mint an NFT bound to a content CID + metadata; returns its tokenId. */
-  async mintNft(fromPub: string, contentRef: string, meta: Record<string, string>, keys: KeyPair): Promise<{ tokenId?: string; error?: string }> {
-    const signer = engineKeysFromAppPrivate(keys.priv);
-    if (signer.pub !== fromPub) return { error: WRONG_KEY };
-    const result = await this.node.ledger.createMintNft(fromPub, contentRef, meta, signer);
-    if (!result.block) return { error: result.error };
-    const sub = await this.node.submitBlock(result.block);
-    if (!sub.success) return { error: sub.error };
-    return { tokenId: result.tokenId };
-  }
-
-  /** Transfer an owned NFT to a recipient (username or pubkey). */
-  async transferNft(fromPub: string, tokenId: string, toIdentifier: string, keys: KeyPair): Promise<{ ok?: boolean; error?: string }> {
-    if (!(await this.node.resolveAccount(toIdentifier))) return { error: 'Recipient not found' };
-    const signer = engineKeysFromAppPrivate(keys.priv);
-    if (signer.pub !== fromPub) return { error: WRONG_KEY };
-    const wait = await this.node.checkpointBeforeNftSend(fromPub, signer, tokenId);   // D24
-    if (wait) return { error: wait };
-    const result = await this.node.ledger.createTransferNft(fromPub, tokenId, toIdentifier, signer);
-    if (!result.block) return { error: result.error };
-    const sub = await this.node.submitBlock(result.block);
-    if (!sub.success) return { error: sub.error };
-    return { ok: true };
-  }
-
-  /** Permanently destroy an owned NFT. */
-  async burnNft(fromPub: string, tokenId: string, keys: KeyPair): Promise<{ ok?: boolean; error?: string }> {
-    const signer = engineKeysFromAppPrivate(keys.priv);
-    if (signer.pub !== fromPub) return { error: WRONG_KEY };
-    const result = await this.node.ledger.createBurnNft(fromPub, tokenId, signer);
-    if (!result.block) return { error: result.error };
-    const sub = await this.node.submitBlock(result.block);
-    if (!sub.success) return { error: sub.error };
-    return { ok: true };
-  }
-
-  /** NFTs an account received whose transfer is not shown here yet: not owned, and not movable, until it is. */
-  listPendingNfts(ownerPub: string): { tokenId: string; receiveHash: string; sourceHash: string }[] {
-    return this.node.ledger.getPendingNftsForAccount(ownerPub);
-  }
-
-  /** NFTs currently owned by an account (with content CID + metadata). */
-  listNfts(ownerPub: string): { tokenId: string; contentRef: string; meta: Record<string, string>; minter: string }[] {
-    return this.node.ledger.getNftsOwnedBy(ownerPub);
-  }
-
-  // ── Decentralised storage ledger ──────────────────────────────────────────
-
-  /**
-   * Register as a storage provider (a storage-register block); StorageManager
-   * then runs presence, custody sampling and the daily checks while the node runs.
-   */
-  async registerStorage(pub: string, capacityGB: number, keys: KeyPair): Promise<{ success: boolean; error?: string }> {
-    return this.node.registerStorage(pub, capacityGB, keys);
-  }
-
-  /** Leave the storage ledger (a storage-deregister block). */
-  async deregisterStorage(pub: string, keys: KeyPair): Promise<{ success: boolean; error?: string }> {
-    return this.node.deregisterStorage(pub, keys);
-  }
-
-  /**
-   * All registered providers, best score first — NOT lease-filtered, so it
-   * includes providers whose lease has lapsed. Use getLiveStorageProviders()
-   * for the set that counts toward redundancy.
-   */
-  getStorageProviders(): StorageProvider[] {
-    return this.node.ledger.getStorageProviders();
-  }
-
-  /** Providers whose liveness lease holds now (observed service). */
-  getLiveStorageProviders(): StorageProvider[] {
-    return this.node.ledger.liveStorageProviders();
-  }
-
-  /** Get a specific provider's live profile (undefined if not registered). */
-  getStorageProvider(pub: string): StorageProvider | undefined {
-    return this.node.ledger.storageProviders.get(pub);
-  }
-
-  /**
-   * Distribute CIDs to up to 10 providers, who fetch them over HTTP-over-WebRTC
-   * and pin them. Pass both the meta CID and contentCid. Returns the chosen pubs. The file joins the owner's signed
-   * record, which its storage fee is counted from: a `storage-commit` follows.
-   */
-  async distributeContent(cids: string | string[], uploaderPub: string, keys: KeyPair): Promise<{ providers: string[]; error?: string }> {
-    return this.recorded([cids].flat(), uploaderPub, keys, () => this.node.distributeContent(cids, uploaderPub, keys));
-  }
-
-  // ── Block explorer ────────────────────────────────────────────────────────
-
+  /** A block of a chain this device holds. */
   getBlock(hash: string): Block | undefined { return this.node.ledger.getBlock(hash); }
-  getChain(pub: string): readonly Block[] { return this.node.ledger.getAccountChain(pub); }
-  getRecentBlocks(limit = 50): Block[] { return this.node.ledger.getRecentBlocks(limit); }
-  getLedgerStats() { return this.node.ledger.getStats(); }
+  /** Any block, asked of the relays if it is not here; its hash and signature are checked. Null: no relay has it. */
+  async lookupBlock(hash: string): Promise<Block | null> { return this.getBlock(hash) ?? await this.node.fetchNetworkBlock(hash); }
+  /** 'unknown' for a block this device does not hold. */
+  getBlockStatus(hash: string): BlockStatus { return this.node.ledger.getBlockStatus(hash); }
+  /** An account's blocks as far as this device holds them, newest first. `before`: the index of the last one of the page before. */
+  getChain(pub: string, { limit, before = Infinity }: Page = {}): Block[] {
+    return this.node.ledger.getAccountChain(pub).filter(b => b.index < before).slice(-pageSize(limit) || Infinity).reverse();
+  }
+  /** Blocks of the chains this device holds, newest first. */
+  getRecentBlocks(limit = 50): Block[] { return this.node.ledger.getRecentBlocks(pageSize(limit)); }
+
+  private readKeys(owner: string | undefined): KeyPair | undefined {
+    if (owner !== undefined) return keysOf(this.node, owner);
+    if (!this.node.store.isStarted()) throw new NeuronError('NOT_STARTED', 'The node is not started');
+    return undefined;
+  }
 }
+
+const about = (m: ContentMeta): { mimeType: string; size: number; name?: string } => ({ mimeType: m.mimeType, size: m.size, ...(m.name ? { name: m.name } : {}) });

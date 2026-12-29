@@ -6,6 +6,7 @@
 import type { KeyPair } from '../core/crypto';
 import type { NeuronNode } from '../network/node';
 import { dayFee, PERIOD_DAYS, raiseFee } from '../engine/content/escrow';
+import { keysOf } from './accounts';
 import { NeuronError } from './errors';
 
 export type Visibility = 'private' | 'public';
@@ -58,7 +59,7 @@ export class Files {
 
   /** Stores it here, sends it to its holders and enters it in the owner's record; the storage fee then counts it. */
   async publish(data: Uint8Array, o: PublishOptions): Promise<PublishedFile> {
-    const keys = this.keysOf(o.owner), visibility = visibilityOf(o.visibility);
+    const keys = keysOf(this.node, o.owner), visibility = visibilityOf(o.visibility);
     const { cid, parts } = await this.put(data, o, visibility, keys);
     const sent = await this.node.distributeContent([cid, ...parts], o.owner, keys);
     return this.record(cid, data.length, o, visibility, keys, sent);
@@ -66,7 +67,7 @@ export class Files {
 
   /** A new version in place of `cid`, whose copies its holders drop. As visible as the old one unless told otherwise. */
   async replace(cid: string, data: Uint8Array, o: Partial<PublishOptions> = {}): Promise<PublishedFile> {
-    const owner = this.ownerOf(cid, o.owner), keys = this.keysOf(owner), old = await this.describe(cid, keys);
+    const owner = this.ownerOf(cid, o.owner), keys = keysOf(this.node, owner), old = await this.describe(cid, keys);
     const visibility = o.visibility === undefined ? this.known(cid, old) ?? 'private' : visibilityOf(o.visibility);
     const next = { owner, mimeType: o.mimeType ?? old?.mimeType ?? 'application/octet-stream', name: o.name ?? old?.name };
     const { cid: fresh, parts } = await this.put(data, next, visibility, keys);
@@ -76,13 +77,13 @@ export class Files {
 
   /** Deletes it here and asks its holders and the relays to: signed, and not to be taken back. */
   async remove(cid: string, owner?: string): Promise<void> {
-    const pub = this.ownerOf(cid, owner), keys = this.keysOf(pub);
+    const pub = this.ownerOf(cid, owner), keys = keysOf(this.node, pub);
     await this.node.deleteContent([cid, ...await this.blocksOf(cid, keys)], pub, keys);
   }
 
   /** Sends a file that is stored here to its holders again. */
   async redistribute(cid: string, owner?: string): Promise<{ sentTo: number; warning?: string }> {
-    const pub = this.ownerOf(cid, owner), keys = this.keysOf(pub);
+    const pub = this.ownerOf(cid, owner), keys = keysOf(this.node, pub);
     const sent = await this.node.distributeContent([cid, ...await this.blocksOf(cid, keys)], pub, keys);
     return { sentTo: sent.providers.length, ...(sent.error ? { warning: sent.error } : {}) };
   }
@@ -116,13 +117,6 @@ export class Files {
           ...(mine ? { copies: storage.holderCounts(r.cid).live } : {}),
         };
       });
-  }
-
-  private keysOf(owner: string): KeyPair {
-    if (!this.node.store.isStarted()) throw new NeuronError('NOT_STARTED', 'The node is not started');
-    const keys = this.node.localKeys.get(owner);
-    if (!keys) throw new NeuronError('UNKNOWN_ACCOUNT', 'The key of this account is not on this device');
-    return keys;
   }
 
   private ownerOf(cid: string, said?: string): string {

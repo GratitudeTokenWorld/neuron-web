@@ -80,10 +80,11 @@ vi.mock('../network/account-resolver', async (importOriginal) => ({
   fetchProviders: async () => [],
 }));
 
-import { NeuronChainAPI } from './neuronchain-api';
+import { NeuronChainAPI, type ApiEvents } from './neuronchain-api';
 import { NeuronNode } from '../network/node';
 import { generateKeyPair } from '../core/crypto';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
+import { NeuronError } from '../app/errors';
 import { testIdentity, testIdentityPolicy } from '../engine/core/test-identity';
 import type { Block } from '../engine/core/block';
 
@@ -97,13 +98,13 @@ describe('NeuronChainAPI — declared events reach dApps', () => {
     await api.start();
     const node = (api as unknown as { node: NeuronNode }).node;
     const got: Array<[string, unknown]> = [];
-    const listen = (ev: string) => api.on(ev, (d: unknown) => { got.push([ev, d]); });
+    const listen = (ev: keyof ApiEvents) => api.on(ev, (d: unknown) => { got.push([ev, d]); });
     return { api, node, got, listen };
   }
 
   it('forwards storage:registered/deregistered from the ledger and storage:deleted/replaced from storage', async () => {
     const { api, node, got, listen } = await started();
-    for (const ev of ['storage:registered', 'storage:deregistered', 'storage:deleted', 'storage:replaced']) listen(ev);
+    for (const ev of ['storage:registered', 'storage:deregistered', 'storage:deleted', 'storage:replaced'] as const) listen(ev);
     node.ledger.emit('storage:registered', { pub: 'p', capacityGB: 4 });
     node.ledger.emit('storage:deregistered', { pub: 'p' });
     node.storage.emit('storage:deleted', { ownerPub: 'o', cids: ['c'] });
@@ -130,37 +131,17 @@ describe('NeuronChainAPI — declared events reach dApps', () => {
     listen('block:final');
     listen('nft:received');
     node.ledger.emit('block:final', { hash: 'h' });
-    node.emit('nft:received', { from: 'sender', tokenId: 't' });
+    node.emit('nft:received', { from: 'sender', to: 'me', tokenId: 't' });
     expect(got).toEqual([
       ['block:final', { hash: 'h' }],
-      ['nft:received', { from: 'sender', tokenId: 't' }],
+      ['nft:received', { from: 'sender', to: 'me', tokenId: 't' }],
     ]);
     await api.stop();
   });
-
-  it('no longer declares block:conflict — nothing in the engine ledger emits it', async () => {
-    const { api, node, got, listen } = await started();
-    listen('block:conflict');
-    node.ledger.emit('block:conflict', { hash: 'h' });
-    node.emit('block:conflict', { hash: 'h' });
-    expect(got).toEqual([]);
-    await api.stop();
-  });
 });
 
-describe('NeuronChainAPI — a payment', () => {
-  it('is signed with the account key the app holds', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    const api = new NeuronChainAPI('testnet'), node = (api as unknown as { node: NeuronNode }).node, keys = await generateKeyPair(), me = engineKeysFromAppPrivate(keys.priv);
-    vi.spyOn(node, 'resolveAccount').mockResolvedValue({ pub: 'x' } as never);
-    const before = vi.spyOn(node, 'checkpointBeforeSend').mockResolvedValue(undefined as never);
-    const create = vi.spyOn(node.ledger, 'createSend').mockResolvedValue({ error: 'no balance' });
-    expect(await api.send(me.pub, 'bob', 5, keys)).toEqual({ error: 'no balance' });
-    expect(create).toHaveBeenCalledWith(me.pub, 'bob', 5, me);
-    expect(before).toHaveBeenCalledWith(me.pub, me, 5);
-    vi.restoreAllMocks();
-  });
-});
+/** What a call that must fail throws, as [code, text]. */
+const refused = (p: Promise<unknown>) => p.then(() => { throw new Error('it was not refused'); }, (e: NeuronError) => { expect(e).toBeInstanceOf(NeuronError); return [e.code, e.message]; });
 
 /**
  * Two people, each with a node of their own over the real ledger, joined by a wire: what one publishes the other
@@ -172,126 +153,131 @@ describe('NeuronChainAPI — two nodes, the app\'s own key pair', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const person = async (name: string) => {
       const node = new NeuronNode('testnet', testIdentityPolicy('testnet')), keys = await generateKeyPair(), me = engineKeysFromAppPrivate(keys.priv);
+      Object.assign(node.store, { isStarted: () => true });
+      Object.assign(node.net, { publishEngineBlock() {}, publishInboxSignal() {} });
       const opened = await node.ledger.openAccount(me.pub, me, testIdentity(me.pub, `nid-${me.pub.slice(0, 8)}`));
-      return { api: new NeuronChainAPI(node), node, keys, pub: me.pub, name, open: opened };
+      const api = new NeuronChainAPI(node);
+      expect(api.registerKey(keys)).toBe(me.pub);
+      return { api, node, keys, pub: me.pub, name, open: opened };
     };
     const alice = await person('alice'), bob = await person('bob');
     for (const [a, b] of [[alice, bob], [bob, alice]] as const) {
       expect(b.node.ledger.addBlock(a.open).success).toBe(true);
       for (const p of [alice, bob]) a.node.ledger.registerAccount({ pub: p.pub, username: p.name, balance: 0, nonce: 0, createdAt: 1, faceMapHash: '' } as never);
-      Object.assign(a.node.net, { publishEngineBlock: (x: Block) => { b.node.ledger.addBlock(x); }, publishInboxSignal() {} });
+      Object.assign(a.node.net, { publishEngineBlock: (x: Block) => { b.node.ledger.addBlock(x); } });
       vi.spyOn(a.node, 'checkpointBeforeSend').mockResolvedValue(undefined);
       vi.spyOn(a.node, 'checkpointBeforeNftSend').mockResolvedValue(undefined);
     }
     return { alice, bob };
   }
 
-  it('one payment, one mint, one transfer and one burn', async () => {
-    const { alice, bob } = await pair(), before = alice.api.getBalance(alice.pub);
-    const paid = await alice.api.send(alice.pub, 'bob', 1_500n, alice.keys);
-    expect(paid.error).toBeUndefined();
-    expect(alice.api.getBalance(alice.pub)).toBe(before - 1_500);
-    expect(bob.node.ledger.getUnclaimedForAccount(bob.pub).map(u => u.amount)).toEqual([1_500]);
+  it('one payment, one mint, one transfer, one claim and one burn', async () => {
+    const { alice, bob } = await pair(), before = alice.api.getAccount(alice.pub).balance!;
+    const paid = await alice.api.send({ from: alice.pub, to: ' Bob ', amount: 1_500n });
+    expect(paid).toMatchObject({ type: 'send', recipient: bob.pub, amount: 1_500n });
+    expect(alice.api.getAccount(alice.pub)).toEqual({ pub: alice.pub, known: true, username: 'alice', balance: before - 1_500, pending: 0, frozen: false });
+    expect(alice.api.listWaitingSends(alice.pub)).toMatchObject([{ sendHash: paid.hash, to: bob.pub, amount: 1_500 }]);
+    expect(bob.api.listIncoming(bob.pub)).toEqual({ payments: [{ from: alice.pub, amount: 1_500 }], nfts: [] });
 
-    const { tokenId, error } = await alice.api.mintNft(alice.pub, 'content', { name: 'x' }, alice.keys);
-    expect(error).toBeUndefined();
-    const kept = await alice.api.mintNft(alice.pub, 'content', { name: 'y' }, alice.keys);
-    expect(await alice.api.transferNft(alice.pub, tokenId!, 'bob', alice.keys)).toEqual({ ok: true });
+    const { tokenId } = await alice.api.mintNft({ owner: alice.pub, contentRef: 'content', meta: { name: 'x' } });
+    const kept = await alice.api.mintNft({ owner: alice.pub, contentRef: 'content' });
+    await alice.api.transferNft({ from: alice.pub, tokenId, to: 'bob' });
     expect(alice.api.listNfts(alice.pub).map(n => n.tokenId)).toEqual([kept.tokenId]);
-    expect(bob.node.ledger.getUnclaimedNftsForAccount(bob.pub).map(u => u.tokenId)).toEqual([tokenId]);
-    expect(await alice.api.burnNft(alice.pub, kept.tokenId!, alice.keys)).toEqual({ ok: true });
+    await bob.api.claimNft({ owner: bob.pub, tokenId });
+    expect(bob.api.listNfts(bob.pub).map(n => n.tokenId)).toEqual([tokenId]);
+    await alice.api.burnNft({ owner: alice.pub, tokenId: kept.tokenId });
     expect(alice.api.listNfts(alice.pub)).toEqual([]);
     expect(bob.api.getChain(alice.pub)).toHaveLength(alice.api.getChain(alice.pub).length);
   });
 
-  it('refuses an amount it would have to round, and another account\'s key, and writes no block', async () => {
+  it('lists a chain newest first, in pages', async () => {
+    const { alice } = await pair();
+    for (let i = 1; i <= 3; i++) await alice.api.send({ from: alice.pub, to: 'bob', amount: i });
+    const page = (o?: { limit?: number; before?: number }) => alice.api.getChain(alice.pub, o).map(b => b.index);
+    expect([page(), page({ limit: 2 }), page({ limit: 2, before: 2 }), page({ limit: 0 })]).toEqual([[3, 2, 1, 0], [3, 2], [1, 0], []]);
+    expect(() => alice.api.getChain(alice.pub, { limit: -1 })).toThrow('limit');
+  });
+
+  it('refuses an amount it would have to round, too much, and an account whose key it was not given, and writes no block', async () => {
     const { alice, bob } = await pair(), length = alice.api.getChain(alice.pub).length;
     for (const amount of [0.4, 1.5, 0, -1, NaN, 2 ** 53, '5' as never]) {
-      expect(await alice.api.send(alice.pub, 'bob', amount, alice.keys), String(amount)).toEqual({ error: 'Amount must be a whole, positive number of milli-UNIT' });
+      expect((await refused(alice.api.send({ from: alice.pub, to: 'bob', amount })))[0], String(amount)).toBe('INVALID_INPUT');
     }
-    const refused = { error: 'This key does not belong to this account' };
-    expect(await alice.api.send(alice.pub, 'bob', 5, bob.keys)).toEqual(refused);
-    expect(await alice.api.mintNft(alice.pub, 'content', {}, bob.keys)).toEqual(refused);
-    expect(await alice.api.transferNft(alice.pub, 'token', 'bob', bob.keys)).toEqual(refused);
-    expect(await alice.api.burnNft(alice.pub, 'token', bob.keys)).toEqual(refused);
+    expect(await refused(alice.api.send({ from: alice.pub, to: 'bob', amount: 10n ** 15n }))).toEqual(['INSUFFICIENT_BALANCE', 'Insufficient balance']);
+    for (const p of [
+      alice.api.send({ from: bob.pub, to: 'alice', amount: 5 }), alice.api.mintNft({ owner: bob.pub, contentRef: 'x' }),
+      alice.api.transferNft({ from: bob.pub, tokenId: 't', to: 'alice' }), alice.api.burnNft({ owner: bob.pub, tokenId: 't' }),
+      alice.api.serveStorage({ account: bob.pub, capacityGB: 1 }), alice.api.readFile('cid', { owner: bob.pub }),
+    ]) expect((await refused(p))[0]).toBe('UNKNOWN_ACCOUNT');
     expect(alice.api.getChain(alice.pub)).toHaveLength(length);
+    expect(alice.api.getAccount('nobody')).toEqual({ pub: 'nobody', known: false, frozen: false });
   });
 
-  it('a transfer to nobody known stops before anything is signed', async () => {
+  it('a payment or transfer to nobody known stops before anything is signed', async () => {
     const { alice } = await pair();
     vi.spyOn(alice.node, 'resolveAccount').mockResolvedValue(null);
-    const { tokenId } = await alice.api.mintNft(alice.pub, 'content', {}, alice.keys);
-    expect(await alice.api.transferNft(alice.pub, tokenId!, 'nobody', alice.keys)).toEqual({ error: 'Recipient not found' });
+    const { tokenId } = await alice.api.mintNft({ owner: alice.pub, contentRef: 'content' });
+    for (const p of [alice.api.transferNft({ from: alice.pub, tokenId, to: 'nobody' }), alice.api.send({ from: alice.pub, to: 'nobody', amount: 1 })]) {
+      expect(await refused(p)).toEqual(['NOT_FOUND', 'Recipient not found']);
+    }
     expect(alice.api.listNfts(alice.pub)).toHaveLength(1);
   });
-});
 
-describe('NeuronChainAPI — a file given out', () => {
-  /** What the store says of each root; the record as the storage manager keeps it. */
-  function files(described: Record<string, { size: number; mimeType: string; encrypted: boolean }>) {
-    const api = new NeuronChainAPI('testnet'), node = (api as unknown as { node: NeuronNode }).node, did: string[] = [], index = new Map<string, { uploaderPub: string }>();
-    Object.assign(node.store, {
-      isStarted: () => true, blockSize: async () => 700,
-      checkAvailability: async (cid: string) => { did.push('described'); return { available: true, isStream: false, meta: described[cid] }; },
-    });
-    const announce = vi.fn(async (cid: string, _size: number, _mime: string | undefined, uploaderPub: string) => { did.push('recorded'); index.set(cid, { uploaderPub }); });
-    Object.assign(node.storage, { getFileIndex: () => index, announceFile: announce });
-    const out = async () => { did.push('sent'); return { providers: ['h'] }; };
-    vi.spyOn(node, 'distributeContent').mockImplementation(out);
-    vi.spyOn(node, 'replaceContent').mockImplementation(out);
-    return { api, announce, did, index };
-  }
-  const keys = {} as never;
+  it('a device that is behind takes in the newer blocks before it signs: signing on the old head would freeze the account', async () => {
+    const { alice, bob } = await pair(), old = alice.api.getChain(alice.pub)[0]!;
+    const phone = new NeuronNode('testnet', testIdentityPolicy('testnet'));
+    Object.assign(phone.store, { isStarted: () => true });
+    Object.assign(phone.net, { publishEngineBlock: (x: Block) => { alice.node.ledger.addBlock(x); }, publishInboxSignal() {} });
+    for (const b of [old, bob.open]) phone.ledger.addBlock(b);
+    phone.ledger.registerAccount({ pub: bob.pub, username: 'bob', balance: 0, nonce: 0, createdAt: 1, faceMapHash: '' } as never);
+    vi.spyOn(phone, 'checkpointBeforeSend').mockResolvedValue(undefined);
+    const api = new NeuronChainAPI(phone), claims = (phone as unknown as { claims: { ownChainIsCurrent(pub: string): Promise<boolean> } }).claims;
+    api.registerKey(alice.keys);
+    const newer = await alice.api.send({ from: alice.pub, to: 'bob', amount: 7 });
+    let asked = 0;
+    vi.spyOn(claims, 'ownChainIsCurrent').mockImplementation(async () => { if (asked++ === 0) { phone.ledger.addBlock(newer); return false; } return true; });
+    const block = await api.send({ from: alice.pub, to: 'bob', amount: 8 });
+    expect([asked, block.index, block.previousHash]).toEqual([2, newer.index + 1, newer.hash]);
+    expect(alice.api.getAccount(alice.pub).frozen).toBe(false);
 
-  it('is entered in its owner\'s record, public only when it is readable without a key', async () => {
-    const f = files({ open: { size: 5, mimeType: 'image/png', encrypted: false }, shut: { size: 6, mimeType: 'text/plain', encrypted: true } });
-    expect(await f.api.distributeContent(['open', 'inner'], 'me', keys)).toEqual({ providers: ['h'] });
-    await f.api.distributeContent('shut', 'me', keys);
-    expect(f.announce.mock.calls).toEqual([['open', 5, 'image/png', 'me', keys, true], ['shut', 6, 'text/plain', 'me', keys, false]]);
-    expect(f.did).toEqual(['described', 'sent', 'recorded', 'described', 'sent', 'recorded']);
-  });
-
-  it('with no description, as JSON has none, is private and as large as its blocks', async () => {
-    const f = files({});
-    await f.api.distributeContent(['a', 'b'], 'me', keys);
-    expect(f.announce.mock.calls).toEqual([['a', 1_400, undefined, 'me', keys, false]]);
-  });
-
-  it('is recorded once, however often it is given out; a new version is recorded as well', async () => {
-    const f = files({ v1: { size: 5, mimeType: 'a/b', encrypted: true }, v2: { size: 9, mimeType: 'a/b', encrypted: true } });
-    await f.api.distributeContent('v1', 'me', keys);
-    await f.api.distributeContent('v1', 'me', keys);
-    await f.api.replaceContent(['v1'], ['v2'], 'me', keys);
-    expect(f.announce.mock.calls.map(c => c[0])).toEqual(['v1', 'v2']);
-  });
-
-  it('that could not be placed yet is recorded all the same: it is stored here and goes out later', async () => {
-    const f = files({ v1: { size: 5, mimeType: 'a/b', encrypted: true } });
-    vi.spyOn((f.api as unknown as { node: NeuronNode }).node, 'distributeContent').mockResolvedValue({ providers: [], error: 'no providers' });
-    expect(await f.api.distributeContent('v1', 'me', keys)).toEqual({ providers: [], error: 'no providers' });
-    expect(f.announce).toHaveBeenCalledOnce();
+    // A relay that says "there is more" and never shows it holds a payment up for seconds, no longer.
+    vi.useFakeTimers();
+    vi.spyOn(claims, 'ownChainIsCurrent').mockResolvedValue(false);
+    const held = api.send({ from: alice.pub, to: 'bob', amount: 9 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await held).index).toBe(newer.index + 2);
+    vi.useRealTimers();
   });
 });
 
 describe('NeuronChainAPI — every read learns the file\'s sources first (S63)', () => {
-  it('for each read method, before the store is asked', async () => {
+  it('for each read method, before the store is asked; asking only this device asks nobody', async () => {
     const api = new NeuronChainAPI('testnet');
     const node = (api as unknown as { node: NeuronNode }).node;
     const calls: string[] = [];
     vi.spyOn(node, 'prepareRead').mockImplementation(async (cid) => { calls.push(`learn ${cid}`); });
-    const reads = ['retrieveWithMeta', 'retrieveWithMetaPublic', 'checkAvailability', 'retrieveStream', 'retrieveAuto', 'retrieveJSON', 'retrieveText'];
-    Object.assign(node.store, { isStarted: () => true }, Object.fromEntries(reads.map(m => [m, async (cid: string) => {
+    const meta = { mimeType: 'text/plain', size: 1 };
+    Object.assign(node.store, { isStarted: () => true, hasLocalBlock: async () => false }, Object.fromEntries(['checkAvailability', 'retrieveStream'].map(m => [m, async (cid: string) => {
       calls.push(`read ${cid}`);
-      return { data: new Uint8Array(), meta: {} };
+      return { stream: new Response(new Uint8Array([5])).body, meta, available: false };
     }])));
-    const keys = {} as never;
-    for (const read of [
-      () => api.retrieveContent('c', keys), () => api.retrieveContentPublic('c'), () => api.checkAvailability('c'), () => api.retrieveStream('c'),
-      () => api.retrieveContentAuto('c'), () => api.retrieveJSON('c', keys), () => api.retrieveText('c', keys),
-    ]) {
+    for (const read of [() => api.readFile('c'), () => api.openFile('c'), () => api.checkFile('c')]) {
       calls.length = 0;
-      await read();
+      expect(await read()).toMatchObject(meta);
       expect(calls).toEqual(['learn c', 'read c']);
     }
+    expect((await api.readFile('c')).data).toEqual(new Uint8Array([5]));
+    calls.length = 0;
+    expect(await api.checkFile('c', { localOnly: true })).toEqual({ here: false });
+    expect(calls).toEqual([]);
+  });
+
+  it('a file nobody shows is NOT_FOUND, and nothing works before the node runs', async () => {
+    const api = new NeuronChainAPI('testnet'), node = (api as unknown as { node: NeuronNode }).node;
+    expect((await refused(api.readFile('c')))[0]).toBe('NOT_STARTED');
+    vi.spyOn(node, 'prepareRead').mockResolvedValue(undefined as never);
+    Object.assign(node.store, { isStarted: () => true, retrieveStream: async () => null });
+    expect((await refused(api.readFile('c')))[0]).toBe('NOT_FOUND');
+    expect((await refused(api.openFile('c')))[0]).toBe('NOT_FOUND');
   });
 });

@@ -14,7 +14,7 @@ beforeEach(async () => {
   ({ sm, store, pub: owner } = w.owner);
   const node = Object.create(NeuronNode.prototype) as NeuronNode;
   const { ledger, localKeys } = sm as unknown as { ledger: NeuronNode['ledger']; localKeys: NeuronNode['localKeys'] };
-  Object.assign(node, { store, storage: sm, ledger, localKeys, on() {}, prepareRead: async () => {} });
+  Object.assign(node, { store, storage: sm, ledger, localKeys, net: { on() {} }, on() {}, prepareRead: async () => {} });
   api = new NeuronChainAPI(node);
 }, 60_000);
 

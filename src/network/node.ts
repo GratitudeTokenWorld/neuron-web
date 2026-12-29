@@ -54,6 +54,8 @@ export interface NodeStats {
 
 /** A server's own-chain write refused for now (node/own-writes.ts); the browser never sees it. */
 const WAIT_FOR_RELAYS = 'the last block is not on enough relays yet: try again shortly';
+/** A write its owner waits for: how often it is tried while the relays catch up, or while this device does, and the pause between. ASSUMED. */
+const OWN_WRITE_TRIES = 6, OWN_WRITE_WAIT_MS = 1_000;
 
 /** File records asked of one relay before a read. */
 const SOURCE_ROWS = 10;
@@ -257,6 +259,7 @@ export class NeuronNode extends EventEmitter {
     // shard so its holders and followers freeze it.
     this.ledger.on('account:equivocated', (ev: unknown) => {
       const e = ev as { accountId: string; a: EngineBlock; b: EngineBlock };
+      this.emit('account:equivocated', { pub: e.accountId });
       try { this.net.publishEngineConflict(this.ledger.getShardOf(e.accountId), e.a, e.b); } catch { /* best-effort */ }
     });
     // Inbound double-spend evidence → verify + freeze the account (idempotent).
@@ -721,6 +724,7 @@ export class NeuronNode extends EventEmitter {
   async recallSend(pub: string, sendHash: string, keys: SignerKeys): Promise<RecallAttempt> {
     const send = this.ledger.getAccountChain(pub).find(b => b.hash === sendHash);
     if (!send || send.type !== 'send') return { error: 'not a send of this account' };
+    if (!await this.catchUpOwnChain(pub)) return { error: WAIT_FOR_RELAYS };
     return await gated(this.ownWriteGate, pub, async (): Promise<RecallAttempt> => {
       const r = await recallSend(this.ledger, this.relayResolveBases(), pub, send, keys);
       if (!r.block) return r;
@@ -785,9 +789,50 @@ export class NeuronNode extends EventEmitter {
       // NFTs too: without it a transferred NFT appeared only after a refresh.
       if ((eb.type === 'send' || eb.type === 'nft-send') && eb.recipient) {
         try { await this.sendEngineInboxSignal(eb); } catch { /* best-effort */ }
+        void this.claims.autoReceiveEngine(eb);   // to another account on this device: a node hears none of its own gossip
       }
     }
     return result;
+  }
+
+  /**
+   * One block of an account of ours, asked for by its owner: caught up first, then `before` (the checkpoint that may have
+   * to precede it; what it returns stops the write), then made, joined and sent. On a server it waits for the block before
+   * it to reach the relays.
+   */
+  async writeOwn(pub: string, make: () => Promise<{ block?: EngineBlock; error?: string }>, before?: () => Promise<string | void>): Promise<{ block?: EngineBlock; error?: string }> {
+    if (!await this.catchUpOwnChain(pub)) return { error: WAIT_FOR_RELAYS };
+    const wait = await before?.();
+    if (wait) return { error: wait };
+    for (let attempt = 0; ; attempt++) {
+      const written = await this.tryWrite(pub, make);
+      if (written) return written;
+      if (attempt >= OWN_WRITE_TRIES) return { error: WAIT_FOR_RELAYS };
+      await new Promise(done => setTimeout(done, OWN_WRITE_WAIT_MS));
+    }
+  }
+
+  /** Undefined: a server's block before it is not on its relays yet. */
+  private tryWrite(pub: string, make: () => Promise<{ block?: EngineBlock; error?: string }>): Promise<{ block?: EngineBlock; error?: string } | undefined> {
+    return gated(this.ownWriteGate, pub, async () => {
+      const made = await make();
+      if (!made.block) return made;
+      const sub = await this.submitBlock(made.block);
+      return sub.success ? made : { error: sub.error ?? 'not accepted' };
+    });
+  }
+
+  /**
+   * A relay that holds more of our chain than we do: another device wrote on it, and a block of ours on the older head
+   * would freeze the account for good. It gets a few seconds to show those blocks; one that only states them, and shows
+   * nothing, must not be able to stop a person's payment. A server, which nobody watches, does not write then (false).
+   */
+  private async catchUpOwnChain(pub: string): Promise<boolean> {
+    for (let attempt = 0; attempt < OWN_WRITE_TRIES; attempt++) {
+      if (await this.claims.ownChainIsCurrent(pub)) return true;
+      await new Promise(done => setTimeout(done, OWN_WRITE_WAIT_MS));
+    }
+    return !this.ownWriteGate;
   }
 
   /** Publish an engine-signed inbox signal to a send's recipient. */
@@ -1021,17 +1066,15 @@ export class NeuronNode extends EventEmitter {
 
   /** Register as a storage provider. capacityGB = 0 deregisters. */
   async registerStorage(pub: string, capacityGB: number, keys: KeyPair): Promise<{ success: boolean; error?: string }> {
-    const submitResult = await gated(this.ownWriteGate, pub, async () => {
-      const result = await this.ledger.createStorageRegister(
-        pub, capacityGB, engineKeysFromAppPrivate(keys.priv), getDeviceId(),
-      );
-      if (!result.block) return { success: false, error: result.error };
-      return this.submitBlock(result.block);
-    }) ?? { success: false, error: WAIT_FOR_RELAYS };
-    if (submitResult.success) {
-      setTimeout(() => this.storage.broadcastStorageStats(pub, keys).catch(() => {}), 2_000);
-    }
-    return submitResult;
+    return this.writeOffer(pub, keys, () => this.ledger.createStorageRegister(pub, capacityGB, engineKeysFromAppPrivate(keys.priv), getDeviceId()));
+  }
+
+  /** A server's program asks again by itself (storage-node/headless-node.ts), so there it is one try and no request of its own. */
+  private async writeOffer(pub: string, keys: KeyPair, make: () => Promise<{ block?: EngineBlock; error?: string }>): Promise<{ success: boolean; error?: string }> {
+    const { block, error } = await (this.ownWriteGate ? this.tryWrite(pub, make) : this.writeOwn(pub, make)) ?? { error: WAIT_FOR_RELAYS };
+    if (!block) return { success: false, error };
+    setTimeout(() => this.storage.broadcastStorageStats(pub, keys).catch(() => {}), 2_000);
+    return { success: true };
   }
 
   /**
@@ -1044,15 +1087,7 @@ export class NeuronNode extends EventEmitter {
 
   /** Deregister from the storage ledger entirely. */
   async deregisterStorage(pub: string, keys: KeyPair): Promise<{ success: boolean; error?: string }> {
-    const submitResult = await gated(this.ownWriteGate, pub, async () => {
-      const result = await this.ledger.createStorageDeregister(pub, engineKeysFromAppPrivate(keys.priv));
-      if (!result.block) return { success: false, error: result.error };
-      return this.submitBlock(result.block);
-    }) ?? { success: false, error: WAIT_FOR_RELAYS };
-    if (submitResult.success) {
-      setTimeout(() => this.storage.broadcastStorageStats(pub, keys).catch(() => {}), 2_000);
-    }
-    return submitResult;
+    return this.writeOffer(pub, keys, () => this.ledger.createStorageDeregister(pub, engineKeysFromAppPrivate(keys.priv)));
   }
 
   /** Distribute stored CIDs to network providers. Pass every CID that must be held together (e.g. metaCid + contentCid). */
