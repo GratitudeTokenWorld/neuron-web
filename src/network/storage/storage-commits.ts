@@ -43,6 +43,8 @@ export interface CommitDeps {
   ownWriteGate?: () => OwnWriteGate | undefined;
   /** Writes the checkpoint that locks the fee for what `pub` stores, if one is due (node/checkpoints.ts); `mine`: this device wrote its last commit. An error: not now. */
   lockFee?: (pub: string, mine: boolean) => Promise<string | undefined>;
+  /** A commit was written: what is stored for this account changed. */
+  written?: (pub: string) => void;
 }
 
 /** The latest commit on an account's chain (the record it declared), if any. */
@@ -133,7 +135,7 @@ export class StorageCommits {
       return { error: res.error };
     }
     console.log(`[StorageManager] Storage committed for ${pub.slice(0, 12)}…: ${c.fileCount} file(s), ${c.storedBytes} B`);
-    if (res.block) this.noteWrote(pub, res.block.hash);
+    if (res.block) { this.noteWrote(pub, res.block.hash); this.deps.written?.(pub); }
     return { block: res.block };
   }
 

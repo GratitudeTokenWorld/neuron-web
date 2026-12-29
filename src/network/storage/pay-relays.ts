@@ -1,0 +1,82 @@
+/**
+ * The referees of the daily pay (engine/content/day-pay.ts), reached over the relays this device knows. A day pays by what ALL of them have, so what counts
+ * is each referee's own signed answer, never how many addresses answered: anybody may run a relay, and one that keeps silent or lies would else stop all pay.
+ */
+
+import { hashHex, utf8ToBytes } from '../../engine/core/hash';
+import { myPayAnswerPayload, myPayPayload, parseMyPay, type LinesPost, type MyPay, type ShelfPost } from '../../engine/content/day-pay';
+import { verify } from '../../engine/core/keys';
+import type { OwnCheckTransport } from './own-check';
+
+export interface PayRelaysDeps {
+  bases: () => readonly string[];
+  network: () => string;
+  referees: () => ReadonlySet<string>;
+  sign: (payload: string, pub: string) => string;
+  fetch?: typeof fetch;
+}
+
+export class PayRelays implements OwnCheckTransport {
+  /** Referee → the address it last answered at. */
+  private readonly at = new Map<string, string>();
+  constructor(private readonly deps: PayRelaysDeps) {}
+
+  private fetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+    return (this.deps.fetch ?? ((...a) => fetch(...a)))(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  }
+
+  /** The addresses of the referees, found by a question `pub` signs; none while one of them has not shown itself. */
+  async relays(pub: string): Promise<readonly string[]> {
+    const known = () => [...this.deps.referees()].map(r => this.at.get(r));
+    if (known().some(b => b === undefined)) await this.mine(pub);
+    const all = known();
+    return all.every((b): b is string => b !== undefined) ? [...new Set(all)] : [];
+  }
+
+  /** What each referee has of this account. Undefined: one of them did not answer. */
+  async mine(pub: string): Promise<MyPay[] | undefined> {
+    const { deps } = this, network = deps.network(), referees = deps.referees(), ts = Date.now(), sig = deps.sign(myPayPayload(network, pub, ts), pub);
+    const q = new URLSearchParams({ network, pub, ts: String(ts), sig }), got = new Map<string, MyPay>();
+    await Promise.all(deps.bases().map(async (base) => {
+      try {
+        const r = await this.fetch(`${base}/my-pay?${q}`, {}, 8_000);
+        if (!r.ok) return;
+        const text = await r.text(), by = r.headers.get('x-referee') ?? '', under = r.headers.get('x-referee-sig') ?? '';
+        if (!referees.has(by) || got.has(by) || !verify(under, myPayAnswerPayload(sig, hashHex(utf8ToBytes(text))), by)) return;
+        const answer = parseMyPay(JSON.parse(text));
+        if (!answer) return;
+        got.set(by, answer);
+        this.at.set(by, base);
+      } catch { /* not there now */ }
+    }));
+    return referees.size > 0 && [...referees].every(r => got.has(r)) ? [...got.values()] : undefined;
+  }
+
+  /** What it said, also to refuse. Undefined: nothing, or that it cannot say now. */
+  private async tell(base: string, path: string, body: unknown, timeoutMs = 8_000): Promise<Record<string, unknown> | undefined> {
+    try {
+      const r = await this.fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': this.deps.network() }, body: JSON.stringify(body) }, timeoutMs);
+      if (r.status === 429 || r.status >= 500 || r.status === 404) return undefined;
+      const said = await r.json() as unknown;
+      return said && typeof said === 'object' ? said as Record<string, unknown> : undefined;
+    } catch {
+      for (const [r, b] of this.at) if (b === base) this.at.delete(r);   // looked for anew the next time
+      return undefined;
+    }
+  }
+  private readonly result = (said: Record<string, unknown> | undefined): string | undefined => (typeof said?.result === 'string' ? said.result.slice(0, 40) : undefined);
+
+  async lines(post: LinesPost): Promise<Array<string | undefined>> { return Promise.all((await this.relays(post.owner)).map(b => this.tell(b, '/lines', post).then(this.result))); }
+  async shelf(post: ShelfPost): Promise<Array<[string, string | undefined]>> {
+    return Promise.all((await this.relays(post.shelf.holder)).map(async (b): Promise<[string, string | undefined]> => [b, this.result(await this.tell(b, '/shelf', post, 20_000))]));
+  }
+
+  ask(relay: string, q: { holder: string; ts: number; sig: string }): Promise<unknown> { return this.tell(relay, '/own-check', q); }
+  answer(relay: string, a: { holder: string; hash: string; sig: string }): Promise<unknown> { return this.tell(relay, '/own-answer', a); }
+  async prove(relay: string, holder: string, token: string, proof: Uint8Array): Promise<unknown> {
+    try {
+      const r = await this.fetch(`${relay}/own-proof?${new URLSearchParams({ holder, token })}`, { method: 'POST', headers: { 'x-network': this.deps.network() }, body: proof as Uint8Array<ArrayBuffer> }, 50_000);
+      return await r.json() as unknown;
+    } catch { return undefined; }
+  }
+}

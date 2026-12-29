@@ -8,5 +8,7 @@
     "types": ["node"],
     "lib": ["ES2022"]
   },
-  "include": ["relay/**/*.ts"]
+  "include": ["relay/**/*.ts"],
+  // Complete devices and relays in one process: browser and node types, so tsconfig.headless.json.
+  "exclude": ["relay/day-pay-devices.test.ts"]
 }

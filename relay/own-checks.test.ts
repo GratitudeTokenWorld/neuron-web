@@ -4,7 +4,7 @@ import { randomBytes } from 'crypto';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { encodeWalk, numberOfWalk, ownAskPayload, signAnswer, signDayShelf } from '../src/engine/content/day-check.js';
-import { onShelf, signLines, type HeldLine } from '../src/engine/content/day-pay.js';
+import { lineOnShelf, onShelf, signLines, type HeldLine } from '../src/engine/content/day-pay.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { pathInGroups, pieceGroups, rootOfGroups, Shelf, type WalkStep } from '../src/engine/content/shelf-root.js';
 import { acceptLines, acceptShelf, clearDayPay } from './day-pay.js';
@@ -12,7 +12,7 @@ import { answerOwn, askOwn, clearOwnChecks, loadOwnChecks, ownPassed, proveOwn }
 import { dayPassed } from './day-checks.js';
 
 /** A holder with one real block, checked by a relay as in a network of fewer than 20 people. */
-const N = 'testnet', DAY = STORAGE_EPOCH_MS, D = 20_000, NOON = D * DAY + DAY / 2;
+const PART = 'aa'.repeat(4), N = 'testnet', DAY = STORAGE_EPOCH_MS, D = 20_000, NOON = D * DAY + DAY / 2;
 const relay = generateKeyPair(), owner = generateKeyPair(), h = generateKeyPair(), archive = { personOf: (p: string) => p, reservedOf: () => 1e9 };
 const block = new Uint8Array(randomBytes(300_000)), groups = pieceGroups(block), salt = 'ab'.repeat(16);
 let shelf: Shelf, signed: ReturnType<typeof signDayShelf>, random: ReturnType<typeof vi.spyOn>;
@@ -22,12 +22,12 @@ beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
   random = vi.spyOn(Date, 'now').mockReturnValue(NOON);
   const blocks = [{ cid: 'realname', name: 'hidden', size: block.length, pieces: rootOfGroups(groups) }];
-  const line = { person: onShelf(salt, owner.pub), owner: onShelf(salt, owner.pub), commit: onShelf(salt, `${N}|${owner.pub}|${h.pub}|${NOON}`), blocks };
+  const line = { person: onShelf(salt, owner.pub), ...lineOnShelf(N, h.pub, salt, { owner: owner.pub, part: PART, number: NOON }), blocks };
   shelf = new Shelf([line]);
-  const held: HeldLine = { owner: owner.pub, person: owner.pub, number: NOON, filesRoot: shelf.lines[0]!.filesRoot, bytes: block.length };
-  expect(acceptLines(N, signLines({ network: N, owner: owner.pub, number: NOON, lines: [{ holder: h.pub, filesRoot: held.filesRoot, bytes: held.bytes }] }, p => sign(p, owner.priv)), archive, NOON)).toBe('stored');
+  const held: HeldLine = { owner: owner.pub, part: PART, person: owner.pub, number: NOON, filesRoot: shelf.lines[0]!.filesRoot, bytes: block.length };
+  expect(acceptLines(N, signLines({ network: N, owner: owner.pub, part: PART, number: NOON, lines: [{ holder: h.pub, filesRoot: held.filesRoot, bytes: held.bytes }] }, p => sign(p, owner.priv)), archive, NOON)).toBe('stored');
   signed = signDayShelf({ network: N, day: D, holder: h.pub, root: shelf.root }, p => sign(p, h.priv));
-  expect(acceptShelf(N, { shelf: signed, salt, lines: [[owner.pub, NOON]] }, archive, NOON)).toBe('stored');
+  expect(acceptShelf(N, { shelf: signed, salt, lines: [[owner.pub, PART, NOON]] }, archive, NOON)).toBe('stored');
 });
 afterEach(() => { random.mockRestore(); vi.restoreAllMocks(); });
 

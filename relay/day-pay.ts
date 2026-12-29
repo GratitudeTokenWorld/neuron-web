@@ -9,12 +9,13 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { dayOf } from '../src/engine/content/checker-draw.js';
 import type { DayShelf } from '../src/engine/content/day-check.js';
 import {
+  myPayAnswerPayload, myPayPayload,
   addDay, agreedHolders, closedPayload, closeMonth, isShelfOf, parseLines, parseShelfPost, parseStatement, signStatement, statementToWire,
-  type DayStatement, type HeldLine, type Month, type Rows, type Storer,
+  type DayStatement, type HeldLine, type Month, type Rows, type ShelfPost, type Storer,
 } from '../src/engine/content/day-pay.js';
 import { COLLECT_PERIODS, collectable, PAID_COPIES, payPeriodOf, PERIOD_DAYS } from '../src/engine/content/escrow.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
-import type { Hex } from '../src/engine/core/hash.js';
+import { hashHex, utf8ToBytes, type Hex } from '../src/engine/core/hash.js';
 import { sign, verify } from '../src/engine/core/keys.js';
 import { isPeerRelay } from './attendance.js';
 import { DAY_PAY_FILE } from './config.js';
@@ -39,7 +40,7 @@ interface Version { number: number; filesRoot: Hex; bytes: number; /** The day a
 /** Days on which a holder's lines were the same, so they are kept once. */
 interface Run { lines: HeldLine[]; days: Map<number, { shelf: DayShelf; salt: string }> }
 interface Net {
-  lines: Map<Hex, Map<Hex, Version[]>>;           // owner → holder → newest first
+  lines: Map<Hex, Map<string, Version[]>>;        // owner → `holder part` → newest first
   shelves: Map<Hex, Run[]>;                       // holder → its runs
   statements: Map<number, Map<Hex, DayStatement>>;
   months: Map<number, { sums: Month; days: Set<number> }>;
@@ -80,16 +81,16 @@ export function acceptLines(network: string, raw: unknown, a: Archive, now = Dat
   if (!post) return 'malformed';
   if (Math.abs(now - post.number) > CLOCK_MS) return 'not-now';
   if (!a.personOf(post.owner)) return 'not-a-person';
-  const mine = n.lines.get(post.owner) ?? new Map<Hex, Version[]>(), sum = () => [...mine.values()].reduce((s, v) => s + v[0]!.bytes, 0);
-  const before = sum(), fresh = post.lines.filter(l => (mine.get(l.holder)?.[0]?.number ?? -1) < post.number);
-  const after = before + fresh.reduce((s, l) => s + l.bytes - (mine.get(l.holder)?.[0]?.bytes ?? 0), 0);
+  const mine = n.lines.get(post.owner) ?? new Map<string, Version[]>(), key = (l: { holder: Hex }): string => `${l.holder} ${post.part}`, sum = () => [...mine.values()].reduce((s, v) => s + v[0]!.bytes, 0);
+  const before = sum(), fresh = post.lines.filter(l => (mine.get(key(l))?.[0]?.number ?? -1) < post.number);
+  const after = before + fresh.reduce((s, l) => s + l.bytes - (mine.get(key(l))?.[0]?.bytes ?? 0), 0);
   // A message that only takes away stands, or an owner over its bound could never come under it.
   if (after > before && after > PAID_COPIES * a.reservedOf(post.owner)) return 'more-than-reserved';
-  if (new Set([...mine.keys(), ...fresh.filter(l => l.bytes > 0).map(l => l.holder)]).size > MAX_HOLDERS) return 'more-than-reserved';
+  if (new Set([...mine.keys(), ...fresh.filter(l => l.bytes > 0).map(key)]).size > MAX_HOLDERS) return 'more-than-reserved';
   for (const { holder, filesRoot, bytes } of fresh) {
-    const had = mine.get(holder);
+    const had = mine.get(key({ holder }));
     if (!had && bytes === 0) continue;
-    mine.set(holder, [{ number: post.number, filesRoot, bytes }, ...(had ?? []).map(v => ({ ...v, gone: v.gone ?? today })).filter(v => v.gone >= today - GONE_DAYS)]);
+    mine.set(key({ holder }), [{ number: post.number, filesRoot, bytes }, ...(had ?? []).map(v => ({ ...v, gone: v.gone ?? today })).filter(v => v.gone >= today - GONE_DAYS)]);
   }
   if (mine.size > 0) n.lines.set(post.owner, mine);
   saver.mark();
@@ -97,13 +98,15 @@ export function acceptLines(network: string, raw: unknown, a: Archive, now = Dat
 }
 
 /** The lines a holder has now, and the ones an owner gave. */
-export function linesFor(network: string, pub: Hex, a: Archive): { held: HeldLine[]; given: Array<{ holder: Hex; number: number; filesRoot: Hex; bytes: number }> } {
+export function linesFor(network: string, pub: Hex, a: Archive): { held: HeldLine[]; given: Array<{ holder: Hex; part: string; number: number; filesRoot: Hex; bytes: number }> } {
   const n = netOf(network), held: HeldLine[] = [];
   for (const [owner, m] of n.lines) {
-    const v = m.get(pub)?.[0], person = v && v.bytes > 0 ? a.personOf(owner) : undefined;
-    if (v && person) held.push({ owner, person, number: v.number, filesRoot: v.filesRoot, bytes: v.bytes });
+    for (const [key, [v]] of m) {
+      const [holder, part] = key.split(' ') as [Hex, string], person = holder === pub && v!.bytes > 0 ? a.personOf(owner) : undefined;
+      if (person) held.push({ owner, part, person, number: v!.number, filesRoot: v!.filesRoot, bytes: v!.bytes });
+    }
   }
-  return { held, given: [...n.lines.get(pub) ?? []].map(([holder, [v]]) => ({ holder, number: v!.number, filesRoot: v!.filesRoot, bytes: v!.bytes })) };
+  return { held, given: [...n.lines.get(pub) ?? []].map(([key, [v]]) => ({ holder: key.split(' ')[0]!, part: key.split(' ')[1]!, number: v!.number, filesRoot: v!.filesRoot, bytes: v!.bytes })) };
 }
 
 // ── A holder's shelf of the day ──────────────────────────────────────────────
@@ -116,11 +119,11 @@ export function acceptShelf(network: string, raw: unknown, a: Archive, now = Dat
   if (known) return known.root.hash === shelf.root.hash ? 'known' : 'second';
   if (!a.personOf(holder)) return 'not-a-person';
   const lines: HeldLine[] = [];
-  for (const [owner, number] of post.lines) {
-    const v = n.lines.get(owner)?.get(holder)?.find(x => x.number === number && (x.gone === undefined || x.gone >= today - GONE_DAYS)), person = v && a.personOf(owner);
+  for (const [owner, part, number] of post.lines) {
+    const v = n.lines.get(owner)?.get(`${holder} ${part}`)?.find(x => x.number === number && (x.gone === undefined || x.gone >= today - GONE_DAYS)), person = v && a.personOf(owner);
     // One that is on no owner's list would water the walk down: the shelf falls with it.
     if (!v || !person || v.bytes === 0) return 'unknown-line';
-    lines.push({ owner, person, number, filesRoot: v.filesRoot, bytes: v.bytes });
+    lines.push({ owner, part, person, number, filesRoot: v.filesRoot, bytes: v.bytes });
   }
   if (!isShelfOf(post, lines)) return 'other-root';
   keepShelf(n, holder, today, { shelf, salt }, lines);
@@ -345,9 +348,8 @@ async function take(req: IncomingMessage, res: ServerResponse, accept: (network:
 export const handleLines = (req: IncomingMessage, res: ServerResponse, archive: (network: string) => Archive): Promise<void> => take(req, res, (n, b) => acceptLines(n, b, archive(n)));
 export const handleShelf = (req: IncomingMessage, res: ServerResponse, archive: (network: string) => Archive): Promise<void> => take(req, res, (n, b) => acceptShelf(n, b, archive(n)));
 
-export const myPayPayload = (network: string, pub: Hex, ts: number): string => `my-pay-v1|${network}|${pub}|${ts}`;
-/** GET /my-pay?network=&pub=&ts=&sig=: a device's lines and its person's pay; signed, for who stores for whom is told to nobody else. */
-export function handleMyPay(req: IncomingMessage, res: ServerResponse, archive: (network: string) => Archive, referees: (network: string) => readonly Hex[]): void {
+/** GET /my-pay?network=&pub=&ts=&sig=: a device's lines and its person's pay (`myPayPayload`), signed: a device counts referees, not addresses. */
+export function handleMyPay(req: IncomingMessage, res: ServerResponse, archive: (network: string) => Archive, referees: (network: string) => readonly Hex[], me: { pub: Hex; priv: Hex }): void {
   if (limited(req, res)) return;
   const q = new URL(req.url!, 'http://localhost').searchParams, network = networkParam(q), pub = q.get('pub') ?? '', ts = Number(q.get('ts')), sig = q.get('sig') ?? '';
   if (!/^0[23][0-9a-f]{64}$/.test(pub) || !/^[0-9a-f]{128}$/.test(sig) || !(Math.abs(Date.now() - ts) <= CLOCK_MS) || !verify(sig, myPayPayload(network, pub, ts), pub)) {
@@ -355,7 +357,11 @@ export function handleMyPay(req: IncomingMessage, res: ServerResponse, archive: 
     return;
   }
   const a = archive(network), person = a.personOf(pub);
-  send(res, 200, { ...linesFor(network, pub, a), shelf: shelfOn(network, pub, dayOf(Date.now()))?.root.hash ?? null, ...(person ? { pay: payView(network, person, referees(network)) } : {}) });
+  const body = JSON.stringify({ ...linesFor(network, pub, a), shelf: shelfOn(network, pub, dayOf(Date.now()))?.root.hash ?? null, ...(person ? { pay: payView(network, person, referees(network)) } : {}) });
+  res.writeHead(200, {
+    ...json, 'Access-Control-Expose-Headers': 'x-referee, x-referee-sig', 'x-referee': me.pub, 'x-referee-sig': sign(myPayAnswerPayload(sig, hashHex(utf8ToBytes(body))), me.priv),
+  });
+  res.end(body);
 }
 
 /** GET /day-pay?network=&from=&closed=: every statement here from that day on, and the closed periods from that one on. For the other relays only. */
@@ -376,7 +382,7 @@ export const setOwnKey = (pub: Hex): void => { ownKeys.add(pub); };
 export function handleShelfDay(req: IncomingMessage, res: ServerResponse): void {
   if (!isPeerRelay(req)) { send(res, 403, {}); return; }
   const q = new URL(req.url!, 'http://localhost').searchParams, day = Number(q.get('day')), n = nets.get(networkParam(q)), run = n && runOn(n, q.get('holder') ?? '', day), on = run?.days.get(day);
-  send(res, on ? 200 : 404, on ? { post: { ...on, lines: run!.lines.map(l => [l.owner, l.number]) }, lines: run!.lines } : {});
+  send(res, on ? 200 : 404, on ? { post: { ...on, lines: run!.lines.map(l => [l.owner, l.part, l.number]) } satisfies ShelfPost, lines: run!.lines } : {});
 }
 
 // ── Disk ─────────────────────────────────────────────────────────────────────

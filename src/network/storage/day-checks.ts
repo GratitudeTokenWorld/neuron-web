@@ -17,7 +17,7 @@ import { dayAskPayload } from './day-shelf';
 
 /** Seats taken from the relays' answers; three times the holders there are for each person is what to expect. ASSUMED. */
 export const MAX_SEATS = 50;
-const KEY = 'neuronchain_day_checks';
+const KEY = 'neuronchain_day_checks', UNTOLD = 'neuronchain_day_results';
 
 export interface DayCheckDeps {
   store: Pick<SmokeStore, 'isStarted' | 'askWalk'>;
@@ -29,7 +29,8 @@ export interface DayCheckDeps {
   referees: () => ReadonlySet<string>;
   /** What each relay answers when this device asks for its seats, unverified. */
   seats: (me: string) => Promise<unknown[]>;
-  report: (r: CheckResult) => Promise<unknown>;
+  /** Hands it to every relay; true once all have it. */
+  report: (r: CheckResult) => Promise<boolean>;
   findAddresses: (pubs: string[]) => Promise<unknown>;
   addrOf: (pub: string) => string | undefined;
   memory: { get(key: string): string | null; set(key: string, value: string): void };
@@ -64,6 +65,7 @@ export class DayChecker {
           if (s && s.day === day && s.checker === me && !seats.has(s.holder)) seats.set(s.holder, s);
         }
       }
+      await this.retell(day);
       const at = this.plan(day, me), left = (day + 1) * STORAGE_EPOCH_MS - now;
       // Rounds are hourly, so nothing is planned for the last hour and a half.
       for (const h of seats.keys()) at[h] ??= now + Math.floor((deps.random ?? Math.random)() * Math.max(0, left - STORAGE_EPOCH_MS / 16));
@@ -74,6 +76,19 @@ export class DayChecker {
       for (const s of due) if (await this.check(s, me, at)) checked++;
       return checked;
     } finally { this.running = false; }
+  }
+
+  // A day is paid by what every relay heard, so one that was restarting hears it later; they take a result until the next day is over.
+  private untold(): CheckResult[] {
+    try { const l = JSON.parse(this.deps.memory.get(UNTOLD) ?? '[]') as unknown; return Array.isArray(l) ? l as CheckResult[] : []; } catch { return []; }
+  }
+  private keepUntold(l: CheckResult[]): void { this.deps.memory.set(UNTOLD, JSON.stringify(l.slice(-2 * MAX_SEATS))); }
+  private async retell(day: number): Promise<void> {
+    const all = this.untold();
+    if (all.length === 0) return;
+    const left: CheckResult[] = [];
+    for (const r of all) if (r.day >= day - 1 && !await this.deps.report(r).catch(() => false)) left.push(r);
+    this.keepUntold(left);
   }
 
   private async check(seat: Seat, me: string, at: Record<string, number>): Promise<boolean> {
@@ -96,7 +111,7 @@ export class DayChecker {
     if (!got || !given) return false;
     const { shelf: s, pi } = given as { shelf: DayShelf; pi: string }, { verdict, why } = judge(s, me, pi, got);
     const result = signResult({ network, day, holder, checker: me, verdict, shelf: s.root.hash, ms: Math.round(got.ms), bytes: s.root.bytes, why }, p => deps.sign(p, me));
-    await deps.report(result).catch(() => {});
+    if (!await deps.report(result).catch(() => false)) this.keepUntold([...this.untold(), result]);
     console.log(`[StorageManager] Drawn check of ${holder.slice(0, 12)}…: ${verdict}${why ? ` (${why})` : ''}, ${(got.ms / 1000).toFixed(2)} s over ${(s.root.bytes / 1_048_576).toFixed(1)} MB for ${s.root.people} people. Only measured`);
     return true;
   }

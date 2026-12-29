@@ -1,0 +1,366 @@
+import { TEST_DATA_DIR } from './test-data-dir.js';
+import './test-peer.js';
+import path from 'path';
+import { Readable } from 'stream';
+import { describe, expect, it, vi } from 'vitest';
+import { HOUR, net, world, type World } from '../src/network/storage/test-world';
+import { mySeatsPayload, parseResult, signSeat, type CheckResult } from '../src/engine/content/day-check';
+import { DAY_SLOTS, dayOf } from '../src/engine/content/checker-draw';
+import { verify } from '../src/engine/core/keys';
+import { TEST_ATTESTERS } from '../src/engine/core/test-identity';
+import type { DayCheckDeps } from '../src/network/storage/day-checks';
+import { dayAskPayload } from '../src/network/storage/day-shelf';
+import { lineAskPayload, type LineAsk } from '../src/network/storage/line-book';
+import { OwnerLines, planLines, type OwnerLinesDeps } from '../src/network/storage/owner-lines';
+import type { PayRelays } from '../src/network/storage/pay-relays';
+import { fileBlocks } from '../src/network/smoke/pieces';
+import type { LocalBlocks } from '../src/network/smoke/local-blocks';
+import { signStorageMsg } from '../src/network/storage-signing';
+
+/**
+ * The daily pay between complete devices (src/network/storage/test-world.ts) and two relays, each a copy of the relay's own modules: an owner's lines, the
+ * holders' shelves, the relays' check and a drawn person's. What the relays make of it over a month: day-pay.test.ts.
+ */
+
+type Pay = typeof import('./day-pay.js');
+type Own = typeof import('./own-checks.js');
+interface Relay { base: string; key: { pub: string; priv: string }; pay: Pay; own: Own; down?: boolean }
+let n = 0;
+const N = 'testnet', GB = 1024 ** 3;
+const archive = { personOf: (p: string) => p, reservedOf: () => GB };
+
+async function relay(key: Relay['key'], base: string): Promise<Relay> {
+  vi.resetModules();
+  n++;
+  process.env.DAY_PAY_FILE = path.join(TEST_DATA_DIR, `dev-pay-${n}.json`); process.env.OWN_CHECKS_FILE = path.join(TEST_DATA_DIR, `dev-own-${n}.json`);
+  const pay = await import('./day-pay.js'), own = await import('./own-checks.js');
+  delete process.env.DAY_PAY_FILE; delete process.env.OWN_CHECKS_FILE;
+  return { base, key, pay, own };
+}
+
+/** `fetch` as the devices use it: to the relays' own handlers. An address that is no referee's never answers. */
+function reachable(relays: Relay[]): void {
+  let ip = 0;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    const r = relays.find(x => url.startsWith(`${x.base}/`));
+    if (!r || r.down) throw new Error('no answer');
+    const at = url.slice(r.base.length), body = init.body as string | Uint8Array | undefined;
+    const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(body as string)]), {
+      url: at, method: init.method ?? 'GET', headers: init.headers ?? {}, socket: { remoteAddress: `198.51.${(ip >> 8) & 255}.${ip++ & 255}` } }) as never;
+    let status = 0, headers: Record<string, string> = {}, out = '';
+    const res = { writeHead: (s: number, h: Record<string, string>) => { status = s; headers = h; }, end: (b?: string) => { out = b ?? ''; } } as never;
+    if (at.startsWith('/my-pay')) r.pay.handleMyPay(req, res, () => archive, () => relays.map(x => x.key.pub), r.key);
+    else if (at === '/lines') await r.pay.handleLines(req, res, () => archive);
+    else if (at === '/shelf') await r.pay.handleShelf(req, res, () => archive);
+    else await r.own.handleOwnCheck(req, res, r.key, () => true);
+    return new Response(out, { status, headers });
+  });
+}
+/** From the disk, unlike a deletion, which a signed shelf puts off. */
+const lose = (d: World['others'][number], cid: string) => (d.store as unknown as { blocks: LocalBlocks }).blocks.delete(cid);
+
+/** A paying owner's file on ten devices; early in a day, so nothing here runs past it. */
+async function stored() {
+  const kept = new Map<string, string>();
+  vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); } });
+  const w = await world(12), relays = [await relay(TEST_ATTESTERS[0]!, 'http://r0'), await relay(TEST_ATTESTERS[1]!, 'http://r1')];
+  reachable(relays);
+  const pays = (d: World['owner']) => {
+    d.sm.setPayBases(() => ['http://r0', 'http://nobody', 'http://r1']);
+    Object.assign((d.inner.ownerLines as unknown as { deps: OwnerLinesDeps }).deps, { reservedOf: () => GB });
+  };
+  for (const d of [w.owner, ...w.others]) pays(d);
+  await w.publish();
+  const held = await w.having(), midnight = () => { vi.setSystemTime((dayOf(Date.now()) + 1) * 24 * HOUR + HOUR); };
+  midnight();
+  const given = await w.owner.inner.ownerLines.round();
+  const lay = async () => { for (const d of held) await d.inner.dayShelf.round(); };
+  const restart = async (d: World['owner']) => { const again = await w.restart(d); pays(again); return again; };
+  return { ...w, relays, held, given, lay, restart, midnight };
+}
+
+describe('from an owner\'s copies to shelves both relays can pay by', () => {
+  it('the owner gives each holder a line, each holder a shelf of it, and each relay checks it once in the day', async () => {
+    const w = await stored(), day = dayOf(Date.now());
+    expect(w.given).toBe(10);
+    const ask = vi.spyOn(w.owner.store, 'askLine');
+    expect(await w.owner.inner.ownerLines.round()).toBe(0);              // nothing changed: nobody is asked, nothing given
+    expect(ask).not.toHaveBeenCalled();
+    await w.lay();
+    for (const h of w.held) {
+      const mine = h.inner.dayShelf.signedOn(day)!;
+      expect(mine.root).toMatchObject({ people: 1, bytes: w.bytes });
+      for (const r of w.relays) expect(r.pay.shelfOn(N, h.pub, day)?.root).toEqual(mine.root);
+    }
+    const [h] = w.held;
+    for (let i = 0; i < DAY_SLOTS - 3; i++) { await h!.inner.ownCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
+    for (const r of w.relays) expect(r.own.ownPassed(N, day, h!.pub)).toBe(h!.inner.dayShelf.signedOn(day)!.root.hash);
+  }, 120_000);
+
+  it('a block missing from the disk fails the relays\' check of that day', async () => {
+    const w = await stored(), day = dayOf(Date.now()), [h] = w.held;
+    await w.lay();
+    for (const c of w.cids.slice(1)) await lose(h!, c);
+    for (let i = 0; i < DAY_SLOTS - 3; i++) { await h!.inner.ownCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
+    for (const r of w.relays) expect(r.own.ownPassed(N, day, h!.pub)).toBeUndefined();
+  }, 120_000);
+
+  it('with one referee silent there is no shelf; it is laid when that one is back; a stranger\'s silent relay stops nothing', async () => {
+    const w = await stored(), day = dayOf(Date.now()), [h] = w.held;
+    w.relays[1]!.down = true;
+    await h!.inner.dayShelf.round();
+    expect(h!.inner.dayShelf.signedOn(day)).toBeUndefined();
+    w.relays[1]!.down = false;
+    await h!.inner.dayShelf.round();
+    for (const r of w.relays) expect(r.pay.shelfOn(N, h!.pub, day)).toBeDefined();
+  }, 120_000);
+
+  it('a shelf one relay did not take in is handed to it again', async () => {
+    const w = await stored(), day = dayOf(Date.now()), [h] = w.held, through = globalThis.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => (url === 'http://r1/shelf' ? Promise.reject(new Error('cut')) : through(url, init)));
+    await h!.inner.dayShelf.round();
+    expect(w.relays.map(r => !!r.pay.shelfOn(N, h!.pub, day))).toEqual([true, false]);
+    vi.stubGlobal('fetch', through);
+    const again = await w.restart(h!);
+    await again.inner.dayShelf.round();
+    expect(w.relays.map(r => r.pay.shelfOn(N, h!.pub, day)?.root)).toEqual([again.inner.dayShelf.signedOn(day)!.root, again.inner.dayShelf.signedOn(day)!.root]);
+  }, 120_000);
+
+  it('a file that came after the last line, its owner gone since, does not cost the holder the line it has', async () => {
+    const w = await stored(), more = await w.owner.store.store(new Uint8Array(30_000).fill(7)), before = w.relays[0]!.pay.linesFor(N, w.owner.pub, archive).given;
+    w.owner.inner.files.index.set(more, { cid: more, sizeBytes: 30_000, timestamp: Date.now(), uploaderPub: w.owner.pub, public: true });
+    await w.owner.sm.distributeContent(more, w.owner.pub, w.owner.app, []);
+    await vi.waitFor(() => expect(w.owner.sm.holderCounts(more).live).toBe(10), { timeout: 20_000 });
+    net.off.add(w.owner.addr);
+    await w.lay();
+    for (const h of w.held) expect(h.inner.dayShelf.signedOn(dayOf(Date.now()))!.root.bytes).toBe(w.bytes);
+    net.off.delete(w.owner.addr);
+    vi.setSystemTime(Date.now() + HOUR);
+    expect(await w.owner.inner.ownerLines.round()).toBeGreaterThanOrEqual(10);        // now it is on the lines too
+    w.midnight();
+    await w.lay();
+    const sizes = w.held.map(h => h.inner.dayShelf.signedOn(dayOf(Date.now()))?.root.bytes);
+    expect(sizes.filter(s => s === w.bytes + 30_000).length).toBeGreaterThanOrEqual(8);   // the days that pass at once here make the owner move a copy
+    expect(before).toHaveLength(10);
+  }, 120_000);
+
+  it('a file deleted during the day can still be walked, is served to nobody, and is gone the next day; the owner\'s next line needs no answer', async () => {
+    const w = await stored(), [h] = w.held, day = dayOf(Date.now());
+    const more = await w.owner.store.store(new Uint8Array(30_000).fill(7));
+    w.owner.inner.files.index.set(more, { cid: more, sizeBytes: 30_000, timestamp: Date.now(), uploaderPub: w.owner.pub, public: true });
+    await w.owner.sm.distributeContent(more, w.owner.pub, w.owner.app, []);
+    await vi.waitFor(() => expect(w.owner.sm.holderCounts(more).live).toBe(10), { timeout: 20_000 });
+    vi.setSystemTime(Date.now() + HOUR);
+    await w.owner.inner.ownerLines.round();
+    const both = (await w.having()).find(d => w.relays[0]!.pay.linesFor(N, d.pub, archive).held[0]?.bytes === w.bytes + 30_000)!;
+    await both.inner.dayShelf.round();
+    expect(both.inner.dayShelf.signedOn(day)!.root.bytes).toBe(w.bytes + 30_000);
+
+    for (const c of w.cids) await both.store.releaseClaim(c, w.owner.pub);
+    await both.store.deleteBlock(w.root);
+    for (const c of w.cids) await both.store.deleteHeld(c);
+    expect(await both.store.hasLocalBlock(w.root)).toBe(false);
+    await expect(h!.store.fetchBlockFromProvider(both.addr, w.root, 5_000)).rejects.toThrow(/404/);
+    for (let i = 0; i < DAY_SLOTS - 5; i++) { await both.inner.ownCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
+    for (const r of w.relays) expect(r.own.ownPassed(N, day, both.pub)).toBe(both.inner.dayShelf.signedOn(day)!.root.hash);
+
+    const ask = vi.spyOn(w.owner.store, 'askLine');
+    w.owner.inner.trackedCids.delete(w.root);
+    expect(await w.owner.inner.ownerLines.round()).toBeGreaterThanOrEqual(10);
+    expect(ask).not.toHaveBeenCalled();
+    w.midnight();
+    await both.inner.dayShelf.round();
+    expect(await both.store.localRange(w.root, 0, 1)).toBeNull();
+    expect(both.inner.dayShelf.signedOn(dayOf(Date.now()))!.root.bytes).toBe(30_000);
+  }, 120_000);
+});
+
+describe('an account on two devices', () => {
+  /** The same account on a phone that placed nothing itself; `more`: a second file of the first device. */
+  async function two() {
+    const w = await stored(), more = await w.owner.store.store(new Uint8Array(30_000).fill(7));
+    w.owner.inner.files.index.set(more, { cid: more, sizeBytes: 30_000, timestamp: Date.now(), uploaderPub: w.owner.pub, public: true });
+    await w.owner.sm.distributeContent(more, w.owner.pub, w.owner.app, []);
+    await vi.waitFor(() => expect(w.owner.sm.holderCounts(more).live).toBe(10), { timeout: 20_000 });
+    vi.setSystemTime(Date.now() + HOUR);
+    await w.owner.inner.ownerLines.round();
+    const deps = (w.owner.inner.ownerLines as unknown as { deps: OwnerLinesDeps }).deps, seen = { withdrawal: 0, own: [w.root, more] };
+    const phone = new OwnerLines({ ...deps, deviceId: () => 'a new phone', filesOf: () => [], isLive: () => true, isOwn: (_, c) => seen.own.includes(c), lastWithdrawal: () => seen.withdrawal,
+      blocksOf: async (_, f) => fileBlocks(f.cid, (await w.owner.store.getBlock(f.cid) ?? await w.held[0]!.store.getBlock(f.cid))!, f.cid === more ? [] : undefined, w.owner.app) });
+    const lines = () => w.relays[0]!.pay.linesFor(N, w.owner.pub, archive).given.filter(l => l.bytes > 0);
+    return { ...w, more, phone, seen, lines };
+  }
+
+  it('one that placed nothing leaves the lines of the other alone', async () => {
+    const w = await two(), before = w.lines();
+    expect(before.length).toBeGreaterThanOrEqual(10);
+    vi.setSystemTime(Date.now() + 5 * 24 * HOUR);
+    expect(await w.phone.round()).toBe(0);
+    expect(w.lines()).toEqual(before);
+  }, 120_000);
+
+  it('a file deleted from it, the other device lost: the holders say what is left and are paid for that', async () => {
+    const w = await two(), held = w.held.filter(h => w.lines().some(l => l.holder === h.pub && l.bytes === w.bytes + 30_000));
+    expect(held.length).toBeGreaterThan(5);
+    for (const h of held) { for (const c of w.cids) { await h.store.releaseClaim(c, w.owner.pub); await h.store.deleteHeld(c); } }
+    w.seen.own = [w.more]; w.seen.withdrawal = Date.now() + 1;
+    expect(await w.phone.round()).toBe(0);                                  // the device that placed it may still say so itself
+    w.midnight(); w.midnight(); w.midnight();
+    for (const h of held) { await h.inner.dayShelf.round(); expect(h.inner.dayShelf.signedOn(dayOf(Date.now()))).toBeUndefined(); }
+    expect(await w.phone.round()).toBeGreaterThanOrEqual(held.length);
+    w.midnight();
+    for (const h of held) { await h.inner.dayShelf.round(); expect(h.inner.dayShelf.signedOn(dayOf(Date.now()))?.root.bytes).toBe(30_000); }
+    expect(await w.phone.round()).toBe(0);                                  // asked once for one deletion
+  }, 120_000);
+});
+
+describe('whom a device believes', () => {
+  it('an answer counts with the signature of a referee under it, to this question; one that is missing leaves the device without any', async () => {
+    const w = await stored(), [h] = w.held, relays = (h!.sm as unknown as { payRelays: PayRelays }).payRelays, through = globalThis.fetch;
+    expect(await relays.mine(h!.pub)).toHaveLength(2);
+    const bent = (change: (text: string, headers: Headers) => [string, Headers]) => vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const r = await through(url, init);
+      if (!url.startsWith('http://r1/my-pay')) return r;
+      const [text, headers] = change(await r.text(), new Headers(r.headers));
+      return new Response(text, { headers });
+    });
+    bent((t, x) => [t, x]);
+    expect(await relays.mine(h!.pub)).toHaveLength(2);
+    bent((t, x) => [t.replace(/"bytes":\d+/, '"bytes":1'), x]);
+    expect(await relays.mine(h!.pub)).toBeUndefined();
+    bent((t, x) => { x.set('x-referee', w.others[0]!.pub); return [t, x]; });
+    expect(await relays.mine(h!.pub)).toBeUndefined();
+    let old: [string, Headers] | undefined;
+    bent((t, x) => (old ??= [t, x]));
+    expect(await relays.mine(h!.pub)).toHaveLength(2);
+    vi.setSystemTime(Date.now() + 1000);
+    expect(await relays.mine(h!.pub)).toBeUndefined();                      // an answer to an earlier question
+  }, 120_000);
+
+  it('a holder tells nobody but the owner which files are on a line', async () => {
+    const w = await stored(), [h, other] = w.held, part = w.relays[0]!.pay.linesFor(N, h!.pub, archive).held[0]!.part;
+    const q = (by: World['owner'], over: Partial<LineAsk> = {}) => {
+      const ask = { owner: by.pub, part, holder: h!.pub, to: h!.addr, ts: Date.now(), files: [] as string[], words: '', ...over };
+      return { ...ask, sig: signStorageMsg(lineAskPayload(N, ask), by.app) };
+    };
+    const list = async (ask: unknown) => { const a = await h!.store.onLineAsk!(ask); return a && JSON.parse(new TextDecoder().decode(a)) as string[]; };
+    vi.setSystemTime(Date.now() + HOUR);
+    expect(await list({ ...q(other!), owner: w.owner.pub })).toBeUndefined();
+    expect(await list(q(w.owner, { to: other!.addr }))).toBeUndefined();
+    expect(await list(q(w.owner, { ts: Date.now() - 2 * HOUR }))).toBeUndefined();
+    expect(await list(q(other!))).toEqual([]);
+    expect(await list(q(w.owner))).toEqual([w.root]);
+  }, 120_000);
+});
+
+describe('who is on the lines', () => {
+  const file = (cid: string, holders: string[], bytes = 10) => ({ file: { cid, holders }, bytes });
+  const who = (live: string, lined: string, unpaid = '') => ({ live: (h: string) => live.includes(h), lined: (h: string) => lined.includes(h), paid: (h: string) => !unpaid.includes(h) });
+  const all = [...'abcdefghijklm'];
+  it('ten a file, those that are there first, of them who has a line; one away keeps its line until ten others have the file', () => {
+    expect([...planLines([file('f', all)], 100, who('abcdefghijklm', 'klm')).keys()].join('')).toBe('klmabcdefg');
+    expect([...planLines([file('f', all)], 100, who('', 'abc')).keys()].join('')).toBe('abc');
+    expect([...planLines([file('f', all)], 100, who('defghijk', 'abc')).keys()].join('')).toBe('defghijkab');
+    expect([...planLines([file('f', all)], 100, who('defghijklm', 'abc')).keys()].join('')).toBe('defghijklm');
+    expect([...planLines([file('f', all)], 100, who('abcdefghijklm', '', 'ab')).keys()].join('')).toBe('cdefghijkl');
+  });
+  it('never more than ten times what is reserved: the newest files go without', () => {
+    const plan = planLines([file('old', all), file('big', all, 1000), file('new', all)], 15, who(all.join(''), ''));
+    expect([...plan].map(([h, f]) => h + f.map(x => x.cid)).join(' ')).toBe('aold,new bold,new cold,new dold,new eold,new fold gold hold iold jold');
+  });
+});
+
+describe('a drawn person checks holders, between complete devices', () => {
+  /** A world with a file on ten devices; `checker` is told by a relay that it is drawn for `holders()`. */
+  async function drawn() {
+    const w = await stored(), { held } = w, checker = held[0]!, results: CheckResult[] = [], gave: string[] = [];
+    const rest = held.slice(1, 4);
+    const seat = (holder: string, to = checker.pub, day = dayOf(Date.now())) => signSeat({ network: 'testnet', day, holder, checker: to, person: to }, TEST_ATTESTERS[0]!);
+    const relay = { seats: () => rest.map(h => seat(h.pub)) as unknown[] };
+    checker.sm.setSeatsTransport({
+      seats: async (ask) => { expect(verify(ask.sig, mySeatsPayload('testnet', ask.pub, ask.ts), checker.pub)).toBe(true); return [relay.seats(), 'junk', [null, { day: 1 }]]; },
+      report: async (r) => { results.push(parseResult(structuredClone(r), 'testnet')!); return true; },
+    });
+    const deps = (checker.inner.dayChecker as unknown as { deps: DayCheckDeps }).deps, number = deps.number;
+    Object.assign(deps, { random: () => 0, number: (s: Parameters<typeof number>[0], me: string) => { gave.push(s.holder); return number(s, me); } });
+    return { ...w, rest, checker, results, gave, relay, seat, deps };
+  }
+
+  it('each holder signs one shelf a day and is walked once, with proofs; a restart opens the same shelf again', async () => {
+    const w = await drawn(), day = dayOf(Date.now());
+    expect(await w.checker.inner.dayChecker.round()).toBe(0);            // no shelf laid yet: asked again later, no number given
+    expect(w.gave).toEqual([]);
+    await w.lay();
+    const roots = w.rest.map(d => d.inner.dayShelf.signedOn(day)!);
+    expect(roots.map(r => r.root)).toEqual(roots.map(r => ({ hash: r.root.hash, people: 1, bytes: w.bytes })));
+    expect(new Set(roots.map(r => r.root.hash)).size).toBe(3);           // each hides the names in its own way
+    const again = await w.restart(w.rest[0]!);
+    await again.inner.dayShelf.round();
+    expect(again.inner.dayShelf.signedOn(day)).toEqual(roots[0]);
+
+    expect(await w.checker.inner.dayChecker.round()).toBe(3);
+    expect(w.results.map(r => [r.holder, r.verdict, r.why])).toEqual(w.rest.map(h => [h.pub, 'pass', '']));
+    expect(w.results.map(r => r.shelf)).toEqual(roots.map(r => r.root.hash));
+    vi.setSystemTime(Date.now() + HOUR);
+    expect(await w.checker.inner.dayChecker.round()).toBe(0);
+    expect(w.gave).toHaveLength(3);
+  }, 120_000);
+
+  it('a holder that lost a part of what it signed for does not pass, and gets no second number, also not after the checker restarted', async () => {
+    const w = await drawn(), [loser] = w.rest;
+    await w.lay();
+    await lose(loser!, w.cids[1]!);
+    w.relay.seats = () => [w.seat(loser!.pub)];
+    expect(await w.checker.inner.dayChecker.round()).toBe(1);
+    expect(w.results.map(r => [r.verdict, r.why])).toEqual([['nothing', 'no answer']]);
+    vi.setSystemTime(Date.now() + HOUR);
+    await loser!.inner.dayShelf.round();
+    expect(loser!.inner.dayShelf.signedOn(dayOf(Date.now()))!.root.bytes).toBe(w.bytes);   // no new shelf that day
+    expect(await w.checker.inner.dayChecker.round()).toBe(0);
+    vi.setSystemTime(Date.now() + 24 * HOUR);
+    await loser!.inner.dayShelf.round();
+    expect(loser!.inner.dayShelf.signedOn(dayOf(Date.now()))).toBeUndefined();              // its line says more than it has
+  }, 120_000);
+
+  it('is walked once for each person a day, whoever asks how often, and its proof names no file', async () => {
+    const w = await drawn(), [h] = w.rest, shelf = h!.inner.dayShelf;
+    await w.lay();
+    const q = { seat: w.seat(h!.pub), to: h!.addr, ts: Date.now() }, ask = { ...q, sig: signStorageMsg(dayAskPayload(q), w.checker.app) };
+    const [one, two] = [(await shelf.admit(ask))!, (await shelf.admit(ask))!], pi = w.deps.number(one.tell, w.checker.pub);
+    const read = async (cid: string, a: number, b: number) => (await h!.store.localRange(cid, a, b)) as Uint8Array;
+    const walked = (await one.walk(pi, read, () => false))!, text = new TextDecoder('latin1').decode(await walked.proof());
+    expect(text).toContain('"block"');
+    for (const name of [...w.cids, w.owner.pub]) expect(text).not.toContain(name);
+    expect(await two.walk(pi, read, () => false)).toBeUndefined();
+    expect(await shelf.admit(ask)).toBeUndefined();
+  }, 120_000);
+
+  it('a shelf that cannot be laid again after a restart is not tried hour after hour, and there is no second one that day', async () => {
+    const w = await drawn(), [h] = w.rest;
+    await w.lay();
+    await h!.store.notes.drop('pieces', w.cids[1]!);
+    const again = await w.restart(h!), read = vi.spyOn(again.store.notes, 'read');
+    await again.inner.dayShelf.round();
+    expect(again.inner.dayShelf.signedOn(dayOf(Date.now()))).toBeUndefined();
+    read.mockClear();
+    await again.inner.dayShelf.round();
+    expect(read.mock.calls.filter(([dir]) => dir !== 'pieces')).toEqual([]);
+  }, 120_000);
+
+  it('answers nobody without a seat of a referee for that checker, this device and this day', async () => {
+    const w = await drawn(), [h, other] = w.rest;
+    await w.lay();
+    const today = dayOf(Date.now()), admit = (seat: object, over: object = {}, by = w.checker) => {
+      const q = { seat, to: h!.addr, ts: Date.now(), ...over } as Parameters<typeof dayAskPayload>[0];
+      return h!.inner.dayShelf.admit({ ...q, sig: signStorageMsg(dayAskPayload(q), by.app) });
+    };
+    expect((await admit(w.seat(h!.pub)))?.who).toBe(w.checker.pub);
+    const stranger = signSeat({ network: 'testnet', day: today, holder: h!.pub, checker: w.checker.pub, person: w.checker.pub }, { pub: other!.pub, priv: other!.keys.priv });
+    for (const [i, bad] of [
+      admit(stranger), admit(w.seat(other!.pub)), admit(w.seat(h!.pub, w.checker.pub, today - 1)), admit(w.seat(h!.pub), {}, other!),
+      admit(w.seat(h!.pub), { to: other!.addr }), admit(w.seat(h!.pub), { ts: Date.now() - 2 * HOUR }), admit({ ...w.seat(h!.pub), person: other!.pub }),
+      h!.inner.dayShelf.admit(null), h!.inner.dayShelf.admit({ seat: 5 }),
+    ].entries()) expect(await bad, `${i}`).toBeUndefined();
+  }, 120_000);
+});
+

@@ -9,6 +9,7 @@ import { OPFS_WRITE_THRESHOLD, parseByteRange } from './manifest';
 import type { OpfsBlocks } from './opfs';
 import { parseShelfQuestion, SHELF_BODY_MAX, type ShelfQuestion } from './shelf';
 import { answerTimed } from './timed';
+import { LINE_BODY_MAX } from '../storage/line-book';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './local-blocks';
 
 /** Virtual HTTP port each SmokeStore node serves blocks on. */
@@ -42,6 +43,10 @@ export interface BlockServerDeps {
   shelf?: (q: ShelfQuestion) => Promise<Uint8Array | undefined>;
   /** The holder's side of the timed check (timed.ts): one step of it. */
   timed?: (step: string, body: string) => ReturnType<typeof answerTimed>;
+  /** An owner asks which of its files are here (storage/line-book.ts); undefined = busy, or not for this asker. */
+  line?: (raw: unknown) => Promise<Uint8Array | undefined>;
+  /** Deleted, and only kept until the shelf it was signed on is over. */
+  gone?: (cid: string) => boolean;
   /** Read at request time: the store's handlers are set after `start()`. */
   onReadReceipt: () => ((envelope: unknown) => unknown) | undefined;
   /** Which provider accounts run here, signed over the asker's nonce (storage/provider-proof.ts). */
@@ -119,6 +124,16 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
       return new Response(out as Uint8Array<ArrayBuffer>, { headers: { 'Content-Length': String(out.byteLength) } });
     }
 
+    if (pathname === '/line' && req.method === 'POST' && deps.line) {
+      const body = await readBounded(req, LINE_BODY_MAX).catch(() => null);
+      let raw: unknown;
+      try { raw = body && JSON.parse(new TextDecoder().decode(body)); } catch { raw = null; }
+      if (!raw) return new Response('Bad Request', { status: 400 });
+      const answer = await deps.line(raw).catch(() => undefined);
+      return answer ? new Response(answer as Uint8Array<ArrayBuffer>, { headers: { 'Content-Length': String(answer.byteLength) } })
+        : new Response('Busy', { status: 503 });
+    }
+
     const cid = pathname.startsWith('/block/') ? pathname.slice('/block/'.length) : '';
     if (!cid) return new Response('Not Found', { status: 404 });
 
@@ -167,6 +182,7 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
       }
     }
 
+    if (deps.gone?.(cid)) return new Response('Not Found', { status: 404 });
     if (deps.blocks?.serve) return deps.blocks.serve(req);
 
     try {

@@ -13,13 +13,13 @@ const cidA = await computeCID(new Uint8Array([1]));
 const cidB = await computeCID(new Uint8Array([2]));
 const cidC = await computeCID(new Uint8Array([3]));
 
-const small: FullMeta = { mimeType: 'image/png', name: 'cat.png', size: 1234, encrypted: false, timestamp: 1_797_000_000_000, contentCid: cidA };
+const small: FullMeta = { mimeType: 'image/png', name: 'cat.png', size: 1234, encrypted: false, timestamp: 1_797_000_000_000, contentCid: cidA, contentPieces: 'a1'.repeat(32) };
 const big: FullMeta = {
   mimeType: 'video/mp4', size: 2 * STREAM_CHUNK_SIZE + 5, encrypted: true, timestamp: 1_797_000_000_001,
   streamChunks: [
-    { cid: cidA, size: STREAM_CHUNK_SIZE + ENCRYPTION_OVERHEAD },
-    { cid: cidB, size: STREAM_CHUNK_SIZE + ENCRYPTION_OVERHEAD },
-    { cid: cidC, size: 5 + ENCRYPTION_OVERHEAD },
+    { cid: cidA, size: STREAM_CHUNK_SIZE + ENCRYPTION_OVERHEAD, pieces: 'a1'.repeat(32) },
+    { cid: cidB, size: STREAM_CHUNK_SIZE + ENCRYPTION_OVERHEAD, pieces: 'b2'.repeat(32) },
+    { cid: cidC, size: 5 + ENCRYPTION_OVERHEAD, pieces: 'c3'.repeat(32) },
   ],
 };
 
@@ -35,18 +35,18 @@ describe('round trip', () => {
     expect(decodeFileManifest(encodeFileManifest(unnamed))).toEqual(unnamed);
     expect(decodeFileManifest(encodeFileManifest({ ...small, name: '' })).name).toBe('');
   });
-  it('MEASURED: a 3-chunk manifest is 3 digests plus framing, vs the JSON it replaces', () => {
+  it('MEASURED: a 3-chunk manifest is 3 digests and 3 roots over pieces plus framing, vs the JSON it replaces', () => {
     const bin = encodeFileManifest(big).length;
     const json = new TextEncoder().encode(JSON.stringify(big)).length;
-    expect(bin).toBe(3 + 1 + 1 + 4 + 6 + 1 + 'video/mp4'.length + 4 + 3 * 32);   // magic, version, flags, size, ts, mime, chunkSize, digests
-    expect(json).toBeGreaterThan(2.5 * bin);
+    expect(bin).toBe(3 + 1 + 1 + 4 + 6 + 1 + 'video/mp4'.length + 4 + 3 * 64);   // magic, version, flags, size, ts, mime, chunkSize, digests and roots
+    expect(json).toBeGreaterThan(2 * bin);
   });
 });
 
 describe('one encoding: the decoder refuses everything else', () => {
   const good = encodeFileManifest(small);
   it('another magic, another version, unknown flags', () => {
-    for (const [i, v] of [[0, 0x4f], [3, 2], [4, 0x80]] as const) {
+    for (const [i, v] of [[0, 0x4f], [3, 1], [4, 0x80]] as const) {
       const b = good.slice(); b[i] = v;
       expect(() => decodeFileManifest(b)).toThrow();
     }
@@ -63,8 +63,8 @@ describe('one encoding: the decoder refuses everything else', () => {
     expect(() => decodeFileManifest(padded)).toThrow(/non-minimal/);
   });
   it('a chunkSize that is not the canonical one for its size', () => {
-    const one: FullMeta = { ...small, contentCid: undefined, streamChunks: [{ cid: cidA, size: small.size }] };
-    delete one.contentCid;
+    const one: FullMeta = { ...small, contentCid: undefined, streamChunks: [{ cid: cidA, size: small.size, pieces: 'a1'.repeat(32) }] };
+    delete one.contentCid; delete one.contentPieces;
     const ok = encodeFileManifest(one);
     expect(decodeFileManifest(ok)).toEqual(one);
     // A one-chunk file stating chunkSize > size: same file, second encoding.
@@ -94,6 +94,10 @@ describe('the encoder refuses what it could not give back', () => {
   it('a CID that is not CIDv1 raw sha2-256, or not in canonical form', () => {
     expect(() => encodeFileManifest({ ...small, contentCid: 'bafy-not-a-cid' })).toThrow();
     expect(() => encodeFileManifest({ ...small, contentCid: cidA.toUpperCase() })).toThrow();
+  });
+  it('a block without the root over its pieces: its owner could never sign for a copy', () => {
+    expect(() => encodeFileManifest({ ...small, contentPieces: undefined })).toThrow(/pieces/);
+    expect(() => encodeFileManifest({ ...big, streamChunks: big.streamChunks!.map(c => ({ ...c, pieces: 'x' })) })).toThrow(/pieces/);
   });
   it('both a content CID and chunks, or neither', () => {
     expect(() => encodeFileManifest({ ...small, streamChunks: big.streamChunks })).toThrow();

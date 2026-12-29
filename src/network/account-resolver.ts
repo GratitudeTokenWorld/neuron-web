@@ -514,11 +514,22 @@ export async function fetchSeats(bases: readonly string[], network: string, ask:
   return all.filter(a => a !== undefined);
 }
 
-/** Hand a checker's signed result to every relay. */
-export async function postCheckResult(bases: readonly string[], network: string, result: unknown): Promise<void> {
-  await Promise.all(bases.map(b => fetch(`${b}/check-result`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': network }, body: JSON.stringify(result), signal: AbortSignal.timeout(8_000),
-  }).catch(() => undefined)));
+/** JSON to one relay; its answer, also of a refusal. Undefined: none, or it cannot say now. */
+async function toldRelay(base: string, path: string, network: string, body: unknown, timeoutMs = 8_000): Promise<Record<string, unknown> | undefined> {
+  try {
+    const r = await fetch(`${base}${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': network }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (r.status === 429 || r.status >= 500 || r.status === 404) return undefined;
+    const said = await r.json() as unknown;
+    return said && typeof said === 'object' ? said as Record<string, unknown> : undefined;
+  } catch { return undefined; }
+}
+
+/** Hand a checker's signed result to every relay; true once each has answered. */
+export async function postCheckResult(bases: readonly string[], network: string, result: unknown): Promise<boolean> {
+  const said = await Promise.all(bases.map(b => toldRelay(b, '/check-result', network, result)));
+  return said.length > 0 && said.every(s => s !== undefined);
 }
 
 /**

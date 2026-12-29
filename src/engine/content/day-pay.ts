@@ -28,11 +28,17 @@ const rising = <T>(xs: readonly T[], by: (x: T) => string): boolean => xs.every(
 export const MAX_LINES = 200;
 /** `bytes` 0: it keeps nothing for me any more. */
 export interface Line { holder: Hex; filesRoot: Hex; bytes: number }
-/** `number`: the owner's clock. The newest line of an owner and a holder counts; it orders nothing of anybody else. */
-export interface LinesPost { network: string; owner: Hex; number: number; lines: Line[]; sig: Hex }
+/**
+ * `part`: which of the owner's devices placed the files (`partOf`): each knows only who holds what it placed itself, so each signs for that.
+ * `number`: the owner's clock. The newest line of an owner, part and holder counts; it orders nothing of anybody else.
+ */
+export interface LinesPost { network: string; owner: Hex; part: string; number: number; lines: Line[]; sig: Hex }
+const PART = /^[0-9a-f]{8}$/;
+export const isPart = (x: unknown): x is string => typeof x === 'string' && PART.test(x);
+export const partOf = (owner: Hex, deviceId: string): string => hashHex(utf8ToBytes(`line-part-v1|${owner}|${deviceId}`)).slice(0, 8);
 
 const linesPayload = (p: Omit<LinesPost, 'sig'>): string =>
-  `lines-v1|${p.network}|${p.owner}|${p.number}|${p.lines.map(l => `${l.holder},${l.filesRoot},${l.bytes}`).join('|')}`;
+  `lines-v1|${p.network}|${p.owner}|${p.part}|${p.number}|${p.lines.map(l => `${l.holder},${l.filesRoot},${l.bytes}`).join('|')}`;
 
 export function signLines(p: Omit<LinesPost, 'sig'>, signer: (payload: string) => Hex): LinesPost {
   const post = { ...p, lines: [...p.lines].sort((a, b) => (a.holder < b.holder ? -1 : 1)) };
@@ -41,40 +47,42 @@ export function signLines(p: Omit<LinesPost, 'sig'>, signer: (payload: string) =
 
 export function parseLines(raw: unknown, network: string): LinesPost | null {
   const p = raw as LinesPost | null;
-  if (!p || p.network !== network || !isKey(p.owner) || !isCount(p.number) || !Array.isArray(p.lines) || p.lines.length === 0 || p.lines.length > MAX_LINES) return null;
+  if (!p || p.network !== network || !isKey(p.owner) || !isPart(p.part) || !isCount(p.number) || !Array.isArray(p.lines) || p.lines.length === 0 || p.lines.length > MAX_LINES) return null;
   if (!p.lines.every(l => l && isKey(l.holder) && isHash(l.filesRoot) && isCount(l.bytes)) || !rising(p.lines, l => l.holder)) return null;
-  const post = { network, owner: p.owner, number: p.number, lines: p.lines.map(({ holder, filesRoot, bytes }) => ({ holder, filesRoot, bytes })) };
+  const post = { network, owner: p.owner, part: p.part, number: p.number, lines: p.lines.map(({ holder, filesRoot, bytes }) => ({ holder, filesRoot, bytes })) };
   return signed(p.sig, linesPayload(post), p.owner) ? { ...post, sig: p.sig } : null;
 }
 
 // ── The day's shelf ──────────────────────────────────────────────────────────
 
 /** A line as it stands on a shelf; `person`: the human behind the owner. */
-export interface HeldLine { owner: Hex; person: Hex; number: number; filesRoot: Hex; bytes: number }
+export interface HeldLine { owner: Hex; part: string; person: Hex; number: number; filesRoot: Hex; bytes: number }
 
 /** What a checker sees in place of an owner or a person: a name that changes each day. */
 export const onShelf = (salt: string, x: string): Hex => hashHex(utf8ToBytes(`on-shelf-v1|${salt}|${x}`));
 
+export const lineOnShelf = (network: string, holder: Hex, salt: string, l: Pick<HeldLine, 'owner' | 'part' | 'number'>): { owner: Hex; commit: Hex } =>
+  ({ owner: onShelf(salt, `${l.owner}.${l.part}`), commit: onShelf(salt, `${network}|${l.owner}|${l.part}|${holder}|${l.number}`) });
+
 /** The lines in the form the shelf's tree is made of, so owner and referee come to one root. */
 export function shelfLines(network: string, holder: Hex, salt: string, lines: readonly HeldLine[]): ShelfLine[] {
   return lines.map(l => ({
-    person: onShelf(salt, l.person), owner: onShelf(salt, l.owner), filesRoot: l.filesRoot, bytes: l.bytes,
-    commit: onShelf(salt, `${network}|${l.owner}|${holder}|${l.number}`),
+    person: onShelf(salt, l.person), filesRoot: l.filesRoot, bytes: l.bytes, ...lineOnShelf(network, holder, salt, l),
   })).sort((a, b) => (`${a.person}.${a.owner}` < `${b.person}.${b.owner}` ? -1 : 1));
 }
 
-/** Owners on one shelf: what fits in a request (relay/http-util.ts); a holder of more leaves the smallest off. */
+/** Lines on one shelf: what fits in a request (relay/http-util.ts); a holder of more leaves the smallest off. */
 export const MAX_SHELF_LINES = 600;
-export interface ShelfPost { shelf: DayShelf; salt: string; lines: Array<[owner: Hex, number: number]> }
+export interface ShelfPost { shelf: DayShelf; salt: string; lines: Array<[owner: Hex, part: string, number: number]> }
 
 /** `holder` is taken from the post: its signature is under the root. */
 export function parseShelfPost(raw: unknown, network: string, day: number): ShelfPost | null {
   const p = raw as ShelfPost | null;
   if (!p || typeof p.salt !== 'string' || !SALT.test(p.salt) || !Array.isArray(p.lines) || p.lines.length === 0 || p.lines.length > MAX_SHELF_LINES) return null;
-  if (!p.lines.every(l => Array.isArray(l) && l.length === 2 && isKey(l[0]) && isCount(l[1])) || !rising(p.lines, l => l[0])) return null;
+  if (!p.lines.every(l => Array.isArray(l) && l.length === 3 && isKey(l[0]) && isPart(l[1]) && isCount(l[2])) || !rising(p.lines, l => `${l[0]}.${l[1]}`)) return null;
   if (!isKey(p.shelf?.holder)) return null;
   const shelf = parseDayShelf(p.shelf, network, day, p.shelf.holder);
-  return shelf && { shelf, salt: p.salt, lines: p.lines.map(([o, n]) => [o, n]) };
+  return shelf && { shelf, salt: p.salt, lines: p.lines.map(([o, part, n]) => [o, part, n]) };
 }
 
 /** Is the signed root the one of these lines? */
@@ -83,6 +91,27 @@ export function isShelfOf(post: ShelfPost, lines: readonly HeldLine[]): boolean 
   let root;
   try { root = shelfRootOf(shelfLines(shelf.network, shelf.holder, post.salt, lines)); } catch { return false; }
   return root.hash === shelf.root.hash && root.people === shelf.root.people && root.bytes === shelf.root.bytes;
+}
+
+/** A device asks a relay for its lines and its person's pay; signed, for who stores for whom is told to nobody else. */
+export const myPayPayload = (network: string, pub: Hex, ts: number): string => `my-pay-v1|${network}|${pub}|${ts}`;
+/** What the referee signs under its answer: to that question, and these bytes. */
+export const myPayAnswerPayload = (askSig: string, bodyHash: Hex): string => `my-pay-answer-v1|${askSig}|${bodyHash}`;
+
+const isLine = (l: { part: string; number: number; filesRoot: Hex; bytes: number } | null): boolean => !!l && isPart(l.part) && isCount(l.number) && isHash(l.filesRoot) && isCount(l.bytes);
+/** `pay`: what can be collected, by period (earned, back), and the periods under way (days so far, earned before the burn, paid to others, back). */
+export interface MyPay {
+  held: HeldLine[]; given: Array<{ holder: Hex; part: string; number: number; filesRoot: Hex; bytes: number }>;
+  pay?: { closed: Array<[period: number, earned: string, back: string]>; open: Array<[period: number, days: number, gross: string, spent: string, back: string]> };
+}
+/** What a relay answered, or undefined for what is no answer. */
+export function parseMyPay(raw: unknown): MyPay | undefined {
+  const r = raw as MyPay | null | undefined;
+  if (!r || !Array.isArray(r.held) || !Array.isArray(r.given)) return undefined;
+  if (!r.held.every(l => isLine(l) && isKey(l.owner) && isKey(l.person)) || !r.given.every(l => isLine(l) && isKey(l.holder))) return undefined;
+  const row = (x: unknown, counts: number, amounts: number): boolean => Array.isArray(x) && x.length === counts + amounts && x.slice(0, counts).every(isCount) && x.slice(counts).every(a => typeof a === 'string' && AMOUNT.test(a));
+  const pay = r.pay && Array.isArray(r.pay.closed) && Array.isArray(r.pay.open) && r.pay.closed.every(x => row(x, 1, 2)) && r.pay.open.every(x => row(x, 2, 3)) ? r.pay : undefined;
+  return { held: r.held, given: r.given, ...(pay ? { pay } : {}) };
 }
 
 // ── A referee's statement about a day ────────────────────────────────────────

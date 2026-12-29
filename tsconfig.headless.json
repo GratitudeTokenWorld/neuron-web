@@ -6,6 +6,6 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src/network/file-records-restart.test.ts", "src/storage-node/headless-*.ts"],
+  "include": ["src/network/file-records-restart.test.ts", "src/storage-node/headless-*.ts", "relay/day-pay-devices.test.ts"],
   "exclude": []
 }

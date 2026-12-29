@@ -71,6 +71,16 @@ import { shelfPayload, type ShelfQuestion } from './smoke/shelf';
 import { timedPayload } from './smoke/timed';
 import { DayShelfKeeper } from './storage/day-shelf';
 import { DayChecker } from './storage/day-checks';
+import { LineBook } from './storage/line-book';
+import { OwnCheck } from './storage/own-check';
+import { OwnerLines, OwnPieces, type GivenLine } from './storage/owner-lines';
+import { PayRelays } from './storage/pay-relays';
+import { PieceNotes } from './storage/piece-notes';
+import { fileBlocks } from './smoke/pieces';
+import type { PieceBlock } from '../engine/content/line-names';
+import type { MyPay } from '../engine/content/day-pay';
+import { priorityOrder } from '../engine/content/publish-commitment';
+import { storageLockOf } from '../engine/core/storage-lock';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { giveNumber, mySeatsPayload, type CheckResult } from '../engine/content/day-check';
 import { runTimedChecks, TimedMemory, type TimedCheckDeps } from './storage/timed-checks';
@@ -124,8 +134,12 @@ const MAX_REPAIR_PUSHES = 16;
 export interface SeatsTransport {
   /** What each relay answers when this device asks which holders it is drawn for. */
   seats(ask: { pub: string; ts: number; sig: string }): Promise<unknown[]>;
-  report(result: CheckResult): Promise<unknown>;
+  /** True once every relay has it. */
+  report(result: CheckResult): Promise<boolean>;
 }
+
+/** After a commit: an upload's copies need a moment to be confirmed. The hourly round takes what this one misses. ASSUMED. */
+const LINES_AFTER_COMMIT_MS = 2 * 60_000;
 
 /**
  * The genesis blocks the relays hold for these accounts and their mains — one
@@ -240,6 +254,12 @@ export class StorageManager extends EventEmitter {
   /** Drawn checks, only measured: this device as a holder, and as a checker. */
   private readonly dayShelf: DayShelfKeeper;
   private readonly dayChecker: DayChecker;
+  private readonly ownCheck: OwnCheck;
+  private readonly ownerLines: OwnerLines;
+  private readonly ownPieces: OwnPieces;
+  private linesTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly payRelays: PayRelays;
+  private payBases: () => readonly string[] = () => [];
   private seatsTransport?: SeatsTransport;
   /** Who lost which own file lately: asked again for it only when nobody else is left. */
   private readonly dropped = new DroppedCopies();
@@ -332,6 +352,7 @@ export class StorageManager extends EventEmitter {
     this.commits = new StorageCommits({
       ledger, localKeys, filesOf: pub => this.files.filesOf(pub), ownWriteGate,
       lockFee: async (pub, mine) => this.feeLocker?.(pub, mine),
+      written: () => this.linesSoon(),
     });
     const isProvider = (pub: string) => (this.providerOf(pub)?.capacityGB ?? 0) > 0;
     this.proven = new ProvenProviders({
@@ -428,7 +449,39 @@ export class StorageManager extends EventEmitter {
       sign: (payload: string, me: string) => this.signMsg(payload, this.localKeys.get(me)!),
       referees: () => this.ledger.identityPolicy.trustedAttesters,
     };
-    this.dayShelf = new DayShelfKeeper({ ...drawn, personOf: owner => this.proofs.humanOf(owner) });
+    this.payRelays = new PayRelays({ ...drawn, bases: () => this.payBases() });
+    const pieces = new PieceNotes(store), book = new LineBook({
+      store, pieces, network: drawn.network,
+      me: () => { const me = this.servingPub(), keys = me && this.localKeys.get(me); return keys ? engineKeysFromAppPrivate(keys.priv) : undefined; },
+    });
+    store.onLineAsk = raw => book.answer(raw);
+    this.dayShelf = new DayShelfKeeper({
+      ...drawn, pieces, book,
+      lines: async me => (await this.payRelays.mine(me))?.map(p => p.held),
+      post: p => this.payRelays.shelf(p),
+    });
+    store.onTodaysShelf = cid => this.dayShelf.has(cid);
+    this.ownCheck = new OwnCheck({ ...drawn, shelf: this.dayShelf, relays: this.payRelays });
+    this.ownPieces = new OwnPieces(store, (owner, cid, from) => this.readOwnBlocks(owner, cid, from));
+    this.ownerLines = new OwnerLines({
+      store, network: drawn.network, sign: drawn.sign,
+      owners: () => [...this.localKeys.values()].map(k => engineKeysFromAppPrivate(k.priv)),
+      reservedOf: owner => storageLockOf(this.ledger.getAccountChain(owner))?.lock.bytes ?? 0,
+      deviceId: getDeviceId,
+      isOwn: (owner, cid) => this.files.isOwn(cid, owner),
+      lastWithdrawal: () => this.files.lastWithdrawal(),
+      filesOf: owner => priorityOrder(this.files.filesOf(owner)).flatMap(({ cid }) => {
+        const t = this.trackedCids.get(cid);
+        return t?.ownerPub === owner ? [{ cid, parts: t.additionalCids, holders: [...t.confirmedProviders] }] : [];
+      }),
+      isLive: pub => this.ledger.isProviderLive(pub),
+      blocksOf: (owner, file) => this.ownPieces.of(owner, file),
+      personOf: pub => this.proofs.humanOf(pub),
+      addrOf: pub => this.addrOf(pub),
+      findAddresses: pubs => this.findAddresses(pubs),
+      given: async (owner) => (await this.payRelays.mine(owner))?.map((p): GivenLine[] => p.given),
+      post: p => this.payRelays.lines(p),
+    });
     this.dayChecker = new DayChecker({
       ...drawn,
       number: (shelf, me) => giveNumber(shelf, engineKeysFromAppPrivate(this.localKeys.get(me)!.priv).priv),
@@ -436,7 +489,7 @@ export class StorageManager extends EventEmitter {
         const ts = Date.now();
         return this.seatsTransport?.seats({ pub: me, ts, sig: this.signMsg(mySeatsPayload(this.ledger.network, me, ts), this.localKeys.get(me)!) }) ?? [];
       },
-      report: async r => this.seatsTransport?.report(r),
+      report: async r => await this.seatsTransport?.report(r) ?? false,
       findAddresses: pubs => this.findAddresses(pubs),
       addrOf: pub => this.addrOf(pub),
       memory: { get: key => kv().get(key), set: (key, value) => kv().set(key, value) },
@@ -770,6 +823,34 @@ export class StorageManager extends EventEmitter {
   }
 
   setSeatsTransport(t: SeatsTransport): void { this.seatsTransport = t; }
+  setPayBases(bases: () => readonly string[]): void { this.payBases = bases; }
+
+  /** What each referee has of this account in the daily pay: its lines, and its person's pay. Undefined: one of them did not answer. */
+  async myPay(pub: string): Promise<MyPay[] | undefined> { return this.localKeys.has(pub) ? this.payRelays.mine(pub) : undefined; }
+
+  private linesSoon(): void {
+    if (!this.started) return;
+    if (this.linesTimer) clearTimeout(this.linesTimer);
+    this.linesTimer = setTimeout(() => { this.linesTimer = null; void this.giveLines(); }, Math.min(LINES_AFTER_COMMIT_MS, spotCheckBaseMs()));
+  }
+  private async giveLines(): Promise<void> {
+    try {
+      await this.ownPieces.forget(this.trackedCids);
+      await this.ownerLines.round();
+    } catch (err) { console.warn('[StorageManager] no lines given:', err); }
+  }
+
+  /** The blocks of an own file from its root, here or at a holder; no read of the app, so nobody is credited for it. */
+  private async readOwnBlocks(owner: string, cid: string, from: readonly string[]): Promise<PieceBlock[] | undefined> {
+    const t = this.trackedCids.get(cid), keys = this.localKeys.get(owner);
+    if (!keys) return undefined;
+    let bytes = await this.store.getBlock(cid).catch(() => null);
+    for (const pub of bytes ? [] : from.slice(0, 3)) {
+      const addr = this.addrOf(pub), got = addr && await this.store.fetchBlockFromProvider(addr, cid, 20_000).catch(() => null);
+      if (got && await this.store.verifyBlockIntegrity(cid, got)) { bytes = got; break; }
+    }
+    return bytes ? fileBlocks(cid, bytes, t?.additionalCids, keys) : undefined;
+  }
 
   /** Writes the checkpoint that locks an account's storage fee (node.ts); resolves to why not. */
   setFeeLocker(f: (pub: string, mine: boolean) => Promise<string | undefined>): void { this.feeLocker = f; }
@@ -982,6 +1063,7 @@ export class StorageManager extends EventEmitter {
     this.statsRefreshInterval = setInterval(() => {
       this.sweepObservations(Date.now());
       void this.repostPresence();
+      void this.ownCheck.round().catch(err => console.warn('[StorageManager] today\'s check by a relay stopped:', err));
       this.emit('storage:providers-updated');
     }, statsRefreshMs());
 
@@ -998,6 +1080,7 @@ export class StorageManager extends EventEmitter {
     this.started = false;
     if (this.spotCheckTimer) { clearTimeout(this.spotCheckTimer); this.spotCheckTimer = null; }
     if (this.shelfTimer) { clearTimeout(this.shelfTimer); this.shelfTimer = null; }
+    if (this.linesTimer) { clearTimeout(this.linesTimer); this.linesTimer = null; }
     if (this.watchTimer) { clearTimeout(this.watchTimer); this.watchTimer = null; }
     if (this.repairTimer) { clearTimeout(this.repairTimer); this.repairTimer = null; }
     if (this.statsRefreshInterval) { clearInterval(this.statsRefreshInterval); this.statsRefreshInterval = null; }
@@ -1285,7 +1368,7 @@ export class StorageManager extends EventEmitter {
           if (this.started) runTimedChecks(this.timedCheckDeps).catch(err => console.warn('[StorageManager] a timed check stopped:', err));
           if (this.started) {
             // What stops it as a holder must not stop it as a checker: others wait for that.
-            this.dayShelf.round().catch(err => console.warn('[StorageManager] the shelf of the day is not laid:', err))
+            this.giveLines().then(() => this.dayShelf.round()).catch(err => console.warn('[StorageManager] the shelf of the day is not laid:', err))
               .then(() => this.dayChecker.round()).catch(err => console.warn('[StorageManager] a drawn check stopped:', err));
           }
         });

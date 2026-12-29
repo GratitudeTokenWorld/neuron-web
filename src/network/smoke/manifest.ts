@@ -23,9 +23,12 @@ export interface ContentMeta {
 export interface StreamChunk {
   cid: string;
   size: number; // stored byte length (after encryption)
+  /** The root over its 1 KB pieces (engine/content/shelf-root.ts): the owner signs for a copy by it, and need not have the bytes any more. */
+  pieces: string;
 }
 
-export type FullMeta = ContentMeta & { contentCid?: string; streamChunks?: StreamChunk[] };
+/** `contentPieces`: what `StreamChunk.pieces` is, of the one block `contentCid`. */
+export type FullMeta = ContentMeta & { contentCid?: string; contentPieces?: string; streamChunks?: StreamChunk[] };
 
 /** Files above this threshold use the OPFS streaming path (8 MB) */
 export const STREAM_CHUNK_SIZE = 8 * 1024 * 1024;

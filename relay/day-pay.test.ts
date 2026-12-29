@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { hashHex, utf8ToBytes, type Hex } from '../src/engine/core/hash.js';
 import { signDayShelf } from '../src/engine/content/day-check.js';
-import { shelfLines, signLines, type HeldLine, type Storer } from '../src/engine/content/day-pay.js';
+import { myPayPayload, shelfLines, signLines, type HeldLine, type Storer } from '../src/engine/content/day-pay.js';
 import { COLLECT_PERIODS, PERIOD_DAYS } from '../src/engine/content/escrow.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { shelfRootOf } from '../src/engine/content/shelf-root.js';
@@ -17,7 +17,7 @@ import type { Closing } from './day-pay.js';
 /**
  * Two relays, each a copy of the module with a disk of its own, close a period together: from owners' lines and holders' shelves to what a checkpoint collects.
  */
-const N = 'testnet', DAY = STORAGE_EPOCH_MS, P = 700, D = P * PERIOD_DAYS, FEE = 1000n, GB = 100;
+const PART = 'aa'.repeat(4), N = 'testnet', DAY = STORAGE_EPOCH_MS, P = 700, D = P * PERIOD_DAYS, FEE = 1000n, GB = 100;
 type Key = ReturnType<typeof generateKeyPair>;
 type Mod = typeof import('./day-pay.js');
 interface Relay { key: Key; file: string; mod: Mod; down?: boolean; storers: (day: number) => Storer[]; passed: Closing['passed'] }
@@ -56,10 +56,10 @@ const tick = async (now: number, which: Relay[] = relays): Promise<void> => {
   }
 };
 const root = (s: string) => hashHex(utf8ToBytes(s));
-const give = (to: Array<[Key, number]>, now: number, of = owner) => signLines({ network: N, owner: of.pub, number: now, lines: to.map(([h, bytes]) => ({ holder: h.pub, filesRoot: root(h.pub + of.pub), bytes })) }, p => sign(p, of.priv));
+const give = (to: Array<[Key, number]>, now: number, of = owner) => signLines({ network: N, owner: of.pub, part: PART, number: now, lines: to.map(([h, bytes]) => ({ holder: h.pub, filesRoot: root(h.pub + of.pub), bytes })) }, p => sign(p, of.priv));
 function shelf(h: Key, day: number, lines: HeldLine[]) {
   const salt = randomBytes(16).toString('hex'), sorted = [...lines].sort((a, b) => (a.owner < b.owner ? -1 : 1));
-  return { shelf: signDayShelf({ network: N, day, holder: h.pub, root: shelfRootOf(shelfLines(N, h.pub, salt, sorted)) }, p => sign(p, h.priv)), salt, lines: sorted.map(l => [l.owner, l.number]) };
+  return { shelf: signDayShelf({ network: N, day, holder: h.pub, root: shelfRootOf(shelfLines(N, h.pub, salt, sorted)) }, p => sign(p, h.priv)), salt, lines: sorted.map(l => [l.owner, l.part, l.number]) };
 }
 /** Both holders post the shelf of a day to the relays that are up. */
 function morning(day: number, to = relays.filter(r => !r.down), holders = [h1, h2]): void {
@@ -233,7 +233,7 @@ describe('a holder\'s shelf', () => {
     const now = D * DAY, take = (post: unknown, a = archive) => relays[0].mod.acceptShelf(N, post, a, now);
     lines(now);
     const held = relays[0].mod.linesFor(N, h1.pub, archive).held, good = shelf(h1, D, held), made = generateKeyPair();
-    expect(take(shelf(h1, D, [...held, { owner: made.pub, person: made.pub, number: 1, filesRoot: root('x'), bytes: 5 }]))).toBe('unknown-line');
+    expect(take(shelf(h1, D, [...held, { owner: made.pub, part: PART, person: made.pub, number: 1, filesRoot: root('x'), bytes: 5 }]))).toBe('unknown-line');
     expect(take({ ...shelf(h1, D, [{ ...held[0]!, bytes: 1 }]) })).toBe('other-root');
     expect(take(good, { ...archive, personOf: () => undefined })).toBe('not-a-person');
     expect([take(good), take(good), take(shelf(h1, D, held)), take(shelf(h1, D + 1, held))]).toEqual(['stored', 'known', 'second', 'malformed']);
@@ -244,8 +244,8 @@ describe('a device asks for its lines and pay', () => {
   it('only when it signed the question itself, now', async () => {
     const now = Date.now(), r = relays[0].mod, ask = (pub: string, ts: number, by: Key) => {
       let status = 0, body = '';
-      r.handleMyPay({ url: `/my-pay?network=${N}&pub=${pub}&ts=${ts}&sig=${sign(r.myPayPayload(N, pub, ts), by.priv)}`, headers: {}, socket: { remoteAddress: '198.51.100.8' } } as never,
-        { writeHead: (s: number) => { status = s; }, end: (b: string) => { body = b; } } as never, () => archive, () => relays.map(x => x.key.pub));
+      r.handleMyPay({ url: `/my-pay?network=${N}&pub=${pub}&ts=${ts}&sig=${sign(myPayPayload(N, pub, ts), by.priv)}`, headers: {}, socket: { remoteAddress: '198.51.100.8' } } as never,
+        { writeHead: (s: number) => { status = s; }, end: (b: string) => { body = b; } } as never, () => archive, () => relays.map(x => x.key.pub), relays[0].key);
       return { status, ...JSON.parse(body) as object };
     };
     const req = Object.assign(Readable.from([JSON.stringify(give([[h1, 70]], now))]), { headers: {}, socket: { remoteAddress: '198.51.100.8' } });

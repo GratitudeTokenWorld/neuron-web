@@ -9,20 +9,21 @@ import {
 } from './day-pay.js';
 
 const N = 'testnet', keys = Array.from({ length: 8 }, generateKeyPair).sort((a, b) => (a.pub < b.pub ? -1 : 1));
-const [A, B, H1, H2, H3, R1, R2] = keys as [typeof keys[0], ...typeof keys];
+type Key = ReturnType<typeof generateKeyPair>;
+const [A, B, H1, H2, H3, R1, R2] = keys as [Key, Key, Key, Key, Key, Key, Key];
 const root = (s: string) => hashHex(utf8ToBytes(s)), by = (k: { priv: string }) => (p: string) => sign(p, k.priv);
 const holder = (k: { pub: string }, r = root('r'), person = k.pub): PaidHolder => ({ holder: k.pub, person, root: r });
 const storer = (k: { pub: string }, fee: bigint, reserved = 100, person = k.pub): Storer => ({ owner: k.pub, person, fee, reserved });
 const both = (one: [PaidHolder[], Storer[]], two = one): DayStatement[] => [[R1, one], [R2, two]].map(([r, s]) => {
   const [holders, storers] = s as typeof one;
-  return signStatement({ network: N, day: 5, holders, storers }, r as typeof R1);
+  return signStatement({ network: N, day: 5, holders, storers }, r as Key);
 });
 
 describe('lines', () => {
-  const post = () => signLines({ network: N, owner: A.pub, number: 7, lines: [H2, H1].map(h => ({ holder: h.pub, filesRoot: root('f'), bytes: 10 })) }, by(A));
+  const post = () => signLines({ network: N, owner: A.pub, part: 'aa'.repeat(4), number: 7, lines: [H2, H1].map(h => ({ holder: h.pub, filesRoot: root('f'), bytes: 10 })) }, by(A));
   it('are the owner\'s, for this network, each holder once', () => {
     expect(parseLines(JSON.parse(JSON.stringify(post())), N)).toEqual(post());
-    const p = post(), bad: unknown[] = [null, {}, { ...p, number: 8 }, { ...p, owner: B.pub }, { ...p, lines: [] }, { ...p, lines: [p.lines[1], p.lines[0]] }, { ...p, lines: [p.lines[0], p.lines[0]] },
+    const p = post(), bad: unknown[] = [null, {}, { ...p, number: 8 }, { ...p, owner: B.pub }, { ...p, part: 'bb'.repeat(4) }, { ...p, part: 'a b' }, { ...p, lines: [] }, { ...p, lines: [p.lines[1], p.lines[0]] }, { ...p, lines: [p.lines[0], p.lines[0]] },
       { ...p, lines: [{ ...p.lines[0], bytes: 11 }, p.lines[1]] }, { ...p, sig: p.sig.slice(2) }, { ...p, lines: Array(MAX_LINES + 1).fill(p.lines[0]) }, { ...p, lines: [null] }];
     for (const x of bad) expect(parseLines(x, N)).toBeNull();
     expect(parseLines(p, 'mainnet')).toBeNull();
@@ -31,9 +32,9 @@ describe('lines', () => {
 });
 
 describe('a shelf', () => {
-  const lines: HeldLine[] = [A, B].map((o, i) => ({ owner: o.pub, person: o.pub, number: i, filesRoot: root(`f${i}`), bytes: 100 + i }));
+  const lines: HeldLine[] = [A, B].map((o, i) => ({ owner: o.pub, part: 'aa'.repeat(4), person: o.pub, number: i, filesRoot: root(`f${i}`), bytes: 100 + i }));
   const salt = 'ab'.repeat(16);
-  const post = () => ({ shelf: signDayShelf({ network: N, day: 5, holder: H1.pub, root: shelfRootOf(shelfLines(N, H1.pub, salt, lines)) }, by(H1)), salt, lines: lines.map(l => [l.owner, l.number]) });
+  const post = () => ({ shelf: signDayShelf({ network: N, day: 5, holder: H1.pub, root: shelfRootOf(shelfLines(N, H1.pub, salt, lines)) }, by(H1)), salt, lines: lines.map(l => [l.owner, l.part, l.number]) });
   it('has the root a referee makes from its own lines, and from no others', () => {
     const p = parseShelfPost(JSON.parse(JSON.stringify(post())), N, 5)!;
     expect(isShelfOf(p, lines)).toBe(true);

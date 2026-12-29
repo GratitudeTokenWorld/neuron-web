@@ -147,6 +147,10 @@ export class OwnFiles {
     this.withdrawn.clear();
   }
 
+  /** When a file of these accounts was last withdrawn, as far as this device knows. */
+  lastWithdrawal(): number { return Math.max(0, ...this.withdrawn.values()); }
+  isOwn(cid: string, owner: string): boolean { return this.index.get(cid)?.uploaderPub === owner; }
+
   /** This node's own published files, for the publish record. */
   ownRecords(): Array<{ cid: string; sizeBytes: number }> {
     const out: Array<{ cid: string; sizeBytes: number }> = [];

@@ -32,6 +32,8 @@ import { OpfsBlocks } from './smoke/opfs';
 import { BrowserBlocks } from './smoke/browser-blocks';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/local-blocks';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
+import { piecesRootOf } from './smoke/pieces';
+import { LINE_BODY_MAX } from './storage/line-book';
 import { localShelfWord, shelfAnswerer, SHELF_WAIT_MS, SHELF_WORD, shelfWords, type ShelfQuestion } from './smoke/shelf';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils';
 import { MAX_WALK_BYTES } from '../engine/content/day-check';
@@ -134,7 +136,7 @@ function observe(fn: () => void): void {
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
-const NOTE_DIRS = ['pieces', 'day-shelf'] as const;
+const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces'] as const;
 type NoteDir = typeof NOTE_DIRS[number];
 
 /** What a holder answered in a timed check (smoke/timed.ts), not judged yet. */
@@ -167,6 +169,9 @@ export class SmokeStore {
 
   /** Set by StorageManager: may this asker be answered, and about what (storage/shelf-gate.ts)? None set: nobody is. */
   mayAskShelf?: (q: ShelfQuestion) => Promise<ShelfPass | undefined>;
+
+  /** Set by StorageManager: an owner asks which of its files are here, to sign for them (storage/day-shelf.ts). */
+  onLineAsk?: (raw: unknown) => Promise<Uint8Array | undefined>;
 
   /** Set by StorageManager: may this asker time this device, and over which blocks (storage/shelf-gate.ts)? None set: nobody may. */
   mayAskTimed?: (q: TimedQuestion) => Promise<ShelfPass | undefined>;
@@ -295,6 +300,8 @@ export class SmokeStore {
     await this.fs.mkdir('/listed-by');
     for (const dir of NOTE_DIRS) await this.fs.mkdir(`/${dir}`);
 
+    for (const cid of await this.fs.readdir('/going')) this.going.add(cid);
+
     await this.blocks.open();
 
     const timed = this.besideChecks = new TimedHolder(this.blocks), answerShelf = shelfAnswerer(this.blocks, Date.now, () => timed.quiet());
@@ -310,6 +317,8 @@ export class SmokeStore {
         const asked = await this.onDayAsk?.(raw);
         return asked && timed.take(asked.who, async () => asked);
       }),
+      line: async (raw) => this.onLineAsk?.(raw),
+      gone: (cid) => this.going.has(cid),
       onReadReceipt: () => this.onReadReceipt,
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
@@ -519,6 +528,7 @@ export class SmokeStore {
       console.error(`[SmokeStore] store: IDB write FAILED for ${mb} MB block`, err);
       throw err;
     }
+    await this.stays(cid);
     return cid;
   }
 
@@ -736,6 +746,12 @@ export class SmokeStore {
     return tryDecodeFileManifest(plain ?? bytes);
   }
 
+  /** The one content block of a small private file. */
+  private async storePrivate(data: Uint8Array, keys: KeyPair): Promise<{ cid: string; pieces: string }> {
+    const stored = await encryptBytes(data, await deriveContentKey(keys));
+    return { cid: await this.store(stored), pieces: await piecesRootOf(stored) };
+  }
+
   /**
    * Split data into STREAM_CHUNK_SIZE chunks, optionally encrypt each, store to OPFS.
    * Returns the StreamChunk list for inclusion in the manifest.
@@ -751,7 +767,8 @@ export class SmokeStore {
       const stored = aesKey ? await encryptBytes(slice, aesKey) : slice;
       const cid = await computeCID(stored);
       await this.blocks.write(cid, stored, 'large', true);
-      chunks.push({ cid, size: stored.byteLength });
+      await this.stays(cid);
+      chunks.push({ cid, size: stored.byteLength, pieces: await piecesRootOf(stored) });
       console.log(`[SmokeStore] storeChunks: chunk ${idx} CID=${cid.slice(0, 16)}… (${(stored.byteLength / 1_048_576).toFixed(2)} MB)`);
     }
     return chunks;
@@ -780,9 +797,9 @@ export class SmokeStore {
       return { cid: metaCid, meta: fullMeta };
     }
 
-    const contentCid = await this.storeEncrypted(data, keys);
-    const fullMeta: ContentMeta & { contentCid: string } = {
-      ...meta, size: data.byteLength, encrypted: true, timestamp: Date.now(), contentCid,
+    const { cid: contentCid, pieces: contentPieces } = await this.storePrivate(data, keys);
+    const fullMeta: FullMeta = {
+      ...meta, size: data.byteLength, encrypted: true, timestamp: Date.now(), contentCid, contentPieces,
     };
     const metaCid = await this.storeEncrypted(encodeFileManifest(fullMeta), keys);
     console.log(`[SmokeStore] storeWithMeta: done in ${(performance.now() - t0).toFixed(0)} ms — metaCid=${metaCid.slice(0, 20)}… contentCid=${contentCid.slice(0, 20)}…`);
@@ -843,8 +860,8 @@ export class SmokeStore {
     }
 
     const contentCid = await this.store(data);
-    const fullMeta: ContentMeta & { contentCid: string } = {
-      ...meta, size: data.byteLength, encrypted: false, timestamp: Date.now(), contentCid,
+    const fullMeta: FullMeta = {
+      ...meta, size: data.byteLength, encrypted: false, timestamp: Date.now(), contentCid, contentPieces: await piecesRootOf(data),
     };
     const metaCid = await this.store(encodeFileManifest(fullMeta));
     console.log(`[SmokeStore] storeWithMetaPublic: done in ${(performance.now() - t0).toFixed(0)} ms — metaCid=${metaCid.slice(0, 20)}… contentCid=${contentCid.slice(0, 20)}…`);
@@ -1056,7 +1073,7 @@ export class SmokeStore {
       await this.blocks.write(cidStr, data);
     }
 
-    await this.writes.write(`/cached/${cidStr}`, new Uint8Array(0));
+    await this.markCached(cidStr);
     if (owner) await this.recordOwner(cidStr, owner);
   }
 
@@ -1142,12 +1159,13 @@ export class SmokeStore {
   async markCached(cid: string): Promise<void> {
     this.assertStarted();
     await this.writes.write(`/cached/${cid}`, new Uint8Array(0));
+    await this.stays(cid);
   }
 
-  /** Are a block's bytes here (smoke FS or OPFS)? Reads none of them. */
+  /** Are a block's bytes here (smoke FS or OPFS)? Reads none of them. Not one that was deleted and only waits for the day's end. */
   async hasLocalBlock(cid: string): Promise<boolean> {
     this.assertStarted();
-    return this.blocks.has(cid);
+    return !this.going.has(cid) && this.blocks.has(cid);
   }
 
   /** For a read that can go to the network instead: a local store that fails is a miss. */
@@ -1209,6 +1227,19 @@ export class SmokeStore {
       const words = shelfWords(await readBody(resp, undefined, { signal, max: q.blocks.length * SHELF_WORD }), q.blocks.length);
       if (!words) throw new Error(`peer ${smokeAddr.slice(0, 8)} did not answer for every block`);
       return words;
+    });
+  }
+
+  /** Which of an owner's files a holder has, to make a line of (storage/owner-lines.ts): a bit for each; asked about none, the list it keeps. Throws on no answer. */
+  async askLine(smokeAddr: string, ask: unknown, files: number, timeoutMs = 120_000): Promise<Uint8Array> {
+    this.assertStarted();
+    return within(timeoutMs, 'line question', async (signal) => {
+      const resp = await this.peerFetch(smokeAddr, `http://${smokeAddr}:${SMOKE_BLOCK_PORT}/line`,
+        { method: 'POST', body: new TextEncoder().encode(JSON.stringify(ask)) });
+      if (!resp.ok) { unread(resp); throw new PeerBusy(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
+      const bits = await readBody(resp, undefined, { signal, max: files > 0 ? Math.ceil(files / 8) : LINE_BODY_MAX });
+      if (files > 0 && bits.byteLength !== Math.ceil(files / 8)) throw new Error(`peer ${smokeAddr.slice(0, 8)} did not answer for every file`);
+      return bits;
     });
   }
 
@@ -1362,7 +1393,7 @@ export class SmokeStore {
     if (chunkCids) {
       for (const cid of chunkCids) {
         if (await this.listedByAnotherRoot(cid, cidStr)) continue;
-        await this.blocks.delete(cid);
+        await this.dropBytes(cid);
       }
     }
     // Caching node: cascade to sub-CIDs via cache-group index — only those
@@ -1387,13 +1418,42 @@ export class SmokeStore {
    */
   async deleteHeld(cidStr: string): Promise<void> {
     this.assertStarted();
-    await this.blocks.delete(cidStr);
+    await this.dropBytes(cidStr);
     // Its indexes go below: it no longer lists what they named.
     for (const m of await this.reachedBy(cidStr)) {
       await this.writeListingRoots(m, (await this.listingRoots(m)).filter(r => r !== cidStr));
     }
     for (const dir of ['/cached', '/cached-meta', '/cache-groups', '/chunk-index', '/listed-by']) {
       try { await this.fs.delete(`${dir}/${cidStr}`); } catch { /* already gone */ }
+    }
+  }
+
+  // ── Deleted, but on the shelf signed for today ────────────────────────────
+  // A drawn person may ask for any piece of it until the day is over: without its bytes the holder would lose a day's pay for all it keeps
+  // each time one owner deletes a file. Nobody is served such a block, and it counts for nobody.
+
+  /** Set by StorageManager (storage/day-shelf.ts). */
+  onTodaysShelf?: (cid: string) => boolean;
+  private readonly going = new Set<string>();
+
+  private async dropBytes(cid: string): Promise<void> {
+    if (!this.onTodaysShelf?.(cid) || !(await this.blocks.has(cid).catch(() => false))) return this.blocks.delete(cid);
+    this.going.add(cid);
+    await this.notes.write('going', cid, new Uint8Array(0));
+  }
+
+  /** It is wanted again. */
+  private async stays(cid: string): Promise<void> {
+    if (this.going.delete(cid)) await this.notes.drop('going', cid);
+  }
+
+  /** What was kept for a shelf that is over. */
+  async dropGoing(): Promise<void> {
+    this.assertStarted();
+    for (const cid of [...this.going]) {
+      if (this.onTodaysShelf?.(cid)) continue;
+      await this.blocks.delete(cid);
+      await this.stays(cid);
     }
   }
 

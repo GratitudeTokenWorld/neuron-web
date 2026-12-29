@@ -1,3 +1,4 @@
+import { piecesRootOf } from '../smoke/pieces';
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { encodeFileManifest } from '../smoke/manifest-codec';
 
@@ -139,7 +140,7 @@ async function serve(p: Peer, bytes: Uint8Array): Promise<string> {
 async function publicFile(p: Peer, bytes: Uint8Array): Promise<{ root: string; content: string }> {
   const content = await serve(p, bytes);
   const manifest = encodeFileManifest({
-    mimeType: 'application/octet-stream', size: bytes.byteLength, encrypted: false, timestamp: 1, contentCid: content,
+    mimeType: 'application/octet-stream', size: bytes.byteLength, encrypted: false, timestamp: 1, contentCid: content, contentPieces: await piecesRootOf(bytes),
   });
   return { root: await serve(p, manifest), content };
 }
@@ -147,7 +148,7 @@ async function publicFile(p: Peer, bytes: Uint8Array): Promise<{ root: string; c
 /** A public chunked (streamed) file on a peer, with the chunk list as given. */
 async function chunkedFile(p: Peer, chunks: Uint8Array[], order?: number[]): Promise<{ root: string; chunkCids: string[] }> {
   const cids = await Promise.all(chunks.map(c => serve(p, c)));
-  const listed = (order ?? cids.map((_, i) => i)).map(i => ({ cid: cids[i]!, size: chunks[i]!.byteLength }));
+  const listed = await Promise.all((order ?? cids.map((_, i) => i)).map(async i => ({ cid: cids[i]!, size: chunks[i]!.byteLength, pieces: await piecesRootOf(chunks[i]!) })));
   const size = listed.reduce((s, c) => s + c.size, 0);
   const manifest = encodeFileManifest({ mimeType: 'video/mp4', size, encrypted: false, timestamp: 1, streamChunks: listed });
   return { root: await serve(p, manifest), chunkCids: cids };

@@ -12,9 +12,9 @@
  *    STREAM_CHUNK_SIZE) for all but the last, plus the AES-GCM overhead
  *    (12-byte IV + 16-byte tag) when encrypted.
  *
- *   "NMF" | u8 version (1) | u8 flags (bit0 encrypted, bit1 chunked, bit2 named)
+ *   "NMF" | u8 version (2) | u8 flags (bit0 encrypted, bit1 chunked, bit2 named)
  *   | uv size | uv timestamp | str mimeType | [str name]
- *   | chunked ? uv chunkSize | ⌈size / chunkSize⌉ × digest 32 : contentCid digest 32
+ *   | chunked ? uv chunkSize | ⌈size / chunkSize⌉ × (digest 32 | pieces 32) : contentCid digest 32 | pieces 32
  *
  * One encoding per manifest: a one-chunk file states chunkSize = size, a
  * longer one chunkSize < size. Refused: another magic or version, unknown flag
@@ -26,10 +26,11 @@ import * as Digest from 'multiformats/hashes/digest';
 import * as raw from 'multiformats/codecs/raw';
 import { sha256 } from 'multiformats/hashes/sha2';
 import { BlockCodecError, Reader, Writer } from '../../engine/core/block-codec';
+import { bytesToHex, hexToBytes } from '../../engine/core/hash';
 import type { FullMeta, StreamChunk } from './manifest';
 
 const MAGIC = [0x4e, 0x4d, 0x46]; // "NMF"
-export const FILE_MANIFEST_VERSION = 1;
+export const FILE_MANIFEST_VERSION = 2;
 /** AES-GCM as `encryptBytes` writes it: a 12-byte IV prefix and a 16-byte tag. */
 export const ENCRYPTION_OVERHEAD = 28;
 const F_ENCRYPTED = 1, F_CHUNKED = 2, F_NAMED = 4;
@@ -50,6 +51,12 @@ function digestOf(cid: string, what: string): Uint8Array {
 
 function cidOfDigest(d: Uint8Array): string {
   return CID.createV1(raw.code, Digest.create(sha256.code, d)).toString();
+}
+
+/** The root over a block's pieces, as its 32 bytes. */
+function piecesOf(root: string | undefined, what: string): Uint8Array {
+  if (typeof root !== 'string' || !/^[0-9a-f]{64}$/.test(root)) throw new BlockCodecError(`${what}: no root over its pieces`);
+  return hexToBytes(root);
 }
 
 /** Stored byte length of chunk `i` of `n`, for a file of `size` plain bytes in `chunkSize` pieces. */
@@ -89,9 +96,11 @@ export function encodeFileManifest(m: FullMeta): Uint8Array {
       // The size is not carried: one that the derivation would not give back must not encode.
       if (c.size !== storedChunkSize(m.size, chunkSize, n, i, m.encrypted)) throw new BlockCodecError(`manifest: chunk ${i} size is not derivable`);
       w.bytes(digestOf(c.cid, `manifest.chunk ${i}`));
+      w.bytes(piecesOf(c.pieces, `manifest.chunk ${i}`));
     });
   } else {
     w.bytes(digestOf(m.contentCid!, 'manifest.contentCid'));
+    w.bytes(piecesOf(m.contentPieces, 'manifest.contentCid'));
   }
   return w.done();
 }
@@ -120,17 +129,21 @@ export function decodeFileManifest(bytes: Uint8Array): FullMeta {
     if (bad) throw new BlockCodecError(`manifest: ${bad}`);
     const n = Math.ceil(size / chunkSize);
     // Checked before reading: a forged size cannot make the decoder allocate past the bytes it was given.
-    r.need(n * 32, 'manifest.chunks');
+    r.need(n * 64, 'manifest.chunks');
     const chunks: StreamChunk[] = [];
     for (let i = 0; i < n; i++) {
-      chunks.push({ cid: cidOfDigest(bytes.slice(r.pos, r.pos + 32)), size: storedChunkSize(size, chunkSize, n, i, encrypted) });
-      r.pos += 32;
+      chunks.push({
+        cid: cidOfDigest(bytes.slice(r.pos, r.pos + 32)), size: storedChunkSize(size, chunkSize, n, i, encrypted),
+        pieces: bytesToHex(bytes.subarray(r.pos + 32, r.pos + 64)),
+      });
+      r.pos += 64;
     }
     meta.streamChunks = chunks;
   } else {
-    r.need(32, 'manifest.contentCid');
+    r.need(64, 'manifest.contentCid');
     meta.contentCid = cidOfDigest(bytes.slice(r.pos, r.pos + 32));
-    r.pos += 32;
+    meta.contentPieces = bytesToHex(bytes.subarray(r.pos + 32, r.pos + 64));
+    r.pos += 64;
   }
   if (r.pos !== bytes.length) throw new BlockCodecError(`manifest: ${bytes.length - r.pos} trailing byte(s)`);
   return meta;
