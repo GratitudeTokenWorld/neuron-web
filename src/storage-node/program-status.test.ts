@@ -119,7 +119,7 @@ describe('the account and the pause in the status', () => {
 
   it('none with the local disk alone; with one, where it is, its last answer, the limits and the bytes on each side; unmeasured is "not known"', () => {
     const plain = formatStatus(figures());
-    expect(plain).not.toMatch(/account/);
+    expect(plain).not.toMatch(/account(?!'s pay)/);
     expect(plain).toMatch(/paused:\s+no\n/);
     const text = formatStatus(figures({ account: account() }));
     expect(text).toMatch(/account:\s+https:\/\/s3.example.com, bucket blocks, prefix node-1\n/);

@@ -65,14 +65,6 @@ function blockOf(type: BlockType, seed: number): Block {
     for (let i = 0; i < n; i++) m[pick(STRINGS) + i] = pick(STRINGS);
     return m;
   };
-  const receipt = () => {
-    const reader = pick([OWNER, OTHER]);
-    const rc = {
-      reader: reader.pub, provider: OTHER.pub, counter: Math.floor(r() * 1e6), bytesTotal: pick(NUMBERS),
-      readsTotal: Math.floor(r() * 1e4), lastLatencyMs: pick(NUMBERS), ts: ts + Math.floor(r() * 1e6),
-    };
-    return { receipt: rc, signature: sign(`r${r()}`, reader.priv) };
-  };
   const fields: Partial<BlockContent> = (() => {
     switch (type) {
       case 'send': return { recipient: OTHER.pub, amount: pick(BIGINTS), recipientName: maybe(pick(STRINGS)) };
@@ -230,7 +222,7 @@ describe('block codec — the decoder is a trust boundary', () => {
   it('refuses unknown versions and types, a mask beyond the type, trailing bytes and every truncation', () => {
     codecError(() => decodeBlock(Uint8Array.of(2, ...send.subarray(1))));
     codecError(() => decodeBlock(Uint8Array.of(0, ...send.subarray(1))));
-    codecError(() => decodeBlock(Uint8Array.of(1, 12, ...send.subarray(2))));
+    codecError(() => decodeBlock(Uint8Array.of(1, TYPES.length, ...send.subarray(2))));
     codecError(() => decodeBlock(Uint8Array.of(1, 255, ...send.subarray(2))));
     // send has 5 optional fields: bit 5 is unknown.
     codecError(() => decodeBlock(Uint8Array.of(1, 1, send[2]! | 0x20, ...send.subarray(3))));
