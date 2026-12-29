@@ -1650,7 +1650,7 @@ function getCount() { return state.counter; }"></textarea>
           <span style="color:var(--text-muted);font-size:12px;">
             it comes from the people whose files you keep &nbsp;&bull;&nbsp;
             keeping 10 GB pays for 1 GB of your own; from what you earn beyond that, a tenth is burned &nbsp;&bull;&nbsp;
-            pay nobody collects for a year expires
+            pay nobody collects for three years expires
           </span>
         </div>
 
@@ -1980,8 +1980,8 @@ function getCount() { return state.counter; }"></textarea>
           <div class="help-section" id="help-quickstart">
             <h2>Quick Start</h2>
             <ol>
-              <li><strong>Start Node</strong> - Node tab &#8594; Start Node. The node connects to the relay, joins GossipSub, and begins syncing. The Accounts, Transfer and Storage tabs are disabled until this step.</li>
-              <li><strong>Create Account</strong> - Accounts tab &#8594; choose username (3–24 chars, lowercase alphanumeric and you can also use dot ".") &#8594; liveness check (move closer and back, then five prompted actions in random order) &#8594; face enrollment (3 captures) &#8594; attestation by at least 2 relays &#8594; set 4-digit PIN &#8594; <strong>1,000,000 UNIT</strong> minted.</li>
+              <li><strong>Start</strong> - The node starts by itself when the page opens. It connects to the relay, joins GossipSub, and begins syncing. The Accounts, Transfer and Storage tabs are disabled until this step.</li>
+              <li><strong>Create Account</strong> - Accounts tab &#8594; choose username (3–24 chars, the letters a–z and the numbers 0–9) &#8594; liveness check (move closer and back, then five prompted actions in random order) &#8594; face enrollment (3 captures) &#8594; attestation by at least 2 relays &#8594; set 4-digit PIN &#8594; <strong>1,000,000 UNIT</strong> minted.</li>
               <li><strong>Save Backup Key</strong> - copy the Base58 secret key shown after creation. This is your secondary recovery method without camera or PIN.</li>
               <li><strong>Send UNIT</strong> - Transfer tab &#8594; recipient username &#8594; amount &#8594; confirm with PIN.</li>
               <li><strong>Explore</strong> - Explorer tab shows the blocks this node holds: your accounts and the accounts you dealt with.</li>
@@ -2073,7 +2073,7 @@ function getCount() { return state.counter; }"></textarea>
             <h3>Backup secret key</h3>
             <p>Click <strong>Recover with Key Pair</strong> and paste the Base58 backup key saved at creation (~263 characters). Restores signing and encryption keys without a camera or PIN. The account's PIN requirement is restored from the blob automatically.</p>
             <h3>Re-enrolling your face</h3>
-            <p>Account tab &#8594; Update PIN / Face &#8594; Update Face. For when your face has changed with time. Enter your PIN, then do the same face check as at sign-up: one relay judges it and another checks it. Your face must still match the one they hold; they then recognise both, and your keys are re-encrypted under the new one. Possible once every 180 days.</p>
+            <p>Account tab &#8594; Update PIN / Face &#8594; Re-enroll Face. For when your face has changed with time. Enter your PIN, then do the same face check as at sign-up: one relay judges it and another checks it. Your face must still match the one they hold; they then recognise both, and your keys are re-encrypted under the new one. Possible once every 180 days.</p>
             <div class="help-callout warn">
               <strong>Save your backup key.</strong> It is shown only once at account creation. If you forget your PIN and lose the backup key, account recovery is not possible.
             </div>
@@ -2185,7 +2185,7 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
 ]));</code></pre>
             <p>The <code>localStorage</code> key always takes priority over the baked-in list.</p>
             <h3>Protocol version</h3>
-            <p>All GossipSub topics are namespaced as <code>neuronchain/v1/&lt;network&gt;/&#8230;</code>. A fork or modified build using a different version string cannot affect this network even when sharing the same relay — their messages land on different topics and are never delivered to standard nodes.</p>
+            <p>All topics for blocks and records are namespaced as <code>neuronchain/v1/&lt;network&gt;/&#8230;</code>. A fork or modified build using a different version string cannot affect this network even when sharing the same relay — their messages land on different topics and are never delivered to standard nodes.</p>
             <h3 id="help-p2p-multiaddr">Relay multiaddr format</h3>
             <p>Every relay address is a <strong>multiaddr</strong> — a self-describing, protocol-layered string:</p>
             <pre class="help-pre"><code>/dns4/relay.example.com/tcp/443/wss/http-path/relay-ws/p2p/12D3KooW...</code></pre>
@@ -2219,7 +2219,7 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
             <ul>
               <li><strong>Content-addressed:</strong> every file stored by its SHA-256 CID (<code>bafkrei&#8230;</code>, CIDv1 raw codec). SHA-256(fetched bytes) is verified against the CID before accepting — tamper-evident by construction.</li>
               <li><strong>On-chain anchor:</strong> a CID can be recorded on-chain as an NFT's <code>contentRef</code>, fixed at mint - an immutable link between a token and the bytes.</li>
-              <li><strong>ECDSA-signed announcements:</strong> when you distribute a file, its announcement (CID, size, uploader) is signed by your account key. Holders act on a delete or replacement only when it comes from the uploader they cached the file for.</li>
+              <li><strong>ECDSA-signed announcements:</strong> when you publish a file in this app, its announcement (CID, size, uploader) is signed by your account key. Holders act on a delete or replacement only when it comes from the uploader they cached the file for.</li>
               <li><strong>Served by any peer</strong> that holds a copy via smoke Http on virtual port 5891. A read tries the connected mesh first, then known holders, asking at most 8 peers at a time. For a public file the reader also asks the relays for the list of holders its owner signed. Every fetched block is hash-checked against its CID before it is stored or returned, so a peer cannot plant other bytes under a real CID.</li>
               <li><strong>OPFS + IndexedDB persistence:</strong> large files use the browser's Origin Private File System (OPFS); small files use IndexedDB. All content survives relay downtime — readable offline.</li>
               <li><strong>WebRTC signaling via GossipSub:</strong> smoke peer connections are coordinated through the GossipSub mesh. When a direct WebRTC connection can be established (e.g. on LAN or with a public IP), the relay is signaling-only and not on the data path. When both peers are behind strict NAT — the common case — the transfer is relayed through a relay's TURN server, which then <em>is</em> on the data path and limits the speed. STUN and TURN run on the network's own relays (port 3478); no third-party ICE servers are used.</li>
@@ -2269,7 +2269,7 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
 <span class="hp-cmt">// info.meta      — { mimeType, size, name, … }</span>
 
 <span class="hp-kw">if</span> (info.isStream) {
-  <span class="hp-cmt">// Play via Service Worker — fully seekable, no full-file buffer</span>
+  <span class="hp-cmt">// Play via Service Worker, inside this app only — fully seekable, no full-file buffer</span>
   videoEl.src = <span class="hp-str">`/__nc_stream__/${cid}`</span>;  <span class="hp-cmt">// SW intercepts, serves Range responses</span>
 
   <span class="hp-cmt">// Or download: pull-based stream, one decrypted 8 MB chunk at a time</span>
@@ -2303,14 +2303,14 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
               <li><strong>Register</strong> - publish a <code>storage-register</code> block with a declared capacity limit in GB (and a device class). The node immediately starts accepting content from uploaders. Declared capacity is a starting point only: peers calibrate what the node can really serve by fetching from it at increasing concurrency, and until that has happened it is credited the smallest rung.</li>
               <li><strong>Presence</strong> - the node announces where it can be reached with a signed <strong>off-chain presence beacon</strong> (smoke Hub address, a coarse region hint, and capacity / bytes held for display). It is posted to the relays (only for an account whose open, or a device's sub-open, they hold), and other nodes ask the relays for it. It writes nothing to the chain, and it is routing information only: it is never evidence of custody and never a payment input.</li>
               <li><strong>Lease</strong> - a provider counts toward a file's redundancy only while it is <strong>observed serving</strong>: successful reads and spot checks renew it, and a failed check never does. After 12 hours with no observed service (<code>MAX_OFFLINE_MS</code>) the lease lapses and the network re-homes those replicas. A newly registered provider is live for one window so it can join. A returning node keeps the bytes it held as uncounted spare copies and goes on serving them; space is reclaimed only when the disk is actually full.</li>
-              <li><strong>Pay</strong> - the owners of the files a node keeps sign, for each node, how much it keeps for them. Every day some people's nodes are drawn by lot to check what others keep, and the relays together state who passed and what each earned. After 30 days the sum is ready; it comes in with the next checkpoint your account writes anyway, so it needs no block of its own. What is not collected within about a year is gone.</li>
+              <li><strong>Pay</strong> - the owners of the files a node keeps sign, for each node, how much it keeps for them. Every day some people's nodes are drawn by lot to check what others keep, and the relays together state who passed and what each earned. After 30 days the sum is ready; it comes in with the next checkpoint your account writes anyway, so it needs no block of its own. What is not collected within three years is gone.</li>
             </ol>
             <h3>Earning rate</h3>
             <pre class="help-pre">pay per day = 1 UNIT &#215; GB kept / 30        (for a day the check was passed)
 
 What you keep first pays for what you store, at 10 to 1: 10 GB kept covers 1 GB of your own.
 From what you earn beyond that, a tenth is burned.</pre>
-            <p>Pay goes to the person's main account, also for a server or another device of that account. A day that is not passed earns nothing; seven of them in a period cost that device the whole period, and the person is given no new files for 30 days. Capacity that is only declared, the kind of device and time online never enter the amount.</p>
+            <p>Pay goes to the person's main account, also for a server or another device of that account. A day that is not passed earns nothing. Wrong answers on seven days of a period, from a damaged disk for example, cost that device its pay for the period. A device that is there and does not pass on seven of the last 30 days puts its person last in line for new files. Capacity that is only declared, the kind of device and time online never enter the amount.</p>
             <h3>Storage charge (every account, provider or not)</h3>
             <pre class="help-pre">fee per day = 10 UNIT &#215; max(0, GB_reserved &#8722; 1 GB free) / 30   (rounded up)
 
@@ -2395,7 +2395,7 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
           <!-- CONTENT API -->
           <div class="help-section" id="help-api">
             <h2>Content API</h2>
-            <p>The <code>NeuronChainAPI</code> facade in <code>src/api/neuronchain-api.ts</code> provides a stable interface for building apps on NeuronChain. Instantiate with a network name — the node starts internally:</p>
+            <p>The <code>NeuronChainAPI</code> facade in <code>src/api/neuronchain-api.ts</code> is an early interface for building apps on NeuronChain: it can still change, and it is imported from the source, not from a package. Instantiate with a network name — the node starts internally:</p>
 <pre class="help-pre"><span class="hp-kw">import</span> { NeuronChainAPI } <span class="hp-kw">from</span> <span class="hp-str">'./src/api/neuronchain-api'</span>;
 <span class="hp-kw">const</span> api = <span class="hp-kw">new</span> <span class="hp-cls">NeuronChainAPI</span>(<span class="hp-str">'testnet'</span>); <span class="hp-cmt">// or 'mainnet'</span>
 <span class="hp-kw">await</span> api.<span class="hp-fn">start</span>();
@@ -2458,11 +2458,11 @@ console.<span class="hp-fn">log</span>(handle.contentCid);  <span class="hp-cmt"
 <span class="hp-kw">const</span> html = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveText</span>(cid, myKeys);   <span class="hp-cmt">// returns string or undefined</span></pre>
               <h3>Retrieving Content — large files (&gt; 8 MB, OPFS stream)</h3>
               <p>Use <code>checkAvailability</code> first to know if the file is ready. For video/audio playback use the Service Worker URL — the browser can seek freely. For download or custom processing use <code>retrieveStream</code> for a pull-based <code>ReadableStream&lt;Uint8Array&gt;</code> that yields one decrypted 8 MB chunk per pull.</p>
-<pre class="help-pre"><span class="hp-cmt">// Step 1 — check availability (fast, only probes first chunk)</span>
+<pre class="help-pre"><span class="hp-cmt">// Step 1 — is it on this device? (may take some seconds)</span>
 <span class="hp-kw">const</span> { available, isStream, meta } = <span class="hp-kw">await</span> api.<span class="hp-fn">checkAvailability</span>(cid, myKeys);
 <span class="hp-kw">if</span> (!available) { console.<span class="hp-fn">warn</span>(<span class="hp-str">'Not found locally'</span>); }
 
-<span class="hp-cmt">// Step 2a — play video/audio: Service Worker serves Range requests, fully seekable</span>
+<span class="hp-cmt">// Step 2a — play video/audio, inside this app only: Service Worker serves Range requests</span>
 videoEl.src = <span class="hp-str">`/__nc_stream__/${cid}`</span>;
 videoEl.<span class="hp-fn">play</span>();
 
@@ -2487,19 +2487,22 @@ videoEl.<span class="hp-fn">play</span>();
 <span class="hp-cmt">// Holders verify your signature - only you can delete your content</span></pre>
               <h4>Complete end-to-end workflow</h4>
 <pre class="help-pre"><span class="hp-cmt">// 1. Upload media</span>
-<span class="hp-kw">const</span> { cid } = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContentPublic</span>(bytes, <span class="hp-str">'image/jpeg'</span>, <span class="hp-str">'cover'</span>);
+<span class="hp-kw">const</span> { cid, contentCid } = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContentPublic</span>(bytes, <span class="hp-str">'image/jpeg'</span>, <span class="hp-str">'cover'</span>);
+<span class="hp-kw">const</span> cids = [cid, contentCid].<span class="hp-fn">filter</span>(Boolean);
 
 <span class="hp-cmt">// 2. Anchor on-chain as a native NFT (engineKeys = the engine signer for myPub)</span>
 <span class="hp-kw">const</span> { tokenId } = <span class="hp-kw">await</span> api.<span class="hp-fn">mintNft</span>(myPub, cid, { name: <span class="hp-str">'Cover art'</span> }, engineKeys);
 
 <span class="hp-cmt">// 3. Distribute to providers for redundancy</span>
-<span class="hp-kw">await</span> api.<span class="hp-fn">distributeContent</span>([cid], myPub, myKeys);
+<span class="hp-kw">await</span> api.<span class="hp-fn">distributeContent</span>(cids, myPub, myKeys);
+<span class="hp-cmt">// The API does not announce the file yet, as this app does: until then its copies are spares,</span>
+<span class="hp-cmt">// which are not counted and go first when a holder needs the room.</span>
 
 <span class="hp-cmt">// 4. Any peer can retrieve it</span>
 <span class="hp-kw">const</span> data = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveContentPublic</span>(cid);
 
 <span class="hp-cmt">// 5. Delete when no longer needed</span>
-<span class="hp-kw">await</span> api.<span class="hp-fn">deleteContent</span>([cid], myPub, myKeys);</pre>
+<span class="hp-kw">await</span> api.<span class="hp-fn">deleteContent</span>(cids, myPub, myKeys);</pre>
             </div>
 
             <div id="help-api-replace">
@@ -2542,8 +2545,8 @@ videoEl.<span class="hp-fn">play</span>();
                   <tr><td class="mono">retrieveContentPublic(cid)</td><td class="mono">Uint8Array</td><td>Fetch unencrypted content; throws if not found</td></tr>
                   <tr><td class="mono">retrieveContent(cid, keys)</td><td class="mono">Uint8Array</td><td>Fetch and decrypt private content; throws if decryption fails</td></tr>
                   <tr><td class="mono">retrieveContentAuto(cid, keys?)</td><td class="mono">{ data, mimeType, size, wasEncrypted } | undefined</td><td>Auto-detect visibility; tries decryption first, falls back to public. Small files only — use retrieveStream for &gt; 8 MB files.</td></tr>
-                  <tr><td class="mono">checkAvailability(cid, keys?)</td><td class="mono">{ available, isStream, meta? }</td><td>Fast local probe — does not load data. <code>isStream</code> is true for &gt; 8 MB OPFS files. Use before showing a placeholder or setting a stream URL.</td></tr>
-                  <tr><td class="mono">retrieveStream(cid, keys?)</td><td class="mono">{ stream: ReadableStream, meta } | undefined</td><td>Pull-based stream: one decrypted 8 MB chunk per <code>reader.read()</code>. Best for download / custom processing. For video/audio playback use the Service Worker URL (<code>/__nc_stream__/{cid}</code>) instead — it serves HTTP Range requests so the browser can seek freely.</td></tr>
+                  <tr><td class="mono">checkAvailability(cid, keys?)</td><td class="mono">{ available, isStream, meta? }</td><td>Says whether the file is on this device, without loading it. It may take some seconds: for a file that is not here it asks the relays for sources first. <code>isStream</code> is true for &gt; 8 MB OPFS files. Use before showing a placeholder or setting a stream URL.</td></tr>
+                  <tr><td class="mono">retrieveStream(cid, keys?)</td><td class="mono">{ stream: ReadableStream, meta } | undefined</td><td>Pull-based stream: one decrypted 8 MB chunk per <code>reader.read()</code>. Best for download / custom processing. For video/audio playback use the Service Worker URL (<code>/__nc_stream__/{cid}</code>) instead — it serves HTTP Range requests so the browser can seek freely. The stream URL works only inside this app: the API does not set it up for others yet.</td></tr>
                   <tr><td class="mono">retrieveJSON&lt;T&gt;(cid, keys)</td><td class="mono">T | undefined</td><td>Decrypt and parse a stored JSON value</td></tr>
                   <tr><td class="mono">retrieveText(cid, keys)</td><td class="mono">string | undefined</td><td>Decrypt and return a stored text string</td></tr>
                   <tr><td class="mono">distributeContent(cids, pub, keys)</td><td class="mono">{ providers, error? }</td><td>Ask up to 10 providers (weighted-random, spread across regions) to fetch and hold the CIDs; pass both meta CID and contentCid. <code>cids</code> may be one CID or an array</td></tr>
@@ -2732,7 +2735,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                 <tr><td><span class="help-badge hb-blue">Mainnet</span></td><td>1 (1 human = 1 account)</td><td>None - resets are honoured on testnet only</td><td>Production</td></tr>
               </tbody>
             </table>
-            <p>Both networks mint 1,000,000 UNIT per account and have zero fees.</p>
+            <p>Both networks mint 1,000,000 UNIT per account. Payments are free; storage beyond the first gigabyte is not.</p>
           </div>
 
           <!-- TECHNICAL SPECS -->

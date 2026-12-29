@@ -82,6 +82,8 @@ vi.mock('../network/account-resolver', async (importOriginal) => ({
 
 import { NeuronChainAPI } from './neuronchain-api';
 import type { NeuronNode } from '../network/node';
+import { generateKeyPair } from '../core/crypto';
+import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 
 describe('NeuronChainAPI — declared events reach dApps', () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -141,6 +143,19 @@ describe('NeuronChainAPI — declared events reach dApps', () => {
     node.emit('block:conflict', { hash: 'h' });
     expect(got).toEqual([]);
     await api.stop();
+  });
+});
+
+describe('NeuronChainAPI — a payment', () => {
+  it('is signed with the account key the app holds', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const api = new NeuronChainAPI('testnet'), node = (api as unknown as { node: NeuronNode }).node, keys = await generateKeyPair(), me = engineKeysFromAppPrivate(keys.priv);
+    vi.spyOn(node, 'resolveAccount').mockResolvedValue({ pub: 'x' } as never);
+    vi.spyOn(node, 'checkpointBeforeSend').mockResolvedValue(undefined as never);
+    const create = vi.spyOn(node.ledger, 'createSend').mockResolvedValue({ error: 'no balance' });
+    expect(await api.send(me.pub, 'bob', 5, keys)).toEqual({ error: 'no balance' });
+    expect(create).toHaveBeenCalledWith(me.pub, 'bob', 5, me);
+    vi.restoreAllMocks();
   });
 });
 

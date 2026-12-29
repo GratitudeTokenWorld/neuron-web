@@ -113,6 +113,7 @@ Baseline (2026-12-29): **3,982 tests, four of them Linux-only and four opt-in (a
 | [CUSTODY-PROOFS.md](docs/CUSTODY-PROOFS.md) | storage custody and proof design |
 | [STORAGE-NODE.md](docs/STORAGE-NODE.md) | running a storage node on a Linux server, for its operator |
 | [SUPERNODE.md](docs/SUPERNODE.md) / [CLOUD.md](docs/CLOUD.md) | relay operations / cloudify provisioning |
+| [UI-ACTIONS-AND-API.md](docs/UI-ACTIONS-AND-API.md) | every action of the UI, what an outside app can do of it today, and the changes that would open the rest (a proposal) |
 | [TESTPLAN.md](docs/TESTPLAN.md) | the manual + automated E2E matrix (T1–T10) |
 
 A compacted summary keeps the finding and drops the rebuttal. When memory of a

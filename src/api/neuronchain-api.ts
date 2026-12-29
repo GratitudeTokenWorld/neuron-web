@@ -15,6 +15,7 @@
 
 import { NeuronNode } from '../network/node';
 import type { SignerKeys } from '../ledger/engine-ledger';
+import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { formatUNIT, parseUNIT } from '../core/dag-block';
 import type { Block } from '../engine/core/block';
 import { KeyPair } from '../core/crypto';
@@ -119,7 +120,7 @@ export class NeuronChainAPI extends EventEmitter {
     // G1: records are not gossiped — resolve on demand so createSend's sync lookup succeeds.
     if (!(await this.node.resolveAccount(toIdentifier))) return { error: 'Recipient not found' };
     await this.node.checkpointBeforeSend(fromPub, keys, amount);   // D19: best effort
-    const result = await this.node.ledger.createSend(fromPub, toIdentifier, amount, keys);
+    const result = await this.node.ledger.createSend(fromPub, toIdentifier, amount, engineKeysFromAppPrivate(keys.priv));
     if (!result.block) return result;
     const submitResult = await this.node.submitBlock(result.block);
     if (!submitResult.success) return { error: submitResult.error };
