@@ -136,7 +136,10 @@ describe('from an owner\'s copies to shelves both relays can pay by', () => {
     for (const h of w.held) expect(h.inner.dayShelf.signedOn(dayOf(Date.now()))!.root.bytes).toBe(w.bytes);
     net.off.delete(w.owner.addr);
     vi.setSystemTime(Date.now() + HOUR);
-    expect(await w.owner.inner.ownerLines.round()).toBeGreaterThanOrEqual(10);        // now it is on the lines too
+    await w.owner.inner.ownerLines.round();
+    expect(w.held.map(h => w.relays[0]!.pay.linesFor(N, h.pub, archive).held[0]!.bytes)).toEqual(w.held.map(() => w.bytes));   // a line that only grows waits
+    vi.setSystemTime(Date.now() + 5 * HOUR + 1);
+    expect(await w.owner.inner.ownerLines.round()).toBeGreaterThanOrEqual(8);         // now it is on the lines too
     w.midnight();
     await w.lay();
     const sizes = w.held.map(h => h.inner.dayShelf.signedOn(dayOf(Date.now()))?.root.bytes);
@@ -150,7 +153,7 @@ describe('from an owner\'s copies to shelves both relays can pay by', () => {
     w.owner.inner.files.index.set(more, { cid: more, sizeBytes: 30_000, timestamp: Date.now(), uploaderPub: w.owner.pub, public: true });
     await w.owner.sm.distributeContent(more, w.owner.pub, w.owner.app, []);
     await vi.waitFor(() => expect(w.owner.sm.holderCounts(more).live).toBe(10), { timeout: 20_000 });
-    vi.setSystemTime(Date.now() + HOUR);
+    vi.setSystemTime(Date.now() + 6 * HOUR + 1);
     await w.owner.inner.ownerLines.round();
     const both = (await w.having()).find(d => w.relays[0]!.pay.linesFor(N, d.pub, archive).held[0]?.bytes === w.bytes + 30_000)!;
     await both.inner.dayShelf.round();
@@ -161,7 +164,7 @@ describe('from an owner\'s copies to shelves both relays can pay by', () => {
     for (const c of w.cids) await both.store.deleteHeld(c);
     expect(await both.store.hasLocalBlock(w.root)).toBe(false);
     await expect(h!.store.fetchBlockFromProvider(both.addr, w.root, 5_000)).rejects.toThrow(/404/);
-    for (let i = 0; i < DAY_SLOTS - 5; i++) { await both.inner.ownCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
+    for (let i = 0; i < DAY_SLOTS - 17; i++) { await both.inner.ownCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
     for (const r of w.relays) expect(r.own.ownPassed(N, day, both.pub)).toBe(both.inner.dayShelf.signedOn(day)!.root.hash);
 
     const ask = vi.spyOn(w.owner.store, 'askLine');
@@ -182,7 +185,7 @@ describe('an account on two devices', () => {
     w.owner.inner.files.index.set(more, { cid: more, sizeBytes: 30_000, timestamp: Date.now(), uploaderPub: w.owner.pub, public: true });
     await w.owner.sm.distributeContent(more, w.owner.pub, w.owner.app, []);
     await vi.waitFor(() => expect(w.owner.sm.holderCounts(more).live).toBe(10), { timeout: 20_000 });
-    vi.setSystemTime(Date.now() + HOUR);
+    vi.setSystemTime(Date.now() + 6 * HOUR + 1);
     await w.owner.inner.ownerLines.round();
     const deps = (w.owner.inner.ownerLines as unknown as { deps: OwnerLinesDeps }).deps, seen = { withdrawal: 0, own: [w.root, more] };
     const phone = new OwnerLines({ ...deps, deviceId: () => 'a new phone', filesOf: () => [], isLive: () => true, isOwn: (_, c) => seen.own.includes(c), lastWithdrawal: () => seen.withdrawal,

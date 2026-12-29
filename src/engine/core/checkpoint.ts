@@ -593,8 +593,9 @@ export function checkpointBlockError(
 function storageFieldsError(s: CheckpointStatement, block: BlockContent, anchor: CheckpointAnchor | undefined, own?: OwnChainView): string | undefined {
   const next: Lock = { locked: s.locked, bytes: s.reserved, day: dayOf(block.timestamp) }, stored = storedBytesOf(block);
   if (stored > Math.max(s.reserved, FREE_TIER_BYTES)) return 'checkpoint reserves less than is stored';
-  // Without the previous checkpoint: as if it was written today, which leaves `left` whole.
-  const before = anchor?.lock ?? { locked: s.left, bytes: 0, day: next.day };
+  // Without the previous checkpoint: as if it was written today, which leaves `left` whole, and had reserved as much. That it had not is for the cosigners to say:
+  // one whose lock ran dry reserves what it did before, with nothing in the lock.
+  const before = anchor?.lock ?? { locked: s.left, bytes: s.reserved, day: next.day };
   if (s.left !== before.locked - drained(before, next.day)) return 'checkpoint does not state what its lock has left';
   // What it collects may go into the lock at once: one block instead of two, and as good as the cosigners' word for it.
   const err = lockError(before, next, s.balance - s.pending + s.paid, stored);

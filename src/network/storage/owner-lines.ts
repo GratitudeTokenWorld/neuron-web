@@ -14,6 +14,11 @@ import { lineAskPayload, MAX_LINE_FILES, type LineAsk } from './line-book';
 
 /** A part of the account's lines that another of its devices signed is only touched when a file was deleted since and that device has not said so for this long. */
 export const OTHERS_PART_MS = () => 2 * STORAGE_EPOCH_MS;
+/**
+ * A line that only grows is changed no sooner: a holder's shelf is signed once a day, and the relays take so many changes of a person a day (relay/day-pay.ts).
+ * New lines, those that end and those that lost a file go at once.
+ */
+export const GROWN_AGAIN_MS = (lines: number) => STORAGE_EPOCH_MS / (lines > 500 ? 1 : 4);
 const NOTHING = '0'.repeat(64);
 
 export interface GivenLine { holder: string; part: string; number: number; filesRoot: string; bytes: number; /** The most a version of it that still counts was over. */ stands: number }
@@ -142,7 +147,11 @@ export class OwnerLines {
     if (sized.length > 0) for (const h of own.holders()) {
       if (!plan.has(h) && !unsure.has(h)) { lines.push({ holder: h, filesRoot: NOTHING, bytes: 0 }); this.agreed.delete(`${owner.pub} ${h} ${part}`); }
     }
-    for (const [holder, files] of plan) if (!unsure.has(holder)) await this.add(lines, owner, part, holder, files, blocks, own);
+    const soon = now - GROWN_AGAIN_MS(own.holders().length), waits = (holder: string, files: readonly PaidFile[]): boolean => {
+      const had = own.alike(holder), kept = this.agreed.get(`${owner.pub} ${holder} ${part}`), cids = new Set(files.map(f => f.cid));
+      return !!had && had.bytes > 0 && had.number > soon && files.reduce((n, f) => n + blocks.get(f.cid)!.reduce((s, b) => s + b.size, 0), 0) > had.bytes && (!kept || [...kept].every(c => cids.has(c)));
+    };
+    for (const [holder, files] of plan) if (!unsure.has(holder) && !waits(holder, files)) await this.add(lines, owner, part, holder, files, blocks, own);
     let n = await this.give(owner.pub, part, lines, Math.max(now, own.newest() + 1));
     for (const p of others) n += await this.afterDeletion(owner, p, inPart(p), now);
     return n;

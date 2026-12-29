@@ -1388,10 +1388,10 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   drawn by free space (stated, counted to 1 TB a person, all their devices together) × score. Of the four farthest from the copies there are, those of a repaired file included, and at least half as far as the farthest, the one whose
   person got least to keep lately for the space they have free gets it; differences under a twentieth of that space do not count, and then the farthest does. The place is the time zone the device states (`engine/content/places.ts`), unproven; one that states none counts as 2,000 km away. DERIVED in
   `sim/placement.ts`: 3,700–3,800 km between copies, against 3,062 with one a time zone. What a person got is a count
-  that halves every week (`engine/content/intake.ts`). The relays keep it from the owners' paid lines, an owner counted for no more at a time than it pays to have
-  kept (`relay/day-pay.ts` → `gotAnswer`), and answer it with `GET /presence`, each referee under its signature; the owner takes the least of their counts and adds what it just gave (`storage/intakes.ts`). It is not the device's word:
+  that halves every week (`engine/content/intake.ts`). The relays keep it from the shelves the holders sign each day: what is on
+  one that was not on the last (`relay/day-pay.ts` → `noteGot`), never from an owner's lines alone, with which anybody could send others to the back for files they never got. A holder that leaves something off is not paid for it. They answer it with `GET /presence`, each referee under its signature; the owner takes the least of their counts and adds what it just gave (`storage/intakes.ts`). It is not the device's word:
   under a plain line, hiding it brought 5 % of the devices 70 % of the copies; under this one 37 %, against 28 % with no line at all (`ringCapture`). What
-  is left: files of owners that pay nothing have no lines and are not counted; one lying relay can send others to the back, for the client takes the highest count.
+  is left: files of owners that pay nothing have no lines and are not counted; and a referee can leave out whom it likes, which moves that one forward, for the least count is taken.
 - **Selection skips the lease filter for one `STORAGE_TICK_MS` after start**
   (`selectProviders`): providers loaded from IDB look lapsed until a tick of
   service has been observed, and excluding live providers on stale state is
@@ -2106,7 +2106,7 @@ without billing people for what they were told was free. Amounts are integers of
    a secret of the pair, so a referee learns who stores with whom and how much, never which files.
 2. *Shelf.* Each morning a holder signs one root over all its lines and gives it to the referees, who make it again from their own lines.
 3. *Checks.* Three people are drawn a day for each holder, by a number nobody can choose (`content/checker-draw.ts`, `day-check.ts`); two
-   passes make a paid day. Below 20 people the referees check instead (`relay/own-checks.ts`).
+   passes make a paid day. Below 20 people, counted by the accounts opened before that day (`humansOn`), the referees check instead (`relay/own-checks.ts`).
 4. *Statements.* An hour after midnight each referee signs once whom it would pay and what each storer's fee was. Paid is what all of them
    name; a fee is the least of theirs (`content/day-pay.ts`). A day without a number, or that a referee missed, pays nobody and the fees go back.
 5. *Close.* After 30 days each person has a row: earned, paid to others, back. What a person's devices earned first covers what its own storing
@@ -2131,7 +2131,7 @@ asked first and registered holders only on a miss, so popularity adds capacity.
 | The amount of `paid` | each referee, from the rows all of them signed (`relay/checkpoints.ts`) | **k referees** |
 | A block of a type with no rule is refused, whatever balance it names | `checkLinkedBlock`, `isBlockType` | **consensus** |
 | A `storage-commit` has a 64-hex Merkle-sum root, a file count, no bytes without files | `storageCommitError` (`ledger/engine/block-rules.ts`) | **consensus** (shape) |
-| Lines of an owner, those given up in the last two days included, say no more than ten copies of what its lock still pays for | `relay/day-pay.ts` | **k referees** |
+| Lines of an owner, those given up in the last two days included, say no more than ten copies of what its lock still pays for; a person changes 3,000 a day at most and has 4,000 | `relay/day-pay.ts` | **k referees** |
 | The committed `storedBytes` equals what the account asks holders to keep | `storage-commit` (declared) | ⚠ **declared**, limited by the lines (S36) |
 | Custody follows coverage: a lapsed account's files beyond the free prefix are not repaired | `StorageCommits.isCovered` | **owner-side** (S36) |
 

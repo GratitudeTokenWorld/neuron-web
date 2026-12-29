@@ -72,7 +72,7 @@ import { loadSubCuts, saveSubCuts } from './sub-cuts.js';
 import { loadUnseen, saveUnseen, sweepUnseen } from './unseen-locks.js';
 import { loadUbiPot, saveUbiPot } from './ubi-pot.js';
 import { dayChecksTick, loadDayChecks, saveDayChecks } from './day-checks.js';
-import { dayPayTick, loadDayPay, saveDayPay, setOwnKey } from './day-pay.js';
+import { closeDayPay, dayPayTick, loadDayPay, setOwnKey } from './day-pay.js';
 import { closingOf } from './day-pay-archive.js';
 import { loadOwnChecks, saveOwnChecks } from './own-checks.js';
 import { attendanceTick, loadAttendance, isRevoked, noteHeard, personsOf, refereesOf, saveAttendance } from './attendance.js';
@@ -234,7 +234,7 @@ async function main() {
     httpServer.close();
     await saveAttendance().catch(() => {});
     await saveDayChecks().catch(() => {});
-    await saveDayPay().catch(() => {});
+    closeDayPay();
     await saveOwnChecks().catch(() => {});
     await node.stop();
     process.exit(0);

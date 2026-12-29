@@ -11,22 +11,24 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import { checkMePayload, attendantError, CheckerRing, DAY_SLOTS, dayInput, dayNumber, dayOf, dayValue, MAX_ATTENDANCE, parseAttendance, signAttendance,
   slotOf, SLOTS_NEEDED, type Attendance, type Attendant } from '../src/engine/content/checker-draw.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
-import { decodeBlock } from '../src/engine/core/block.js';
+import { decodeBlock, type Block } from '../src/engine/core/block.js';
+import { base64ToBytes, bytesToBase64 } from '../src/engine/core/block-codec.js';
+import { checkOpenBlock } from '../src/engine/core/open-identity.js';
+import { subOpenError } from '../src/engine/core/sub-accounts.js';
 import { verify } from '../src/engine/core/keys.js';
 import type { Hex } from '../src/engine/core/hash.js';
 import { ATTENDANCE_FILE, HEARD_FILE, PEER_RELAYS } from './config.js';
-import { admissionPolicyFor, engineBlockStore } from './engine-blocks.js';
+import { admissionPolicyFor, engineBlockStore, openedBefore } from './engine-blocks.js';
 import { networkParam } from './http-util.js';
 import { durableSaver, readStored } from './persist.js';
 import { getClientIp, isLoopbackIp } from './rate-limit.js';
-import { potEventsOf } from './ubi-pot.js';
 
 /** Days of what was signed: a relay whose midnight came before the other's value still finishes the day, and a peer that was down finds it. */
 const DAYS_KEPT = 2;
 /** A beacon signed longer ago does not say that its device is there now: anybody can post one kept from before. */
 const FRESH_MS = STORAGE_EPOCH_MS / DAY_SLOTS;
-/** Accounts asked for in one step, of a list that names some this relay does not know. */
-const MISSING_ASKED = 20;
+/** Devices asked about in one question and in one step, of a list that names some this relay does not know; and those kept in the archive's queue. */
+const FIRST_ASKED = 64, FIRSTS_A_STEP = 1_024, MISSING_ASKED = 20;
 /** Devices counted for one network and day; as many as beacons are held (presence.ts). */
 const MAX_COUNTED = 100_000;
 
@@ -41,12 +43,14 @@ interface Net {
   /** Referees that signed a list with a false entry in it: they have none that day, or each new one would cost this relay the checking. */
   refused: Map<number, Set<Hex>>;
   numbers: Map<number, { number: Hex; ring: CheckerRing }>;
+  /** Of devices the archive here has not, or has for somebody else: whom their own first blocks name. Until the day after. */
+  vouched: { day: number; by: Map<Hex, Set<Hex>> };
 }
 
 const nets = new Map<string, Net>();
 const netOf = (network: string): Net => {
   let n = nets.get(network);
-  if (!n) nets.set(network, n = { heard: new Map(), signed: new Map(), shown: new Map(), others: new Map(), refused: new Map(), numbers: new Map() });
+  if (!n) nets.set(network, n = { heard: new Map(), signed: new Map(), shown: new Map(), others: new Map(), refused: new Map(), numbers: new Map(), vouched: { day: 0, by: new Map() } });
   return n;
 };
 const saver = durableSaver(ATTENDANCE_FILE, () => JSON.stringify([...nets].map(([network, n]) => [network, [...n.signed]])));
@@ -69,8 +73,11 @@ export function noteHeard(network: string, pub: Hex, ts: number, checkMe: unknow
 /** The account behind a device, by each first block archived here: none, one, or two of a key that signed two. */
 export const personsOf = (network: string, pub: Hex): Hex[] =>
   [...new Set(engineBlockStore.atIndex(network, pub, 0).map(r => (r.type === 'sub-open' ? decodeBlock(r.block).parent! : pub)))];
-/** People with an account here: by their attested openings, never by who is there today. */
-export const humansOn = (network: string): number => [...potEventsOf(network).opens.values()].reduce((s, n) => s + n, 0);
+/**
+ * People with an account here: by their attested openings, never by who is there today; those from before the day, or two relays would check by two rules while the
+ * twentieth opening comes in, and nobody would be paid that day.
+ */
+export const humansOn = (network: string, day: number): number => openedBefore(network, day);
 /** A stolen device its main has revoked stands for nobody. */
 export const isRevoked = (network: string, pub: Hex): boolean => engineBlockStore.revokesOf(network, pub).length > 0;
 
@@ -102,6 +109,7 @@ async function step(network: string, t: Taking): Promise<void> {
   const { me, referees } = t, today = dayOf(t.now ?? Date.now()), n = netOf(network);
   for (const d of n.heard.keys()) if (d < today - 1) { n.heard.delete(d); heardSaver.mark(); }
   for (const m of [n.signed, n.shown, n.others, n.refused, n.numbers]) for (const d of m.keys()) if (d < today - DAYS_KEPT) { m.delete(d); saver.mark(); }
+  if (n.vouched.day !== today) n.vouched = { day: today, by: new Map() };
   if (!referees.includes(me.pub)) return;
 
   if (!n.signed.has(today)) {
@@ -125,19 +133,52 @@ async function show(n: Net, day: number): Promise<void> {
   if (s) n.shown.set(day, { list: s.list, ...(s.value ? { value: s.value } : {}) });
 }
 
-/** May this list of another referee stand? Every device named belongs, by this relay's own archive, to the person named: or a referee could list people it made up. */
-async function judge(network: string, day: number, list: Attendance, mine: Attendance, t: Taking): Promise<'good' | 'false' | 'later'> {
-  let asked = 0;
-  // Never refused for good: the other may have seen a first block before this relay did.
-  let later = false;
-  for (const h of list.here) {
-    const persons = t.persons(h.pub);
-    // Revoked here, or with two first blocks: it stays, for the other may not have known, and a list that falls by what its reader has learnt since would let anybody who revokes at midnight take the day's number.
-    if (persons.includes(h.person)) continue;
-    later = true;
-    if (persons.length === 0 && asked++ < MISSING_ASKED) t.missing?.(h.pub);
+/**
+ * The first blocks of devices this archive has not, from the relays that listed them. Not left to the archive's own backfill: it takes sixteen devices of a person,
+ * in the order they come, so somebody could show each relay another sixteenth, and neither would ever take the other's list. A first block proves itself.
+ */
+async function askFirsts(network: string, pubs: readonly Hex[], n: Net, t: Taking): Promise<void> {
+  for (let i = 0; i < Math.min(pubs.length, FIRSTS_A_STEP); i += FIRST_ASKED) {
+    const some = pubs.slice(i, i + FIRST_ASKED);
+    for (const raw of await t.ask(`/day-first?${new URLSearchParams([['network', network], ...some.map((p): [string, string] => ['pub', p])])}`)) {
+      const blocks = (raw as { blocks?: unknown } | null)?.blocks;
+      if (!Array.isArray(blocks)) continue;
+      const read = blocks.slice(0, 4 * FIRST_ASKED).flatMap((b): Block[] => { try { return typeof b === 'string' ? [decodeBlock(base64ToBytes(b))] : []; } catch { return []; } });
+      const mains = new Set<Hex>(), open = (pub: Hex): boolean => t.persons(pub).includes(pub) || mains.has(pub);
+      for (const b of read) {
+        if (b.type === 'open' && b.index === 0 && !open(b.accountId) && checkOpenBlock(b, admissionPolicyFor(network)) === undefined) mains.add(b.accountId);
+        await breath();
+      }
+      for (const b of read) {
+        const person = b.type === 'open' ? (mains.has(b.accountId) ? b.accountId : undefined) : b.type === 'sub-open' && open(b.parent!) && subOpenError(b, network) === undefined ? b.parent! : undefined;
+        if (person && some.includes(b.accountId)) n.vouched.by.set(b.accountId, (n.vouched.by.get(b.accountId) ?? new Set()).add(person));
+        await breath();
+      }
+    }
   }
-  if (later) return 'later';
+}
+
+/** GET /day-first?network=&pub=…: the first blocks of these devices and of their mains, for a relay that has them not. For the other relays only. */
+export function handleDayFirst(req: IncomingMessage, res: ServerResponse): void {
+  const json = { 'Content-Type': 'application/json' };
+  if (!isPeerRelay(req)) { res.writeHead(403, json); res.end('{}'); return; }
+  const q = new URL(req.url!, 'http://localhost').searchParams, network = networkParam(q), first = (p: Hex) => engineBlockStore.atIndex(network, p, 0).slice(0, 2).map(r => r.block);
+  const own = q.getAll('pub').slice(0, FIRST_ASKED).flatMap(first), mains = new Set(own.flatMap(b => decodeBlock(b).parent ?? []));
+  res.writeHead(200, json);
+  res.end(JSON.stringify({ blocks: [...[...mains].flatMap(first), ...own].map(bytesToBase64) }));
+}
+
+/** May this list of another referee stand? Every device named belongs, by its own first block, to the person named: or a referee could list people it made up. */
+async function judge(network: string, day: number, list: Attendance, mine: Attendance, n: Net, t: Taking): Promise<'good' | 'false' | 'later'> {
+  // Revoked here, or with two first blocks: it stays, for the other may not have known, and a list that falls by what its reader has learnt since would let anybody who revokes at midnight take the day's number.
+  const unknown = () => list.here.filter(h => !t.persons(h.pub).includes(h.person) && !n.vouched.by.get(h.pub)?.has(h.person));
+  const missing = unknown();
+  if (missing.length > 0) {
+    for (const h of missing.filter(h => t.persons(h.pub).length === 0).slice(0, MISSING_ASKED)) t.missing?.(h.pub);
+    await askFirsts(network, missing.map(h => h.pub), n, t);
+    // Never refused for good: the relays that have it may be away.
+    if (unknown().length > 0) return 'later';
+  }
   const same = new Set(mine.here.map(h => `${h.pub} ${h.sig}`));   // checked when they were heard
   let k = 0;
   for (const h of list.here) {
@@ -159,7 +200,7 @@ async function finish(network: string, day: number, n: Net, t: Taking): Promise<
       if (!list || list.referee === me.pub || n.refused.get(day)?.has(list.referee)) continue;
       const known = others.get(list.referee), value = typeof got?.value === 'string' && got.value.length <= 200 ? got.value : undefined;
       if (known) { if (!known.value && known.list.signature === list.signature) known.value = value; continue; }   // its first list stands
-      const verdict = await judge(network, day, list, mine.list, t);
+      const verdict = await judge(network, day, list, mine.list, n, t);
       if (verdict === 'good') others.set(list.referee, { list, value });
       else if (verdict === 'false') {
         n.refused.set(day, (n.refused.get(day) ?? new Set()).add(list.referee));

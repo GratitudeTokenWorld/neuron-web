@@ -183,6 +183,18 @@ describe('the lock', () => {
     holder(honest, liar);
   });
 
+  it('one that ran dry with nothing to refill it still reserves what it did, and a recipient that holds no chain of it takes its checkpoint and what it sends', () => {
+    const a = open(T0), b = open(T0);
+    commit(a, T0 + 1, 10 * GB);
+    const l1 = holder(a), all = head(a).balance;
+    checkpointAt(a, l1, T0 + DAY, {}, { reserved: 12 * GB, locked: 30n * dayFee(12 * GB) });
+    expect(all).toBeGreaterThan(0n);
+    checkpointAt(a, holder(a), T0 + 50 * DAY);                              // no wish: it keeps what was reserved, over an empty lock
+    expect(storageLockOf(a.blocks)?.lock).toMatchObject({ locked: 0n, bytes: 12 * GB });
+    const s = at(a, T0 + 50 * DAY + 5, { type: 'send', recipient: pub(b), amount: 5n }, -5n), packet = buildPacketFromChain(a.blocks, s.hash)!;
+    expect(verifyPacket(packet, pub(b), testIdentityPolicy('testnet'))).toEqual({ ok: true });
+  });
+
   it('a second pay period collected twice, or backwards, is refused; a device collects nothing', () => {
     const a = open(T0), p = payPeriodOf(dayOf(T0 + 70 * DAY)) - 1;
     checkpointAt(a, holder(a), T0 + 70 * DAY, { paid: 9n, paidThrough: p });

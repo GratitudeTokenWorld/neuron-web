@@ -7,15 +7,16 @@ import { checkMePayload, dayInput, dayValue, signAttendance, SLOTS_NEEDED, type 
 import { createServer } from 'http';
 import type { AddressInfo } from 'net';
 import { Readable } from 'stream';
-import { encodeBlock } from '../src/engine/core/block.js';
+import { decodeBlock, encodeBlock } from '../src/engine/core/block.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
-import { createSubOpenBlock } from '../src/engine/core/sub-accounts.js';
+import { createSubOpenBlock, MAX_SUBS_PER_PARENT } from '../src/engine/core/sub-accounts.js';
+import { base64ToBytes, bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { presencePayload } from '../src/engine/content/presence.js';
 import { askPeers } from './backfill.js';
 import { archiveEngineBlock, clearEngineBlocks } from './engine-blocks.js';
 import { handlePresencePost, onHeard } from './presence.js';
 import { TestChain } from './test-chains.js';
-import { attendanceTick, clearAttendance, personsOf, handleDay, loadAttendance, noteHeard, numberOf, saveAttendance, type Taking } from './attendance.js';
+import { attendanceTick, clearAttendance, humansOn, personsOf, handleDay, handleDayFirst, loadAttendance, noteHeard, numberOf, saveAttendance, type Taking } from './attendance.js';
 
 const N = 'testnet', D = 20_000, DAY = STORAGE_EPOCH_MS, SLOT = DAY / 48;
 const me = generateKeyPair(), peer = generateKeyPair(), referees = [me.pub, peer.pub];
@@ -162,7 +163,55 @@ describe('a relay\'s day', () => {
   });
 });
 
+describe('a device the other relay lists and this archive never took', () => {
+  /** What the other relay's archive answers, holding these blocks. */
+  const firstsOf = (blocks: Array<Parameters<typeof encodeBlock>[0]>) => async (path: string) => (path.startsWith('/day-first') ? [{ blocks: [5, 'junk', ...blocks.map(b => bytesToBase64(encodeBlock(b)))] }] : null);
+  const subOf = (parent: { pub: string; priv: string }, label: string) => { const child = generateKeyPair(); return { child, block: createSubOpenBlock({ network: N, child, parent, label, timestamp: 2_000 }, new AccountAccumulator()) }; };
+  const day = (here: Attendant[], firsts: (path: string) => Promise<unknown[] | null>): Promise<void> => {
+    const list = other(here);
+    return attendanceTick(N, take(async p => await firsts(p) ?? list(), { persons: p => personsOf(N, p) }));
+  };
+
+  it('is believed by its own first block: one person cannot show each relay another sixteenth device and stop the day', async () => {
+    const main = new TestChain(), x = subOf(main.kp, 'x');
+    for (const b of [main.blocks[0]!, ...Array.from({ length: MAX_SUBS_PER_PARENT }, (_, i) => subOf(main.kp, `d${i}`).block), x.block]) archiveEngineBlock(encodeBlock(b), N);
+    expect(personsOf(N, x.child.pub)).toEqual([]);                     // refused here for good
+    const here = [{ pub: x.child.pub, person: main.pub, sig: offer(x.child) }];
+    await day(here, async () => null);
+    expect(numberOf(N, D)).toBeUndefined();
+    await day(here, firstsOf([x.block]));
+    expect(numberOf(N, D)).toBeDefined();
+  });
+
+  it('and one of a person not known here either, by both blocks; but not for another person, nor with a main nobody attested', async () => {
+    const main = new TestChain(), stranger = new TestChain(), x = subOf(main.kp, 'x'), made = generateKeyPair(), y = subOf(made, 'y');
+    const of = (k: typeof made, person: string) => [{ pub: k.pub, person, sig: offer(k) }];
+    for (const [here, blocks] of [[of(x.child, main.pub), [x.block]], [of(y.child, made.pub), [y.block]], [of(x.child, stranger.pub), [main.blocks[0]!, x.block]]] as const) {
+      await day([...here], firstsOf([...blocks]));
+      expect(numberOf(N, D)).toBeUndefined();
+    }
+    await day(of(x.child, main.pub), firstsOf([main.blocks[0]!, x.block]));
+    expect(numberOf(N, D)).toBeDefined();
+  });
+
+  it('is told to the other relays only, with its main', () => {
+    const main = new TestChain(), x = subOf(main.kp, 'x');
+    for (const b of [main.blocks[0]!, x.block]) archiveEngineBlock(encodeBlock(b), N);
+    const ask = (ip: string) => { let s = 0, body = ''; handleDayFirst({ url: `/day-first?network=${N}&pub=${x.child.pub}&pub=${peer.pub}`, headers: {}, socket: { remoteAddress: ip } } as never, { writeHead: (n: number) => { s = n; }, end: (b: string) => { body = b; } } as never); return [s, JSON.parse(body)] as [number, { blocks?: string[] }]; };
+    expect(ask('198.51.100.7')).toEqual([403, {}]);
+    expect(ask('127.0.0.1')[1].blocks!.map(b => decodeBlock(base64ToBytes(b)).accountId)).toEqual([main.pub, x.child.pub]);
+  });
+});
+
 describe('what it is wired to', () => {
+  it('counts the people who came before the day, so that two relays check by one rule while openings still come in', () => {
+    const at = 18_000 * DAY, days = at / DAY;
+    for (const ts of [at - 5, at - 4, at + 5]) archiveEngineBlock(encodeBlock(new TestChain(ts).blocks[0]!), N);
+    expect([days - 1, days, days + 1].map(d => humansOn(N, d))).toEqual([0, 2, 3]);
+    clearEngineBlocks();
+    expect(humansOn(N, days + 1)).toBe(0);
+  });
+
   it('a device\'s person is its main, by the archive; an unknown one has none', () => {
     const main = new TestChain(), child = generateKeyPair();
     archiveEngineBlock(encodeBlock(main.blocks[0]!), N);

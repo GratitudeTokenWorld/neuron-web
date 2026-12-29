@@ -66,7 +66,7 @@ the owners leave their lines with the referees, a referee can work out a holder'
 2. *The day's number:* the hash of every referee's `vrfProve(day, hash of all the lists)`. Each gives its value only once it has all lists, so nobody can
    shape a list knowing the number. Each has exactly one valid value and can only withhold it (missing at the close = missing): no number, no paid day for anyone, the fees go back.
 3. *Three seats per holder account:* the three people nearest on a ring to `hash(number, holder account)`, people placed by `hash(number, person)`, never the holder's own.
-4. *With fewer than 20 people in the network* (counted by attested openings, not by that day's list): each referee checks every holder, and a day needs all of them (decided 2026-12-29).
+4. *With fewer than 20 people in the network* (counted by attested openings from before that day, not by that day's list): each referee checks every holder, and a day needs all of them (decided 2026-12-29).
 
 ## 4. The check
 
@@ -153,6 +153,20 @@ One agent, with scripts that ran; each is now a test. The arithmetic of the lock
 | Any relay could say who had got files lately, unsigned | only referees, signed over the question; of their counts the least |
 | Each of 200 lines in a message read the owner's whole chain since its checkpoint | read once, from the checkpoint alone |
 | A holder's "now?" to one referee could be handed on to another; a device revoked in the morning voided the shelves that named it | the question names its referee; a line counts for the human its key was a device of |
+
+### What a second attack found, on those changes (2026-12-29)
+
+| found | changed |
+|---|---|
+| One person with sixteen devices, a different last one at each relay: neither took the other's list, so no day had its number again and nobody was paid | a relay asks for the first block of a device it cannot place and checks that itself, whatever its own archive holds (`/day-first`) |
+| One owner, after paying for a moment, kept 20 MB of old lines in every relay; two people could fill it until nothing was saved | no lines on a dry lock; so many lines and changes a person; the state is written as changes, not as a whole each time |
+| Lines given and taken back in one day cost nothing and sent 200 honest holders to the back of the line for new files | who got files lately is counted from the shelves holders sign |
+| A light client refused honest checkpoints of a storer whose lock had run dry | it takes the bytes the relays signed |
+| An honest owner that uploads all day had its whole message refused, a new holder's first line in it too | the count is of a person and a day, and the app changes a line that only grows every six hours at most |
+| An owner could keep a holder's book of lines busy with made-up names | one question at a time per owner, and it stops after 1,000 names that are not there |
+| Near 20 people two relays could check by different rules | both count the accounts opened before that day |
+
+**Not closed:** an owner that gives no lines, or each relay a different one, gets its whole fee back, and its holders keep its files. The answer is the one of section 2, a holder that sees no line keeps only the free gigabyte after three days; it is not built, and needs no wipe.
 
 ### Step 7, how a stand-in could be paid (2026-12-29, not built, not attacked)
 

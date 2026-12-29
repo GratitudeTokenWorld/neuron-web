@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateKeyPair, sign } from './keys.js';
+import { generateKeyPair } from './keys.js';
 import { AccountAccumulator } from './accumulator.js';
 import {
   createBlock, createOpenBlock, computeContentHash, verifyBlock, GENESIS_PREV,

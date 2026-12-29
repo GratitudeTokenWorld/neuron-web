@@ -22,6 +22,7 @@ import { noteArchivedBlock } from './send-outcomes.js';
 import { notePotBlock } from './ubi-pot.js';
 import { checkpointPolicyFrom } from '../src/engine/core/checkpoint.js';
 import { mintsItsToken } from '../src/engine/core/nft.js';
+import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { MAX_SUBS_PER_PARENT, subOpenError } from '../src/engine/core/sub-accounts.js';
 
 export type { EngineRow };
@@ -93,7 +94,17 @@ function admissibleSubOpen(block: Block, network: string): boolean {
   return !set || set.has(block.accountId) || set.size < MAX_SUBS_PER_PARENT;
 }
 
-function noteSubArchived(block: Block, network: string): void {
+/** network → day → attested openings dated in it, each account once. A genesis is never pruned; a wipe clears it. */
+const openedOn = new Map<string, Map<number, number>>();
+/** People whose accounts opened before a day: by the date their attesters signed for, so every relay with the same openings says the same. */
+export const openedBefore = (network: string, day: number): number => [...openedOn.get(network) ?? []].reduce((s, [d, n]) => (d < day ? s + n : s), 0);
+
+function noteFirstArchived(block: Block, network: string): void {
+  if (block.type === 'open' && engineBlockStore.atIndex(network, block.accountId, 0).length === 1) {
+    const m = openedOn.get(network) ?? new Map<number, number>(), day = Math.floor(block.timestamp / STORAGE_EPOCH_MS);
+    openedOn.set(network, m.set(day, (m.get(day) ?? 0) + 1));
+  }
+
   if (block.type !== 'sub-open' || !block.parent) return;
   const k = `${network}:${block.parent}`;
   const set = subsByParent.get(k) ?? new Set();
@@ -213,7 +224,7 @@ export async function loadEngineBlocks() {
       const policy = checkpointPolicyFrom(admissionPolicy(r.network));
       noteArchivedBlock(r.network, block, engineBlockStore, policy);
       notePotBlock(r.network, block, policy);
-      noteSubArchived(block, r.network);
+      noteFirstArchived(block, r.network);
       if (block.index === 0) noteOpenArchived(r.network, block.accountId);
     } catch { dropped++; continue; }
   }
@@ -248,7 +259,7 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   const policy = checkpointPolicyFrom(admissionPolicy(network));
   notePotBlock(network, block, policy);
   noteArchivedBlock(network, block, engineBlockStore, policy, now);   // D21 referee: first sight of a send, its recipient's claim
-  noteSubArchived(block, network);
+  noteFirstArchived(block, network);
   // Settle on the DATA arriving, never a peer's acknowledgement.
   backfill.settle(`${network}:${block.accountId}`);
   // The account exists — its face slot is now held for good (face-slots.ts).
@@ -271,6 +282,6 @@ export function deferredEngineBlockCount(): number { return deferredBlocks.size;
 /** Wipe: the archive (its indexes go with it). */
 export function clearEngineBlocks() {
   engineBlockStore.clear(); engineStoreDirty = true; archiveVersion++;
-  subsByParent.clear(); mainOfSub.clear();
+  subsByParent.clear(); openedOn.clear(); mainOfSub.clear();
   deferredBlocks.clear();
 }

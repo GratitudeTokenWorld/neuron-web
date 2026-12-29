@@ -37,5 +37,5 @@ export function storersOn(network: string, day: number): Storer[] {
 }
 
 export const closingOf = (network: string, me: Closing['me'], ask: Closing['ask']): Closing => ({
-  ...archiveOf(network), me, ask, referees: refereesOf(network), passed: (day, holder, root) => dayPassed(network, day, holder, root, humansOn(network)), storers: day => storersOn(network, day),
+  ...archiveOf(network), me, ask, referees: refereesOf(network), passed: (day, holder, root) => dayPassed(network, day, holder, root, humansOn(network, day)), storers: day => storersOn(network, day),
 });

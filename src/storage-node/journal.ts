@@ -60,6 +60,7 @@ export class Journal {
   }
 
   get(table: string, key: string): unknown { return this.tables.get(table)?.get(key); }
+  entries(table: string): IterableIterator<[string, unknown]> { return (this.tables.get(table) ?? new Map<string, unknown>()).entries(); }
   values(table: string): IterableIterator<unknown> { return (this.tables.get(table) ?? new Map()).values(); }
 
   /** Applied now; resolves once durable, flushed with every other put of the same turn. `undefined` deletes. */

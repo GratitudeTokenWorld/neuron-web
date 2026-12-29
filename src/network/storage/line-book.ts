@@ -19,6 +19,8 @@ import { SHELF_CLOCK_MS } from './shelf-gate';
 /** Files on one line. ASSUMED: past it the question is some megabytes; an owner of more has the rest unpaid at that holder. */
 export const MAX_LINE_FILES = 50_000;
 export const LINE_BODY_MAX = 5 * 1024 * 1024;
+/** Files named that are not here for the owner, before it is not answered: each costs a look at the disk, and one owner's question keeps the others waiting. */
+const MISSES = 1_000;
 /** Hashed while an owner waits for the answer; the rest in the hourly round. */
 const HASHED_AT_ONCE = 512 * 1024 ** 2;
 const ASKED_AGAIN_MS = 60_000, SETS = 2;
@@ -57,7 +59,7 @@ export class LineBook {
   async answer(raw: unknown, now = Date.now()): Promise<Uint8Array | undefined> {
     const q = parseLineAsk(raw), me = this.deps.me(), { store } = this.deps;
     if (!q || !me || q.holder !== me.pub || this.busy || Math.abs(now - q.ts) > SHELF_CLOCK_MS) return undefined;
-    const key = keyOf(q), rest = `${key} ${q.files.length > 0}`;
+    const key = keyOf(q), rest = `${q.owner} ${q.files.length > 0 ? '' : q.part}`;   // the part is the asker's own word
     for (const [o, at] of this.asked) if (now - at >= ASKED_AGAIN_MS) this.asked.delete(o);
     if (this.asked.has(rest)) return undefined;
     this.busy = true;
@@ -75,7 +77,12 @@ export class LineBook {
       this.unlined.delete(key);
       const secret = pairSecret(this.deps.network(), me, q.owner), out = new Uint8Array(Math.ceil(q.files.length / 8)), agreed: string[] = [];
       const blocks: Array<string[] | undefined> = [];
-      for (const f of q.files) blocks.push(await this.blocksOf(f, q.owner));
+      let misses = 0;
+      for (const f of q.files) {
+        const b = await this.blocksOf(f, q.owner);
+        if (!b && ++misses > MISSES + blocks.length / 2) return undefined;
+        blocks.push(b);
+      }
       await this.deps.pieces.make(await this.unhashed(blocks.flatMap(b => b ?? [])), HASHED_AT_ONCE);
       for (const [i, f] of q.files.entries()) {
         const b = blocks[i] && await this.hashed(blocks[i]!);

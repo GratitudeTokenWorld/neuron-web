@@ -1,15 +1,16 @@
 import './test-data-dir.js';
 import './test-peer.js';
 import '../relay/test-chains.js';   // trusts the test attesters at admission
-import { promises as fs } from 'fs';
+import path from 'path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { encodeBlock } from '../src/engine/core/block.js';
 import { closedPayload } from '../src/engine/content/day-pay.js';
 import { dayFee, PERIOD_DAYS } from '../src/engine/content/escrow.js';
 import { decodeStatement } from '../src/engine/core/checkpoint.js';
 import { sign } from '../src/engine/core/keys.js';
+import { Journal } from '../src/storage-node/journal.js';
 import { DAY_PAY_FILE } from './config.js';
-import { clearDayPay, loadDayPay } from './day-pay.js';
+import { clearDayPay, closeDayPay, loadDayPay } from './day-pay.js';
 import { dayOf } from '../src/engine/content/checker-draw.js';
 import { GB_BYTES as GB } from '../src/engine/content/storage-price.js';
 import { TEST_ATTESTERS } from '../src/engine/core/test-identity.js';
@@ -39,8 +40,12 @@ describe('a checkpoint a relay signs', () => {
       const of = rows.filter(r => r[0] === p).sort((a, b) => (a[1] < b[1] ? -1 : 1)), map = new Map(of.map(([, who, earned, back]) => [who, { earned, back }]));
       return [p, of.map(([, who, e, b]) => [who, String(e), String(b)]), by.map(a => [a.pub, sign(closedPayload(N, p, map), a.priv)])];
     });
-    await fs.writeFile(DAY_PAY_FILE, JSON.stringify([[N, { first: Math.min(...periods.map(([p]) => p as number)), lines: [], shelves: [], statements: [], months: [], closed: periods }]]));
-    clearDayPay(); await loadDayPay();
+    clearDayPay(); closeDayPay();
+    const j = Journal.open(path.dirname(DAY_PAY_FILE), path.basename(DAY_PAY_FILE, '.json'), () => true);
+    j.putNow('first', `${N} -`, Math.min(...periods.map(([p]) => p as number)));
+    for (const [p, ...c] of periods) j.putNow('closed', `${N} ${p as number}`, c);
+    j.close();
+    await loadDayPay();
   };
   const now = Date.now(), period = Math.floor(dayOf(now) / PERIOD_DAYS);
   const ask = (c: Chain, wish?: { reserved: number; locked: bigint }) => {

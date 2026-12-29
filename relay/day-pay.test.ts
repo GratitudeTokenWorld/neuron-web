@@ -32,14 +32,21 @@ async function start(key: Key, file: string): Promise<Mod> {
   delete process.env.DAY_PAY_FILE;
   await mod.loadDayPay();
   mod.setOwnKey(key.pub);
+  opened.push(mod);
+  journals.set(mod, (await import('../src/storage-node/journal.js')).Journal);
   return mod;
 }
+const opened: Mod[] = [], journals = new Map<Mod, typeof import('../src/storage-node/journal.js').Journal>();
+/** The relay stops, and starts on the same disk. */
+const restart = (r: Relay): Promise<Mod> => { r.mod.closeDayPay(); return start(r.key, r.file); };
+/** What is on a disk, records that were deleted since included. */
+const onDisk = async (file: string): Promise<string> => (await Promise.all(['.snap', '.log'].map(e => fs.readFile(file.replace(/\.json$/, e), 'utf8').catch(() => '')))).join('');
 beforeEach(async () => {
   vi.spyOn(console, 'log').mockImplementation(() => {}); vi.spyOn(console, 'error').mockImplementation(() => {});
   const make = async (): Promise<Relay> => { const key = generateKeyPair(), file = path.join(TEST_DATA_DIR, `pay-${++n}.json`); return { key, file, mod: await start(key, file), storers: () => [{ owner: owner.pub, person: owner.pub, fee: FEE, reserved: GB }], passed: () => true }; };
   relays = [await make(), await make()];
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); for (const m of opened.splice(0)) m.closeDayPay(); });
 
 /** What a relay answers on a path for relays. */
 async function get(r: Relay, url: string): Promise<unknown> {
@@ -94,7 +101,9 @@ describe('two relays close a period', () => {
       expect(pay(r, h1, 0, (P + COLLECT_PERIODS + 1) * 30 * DAY)).toBeUndefined();     // expired
       expect(r.mod.payView(N, h1.pub, relays.map(x => x.key.pub)).closed).toEqual([[P, '2700', '0']]);
     }
-    expect((await fs.readFile(relays[0].file, 'utf8')).length).toBeLessThan(3000);     // the period's shelves and statements are gone
+    relays[0].mod = await restart(relays[0]);
+    expect([await get(relays[0], `/day-pay?network=${N}&from=0&closed=0`), await get(relays[0], `/shelf-day?network=${N}&day=${D + 3}&holder=${h1.pub}`)]).toMatchObject([{ statements: [] }, null]);   // gone with the period
+    expect(pay(relays[0], h1)).toEqual({ paid: 2700n, paidThrough: P });
   });
 
   it('a shelf that reached one of them, or a storer they see differently, costs that one its day and nobody else', async () => {
@@ -125,7 +134,7 @@ describe('two relays close a period', () => {
   it('one whose disk was lost takes back what it signed, and the shelves with it', async () => {
     await tick(D * DAY); lines(D * DAY);
     await days(D, D + 12);
-    relays[1].file += '.new';
+    relays[1].file = relays[1].file.replace('.json', '-new.json');
     relays[1].mod = await start(relays[1].key, relays[1].file);
     await tick(after(D + 11) + 60_000); await tick(after(D + 11) + 120_000);
     expect(relays[1].mod.acceptLines(N, give([[h1, 100], [h2, 50]], (D + 12) * DAY), archive, (D + 12) * DAY)).toBe('stored');
@@ -140,7 +149,7 @@ describe('two relays close a period', () => {
     await tick(D * DAY); lines(D * DAY);
     await days(D, D + 30);
     await tick(after(D + 29) + 60_000); await tick(after(D + 29) + 120_000);
-    relays[1].mod = await start(relays[1].key, relays[1].file + '.new');
+    relays[1].mod = await start(relays[1].key, relays[1].file.replace('.json', '-new.json'));
     await tick(after(D + 30)); await tick(after(D + 30) + 60_000);
     expect(pay(relays[1], h1)).toEqual({ paid: 2700n, paidThrough: P });
   });
@@ -148,7 +157,7 @@ describe('two relays close a period', () => {
   it('one that lost its disk after the last day of a period signs nothing of days the other has not been asked about', async () => {
     await tick(D * DAY); lines(D * DAY);
     await days(D, D + 30);                                    // the second one closed the period; the first has not heard so
-    relays[0].mod = await start(relays[0].key, relays[0].file + '.new');
+    relays[0].mod = await start(relays[0].key, relays[0].file.replace('.json', '-new.json'));
     for (let i = 1; i < 6; i++) await tick(after(D + 29) + i * 60_000);
     for (const r of relays) expect([pay(r, h1), pay(r, owner)]).toEqual([{ paid: 2700n, paidThrough: P }, { paid: 30n * 850n, paidThrough: P }]);
   });
@@ -170,7 +179,7 @@ describe('two relays close a period', () => {
   it('a restart in between changes nothing', async () => {
     await tick(D * DAY); lines(D * DAY);
     await days(D, D + 7);
-    for (const r of relays) r.mod = await start(r.key, r.file);
+    for (const r of relays) r.mod = await restart(r);
     await days(D + 7, D + 30);
     for (let i = 0; i < 3; i++) await tick(after(D + 30) + i * 60_000);
     for (const r of relays) expect(pay(r, h1)).toEqual({ paid: 2700n, paidThrough: P });
@@ -206,10 +215,13 @@ describe('a statement', () => {
     await tick(after(D));
     expect(await get(a, `/day-pay?network=${N}&from=${D}&closed=${P}`)).toMatchObject({ statements: [] });      // the other may hold what this disk lost
     b.down = false;
-    const write = vi.spyOn(fs, 'rename').mockRejectedValue(new Error('disk full'));
+    const write = vi.spyOn(journals.get(a.mod)!.prototype, 'put').mockRejectedValue(new Error('disk full'));
     await expect(tick(after(D) + 60_000, [a])).rejects.toThrow('disk full');
     expect(await get(a, `/day-pay?network=${N}&from=${D}&closed=${P}`)).toMatchObject({ statements: [] });
+    expect(a.mod.acceptLines(N, give([[h1, 7]], after(D)), archive, after(D))).toBe('stored');                 // in memory; over HTTP it is told that it could not be kept
     write.mockRestore();
+    await tick(after(D) + 60_000, [a]);
+    expect(a.mod.linesFor(N, h1.pub, archive).held).toMatchObject([{ bytes: 100 }]);                          // what never was on the disk is not in memory either
     await tick(after(D) + 120_000, [a]);
     expect((await get(a, `/day-pay?network=${N}&from=${D}&closed=${P}`) as { statements: unknown[] }).statements).toHaveLength(1);
   });
@@ -250,9 +262,28 @@ describe('an owner\'s lines', () => {
     const given = (now: number) => relays[0].mod.linesFor(N, owner.pub, archive, now).given;
     expect(given(at)).toMatchObject([{ bytes: 40, stands: 100 }]);
     expect(given(at + 3 * DAY)).toMatchObject([{ bytes: 40, stands: 40 }]);
-    const said = Array.from({ length: 100 }, (_, i) => put(give([[h1, i % 2]], at + 2 + i), at + 2 + i));
-    expect([said.filter(s => s === 'stored').length, said.at(-1)]).toEqual([78, 'not-now']);
-    expect(put(give([[h2, 5]], at + 200), at + 200)).toBe('stored');                                    // the others' lines go on
+  });
+  it('a person changes so many lines a day, and has so many, over all their devices; an active one is far from it', () => {
+    const devices = Array.from({ length: 200 }, () => generateKeyPair().pub).sort(), max = relays[0].mod.MAX_CHANGES_A_DAY, one = { personOf: () => owner.pub };
+    const change = (i: number, by: Key, now: number, bytes = 1 + (i % 2)) => put(signLines({ network: N, owner: by.pub, part: PART, number: now, lines: devices.map(holder => ({ holder, filesRoot: root('x'), bytes })) }, p => sign(p, by.priv)), now, one);
+    const said = Array.from({ length: max / 200 }, (_, i) => change(i, i % 2 ? owner : other, at + i));
+    expect(said.every(s => s === 'stored')).toBe(true);
+    expect([change(0, owner, at + 100), change(0, h1, at + 100), put(give([[h2, 1]], at + 100, h1), at + 100)]).toEqual(['not-now', 'not-now', 'stored']);   // `h1` is somebody else in the last
+    expect(change(0, owner, at + DAY)).toBe('stored');
+  });
+  it('one whose lock is dry gives none, however small, and takes away what it has', () => {
+    const dry = { reservedOf: () => 0 };
+    put(give([[h1, 100]], at));
+    expect([put(give([[h1, 50]], at + 1), at + 1, dry), put(give([[h1, 0]], at + 2), at + 2, dry)]).toEqual(['more-than-reserved', 'stored']);
+  });
+  it('a message writes what it changed, not all there is', async () => {
+    const many = Array.from({ length: 60 }, () => generateKeyPair().pub).sort();
+    put(signLines({ network: N, owner: owner.pub, part: PART, number: at, lines: many.map(holder => ({ holder, filesRoot: root('x'), bytes: 1 })) }, p => sign(p, owner.priv)));
+    const grew = async (f: () => void) => { const before = (await onDisk(relays[0].file)).length; f(); await new Promise(r => setTimeout(r, 30)); return (await onDisk(relays[0].file)).length - before; };
+    await grew(() => {});
+    const more = await grew(() => put(give([[h1, 5]], at + 1), at + 1));
+    expect(more).toBeGreaterThan(100);
+    expect(more).toBeLessThan(800);
   });
   it('the newest of a holder counts; an old message brings nothing back', () => {
     const old = give([[h1, 100]], at);
@@ -273,42 +304,46 @@ describe('an owner\'s lines', () => {
 });
 
 describe('who got files lately', () => {
-  const MB = 1024 ** 2, at = D * DAY, rich = { ...archive, reservedOf: () => 100 * MB };
-  const put = (to: Array<[Key, number]>, now: number, of = owner, a = rich) => relays[0].mod.acceptLines(N, give(to, now, of), a, now);
-  const got = (now = at, a = rich, r = relays[0].mod) => Object.fromEntries(r.intakesOf(N, [h1.pub, h2.pub, other.pub], a, now).map(([p, b]) => [p, Math.round(b / MB)]));
+  const MB = 1024 ** 2, rich = { ...archive, reservedOf: () => 1000 * MB };
+  /** The owners' lines of a morning, and the shelves the holders sign over them. */
+  const day = (d: number, to: Array<[Key, number]>, of = owner, a = rich, sign: Key[] = to.map(([h]) => h), r = relays[0].mod) => {
+    expect(r.acceptLines(N, give(to, d * DAY, of), a, d * DAY)).toBe('stored');
+    for (const h of sign) expect(r.acceptShelf(N, shelf(h, d, r.linesFor(N, h.pub, a, d * DAY).held), a, d * DAY)).toBe('stored');
+  };
+  const got = (d = D, a: typeof archive = rich) => Object.fromEntries(relays[0].mod.intakesOf(N, [h1.pub, h2.pub, other.pub], a, d * DAY).map(([p, b]) => [p, Math.round(b / MB)]));
 
-  it('is counted from the line an owner put up, by what it grew, halved every week', () => {
-    put([[h1, 40 * MB]], at); put([[h1, 40 * MB]], at + 1); put([[h1, 10 * MB]], at + 2); put([[h1, 30 * MB]], at + 3);
-    expect(got()).toEqual({ [h1.pub]: 60 });
-    expect(got(at + 7 * DAY)).toEqual({ [h1.pub]: 30 });
-    expect(relays[0].mod.intakesOf('mainnet', [h1.pub], rich, at)).toEqual([]);
-  });
-
-  it('belongs to the person, whichever device got it; nobody sends themselves to the back, and a stranger\'s key is not counted', () => {
-    const one = { ...rich, personOf: (p: Hex) => (p === h2.pub ? h1.pub : p === other.pub ? undefined : p) };
-    put([[h2, 40 * MB], [other, 50 * MB]], at, owner, one);
-    expect(got(at, one)).toEqual({ [h1.pub]: 40, [h2.pub]: 40 });
-    put([[h1, 90 * MB]], at, h2, one);
-    expect(got(at, one)).toEqual({ [h1.pub]: 40, [h2.pub]: 40 });
-  });
-
-  it('an owner that puts lines up and takes them down again sends others back by no more than it pays to have kept', () => {
-    for (let i = 0; i < 40; i++) { put([[h1, 500 * MB]], at + 4 * i); put([[h1, 0]], at + 4 * i + 1); put([[h2, 500 * MB]], at + 4 * i + 2); put([[h2, 0]], at + 4 * i + 3); }
-    const g = got();
-    expect(g[h1.pub]! + g[h2.pub]!).toBe(1000);
-    put([[h1, 1]], at, other, { ...rich, reservedOf: () => 0 });
-    expect(got()).toEqual(g);
-  });
-
-  it('outlives a restart, and is forgotten once it is nothing', async () => {
-    put([[h1, 40 * MB]], at);
-    await relays[0].mod.saveDayPay();
-    relays[0].mod = await start(relays[0].key, relays[0].file);
+  it('is what came onto a holder\'s shelf that was not on the one before, halved every week', () => {
+    day(D, [[h1, 40 * MB]]); day(D + 1, [[h1, 40 * MB]]);
     expect(got()).toEqual({ [h1.pub]: 40 });
-    await tick(at + 50 * DAY, [relays[0]]);
-    await relays[0].mod.saveDayPay();
-    const disk = JSON.parse(await fs.readFile(relays[0].file, 'utf8')) as Array<[string, { got: unknown[]; gave: unknown[] }]>;
-    expect([disk[0]![1].got, disk[0]![1].gave]).toEqual([[], []]);
+    day(D + 7, [[h1, 50 * MB]]); day(D + 7, [[h2, 1]], other);
+    expect(got(D + 7)).toEqual({ [h1.pub]: 30 });
+    expect(got(D + 14)).toEqual({ [h1.pub]: 15 });
+    expect(relays[0].mod.intakesOf('mainnet', [h1.pub], rich, D * DAY)).toEqual([]);
+  });
+
+  it('a line alone sends nobody to the back: whoever was never sent the files signs for none', () => {
+    for (let i = 0; i < 40; i++) day(D + 4 * i, [[h1, 900 * MB], [h2, 900 * MB]], owner, rich, []);
+    expect(got(D + 160)).toEqual({});
+  });
+
+  it('belongs to the person, whichever device got it; one\'s own files count for nothing', () => {
+    const one = { ...rich, personOf: (p: Hex) => (p === h2.pub ? h1.pub : p), humanOf: (p: Hex) => (p === h2.pub ? h1.pub : p) };
+    day(D, [[h2, 40 * MB]], owner, one);
+    expect(got(D, one)).toEqual({ [h1.pub]: 40, [h2.pub]: 40 });
+    day(D, [[h1, 90 * MB]], h2, one);
+    expect(got(D, one)).toEqual({ [h1.pub]: 40, [h2.pub]: 40 });
+  });
+
+  it('outlives a restart and the end of a period, and is forgotten once it is nothing', async () => {
+    day(D + 29, [[h1, 40 * MB]]);
+    await tick((D + 30) * DAY);
+    relays[0].mod = await restart(relays[0]);
+    expect(got(D + 29)).toEqual({ [h1.pub]: 40 });
+    for (let i = 1; i < 9; i++) await tick(after(D + 56) + i * 60_000);                    // its period is over and its shelves are gone, but for the last
+    day(D + 58, [[h1, 41 * MB]]);
+    expect(got(D + 58)[h1.pub]).toBeLessThan(5);
+    await tick((D + 200) * DAY, [relays[0]]);
+    expect((relays[0].mod.intakesOf(N, [h1.pub], rich, D * DAY))).toEqual([]);
   });
 });
 
@@ -317,6 +352,7 @@ describe('what a relay tells anybody about who got files', () => {
     const at = D * DAY, r = relays[0], refs = relays.map(x => x.key.pub), asked = [h2.pub, h1.pub];
     expect(r.mod.gotAnswer(N, asked, archive, refs, r.key, at)).toBeUndefined();
     r.mod.acceptLines(N, give([[h1, 40 * 1024 ** 2]], at), { ...archive, reservedOf: () => 1024 ** 3 }, at);
+    r.mod.acceptShelf(N, shelf(h1, D, r.mod.linesFor(N, h1.pub, archive).held), archive, at);
     const a = r.mod.gotAnswer(N, asked, archive, refs, r.key, at)!;
     expect(a).toMatchObject({ by: r.key.pub, ts: at, of: [[h1.pub, 40 * 1024 ** 2]] });
     expect([verify(a.sig, gotPayload(N, asked, at, a.of), a.by), verify(a.sig, gotPayload(N, [h1.pub], at, a.of), a.by)]).toEqual([true, false]);
