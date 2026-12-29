@@ -8,6 +8,7 @@
  */
 
 import { getShard } from '../src/engine/core/partition.js';
+import { readBody } from '../src/network/smoke/read-body.js';
 import { peerRelayHttpBase } from '../src/network/account-resolver.js';
 import { ARCHIVE_ENABLED, PEER_RELAYS, PROTOCOL_VERSION, dlog } from './config.js';
 import { backfill } from './backfill-limiter.js';
@@ -36,6 +37,19 @@ const PEER_HTTP_BASES = PEER_RELAYS.map(peerRelayHttpBase).filter(Boolean);
 
 /** A peer's JSON answer, unverified: any JSON value, and property reads are safe on all but null. */
 type PeerJson = Record<string, unknown> | null;
+
+/** Every peer's answer that came whole and in time; `max` bytes, for a peer could send without end. */
+export async function askPeers(path: string, max = 4 * 1024 * 1024, bases: readonly string[] = PEER_HTTP_BASES): Promise<unknown[]> {
+  const all = await Promise.all(bases.map(async (b): Promise<unknown> => {
+    try {
+      const signal = AbortSignal.timeout(15_000), r = await fetch(`${b}${path}`, { signal });
+      if (r.ok) return JSON.parse(new TextDecoder().decode(await readBody(r, undefined, { max, signal })));
+      await r.body?.cancel();
+    } catch { /* it did not answer */ }
+    return null;
+  }));
+  return all.filter(a => a !== null);
+}
 
 async function fetchFromPeers(path: string): Promise<PeerJson> {
   for (const base of PEER_HTTP_BASES) {

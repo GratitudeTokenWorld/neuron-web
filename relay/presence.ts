@@ -109,6 +109,10 @@ let openArchived: OpenGate = () => false;
  */
 export function setPresenceGate(fn: OpenGate) { openArchived = fn; }
 
+let heard: (network: string, pub: string, ts: number, checkMe: unknown) => void = () => {};
+/** Told of every admitted beacon of a device, when it was signed, and its "check me" if it brought one, unchecked (attendance.ts). */
+export function onHeard(fn: typeof heard) { heard = fn; }
+
 let openMissing: (network: string, pub: string) => void = () => {};
 /**
  * Told when a beacon is refused for lack of its open while the account's
@@ -277,7 +281,8 @@ export async function handlePresencePost(req: IncomingMessage, res: ServerRespon
     res.writeHead(400, json);
     res.end(JSON.stringify({ error: (e as Error).message })); return;
   }
-  const result = acceptPresence(body, networkHeader(req));
+  const network = networkHeader(req), result = acceptPresence(body, network);
+  if (result === 'stored') { const { beacon, checkMe } = body as SignedPresence; heard(network, beacon.pub, beacon.ts, checkMe); }
   const [status, error] = REPLY[result];
   res.writeHead(status, json);
   res.end(JSON.stringify(error ? { error, code: result } : { ok: true, stored: result === 'stored' }));

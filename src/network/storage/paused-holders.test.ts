@@ -8,7 +8,8 @@ import { StorageManager } from '../storage-manager';
 import { generateKeyPair as appKeyPair } from '../../core/crypto';
 import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { testLedger } from '../../ledger/test-ledger';
-import { generateKeyPair, sign, type KeyPair } from '../../engine/core/keys';
+import { generateKeyPair, sign, verify, type KeyPair } from '../../engine/core/keys';
+import { checkMePayload } from '../../engine/content/checker-draw';
 import { deriveCommitment } from '../../engine/core/identity';
 import { attestAt } from '../../engine/core/test-identity';
 import { createOpenBlock, type Block } from '../../engine/core/block';
@@ -19,7 +20,7 @@ import { presencePayload, type SignedPresence } from '../../engine/content/prese
 import { backingsPayload, MAX_BACKINGS, signBacking } from '../../engine/content/holder-proof';
 import { ProviderPresence } from './presence-routing';
 import { pauseEntry, pausedSinceOf } from '../../engine/content/presence-pause';
-import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
+import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import type { TrackedCid } from './types';
 import { runSpotChecks, type SpotCheckDeps } from './spot-checks';
 
@@ -365,6 +366,29 @@ describe('saying it: the server sets it, the browser never does', () => {
     vi.mocked(Date.now).mockReturnValue(at - 3_600_000);            // a clock set back is followed, not run ahead of
     await p.broadcast(me.pub, app);
     expect(posted[2]!.beacon.ts).toBe(at - 3_600_000);
+  });
+
+  it('a device that stores for others offers to check them tomorrow, one signature a day; a paused one, or one without room, does not', async () => {
+    const app = await appKeyPair(), me = engineKeysFromAppPrivate(app.priv), posted: SignedPresence[] = [];
+    let paused: number | undefined, room = 5;
+    const p = new ProviderPresence({
+      ledger: { ...testLedger(), network: NET, storageProviders: { get: () => ({ capacityGB: room }) }, providerLedger: { get: () => undefined } },
+      store: { isStarted: () => true, storageUsedBytes: async () => 0, getSmokeHostname: async () => 'a' }, net: { running: true },
+      regionHint: () => undefined, selfAddrOf: () => undefined, post: async (e: SignedPresence) => { posted.push(e); }, backingsOf: () => [], paused: () => paused,
+    } as never);
+    const day = 20_000, at = day * STORAGE_EPOCH_MS + 5, now = vi.spyOn(Date, 'now').mockReturnValue(at);
+    await p.broadcast(me.pub, app);
+    now.mockReturnValue(at + 60_000);
+    await p.broadcast(me.pub, app);
+    now.mockReturnValue(at + STORAGE_EPOCH_MS);
+    await p.broadcast(me.pub, app);
+    expect(posted.map((e, i) => verify(e.checkMe!, checkMePayload(NET, day + (i < 2 ? 1 : 2), me.pub), me.pub))).toEqual([true, true, true]);
+    expect(posted[1]!.checkMe).toBe(posted[0]!.checkMe);
+    paused = 1_000;
+    await p.broadcast(me.pub, app);
+    paused = undefined; room = 0;
+    await p.broadcast(me.pub, app);
+    expect(posted.slice(3).map(e => e.checkMe)).toEqual([undefined, undefined]);
   });
 
   it('a clock stepped back, or a start before 1970, still lets the beacon go out with a pause readers read', async () => {

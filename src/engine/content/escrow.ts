@@ -1,0 +1,104 @@
+/**
+ * The storer's lock and what a closed day pays, as pure arithmetic (docs/research/2026-12-29/check-to-payment.md §1, §2, §5.2). **Read by nothing yet:** the
+ * chain still charges block by block (storage-charge.ts). milli-UNIT throughout. Every rule reads only the account's own
+ * chain: the block, its parent and the checkpoint before, so every node finds the same.
+ *
+ * What leaves a lock is, to the milli, what the closes hand out, burn or give back: a day's fee is fixed by the checkpoint
+ * BEFORE it and nothing later changes it. Bytes added since are not in it and earn no holder anything: holders keep them for the
+ * days of grace, and the commit that adds them pays those days at once ({@link raiseFee}).
+ */
+
+import { FREE_TIER_BYTES, GB_BYTES } from './storage-settlement.js';
+import { STORAGE_CHARGE_MILLI_PER_GB_PERIOD } from './storage-charge.js';
+
+/** Days in a period: what must stay locked for what is stored, and what one close covers. */
+export const PERIOD_DAYS = 30;
+/** Copies the fee is divided by. */
+export const PAID_COPIES = 10;
+/** Of what holders earn, in hundredths. PROPOSED, Lucian's to decide. */
+export const BURN_PERCENT = 10;
+/** Days a holder keeps what is stored beyond the last checkpoint, the day it was added being the first: copies must not wait for a checkpoint. */
+export const GRACE_DAYS = 3;
+/** Closed periods one can still collect; older go to the pot for everybody. */
+export const COLLECT_PERIODS = 12;
+
+/** What a checkpoint leaves: in escrow, stored, and its day. */
+export interface Lock { locked: bigint; bytes: number; day: number }
+
+const max0 = (n: bigint): bigint => (n > 0n ? n : 0n);
+const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
+
+/** One day of `bytes`, rounded up. */
+export function dayFee(bytes: number): bigint {
+  const den = BigInt(GB_BYTES) * BigInt(PERIOD_DAYS);
+  return (BigInt(Math.max(0, bytes - FREE_TIER_BYTES)) * BigInt(STORAGE_CHARGE_MILLI_PER_GB_PERIOD) + den - 1n) / den;
+}
+
+/** What the lock pays for `day`, which must come after the checkpoint that left it; the last piece of a day drains with it. */
+export const paidOn = (l: Lock, day: number): bigint => (day <= l.day ? 0n : min(dayFee(l.bytes), max0(l.locked - BigInt(day - l.day - 1) * dayFee(l.bytes))));
+
+/** What its days have taken from it by the next checkpoint. */
+export const drained = (l: Lock, day: number): bigint => min(l.locked, BigInt(Math.max(0, day - l.day)) * dayFee(l.bytes));
+
+/**
+ * What a commit burns from the balance for stating more than its parent did: the days of grace of what came on top, or one could store for
+ * them, delete, and begin again. At the commit, not at the next checkpoint: an empty lock could not pay there, and somebody who
+ * never writes one would not. A commit whose balance does not cover it is not valid.
+ */
+export const raiseFee = (before: number, now: number): bigint => BigInt(GRACE_DAYS) * max0(dayFee(now) - dayFee(before));
+
+/**
+ * Does a holder count all it keeps for this owner on `day`? (If not, only the free first gigabyte, as today.) `l`: the last checkpoint of a day before; `bytes`: what the owner states now; `overSince`: the day of
+ * the first commit after `l` that stated more than it. No grace for a lock run dry: a day locked in four would keep everything.
+ */
+export function keptOn(l: Lock, day: number, bytes: number, overSince?: number): boolean {
+  return paidOn(l, day) === dayFee(l.bytes) && (bytes <= Math.max(l.bytes, FREE_TIER_BYTES) || (overSince !== undefined && day - overSince < GRACE_DAYS));
+}
+
+/** May the next checkpoint say this? Null, or why not. `spendable`: the balance before it, less its pending credit (D16), which could else be paid out as good. */
+export function lockError(before: Lock, next: Lock, spendable: bigint): string | null {
+  if (next.day < before.day || next.locked < 0n) return 'malformed';
+  const left = before.locked - drained(before, next.day);
+  if (next.locked > left) return next.locked - left <= max0(spendable) ? null : 'locks more than there is to spend';
+  return next.locked === left || next.locked >= BigInt(PERIOD_DAYS) * dayFee(next.bytes) ? null : 'takes back what is stored for';
+}
+
+export interface Share { holder: string; bytes: number }
+export interface DaySplit { earned: Map<string, bigint>; burned: bigint; back: bigint }
+
+/**
+ * One storer's day: `paid` by its lock, for the `storedBytes` of its last checkpoint, among that commit's lines whose holder passed. A holder's part
+ * does not depend on another's; what nobody earned goes back, unless a stand-in did: they are paid from the rest, in order.
+ * Throws on lines over ten times what is stored, which no valid commit has: the first in the list would be paid with the others' money.
+ */
+export function splitDay(paid: bigint, storedBytes: number, lines: readonly Share[], standIns: readonly Share[] = []): DaySplit {
+  const earned = new Map<string, bigint>();
+  let left = paid, burned = 0n;
+  if (lines.reduce((s, l) => s + l.bytes, 0) > PAID_COPIES * storedBytes) throw new RangeError('more lines than the fee is for');
+  if (storedBytes > 0) {
+    for (const { holder, bytes } of [...lines, ...standIns]) {
+      const part = min(left, (paid * BigInt(Math.max(0, bytes))) / (BigInt(storedBytes) * BigInt(PAID_COPIES))), burn = (part * BigInt(BURN_PERCENT) + 99n) / 100n;
+      left -= part; burned += burn;
+      if (part > burn) earned.set(holder, (earned.get(holder) ?? 0n) + part - burn);
+    }
+  }
+  return { earned, burned, back: left };
+}
+
+/** One person's row of a closed period. */
+export interface Row { earned: bigint; back: bigint }
+
+/**
+ * What a checkpoint may collect: every closed period after `through`, `COLLECT_PERIODS` back at most, and none past one that is not closed
+ * yet. `now`: the checkpoint's period; `rowOf`: undefined while that period's root is unsigned.
+ */
+export function collectable(through: number, now: number, rowOf: (period: number) => Row | undefined): { paid: bigint; through: number } {
+  let paid = 0n;
+  for (let p = Math.max(through + 1, now - COLLECT_PERIODS); p < now; p++) {
+    const row = rowOf(p);
+    if (!row) break;
+    paid += row.earned + row.back;
+    through = p;
+  }
+  return { paid, through };
+}

@@ -57,24 +57,29 @@ export class MerkleSumTree {
 }
 
 /**
- * What a holder checks before admitting a file for its owner. Sums are
- * RECOMPUTED on the way up, never taken from the prover, and sibling sums must
- * be non-negative safe integers — so the committed total bounds every set of
- * leaves that verifies. Returns the leaf's cumulative offset, or null.
+ * The root a leaf and its path lead to, and the leaf's cumulative offset. Sums are RECOMPUTED on the way up, never taken
+ * from the prover, and sibling sums must be non-negative safe integers — so the committed total bounds every set of
+ * leaves that verifies. A sibling's hash must be one: text with a separator in it would let one root be read in two ways.
  */
-export function verifySumProof(args: {
-  root: string; total: number; leaf: FileLeaf; proof: readonly SumProofStep[];
-}): { offset: number } | null {
-  if (!Number.isSafeInteger(args.leaf.sizeBytes) || args.leaf.sizeBytes < 0) return null;
-  let cur: SumNode = { hash: leafHash(args.leaf), sum: args.leaf.sizeBytes };
+export function sumRoot(leaf: FileLeaf, proof: readonly SumProofStep[]): (SumNode & { offset: number }) | null {
+  // 64: no tree is higher, and each step costs a hash.
+  if (!Number.isSafeInteger(leaf.sizeBytes) || leaf.sizeBytes < 0 || !Array.isArray(proof) || proof.length > 64) return null;
+  let cur: SumNode = { hash: leafHash(leaf), sum: leaf.sizeBytes };
   let offset = 0;
-  for (const s of args.proof) {
-    if (!Number.isSafeInteger(s.sum) || s.sum < 0) return null;
+  for (const s of proof as readonly (SumProofStep | null)[]) {
+    if (!s || !Number.isSafeInteger(s.sum) || s.sum < 0 || !/^[0-9a-f]{64}$/.test(s.hash)) return null;
     if (s.side === 'L') { offset += s.sum; cur = parentOf({ hash: s.hash, sum: s.sum }, cur); }
     else cur = parentOf(cur, { hash: s.hash, sum: s.sum });
   }
-  if (cur.hash !== args.root || cur.sum !== args.total) return null;
-  return { offset };
+  return { ...cur, offset };
+}
+
+/** What a holder checks before admitting a file for its owner: the leaf's cumulative offset, or null. */
+export function verifySumProof(args: {
+  root: string; total: number; leaf: FileLeaf; proof: readonly SumProofStep[];
+}): { offset: number } | null {
+  const got = sumRoot(args.leaf, args.proof);
+  return got && got.hash === args.root && got.sum === args.total ? { offset: got.offset } : null;
 }
 
 /** An owned file as the owner's client knows it: its publish time sets its priority. */

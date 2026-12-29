@@ -23,6 +23,7 @@ import {
 } from './routes-identity.js';
 import type { JudgeService } from './judge/service.js';
 import type { AttesterKey } from './identity-keys.js';
+import { handleDay } from './attendance.js';
 import { handlePresenceGet, handlePresencePost } from './presence.js';
 import { handleHolderListPost } from './holder-lists.js';
 import { handleCalibrationGet, handleCalibrationPost } from './calibration.js';
@@ -129,6 +130,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.url?.startsWith('/pending-sends?')) handlePendingSends(req, res);
       else if (req.method === 'POST' && req.url === '/presence') await handlePresencePost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/presence?')) handlePresenceGet(req, res);
+      else if (req.method === 'GET' && req.url?.startsWith('/day?')) handleDay(req, res);
       else if (req.method === 'POST' && req.url === '/holders') await handleHolderListPost(req, res);
       else if (req.method === 'POST' && req.url === '/calibration') await handleCalibrationPost(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/calibration?')) handleCalibrationGet(req, res);

@@ -66,6 +66,8 @@ export interface SignedPresence {
    */
   backings?: Backing[];
   backingsSignature?: string;
+  /** The device's signature to check others on the storage day after this one (checker-draw.ts); for the relays only. */
+  checkMe?: string;
 }
 
 /**

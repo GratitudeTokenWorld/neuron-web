@@ -62,6 +62,9 @@ export const SEND_OUTCOMES_FILE = process.env.SEND_OUTCOMES_FILE || inData('.rel
 export const SUB_CUTS_FILE = process.env.SUB_CUTS_FILE || inData('.relay-sub-cuts.json');
 // D21's UBI pot: opens, claims and pooled sends, kept apart from the archive (ubi-pot.ts).
 export const UBI_POT_FILE = process.env.UBI_POT_FILE || inData('.relay-ubi-pot.json');
+// The lists and values this relay signed for the last days, and who was heard today and yesterday (attendance.ts).
+export const ATTENDANCE_FILE = process.env.ATTENDANCE_FILE || inData('.relay-attendance.json');
+export const HEARD_FILE = process.env.HEARD_FILE || inData('.relay-heard.json');
 /** `/log-reload` bounds — see the handler. */
 export const RELOAD_LOG_MAX_LINE = 1_024;
 export const RELOAD_LOG_MAX_BYTES = 1_048_576;

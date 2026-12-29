@@ -199,7 +199,7 @@ describe('the beacon', () => {
     const f = await bucket();
     const s = await server();
     const bare = await s.announce();
-    expect(Object.keys(bare).sort()).toEqual(['beacon', 'signature']);
+    expect(Object.keys(bare).sort()).toEqual(['beacon', 'checkMe', 'signature']);
     wire.deviceKey = generateKeyPair();
     const device = await s.announce();
     expect(device.backings).toEqual([signBacking(wire.deviceKey, NET, s.me.pub)]);

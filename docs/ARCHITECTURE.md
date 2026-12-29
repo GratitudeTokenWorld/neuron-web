@@ -1304,6 +1304,11 @@ owner per piece of state, each with its own tests).
    Nothing follows from it: no lease, place or payment. Not proven by it: that the pieces are the file's, since most owners have given their own copy up
    (the shelf question compares holders for that), nor that a fast answer was not borrowed: there is no wait on ordinary reads yet, and a small shelf can be fetched between the first step and the number.
    MEASURED between two Chromium pages on one PC (`research/2026-12-29/timed-live.mjs`): 0.13 to 0.19 s over 40 blocks of 47 MB.
+   **Who will check whom, only logged and served** (`content/checker-draw.ts`, `relay/attendance.ts`, 2026-12-29; `research/2026-12-29/check-to-payment.md` §3): the relays count in
+   which of a day's 48 half hours each storing device was heard, with a beacon signed within the last half hour. After midnight each signs a list of the devices there in 32 or more that had signed the day before
+   "I will check on this day". A relay takes another's list only when its own archive says each device belongs to the person named, and one false offer costs that relay its list for the day. Holding every list, each gives its one VRF value for them;
+   the values make the day's number, and the number gives three people for each holder. A relay signs one list and one value a day, and shows neither before it is on disk. One absent relay means no number that day.
+   Nothing reads the number yet. Written beside it and read by nothing: the proofs of a holder's shelf (`content/shelf-root.ts`) and the arithmetic of the escrow (`content/escrow.ts`, `sim/escrow.ts`).
    **Fetches** (`storage/spot-checks.ts`): each sweep (hourly up to 100 known providers, at most 6 h apart) four roots a holder are
    fetched whole and hashed, two drawn blind, the rest longest unasked first. They renew the lease, and find holders that all answer the
    same wrong thing. One "not found" opens a pass over all it has of this owner, at most every 24 sweeps and two minutes a sweep. A
@@ -3148,6 +3153,7 @@ baseline*).
 | `reciprocity.ts` | storage with no payment at all, on pairwise reciprocal budgets with an unconditional new-peer floor (CUSTODY-PROOFS.md) | 2026-09-21 |
 | `fan-in.ts` | inbound cost follows the receiver's admission rate, not the audience; a follower count is not computable (§11.1) | 2026-09-21 |
 | `demand-replication.ts` | the cap and the cache hit rate decide performance, not the curve (§8.3) | 2026-09-22 |
+| `escrow.ts` | the storage fee as an escrow, over years: balances, locks, rows not collected, burned and pot add up to the start; with an account that hides a cosigned checkpoint, or referees that do not exchange what they hold, it finds the UNIT from nothing and the split (§8.2) |
 | `popular-file.ts` | copies a popular file needs: finding a holder fails first (S63), then the 8× download waste (S64, fixed), then capacity. 1 MB image, a million readers in a burst, slowest served in 3 s: 9,525 copies as built, 1,191 with one download per read, 219 if readers also pass it on (ASSUMED 10 Mbit/s up, a quarter of it given, 60 s online). With the owner's list (D32 (a)) finding a holder no longer depends on network size: 99 % or more with half the list stale, 60 % with 90 % of 10 names stale (DERIVED; the real stale share is unmeasured) | 2026-12-26 |
 | `manifest-encoding.ts` | binary encoding beats gzip on size and cost; compression rejected (§8.1) | 2026-09-22 |
 | `incentive-coverage.ts` | paid purely for serving, rational providers hold `replicas ∝ read rate`, which hands the Zipf tail a fraction of one replica | 2026-09-22 |

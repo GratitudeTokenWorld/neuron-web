@@ -56,19 +56,21 @@ import { loadUsernames, saveUsernames } from './usernames.js';
 import { loadGeneration, loadOperators } from './generation.js';
 import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
 import { engineBlockStore, loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy } from './engine-blocks.js';
-import { requestArchiveBackfill } from './backfill.js';
+import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
+import { askPeers, requestArchiveBackfill } from './backfill.js';
 import { identityPolicy } from '../src/engine/core/trusted-attesters.js';
 import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
 import { loadAccounts, saveAccounts, sweepPendingAccounts } from './accounts.js';
 import { TOMBSTONE_SWEEP_MS, loadFiles, retireExpiredTombstones, saveFiles } from './files.js';
 import { loadHolderLists, saveHolderLists, sweepHolderLists } from './holder-lists.js';
 import { IP_LOG_SWEEP_MS, sweepIpLogs } from './rate-limit.js';
-import { onPresenceOpenMissing, sweepPresence } from './presence.js';
+import { onHeard, onPresenceOpenMissing, sweepPresence } from './presence.js';
 import { sweepProbeResults } from './calibration.js';
 import { createRelayHttpServer, listenOrExit } from './http.js';
 import { loadSendOutcomes, reconcileTentative, saveSendOutcomes } from './send-outcomes.js';
 import { loadSubCuts, saveSubCuts } from './sub-cuts.js';
 import { loadUbiPot, saveUbiPot } from './ubi-pot.js';
+import { attendanceTick, loadAttendance, isRevoked, noteHeard, personsOf, refereesOf, saveAttendance } from './attendance.js';
 import { relayCheckpointPolicy, setD21Overrides } from './checkpoints.js';
 import { attachSmokeHub } from './smoke-hub.js';
 import { startP2P } from './p2p.js';
@@ -133,11 +135,23 @@ async function main() {
   await loadRecoveryShares();
   // The engine archive first: the directory admits a record only for an account whose open it holds (S40 (c)).
   // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
-  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUbiPot(); }
+  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUbiPot(); await loadAttendance(); }
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); await loadHolderLists(); }
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
   if (ARCHIVE_ENABLED) retireExpiredTombstones();
+  // Who is there, and the day's number: logged and served, used by nothing yet (attendance.ts).
+  if (ARCHIVE_ENABLED) {
+    onHeard(noteHeard);
+    setInterval(() => {
+      for (const network of ['testnet', 'mainnet']) {
+        attendanceTick(network, { me: attester, referees: refereesOf(network), persons: pub => personsOf(network, pub), revoked: pub => isRevoked(network, pub),
+          missing: pub => requestArchiveBackfill(pub, network, -1), ask: askPeers })
+          .catch(e => console.error(`[Day] ${network}: this step failed, tried again in a minute:`, e));
+      }
+      saveAttendance().catch(e => console.error('[Relay] who was heard is not persisted:', e));
+    }, Math.min(60_000, STORAGE_EPOCH_MS / 48)).unref?.();
+  }
   // A beacon from a directory-known account whose open we lack: we probably
   // missed its gossip, so ask peers (through the one limiter) — S40's race.
   onPresenceOpenMissing((network, pub) => requestArchiveBackfill(pub, network, engineBlockStore.head(network, pub)));
@@ -209,6 +223,7 @@ async function main() {
 
   const shutdown = async () => {
     httpServer.close();
+    await saveAttendance().catch(() => {});
     await node.stop();
     process.exit(0);
   };

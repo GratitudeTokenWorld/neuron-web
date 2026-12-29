@@ -15,6 +15,7 @@ import type { SmokeStore } from '../smoke-store';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 import { MAX_OFFLINE_MS } from '../../engine/content/provider-ledger';
 import { PresenceStore, presencePayload, PRESENCE_MAX_SKEW_MS, type SignedPresence } from '../../engine/content/presence';
+import { checkMePayload, dayOf } from '../../engine/content/checker-draw';
 import { backingsPayload, MAX_BACKINGS, type Backing } from '../../engine/content/holder-proof';
 import { pauseEntry, pausedSinceOf, pauseStanding, type PauseStanding } from '../../engine/content/presence-pause';
 
@@ -25,6 +26,8 @@ export class ProviderPresence {
   private readonly pauses = new Map<string, { ts: number; since: number }>();
   /** The time of this node's last beacon. */
   private lastSent = 0;
+  /** Own account → its newest offer to check others. */
+  private readonly offered = new Map<string, { payload: string; sig: string }>();
 
   constructor(private readonly deps: {
     ledger: Pick<EngineLedger, 'storageProviders' | 'providerLedger' | 'network'>;
@@ -81,8 +84,17 @@ export class ProviderPresence {
       ...(backings.length > 0
         ? { backings, backingsSignature: signStorageMsg(backingsPayload(ledger.network, beacon, backings), keys) } : {}),
     };
+    // A device that stores for others, and is not paused, offers to check others tomorrow.
+    if ((provider?.capacityGB ?? 0) > 0 && paused === undefined) envelope.checkMe = this.checkMe(pub, keys, ts);
     this.accept(envelope);                      // our own routing, without a round trip
     await this.deps.post?.(envelope);
+  }
+
+  /** One signature an account and day. */
+  private checkMe(pub: string, keys: KeyPair, ts: number): string {
+    const payload = checkMePayload(this.deps.ledger.network, dayOf(ts) + 1, pub);
+    if (this.offered.get(pub)?.payload !== payload) this.offered.set(pub, { payload, sig: signStorageMsg(payload, keys) });
+    return this.offered.get(pub)!.sig;
   }
 
   /**

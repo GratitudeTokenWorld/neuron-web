@@ -15,6 +15,7 @@ import { loadRecoveryShares } from './recovery.js';
 import { loadSendOutcomes } from './send-outcomes.js';
 import { loadSubCuts } from './sub-cuts.js';
 import { loadUbiPot } from './ubi-pot.js';
+import { loadAttendance } from './attendance.js';
 import { loadUsernames } from './usernames.js';
 
 describe('atomicWrite', () => {
@@ -74,6 +75,8 @@ describe('every store stops the relay on a file it cannot read, and leaves the f
     ['send outcomes', config.SEND_OUTCOMES_FILE, loadSendOutcomes],
     ['sub cuts', config.SUB_CUTS_FILE, loadSubCuts],
     ['ubi pot', config.UBI_POT_FILE, loadUbiPot],
+    ['attendance', config.ATTENDANCE_FILE, loadAttendance],
+    ['who was heard', config.HEARD_FILE, loadAttendance],
     ['attester key', config.ATTESTER_KEY_FILE, loadOrCreateAttesterKey],
     ['signing key', config.SIGNING_KEY_FILE, loadOrCreateSigningKey],
     ['peer key', config.PEER_ID_FILE, loadOrCreatePrivKey],

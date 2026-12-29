@@ -14,6 +14,7 @@ import { clearCosignerLedgers } from './checkpoints.js';
 import { clearSendOutcomes } from './send-outcomes.js';
 import { clearSubCuts } from './sub-cuts.js';
 import { clearUbiPot } from './ubi-pot.js';
+import { clearAttendance } from './attendance.js';
 import { clearKeyBlobs } from './keyblobs.js';
 import { clearRecoveryShares } from './recovery.js';
 import { clearUsernames } from './usernames.js';
@@ -64,6 +65,7 @@ export function performNetworkWipe(newGeneration: number, source: string) {
   clearSendOutcomes();
   clearSubCuts();
   clearUbiPot();
+  clearAttendance();
   backfill.clear();   // the generation changed; what we could not find no longer means anything
   clearKeyBlobs();
   clearRecoveryShares();

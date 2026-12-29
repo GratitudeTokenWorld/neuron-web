@@ -1,0 +1,79 @@
+import { describe, expect, it } from 'vitest';
+import { collectable, dayFee, drained, keptOn, lockError, paidOn, raiseFee, splitDay, type Lock } from './escrow.js';
+import { GB_BYTES } from './storage-settlement.js';
+
+const GB = GB_BYTES, lock = (locked: bigint, gb: number, day = 0): Lock => ({ locked, bytes: gb * GB, day });
+
+describe('the lock', () => {
+  it('costs 10 UNIT per GiB beyond the first and 30 days, rounded up by the day', () => {
+    expect([dayFee(0), dayFee(GB), dayFee(GB + 1), dayFee(2 * GB), dayFee(31 * GB)]).toEqual([0n, 0n, 1n, 334n, 10_000n * 30n / 30n]);
+  });
+
+  it('pays day after day until it is empty, and its days add up to what has left it', () => {
+    for (const locked of [0n, 1n, 9_999n, 10_000n, 25_001n, 10n ** 9n]) for (const n of [0, 1, 2, 3, 50]) {
+      const l = lock(locked, 31, 7);
+      let sum = 0n;
+      for (let d = 0; d <= 7 + n; d++) sum += paidOn(l, d);
+      expect(drained(l, 7 + n)).toBe(sum);
+    }
+  });
+
+  it('what comes on top pays its days of grace at once, each time, and in pieces as much as whole', () => {
+    expect([raiseFee(31 * GB, 61 * GB), raiseFee(61 * GB, 31 * GB), raiseFee(0, GB), raiseFee(5, 5)]).toEqual([30_000n, 0n, 0n, 0n]);
+    let sum = 0n;
+    for (let b = 31 * GB; b < 32 * GB; b += GB / 1024) sum += raiseFee(b, b + GB / 1024);
+    expect(sum).toBe(raiseFee(31 * GB, 32 * GB));
+  });
+
+  it('a holder keeps what is paid for, what is on top for three days, and nothing for a lock run dry', () => {
+    const l = lock(20_000n, 31, 10), on = (d: number, gb = 31, since?: number) => keptOn(l, d, gb * GB, since);
+    expect([on(11), on(12), on(13)]).toEqual([true, true, false]);
+    expect(keptOn(lock(20_001n, 31, 10), 13, 31 * GB)).toBe(false);          // a part of a day is not a day
+    expect([on(11, 32, 10), on(12, 32, 10), on(12, 32, 9), on(11, 32)]).toEqual([true, true, false, false]);
+    expect([keptOn(lock(0n, 0), 9, GB / 2), keptOn(lock(0n, 0), 9, 5 * GB, 7), keptOn(lock(0n, 0), 10, 5 * GB, 7)]).toEqual([true, true, false]);
+  });
+
+  it('adds what can be spent, takes back what is not stored for, and nothing else', () => {
+    const l = lock(1_000_000n, 31), to = (locked: bigint, gb = 31, day = 10): Lock => lock(locked, gb, day), left = 900_000n;
+    expect(lockError(l, to(left), 0n)).toBeNull();
+    expect(lockError(l, to(left + 5n), 5n)).toBeNull();
+    expect(lockError(l, to(left + 6n), 5n)).toMatch(/more than/);
+    expect(lockError(l, to(left + 1n), -5n)).toMatch(/more than/);
+    expect(lockError(l, to(300_000n), 0n)).toBeNull();
+    expect(lockError(l, to(299_999n), 0n)).toMatch(/takes back/);
+    expect(lockError(l, to(0n, 1), 0n)).toBeNull();                         // everything deleted: all the days not begun
+    expect(lockError(lock(10_000n, 31), to(0n), 0n)).toBeNull();              // run dry: nothing is owed
+    expect(lockError(l, to(left, 31, -1), 0n)).toBe('malformed');
+    expect(lockError(l, to(-1n, 1), 0n)).toBe('malformed');
+  });
+});
+
+describe('a closed day', () => {
+  it('each holder a tenth of the fee for all the bytes, a tenth of that burned, the rest back', () => {
+    const s = splitDay(10_000n, 100, [{ holder: 'a', bytes: 100 }, { holder: 'b', bytes: 50 }]);
+    expect(s).toEqual({ earned: new Map([['a', 900n], ['b', 450n]]), burned: 150n, back: 8_500n });
+    expect(splitDay(10_000n, 100, [], [{ holder: 'c', bytes: 100 }]).earned.get('c')).toBe(900n);
+    expect(splitDay(10_000n, 0, [])).toEqual({ earned: new Map(), burned: 0n, back: 10_000n });
+  });
+
+  it('a friend with a large line gets all there is and never more, and a stand-in only what is left', () => {
+    const s = splitDay(10_000n, 100, [{ holder: 'a', bytes: 1_000 }], [{ holder: 'c', bytes: 100 }]);
+    expect([s.earned.get('a'), s.earned.get('c'), s.back]).toEqual([9_000n, undefined, 0n]);
+    expect(() => splitDay(10_000n, 100, [{ holder: 'a', bytes: 1_000 }, { holder: 'b', bytes: 1 }])).toThrow();
+    for (const paid of [0n, 1n, 7n, 9_999n]) for (const bytes of [1, 33, 600]) {
+      const d = splitDay(paid, 77, [{ holder: 'a', bytes }, { holder: 'a', bytes: 5 }, { holder: 'b', bytes: 77 }]);
+      expect([...d.earned.values()].reduce((x, y) => x + y, d.burned + d.back)).toBe(paid);
+    }
+  });
+});
+
+describe('collecting', () => {
+  const rows = new Map([[3, { earned: 5n, back: 1n }], [4, { earned: 7n, back: 0n }], [6, { earned: 100n, back: 0n }]]), of = (p: number) => rows.get(p);
+  it('each closed period once, in order, never past one that is not signed', () => {
+    expect(collectable(2, 7, of)).toEqual({ paid: 13n, through: 4 });
+    expect(collectable(4, 7, of)).toEqual({ paid: 0n, through: 4 });
+    expect(collectable(3, 5, of)).toEqual({ paid: 7n, through: 4 });
+    expect(collectable(5, 6, of)).toEqual({ paid: 0n, through: 5 });
+    expect(collectable(-1, 16, of)).toEqual({ paid: 7n, through: 4 });               // period 3 is more than twelve back
+  });
+});
