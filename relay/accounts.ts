@@ -14,7 +14,8 @@ import { verify as engineVerify } from '../src/engine/core/keys.js';
 import { accountRecordPayload, type AccountRecord as SignedAccountRecord } from '../src/network/account-resolver.js';
 import { ACCOUNTS_FILE, ARCHIVE_ENABLED, dlog } from './config.js';
 import { atomicWrite, readStoredList } from './persist.js';
-import type { UsernameClaim } from './usernames.js';
+import { usernameRegistry, type UsernameClaim } from './usernames.js';
+import { parseName } from '../src/engine/core/sub-accounts.js';
 
 export type AccountRecord = Record<string, unknown>;
 
@@ -78,6 +79,16 @@ let accountsDirty = false;
 /** Is `pub`'s attested open archived here (engine-blocks.ts sets it: `EngineRowStore.hasOpen`). Unset: nothing is. */
 let openArchived: (network: string, pub: string) => boolean = () => false;
 export function setAccountOpenGate(fn: (network: string, pub: string) => boolean) { openArchived = fn; }
+let deviceOf: (network: string, pub: string) => { main: string; label: string } | undefined = () => undefined;
+export function setDeviceLookup(fn: typeof deviceOf) { deviceOf = fn; }
+
+/** A name with a dot belongs to a device of the person it names (ARCHITECTURE §10.7), and to nobody else: `home.maria` would pass for Maria's. */
+function mayBear(network: string, pub: string, username: string): boolean {
+  const name = parseName(username.toLowerCase());
+  if (!name?.label) return !!name;
+  const is = deviceOf(network, pub);
+  return is?.label === name.label && resolveAccount(network, null, name.root, accountStore, usernameRegistry).record?.pub === is.main;
+}
 
 /** A record's JSON: 420 B (probe) to 4,790 B on the live relays (MEASURED 2026-12-20, 4 records each); 3× headroom. */
 export const MAX_ACCOUNT_RECORD_BYTES = 16 * 1024;
@@ -202,6 +213,7 @@ export function archiveAccountRecord(
 }
 
 function storeRecord(key: string, rec: AccountRecord): boolean {
+  if (!mayBear(String(rec.network), String(rec.pub), String(rec.username))) return false;
   const existing = accountStore.get(key);
   // Owner-only publishing + per-publisher monotonic _version ⇒ newest wins.
   if (existing && Number(rec._version ?? 0) < Number(existing._version ?? 0)) return false;

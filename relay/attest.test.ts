@@ -92,6 +92,14 @@ describe('F1: a face slot is bound to the first account key (D0)', () => {
 });
 
 describe('the other gates', () => {
+  it('a name with a dot is nobody\'s username: it is what a person\'s device is called', async () => {
+    for (const username of ['home.maria', '.maria', 'mar ia', 'MARIA.', 'mária']) {
+      const out = await attest('testnet', generateKeyPair().pub, { username });
+      expect(out.ok ? 'ok' : out.refusal).toBe('username');
+    }
+    expect(usernameRegistry.size).toBe(0);
+  });
+
   it('a username belongs to the first human; another face is refused it', async () => {
     expect((await attest('testnet', generateKeyPair().pub, { username: 'alice' })).ok).toBe(true);
     const other = syntheticDescriptor('other');

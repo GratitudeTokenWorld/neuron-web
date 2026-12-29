@@ -16,6 +16,7 @@ import { FACE_MODEL } from '../src/core/face/sface.js';
 import { bindSlot, euclideanDistance, faceDB, FACE_MATCH_THRESHOLD, findMatchingFace, freeSlotIndex, nearestDistance, saveFaceDB, slotMeta, validateDescriptor, type FaceEntry } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry, markUsernamesDirty } from './usernames.js';
+import { isValidRootName } from '../src/engine/core/sub-accounts.js';
 import { recordOperator } from './generation.js';
 import { checkIpLimit, recordIpVerification, IP_MAX_PER_DAY } from './rate-limit.js';
 import type { AttesterKey } from './identity-keys.js';
@@ -62,6 +63,8 @@ export async function attestFace(req: AttestRequest, attester: AttesterKey): Pro
   const nid = matchedFace ? (matchedFace.nid ??= randomUUID()) : randomUUID();
   const username = req.username.trim().toLowerCase();
   if (username) {
+    // A dot marks a person's device (ARCHITECTURE §10.7).
+    if (!isValidRootName(username)) return { ok: false, status: 400, error: 'a username is a–z, 0–9 and hyphens', refusal: 'username' };
     const existing = usernameRegistry.get(username);
     if (existing && existing.nid && existing.nid !== nid) return { ok: false, status: 409, error: 'username taken', refusal: 'username' };
   }

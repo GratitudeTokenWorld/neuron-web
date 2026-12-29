@@ -10,6 +10,8 @@ import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engin
 import { encodeBlock } from '../src/engine/core/block.js';
 import { ACCOUNTS_FILE } from './config.js';
 import { TestChain } from './test-chains.js';
+import { createSubOpenBlock } from '../src/engine/core/sub-accounts.js';
+import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import type { AccountRecord } from './accounts.js';
 import type { UsernameClaim } from './usernames.js';
 
@@ -253,6 +255,19 @@ describe('S40 (c) — a directory record costs an attested open, not a keypair',
     expect(hasPendingAccount(NET, early.pub)).toBe(false);    // refused while full…
     openOf(early);
     expect(archiveAccountRecord(record('honest', {}, early.kp).rec, NET, 'gossip:honest')).toBe(true);  // …stored once its open is here
+  });
+
+  it('the name of a device is borne by that device of that person, never by an account that only says so', () => {
+    const maria = new TestChain(), mallory = new TestChain(), home = generateKeyPair();
+    openOf(maria); openOf(mallory);
+    expect(archiveAccountRecord(record('maria', {}, maria.kp).rec, NET)).toBe(true);
+    expect(archiveAccountRecord(record('home.maria', {}, mallory.kp).rec, NET)).toBe(false);
+    expect(resolve(null, 'home.maria').record).toBeNull();
+    archiveEngineBlock(encodeBlock(createSubOpenBlock({ network: NET, child: home, parent: maria.kp, label: 'home', timestamp: 2_000 }, new AccountAccumulator())), NET);
+    expect(archiveAccountRecord(record('office.maria', {}, home).rec, NET)).toBe(false);      // not that one's label
+    expect(archiveAccountRecord(record('home.mallory', {}, home).rec, NET)).toBe(false);      // not that person's
+    expect(archiveAccountRecord(record('home.maria', {}, home).rec, NET)).toBe(true);
+    expect(resolve(null, 'home.maria').record).toMatchObject({ pub: home.pub });
   });
 
   it('a record over MAX_ACCOUNT_RECORD_BYTES is refused before anything else', () => {

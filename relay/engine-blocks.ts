@@ -10,7 +10,7 @@ import { ARCHIVE_ENABLED, ENGINE_BLOCKS_FILE, dlog } from './config.js';
 import { atomicWrite } from './persist.js';
 import { backfill } from './backfill-limiter.js';
 import { noteOpenArchived, pendingFaceUses } from './face-slots.js';
-import { admitPendingAccount, setAccountOpenGate } from './accounts.js';
+import { admitPendingAccount, setAccountOpenGate, setDeviceLookup } from './accounts.js';
 import { setFileHumans } from './files.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import { isListedForDiscovery, onDiscoveryListingChange, setPresenceGate } from './presence.js';
@@ -40,6 +40,10 @@ onDiscoveryListingChange((network, pub) => engineBlockStore.relistProvider(netwo
 // A beacon is held — and a directory record stored — only for an account whose attested open is archived (S40).
 setPresenceGate((network, pub) => engineBlockStore.hasOpen(network, pub));
 setAccountOpenGate((network, pub) => engineBlockStore.hasOpen(network, pub));
+setDeviceLookup((network, pub) => {
+  const row = engineBlockStore.atIndex(network, pub, 0).find(r => r.type === 'sub-open'), b = row && decodeBlock(row.block);
+  return b?.parent ? { main: b.parent, label: b.label ?? '' } : undefined;
+});
 setFileHumans((network, pub) => (engineBlockStore.hasOpen(network, pub) ? archivedRootOf(network, pub) : undefined));
 // Set once pubsub exists (p2p.ts).
 let publishConflict: ((network: string, shard: number, a: Uint8Array, b: Uint8Array) => void) | null = null;

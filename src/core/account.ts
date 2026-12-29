@@ -31,8 +31,9 @@ export function validateUsername(username: string): { valid: boolean; error?: st
   if (username.length < 3 || username.length > 24) {
     return { valid: false, error: 'Username must be 3-24 characters' };
   }
-  if (!/^[a-z0-9.]+$/.test(username)) {
-    return { valid: false, error: 'Username must be lowercase alphanumeric (a-z, 0-9, .)' };
+  // No dot: `home.maria` is the name of a device of Maria's (ARCHITECTURE §10.7).
+  if (!/^[a-z0-9]+$/.test(username)) {
+    return { valid: false, error: 'Username may only have the letters a-z and the numbers 0-9' };
   }
   return { valid: true };
 }
