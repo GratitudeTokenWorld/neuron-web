@@ -42,6 +42,7 @@ interface Version { number: number; filesRoot: Hex; bytes: number; /** The day a
 interface Run { lines: HeldLine[]; days: Map<number, { shelf: DayShelf; salt: string }> }
 interface Net {
   lines: Map<Hex, Map<string, Version[]>>;        // owner → `holder part` → newest first
+  owners: Map<Hex, Set<Hex>>;                     // holder → who has a line for it; made from `lines`, for every device asks for its own each hour
   shelves: Map<Hex, Run[]>;                       // holder → its runs
   statements: Map<number, Map<Hex, DayStatement>>;
   months: Map<number, { sums: Month; days: Set<number> }>;
@@ -56,7 +57,7 @@ interface Net {
   gave: Map<Hex, Intake>;
 }
 const nets = new Map<string, Net>();
-const fresh = (): Net => ({ lines: new Map(), shelves: new Map(), statements: new Map(), months: new Map(), closed: new Map(), shown: new Set(), got: new Map(), gave: new Map() });
+const fresh = (): Net => ({ lines: new Map(), owners: new Map(), shelves: new Map(), statements: new Map(), months: new Map(), closed: new Map(), shown: new Set(), got: new Map(), gave: new Map() });
 const netOf = (network: string): Net => { let n = nets.get(network); if (!n) nets.set(network, n = fresh()); return n; };
 
 const saver = durableSaver(DAY_PAY_FILE, () => JSON.stringify([...nets].map(([network, n]) => [network, {
@@ -97,12 +98,15 @@ export function acceptLines(network: string, raw: unknown, a: Archive, now = Dat
     const had = mine.get(key({ holder }));
     if (!had && bytes === 0) continue;
     noteGot(n, post.owner, holder, bytes - (had?.[0]?.bytes ?? 0), a, now);
+    noteOwner(n, holder, post.owner);
     mine.set(key({ holder }), [{ number: post.number, filesRoot, bytes }, ...(had ?? []).map(v => ({ ...v, gone: v.gone ?? today })).filter(v => v.gone >= today - GONE_DAYS)]);
   }
   if (mine.size > 0) n.lines.set(post.owner, mine);
   saver.mark();
   return 'stored';
 }
+
+const noteOwner = (n: Net, holder: Hex, owner: Hex): void => { const s = n.owners.get(holder); if (s) s.add(owner); else n.owners.set(holder, new Set([owner])); };
 
 /**
  * A line grew: its holder's person got that much to keep. The owner says so and not the device, which would hide it to stay first. An owner is counted for no
@@ -127,8 +131,8 @@ export function intakesOf(network: string, pubs: readonly Hex[], a: Archive, now
 /** The lines a holder has now, and the ones an owner gave. */
 export function linesFor(network: string, pub: Hex, a: Archive): { held: HeldLine[]; given: Array<{ holder: Hex; part: string; number: number; filesRoot: Hex; bytes: number }> } {
   const n = netOf(network), held: HeldLine[] = [];
-  for (const [owner, m] of n.lines) {
-    for (const [key, [v]] of m) {
+  for (const owner of n.owners.get(pub) ?? []) {
+    for (const [key, [v]] of n.lines.get(owner) ?? []) {
       const [holder, part] = key.split(' ') as [Hex, string], person = holder === pub && v!.bytes > 0 ? a.personOf(owner) : undefined;
       if (person) held.push({ owner, part, person, number: v!.number, filesRoot: v!.filesRoot, bytes: v!.bytes });
     }
@@ -327,6 +331,12 @@ function sweep(network: string, n: Net, t: Closing, period: number, today: numbe
     }
     if (m.size === 0) n.lines.delete(owner);
   }
+  n.owners = ownersOf(n.lines);
+}
+function ownersOf(lines: Net['lines']): Net['owners'] {
+  const out: Net['owners'] = new Map();
+  for (const [owner, m] of lines) for (const key of m.keys()) { const h = key.split(' ')[0]!, s = out.get(h); if (s) s.add(owner); else out.set(h, new Set([owner])); }
+  return out;
 }
 const sweptOn = new Map<string, number>();
 
@@ -426,6 +436,7 @@ export async function loadDayPay(): Promise<void> {
     if (s.first !== undefined) n.first = s.first;
     n.got = new Map(s.got); n.gave = new Map(s.gave);
     for (const [o, m] of s.lines) n.lines.set(o, new Map(m));
+    n.owners = ownersOf(n.lines);
     for (const [h, runs] of s.shelves) n.shelves.set(h, runs.map(r => ({ lines: r.lines, days: new Map(r.days) })));
     // From this relay's own disk: signed or checked before they were written.
     for (const [d, all] of s.statements) {
