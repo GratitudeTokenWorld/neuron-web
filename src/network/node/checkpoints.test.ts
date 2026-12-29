@@ -50,13 +50,13 @@ describe('when a checkpoint is due before a send', () => {
 
 describe('gathering cosignatures', () => {
   it('combines distinct signers of the SAME statement; a dissenting relay is not mixed in', async () => {
-    const { l, pub } = await account();
+    const { l, pub, keys } = await account();
     const st = l.checkpointStatement(pub)!;
     const [a, b] = TEST_ATTESTERS;
-    const same = await fetchCosignatures(['http://r1', 'http://r2'], pub, 0, st.throughHash, 'testnet',
+    const same = await fetchCosignatures(['http://r1', 'http://r2'], keys, 0, st.throughHash, 'testnet',
       relays({ 'http://r1': { statement: st, signer: a! }, 'http://r2': { statement: st, signer: b! } }));
     expect(same!.cosigs.map(c => c.signer).sort()).toEqual([a!.pub, b!.pub].sort());
-    const split = await fetchCosignatures(['http://r1', 'http://r2'], pub, 0, st.throughHash, 'testnet',
+    const split = await fetchCosignatures(['http://r1', 'http://r2'], keys, 0, st.throughHash, 'testnet',
       relays({ 'http://r1': { statement: st, signer: a! }, 'http://r2': { statement: { ...st, pending: 5n }, signer: b! } }));
     expect(split!.cosigs.length).toBe(1);
   });

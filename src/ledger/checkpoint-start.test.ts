@@ -32,7 +32,7 @@ function view(l: EngineLedger, w: Pick<World, 'chains' | 'names' | 'sends'>) {
       const p = pub(c), prov = l.providerLedger.providers.get(p);
       return [w.names[i], {
         // The statement a cosigner would sign over the head: balance, pending receives, tokens, kept links and state hash in one.
-        statement: l.checkpointStatement(p), balance: l.getAccountBalance(p, head(c).timestamp), pending: l.getPendingCredit(p),
+        statement: l.checkpointStatement(p), balance: l.getAccountBalance(p), pending: l.getPendingCredit(p),
         storage: l.storageStatus(p, head(c).timestamp + YEAR),
         nfts: l.getNftsOwnedBy(p).sort((a, b) => (a.tokenId < b.tokenId ? -1 : 1)), pendingNfts: l.getPendingNftsForAccount(p).map(x => x.receiveHash).sort(),
         incoming: l.getUnclaimedNftsForAccount(p).map(x => x.nftSendHash).sort(),

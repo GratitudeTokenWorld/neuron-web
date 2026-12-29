@@ -300,14 +300,12 @@ describe('H-A5 — D2 as built: every account above the free tier pays (Q2 close
 
   it('Alice (non-provider, 50 GB, one block a month) pays the full burn', () => {
     const r = simulateBuilt({ grantMilli: APP_GRANT_MILLI, storedBytes: 50 * GB, blocksPerPeriod: 1 }, YEARS_10);
-    expect(r.refusal).toBeUndefined();
     within(r);
     expect(r.burnedMilli).toBe(BigInt(YEARS_10 * 490_000));      // = H-A1's intended burn, collected
   });
 
   it('Carol (serves 5 GB, stores 50 GB) pays the full burn; her settles are never refused', () => {
     const r = simulateBuilt({ grantMilli: APP_GRANT_MILLI, storedBytes: 50 * GB, blocksPerPeriod: 1, servedPerPeriod: 5 * GB }, YEARS_10);
-    expect(r.refusal).toBeUndefined();
     within(r);
     expect(r.mintedMilli).toBe(BigInt(YEARS_10 * 5_000));         // every month's mint paid
   });
@@ -329,7 +327,6 @@ describe('H-A5 — D2 as built: every account above the free tier pays (Q2 close
 
   it('the burn is capped at the balance: Dana is never in debt', () => {
     const r = simulateBuilt({ grantMilli: 1_000_000n, storedBytes: 21 * GB, blocksPerPeriod: 1 }, 12);
-    expect(r.refusal).toBeUndefined();
     expect(r.burnedMilli).toBe(1_000_000n);
     expect(r.finalBalance).toBe(0n);
   });

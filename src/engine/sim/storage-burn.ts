@@ -97,8 +97,8 @@ import { STORAGE_TIMING_PROFILES } from '../content/provider-ledger.js';
 import { MINT_AMOUNT, type BlockContent } from '../core/block.js';
 import { hashHex, utf8ToBytes, canonicalJson } from '../core/hash.js';
 import { verifyManifest, type Manifest } from '../content/chunking.js';
-import { accruedStorageCharge, storageChargeAt, coveredUntil, STORAGE_CHARGE_MILLI_PER_GB_PERIOD } from '../content/storage-charge.js';
-import { chainStepError } from '../core/chain-step.js';
+import { STORAGE_CHARGE_MILLI_PER_GB_PERIOD } from '../content/storage-charge.js';
+import { accruedStorageCharge, coveredUntil, storageChargeAt } from './accrued-charge.js';
 import { MerkleSumTree, verifySumProof, type FileLeaf, type SumProofStep } from '../content/publish-commitment.js';
 
 export { MerkleSumTree, verifySumProof, type FileLeaf };
@@ -437,15 +437,12 @@ export interface BuiltResult {
   continuousMilli: bigint;
   mintedMilli: bigint;
   blocks: number;
-  /** First consensus refusal, if any — a built chain must have none. */
-  refusal?: string;
   finalBalance: bigint;
 }
 
 /**
- * Write the account's chain with the SHIPPING rule: each block carries
- * `storageChargeAt(parent, ts)` and is checked by `chainStepError` (what every
- * holder and light claim runs). Blocks are `update`s, or `storage-settle`
+ * Write the account's chain with the rule of D2, shipped until 2026-12-29 (accrued-charge.ts): each block carries
+ * `storageChargeAt(parent, ts)`. No holder checks it any more: the fee is locked by checkpoints. Blocks are `update`s, or `storage-settle`
  * balance moves when it serves (the provider rules are not the subject here).
  */
 export function simulateBuilt(a: BuiltAccount, periods: number): BuiltResult {
@@ -457,16 +454,15 @@ export function simulateBuilt(a: BuiltAccount, periods: number): BuiltResult {
     ...parent, index: 1, type: 'storage-commit', previousHash: 'h0', storedBytes: a.storedBytes,
     storage: { publishRoot: '0'.repeat(64), fileCount: a.storedBytes > 0 ? 1 : 0 },
   };
-  let refusal = chainStepError(commit, parent);
   parent = commit;
   let burned = 0n, minted = 0n, blocks = 1;
   const mintPerBlock = (a.servedPerPeriod ?? 0) > 0 && a.blocksPerPeriod > 0
     ? BigInt(settlementOutcome({ claim: { creditedBytes: a.servedPerPeriod!, distinctReaders: 3, periodIndex: 0 } }).minted)
       / BigInt(a.blocksPerPeriod)
     : 0n;
-  for (let p = 1; p <= periods && !refusal; p++) {
+  for (let p = 1; p <= periods; p++) {
     if (a.offline?.(p) || a.blocksPerPeriod <= 0) continue;
-    for (let k = 1; k <= a.blocksPerPeriod && !refusal; k++) {
+    for (let k = 1; k <= a.blocksPerPeriod; k++) {
       const ts = Math.floor((p - 1) * PERIOD_MS + (k * PERIOD_MS) / a.blocksPerPeriod);
       const charge = storageChargeAt(parent, ts);
       const block: BlockContent = {
@@ -476,7 +472,6 @@ export function simulateBuilt(a: BuiltAccount, periods: number): BuiltResult {
       };
       // An update keeps its base; a mint rides a settle, which adds its amount.
       if (mintPerBlock > 0n) { block.type = 'storage-settle'; block.amount = mintPerBlock; }
-      refusal = chainStepError(block, parent);
       burned += charge;
       minted += mintPerBlock;
       parent = block;
@@ -484,7 +479,7 @@ export function simulateBuilt(a: BuiltAccount, periods: number): BuiltResult {
     }
   }
   return {
-    burnedMilli: burned, mintedMilli: minted, blocks, refusal, finalBalance: parent.balance,
+    burnedMilli: burned, mintedMilli: minted, blocks, finalBalance: parent.balance,
     continuousMilli: accruedChargeMilli({ storedBytes: a.storedBytes, fromTs: 0, toTs: parent.timestamp }),
   };
 }

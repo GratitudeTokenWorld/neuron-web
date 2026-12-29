@@ -32,7 +32,7 @@ import { Claims } from './node/claims';
 import { gated, type OwnWriteGate } from './node/own-writes';
 import { ClaimEvidence } from './node/claim-evidence';
 import { ChainStarts } from './node/chain-starts';
-import { checkpointBeforeSend } from './node/checkpoints';
+import { checkpointBeforeSend, checkpointForStorage } from './node/checkpoints';
 import { revokeSub, type RevokeAttempt } from './node/sub-cut';
 import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './node/recall';
 import type { SignerKeys } from '../ledger/engine/types';
@@ -189,6 +189,7 @@ export class NeuronNode extends EventEmitter {
       fetch: (pubs, onBeacons) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
         (base, ok) => this.reportRelayBase(base, ok), onBeacons),
     });
+    this.storage.setFeeLocker(pub => this.lockStorageFee(pub));
     this.storage.setSeatsTransport({
       seats: (ask) => fetchSeats(this.relayResolveBases(), this.ledger.network, ask),
       report: (r) => postCheckResult(this.relayResolveBases(), this.ledger.network, r),
@@ -696,6 +697,19 @@ export class NeuronNode extends EventEmitter {
         console.log(`[Checkpoint] due (${r.reason}) but not written: ${r.error}`);
       }
     } catch (e) { console.warn('[Checkpoint] skipped:', e); }
+  }
+
+  /** Lock the fee for what `pub` stores, if a checkpoint for it is due (engine/core/storage-lock.ts). Resolves to why it must wait. */
+  private async lockStorageFee(pub: string): Promise<string | undefined> {
+    const keys = this.localKeys.get(pub);
+    if (!keys) return undefined;
+    const written = await gated(this.ownWriteGate, pub, async () => {
+      const r = await checkpointForStorage(this.ledger, this.relayResolveBases(), pub, engineKeysFromAppPrivate(keys.priv));
+      return { r, sub: r.block ? await this.submitBlock(r.block) : undefined };
+    });
+    if (!written) return WAIT_FOR_RELAYS;
+    if (written.r.block && written.sub?.success) console.log(`[Checkpoint] wrote #${written.r.block.index} (storage)`);
+    return written.r.error ?? (written.sub && !written.sub.success ? written.sub.error ?? 'not accepted' : undefined);
   }
 
   /**

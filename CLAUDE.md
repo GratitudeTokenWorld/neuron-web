@@ -329,10 +329,10 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   (`PotTable`): cosigners whose views differ would state different shares.
 - A valid signature proves who signed, not that they may act: ownership,
   attester status and relay identity need their own proof.
-- Storage is paid on the storer's own chain (D2): every linked block carries
-  `storedBytes` (changed only by a `storage-commit`) and `storageCharge` =
-  exactly the accrual since its parent, capped at the parent's WRITTEN
-  balance — never a spendable/pending view, or replay orders disagree.
+- Storage is paid on the storer's own chain (§9): every linked block carries `storedBytes`, changed only by a
+  `storage-commit`, which burns three days of what it adds. The fee is locked and drained by fields of the
+  checkpoint, in the cosigners' days; no new block type or transaction for it (smallest chain, DECISIONS 2026-12-29).
+  A relay writes down what it signs about a lock BEFORE it signs (`relay/unseen-locks.ts`), or a hidden checkpoint pays twice.
 
 **Storage** — the decided rules are in ARCHITECTURE §8 and DECISIONS.md; the ones
 most often broken:

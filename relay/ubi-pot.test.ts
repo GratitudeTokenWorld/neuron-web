@@ -4,7 +4,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { encodeBlock, type Block } from '../src/engine/core/block.js';
-import { checkpointPolicyFrom, checkpointToHex, cosign, D21_DEFAULTS, type CheckpointStatement } from '../src/engine/core/checkpoint.js';
+import { checkpointPolicyFrom, checkpointToHex, cosign, D21_DEFAULTS, NO_STORAGE, type CheckpointStatement } from '../src/engine/core/checkpoint.js';
 import { potEventsFromChains, type PotEvents } from '../src/engine/core/ubi.js';
 import { generateKeyPair } from '../src/engine/core/keys.js';
 import { TEST_ATTESTERS, testIdentityPolicy } from '../src/engine/core/test-identity.js';
@@ -24,7 +24,7 @@ function checkpoint(c: TestChain, ts: number, over: Partial<CheckpointStatement>
   const s: CheckpointStatement = {
     network: 'testnet', accountId: c.pub, genesis: c.blocks[0]!.hash, seq: 1, prev: c.blocks[0]!.hash, throughIndex: p.index, throughHash: p.hash,
     throughRoot: p.accumulatorRoot, balance: p.balance, pending: 0n, pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: c.blocks[0]!.hash,
-    ubiThrough: 0, ubi: 0n, pooled: [], pooledAmounts: [], stateHash: '00'.repeat(32), ...over,
+    ubiThrough: 0, ubi: 0n, ...NO_STORAGE, pooled: [], pooledAmounts: [], stateHash: '00'.repeat(32), ...over,
   };
   return c.append('checkpoint', { checkpoint: checkpointToHex({ statement: s, cosigs: signers.map(a => cosign(s, a, ts)) }), timestamp: ts });
 }

@@ -15,6 +15,7 @@ import type { Block } from '../../engine/core/block';
 import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { publishCommitment, priorityOrder, type OwnedFile, type PublishCommitment } from '../../engine/content/publish-commitment';
 import { coveredFiles } from '../../engine/content/storage-charge';
+import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { gated, type OwnWriteGate } from '../node/own-writes';
 
 /**
@@ -28,12 +29,17 @@ export const COMMIT_DEBOUNCE_MS = 5_000;
 /** A commit a server's gate refused for now is tried again after this long. ASSUMED: the node's 20 s sweep cadence. */
 export const COMMIT_RETRY_MS = 20_000;
 
+/** How often a lock is looked at for running low; it is refilled with a month left. ASSUMED. */
+export const LOCK_LOOK_MS = () => STORAGE_EPOCH_MS / 4;
+
 export interface CommitDeps {
   ledger: Pick<EngineLedger, 'getAccountHead' | 'getAccountChain' | 'createStorageCommit' | 'storageStatus'>;
   localKeys: Map<string, KeyPair>;
   filesOf: (pub: string) => OwnedFile[];
   /** A server's rule for its own chain (node/own-writes.ts); none in the browser. */
   ownWriteGate?: () => OwnWriteGate | undefined;
+  /** Writes the checkpoint that locks the fee for what `pub` stores, if one is due (node/checkpoints.ts). An error: not now. */
+  lockFee?: (pub: string) => Promise<string | undefined>;
 }
 
 /** The latest commit on an account's chain (the record it declared), if any. */
@@ -53,6 +59,7 @@ export class StorageCommits {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Bumped by stop(): a commit under way when it ran must not arm its retry. */
   private epoch = 0;
+  private readonly locks = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly deps: CommitDeps, private readonly debounceMs = COMMIT_DEBOUNCE_MS, private readonly retryMs = COMMIT_RETRY_MS,
@@ -67,9 +74,28 @@ export class StorageCommits {
       this.timers.delete(pub);
       void this.commitIfChanged(pub).then(r => {
         if (r.waiting && epoch === this.epoch && !this.timers.has(pub)) this.schedule(pub, this.retryMs);
+        // The relays must have the commit first; its bytes have three days of grace, so this is in no hurry.
+        else if (epoch === this.epoch) this.scheduleLock(pub, this.retryMs / 2);
       }, err =>
         console.warn(`[StorageManager] storage commit for ${pub.slice(0, 12)}… failed: ${err instanceof Error ? err.message : String(err)}`));
     }, delayMs));
+  }
+
+  /**
+   * Look at `pub`'s lock after `delayMs`, and from then on now and then: it is refilled long before it runs dry. Another device of the
+   * account may look at the same moment, so each waits a little of its own, and the relays answer one of them (relay/unseen-locks.ts).
+   */
+  scheduleLock(pub: string, delayMs = LOCK_LOOK_MS()): void {
+    if (!this.deps.lockFee || !this.deps.localKeys.has(pub)) return;
+    clearTimeout(this.locks.get(pub));
+    this.locks.set(pub, setTimeout(() => {
+      this.locks.delete(pub);
+      const epoch = this.epoch;
+      void this.deps.lockFee!(pub).catch((e: unknown) => String(e)).then(err => {
+        if (err) console.log(`[StorageManager] storage fee of ${pub.slice(0, 12)}… not locked yet: ${err}`);
+        if (epoch === this.epoch && !this.locks.has(pub)) this.scheduleLock(pub, err ? Math.min(LOCK_LOOK_MS(), 60 * this.retryMs) : undefined);
+      });
+    }, delayMs * (1 + Math.random() / 2)));
   }
 
   /**
@@ -119,5 +145,7 @@ export class StorageCommits {
     this.epoch++;
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    for (const t of this.locks.values()) clearTimeout(t);
+    this.locks.clear();
   }
 }

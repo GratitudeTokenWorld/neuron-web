@@ -46,10 +46,10 @@ test.describe('D2 — your storage is your own chain\'s state', () => {
     await openStorageTab(a);
     await expect.poll(() => attr(a, 'stored'), { timeout: 15_000 }).toBe(String(SIZE));
     expect(await attr(a, 'local-stored')).toBe(String(SIZE));
-    // Under the free tier: no rate, no date, nothing accrued.
+    // Under the free tier: no rate, no date, nothing set aside.
     expect(await attr(a, 'milli-per-period')).toBe('0');
     expect(await attr(a, 'covered-until')).toBe('');
-    expect(await attr(a, 'accrued-milli')).toBe('0');
+    expect(await attr(a, 'locked-milli')).toBe('0');
     expect(await attr(a, 'lapsed')).toBe('false');
     await expect(panel(a)).toContainText('never charged');
     expect(a.log.all(/storage commit for .* (refused|failed)/)).toEqual([]);

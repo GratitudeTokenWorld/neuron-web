@@ -4,7 +4,7 @@ import {
   cosignOutcome, decodeOutcome, encodeOutcome, outcomeQuorumError, OUTCOME_RECALL,
 } from './send-outcome.js';
 import type { Block } from './block.js';
-import { checkpointFromHex, checkpointPolicyFrom, checkpointToHex } from './checkpoint.js';
+import { checkpointFromHex, checkpointPolicyFrom, checkpointToHex, NO_STORAGE } from './checkpoint.js';
 import { testIdentityPolicy, TEST_ATTESTERS } from './test-identity.js';
 import { generateKeyPair } from './keys.js';
 
@@ -62,7 +62,7 @@ describe('PotTable — the pot without the chains', () => {
         chain.push({ type: 'checkpoint', accountId, index: chain.length, timestamp: ts, hash: hex(id++), checkpoint: checkpointToHex({
           statement: {
             network: 'testnet', accountId, genesis: hex(0), seq: 1, prev: hex(0), throughIndex: 0, throughHash: hex(0), throughRoot: hex(0), balance: 0n, pending: 0n,
-            pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: hex(0), ubiThrough: prev, ubi: 0n, pooled: pooled.map(s => s.hash), pooledAmounts: pooled.map(s => s.amount!), stateHash: hex(0),
+            pendingReceives: [], tokens: 0, keptSeq: 0, keptPrev: hex(0), ubiThrough: prev, ubi: 0n, ...NO_STORAGE, pooled: pooled.map(s => s.hash), pooledAmounts: pooled.map(s => s.amount!), stateHash: hex(0),
           }, cosigs: [{ signer: hex(1, 33), issuedAt: 1, expiresAt: 2, sig: hex(1, 64) }],
         }) } as Block);
       }

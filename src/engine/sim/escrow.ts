@@ -3,15 +3,15 @@
  * referees close each period, each from the blocks it holds; people collect or forget to. After every period:
  * balances + locks + closed and not collected + burned + expired = what there was at the start.
  *
- * Two mistakes the design had can be put back: `hidden`: the account signs last, so it may keep a cosigned checkpoint to itself until
- * a close has passed; `oneSided`: referees close without exchanging what they hold. That sum says nothing about the price: what a storer
+ * `hidden`: accounts keep a cosigned checkpoint to themselves until closes have passed. Two mistakes the design had can be put back: `forgetful`: referees pay
+ * such an account's days without regard to what they signed; `oneSided`: referees close without exchanging what they hold. That sum says nothing about the price: what a storer
  * bent on paying less gets kept for what it pays is {@link cheapest}. DERIVED, all of it: nothing here is measured on devices.
  */
 
-import { closeRow, collectable, COLLECT_PERIODS, dayFee, drained, keptOn, lockError, paidOn, PERIOD_DAYS, raiseFee, splitDay, type Lock, type Row } from '../content/escrow.js';
+import { closedOn, closeRow, collectable, COLLECT_PERIODS, dayFee, drained, keptOn, lockError, paidOn, PERIOD_DAYS, raiseFee, splitDay, type Lock, type Row } from '../content/escrow.js';
 import { GB_BYTES } from '../content/storage-settlement.js';
 
-export interface EscrowRun { people?: number; periods?: number; seed?: number; hidden?: boolean; oneSided?: boolean }
+export interface EscrowRun { people?: number; periods?: number; seed?: number; hidden?: boolean; forgetful?: boolean; oneSided?: boolean }
 export interface EscrowResult { start: bigint; end: bigint; burned: bigint; expired: bigint; collected: bigint; back: bigint; /** Periods whose two referees found different rows. */ split: number; refused: number }
 
 interface Block { lock: Lock; /** Of the two referees, those it reached. */ at: [boolean, boolean]; /** The day the network first sees it. */ seen: number }
@@ -23,7 +23,7 @@ function lastBefore(chain: readonly Block[], day: number): Lock | undefined {
   return undefined;
 }
 
-export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false, oneSided = false }: EscrowRun = {}): EscrowResult {
+export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false, forgetful = false, oneSided = false }: EscrowRun = {}): EscrowResult {
   let x = seed >>> 0 || 1;
   const rnd = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 2 ** 32; };
   const pick = (n: number) => Math.floor(rnd() * n);
@@ -55,10 +55,11 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
     for (const [i, p] of all.entries()) {
       // What this one holds: its chain up to the first block that did not reach it.
       const gap = referee === 'both' ? -1 : p.chain.findIndex(b => !b.at[referee]), held = (gap < 0 ? p.chain : p.chain.slice(0, gap)).filter(b => b.seen <= today);
+      const unseen = forgetful ? [] : p.chain.filter(b => b.seen > today).map(b => b.lock);
       for (let d = period * PERIOD_DAYS; d < (period + 1) * PERIOD_DAYS; d++) {
         const l = lastBefore(held, d);
         if (!l) continue;
-        const paid = paidOn(l, d), lines = Array.from({ length: 11 }, (_, k) => ({ holder: String((i + 1 + k) % people), bytes: k < 10 ? l.bytes : Math.floor(l.bytes / 3) }));
+        const paid = closedOn(l, unseen, d), lines = Array.from({ length: 11 }, (_, k) => ({ holder: String((i + 1 + k) % people), bytes: k < 10 ? l.bytes : Math.floor(l.bytes / 3) }));
         const s = splitDay(paid, l.bytes, lines.slice(0, 10).filter(h => passes(Number(h.holder), d)), lines.slice(10).filter(h => passes(Number(h.holder), d)));
         for (const [h, n] of s.earned) sums[Number(h)]!.gross += n;
         sums[i]!.back += s.back; sums[i]!.spent += paid - s.back;

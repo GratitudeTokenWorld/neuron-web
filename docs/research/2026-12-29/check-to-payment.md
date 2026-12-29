@@ -28,15 +28,17 @@ bytes and day, `D1` this one's day, `fee(B)` = 1/30 of 10 UNIT per GiB beyond th
 - It may add at most `balance − pending` of the same statement: credit not shown yet (D16) could otherwise be paid out to friends as good UNIT.
 - `balance` and `locked` change by the same amount. Everything is checked from this block, its parent and the previous checkpoint, by every node.
 
-**The account signs before the referees do**, and the referee that completes k puts the block together and archives it before it answers. Today the account adds its signature last, and could keep back a
-checkpoint that takes 334 days back until a close has paid them: UNIT from nothing (shown by a script; a crash at the wrong moment does the same). The cosignatures so move out of what the block's hash covers.
+**A checkpoint kept back.** An account could keep a cosigned checkpoint that takes 334 days back until a close has paid them: UNIT from nothing (shown by a
+script; a crash at the wrong moment does the same). The second version let the account sign first. As built (2026-12-29) each referee instead writes down what it signs about a
+lock before it signs, and a close pays each day the least of the chain's lock and of those not seen yet (`closedOn`; the simulation finds nothing gained in 25 runs, and the UNIT from nothing when
+the referees forget). That needs no second round of signing and leaves no half-signed block; the referees tell each other what they remember before a close.
 
-So the stock of a storer that stays away drains by itself, one can lock for a year ahead, and holders read the coverage from the chain. The app writes a
-checkpoint on the second day after something was added, before the grace ends: one for every two days of uploads at most, and none where nothing changed (a smaller chain comes first, 2026-12-29). The charge of D2, taken by each block, goes.
+So the stock of a storer that stays away drains by itself, one can lock for a year ahead, and holders read the coverage from the chain. The checkpoint may
+reserve more bytes than are stored: what no line covers goes back at the close. So the app reserves a quarter more, locks 90 days, refills at 30, and small uploads need no checkpoint (a smaller chain comes first, 2026-12-29). The charge of D2, taken by each block, goes.
 
 ## 2. What is paid for
 
-`storage-commit` gains `linesRoot` and `linesTotal`, valid only if `linesTotal ≤ 10 × storedBytes`. It is the Merkle sum tree there is (`publish-commitment.ts`: each node hashes **both** sums below it; one that
+**Not on the chain (2026-12-29):** the lines change with every copy that moves, and a block for each would be the largest cost of all this. The owner signs `(day, number, linesRoot, linesTotal)` and leaves it with every referee; a referee takes one root per number, and a close counts those all of them have. Valid only if `linesTotal ≤ 10 × reserved`. It is the Merkle sum tree there is (`publish-commitment.ts`: each node hashes **both** sums below it; one that
 hashes only their total lets one fee pay any number of lines); one leaf per holder: `(holder account, filesRoot, bytes)`. `filesRoot` is the same kind of tree over `(block name, size)` of all this holder
 keeps for this owner, and `bytes` is its sum. A block's name is the hash of the whole block and proves no piece of it, so its leaf also has the root over its pieces of 1 KB; the holder works that out itself before it accepts the line. Because of the total, a holder's pay for a day, `bytes ÷ (10 × storedBytes) × fee`, never depends on another's.
 
@@ -119,4 +121,4 @@ day's ring and send each checker its seats with the neighbours' proofs, or every
    - *Block names are hidden from the checker* as owners are: a relay tells anybody whose file a name is. So the owner's line (step 5) needs a secret name for each block too, which the owner sends its holder.
    - *The holder answers for each person once a day*, or a checker could have a phone prove itself every ten minutes.
    - *A checker writes down that it gave its number before it gives it*, or a restart would give the holder a second try.
-5. The chain: statement fields, commit fields, D2's charge out. **A wipe.** 6. Close and collect. 7. Stand-ins paid. 8. The week rule. 9. Extra copies, their own design.
+5. The chain: statement fields, D2's charge out. **A wipe. Written 2026-12-29 on the branch `storage-pay`, not deployed.** 6. Close and collect. 7. Stand-ins paid. 8. The week rule. 9. Extra copies, their own design.

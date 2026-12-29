@@ -287,7 +287,7 @@ survey*.)
   `sub-revoke` (§10.7). A chain has ONE writer; two writers appending at the same
   index is equivocation (§5) — which is why only the device that changed the
   publish record writes its `storage-commit` (§9). Every linked block also
-  carries the account's `storedBytes` and the `storageCharge` it pays (§9, D2).
+  carries the account's `storedBytes`; a `storage-commit` also the `storageCharge` its added bytes cost (§9).
 - **Partition key.** Accounts map to a large fixed shard space
   (`DEFAULT_NUM_SHARDS` = 4096, `engine/core/partition.ts`). A node holds only
   its own accounts' shards + shards of accounts it follows + (super-nodes)
@@ -484,7 +484,7 @@ shares (per owner), `recovery-share.ts` (one account's shares),
 DECISIONS.md → *chain retention* and *residuals* (2026-12-19/20). What is built:
 the checkpoint, the D19 closure, the S37 bound, D21 (wait / recall after
 360 days / 10-year UBI pot — *D21* below) and D27 (credits final at the
-recipient's checkpoint, 2026-12-24 — *D27* below). The statement is v4 since 2026-12-24. **Pruning: the rule, its measurement and most of what it needs are built; no store deletes yet** (below).
+recipient's checkpoint, 2026-12-24 — *D27* below). The statement is v5 since 2026-12-29 (the storer's lock and collected pay, §9). **Pruning: the rule, its measurement and most of what it needs are built; no store deletes yet** (below).
 
 **The record** (`engine/core/checkpoint.ts`). A `checkpoint` block (codec tag
 12) on the account's OWN chain, written by the account, carrying a record
@@ -492,7 +492,7 @@ about its parent:
 
 | part | binary (hashed and signed in this form) |
 |---|---|
-| statement | `u8 version (4)`, `str network`, `accountId 33`, `genesis 32`, `uv seq` (1, 2, …), `prev 32` (previous checkpoint block, or the open for seq 1), `uv throughIndex`, `throughHash 32`, `throughRoot 32`, `ubig balance` (the parent's WRITTEN balance), `ubig pending` (D16 credit through `throughIndex`), `uv n` + n × `uv index` strictly ascending (≤ 1,024: the receives still pending — D27), `uv tokens` + `tokensRoot 32` when > 0 (NFTs held with custody shown — D24), `uv keptSeq`, `keptPrev 32` (the last permanent checkpoint before this one), `uv ubiThrough`, `ubig ubi` (D21's UBI share credited here), `uv n` + n × (`sendHash 32`, `ubig amount`), hashes strictly ascending (≤ 64: this account's own sends pooled here), `stateHash 32` (what else of the prefix a later holder needs: *Starting at a checkpoint*) |
+| statement | `u8 version (5)`, `str network`, `accountId 33`, `genesis 32`, `uv seq` (1, 2, …), `prev 32` (previous checkpoint block, or the open for seq 1), `uv throughIndex`, `throughHash 32`, `throughRoot 32`, `ubig balance` (the parent's WRITTEN balance), `ubig pending` (D16 credit through `throughIndex`), `uv n` + n × `uv index` strictly ascending (≤ 1,024: the receives still pending — D27), `uv tokens` + `tokensRoot 32` when > 0 (NFTs held with custody shown — D24), `uv keptSeq`, `keptPrev 32` (the last permanent checkpoint before this one), `uv ubiThrough`, `ubig ubi` (D21's UBI share credited here), `uv reserved`, `ubig left`, `ubig locked`, `uv paidThrough`, `ubig paid` (the storage lock and collected pay, §9; one byte each for an account that stores and earns nothing), `uv n` + n × (`sendHash 32`, `ubig amount`), hashes strictly ascending (≤ 64: this account's own sends pooled here), `stateHash 32` (what else of the prefix a later holder needs: *Starting at a checkpoint*) |
 | cosignatures | `uv n` (1..8), then per signer, strictly ascending: `signer 33`, `uv issuedAt`, `uv expiresAt`, `sig 64` over `str "neuron-checkpoint-v1" ‖ uv len ‖ statement ‖ uv issuedAt ‖ uv expiresAt ‖ signer` |
 
 The block carries the record's exact bytes (`checkpoint`, hex in the block
@@ -511,8 +511,8 @@ order. The statement must describe exactly the parent (index, hash, root, the
 written balance — a spendable balance with pending omitted is refused), follow
 the previous checkpoint (`seq`, `prev`), and carry k valid cosignatures from
 the designated set, each with a window ≤ 15 min holding the block's timestamp
-(T6). The block's balance is its parent's plus exactly `ubi`, and it pays its
-storage charge (D2) like every linked block. D21's checks (below) are part of
+(T6). The block's balance is exactly `balance + ubi + paid + left − locked`, all
+from the statement, so a light verifier finds the same (`balanceAfter`). D21's checks (below) are part of
 the same rule.
 
 **Who cosigns, and why the signature means "validated".** The designated set
@@ -558,23 +558,18 @@ JSON bytes): a sender that never checkpoints ships 24 / 84 / 324 KB at 64 /
 ≈ 66 KB binary. A checkpoint right before the send adds 878 B (it and its parent).
 
 **When a checkpoint is written** (`network/node/checkpoints.ts`): only as the
-prelude to this device's own send (an automatic writer on a timer would be a
-second writer of the chain and could fork it), and only when due — (a) the
+prelude to this device's own send, or to lock a storage fee (§9; there the relays
+answer one device of an account at a time, `relay/unseen-locks.ts`, since a second
+writer would fork the chain), and only when due — (a) the
 head is in a later period than the anchor, by the account's OWN timestamps
 from its open (`periodOf`; a year, one hour under `STORAGE_TIMING=fast`), (b)
 256 blocks since the anchor, or (c) the send would not be light-covered. Best
 effort: no cosigners, no checkpoint, the send goes anyway. **Offline across a
 year boundary** changes nothing until the account's next send: nothing is due,
-refused or lost; the first send back writes the checkpoint, and that block's
-storage charge covers the idle time (D2).
+refused or lost; the first send back writes the checkpoint.
 
-**S37 bounded.** The checkpoint's timestamp is inside k cosigners' windows,
-so it is about real time; T1 then forbids any later block to date before it,
-and its own storage charge is the accrual up to it. A back-dated delete can
-skip accrual only since the account's last checkpoint (MEASURED: six idle
-periods over 10 GiB charged 600,000 milli-UNIT on the checkpoint block; a
-delete dated before it is refused). An account that never checkpoints keeps
-S37's old bound — and its sends are not light-claimable past a year.
+**S37 closed (2026-12-29).** The fee of the days between two checkpoints is what the first
+one reserved, counted by the cosigners' clock; a delete dated back changes nothing about them.
 
 **What a fresh node downloads per account** (DERIVED, `freshNodeBytes`): the
 open, one checkpoint per year, and ≤ 1 year of blocks since the latest. At age
@@ -2099,14 +2094,14 @@ the app.
 
 ### 8.7 Custody follows coverage (D2)
 
-What an account stores is its own chain state (§9 → *Storage is account
-state*), and so is whether its balance still pays for it:
-`coveredUntil = head.timestamp + ⌊spendable × GiB × period / (chargeable × 10,000)⌋`
-(`content/storage-charge.ts`), from the **spendable** balance — pending
-credit (D16) pays for nothing. Before that instant every committed file is
-covered; after it the account is *lapsed* and only its **free prefix** is: the
-files, oldest publish first, whose cumulative size fits the free gigabyte
-(`coveredFiles`, the same positional prefix one Merkle-sum proof shows).
+What an account stores is its own chain state (§9 → *The storer's fee in
+escrow*), and so is until when it is paid for: `coveredUntil`
+(`core/storage-lock.ts`), the last whole day the lock of the latest checkpoint
+pays for, or three days of grace for what was added since. Before that instant
+every committed file is covered; after it the account is *lapsed* and only its
+**free prefix** is: the files, oldest publish first, whose cumulative size fits
+the free gigabyte (`coveredFiles`, the same positional prefix one Merkle-sum
+proof shows).
 
 What lapsing does, and does not do:
 
@@ -2114,9 +2109,8 @@ What lapsing does, and does not do:
   called first in `retryUnconfirmedDistributions`) — no new placements, no
   releases; the holders keep their copies as uncounted spares until disk
   pressure reclaims them (§8.2), so a top-up usually finds them still there;
-- nothing is deleted, nothing is owed for the lapsed time (the charge was
-  capped at the balance), and nothing stops the account transacting: a receive
-  credits in full and the next block pays only the accrual since it;
+- nothing is deleted, nothing is owed for the lapsed time, and nothing stops
+  the account transacting;
 - holders do **not** yet check coverage or the commitment themselves (§13 S36):
   today the rule is enforced by the owner's own client, which a modified
   client ignores.
@@ -2244,7 +2238,8 @@ reader applies it and a colluding one need not.
 | Rule | Where | Enforced |
 |---|---|---|
 | Settle amount ≤ the mint at the fixed rate (a settle only mints since D2) | `settlementOutcome` (`storage-settlement.ts`), called by `ProviderLedger.validate` and by `EngineLedger` when issuing | **consensus** |
-| Every linked block carries the account's `storedBytes` unchanged except on a `storage-commit`, and `storageCharge` = exactly the accrual since its parent, capped at the parent's balance (D2) | `chainStepError` → `storageChargeAt` (`engine/core/chain-step.ts`, `content/storage-charge.ts`) — held chains and light (G2) claims | **consensus** |
+| Every linked block carries the account's `storedBytes` unchanged except on a `storage-commit`, whose `storageCharge` is exactly three days of what it adds | `chainStepError` → `raiseFee` (`engine/core/chain-step.ts`, `content/escrow.ts`) — held chains and light (G2) claims | **consensus** |
+| The storage lock drains by the day at what the checkpoint before reserved; it takes in only shown balance and gives back only what is above a month's fee | `checkpointBlockError` → `storageFieldsError` (`engine/core/checkpoint.ts`) | **consensus** |
 | A `storage-commit` has a 64-hex Merkle-sum root, a file count, no bytes without files | `storageCommitError` (`ledger/engine/block-rules.ts`) | **consensus** (shape) |
 | Receipts reader-signed; self-attestation excluded; one per reader per settlement; at most `MAX_RECEIPTS_PER_SETTLEMENT` | `creditFromSignedReceipts` (`read-receipts.ts`) via `ProviderLedger.settlementCredit` | **consensus** |
 | Period strictly after the last settled one, and equal to the period of the block's own timestamp (R0) | `ProviderLedger.validate` | **consensus** — with T1 that is one settle per real period; a chain backdated to 1970 still walks every past period until T5 (S9) |
@@ -2256,44 +2251,37 @@ reader applies it and a colluding one need not.
 | Only a registered provider serving is credited (held or discovered, never one whose key is on the reading device); mesh-first fetch; every app read reports | `SmokeStore.readBlock` → `ReadObserver`, `ProviderLedger.providerAt`, `ReadEconomy.creditServingPeer` (`storage/economy.ts`) | **reader-side** |
 | Sampled custody | `custody-sampling.ts` (`selectChallenges`) | ⚠ **unwired** (S4) |
 
-**Storage is account state, charged lazily, burned** (DECISIONS 2026-12-19 D2;
-built 2026-12-20). The storer is the *owner* who asks the network to keep
-bytes, not the provider who keeps them. Its chain says what it stores: a
-`storage-commit` block carries the publish record's Merkle-sum root
+**The storer's fee in escrow** (DECISIONS 2026-12-28 and 29; replaces D2's charge
+on every block). The storer is the *owner* who asks the network to keep bytes.
+A `storage-commit` block carries the publish record's Merkle-sum root
 (`content/publish-commitment.ts`; leaves in the owner's priority order, oldest
-first) in `storage.publishRoot`, its file count, and the total in the block's
-`storedBytes`. **Every** linked block carries `storedBytes` forward (only a
-commit changes it) and a `storageCharge`:
+first), its file count, and the total in the block's `storedBytes`, which every
+later block carries forward. The fee, 10 UNIT per GiB beyond the free one per 30
+days, is a field of the account's checkpoints (`content/escrow.ts`,
+`core/storage-lock.ts`), so neither locking, draining, taking back nor collecting
+costs a block of its own. Each property is tested (`ledger/storage-lock.test.ts`,
+`relay/unseen-locks.test.ts`, `sim/escrow.ts`):
 
-```
-storageCharge(block) = min(parent.balance,
-                           ⌈max(0, parent.storedBytes − 1 GiB) × 10,000 × (block.ts − parent.ts)
-                              / (GiB × settlement period)⌉)          milli-UNIT, exact bigint
-```
+- **Added bytes burn three days at once**, at the commit (`raiseFee`): copies are
+  made before the next checkpoint, and nobody stores for those days, deletes and
+  begins again.
+- **A day costs what the checkpoint before it reserved**; nothing later changes
+  it. The days are the cosigners', never the storer's, so a delete dated back
+  skips nothing (S37 closed).
+- **`reserved` may be more than is stored.** The part no holder earns goes back at
+  the close, so small uploads need no checkpoint each. The app reserves a quarter
+  more, locks 90 days and refills at 30. MEASURED (the test): a store growing from 3
+  to 13 GB over 300 days wrote 12 checkpoints or fewer.
+- **It takes in only shown balance** (`balance − pending`): D16 credit could else come
+  back out as good UNIT. It gives back what is above a month's fee for what is reserved.
+- **A checkpoint kept back pays nobody twice.** Each relay writes down what it signed
+  about a lock before it signs (`relay/unseen-locks.ts`), and a close pays a day
+  from the least of the chain's lock and those (`closedOn`). So only the account itself
+  may ask for a cosignature (`checkpointAskPayload`). The first design had the account
+  sign first; that left half-signed blocks that could fork it.
+- **Not debt.** What runs out is coverage (§8.7).
 
-i.e. 10 UNIT per GiB beyond the free tier per 30 days (`STORAGE_CHARGE_MILLI_PER_GB_PERIOD`
-= `MINT_MILLI_PER_GB_SERVED × STORE_SERVE_RATIO`), subtracted from the block's
-balance before its own arithmetic (a send's amount, a receive's credit) and
-**burned** — no block credits it to anyone. Properties, each tested
-(`src/ledger/storage-charge.test.ts`, `sim/storage-burn.ts` H-A5):
-
-- **No block for time.** Time passing is charged by the account's next own
-  block, however late: a year offline is one charge for the year.
-- **Decided by the block and its parent alone** (`chainStepError`), so a holder
-  and a light (G2) claim apply the same rule, and it reads only the account's
-  own chain — every replay order agrees.
-- **Capped at the WRITTEN balance**, never at a node's spendable view: pending
-  credit (D16) differs by node and replay order, validity must not. Locally,
-  spendable = head balance − pending − accrual since the head
-  (`getAccountBalance`), and `createSend` refuses a send above it.
-- **Not debt.** What the cap leaves unpaid is dropped; what runs out is
-  coverage (§8.7). Nobody is locked out of sending or receiving.
-- **Rounded up per block**, so splitting time into many blocks over-charges by
-  < 1 milli each and can never under-charge; T1 floors a block at its parent.
-- **Residual (S37):** nothing at consensus knows "now", so a commit that
-  *lowers* `storedBytes` may claim its parent's millisecond and skip the
-  accrual since the account's previous block on the deleted bytes. Bounded by
-  that one interval; needs a modified client.
+The closes that pay the holders from it are not built yet.
 
 A settle **only mints**: no `storedBytes`/`publishRoot` in its payload and no
 burn term, so a provider never pays a burn it cannot control and a period is
@@ -2308,7 +2296,7 @@ verified human** (`VERIFICATION_MINT_AMOUNT`, enforced by `EngineLedger`).
 The **capped reward inflation** in `engine/economy/rewards.ts` is a
 **superseded model with no production caller** (only sims and the engine index
 barrel import it). Storage mints per GB served (settle) and burns per GB-period
-stored beyond the free tier (every block's `storageCharge`), uncapped and tied
+stored beyond the free tier (until 2026-12-29 every block's `storageCharge`; now the lock), uncapped and tied
 to activity. Created vs destroyed is projected in `sim/storage-burn.ts`
 (`supplyFlow`, H-A6) over an ASSUMED population (1M humans, 10k joining per
 period, `SUPPLY_MIX`): year 1 DERIVES grants 1.11 × 10¹² UNIT, read mints
@@ -3237,7 +3225,7 @@ mutually consistent — are in [PROPOSALS.md](PROPOSALS.md), awaiting Lucian.
 | S34 | ~~**A light (G2) claim trusts the sender's balance before the send.**~~ The packet shows the send and its parent; a forged credit earlier in the sender's chain (an S30 receive) is invisible to it. Holders of the sender's chain hold that credit pending and do not offer the send (D16), but a recipient claiming by proof credits it, and its own later sends then pass a light check too. MEASURED: an attested sender forges a receive of 1,000 × MINT, sends it; the accomplice's proof claim credits 1,000 × MINT. No bounded packet can see the prefix; closing it needs someone who validated the prefix to vouch (the decided yearly per-account checkpoint, chain retention; or committee finality once validators are live) | **CLOSED 2026-12-20** (D19, §4.6): the packet carries the history since the sender's latest k-cosigned checkpoint (or open); every rise since it is unshown, so the forged 1,000 × MINT is refused, with or without a checkpoint after it. Residuals: k colluding cosigners (= the attester set, one failure domain) can certify forged credit; the cosigner replays its whole archive (O(N), testnet only — at scale the k archive holders of the account, unbuilt) | `engine/core/checkpoint.ts`, `engine/core/counterparty-proof.ts`, `relay/checkpoints.ts`, `src/ledger/checkpoint.test.ts`, `src/ledger/pending-credits.test.ts` |
 | S35 | **A smoke address was not bound to the provider key that claims it.** A presence beacon is signed, but the address in it is whatever the provider writes: an impostor naming an honest provider's address could take its read credit (the receipt named the impostor, the honest peer refused it) and — found while fixing it — its liveness evidence, looking alive on another's service. Nobody minted | **FIXED 2026-12-24**: before a read is credited the serving peer signs the reader's fresh nonce together with its own address (`provider-at-v1`), so an answer cannot be relayed from another address; asked after the read, once per address per day. No proof: no credit and no liveness evidence. Residuals: the claimed address still orders the mesh-first fetch (a hint: it can cost a detour, not credit); a provider on an older client earns nothing from newer readers | `network/storage/provider-proof.ts` + test, `network/storage/app-reads.test.ts` |
 | S36 | **Custody is not gated on the storage commitment.** The committed `storedBytes` is the owner's declaration; holders still take in any signed cache request, so a modified client can commit 0 (or stay under the free gigabyte) and have more kept, unpaid — and can keep requesting repair after its coverage lapses. Nobody mints from it; the cost is fleet space. The honest client commits its real record and stops repairing uncovered files. The fix is designed and its consensus half is in place (the Merkle-sum root is on-chain, so no wipe is needed to add it): the cache request carries the leaf + inclusion proof against the owner's latest commit, the holder checks the proof, the manifest size and the owner's coverage from its verified head (`verifySumProof`, research A (c′)). Open sub-questions: head freshness (an older head shows more balance), proof refresh cost on frequent re-commits (unmeasured), and coverage from a head whose balance includes D16 pending credit | **OPEN** (2026-12-20, D2) | `network/storage/cache-intake.ts`, `content/publish-commitment.ts` |
-| S37 | **A back-dated delete skips accrual.** Consensus has no "now" (T2 bounds only the future), so a `storage-commit` that lowers `storedBytes` may claim its parent's millisecond and skip the accrual on the deleted bytes since the account's previous block. Bounded by that one interval × the bytes deleted; needs a modified client; the bytes leave the record. MEASURED: 10 GB over the tier, six periods idle → 600,000 milli-UNIT (600 UNIT) not burned | **accepted residual, BOUNDED 2026-12-20** (§4.6): a checkpoint is dated inside k cosigners' windows (T6) and charges accrual up to itself; T1 forbids dating after it earlier. The skip is bounded by the time since the account's last checkpoint (written at least yearly by an honest client) | `src/ledger/storage-charge.test.ts` (*KNOWN RESIDUAL (S37)*), `src/ledger/checkpoint.test.ts` (*S37 bounded*) |
+| S37 | ~~**A back-dated delete skips accrual.**~~ A `storage-commit` that lowered `storedBytes` could claim its parent's millisecond and skip the charge since then | **CLOSED 2026-12-29**: the fee of a day is fixed by the checkpoint before it, and counted in the cosigners' days (§9) | `ledger/storage-lock.test.ts` (*dated back it skips nothing*) |
 | S38 | **D14's ceilings (relay-judged liveness, 2026-12-20).** Attacked before and after building (black-hat-review). Closed: a client-supplied descriptor (no endpoint takes one); a looped still (static abort); a picture for the identity behind a live head (sweep-frame identity gate on both relays — a test performs the splice); judge receipts and tickets replayed across accounts, requests, ticket sets or roles (all bound and spent once); frame substitution at the checker (hashes fixed by the judge before the draw); a client steering the pick by `requestId` (commit before nonces). Open, priced: **(a)** judge shopping — a client can discard tickets and ask again, bounded by 40 tickets per address per day, and with two identical relays it only matters if one is hostile; **(b)** a colluding relay can choose its nonce after seeing the other ticket, so it can make itself judge; **(c)** a rogue judge plus recorded video of a real stranger (walking toward a camera, acting) passes the checker, which proves only that the drawn frames are consistent, not that they were live or when — its 1:N gate still caps that stranger at `FACE_MAX`; **(d)** a virtual camera fed a real-time face puppet or deepfake passes both relays (no sensor attestation exists); **(e)** onboarding DoS: one worker per box, a no-face stream holds it until the 60-s setup deadline, so ~36–72 addresses (or /64s) cycling tickets hold one relay's judge all day (40 sessions × 60 s per address per day; half the picks name the other judge); **(f) FIXED 2026-12-20** (`bab0f69`): the ticket request is signed by the account's engine key over (network, account, requestCommit, ts ±2 min) and verified before a ticket is issued, so only the key's holder can replace a live ticket; a replay inside the window returns the same ticket (was: a stranger who learned an account key before its open could replace its live ticket, failing that creation once — d0-d14 §7 step 1.6); **(g)** both relays see the face video (judge: every analysed frame; checker: 30–60), linked to IP, account and username — kept in memory only, logged as counts only | **OPEN** — (a)/(b) need the committee's finalised block in the seed; (c) needs a checker in another failure domain (§10.5) and sensor attestation; (d) has no fix in sight; (e) narrowed 2026-12-24: setup ends 20 s in if no single face was seen (`FIRST_FACE_TIMEOUT_MS`; first faces MEASURED at 0.6–5.0 s, n = 4), so a no-face or two-face stream holds a worker a third as long; a stream that shows one face and then never finishes setup still holds it for 60 s; (f) fixed | `relay/judge/`, `src/core/judge-protocol.ts`, `src/network/judge-client.ts` |
 | S39 | **Shared calibration's price (D11, 2026-12-20).** Signed probe results counted once per attested account, the 3rd-highest knee credited (§8.3). Closed: one local prober counting as three; forged, unattested, self-measured, other-network and replayed-past-the-window results (tests); one attested account filling a relay's store with made-up provider keys (≤ 512 per prober); and, found building it, the ladder never running against a spot-checked holder (every spot-check sample reset the walk's due time, so no holder was ever calibrated — `calibratedAt` now records walks only), and a walk too thin to judge (one batch per rung gave rungs 1 and 2 fewer than `MIN_SAMPLES_PER_LEVEL` = 3 samples; each rung now runs batches of its concurrency until it has 3). Open, priced: **(a)** a ring of 3 attested accounts sets any capacity for a provider — it lowers that provider's copies above the floor, never below 10, never earnings; **(b) FIXED 2026-12-20** (`187afc7`): which ≤ 8 results a relay (and a client book, over its union of relays) keeps per provider is the lowest `H(salt ‖ provider ‖ prober)`, one per prober (its newest replaces its own), under the holder's own secret random salt — posting order, freshness and a key ground before its open buy nothing, so an attacker's expected share of a provider's slots ≈ its share of the attested probers of that provider reaching that holder; the expiry window, the 512-per-prober and 50,000-in-all caps still remove (was: 8 attested accounts posting fresh results crowded honest probers out); **(c)** a prober is not bound to having fetched anything: an attested human may sign a result for a provider it never probed (the 3-human bound is the only bound); **(d) BUILT 2026-12-20**: the throughput half — a prober times 3 × 1 MiB ranged reads of one of its own blocks the provider holds, from the first byte back, signed on the same result and counted by the same rules (§8.3); it only lowers a capacity (`min(knee, throughput × W / S)`), so a 3-account ring inflating it buys nothing, and deflating it costs what (a) costs; **(e) new, priced**: a prober skips its throughput leg once 8 probers already carry a rate for that provider (the fan-in bound), so 8 attested accounts keeping 8 low rates in front of a selector suppress honest legs and set that provider's large-file capacity low — more copies of read-demanded large files it holds, never above 30, never earnings | **open** — (a), (c) accepted (DECISIONS 2026-12-20), (b) fixed, (d) built; (e) for Lucian | `engine/content/probe-result.ts`, `network/storage/calibration-book.ts`, `relay/calibration.ts` |
 | S40 | **The account directory and the presence gate cost a keypair, not a human.** `archiveAccountRecord` admits any self-signed record, and `acceptPresence` gated beacons on that directory; its comments claimed an attested open. The archive likewise admits a `storage-register` at index ≥ 1 whose open it never saw. So keypair Sybils could (a) fill the presence store — `MAX_PRESENCE` 100,000, oldest-update-first eviction, at `PRESENCE_POST_IP_MAX` 30/min per IP: ~3,300 IP-minutes, DERIVED — evicting honest beacons (addresses) between their 30-min re-posts; (b) until 2026-12-20, take discovery slots. Read from code, not attacked | **(a), (b), (c) FIXED 2026-12-20.** (b): `/providers` lists only accounts whose attested open is archived (§8.4). (a): `POST /presence` holds a beacon only when the poster's open (an index-0 row, admitted only through `checkOpenBlock`, or a device's sub-open, at most `MAX_SUBS_PER_PARENT` = 16 per attested main) is archived on that relay — `EngineRowStore.hasOpen`, the listing's own test (`f4fae1c`). **Bound (DERIVED):** each held beacon is one attested human (or one of its ≤ 16 devices), so evicting an honest beacon by flooding needs > 100,000 − (honest held) attested opens on that relay, where it needed keypairs and ~3,300 IP-minutes. The race (a beacon before its open) is a distinct 404 `no-attested-open`; the client re-posts the same envelope to that relay at 15 s / 60 s / 5 min, and a relay holding the directory record but not the open asks peers for the chain (one limiter). Tests: `relay/presence.test.ts` → *S40* (directory-only keypairs refused — fails on the old gate; a register without its open refused; the race; a keypair flood evicts nothing). **(c) FIXED 2026-12-20 (decided the same evening):** `archiveAccountRecord` stores a record only when the account's attested open is archived on that relay (`EngineRowStore.hasOpen`, the presence gate's own test), and refuses one over 16 KB. A record that wins the race against its open (the client publishes both at once, on different topics) waits in a pending set — 10,000 in total, 32 per originating gossip peer, 5-min TTL; removers: the open (admitted then), the TTL, a wipe; full = refuse new, never evict — and is admitted when the open lands. Readers, enumerated first: `/resolve` (a pending record is never served); the `/resolve`-miss backfill (a peer's record that lands pending also fetches the account's chain, so the open — and with it the record — arrives); the inbound backfill trigger (`accountStore.has`, now an attested account); the presence trigger (asks peers for a chain when a beacon's record is stored **or pending** — it would otherwise never fire); boot (`loadAccounts`, after the engine archive, through the same gate). **Bound (DERIVED):** each directory entry is an attested open on that relay — a keypair can no longer blank an unregistered name (S15) or grow the file; the pending set is ≤ 10,000 × 16 KB (160 MB at the cap; 48 MB at the largest live record, 4.8 KB, MEASURED 2026-12-20) in memory and never persisted. The per-source cap keys on a libp2p peer id, which is free to mint, so the total cap is the real bound; a flood that fills it delays no honest record past its open (an opened account's record bypasses the set). Tests: `relay/accounts.test.ts` → *S40 (c)*, `relay/presence.test.ts` (the race through the pending set); probe: `g1-resolve-smoke` checks a bare keypair's record is never served and a record published before its open is served only after it | `relay/presence.ts`, `relay/accounts.ts`, `relay/engine-blocks.ts` |

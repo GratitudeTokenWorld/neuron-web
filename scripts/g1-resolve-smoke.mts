@@ -244,7 +244,7 @@ check(
 // same balance and pending credit, and satisfy the consensus policy.
 {
   const h = chain.blocks[chain.blocks.length - 1]!;
-  const got = await fetchCosignatures(RELAYS.map((r) => r.http), senderId, h.index, h.hash, 'testnet');
+  const got = await fetchCosignatures(RELAYS.map((r) => r.http), keys, h.index, h.hash, 'testnet');
   const cpPolicy = checkpointPolicyFrom(POLICY);
   check(!!got && got.cosigs.length === RELAYS.length && got.statement.balance === h.balance && got.statement.pending === 0n,
     `every relay cosigns the same statement for the probe chain's head (${got?.cosigs.length ?? 0}/${RELAYS.length})`);
@@ -252,8 +252,11 @@ check(
   check(!!got && cosignaturesError(got, at, cpPolicy) === undefined,
     `the cosignatures satisfy the baked checkpoint policy (${got ? cosignaturesError(got, at, cpPolicy) ?? 'ok' : 'none'})`);
   for (const r of RELAYS) {
-    const res = await fetch(`${r.http}/checkpoint?network=testnet&pub=${senderId}&through=1&hash=${chain.blocks[1]!.hash}`);
-    check(res.status === 409, `${r.name} refuses to cosign a non-head index (a checkpoint there would fork its author): ${res.status}`);
+    const early = await fetchCosignatures([r.http], keys, 1, chain.blocks[1]!.hash, 'testnet');
+    const res = await fetch(`${r.http}/checkpoint`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ network: 'testnet', pub: senderId, through: h.index, hash: h.hash, from: '00'.repeat(8), ts: Date.now(), sig: '00'.repeat(64) }) });
+    check(res.status === 403, `${r.name} cosigns for nobody but the account itself: ${res.status}`);
+    check(early === null, `${r.name} refuses to cosign a non-head index (a checkpoint there would fork its author)`);
   }
   // D21 referee: every relay answers about a send with a signed, designated answer; a
   // recall of a fresh send (horizon 360 days) is refused before anything is committed.

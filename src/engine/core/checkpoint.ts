@@ -6,6 +6,10 @@ import { balanceBase } from './chain-step.js';
 import { heldTokens, tokensRoot } from './nft.js';
 import { checkpointPeriodMs } from './period.js';
 import { verifyBlock, type Block, type BlockContent } from './block.js';
+import { drained, lockError, payPeriodOf, type Lock } from '../content/escrow.js';
+import { dayOf } from '../content/checker-draw.js';
+import { storedBytesOf } from '../content/storage-charge.js';
+import { FREE_TIER_BYTES } from '../content/storage-settlement.js';
 
 /**
  * Chain retention step 2 (DECISIONS.md 2026-12-19 / 2026-12-20): the per-account
@@ -28,11 +32,11 @@ import { verifyBlock, type Block, type BlockContent } from './block.js';
  * refuses anything else — a second encoding of one statement would be a second
  * block hash for one checkpoint.
  *
- *   statement = u8 version (4) | str network | accountId 33 | genesis 32 | uv seq | prev 32
+ *   statement = u8 version (5) | str network | accountId 33 | genesis 32 | uv seq | prev 32
  *             | uv throughIndex | throughHash 32 | throughRoot 32 | ubig balance | ubig pending
  *             | uv nPending | nPending × uv index (strictly ascending)
  *             | uv nTokens | tokensRoot 32 (only if nTokens > 0) | uv keptSeq | keptPrev 32
- *             | uv ubiThrough | ubig ubi | uv nPooled | nPooled × (sendHash 32 | ubig amount) (hashes strictly ascending)
+ *             | uv ubiThrough | ubig ubi | uv reserved | ubig left | ubig locked | uv paidThrough | ubig paid | uv nPooled | nPooled × (sendHash 32 | ubig amount) (hashes strictly ascending)
  *             | stateHash 32
  *
  * v3 (D27, DECISIONS 2026-12-24): `pendingReceives` lists, by chain index, the
@@ -53,12 +57,17 @@ import { verifyBlock, type Block, type BlockContent } from './block.js';
  * sends that went to the UBI pot at this checkpoint (unclaimed and unrecalled
  * for `poolAfterMs`), and `ubi`/`ubiThrough` credit the account's share of the
  * pot for the global periods up to `ubiThrough` (engine/core/ubi.ts).
+ * v5 (DECISIONS 2026-12-29): the storer's fee in escrow and what holders are paid
+ * are fields here, so neither costs a block of its own. `left` is what the
+ * days since the previous checkpoint left of its lock, `locked` what is in it
+ * after this one, `reserved` the bytes it pays for; `paid` collects the closed
+ * periods up to `paidThrough` (content/escrow.ts).
  *   record    = statement | uv n (1..8) | n × (signer 33 | uv issuedAt | uv expiresAt | sig 64),
  *               signers strictly ascending
  *   signed    = str DOMAIN | uv len | statement | uv issuedAt | uv expiresAt | signer 33
  */
 
-export const CHECKPOINT_VERSION = 4;
+export const CHECKPOINT_VERSION = 5;
 const DOMAIN = 'neuron-checkpoint-v1';
 /** Cosignatures one record may carry; each costs a verify, so refused before any is checked. */
 export const MAX_COSIGS = 8;
@@ -103,6 +112,15 @@ export interface CheckpointStatement {
   ubiThrough: number;
   /** milli-UNIT credited by this checkpoint: the account's share for the periods after the previous `ubiThrough`. */
   ubi: bigint;
+  /** Bytes the lock pays for from the day after this checkpoint; at least what is stored, or 0 within the free gigabyte. */
+  reserved: number;
+  /** milli-UNIT the days up to this checkpoint's left of the previous lock. Stated, so a light verifier can check the balance. */
+  left: bigint;
+  /** milli-UNIT in escrow after this checkpoint; what it is above or below `left` moves from or to the balance. */
+  locked: bigint;
+  /** The last closed pay period collected (0: never), and milli-UNIT collected here. Monotone, like the UBI's. */
+  paidThrough: number;
+  paid: bigint;
   /** This account's own sends pooled here (D21): never claimed nor recalled within `poolAfterMs`. Strictly ascending. */
   pooled: Hex[];
   /** milli-UNIT of each send in `pooled`, in the same order. */
@@ -110,6 +128,13 @@ export interface CheckpointStatement {
   /** Hash of the rest of the prefix's state (anchor-state.ts). */
   stateHash: Hex;
 }
+
+/** A statement's storage fields for an account that stores and earns nothing. */
+export const NO_STORAGE = { reserved: 0, left: 0n, locked: 0n, paidThrough: 0, paid: 0n } as const;
+
+/** The balance a checkpoint leaves: from the statement alone, so a light verifier finds the same as a holder. */
+export const balanceAfter = (s: Pick<CheckpointStatement, 'balance' | 'ubi' | 'paid' | 'left' | 'locked'>): bigint =>
+  s.balance + s.ubi + s.paid + s.left - s.locked;
 
 export interface Cosignature {
   signer: Hex;
@@ -172,6 +197,11 @@ function writeStatement(w: Writer, s: CheckpointStatement) {
   w.hex(s.keptPrev, 32, 'checkpoint.keptPrev');
   w.uv(s.ubiThrough, 'checkpoint.ubiThrough');
   w.ubig(s.ubi, 'checkpoint.ubi');
+  w.uv(s.reserved, 'checkpoint.reserved');
+  w.ubig(s.left, 'checkpoint.left');
+  w.ubig(s.locked, 'checkpoint.locked');
+  w.uv(s.paidThrough, 'checkpoint.paidThrough');
+  w.ubig(s.paid, 'checkpoint.paid');
   if (!Array.isArray(s.pooled) || s.pooled.length > MAX_POOLED) fail(`checkpoint pools at most ${MAX_POOLED} sends`);
   if (!Array.isArray(s.pooledAmounts) || s.pooledAmounts.length !== s.pooled.length) fail('checkpoint.pooledAmounts must name one amount per pooled send');
   w.uv(s.pooled.length, 'checkpoint.pooled');
@@ -219,6 +249,11 @@ function readStatement(r: Reader): CheckpointStatement {
     keptPrev: r.hex(32, 'checkpoint.keptPrev'),
     ubiThrough: r.uv('checkpoint.ubiThrough'),
     ubi: r.ubig('checkpoint.ubi'),
+    reserved: r.uv('checkpoint.reserved'),
+    left: r.ubig('checkpoint.left'),
+    locked: r.ubig('checkpoint.locked'),
+    paidThrough: r.uv('checkpoint.paidThrough'),
+    paid: r.ubig('checkpoint.paid'),
   };
   const n = r.uv('checkpoint.pooled');
   if (n > MAX_POOLED) fail(`checkpoint pools at most ${MAX_POOLED} sends`);
@@ -340,6 +375,17 @@ export function cosign(
   return { signer: signer.pub, issuedAt, expiresAt, sig: sign(msg, signer.priv) };
 }
 
+/** What an account signs to have its head cosigned: relays remember what they sign about its lock (relay/unseen-locks.ts), so nobody else may ask. */
+export interface CheckpointAsk {
+  network: string; pub: Hex; through: number; hash: Hex;
+  /** What the lock should be; without them it stays as its days left it. */
+  reserved?: number; locked?: bigint;
+  /** Which device asks: two that write at once would fork the chain. */
+  from: string; ts: number;
+}
+export const checkpointAskPayload = (a: CheckpointAsk): string =>
+  ['checkpoint-ask-v1', a.network, a.pub, a.through, a.hash, a.reserved ?? '', a.locked ?? '', a.from, a.ts].join('|');
+
 /**
  * Who may cosign on a network, and how many must: the identity policy's set
  * and k. The same keys referee D21 (claim vs recall vs pool), so the policy
@@ -454,6 +500,8 @@ export interface CheckpointAnchor {
   hash: Hex; seq: number; ubiThrough: number;
   /** What it covered (−1: the open covers nothing) and which receives it left pending: every other one it covered is final (D27). */
   through: number; pendingReceives: readonly number[];
+  /** The storage lock it left, and the last pay period collected. */
+  lock: Lock; paidThrough: number;
 }
 /** The chain's latest permanent checkpoint (stale-source.ts) — or its open — and how many there are. */
 export interface KeptAnchor { hash: Hex; seq: number }
@@ -506,8 +554,10 @@ export function checkpointBlockError(
   if (s.throughRoot !== parent.accumulatorRoot) return 'checkpoint root is not its parent\'s';
   // The WRITTEN balance: a statement of the spendable view (pending omitted) is refused.
   if (s.balance !== parent.balance) return 'checkpoint balance is not its parent\'s written balance';
-  // D21: the balance rises by exactly the cosigned UBI share and nothing else.
-  if (block.balance !== balanceBase(block, parent) + s.ubi) return 'checkpoint balance must be its parent\'s plus its UBI share';
+  // The balance moves by exactly the cosigned UBI share, what is collected, and what goes into or comes out of the lock.
+  if (balanceBase(block, parent) !== s.balance || block.balance !== balanceAfter(s)) return 'checkpoint balance is not what its statement leaves';
+  const storage = storageFieldsError(s, block, anchor, own);
+  if (storage) return storage;
   if (anchor && (s.seq !== anchor.seq + 1 || s.prev !== anchor.hash)) return 'checkpoint does not follow the chain\'s previous checkpoint';
   // A share is for a CLOSED period, each period once: monotone along the chain (seq/prev linked).
   if (s.ubiThrough >= ubiPeriodOf(block.timestamp, policy) && s.ubiThrough !== 0) return 'checkpoint claims UBI for a period not yet closed';
@@ -534,6 +584,25 @@ export function checkpointBlockError(
     }
   }
   return cosignaturesError(cp, block.timestamp, policy);
+}
+
+/**
+ * The storage part (content/escrow.ts), from the block and the previous checkpoint alone. What was collected is the cosigners' word, as the
+ * UBI share is: the rows it is read from are signed and archived by them.
+ */
+function storageFieldsError(s: CheckpointStatement, block: BlockContent, anchor: CheckpointAnchor | undefined, own?: OwnChainView): string | undefined {
+  const next: Lock = { locked: s.locked, bytes: s.reserved, day: dayOf(block.timestamp) }, stored = storedBytesOf(block);
+  if (stored > Math.max(s.reserved, FREE_TIER_BYTES)) return 'checkpoint reserves less than is stored';
+  // Without the previous checkpoint: as if it was written today, which leaves `left` whole.
+  const before = anchor?.lock ?? { locked: s.left, bytes: 0, day: next.day };
+  if (s.left !== before.locked - drained(before, next.day)) return 'checkpoint does not state what its lock has left';
+  const err = lockError(before, next, s.balance - s.pending);
+  if (err) return `checkpoint ${err}`;
+  if (s.paidThrough !== 0 && s.paidThrough >= payPeriodOf(next.day)) return 'checkpoint collects a period not yet closed';
+  if (anchor && s.paidThrough < anchor.paidThrough) return 'checkpoint pay period runs backwards';
+  if (s.paid > 0n && (s.paidThrough === 0 || s.paidThrough === anchor?.paidThrough)) return 'checkpoint collects for no new period';
+  if (own?.isSubAccount && (s.paid !== 0n || s.paidThrough !== 0)) return 'a sub-account collects nothing (its human does)';
+  return undefined;
 }
 
 /**
@@ -565,11 +634,14 @@ export function anchorBefore(chain: readonly Block[], beforeIndex: number): Chec
   for (let i = chain.length - 1; i >= 0; i--) {
     const b = chain[i]!;
     if (b.index >= beforeIndex) continue;
-    if (b.type === 'open' || b.type === 'sub-open') return { hash: b.hash, seq: 0, ubiThrough: 0, through: -1, pendingReceives: [] };
+    if (b.type === 'open' || b.type === 'sub-open') return { hash: b.hash, seq: 0, ubiThrough: 0, through: -1, pendingReceives: [], lock: { locked: 0n, bytes: 0, day: dayOf(b.timestamp) }, paidThrough: 0 };
     if (b.type === 'checkpoint') {
       try {
         const s = checkpointFromHex(b.checkpoint).statement;
-        return { hash: b.hash, seq: s.seq, ubiThrough: s.ubiThrough, through: s.throughIndex, pendingReceives: s.pendingReceives };
+        return {
+          hash: b.hash, seq: s.seq, ubiThrough: s.ubiThrough, through: s.throughIndex, pendingReceives: s.pendingReceives,
+          lock: { locked: s.locked, bytes: s.reserved, day: dayOf(b.timestamp) }, paidThrough: s.paidThrough,
+        };
       } catch { return undefined; }
     }
   }

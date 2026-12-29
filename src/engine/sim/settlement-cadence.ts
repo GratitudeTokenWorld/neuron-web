@@ -63,7 +63,7 @@ import { creditFromSignedReceipts, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT, 
 import {
   GB_BYTES, MIN_SETTLE_BYTES, STORE_SERVE_RATIO, settlementOutcome, settlementPeriodMs,
 } from '../content/storage-settlement.js';
-import { accruedStorageCharge } from '../content/storage-charge.js';
+import { accruedStorageCharge } from './accrued-charge.js';
 import { readCreditWindowMs } from '../content/read-credit.js';
 import { REDUNDANCY_TARGET } from '../content/custody.js';
 import { buildSettleChain, measureBlock, type BlockSize } from './chain-retention.js';

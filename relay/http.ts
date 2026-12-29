@@ -123,7 +123,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.url?.startsWith('/block?')) handleBlock(req, res);
       else if (req.url?.startsWith('/head-proof?')) handleHeadProof(req, res);
       else if (req.method === 'GET' && (req.url?.startsWith('/checkpoint-start?') || req.url?.startsWith('/checkpoint-earlier?'))) handleCheckpointStart(req, res);
-      else if (req.method === 'GET' && req.url?.startsWith('/checkpoint?')) handleCheckpoint(req, res, ctx.attester);
+      else if (req.method === 'POST' && req.url === '/checkpoint') void handleCheckpoint(req, res, ctx.attester);
       else if (req.method === 'POST' && req.url === '/recall') await handleRecall(req, res, ctx.attester);
       else if (req.method === 'POST' && req.url === '/sub-cut') await handleSubCut(req, res, ctx.attester, relayCheckpointPolicy);
       else if (req.method === 'GET' && req.url?.startsWith('/outcome?')) handleOutcome(req, res, ctx.attester);

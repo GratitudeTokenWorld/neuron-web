@@ -5,7 +5,7 @@ import { deriveCommitment } from '../engine/core/identity.js';
 import { createBlock, createOpenBlock, type Block, type BlockContent } from '../engine/core/block.js';
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { attestAt, TEST_ATTESTERS } from '../engine/core/test-identity.js';
-import { checkpointToHex, cosign, type CheckpointStatement } from '../engine/core/checkpoint.js';
+import { balanceAfter, checkpointToHex, cosign, type CheckpointStatement } from '../engine/core/checkpoint.js';
 import { cosignSubCut, subCutToHex } from '../engine/core/sub-cut.js';
 import { createSubOpenBlock } from '../engine/core/sub-accounts.js';
 import { nftTokenId } from '../engine/core/nft.js';
@@ -69,7 +69,7 @@ export function checkpoint(
   if (statement.stateHash === honest.stateHash) statement.stateHash = stateHashOf(c, statement.pendingReceives, v);
   const at = head(c).timestamp + (opts.dt ?? 1000);
   const cosigs = (opts.signers ?? TEST_ATTESTERS).map(a => cosign(statement, a, at));
-  return append(c, { type: 'checkpoint', balance: head(c).balance + statement.ubi, checkpoint: checkpointToHex({ statement, cosigs }) }, opts.dt);
+  return append(c, { type: 'checkpoint', balance: balanceAfter(statement), checkpoint: checkpointToHex({ statement, cosigs }) }, opts.dt);
 }
 
 /** The hash a checkpoint over `c`'s head commits when it lists `pending`. */

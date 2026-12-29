@@ -13,6 +13,7 @@ import { clearEngineBlocks } from './engine-blocks.js';
 import { clearCosignerLedgers } from './checkpoints.js';
 import { clearSendOutcomes } from './send-outcomes.js';
 import { clearSubCuts } from './sub-cuts.js';
+import { clearUnseen } from './unseen-locks.js';
 import { clearUbiPot } from './ubi-pot.js';
 import { clearAttendance } from './attendance.js';
 import { clearDayChecks } from './day-checks.js';
@@ -65,6 +66,7 @@ export function performNetworkWipe(newGeneration: number, source: string) {
   clearCosignerLedgers();
   clearSendOutcomes();
   clearSubCuts();
+  clearUnseen();
   clearUbiPot();
   clearAttendance();
   clearDayChecks();

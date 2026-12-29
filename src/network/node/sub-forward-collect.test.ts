@@ -143,7 +143,7 @@ describe('the owner collects what its server forwarded', () => {
     for (const order of [[...own, ...w.chain], [...w.chain, ...own]]) {
       const reload = testLedger();
       for (const b of order) ok(reload, b);
-      expect([reload.getAccountBalance(w.main.pub, on.block!.timestamp), reload.getPendingCredit(w.main.pub)]).toEqual([0, 0]);
+      expect([reload.getAccountBalance(w.main.pub), reload.getPendingCredit(w.main.pub)]).toEqual([0, 0]);
     }
   });
 

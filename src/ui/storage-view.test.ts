@@ -184,7 +184,7 @@ describe('myStorageHtml — your storage (D2)', () => {
   const GiB = 1024 ** 3;
   const base = {
     username: 'alice', storedBytes: 11 * GiB, localStoredBytes: 11 * GiB, freeBytes: GiB, chargeableBytes: 10 * GiB,
-    milliPerGBPeriod: 10_000, periodMs: 30 * 24 * 3600_000, accruedMilli: 1234n,
+    milliPerGBPeriod: 10_000, periodMs: 30 * 24 * 3600_000, lockedMilli: 1234n, reservedBytes: 0,
     coveredUntil: Date.UTC(2100, 0, 1), lapsed: false, uncoveredFiles: 0,
   };
 
@@ -193,12 +193,12 @@ describe('myStorageHtml — your storage (D2)', () => {
     expect(html).toContain('10.00 GB × 10 UNIT per GB per 30 days = 100 UNIT per 30 days');
     expect(html).toContain('Paid until');
     expect(html).toContain('data-milli-per-period="100000"');
-    expect(html).toContain('data-accrued-milli="1234"');
+    expect(html).toContain('data-locked-milli="1234"');
     expect(html).toContain('data-lapsed="false"');
   });
 
   it('within the free tier: never charged, never a date', () => {
-    const html = myStorageHtml({ ...base, storedBytes: GiB / 2, localStoredBytes: GiB / 2, chargeableBytes: 0, coveredUntil: null, accruedMilli: 0n });
+    const html = myStorageHtml({ ...base, storedBytes: GiB / 2, localStoredBytes: GiB / 2, chargeableBytes: 0, coveredUntil: null, lockedMilli: 0n });
     expect(html).toContain('never charged');
     expect(html).toContain('data-covered-until=""');
     expect(html).not.toContain('Paid until');

@@ -69,6 +69,7 @@ import { sweepProbeResults } from './calibration.js';
 import { createRelayHttpServer, listenOrExit } from './http.js';
 import { loadSendOutcomes, reconcileTentative, saveSendOutcomes } from './send-outcomes.js';
 import { loadSubCuts, saveSubCuts } from './sub-cuts.js';
+import { loadUnseen, saveUnseen, sweepUnseen } from './unseen-locks.js';
 import { loadUbiPot, saveUbiPot } from './ubi-pot.js';
 import { dayChecksTick, loadDayChecks, saveDayChecks } from './day-checks.js';
 import { attendanceTick, loadAttendance, isRevoked, noteHeard, personsOf, refereesOf, saveAttendance } from './attendance.js';
@@ -101,7 +102,7 @@ function startTimers() {
   setInterval(() => { sweepHolderLists(); saveHolderLists().catch(() => {}); }, TOMBSTONE_SWEEP_MS).unref?.();
   setInterval(() => { saveUsernames().catch(() => {}); }, 5_000);
   // These reject when they cannot write (a referee's answer waits on them), so the timer says so.
-  setInterval(() => { Promise.all([saveSendOutcomes(), saveSubCuts(), saveUbiPot()]).catch((e) => console.error('[Relay] referee state not persisted:', e)); }, 5_000);
+  setInterval(() => { Promise.all([saveSendOutcomes(), saveSubCuts(), saveUnseen(), saveUbiPot()]).catch((e) => console.error('[Relay] referee state not persisted:', e)); }, 5_000);
 }
 
 // ── Start relay ───────────────────────────────────────────────────────────────
@@ -136,11 +137,12 @@ async function main() {
   await loadRecoveryShares();
   // The engine archive first: the directory admits a record only for an account whose open it holds (S40 (c)).
   // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
-  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUbiPot(); await loadAttendance(); await loadDayChecks(); }
+  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUnseen(); await loadUbiPot(); await loadAttendance(); await loadDayChecks(); }
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); await loadHolderLists(); }
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
   if (ARCHIVE_ENABLED) retireExpiredTombstones();
+  if (ARCHIVE_ENABLED) setInterval(() => sweepUnseen((network, pub) => engineBlockStore.head(network, pub)), 3_600_000).unref?.();
   // Who is there, and the day's number: logged and served, used by nothing yet (attendance.ts).
   if (ARCHIVE_ENABLED) {
     onHeard(noteHeard);

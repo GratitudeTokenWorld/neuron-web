@@ -1,10 +1,11 @@
 import type { BlockContent } from './block.js';
 import { isBlockTimestamp } from './timestamps.js';
-import { storageChargeAt, storedBytesOf } from '../content/storage-charge.js';
+import { storedBytesOf } from '../content/storage-charge.js';
+import { raiseFee } from '../content/escrow.js';
 
 /**
  * The rules a block must satisfy against its own parent that need nothing but
- * the two blocks: T1, the storage state and charge (D2), and a transfer's
+ * the two blocks: T1, the storage state and a commit's fee, and a transfer's
  * arithmetic. One definition, run by `checkLinkedBlock` on a held chain and by
  * `verifyPacket` on a light (G2) claim, so a claim never accepts a step a
  * holder refuses (ARCHITECTURE §13 S29, PROPOSALS D15).
@@ -28,7 +29,7 @@ export function chainStepError(block: BlockContent, parent: BlockContent): strin
 }
 
 /**
- * The parent's balance less this block's storage charge — what every type's
+ * The parent's balance less this block's storage charge (a commit's only) — what every type's
  * own arithmetic starts from (a send subtracts its amount, a receive adds its
  * amount, the rest keep it).
  */
@@ -37,11 +38,10 @@ export function balanceBase(block: BlockContent, parent: BlockContent): bigint {
 }
 
 /**
- * D2: the storage state carries forward unchanged except on a commit, and the
- * charge is exactly what the parent's state accrued up to this block's
- * timestamp, capped at the parent's balance. Deterministic from the two blocks,
- * so it can only refuse a chain whose author lied — never honest jitter: an
- * author's own clock moves only its own charge, and T1 floors it at the parent.
+ * The storage state carries forward unchanged except on a commit, and a commit
+ * that states more than its parent burns the days of grace of the difference
+ * (escrow.ts): from the two blocks alone, no clock in it. The fee itself is
+ * locked and drained by checkpoints, never by a block (DECISIONS 2026-12-29).
  */
 function storageStepError(block: BlockContent, parent: BlockContent): string | undefined {
   if (block.storedBytes !== undefined && !(Number.isSafeInteger(block.storedBytes) && block.storedBytes >= 0)) {
@@ -51,9 +51,10 @@ function storageStepError(block: BlockContent, parent: BlockContent): string | u
     return 'storedBytes changes only on a storage-commit';
   }
   if (block.storageCharge !== undefined && typeof block.storageCharge !== 'bigint') return 'storageCharge must be an integer';
-  const expected = storageChargeAt(parent, block.timestamp);
+  const expected = block.type === 'storage-commit' ? raiseFee(storedBytesOf(parent), storedBytesOf(block)) : 0n;
   if ((block.storageCharge ?? 0n) !== expected) {
-    return `storageCharge ${block.storageCharge ?? 0n} is not the ${expected} milli-UNIT accrued since the parent`;
+    return `storageCharge ${block.storageCharge ?? 0n} is not the ${expected} milli-UNIT the added bytes cost`;
   }
+  if (expected > parent.balance) return 'the balance does not cover what the added bytes cost';
   return undefined;
 }

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   cosign, decodeCheckpoint, encodeCheckpoint, encodeStatement, cosignaturesError, checkpointPolicyFrom,
   periodOf, checkpointFromHex, decodeStatement, MAX_COSIGS, MAX_PENDING_LISTED, MAX_POOLED, type Checkpoint, type CheckpointStatement,
+  NO_STORAGE,
 } from './checkpoint.js';
 import { generateKeyPair } from './keys.js';
 import { bytesToHex } from './hash.js';
@@ -13,7 +14,7 @@ const stmt = (over: Partial<CheckpointStatement> = {}): CheckpointStatement => (
   network: 'testnet', accountId: '02' + 'ab'.repeat(32), seq: 1, prev: 'cd'.repeat(32),
   genesis: '9a'.repeat(32),
   throughIndex: 7, throughHash: 'ef'.repeat(32), throughRoot: '12'.repeat(32),
-  balance: 1_000_000_000n, pending: 5_000n, pendingReceives: [3], tokens: 0, keptSeq: 0, keptPrev: '34'.repeat(32), ubiThrough: 0, ubi: 0n, pooled: [], pooledAmounts: [], stateHash: '78'.repeat(32), ...over,
+  balance: 1_000_000_000n, pending: 5_000n, pendingReceives: [3], tokens: 0, keptSeq: 0, keptPrev: '34'.repeat(32), ubiThrough: 0, ubi: 0n, ...NO_STORAGE, pooled: [], pooledAmounts: [], stateHash: '78'.repeat(32), ...over,
 });
 const signed = (s = stmt(), at = T): Checkpoint => ({ statement: s, cosigs: TEST_ATTESTERS.map(a => cosign(s, a, at)) });
 const policy = checkpointPolicyFrom(testIdentityPolicy('testnet'));
@@ -37,7 +38,7 @@ describe('checkpoint record — one binary encoding per statement', () => {
     // Truncated.
     expect(() => decodeCheckpoint(bytes.slice(0, -1))).toThrow(/truncated/);
     // Unknown version — v3 (no genesis: a head could not be tied to its open) included: dropped outright.
-    for (const v of [1, 2, 3, 5]) expect(() => decodeCheckpoint(Uint8Array.of(v, ...bytes.slice(1)))).toThrow(/version/);
+    for (const v of [1, 2, 3, 4, 6]) expect(() => decodeCheckpoint(Uint8Array.of(v, ...bytes.slice(1)))).toThrow(/version/);
     // Pooled hashes out of order, or past the cap.
     const two = { ...c.statement, pooled: ['11'.repeat(32), '22'.repeat(32)], pooledAmounts: [5n, 6n] };
     expect(() => encodeStatement({ ...two, pooledAmounts: [5n] })).toThrow(/one amount per pooled/);
@@ -47,6 +48,10 @@ describe('checkpoint record — one binary encoding per statement', () => {
     expect(() => decodeStatement(flipped)).toThrow(/ascending/);
     expect(() => encodeStatement({ ...c.statement, pooled: Array.from({ length: MAX_POOLED + 1 }, (_, i) => i.toString(16).padStart(64, '0')), pooledAmounts: Array.from({ length: MAX_POOLED + 1 }, () => 1n) })).toThrow(/at most/);
     expect(decodeStatement(sb)).toEqual(two);
+    // The storage fields: each its own, in one encoding.
+    const lock = { ...c.statement, reserved: 5e9, left: 7n, locked: 900_000n, paidThrough: 690, paid: 12n };
+    expect(decodeStatement(encodeStatement(lock))).toEqual(lock);
+    expect(() => encodeStatement({ ...lock, locked: -1n })).toThrow();
     // D27's list: strictly ascending, capped, minimal; a token root exactly when tokens are held.
     const three = { ...c.statement, pendingReceives: [1, 3, 5], tokens: 2, tokensRoot: '56'.repeat(32) };
     const tb = encodeStatement(three);

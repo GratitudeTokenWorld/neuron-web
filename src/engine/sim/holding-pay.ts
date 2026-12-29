@@ -43,7 +43,8 @@
  * UBI claims by everyone. DERIVED — every table.
  */
 
-import { accruedStorageCharge, chargeableBytes, coveredUntil, storageChargeAt } from '../content/storage-charge.js';
+import { chargeableBytes } from '../content/storage-charge.js';
+import { accruedStorageCharge, coveredUntil, storageChargeAt } from './accrued-charge.js';
 import {
   FREE_TIER_BYTES, GB_BYTES, MINT_MILLI_PER_GB_SERVED, STORE_SERVE_RATIO, settlementOutcome, settlementPeriodMs,
 } from '../content/storage-settlement.js';

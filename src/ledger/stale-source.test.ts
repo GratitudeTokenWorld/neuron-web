@@ -86,7 +86,7 @@ function interleaved(chains: readonly Chain[], seed: number): Block[] {
   }
 }
 const view = (l: EngineLedger, cs: readonly Chain[]) =>
-  cs.map(c => `${l.getAccountHead(pub(c))?.index}:${l.getAccountBalance(pub(c), T0)}:${l.getPendingCredit(pub(c))}`).join(' ');
+  cs.map(c => `${l.getAccountHead(pub(c))?.index}:${l.getAccountBalance(pub(c))}:${l.getPendingCredit(pub(c))}`).join(' ');
 
 describe('stale source — a second receive after the first was pruned elsewhere is never credited', () => {
   it('THE ATTACK: an unpruned mirror shows the send, the referees answer claim — the late receive still credits nothing', () => {
@@ -103,7 +103,7 @@ describe('stale source — a second receive after the first was pruned elsewhere
     expect(l.noteClaimEvidence(s.hash, claims(s.hash))).toBe(true);      // S42 satisfied: the referees saw a claim
     expect((l as any).receiveDatedOut?.(pub(bob), again.index, s)).toBe('stale');
     expect(l.getPendingCredit(pub(bob))).toBe(400);                      // was 0: credited a second time
-    expect(l.getAccountBalance(pub(bob), T0)).toBe(Number(MINT));
+    expect(l.getAccountBalance(pub(bob))).toBe(Number(MINT));
     // A payment spending it is not offered to its recipient.
     const victim = open();
     const pay = send(bob, victim, MINT + 300n, T0 + 1.3 * YEAR + H);

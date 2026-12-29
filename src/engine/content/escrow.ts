@@ -1,6 +1,6 @@
 /**
- * The storer's lock and what a closed day pays, as pure arithmetic (docs/research/2026-12-29/check-to-payment.md §1, §2, §5.2). **Read by nothing yet:** the
- * chain still charges block by block (storage-charge.ts). milli-UNIT throughout. Every rule reads only the account's own
+ * The storer's lock and what a closed day pays, as pure arithmetic (docs/research/2026-12-29/check-to-payment.md §1, §2, §5.2). The lock is a field of
+ * the account's checkpoints (core/checkpoint.ts); the closes are not built yet. milli-UNIT throughout. Every rule reads only the account's own
  * chain: the block, its parent and the checkpoint before, so every node finds the same.
  *
  * What leaves a lock is, to the milli, what the closes hand out, burn or give back: a day's fee is fixed by the checkpoint
@@ -22,8 +22,14 @@ export const GRACE_DAYS = 3;
 /** Closed periods one can still collect. An older row is dropped and its UNIT is gone: the fee left the storer's lock long ago, so nothing is written or counted for it (DECISIONS 2026-12-29). */
 export const COLLECT_PERIODS = 12;
 
-/** What a checkpoint leaves: in escrow, stored, and its day. */
+/**
+ * What a checkpoint leaves: in escrow, the bytes it pays for, and its day. Those may be more than is stored: what no holder's line covers goes back
+ * at the close, so a storer that reserves a little more writes no checkpoint for every small upload.
+ */
 export interface Lock { locked: bigint; bytes: number; day: number }
+
+/** The pay period a storage day falls in. */
+export const payPeriodOf = (day: number): number => Math.floor(day / PERIOD_DAYS);
 
 const max0 = (n: bigint): bigint => (n > 0n ? n : 0n);
 const min = (a: bigint, b: bigint): bigint => (a < b ? a : b);
@@ -36,6 +42,14 @@ export function dayFee(bytes: number): bigint {
 
 /** What the lock pays for `day`, which must come after the checkpoint that left it; the last piece of a day drains with it. */
 export const paidOn = (l: Lock, day: number): bigint => (day <= l.day ? 0n : min(dayFee(l.bytes), max0(l.locked - BigInt(day - l.day - 1) * dayFee(l.bytes))));
+
+/**
+ * What a close pays for `day`: the least of what the chain's checkpoint pays and what each one pays that referees cosigned over the
+ * chain's head and nobody has shown yet (`unseen`). Whichever of them turns up later, no more has left it than it says: an account
+ * could else hide a checkpoint that takes everything back until the closes have paid the same days from the lock it empties.
+ */
+export const closedOn = (l: Lock, unseen: readonly Lock[], day: number): bigint =>
+  unseen.reduce((least, u) => (u.day < day ? min(least, paidOn(u, day)) : least), paidOn(l, day));
 
 /** What its days have taken from it by the next checkpoint. */
 export const drained = (l: Lock, day: number): bigint => min(l.locked, BigInt(Math.max(0, day - l.day)) * dayFee(l.bytes));

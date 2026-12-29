@@ -41,7 +41,7 @@ import { checkGenesis, checkLinkedBlock, type RuleContext } from './engine/block
 import { PendingCredits } from './engine/pending-credits.js';
 import { buildSettlePayload, settlePayable, storageEventFor, publishFeasibility, type SettleRoots } from './engine/storage-blocks.js';
 import {
-  accruedStorageCharge, chargeableBytes, coveredUntil, storageChargeAt, storageChargePeriodMs, storedBytesOf,
+  chargeableBytes, storageChargePeriodMs, storedBytesOf,
   STORAGE_CHARGE_MILLI_PER_GB_PERIOD,
 } from '../engine/content/storage-charge.js';
 import { FREE_TIER_BYTES } from '../engine/content/storage-settlement.js';
@@ -49,9 +49,12 @@ import type { PublishCommitment } from '../engine/content/publish-commitment.js'
 import { EpochWeights, snapshotWeights } from './engine/epoch-weights.js';
 import { classifyBlockStatus, countBlockStatuses } from './engine/status.js';
 import {
-  anchorBefore, checkpointFromHex, checkpointPolicyFrom, checkpointToHex, cosignaturesError, refereeQuorumError,
+  anchorBefore, balanceAfter, checkpointFromHex, checkpointPolicyFrom, checkpointToHex, cosignaturesError, refereeQuorumError,
   type CheckpointPolicy, type CheckpointStatement, type Cosignature, type OwnChainView,
 } from '../engine/core/checkpoint.js';
+import { coveredUntil, lockLeft, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
+import { raiseFee } from '../engine/content/escrow.js';
+import { dayOf } from '../engine/content/checker-draw.js';
 import { anchorStateHash, anchorStateOf, encodeAnchorState } from '../engine/core/anchor-state.js';
 import { buildCheckpointStart, earlierBlockError, verifyCheckpointStart, type CheckpointStart, type EarlierBlock } from './engine/checkpoint-start.js';
 import { heldTokens, mintsItsToken, tokensRoot } from '../engine/core/nft.js';
@@ -642,67 +645,50 @@ export class EngineLedger extends EventEmitter {
   /**
    * The balance this node can vouch for, spendable now: the chain's balance
    * minus credit still pending (D16) — a receive whose source is neither held
-   * and backed nor proven counts for nothing yet — minus the storage charge
-   * accrued since the head, which the account's next block burns (D2). Floored
-   * at 0 (a chain that spent pending credit is overdrawn by it).
+   * and backed nor proven counts for nothing yet. What is locked for storage has
+   * left it already (checkpoint.ts). Floored at 0 (a chain that spent pending credit is overdrawn by it).
    */
-  getAccountBalance(pub: string, now = Date.now()): number {
+  getAccountBalance(pub: string): number {
     if (this.equivocated.has(pub)) return 0;  // frozen: balance void
-    const head = this.getAccountHead(pub);
-    const v = this.verifiedBalance(pub) - (head ? this.chargeAt(head, now) : 0n);
+    const v = this.verifiedBalance(pub);
     return v > 0n ? Number(v) : 0;
   }
 
   /**
-   * The account's storage, as its own chain states it (D2): what it committed,
-   * what that costs, what has accrued since its last block, and until when its
-   * spendable balance pays for it. `coveredUntil` null = within the free tier,
+   * The account's storage, as its own chain states it: what it committed, what
+   * that costs, what is in escrow for it and until when that lasts
+   * (storage-lock.ts). `coveredUntil` null = within the free tier,
    * never charged; a time in the past = lapsed (custody follows coverage:
    * only the free prefix is kept at full redundancy).
    */
   storageStatus(pub: string, now = Date.now()): {
     storedBytes: number; freeBytes: number; chargeableBytes: number;
-    milliPerGBPeriod: number; periodMs: number; accruedMilli: bigint;
+    milliPerGBPeriod: number; periodMs: number; reservedBytes: number; lockedMilli: bigint;
     coveredUntil: number | null; lapsed: boolean;
   } | null {
-    const head = this.getAccountHead(pub);
-    if (!head) return null;
-    const stored = storedBytesOf(head);
-    const accrued = accruedStorageCharge({ storedBytes: stored, fromTs: head.timestamp, toTs: now });
-    // From the SPENDABLE balance at the head: pending credit (D16) pays for nothing.
-    const spendable = this.equivocated.has(pub) ? 0n : this.verifiedBalance(pub);
-    const until = coveredUntil({ balance: spendable, ts: head.timestamp, storedBytes: stored });
+    const s = storageLockOf(this.getAccountChain(pub));
+    if (!s) return null;
+    const stored = s.stored, until = this.equivocated.has(pub) && stored > FREE_TIER_BYTES ? 0 : coveredUntil(s);
     return {
       storedBytes: stored, freeBytes: FREE_TIER_BYTES, chargeableBytes: chargeableBytes(stored),
       milliPerGBPeriod: STORAGE_CHARGE_MILLI_PER_GB_PERIOD, periodMs: storageChargePeriodMs(),
-      accruedMilli: accrued, coveredUntil: until, lapsed: until !== null && now > until,
+      reservedBytes: s.lock.bytes, lockedMilli: lockLeft(s.lock, dayOf(now)), coveredUntil: until, lapsed: until !== null && now >= until,
     };
   }
 
-  /** The charge a block written at `now` over `head` would carry — the rule every peer applies. */
-  private chargeAt(head: Block, now: number): bigint {
-    return storageChargeAt(head, authorTimestamp(head.timestamp, now));
-  }
-
-  /**
-   * The linked-block fields every author writes: T1 time, the storage state
-   * carried from the head, and the storage charge since it (D2). `base` is the
-   * head's balance less that charge — what the block's own arithmetic starts from.
-   */
+  /** The linked-block fields every author writes: T1 time and the storage state carried from the head. `base`: what the block's own arithmetic starts from. */
   private linkedFields(head: Block, now = Date.now()): {
-    fields: Pick<BlockContent, 'accountId' | 'index' | 'previousHash' | 'shard' | 'timestamp' | 'storedBytes' | 'storageCharge'>;
+    fields: Pick<BlockContent, 'accountId' | 'index' | 'previousHash' | 'shard' | 'timestamp' | 'storedBytes'>;
     base: bigint;
   } {
     const timestamp = authorTimestamp(head.timestamp, now);
-    const charge = storageChargeAt(head, timestamp);
     const stored = storedBytesOf(head);
     return {
       fields: {
         accountId: head.accountId, index: head.index + 1, previousHash: head.hash, shard: head.shard, timestamp,
         ...(stored > 0 ? { storedBytes: stored } : {}),
-        ...(charge > 0n ? { storageCharge: charge } : {}),
       },
-      base: head.balance - charge,
+      base: head.balance,
     };
   }
 
@@ -789,10 +775,8 @@ export class EngineLedger extends EventEmitter {
     if (amount <= 0) return { error: 'Amount must be positive' };
     const amt = BigInt(Math.round(amount));
     const { fields, base } = this.linkedFields(head);
-    // Bonded stake is locked and pending credit unproven (D16): neither is
-    // spendable; nor is the storage charge this block burns first (D2).
-    const charge = head.balance - base;
-    const available = this.verifiedBalance(senderPub) - this.validatorRegistry.bondedOf(senderPub) - charge;
+    // Bonded stake is locked and pending credit unproven (D16): neither is spendable.
+    const available = this.verifiedBalance(senderPub) - this.validatorRegistry.bondedOf(senderPub);
     if (available < amt) return { error: 'Insufficient balance' };
 
     const h = this.held.get(senderPub)!;
@@ -825,6 +809,7 @@ export class EngineLedger extends EventEmitter {
    */
   checkpointStatement(
     pub: string, throughIndex?: number, d21?: Pick<CheckpointStatement, 'ubiThrough' | 'ubi' | 'pooled'>, at?: number,
+    storage: { wish?: LockWish; paid?: Pick<CheckpointStatement, 'paid' | 'paidThrough'> } = {},
   ): CheckpointStatement | null {
     const h = this.held.get(pub), chain = h?.chain;
     if (!chain?.length || this.equivocated.has(pub)) return null;
@@ -842,6 +827,8 @@ export class EngineLedger extends EventEmitter {
     const pendingReceives = [...listed].sort((a, b) => a - b);
     const tokens = heldTokens(chain, i, pendingReceives);
     const root = tokensRoot(tokens);
+    // Unasked, the lock stays as its days left it.
+    const left = lockLeft(anchor.lock, dayOf(Math.max(at ?? Date.now(), through.timestamp))), stored = storedBytesOf(through);
     // The last permanent checkpoint at or below `i` (a statement is normally over the head, so simply the last).
     const kept = (this.#permanent.get(pub) ?? []).filter(k => k.index <= i);
     return {
@@ -852,6 +839,8 @@ export class EngineLedger extends EventEmitter {
       keptSeq: kept.length, keptPrev: kept[kept.length - 1]?.hash ?? chain[0]!.hash,
       // D21: what the cosigner adds (relay/checkpoints.ts); a statement without it claims and pools nothing.
       ubiThrough: d21?.ubiThrough ?? anchor.ubiThrough, ubi: d21?.ubi ?? 0n, pooled: d21?.pooled ?? [],
+      reserved: storage.wish?.reserved ?? Math.max(anchor.lock.bytes, stored > FREE_TIER_BYTES ? stored : 0), left, locked: storage.wish?.locked ?? left,
+      paidThrough: storage.paid?.paidThrough ?? anchor.paidThrough, paid: storage.paid?.paid ?? 0n,
       pooledAmounts: (d21?.pooled ?? []).map(p => this.allBlocks.get(p)?.amount ?? 0n),   // the block rule checks each against the send
       stateHash: this.stateHashOf(h, i, pendingReceives),
     };
@@ -916,8 +905,8 @@ export class EngineLedger extends EventEmitter {
     let checkpoint: string;
     try { checkpoint = checkpointToHex({ statement, cosigs: [...cosigs] }); } catch (e) { return { error: (e as Error).message }; }
     const h = this.held.get(pub)!;
-    const { fields, base } = this.linkedFields(head, ts);
-    const content: BlockContent = { ...fields, type: 'checkpoint', balance: base + statement.ubi, checkpoint };
+    const { fields } = this.linkedFields(head, ts);
+    const content: BlockContent = { ...fields, type: 'checkpoint', balance: balanceAfter(statement), checkpoint };
     const err = checkLinkedBlock(content as Block, head, this.ruleCtx);
     if (err) return { error: err };
     const block = createBlock(content, keys.priv, h.acc);
@@ -1172,8 +1161,8 @@ export class EngineLedger extends EventEmitter {
 
   /**
    * Declare what this account asks the network to keep (D2): the publish
-   * record's Merkle-sum root and total. The new `storedBytes` is charged from
-   * this block on; this block pays for the old one up to now. Written by the
+   * record's Merkle-sum root and total. What it adds costs three days at once
+   * (escrow.ts `raiseFee`), burned; the fee itself is locked by a checkpoint. Written by the
    * device that changed the record, as a user action is (a second writer forks
    * the chain).
    */
@@ -1181,19 +1170,23 @@ export class EngineLedger extends EventEmitter {
     const head = this.getAccountHead(pub);
     if (!head) return { error: 'Account not opened' };
     if (this.equivocated.has(pub)) return { error: 'Account frozen' };
+    const fee = raiseFee(storedBytesOf(head), c.storedBytes);
+    // Pending credit (D16) pays for nothing: a send after it would be kept back, not offered.
+    if (fee > this.verifiedBalance(pub)) return { error: 'Not enough UNIT for the added storage' };
     return this.appendStorageBlock(pub, keys, 'storage-commit',
-      { publishRoot: c.publishRoot, fileCount: c.fileCount }, { storedBytes: c.storedBytes });
+      { publishRoot: c.publishRoot, fileCount: c.fileCount }, { storedBytes: c.storedBytes, fee });
   }
 
   private appendStorageBlock(
     pub: string, keys: SignerKeys, type: Block['type'],
-    storage: StoragePayload, opts: { amount?: bigint; storedBytes?: number } = {},
+    storage: StoragePayload, opts: { amount?: bigint; storedBytes?: number; fee?: bigint } = {},
   ): { block?: Block; error?: string } {
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
     const { fields, base } = this.linkedFields(head);
     const content: BlockContent = {
-      ...fields, type, balance: base + (opts.amount ?? 0n), storage,
+      ...fields, type, balance: base + (opts.amount ?? 0n) - (opts.fee ?? 0n), storage,
+      ...(opts.fee ? { storageCharge: opts.fee } : {}),
       ...(opts.amount !== undefined ? { amount: opts.amount } : {}),
       ...(opts.storedBytes !== undefined ? { storedBytes: opts.storedBytes } : {}),
     };

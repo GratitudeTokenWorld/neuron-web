@@ -14,6 +14,7 @@ import { loadKeyBlobs } from './keyblobs.js';
 import { loadRecoveryShares } from './recovery.js';
 import { loadSendOutcomes } from './send-outcomes.js';
 import { loadSubCuts } from './sub-cuts.js';
+import { loadUnseen } from './unseen-locks.js';
 import { loadUbiPot } from './ubi-pot.js';
 import { loadAttendance } from './attendance.js';
 import { loadDayChecks } from './day-checks.js';
@@ -75,6 +76,7 @@ describe('every store stops the relay on a file it cannot read, and leaves the f
     ['operators', config.OPERATORS_FILE, loadOperators],
     ['send outcomes', config.SEND_OUTCOMES_FILE, loadSendOutcomes],
     ['sub cuts', config.SUB_CUTS_FILE, loadSubCuts],
+    ['unseen locks', config.UNSEEN_LOCKS_FILE, loadUnseen],
     ['ubi pot', config.UBI_POT_FILE, loadUbiPot],
     ['attendance', config.ATTENDANCE_FILE, loadAttendance],
     ['who was heard', config.HEARD_FILE, loadAttendance],

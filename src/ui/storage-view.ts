@@ -238,7 +238,9 @@ export interface MyStorageView {
   chargeableBytes: number;
   milliPerGBPeriod: number;
   periodMs: number;
-  accruedMilli: bigint;
+  /** In escrow for it, and the bytes that pays for. */
+  lockedMilli: bigint;
+  reservedBytes: number;
   /** null = within the free tier, never charged. */
   coveredUntil: number | null;
   lapsed: boolean;
@@ -262,7 +264,7 @@ export function fmtPeriod(ms: number): string {
 const unit = (milli: number | bigint) => (Number(milli) / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 });
 
 /**
- * The "Your storage" panel: free tier, stored, rate, accrued, and covered-until
+ * The "Your storage" panel: free tier, stored, rate, what is set aside, and covered-until
  * or lapsed (custody follows coverage). The data-* attributes carry the raw
  * figures for logical assertions (e2e/storage-charge).
  */
@@ -282,7 +284,7 @@ export function myStorageHtml(v: MyStorageView): string {
   const row = (label: string, value: string) =>
     `<div style="display:flex;justify-content:space-between;gap:12px;padding:3px 0;"><span style="color:var(--text-dim)">${label}</span><span>${value}</span></div>`;
   return `<div id="myStorageAccount" data-stored="${v.storedBytes}" data-local-stored="${v.localStoredBytes}"`
-    + ` data-free="${v.freeBytes}" data-milli-per-period="${perPeriodMilli}" data-accrued-milli="${v.accruedMilli}"`
+    + ` data-free="${v.freeBytes}" data-milli-per-period="${perPeriodMilli}" data-locked-milli="${v.lockedMilli}"`
     + ` data-covered-until="${v.coveredUntil ?? ''}" data-lapsed="${v.lapsed}" style="font-size:13px;">`
     + `<div style="font-weight:600;margin-bottom:6px;">${escHtml(v.username)}</div>`
     + row('Stored (committed on your chain)', fmtStoredBytes(v.storedBytes) + pending)
@@ -290,7 +292,8 @@ export function myStorageHtml(v: MyStorageView): string {
     + row('Charged beyond the free gigabyte', v.chargeableBytes > 0
       ? `${fmtStoredBytes(v.chargeableBytes)} × ${unit(v.milliPerGBPeriod)} UNIT per GB per ${fmtPeriod(v.periodMs)} = ${unit(perPeriodMilli)} UNIT per ${fmtPeriod(v.periodMs)}`
       : 'nothing')
-    + row('Accrued since your last block', `${unit(v.accruedMilli)} UNIT <span style="color:var(--text-muted);font-size:11px">(burned by your next block — nobody receives it)</span>`)
+    + row('Set aside for storage', `${unit(v.lockedMilli)} UNIT`
+      + (v.reservedBytes > v.storedBytes ? ` <span style="color:var(--text-muted);font-size:11px">(for up to ${fmtStoredBytes(v.reservedBytes)}, so small uploads need nothing more)</span>` : ''))
     + row('Storage', status)
     + '</div>';
 }

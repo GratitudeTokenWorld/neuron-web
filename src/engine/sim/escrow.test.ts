@@ -16,8 +16,15 @@ describe('the escrow, over years', () => {
     expect(rs.some(r => r.refused > 0)).toBe(true);
   });
 
+  it('a checkpoint kept back brings nobody a milli: what it could have doubled is lost', () => {
+    for (let seed = 1; seed <= 25; seed++) {
+      const r = runEscrow({ seed, hidden: true });
+      expect(r.end, `seed ${seed}`).toBeLessThanOrEqual(r.start);
+    }
+  });
+
   it('finds the two mistakes when they are put back', () => {
-    const hidden = Array.from({ length: 5 }, (_, i) => runEscrow({ seed: i + 1, hidden: true }));
+    const hidden = Array.from({ length: 5 }, (_, i) => runEscrow({ seed: i + 1, hidden: true, forgetful: true }));
     expect(hidden.every(r => r.end > r.start)).toBe(true);                             // UNIT from nothing
     expect(runEscrow({ oneSided: true }).split).toBeGreaterThan(0);
   });

@@ -128,9 +128,9 @@ export interface BlockContent {
   /**
    * Every linked block (D2, content/storage-charge.ts): `storedBytes` is the
    * account's storage state after this block — carried unchanged from the
-   * parent, set only by a `storage-commit` (absent = 0); `storageCharge` is the
-   * milli-UNIT BURNED for holding the parent's `storedBytes` from the parent's
-   * timestamp to this one (absent = 0). An open block carries neither.
+   * parent, set only by a `storage-commit` (absent = 0). `storageCharge`, on a
+   * commit alone, is the milli-UNIT BURNED for the bytes it adds (escrow.ts
+   * `raiseFee`; absent = 0). An open block carries neither.
    */
   storedBytes?: number;
   storageCharge?: bigint;

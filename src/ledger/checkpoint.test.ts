@@ -11,7 +11,6 @@ import {
   cosign, checkpointToHex, checkpointFromHex, encodeCheckpoint, type CheckpointStatement,
 } from '../engine/core/checkpoint.js';
 import { bytesToHex } from '../engine/core/hash.js';
-import { storageChargeAt, storageChargePeriodMs } from '../engine/content/storage-charge.js';
 import { FREE_TIER_BYTES } from '../engine/content/storage-settlement.js';
 import { stateHashOf } from './test-chains.js';
 import type { EngineLedger } from './engine-ledger.js';
@@ -222,24 +221,14 @@ describe('S37 bounded — nothing is dated before a cosigned checkpoint', () => 
     expect(l.addBlock(head(eve)).error).toMatch(/cosigned by 0\/2/);
   });
 
-  it('after a checkpoint, a back-dated delete cannot skip accrual from before it (T1), and the checkpoint charged up to its own time', () => {
+  it('nothing is dated before a checkpoint once it is written (T1)', () => {
     const eve = open();
-    const stored = FREE_TIER_BYTES + 10 * 2 ** 30;   // 10 GiB over the tier
-    append(eve, { type: 'storage-commit', storage: { publishRoot: 'aa'.repeat(32), fileCount: 1 }, storedBytes: stored, balance: MINT });
-    const idle = 6 * storageChargePeriodMs();
-    // The checkpoint, cosigned six periods later, pays the six periods (D2 on every linked block).
-    const v = validator(eve);
-    const cpTs = head(eve).timestamp + idle;
-    const charge = storageChargeAt(head(eve), cpTs);
-    const { hex } = record(eve, v, cpTs);
-    const cp = append(eve, { type: 'checkpoint', balance: head(eve).balance - charge, storageCharge: charge, checkpoint: hex }, idle);
-    const l = testLedger();
+    checkpoint(eve, validator(eve));
+    const cp = head(eve), l = testLedger();
     for (const b of eve.blocks) expect(l.addBlock(b)).toEqual({ success: true });
-    expect(cp.storageCharge).toBe(600_000n);
-    // A delete back-dated before the checkpoint is refused.
     const back = createBlock({
       accountId: pub(eve), index: cp.index + 1, previousHash: cp.hash, shard: cp.shard, timestamp: cp.timestamp - 1,
-      type: 'storage-commit', storage: { publishRoot: 'bb'.repeat(32), fileCount: 0 }, storedBytes: 0, balance: cp.balance,
+      type: 'update', updates: { a: 'b' }, balance: cp.balance,
     }, eve.keys.priv, new AccountAccumulator());
     expect(l.addBlock(back).error).toBe('timestamp before parent');
   });

@@ -9,13 +9,16 @@ import { append, forgedReceive, head, mint, open, pub, revoke, sub, type Chain }
 import { buildSettlePayload, settlePayable } from './engine/storage-blocks.js';
 import { TEST_ATTESTERS, testIdentityPolicy } from '../engine/core/test-identity.js';
 import {
-  checkpointPolicyFrom, checkpointToHex, cosign, type CheckpointPolicy, type CheckpointStatement,
+  balanceAfter, checkpointPolicyFrom, checkpointToHex, cosign, type CheckpointPolicy, type CheckpointStatement,
 } from '../engine/core/checkpoint.js';
 import { cosignOutcome, outcomeToHex, OUTCOME_RECALL } from '../engine/core/send-outcome.js';
 import { receiptPayload, type ReadReceipt } from '../engine/content/read-receipts.js';
 import { periodIndexAt, settlementPeriodMs } from '../engine/content/storage-settlement.js';
 import { STORAGE_EPOCH_MS } from '../engine/content/provider-ledger.js';
-import { storageChargeAt, storedBytesOf } from '../engine/content/storage-charge.js';
+import { storedBytesOf } from '../engine/content/storage-charge.js';
+import { raiseFee } from '../engine/content/escrow.js';
+import { dayOf } from '../engine/content/checker-draw.js';
+import { lockPlan, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
 import { generateKeyPair, sign, type KeyPair } from '../engine/core/keys.js';
 import type { Block, BlockContent } from '../engine/core/block.js';
 
@@ -34,15 +37,15 @@ export function worldLedger(): EngineLedger {
 
 /** Append at an absolute time, with the storage fields every linked block carries (D2). `move` = the balance change. */
 export function at(c: Chain, ts: number, fields: Partial<BlockContent> & { type: Block['type'] }, move = 0n): Block {
-  const h = head(c), charge = storageChargeAt(h, ts), stored = storedBytesOf(h);
+  const h = head(c), stored = storedBytesOf(h), charge = fields.type === 'storage-commit' ? raiseFee(stored, fields.storedBytes ?? 0) : 0n;
   return append(c, {
     balance: h.balance - charge + move, ...(stored > 0 ? { storedBytes: stored } : {}), ...(charge > 0n ? { storageCharge: charge } : {}), ...fields,
   }, ts - h.timestamp);
 }
-export function checkpointAt(c: Chain, v: EngineLedger, ts: number, over: Partial<CheckpointStatement> = {}): Block {
-  const honest = v.checkpointStatement(pub(c), undefined, { ubiThrough: 0, ubi: 0n, pooled: over.pooled ?? [] }, ts)!;
+export function checkpointAt(c: Chain, v: EngineLedger, ts: number, over: Partial<CheckpointStatement> = {}, wish?: LockWish): Block {
+  const honest = v.checkpointStatement(pub(c), undefined, { ubiThrough: 0, ubi: 0n, pooled: over.pooled ?? [] }, ts, { wish })!;
   const st = { ...honest, ...over };
-  return at(c, ts, { type: 'checkpoint', checkpoint: checkpointToHex({ statement: st, cosigs: TEST_ATTESTERS.map(a => cosign(st, a, ts)) }) }, st.ubi);
+  return at(c, ts, { type: 'checkpoint', checkpoint: checkpointToHex({ statement: st, cosigs: TEST_ATTESTERS.map(a => cosign(st, a, ts)) }) }, balanceAfter(st) - st.balance);
 }
 export function recallAt(c: Chain, s: Block, ts: number): Block {
   const statement = { network: 'testnet', sendHash: s.hash, kind: OUTCOME_RECALL } as const;
@@ -90,7 +93,7 @@ export function buildWorld(seed: number, steps = 150): World {
     if (roll < 24) {
       const to = pick(live().filter(x => x !== c))!;
       // Eve also spends what she only claims to hold.
-      const max = c === eve ? head(c).balance : spendable(c) - storageChargeAt(head(c), t);
+      const max = c === eve ? head(c).balance : spendable(c);
       if (max < 20_000n) continue;
       const amount = BigInt(1 + rnd(10_000));
       const s = at(c, t, { type: 'send', recipient: pub(to), amount }, -amount);
@@ -175,7 +178,9 @@ export function buildWorld(seed: number, steps = 150): World {
     else {
       const pooled = v.ownUnclaimedSends(pub(c)).filter(s => t >= s.timestamp + WORLD_POLICY.poolAfterMs).map(s => s.hash).sort();
       for (const h of pooled) { gone.add(h); count.pooled = (count.pooled ?? 0) + 1; }
-      add('checkpoint', checkpointAt(c, v, t, { pooled }));
+      const lock = storageLockOf(c.blocks), plan = lock && c !== eve ? lockPlan(lock, dayOf(t), spendable(c)) : undefined;
+      if (plan) count.lock = (count.lock ?? 0) + 1;
+      add('checkpoint', checkpointAt(c, v, t, { pooled }, plan?.wish));
     }
   }
   return { chains, names, v, sends, at: now, count };
