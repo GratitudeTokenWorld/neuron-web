@@ -1,8 +1,10 @@
 /** What this relay's archive says to the daily pay (day-pay.ts): whose device a key is, what a storer has reserved, what its lock pays for a day. */
-import { closedOn } from '../src/engine/content/escrow.js';
+import { closedOn, paysFor } from '../src/engine/content/escrow.js';
 import type { Storer } from '../src/engine/content/day-pay.js';
 import type { Hex } from '../src/engine/core/hash.js';
-import { lockOn, storageLockOf } from '../src/engine/core/storage-lock.js';
+import { dayOf } from '../src/engine/content/checker-draw.js';
+import { anchorBefore } from '../src/engine/core/checkpoint.js';
+import { lockOn } from '../src/engine/core/storage-lock.js';
 import { humansOn, isRevoked, personsOf, refereesOf } from './attendance.js';
 import { cosignerLedger } from './checkpoints.js';
 import type { Archive, Closing } from './day-pay.js';
@@ -14,7 +16,9 @@ const onePerson = (network: string, pub: Hex): Hex | undefined => { const p = pe
 
 export const archiveOf = (network: string): Archive => ({
   personOf: pub => (isRevoked(network, pub) ? undefined : onePerson(network, pub)),
-  reservedOf: owner => storageLockOf(cosignerLedger(network as Network).getAccountChain(owner))?.lock.bytes ?? 0,
+  humanOf: pub => onePerson(network, pub),
+  // From the last checkpoint alone: what `storageLockOf` works out besides reads every block since for each of them.
+  reservedOf: owner => { const a = anchorBefore(cosignerLedger(network as Network).getAccountChain(owner), Infinity); return a ? paysFor(a.lock, dayOf(Date.now())) : 0; },
 });
 
 /**

@@ -27,7 +27,7 @@ type Own = typeof import('./own-checks.js');
 interface Relay { base: string; key: { pub: string; priv: string }; pay: Pay; own: Own; down?: boolean }
 let n = 0;
 const N = 'testnet', GB = 1024 ** 3;
-const archive = { personOf: (p: string) => p, reservedOf: () => GB };
+const archive = { personOf: (p: string) => p, humanOf: (p: string) => p, reservedOf: () => GB };
 
 async function relay(key: Relay['key'], base: string): Promise<Relay> {
   vi.resetModules();
@@ -268,6 +268,32 @@ describe('who is on the lines', () => {
     const plan = planLines([file('old', all), file('big', all, 1000), file('new', all)], 15, who(all.join(''), ''));
     expect([...plan].map(([h, f]) => h + f.map(x => x.cid)).join(' ')).toBe('aold,new bold,new cold,new dold,new eold,new fold gold hold iold jold');
   });
+});
+
+describe('room on the lines', () => {
+  it('a line given up still takes its own, and only what comes on top of a line needs more', () => {
+    const file = (cid: string, holders: string[], bytes: number) => ({ file: { cid, holders }, bytes }), any = { live: () => true, lined: () => false, paid: () => true };
+    const who = (p: Map<string, Array<{ cid: string }>>) => [...p].map(([h, f]) => h + f.map(x => x.cid)).join(' ');
+    const files = [file('x', ['a', 'b'], 40), file('y', ['a', 'c'], 30)];
+    expect(who(planLines(files, 10, any))).toBe('ax bx');                                       // 100 to give: the newer file no longer fits
+    expect(who(planLines(files, 10, any, new Map([['gone', 60]])))).toBe('ax');                 // 40 are free
+    expect(who(planLines(files, 10, any, new Map([['gone', 60], ['a', 40]])))).toBe('ax');      // a has its room already; nothing for b
+    expect(who(planLines(files, 10, any, new Map([['a', 70], ['b', 30]])))).toBe('ax,y');
+  });
+});
+
+describe('a referee behind another address', () => {
+  it('is reached where the app was built to reach it, though somebody else passes its answers on faster', async () => {
+    const w = await stored(), pay = (w.held[0]!.inner.ownCheck as unknown as { deps: { relays: PayRelays } }).deps.relays, real = fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.startsWith('http://proxy')) return real(url.replace('http://proxy', 'http://r1'), init);
+      await new Promise(r => setImmediate(r));
+      return real(url, init);
+    });
+    w.held[0]!.sm.setPayBases(() => ['http://r0', 'http://r1', 'http://proxy']);
+    expect(await pay.mine(w.held[0]!.pub)).toHaveLength(2);
+    expect(['http://r0', 'http://r1', 'http://proxy'].map(b => pay.keyAt(b))).toEqual([TEST_ATTESTERS[0]!.pub, TEST_ATTESTERS[1]!.pub, undefined]);
+  }, 120_000);
 });
 
 describe('a drawn person checks holders, between complete devices', () => {

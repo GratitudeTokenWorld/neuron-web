@@ -5,10 +5,11 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { generateKeyPair, sign } from '../src/engine/core/keys.js';
+import { generateKeyPair, sign, verify } from '../src/engine/core/keys.js';
 import { hashHex, utf8ToBytes, type Hex } from '../src/engine/core/hash.js';
 import { signDayShelf } from '../src/engine/content/day-check.js';
 import { myPayPayload, shelfLines, signLines, type HeldLine, type Storer } from '../src/engine/content/day-pay.js';
+import { gotPayload } from '../src/engine/content/intake.js';
 import { COLLECT_PERIODS, PERIOD_DAYS } from '../src/engine/content/escrow.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { shelfRootOf } from '../src/engine/content/shelf-root.js';
@@ -47,7 +48,7 @@ async function get(r: Relay, url: string): Promise<unknown> {
   (url.startsWith('/day-pay') ? r.mod.handleDayPay : r.mod.handleShelfDay)(req as never, res as never);
   return status === 200 ? JSON.parse(body) : null;
 }
-const archive = { personOf: (p: Hex) => p as Hex | undefined, reservedOf: () => GB };
+const archive = { personOf: (p: Hex) => p as Hex | undefined, humanOf: (p: Hex) => p as Hex | undefined, reservedOf: () => GB };
 const tick = async (now: number, which: Relay[] = relays): Promise<void> => {
   for (const r of which) if (!r.down) {
     const peers = relays.filter(x => x !== r);
@@ -144,6 +145,28 @@ describe('two relays close a period', () => {
     expect(pay(relays[1], h1)).toEqual({ paid: 2700n, paidThrough: P });
   });
 
+  it('one that lost its disk after the last day of a period signs nothing of days the other has not been asked about', async () => {
+    await tick(D * DAY); lines(D * DAY);
+    await days(D, D + 30);                                    // the second one closed the period; the first has not heard so
+    relays[0].mod = await start(relays[0].key, relays[0].file + '.new');
+    for (let i = 1; i < 6; i++) await tick(after(D + 29) + i * 60_000);
+    for (const r of relays) expect([pay(r, h1), pay(r, owner)]).toEqual([{ paid: 2700n, paidThrough: P }, { paid: 30n * 850n, paidThrough: P }]);
+  });
+
+  it('lines whose bytes no number adds up exactly hold up nobody\'s pay', async () => {
+    const big = 2 ** 49, huge = { ...archive, reservedOf: () => big }, sizes = [big, big - 1, big - 3, 7];
+    await tick(D * DAY); lines(D * DAY);
+    const devices = sizes.map(() => generateKeyPair());
+    for (const r of relays) {
+      r.storers = () => [{ owner: owner.pub, person: owner.pub, fee: FEE, reserved: GB }, { owner: other.pub, person: other.pub, fee: 1n, reserved: big }];
+      expect(r.mod.acceptLines(N, give(devices.map((d, i) => [d, sizes[i]!]), D * DAY, other), huge, D * DAY)).toBe('stored');
+      expect(r.mod.acceptLines(N, give([[devices[0]!, big + 1]], D * DAY + 1, other), huge, D * DAY + 1)).toBe('malformed');
+    }
+    await days(D, D + 30, day => { morning(day); morning(day, relays, devices); });
+    for (let i = 0; i < 3; i++) await tick(after(D + 30) + i * 60_000);
+    for (const r of relays) expect(pay(r, h1)).toEqual({ paid: 2700n, paidThrough: P });
+  });
+
   it('a restart in between changes nothing', async () => {
     await tick(D * DAY); lines(D * DAY);
     await days(D, D + 7);
@@ -206,9 +229,30 @@ describe('an owner\'s lines', () => {
     expect(put(give([[h1, 10 * GB + 1]], at))).toBe('more-than-reserved');
     expect(put(give([[h1, 10 * GB]], at))).toBe('stored');
     expect(put(give([[h2, 1]], at + 1))).toBe('more-than-reserved');
-    expect(put(give([[h1, 10 * GB - 1], [h2, 1]], at + 2))).toBe('stored');
+    expect(put(give([[h1, 10 * GB - 1], [h2, 1]], at + 2))).toBe('more-than-reserved');                 // what was given up still counts
     expect(put(give([[h1, 10 * GB - 2]], at + 3), at, { reservedOf: () => 1 })).toBe('stored');       // less is always taken
+    expect(put(give([[h2, 1]], at + 3 * DAY), at + 3 * DAY)).toBe('stored');                            // the days a shelf may name it are over
     expect(put(give([[h1, 1]], at), at, { personOf: () => undefined })).toBe('not-a-person');
+  });
+  it('handed round from friend to friend, the same room is taken once: those who keep the files are not left with a part', () => {
+    const friends = [other, h2, ...Array.from({ length: 8 }, () => generateKeyPair())];
+    expect(put(give([[h1, 10 * GB]], at))).toBe('stored');
+    friends.forEach((f, i) => {
+      expect(put(give([[h1, 0], [f, 10 * GB]], at + 2 * i + 1), at + 2 * i + 1)).toBe('more-than-reserved');
+      expect(put(give([[h1, 10 * GB]], at + 2 * i + 2), at + 2 * i + 2)).toBe('stored');
+    });
+    expect(relays[0].mod.linesFor(N, owner.pub, archive, at).given).toMatchObject([{ holder: h1.pub, bytes: 10 * GB, stands: 10 * GB }]);
+    expect(put(give([[h1, 0]], at + 50), at + 50)).toBe('stored');                                      // nor in two messages
+    expect(put(give([[h2, 1]], at + 51), at + 51)).toBe('more-than-reserved');
+  });
+  it('says what still counts of a line given up, and changes a line only so often', () => {
+    put(give([[h1, 100]], at)); put(give([[h1, 40]], at + 1), at + 1);
+    const given = (now: number) => relays[0].mod.linesFor(N, owner.pub, archive, now).given;
+    expect(given(at)).toMatchObject([{ bytes: 40, stands: 100 }]);
+    expect(given(at + 3 * DAY)).toMatchObject([{ bytes: 40, stands: 40 }]);
+    const said = Array.from({ length: 100 }, (_, i) => put(give([[h1, i % 2]], at + 2 + i), at + 2 + i));
+    expect([said.filter(s => s === 'stored').length, said.at(-1)]).toEqual([78, 'not-now']);
+    expect(put(give([[h2, 5]], at + 200), at + 200)).toBe('stored');                                    // the others' lines go on
   });
   it('the newest of a holder counts; an old message brings nothing back', () => {
     const old = give([[h1, 100]], at);
@@ -229,7 +273,7 @@ describe('an owner\'s lines', () => {
 });
 
 describe('who got files lately', () => {
-  const MB = 1024 ** 2, at = D * DAY, rich = { personOf: (p: Hex) => p as Hex | undefined, reservedOf: () => 100 * MB };
+  const MB = 1024 ** 2, at = D * DAY, rich = { ...archive, reservedOf: () => 100 * MB };
   const put = (to: Array<[Key, number]>, now: number, of = owner, a = rich) => relays[0].mod.acceptLines(N, give(to, now, of), a, now);
   const got = (now = at, a = rich, r = relays[0].mod) => Object.fromEntries(r.intakesOf(N, [h1.pub, h2.pub, other.pub], a, now).map(([p, b]) => [p, Math.round(b / MB)]));
 
@@ -268,7 +312,24 @@ describe('who got files lately', () => {
   });
 });
 
+describe('what a relay tells anybody about who got files', () => {
+  it('is signed, to the question it was asked, by a referee that has counted something', () => {
+    const at = D * DAY, r = relays[0], refs = relays.map(x => x.key.pub), asked = [h2.pub, h1.pub];
+    expect(r.mod.gotAnswer(N, asked, archive, refs, r.key, at)).toBeUndefined();
+    r.mod.acceptLines(N, give([[h1, 40 * 1024 ** 2]], at), { ...archive, reservedOf: () => 1024 ** 3 }, at);
+    const a = r.mod.gotAnswer(N, asked, archive, refs, r.key, at)!;
+    expect(a).toMatchObject({ by: r.key.pub, ts: at, of: [[h1.pub, 40 * 1024 ** 2]] });
+    expect([verify(a.sig, gotPayload(N, asked, at, a.of), a.by), verify(a.sig, gotPayload(N, [h1.pub], at, a.of), a.by)]).toEqual([true, false]);
+    expect(r.mod.gotAnswer(N, asked, archive, refs, other, at)).toBeUndefined();
+  });
+});
+
 describe('a holder\'s shelf', () => {
+  it('counts for a line whose owner\'s device was revoked that morning', () => {
+    const now = D * DAY; lines(now);
+    const post = shelf(h1, D, relays[0].mod.linesFor(N, h1.pub, archive).held);
+    expect(relays[0].mod.acceptShelf(N, post, { ...archive, personOf: p => (p === owner.pub ? undefined : p) }, now)).toBe('stored');
+  });
   it('is one a day, of lines that are there, with the root they give', () => {
     const now = D * DAY, take = (post: unknown, a = archive) => relays[0].mod.acceptShelf(N, post, a, now);
     lines(now);

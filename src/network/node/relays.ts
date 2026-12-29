@@ -42,6 +42,12 @@ export class RelayBases {
     return [...bases];
   }
 
+  /** The same, with those the app was built with before those somebody announced. */
+  bakedFirst(): string[] {
+    const baked = new Set(['', ...[...this.src.bootstrapAddrs()].map(a => this.src.httpBase(a))]);
+    return [...baked, ...this.bases().filter(b => !baked.has(b))];
+  }
+
   /**
    * Feed an archive query's per-base outcome into the relay registry, so a dead
    * base is retired after RELAY_FAIL_EVICT consecutive failures instead of being

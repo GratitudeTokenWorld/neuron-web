@@ -26,6 +26,8 @@ const rising = <T>(xs: readonly T[], by: (x: T) => string): boolean => xs.every(
 
 /** Holders in one message; an owner of more sends several. ASSUMED. */
 export const MAX_LINES = 200;
+/** On one line. A sum of what an owner may list stays an exact number (escrow.ts `paysFor`). */
+const MAX_LINE_BYTES = 2 ** 49;
 /** `bytes` 0: it keeps nothing for me any more. */
 export interface Line { holder: Hex; filesRoot: Hex; bytes: number }
 /**
@@ -48,7 +50,7 @@ export function signLines(p: Omit<LinesPost, 'sig'>, signer: (payload: string) =
 export function parseLines(raw: unknown, network: string): LinesPost | null {
   const p = raw as LinesPost | null;
   if (!p || p.network !== network || !isKey(p.owner) || !isPart(p.part) || !isCount(p.number) || !Array.isArray(p.lines) || p.lines.length === 0 || p.lines.length > MAX_LINES) return null;
-  if (!p.lines.every(l => l && isKey(l.holder) && isHash(l.filesRoot) && isCount(l.bytes)) || !rising(p.lines, l => l.holder)) return null;
+  if (!p.lines.every(l => l && isKey(l.holder) && isHash(l.filesRoot) && isCount(l.bytes) && l.bytes <= MAX_LINE_BYTES) || !rising(p.lines, l => l.holder)) return null;
   const post = { network, owner: p.owner, part: p.part, number: p.number, lines: p.lines.map(({ holder, filesRoot, bytes }) => ({ holder, filesRoot, bytes })) };
   return signed(p.sig, linesPayload(post), p.owner) ? { ...post, sig: p.sig } : null;
 }
@@ -101,14 +103,15 @@ export const myPayAnswerPayload = (askSig: string, bodyHash: Hex): string => `my
 const isLine = (l: { part: string; number: number; filesRoot: Hex; bytes: number } | null): boolean => !!l && isPart(l.part) && isCount(l.number) && isHash(l.filesRoot) && isCount(l.bytes);
 /** `pay`: what can be collected, by period (earned, back), and the periods under way (days so far, earned before the burn, paid to others, back). */
 export interface MyPay {
-  held: HeldLine[]; given: Array<{ holder: Hex; part: string; number: number; filesRoot: Hex; bytes: number }>;
+  /** `stands`: the most any version of the line that still counts was over; that much of what the owner may list is taken. */
+  held: HeldLine[]; given: Array<{ holder: Hex; part: string; number: number; filesRoot: Hex; bytes: number; stands: number }>;
   pay?: { closed: Array<[period: number, earned: string, back: string]>; open: Array<[period: number, days: number, gross: string, spent: string, back: string]> };
 }
 /** What a relay answered, or undefined for what is no answer. */
 export function parseMyPay(raw: unknown): MyPay | undefined {
   const r = raw as MyPay | null | undefined;
   if (!r || !Array.isArray(r.held) || !Array.isArray(r.given)) return undefined;
-  if (!r.held.every(l => isLine(l) && isKey(l.owner) && isKey(l.person)) || !r.given.every(l => isLine(l) && isKey(l.holder))) return undefined;
+  if (!r.held.every(l => isLine(l) && isKey(l.owner) && isKey(l.person)) || !r.given.every(l => isLine(l) && isKey(l.holder) && isCount(l.stands))) return undefined;
   const row = (x: unknown, counts: number, amounts: number): boolean => Array.isArray(x) && x.length === counts + amounts && x.slice(0, counts).every(isCount) && x.slice(counts).every(a => typeof a === 'string' && AMOUNT.test(a));
   const pay = r.pay && Array.isArray(r.pay.closed) && Array.isArray(r.pay.open) && r.pay.closed.every(x => row(x, 1, 2)) && r.pay.open.every(x => row(x, 2, 3)) ? r.pay : undefined;
   return { held: r.held, given: r.given, ...(pay ? { pay } : {}) };
@@ -199,7 +202,7 @@ export type Month = Map<Hex, Sum>;
 
 /**
  * Adds a day to its period. `linesOf`: the lines of a shelf all referees took, by its root. Every storer's fee is handed out or goes back, to the milli. A line
- * for the owner's own person earns nothing, and what an owner without a lock lists does not either.
+ * for the owner's own person earns nothing, and what an owner without a lock lists does not either. All or nothing: a throw leaves the month as it was.
  */
 export function addDay(month: Month, statements: readonly DayStatement[], linesOf: (holder: Hex, root: Hex) => ReadonlyArray<{ owner: Hex; bytes: number }>): void {
   const sum = (person: Hex): Sum => { let s = month.get(person); if (!s) month.set(person, s = { gross: 0n, spent: 0n, back: 0n }); return s; };
@@ -212,11 +215,12 @@ export function addDay(month: Month, statements: readonly DayStatement[], linesO
       if (l) l.push({ holder: h.person, bytes }); else shares.set(owner, [{ holder: h.person, bytes }]);
     }
   }
-  for (const o of storers.values()) {
-    if (o.fee === 0n) continue;
-    const lines = shares.get(o.owner) ?? [], listed = lines.reduce((n, l) => n + l.bytes, 0);
-    // A line given up counts a day or two beside the one in its place: then all of them share.
-    const { earned, back } = splitDay(o.fee, Math.max(o.reserved, Math.ceil(listed / PAID_COPIES)), lines);
+  const copies = BigInt(PAID_COPIES), splits = [...storers.values()].filter(o => o.fee > 0n).map(o => {
+    const lines = shares.get(o.owner) ?? [], listed = lines.reduce((n, l) => n + BigInt(l.bytes), 0n), over = (listed + copies - 1n) / copies;
+    // More than ten times what is reserved only while the owner has just reserved less: then all of them share.
+    return { o, ...splitDay(o.fee, over > BigInt(o.reserved) ? over : BigInt(o.reserved), lines) };
+  });
+  for (const { o, earned, back } of splits) {
     for (const [person, n] of earned) sum(person).gross += n;
     const s = sum(o.person);
     s.back += back;

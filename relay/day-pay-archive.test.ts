@@ -83,6 +83,11 @@ describe('what the archive says about storers', () => {
     expect([archiveOf(N).reservedOf(pub(a)), archiveOf(N).reservedOf(pub(b)), archiveOf(N).personOf(pub(b)), archiveOf(N).personOf('02' + 'ab'.repeat(32))]).toEqual([31 * GB, 0, pub(b), undefined]);
   });
 
+  it('a lock that ran dry pays for no lines, whatever its last checkpoint reserved', () => {
+    const a = open(T0); store(a, T0 + 1, [], 30n); put(a);
+    expect([storersOn(N, D + 30).map(s => s.reserved), archiveOf(N).reservedOf(pub(a))]).toEqual([[31 * GB], 0]);
+  });
+
   it('a checkpoint this relay signed and nobody has shown counts as if it were there', () => {
     const a = open(T0); store(a, T0 + 1); put(a);
     const now = T0 + 10 * DAY, v = cosignerView(N, engineBlockStore, now), h = head(a);
@@ -96,7 +101,7 @@ describe('what the archive says about storers', () => {
     store(d, T0 + DAY, [a]);
     revoke(a, d, head(d));
     put(a, d);
-    expect(archiveOf(N).personOf(pub(d))).toBeUndefined();
+    expect([archiveOf(N).personOf(pub(d)), archiveOf(N).humanOf(pub(d))]).toEqual([undefined, pub(a)]);
     expect(storersOn(N, D + 20)).toEqual([{ owner: pub(d), person: pub(a), fee: F, reserved: 31 * GB }]);
   });
 });

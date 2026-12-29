@@ -6,9 +6,15 @@
  * Counted by the relays from the owners' paid lines (relay/day-pay.ts), never from the device's word: a device that hides what it got would be first for ever,
  * and 5 % of them would take 70 % of the copies (sim/placement.ts → ringCapture).
  */
+import { hashHex, utf8ToBytes } from '../core/hash.js';
 import { STORAGE_EPOCH_MS } from './provider-ledger.js';
 
 export interface Intake { bytes: number; at: number }
+
+/** What a referee says the people behind the accounts it was asked about got lately; who is not in it got nothing. Signed: anybody may run a relay, and one that adds to it sends whom it likes to the back. */
+export interface GotAnswer { by: string; ts: number; of: Array<[string, number]>; sig: string }
+export const gotPayload = (network: string, asked: readonly string[], ts: number, of: ReadonlyArray<readonly [string, number]>): string =>
+  `got-lately-v1|${network}|${ts}|${hashHex(utf8ToBytes(JSON.stringify([asked, of])))}`;
 
 /** ASSUMED: long enough that a night without new files changes nothing, short enough that a month without them clears it. */
 const HALF_LIFE_MS = 7 * STORAGE_EPOCH_MS;
@@ -20,7 +26,5 @@ export function intakeAt(i: Intake | undefined, now: number): number {
   return left < NOTHING_BYTES ? 0 : left;
 }
 
-/** `bytes` more, or what another counted if that is more: both only halve with time, so the larger is the one that missed nothing. */
 export const intakeAfter = (i: Intake | undefined, bytes: number, now: number): Intake => ({ bytes: raw(i, now) + bytes, at: now });
-export const intakeAtLeast = (i: Intake | undefined, bytes: number, now: number): Intake => ({ bytes: Math.max(raw(i, now), bytes), at: now });
 const raw = (i: Intake | undefined, now: number): number => (i ? i.bytes * 0.5 ** (Math.max(0, now - i.at) / HALF_LIFE_MS) : 0);

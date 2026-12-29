@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { intakeAfter, intakeAt, intakeAtLeast } from './intake';
+import { intakeAfter, intakeAt } from './intake';
 import { STORAGE_EPOCH_MS } from './provider-ledger';
 
 const GB = 1024 ** 3, WEEK = 7 * STORAGE_EPOCH_MS;
@@ -12,11 +12,9 @@ describe('what a person got to keep lately', () => {
     expect(intakeAt(undefined, 5)).toBe(0);
   });
 
-  it('adds to what is left; another\'s count counts only when it is more', () => {
+  it('adds to what is left', () => {
     const i = intakeAfter(intakeAfter(undefined, 8 * GB, 0), GB, WEEK);
     expect(intakeAt(i, WEEK)).toBe(5 * GB);
-    expect(intakeAt(intakeAtLeast(i, 2 * GB, WEEK), WEEK)).toBe(5 * GB);
-    expect(intakeAt(intakeAtLeast(i, 6 * GB, WEEK), WEEK)).toBe(6 * GB);
   });
 
   it('a clock that went back does not make it more', () => {

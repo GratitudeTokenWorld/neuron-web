@@ -77,7 +77,7 @@ import { PieceNotes } from './storage/piece-notes';
 import { fileBlocks } from './smoke/pieces';
 import type { PieceBlock } from '../engine/content/line-names';
 import { paySoFar, readyPay, type MyPay, type ReadyPay } from '../engine/content/day-pay';
-import { payPeriodOf } from '../engine/content/escrow';
+import { paysFor, payPeriodOf } from '../engine/content/escrow';
 import { dayOf } from '../engine/content/checker-draw';
 import { anchorBefore } from '../engine/core/checkpoint';
 import { priorityOrder } from '../engine/content/publish-commitment';
@@ -210,7 +210,7 @@ export class StorageManager extends EventEmitter {
   private presenceTransport?: PresenceTransport;
 
   /** What each provider got to keep lately: whose turn it is (selection.ts → pickSpread). */
-  private readonly intakes = new Intakes();
+  private readonly intakes = new Intakes({ network: () => this.ledger.network, referees: () => this.ledger.identityPolicy.trustedAttesters });
 
   /** Holders a receipt named, queued for this owner's own probe (nominations.ts, D7). */
   private readonly nominations: Nominations;
@@ -463,7 +463,7 @@ export class StorageManager extends EventEmitter {
     this.ownerLines = new OwnerLines({
       store, network: drawn.network, sign: drawn.sign,
       owners: () => [...this.localKeys.values()].map(k => engineKeysFromAppPrivate(k.priv)),
-      reservedOf: owner => storageLockOf(this.ledger.getAccountChain(owner))?.lock.bytes ?? 0,
+      reservedOf: owner => { const l = storageLockOf(this.ledger.getAccountChain(owner))?.lock; return l ? paysFor(l, dayOf(Date.now())) : 0; },
       deviceId: getDeviceId,
       isOwn: (owner, cid) => this.files.isOwn(cid, owner),
       lastWithdrawal: () => this.files.lastWithdrawal(),

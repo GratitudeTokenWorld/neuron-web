@@ -194,7 +194,7 @@ export class NeuronNode extends EventEmitter {
       seats: (ask) => fetchSeats(this.relayResolveBases(), this.ledger.network, ask),
       report: (r) => postCheckResult(this.relayResolveBases(), this.ledger.network, r),
     });
-    this.storage.setPayBases(() => this.relayResolveBases());
+    this.storage.setPayBases(() => this.relays.bakedFirst());
     // Calibration results likewise (D11): posted by probers, asked about holders.
     this.storage.setCalibrationTransport({
       post: (body) => postCalibration(this.relayResolveBases(), this.ledger.network, body),

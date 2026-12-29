@@ -3,7 +3,7 @@
  * drawn for today, takes the signed results, and says once a day how many holders would have been paid. **Only logged**
  * (docs/research/2026-12-29/check-to-payment.md, order of building, 4).
  *
- * Kept: one result for each drawn person, holder and day, at most three a holder; gone two days later. The first stands: a holder that
+ * Kept: one result for each drawn person, holder and day, at most three a holder; once the day is counted only who passed over what, for LATE_DAYS. The first stands: a holder that
  * did badly before one of a person's devices gets no second try before another.
  */
 import type { IncomingMessage, ServerResponse } from 'http';
@@ -15,7 +15,7 @@ import { verify } from '../src/engine/core/keys.js';
 import { heardOn, isRevoked, personsOf, ringOf } from './attendance.js';
 import { DAY_CHECKS_FILE } from './config.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
-import { ownPassed } from './own-checks.js';
+import { LATE_DAYS, ownPassed } from './own-checks.js';
 import { durableSaver, readStored } from './persist.js';
 import { checkAndRecordIp, DAY_CHECK_IP_MAX, getClientIp, ipDayCheckLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
 
@@ -30,10 +30,10 @@ const HEARD_SLOTS = 3;
 /** Results of a day are counted this long after it ended. */
 const COUNT_AFTER_MS = STORAGE_EPOCH_MS / 24;
 
-interface Day { /** `${holder} ${person}` → its result. */ results: Map<string, CheckResult>; counted: boolean }
+interface Day { /** `${holder} ${person}` → its result. */ results: Map<string, CheckResult>; counted: boolean; /** Of a counted day: holder → the shelf two people passed it over. */ passed?: Map<Hex, Hex> }
 const days = new Map<string, Day>();                    // `${network} ${day}`
 const seated = new Map<string, { at: number; day: number; byPerson: Map<Hex, Hex[]> }>();
-const saver = durableSaver(DAY_CHECKS_FILE, () => JSON.stringify([...days].map(([k, d]) => [k, d.counted, [...d.results]])));
+const saver = durableSaver(DAY_CHECKS_FILE, () => JSON.stringify([...days].map(([k, d]) => [k, d.counted, [...d.results], [...d.passed ?? []]])));
 
 /** The one person behind a device that may act for it. */
 function personOf(network: string, pub: Hex): Hex | undefined {
@@ -84,10 +84,21 @@ export function acceptResult(network: string, raw: unknown, now = Date.now()): R
 export const DRAWN_FROM = 20;
 /** Did this holder pass that day over this shelf: before two drawn people, or before this relay while there are few? */
 export function dayPassed(network: string, day: number, holder: Hex, root: Hex, humans: number): boolean {
-  if (humans < DRAWN_FROM) return ownPassed(network, day, holder) === root;
+  // Its own check is of a day on which they were few: from there on it makes none.
+  if (ownPassed(network, day, holder) === root) return true;
+  if (humans < DRAWN_FROM) return false;
+  const d = days.get(`${network} ${day}`);
+  if (d?.passed) return d.passed.get(holder) === root;
   let n = 0;
-  for (const r of days.get(`${network} ${day}`)?.results.values() ?? []) if (r.holder === holder && r.shelf === root && r.verdict === 'pass') n++;
+  for (const r of d?.results.values() ?? []) if (r.holder === holder && r.shelf === root && r.verdict === 'pass') n++;
   return n >= 2;
+}
+
+/** Holder → the shelf two people passed it over. Three are drawn, so no two shelves have two. */
+function passedOf(results: Iterable<CheckResult>): Map<Hex, Hex> {
+  const n = new Map<string, number>(), out = new Map<Hex, Hex>();
+  for (const r of results) if (r.verdict === 'pass') { const k = `${r.holder} ${r.shelf}`; n.set(k, (n.get(k) ?? 0) + 1); if (n.get(k) === 2) out.set(r.holder, r.shelf); }
+  return out;
 }
 
 /** What the day would have paid: a holder that two drawn people passed over the same shelf. */
@@ -114,10 +125,10 @@ export function countDay(network: string, day: number): string {
 /** Every minute: count the day that is over, once, and forget the ones before it. */
 export async function dayChecksTick(network: string, now = Date.now()): Promise<void> {
   const today = dayOf(now), over = today - 1, key = `${network} ${over}`;
-  for (const k of days.keys()) if (Number(k.split(' ')[1]) < over) { days.delete(k); saver.mark(); }
+  for (const k of days.keys()) if (Number(k.split(' ')[1]) < today - LATE_DAYS) { days.delete(k); saver.mark(); }
   if (now - today * STORAGE_EPOCH_MS >= COUNT_AFTER_MS && !days.get(key)?.counted) {
     if (days.has(key) || heardOn(network, over).size > 0) console.log(countDay(network, over));
-    days.set(key, { results: days.get(key)?.results ?? new Map(), counted: true });
+    days.set(key, { results: new Map(), counted: true, passed: passedOf(days.get(key)?.results.values() ?? []) });
     saver.mark();
   }
   await saver.save();
@@ -152,8 +163,8 @@ export async function handleCheckResult(req: IncomingMessage, res: ServerRespons
 }
 
 export async function loadDayChecks(): Promise<void> {
-  for (const [k, counted, results] of (await readStored(DAY_CHECKS_FILE) as Array<[string, boolean, Array<[string, CheckResult]>]> | null) ?? []) {
-    days.set(k, { counted, results: new Map(results) });
+  for (const [k, counted, results, passed] of (await readStored(DAY_CHECKS_FILE) as Array<[string, boolean, Array<[string, CheckResult]>, Array<[Hex, Hex]>]> | null) ?? []) {
+    days.set(k, { counted, results: new Map(results), ...(counted ? { passed: new Map(passed) } : {}) });
   }
 }
 export const saveDayChecks = (): Promise<void> => saver.save();

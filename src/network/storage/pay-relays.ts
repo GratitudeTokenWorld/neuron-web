@@ -9,6 +9,7 @@ import { verify } from '../../engine/core/keys';
 import type { OwnCheckTransport } from './own-check';
 
 export interface PayRelaysDeps {
+  /** Those the app was built with first: a referee's answer proves who gave it, not who passed it on. */
   bases: () => readonly string[];
   network: () => string;
   referees: () => ReadonlySet<string>;
@@ -33,23 +34,25 @@ export class PayRelays implements OwnCheckTransport {
     return all.every((b): b is string => b !== undefined) ? [...new Set(all)] : [];
   }
 
+  keyAt(relay: string): string | undefined { return [...this.at].find(([, b]) => b === relay)?.[0]; }
+
   /** What each referee has of this account. Undefined: one of them did not answer. */
   async mine(pub: string): Promise<MyPay[] | undefined> {
     const { deps } = this, network = deps.network(), referees = deps.referees(), ts = Date.now(), sig = deps.sign(myPayPayload(network, pub, ts), pub);
-    const q = new URLSearchParams({ network, pub, ts: String(ts), sig }), got = new Map<string, MyPay>();
-    await Promise.all(deps.bases().map(async (base) => {
+    const q = new URLSearchParams({ network, pub, ts: String(ts), sig }), got = new Map<string, { answer: MyPay; i: number }>();
+    await Promise.all(deps.bases().map(async (base, i) => {
       try {
         const r = await this.fetch(`${base}/my-pay?${q}`, {}, 8_000);
         if (!r.ok) return;
         const text = await r.text(), by = r.headers.get('x-referee') ?? '', under = r.headers.get('x-referee-sig') ?? '';
-        if (!referees.has(by) || got.has(by) || !verify(under, myPayAnswerPayload(sig, hashHex(utf8ToBytes(text))), by)) return;
+        if (!referees.has(by) || !verify(under, myPayAnswerPayload(sig, hashHex(utf8ToBytes(text))), by)) return;
         const answer = parseMyPay(JSON.parse(text));
-        if (!answer) return;
-        got.set(by, answer);
+        if (!answer || (got.get(by)?.i ?? Infinity) < i) return;
+        got.set(by, { answer, i });
         this.at.set(by, base);
       } catch { /* not there now */ }
     }));
-    return referees.size > 0 && [...referees].every(r => got.has(r)) ? [...got.values()] : undefined;
+    return referees.size > 0 && [...referees].every(r => got.has(r)) ? [...got.values()].map(g => g.answer) : undefined;
   }
 
   /** What it said, also to refuse. Undefined: nothing, or that it cannot say now. */

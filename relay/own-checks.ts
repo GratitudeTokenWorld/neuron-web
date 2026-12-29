@@ -3,7 +3,7 @@
  * signed shelf, but the holder comes for it: it asks "now?" with each sign of life, and at a moment of the day only the relay knows it is given the relay's one number.
  * Then the hash must be here within the limit, and the pieces with their proofs after it.
  *
- * One number a holder and day; that it was given is on disk before it is, or a restart would give a second try. Gone two days later.
+ * One number a holder and day; that it was given is on disk before it is, or a restart would give a second try. Gone after LATE_DAYS.
  */
 import { randomBytes } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
@@ -20,6 +20,8 @@ import { networkHeader, readJsonBody } from './http-util.js';
 import { durableSaver, readStored } from './persist.js';
 import { checkAndRecordIp, DAY_PAY_IP_MAX, getClientIp, ipDayPayLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
 
+/** What passed on a day is kept this long: a relay states a day only when the others answer, and a link between them may be down for days while holders pass at both. ASSUMED. */
+export const LATE_DAYS = 7;
 const CLOCK_MS = 10 * 60_000, PROOF_WITHIN_MS = 60_000;
 interface Own { /** When it is given the number. */ due: number; given?: true; /** The shelf it passed over. */ passed?: Hex; }
 /** Between the number and the proof; in memory: after a restart the day's one try is gone. */
@@ -39,13 +41,13 @@ export async function askOwn(network: string, raw: unknown, relay: { pub: Hex; p
   if (!few) return { refused: 'people are drawn' };
   const shelf = shelfOn(network, holder, today);
   if (!shelf) return { refused: 'no shelf of today' };                      // its signature was checked then: the key is one
-  if (!verify(q.sig, ownAskPayload(network, holder, q.ts), holder)) return { refused: 'malformed' };
+  if (!verify(q.sig, ownAskPayload(network, relay.pub, holder, q.ts), holder)) return { refused: 'malformed' };
   const key = keyOf(network, today, holder), left = (today + 1) * STORAGE_EPOCH_MS - now;
   let own = table.get(key);
   if (!own) {
     // It asks once in each part of a day; none is planned for the last two.
     own = { due: now + Math.floor((randomBytes(4).readUInt32BE() / 2 ** 32) * Math.max(0, left - (2 * STORAGE_EPOCH_MS) / DAY_SLOTS)) };
-    for (const k of table.keys()) if (Number(k.split(' ')[1]) < today - 1) table.delete(k);
+    for (const k of table.keys()) if (Number(k.split(' ')[1]) < today - LATE_DAYS) table.delete(k);
     table.set(key, own);
     saver.mark();
   }

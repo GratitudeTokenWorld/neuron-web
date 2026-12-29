@@ -19,7 +19,7 @@ describe('the timed check between complete devices', () => {
     const w = await world(12);
     await w.publish();
     // Who was asked to keep it is behind the others for the owner's next file, before any relay says so.
-    expect([...w.owner.inner.intakes.by.values()].map(i => Math.round(i.bytes)).slice(0, 3)).toEqual([150_000, 150_000, 150_000]);
+    expect([...w.owner.inner.intakes.given.values()].map(i => Math.round(i.bytes)).slice(0, 3)).toEqual([150_000, 150_000, 150_000]);
     const held = await w.having(), deps = w.owner.inner.timedCheckDeps, { results } = deps.memory;
     await held[0]!.store.deleteHeld(w.cids[1]!);
     for (let i = 0; i <= TIMED_SWEEPS; i++) {

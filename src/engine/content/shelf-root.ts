@@ -14,6 +14,8 @@ import { bytesToHex, concatBytes, hashHex, hexToBytes, utf8ToBytes, type Hex } f
 import { MerkleSumTree, sumRoot, verifySumProof, type FileLeaf, type SumProofStep } from './publish-commitment.js';
 
 export const WALK_STEPS = 100, PIECE = 1024;
+/** No block of a file is larger (smoke/manifest.ts: 8 MB); a petabyte of zeros in one block would have proofs that need no disk. */
+const MAX_BLOCK = 16 * 1024 ** 2;
 /** Three steps of four choose a person first, each equally often, so self-made files do not water the check down (burn-share.mjs). */
 const byPerson = (step: number): boolean => step % 4 !== 3;
 
@@ -118,7 +120,7 @@ const fileLeaf = (b: ShelfBlock): FileLeaf => ({ cid: `${called(b)}.${b.pieces}`
 export function filesTree(blocks: readonly ShelfBlock[]): MerkleSumTree {
   const sorted = inOrder(blocks);
   if (sorted.length === 0 || !ascending(sorted.map(called))) throw new RangeError('no block, or one twice');
-  if (!sorted.every(b => NAME.test(called(b)) && HASH.test(b.pieces) && Number.isSafeInteger(b.size) && b.size > 0)) throw new RangeError('a malformed block');
+  if (!sorted.every(b => NAME.test(called(b)) && HASH.test(b.pieces) && Number.isSafeInteger(b.size) && b.size > 0 && b.size <= MAX_BLOCK)) throw new RangeError('a malformed block');
   return new MerkleSumTree(sorted.map(fileLeaf));
 }
 
@@ -254,6 +256,7 @@ function stepError(root: ShelfRoot, i: number, h: Uint8Array, s: WalkStep): stri
   const lines = words(s.owner, 3), file = words(s.block, 2);
   if (!NAME.test(s.person) || !lines || !file || !HASH.test(s.owners.hash) || !HASH.test(s.other.hash)) return 'malformed';
   if (!Number.isSafeInteger(s.owners.sum) || s.owners.sum <= 0 || !(s.piece instanceof Uint8Array)) return 'malformed';
+  if (s.size > MAX_BLOCK) return 'a block larger than there are';
 
   const one = byPerson(i), leaf = { cid: `${s.person}.${s.owners.hash}.${s.owners.sum}`, sizeBytes: one ? 1 : s.owners.sum };
   const total = one ? root.people : root.bytes, used = sumRoot(leaf, s.peopleProof);

@@ -21,8 +21,8 @@ const signed = (sig: unknown, payload: string, by: Hex): boolean => typeof sig =
 /** A device asks a relay which holders it is drawn for; `ts`: its clock, so an answer cannot be asked for again by others for ever. */
 export const mySeatsPayload = (network: string, checker: Hex, ts: number): string => `my-seats-v1|${network}|${checker}|${ts}`;
 
-/** A holder asks a relay that checks by itself: now? (relay/own-checks.ts) */
-export const ownAskPayload = (network: string, holder: Hex, ts: number): string => `own-ask-v1|${network}|${holder}|${ts}`;
+/** A holder asks a relay that checks by itself: now? (relay/own-checks.ts) Names the relay, or whoever got it could use up the day's one number at another. */
+export const ownAskPayload = (network: string, relay: Hex, holder: Hex, ts: number): string => `own-ask-v2|${network}|${relay}|${holder}|${ts}`;
 
 export interface Seat { network: string; day: number; holder: Hex; checker: Hex; /** The checker's. */ person: Hex; referee: Hex; sig: string }
 const seatPayload = (s: Omit<Seat, 'sig'>): string => `seat-v1|${s.network}|${s.day}|${s.holder}|${s.checker}|${s.person}|${s.referee}`;

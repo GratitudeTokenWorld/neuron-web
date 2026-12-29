@@ -1389,7 +1389,7 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   person got least to keep lately for the space they have free gets it; differences under a twentieth of that space do not count, and then the farthest does. The place is the time zone the device states (`engine/content/places.ts`), unproven; one that states none counts as 2,000 km away. DERIVED in
   `sim/placement.ts`: 3,700–3,800 km between copies, against 3,062 with one a time zone. What a person got is a count
   that halves every week (`engine/content/intake.ts`). The relays keep it from the owners' paid lines, an owner counted for no more at a time than it pays to have
-  kept (`relay/day-pay.ts` → `intakesOf`), and answer it with `GET /presence`; the owner adds what it just gave (`storage/intakes.ts`). It is not the device's word:
+  kept (`relay/day-pay.ts` → `gotAnswer`), and answer it with `GET /presence`, each referee under its signature; the owner takes the least of their counts and adds what it just gave (`storage/intakes.ts`). It is not the device's word:
   under a plain line, hiding it brought 5 % of the devices 70 % of the copies; under this one 37 %, against 28 % with no line at all (`ringCapture`). What
   is left: files of owners that pay nothing have no lines and are not counted; one lying relay can send others to the back, for the client takes the highest count.
 - **Selection skips the lease filter for one `STORAGE_TICK_MS` after start**
@@ -2126,12 +2126,12 @@ asked first and registered holders only on a miss, so popularity adds capacity.
 | Rule | Where | Enforced |
 |---|---|---|
 | Every linked block carries the account's `storedBytes` unchanged except on a `storage-commit`, whose `storageCharge` is exactly three days of what it adds | `chainStepError` → `raiseFee` (`engine/core/chain-step.ts`, `content/escrow.ts`), on held chains and light (G2) claims | **consensus** |
-| The storage lock drains by the day at what the checkpoint before reserved; it takes in only shown balance and gives back only what is above a month's fee | `checkpointBlockError` → `storageFieldsError` (`engine/core/checkpoint.ts`) | **consensus** |
+| The storage lock drains by the day at what the checkpoint before reserved; it takes in only shown balance, gives back only what is above a month's fee, and reserves more than is stored only over a month's fee | `checkpointBlockError` → `storageFieldsError` (`engine/core/checkpoint.ts`) | **consensus** |
 | `paid` is new balance, and `paidThrough` only rises | `checkpointBlockError` | **consensus**, on k referees' signatures |
 | The amount of `paid` | each referee, from the rows all of them signed (`relay/checkpoints.ts`) | **k referees** |
 | A block of a type with no rule is refused, whatever balance it names | `checkLinkedBlock`, `isBlockType` | **consensus** |
 | A `storage-commit` has a 64-hex Merkle-sum root, a file count, no bytes without files | `storageCommitError` (`ledger/engine/block-rules.ts`) | **consensus** (shape) |
-| Lines of an owner say no more than ten copies of what it reserved | `relay/day-pay.ts` | **k referees** |
+| Lines of an owner, those given up in the last two days included, say no more than ten copies of what its lock still pays for | `relay/day-pay.ts` | **k referees** |
 | The committed `storedBytes` equals what the account asks holders to keep | `storage-commit` (declared) | ⚠ **declared**, limited by the lines (S36) |
 | Custody follows coverage: a lapsed account's files beyond the free prefix are not repaired | `StorageCommits.isCovered` | **owner-side** (S36) |
 

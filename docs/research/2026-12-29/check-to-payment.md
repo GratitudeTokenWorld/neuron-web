@@ -26,6 +26,7 @@ bytes and day, `D1` this one's day, `fee(B)` = 1/30 of 10 UNIT per GiB beyond th
 - *Then the storer adds or takes back:* `locked` is the rest plus what moves in from the balance, or less what moves out. It may take back anything above
   `30 × fee(B1)`, with B1 the bytes now stored. After a deletion B1 is smaller, so the days not yet begun come back; the day begun is paid.
 - It may add at most `balance − pending` of the same statement: credit not shown yet (D16) could otherwise be paid out to friends as good UNIT.
+- It may reserve more than it stores only with 30 days of that fee in the lock. Without the rule an empty lock could reserve a petabyte for nothing, and every bound below is counted from what is reserved.
 - `balance` and `locked` change by the same amount. Everything is checked from this block, its parent and the previous checkpoint, by every node.
 
 **A checkpoint kept back.** An account could keep a cosigned checkpoint that takes 334 days back until a close has paid them: UNIT from nothing (shown by a
@@ -44,7 +45,8 @@ the owners leave their lines with the referees, a referee can work out a holder'
 - **A line** is `(owner, part, holder, number, filesRoot, bytes)`, `part` naming which of the owner's own devices published these files (each device knows only its own): this holder keeps these blocks for this owner. Nothing of it is on the chain: lines change with every copy that moves. The owner signs what changed, all its holders in one message, and
   sends it to every referee, at most about once a day. A referee keeps the newest line of each pair, and the one before it for three days; `bytes` 0 ends it. Only owners who pay have lines.
 - `number` is the owner's own clock, which orders nobody's lines but its own.
-- A referee refuses lines that together say more than `10 × reserved` of the owner's last checkpoint. So an owner that lists a friend with a large number has no room for its real holders, who see at the referees that they have no line, and
+- A referee refuses lines that together say more than `10 × reserved` of the owner's last checkpoint, and `reserved` counts only while the lock still pays for a whole day (`paysFor`). A line given up or made smaller takes its room for the two days a shelf
+  may still name it; an owner could else hand the same room to one friend after another all day, and its real holders would share the fee with all of them. The price: a holder that takes a lost one's place may wait two days for its line. So an owner that lists a friend with a large number has no room for its real holders, who see at the referees that they have no line, and
   keep only the free gigabyte (three days of grace).
 - `filesRoot` is the sum tree over `(name, root over its pieces of 1 KB, size)` of each block. The name is `hash(secret of the pair, block)`, the secret from both keys (ECDH), so neither a referee nor a checker learns which files they are. The root over the pieces comes
   with the file's manifest, 32 bytes for each 8 MB: the owner makes it at the upload and need not have the file later; the holder works it out from the bytes it got, and takes no line that is not so.
@@ -135,6 +137,22 @@ day's ring and send each checker its seats with the neighbours' proofs, or every
    - *A checker writes down that it gave its number before it gives it*, or a restart would give the holder a second try.
 5. The chain: statement fields, D2's charge out. **A wipe. Written 2026-12-29 on the branch `storage-pay`, not deployed.** 6. Close and collect, by daily statements: **written 2026-12-29 on the same branch**, relays and devices, and pay per read removed. 7. Stand-ins paid. 8. The week rule. 9. Extra copies, their own design.
    **7 to 9 need no wipe:** they change what relays add up in a day and what devices send them, not a field of the chain. So the reset for 5 and 6 need not wait for them.
+
+### What the attack on 5 and 6 found (2026-12-29)
+
+One agent, with scripts that ran; each is now a test. The arithmetic of the lock, collecting once, sub-accounts and the signed rows held. What did not, and what was changed:
+
+| found | changed |
+|---|---|
+| Lines handed round between friends: ten of them took ten elevenths of a fee while the real holders kept every byte | what was given up still takes its room (section 2) |
+| An empty lock could reserve a petabyte; its lines then sent every other provider to the back of the line for new files | the 30 days' fee for more than is stored; a dry lock pays for no lines |
+| Bytes past 2^53 made one day's sum throw at every referee, each minute: no period closed again, for anybody | sums as whole numbers of any size, 512 TB a line at most, and a day that throws pays nobody and is passed over |
+| A referee whose disk was lost in the first hour of a period signed days again that the other had closed: that period paid nobody | it signs no day it has not asked the others about |
+| A block of a petabyte of zeros has proofs that need no disk | no block over 16 MB on a shelf |
+| A link between the referees that was down for two days cost holders those days, though they had passed at both | who passed is kept seven days |
+| Any relay could say who had got files lately, unsigned | only referees, signed over the question; of their counts the least |
+| Each of 200 lines in a message read the owner's whole chain since its checkpoint | read once, from the checkpoint alone |
+| A holder's "now?" to one referee could be handed on to another; a device revoked in the morning voided the shelves that named it | the question names its referee; a line counts for the human its key was a device of |
 
 ### Step 7, how a stand-in could be paid (2026-12-29, not built, not attacked)
 

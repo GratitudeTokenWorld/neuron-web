@@ -6,7 +6,7 @@ import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { checkMePayload } from '../src/engine/content/checker-draw.js';
 import { mySeatsPayload, parseSeat, signResult, type CheckResult } from '../src/engine/content/day-check.js';
 import { attendanceTick, clearAttendance, noteHeard, ringOf } from './attendance.js';
-import { acceptResult, clearDayChecks, countDay, dayChecksTick, handleCheckResult, handleSeats, loadDayChecks, saveDayChecks, seatsFor } from './day-checks.js';
+import { acceptResult, clearDayChecks, countDay, dayChecksTick, dayPassed, handleCheckResult, handleSeats, loadDayChecks, saveDayChecks, seatsFor } from './day-checks.js';
 import { archiveEngineBlock, clearEngineBlocks } from './engine-blocks.js';
 import { encodeBlock } from '../src/engine/core/block.js';
 import { TestChain } from './test-chains.js';
@@ -75,7 +75,7 @@ describe('the drawn checks at a relay', () => {
     expect(countDay(N, D)).toContain('0 of 1 checked holder(s) would be paid, for 0.0 MB; 7 more');
   });
 
-  it('counts a day once, an hour after it ended, by two passes over the same shelf; a restart keeps it, and two days later it is gone', async () => {
+  it('counts a day once, an hour after it ended, by two passes over the same shelf; a restart keeps it; who passed over what stays while another relay may be away', async () => {
     const all = await people(8), by = (p: string) => all.find(a => a.pub === p)!;
     const [good, split] = all as [Who, Who], g = ringOf(N, D)!.seatsOf(good.pub, good.pub), s = ringOf(N, D)!.seatsOf(split.pub, split.pub);
     for (const p of g) acceptResult(N, result(by(p), good.pub), NOON);
@@ -95,6 +95,12 @@ describe('the drawn checks at a relay', () => {
     clearDayChecks();
     await loadDayChecks();
     expect(countDay(N, D)).toContain('0 result(s)');
+    const passed = () => [dayPassed(N, D, good.pub, 'ab'.repeat(32), 20), dayPassed(N, D, good.pub, 'cd'.repeat(32), 20), dayPassed(N, D, split.pub, '0'.repeat(64), 20)];
+    expect(passed()).toEqual([true, false, false]);
+    await dayChecksTick(N, after + 6 * DAY);
+    expect(passed()[0]).toBe(true);
+    await dayChecksTick(N, after + 7 * DAY);
+    expect(passed()[0]).toBe(false);
   });
 
   it('over HTTP: a question only from the device itself, now; a result from anybody who may', async () => {

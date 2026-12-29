@@ -99,6 +99,14 @@ describe('the walk', () => {
     expect(await one.shelf.walk('n1', reader(one.disk), () => true)).toBeUndefined();
   });
 
+  it('no block is larger than a file\'s blocks are: a petabyte of zeros has proofs that need no disk', async () => {
+    const pieces = hex('zeros'), of = (size: number) => () => filesTree([{ cid: 'z', size, pieces }]);
+    expect(of(16 * 1024 ** 2)).not.toThrow();
+    expect(of(16 * 1024 ** 2 + 1)).toThrow(/malformed/);
+    const h = some(), { hash, steps } = await answer(h);
+    expect(walkError(h.shelf.root, 'n1', hash, steps.map((s, i) => (i === 0 ? { ...s, size: 2 ** 50 } : s)))).toBe('step 1: a block larger than there are');
+  });
+
   it('no part of a step can be another\'s: each field changed is found', async () => {
     const h = some(), { hash, steps } = await answer(h);
     const changes: Array<(s: WalkStep) => Partial<WalkStep>> = [

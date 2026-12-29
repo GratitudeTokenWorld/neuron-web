@@ -25,7 +25,7 @@ import type { JudgeService } from './judge/service.js';
 import type { AttesterKey } from './identity-keys.js';
 import { handleDay, humansOn, refereesOf } from './attendance.js';
 import { DRAWN_FROM, handleCheckResult, handleSeats } from './day-checks.js';
-import { handleDayPay, handleLines, handleMyPay, handleShelf, handleShelfDay, intakesOf } from './day-pay.js';
+import { handleDayPay, handleLines, handleMyPay, handleShelf, handleShelfDay, gotAnswer } from './day-pay.js';
 import { archiveOf } from './day-pay-archive.js';
 import { handleOwnCheck } from './own-checks.js';
 import { handlePresenceGet, handlePresencePost } from './presence.js';
@@ -133,7 +133,7 @@ export function createRelayHttpServer(ctx: RelayHttpContext) {
       else if (req.url?.startsWith('/token?')) handleToken(req, res);
       else if (req.url?.startsWith('/pending-sends?')) handlePendingSends(req, res);
       else if (req.method === 'POST' && req.url === '/presence') await handlePresencePost(req, res);
-      else if (req.method === 'GET' && req.url?.startsWith('/presence?')) handlePresenceGet(req, res, (n, pubs) => intakesOf(n, pubs, archiveOf(n)));
+      else if (req.method === 'GET' && req.url?.startsWith('/presence?')) handlePresenceGet(req, res, (n, pubs) => gotAnswer(n, pubs, archiveOf(n), refereesOf(n), ctx.attester));
       else if (req.method === 'GET' && req.url?.startsWith('/day?')) handleDay(req, res);
       else if (req.method === 'GET' && req.url?.startsWith('/seats?')) handleSeats(req, res, ctx.attester);
       else if (req.method === 'POST' && req.url === '/check-result') await handleCheckResult(req, res);

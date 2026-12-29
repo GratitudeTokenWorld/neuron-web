@@ -16,7 +16,7 @@ import { lineAskPayload, MAX_LINE_FILES, type LineAsk } from './line-book';
 export const OTHERS_PART_MS = () => 2 * STORAGE_EPOCH_MS;
 const NOTHING = '0'.repeat(64);
 
-export interface GivenLine { holder: string; part: string; number: number; filesRoot: string; bytes: number }
+export interface GivenLine { holder: string; part: string; number: number; filesRoot: string; bytes: number; /** The most a version of it that still counts was over. */ stands: number }
 /** `holders`: those that were shown to have it, away or not, in the order they came. */
 export interface PaidFile { cid: string; /** Not known of one another device placed. */ parts?: readonly string[]; holders: readonly string[] }
 
@@ -52,20 +52,24 @@ export interface OwnerLinesDeps {
 /**
  * Which files are on whose line: up to ten holders a file, in all no more than ten times what is reserved, or the relays take nothing. Files in the order
  * they are covered, so what does not fit is the newest. Of the holders those that are there first, and of them who has a line already. One that is away
- * keeps its line until ten others have the file: to an app that has just started everybody is away.
+ * keeps its line until ten others have the file: to an app that has just started everybody is away. `stands`: what each one's line still takes up at the
+ * relays, given up in the last days or not; only what comes on top of it needs room.
  */
 export function planLines(
   files: ReadonlyArray<{ file: PaidFile; bytes: number }>, reserved: number, holder: { lined(h: string): boolean; live(h: string): boolean; paid(h: string): boolean },
+  stands: ReadonlyMap<string, number> = new Map(),
 ): Map<string, PaidFile[]> {
-  const out = new Map<string, PaidFile[]>();
-  let left = PAID_COPIES * reserved;
+  const out = new Map<string, PaidFile[]>(), planned = new Map<string, number>();
+  let left = PAID_COPIES * reserved - [...stands.values()].reduce((n, b) => n + b, 0);
   for (const { file, bytes } of files) {
     const rank = (h: string): number => (holder.live(h) ? (holder.lined(h) ? 0 : 1) : holder.lined(h) ? 2 : 3);
     const first = [0, 1, 2].flatMap(k => file.holders.filter(h => holder.paid(h) && rank(h) === k)).slice(0, PAID_COPIES);
     for (const h of first) {
       const mine = out.get(h) ?? [];
-      if (bytes > left || mine.length >= MAX_LINE_FILES) continue;
-      left -= bytes;
+      const had = planned.get(h) ?? 0, room = stands.get(h) ?? 0, more = Math.max(room, had + bytes) - Math.max(room, had);
+      if ((more > 0 && more > left) || mine.length >= MAX_LINE_FILES) continue;
+      left -= more;
+      planned.set(h, had + bytes);
       mine.push(file);
       out.set(h, mine);
     }
@@ -91,7 +95,7 @@ class Given {
   }
   newestOf(h: string): number { return Math.max(0, ...this.all(h).map(l => l.number)); }
   newest(): number { return Math.max(0, ...this.at.flatMap(m => [...m.values()].map(l => l.number))); }
-  bytes(): number { return this.holders().reduce((n, h) => n + Math.max(...this.all(h).map(l => l.bytes)), 0); }
+  stands(): Map<string, number> { return new Map([...new Set(this.at.flatMap(m => [...m.keys()]))].map(h => [h, Math.max(...this.all(h).map(l => l.stands))])); }
 }
 
 export class OwnerLines {
@@ -117,8 +121,8 @@ export class OwnerLines {
     const answers = await deps.given(owner.pub);
     if (!answers?.length) return 0;
     const inPart = (p: string) => new Given(answers.map(a => new Map(a.filter(l => l.part === p).map(l => [l.holder, l]))));
-    const own = inPart(part), others = [...new Set(answers.flat().filter(l => l.part !== part && l.bytes > 0).map(l => l.part))];
-    const taken = others.reduce((n, p) => n + inPart(p).bytes(), 0);
+    const own = inPart(part), others = [...new Set(answers.flat().filter(l => l.part !== part && l.stands > 0).map(l => l.part))];
+    const taken = others.reduce((n, p) => n + [...inPart(p).stands().values()].reduce((s, b) => s + b, 0), 0);
 
     const blocks = new Map<string, PieceBlock[]>(), sized: Array<{ file: PaidFile; bytes: number }> = [], unsure = new Set<string>();
     for (const file of deps.filesOf(owner.pub)) {
@@ -130,7 +134,7 @@ export class OwnerLines {
       sized.push({ file, bytes: b.reduce((s, x) => s + x.size, 0) });
     }
     const me = deps.personOf(owner.pub), lined = (h: string) => own.has(h);
-    const plan = planLines(sized, reserved - taken / PAID_COPIES, { lined, live: deps.isLive, paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } });
+    const plan = planLines(sized, reserved - taken / PAID_COPIES, { lined, live: deps.isLive, paid: h => { const p = deps.personOf(h); return p === undefined ? lined(h) : p !== me; } }, own.stands());
     await deps.findAddresses([...plan.keys()].filter(h => !deps.addrOf(h))).catch(() => 0);
 
     const lines: Line[] = [];

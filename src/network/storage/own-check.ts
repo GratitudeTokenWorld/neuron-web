@@ -13,6 +13,8 @@ import type { DayShelfKeeper } from './day-shelf';
 /** One relay, by its address. Each resolves with what it said, or undefined. */
 export interface OwnCheckTransport {
   relays(pub: string): Promise<readonly string[]>;
+  /** The referee that answers there. */
+  keyAt(relay: string): string | undefined;
   ask(relay: string, q: { holder: string; ts: number; sig: string }): Promise<unknown>;
   answer(relay: string, a: { holder: string; hash: string; sig: string }): Promise<unknown>;
   prove(relay: string, holder: string, token: string, proof: Uint8Array): Promise<unknown>;
@@ -49,8 +51,9 @@ export class OwnCheck {
   }
 
   private async one(t: OwnCheckTransport, relay: string, me: string, day: number): Promise<boolean> {
-    const { deps } = this, ts = Date.now();
-    const said = await t.ask(relay, { holder: me, ts, sig: deps.sign(ownAskPayload(deps.network(), me, ts), me) }) as { over?: unknown; refused?: unknown; pi?: unknown; checker?: unknown } | undefined;
+    const { deps } = this, ts = Date.now(), key = t.keyAt(relay);
+    if (key === undefined) return false;
+    const said = await t.ask(relay, { holder: me, ts, sig: deps.sign(ownAskPayload(deps.network(), key, me, ts), me) }) as { over?: unknown; refused?: unknown; pi?: unknown; checker?: unknown } | undefined;
     if (said?.over === true) this.over.add(relay);
     if (typeof said?.pi !== 'string' || typeof said.checker !== 'string') return false;
     this.over.add(relay);   // it gives one number a day

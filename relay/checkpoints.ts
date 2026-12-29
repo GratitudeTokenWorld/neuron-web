@@ -134,8 +134,9 @@ export function cosignCheckpoint(
   const paid = ledger.isSubAccount(pub) ? undefined : payOf(network, pub, draft.paidThrough, [...policy.cosigners], now);
   const next = { locked: draft.locked, bytes: draft.reserved, day: today };
   if (today < before.day) return { ok: false, status: 409, error: 'the last checkpoint is of a later day' };
-  if ((chain[chain.length - 1]!.storedBytes ?? 0) > Math.max(next.bytes, FREE_TIER_BYTES)) return { ok: false, status: 400, error: 'reserves less than is stored' };
-  const wrong = lockError(before, next, draft.balance - draft.pending + (paid?.paid ?? 0n));
+  const stored = chain[chain.length - 1]!.storedBytes ?? 0;
+  if (stored > Math.max(next.bytes, FREE_TIER_BYTES)) return { ok: false, status: 400, error: 'reserves less than is stored' };
+  const wrong = lockError(before, next, draft.balance - draft.pending + (paid?.paid ?? 0n), stored);
   if (wrong) return { ok: false, status: 409, error: wrong };
   // D21: the owner's own sends nobody claimed or recalled for poolAfterMs — pooled only under a policy that
   // can referee, and committed here (exclusive with claim and recall) before the statement is signed.

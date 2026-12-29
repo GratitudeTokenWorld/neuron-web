@@ -253,7 +253,7 @@ describe('until when it is paid, and what the owner writes', () => {
       if (!plan) continue;
       asked++;
       const before = s.lock, next = { locked: plan.wish.locked, bytes: plan.wish.reserved, day };
-      expect(lockErrorOf(before, next, spend), JSON.stringify([s.stored, String(s.lock.locked), s.lock.bytes, day, String(spend), String(next.locked), next.bytes])).toBeNull();
+      expect(lockErrorOf(before, next, spend, s.stored), JSON.stringify([s.stored, String(s.lock.locked), s.lock.bytes, day, String(spend), String(next.locked), next.bytes])).toBeNull();
       expect(plan.wish.reserved >= s.stored || s.stored <= FREE_TIER_BYTES).toBe(true);
     }
     expect(asked).toBeGreaterThan(200);

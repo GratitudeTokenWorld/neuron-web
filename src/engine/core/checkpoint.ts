@@ -597,7 +597,7 @@ function storageFieldsError(s: CheckpointStatement, block: BlockContent, anchor:
   const before = anchor?.lock ?? { locked: s.left, bytes: 0, day: next.day };
   if (s.left !== before.locked - drained(before, next.day)) return 'checkpoint does not state what its lock has left';
   // What it collects may go into the lock at once: one block instead of two, and as good as the cosigners' word for it.
-  const err = lockError(before, next, s.balance - s.pending + s.paid);
+  const err = lockError(before, next, s.balance - s.pending + s.paid, stored);
   if (err) return `checkpoint ${err}`;
   if (s.paidThrough !== 0 && s.paidThrough >= payPeriodOf(next.day)) return 'checkpoint collects a period not yet closed';
   if (anchor && s.paidThrough < anchor.paidThrough) return 'checkpoint pay period runs backwards';

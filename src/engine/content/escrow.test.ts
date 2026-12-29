@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closeRow, collectable, dayFee, drained, keptOn, lockError, paidOn, raiseFee, splitDay, type Lock } from './escrow.js';
+import { closeRow, collectable, dayFee, drained, keptOn, lockError, paidOn, paysFor, raiseFee, splitDay, type Lock } from './escrow.js';
 import { GB_BYTES } from './storage-price.js';
 
 const GB = GB_BYTES, lock = (locked: bigint, gb: number, day = 0): Lock => ({ locked, bytes: gb * GB, day });
@@ -33,18 +33,34 @@ describe('the lock', () => {
     expect([keptOn(lock(0n, 0), 9, GB / 2), keptOn(lock(0n, 0), 9, 5 * GB, 7), keptOn(lock(0n, 0), 10, 5 * GB, 7)]).toEqual([true, true, false]);
   });
 
+  it('reserves more than is stored only over a period\'s fee: it bounds what an owner lists, and whom it sends to the back', () => {
+    const PB = 1024 ** 5, dry = lock(0n, 0, 5), F31 = dayFee(31 * GB), to = (locked: bigint, bytes: number): Lock => ({ locked, bytes, day: 10 });
+    expect(lockError(dry, to(0n, PB), 10n ** 15n, 0)).toMatch(/reserves more/);
+    expect(lockError(lock(3n, 0, 9), to(3n, 4e15), 0n, 0)).toMatch(/reserves more/);
+    expect(lockError(dry, to(30n * F31 - 1n, 31 * GB), 10n ** 15n, 2 * GB)).toMatch(/reserves more/);
+    expect(lockError(dry, to(30n * F31, 31 * GB), 10n ** 15n, 2 * GB)).toBeNull();
+    expect(lockError(dry, to(0n, 31 * GB), 0n, 31 * GB)).toBeNull();          // what it stores, with nothing left to pay: it can still write one
+  });
+
+  it('pays for lines until the last whole day of its fee', () => {
+    const F31 = dayFee(31 * GB), l: Lock = { locked: 5n * F31, bytes: 31 * GB, day: 10 };
+    expect([10, 14, 15, 16].map(d => paysFor(l, d) / GB)).toEqual([31, 31, 31, 0]);
+    expect([paysFor({ locked: 0n, bytes: 31 * GB, day: 10 }, 10), paysFor({ locked: 0n, bytes: GB / 2, day: 10 }, 10)]).toEqual([0, 0]);
+    expect(paysFor({ locked: 10n ** 18n, bytes: 1024 ** 5, day: 10 }, 11)).toBe(2 ** 49);
+  });
+
   it('adds what can be spent, takes back what is not stored for, and nothing else', () => {
     const l = lock(1_000_000n, 31), to = (locked: bigint, gb = 31, day = 10): Lock => lock(locked, gb, day), left = 900_000n;
-    expect(lockError(l, to(left), 0n)).toBeNull();
-    expect(lockError(l, to(left + 5n), 5n)).toBeNull();
-    expect(lockError(l, to(left + 6n), 5n)).toMatch(/more than/);
-    expect(lockError(l, to(left + 1n), -5n)).toMatch(/more than/);
-    expect(lockError(l, to(300_000n), 0n)).toBeNull();
-    expect(lockError(l, to(299_999n), 0n)).toMatch(/takes back/);
-    expect(lockError(l, to(0n, 1), 0n)).toBeNull();                         // everything deleted: all the days not begun
-    expect(lockError(lock(10_000n, 31), to(0n), 0n)).toBeNull();              // run dry: nothing is owed
-    expect(lockError(l, to(left, 31, -1), 0n)).toBe('malformed');
-    expect(lockError(l, to(-1n, 1), 0n)).toBe('malformed');
+    expect(lockError(l, to(left), 0n, 31 * GB)).toBeNull();
+    expect(lockError(l, to(left + 5n), 5n, 31 * GB)).toBeNull();
+    expect(lockError(l, to(left + 6n), 5n, 31 * GB)).toMatch(/more than/);
+    expect(lockError(l, to(left + 1n), -5n, 31 * GB)).toMatch(/more than/);
+    expect(lockError(l, to(300_000n), 0n, 31 * GB)).toBeNull();
+    expect(lockError(l, to(299_999n), 0n, 31 * GB)).toMatch(/takes back/);
+    expect(lockError(l, to(0n, 1), 0n, 31 * GB)).toBeNull();                         // everything deleted: all the days not begun
+    expect(lockError(lock(10_000n, 31), to(0n), 0n, 31 * GB)).toBeNull();              // run dry: nothing is owed
+    expect(lockError(l, to(left, 31, -1), 0n, 31 * GB)).toBe('malformed');
+    expect(lockError(l, to(-1n, 1), 0n, 31 * GB)).toBe('malformed');
   });
 });
 

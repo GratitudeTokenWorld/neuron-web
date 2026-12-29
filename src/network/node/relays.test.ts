@@ -17,6 +17,11 @@ describe('RelayBases', () => {
     expect(rb.bases()).toEqual(['', 'http://1.1.1.1:9092', 'http://2.2.2.2:9092']);
   });
 
+  it('those the app was built with come before those somebody announced, when it matters', () => {
+    const { rb } = bases(['/ip4/3.3.3.3/tcp/9090', '/ip4/2.2.2.2/tcp/9090'], ['/ip4/1.1.1.1/tcp/9090', '/ip4/2.2.2.2/tcp/9090']);
+    expect(rb.bakedFirst()).toEqual(['', 'http://1.1.1.1:9092', 'http://2.2.2.2:9092', 'http://3.3.3.3:9092']);
+  });
+
   it('reports a base outcome against the multiaddr it came from', () => {
     const { rb, sink } = bases(['/ip4/1.1.1.1/tcp/9090'], []);
     rb.bases();

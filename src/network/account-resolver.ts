@@ -362,7 +362,7 @@ export async function fetchPresence(
   timeoutMs = 5_000,
   onBaseResult?: BaseResultReporter,
   onBeacons?: (beacons: unknown[]) => void,
-  /** What a relay counted that these got to keep lately (relay/day-pay.ts → intakesOf); as unverified as the rest. */
+  /** What a relay counted that these got to keep lately (relay/day-pay.ts → gotAnswer); as unverified as the rest. */
   onGot?: (got: unknown, asked: readonly string[]) => void,
 ): Promise<unknown[]> {
   const unique = [...new Set(pubs)];

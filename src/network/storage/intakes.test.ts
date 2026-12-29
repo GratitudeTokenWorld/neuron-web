@@ -1,34 +1,57 @@
 import { describe, expect, it } from 'vitest';
+import { gotPayload } from '../../engine/content/intake';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
+import { generateKeyPair, sign, type KeyPair } from '../../engine/core/keys';
 import { Intakes } from './intakes';
 
-const GB = 1024 ** 3, WEEK = 7 * STORAGE_EPOCH_MS;
+const GB = 1024 ** 3, WEEK = 7 * STORAGE_EPOCH_MS, N = 'testnet';
+const r1 = generateKeyPair(), r2 = generateKeyPair(), stranger = generateKeyPair();
+const intakes = () => new Intakes({ network: () => N, referees: () => new Set([r1.pub, r2.pub]) });
+const says = (r: KeyPair, asked: string[], of: Array<[string, number]>, ts = 0, network = N) => ({ by: r.pub, ts, of, sig: sign(gotPayload(network, asked, ts, of), r.priv) });
+const read = (i: Intakes, pubs: string[], now = 0) => pubs.map(p => i.of(p, now) / GB);
 
 describe('Intakes', () => {
-  it('takes the most any relay counted, about the accounts it was asked for', () => {
-    const i = new Intakes();
-    i.heard([['a', 2 * GB], ['b', GB]], ['a', 'b'], 0);
-    i.heard([['a', GB], ['c', GB]], ['a', 'b'], 0);
-    expect(['a', 'b', 'c'].map(p => i.of(p, 0) / GB)).toEqual([2, 1, 0]);
+  it('takes the least the referees counted: one of them cannot send anybody to the back', () => {
+    const i = intakes(), asked = ['a', 'b', 'c'];
+    i.heard(says(r1, asked, [['a', 2 * GB], ['b', GB]]), asked, 0);
+    expect(read(i, asked)).toEqual([2, 1, 0]);                       // the other is away
+    i.heard(says(r2, asked, [['a', GB], ['b', 900 * GB], ['c', 900 * GB]]), asked, 0);
+    expect(read(i, asked)).toEqual([1, 1, 0]);
+    i.heard(says(r2, asked, []), asked, 0);
+    expect(read(i, asked)).toEqual([0, 0, 0]);
   });
 
-  it('nonsense from a relay is nothing, more entries than accounts are not read, and a boast is forgotten in the end', () => {
-    const i = new Intakes(), asked = ['a', 'b'];
-    for (const raw of [undefined, 'x', {}, [null, 5], [['a', '9e9'], ['a', NaN]], [['a', -5 * GB], [7, GB]], [['z', 1], ['z', 1], ['a', GB]]]) i.heard(raw, asked, 0);
-    expect(i.of('a', 0)).toBe(0);
-    i.heard([['a', Infinity], ['b', 1e300]], asked, 0);
-    expect([i.of('a', 0), i.of('b', 31 * WEEK)]).toEqual([1024 ** 5, 0]);
+  it('listens to referees only, about what it asked, now, in this network, and as they signed it', () => {
+    const i = intakes(), asked = ['a', 'b'], good = says(r1, asked, [['a', GB]]);
+    for (const bad of [undefined, null, 'x', {}, [['a', GB]], { ...good, of: [['a', 2 * GB]] }, { ...good, of: 7 }, { ...good, sig: 'zz' }, { ...good, by: r2.pub }, says(stranger, asked, [['a', GB]]),
+      says(r1, ['a'], [['a', GB]]), says(r1, asked, [['a', GB]], 11 * 60_000), says(r1, asked, [['a', GB]], 0, 'mainnet')]) i.heard(bad, asked, 0);
+    expect(read(i, asked)).toEqual([0, 0]);
+    i.heard(good, asked, 0);
+    expect(read(i, asked)).toEqual([1, 0]);
+    i.heard(good, asked, 11 * 60_000);                               // the same again, later
+    expect(i.of('a', WEEK) / GB).toBeCloseTo(0.5);
+  });
+
+  it('nonsense a referee signed is nothing, and a boast is forgotten in the end', () => {
+    const i = intakes(), asked = ['a', 'b'];
+    i.heard(says(r1, asked, [['a', -5 * GB], ['z', GB]]), asked, 0);
+    expect(read(i, ['a', 'z'])).toEqual([0, 0]);
+    i.heard(says(r1, asked, [['b', 1e300]]), asked, 0);
+    expect([i.of('b', 0), i.of('b', 31 * WEEK)]).toEqual([1024 ** 5, 0]);
   });
 
   it('counts what this owner gave on top, and forgets who is not known or got nothing lately', () => {
-    const i = new Intakes();
-    i.heard([['a', GB]], ['a'], 0);
+    const i = intakes();
+    i.heard(says(r1, ['a'], [['a', GB]]), ['a'], 0);
     i.gave(['a', 'b', 'gone'], GB, 0);
     i.gave(['c'], 0, 0);
-    expect(['a', 'b', 'c'].map(p => i.of(p, 0) / GB)).toEqual([2, 1, 0]);
+    expect(read(i, ['a', 'b', 'c'])).toEqual([2, 1, 0]);
+    i.heard(says(r1, ['a', 'b'], []), ['a', 'b'], 0);                // it does not know of it yet
+    expect(read(i, ['a', 'b'])).toEqual([1, 1]);
     i.sweep(p => p !== 'gone', 0);
-    expect([i.of('b', 0), i.of('gone', 0)]).toEqual([GB, 0]);
+    expect(read(i, ['b', 'gone'])).toEqual([1, 0]);
     i.sweep(() => true, 20 * WEEK);
-    expect((i as unknown as { by: Map<string, unknown> }).by.size).toBe(0);
+    const { given, counted } = i as unknown as { given: Map<string, unknown>; counted: Map<string, unknown> };
+    expect([given.size, counted.size]).toEqual([0, 0]);
   });
 });

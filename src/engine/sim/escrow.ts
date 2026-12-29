@@ -37,7 +37,7 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
   const checkpoint = (p: Person, day: number, wants: (left: bigint) => bigint, at: [boolean, boolean], seen = day) => {
     const before = p.chain.at(-1)!.lock, left = before.locked - drained(before, day);
     const next: Lock = { locked: wants(left), bytes: p.bytes, day };
-    if (lockError(before, next, p.balance)) { refused++; next.locked = left; }
+    if (lockError(before, next, p.balance, p.bytes)) { refused++; next.locked = left; }
     p.balance -= next.locked - left;
     const now = Math.floor(day / PERIOD_DAYS), got = collectable(p.through, now, q => rows.get(q)?.[all.indexOf(p)]);
     p.balance += got.paid; collected += got.paid; p.through = got.through;
@@ -144,7 +144,7 @@ export function cheapest({ days = 60, seed = 1, free = false }: PriceRun = {}): 
         look();
       } else {
         const left = last.locked - drained(last, day), wants = [left, 0n, dayFee(bytes), dayFee(bytes) * 30n][pick(4)]!, next: Lock = { locked: wants, bytes, day };
-        if (lockError(last, next, 10n ** 15n)) continue;
+        if (lockError(last, next, 10n ** 15n, bytes)) continue;
         paid += next.locked - left;
         last = next; since = undefined;
       }

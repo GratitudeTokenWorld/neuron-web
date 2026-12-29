@@ -54,6 +54,17 @@ export const closedOn = (l: Lock, unseen: readonly Lock[], day: number): bigint 
 /** What its days have taken from it by the next checkpoint. */
 export const drained = (l: Lock, day: number): bigint => min(l.locked, BigInt(Math.max(0, day - l.day)) * dayFee(l.bytes));
 
+/** Most bytes of one account that lines, shares and turns are counted over (512 TB): ten times it is still an exact number. */
+const MAX_COUNTED = 2 ** 49;
+/**
+ * The bytes a lock still pays for on `day`: what bounds an owner's lines. Never what the last checkpoint reserved by itself: that stays when the lock has run
+ * dry, and nobody would be paid for what is listed under it.
+ */
+export function paysFor(l: Lock, day: number): number {
+  const fee = dayFee(l.bytes);
+  return fee > 0n && (paidOn(l, day) === fee || l.locked - drained(l, day) >= fee) ? Math.min(l.bytes, MAX_COUNTED) : 0;
+}
+
 /**
  * What a commit burns from the balance for stating more than its parent did: the days of grace of what came on top, or one could store for
  * them, delete, and begin again. At the commit, not at the next checkpoint: an empty lock could not pay there, and somebody who
@@ -69,9 +80,13 @@ export function keptOn(l: Lock, day: number, bytes: number, overSince?: number):
   return paidOn(l, day) === dayFee(l.bytes) && (bytes <= Math.max(l.bytes, FREE_TIER_BYTES) || (overSince !== undefined && day - overSince < GRACE_DAYS));
 }
 
-/** May the next checkpoint say this? Null, or why not. `spendable`: the balance before it, less its pending credit (D16), which could else be paid out as good. */
-export function lockError(before: Lock, next: Lock, spendable: bigint): string | null {
+/**
+ * May the next checkpoint say this? Null, or why not. `spendable`: the balance before it, less its pending credit (D16), which could else be paid out as good.
+ * `stored`: what the account states. It may reserve that much with nothing to pay for it, or it could write no checkpoint at all; more only with a period's fee.
+ */
+export function lockError(before: Lock, next: Lock, spendable: bigint, stored: number): string | null {
   if (next.day < before.day || next.locked < 0n) return 'malformed';
+  if (next.bytes > Math.max(before.bytes, stored) && next.locked < BigInt(PERIOD_DAYS) * dayFee(next.bytes)) return 'reserves more than it locks a fee for';
   const left = before.locked - drained(before, next.day);
   if (next.locked > left) return next.locked - left <= max0(spendable) ? null : 'locks more than there is to spend';
   return next.locked === left || next.locked >= BigInt(PERIOD_DAYS) * dayFee(next.bytes) ? null : 'takes back what is stored for';
@@ -84,15 +99,16 @@ export interface DaySplit { earned: Map<string, bigint>; back: bigint }
 /**
  * One storer's day: `paid` by its lock, for the `storedBytes` of its last checkpoint, among that commit's lines whose holder passed. A holder's part
  * does not depend on another's; what nobody earned goes back, unless a stand-in did: they are paid from the rest, in order.
- * Throws on lines over ten times what is stored, which no valid commit has: the first in the list would be paid with the others' money.
+ * Throws on lines over ten times what is stored: the first in the list would be paid with the others' money.
  */
-export function splitDay(paid: bigint, storedBytes: number, lines: readonly Share[], standIns: readonly Share[] = []): DaySplit {
+export function splitDay(paid: bigint, storedBytes: number | bigint, lines: readonly Share[], standIns: readonly Share[] = []): DaySplit {
   const earned = new Map<string, bigint>();
+  const stored = BigInt(storedBytes);
   let left = paid;
-  if (lines.reduce((s, l) => s + l.bytes, 0) > PAID_COPIES * storedBytes) throw new RangeError('more lines than the fee is for');
-  if (storedBytes > 0) {
+  if (lines.reduce((s, l) => s + BigInt(l.bytes), 0n) > BigInt(PAID_COPIES) * stored) throw new RangeError('more lines than the fee is for');
+  if (stored > 0n) {
     for (const { holder, bytes } of [...lines, ...standIns]) {
-      const part = min(left, (paid * BigInt(Math.max(0, bytes))) / (BigInt(storedBytes) * BigInt(PAID_COPIES)));
+      const part = min(left, (paid * BigInt(Math.max(0, bytes))) / (stored * BigInt(PAID_COPIES)));
       left -= part;
       if (part > 0n) earned.set(holder, (earned.get(holder) ?? 0n) + part);
     }

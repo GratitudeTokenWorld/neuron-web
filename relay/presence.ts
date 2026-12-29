@@ -26,6 +26,7 @@ import { verify as engineVerify } from '../src/engine/core/keys.js';
 import {
   presencePayload, presenceRepostMs, MAX_REGION_HINT_LENGTH, PRESENCE_MAX_SKEW_MS, type PresenceBeacon, type SignedPresence,
 } from '../src/engine/content/presence.js';
+import type { GotAnswer } from '../src/engine/content/intake.js';
 import { signedBackings } from '../src/engine/content/holder-proof.js';
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { formatGapSummary, summarizeGaps } from '../src/engine/sim/presence-repost-gaps.js';
@@ -289,7 +290,7 @@ export async function handlePresencePost(req: IncomingMessage, res: ServerRespon
 }
 
 /** GET /presence?network=<n>&pub=<a>&pub=<b>… — at most MAX_PRESENCE_QUERY accounts. */
-export function handlePresenceGet(req: IncomingMessage, res: ServerResponse, gotOf: (network: string, pubs: readonly string[]) => Array<[string, number]> = () => []) {
+export function handlePresenceGet(req: IncomingMessage, res: ServerResponse, gotOf: (network: string, pubs: readonly string[]) => GotAnswer | undefined = () => undefined) {
   if (!checkAndRecordIp(ipPresenceGetLog, getClientIp(req), PRESENCE_GET_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) {
     res.writeHead(429, json);
     res.end(JSON.stringify({ error: `Rate limit: max ${PRESENCE_GET_IP_MAX} presence queries per IP per minute` })); return;
@@ -302,5 +303,5 @@ export function handlePresenceGet(req: IncomingMessage, res: ServerResponse, got
   }
   res.writeHead(200, json);
   const got = gotOf(networkParam(q), pubs);
-  res.end(JSON.stringify({ beacons: lookupPresence(networkParam(q), pubs), ...(got.length > 0 ? { got } : {}) }));
+  res.end(JSON.stringify({ beacons: lookupPresence(networkParam(q), pubs), ...(got ? { got } : {}) }));
 }
