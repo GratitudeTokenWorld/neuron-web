@@ -134,3 +134,16 @@ day's ring and send each checker its seats with the neighbours' proofs, or every
    - *The holder answers for each person once a day*, or a checker could have a phone prove itself every ten minutes.
    - *A checker writes down that it gave its number before it gives it*, or a restart would give the holder a second try.
 5. The chain: statement fields, D2's charge out. **A wipe. Written 2026-12-29 on the branch `storage-pay`, not deployed.** 6. Close and collect, by daily statements: **written 2026-12-29 on the same branch**, relays and devices, and pay per read removed. 7. Stand-ins paid. 8. The week rule. 9. Extra copies, their own design.
+   **7 to 9 need no wipe:** they change what relays add up in a day and what devices send them, not a field of the chain. So the reset for 5 and 6 need not wait for them.
+
+### Step 7, how a stand-in could be paid (2026-12-29, not built, not attacked)
+
+A stand-in takes a file while the owner is away, so the owner cannot sign a line for it then; and a relay may not be told the file's name. So the owner signs ahead: beside each file's list of holders a **ticket** `(owner, leaf,
+bytes, stand-ins, time)`, where the leaf is the file's place in a line, its blocks named under a secret of that file which only holders and stand-ins get with the list. A stand-in that has the file hands the referees its tickets; they make
+its line from the leaves, and it goes on its shelf and is checked like any other. It is paid from what the owner's holders did not earn that day, in the order of the list, never more: with ten good copies there is nothing left, so taking a
+file without need earns nothing. Cost: one more signature a file when it is published, about 300 bytes a file at its holders, and at the referees only the tickets in use. The owner, back, gives it a line, and the ticket ends with that.
+
+### Step 8, what the week rule can reach
+
+A failure needs the holder's own signature under a wrong answer. A device that knows what it lacks hangs up instead, and is only unpaid; so the rule reaches broken disks and careless cheats, not careful ones. What keeps a careful one from
+gaining is that an unpaid day is unpaid, and that its owners see for themselves what it lacks and move the copy.

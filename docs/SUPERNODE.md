@@ -697,7 +697,7 @@ same four:
 
 | Layer | Cleared | Holds |
 |---|---|---|
-| IndexedDB | `applyReset` | engine blocks (incl. `storage-register`/`-deregister`/`-settle`), accounts, tracked CIDs, the own-file index, key-blobs |
+| IndexedDB | `applyReset` | engine blocks (incl. `storage-register`/`-deregister`), accounts, tracked CIDs, the own-file index, key-blobs |
 | Engine ledger | `EngineLedger.reset()` | the provider registry (own and discovered), and the **durable** first-registration time that seeds the joining grace — it survives a `storage-deregister` by design (so re-registering cannot refresh the grace), but not a network reset |
 | Content store | `SmokeStore.clearAllContent()` | the actual cached bytes: smoke FS `/blocks`, `/cached`, `/cached-meta`, `/chunk-index`, `/cache-groups`, `/pieces`, `/day-shelf`, plus OPFS chunks |
 | localStorage | `wipeLocalDeviceState()` | wallet keys, the content library, enrolled face maps |
