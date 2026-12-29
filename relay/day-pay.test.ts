@@ -161,7 +161,11 @@ describe('two relays close a period', () => {
     const late = (P + 10) * 30;
     for (let i = 0; i < 25; i++) await tick(after(late - 1) + i * 60_000);
     relays[1].mod = await start(relays[1].key, relays[1].file.replace('.json', '-new.json'));
-    for (let i = 0; i < 12; i++) await tick(after(late) + i * 60_000);
+    // It may be told anything: only a period all have signed moves it on.
+    const honest = relays[0].mod.handleDayPay; let lies = 3;
+    relays[0].mod = { ...relays[0].mod, handleDayPay: (q, r) => (lies-- > 0 ? void (r.writeHead(200), r.end(JSON.stringify({ first: P, statements: [], closed: [[P + 9, [], []]] }))) : honest(q, r)) } as Mod;
+    for (let i = 0; i < 3; i++) await tick(after(late) + i * 60_000);
+    for (let i = 0; i < 12; i++) await tick(after(late + 1) + i * 60_000);         // asked anew each day
     const both = relays.map(r => pay(r, h1, P - 1, late * DAY));
     expect(both[0]!.paid).toBe(2700n);
     expect(both[1]).toEqual(both[0]);

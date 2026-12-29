@@ -151,10 +151,11 @@ describe('NeuronChainAPI — a payment', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const api = new NeuronChainAPI('testnet'), node = (api as unknown as { node: NeuronNode }).node, keys = await generateKeyPair(), me = engineKeysFromAppPrivate(keys.priv);
     vi.spyOn(node, 'resolveAccount').mockResolvedValue({ pub: 'x' } as never);
-    vi.spyOn(node, 'checkpointBeforeSend').mockResolvedValue(undefined as never);
+    const before = vi.spyOn(node, 'checkpointBeforeSend').mockResolvedValue(undefined as never);
     const create = vi.spyOn(node.ledger, 'createSend').mockResolvedValue({ error: 'no balance' });
     expect(await api.send(me.pub, 'bob', 5, keys)).toEqual({ error: 'no balance' });
     expect(create).toHaveBeenCalledWith(me.pub, 'bob', 5, me);
+    expect(before).toHaveBeenCalledWith(me.pub, me, 5);
     vi.restoreAllMocks();
   });
 });

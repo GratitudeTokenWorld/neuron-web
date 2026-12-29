@@ -156,23 +156,9 @@ export class LineBook {
     return blocks && namedBlocks(pairSecret(this.deps.network(), me, owner), [blocks]);
   }
 
-  private async without(lines: ReadonlyArray<{ owner: string; part: string }>): Promise<string[]> {
-    const lined = new Set(lines.map(keyOf));
-    return (await this.deps.store.notes.list('agreed')).filter(o => !lined.has(o));
-  }
-  /** Owners that have agreed on a line with this holder, still have a file of it here, and are on none of these. */
-  async lineless(lines: ReadonlyArray<{ owner: string; part: string }>): Promise<string[]> {
-    const out = new Set<string>();
-    for (const key of await this.without(lines)) {
-      const owner = key.slice(0, key.indexOf('-'));
-      for (const f of out.has(owner) ? [] : (await this.sets(key)).flat()) if (await this.isFor(f, owner)) { out.add(owner); break; }
-    }
-    return [...out];
-  }
-
   /** Who has had no line for some days is forgotten; not at once: the owner does not ask again for a line that is still on its way to one relay. */
   async forget(lines: ReadonlyArray<{ owner: string; part: string }>, day: number): Promise<void> {
-    const since = new Map((await this.without(lines)).map(o => [o, this.unlined.get(o) ?? day]));
+    const lined = new Set(lines.map(keyOf)), since = new Map((await this.deps.store.notes.list('agreed')).filter(o => !lined.has(o)).map(o => [o, this.unlined.get(o) ?? day]));
     for (const [o, d] of since) if (day - d >= FORGOTTEN_AFTER_DAYS) { await this.deps.store.notes.drop('agreed', o); since.delete(o); }
     this.unlined = since;
   }

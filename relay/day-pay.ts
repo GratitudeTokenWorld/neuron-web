@@ -66,8 +66,9 @@ interface Net {
   closed: Map<number, { rows: Rows; sigs: Map<Hex, Hex> }>;
   /** The first period with pay in it. */
   first?: number;
-  /** The oldest closed period this disk may lack; past all of them once the others were asked. */
+  /** The oldest closed period this disk may lack; past all of them once the others were asked, which is once a day. */
   back?: number;
+  backOn?: number;
   /** When this relay began to keep lines, on this disk. */
   since?: number;
   /** Of this relay's own statements, those on disk: all that is shown. */
@@ -316,6 +317,7 @@ async function step(network: string, t: Closing): Promise<void> {
   const open = (): number => { let p = Math.max(n.first!, period - GIVEN_UP_AFTER + 1); while (p < period && isFinal(n.closed.get(p), referees)) p++; return p; };
 
   // A disk that lost closed periods has them back from the others, or nobody with pay in one could write a checkpoint until it expires.
+  if (n.backOn !== today) { n.back = undefined; n.backOn = today; }
   n.back ??= Math.max(n.first, period - COLLECT_PERIODS + 1);
   while (n.back < open() && isFinal(n.closed.get(n.back), referees)) n.back++;
   const back = Math.min(n.back, open());
@@ -324,16 +326,16 @@ async function step(network: string, t: Closing): Promise<void> {
   const asked = firstOpenDay(n, open());
   const answers = (await t.ask(`/day-pay?network=${network}&from=${asked}&closed=${back}`)).filter((x): x is Answer => !!x && typeof x === 'object');
   if (wiped()) return;
-  let lower = false, told = -1;
+  let lower = false, got = Infinity;
   for (const x of answers) {
     // One of them has been at it for longer: its days need this relay's statement too.
     if (Number.isSafeInteger(x.first) && (x.first as number) < n.first && n.closed.size === 0 && n.first > period - COLLECT_PERIODS) { n.first = Math.max(x.first as number, period - COLLECT_PERIODS); lower = true; put(network, 'first', '-', n.first); }
     for (const raw of Array.isArray(x.statements) ? x.statements : []) takeStatement(n, network, raw, referees, today);
-    for (const c of Array.isArray(x.closed) ? x.closed : []) { takeClosed(n, network, c, t, period); if (Number.isSafeInteger(c?.[0])) told = Math.max(told, c[0]); }
+    for (const c of Array.isArray(x.closed) ? x.closed : []) { takeClosed(n, network, c, t, period); if (c?.[0] >= back && isFinal(n.closed.get(c[0]), referees)) got = Math.min(got, c[0]); }
   }
-  // Those nobody closed are passed over; once the others have no more, that was all.
+  // Those nobody closed are passed over; once the others have no more, that was all. Only what is final here moves it: anything may be told.
   if (lower) n.back = undefined;
-  else if (answers.length >= referees.length - 1) n.back = told >= back ? told + 1 : Infinity;
+  else if (answers.length >= referees.length - 1) n.back = got + 1;
 
   // This relay's own, one a day; only for days every other one has just shown what it has of: that may be a statement of this relay which its disk lost.
   if (answers.length >= referees.length - 1) {

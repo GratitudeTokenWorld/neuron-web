@@ -948,7 +948,8 @@ prevented it: the old code lost one read too.
 Holders delete files that are on no owner's line. The lines come from the relays, and only those that all relays show alike counted, which was right for
 pay (it costs a day) and wrong for deleting: one relay leaving lines out would have emptied every device within weeks. Found by the attack before it was
 live. **Ask of every deletion: who can make this list shorter, and does it look different when one source is broken than when the thing is really gone?**
-Here it does: a broken relay is missing many people's lines, an owner that cheats only its own.
+Here it does: a broken relay is missing many people's lines, an owner that cheats only its own. The first repair, to stop judging while many were
+missing, was attacked too: a relay could hide one chosen person, and a few owners that left stopped the judging for good. So a doubt now slows the deletion and never stops it.
 
 ## Stress-test for these
 

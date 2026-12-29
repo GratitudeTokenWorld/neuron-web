@@ -28,7 +28,7 @@ function device(offeredGB = 100, server = false) {
     files, spare, dropped, at, notes,
     get room() { return room; }, restart: () => { room = new Room(deps); },
     put: (root: string, gb: number, owner = 'somebody') => { files.set(root, { owner, blocks: new Map([[root, 1000], [`${root}-1`, gb * GB]]) }); },
-    async days(n: number, listed: string[] = [], each: () => void = () => {}) { for (let i = 0; i < n; i++) { at.day++; each(); await room.round(new Set(listed), at.day); } },
+    async days(n: number, listed: string[] = [], each: () => void = () => {}, doubtful: string[] = []) { for (let i = 0; i < n; i++) { at.day++; each(); await room.round(new Set(listed), new Set(doubtful), at.day); } },
     used: async () => Math.round(await room.usedBytes() / GB),
   };
 }
@@ -45,7 +45,45 @@ describe('files on no line of their owner\'s', () => {
     d.restart();
     expect(await d.used()).toBe(15);                                   // it is written down
     await d.days(1, ['a', 'b']);
-    expect([await d.used(), [...d.spare], d.notes.size, d.files.size]).toEqual([35, [], 0, 3]);
+    expect([await d.used(), [...d.spare], d.files.size]).toEqual([35, [], 3]);
+    d.restart();
+    expect(await d.used()).toBe(35);
+    await d.days(20, ['a', 'b']);
+    expect(d.notes.size).toBe(0);                                      // forgotten in time
+  });
+
+  it('a day on a line now and then does not keep a file that is on none for the rest', async () => {
+    const d = device(100, true);
+    d.put('b', 20);
+    for (let i = 0; i < 4; i++) { await d.days(2); await d.days(1, ['b']); }
+    await d.days(1);
+    expect(await d.used()).toBe(0);
+  });
+
+  it('asked for twice in a day it is a day older once', async () => {
+    const d = device(100, true);
+    d.put('b', 20);
+    await d.days(1);
+    for (let i = 0; i < 9; i++) await d.room.round(new Set(), new Set(), d.at.day);
+    expect(await d.used()).toBe(20);
+  });
+
+  it('one that only some relays show ages ten times slower: a relay may be leaving it out, or its owner may', async () => {
+    const d = device(100, true);
+    d.put('b', 20); d.put('c', 20);
+    await d.days(30, [], () => {}, ['b']);
+    expect([await d.used(), [...d.spare]]).toEqual([20, ['c']]);       // c is on no line anywhere
+    await d.days(1, [], () => {}, ['b']);
+    expect(await d.used()).toBe(0);
+    expect(d.dropped).toEqual(['c']);                                  // past the tenth, after a month
+    await d.days(200, [], () => {}, ['b']);
+    expect(d.files.has('b')).toBe(true);
+    // One day in ten on a line of all does not reset it.
+    const e = device(100, true);
+    e.put('b', 20);
+    for (let i = 0; i < 5; i++) { await e.days(9, [], () => {}, ['b']); await e.days(1, ['b']); }
+    await e.days(1, [], () => {}, ['b']);
+    expect(await e.used()).toBe(0);
   });
 
   it('make room for a file that needs it, least read first; the ones that count do not', async () => {

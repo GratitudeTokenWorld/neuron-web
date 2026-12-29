@@ -169,11 +169,12 @@ export function admitPendingAccount(network: string, pub: string, now = Date.now
 
 export async function loadAccounts(now = Date.now()) {
   let held = 0;
-  for (const r of await readStoredList<AccountRecord & { network: string }>(ACCOUNTS_FILE)) {
-    if (!r || !r.pub || !r.network) continue;
+  // Devices last: their names rest on their person's.
+  const rows = (await readStoredList<AccountRecord & { network: string }>(ACCOUNTS_FILE)).filter(r => r?.pub && r.network), dotted = (r: AccountRecord) => Number(String(r.username).includes('.'));
+  for (const r of rows.sort((a, b) => dotted(a) - dotted(b))) {
     // The same gate as ingest: the file is this relay's own, but it was written before the gate existed and
     // after a crash may name an open that never reached the archive. Load after the engine archive (server.ts).
-    if (openArchived(r.network, String(r.pub))) accountStore.set(`${r.network}:${r.pub}`, r);
+    if (openArchived(r.network, String(r.pub))) storeRecord(`${r.network}:${r.pub}`, r);
     else { holdPending(`${r.network}:${r.pub}`, r, 'boot', now); held++; }
   }
   console.log(`[Archive] Loaded ${accountStore.size} account record(s)${held ? ` (${held} without an archived open held as pending)` : ''}`);

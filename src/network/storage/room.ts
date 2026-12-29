@@ -4,8 +4,9 @@
  * says it has left, goes first when a file needs the room, and all of them together may take a tenth of what is offered. The copies of a popular
  * file past the ten its owner lists live here too: those somebody still reads stay longest.
  *
- * A line counts when ALL referees show it: one that is at some of them only pays nobody. That lets a relay that lost or left out lines empty every device, so this waits until
- * each has kept lines for a month, and stops while many people's are missing (day-shelf.ts → relaysDiffer).
+ * A line pays when ALL referees show it. One that only some show is either an owner that hides it from the others to have its fee back, or a relay that leaves it out to have the
+ * file deleted, and nobody here can tell which: such a file ages ten times slower. A day on a line of all takes back only a little, or a line given one day in ten would do.
+ * Nothing is judged before each referee has kept lines for a month: one that lost its disk knows of none.
  */
 
 import type { SmokeStore } from '../smoke-store';
@@ -15,10 +16,16 @@ import { heldForSomeone, type ClaimSet } from './claims';
 export const SPARE_AFTER_DAYS = 3;
 /** Days after which the spares' share holds for it, and since when the relays must have kept lines. */
 export const SHARE_AFTER_DAYS = 30;
+/** What a day adds to a file's age: on no line, on one that only some relays show, on one of all. In tenths of a day. ASSUMED. */
+const NO_LINE = 10, SOME_RELAYS = 1, LISTED = -2;
 /** Of what is offered, the part spares may take, and what they may take on the smallest device. ASSUMED. */
 const SHARE = 10, SHARE_LEAST = 1024 ** 3;
 
-interface Unlisted { /** The first day without a line. */ since: number; /** The last day somebody was given a piece of it. */ read: number; /** Of it alone: blocks a listed file has too are not in it. */ bytes: number }
+interface Aged {
+  /** Tenths of a day without a line. */ age: number; /** The day it was last counted. */ on: number;
+  /** It is on a line of all relays now: it counts, whatever its age. */ listed: boolean;
+  /** The last day somebody was given a piece of it. */ read: number; /** Of it alone: blocks a listed file has too are not in it. */ bytes: number;
+}
 
 export interface RoomDeps {
   store: Pick<SmokeStore, 'isStarted' | 'listCached' | 'partsOf' | 'listedByAnotherRoot' | 'readClaims' | 'blockSize' | 'notes' | 'deleteBlock' | 'noteLease' | 'noteSpare' | 'dropsSpares' | 'storageUsedBytes'>;
@@ -34,7 +41,7 @@ export interface RoomDeps {
 }
 
 export class Room {
-  private files?: Map<string, Unlisted>;
+  private files?: Map<string, Aged>;
   private readonly served = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private readonly deps: RoomDeps) {}
@@ -45,21 +52,21 @@ export class Room {
   /** One at a time: two would each make the same room. */
   private alone<T>(job: () => Promise<T>): Promise<T> { const run = this.queue.then(job); this.queue = run.catch(() => {}); return run; }
 
-  private async known(): Promise<Map<string, Unlisted>> {
+  private async known(): Promise<Map<string, Aged>> {
     if (this.files) return this.files;
-    const files = new Map<string, Unlisted>(), { notes } = this.deps.store;
+    const files = new Map<string, Aged>(), { notes } = this.deps.store;
     for (const root of await notes.list('unlisted')) {
       try {
-        const u = JSON.parse(new TextDecoder().decode(await notes.read('unlisted', root))) as Unlisted;
-        if ([u.since, u.read, u.bytes].every(n => Number.isFinite(n))) files.set(root, u);
+        const u = JSON.parse(new TextDecoder().decode(await notes.read('unlisted', root))) as Aged;
+        if ([u.age, u.on, u.read, u.bytes].every(n => Number.isFinite(n))) files.set(root, u);
       } catch { /* counted anew from today */ }
     }
     return this.files = files;
   }
-  private isSpare(u: Unlisted, day = this.deps.today()): boolean { return day - u.since >= SPARE_AFTER_DAYS; }
+  private isSpare(u: Aged, days = SPARE_AFTER_DAYS): boolean { return !u.listed && u.age >= days * NO_LINE; }
   /** Least read first, and of those the longest without a line. */
-  private spares(files: ReadonlyMap<string, Unlisted>, days = SPARE_AFTER_DAYS): Array<[string, Unlisted]> {
-    return [...files].filter(([, u]) => this.deps.today() - u.since >= days).sort(([, a], [, b]) => a.read - b.read || a.since - b.since);
+  private spares(files: ReadonlyMap<string, Aged>, days = SPARE_AFTER_DAYS): Array<[string, Aged]> {
+    return [...files].filter(([, u]) => this.isSpare(u, days)).sort(([, a], [, b]) => a.read - b.read || b.age - a.age);
   }
 
   /** What is held that counts: for the beacon, the receipts, and whether there is room. */
@@ -87,8 +94,8 @@ export class Room {
     await this.drop(files, out);
   }
 
-  /** Once a day, with the files that are on a line. */
-  round(listed: ReadonlySet<string>, day: number): Promise<void> {
+  /** At least once a day, with the files that are on a line of all relays, and those on one that only some of them show. */
+  round(listed: ReadonlySet<string>, doubtful: ReadonlySet<string>, day: number): Promise<void> {
     return this.alone(async () => {
       const { deps } = this, { store } = deps, files = await this.known(), served = new Set(this.served);
       if (!store.isStarted() || deps.linesKeptDays(day) < SHARE_AFTER_DAYS) return;
@@ -103,18 +110,19 @@ export class Room {
         for (const b of blocks) counted.add(b);
         const was = files.get(root);
         if (!was) continue;
-        if (this.isSpare(was, day)) await store.noteLease(root, blocks);
-        await this.forget(files, root);
+        if (!was.listed) await store.noteLease(root, blocks);
+        const u: Aged = { ...was, listed: true, bytes: 0, age: was.on === day ? was.age : was.age + LISTED, on: day };
+        if (u.age > 0) await this.note(files, root, u); else await this.forget(files, root);
       }
       for (const root of files.keys()) if (!here.has(root)) await this.forget(files, root);
       for (const root of unlisted) {
         const blocks = [root, ...await store.partsOf(root)], was = files.get(root), read = blocks.some(b => served.has(b));
         let bytes = 0;
         for (const b of blocks) if (!counted.has(b)) { counted.add(b); bytes += await store.blockSize(b).catch(() => undefined) ?? 0; }
-        const u: Unlisted = { since: was?.since ?? day, read: read ? day : was?.read ?? 0, bytes };
-        files.set(root, u);
-        await store.notes.write('unlisted', root, new TextEncoder().encode(JSON.stringify(u)));
-        if (this.isSpare(u, day)) await store.noteSpare(root);
+        const older = !was || was.on === day ? 0 : doubtful.has(root) ? SOME_RELAYS : NO_LINE;
+        const u: Aged = { age: Math.min((was?.age ?? 0) + older, SHARE_AFTER_DAYS * NO_LINE), on: day, listed: false, read: read ? day : was?.read ?? 0, bytes };
+        await this.note(files, root, u);
+        if (this.isSpare(u)) await store.noteSpare(root);
       }
       for (const c of served) this.served.delete(c);
 
@@ -126,11 +134,15 @@ export class Room {
     });
   }
 
-  private async forget(files: Map<string, Unlisted>, root: string): Promise<void> {
+  private async note(files: Map<string, Aged>, root: string, u: Aged): Promise<void> {
+    files.set(root, u);
+    await this.deps.store.notes.write('unlisted', root, new TextEncoder().encode(JSON.stringify(u)));
+  }
+  private async forget(files: Map<string, Aged>, root: string): Promise<void> {
     files.delete(root);
     await this.deps.store.notes.drop('unlisted', root);
   }
-  private async drop(files: Map<string, Unlisted>, roots: readonly string[]): Promise<void> {
+  private async drop(files: Map<string, Aged>, roots: readonly string[]): Promise<void> {
     if (roots.length === 0) return;
     let bytes = 0;
     for (const root of roots) {

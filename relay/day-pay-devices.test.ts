@@ -199,14 +199,14 @@ describe('a line that no longer covers a file its holder keeps', () => {
     Object.assign((h.inner.dayShelf as unknown as { deps: object }).deps, { listed });
     w.midnight();
     await h.inner.dayShelf.round();
-    expect(listed).toHaveBeenCalledWith(new Set([w.root]), dayOf(Date.now()));
+    expect(listed).toHaveBeenCalledWith(new Set([w.root]), new Set(), dayOf(Date.now()));
     expect(h.inner.dayShelf.signedOn(dayOf(Date.now()))?.root.bytes).toBe(w.bytes);
   }, 120_000);
 });
 
 describe('relays that do not show the same lines', () => {
   const line = (i: number, over: Partial<HeldLine> = {}): HeldLine => ({ owner: `o${i}`, part: 'aa'.repeat(4), person: `p${i}`, number: 1, filesRoot: 'r', bytes: 5, ...over });
-  const ten = Array.from({ length: 10 }, (_, i) => line(i)), differ = (...a: HeldLine[][]) => relaysDiffer(a, linesOfAll(a), []);
+  const ten = Array.from({ length: 10 }, (_, i) => line(i)), differ = (...a: HeldLine[][]) => relaysDiffer(a, linesOfAll(a));
 
   it('for many people are not believed; for one or two it is those people\'s own doing', () => {
     expect(differ(ten, [])).toBe(true);
@@ -214,9 +214,17 @@ describe('relays that do not show the same lines', () => {
     expect(differ(ten, ten.slice(2))).toBe(false);
     expect(differ(ten, ten)).toBe(false);
     expect(differ(ten, [...ten, ...Array.from({ length: 16 }, (_, i) => line(20 + i, { person: 'p1' }))])).toBe(false);     // one person, many devices
-    expect(relaysDiffer([ten, ten], ten, ['p20', 'p21', 'p22'])).toBe(true);                                              // on no line at any of them any more
     expect(differ(ten, ten.map(l => ({ ...l, bytes: 0 })))).toBe(true);
   });
+
+  it('one person\'s line left out by one relay is not a file on no line: it is weeks before it is a spare', async () => {
+    const w = await stored(), [h] = w.held as [World['owner']], room = (h.sm as unknown as { room: { deps: RoomDeps; usedBytes(): Promise<number> } }).room, { deps } = h.inner.dayShelf as unknown as { deps: DayShelfDeps };
+    Object.assign(room.deps, { linesKeptDays: () => 100, offered: () => 1 });
+    const lines = deps.lines;
+    deps.lines = async me => (await lines(me))!.map((l, i) => (i === 0 ? l : []));
+    for (let i = 0; i < 20; i++) { w.midnight(); await h.inner.dayShelf.round(); }
+    expect([await h.store.hasLocalBlock(w.root), await room.usedBytes() >= w.bytes]).toEqual([true, true]);
+  }, 120_000);
 
   it('take nobody\'s files off the device, and it does not forget what was agreed', async () => {
     const w = await stored(), [h] = w.held as [World['owner']], room = (h.sm as unknown as { room: { deps: RoomDeps } }).room, { deps } = h.inner.dayShelf as unknown as { deps: DayShelfDeps };

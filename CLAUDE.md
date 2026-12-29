@@ -351,8 +351,8 @@ most often broken:
 - Custody follows coverage: past `coveredUntil` the owner repairs only its free
   prefix; nothing is deleted, nothing is owed (ARCHITECTURE §8.7).
 - Every owner gives lines, the free gigabyte too. A file on no line is a spare: uncounted, first to go, a tenth of the offer at most
-  (`storage/room.ts`, §13 S36), and only once EVERY referee has kept lines 30 days
-  and while they show alike (`relaysDiffer`): a relay that lost or omits lines must never empty devices.
+  (`storage/room.ts`, §13 S36), and only once EVERY referee has kept lines 30 days.
+  What pays needs ALL relays; what deletes must not rest on one that is short: a line only some show ages a file ten times slower.
 - Money is taken only for wrong answers; hanging up proves nothing and costs new files, on every referee's word (§9).
 - While an owner is away its files' holders watch each other and call the stand-ins its signed list names
   (`storage/watch.ts`, `stand-in.ts`; §8.2 item 0): nobody puts a holder out or picks a replacement, a stand-in takes nothing on a
