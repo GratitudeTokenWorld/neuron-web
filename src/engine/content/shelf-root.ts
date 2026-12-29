@@ -50,6 +50,34 @@ export function piecePath(block: Uint8Array, index: number): Hex[] {
   return out;
 }
 
+/**
+ * What is kept of a block to prove its pieces later: the hash over each 64 KB, 4 KB for a block of 8 MB. With it a path costs one
+ * read of 64 KB; without it, of the whole block, and an answer has 100 paths.
+ */
+export const GROUP = 64 * PIECE;
+export function pieceGroups(block: Uint8Array): Uint8Array {
+  const out: Uint8Array[] = [];
+  for (let at = 0; at < block.length; at += GROUP) out.push(pieceLevels(block.subarray(at, at + GROUP)).at(-1)![0]!);
+  return concatBytes(...out);
+}
+function upward(level: Uint8Array[], index: number, path: Hex[]): Uint8Array {
+  while (level.length > 1) {
+    const beside = level[index ^ 1], next: Uint8Array[] = [];
+    if (beside) path.push(bytesToHex(beside));
+    for (let i = 0; i < level.length; i += 2) next.push(i + 1 < level.length ? sha256(concatBytes(NODE, level[i]!, level[i + 1]!)) : level[i]!);
+    level = next; index >>= 1;
+  }
+  return level[0]!;
+}
+const split = (groups: Uint8Array): Uint8Array[] => Array.from({ length: groups.length / 32 }, (_, i) => groups.subarray(i * 32, i * 32 + 32));
+export const rootOfGroups = (groups: Uint8Array): Hex => bytesToHex(upward(split(groups), 0, []));
+/** The path of a piece; `around`: the 64 KB of the block it is in. */
+export function pathInGroups(groups: Uint8Array, index: number, around: Uint8Array): Hex[] {
+  const path = piecePath(around, index % (GROUP / PIECE));
+  upward(split(groups), Math.floor(index / (GROUP / PIECE)), path);
+  return path;
+}
+
 /** The sides follow from the place and the size, never from the proof. */
 export function pieceError(root: Hex, size: number, index: number, piece: Uint8Array, path: readonly Hex[]): string | null {
   let n = piecesIn(size), i = index, k = 0;
@@ -75,19 +103,22 @@ const words = (id: unknown, n: number): string[] | undefined => {
   return w.length === n && w.every(x => NAME.test(x)) ? w : undefined;
 };
 
-export interface ShelfBlock { cid: string; size: number; pieces: Hex }
+/** `name`: what the shelf calls it, when a checker is not to learn the block's own name: a relay tells anybody whose file that is. */
+export interface ShelfBlock { cid: string; name?: string; size: number; pieces: Hex }
+const called = (b: ShelfBlock): string => b.name ?? b.cid;
+const inOrder = (blocks: readonly ShelfBlock[]): ShelfBlock[] => [...blocks].sort((a, b) => (called(a) < called(b) ? -1 : 1));
 /** One owner's line: `filesRoot` over the blocks, `commit` the block of the owner's chain it is in. `person`: whatever the shelf calls the human. */
 export interface ShelfLine { person: string; owner: Hex; commit: Hex; filesRoot: Hex; bytes: number }
 export interface ShelfRoot { hash: Hex; people: number; bytes: number }
 
 const ascending = (xs: readonly string[]): boolean => xs.every((x, i) => i === 0 || xs[i - 1]! < x);
-const fileLeaf = (b: ShelfBlock): FileLeaf => ({ cid: `${b.cid}.${b.pieces}`, sizeBytes: b.size });
+const fileLeaf = (b: ShelfBlock): FileLeaf => ({ cid: `${called(b)}.${b.pieces}`, sizeBytes: b.size });
 
 /** The tree over one holder's blocks of one owner; in name order, each once, so a set of blocks has one root. */
 export function filesTree(blocks: readonly ShelfBlock[]): MerkleSumTree {
-  const sorted = [...blocks].sort((a, b) => (a.cid < b.cid ? -1 : 1));
-  if (sorted.length === 0 || !ascending(sorted.map(b => b.cid))) throw new RangeError('no block, or one twice');
-  if (!sorted.every(b => NAME.test(b.cid) && HASH.test(b.pieces) && Number.isSafeInteger(b.size) && b.size > 0)) throw new RangeError('a malformed block');
+  const sorted = inOrder(blocks);
+  if (sorted.length === 0 || !ascending(sorted.map(called))) throw new RangeError('no block, or one twice');
+  if (!sorted.every(b => NAME.test(called(b)) && HASH.test(b.pieces) && Number.isSafeInteger(b.size) && b.size > 0)) throw new RangeError('a malformed block');
   return new MerkleSumTree(sorted.map(fileLeaf));
 }
 
@@ -152,7 +183,7 @@ export class Shelf {
 
   constructor(owners: ReadonlyArray<{ person: string; owner: Hex; commit: Hex; blocks: readonly ShelfBlock[] }>) {
     const sorted = owners.map(o => ({ ...o, key: `${o.person}.${o.owner}` })).sort((a, b) => (a.key < b.key ? -1 : 1));
-    this.blocks = sorted.map(o => [...o.blocks].sort((a, b) => (a.cid < b.cid ? -1 : 1)));
+    this.blocks = sorted.map(o => inOrder(o.blocks));
     this.lines = sorted.map((o, i) => { const { hash, sum } = filesTree(this.blocks[i]!).root; return { person: o.person, owner: o.owner, commit: o.commit, filesRoot: hash, bytes: sum }; });
     this.trees = peopleTrees(this.lines);
     this.root = this.trees.root;

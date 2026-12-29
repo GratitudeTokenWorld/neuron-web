@@ -70,6 +70,7 @@ import { createRelayHttpServer, listenOrExit } from './http.js';
 import { loadSendOutcomes, reconcileTentative, saveSendOutcomes } from './send-outcomes.js';
 import { loadSubCuts, saveSubCuts } from './sub-cuts.js';
 import { loadUbiPot, saveUbiPot } from './ubi-pot.js';
+import { dayChecksTick, loadDayChecks, saveDayChecks } from './day-checks.js';
 import { attendanceTick, loadAttendance, isRevoked, noteHeard, personsOf, refereesOf, saveAttendance } from './attendance.js';
 import { relayCheckpointPolicy, setD21Overrides } from './checkpoints.js';
 import { attachSmokeHub } from './smoke-hub.js';
@@ -135,7 +136,7 @@ async function main() {
   await loadRecoveryShares();
   // The engine archive first: the directory admits a record only for an account whose open it holds (S40 (c)).
   // Before the archive: a send's first sight here must survive a restart (send-outcomes.ts).
-  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUbiPot(); await loadAttendance(); }
+  if (ARCHIVE_ENABLED) { await loadSendOutcomes(); await loadSubCuts(); await loadUbiPot(); await loadAttendance(); await loadDayChecks(); }
   if (ARCHIVE_ENABLED) { await loadEngineBlocks(); await loadKeyBlobs(); await loadAccounts(); await loadFiles(); await loadHolderLists(); }
   // Once at boot (tombstones that expired while we were down), then on its timer —
   // running it here also means a fault in it shows at startup, not 60 s later.
@@ -148,6 +149,7 @@ async function main() {
         attendanceTick(network, { me: attester, referees: refereesOf(network), persons: pub => personsOf(network, pub), revoked: pub => isRevoked(network, pub),
           missing: pub => requestArchiveBackfill(pub, network, -1), ask: askPeers })
           .catch(e => console.error(`[Day] ${network}: this step failed, tried again in a minute:`, e));
+        dayChecksTick(network).catch(e => console.error('[Relay] the drawn checks are not persisted:', e));
       }
       saveAttendance().catch(e => console.error('[Relay] who was heard is not persisted:', e));
     }, Math.min(60_000, STORAGE_EPOCH_MS / 48)).unref?.();
@@ -224,6 +226,7 @@ async function main() {
   const shutdown = async () => {
     httpServer.close();
     await saveAttendance().catch(() => {});
+    await saveDayChecks().catch(() => {});
     await node.stop();
     process.exit(0);
   };

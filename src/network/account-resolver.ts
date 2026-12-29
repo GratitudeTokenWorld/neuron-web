@@ -506,6 +506,21 @@ export async function postCalibration(
   return results.filter(r => r.status === 'fulfilled').length;
 }
 
+/** The seats each relay says this device has today (relay/day-checks.ts), unverified; `ask` is its signed question. */
+export async function fetchSeats(bases: readonly string[], network: string, ask: { pub: string; ts: number; sig: string }): Promise<unknown[]> {
+  const q = new URLSearchParams({ network, pub: ask.pub, ts: String(ask.ts), sig: ask.sig });
+  const all = await Promise.all(bases.map(b => fetch(`${b}/seats?${q}`, { signal: AbortSignal.timeout(8_000) })
+    .then(async r => (r.ok ? (await r.json() as { seats?: unknown } | null)?.seats : undefined)).catch(() => undefined)));
+  return all.filter(a => a !== undefined);
+}
+
+/** Hand a checker's signed result to every relay. */
+export async function postCheckResult(bases: readonly string[], network: string, result: unknown): Promise<void> {
+  await Promise.all(bases.map(b => fetch(`${b}/check-result`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': network }, body: JSON.stringify(result), signal: AbortSignal.timeout(8_000),
+  }).catch(() => undefined)));
+}
+
 /**
  * Hand an owner-signed holder list to every relay (POST /holders, D32 (a)).
  * Returns how many stored it; never throws. A relay that kept a newer list of

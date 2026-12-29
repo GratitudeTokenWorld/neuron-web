@@ -3,7 +3,7 @@ import { EngineLedger } from '../ledger/engine-ledger';
 import type { QuorumPolicy } from '../engine/core/attestation';
 import { Libp2pNetwork, bakedBootstrapAddrs, type DialTarget } from './libp2p-network';
 import {
-  resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchProviderGenesis, fetchFileRecords, fetchPresence, postPresence,
+  resolveAccountDetailed, relayHttpBase, fetchBlockByHash, fetchProviders, fetchProviderGenesis, fetchFileRecords, fetchPresence, fetchSeats, postCheckResult, postPresence,
   fetchCalibration, postCalibration, postHolderList, fetchCheckpointStart, fetchEarlierBlock,
 } from './account-resolver';
 import { foldProviderBlocks } from '../engine/content/provider-discovery';
@@ -188,6 +188,10 @@ export class NeuronNode extends EventEmitter {
       post: (env) => postPresence(this.relayResolveBases(), this.ledger.network, env),
       fetch: (pubs, onBeacons) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
         (base, ok) => this.reportRelayBase(base, ok), onBeacons),
+    });
+    this.storage.setSeatsTransport({
+      seats: (ask) => fetchSeats(this.relayResolveBases(), this.ledger.network, ask),
+      report: (r) => postCheckResult(this.relayResolveBases(), this.ledger.network, r),
     });
     // Calibration results likewise (D11): posted by probers, asked about holders.
     this.storage.setCalibrationTransport({

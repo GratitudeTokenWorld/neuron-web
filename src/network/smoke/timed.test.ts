@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerTimed, parseReady, parseTimedQuestion, TIMED_LIMIT_MS, TIMED_LINES, TIMED_PIECE, TIMED_STEPS, TIMED_WORK_MS, TimedHolder, TimedShelf, type TimedQuestion } from './timed';
+import { answerTimed, parseReady, parseTimedQuestion, TIMED_LIMIT_MS, TIMED_LINES, TIMED_PIECE, TIMED_STEPS, TIMED_WORK_MS, TimedHolder, type Walk, TimedShelf, type TimedQuestion } from './timed';
 import { shelfAnswerer } from './shelf';
 
 const data = (n: number, seed: number) => new Uint8Array(n).map((_, i) => (i * 31 + seed * 97 + (i >> 8)) & 255);
@@ -54,12 +54,12 @@ describe('the holder', () => {
     expect(r.sizes).toEqual([300_000, 500, 100_000]);
     expect(h.ping(r.id)).toBe(true);
     expect(h.ping('00'.repeat(16))).toBe(false);
-    expect(h.proof(r.id)).toBeUndefined();
+    expect(await h.proof(r.id)).toBeUndefined();
     expect(disk.reads).toBe(before);
     const hash = (await h.go(r.id, NONCE))!;
     expect(await h.go(r.id, NONCE)).toBeUndefined();        // no second number
-    expect(shelf().retrace(NONCE, hash, h.proof(r.id)!)).toHaveLength(TIMED_STEPS);
-    expect(h.proof(r.id)).toBeUndefined();
+    expect(shelf().retrace(NONCE, hash, (await h.proof(r.id))!)).toHaveLength(TIMED_STEPS);
+    expect(await h.proof(r.id)).toBeUndefined();
   });
 
   it('takes one check at a time, frees itself from an asker that went silent, and rests between two of one owner', async () => {
@@ -72,7 +72,7 @@ describe('the holder', () => {
     await h.go(bob.id, NONCE);
     ok(await h.ready(ask(undefined, 'carol'), true, all));      // bob's pieces, not fetched yet, hold nobody up
     now += 60_000;
-    expect(h.proof(bob.id)).toBeUndefined();
+    expect(await h.proof(bob.id)).toBeUndefined();
     expect(await h.ready(ask(), true, all)).toBe('busy');
     now = 600_000;
     ok(await h.ready(ask(), true, all));
@@ -121,6 +121,25 @@ describe('the holder', () => {
     const unknown = new TimedHolder({ size: async () => { throw new Error('disk'); }, read: disk.read });
     await expect(unknown.ready(ask(), true, all)).rejects.toThrow('disk');
     await expect(unknown.ready(ask(undefined, 'bob'), true, all)).rejects.toThrow('disk');   // not "busy" for ever
+  });
+
+  it('heavy work waits for the check that has the place, and none begins before it is done', async () => {
+    const h = new TimedHolder({ size: async () => 10, read: async () => new Uint8Array(1) }), order: string[] = [];
+    let end = () => {};
+    const slow: Walk = async () => { await new Promise<void>(r => { end = r; }); order.push('walked'); return { answer: new Uint8Array(1), heavy: true, proof: () => { order.push('proved'); return new Uint8Array(2); } }; };
+    const first = await h.take('a', async () => ({ tell: 0, walk: slow })) as { id: string }, go = h.go(first.id, 'n');
+    const work = h.alone(() => { order.push('worked'); });
+    await new Promise(r => setTimeout(r, 20));
+    expect(await h.take('b', async () => ({ tell: 0, walk: slow }))).toBe('busy');
+    end();
+    await go; await work;
+    const second = await h.take('b', async () => ({ tell: 0, walk: slow })) as { id: string }, proof = h.proof(first.id), next = h.go(second.id, 'n');
+    await new Promise(r => setTimeout(r, 20));
+    end();
+    expect((await proof)!.length).toBe(2);
+    await next;
+    expect(order).toEqual(['walked', 'worked', 'walked', 'proved']);
+    expect(await h.take('c', async () => ({ tell: 0, walk: slow }))).not.toBe('busy');
   });
 
   it('counts a block not held for that owner as not there', async () => {

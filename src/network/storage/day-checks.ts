@@ -1,0 +1,116 @@
+/**
+ * The checker's side (engine/content/day-check.ts): a relay says which holders this device's person is drawn for today; each is walked
+ * once, at a time of the day nobody else knows, and the result goes to the relays. **Only measured.**
+ *
+ * One number a seat and day: once the holder has it there is no second try, also not after a restart, or it could hang up,
+ * fetch what it lacks, and pass. So that it was given is written down before it is.
+ */
+
+import { bytesToHex } from '@noble/hashes/utils';
+import { dayOf } from '../../engine/content/checker-draw';
+import { answerError, decodeWalk, numberOfWalk, parseDayShelf, parseSeat, signResult, type CheckResult, type DayShelf, type Seat, type Verdict } from '../../engine/content/day-check';
+import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
+import { walkError } from '../../engine/content/shelf-root';
+import type { SmokeStore } from '../smoke-store';
+import { TIMED_LIMIT_MS } from '../smoke/timed';
+import { dayAskPayload } from './day-shelf';
+
+/** Seats taken from the relays' answers; three times the holders there are for each person is what to expect. ASSUMED. */
+export const MAX_SEATS = 50;
+const KEY = 'neuronchain_day_checks';
+
+export interface DayCheckDeps {
+  store: Pick<SmokeStore, 'isStarted' | 'askWalk'>;
+  network: () => string;
+  me: () => string | undefined;
+  sign: (payload: string, me: string) => string;
+  /** This device's value for the holder's shelf (day-check.ts → giveNumber). */
+  number: (shelf: DayShelf, me: string) => string;
+  referees: () => ReadonlySet<string>;
+  /** What each relay answers when this device asks for its seats, unverified. */
+  seats: (me: string) => Promise<unknown[]>;
+  report: (r: CheckResult) => Promise<unknown>;
+  findAddresses: (pubs: string[]) => Promise<unknown>;
+  addrOf: (pub: string) => string | undefined;
+  memory: { get(key: string): string | null; set(key: string, value: string): void };
+  random?: () => number;
+}
+
+export class DayChecker {
+  private running = false;
+  constructor(private readonly deps: DayCheckDeps) {}
+
+  /** Holder → when to check it; 0: its number is given. Of one day and account. */
+  private plan(day: number, me: string): Record<string, number> {
+    try {
+      const p = JSON.parse(this.deps.memory.get(KEY) ?? 'null') as { day?: number; me?: string; at?: Record<string, number> } | null;
+      if (p?.day === day && p.me === me && p.at) return p.at;
+    } catch { /* unreadable: planned again */ }
+    return {};
+  }
+  private save(day: number, me: string, at: Record<string, number>): void { this.deps.memory.set(KEY, JSON.stringify({ day, me, at })); }
+
+  /** Returns how many holders were checked. */
+  async round(now = Date.now()): Promise<number> {
+    const { deps } = this, me = deps.me(), day = dayOf(now), network = deps.network();
+    if (this.running || !me || !deps.store.isStarted()) return 0;
+    this.running = true;
+    try {
+      const seats = new Map<string, Seat>();
+      for (const raw of await deps.seats(me)) {
+        for (const r of Array.isArray(raw) ? raw.slice(0, MAX_SEATS) : []) {
+          if (seats.size >= MAX_SEATS) break;
+          const s = parseSeat(r, network, deps.referees());
+          if (s && s.day === day && s.checker === me && !seats.has(s.holder)) seats.set(s.holder, s);
+        }
+      }
+      const at = this.plan(day, me), left = (day + 1) * STORAGE_EPOCH_MS - now;
+      // Rounds are hourly, so nothing is planned for the last hour and a half.
+      for (const h of seats.keys()) at[h] ??= now + Math.floor((deps.random ?? Math.random)() * Math.max(0, left - STORAGE_EPOCH_MS / 16));
+      this.save(day, me, at);
+      const due = [...seats.values()].filter(s => at[s.holder]! > 0 && at[s.holder]! <= now);
+      if (due.length > 0) await deps.findAddresses(due.map(s => s.holder)).catch(() => 0);
+      let checked = 0;
+      for (const s of due) if (await this.check(s, me, at)) checked++;
+      return checked;
+    } finally { this.running = false; }
+  }
+
+  private async check(seat: Seat, me: string, at: Record<string, number>): Promise<boolean> {
+    const { deps } = this, { network, day, holder } = seat, addr = deps.addrOf(holder);
+    if (!addr) return false;
+    const ask = { seat, to: addr, ts: Date.now() };
+    let given: { shelf: DayShelf; pi: string } | undefined;
+    const got = await deps.store.askWalk(addr, { ...ask, sig: deps.sign(dayAskPayload(ask), me) }, raw => {
+      const shelf = parseDayShelf(raw, network, day, holder);
+      if (!shelf) throw new Error('its shelf of the day is not signed by it');
+      const pi = deps.number(shelf, me);
+      given = { shelf, pi };
+      at[holder] = 0;
+      this.save(day, me, at);
+      return pi;
+    }).catch((e: unknown) => {
+      console.log(`[StorageManager] Drawn check of ${holder.slice(0, 12)}…: not begun, tried again within the hour (${e instanceof Error ? e.message : String(e)})`);
+      return undefined;
+    });
+    if (!got || !given) return false;
+    const { shelf: s, pi } = given as { shelf: DayShelf; pi: string }, { verdict, why } = judge(s, me, pi, got);
+    const result = signResult({ network, day, holder, checker: me, verdict, shelf: s.root.hash, ms: Math.round(got.ms), bytes: s.root.bytes, why }, p => deps.sign(p, me));
+    await deps.report(result).catch(() => {});
+    console.log(`[StorageManager] Drawn check of ${holder.slice(0, 12)}…: ${verdict}${why ? ` (${why})` : ''}, ${(got.ms / 1000).toFixed(2)} s over ${(s.root.bytes / 1_048_576).toFixed(1)} MB for ${s.root.people} people. Only measured`);
+    return true;
+  }
+}
+
+/** What an answer is worth. Only what the holder signed can be held against it. */
+export function judge(shelf: DayShelf, checker: string, pi: string, got: { answer?: Uint8Array; proof?: Uint8Array; ms: number }): { verdict: Verdict; why: string } {
+  const number = numberOfWalk(shelf, checker, pi)!;
+  if (!got.answer || got.answer.byteLength !== 96) return { verdict: 'nothing', why: 'no answer' };
+  const hash = bytesToHex(got.answer.subarray(0, 32));
+  if (answerError(shelf, number, hash, bytesToHex(got.answer.subarray(32)))) return { verdict: 'nothing', why: 'an answer it did not sign' };
+  if (got.ms > TIMED_LIMIT_MS) return { verdict: 'nothing', why: 'too late' };
+  if (!got.proof) return { verdict: 'nothing', why: 'no proof came' };
+  const steps = decodeWalk(got.proof), wrong = steps ? walkError(shelf.root, number, hash, steps) : 'not a proof';
+  // Good enough to count failures. Before one costs anything the holder must sign its proof as well: a checker could bend it.
+  return wrong ? { verdict: 'fail', why: wrong.replace(/[^a-z0-9 ,:'-]/gi, '').slice(0, 80) } : { verdict: 'pass', why: '' };
+}

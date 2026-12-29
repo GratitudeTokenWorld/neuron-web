@@ -1308,7 +1308,12 @@ owner per piece of state, each with its own tests).
    which of a day's 48 half hours each storing device was heard, with a beacon signed within the last half hour. After midnight each signs a list of the devices there in 32 or more that had signed the day before
    "I will check on this day". A relay takes another's list only when its own archive says each device belongs to the person named, and one false offer costs that relay its list for the day. Holding every list, each gives its one VRF value for them;
    the values make the day's number, and the number gives three people for each holder. A relay signs one list and one value a day, and shows neither before it is on disk. One absent relay means no number that day.
-   Nothing reads the number yet. Written beside it and read by nothing: the proofs of a holder's shelf (`content/shelf-root.ts`) and the arithmetic of the escrow (`content/escrow.ts`, `sim/escrow.ts`).
+   **The drawn people check, only logged** (`content/day-check.ts`, `storage/day-shelf.ts`, `storage/day-checks.ts`, `relay/day-checks.ts`, 2026-12-29; the same design, §4): once a day a holder signs one root over
+   all it keeps for people (`content/shelf-root.ts`), saved before anybody sees it, so a restart opens the same one. Owners and blocks are on it under names that change daily: a relay tells anybody whose file a block's own name is. A relay tells each device, asked with its
+   signature, which holders its person is drawn for, each seat signed by the relay, so a holder needs no list of the day to know whom to answer. Some time that day the checker takes the holder's shelf root, answers with its
+   one VRF value for it, written down before it is given, and the holder walks 100 pieces from there and signs the last hash; the pieces come with proofs up to the root. No second number that day, whatever happens, and the holder answers for each person once. The result goes to every
+   relay: the first of each drawn person stands, and after the day the log says how many holders two people passed over the same shelf. Beside each block the holder keeps the hashes over its parts of 64 KB (0.05 % of its
+   size), or an answer would read a hundred whole blocks. No pay, lease or place follows from any of it. Read by nothing yet: the arithmetic of the escrow (`content/escrow.ts`, `sim/escrow.ts`).
    **Fetches** (`storage/spot-checks.ts`): each sweep (hourly up to 100 known providers, at most 6 h apart) four roots a holder are
    fetched whole and hashed, two drawn blind, the rest longest unasked first. They renew the lease, and find holders that all answer the
    same wrong thing. One "not found" opens a pass over all it has of this owner, at most every 24 sweeps and two minutes a sweep. A

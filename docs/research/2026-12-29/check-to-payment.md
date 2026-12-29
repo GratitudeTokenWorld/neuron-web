@@ -109,4 +109,13 @@ day's ring and send each checker its seats with the neighbours' proofs, or every
    blocks a shelf root in 1.1 s; a checker follows 100 steps in about 20 ms. The proofs are 210 to 234 KB (DERIVED), not the 130 to 160 KB assumed before. A path needs the whole block, 100 of them about 8 s: step 4 keeps the hashes over each 64 KB.
 3. Signs of life counted, lists, the day's number, seats: at the relays, only logged. No wipe. **Built 2026-12-29** (`engine/content/checker-draw.ts`, `relay/attendance.ts`).
 4. Drawn checkers with proofs in place of the owner's timing; results and reports, only logged: this measures how many honest days would be paid, before any money is in it. No wipe.
+   **Built 2026-12-29** (`engine/content/day-check.ts`, `network/storage/day-shelf.ts`, `network/storage/day-checks.ts`, `relay/day-checks.ts`). Not in it yet: the owner's own timing stays beside it, and a shelf's lines name no commit, for there is none before step 5.
+   MEASURED between two Chromium pages on one PC (`day-live.mjs`): a shelf of 60 MB for 25 people, 60 blocks: hashed and signed in 1.6 s, opened again in 0.07 s, walked in 0.14 s; the proof as sent was 299 KB.
+   What building it showed must be there before a result costs or pays anything:
+   - *The holder signs its proof too.* A checker could change a byte in it and report a failure.
+   - *A file its owner deletes during the day* is still on the shelf signed that morning: an honest holder then cannot read it. It keeps the bytes until the day ends, or the walk is of no account.
+   - *A restart opens the same shelf again*, or there would be two signed for a day; and a block is only on it once its hashes are beside it, so what came today counts from tomorrow.
+   - *Block names are hidden from the checker* as owners are: a relay tells anybody whose file a name is. So the owner's line (step 5) needs a secret name for each block too, which the owner sends its holder.
+   - *The holder answers for each person once a day*, or a checker could have a phone prove itself every ten minutes.
+   - *A checker writes down that it gave its number before it gives it*, or a restart would give the holder a second try.
 5. The chain: statement fields, commit fields, D2's charge out. **A wipe.** 6. Close and collect. 7. Stand-ins paid. 8. The week rule. 9. Extra copies, their own design.

@@ -16,6 +16,7 @@ import { loadSendOutcomes } from './send-outcomes.js';
 import { loadSubCuts } from './sub-cuts.js';
 import { loadUbiPot } from './ubi-pot.js';
 import { loadAttendance } from './attendance.js';
+import { loadDayChecks } from './day-checks.js';
 import { loadUsernames } from './usernames.js';
 
 describe('atomicWrite', () => {
@@ -77,6 +78,7 @@ describe('every store stops the relay on a file it cannot read, and leaves the f
     ['ubi pot', config.UBI_POT_FILE, loadUbiPot],
     ['attendance', config.ATTENDANCE_FILE, loadAttendance],
     ['who was heard', config.HEARD_FILE, loadAttendance],
+    ['the drawn checks', config.DAY_CHECKS_FILE, loadDayChecks],
     ['attester key', config.ATTESTER_KEY_FILE, loadOrCreateAttesterKey],
     ['signing key', config.SIGNING_KEY_FILE, loadOrCreateSigningKey],
     ['peer key', config.PEER_ID_FILE, loadOrCreatePrivKey],

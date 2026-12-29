@@ -34,7 +34,8 @@ import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/loca
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 import { localShelfWord, shelfAnswerer, SHELF_WAIT_MS, SHELF_WORD, shelfWords, type ShelfQuestion } from './smoke/shelf';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils';
-import { answerTimed, parseReady, TIMED_PIECE, TIMED_STEPS, TIMED_WORK_MS, TimedHolder, type TimedQuestion, type TimedShelf } from './smoke/timed';
+import { MAX_WALK_BYTES } from '../engine/content/day-check';
+import { answerTimed, isTimedId, parseReady, TIMED_PIECE, TIMED_STEPS, TIMED_WORK_MS, TimedHolder, type TimedQuestion, type TimedShelf, type Walk } from './smoke/timed';
 import { admitClaim, withdrawClaim, withList, claimOf, coveredBy, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
 import type { ShelfPass } from './storage/shelf-gate';
 import type { HolderList } from '../engine/content/holder-list';
@@ -133,6 +134,9 @@ function observe(fn: () => void): void {
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
+const NOTE_DIRS = ['pieces', 'day-shelf'] as const;
+type NoteDir = typeof NOTE_DIRS[number];
+
 /** What a holder answered in a timed check (smoke/timed.ts), not judged yet. */
 export interface TimedAnswer { shelf: TimedShelf; nonce: string; hash: Uint8Array; pieces: Uint8Array; ms: number; pingMs: number }
 
@@ -166,6 +170,10 @@ export class SmokeStore {
 
   /** Set by StorageManager: may this asker time this device, and over which blocks (storage/shelf-gate.ts)? None set: nobody may. */
   mayAskTimed?: (q: TimedQuestion) => Promise<ShelfPass | undefined>;
+  /** For work of this device's own that a timed check must not wait behind. */
+  besideChecks: Pick<TimedHolder, 'quiet' | 'alone'> = { quiet: async () => {}, alone: async run => run() };
+  /** A drawn person asks to check this device (storage/day-shelf.ts). */
+  onDayAsk?: (raw: unknown) => Promise<{ who: string; tell: unknown; walk: Walk } | undefined>;
 
   /** Set by StorageManager: storage messages sent to this node (smoke/storage-channel.ts). */
   onStorageMessage?: (kind: string, msg: unknown) => void;
@@ -285,10 +293,11 @@ export class SmokeStore {
     await this.fs.mkdir('/chunk-index');
     await this.fs.mkdir('/cache-groups');
     await this.fs.mkdir('/listed-by');
+    for (const dir of NOTE_DIRS) await this.fs.mkdir(`/${dir}`);
 
     await this.blocks.open();
 
-    const timed = new TimedHolder(this.blocks), answerShelf = shelfAnswerer(this.blocks, Date.now, () => timed.quiet());
+    const timed = this.besideChecks = new TimedHolder(this.blocks), answerShelf = shelfAnswerer(this.blocks, Date.now, () => timed.quiet());
     this.network.Http.listen({ port: SMOKE_BLOCK_PORT }, createBlockHandler({
       fs: this.fs,
       opfs: this.opfs,
@@ -297,7 +306,10 @@ export class SmokeStore {
         const pass = await this.mayAskShelf?.(q);
         return pass && answerShelf(q, pass.human, pass.mine);
       },
-      timed: (step, body) => answerTimed(step, body, timed, async q => this.mayAskTimed?.(q)),
+      timed: (step, body) => answerTimed(step, body, timed, async q => this.mayAskTimed?.(q), async (raw) => {
+        const asked = await this.onDayAsk?.(raw);
+        return asked && timed.take(asked.who, async () => asked);
+      }),
       onReadReceipt: () => this.onReadReceipt,
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
@@ -1202,25 +1214,62 @@ export class SmokeStore {
 
   /** Time one holder (smoke/timed.ts). Throws PeerBusy when it is worth asking again soon, another error otherwise. */
   async askTimed(smokeAddr: string, q: TimedQuestion): Promise<TimedAnswer> {
+    const ready = parseReady(JSON.parse(new TextDecoder().decode(await this.timedStep(smokeAddr, 'ready', q, TIMED_WORK_MS + 10_000, 32 * 1024))), q.blocks);
+    if (!ready) throw new Error(`peer ${smokeAddr.slice(0, 8)} did not state a size for every block`);
+    const { id, shelf } = ready, pingMs = await this.pingTimed(smokeAddr, id), nonce = bytesToHex(randomBytes(16)), from = performance.now();
+    const hash = await this.timedStep(smokeAddr, 'go', { id, nonce }, TIMED_WORK_MS + 5_000, 32), ms = performance.now() - from;
+    return { shelf, nonce, hash, pieces: await this.timedStep(smokeAddr, 'proof', { id }, 30_000, TIMED_STEPS * TIMED_PIECE), ms, pingMs };
+  }
+
+  private timedStep(smokeAddr: string, name: string, body: unknown, ms: number, max: number): Promise<Uint8Array> {
     this.assertStarted();
-    const step = (name: string, body: unknown, ms: number, max: number) => within(ms, `timed check, ${name},`, async (signal) => {
+    return within(ms, `timed check, ${name},`, async (signal) => {
       const resp = await this.peerFetch(smokeAddr, `http://${smokeAddr}:${SMOKE_BLOCK_PORT}/timed/${name}`,
         { method: 'POST', body: new TextEncoder().encode(JSON.stringify(body)) });
-      if (!resp.ok) { unread(resp); throw new (resp.status === 503 && name === 'ready' ? PeerBusy : Error)(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
+      if (!resp.ok) { unread(resp); throw new (resp.status === 503 && (name === 'ready' || name === 'day') ? PeerBusy : Error)(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
       return readBody(resp, undefined, { signal, max });
     });
-    const timed = async <T>(run: () => Promise<T>): Promise<[T, number]> => {
-      const from = performance.now(), got = await run();
-      return [got, performance.now() - from];
-    };
-    const ready = parseReady(JSON.parse(new TextDecoder().decode(await step('ready', q, TIMED_WORK_MS + 10_000, 32 * 1024))), q.blocks);
-    if (!ready) throw new Error(`peer ${smokeAddr.slice(0, 8)} did not state a size for every block`);
-    const { id, shelf } = ready;
-    let pingMs = Infinity;
-    for (let i = 0; i < 3; i++) pingMs = Math.min(pingMs, (await timed(() => step('ping', { id }, 3_000, 16)))[1]);
-    const nonce = bytesToHex(randomBytes(16));
-    const [hash, ms] = await timed(() => step('go', { id, nonce }, TIMED_WORK_MS + 5_000, 32));
-    return { shelf, nonce, hash, pieces: await step('proof', { id }, 30_000, TIMED_STEPS * TIMED_PIECE), ms, pingMs };
+  }
+
+  /** The line alone: the shortest of three trips. */
+  private async pingTimed(smokeAddr: string, id: string): Promise<number> {
+    let ms = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const from = performance.now();
+      await this.timedStep(smokeAddr, 'ping', { id }, 3_000, 16);
+      ms = Math.min(ms, performance.now() - from);
+    }
+    return ms;
+  }
+
+  /**
+   * A drawn person's check of one holder (storage/day-checks.ts). `number`: from what the holder says of its shelf, the number that starts the walk; a throw
+   * calls it off. Throws while no number is given; after that whatever did not come is left out.
+   */
+  async askWalk(smokeAddr: string, ask: unknown, number: (shelf: unknown) => string): Promise<{ answer?: Uint8Array; proof?: Uint8Array; ms: number; pingMs: number }> {
+    const ready = JSON.parse(new TextDecoder().decode(await this.timedStep(smokeAddr, 'day', ask, 30_000, 4 * 1024))) as { id?: unknown; tell?: unknown } | null;
+    if (!isTimedId(ready?.id)) throw new Error(`peer ${smokeAddr.slice(0, 8)} is not ready for a check`);
+    const id = ready!.id as string, pingMs = await this.pingTimed(smokeAddr, id), nonce = number(ready!.tell), from = performance.now();
+    const answer = await this.timedStep(smokeAddr, 'go', { id, nonce }, TIMED_WORK_MS + 5_000, 96).catch(() => undefined), ms = performance.now() - from;
+    const proof = answer && await this.timedStep(smokeAddr, 'proof', { id }, 60_000, MAX_WALK_BYTES).catch(() => undefined);
+    return { answer, proof, ms, pingMs };
+  }
+
+  /** Small records kept beside the blocks (storage/day-shelf.ts). */
+  readonly notes = {
+    list: async (dir: NoteDir): Promise<string[]> => { this.assertStarted(); return this.fs.readdir(`/${dir}`).catch(() => []); },
+    read: async (dir: NoteDir, name: string): Promise<Uint8Array | undefined> => {
+      this.assertStarted();
+      return await this.fs.exists(`/${dir}/${name}`) ? this.fs.read(`/${dir}/${name}`) : undefined;
+    },
+    write: (dir: NoteDir, name: string, data: Uint8Array): Promise<void> => { this.assertStarted(); return this.writes.write(`/${dir}/${name}`, data); },
+    drop: async (dir: NoteDir, name: string): Promise<void> => { this.assertStarted(); await this.fs.delete(`/${dir}/${name}`).catch(() => {}); },
+  };
+
+  /** Bytes of a block held here; undefined when it is not. */
+  blockSize(cid: string): Promise<number | undefined> {
+    this.assertStarted();
+    return this.blocks.size(cid);
   }
 
   /** Bytes [start, end) of a block held here; null when it is not. */
@@ -1433,7 +1482,7 @@ export class SmokeStore {
   /** Wipe all stored content — own blocks AND cached files. Used on testnet reset. */
   async clearAllContent(): Promise<void> {
     this.assertStarted();
-    for (const dir of ['/cached', '/cached-meta', '/chunk-index', '/cache-groups', '/listed-by'] as const) {
+    for (const dir of ['/cached', '/cached-meta', '/chunk-index', '/cache-groups', '/listed-by', ...NOTE_DIRS.map(d => `/${d}`)]) {
       try {
         const names = await this.fs.readdir(dir);
         for (const name of names) await this.fs.delete(`${dir}/${name}`).catch(() => {});

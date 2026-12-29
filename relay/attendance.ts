@@ -39,7 +39,7 @@ interface Net {
   others: Map<number, Map<Hex, Signed>>;
   /** Referees that signed a list with a false entry in it: they have none that day, or each new one would cost this relay the checking. */
   refused: Map<number, Set<Hex>>;
-  numbers: Map<number, Hex>;
+  numbers: Map<number, { number: Hex; ring: CheckerRing }>;
 }
 
 const nets = new Map<string, Net>();
@@ -177,8 +177,8 @@ async function finish(network: string, day: number, n: Net, t: Taking): Promise<
   const values = new Map([[me.pub, mine.value], ...[...others].flatMap(([r, s]) => (s.value ? [[r, s.value] as const] : []))]);
   const number = dayNumber(input, values, referees);
   if (!number) { for (const s of others.values()) s.value = undefined; return; }   // one is missing or false: asked for again
-  n.numbers.set(day, number);
   const ring = new CheckerRing(number, lists.values());
+  n.numbers.set(day, { number, ring });
   console.log(`[Day] ${network} ${day}: ${ring.size} ${ring.size === 1 ? 'person' : 'people'} could check, number ${number.slice(0, 16)}…`);
 }
 
@@ -210,6 +210,10 @@ export async function loadAttendance(): Promise<void> {
 }
 /** Both files: every minute, and when the relay stops. */
 export const saveAttendance = async (): Promise<void> => { await saver.save(); await heardSaver.save(); };
-export const numberOf = (network: string, day: number): Hex | undefined => nets.get(network)?.numbers.get(day);
+export const numberOf = (network: string, day: number): Hex | undefined => nets.get(network)?.numbers.get(day)?.number;
+/** Who checks whom that day, once it has its number (day-checks.ts). */
+export const ringOf = (network: string, day: number): CheckerRing | undefined => nets.get(network)?.numbers.get(day)?.ring;
+/** The devices heard on a day; those with a `sig` keep files for others. */
+export const heardOn = (network: string, day: number): ReadonlyMap<Hex, Readonly<Heard>> => nets.get(network)?.heard.get(day) ?? new Map();
 /** Wipe, and tests. */
 export function clearAttendance(): void { nets.clear(); saver.mark(); heardSaver.mark(); }

@@ -88,12 +88,18 @@ export class TimedShelf {
   }
 }
 
-/** The holder's side. One check at a time, whoever asks: two together would each measure the other. */
+type Read = (cid: string, start: number, end: number) => Promise<Uint8Array | null>;
+/** A walk ready to go: from the asker's number to the answer, and what proves it, made only when asked for. Undefined: it could not be walked. */
+export type Walk = (number: string, read: Read, late: () => boolean) => Promise<{ answer: Uint8Array; proof: () => Uint8Array | Promise<Uint8Array>; /** The proof is a second of work. */ heavy?: boolean } | undefined>;
+
+/** The holder's side, of an owner's check and of a drawn person's (storage/day-shelf.ts). One check at a time, whoever asks: two together would each measure the other. */
 export class TimedHolder {
-  private current?: { id: string; shelf: TimedShelf; until: number; walking?: Promise<unknown> };
+  private current?: { id: string; walk: Walk; until: number; walking?: Promise<unknown> };
   /** Of the last walk, until fetched. It holds nobody up: an asker that never fetches them would. */
-  private done?: { id: string; pieces: Uint8Array; until: number };
+  private done?: { id: string; proof: () => Uint8Array | Promise<Uint8Array>; heavy?: boolean; until: number };
   private preparing = false;
+  /** Heavy work under way or waiting for its turn: no check begins meanwhile. */
+  private heavy = 0;
   /** Owner → its last check here; all keys not shown to be a person's are one owner, or a few free ones would keep this busy for ever. */
   private readonly last = new Map<string, number>();
 
@@ -101,23 +107,35 @@ export class TimedHolder {
 
   /** `mine`: is this block held for that owner? Undefined: none of them is. */
   async ready(q: TimedQuestion, human: boolean, mine: (cid: string) => Promise<boolean>): Promise<{ id: string; sizes: number[] } | 'busy' | undefined> {
-    const now = this.now(), who = human ? q.owner : 'a key';
-    if (this.preparing || (this.current && now < this.current.until)) return 'busy';
+    const got = await this.take(human ? q.owner : 'a key', async (late) => {
+      const sizes: number[] = [];
+      for (const cid of q.blocks) {
+        if (late()) return 'busy';
+        sizes.push(await mine(cid) ? await this.blocks.size(cid) ?? 0 : 0);
+      }
+      const shelf = new TimedShelf(q.blocks, sizes);
+      return shelf.total === 0 ? undefined : { tell: { sizes }, walk: async (nonce, read, l) => {
+        const w = await shelf.walk(nonce, read, l);
+        return w && { answer: w.hash, proof: () => w.pieces };
+      } };
+    });
+    return got && got !== 'busy' ? { id: got.id, ...got.tell } : got;
+  }
+
+  /** Takes the place for one asker, if it is free. */
+  async take<T>(who: string, prepare: (late: () => boolean) => Promise<{ walk: Walk; tell: T } | 'busy' | undefined>): Promise<{ id: string; tell: T } | 'busy' | undefined> {
+    const now = this.now();
+    if (this.preparing || this.heavy > 0 || (this.current && now < this.current.until)) return 'busy';
     for (const [o, at] of this.last) if (now - at >= OWNER_REST_MS) this.last.delete(o);
     if (this.last.has(who)) return 'busy';
     this.preparing = true;
     this.last.set(who, now);
     try {
-      const sizes: number[] = [];
-      for (const cid of q.blocks) {
-        if (this.now() - now > TIMED_WORK_MS) return 'busy';
-        sizes.push(await mine(cid) ? await this.blocks.size(cid) ?? 0 : 0);
-      }
-      const shelf = new TimedShelf(q.blocks, sizes);
-      if (shelf.total === 0) return undefined;
+      const got = await prepare(() => this.now() - now > TIMED_WORK_MS);
+      if (!got || got === 'busy') return got;
       const id = bytesToHex(randomBytes(16));
-      this.current = { id, shelf, until: this.now() + GO_WITHIN_MS };
-      return { id, sizes };
+      this.current = { id, walk: got.walk, until: this.now() + GO_WITHIN_MS };
+      return { id, tell: got.tell };
     } finally { this.preparing = false; }
   }
 
@@ -137,33 +155,46 @@ export class TimedHolder {
     clearTimeout(timer);
   }
 
+  /** Work that would hold up everything else for a second: after the check that has the place, and before the next. */
+  async alone<T>(run: () => T | Promise<T>): Promise<T> {
+    this.heavy++;
+    try {
+      while (this.preparing || (this.current && this.now() < this.current.until)) await (this.current?.walking ?? new Promise(r => setTimeout(r, 100)));
+      return await run();
+    } finally { this.heavy--; }
+  }
+
   /** Once: a second number would let the first be a rehearsal. */
   async go(id: string, nonce: string): Promise<Uint8Array | undefined> {
     const c = this.waiting(id);
     if (!c) return undefined;
     const end = c.until = this.now() + TIMED_WORK_MS;
-    const walk = c.shelf.walk(nonce, (cid, a, b) => this.blocks.read(cid, a, b), () => this.now() > end).catch(() => undefined);
+    const walk = c.walk(nonce, (cid, a, b) => this.blocks.read(cid, a, b), () => this.now() > end).catch(() => undefined);
     c.walking = walk;
     const walked = await walk;
     if (this.current !== c) return undefined;
     this.current = undefined;
     if (!walked) return undefined;
-    this.done = { id, pieces: walked.pieces, until: this.now() + PROOF_WITHIN_MS };
-    return walked.hash;
+    this.done = { id, proof: walked.proof, heavy: walked.heavy, until: this.now() + PROOF_WITHIN_MS };
+    return walked.answer;
   }
 
-  /** The pieces, once. */
-  proof(id: string): Uint8Array | undefined {
+  /** Once. */
+  async proof(id: string): Promise<Uint8Array | undefined> {
     const d = this.done;
     if (!d || d.id !== id) return undefined;
     this.done = undefined;
-    return this.now() < d.until ? d.pieces : undefined;
+    if (this.now() >= d.until) return undefined;
+    return d.heavy ? this.alone(d.proof) : d.proof();
   }
 }
 
-/** The four steps over HTTP, all POST `/timed/<step>`; 503 = busy, ask again soon; 404 = too late, or nothing here for this asker. */
+/** The steps over HTTP, all POST `/timed/<step>`; 503 = busy, ask again soon; 404 = too late, or nothing here for this asker. */
 export async function answerTimed(
-  step: string, body: string, holder: TimedHolder, may: (q: TimedQuestion) => Promise<{ human: boolean; mine: (cid: string) => Promise<boolean> } | undefined>,
+  step: string, body: string, holder: TimedHolder,
+  may: (q: TimedQuestion) => Promise<{ human: boolean; mine: (cid: string) => Promise<boolean> } | undefined>,
+  /** The first step of a drawn person's check, `day`; from there on the two are the same. */
+  day: (raw: unknown) => Promise<{ id: string; tell: unknown } | 'busy' | undefined> = async () => undefined,
 ): Promise<{ status: number; body?: Uint8Array | string }> {
   let raw: { id?: unknown; nonce?: unknown };
   try { raw = JSON.parse(body) as typeof raw; } catch { return { status: 400 }; }
@@ -174,10 +205,14 @@ export async function answerTimed(
     const pass = await may(q), got = pass && await holder.ready(q, pass.human, pass.mine);
     return got === 'busy' ? { status: 503 } : reply(got && JSON.stringify(got));
   }
+  if (step === 'day') {
+    const got = await day(raw);
+    return got === 'busy' ? { status: 503 } : reply(got && JSON.stringify(got));
+  }
   if (!raw || !isTimedId(raw.id)) return { status: 400 };
   if (step === 'ping') return reply(holder.ping(raw.id) ? 'ok' : undefined);
-  if (step === 'go') return isTimedId(raw.nonce) ? reply(await holder.go(raw.id, raw.nonce)) : { status: 400 };
-  if (step === 'proof') return reply(holder.proof(raw.id));
+  if (step === 'go') return typeof raw.nonce === 'string' && /^[0-9a-f]{32,200}$/.test(raw.nonce) ? reply(await holder.go(raw.id, raw.nonce)) : { status: 400 };
+  if (step === 'proof') return reply(await holder.proof(raw.id));
   return { status: 404 };
 }
 

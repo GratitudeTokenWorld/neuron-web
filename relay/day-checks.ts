@@ -1,0 +1,150 @@
+/**
+ * The drawn people's checks, as a relay takes part in them (engine/content/day-check.ts): it tells a device which holders its person is
+ * drawn for today, takes the signed results, and says once a day how many holders would have been paid. **Only logged**
+ * (docs/research/2026-12-29/check-to-payment.md, order of building, 4).
+ *
+ * Kept: one result for each drawn person, holder and day, at most three a holder; gone two days later. The first stands: a holder that
+ * did badly before one of a person's devices gets no second try before another.
+ */
+import type { IncomingMessage, ServerResponse } from 'http';
+import { dayOf, DAY_SLOTS, slotOf } from '../src/engine/content/checker-draw.js';
+import { mySeatsPayload, parseResult, signSeat, type CheckResult, type Seat } from '../src/engine/content/day-check.js';
+import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
+import type { Hex } from '../src/engine/core/hash.js';
+import { verify } from '../src/engine/core/keys.js';
+import { heardOn, isRevoked, personsOf, ringOf } from './attendance.js';
+import { DAY_CHECKS_FILE } from './config.js';
+import { networkHeader, networkParam, readJsonBody } from './http-util.js';
+import { durableSaver, readStored } from './persist.js';
+import { checkAndRecordIp, DAY_CHECK_IP_MAX, getClientIp, ipDayCheckLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
+
+/** Seats told at once; the next come as results do. ASSUMED. */
+const MAX_SEATS_TOLD = 50;
+/** How far from this clock a device's question may be. */
+const CLOCK_MS = 10 * 60_000;
+/** Who sits where is worked out again this often: a holder may come during the day. */
+const SEATED_MS = 5 * 60_000;
+/** A holder not heard for this many parts of a day is not at home: a seat for it would only take another's place. */
+const HEARD_SLOTS = 3;
+/** Results of a day are counted this long after it ended. */
+const COUNT_AFTER_MS = STORAGE_EPOCH_MS / 24;
+
+interface Day { /** `${holder} ${person}` → its result. */ results: Map<string, CheckResult>; counted: boolean }
+const days = new Map<string, Day>();                    // `${network} ${day}`
+const seated = new Map<string, { at: number; day: number; byPerson: Map<Hex, Hex[]> }>();
+const saver = durableSaver(DAY_CHECKS_FILE, () => JSON.stringify([...days].map(([k, d]) => [k, d.counted, [...d.results]])));
+
+/** The one person behind a device that may act for it. */
+function personOf(network: string, pub: Hex): Hex | undefined {
+  const persons = personsOf(network, pub);
+  return persons.length === 1 && !isRevoked(network, pub) ? persons[0] : undefined;
+}
+
+/** Person → the holders at home that it is drawn for today. */
+function seats(network: string, now: number): Map<Hex, Hex[]> {
+  const day = dayOf(now), known = seated.get(network), ring = ringOf(network, day);
+  if (!ring) return new Map();
+  if (known?.day === day && now - known.at < SEATED_MS && now >= known.at) return known.byPerson;
+  const byPerson = new Map<Hex, Hex[]>(), slot = day * DAY_SLOTS + slotOf(now);
+  for (const d of [day - 1, day]) for (const [holder, h] of heardOn(network, d)) {
+    if (!h.sig || d * DAY_SLOTS + h.last < slot - HEARD_SLOTS || (d < day && heardOn(network, day).has(holder))) continue;
+    const person = personOf(network, holder);
+    if (person) for (const p of ring.seatsOf(holder, person)) { const l = byPerson.get(p); if (l) l.push(holder); else byPerson.set(p, [holder]); }
+  }
+  seated.set(network, { at: now, day, byPerson });
+  return byPerson;
+}
+
+export function seatsFor(network: string, checker: Hex, attester: { pub: Hex; priv: Hex }, now = Date.now()): Seat[] {
+  const person = personOf(network, checker), day = dayOf(now), done = days.get(`${network} ${day}`)?.results;
+  if (!person) return [];
+  return (seats(network, now).get(person) ?? []).filter(h => !done?.has(`${h} ${person}`)).slice(0, MAX_SEATS_TOLD)
+    .map(holder => signSeat({ network, day, holder, checker, person }, attester));
+}
+
+export type ResultAnswer = 'stored' | 'known' | 'malformed' | 'another-day' | 'not-drawn';
+export function acceptResult(network: string, raw: unknown, now = Date.now()): ResultAnswer {
+  const r = parseResult(raw, network), today = dayOf(now);
+  if (!r) return 'malformed';
+  if (r.day !== today && r.day !== today - 1) return 'another-day';
+  const person = personOf(network, r.checker), holders = personsOf(network, r.holder);
+  const heard = [r.day - 1, r.day].some(d => heardOn(network, d).has(r.holder));
+  if (!person || !heard || holders.length !== 1 || !ringOf(network, r.day)?.seatsOf(r.holder, holders[0]!).includes(person)) return 'not-drawn';
+  const key = `${network} ${r.day}`, day = days.get(key) ?? { results: new Map<string, CheckResult>(), counted: false }, id = `${r.holder} ${person}`;
+  if (day.counted) return 'another-day';
+  if (day.results.has(id)) return 'known';
+  day.results.set(id, r);
+  days.set(key, day);
+  saver.mark();
+  return 'stored';
+}
+
+/** What the day would have paid: a holder that two drawn people passed over the same shelf. */
+export function countDay(network: string, day: number): string {
+  const results = [...days.get(`${network} ${day}`)?.results.values() ?? []], holders = new Set(results.map(r => r.holder));
+  let silent = 0;
+  for (const [pub, h] of heardOn(network, day)) if (h.sig && !holders.has(pub)) silent++;
+  const passes = new Map<string, number>(), tally = new Map<string, number>(), paid = new Set<Hex>();
+  let bytes = 0;
+  for (const r of results) {
+    const what = r.verdict === 'pass' ? 'pass' : `${r.verdict}: ${r.why || '?'}`;
+    tally.set(what, (tally.get(what) ?? 0) + 1);
+    if (r.verdict !== 'pass') continue;
+    const same = `${r.holder} ${r.shelf}`, n = (passes.get(same) ?? 0) + 1;
+    passes.set(same, n);
+    if (n === 2) { paid.add(r.holder); bytes += r.bytes; }
+  }
+  const ms = results.filter(r => r.verdict === 'pass').map(r => r.ms).sort((a, b) => a - b);
+  const why = [...tally].sort((a, b) => b[1] - a[1]), told = why.slice(0, 8).map(([w, n]) => `${n} ${w}`).join('; ');
+  return `[Checks] ${network} ${day}: ${paid.size} of ${holders.size} checked holder(s) would be paid, for ${(bytes / 1_048_576).toFixed(1)} MB; ${silent} more offered space and have no result (nothing on their shelf, or not reached); ${results.length} result(s)`
+    + `${told ? `: ${told}` : ''}${why.length > 8 ? `; and ${why.length - 8} other reasons` : ''}${ms.length ? `; passes took ${ms[ms.length >> 1]} ms in the middle, ${ms.at(-1)} at most` : ''}`;
+}
+
+/** Every minute: count the day that is over, once, and forget the ones before it. */
+export async function dayChecksTick(network: string, now = Date.now()): Promise<void> {
+  const today = dayOf(now), over = today - 1, key = `${network} ${over}`;
+  for (const k of days.keys()) if (Number(k.split(' ')[1]) < over) { days.delete(k); saver.mark(); }
+  if (now - today * STORAGE_EPOCH_MS >= COUNT_AFTER_MS && !days.get(key)?.counted) {
+    if (days.has(key) || heardOn(network, over).size > 0) console.log(countDay(network, over));
+    days.set(key, { results: days.get(key)?.results ?? new Map(), counted: true });
+    saver.mark();
+  }
+  await saver.save();
+}
+
+const json = { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' };
+const limited = (req: IncomingMessage, res: ServerResponse): boolean => {
+  if (checkAndRecordIp(ipDayCheckLog, getClientIp(req), DAY_CHECK_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) return false;
+  res.writeHead(429, json);
+  res.end(JSON.stringify({ error: `Rate limit: max ${DAY_CHECK_IP_MAX} per IP per minute` }));
+  return true;
+};
+
+/** GET /seats?network=&pub=&ts=&sig=: the holders this device is drawn for today; signed, for who checks whom is told to nobody else. */
+export function handleSeats(req: IncomingMessage, res: ServerResponse, attester: { pub: Hex; priv: Hex }): void {
+  if (limited(req, res)) return;
+  const q = new URL(req.url!, 'http://localhost').searchParams, network = networkParam(q), pub = q.get('pub') ?? '', ts = Number(q.get('ts')), sig = q.get('sig') ?? '';
+  const ok = /^0[23][0-9a-f]{64}$/.test(pub) && /^[0-9a-f]{128}$/.test(sig) && Math.abs(Date.now() - ts) <= CLOCK_MS && verify(sig, mySeatsPayload(network, pub, ts), pub);
+  res.writeHead(ok ? 200 : 403, json);
+  res.end(JSON.stringify(ok ? { seats: seatsFor(network, pub, attester) } : { error: 'the question must be signed by the device it is about, now' }));
+}
+
+const REPLY: Record<ResultAnswer, number> = { stored: 200, known: 200, malformed: 400, 'another-day': 400, 'not-drawn': 403 };
+/** POST /check-result (x-network header). */
+export async function handleCheckResult(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (limited(req, res)) return;
+  let body: unknown;
+  try { body = await readJsonBody(req); } catch (e) { res.writeHead(400, json); res.end(JSON.stringify({ error: (e as Error).message })); return; }
+  const result = acceptResult(networkHeader(req), body);
+  res.writeHead(REPLY[result], json);
+  res.end(JSON.stringify({ result }));
+}
+
+export async function loadDayChecks(): Promise<void> {
+  for (const [k, counted, results] of (await readStored(DAY_CHECKS_FILE) as Array<[string, boolean, Array<[string, CheckResult]>]> | null) ?? []) {
+    days.set(k, { counted, results: new Map(results) });
+  }
+}
+export const saveDayChecks = (): Promise<void> => saver.save();
+/** Wipe, and tests. */
+export function clearDayChecks(): void { days.clear(); seated.clear(); saver.mark(); }

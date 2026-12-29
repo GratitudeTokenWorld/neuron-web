@@ -69,6 +69,10 @@ import { runSpotChecks, SpotCheckMemory, type SpotCheckDeps } from './storage/sp
 import { mayAskShelf, mayAskTimed } from './storage/shelf-gate';
 import { shelfPayload, type ShelfQuestion } from './smoke/shelf';
 import { timedPayload } from './smoke/timed';
+import { DayShelfKeeper } from './storage/day-shelf';
+import { DayChecker } from './storage/day-checks';
+import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
+import { giveNumber, mySeatsPayload, type CheckResult } from '../engine/content/day-check';
 import { runTimedChecks, TimedMemory, type TimedCheckDeps } from './storage/timed-checks';
 import { callPayload, Watch, type RelayWord } from './storage/watch';
 import { StandIn } from './storage/stand-in';
@@ -116,6 +120,12 @@ export const PRESENCE_ASK_MIN_MS = 60_000;
 const FIRST_SHELF_CHECK_MS = 90_000;
 /** Files whose new copies are being pushed at one time. ASSUMED: each is ≤ 1 MB a block to up to ten devices, and a phone does it too. */
 const MAX_REPAIR_PUSHES = 16;
+
+export interface SeatsTransport {
+  /** What each relay answers when this device asks which holders it is drawn for. */
+  seats(ask: { pub: string; ts: number; sig: string }): Promise<unknown[]>;
+  report(result: CheckResult): Promise<unknown>;
+}
 
 /**
  * The genesis blocks the relays hold for these accounts and their mains — one
@@ -227,6 +237,10 @@ export class StorageManager extends EventEmitter {
   private readonly dataCheckDeps: DataCheckDeps;
   private readonly shelfCheckDeps: ShelfCheckDeps;
   private readonly timedCheckDeps: TimedCheckDeps;
+  /** Drawn checks, only measured: this device as a holder, and as a checker. */
+  private readonly dayShelf: DayShelfKeeper;
+  private readonly dayChecker: DayChecker;
+  private seatsTransport?: SeatsTransport;
   /** Who lost which own file lately: asked again for it only when nobody else is left. */
   private readonly dropped = new DroppedCopies();
   /** Pushes of repaired copies under way: a holder that lost everything must not start them all at once. */
@@ -403,6 +417,26 @@ export class StorageManager extends EventEmitter {
       sign: (payload, me) => this.signMsg(payload, this.localKeys.get(me)!),
       send: (to, msg) => { this.deliver('list', msg, [to]); },
       kept: cid => this.watch.noteFile(cid),
+    });
+    const drawn = {
+      store,
+      network: () => this.ledger.network,
+      me: () => (this.paused === undefined ? this.servingPub() : undefined),
+      sign: (payload: string, me: string) => this.signMsg(payload, this.localKeys.get(me)!),
+      referees: () => this.ledger.identityPolicy.trustedAttesters,
+    };
+    this.dayShelf = new DayShelfKeeper({ ...drawn, personOf: owner => this.proofs.humanOf(owner) });
+    this.dayChecker = new DayChecker({
+      ...drawn,
+      number: (shelf, me) => giveNumber(shelf, engineKeysFromAppPrivate(this.localKeys.get(me)!.priv).priv),
+      seats: async (me) => {
+        const ts = Date.now();
+        return this.seatsTransport?.seats({ pub: me, ts, sig: this.signMsg(mySeatsPayload(this.ledger.network, me, ts), this.localKeys.get(me)!) }) ?? [];
+      },
+      report: async r => this.seatsTransport?.report(r),
+      findAddresses: pubs => this.findAddresses(pubs),
+      addrOf: pub => this.addrOf(pub),
+      memory: { get: key => kv().get(key), set: (key, value) => kv().set(key, value) },
     });
     const spotMemory = new SpotCheckMemory();
     this.spotCheckDeps = {
@@ -732,6 +766,8 @@ export class StorageManager extends EventEmitter {
     return [...this.localKeys.keys()].find(pub => this.isServing(pub) && this.servesFromThisDevice(pub));
   }
 
+  setSeatsTransport(t: SeatsTransport): void { this.seatsTransport = t; }
+
   /** Wire what the relays, all of them, say about a file (node.ts). */
   setRelayWord(ask: (cid: string, owner: string) => Promise<RelayWord | undefined>): void {
     this.relayWord = ask;
@@ -882,6 +918,7 @@ export class StorageManager extends EventEmitter {
       outdated: (asker, list) => { void this.lists.handOver(asker, list); },
     });
     this.store.mayAskTimed = async (q) => mayAskTimed(q, { address: await this.store.getSmokeHostname(), claims: cid => this.store.readClaims(cid) });
+    this.store.onDayAsk = raw => this.dayShelf.admit(raw);
     this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
     this.store.onCustodyLost = (files) => { void this.dropLostCustody(files); };
     // Every app read reports here (PROPOSALS D10).
@@ -1238,6 +1275,11 @@ export class StorageManager extends EventEmitter {
         .finally(() => {
           this.scheduleNextShelfCheck();
           if (this.started) runTimedChecks(this.timedCheckDeps).catch(err => console.warn('[StorageManager] a timed check stopped:', err));
+          if (this.started) {
+            // What stops it as a holder must not stop it as a checker: others wait for that.
+            this.dayShelf.round().catch(err => console.warn('[StorageManager] the shelf of the day is not laid:', err))
+              .then(() => this.dayChecker.round()).catch(err => console.warn('[StorageManager] a drawn check stopped:', err));
+          }
         });
     }, pollIntervalMs(base, 1));
   }

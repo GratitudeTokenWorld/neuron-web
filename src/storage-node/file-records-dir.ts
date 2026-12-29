@@ -13,7 +13,7 @@ const SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
 const TEMP = /^\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}\.tmp$/;
 
 /** The folders SmokeStore files records in: the only ones cleaned at start, whatever directory the operator names. */
-const FOLDERS = ['blocks', 'cached', 'cached-meta', 'chunk-index', 'cache-groups', 'listed-by'];
+const FOLDERS = ['blocks', 'cached', 'cached-meta', 'chunk-index', 'cache-groups', 'listed-by', 'pieces', 'day-shelf'];
 
 export class RecordDir implements RecordFs {
   /** File → the last thing asked of it, removed once done: two writes share a temp file, and Windows cannot replace a file being read. */

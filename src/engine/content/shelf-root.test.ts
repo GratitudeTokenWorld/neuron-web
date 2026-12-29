@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { hashHex, hexToBytes, utf8ToBytes } from '../core/hash.js';
 import { MerkleSumTree, sumRoot } from './publish-commitment.js';
-import { filesTree, PIECE, pieceError, piecePath, piecesRoot, Shelf, shelfRootOf, WALK_STEPS, walkError, type ShelfBlock, type WalkStep } from './shelf-root.js';
+import { filesTree, GROUP, pathInGroups, PIECE, pieceGroups, rootOfGroups, pieceError, piecePath, piecesRoot, Shelf, shelfRootOf, WALK_STEPS, walkError, type ShelfBlock, type WalkStep } from './shelf-root.js';
 
 const hex = (s: string) => hashHex(utf8ToBytes(s));
 /** Bytes that are different at every place, from a name. */
@@ -45,6 +45,18 @@ describe('the pieces of a block', () => {
       expect(pieceError(root, n, 0.5, b.subarray(0, PIECE), [])).not.toBeNull();
     }
     expect(() => piecesRoot(new Uint8Array(0))).toThrow();
+  });
+
+  it('the hashes over each 64 KB are enough for the root and every path', () => {
+    for (const n of [1, GROUP - 1, GROUP, GROUP + 1, 3 * GROUP + 5 * PIECE + 3, 5 * GROUP]) {
+      const b = bytes(`g${n}`, n), groups = pieceGroups(b);
+      expect(groups).toHaveLength(32 * Math.ceil(n / GROUP));
+      expect(rootOfGroups(groups)).toBe(piecesRoot(b));
+      for (let i = 0; i < Math.ceil(n / PIECE); i += 7) {
+        const g = Math.floor(i * PIECE / GROUP) * GROUP;
+        expect(pathInGroups(groups, i, b.subarray(g, g + GROUP))).toEqual(piecePath(b, i));
+      }
+    }
   });
 
   it('two hashes laid side by side are no piece', () => {

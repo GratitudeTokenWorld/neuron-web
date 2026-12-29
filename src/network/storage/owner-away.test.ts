@@ -53,7 +53,10 @@ import { createOpenBlock } from '../../engine/core/block';
 import { blockToBase64 } from '../../engine/core/block-codec';
 import { AccountAccumulator } from '../../engine/core/accumulator';
 import { deriveCommitment } from '../../engine/core/identity';
-import { attestAt } from '../../engine/core/test-identity';
+import { attestAt, TEST_ATTESTERS } from '../../engine/core/test-identity';
+import { dayOf } from '../../engine/content/checker-draw';
+import { mySeatsPayload, parseResult, signSeat, type CheckResult } from '../../engine/content/day-check';
+import { verify } from '../../engine/core/keys';
 import { sign } from '../../engine/core/keys';
 import { presencePayload } from '../../engine/content/presence';
 import { REDUNDANCY_TARGET } from '../../engine/content/custody';
@@ -62,6 +65,8 @@ import type { FileIndexRecord } from '../node-records';
 import type { GossipSubAdapter } from '../smoke-store';
 import type { TrackedCid } from './types';
 import { runShelfChecks, type ShelfCheckDeps } from './shelf-checks';
+import { dayAskPayload, type DayShelfKeeper } from './day-shelf';
+import type { DayChecker, DayCheckDeps } from './day-checks';
 import { runTimedChecks, TIMED_SWEEPS, type TimedCheckDeps } from './timed-checks';
 import { deletePayload } from './payloads';
 import { signStorageMsg } from '../storage-signing';
@@ -72,7 +77,7 @@ afterEach(() => { for (const s of stops.splice(0)) s(); net.servers.clear(); net
 
 type Inner = {
   files: { index: Map<string, FileIndexRecord> }; holderLists: { publishDue(): Promise<number> }; watch: { round(): Promise<number> };
-  shelfCheckDeps: ShelfCheckDeps; timedCheckDeps: TimedCheckDeps; trackedCids: Map<string, TrackedCid>; standIn: { deps: { graceMs?: number } }; lastPresenceAsk: number; retryUnconfirmedDistributions(): Promise<void>;
+  dayShelf: DayShelfKeeper; dayChecker: DayChecker; shelfCheckDeps: ShelfCheckDeps; timedCheckDeps: TimedCheckDeps; trackedCids: Map<string, TrackedCid>; standIn: { deps: { graceMs?: number } }; lastPresenceAsk: number; retryUnconfirmedDistributions(): Promise<void>;
 };
 
 async function world(size: number) {
@@ -173,6 +178,108 @@ describe('the timed check between complete devices', () => {
       expect(r).toMatchObject({ honestWalk: true, compared: 0, wrong: 0, asked: 3, blocks: r.pub === held[0]!.pub ? 2 : 3 });
       expect(r.ms).toBeGreaterThan(0);
     }
+  }, 120_000);
+});
+
+describe('a drawn person checks holders, between complete devices', () => {
+  /** A world with a file on ten devices; `checker` is told by a relay that it is drawn for `holders()`. */
+  async function drawn() {
+    const kept = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); } });
+    const w = await world(12);
+    await w.publish();
+    vi.setSystemTime((dayOf(Date.now()) + 1) * 24 * HOUR + HOUR);   // early in a day, so nothing here runs past it
+    const held = await w.having(), checker = held[0]!, results: CheckResult[] = [], gave: string[] = [];
+    const rest = held.slice(1, 4);
+    const seat = (holder: string, to = checker.pub, day = dayOf(Date.now())) => signSeat({ network: 'testnet', day, holder, checker: to, person: to }, TEST_ATTESTERS[0]!);
+    const relay = { seats: () => rest.map(h => seat(h.pub)) as unknown[] };
+    checker.sm.setSeatsTransport({
+      seats: async (ask) => { expect(verify(ask.sig, mySeatsPayload('testnet', ask.pub, ask.ts), checker.pub)).toBe(true); return [relay.seats(), 'junk', [null, { day: 1 }]]; },
+      report: async (r) => { results.push(parseResult(structuredClone(r), 'testnet')!); },
+    });
+    const deps = (checker.inner.dayChecker as unknown as { deps: DayCheckDeps }).deps, number = deps.number;
+    Object.assign(deps, { random: () => 0, number: (s: Parameters<typeof number>[0], me: string) => { gave.push(s.holder); return number(s, me); } });
+    const lay = async () => { for (const d of held) await d.inner.dayShelf.round(); };
+    return { ...w, held, rest, checker, results, gave, relay, seat, lay, deps };
+  }
+
+  it('each holder signs one shelf a day and is walked once, with proofs; a restart opens the same shelf again', async () => {
+    const w = await drawn(), day = dayOf(Date.now());
+    expect(await w.checker.inner.dayChecker.round()).toBe(0);            // no shelf laid yet: asked again later, no number given
+    expect(w.gave).toEqual([]);
+    await w.lay();
+    const roots = w.rest.map(d => d.inner.dayShelf.signedOn(day)!);
+    expect(roots.map(r => r.root)).toEqual(roots.map(r => ({ hash: r.root.hash, people: 1, bytes: 150_000 })));
+    expect(new Set(roots.map(r => r.root.hash)).size).toBe(3);           // each hides the names in its own way
+    const again = await w.restart(w.rest[0]!);
+    await again.inner.dayShelf.round();
+    expect(again.inner.dayShelf.signedOn(day)).toEqual(roots[0]);
+
+    expect(await w.checker.inner.dayChecker.round()).toBe(3);
+    expect(w.results.map(r => [r.holder, r.verdict, r.why])).toEqual(w.rest.map(h => [h.pub, 'pass', '']));
+    expect(w.results.map(r => r.shelf)).toEqual(roots.map(r => r.root.hash));
+    vi.setSystemTime(Date.now() + HOUR);
+    expect(await w.checker.inner.dayChecker.round()).toBe(0);
+    expect(w.gave).toHaveLength(3);
+  }, 120_000);
+
+  it('a holder that lost a part of what it signed for does not pass, and gets no second number, also not after the checker restarted', async () => {
+    const w = await drawn(), [loser] = w.rest;
+    await w.lay();
+    await loser!.store.deleteHeld(w.cids[1]!);
+    w.relay.seats = () => [w.seat(loser!.pub)];
+    expect(await w.checker.inner.dayChecker.round()).toBe(1);
+    expect(w.results.map(r => [r.verdict, r.why])).toEqual([['nothing', 'no answer']]);
+    vi.setSystemTime(Date.now() + HOUR);
+    await loser!.inner.dayShelf.round();
+    expect(loser!.inner.dayShelf.signedOn(dayOf(Date.now()))!.root.bytes).toBe(150_000);   // no new shelf that day
+    expect(await w.checker.inner.dayChecker.round()).toBe(0);
+    vi.setSystemTime(Date.now() + 24 * HOUR);
+    await loser!.inner.dayShelf.round();
+    expect(loser!.inner.dayShelf.signedOn(dayOf(Date.now()))!.root.bytes).toBe(100_000);
+    expect(await w.checker.inner.dayChecker.round()).toBe(1);
+    expect(w.results.at(-1)!.verdict).toBe('pass');
+  }, 120_000);
+
+  it('is walked once for each person a day, whoever asks how often, and its proof names no file', async () => {
+    const w = await drawn(), [h] = w.rest, shelf = h!.inner.dayShelf;
+    await w.lay();
+    const q = { seat: w.seat(h!.pub), to: h!.addr, ts: Date.now() }, ask = { ...q, sig: signStorageMsg(dayAskPayload(q), w.checker.app) };
+    const [one, two] = [(await shelf.admit(ask))!, (await shelf.admit(ask))!], pi = w.deps.number(one.tell, w.checker.pub);
+    const read = async (cid: string, a: number, b: number) => (await h!.store.localRange(cid, a, b)) as Uint8Array;
+    const walked = (await one.walk(pi, read, () => false))!, text = new TextDecoder('latin1').decode(await walked.proof());
+    expect(text).toContain('"block"');
+    for (const name of [...w.cids, w.owner.pub]) expect(text).not.toContain(name);
+    expect(await two.walk(pi, read, () => false)).toBeUndefined();
+    expect(await shelf.admit(ask)).toBeUndefined();
+  }, 120_000);
+
+  it('a shelf that cannot be laid again after a restart is not tried hour after hour, and there is no second one that day', async () => {
+    const w = await drawn(), [h] = w.rest;
+    await w.lay();
+    await h!.store.deleteHeld(w.cids[1]!);
+    const again = await w.restart(h!), read = vi.spyOn(again.store.notes, 'read');
+    await again.inner.dayShelf.round();
+    expect(again.inner.dayShelf.signedOn(dayOf(Date.now()))).toBeUndefined();
+    const n = read.mock.calls.length;
+    await again.inner.dayShelf.round();
+    expect(read.mock.calls.length).toBe(n);
+  }, 120_000);
+
+  it('answers nobody without a seat of a referee for that checker, this device and this day', async () => {
+    const w = await drawn(), [h, other] = w.rest;
+    await w.lay();
+    const today = dayOf(Date.now()), admit = (seat: object, over: object = {}, by = w.checker) => {
+      const q = { seat, to: h!.addr, ts: Date.now(), ...over } as Parameters<typeof dayAskPayload>[0];
+      return h!.inner.dayShelf.admit({ ...q, sig: signStorageMsg(dayAskPayload(q), by.app) });
+    };
+    expect((await admit(w.seat(h!.pub)))?.who).toBe(w.checker.pub);
+    const stranger = signSeat({ network: 'testnet', day: today, holder: h!.pub, checker: w.checker.pub, person: w.checker.pub }, { pub: other!.pub, priv: other!.keys.priv });
+    for (const [i, bad] of [
+      admit(stranger), admit(w.seat(other!.pub)), admit(w.seat(h!.pub, w.checker.pub, today - 1)), admit(w.seat(h!.pub), {}, other!),
+      admit(w.seat(h!.pub), { to: other!.addr }), admit(w.seat(h!.pub), { ts: Date.now() - 2 * HOUR }), admit({ ...w.seat(h!.pub), person: other!.pub }),
+      h!.inner.dayShelf.admit(null), h!.inner.dayShelf.admit({ seat: 5 }),
+    ].entries()) expect(await bad, `${i}`).toBeUndefined();
   }, 120_000);
 });
 
