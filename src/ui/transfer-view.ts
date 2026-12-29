@@ -1,5 +1,5 @@
 /**
- * Transfer tab render: account/asset selectors, NFT list, NFT mint, auto-claim.
+ * Transfer tab render: account selector, NFT list, NFT mint, auto-claim.
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
@@ -7,6 +7,7 @@ import { formatUNIT } from '../core/dag-block';
 import { $, escHtml, toast, trunc } from './dom';
 import { addLog } from './log';
 import { resolveNamePlain } from './names';
+import { requirePin } from './pin';
 import { appState, node } from './state';
 import { engineSigner } from './wallet';
 
@@ -23,50 +24,14 @@ export function refreshTransfer() {
     }
   }
 
-  refreshTxAssets();
+  refreshNFTTransferList();
+  refreshPendingSends();
 
   // Auto-claim any unclaimed receives
   autoClaimPending();
 
   const el = $('#unclaimedReceives');
   el.innerHTML = '';
-}
-
-export function refreshTxAssets() {
-  const fromPub = $<HTMLSelectElement>('#txFrom').value;
-  const fromUsername = appState.localAccounts.find(a => a.pub === fromPub)?.username ?? '';
-  const assetSelect = $<HTMLSelectElement>('#txAsset');
-  const prevAsset = assetSelect.value;
-
-  const options: string[] = [
-    `<option value="__unit__">UNIT - ${formatUNIT(node.ledger.getAccountBalance(fromPub))} available</option>`,
-  ];
-
-  for (const [contractId, contract] of node.ledger.contracts) {
-    const state = contract.state as Record<string, unknown>;
-    if (state.balances && typeof state.balances === 'object' && state.symbol) {
-      const balances = state.balances as Record<string, number>;
-      // Check by pub key (correct) or username (legacy - pre-fix transfers)
-      const bal = (balances[fromPub] ?? 0) + (fromUsername ? (balances[fromUsername] ?? 0) : 0);
-      if (bal <= 0) continue;
-      const sym = escHtml(String(state.symbol));
-      options.push(`<option value="${escHtml(contractId)}">${escHtml(contract.name)} (${sym}) - ${bal.toLocaleString()} available</option>`);
-    }
-  }
-
-  assetSelect.innerHTML = options.join('');
-  if (prevAsset && Array.from(assetSelect.options).some(o => o.value === prevAsset)) {
-    assetSelect.value = prevAsset;
-  }
-
-  // Update amount label/placeholder
-  const isUnit = assetSelect.value === '__unit__';
-  ($('#txAmountLabel') as HTMLElement).textContent = isUnit ? 'Amount (UNIT)' : 'Amount (tokens)';
-  $<HTMLInputElement>('#txAmount').placeholder = isUnit ? '0.001' : '1';
-
-  // NFT table
-  refreshNFTTransferList();
-  refreshPendingSends();
 }
 
 const DAY_MS = 24 * 3600_000;
@@ -175,6 +140,7 @@ function refreshNFTTransferList() {
       if (!to) return;
       // G1: fetch + verify the recipient's record on demand if unknown locally.
       if (!(await node.resolveAccount(to.toLowerCase()))) { toast('Recipient not found', 'error'); return; }
+      if (!await requirePin(acc)) return;
       (btn as HTMLButtonElement).disabled = true;   // the cosigners may be asked first (D24)
       const wait = await node.checkpointBeforeNftSend(fromPub, engineSigner(acc), tokenId).finally(() => { (btn as HTMLButtonElement).disabled = false; });
       if (wait) { toast(wait, 'error'); return; }
@@ -192,6 +158,7 @@ function refreshNFTTransferList() {
       const acc = appState.localAccounts.find(a => a.pub === fromPub);
       if (!acc) return;
       if (!confirm('Permanently burn this NFT? This cannot be undone.')) return;
+      if (!await requirePin(acc)) return;
       const result = await node.ledger.createBurnNft(fromPub, tokenId, engineSigner(acc));
       if (!result.block) { toast(`Error: ${result.error}`, 'error'); return; }
       const submit = await node.submitBlock(result.block);

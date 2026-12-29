@@ -24,14 +24,3 @@ export function formatUNIT(milliUnits: number | bigint): string {
   const fracStr = frac.toString().padStart(UNIT_DECIMALS, '0').replace(/0+$/, '');
   return `${sign}${whole}.${fracStr}`;
 }
-
-export function parseUNIT(input: string): number {
-  const parts = input.trim().split('.');
-  const whole = parseInt(parts[0] || '0', 10) || 0;
-  let frac = 0;
-  if (parts[1]) {
-    const fracStr = parts[1].slice(0, UNIT_DECIMALS).padEnd(UNIT_DECIMALS, '0');
-    frac = parseInt(fracStr, 10) || 0;
-  }
-  return whole * UNIT_FACTOR + frac;
-}

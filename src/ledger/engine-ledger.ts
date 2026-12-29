@@ -1,3 +1,4 @@
+import { milliUnits } from '../core/amount.js';
 import { EventEmitter } from '../core/events.js';
 import {
   createOpenBlock,
@@ -12,7 +13,7 @@ import {
 import { AccountAccumulator } from '../engine/core/accumulator.js';
 import { createSubOpenFromDelegation, subAccountName } from '../engine/core/sub-accounts.js';
 import { acceptJoinAnswer, answerJoinRequest, encodeJoinRequest, newJoinRequest, type JoinRequest } from '../engine/core/join-request.js';
-import type { KeyPair } from '../engine/core/keys.js';
+import { publicKeyFromPrivate, type KeyPair } from '../engine/core/keys.js';
 import { authorTimestamp } from '../engine/core/timestamps.js';
 import {
   buildPacketFromChain, verifyPacket, buildMintProofFromChain, verifyMintProof,
@@ -34,7 +35,7 @@ import {
 } from '../engine/content/provider-ledger.js';
 import {
   MINT, DEFAULT_COMMITTEE_SIZE, EPOCH_WEIGHT_RETAIN, REQUIRED_ATTESTERS, DEV_ATTESTERS, DEV_RECALL_AFTER_MS,
-  blockAt, type Held, type LedgerAccount, type LegacyContract, type OpenIdentity, type SignerKeys, type BlockStatus,
+  blockAt, type Held, type LedgerAccount, type OpenIdentity, type SignerKeys, type BlockStatus,
 } from './engine/types.js';
 import { NftState, nftTokenId, type PendingNft } from './engine/nft-state.js';
 import { checkGenesis, checkLinkedBlock, type RuleContext } from './engine/block-rules.js';
@@ -359,7 +360,7 @@ export class EngineLedger extends EventEmitter {
     };
     const err = checkLinkedBlock(content as Block, head, this.ruleCtx);
     if (err) return { error: err };
-    const block = createBlock(content, keys.priv, h.acc);
+    const block = this.signOwn(content, keys.priv, h.acc);
     this.commitLocal(h, block, () => this.applySubRevoke(block));
     return { block };
   }
@@ -759,6 +760,12 @@ export class EngineLedger extends EventEmitter {
     return block;
   }
 
+  /** createBlock with the account's own key: under another one the block would be in this chain and refused by every other node, and all after it (S78). */
+  private signOwn(content: BlockContent, priv: string, acc: AccountAccumulator): Block {
+    if (publicKeyFromPrivate(priv) !== content.accountId) throw new Error('This key does not belong to this account');
+    return createBlock(content, priv, acc);
+  }
+
   /** Append an owner-signed block to a held chain: index it, apply its effect, emit. */
   private commitLocal(h: Held, block: Block, apply?: () => void): void {
     h.chain.push(block);
@@ -769,20 +776,20 @@ export class EngineLedger extends EventEmitter {
     this.emit('block:confirmed', block);
   }
 
-  async createSend(senderPub: string, recipientIdentifier: string, amount: number, keys: SignerKeys): Promise<{ block?: Block; error?: string }> {
+  async createSend(senderPub: string, recipientIdentifier: string, amount: number | bigint, keys: SignerKeys): Promise<{ block?: Block; error?: string }> {
     const recipientPub = this.resolveToPublicKey(recipientIdentifier);
     if (!recipientPub) return { error: 'Recipient not found' };
     const head = this.getAccountHead(senderPub);
     if (!head) return { error: 'Account not opened' };
-    if (amount <= 0) return { error: 'Amount must be positive' };
-    const amt = BigInt(Math.round(amount));
+    const amt = milliUnits(amount);
+    if (amt === undefined) return { error: 'Amount must be a whole, positive number of milli-UNIT' };
     const { fields, base } = this.linkedFields(head);
     // Bonded stake is locked and pending credit unproven (D16): neither is spendable.
     const available = this.verifiedBalance(senderPub) - this.validatorRegistry.bondedOf(senderPub);
     if (available < amt) return { error: 'Insufficient balance' };
 
     const h = this.held.get(senderPub)!;
-    const block = createBlock(
+    const block = this.signOwn(
       {
         ...fields,
         type: 'send',
@@ -871,7 +878,7 @@ export class EngineLedger extends EventEmitter {
     const content: BlockContent = { ...fields, type: 'recall', balance: base + send.amount, sourceHash: sendHash, amount: send.amount, outcome: hex };
     const err = checkLinkedBlock(content as Block, head, this.ruleCtx);
     if (err) return { error: err };
-    const block = createBlock(content, keys.priv, h.acc);
+    const block = this.signOwn(content, keys.priv, h.acc);
     this.commitLocal(h, block, () => this.noteResolutions(block));
     return { block };
   }
@@ -911,7 +918,7 @@ export class EngineLedger extends EventEmitter {
     const content: BlockContent = { ...fields, type: 'checkpoint', balance: balanceAfter(statement), checkpoint };
     const err = checkLinkedBlock(content as Block, head, this.ruleCtx);
     if (err) return { error: err };
-    const block = createBlock(content, keys.priv, h.acc);
+    const block = this.signOwn(content, keys.priv, h.acc);
     this.commitLocal(h, block, () => this.noteResolutions(block));
     return { block };
   }
@@ -936,7 +943,7 @@ export class EngineLedger extends EventEmitter {
 
     const h = this.held.get(recipientPub)!;
     const { fields, base } = this.linkedFields(head);
-    const block = createBlock(
+    const block = this.signOwn(
       {
         ...fields,
         type: 'receive',
@@ -965,7 +972,7 @@ export class EngineLedger extends EventEmitter {
 
     const h = this.held.get(pub)!;
     const { fields, base } = this.linkedFields(head);
-    const block = createBlock(
+    const block = this.signOwn(
       {
         ...fields,
         type: 'update',
@@ -1001,7 +1008,7 @@ export class EngineLedger extends EventEmitter {
     const h = this.held.get(pub)!;
     const { fields, base } = this.linkedFields(head);
     const tokenId = nftTokenId(pub, fields.index, contentRef);
-    const block = createBlock(
+    const block = this.signOwn(
       { ...fields, type: 'nft-mint', balance: base, tokenId, contentRef, nftMeta: meta },
       keys.priv, h.acc,
     );
@@ -1019,7 +1026,7 @@ export class EngineLedger extends EventEmitter {
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
     const { fields, base } = this.linkedFields(head);
-    const block = createBlock(
+    const block = this.signOwn(
       { ...fields, type: 'nft-send', balance: base, tokenId, recipient: recipientPub,
         recipientName: this.accountsByPub.get(recipientPub)?.username },
       keys.priv, h.acc,
@@ -1044,7 +1051,7 @@ export class EngineLedger extends EventEmitter {
     if (!head) return { error: 'Account not opened' };
     const h = this.held.get(recipientPub)!;
     const { fields, base } = this.linkedFields(head);
-    const block = createBlock(
+    const block = this.signOwn(
       { ...fields, type: 'nft-receive', balance: base, tokenId: unclaimed.tokenId, sourceHash: nftSendHash,
         senderPub: unclaimed.fromPub, senderName: this.accountsByPub.get(unclaimed.fromPub)?.username },
       keys.priv, h.acc,
@@ -1061,7 +1068,7 @@ export class EngineLedger extends EventEmitter {
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
     const { fields, base } = this.linkedFields(head);
-    const block = createBlock(
+    const block = this.signOwn(
       { ...fields, type: 'nft-burn', balance: base, tokenId },
       keys.priv, h.acc,
     );
@@ -1171,7 +1178,7 @@ export class EngineLedger extends EventEmitter {
     // refuse strands our chain behind it.
     const stepErr = checkLinkedBlock(content as Block, head, this.ruleCtx);
     if (stepErr) return { error: stepErr };
-    const block = createBlock(content, keys.priv, h.acc);
+    const block = this.signOwn(content, keys.priv, h.acc);
     this.commitLocal(h, block, () => {
       this.providerLedger.apply(block);
       this.emitStorageEvent(block);
@@ -1815,8 +1822,8 @@ export class EngineLedger extends EventEmitter {
   }
 
   // ── Legacy-ledger compatibility surface ──────────────────────────────────────
-  // Lets node.ts and src/ui/ treat this like the old ledger; contracts are
-  // inert stubs. When migrating a caller, delete its use of this.
+  // Lets node.ts and src/ui/ treat this like the old ledger. When migrating a
+  // caller, delete its use of this.
 
   /** All blocks by hash, maintained as blocks are added/applied. */
   readonly allBlocks = new Map<string, Block>();
@@ -1832,8 +1839,6 @@ export class EngineLedger extends EventEmitter {
   get storageProviders(): Map<string, StorageProviderState> {
     return this.providerLedger.providers;
   }
-  /** Deferred: smart contracts. */
-  readonly contracts = new Map<string, LegacyContract>();
   getAccountByPub(pub: string): LedgerAccount | undefined {
     return this.accountsByPub.get(pub);
   }
@@ -1928,16 +1933,5 @@ export class EngineLedger extends EventEmitter {
     this.epoch = 0;
     this.epochWeights.clear();
     this.committee = this.makeCommittee();
-  }
-
-  private deferred(feature: string): { error: string } {
-    return { error: `${feature} is not available in the engine slice (dApp phase)` };
-  }
-  // Legacy signatures; `block` is never set — the stub always returns `error`.
-  createDeploy(_fromPub?: string, _name?: string, _code?: string, _keys?: unknown): { block?: Block; error: string } {
-    return this.deferred('Contracts');
-  }
-  createCall(_fromPub?: string, _contractId?: string, _method?: string, _args?: unknown[], _keys?: unknown): { block?: Block; error: string } {
-    return this.deferred('Contracts');
   }
 }

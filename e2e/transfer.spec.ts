@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import {
+import { answerPin,
   newAccountDevice, testFaceAvailable, TEST_FACE_HINT, enterPin, pinDialogUp, clickForToast,
   closeAllDevices, type Device,
 } from './device';
@@ -48,7 +48,6 @@ test.describe('UNIT transfer', () => {
     expect(bob0).toBe(1_000_000);
 
     await alice.page.click('[data-tab="transfer"]');
-    await alice.page.selectOption('#txAsset', '__unit__');
     await alice.page.fill('#txTo', bob.username!);
     await alice.page.fill('#txAmount', String(AMOUNT));
     // The PIN may still be cached from account creation; answer the dialog only if it opens.
@@ -78,7 +77,6 @@ test.describe('UNIT transfer', () => {
     const [bob0] = await balanceCell(bob);
     const pass = bob0 - 2;   // leaves 2 < AMOUNT: the receive is no longer covered by the balance
     await bob.page.click('[data-tab="transfer"]');
-    await bob.page.selectOption('#txAsset', '__unit__');
     await bob.page.fill('#txTo', alice.username!);
     await bob.page.fill('#txAmount', String(pass));
     const toast = clickForToast(bob, '#btnSendTx', 120_000);
@@ -111,7 +109,9 @@ test.describe('UNIT transfer', () => {
     const pass = async (from: Device, to: Device) => {
       await from.page.click('[data-tab="transfer"]');
       answer(from, to.username!);
-      expect(await clickForToast(from, `#nftTransferList tr:has-text("${name}") .btn-nft-xfer`, 60_000)).toMatch(/NFT transferred/);
+      const toast = clickForToast(from, `#nftTransferList tr:has-text("${name}") .btn-nft-xfer`, 60_000);
+      await answerPin(from);
+      expect(await toast).toMatch(/NFT transferred/);
       await expect(row(from)).toHaveCount(0);
       await to.page.click('[data-tab="transfer"]');
       await expect(row(to).locator('.btn-nft-xfer')).toBeVisible({ timeout: 120_000 });
@@ -138,7 +138,6 @@ test.describe('UNIT transfer', () => {
 
     const send = async (to: string, amount: number) => {
       await alice.page.click('[data-tab="transfer"]');
-      await alice.page.selectOption('#txAsset', '__unit__');
       await alice.page.fill('#txTo', to);
       await alice.page.locator('#txTo').dispatchEvent('change');
       await alice.page.fill('#txAmount', String(amount));

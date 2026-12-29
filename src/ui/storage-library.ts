@@ -6,11 +6,14 @@
 import { addToContentLibrary, loadContentLibrary, removeFromContentLibrary, saveContentLibrary } from './content-library';
 import { $, toast } from './dom';
 import { addLog } from './log';
+import { requirePin } from './pin';
 import { appState, node } from './state';
 import { refreshStorage } from './storage-tab';
 
 async function doRemoveFromLibrary(cid: string): Promise<void> {
   const record = loadContentLibrary().find(r => r.cid === cid);
+  const owner = appState.localAccounts.find(a => a.pub === record?.ownerPub);
+  if (owner && !await requirePin(owner)) return;
   removeFromContentLibrary(cid);
   refreshStorage();
 
@@ -93,6 +96,8 @@ export function wireStorageLibrary(): void {
     const acc = appState.localAccounts.find(a => a.pub === record.ownerPub);
     if (!acc) { toast('Wallet not loaded for owner account', 'error'); return; }
     if (!node.store.isStarted()) { toast('Node not started', 'error'); return; }
+
+    if (!await requirePin(acc)) return;   // it deletes the old version
 
     const statusEl = $('#replaceContentStatus') as HTMLElement;
     statusEl.textContent = 'Storing new content…';

@@ -598,6 +598,12 @@ export function pinDialogUp(d: Device, title: RegExp): Promise<boolean> {
   }, title.source);
 }
 
+/** Answer the PIN dialog if the action just started opens one: the PIN is remembered for five minutes. */
+export async function answerPin(d: Device, pin = '1234'): Promise<void> {
+  await d.page.waitForTimeout(1_500);
+  if (await pinDialogUp(d, /Enter your PIN/)) await enterPin(d, pin, /Enter your PIN/);
+}
+
 /**
  * Fill the PIN dialog whose title matches `title` and wait for it to close.
  *

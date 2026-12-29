@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import {
+import { answerPin,
   openStorageTab, providerRow, providerCells, serveStorage, newAccountDevice,
   testFaceAvailable, TEST_FACE_HINT, type Device,
 } from './device';
@@ -76,6 +76,7 @@ test.describe('T8 — provider lifecycle', () => {
   test('step 3 — deregistering removes it from discovery, and it can come back', async () => {
     test.setTimeout(600_000);
     await a.page.click('#btnStopServing');
+    await answerPin(a);
     await a.page.waitForSelector('#serveStorageForm', { state: 'visible', timeout: 120_000 });
 
     // A departure supersedes the registration it ends. Without folding

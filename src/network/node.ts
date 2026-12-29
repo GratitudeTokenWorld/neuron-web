@@ -1,3 +1,4 @@
+import { milliUnits } from '../core/amount';
 import { NetworkType } from '../core/dag-ledger';
 import { EngineLedger } from '../ledger/engine-ledger';
 import type { QuorumPolicy } from '../engine/core/attestation';
@@ -277,9 +278,6 @@ export class NeuronNode extends EventEmitter {
     // (No 'block:conflict': the engine ledger never emits it — an equivocation
     // is 'account:equivocated', handled above.)
     this.ledger.on('block:rejected',   (b: unknown) => this.emit('block:rejected', b));
-    this.ledger.on('contract:deployed',(d: unknown) => this.emit('contract:deployed', d));
-    this.ledger.on('contract:executed',(d: unknown) => this.emit('contract:executed', d));
-    this.ledger.on('contract:error',   (d: unknown) => this.emit('contract:error', d));
 
     this.net.on('peer:connected', (id: unknown) => {
       this.emit('peer:connected', id);
@@ -684,10 +682,12 @@ export class NeuronNode extends EventEmitter {
    * first if one is due (node/checkpoints.ts), so the recipient's light claim
    * is short and covered (D19). Best effort — never blocks the send.
    */
-  async checkpointBeforeSend(pub: string, keys: SignerKeys, amount: number): Promise<void> {
+  async checkpointBeforeSend(pub: string, keys: SignerKeys, amount: number | bigint): Promise<void> {
+    const milli = milliUnits(amount);
+    if (milli === undefined) return;   // the send itself refuses it
     try {
       const written = await gated(this.ownWriteGate, pub, async () => {
-        const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, BigInt(Math.round(amount)), undefined, undefined, undefined, () => this.storage.readyPay(pub));
+        const r = await checkpointBeforeSend(this.ledger, this.relayResolveBases(), pub, keys, milli, undefined, undefined, undefined, () => this.storage.readyPay(pub));
         return { r, sub: r.block ? await this.submitBlock(r.block) : undefined };
       });
       if (!written) { console.log(`[Checkpoint] not checked: ${WAIT_FOR_RELAYS}`); return; }

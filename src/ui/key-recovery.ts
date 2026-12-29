@@ -8,7 +8,6 @@ import { KeyPair } from '../core/crypto';
 import { engineAccountId } from '../ledger/key-bridge';
 import { refreshAccount } from './account-tab';
 import { decodeBackupKey } from './backup-key';
-import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { appState, node } from './state';
@@ -76,7 +75,7 @@ export function wireKeyRecovery(): void {
       $('#recoverStatus').innerHTML = `<span style="color:var(--success);">Recovered: ${escHtml(username)}</span>`;
       toast(`Recovered: ${username}`, 'success');
       addLog(`Account recovered via backup code: ${username}`, 'success');
-      refreshAccount(); refreshTransfer(); refreshContracts();
+      refreshAccount(); refreshTransfer();
     } catch { toast('Invalid backup code or JSON', 'error'); }
   });
 }

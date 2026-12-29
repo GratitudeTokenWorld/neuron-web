@@ -31,7 +31,6 @@ vi.mock('./names', () => ({ resolveNamePlain: (p: string) => `name(${p})` }));
 vi.mock('./storage-tab', () => ({ refreshStorage: () => { fake.refreshes.storage++; } }));
 vi.mock('./node-tab', () => ({ refreshNode: () => { fake.refreshes.node++; }, refreshRelays: () => { fake.refreshes.relays++; } }));
 vi.mock('./tabs', () => ({ refreshTab: () => { fake.refreshes.tab++; }, activeTab: () => 'chain' }));
-vi.mock('./contracts', () => ({ refreshContracts: () => {} }));
 vi.mock('./explorer', () => ({ refreshExplorer: () => {} }));
 vi.mock('./transfer-view', () => ({ refreshTransfer: () => {} }));
 vi.mock('./reset', () => ({ wipeLocalDeviceState: async () => {} }));

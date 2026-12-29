@@ -1,5 +1,5 @@
 /**
- * Explorer: block list, sync indicator, account/contract detail, search.
+ * Explorer: block list, sync indicator, account detail, search.
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
@@ -11,7 +11,7 @@ import { finiteNum } from './format';
 import { resolveName, senderDisplay } from './names';
 import { node } from './state';
 
-/** The account detail card's HTML: identity, balance (or "—" when we hold none of the chain), tokens, NFTs, storage, history. */
+/** The account detail card's HTML: identity, balance (or "—" when we hold none of the chain), NFTs, storage, history. */
 export function accountDetailHtml(pub: string): string {
   const acc = node.ledger.getAccountByPub ? node.ledger.getAccountByPub(pub) : undefined;
   const username = acc?.username ?? trunc(pub);
@@ -22,18 +22,6 @@ export function accountDetailHtml(pub: string): string {
   const chain = node.ledger.getAccountChain(pub);
   const provider = node.ledger.storageProviders.get(pub);
 
-  // Token balances
-  const tokenRows: string[] = [];
-  for (const [contractId, contract] of node.ledger.contracts) {
-    const state = contract.state as Record<string, unknown>;
-    if (state.balances && typeof state.balances === 'object' && state.symbol) {
-      const balances = state.balances as Record<string, number>;
-      const bal = (balances[pub] ?? 0) + (username ? (balances[username] ?? 0) : 0);
-      if (bal <= 0) continue;
-      tokenRows.push(`<tr><td><a class="explorer-contract-link" style="cursor:pointer;color:var(--primary);text-decoration:underline;" data-contract-id="${escHtml(contractId)}">${escHtml(contract.name)}</a></td><td>${escHtml(String(state.symbol))}</td><td>${bal.toLocaleString()}</td></tr>`);
-    }
-  }
-
   // NFTs owned (native)
   const nftRows: string[] = [];
   for (const p of node.ledger.getPendingNftsForAccount(pub)) {
@@ -43,13 +31,6 @@ export function accountDetailHtml(pub: string): string {
     const name = nft.meta.name ?? '(unnamed)';
     const metaStr = Object.entries(nft.meta).filter(([k]) => k !== 'name').map(([k, v]) => `${k}=${v}`).join(', ') || '-';
     nftRows.push(`<tr><td><span class="hash truncate" title="${escHtml(nft.tokenId)}">${escHtml(trunc(nft.tokenId, 12))}</span></td><td>${escHtml(name)}</td><td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escHtml(metaStr)}">${escHtml(metaStr)}</td><td><span class="hash truncate" title="${escHtml(nft.contentRef)}">${escHtml(trunc(nft.contentRef, 16))}</span></td></tr>`);
-  }
-
-  // Contracts deployed
-  const contractRows: string[] = [];
-  for (const [contractId, contract] of node.ledger.contracts) {
-    if (contract.owner !== pub) continue;
-    contractRows.push(`<tr><td><a class="explorer-contract-link" style="cursor:pointer;color:var(--primary);text-decoration:underline;" data-contract-id="${escHtml(contractId)}">${escHtml(contract.name)}</a></td><td><span class="hash truncate">${escHtml(trunc(contractId, 16))}</span></td><td>${fmtTime(contract.deployedAt)}</td></tr>`);
   }
 
   // Storage. Coerced: a provider record may be a discovered stub built from an
@@ -71,14 +52,12 @@ export function accountDetailHtml(pub: string): string {
   const blockRows = chain.map((b: ExplorerBlock) => {
     const status = node.ledger.getBlockStatus(b.hash);
     const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : 'var(--warning)';
-    const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : (b.type as string) === 'deploy' ? 'badge-deploy' : 'badge-call';
+    const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : 'badge-call';
     let detail2 = '-';
     const eb = b as unknown as AnyBlock;
     if (b.type === 'send') detail2 = `→ ${resolveName(String(eb.recipient ?? ''))} ${formatUNIT(blockAmount(eb))} UNIT`;
     else if (b.type === 'receive') detail2 = `← ${senderDisplay(eb)} +${formatUNIT(blockAmount(eb))} UNIT`;
     else if (b.type === 'open') detail2 = `+${formatUNIT(VERIFICATION_MINT_AMOUNT)} UNIT (genesis)`;
-    else if ((b.type as string) === 'deploy' && b.contractData) { try { const d = JSON.parse(b.contractData) as { name?: string }; detail2 = escHtml(d.name || 'contract'); } catch { /**/ } }
-    else if ((b.type as string) === 'call' && b.contractData) { try { const d = JSON.parse(b.contractData) as { contractId: string; method: string }; const c = node.ledger.contracts.get(d.contractId); detail2 = `${escHtml(c?.name ?? trunc(d.contractId))}.${escHtml(d.method)}()`; } catch { /**/ } }
     else if (b.type === 'storage-register' || b.type === 'storage-deregister') detail2 = storageCapacityText(b) ?? '-';
     else if ((b.type as string) === 'checkpoint') detail2 = checkpointText(eb);
     return `<tr>
@@ -108,27 +87,11 @@ export function accountDetailHtml(pub: string): string {
       </div>
     </div>
 
-    ${tokenRows.length > 0 ? `<div class="card" style="margin-top:0;">
-      <div class="card-title">Token Balances</div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Contract</th><th>Symbol</th><th>Balance</th></tr></thead>
-        <tbody>${tokenRows.join('')}</tbody>
-      </table></div>
-    </div>` : ''}
-
     ${nftRows.length > 0 ? `<div class="card" style="margin-top:0;">
       <div class="card-title">NFTs</div>
       <div class="table-wrap"><table>
         <thead><tr><th>Token</th><th>Name</th><th>Metadata</th><th>Content</th></tr></thead>
         <tbody>${nftRows.join('')}</tbody>
-      </table></div>
-    </div>` : ''}
-
-    ${contractRows.length > 0 ? `<div class="card" style="margin-top:0;">
-      <div class="card-title">Contracts Deployed</div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Name</th><th>ID</th><th>Deployed</th></tr></thead>
-        <tbody>${contractRows.join('')}</tbody>
       </table></div>
     </div>` : ''}
 
@@ -187,10 +150,9 @@ export function resetExplorerSyncTracking(): void {
 export function renderExplorerRow(b: ExplorerBlock): string {
   const status = node.ledger.getBlockStatus(b.hash);
   const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : (status as string) === 'conflict' ? 'var(--danger)' : 'var(--warning)';
-  const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : (b.type as string) === 'deploy' ? 'badge-deploy' : 'badge-call';
+  const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : 'badge-call';
 
   let counterparty = '-';
-  let name = '-';
   let amount = '-';
   const eb = b as unknown as AnyBlock;
 
@@ -202,35 +164,6 @@ export function renderExplorerRow(b: ExplorerBlock): string {
     amount = formatUNIT(blockAmount(eb));
   } else if (b.type === 'open') {
     amount = formatUNIT(VERIFICATION_MINT_AMOUNT);
-  } else if ((b.type as string) === 'deploy' && b.contractData) {
-    try {
-      const d = JSON.parse(b.contractData) as { name?: string };
-      const cname = escHtml(d.name || 'Unnamed');
-      name = `<a class="explorer-contract-link" style="cursor:pointer;color:var(--primary);text-decoration:underline;" data-contract-id="${escHtml(b.hash)}">${cname}</a>`;
-    } catch { /* skip */ }
-  } else if ((b.type as string) === 'call' && b.contractData) {
-    try {
-      const d = JSON.parse(b.contractData) as { contractId: string; method: string; args: unknown[] };
-      const contract = node.ledger.contracts.get(d.contractId);
-      counterparty = `<a class="hash truncate explorer-contract-link" style="cursor:pointer;color:var(--primary);text-decoration:underline;" title="${escHtml(d.contractId)}" data-contract-id="${escHtml(d.contractId)}">${escHtml(trunc(d.contractId, 14))}</a>`;
-      name = contract ? `${escHtml(contract.name)}.${escHtml(d.method)}()` : escHtml(d.method + '()');
-      // For transfer calls show amount from args: transfer(to, amount) or transfer(tokenId, to)
-      if (d.method === 'transfer' && Array.isArray(d.args)) {
-        const hasSymbol = contract && (contract.state as Record<string, unknown>).symbol;
-        if (hasSymbol) {
-          // Token: transfer(to, amount)
-          const sym = String((contract!.state as Record<string, unknown>).symbol ?? '');
-          amount = `${escHtml(String(d.args[1]))} ${escHtml(sym)}`;
-        } else if (contract && (contract.state as Record<string, unknown>).tokens) {
-          // NFT: transfer(tokenId, to)
-          amount = `NFT #${escHtml(String(d.args[0]))}`;
-        }
-      } else if (d.method === 'mint' && Array.isArray(d.args)) {
-        amount = `NFT mint`;
-      } else if (d.method === 'init') {
-        amount = `init`;
-      }
-    } catch { /* skip */ }
   } else if (b.type === 'storage-register' || b.type === 'storage-deregister') {
     amount = storageCapacityText(b) ?? '-';
   }
@@ -240,7 +173,6 @@ export function renderExplorerRow(b: ExplorerBlock): string {
     <td><span class="badge ${typeClass}">${escHtml(b.type)}</span></td>
     <td>${cpBtn(blockAccount(eb))}${resolveName(blockAccount(eb))}</td>
     <td>${counterparty}</td>
-    <td>${name}</td>
     <td>${amount}</td>
     <td style="color:${statusColor}">${status}</td>
   </tr>`;
@@ -281,7 +213,7 @@ export function refreshExplorer() {
   }
 
   if (blocks.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted)">No blocks yet.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">No blocks yet.</td></tr>';
     loadMoreEl.style.display = 'none';
     return;
   }
@@ -296,48 +228,15 @@ export function refreshExplorer() {
   }
 }
 
-function showContractDetail(contractId: string) {
-  const contract = node.ledger.contracts.get(contractId);
-  const detail = $('#explorerDetail');
-  if (!contract) {
-    detail.innerHTML = '<div class="card" style="color:var(--text-muted);text-align:center;">Contract not found.</div>';
-    detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    return;
-  }
-  const state = JSON.stringify(contract.state, null, 2);
-  detail.innerHTML = `<div class="card">
-    <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">
-      <span>${escHtml(contract.name)}</span>
-      <span class="badge badge-deploy">contract</span>
-    </div>
-    <div class="stats-grid" style="margin-bottom:16px;">
-      <div class="stat-item"><div class="stat-label">Contract ID</div><div class="stat-value small">${cpBtn(contractId)}${escHtml(trunc(contractId, 28))}</div></div>
-      <div class="stat-item"><div class="stat-label">Owner</div><div class="stat-value small">${resolveName(contract.owner)}</div></div>
-      <div class="stat-item"><div class="stat-label">Deployed</div><div class="stat-value small">${fmtTime(contract.deployedAt)}</div></div>
-    </div>
-    <div style="margin-bottom:12px;">
-      <div class="stat-label" style="margin-bottom:6px;">State</div>
-      <pre style="background:var(--surface2);padding:12px;border-radius:var(--radius);font-family:var(--mono);font-size:12px;overflow-x:auto;max-height:200px;overflow-y:auto;">${escHtml(state)}</pre>
-    </div>
-    <div>
-      <div class="stat-label" style="margin-bottom:6px;">Contract Code</div>
-      <pre style="background:var(--surface2);padding:12px;border-radius:var(--radius);font-family:var(--mono);font-size:12px;overflow-x:auto;max-height:360px;overflow-y:auto;">${escHtml(contract.code)}</pre>
-    </div>
-  </div>`;
-  detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
-
 export function wireExplorer(): void {
   $('#explorerLoadMore').addEventListener('click', () => {
     explorerDisplayCount += EXPLORER_PAGE_SIZE;
     refreshExplorer();
   });
 
-  // Global click delegation for account and contract links (rendered anywhere via innerHTML)
+  // Global click delegation for account links (rendered anywhere via innerHTML)
   document.addEventListener('click', (e) => {
     const target = e.target as HTMLElement;
-    const contractLink = target.closest('.explorer-contract-link') as HTMLElement | null;
-    if (contractLink) { showContractDetail(contractLink.dataset.contractId!); return; }
     const accountLink = target.closest('.account-link') as HTMLElement | null;
     if (accountLink) { showAccountDetail(accountLink.dataset.pub!); return; }
   });
@@ -368,8 +267,6 @@ export function wireExplorer(): void {
     if (acc) { showAccountDetail(acc.pub); return; }
 
     if (node.ledger.getAccountChain(query).length > 0) { showAccountDetail(query); return; }
-
-    if (node.ledger.contracts.has(query)) { showContractDetail(query); return; }
 
     // Not known locally — ask the network. The local view is interest-scoped
     // (G1/G2), so misses here are normal, not exceptional.

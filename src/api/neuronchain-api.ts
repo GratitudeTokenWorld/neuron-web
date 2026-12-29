@@ -5,25 +5,23 @@
  *   await api.start();
  *   await api.send(fromPub, toPub, 100_000, keys);                 // milli-UNIT
  *   const { cid } = await api.storeContent(bytes, 'image/jpeg', keys);
- *   await api.mintNft(fromPub, cid, { name: 'x' }, engineKeys);     // native NFT
+ *   await api.mintNft(fromPub, cid, { name: 'x' }, keys);           // native NFT
  *   api.on('block:confirmed', (block) => console.log(block));
  *
- * Smart contracts are NOT available: deployContract/callContract are deliberate
- * stubs that always return an error (no contract VM — ARCHITECTURE.md §4.2).
- * Use the native NFT methods for ownership.
+ * There are no smart contracts, by design (ARCHITECTURE.md §4.2): use the native NFT methods for ownership.
  */
 
 import { NeuronNode } from '../network/node';
-import type { SignerKeys } from '../ledger/engine-ledger';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
-import { formatUNIT, parseUNIT } from '../core/dag-block';
+import { parseUNIT, parseUnitAmount } from '../core/amount';
+import { formatUNIT } from '../core/dag-block';
 import type { Block } from '../engine/core/block';
 import { KeyPair } from '../core/crypto';
 import { NetworkType, StorageProvider } from '../core/dag-ledger';
 import { ContentMeta, StreamChunk } from '../network/smoke-store';
 import { EventEmitter } from '../core/events';
 
-export { formatUNIT, parseUNIT };
+export { formatUNIT, parseUNIT, parseUnitAmount };
 export type { ContentMeta, StreamChunk };
 
 export interface ContentHandle {
@@ -46,21 +44,22 @@ export interface ContentHandle {
 
 export type { StorageProvider };
 
+const WRONG_KEY = 'This key does not belong to this account';
+
 export class NeuronChainAPI extends EventEmitter {
   private node: NeuronNode;
 
-  constructor(network: NetworkType = 'testnet') {
+  /** A network's name starts a node of its own; a node that exists is used as it is. */
+  constructor(network: NetworkType | NeuronNode = 'testnet') {
     super();
-    this.node = new NeuronNode(network);
+    this.node = typeof network === 'string' ? new NeuronNode(network) : network;
     // Each must have an emitter behind NeuronNode — a declared event that never
-    // fires is a silent bug in every dApp waiting on it. `contract:*` are the
-    // exception: deliberate deferred stubs (ARCHITECTURE.md §4.2).
+    // fires is a silent bug in every dApp waiting on it.
     const events = [
       'block:added', 'block:confirmed', 'block:rejected',
       // Ledger: a committee quorum finalized a block ({ hash }).
       'block:final',
       'account:synced', 'peer:connected', 'peer:disconnected',
-      'contract:deployed', 'contract:executed', 'contract:error',
       'inbox:signal', 'auto:received', 'resync',
       // A local account claimed an NFT sent to it ({ from, tokenId }).
       'nft:received',
@@ -109,17 +108,18 @@ export class NeuronChainAPI extends EventEmitter {
 
   /**
    * Send UNIT from one account to another.
-   * `amount` is in milli-UNIT (use parseUNIT() to convert from display string).
+   * `amount` is in milli-UNIT, a whole positive number (parseUNIT() converts what a person typed). Never rounded: anything else is refused.
    */
   async send(
     fromPub: string,
     toIdentifier: string,
-    amount: number,
+    amount: number | bigint,
     keys: KeyPair,
   ): Promise<{ block?: Block; error?: string }> {
     // G1: records are not gossiped — resolve on demand so createSend's sync lookup succeeds.
     if (!(await this.node.resolveAccount(toIdentifier))) return { error: 'Recipient not found' };
     const signer = engineKeysFromAppPrivate(keys.priv);
+    if (signer.pub !== fromPub) return { error: WRONG_KEY };
     await this.node.checkpointBeforeSend(fromPub, signer, amount);   // D19: best effort
     const result = await this.node.ledger.createSend(fromPub, toIdentifier, amount, signer);
     if (!result.block) return result;
@@ -305,51 +305,14 @@ export class NeuronChainAPI extends EventEmitter {
     return this.node.store.retrieveText(cid, keys);
   }
 
-  // ── Smart Contracts (deliberate stubs — no contract VM) ───────────────────
-
-  /** ⚠ Deferred stub — there is no contract VM (ARCHITECTURE.md §4.2); always returns an error. */
-  async deployContract(name: string, code: string, fromPub: string, keys: KeyPair): Promise<{ contractId?: string; error?: string }> {
-    const result = await this.node.ledger.createDeploy(fromPub, name, code, keys);
-    if (!result.block) return { error: result.error };
-    const submitResult = await this.node.submitBlock(result.block);
-    if (!submitResult.success) return { error: submitResult.error };
-    return { contractId: result.block.hash };
-  }
-
-  /** ⚠ Deferred stub, as deployContract; always returns an error. */
-  async callContract(
-    contractId: string,
-    method: string,
-    args: unknown[],
-    fromPub: string,
-    keys: KeyPair,
-  ): Promise<{ block?: Block; error?: string }> {
-    const result = await this.node.ledger.createCall(fromPub, contractId, method, args, keys);
-    if (!result.block) return { error: result.error };
-    const submitResult = await this.node.submitBlock(result.block);
-    if (!submitResult.success) return { error: submitResult.error };
-    return { block: result.block };
-  }
-
-  /** Always undefined: no contract can be deployed (see deployContract). */
-  getContractState(contractId: string): Record<string, unknown> | undefined {
-    return this.node.ledger.contracts.get(contractId)?.state;
-  }
-
-  /** Always empty: no contract can be deployed (see deployContract). */
-  listContracts(): { id: string; name: string; owner: string; deployedAt: number }[] {
-    return Array.from(this.node.ledger.contracts.entries()).map(([id, c]) => ({
-      id, name: c.name, owner: c.owner, deployedAt: c.deployedAt,
-    }));
-  }
-
   // ── Native NFTs ──────────────────────────────────────────────────────────────
-  // Native ownership keys on the account chain, not contracts. `keys` is the
-  // engine signer for `fromPub`.
+  // Native ownership keys on the account chain, not contracts.
 
   /** Mint an NFT bound to a content CID + metadata; returns its tokenId. */
-  async mintNft(fromPub: string, contentRef: string, meta: Record<string, string>, keys: SignerKeys): Promise<{ tokenId?: string; error?: string }> {
-    const result = await this.node.ledger.createMintNft(fromPub, contentRef, meta, keys);
+  async mintNft(fromPub: string, contentRef: string, meta: Record<string, string>, keys: KeyPair): Promise<{ tokenId?: string; error?: string }> {
+    const signer = engineKeysFromAppPrivate(keys.priv);
+    if (signer.pub !== fromPub) return { error: WRONG_KEY };
+    const result = await this.node.ledger.createMintNft(fromPub, contentRef, meta, signer);
     if (!result.block) return { error: result.error };
     const sub = await this.node.submitBlock(result.block);
     if (!sub.success) return { error: sub.error };
@@ -357,10 +320,13 @@ export class NeuronChainAPI extends EventEmitter {
   }
 
   /** Transfer an owned NFT to a recipient (username or pubkey). */
-  async transferNft(fromPub: string, tokenId: string, toIdentifier: string, keys: SignerKeys): Promise<{ ok?: boolean; error?: string }> {
-    const wait = await this.node.checkpointBeforeNftSend(fromPub, keys, tokenId);   // D24
+  async transferNft(fromPub: string, tokenId: string, toIdentifier: string, keys: KeyPair): Promise<{ ok?: boolean; error?: string }> {
+    if (!(await this.node.resolveAccount(toIdentifier))) return { error: 'Recipient not found' };
+    const signer = engineKeysFromAppPrivate(keys.priv);
+    if (signer.pub !== fromPub) return { error: WRONG_KEY };
+    const wait = await this.node.checkpointBeforeNftSend(fromPub, signer, tokenId);   // D24
     if (wait) return { error: wait };
-    const result = await this.node.ledger.createTransferNft(fromPub, tokenId, toIdentifier, keys);
+    const result = await this.node.ledger.createTransferNft(fromPub, tokenId, toIdentifier, signer);
     if (!result.block) return { error: result.error };
     const sub = await this.node.submitBlock(result.block);
     if (!sub.success) return { error: sub.error };
@@ -368,8 +334,10 @@ export class NeuronChainAPI extends EventEmitter {
   }
 
   /** Permanently destroy an owned NFT. */
-  async burnNft(fromPub: string, tokenId: string, keys: SignerKeys): Promise<{ ok?: boolean; error?: string }> {
-    const result = await this.node.ledger.createBurnNft(fromPub, tokenId, keys);
+  async burnNft(fromPub: string, tokenId: string, keys: KeyPair): Promise<{ ok?: boolean; error?: string }> {
+    const signer = engineKeysFromAppPrivate(keys.priv);
+    if (signer.pub !== fromPub) return { error: WRONG_KEY };
+    const result = await this.node.ledger.createBurnNft(fromPub, tokenId, signer);
     if (!result.block) return { error: result.error };
     const sub = await this.node.submitBlock(result.block);
     if (!sub.success) return { error: sub.error };

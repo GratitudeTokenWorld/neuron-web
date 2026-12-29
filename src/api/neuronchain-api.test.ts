@@ -81,9 +81,11 @@ vi.mock('../network/account-resolver', async (importOriginal) => ({
 }));
 
 import { NeuronChainAPI } from './neuronchain-api';
-import type { NeuronNode } from '../network/node';
+import { NeuronNode } from '../network/node';
 import { generateKeyPair } from '../core/crypto';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
+import { testIdentity, testIdentityPolicy } from '../engine/core/test-identity';
+import type { Block } from '../engine/core/block';
 
 describe('NeuronChainAPI — declared events reach dApps', () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -157,6 +159,70 @@ describe('NeuronChainAPI — a payment', () => {
     expect(create).toHaveBeenCalledWith(me.pub, 'bob', 5, me);
     expect(before).toHaveBeenCalledWith(me.pub, me, 5);
     vi.restoreAllMocks();
+  });
+});
+
+/**
+ * Two people, each with a node of their own over the real ledger, joined by a wire: what one publishes the other
+ * receives. Driven through the public class only, with the key pair an app holds.
+ */
+describe('NeuronChainAPI — two nodes, the app\'s own key pair', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  async function pair() {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const person = async (name: string) => {
+      const node = new NeuronNode('testnet', testIdentityPolicy('testnet')), keys = await generateKeyPair(), me = engineKeysFromAppPrivate(keys.priv);
+      const opened = await node.ledger.openAccount(me.pub, me, testIdentity(me.pub, `nid-${me.pub.slice(0, 8)}`));
+      return { api: new NeuronChainAPI(node), node, keys, pub: me.pub, name, open: opened };
+    };
+    const alice = await person('alice'), bob = await person('bob');
+    for (const [a, b] of [[alice, bob], [bob, alice]] as const) {
+      expect(b.node.ledger.addBlock(a.open).success).toBe(true);
+      for (const p of [alice, bob]) a.node.ledger.registerAccount({ pub: p.pub, username: p.name, balance: 0, nonce: 0, createdAt: 1, faceMapHash: '' } as never);
+      Object.assign(a.node.net, { publishEngineBlock: (x: Block) => { b.node.ledger.addBlock(x); }, publishInboxSignal() {} });
+      vi.spyOn(a.node, 'checkpointBeforeSend').mockResolvedValue(undefined);
+      vi.spyOn(a.node, 'checkpointBeforeNftSend').mockResolvedValue(undefined);
+    }
+    return { alice, bob };
+  }
+
+  it('one payment, one mint, one transfer and one burn', async () => {
+    const { alice, bob } = await pair(), before = alice.api.getBalance(alice.pub);
+    const paid = await alice.api.send(alice.pub, 'bob', 1_500n, alice.keys);
+    expect(paid.error).toBeUndefined();
+    expect(alice.api.getBalance(alice.pub)).toBe(before - 1_500);
+    expect(bob.node.ledger.getUnclaimedForAccount(bob.pub).map(u => u.amount)).toEqual([1_500]);
+
+    const { tokenId, error } = await alice.api.mintNft(alice.pub, 'content', { name: 'x' }, alice.keys);
+    expect(error).toBeUndefined();
+    const kept = await alice.api.mintNft(alice.pub, 'content', { name: 'y' }, alice.keys);
+    expect(await alice.api.transferNft(alice.pub, tokenId!, 'bob', alice.keys)).toEqual({ ok: true });
+    expect(alice.api.listNfts(alice.pub).map(n => n.tokenId)).toEqual([kept.tokenId]);
+    expect(bob.node.ledger.getUnclaimedNftsForAccount(bob.pub).map(u => u.tokenId)).toEqual([tokenId]);
+    expect(await alice.api.burnNft(alice.pub, kept.tokenId!, alice.keys)).toEqual({ ok: true });
+    expect(alice.api.listNfts(alice.pub)).toEqual([]);
+    expect(bob.api.getChain(alice.pub)).toHaveLength(alice.api.getChain(alice.pub).length);
+  });
+
+  it('refuses an amount it would have to round, and another account\'s key, and writes no block', async () => {
+    const { alice, bob } = await pair(), length = alice.api.getChain(alice.pub).length;
+    for (const amount of [0.4, 1.5, 0, -1, NaN, 2 ** 53, '5' as never]) {
+      expect(await alice.api.send(alice.pub, 'bob', amount, alice.keys), String(amount)).toEqual({ error: 'Amount must be a whole, positive number of milli-UNIT' });
+    }
+    const refused = { error: 'This key does not belong to this account' };
+    expect(await alice.api.send(alice.pub, 'bob', 5, bob.keys)).toEqual(refused);
+    expect(await alice.api.mintNft(alice.pub, 'content', {}, bob.keys)).toEqual(refused);
+    expect(await alice.api.transferNft(alice.pub, 'token', 'bob', bob.keys)).toEqual(refused);
+    expect(await alice.api.burnNft(alice.pub, 'token', bob.keys)).toEqual(refused);
+    expect(alice.api.getChain(alice.pub)).toHaveLength(length);
+  });
+
+  it('a transfer to nobody known stops before anything is signed', async () => {
+    const { alice } = await pair();
+    vi.spyOn(alice.node, 'resolveAccount').mockResolvedValue(null);
+    const { tokenId } = await alice.api.mintNft(alice.pub, 'content', {}, alice.keys);
+    expect(await alice.api.transferNft(alice.pub, tokenId!, 'nobody', alice.keys)).toEqual({ error: 'Recipient not found' });
+    expect(alice.api.listNfts(alice.pub)).toHaveLength(1);
   });
 });
 

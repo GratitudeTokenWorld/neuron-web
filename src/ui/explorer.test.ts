@@ -7,7 +7,6 @@ import { HOSTILE, callRecorder, handlersOf, hasInjectedMarkup, runHandler } from
 const fake = vi.hoisted(() => {
   const ledger = {
     accounts: new Map<string, { pub: string; username: string }>(),
-    contracts: new Map<string, { name: string; owner: string; state: Record<string, unknown>; deployedAt: number; code: string }>(),
     storageProviders: new Map<string, Record<string, unknown>>(),
     chains: new Map<string, unknown[]>(),
     nfts: [] as Array<{ tokenId: string; contentRef: string; meta: Record<string, unknown> }>,
@@ -32,7 +31,7 @@ type Row = Parameters<typeof renderExplorerRow>[0];
 const PUB = 'cd'.repeat(32);
 beforeEach(() => {
   const l = fake.node.ledger;
-  l.accounts.clear(); l.contracts.clear(); l.storageProviders.clear(); l.chains.clear();
+  l.accounts.clear(); l.storageProviders.clear(); l.chains.clear();
   l.nfts = []; l.pendingNfts = []; l.known = true; l.balance = 0;
 });
 
@@ -59,15 +58,6 @@ describe('renderExplorerRow — block fields are network data', () => {
   it('a storage deregister with a markup capacity renders "-"', () => {
     const html = renderExplorerRow(block({ type: 'storage-deregister', storage: { capacityGB: HOSTILE.tag } }));
     expect(hasInjectedMarkup(html)).toBe(false);
-  });
-
-  it('legacy contract-call args are escaped (they were interpolated raw)', () => {
-    fake.node.ledger.contracts.set('c1', { name: 'Tok', owner: PUB, state: { symbol: 'T', balances: {} }, deployedAt: 0, code: '' });
-    const html = renderExplorerRow(block({ type: 'call', contractData: JSON.stringify({ contractId: 'c1', method: 'transfer', args: ['x', HOSTILE.tag] }) }));
-    expect(hasInjectedMarkup(html)).toBe(false);
-    fake.node.ledger.contracts.set('c2', { name: 'Nft', owner: PUB, state: { tokens: {} }, deployedAt: 0, code: '' });
-    const nft = renderExplorerRow(block({ type: 'call', contractData: JSON.stringify({ contractId: 'c2', method: 'transfer', args: [HOSTILE.tag, 'y'] }) }));
-    expect(hasInjectedMarkup(nft)).toBe(false);
   });
 
   it('the copy buttons copy the exact hash and account and run nothing', () => {

@@ -53,7 +53,6 @@ import { wireUpdateFace } from './ui/update-face';
 import { wireTransfer } from './ui/transfer';
 import { wireDevices } from './ui/devices';
 import { wireExplorer } from './ui/explorer';
-import { wireContracts, wireContractTemplates } from './ui/contracts';
 import { wireClearLibrary, wireStorageLibrary } from './ui/storage-library';
 import { wirePublishForm, wireStoreContent } from './ui/storage-publish';
 import { wireStorageProvider } from './ui/storage-provider';
@@ -101,7 +100,6 @@ wireUpdateFace();
 wireTransfer();
 wireDevices();
 wireExplorer();
-wireContracts();
 
 wireStorageLibrary();
 wirePublishForm();
@@ -110,7 +108,6 @@ wireStoreContent();
 wireStreamGlobals();
 wireRetrieve();
 wireClearLibrary();
-wireContractTemplates();
 
 // ──── Boot ────
 (async () => {
@@ -128,7 +125,7 @@ wireContractTemplates();
 
   // Restore saved tab (skip disabled tabs)
   const savedTab = localStorage.getItem('neuronchain_tab');
-  const disabledTabs = ['account', 'transfer', 'contracts', 'storage'];
+  const disabledTabs = ['account', 'transfer', 'storage'];
   if (savedTab && !disabledTabs.includes(savedTab)) {
     const tabBtn = document.querySelector(`.tab-btn[data-tab="${savedTab}"]`) as HTMLButtonElement;
     if (tabBtn && !tabBtn.disabled) {

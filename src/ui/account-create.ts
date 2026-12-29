@@ -25,7 +25,6 @@ import { CameraClosed, openCamera, untilClosed } from './camera-run';
 import { CHECK_NOT_STARTED, faceCaptureErrorHtml, hideCameraModal, judgedCapture, setCameraStatus, showCameraModal, spin } from './capture';
 import { CAMERA_STATUS } from '../core/camera-status-text';
 import { modelsReady } from './post-judge';
-import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { cachePinKey, promptSetPin } from './pin';
@@ -221,7 +220,7 @@ export function wireAccountCreate(): void {
 
       toast(`${username} created - ${formatUNIT(VERIFICATION_MINT_AMOUNT)} UNIT`, 'success');
       addLog(`Account created: ${username} (+1M UNIT, face-locked)`, 'success');
-      refreshAccount(); refreshTransfer(); refreshContracts();
+      refreshAccount(); refreshTransfer();
     } catch (err) {
       if (err instanceof CameraClosed) {
         addLog('FaceID: closed by the user', 'info');
@@ -237,12 +236,6 @@ export function wireAccountCreate(): void {
     }
     restoreCreateBtn();
   });
-
-  $('#btnCancelCreate').addEventListener('click', () => {
-    hideCameraModal();
-    $('#createStatus').innerHTML = '';
-    restoreCreateBtn();
-  });
 }
 
 /** This device already holds an open, or a wallet entry, for the key: never reuse it. */
@@ -253,5 +246,4 @@ function isOpenedHere(keys: KeyPair): boolean {
 
 function restoreCreateBtn() {
   $('#btnCreateAccount').removeAttribute('disabled');
-  $('#btnCancelCreate').style.display = 'none';
 }

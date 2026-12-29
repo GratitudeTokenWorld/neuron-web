@@ -7,8 +7,7 @@
 import type { Block as EngineBlock } from '../engine/core/block';
 
 export type AnyBlock = Record<string, unknown>;
-/** `contractData` is the legacy payload field: never set on an engine block, so branches reading it are inert. */
-export type ExplorerBlock = EngineBlock & { contractData?: string };
+export type ExplorerBlock = EngineBlock;
 /** The account that authored a block (engine accountId, falling back to legacy accountPub). */
 export function blockAccount(b: AnyBlock): string {
   return String(b.accountId ?? b.accountPub ?? '');

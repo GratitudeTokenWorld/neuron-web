@@ -4,7 +4,7 @@ import { deriveCommitment } from '../engine/core/identity.js';
 import { VERIFICATION_MINT_AMOUNT } from '../core/dag-block.js';
 import { EngineLedger, type OpenIdentity } from './engine-ledger.js';
 import { testLedger } from './test-ledger.js';
-import { attestAt } from '../engine/core/test-identity.js';
+import { attestAt, testIdentity } from '../engine/core/test-identity.js';
 
 
 function identityFor(pub: string, human: string): OpenIdentity {
@@ -83,6 +83,17 @@ describe('EngineLedger (core flow on the new engine)', () => {
     await ledger.openAccount(alice.pub, alice, identityFor(alice.pub, 'human-alice'));
     const r = await ledger.createSend(alice.pub, bob.pub, VERIFICATION_MINT_AMOUNT + 1, alice);
     expect(r.error).toMatch(/Insufficient/);
+  });
+
+  it('makes no block under another account\'s key, and the chain goes on as if nobody had asked (S78)', async () => {
+    const l = testLedger(), peer = testLedger(), a = generateKeyPair(), b = generateKeyPair();
+    for (const k of [a, b]) peer.addBlock(await l.openAccount(k.pub, k, testIdentity(k.pub, `nid-${k.pub}`)));
+    l.registerAccount({ username: 'b', pub: b.pub });
+    await expect(l.createSend(a.pub, 'b', 5, b)).rejects.toThrow('does not belong');
+    await expect(l.createMintNft(a.pub, 'c', {}, { pub: a.pub, priv: b.priv })).rejects.toThrow('does not belong');
+    expect(l.getAccountChain(a.pub)).toHaveLength(1);
+    const good = await l.createSend(a.pub, 'b', 5, a);
+    expect(peer.addBlock(good.block!)).toEqual({ success: true });   // the accumulator was not touched either
   });
 
   it('applies remote blocks from peers (open + send) and confirms them', async () => {

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openStorageTab, uploadFile, newAccountDevice, testFaceAvailable, TEST_FACE_HINT, type Device } from './device';
+import { answerPin, openStorageTab, uploadFile, newAccountDevice, testFaceAvailable, TEST_FACE_HINT, type Device } from './device';
 
 /**
  * D2 — storage is paid from the storer's own balance, on its own chain
@@ -62,6 +62,7 @@ test.describe('D2 — your storage is your own chain\'s state', () => {
     await expect(row).toHaveCount(1);
     await row.getByRole('button', { name: 'Remove' }).click();
     await a.page.click('#btnRemoveFileConfirm');
+    await answerPin(a);
     await a.log.waitFor(/Storage committed for .*: 0 file\(s\), 0 B/, 60_000);
     await openStorageTab(a);
     await expect.poll(() => attr(a, 'stored'), { timeout: 15_000 }).toBe('0');

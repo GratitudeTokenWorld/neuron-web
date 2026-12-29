@@ -6,7 +6,6 @@
 import { refreshAccount } from './account-tab';
 import { refreshDevices } from './devices';
 import { refreshChain } from './chain-tab';
-import { refreshContracts } from './contracts';
 import { $, $$ } from './dom';
 import { refreshExplorer } from './explorer';
 import { refreshNode } from './node-tab';
@@ -24,7 +23,7 @@ export function wireTabs(): void {
       const tabId = btn.getAttribute('data-tab')!;
       $(`#tab-${tabId}`).classList.add('active');
       localStorage.setItem('neuronchain_tab', tabId);
-      if (['explorer', 'account', 'transfer', 'contracts'].includes(tabId)) {
+      if (['explorer', 'account', 'transfer'].includes(tabId)) {
         node.requestResync();
       }
       refreshTab();
@@ -33,8 +32,7 @@ export function wireTabs(): void {
 }
 
 export function setNodeDependentTabs(enabled: boolean) {
-  // Contracts stay deferred (no VM by design). Storage needs a running node:
-  // registering checks the store is started and the block must reach peers.
+  // Storage needs a running node: registering checks the store is started and the block must reach peers.
   const tabs = ['account', 'transfer', 'storage'];
   tabs.forEach((t) => {
     const btn = document.querySelector(`.tab-btn[data-tab="${t}"]`) as HTMLButtonElement;
@@ -60,7 +58,6 @@ export function refreshTab() {
     case 'account': refreshAccount(); refreshDevices(); break;
     case 'transfer': refreshTransfer(); break;
     case 'explorer': refreshExplorer(); break;
-    case 'contracts': refreshContracts(); break;
     // Re-ask the archives when the tab is opened, so looking at the list is
     // itself a refresh rather than a view of whenever the last poll happened.
     case 'storage':

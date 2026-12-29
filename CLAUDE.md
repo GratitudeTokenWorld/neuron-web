@@ -179,7 +179,7 @@ scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
   `accounts`, …). When migrating a caller, delete its use of that surface
   rather than extending it. Never swap the ledger in place (network switch =
   save + reload).
-- Contracts are deliberate `deferred()` stubs — no VM, by design (§4.2).
+- There are no contracts and no VM, by design (§4.2); the stubs went 2026-12-29.
   "Smart contract" testing means native NFTs.
 - `vitest.config.ts` is separate from `vite.config.ts` so tests don't spawn a relay.
 

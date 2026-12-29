@@ -5,6 +5,7 @@
  */
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
+import { requirePin } from './pin';
 import { appState, node } from './state';
 import { refreshStorage } from './storage-tab';
 
@@ -69,6 +70,7 @@ export function wireStorageProvider(): void {
   $('#btnStopServing')?.addEventListener('click', async () => {
     const servingAcc = appState.localAccounts.find(a => node.storage.isServing(a.pub));
     if (!servingAcc) { toast('Not currently serving storage', 'error'); return; }
+    if (!await requirePin(servingAcc)) return;
 
     const result = await node.deregisterStorage(servingAcc.pub, servingAcc.keys);
     if (result.success) { toast('Deregistered from storage network', 'info'); refreshStorage(); }

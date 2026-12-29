@@ -1,6 +1,6 @@
 # What the UI can do, and what the API needs to match it
 
-**A proposal, not a decision.** It lists what has to change so that people can build their own interface or a dApp on
+**Decided 2026-12-29, being built** (DECISIONS.md, that day): C1 and C15 are done, the rest follows in the order below. It lists what has to change so that people can build their own interface or a dApp on
 this network without the app in this repository, and without putting accounts at risk. For developers who want to build,
 and for the project owner. Read from the code on 2026-12-29; no program was run for it except one check of the signing
 library. Where something was not checked, it says so.
@@ -11,18 +11,18 @@ The UI has **77 actions**. Through `NeuronChainAPI` today:
 
 | | Actions |
 |---|---|
-| Work | **15** |
-| Exist, but broken or incomplete | **16** |
+| Work | **18** |
+| Exist, but broken or incomplete | **13** |
 | Code exists, no API method | **21** |
 | Only a relay route | **2** |
 | Nothing, or only in the UI | **23** |
 
 By safety: 20 are safe as they are, 24 need a confirmation or a limit, 16 must stay in a trusted signer, and 17 do not belong in an API
-(form fields, clipboard, stubs, the network reset). "Work" means from inside a clone of this repository, with the account's raw keys in the app's hands.
+(form fields, clipboard, removed stubs, the network reset). "Work" means from inside a clone of this repository, with the account's raw keys in the app's hands.
 
 What has to change, in five lines:
 
-1. **Repair what is there.** The NFT methods want another key shape than the rest (C1). That a file published through the API was left out of its owner's record is repaired since 2026-12-29 (C2).
+1. **Repair what is there.** Done 2026-12-29: one key shape, exact amounts (C1), and a file published through the API is in its owner's record (C2).
 2. **Take the app's logic out of the screens** and give it one complete, versioned API that the UI itself uses (C3 to C6).
 3. **Keep the keys away from apps.** A *signer* holds the keys, shows what is asked and signs. Apps send requests, never keys (C7, C8, C11).
 4. **Let an app have its own small account**: a sub-account with its own key, its own money and an off switch. The chain already has this (C9).
@@ -69,13 +69,16 @@ In build order. Sizes: **small** = one or two modules; **medium** = several modu
 
 **Missing now**
 - `send` always failed with the app's own key pair: it was handed on without being converted. **Repaired 2026-12-29**, with a test.
-- `mintNft`, `transferNft` and `burnNft` want a different key shape (`SignerKeys`: hex `pub`, `priv`), and the API gives no way to make one.
-- `parseUNIT('1,5')` gives 1 UNIT. The strict parser is only in the UI ([`amount.ts`](../src/ui/amount.ts)). `createSend` takes a JavaScript number and rounds it.
+- `mintNft`, `transferNft` and `burnNft` wanted a different key shape (`SignerKeys`: hex `pub`, `priv`), and the API gave no way to make one.
+- `parseUNIT('1,5')` gave 1 UNIT. The strict parser was only in the UI. `createSend` took a JavaScript number and rounded it.
 
 **Change**
 - In [`neuronchain-api.ts`](../src/api/neuronchain-api.ts): take `KeyPair` everywhere and convert inside with `engineKeysFromAppPrivate` ([`key-bridge.ts`](../src/ledger/key-bridge.ts)).
 - Move `parseUnitAmount` to `src/core/`, export it, and make `parseUNIT` refuse what it cannot read.
 - Amounts: accept `bigint` milli-UNIT; refuse fractions and unsafe numbers instead of rounding.
+
+**Built 2026-12-29** ([`amount.ts`](../src/core/amount.ts), tests in [`neuronchain-api.test.ts`](../src/api/neuronchain-api.test.ts)). Found by the test: with another account's key a block entered
+this device's copy of the chain, and every other node refused it and all after it (ARCHITECTURE §13 S78). Now no such block is made.
 
 **Opens** A36, A41 to A43. **Safe because** a wrong amount or key is refused, never guessed. **Test:** two nodes in memory, one
 send, mint, transfer and burn through the public class only; malformed amounts. **Depends on** nothing.
@@ -283,8 +286,8 @@ included* (`MAX_SUBS_PER_PARENT`), and each writes its own chain. What a stolen 
 
 ### C15. Remove what does nothing (small)
 
-`deployContract`, `callContract`, `getContractState`, `listContracts` and `contract:*` are stubs that always fail or are empty. The Contracts tab is hidden, the token payment path cannot be reached with a real token, `#btnCancelCreate` is never shown.
-**Change.** Remove them from the API and the UI. **Covers** A37, A51 to A53. **Test:** type check and the smoke test. **Depends on** nothing; before C5 makes a promise about them.
+`deployContract`, `callContract`, `getContractState`, `listContracts` and `contract:*` were stubs that always failed or were empty. The Contracts tab was hidden, the token payment path could not be reached with a real token, `#btnCancelCreate` was never shown.
+**Removed 2026-12-29** from the API, the UI and the ledger. **Covers** A37, A51 to A53. **Test:** type check and the smoke test. **Depends on** nothing; before C5 makes a promise about them.
 
 ### Later, only if wanted
 
@@ -404,14 +407,14 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 |---|---|---|---|---|---|---|
 | A34 | Choose the paying account and asset | Selection only | none | no | Out: each UI's own; the signer shows the account again | - |
 | A35 | Warning: this recipient was never seen | `resolveAccount`, `getChain` | none | part | Safe | C4 |
-| A36 | Send UNIT | `send`; `/checkpoint` when due; `send` block by gossip; PIN | account | yes | Limit | C1 (amounts), C8 |
-| A37 | Send another token | No token exists; contracts are stubs | none | no | Out: does nothing, to be removed | C15 |
+| A36 | Send UNIT | `send`; `/checkpoint` when due; `send` block by gossip; PIN | account | yes | Limit | C8 |
+| A37 | Send another token | Removed; no token exists | none | no | Out: does nothing | - |
 | A38 | List payments nobody has taken yet | `ledger.ownUnclaimedSends` | none | internal | Limit | C4 |
 | A39 | Take a payment back after 360 days | `node.recallSend`; `/recall`; PIN | account | internal | Limit | C11 |
 | A40 | List NFTs: owned, unproven, incoming | `listNfts`, `listPendingNfts`; incoming is `ledger.getUnclaimedNftsForAccount` | none | part | Limit | C4 |
-| A41 | Mint an NFT | `mintNft`; `nft-mint` block; no PIN | account | part | Limit | C1, C8 |
-| A42 | Transfer an NFT | `transferNft`; `nft-send` block; no PIN | account | part | Limit | C1, C8 |
-| A43 | Burn an NFT | `burnNft`; `nft-burn` block; no PIN | account | part | Limit | C1, C8 |
+| A41 | Mint an NFT | `mintNft`; `nft-mint` block; no PIN | account | yes | Limit | C8 |
+| A42 | Transfer an NFT | `transferNft`; `nft-send` block; PIN | account | yes | Limit | C8 |
+| A43 | Burn an NFT | `burnNft`; `nft-burn` block; PIN | account | yes | Limit | C8 |
 | A44 | Claim an NFT by hand | `ledger.createReceiveNft` | account | internal | Safe | C11 |
 | A45 | Receive payments and NFTs by itself | `registerKey`, then `auto:received`, `nft:received` | account | yes | Safe | C7 for the key |
 
@@ -425,13 +428,13 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 | A49 | Load more blocks | `getRecentBlocks(limit)` | none | yes | Safe | - |
 | A50 | See whether a block is final | `ledger.getBlockStatus`; events `block:confirmed`, `block:final` | none | part | Safe | C4 |
 
-### Contracts (hidden tab)
+### Contracts (removed)
 
 | # | Action | What happens | Key | API today | Kind | Change |
 |---|---|---|---|---|---|---|
-| A51 | Deploy a contract | `deployContract`: always an error | none | no | Out: no contract machine, by design | C15 |
-| A52 | Call a contract | `callContract`: always an error | none | no | Out: the same | C15 |
-| A53 | Load a template | Fills a text box | none | no | Out: the same | C15 |
+| A51 | Deploy a contract | Removed | none | no | Out: no contract machine, by design | - |
+| A52 | Call a contract | Removed | none | no | Out: the same | - |
+| A53 | Load a template | Removed | none | no | Out: the same | - |
 
 ### Storage and content
 
@@ -439,7 +442,7 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 |---|---|---|---|---|---|---|
 | A54 | Offer storage | `registerStorage`; `storage-register` block, `/presence` | account | yes | Limit | C8, C11 |
 | A55 | Change the offered space | `registerStorage` again | account | yes | Limit | C8, C11 |
-| A56 | Stop offering | `deregisterStorage`; `storage-deregister` block | account | yes | Limit | C8, C11 |
+| A56 | Stop offering | `deregisterStorage`; `storage-deregister` block; PIN | account | yes | Limit | C8, C11 |
 | A57 | See what the storage earned | `storage.payFigures`; `/my-pay` | account | internal | Limit | C4 |
 | A58 | Clear the cache | `store.clearCached()`; local | none | internal | Limit | C11 |
 | A59 | See providers and network figures | `getStorageProviders`, `getLiveStorageProviders`; the file count is `node.lookupFiles` | none | part | Safe | C4 |
@@ -454,8 +457,8 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 | A68 | List own files and their copies | `storage.getFileIndex`, `holderCounts`; the UI also keeps its own list | none | internal | Limit | C2 |
 | A69 | Use a CID from the list | Fills a field | none | no | Out: each UI's own | - |
 | A70 | Distribute again | `distributeContent` | account | yes | Limit | C2 |
-| A71 | Replace a file | `replaceContent` | account | part | Limit | C2, C8 |
-| A72 | Remove a file | `deleteContent`; signed request to holders and relays | account | yes | Limit | C2, C8 |
+| A71 | Replace a file | `replaceContent`; PIN | account | part | Limit | C2, C8 |
+| A72 | Remove a file | `deleteContent`; signed request to holders and relays; PIN | account | yes | Limit | C2, C8 |
 | A73 | Clear the list (the files stay) | Local list | none | no | Out: each UI's own | - |
 
 ### Docs and log
@@ -490,19 +493,19 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 
 **Missing from the Docs**
 - `generation:reset` and `account:equivocated`: an app cannot hear that its data was wiped or its account frozen.
-- How to get the hex keys the NFT methods want.
 - That errors sometimes come as an exception and sometimes as `{ error }`.
-- That `parseUNIT` reads "1,5" as 1.
 - That a person has at most 16 sub-accounts, revoked ones included.
 - That a key must never be used in two places at once.
 
-**Gone but still documented:** the four contract methods and the `contract:*` events. They are marked as stubs; C15 removes them.
+**Removed 2026-12-29 (C15):** the four contract methods and the `contract:*` events.
 
 **A defect found on the way (D13), fixed 2026-12-29.** Neither the sign-up form nor the relay's name rule ([`attest.ts`](../relay/attest.ts)) refused a dot, so somebody
 could register `home.maria` as a person's name and look like a device of `maria`. [ARCHITECTURE.md](ARCHITECTURE.md) §10.7 says this must be impossible. Now both
 refuse it, and a relay lists a name with a dot only for the device of that person that has that label ([`accounts.ts`](../relay/accounts.ts), `mayBear`).
 
 ## 6. Questions for the project owner
+
+**All ten answered as recommended, 2026-12-29** (DECISIONS.md).
 
 1. **Where does the signer live?** (a) A page that every relay serves and anyone may host; (b) a browser extension; (c) a program on the computer. *Recommended: (a) first.* It works on phones and needs no shop's approval. The others can speak the same messages later.
 2. **What is the normal way for an app to pay?** (a) Its own sub-account with a little money; (b) the main account through the signer, with limits; (c) both. *Recommended: (c)*, with (a) advised for anything automatic.

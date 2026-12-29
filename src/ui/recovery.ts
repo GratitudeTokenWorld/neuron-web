@@ -18,7 +18,6 @@ import { CameraClosed, openCamera, untilClosed } from './camera-run';
 import { CHECK_NOT_STARTED, challengeAndCapture, faceCaptureErrorHtml, hideCameraModal, judgedRecoveryCapture, setCameraStatus, showCameraModal, spin } from './capture';
 import { CAMERA_STATUS } from '../core/camera-status-text';
 import { modelsReady } from './post-judge';
-import { refreshContracts } from './contracts';
 import { $, escHtml, toast } from './dom';
 import { fmtLockRemaining } from './format';
 import { addLog } from './log';
@@ -256,7 +255,7 @@ export function wireFaceRecovery(): void {
       statusEl.innerHTML = `<div style="margin-top:8px;"><span style="color:var(--success);font-weight:600;">Account recovered: ${escHtml(username)}</span></div>`;
       toast(`Recovered: ${username}`, 'success');
       addLog(`Account recovered via face + PIN: ${username}`, 'success');
-      refreshAccount(); refreshTransfer(); refreshContracts();
+      refreshAccount(); refreshTransfer();
 
       // P6: prompt legacy face-only accounts to upgrade to PIN protection
       if (!blob.pinVersion || blob.pinVersion < 1) {

@@ -296,7 +296,6 @@
     }
 
     .badge-transfer { background: rgba(236, 72, 153, 0.15); color: var(--primary-hover); }
-    .badge-deploy { background: rgba(34, 211, 238, 0.15); color: var(--accent); }
     .badge-call { background: rgba(16, 185, 129, 0.15); color: var(--success); }
     .badge-create { background: rgba(245, 158, 11, 0.15); color: var(--warning); }
 
@@ -1317,7 +1316,6 @@
       <button class="tab-btn" data-tab="explorer"><span class="tab-icon">&#x1f50d;</span> Explorer</button>
       <button class="tab-btn" data-tab="account"><span class="tab-icon">&#x1f464;</span> Accounts</button>
       <button class="tab-btn" data-tab="transfer" disabled><span class="tab-icon">&#x21c4;</span> Transfer</button>
-      <button class="tab-btn" data-tab="contracts" disabled style="display:none" title="Deferred to the social-dApp phase"><span class="tab-icon">&#x1f4dc;</span> Contracts</button>
       <button class="tab-btn" data-tab="storage" disabled title="Start the node to serve storage"><span class="tab-icon">&#x1f4be;</span> Storage</button>
       <button class="tab-btn" data-tab="chain"><span class="tab-icon">&#x26d3;</span> Chain</button>
       <button class="tab-btn" data-tab="help"><span class="tab-icon">&#x1F4D6;</span> Docs</button>
@@ -1398,7 +1396,6 @@
           <div id="createStatus" style="margin-bottom: 12px;"></div>
           <div class="btn-group">
             <button class="btn btn-primary" id="btnCreateAccount">Create with FaceID</button>
-            <button class="btn btn-outline" id="btnCancelCreate" style="display:none;">Cancel</button>
           </div>
         </div>
         <div class="card">
@@ -1488,10 +1485,6 @@
             <label class="form-label">From Account</label>
             <select class="form-select" id="txFrom"></select>
           </div>
-          <div class="form-group">
-            <label class="form-label">Asset</label>
-            <select class="form-select" id="txAsset"></select>
-          </div>
         </div>
         <div class="row">
           <div class="form-group">
@@ -1499,7 +1492,7 @@
             <input type="text" class="form-input" id="txTo" placeholder="Recipient username" />
           </div>
           <div class="form-group">
-            <label class="form-label" id="txAmountLabel">Amount</label>
+            <label class="form-label">Amount (UNIT)</label>
             <input type="text" class="form-input" id="txAmount" placeholder="0.001" inputmode="decimal" />
           </div>
         </div>
@@ -1563,74 +1556,13 @@
         <div id="explorerSyncStatus" style="margin-bottom:12px;font-size:13px;color:var(--text-dim);display:flex;align-items:center;gap:8px;"></div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Hash</th><th>Type</th><th>Account</th><th>Counterparty</th><th>Method</th><th>Amount</th><th>Status</th></tr></thead>
+            <thead><tr><th>Hash</th><th>Type</th><th>Account</th><th>Counterparty</th><th>Amount</th><th>Status</th></tr></thead>
             <tbody id="explorerTxs"></tbody>
           </table>
         </div>
         <button class="btn btn-outline" id="explorerLoadMore" style="display:none;width:100%;margin-top:12px;">Load more</button>
       </div>
       <div id="explorerDetail"></div>
-    </div>
-
-    <!-- CONTRACTS TAB -->
-    <div class="tab-panel" id="tab-contracts">
-      <div class="card">
-        <div class="card-title">Deploy Smart Contract</div>
-        <div class="form-group">
-          <label class="form-label">From Account</label>
-          <select class="form-select" id="contractFrom"></select>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Contract Name</label>
-          <input type="text" class="form-input" id="contractName" placeholder="My Token Contract" />
-        </div>
-        <div class="form-group">
-          <label class="form-label">Contract Code (JavaScript)</label>
-          <div style="display:flex;gap:8px;margin-bottom:8px;">
-            <button class="btn btn-outline" id="btnLoadTokenExample" style="font-size:12px;padding:6px 12px;">&#x1f4b0; Load Token Example</button>
-            <button class="btn btn-outline" id="btnLoadNFTExample" style="font-size:12px;padding:6px 12px;">&#x1f5bc; Load NFT Example</button>
-          </div>
-          <textarea class="form-textarea" id="contractCode" placeholder="function init() { state.counter = 0; }
-function increment() { state.counter++; return state.counter; }
-function getCount() { return state.counter; }"></textarea>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Constructor Arguments - optional, calls <code>init(...args)</code> immediately after deploy</label>
-          <input type="text" class="form-input" id="contractInitArgs" placeholder='e.g. ["MyToken", "MTK", 1000000]' />
-        </div>
-        <button class="btn btn-primary" id="btnDeployContract">Deploy Contract</button>
-      </div>
-      <div class="card">
-        <div class="card-title">Call Contract</div>
-        <div class="row">
-          <div class="form-group">
-            <label class="form-label">Contract ID</label>
-            <input type="text" class="form-input" id="callContractId" placeholder="Contract TX ID" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">Method</label>
-            <input type="text" class="form-input" id="callMethod" placeholder="methodName" />
-          </div>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Caller Account</label>
-          <select class="form-select" id="callFrom"></select>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Arguments (JSON array)</label>
-          <input type="text" class="form-input" id="callArgs" placeholder='["arg1", 42]' value="[]" />
-        </div>
-        <button class="btn btn-primary" id="btnCallContract">Call Contract</button>
-      </div>
-      <div class="card">
-        <div class="card-title">Deployed Contracts</div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>ID</th><th>Name</th><th>Owner</th><th>Deployed</th><th>Actions</th></tr></thead>
-            <tbody id="contractsList"></tbody>
-          </table>
-        </div>
-      </div>
     </div>
 
     <!-- STORAGE TAB -->
@@ -1947,8 +1879,7 @@ function getCount() { return state.counter; }"></textarea>
           </div>
           <div class="help-nav-group">
             <div class="help-nav-group-label">Build</div>
-            <a class="help-nav-link" href="#help-contracts">Smart Contracts</a>
-            <a class="help-nav-sub" href="#help-contracts-nft">NFTs (native)</a>
+            <a class="help-nav-link" href="#help-nft">NFTs</a>
             <a class="help-nav-link" href="#help-api">Content API</a>
             <a class="help-nav-sub" href="#help-api-store">Storing Content</a>
             <a class="help-nav-sub" href="#help-api-retrieve">Retrieving Content</a>
@@ -2371,13 +2302,10 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
             <p>The owner stores new content locally (obtaining a new CID), then calls <code>replaceContent(oldCids, newCids, ownerPub, keys)</code>. This sends a signed <code>ReplaceRequest</code> to the old version's holders. Every provider that holds the old CID for that owner verifies the signature, drops the old blocks, and fetches the new blocks from the owner via smoke Http. A <code>CacheRequest</code> is simultaneously sent to ensure the new content reaches the full redundancy target. Pay follows by itself: a node is paid for the days it kept each version.</p>
           </div>
 
-          <!-- SMART CONTRACTS -->
-          <div class="help-section" id="help-contracts">
-            <h2>Smart Contracts</h2>
-            <div class="help-callout"><strong>Not available.</strong> There is no contract VM by design (ARCHITECTURE.md §4.2): deploying or calling a contract always returns an error, and the Contracts tab is hidden. NFTs are the native, working surface.</div>
-
-            <div id="help-contracts-nft">
-              <h3>NFTs - native, no contract needed</h3>
+          <!-- NFTS -->
+          <div class="help-section" id="help-nft">
+            <h2>NFTs</h2>
+            <div>
               <p>NFTs are a <strong>native block type</strong>: the same mechanics as a payment, with no code to write or audit.</p>
               <p>An NFT is an ownership key: a token id, a <strong>content reference</strong> (typically a CID from the Storage tab, but any string works), and free-form metadata. Ownership lives on-chain; the content bytes live in the content layer and are served by any peer holding them.</p>
               <h4>Workflow</h4>
@@ -2490,13 +2418,11 @@ videoEl.<span class="hp-fn">play</span>();
 <span class="hp-kw">const</span> { cid, contentCid } = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContentPublic</span>(bytes, <span class="hp-str">'image/jpeg'</span>, <span class="hp-str">'cover'</span>);
 <span class="hp-kw">const</span> cids = [cid, contentCid].<span class="hp-fn">filter</span>(Boolean);
 
-<span class="hp-cmt">// 2. Anchor on-chain as a native NFT (engineKeys = the engine signer for myPub)</span>
-<span class="hp-kw">const</span> { tokenId } = <span class="hp-kw">await</span> api.<span class="hp-fn">mintNft</span>(myPub, cid, { name: <span class="hp-str">'Cover art'</span> }, engineKeys);
+<span class="hp-cmt">// 2. Anchor on-chain as a native NFT</span>
+<span class="hp-kw">const</span> { tokenId } = <span class="hp-kw">await</span> api.<span class="hp-fn">mintNft</span>(myPub, cid, { name: <span class="hp-str">'Cover art'</span> }, myKeys);
 
 <span class="hp-cmt">// 3. Distribute to providers for redundancy</span>
 <span class="hp-kw">await</span> api.<span class="hp-fn">distributeContent</span>(cids, myPub, myKeys);
-<span class="hp-cmt">// The API does not announce the file yet, as this app does: until then its copies are spares,</span>
-<span class="hp-cmt">// which are not counted and go first when a holder needs the room.</span>
 
 <span class="hp-cmt">// 4. Any peer can retrieve it</span>
 <span class="hp-kw">const</span> data = <span class="hp-kw">await</span> api.<span class="hp-fn">retrieveContentPublic</span>(cid);
@@ -2558,7 +2484,7 @@ videoEl.<span class="hp-fn">play</span>();
               <table class="help-table">
                 <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
                 <tbody>
-                  <tr><td class="mono">send(from, to, amount, keys)</td><td class="mono">{ block?, error? }</td><td>Send UNIT; amount is in milli-UNIT (use parseUNIT() to convert). <code>to</code> is a username or public key and is resolved from the relay archives if unknown locally</td></tr>
+                  <tr><td class="mono">send(from, to, amount, keys)</td><td class="mono">{ block?, error? }</td><td>Send UNIT; <code>amount</code> is a whole number of milli-UNIT (<code>parseUNIT('1.5')</code> gives 1500, and throws on what it cannot read exactly). <code>to</code> is a username or public key and is resolved from the relay archives if unknown locally</td></tr>
                 </tbody>
               </table>
               <h4>Accounts</h4>
@@ -2574,18 +2500,7 @@ videoEl.<span class="hp-fn">play</span>();
                   <tr><td class="mono">resolveAccount(identifier)</td><td class="mono">Promise&lt;string | null&gt;</td><td>As above, but fetches and verifies an unknown account from the relay archives. <code>null</code> if no relay has a verifiable record, or if relays disagree about who holds the name</td></tr>
                 </tbody>
               </table>
-              <h4>Smart Contracts</h4>
-              <table class="help-table">
-                <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
-                <tbody>
-                  <tr><td class="mono">deployContract(name, code, pub, keys)</td><td class="mono">{ contractId?, error? }</td><td>Stub - always returns an error (no contract VM)</td></tr>
-                  <tr><td class="mono">callContract(id, method, args, pub, keys)</td><td class="mono">{ block?, error? }</td><td>Stub - always returns an error (no contract VM)</td></tr>
-                  <tr><td class="mono">getContractState(id)</td><td class="mono">Record&lt;string,unknown&gt; | undefined</td><td>Always <code>undefined</code> - no contract can be deployed</td></tr>
-                  <tr><td class="mono">listContracts()</td><td class="mono">{ id, name, owner, deployedAt }[]</td><td>Always empty - no contract can be deployed</td></tr>
-                </tbody>
-              </table>
               <h4>NFTs (native)</h4>
-              <p><code>keys</code> here is the engine signer for <code>pub</code>: <code>{ pub, priv }</code> as hex, derived from the account's signing key.</p>
               <table class="help-table">
                 <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
                 <tbody>
@@ -2646,8 +2561,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'peer:disconnected'</span
 api.<span class="hp-fn">on</span>(<span class="hp-str">'node:started'</span>,           () =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'node:stopped'</span>,           () =&gt; { });
 api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,                  ({ newAccounts, newBlocks }) =&gt; { });
-
-<span class="hp-cmt">// Declared but never raised: 'contract:*' — contracts are deliberate stubs (no VM)</span></pre>
+</pre>
               <h4>ContentHandle type</h4>
 <pre class="help-pre"><span class="hp-kw">interface</span> ContentHandle {
   cid:          string;   <span class="hp-cmt">// meta CID — share this; e.g. an NFT's contentRef</span>
@@ -2713,7 +2627,7 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                   <tr><td>PIN brute force</td><td>PBKDF2-SHA-512 600K iterations + local backoff; the enforced limit is the relays' backoff on releasing the recovery share</td></tr>
                   <tr><td>Committee votes</td><td>Each carries a VRF sortition proof and is verified by every node; zero-weight keys hold no seat - a relay cannot fabricate votes</td></tr>
                 <tr><td>Inbox signals</td><td>ECDSA-signed by sender; recipients verify before accepting</td></tr>
-                  <tr><td>Smart contracts</td><td>No contract VM - deploy and call always return an error</td></tr>
+                  <tr><td>Smart contracts</td><td>None, by design (ARCHITECTURE.md §4.2). NFTs are part of the chain itself</td></tr>
                   <tr><td>Content integrity</td><td>SHA-256(fetched bytes) verified against CID on every retrieve, cache and spot-check, before the bytes are stored</td></tr>
                   <tr><td>Delete ownership</td><td>A holder drops a file only on a delete signed by the uploader it cached that file for</td></tr>
                 <tr><td>Pay for files not kept</td><td>Checkers are drawn by lot from a number nobody can choose, a node is asked for pieces of the files its owners signed for, and pay needs the relays to state the same amount</td></tr>
@@ -2783,7 +2697,6 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
           var links    = sidebar ? Array.from(sidebar.querySelectorAll('.help-nav-link, .help-nav-sub')) : [];
           var sections = Array.from(document.querySelectorAll(
             '#helpContent .help-section, ' +
-            '#helpContent #help-contracts-nft, ' +
             '#helpContent #help-api-store, #helpContent #help-api-retrieve, ' +
             '#helpContent #help-api-distribute, #helpContent #help-api-replace, ' +
             '#helpContent #help-api-ref'

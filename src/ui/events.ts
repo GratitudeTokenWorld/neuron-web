@@ -6,7 +6,6 @@
 import { formatUNIT } from '../core/dag-block';
 import { writeReloadLog } from '../core/reload-monitor';
 import { type AnyBlock, blockAccount } from './blocks';
-import { refreshContracts } from './contracts';
 import { toast, trunc } from './dom';
 import { refreshExplorer } from './explorer';
 import { addLog } from './log';
@@ -94,16 +93,6 @@ export function wireNodeEvents() {
     // "incoming 0 UNIT" for them.
     const what = sig.amount > 0 ? `${formatUNIT(sig.amount)} UNIT` : 'transfer';
     addLog(`Inbox: incoming ${what} from ${resolveNamePlain(sig.sender)}`, 'info');
-  });
-  uiOn(node, 'contract:deployed', (data: unknown) => {
-    addLog(`Contract: ${(data as { name: string }).name}`, 'success');
-    refreshContracts();
-  });
-  uiOn(node, 'contract:executed', () => {
-    refreshTransfer();
-  });
-  uiOn(node, 'contract:error', (data: unknown) => {
-    addLog(`Contract error: ${(data as { error: string }).error}`, 'error');
   });
   uiOn(node, 'account:synced', () => {
     debouncedRefreshTab();

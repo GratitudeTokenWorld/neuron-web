@@ -30,15 +30,6 @@ export interface LedgerAccount {
   pinVerifier?: string;
 }
 
-/** A legacy contract record. Nothing creates one: there is no VM (ARCHITECTURE.md §4.2). */
-export interface LegacyContract {
-  name: string;
-  owner: string;
-  code: string;
-  deployedAt: number;
-  state: Record<string, unknown>;
-}
-
 export interface OpenIdentity {
   nullifier: Nullifier;
   attestations: TypedAttestation[];

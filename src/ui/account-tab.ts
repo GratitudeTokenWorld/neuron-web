@@ -5,7 +5,6 @@
  */
 import { AccountWithKeys } from '../core/account';
 import { formatUNIT } from '../core/dag-block';
-import { refreshContracts } from './contracts';
 import { $, escHtml, jsArg, toast, trunc } from './dom';
 import { clearPinCache } from './pin';
 import { appState, node } from './state';
@@ -46,7 +45,6 @@ export function refreshAccount() {
       saveWallet();
       refreshAccount();
       refreshTransfer();
-      refreshContracts();
       toast(`Account "${acc.username}" removed`, 'info');
     });
   });

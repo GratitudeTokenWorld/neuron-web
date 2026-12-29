@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import {
+import { answerPin,
   openDevice, openStorageTab, storageStats, uploadFile, contentLibrary,
   relayFiles, RELAY_BASES, newAccountDevice, serveStorage, testFaceAvailable, TEST_FACE_HINT,
   profileDir, E2E_RUN, type Device,
@@ -161,6 +161,7 @@ test.describe('T10 — a client holds only its own files', () => {
     }, name);
     expect(removed, 'could not reach the row Remove button').toBe('clicked');
     await a.page.click('#btnRemoveFileConfirm', { timeout: 15_000 });
+    await answerPin(a);
 
     let tombstoned = false;
     for (let i = 0; i < 24 && !tombstoned; i++) {
@@ -218,6 +219,7 @@ test.describe('T10 — a public file\'s holders are listed by its owner (D32 (a)
 
     await a.page.locator('#contentLibraryList tr', { hasText: name }).getByRole('button', { name: /^remove$/i }).click();
     await a.page.click('#btnRemoveFileConfirm');
+    await answerPin(a);
     await expect.poll(async () => (await listsOf(cid)).length, { timeout: 120_000, intervals: [2_000] }).toBe(0);
   });
 });
