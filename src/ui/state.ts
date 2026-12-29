@@ -3,7 +3,7 @@
  *
  * Two shapes, by how the value changes:
  *
- * - `node` and `savedNetwork` are set exactly once, by `initState()`, and never
+ * - `node`, `api` and `savedNetwork` are set exactly once, by `initState()`, and never
  *   reassigned. They are exported as live `let` bindings so call sites keep
  *   reading `node.ledger…`; only this module ever assigns them (an importer
  *   cannot — an ES module binding is read-only from outside). `initState()` is
@@ -19,16 +19,20 @@
  * exports (e.g. explorer.ts → resetExplorerSyncTracking).
  */
 import { NeuronNode } from '../network/node';
+import { NeuronChainAPI } from '../api/neuronchain-api';
 import type { AccountWithKeys } from '../core/account';
 import type { NetworkType } from '../core/dag-ledger';
 
 export let savedNetwork!: NetworkType;
 export let node!: NeuronNode;
+/** The API other apps use, over the same node: what the UI does goes through it, one screen after the other (UI-ACTIONS-AND-API.md C3). */
+export let api!: NeuronChainAPI;
 
 /** Construct the node from the saved network. Called once, from main.ts. */
 export function initState(): void {
   savedNetwork = (localStorage.getItem('neuronchain_network') || 'testnet') as NetworkType;
   node = new NeuronNode(savedNetwork);
+  api = new NeuronChainAPI(node);
 }
 
 export const appState = {

@@ -2302,6 +2302,11 @@ export class StorageManager extends EventEmitter {
     };
   }
 
+  /** The blocks under `cid` besides its root, as this device sent the file out; undefined if it never did. */
+  partsOf(cid: string): string[] | undefined {
+    return this.trackedCids.get(cid)?.additionalCids;
+  }
+
   /**
    * File records for files this node OWNS — not a view of the network.
    * For anything else, ask the archives (`node.lookupFiles`).

@@ -6,7 +6,7 @@
 import { addToContentLibrary } from './content-library';
 import { $, cpBtn, escHtml, toast } from './dom';
 import { addLog } from './log';
-import { appState, node } from './state';
+import { api, appState, node } from './state';
 import { refreshStorage, setStorageTypeFields } from './storage-tab';
 
 export function wirePublishForm(): void {
@@ -175,37 +175,20 @@ export function wireStoreContent(): void {
         toast(feasibility.warning!, 'info');
       }
 
-      const storeResult = isEncrypted
-        ? await node.store.storeWithMeta(data, { mimeType, name: finalName }, acc.keys)
-        : await node.store.storeWithMetaPublic(data, { mimeType, name: finalName });
-
-      const { cid } = storeResult;
-      const metaObj = storeResult.meta as { contentCid?: string; streamChunks?: { cid: string }[] };
-      const contentCid = metaObj.contentCid;
-      const chunkCids = metaObj.streamChunks?.map(c => c.cid);
-      const isStreamFile = !!chunkCids?.length;
+      const file = await api.publishFile(data, { owner: pub, mimeType, name: finalName, visibility: isEncrypted ? 'private' : 'public' });
+      const { cid, sentTo, warning } = file;
       const visLabel = isEncrypted ? 'private' : 'public';
+      const distInfo = warning
+        ? `<span style="color:var(--warning);font-size:11px;">⚠ ${escHtml(warning)}</span>`
+        : `<span style="color:var(--success);font-size:11px;">✓ Sent to ${sentTo} provider(s)</span>`;
+      if (warning) addLog(`Storage distribution: ${warning}`, 'warn');
+      else addLog(`Content distributed to ${sentTo} provider(s)`, 'success');
 
-      // Distribute: for large files pass all chunk CIDs so providers cache every chunk.
-      const cidsToDistribute = isStreamFile
-        ? [cid, ...(chunkCids ?? [])]
-        : (contentCid ? [cid, contentCid] : [cid]);
-      const distResult = await node.distributeContent(cidsToDistribute, pub, acc.keys);
-      const distInfo = distResult.error
-        ? `<span style="color:var(--warning);font-size:11px;">⚠ ${escHtml(distResult.error)}</span>`
-        : `<span style="color:var(--success);font-size:11px;">✓ Sent to ${distResult.providers.length} provider(s)</span>`;
-      if (distResult.error) addLog(`Storage distribution: ${distResult.error}`, 'warn');
-      else addLog(`Content distributed to ${distResult.providers.length} provider(s)`, 'success');
-
-      const streamBadge = isStreamFile
-        ? ` <span style="color:var(--accent);font-size:11px;">OPFS stream (${chunkCids!.length} chunks)</span>`
-        : '';
       const resultEl = $('#storageCidResult');
       resultEl.style.display = 'block';
-      resultEl.innerHTML = `<strong>Stored!</strong> (${visLabel})${streamBadge}&nbsp; CID: <span>${escHtml(cid)}</span> ${cpBtn(cid)}<br>${distInfo}`;
+      resultEl.innerHTML = `<strong>Stored!</strong> (${visLabel})&nbsp; CID: <span>${escHtml(cid)}</span> ${cpBtn(cid)}<br>${distInfo}`;
 
-      addToContentLibrary({ cid, contentCid, chunkCids, isStream: isStreamFile, name: finalName, contentType, mimeType, sizeBytes: data.length, timestamp: Date.now(), ownerPub: pub, encrypted: isEncrypted });
-      node.storage.announceFile(cid, data.length, mimeType, pub, acc.keys, !isEncrypted).catch(() => {});
+      addToContentLibrary({ cid, name: finalName, contentType, mimeType, sizeBytes: file.size, timestamp: file.publishedAt, ownerPub: pub, encrypted: isEncrypted });
       toast(`Content stored (${visLabel})`, 'success');
       refreshStorage();
     } catch (err) {

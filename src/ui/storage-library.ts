@@ -7,7 +7,7 @@ import { addToContentLibrary, loadContentLibrary, removeFromContentLibrary, save
 import { $, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
-import { appState, node } from './state';
+import { api, appState, node } from './state';
 import { refreshStorage } from './storage-tab';
 
 async function doRemoveFromLibrary(cid: string): Promise<void> {
@@ -17,14 +17,12 @@ async function doRemoveFromLibrary(cid: string): Promise<void> {
   removeFromContentLibrary(cid);
   refreshStorage();
 
-  if (node.store.isStarted() && record) {
-    const cids = [cid, ...(record.contentCid ? [record.contentCid] : [])];
-    const keys = node.localKeys.get(record.ownerPub);
-    if (keys) {
-      await node.deleteContent(cids, record.ownerPub, keys).catch(() => {});
-    } else {
-      for (const c of cids) await node.store.deleteBlock(c).catch(() => {});
-    }
+  if (!node.store.isStarted() || !record) return;
+  if (node.localKeys.has(record.ownerPub)) {
+    await api.removeFile(cid, record.ownerPub).catch((e: Error) => addLog(`Remove: ${e.message}`, 'warn'));
+  } else {
+    // Its owner's key is gone from this device: only the bytes here.
+    for (const c of [cid, ...node.storage.partsOf(cid) ?? []]) await node.store.deleteBlock(c).catch(() => {});
   }
 }
 
@@ -57,12 +55,11 @@ export function wireStorageLibrary(): void {
     const acc = appState.localAccounts.find(a => a.pub === record.ownerPub);
     if (!acc) { toast('Owner account not loaded in wallet', 'error'); return; }
     toast('Distributing…', 'info');
-    const cids = record.isStream
-      ? [cid, ...(record.chunkCids ?? [])]
-      : [cid, ...(record.contentCid ? [record.contentCid] : [])];
-    const result = await node.distributeContent(cids, record.ownerPub, acc.keys);
-    if (result.error) toast(`Distribution: ${result.error}`, 'error');
-    else toast(`Distributed to ${result.providers.length} provider(s)`, 'success');
+    try {
+      const { sentTo, warning } = await api.redistributeFile(cid, record.ownerPub);
+      if (warning) toast(`Distribution: ${warning}`, 'error');
+      else toast(`Distributed to ${sentTo} provider(s)`, 'success');
+    } catch (e) { toast(`Distribution: ${(e as Error).message}`, 'error'); }
     refreshStorage();
   };
 
@@ -108,34 +105,12 @@ export function wireStorageLibrary(): void {
     try {
       const data = new Uint8Array(await file.arrayBuffer());
       const mimeType = file.type || record.mimeType || 'application/octet-stream';
-      const name = record.name;
-
-      const storeResult = record.encrypted
-        ? await node.store.storeWithMeta(data, { mimeType, name }, acc.keys)
-        : await node.store.storeWithMetaPublic(data, { mimeType, name });
-
-      const newCid = storeResult.cid;
-      const newMeta = storeResult.meta as { contentCid?: string; streamChunks?: { cid: string }[] };
-      const newContentCid = newMeta.contentCid;
-      const newChunkCids = newMeta.streamChunks?.map(c => c.cid);
-      const newIsStream = !!newChunkCids?.length;
-
-      const oldCids = record.isStream
-        ? [cid, ...(record.chunkCids ?? [])]
-        : [cid, ...(record.contentCid ? [record.contentCid] : [])];
-      const newCids = newIsStream
-        ? [newCid, ...(newChunkCids ?? [])]
-        : [newCid, ...(newContentCid ? [newContentCid] : [])];
-
-      statusEl.textContent = 'Broadcasting replace request…';
-      const result = await node.replaceContent(oldCids, newCids, record.ownerPub, acc.keys);
-      if (result.error) addLog(`Replace: ${result.error}`, 'warn');
-      else addLog(`Content replaced, distributed to ${result.providers.length} provider(s)`, 'success');
+      const next = await api.replaceFile(cid, data, { owner: record.ownerPub, mimeType, name: record.name, visibility: record.encrypted ? 'private' : 'public' });
+      if (next.warning) addLog(`Replace: ${next.warning}`, 'warn');
+      else addLog(`Content replaced, distributed to ${next.sentTo} provider(s)`, 'success');
 
       removeFromContentLibrary(cid);
-      addToContentLibrary({ ...record, cid: newCid, contentCid: newContentCid, chunkCids: newChunkCids, isStream: newIsStream, sizeBytes: data.length, mimeType, timestamp: Date.now() });
-
-      node.storage.announceFile(newCid, data.length, mimeType, record.ownerPub, acc.keys, record.encrypted === false).catch(() => {});
+      addToContentLibrary({ ...record, cid: next.cid, sizeBytes: next.size, mimeType, timestamp: next.publishedAt });
 
       toast('Content replaced successfully', 'success');
       modal.classList.remove('active');

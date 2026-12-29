@@ -5,12 +5,6 @@
  */
 export interface ContentRecord {
   cid: string;
-  /** Inner content CID for small files (≤ 8 MB) */
-  contentCid?: string;
-  /** Chunk CIDs for large files (> 8 MB) stored in OPFS */
-  chunkCids?: string[];
-  /** true when the file uses the OPFS streaming path */
-  isStream?: boolean;
   name: string;
   contentType: string;
   mimeType: string;

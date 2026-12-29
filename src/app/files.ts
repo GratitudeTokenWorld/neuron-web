@@ -1,0 +1,171 @@
+/**
+ * A person's files, each as one operation: publish, replace, remove, give out again. The caller sees one CID; the blocks inside a file stay in here.
+ * What every path keeps: a file that is given out is in its owner's signed record, or it is on no line and its holders take it for a spare
+ * (ARCHITECTURE.md §9, S77). No DOM.
+ */
+import type { KeyPair } from '../core/crypto';
+import type { NeuronNode } from '../network/node';
+import { dayFee, PERIOD_DAYS, raiseFee } from '../engine/content/escrow';
+import { NeuronError } from './errors';
+
+export type Visibility = 'private' | 'public';
+
+export interface PublishOptions {
+  /** The account it belongs to; its key must be registered here. */
+  owner: string;
+  mimeType: string;
+  name?: string;
+  /** Who can read it: its owner, or anybody who has the CID. Private unless it says 'public'. */
+  visibility?: Visibility;
+}
+
+export interface OwnFile {
+  cid: string;
+  owner: string;
+  size: number;
+  mimeType?: string;
+  /** Absent if another device published it, so that this one cannot tell. */
+  visibility?: Visibility;
+  publishedAt: number;
+  /** Copies whose holders this device knows to be there now. Absent if another device looks after the file. */
+  copies?: number;
+}
+
+export interface PublishedFile extends OwnFile {
+  name?: string;
+  visibility: Visibility;
+  /** Holders it was sent to. Being sent is not being kept: {@link Files.waitUntilSafe}. */
+  sentTo: number;
+  /** Why it could not be sent to all it should; it is stored here and goes out later. */
+  warning?: string;
+}
+
+export interface PublishEstimate {
+  /** Is there room for it on at least two devices now? */
+  canPlace: boolean;
+  /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
+  burnedNow: bigint;
+  feePer30Days: bigint;
+}
+
+type Described = { contentCid?: string; streamChunks?: { cid: string }[]; encrypted?: boolean; size?: number; mimeType?: string; name?: string };
+
+/** The blocks a file is made of besides its root, by its own description. */
+const partsOf = (m: Described | undefined): string[] => m?.streamChunks?.length ? m.streamChunks.map(c => c.cid) : m?.contentCid ? [m.contentCid] : [];
+
+export class Files {
+  constructor(private readonly node: Pick<NeuronNode, 'store' | 'storage' | 'ledger' | 'localKeys' | 'distributeContent' | 'replaceContent' | 'deleteContent'>) {}
+
+  /** Stores it here, sends it to its holders and enters it in the owner's record; the storage fee then counts it. */
+  async publish(data: Uint8Array, o: PublishOptions): Promise<PublishedFile> {
+    const keys = this.keysOf(o.owner), visibility = visibilityOf(o.visibility);
+    const { cid, parts } = await this.put(data, o, visibility, keys);
+    const sent = await this.node.distributeContent([cid, ...parts], o.owner, keys);
+    return this.record(cid, data.length, o, visibility, keys, sent);
+  }
+
+  /** A new version in place of `cid`, whose copies its holders drop. As visible as the old one unless told otherwise. */
+  async replace(cid: string, data: Uint8Array, o: Partial<PublishOptions> = {}): Promise<PublishedFile> {
+    const owner = this.ownerOf(cid, o.owner), keys = this.keysOf(owner), old = await this.describe(cid, keys);
+    const visibility = o.visibility === undefined ? this.known(cid, old) ?? 'private' : visibilityOf(o.visibility);
+    const next = { owner, mimeType: o.mimeType ?? old?.mimeType ?? 'application/octet-stream', name: o.name ?? old?.name };
+    const { cid: fresh, parts } = await this.put(data, next, visibility, keys);
+    const sent = await this.node.replaceContent([cid, ...await this.blocksOf(cid, keys, old)], [fresh, ...parts], owner, keys);
+    return this.record(fresh, data.length, next, visibility, keys, sent);
+  }
+
+  /** Deletes it here and asks its holders and the relays to: signed, and not to be taken back. */
+  async remove(cid: string, owner?: string): Promise<void> {
+    const pub = this.ownerOf(cid, owner), keys = this.keysOf(pub);
+    await this.node.deleteContent([cid, ...await this.blocksOf(cid, keys)], pub, keys);
+  }
+
+  /** Sends a file that is stored here to its holders again. */
+  async redistribute(cid: string, owner?: string): Promise<{ sentTo: number; warning?: string }> {
+    const pub = this.ownerOf(cid, owner), keys = this.keysOf(pub);
+    const sent = await this.node.distributeContent([cid, ...await this.blocksOf(cid, keys)], pub, keys);
+    return { sentTo: sent.providers.length, ...(sent.error ? { warning: sent.error } : {}) };
+  }
+
+  /** What publishing `size` more bytes costs this account, before anything is signed. */
+  estimate(size: number, owner: string): PublishEstimate {
+    if (!Number.isSafeInteger(size) || size < 0) throw new NeuronError('INVALID_INPUT', 'A size in whole bytes is needed');
+    const { ledger, storage } = this.node, now = storage.storageAccount(owner)?.localStoredBytes ?? 0;
+    return {
+      canPlace: ledger.checkPublishFeasibility(size).feasible,
+      burnedNow: raiseFee(now, now + size), feePer30Days: BigInt(PERIOD_DAYS) * (dayFee(now + size) - dayFee(now)),
+    };
+  }
+
+  /** Waits until enough devices have shown that they keep it, so this one may be switched off. */
+  async waitUntilSafe(cid: string, timeoutMs?: number): Promise<{ safe: boolean; copies: number }> {
+    const { handedOff, live } = await this.node.storage.awaitHandoff(cid, timeoutMs);
+    return { safe: handedOff, copies: live };
+  }
+
+  /** The owner's files, newest first; `before`: the `publishedAt` of the last one of the page before. */
+  list(owner: string, { limit = 100, before = Infinity }: { limit?: number; before?: number } = {}): OwnFile[] {
+    const { storage } = this.node;
+    return [...storage.getFileIndex().values()].filter(r => r.uploaderPub === owner && r.timestamp < before)
+      .sort((a, b) => b.timestamp - a.timestamp).slice(0, Math.max(0, limit))
+      .map(r => {
+        const mine = storage.partsOf(r.cid) !== undefined;   // sent out from this device
+        return {
+          cid: r.cid, owner, size: r.sizeBytes, mimeType: r.mimeType, publishedAt: r.timestamp,
+          ...(r.public || mine ? { visibility: r.public ? 'public' as const : 'private' as const } : {}),
+          ...(mine ? { copies: storage.holderCounts(r.cid).live } : {}),
+        };
+      });
+  }
+
+  private keysOf(owner: string): KeyPair {
+    if (!this.node.store.isStarted()) throw new NeuronError('NOT_STARTED', 'The node is not started');
+    const keys = this.node.localKeys.get(owner);
+    if (!keys) throw new NeuronError('UNKNOWN_ACCOUNT', 'The key of this account is not on this device');
+    return keys;
+  }
+
+  private ownerOf(cid: string, said?: string): string {
+    const recorded = this.node.storage.getFileIndex().get(cid)?.uploaderPub, owner = recorded ?? said;
+    if (!owner || (said && said !== owner)) throw new NeuronError('NOT_FOUND', 'This file is not one of this account');
+    return owner;
+  }
+
+  private async put(data: Uint8Array, o: { mimeType: string; name?: string }, visibility: Visibility, keys: KeyPair): Promise<{ cid: string; parts: string[] }> {
+    if (!(data instanceof Uint8Array)) throw new NeuronError('INVALID_INPUT', 'The file must be a Uint8Array');
+    const about = { mimeType: o.mimeType, name: o.name }, { store } = this.node;
+    const { cid, meta } = visibility === 'public' ? await store.storeWithMetaPublic(data, about) : await store.storeWithMeta(data, about, keys);
+    return { cid, parts: partsOf(meta) };
+  }
+
+  private async record(
+    cid: string, size: number, o: { owner: string; mimeType: string; name?: string }, visibility: Visibility, keys: KeyPair, sent: { providers: string[]; error?: string },
+  ): Promise<PublishedFile> {
+    await this.node.storage.announceFile(cid, size, o.mimeType, o.owner, keys, visibility === 'public');
+    return {
+      cid, owner: o.owner, size, mimeType: o.mimeType, name: o.name, visibility, publishedAt: this.node.storage.getFileIndex().get(cid)?.timestamp ?? Date.now(),
+      copies: this.node.storage.holderCounts(cid).live, sentTo: sent.providers.length, ...(sent.error ? { warning: sent.error } : {}),
+    };
+  }
+
+  /** Its own description, from here or from a holder; none if it cannot be read now. */
+  private async describe(cid: string, keys: KeyPair): Promise<Described | undefined> {
+    return (await this.node.store.checkAvailability(cid, keys).catch(() => undefined))?.meta;
+  }
+
+  /** As this device sent it out, which stays known when the description is gone; else as the file describes itself. */
+  private async blocksOf(cid: string, keys: KeyPair, described?: Described): Promise<string[]> {
+    return this.node.storage.partsOf(cid) ?? partsOf(described ?? await this.describe(cid, keys));
+  }
+
+  private known(cid: string, m: Described | undefined): Visibility | undefined {
+    if (this.node.storage.getFileIndex().get(cid)?.public || m?.encrypted === false) return 'public';
+    return m ? 'private' : undefined;
+  }
+}
+
+/** Private unless it plainly says public: 'Public' or a misspelt option must not publish openly, nor pass for a choice. */
+function visibilityOf(v: Visibility | undefined): Visibility {
+  if (v === undefined || v === 'private' || v === 'public') return v ?? 'private';
+  throw new NeuronError('INVALID_INPUT', "visibility is 'private' or 'public'");
+}

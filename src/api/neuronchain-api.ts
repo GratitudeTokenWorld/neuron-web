@@ -20,9 +20,12 @@ import { KeyPair } from '../core/crypto';
 import { NetworkType, StorageProvider } from '../core/dag-ledger';
 import { ContentMeta, StreamChunk } from '../network/smoke-store';
 import { EventEmitter } from '../core/events';
+import { Files, type OwnFile, type PublishedFile, type PublishEstimate, type PublishOptions } from '../app/files';
+import { NeuronError, type ErrorCode } from '../app/errors';
 
 export { formatUNIT, parseUNIT, parseUnitAmount };
-export type { ContentMeta, StreamChunk };
+export { NeuronError };
+export type { ContentMeta, ErrorCode, OwnFile, PublishedFile, PublishEstimate, PublishOptions, StreamChunk };
 
 export interface ContentHandle {
   /** Meta CID (SHA-256) — e.g. an NFT's contentRef */
@@ -48,11 +51,13 @@ const WRONG_KEY = 'This key does not belong to this account';
 
 export class NeuronChainAPI extends EventEmitter {
   private node: NeuronNode;
+  private files: Files;
 
   /** A network's name starts a node of its own; a node that exists is used as it is. */
   constructor(network: NetworkType | NeuronNode = 'testnet') {
     super();
     this.node = typeof network === 'string' ? new NeuronNode(network) : network;
+    this.files = new Files(this.node);
     // Each must have an emitter behind NeuronNode — a declared event that never
     // fires is a silent bug in every dApp waiting on it.
     const events = [
@@ -127,6 +132,24 @@ export class NeuronChainAPI extends EventEmitter {
     if (!submitResult.success) return { error: submitResult.error };
     return { block: result.block };
   }
+
+  // ── Files, each as one operation ──────────────────────────────────────────
+  // The account's key must be registered (registerKey). These throw NeuronError.
+
+  /** Store a file, give it to its holders and enter it in its owner's record. Private unless `visibility` is 'public'. */
+  publishFile(data: Uint8Array, o: PublishOptions): Promise<PublishedFile> { return this.files.publish(data, o); }
+  /** Put a new version in place of an own file; the holders drop the old one. It keeps the old one's visibility, name and type unless told otherwise. */
+  replaceFile(cid: string, data: Uint8Array, o?: Partial<PublishOptions>): Promise<PublishedFile> { return this.files.replace(cid, data, o); }
+  /** Delete an own file here, at its holders and at the relays. Cannot be undone. */
+  removeFile(cid: string, owner?: string): Promise<void> { return this.files.remove(cid, owner); }
+  /** Give an own file to its holders again. */
+  redistributeFile(cid: string, owner?: string): Promise<{ sentTo: number; warning?: string }> { return this.files.redistribute(cid, owner); }
+  /** What publishing a file of this size costs, before anything is signed. */
+  estimatePublish(size: number, owner: string): PublishEstimate { return this.files.estimate(size, owner); }
+  /** Wait until enough holders have shown that they keep the file. */
+  waitUntilSafe(cid: string, timeoutMs?: number): Promise<{ safe: boolean; copies: number }> { return this.files.waitUntilSafe(cid, timeoutMs); }
+  /** An account's own files, newest first, a page at a time. */
+  listMyFiles(owner: string, page?: { limit?: number; before?: number }): OwnFile[] { return this.files.list(owner, page); }
 
   // ── Content storage (smoke - IndexedDB + HTTP-over-WebRTC) ───────────────
 

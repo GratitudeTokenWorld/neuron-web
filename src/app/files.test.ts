@@ -1,0 +1,134 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { world, type World } from '../network/storage/test-world';
+import { NeuronNode } from '../network/node';
+import { NeuronChainAPI } from '../api/neuronchain-api';
+import { NeuronError } from './errors';
+
+/** The file operations through the public class, between complete devices (network/storage/test-world.ts). */
+const TEN = 10;
+const bytes = (n: number, seed = 7) => new Uint8Array(n).map((_, i) => (i * seed) & 255);
+
+let w: World, api: NeuronChainAPI, sm: World['owner']['sm'], store: World['owner']['store'], owner: string;
+beforeEach(async () => {
+  w = await world(12);
+  ({ sm, store, pub: owner } = w.owner);
+  const node = Object.create(NeuronNode.prototype) as NeuronNode;
+  const { ledger, localKeys } = sm as unknown as { ledger: NeuronNode['ledger']; localKeys: NeuronNode['localKeys'] };
+  Object.assign(node, { store, storage: sm, ledger, localKeys, on() {}, prepareRead: async () => {} });
+  api = new NeuronChainAPI(node);
+}, 60_000);
+
+/** The devices that hold every block of `cids`. */
+const holding = async (cids: string[]) => {
+  let n = 0;
+  for (const d of w.others) if ((await Promise.all(cids.map(c => d.store.hasLocalBlock(c)))).every(Boolean)) n++;
+  return n;
+};
+const code = async (p: Promise<unknown> | (() => unknown)) => {
+  try { await (typeof p === 'function' ? p() : p); } catch (e) { return e instanceof NeuronError ? e.code : `not a NeuronError: ${String(e)}`; }
+  return 'nothing thrown';
+};
+
+describe('publishFile', () => {
+  it('stores it, gives ten devices every block, and enters it in the owner\'s record with a commit on the way', async () => {
+    const schedule = vi.spyOn((sm as unknown as { commits: { schedule(p: string): void } }).commits, 'schedule');
+    const f = await api.publishFile(bytes(20_000), { owner, mimeType: 'image/png', name: 'a.png', visibility: 'public' });
+    expect(f).toMatchObject({ owner, size: 20_000, mimeType: 'image/png', name: 'a.png', visibility: 'public', sentTo: TEN });
+    expect(f.warning).toBeUndefined();
+    expect(sm.getFileIndex().get(f.cid)).toMatchObject({ uploaderPub: owner, sizeBytes: 20_000, public: true });
+    expect(schedule).toHaveBeenCalledWith(owner);
+    expect(await api.waitUntilSafe(f.cid, 20_000)).toMatchObject({ safe: true });
+    await vi.waitFor(async () => expect(await holding([f.cid, ...sm.partsOf(f.cid)!])).toBe(TEN), { timeout: 20_000 });
+    expect(new TextDecoder().decode((await store.retrieveAuto(f.cid))!.data)).toBe(new TextDecoder().decode(bytes(20_000)));
+  }, 60_000);
+
+  it('is private when nothing is said, and refuses a word that is neither: it never publishes openly by mistake', async () => {
+    const f = await api.publishFile(bytes(500), { owner, mimeType: 'text/plain' });
+    expect(f.visibility).toBe('private');
+    expect(sm.getFileIndex().get(f.cid)!.public).toBeUndefined();
+    expect(await store.retrieveAuto(f.cid)).toBeUndefined();                       // without the key
+    expect((await store.retrieveAuto(f.cid, w.owner.app))!.wasEncrypted).toBe(true);
+    const before = sm.getFileIndex().size;
+    for (const v of ['Public', 'open', '', null, true]) expect(await code(api.publishFile(bytes(5), { owner, mimeType: 'a/b', visibility: v as never })), String(v)).toBe('INVALID_INPUT');
+    expect(sm.getFileIndex().size).toBe(before);
+  }, 60_000);
+
+  it('says what is missing by its code: no key here, not started, no bytes', async () => {
+    expect(await code(api.publishFile(bytes(5), { owner: w.others[0]!.pub, mimeType: 'a/b' }))).toBe('UNKNOWN_ACCOUNT');
+    expect(await code(api.publishFile('text' as never, { owner, mimeType: 'a/b' }))).toBe('INVALID_INPUT');
+    vi.spyOn(store, 'isStarted').mockReturnValue(false);
+    expect(await code(api.publishFile(bytes(5), { owner, mimeType: 'a/b' }))).toBe('NOT_STARTED');
+  });
+
+  it('with no device to take it, it is stored and recorded here, and says so', async () => {
+    vi.spyOn(sm, 'distributeContent').mockResolvedValue({ providers: [], error: 'No storage providers' });
+    const f = await api.publishFile(bytes(50), { owner, mimeType: 'a/b' });
+    expect(f).toMatchObject({ sentTo: 0, warning: 'No storage providers' });
+    expect(sm.getFileIndex().has(f.cid)).toBe(true);
+  });
+});
+
+describe('replaceFile and removeFile', () => {
+  it('only the new version is in the record and at the holders; name, type and visibility stay', async () => {
+    const a = await api.publishFile(bytes(9_000), { owner, mimeType: 'image/png', name: 'a.png', visibility: 'public' }), old = [a.cid, ...sm.partsOf(a.cid)!];
+    await vi.waitFor(async () => expect(await holding(old)).toBe(TEN), { timeout: 20_000 });
+    const b = await api.replaceFile(a.cid, bytes(9_000, 11));
+    expect(b).toMatchObject({ mimeType: 'image/png', name: 'a.png', visibility: 'public' });
+    expect(api.listMyFiles(owner).map(f => f.cid)).toEqual(expect.arrayContaining([b.cid]));
+    expect(sm.getFileIndex().has(a.cid)).toBe(false);
+    await vi.waitFor(async () => {
+      expect(await holding([b.cid, ...sm.partsOf(b.cid)!])).toBeGreaterThanOrEqual(TEN);   // the old holders change over, and one more may be asked
+      for (const c of old) expect(await holding([c]), c).toBe(0);
+    }, { timeout: 20_000 });
+  }, 60_000);
+
+  it('a private file stays private when it is replaced', async () => {
+    const a = await api.publishFile(bytes(900), { owner, mimeType: 'text/plain' });
+    expect((await api.replaceFile(a.cid, bytes(800))).visibility).toBe('private');
+  });
+
+  it('every block of a removed file goes from the holders and from here, its record too', async () => {
+    const f = await api.publishFile(bytes(9_000), { owner, mimeType: 'a/b' }), all = [f.cid, ...sm.partsOf(f.cid)!];
+    expect(all.length).toBeGreaterThan(1);
+    await vi.waitFor(async () => expect(await holding(all)).toBe(TEN), { timeout: 20_000 });
+    await api.removeFile(f.cid);
+    expect(sm.getFileIndex().has(f.cid)).toBe(false);
+    for (const c of all) expect(await store.hasLocalBlock(c)).toBe(false);
+    await vi.waitFor(async () => { for (const c of all) expect(await holding([c]), c).toBe(0); }, { timeout: 20_000 });
+  }, 60_000);
+
+  it('nobody else\'s file: not one this device has never recorded, not under another account', async () => {
+    const f = await api.publishFile(bytes(90), { owner, mimeType: 'a/b' });
+    expect(await code(api.removeFile('a-stranger-s-file'))).toBe('NOT_FOUND');
+    expect(await code(api.removeFile(f.cid, w.others[0]!.pub))).toBe('NOT_FOUND');
+    expect(await code(api.replaceFile('a-stranger-s-file', bytes(3)))).toBe('NOT_FOUND');
+    expect(sm.getFileIndex().has(f.cid)).toBe(true);
+  });
+});
+
+describe('estimatePublish and listMyFiles', () => {
+  it('nothing within the free gigabyte; beyond it ten UNIT a GB for 30 days, and three days of that at once', () => {
+    const GB = 1024 ** 3;
+    expect(api.estimatePublish(1_000, owner)).toEqual({ canPlace: true, burnedNow: 0n, feePer30Days: 0n });
+    const e = api.estimatePublish(2 * GB, owner);
+    expect(Number(e.feePer30Days)).toBeCloseTo(10_000, -2);
+    expect(Number(e.burnedNow)).toBeCloseTo(1_000, -1);
+    expect(api.estimatePublish(10_000 * GB, owner).canPlace).toBe(false);
+    for (const bad of [-1, 1.5, NaN]) expect(() => api.estimatePublish(bad, owner)).toThrow(NeuronError);
+  });
+
+  it('lists its own files only, newest first, a page at a time; what this device cannot tell is left out', async () => {
+    const index = (sm as unknown as { files: { index: Map<string, unknown> } }).files.index;
+    index.clear();
+    for (let i = 1; i <= 5; i++) index.set(`f${i}`, { cid: `f${i}`, sizeBytes: i, timestamp: i, uploaderPub: owner });
+    index.set('other', { cid: 'other', sizeBytes: 1, timestamp: 9, uploaderPub: 'another-of-this-device' });
+    const first = api.listMyFiles(owner, { limit: 2 });
+    expect(first.map(f => f.cid)).toEqual(['f5', 'f4']);
+    expect(api.listMyFiles(owner, { limit: 2, before: first[1]!.publishedAt }).map(f => f.cid)).toEqual(['f3', 'f2']);
+    expect(first[0]).not.toHaveProperty('copies');        // published by another device: not "0 copies"
+    expect(first[0]).not.toHaveProperty('visibility');
+    const f = await api.publishFile(bytes(90), { owner, mimeType: 'a/b' });
+    expect(api.listMyFiles(owner)[0]).toMatchObject({ cid: f.cid, visibility: 'private' });
+    expect(api.listMyFiles(owner)[0]!.copies).toEqual(expect.any(Number));
+  });
+});
