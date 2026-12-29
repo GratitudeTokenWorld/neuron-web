@@ -11,8 +11,9 @@
 
 import { hashHex, utf8ToBytes, type Hex } from '../core/hash.js';
 import { sign, verify } from '../core/keys.js';
-import { closeRow, COLLECT_PERIODS, FAILED_DAYS, PAID_COPIES, splitDay, type Row, type Share } from './escrow.js';
+import { closeRow, COLLECT_PERIODS, FAILED_DAYS, PAID_COPIES, PERIOD_DAYS, splitDay, type Row, type Share } from './escrow.js';
 import { parseDayShelf, type DayShelf } from './day-check.js';
+import { STORAGE_EPOCH_MS } from './provider-ledger.js';
 import { shelfRootOf, type ShelfLine } from './shelf-root.js';
 
 const KEY = /^0[23][0-9a-f]{64}$/, HASH = /^[0-9a-f]{64}$/, SIG = /^[0-9a-f]{128}$/, SALT = /^[0-9a-f]{32}$/, AMOUNT = /^(0|[1-9]\d{0,30})$/;
@@ -28,6 +29,8 @@ const rising = <T>(xs: readonly T[], by: (x: T) => string): boolean => xs.every(
 export const MAX_LINES = 200;
 /** On one line. A sum of what an owner may list stays an exact number (escrow.ts `paysFor`). */
 const MAX_LINE_BYTES = 2 ** 49;
+/** Every owner has its files on lines, the free gigabyte too, and signs an old line anew: one whose number is older than LINE_DAYS ends when its lock pays nothing, for nobody else would ever remove it. */
+export const LINE_AGAIN_DAYS = 180, LINE_DAYS = 400;
 /** `bytes` 0: it keeps nothing for me any more. */
 export interface Line { holder: Hex; filesRoot: Hex; bytes: number }
 /**
@@ -57,8 +60,8 @@ export function parseLines(raw: unknown, network: string): LinesPost | null {
 
 // ── The day's shelf ──────────────────────────────────────────────────────────
 
-/** A line as it stands on a shelf; `person`: the human behind the owner. */
-export interface HeldLine { owner: Hex; part: string; person: Hex; number: number; filesRoot: Hex; bytes: number }
+/** A line as it stands on a shelf; `person`: the human behind the owner. `free`: its owner's lock pays nothing today, so it is on no shelf. */
+export interface HeldLine { owner: Hex; part: string; person: Hex; number: number; filesRoot: Hex; bytes: number; free?: true }
 
 /** What a checker sees in place of an owner or a person: a name that changes each day. */
 export const onShelf = (salt: string, x: string): Hex => hashHex(utf8ToBytes(`on-shelf-v1|${salt}|${x}`));
@@ -101,11 +104,13 @@ export const myPayPayload = (network: string, pub: Hex, ts: number): string => `
 export const myPayAnswerPayload = (askSig: string, bodyHash: Hex): string => `my-pay-answer-v1|${askSig}|${bodyHash}`;
 
 const isLine = (l: { part: string; number: number; filesRoot: Hex; bytes: number } | null): boolean => !!l && isPart(l.part) && isCount(l.number) && isHash(l.filesRoot) && isCount(l.bytes);
-/** `pay`: what can be collected, by period (earned, back), and the periods under way (days so far, earned before the burn, paid to others, back). */
+/** `pay`: `through`, the last period the person's main chain has collected; what can be collected, by period (earned, back), and the periods under way (days so far, earned before the burn, paid to others, back). */
 export interface MyPay {
   /** `stands`: the most any version of the line that still counts was over; that much of what the owner may list is taken. */
   held: HeldLine[]; given: Array<{ holder: Hex; part: string; number: number; filesRoot: Hex; bytes: number; stands: number }>;
-  pay?: { closed: Array<[period: number, earned: string, back: string]>; open: Array<[period: number, days: number, gross: string, spent: string, back: string]> };
+  /** Since when, on its clock, this relay has kept lines without losing them: before that one may be missing for no fault of its owner's. */
+  since?: number;
+  pay?: { through?: number; closed: Array<[period: number, earned: string, back: string]>; open: Array<[period: number, days: number, gross: string, spent: string, back: string]> };
 }
 /** What a relay answered, or undefined for what is no answer. */
 export function parseMyPay(raw: unknown): MyPay | undefined {
@@ -113,8 +118,8 @@ export function parseMyPay(raw: unknown): MyPay | undefined {
   if (!r || !Array.isArray(r.held) || !Array.isArray(r.given)) return undefined;
   if (!r.held.every(l => isLine(l) && isKey(l.owner) && isKey(l.person)) || !r.given.every(l => isLine(l) && isKey(l.holder) && isCount(l.stands))) return undefined;
   const row = (x: unknown, counts: number, amounts: number): boolean => Array.isArray(x) && x.length === counts + amounts && x.slice(0, counts).every(isCount) && x.slice(counts).every(a => typeof a === 'string' && AMOUNT.test(a));
-  const pay = r.pay && Array.isArray(r.pay.closed) && Array.isArray(r.pay.open) && r.pay.closed.every(x => row(x, 1, 2)) && r.pay.open.every(x => row(x, 2, 3)) ? r.pay : undefined;
-  return { held: r.held, given: r.given, ...(pay ? { pay } : {}) };
+  const pay = r.pay && (r.pay.through === undefined || r.pay.through === -1 || isCount(r.pay.through)) && Array.isArray(r.pay.closed) && Array.isArray(r.pay.open) && r.pay.closed.every(x => row(x, 1, 2)) && r.pay.open.every(x => row(x, 2, 3)) ? r.pay : undefined;
+  return { held: r.held, given: r.given, ...(isCount(r.since) ? { since: r.since } : {}), ...(pay ? { pay } : {}) };
 }
 
 /** What the next checkpoint of the person's main chain collects, and the oldest period in it. */
@@ -131,6 +136,8 @@ export function readyPay(answers: readonly MyPay[], through: number, period: num
   }
   return least;
 }
+/** Until when a period's pay can be collected: the start of the day after. */
+export const collectUntil = (period: number): number => (period + COLLECT_PERIODS + 1) * PERIOD_DAYS * STORAGE_EPOCH_MS;
 /** What the periods not closed yet would come to if they ended now, and the days counted of `period`, the one under way. The least of the answers. */
 export function paySoFar(answers: readonly MyPay[], period: number): { days: number; amount: bigint } | undefined {
   const all = answers.map(({ pay }) => ({

@@ -2,7 +2,7 @@
  * The holder's side of a day (engine/content/day-pay.ts, day-check.ts; docs/research/2026-12-29/check-to-payment.md §2, §4, §5). Once a day it signs one
  * root over the lines its owners gave the relays, hands it to every relay, and walks it for whoever is drawn: a person, or a relay while there are few.
  *
- * Only lines that every relay shows alike and that what is here comes to are on it: one more or less and a relay finds another root, and the day pays nothing.
+ * Only lines that every relay shows alike, that are paid for, and that what is here comes to are on it: one more or less and a relay finds another root, and the day pays nothing.
  * The shelf is on disk before it is signed for: a restart must not sign a second one.
  */
 
@@ -33,6 +33,8 @@ export interface DayShelfDeps {
   referees: () => ReadonlySet<string>;
   /** The lines this account has at each referee; undefined when one did not answer. */
   lines: (me: string) => Promise<HeldLine[][] | undefined>;
+  /** Once a day: the files here that are on a line all relays show alike, paid for or free. */
+  listed?: (files: ReadonlySet<string>, day: number) => Promise<void>;
   /** What each referee says to the shelf, by its address; undefined: no answer. */
   post: (p: ShelfPost) => Promise<Array<[relay: string, answer: string | undefined]>>;
 }
@@ -45,7 +47,7 @@ export function linesOfAll(answers: ReadonlyArray<readonly HeldLine[]>): HeldLin
   return [...first ?? []].filter(([key, l]) => rest.every(m => {
     const o = m.get(key);
     return o?.number === l.number && o.person === l.person && o.filesRoot === l.filesRoot && o.bytes === l.bytes;
-  })).map(([, l]) => l);
+  })).map(([key, l]) => (rest.some(m => m.get(key)!.free) ? { ...l, free: true as const } : l));
 }
 
 export class DayShelfKeeper {
@@ -118,13 +120,18 @@ export class DayShelfKeeper {
     if (!shown) return;   // this day pays only once all have the shelf
     const all = linesOfAll(shown);
     const lines: Array<{ line: HeldLine; blocks: ShelfBlock[] }> = [];
-    let unlike = 0;
-    for (const line of all.sort((a, b) => b.bytes - a.bytes).slice(0, MAX_SHELF_LINES)) {
-      const blocks = await book.blocksFor(line);
-      if (blocks) lines.push({ line, blocks }); else unlike++;
+    const listed = new Set<string>();
+    let unlike = 0, more = 0;
+    for (const line of all.sort((a, b) => b.bytes - a.bytes)) {
+      const here = await book.blocksFor(line);
+      if (!here) { unlike++; continue; }
+      for (const f of here.files) listed.add(f);
+      if (line.free) continue;
+      if (lines.length < MAX_SHELF_LINES) lines.push({ line, blocks: here.blocks }); else more++;
     }
     await book.forget(all);
-    if (unlike + Math.max(0, all.length - MAX_SHELF_LINES) > 0) console.log(`[StorageManager] ${unlike} line(s) are not what is here, ${Math.max(0, all.length - MAX_SHELF_LINES)} too many: not on today's shelf`);
+    if (unlike + more > 0) console.log(`[StorageManager] ${unlike} line(s) are not what is here, ${more} too many: not on today's shelf`);
+    await this.deps.listed?.(listed, day).catch(e => console.warn('[StorageManager] what is on no line is not counted:', e));
     if (lines.length === 0) return;
     const shelf = await this.build(lines, me, network, salt);
     const signed = signDayShelf({ network, day, holder: me, root: shelf.root }, p => this.deps.sign(p, me));

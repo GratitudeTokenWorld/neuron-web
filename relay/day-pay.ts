@@ -2,8 +2,8 @@
  * What a passed day pays, as this relay takes part in it (engine/content/day-pay.ts; docs/research/2026-12-29/check-to-payment.md §2, §5): it keeps the owners' lines
  * and the holders' shelves, signs one statement a day, adds up the days all referees stated, and signs the rows of a closed period.
  *
- * What each entry is removed by: a line by its owner, or when its lock has been empty for days; shelves and statements by the close of their period (a holder's last
- * one a month after it); rows after twelve periods; what a person got lately, once it has halved to nothing. A statement is on disk before it is shown, and the first
+ * What each entry is removed by: a line by its owner, or once nothing pays for it and it is over the free gigabyte or LINE_DAYS old; shelves and statements by the close of their period (a holder's last
+ * one a month after it); rows after COLLECT_PERIODS; what a person got lately, once it has halved to nothing. A statement is on disk before it is shown, and the first
  * one stands: a referee that stated a day twice would close it otherwise than the others.
  *
  * On disk is what changed, one record at a time (storage-node/journal.ts): written whole at every message, two people could make it too large to write at all.
@@ -14,12 +14,13 @@ import { dayOf } from '../src/engine/content/checker-draw.js';
 import type { DayShelf } from '../src/engine/content/day-check.js';
 import {
   myPayAnswerPayload, myPayPayload,
-  addDay, agreedHolders, closedPayload, closeMonth, isShelfOf, parseLines, parseShelfPost, parseStatement, signStatement, statementToWire,
+  addDay, agreedHolders, closedPayload, closeMonth, isShelfOf, LINE_DAYS, parseLines, parseShelfPost, parseStatement, signStatement, statementToWire,
   type DayStatement, type Devices, type HeldLine, type Month, type MyPay, type Rows, type ShelfPost, type Storer,
 } from '../src/engine/content/day-pay.js';
 import { COLLECT_PERIODS, collectable, PAID_COPIES, payPeriodOf, PERIOD_DAYS } from '../src/engine/content/escrow.js';
 import { gotPayload, intakeAfter, intakeAt, MISSED_DAYS, MISSED_OF_DAYS, type GotAnswer, type Intake } from '../src/engine/content/intake.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
+import { FREE_TIER_BYTES } from '../src/engine/content/storage-price.js';
 import { hashHex, utf8ToBytes, type Hex } from '../src/engine/core/hash.js';
 import { sign, verify } from '../src/engine/core/keys.js';
 import { Journal } from '../src/storage-node/journal.js';
@@ -65,6 +66,8 @@ interface Net {
   closed: Map<number, { rows: Rows; sigs: Map<Hex, Hex> }>;
   /** The first period with pay in it. */
   first?: number;
+  /** When this relay began to keep lines, on this disk. */
+  since?: number;
   /** Of this relay's own statements, those on disk: all that is shown. */
   shown: Set<number>;
   /** Person → what came onto their devices' shelves lately: whose turn it is to get a file. */
@@ -75,7 +78,7 @@ const nets = new Map<string, Net>();
 const fresh = (): Net => ({ lines: new Map(), owners: new Map(), changes: { day: 0, by: new Map() }, shelves: new Map(), statements: new Map(), months: new Map(), closed: new Map(), shown: new Set(), got: new Map(), missed: new Map() });
 const netOf = (network: string): Net => { let n = nets.get(network); if (!n) nets.set(network, n = fresh()); return n; };
 
-const TABLES = ['first', 'lines', 'shelves', 'statements', 'months', 'closed', 'got', 'missed'] as const;
+const TABLES = ['first', 'since', 'lines', 'shelves', 'statements', 'months', 'closed', 'got', 'missed'] as const;
 type Table = typeof TABLES[number];
 let disk: Journal | undefined, written: Promise<void> = Promise.resolve(), failed = false;
 const openDisk = (): Journal => (disk ??= Journal.open(path.dirname(DAY_PAY_FILE), path.basename(DAY_PAY_FILE, '.json'), () => true, { log: m => console.error(`[Pay] ${m}`) }));
@@ -102,7 +105,13 @@ export interface Archive {
   humanOf: (pub: Hex) => Hex | undefined;
   /** Bytes the owner's lock still pays for (escrow.ts `paysFor`). */
   reservedOf: (owner: Hex) => number;
+  /** Does the owner's lock pay for this day? The same all day long: the checkpoint before it says so. */
+  paysOn: (owner: Hex, day: number) => boolean;
+  /** The last period a person's main chain has collected. */
+  collected?: (person: Hex) => number | undefined;
 }
+/** Bytes an owner may have kept ten times: what it pays for, or the free gigabyte. */
+const mayHave = (a: Pick<Archive, 'reservedOf'>, owner: Hex): number => Math.max(a.reservedOf(owner), FREE_TIER_BYTES);
 /** The most a line was over in any version that a shelf may still name. */
 const standing = (versions: readonly Version[] | undefined, today: number): number =>
   (versions ?? []).reduce((n, v) => (v.gone === undefined || v.gone >= today - GONE_DAYS ? Math.max(n, v.bytes) : n), 0);
@@ -116,12 +125,12 @@ export function acceptLines(network: string, raw: unknown, a: Archive, now = Dat
   if (Math.abs(now - post.number) > CLOCK_MS) return 'not-now';
   const person = a.personOf(post.owner);
   if (!person) return 'not-a-person';
-  const mine = n.lines.get(post.owner) ?? new Map<string, Version[]>(), key = (l: { holder: Hex }): string => `${l.holder} ${post.part}`, reserved = a.reservedOf(post.owner);
+  const mine = n.lines.get(post.owner) ?? new Map<string, Version[]>(), key = (l: { holder: Hex }): string => `${l.holder} ${post.part}`;
   // What was given up counts as long as a shelf may name it: an owner could else hand the same room round all day, and its honest holders would share with everybody it passed.
   const before = [...mine.values()].reduce((s, v) => s + standing(v, today), 0), fresh = post.lines.filter(l => (mine.get(key(l))?.[0]?.number ?? -1) < post.number);
   const after = before + fresh.reduce((s, l) => s + Math.max(0, l.bytes - standing(mine.get(key(l)), today)), 0);
-  // A message that only takes away stands, or an owner over its bound could never come under it. One whose lock is dry has no lines, however small.
-  if ((after > before && after > PAID_COPIES * reserved) || (reserved === 0 && fresh.some(l => l.bytes > 0))) return 'more-than-reserved';
+  // A message that only takes away stands, or an owner over its bound could never come under it.
+  if (after > before && after > PAID_COPIES * mayHave(a, post.owner)) return 'more-than-reserved';
   const persons = personsIn(n, a, today), added = fresh.filter(l => l.bytes > 0 && !mine.has(key(l))).length, all = [...persons.get(person) ?? []].reduce((s, o) => s + (n.lines.get(o)?.size ?? 0), 0);
   if (added > 0 && (mine.size + added > MAX_HOLDERS || all + added > MAX_PERSON_LINES)) return 'more-than-reserved';
   const changes = fresh.filter(l => l.bytes > 0 && mine.has(key(l))).length, changed = (n.changes.by.get(person) ?? 0) + changes;
@@ -214,7 +223,7 @@ export function linesFor(network: string, pub: Hex, a: Archive, now = Date.now()
   for (const owner of n.owners.get(pub) ?? []) {
     for (const [key, [v]] of n.lines.get(owner) ?? []) {
       const [holder, part] = key.split(' ') as [Hex, string], person = holder === pub && v!.bytes > 0 ? a.personOf(owner) : undefined;
-      if (person) held.push({ owner, part, person, number: v!.number, filesRoot: v!.filesRoot, bytes: v!.bytes });
+      if (person) held.push({ owner, part, person, number: v!.number, filesRoot: v!.filesRoot, bytes: v!.bytes, ...(a.paysOn(owner, today) ? {} : { free: true as const }) });
     }
   }
   return { held, given: [...n.lines.get(pub) ?? []].map(([key, all]) => ({ holder: key.split(' ')[0]!, part: key.split(' ')[1]!, number: all[0]!.number, filesRoot: all[0]!.filesRoot, bytes: all[0]!.bytes, stands: standing(all, today) })) };
@@ -233,7 +242,8 @@ export function acceptShelf(network: string, raw: unknown, a: Archive, now = Dat
   for (const [owner, part, number] of post.lines) {
     const v = n.lines.get(owner)?.get(`${holder} ${part}`)?.find(x => x.number === number && (x.gone === undefined || x.gone >= today - GONE_DAYS)), person = v && a.humanOf(owner);   // one revoked since this morning: its line is on the shelf that was signed
     // One that is on no owner's list would water the walk down: the shelf falls with it.
-    if (!v || !person || v.bytes === 0) return 'unknown-line';
+    // One that nobody pays for would too: a free gigabyte costs a friend nothing.
+    if (!v || !person || v.bytes === 0 || !a.paysOn(owner, today)) return 'unknown-line';
     lines.push({ owner, part, person, number, filesRoot: v.filesRoot, bytes: v.bytes });
   }
   if (!isShelfOf(post, lines)) return 'other-root';
@@ -300,6 +310,7 @@ async function step(network: string, t: Closing): Promise<void> {
   /** A wipe came while this waited: what is in hand is the old network's, and would be written into the new one. */
   const wiped = (): boolean => nets.get(network) !== n;
   if (n.first === undefined) { n.first = period; put(network, 'first', '-', period); }
+  if (n.since === undefined) { n.since = now; put(network, 'since', '-', now); }
   const open = (): number => { let p = Math.max(n.first!, period - GIVEN_UP_AFTER + 1); while (p < period && isFinal(n.closed.get(p), referees)) p++; return p; };
 
   // What the others have, and of which days this asks.
@@ -438,10 +449,11 @@ function sweep(network: string, n: Net, t: Closing, period: number, today: numbe
   for (const [who, i] of n.got) if (intakeAt(i, today * STORAGE_EPOCH_MS) === 0) { n.got.delete(who); put(network, 'got', who, undefined); }
   for (const [holder, m] of n.missed) if (!m.days.some(d => d > today - MISSED_OF_DAYS)) { n.missed.delete(holder); put(network, 'missed', holder, undefined); }
   for (const [owner, m] of n.lines) {
-    const paid = t.reservedOf(owner) > 0;
+    // More than the free gigabyte, and nothing to pay for it: which files are in it only the owner can say.
+    const free = t.reservedOf(owner) === 0, over = free && [...m.values()].reduce((s, v) => s + v[0]!.bytes, 0) > PAID_COPIES * FREE_TIER_BYTES;
     for (const [holder, versions] of m) {
       let ended = false;
-      if (!paid && versions[0]!.bytes > 0) { versions.unshift({ number: versions[0]!.number, filesRoot: '0'.repeat(64), bytes: 0 }); versions[1]!.gone = today; ended = true; }
+      if ((over || (free && dayOf(versions[0]!.number) < today - LINE_DAYS)) && versions[0]!.bytes > 0) { versions.unshift({ number: versions[0]!.number, filesRoot: '0'.repeat(64), bytes: 0 }); versions[1]!.gone = today; ended = true; }
       const left = versions.filter(v => v.gone === undefined || v.gone >= today - GONE_DAYS);
       const none = left.length === 1 && left[0]!.bytes === 0;
       if (none) m.delete(holder); else m.set(holder, left);
@@ -514,7 +526,9 @@ export function handleMyPay(req: IncomingMessage, res: ServerResponse, archive: 
     return;
   }
   const a = archive(network), person = a.personOf(pub);
-  const body = JSON.stringify({ ...linesFor(network, pub, a), shelf: shelfOn(network, pub, dayOf(Date.now()))?.root.hash ?? null, ...(person ? { pay: payView(network, person, referees(network)) } : {}) });
+  const lines = linesFor(network, pub, a), since = nets.get(network)?.since;
+  const through = person && a.collected?.(person);
+  const body = JSON.stringify({ ...lines, ...(q.get('held') === '0' ? { held: [] } : {}), ...(since === undefined ? {} : { since }), shelf: shelfOn(network, pub, dayOf(Date.now()))?.root.hash ?? null, ...(person ? { pay: { ...(through === undefined ? {} : { through }), ...payView(network, person, referees(network)) } } : {}) });
   res.writeHead(200, {
     ...json, 'Access-Control-Expose-Headers': 'x-referee, x-referee-sig', 'x-referee': me.pub, 'x-referee-sig': sign(myPayAnswerPayload(sig, hashHex(utf8ToBytes(body))), me.priv),
   });
@@ -553,6 +567,7 @@ export async function loadDayPay(): Promise<void> {
     for (const [key, value] of openDisk().entries(table)) { const [network, ...k] = key.split(' '); yield [netOf(network!), k, value as T]; }
   };
   for (const [n, , first] of rows<number>('first')) n.first = first;
+  for (const [n, , since] of rows<number>('since')) n.since = since;
   for (const [n, [owner, holder, part], v] of rows<Version[]>('lines')) n.lines.set(owner!, (n.lines.get(owner!) ?? new Map<string, Version[]>()).set(`${holder} ${part}`, v));
   for (const [n, [holder, id], r] of rows<{ lines: HeldLine[]; days: Array<[number, { shelf: DayShelf; salt: string }]>; last: number }>('shelves')) {
     n.shelves.set(holder!, [...n.shelves.get(holder!) ?? [], { ...r, days: new Map(r.days), id: Number(id) }]);

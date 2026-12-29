@@ -71,12 +71,13 @@ import { DayShelfKeeper } from './storage/day-shelf';
 import { DayChecker } from './storage/day-checks';
 import { LineBook } from './storage/line-book';
 import { OwnCheck } from './storage/own-check';
+import { Room } from './storage/room';
 import { OwnerLines, OwnPieces, type GivenLine } from './storage/owner-lines';
 import { PayRelays } from './storage/pay-relays';
 import { PieceNotes } from './storage/piece-notes';
 import { fileBlocks } from './smoke/pieces';
 import type { PieceBlock } from '../engine/content/line-names';
-import { paySoFar, readyPay, type MyPay, type ReadyPay } from '../engine/content/day-pay';
+import { paySoFar, collectUntil, readyPay, type MyPay, type ReadyPay } from '../engine/content/day-pay';
 import { paysFor, payPeriodOf } from '../engine/content/escrow';
 import { dayOf } from '../engine/content/checker-draw';
 import { anchorBefore } from '../engine/core/checkpoint';
@@ -259,6 +260,7 @@ export class StorageManager extends EventEmitter {
   private readonly dayChecker: DayChecker;
   private readonly ownCheck: OwnCheck;
   private readonly ownerLines: OwnerLines;
+  private readonly room: Room;
   private readonly ownPieces: OwnPieces;
   private linesTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly payRelays: PayRelays;
@@ -363,8 +365,21 @@ export class StorageManager extends EventEmitter {
       isProvider,
       isClaimed: addr => !!this.providerBySmokeAddr(addr),
     });
+    this.room = new Room({
+      store,
+      offered: () => (this.ledger.storageProviders.get(this.servingPub() ?? '')?.capacityGB ?? 0) * 1024 ** 3,
+      isMine: owner => { const me = this.proofs.humanOf(this.servingPub() ?? ''); return me === undefined || this.proofs.humanOf(owner) === me; },
+      linesKeptDays: day => { const since = this.payRelays.linesSince(); return since === undefined ? 0 : day - dayOf(since); },
+      today: () => dayOf(Date.now()),
+      dropped: roots => {
+        for (const root of roots) this.signals.forget(root);
+        void this.broadcastStorageStatsForLocalProviders().catch(() => {});
+        this.emit('storage:providers-updated');
+      },
+    });
     this.presence = new ProviderPresence({
       ledger, net, store,
+      usedBytes: () => this.room.usedBytes(),
       regionHint: getRegionHint,
       onReachable: () => this.onProviderReachable(),
       selfAddrOf: pub => this.selfAddrAt.get(pub),
@@ -386,6 +401,8 @@ export class StorageManager extends EventEmitter {
       servesFromThisDevice: servesHere,
       localDeviceId: getDeviceId,
       isOwnUpload: cid => this.ownCids.has(cid),
+      hasRoom: () => this.room.hasRoom(),
+      usedBytes: () => this.room.usedBytes(),
       clock: this.withdrawalClock,
     });
     this.withdrawal = {
@@ -422,7 +439,7 @@ export class StorageManager extends EventEmitter {
       me: async () => { const pub = this.servingPub(), addr = pub && await store.getSmokeHostname(); return pub && addr ? { pub, addr } : undefined; },
       hasRoom: async () => {
         const p = this.ledger.storageProviders.get(this.servingPub() ?? '');
-        return !!p && this.paused === undefined && await store.storageUsedBytes() < p.capacityGB * 1024 ** 3;
+        return !!p && this.paused === undefined && await this.room.hasRoom();
       },
       isPerson: owner => this.isPerson(owner),
       takeIn: async (list, parts, sources) => {
@@ -456,7 +473,9 @@ export class StorageManager extends EventEmitter {
       ...drawn, pieces, book,
       lines: async me => (await this.payRelays.mine(me))?.map(p => p.held),
       post: p => this.payRelays.shelf(p),
+      listed: (files, day) => this.room.round(files, day),
     });
+    store.onServed = cid => this.room.read(cid);
     store.onTodaysShelf = cid => this.dayShelf.has(cid);
     this.ownCheck = new OwnCheck({ ...drawn, shelf: this.dayShelf, relays: this.payRelays });
     this.ownPieces = new OwnPieces(store, (owner, cid, from) => this.readOwnBlocks(owner, cid, from));
@@ -476,7 +495,7 @@ export class StorageManager extends EventEmitter {
       personOf: pub => this.proofs.humanOf(pub),
       addrOf: pub => this.addrOf(pub),
       findAddresses: pubs => this.findAddresses(pubs),
-      given: async (owner) => (await this.payRelays.mine(owner))?.map((p): GivenLine[] => p.given),
+      given: async (owner) => (await this.payRelays.mine(owner, false))?.map((p): GivenLine[] => p.given),
       post: p => this.payRelays.lines(p),
     });
     this.dayChecker = new DayChecker({
@@ -814,12 +833,16 @@ export class StorageManager extends EventEmitter {
     const anchor = this.ledger.isSubAccount(pub) ? undefined : anchorBefore(this.ledger.getAccountChain(pub), Infinity), said = anchor && await this.myPay(pub);
     return said && readyPay(said, anchor!.paidThrough, payPeriodOf(dayOf(now)));
   }
-  /** This account's pay as the Storage tab shows it; undefined: the relays did not all say. `ready` is absent on a device of an account: its main collects. */
-  async payFigures(pub: string, now = Date.now()): Promise<{ days: number; soFar: bigint; ready?: bigint } | undefined> {
+  /** This account's pay as the Storage tab shows it; undefined: the relays did not all say. `ready` is absent on a device of an account: its main collects,
+   *  and `waiting` is what lies there for it, the oldest of it until `until`. */
+  async payFigures(pub: string, now = Date.now()): Promise<{ days: number; soFar: bigint; ready?: bigint; waiting?: { amount: bigint; until: number } } | undefined> {
     const said = await this.myPay(pub), period = payPeriodOf(dayOf(now)), open = said && paySoFar(said, period);
     if (!open) return undefined;
     const anchor = this.ledger.isSubAccount(pub) ? undefined : anchorBefore(this.ledger.getAccountChain(pub), Infinity);
-    return { days: open.days, soFar: open.amount, ...(anchor ? { ready: readyPay(said, anchor.paidThrough, period)?.amount ?? 0n } : {}) };
+    if (anchor) return { days: open.days, soFar: open.amount, ready: readyPay(said, anchor.paidThrough, period)?.amount ?? 0n };
+    // A relay that has not seen the main's last checkpoint yet would promise again what that collected.
+    const through = said.map(p => p.pay?.through), w = through.every((t): t is number => t !== undefined) ? readyPay(said, Math.max(...through), period) : undefined;
+    return { days: open.days, soFar: open.amount, ...(w ? { waiting: { amount: w.amount, until: collectUntil(w.oldest) } } : {}) };
   }
 
   private linesSoon(): void {

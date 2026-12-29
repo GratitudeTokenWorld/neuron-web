@@ -136,7 +136,7 @@ function observe(fn: () => void): void {
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
-const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces'] as const;
+const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces', 'unlisted'] as const;
 type NoteDir = typeof NOTE_DIRS[number];
 
 /** What a holder answered in a timed check (smoke/timed.ts), not judged yet. */
@@ -215,6 +215,9 @@ export class SmokeStore {
   private pendingLost: string[] = [];
   /** Blocks a server's disk lost before `start()` opened the records that say which files they belong to. */
   private goneBeforeStart: string[] = [];
+
+  /** A block somebody was given from here (storage/room.ts). */
+  onServed?: (cid: string) => void;
 
   /** Called when a block arrives via push (POST); StorageManager issues a receipt. */
   private blockPushHandler?: BlockPushHandler;
@@ -299,7 +302,7 @@ export class SmokeStore {
     await this.blocks.open();
 
     const timed = this.besideChecks = new TimedHolder(this.blocks), answerShelf = shelfAnswerer(this.blocks, Date.now, () => timed.quiet());
-    this.network.Http.listen({ port: SMOKE_BLOCK_PORT }, createBlockHandler({
+    const handle = createBlockHandler({
       fs: this.fs,
       opfs: this.opfs,
       blocks: this.blocks,
@@ -316,7 +319,12 @@ export class SmokeStore {
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
       write: (p, d) => this.writes.write(p, d),
-    }));
+    });
+    this.network.Http.listen({ port: SMOKE_BLOCK_PORT }, async (req: Request) => {
+      const res = await handle(req), path = new URL(req.url).pathname;
+      if (res.ok && req.method === 'GET' && path.startsWith('/block/')) this.onServed?.(path.slice('/block/'.length));
+      return res;
+    });
 
     if (this.blocks.lease) await this.reportMissingCached();
     this.started = true;
@@ -1545,6 +1553,14 @@ export class SmokeStore {
     this.assertStarted();
     await this.blocks.lapseAll?.();
   }
+
+  /** One file stops counting (storage/room.ts). */
+  async noteSpare(file: string): Promise<void> {
+    this.assertStarted();
+    await this.blocks.lapse?.(file);
+  }
+  /** Do spares go by themselves when their room is needed? On a server; in the browser room.ts drops them. */
+  get dropsSpares(): boolean { return !!this.blocks.lapse; }
 
   private assertStarted(): void {
     if (!this.started) throw new Error('SmokeStore not started - call start() first');

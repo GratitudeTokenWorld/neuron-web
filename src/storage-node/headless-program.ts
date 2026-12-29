@@ -114,7 +114,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
           connected: await figure(() => new Set(s.node.net.libp2p.getConnections().map(c => c.remotePeer.toString()).filter(p => relayIds.has(p))).size),
           given: relays.length,
         },
-        pay: await figure(async () => { const p = await s.node.storage.payFigures(s.pub); return p && { days: p.days, soFar: String(p.soFar) }; }),
+        pay: await figure(async () => { const p = await s.node.storage.payFigures(s.pub); return p && { days: p.days, soFar: String(p.soFar), ...(p.waiting ? { waiting: { amount: String(p.waiting.amount), until: new Date(p.waiting.until).toISOString().slice(0, 10) } } : {}) }; }),
         reachableFromOutside: NOT_KNOWN,
         peerId: await figure(() => s.node.net.libp2p.peerId.toString()),
         paused: store.pause(),

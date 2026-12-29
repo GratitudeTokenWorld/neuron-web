@@ -20,7 +20,15 @@ export interface PayRelaysDeps {
 export class PayRelays implements OwnCheckTransport {
   /** Referee → the address it last answered at. */
   private readonly at = new Map<string, string>();
+  /** Referee → since when it has kept lines, as it last said. */
+  private readonly kept = new Map<string, number | undefined>();
   constructor(private readonly deps: PayRelaysDeps) {}
+
+  /** Since when all of them have; undefined: one has not said. */
+  linesSince(): number | undefined {
+    const all = [...this.deps.referees()].map(r => this.kept.get(r));
+    return all.length > 0 && all.every((s): s is number => s !== undefined) ? Math.max(...all) : undefined;
+  }
 
   private fetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
     return (this.deps.fetch ?? ((...a) => fetch(...a)))(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
@@ -36,10 +44,10 @@ export class PayRelays implements OwnCheckTransport {
 
   keyAt(relay: string): string | undefined { return [...this.at].find(([, b]) => b === relay)?.[0]; }
 
-  /** What each referee has of this account. Undefined: one of them did not answer. */
-  async mine(pub: string): Promise<MyPay[] | undefined> {
+  /** What each referee has of this account; without `held`, the lines it was given are left out. Undefined: one of them did not answer. */
+  async mine(pub: string, held = true): Promise<MyPay[] | undefined> {
     const { deps } = this, network = deps.network(), referees = deps.referees(), ts = Date.now(), sig = deps.sign(myPayPayload(network, pub, ts), pub);
-    const q = new URLSearchParams({ network, pub, ts: String(ts), sig }), got = new Map<string, { answer: MyPay; i: number }>();
+    const q = new URLSearchParams({ network, pub, ts: String(ts), sig, ...(held ? {} : { held: '0' }) }), got = new Map<string, { answer: MyPay; i: number }>();
     await Promise.all(deps.bases().map(async (base, i) => {
       try {
         const r = await this.fetch(`${base}/my-pay?${q}`, {}, 8_000);
@@ -50,6 +58,7 @@ export class PayRelays implements OwnCheckTransport {
         if (!answer || (got.get(by)?.i ?? Infinity) < i) return;
         got.set(by, { answer, i });
         this.at.set(by, base);
+        this.kept.set(by, answer.since);
       } catch { /* not there now */ }
     }));
     return referees.size > 0 && [...referees].every(r => got.has(r)) ? [...got.values()].map(g => g.answer) : undefined;

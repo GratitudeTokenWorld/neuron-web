@@ -30,7 +30,7 @@ export interface StatusFigures {
   bytesServedSinceStart: Known<number>;
   relays: { connected: Known<number>; given: number };
   /** What the relays say the whole account earned in the open pay period, in milli-UNIT: it goes to the main account, never to this chain. */
-  pay: Known<{ days: number; soFar: string }>;
+  pay: Known<{ days: number; soFar: string; /** What lies ready for the main account, and the day by which it must be opened or the oldest of it is gone. */ waiting?: { amount: string; until: string } }>;
   /** Nothing measures it yet. */
   reachableFromOutside: Known<boolean>;
   peerId: Known<string>;
@@ -128,6 +128,7 @@ export function formatStatus(f: StatusFigures | null): string {
     ['served since start', bytes(f.bytesServedSinceStart)],
     ['relays connected', `${f.relays.connected} of ${f.relays.given}`],
     ['account\'s pay so far', f.pay === NOT_KNOWN ? NOT_KNOWN : `${f.pay.soFar} milli-UNIT over ${f.pay.days} paid day(s)`],
+    ...f.pay !== NOT_KNOWN && f.pay.waiting ? [['ready for the account', `${f.pay.waiting.amount} milli-UNIT: open the main account before ${f.pay.waiting.until}`] as [string, string]] : [],
     ['reachable from outside', f.reachableFromOutside === NOT_KNOWN ? NOT_KNOWN : f.reachableFromOutside ? 'yes' : 'no'],
     ['paused', formatPause(f.paused)],
     ...f.account ? accountRows(f.account) : [],

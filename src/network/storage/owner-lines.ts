@@ -1,13 +1,14 @@
 /**
  * The owner's side of the daily pay (engine/content/day-pay.ts; docs/research/2026-12-29/check-to-payment.md §2): who keeps what of this account's files,
- * signed, at every relay. Without a line a holder earns nothing from it; only owners who pay have any.
+ * signed, at every relay. Without a line a holder earns nothing from it, and keeps it only while it has room to spare (room.ts); so the free gigabyte has lines too.
  *
  * Once an hour, and only what changed. A holder is asked which files it has only when one is to be added: what is taken away it finds out by itself.
  */
 
-import { MAX_LINES, partOf, signLines, type Line, type LinesPost } from '../../engine/content/day-pay';
+import { LINE_AGAIN_DAYS, MAX_LINES, partOf, signLines, type Line, type LinesPost } from '../../engine/content/day-pay';
 import { PAID_COPIES } from '../../engine/content/escrow';
 import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
+import { FREE_TIER_BYTES } from '../../engine/content/storage-price';
 import { fileWord, lineOf, pairSecret, type PieceBlock } from '../../engine/content/line-names';
 import type { SmokeStore } from '../smoke-store';
 import { lineAskPayload, MAX_LINE_FILES, type LineAsk } from './line-book';
@@ -30,7 +31,7 @@ export interface OwnerLinesDeps {
   network: () => string;
   /** The accounts whose keys are here, as key pairs of the engine. */
   owners: () => Array<{ pub: string; priv: string }>;
-  /** Bytes the account's last checkpoint pays for. */
+  /** Bytes the account's last checkpoint pays for, or 0: it has the free gigabyte. */
   reservedOf: (owner: string) => number;
   deviceId: () => string;
   /** Is this file in the account's record, whichever of its devices placed it? */
@@ -121,8 +122,7 @@ export class OwnerLines {
   }
 
   private async forOwner(owner: { pub: string; priv: string }, now: number): Promise<number> {
-    const { deps } = this, reserved = deps.reservedOf(owner.pub), part = partOf(owner.pub, deps.deviceId());
-    if (reserved <= 0) return 0;   // the relays end its lines themselves
+    const { deps } = this, reserved = Math.max(deps.reservedOf(owner.pub), FREE_TIER_BYTES), part = partOf(owner.pub, deps.deviceId());
     const answers = await deps.given(owner.pub);
     if (!answers?.length) return 0;
     const inPart = (p: string) => new Given(answers.map(a => new Map(a.filter(l => l.part === p).map(l => [l.holder, l]))));
@@ -143,7 +143,7 @@ export class OwnerLines {
     await deps.findAddresses([...plan.keys()].filter(h => !deps.addrOf(h))).catch(() => 0);
 
     const lines: Line[] = [];
-    // An account with something reserved has files: seeing none, this device has not read its own record yet.
+    // An account with lines has files: seeing none, this device has not read its own record yet.
     if (sized.length > 0) for (const h of own.holders()) {
       if (!plan.has(h) && !unsure.has(h)) { lines.push({ holder: h, filesRoot: NOTHING, bytes: 0 }); this.agreed.delete(`${owner.pub} ${h} ${part}`); }
     }
@@ -207,7 +207,8 @@ export class OwnerLines {
   private async lineFor(owner: { pub: string; priv: string }, part: string, holder: string, files: PaidFile[], blocks: ReadonlyMap<string, PieceBlock[]>, had: GivenLine | undefined): Promise<{ filesRoot: string; bytes: number } | undefined> {
     const { deps } = this, network = deps.network(), secret = pairSecret(network, owner, holder), key = `${owner.pub} ${holder} ${part}`;
     const of = (fs: PaidFile[]) => (fs.length === 0 ? { filesRoot: NOTHING, bytes: 0 } : lineOf(secret, fs.map(f => blocks.get(f.cid)!)));
-    const same = (l: { filesRoot: string; bytes: number }) => l.filesRoot === had?.filesRoot && l.bytes === had.bytes;
+    const old = !!had && had.number < Date.now() - LINE_AGAIN_DAYS * STORAGE_EPOCH_MS;
+    const same = (l: { filesRoot: string; bytes: number }) => !old && l.filesRoot === had?.filesRoot && l.bytes === had!.bytes;
     const all = of(files);
     if (same(all)) return undefined;
     const kept = this.agreed.get(key);

@@ -13,7 +13,7 @@ import { dayPassed } from './day-checks.js';
 
 /** A holder with one real block, checked by a relay as in a network of fewer than 20 people. */
 const PART = 'aa'.repeat(4), N = 'testnet', DAY = STORAGE_EPOCH_MS, D = 20_000, NOON = D * DAY + DAY / 2;
-const relay = generateKeyPair(), owner = generateKeyPair(), h = generateKeyPair(), archive = { personOf: (p: string) => p, humanOf: (p: string) => p, reservedOf: () => 1e9 };
+const relay = generateKeyPair(), owner = generateKeyPair(), h = generateKeyPair(), archive = { personOf: (p: string) => p, humanOf: (p: string) => p, reservedOf: () => 1e9, paysOn: () => true };
 const block = new Uint8Array(randomBytes(300_000)), groups = pieceGroups(block), salt = 'ab'.repeat(16);
 let shelf: Shelf, signed: ReturnType<typeof signDayShelf>, random: ReturnType<typeof vi.spyOn>;
 

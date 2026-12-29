@@ -12,6 +12,7 @@ import type { DayCheckDeps } from '../src/network/storage/day-checks';
 import { dayAskPayload } from '../src/network/storage/day-shelf';
 import { lineAskPayload, type LineAsk } from '../src/network/storage/line-book';
 import { OwnerLines, planLines, type OwnerLinesDeps } from '../src/network/storage/owner-lines';
+import type { Room, RoomDeps } from '../src/network/storage/room';
 import type { PayRelays } from '../src/network/storage/pay-relays';
 import { fileBlocks } from '../src/network/smoke/pieces';
 import type { LocalBlocks } from '../src/network/smoke/local-blocks';
@@ -27,7 +28,7 @@ type Own = typeof import('./own-checks.js');
 interface Relay { base: string; key: { pub: string; priv: string }; pay: Pay; own: Own; down?: boolean }
 let n = 0;
 const N = 'testnet', GB = 1024 ** 3;
-const archive = { personOf: (p: string) => p, humanOf: (p: string) => p, reservedOf: () => GB };
+const archive = { personOf: (p: string) => p, humanOf: (p: string) => p, reservedOf: () => GB, paysOn: (_o: string, _d: number) => true };
 
 async function relay(key: Relay['key'], base: string): Promise<Relay> {
   vi.resetModules();
@@ -164,7 +165,7 @@ describe('from an owner\'s copies to shelves both relays can pay by', () => {
     for (const c of w.cids) await both.store.deleteHeld(c);
     expect(await both.store.hasLocalBlock(w.root)).toBe(false);
     await expect(h!.store.fetchBlockFromProvider(both.addr, w.root, 5_000)).rejects.toThrow(/404/);
-    for (let i = 0; i < DAY_SLOTS - 17; i++) { await both.inner.ownCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
+    for (let i = 0; i < DAY_SLOTS - 15; i++) { await both.inner.ownCheck.round(); vi.setSystemTime(Date.now() + 24 * HOUR / DAY_SLOTS); }
     for (const r of w.relays) expect(r.own.ownPassed(N, day, both.pub)).toBe(both.inner.dayShelf.signedOn(day)!.root.hash);
 
     const ask = vi.spyOn(w.owner.store, 'askLine');
@@ -214,6 +215,46 @@ describe('an account on two devices', () => {
     w.midnight();
     for (const h of held) { await h.inner.dayShelf.round(); expect(h.inner.dayShelf.signedOn(dayOf(Date.now()))?.root.bytes).toBe(30_000); }
     expect(await w.phone.round()).toBe(0);                                  // asked once for one deletion
+  }, 120_000);
+});
+
+describe('a file on no line', () => {
+  const FREE = 1024 ** 3;
+  /** The relays have kept lines for long; the devices offer less than two such files take. */
+  const small = (h: World['owner'], bytes: number) => Object.assign((h.sm as unknown as { room: { deps: RoomDeps } }).room.deps, { linesKeptDays: () => 100, offered: () => bytes });
+  const ten = async (w: Awaited<ReturnType<typeof stored>>, h: World['owner'], days: number) => { for (let i = 0; i < days; i++) { w.midnight(); await h.inner.dayShelf.round(); } };
+  const used = (h: World['owner']) => (h.sm as unknown as { room: Room }).room.usedBytes();
+
+  it('is kept while there is room and goes for one that needs it; one on a line stays, paid for or free', async () => {
+    const w = await stored(), [h, other] = w.held as [World['owner'], World['owner']];
+    small(h, w.bytes); small(other, w.bytes * 100);
+    await ten(w, h, 5);
+    expect([await h.store.hasLocalBlock(w.root), await (h.sm as unknown as { room: Room }).room.hasRoom()]).toEqual([true, false]);   // full of what counts
+    // The owner hides who has its files.
+    for (const r of w.relays) r.pay.clearDayPay();
+    await ten(w, h, 2);
+    expect(await used(h)).toBeGreaterThanOrEqual(w.bytes);
+    await ten(w, h, 2); await ten(w, other, 4);
+    expect([await h.store.hasLocalBlock(w.root), await other.store.hasLocalBlock(w.root)]).toEqual([false, true]);
+    expect(await used(other)).toBeLessThan(w.bytes);
+  }, 120_000);
+
+  it('the free gigabyte has lines too, and they are on no shelf', async () => {
+    const w = await stored(), [h] = w.held as [World['owner']];
+    for (const r of w.relays) r.pay.clearDayPay();
+    Object.assign(archive, { reservedOf: () => 0, paysOn: () => false });
+    try {
+      Object.assign((w.owner.inner.ownerLines as unknown as { deps: OwnerLinesDeps }).deps, { reservedOf: () => 0 });
+      expect(await w.owner.inner.ownerLines.round()).toBe(10);
+      expect(w.bytes).toBeLessThan(FREE);
+      small(h, w.bytes);
+      await ten(w, h, 6);
+      expect(h.inner.dayShelf.signedOn(dayOf(Date.now()))).toBeUndefined();
+      expect([await h.store.hasLocalBlock(w.root), await used(h) >= w.bytes]).toEqual([true, true]);
+      vi.setSystemTime(Date.now() + 181 * 24 * HOUR);
+      expect(await w.owner.inner.ownerLines.round()).toBeGreaterThan(0);                  // signed anew before the relays forget them
+      expect(await w.owner.inner.ownerLines.round()).toBe(0);
+    } finally { Object.assign(archive, { reservedOf: () => GB, paysOn: () => true }); }
   }, 120_000);
 });
 

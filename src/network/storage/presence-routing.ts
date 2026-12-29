@@ -44,6 +44,8 @@ export class ProviderPresence {
     selfAddrOf: (pub: string) => { ts: number; addr: string } | undefined;
     /** Hand a signed beacon to the relays (POST /presence); unset in tests. */
     post?: (envelope: SignedPresence) => Promise<unknown>;
+    /** What is held that counts (room.ts); unset: all of it. */
+    usedBytes?: () => Promise<number>;
     /** The backing keys' signatures over this local provider — none when it serves elsewhere. */
     backingsOf?: (pub: string) => Backing[];
     /** A verified beacon's envelope, whose backings may prove a group (holder-proofs.ts). */
@@ -64,7 +66,7 @@ export class ProviderPresence {
     this.lastSent = ts;
     const { store, net, ledger } = this.deps;
     if (!store.isStarted() || !net.running) return;
-    const actualBytes = await store.storageUsedBytes();
+    const actualBytes = await (this.deps.usedBytes?.() ?? store.storageUsedBytes());
     const provider = ledger.storageProviders.get(pub);
     if (provider) provider.lastActualStoredBytes = actualBytes;
     const beacon = {

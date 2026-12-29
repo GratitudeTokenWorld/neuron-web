@@ -49,6 +49,8 @@ describe('the status figures', () => {
 
   it('the account\'s pay so far, or not known', () => {
     expect(formatStatus(figures())).toMatch(/account's pay so far:\s+not known/);
+    expect(formatStatus(figures({ pay: { days: 3, soFar: '878', waiting: { amount: '1200', until: '2029-12-30' } } }))).toMatch(/ready for the account:\s+1200 milli-UNIT: open the main account before 2029-12-30/);
+    expect(formatStatus(figures({ pay: { days: 3, soFar: '878' } }))).not.toContain('ready for the account');
     expect(formatStatus(figures({ pay: { days: 3, soFar: '878' } }))).toMatch(/account's pay so far:\s+878 milli-UNIT over 3 paid day/);
   });
 });

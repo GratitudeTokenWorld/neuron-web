@@ -126,17 +126,17 @@ export class LineBook {
   }
   private keep(key: string, sets: string[][]): Promise<void> { return this.deps.store.notes.write('agreed', key, new TextEncoder().encode(JSON.stringify(sets))); }
 
-  /** The blocks a line is over, under their names on it; undefined when what is here does not come to it. */
-  async blocksFor(line: { owner: string; part: string; filesRoot: string; bytes: number }): Promise<ShelfBlock[] | undefined> {
+  /** The files a line is over and their blocks, under their names on it; undefined when what is here does not come to it. */
+  async blocksFor(line: { owner: string; part: string; filesRoot: string; bytes: number }): Promise<{ files: string[]; blocks: ShelfBlock[] } | undefined> {
     const me = this.deps.me();
     if (!me) return undefined;
     const secret = pairSecret(this.deps.network(), me, line.owner), key = keyOf(line), sets = await this.sets(key);
     for (const [i, set] of sets.entries()) {
       // Less what the owner has withdrawn since: it says so in its next line without asking.
-      const files: PieceBlock[][] = [];
+      const files: PieceBlock[][] = [], roots: string[] = [];
       for (const f of set) {
         const blocks = await this.blocksOf(f, line.owner), known = blocks && await this.hashed(blocks);
-        if (known) files.push(known);
+        if (known) { files.push(known); roots.push(f); }
       }
       if (files.length === 0) continue;
       const is = lineOf(secret, files);
@@ -144,7 +144,7 @@ export class LineBook {
       // The hashes outlive a block the disk lost; signed for, it would cost the day for everybody else's too.
       for (const b of files.flat()) if (await this.deps.store.blockSize(b.cid).catch(() => undefined) !== b.size) return undefined;
       if (i + 1 < sets.length) await this.keep(key, sets.slice(0, i + 1));
-      return namedBlocks(secret, files);
+      return { files: roots, blocks: namedBlocks(secret, files) };
     }
     return undefined;
   }

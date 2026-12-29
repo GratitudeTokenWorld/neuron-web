@@ -39,6 +39,10 @@ export interface IntakeDeps {
    * tombstone could destroy the uploader's own — possibly only — copy.
    */
   isOwnUpload: (cid: string) => boolean;
+  /** Is there room for a file that is not here yet (room.ts)? Unset: always. */
+  hasRoom?: () => Promise<boolean>;
+  /** What is held that counts (room.ts); unset: all of it. */
+  usedBytes?: () => Promise<number>;
   /**
    * A verified cache request is the uploader's signed publish time for its
    * CIDs; one signed at or before that uploader's withdrawal of any of them is
@@ -102,6 +106,7 @@ export interface CustodyDeps {
   net: Pick<Libp2pNetwork, 'running'>;
   sendReceipt: SendReceipt;
   store: Pick<SmokeStore, 'getClaims' | 'saveCacheGroup' | 'storageUsedBytes' | 'getSmokeHostname'> & Partial<Pick<SmokeStore, 'noteLease'>>;
+  usedBytes?: () => Promise<number>;
 }
 
 /**
@@ -148,7 +153,7 @@ export async function confirmCustody(
   const notHeld = await store.noteLease?.(primary, cids) ?? [];
   if (notHeld.length > 0) return `${notHeld.length}/${cids.length} CID(s) claimed but not on this node's disk`;
   if (!net.running || !provider.keys) return 'the network is not running, or there is no key to sign with';
-  const actualStoredBytes = await store.storageUsedBytes();
+  const actualStoredBytes = await (deps.usedBytes?.() ?? store.storageUsedBytes());
   const p = ledger.storageProviders.get(provider.pub);
   if (p) p.lastActualStoredBytes = actualStoredBytes;
   const providerSmokeAddr = await store.getSmokeHostname();
@@ -419,6 +424,13 @@ export class CacheIntake {
     }
 
     if (!store.isStarted()) { console.warn('[StorageManager] SmokeStore not started, cannot cache'); return; }
+
+    let here = true;
+    for (const c of allCids) if (!await store.isCached(c).catch(() => false)) { here = false; break; }
+    if (!here && await this.deps.hasRoom?.() === false) {
+      console.warn(`[StorageManager] Not taking in ${req.cid.slice(0, 16)}…: no room left of what is offered`);
+      return;
+    }
 
     // Attested = the request carries its owner's valid open block (claims.ts):
     // only such a claim may take a full set's place from an unattested one.

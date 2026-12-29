@@ -193,6 +193,7 @@ describe('payHtml — what was earned by keeping files', () => {
   });
   it('sends a device of an account to its main, and lets no name inject markup', () => {
     expect(payHtml('home.luci', { days: 1, soFar: 5n })).toContain('goes to your main account');
+    expect(payHtml('home.luci', { days: 1, soFar: 5n, waiting: { amount: 1500n, until: Date.UTC(2029, 11, 30, 12) } })).toMatch(/1[.,]5 UNIT, for your main account: open it before .*2029/);
     expect(hasInjectedMarkup(payHtml(HOSTILE.tag, null))).toBe(false);
   });
 });

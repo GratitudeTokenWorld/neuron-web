@@ -55,7 +55,7 @@ async function get(r: Relay, url: string): Promise<unknown> {
   (url.startsWith('/day-pay') ? r.mod.handleDayPay : r.mod.handleShelfDay)(req as never, res as never);
   return status === 200 ? JSON.parse(body) : null;
 }
-const archive = { personOf: (p: Hex) => p as Hex | undefined, humanOf: (p: Hex) => p as Hex | undefined, reservedOf: () => GB };
+const archive = { personOf: (p: Hex) => p as Hex | undefined, humanOf: (p: Hex) => p as Hex | undefined, reservedOf: () => GB, paysOn: (_o: string, _d: number) => true };
 const tick = async (now: number, which: Relay[] = relays): Promise<void> => {
   for (const r of which) if (!r.down) {
     const peers = relays.filter(x => x !== r);
@@ -236,7 +236,7 @@ describe('a statement', () => {
 });
 
 describe('an owner\'s lines', () => {
-  const at = D * DAY, put = (post: unknown, now = at, a: Partial<typeof archive> = {}) => relays[0].mod.acceptLines(N, post, { ...archive, ...a }, now);
+  const GB = 2 * 1024 ** 3, at = D * DAY, put = (post: unknown, now = at, a: Partial<typeof archive> = {}) => relays[0].mod.acceptLines(N, post, { ...archive, reservedOf: () => GB, ...a }, now);
   it('say no more than ten copies of what is reserved, or real holders would be left with nothing', () => {
     expect(put(give([[h1, 10 * GB + 1]], at))).toBe('more-than-reserved');
     expect(put(give([[h1, 10 * GB]], at))).toBe('stored');
@@ -296,10 +296,26 @@ describe('an owner\'s lines', () => {
     r.mod = await restart(r);
     expect(await shown()).toEqual([]);
   });
-  it('one whose lock is dry gives none, however small, and takes away what it has', () => {
-    const dry = { reservedOf: () => 0 };
-    put(give([[h1, 100]], at));
-    expect([put(give([[h1, 50]], at + 1), at + 1, dry), put(give([[h1, 0]], at + 2), at + 2, dry)]).toEqual(['more-than-reserved', 'stored']);
+  it('of one whose lock pays nothing are for the free gigabyte: ten copies of it, on no shelf, and gone after a year or once they are more', async () => {
+    const FREE = 1024 ** 3, dry = { reservedOf: () => 0, paysOn: () => false }, r = relays[0], none = { ...archive, ...dry };
+    const swept = async (now: number) => { await r.mod.dayPayTick(N, { ...none, me: r.key, referees: [r.key.pub], passed: () => true, failed: () => false, there: () => true, storers: () => [], now, ask: async () => [] }); return r.mod.linesFor(N, owner.pub, none, now).given.filter(l => l.bytes > 0).length; };
+    expect([put(give([[h1, 9 * FREE]], at), at, dry), put(give([[h2, FREE + 1]], at + 1), at + 1, dry), put(give([[h2, FREE]], at + 2), at + 2, dry)]).toEqual(['stored', 'more-than-reserved', 'stored']);
+    const held = r.mod.linesFor(N, h1.pub, none, at).held;
+    expect(held).toMatchObject([{ bytes: 9 * FREE, free: true }]);
+    expect(r.mod.acceptShelf(N, shelf(h1, D, held), none, at)).toBe('unknown-line');               // for nothing, a hundred friends would water every walk down
+    expect(r.mod.acceptShelf(N, shelf(h1, D, held), archive, at)).toBe('stored');
+    expect([await swept(at + DAY), await swept(at + 399 * DAY), await swept(at + 402 * DAY)]).toEqual([2, 2, 0]);
+    put(give([[h1, 10 * GB]], at + 402 * DAY), at + 402 * DAY);                                       // paid for, and then the lock ran dry
+    expect(await swept(at + 403 * DAY)).toBe(0);
+  });
+  it('are kept since the day the relay says, which a restart does not change', async () => {
+    const ask = async () => { const ts = Date.now(); let body = ''; relays[0].mod.handleMyPay({ url: `/my-pay?network=${N}&pub=${h1.pub}&ts=${ts}&sig=${sign(myPayPayload(N, h1.pub, ts), h1.priv)}&held=0`, headers: {}, socket: { remoteAddress: '198.51.100.9' } } as never, { writeHead: () => {}, end: (b: string) => { body = b; } } as never, () => archive, () => [], relays[0].key); return JSON.parse(body) as { since?: number; held: unknown[] }; };
+    put(give([[h1, 5]], at));
+    expect((await ask()).since).toBeUndefined();
+    await tick(at); await tick(at + 5 * DAY);
+    expect(await ask()).toMatchObject({ since: at, held: [] });
+    relays[0].mod = await restart(relays[0]);
+    expect((await ask()).since).toBe(at);
   });
   it('a message writes what it changed, not all there is', async () => {
     const many = Array.from({ length: 60 }, () => generateKeyPair().pub).sort();
