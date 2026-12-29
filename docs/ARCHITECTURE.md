@@ -1384,11 +1384,14 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   STUN-reachable provider succeeds where the provider's inbound pull fails.
   `MAX_PUSH_BYTES` = 1 MB because smoke's HTTP POST times out at ~4 s; larger
   blocks (8 MB chunks) are left for the provider to pull.
-- **Copies go far apart first, then to free space** (`pickSpread`, 2026-12-29; DECISIONS 2026-12-27/28). For each copy 16 devices are
-  drawn by free space (stated, counted to 1 TB a person, all their devices together) × score, and the one farthest from the copies there are, those of a repaired file included, gets
-  it. The place is the time zone the device states (`engine/content/places.ts`), unproven; one that states none counts as 2,000 km away. DERIVED in
-  `sim/placement.ts`: 3,700–3,800 km between copies, against 3,062 with one a time zone. First in, first out is **not** in it: who waited
-  longest is only the device's own word, and lying about it brings 5 % of the devices 70 % of the copies (33 % without; `ringCapture`).
+- **Copies go far apart first, then to free space, then to whoever got least lately** (`pickSpread`, 2026-12-29; DECISIONS 2026-12-27/28). For each copy 16 devices are
+  drawn by free space (stated, counted to 1 TB a person, all their devices together) × score. Of the four farthest from the copies there are, those of a repaired file included, and at least half as far as the farthest, the one whose
+  person got least to keep lately for the space they have free gets it; differences under a twentieth of that space do not count, and then the farthest does. The place is the time zone the device states (`engine/content/places.ts`), unproven; one that states none counts as 2,000 km away. DERIVED in
+  `sim/placement.ts`: 3,700–3,800 km between copies, against 3,062 with one a time zone. What a person got is a count
+  that halves every week (`engine/content/intake.ts`). The relays keep it from the owners' paid lines, an owner counted for no more at a time than it pays to have
+  kept (`relay/day-pay.ts` → `intakesOf`), and answer it with `GET /presence`; the owner adds what it just gave (`storage/intakes.ts`). It is not the device's word:
+  under a plain line, hiding it brought 5 % of the devices 70 % of the copies; under this one 37 %, against 28 % with no line at all (`ringCapture`). What
+  is left: files of owners that pay nothing have no lines and are not counted; one lying relay can send others to the back, for the client takes the highest count.
 - **Selection skips the lease filter for one `STORAGE_TICK_MS` after start**
   (`selectProviders`): providers loaded from IDB look lapsed until a tick of
   service has been observed, and excluding live providers on stale state is

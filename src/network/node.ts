@@ -186,8 +186,8 @@ export class NeuronNode extends EventEmitter {
       (base, ok) => this.reportRelayBase(base, ok)));
     this.storage.setPresenceTransport({
       post: (env) => postPresence(this.relayResolveBases(), this.ledger.network, env),
-      fetch: (pubs, onBeacons) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
-        (base, ok) => this.reportRelayBase(base, ok), onBeacons),
+      fetch: (pubs, onBeacons, onGot) => fetchPresence(this.relayResolveBases(), this.ledger.network, pubs, undefined, undefined,
+        (base, ok) => this.reportRelayBase(base, ok), onBeacons, onGot),
     });
     this.storage.setFeeLocker((pub, mine) => this.lockStorageFee(pub, mine));
     this.storage.setSeatsTransport({

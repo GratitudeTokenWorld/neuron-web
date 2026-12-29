@@ -289,7 +289,7 @@ export async function handlePresencePost(req: IncomingMessage, res: ServerRespon
 }
 
 /** GET /presence?network=<n>&pub=<a>&pub=<b>… — at most MAX_PRESENCE_QUERY accounts. */
-export function handlePresenceGet(req: IncomingMessage, res: ServerResponse) {
+export function handlePresenceGet(req: IncomingMessage, res: ServerResponse, gotOf: (network: string, pubs: readonly string[]) => Array<[string, number]> = () => []) {
   if (!checkAndRecordIp(ipPresenceGetLog, getClientIp(req), PRESENCE_GET_IP_MAX, Date.now(), PRESENCE_IP_WINDOW_MS)) {
     res.writeHead(429, json);
     res.end(JSON.stringify({ error: `Rate limit: max ${PRESENCE_GET_IP_MAX} presence queries per IP per minute` })); return;
@@ -301,5 +301,6 @@ export function handlePresenceGet(req: IncomingMessage, res: ServerResponse) {
     res.end(JSON.stringify({ error: `name 1–${MAX_PRESENCE_QUERY} accounts as pub=…` })); return;
   }
   res.writeHead(200, json);
-  res.end(JSON.stringify({ beacons: lookupPresence(networkParam(q), pubs) }));
+  const got = gotOf(networkParam(q), pubs);
+  res.end(JSON.stringify({ beacons: lookupPresence(networkParam(q), pubs), ...(got.length > 0 ? { got } : {}) }));
 }

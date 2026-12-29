@@ -459,6 +459,12 @@ describe('fetchPresence / postPresence — presence is asked, not gossiped (D8)'
     expect(out).toHaveLength(2 * pubs.length);                      // ≤ one per account per relay
   });
 
+  it('hands on what a relay counted, with the accounts it was asked for', async () => {
+    const heard: unknown[] = [];
+    await fetchPresence(['https://r1'], 'testnet', ['a', 'b'], (async () => ok({ beacons: [], got: [['a', 5]] })) as unknown as typeof fetch, 1_000, undefined, undefined, (g, of) => heard.push([g, of]));
+    expect(heard).toEqual([[[['a', 5]], ['a', 'b']]]);
+  });
+
   it('never throws: an unreachable relay is absent and reported', async () => {
     const seen: Array<[string, boolean]> = [];
     const fetchFn = (async (url: string) => {

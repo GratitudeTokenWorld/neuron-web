@@ -228,6 +228,46 @@ describe('an owner\'s lines', () => {
   });
 });
 
+describe('who got files lately', () => {
+  const MB = 1024 ** 2, at = D * DAY, rich = { personOf: (p: Hex) => p as Hex | undefined, reservedOf: () => 100 * MB };
+  const put = (to: Array<[Key, number]>, now: number, of = owner, a = rich) => relays[0].mod.acceptLines(N, give(to, now, of), a, now);
+  const got = (now = at, a = rich, r = relays[0].mod) => Object.fromEntries(r.intakesOf(N, [h1.pub, h2.pub, other.pub], a, now).map(([p, b]) => [p, Math.round(b / MB)]));
+
+  it('is counted from the line an owner put up, by what it grew, halved every week', () => {
+    put([[h1, 40 * MB]], at); put([[h1, 40 * MB]], at + 1); put([[h1, 10 * MB]], at + 2); put([[h1, 30 * MB]], at + 3);
+    expect(got()).toEqual({ [h1.pub]: 60 });
+    expect(got(at + 7 * DAY)).toEqual({ [h1.pub]: 30 });
+    expect(relays[0].mod.intakesOf('mainnet', [h1.pub], rich, at)).toEqual([]);
+  });
+
+  it('belongs to the person, whichever device got it; nobody sends themselves to the back, and a stranger\'s key is not counted', () => {
+    const one = { ...rich, personOf: (p: Hex) => (p === h2.pub ? h1.pub : p === other.pub ? undefined : p) };
+    put([[h2, 40 * MB], [other, 50 * MB]], at, owner, one);
+    expect(got(at, one)).toEqual({ [h1.pub]: 40, [h2.pub]: 40 });
+    put([[h1, 90 * MB]], at, h2, one);
+    expect(got(at, one)).toEqual({ [h1.pub]: 40, [h2.pub]: 40 });
+  });
+
+  it('an owner that puts lines up and takes them down again sends others back by no more than it pays to have kept', () => {
+    for (let i = 0; i < 40; i++) { put([[h1, 500 * MB]], at + 4 * i); put([[h1, 0]], at + 4 * i + 1); put([[h2, 500 * MB]], at + 4 * i + 2); put([[h2, 0]], at + 4 * i + 3); }
+    const g = got();
+    expect(g[h1.pub]! + g[h2.pub]!).toBe(1000);
+    put([[h1, 1]], at, other, { ...rich, reservedOf: () => 0 });
+    expect(got()).toEqual(g);
+  });
+
+  it('outlives a restart, and is forgotten once it is nothing', async () => {
+    put([[h1, 40 * MB]], at);
+    await relays[0].mod.saveDayPay();
+    relays[0].mod = await start(relays[0].key, relays[0].file);
+    expect(got()).toEqual({ [h1.pub]: 40 });
+    await tick(at + 50 * DAY, [relays[0]]);
+    await relays[0].mod.saveDayPay();
+    const disk = JSON.parse(await fs.readFile(relays[0].file, 'utf8')) as Array<[string, { got: unknown[]; gave: unknown[] }]>;
+    expect([disk[0]![1].got, disk[0]![1].gave]).toEqual([[], []]);
+  });
+});
+
 describe('a holder\'s shelf', () => {
   it('is one a day, of lines that are there, with the root they give', () => {
     const now = D * DAY, take = (post: unknown, a = archive) => relays[0].mod.acceptShelf(N, post, a, now);

@@ -76,7 +76,7 @@ afterEach(() => { for (const s of stops.splice(0)) s(); net.servers.clear(); net
 
 export type Inner = {
   files: { index: Map<string, FileIndexRecord> }; holderLists: { publishDue(): Promise<number> }; watch: { round(): Promise<number> };
-  dayShelf: DayShelfKeeper; dayChecker: DayChecker; ownerLines: OwnerLines; ownCheck: OwnCheck; shelfCheckDeps: ShelfCheckDeps; timedCheckDeps: TimedCheckDeps; trackedCids: Map<string, TrackedCid>; standIn: { deps: { graceMs?: number } }; lastPresenceAsk: number; retryUnconfirmedDistributions(): Promise<void>;
+  intakes: { by: Map<string, { bytes: number }> }; dayShelf: DayShelfKeeper; dayChecker: DayChecker; ownerLines: OwnerLines; ownCheck: OwnCheck; shelfCheckDeps: ShelfCheckDeps; timedCheckDeps: TimedCheckDeps; trackedCids: Map<string, TrackedCid>; standIn: { deps: { graceMs?: number } }; lastPresenceAsk: number; retryUnconfirmedDistributions(): Promise<void>;
 };
 
 export type World = Awaited<ReturnType<typeof world>>;

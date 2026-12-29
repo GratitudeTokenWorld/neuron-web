@@ -24,6 +24,8 @@ export interface Device {
   place: Place; lat: number; lon: number; offered: number; used: number;
   /** When it last got a file, or joined: its place in the line (`line`). */
   since?: number;
+  /** What it got lately, a count that halves (`least`). */
+  got?: number; gotAt?: number;
   /** One of a group that joined to get whole files among themselves (`ringCapture`). */
   ring?: boolean;
   /** Says it has waited for ever, whatever it got (`ringCapture` with `lie`). */
@@ -126,6 +128,31 @@ export function queued(d = 16, near = 0.5, space = true): Rule {
       const best = far.filter(x => x.km >= near * most).reduce((a, x) => waited(x.c) > waited(a.c) ? x : a).c;
       left.splice(left.indexOf(best), 1);
       best.since = now;
+      out.push(best);
+    }
+    return out;
+  };
+}
+
+/**
+ * The app (network/storage/selection.ts → pickSpread; engine/content/intake.ts): `queued` with a line others keep. Of the drawn that are far enough, the one
+ * that got least lately for its free space, in steps of `step`; within a step the farthest. `halfLife` in files placed. A `liar` hides what it got.
+ */
+export function least(halfLife = 700, d = 16, near = 0.5, step = 0.05, top = 4): Rule {
+  let now = 0;
+  const load = (x: Device) => (x.liar ? 0 : Math.floor((x.got ?? 0) * 0.5 ** ((now - (x.gotAt ?? 0)) / halfLife) / free(x) / step));
+  return (ds, copies, size, rand) => {
+    now++;
+    const left = ds.filter(x => free(x) >= size), out: Device[] = [];
+    while (out.length < copies && left.length) {
+      const seen = new Set<Device>();
+      for (let i = 0; i < d; i++) seen.add(draw(left, free, rand)!);
+      const far = [...seen].map(c => ({ c, load: load(c), km: out.length ? Math.min(...out.map(x => km(x, c))) : 0 }));
+      const most = Math.max(...far.map(x => x.km));
+      const best = far.filter(x => x.km >= near * most).sort((a, b) => b.km - a.km).slice(0, top).reduce((a, x) => (x.load < a.load || (x.load === a.load && x.km > a.km) ? x : a)).c;
+      left.splice(left.indexOf(best), 1);
+      best.got = (best.got ?? 0) * 0.5 ** ((now - (best.gotAt ?? 0)) / halfLife) + size;
+      best.gotAt = now;
       out.push(best);
     }
     return out;

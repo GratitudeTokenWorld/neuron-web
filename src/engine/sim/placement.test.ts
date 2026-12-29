@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { farthest, fillNetwork, heatCopies, km, line, mostFree, network, queued, ringCapture, rng, serve, spread, today } from './placement';
+import { farthest, fillNetwork, heatCopies, km, least, line, mostFree, network, queued, ringCapture, rng, serve, spread, today } from './placement';
 
 const run = (rule: Parameters<typeof fillNetwork>[0]) => fillNetwork(rule, { devices: 1000, target: 0.3 });
 
@@ -58,6 +58,19 @@ describe('where copies go', () => {
     expect(honest.copies).toBeLessThan(0.45);
     expect(lie.copies).toBeGreaterThan(0.6);
     expect(lie.half).toBeGreaterThan(0.85);
+  });
+
+  it('the line as built, kept by others: as even as without it, regions fill more alike, and hiding what one got brings little', () => {
+    const now = run(spread(16)), fifo = run(least());
+    expect(fifo.placed).toBe(1);
+    expect(fifo.apartKm).toBeGreaterThan(0.9 * now.apartKm);
+    expect(fifo.oneContinent).toBeLessThan(0.01);
+    expect(Math.abs(fifo.fillSmall - fifo.fillServer)).toBeLessThan(0.08);
+    expect(fifo.fillMostArea).toBeLessThan(0.8 * now.fillMostArea);
+    const o = { ring: 50, files: 400 }, joined = ringCapture(least(), o), hides = ringCapture(least(), { ...o, lie: true });
+    expect(joined.copies).toBeLessThan(0.4);
+    expect(hides.copies).toBeLessThan(0.45);
+    expect(hides.all).toBe(0);
   });
 
   it('extra copies by heat keep the busiest copy near the mean wherever the readers are, and keep the first ten', () => {

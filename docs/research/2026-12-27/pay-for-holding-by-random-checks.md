@@ -167,6 +167,18 @@ files whole; honest about it, 29 %; without any line, 33 %. So the app now picks
 line waits for evidence: the relays could note when a device last signed for a new file, from the receipts uploaders already get, which it cannot deny. That fits the step in which
 places and space are proven, (3) below. Without the line one device in twenty waits 3,150 files for its next one, with it 1,310 (`waited.mts`, 5,000 files).
 
+**The line as built** (2026-12-29, `least`, DERIVED). The relays do see who was given what: from the owners' paid lines, which the device cannot deny. They count
+bytes, halved every week, a person's devices together; of the four farthest of the 16, the person that got least for its free space is next, in steps of a twentieth of that
+space. 1,000 devices filled to 30 %, then 50 of them (each stating 1 TB, a fifth of all space) joining at once:
+
+| Rule | Between copies | Small devices / servers | Fullest continent | The 50 get | The 50, hiding what they got |
+|---|---|---|---|---|---|
+| Best of 16, no line | 3,933 km | 32 % / 27 % | 95 % | 28 % | – |
+| **As built** | 3,644 km | 33 % / 28 % | 65 % | 32 % | 37 % |
+| The same with all 16 in line and steps of a hundredth | 3,589 km | 35 % / 28 % | 65 % | 39 % | 74 % |
+
+A plain date of the last new file, as first proposed, would let one byte send a device to the back, and would send a phone and a server there for the same file.
+
 **Extra copies by heat.** Each goes to the place with the most reads per copy already there, to a device drawn by free
 space. The first ten never move. With 100 copies and 60 % of the readers in one place, the busiest copy serves 2 times the
 average, against 10 to 30 times when the extra copies are only spread evenly.

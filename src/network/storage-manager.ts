@@ -49,6 +49,7 @@ import {
   type StorageReceipt, type CacheRequest, type DeleteRequest, type ReplaceRequest, type TrackedCid,
   type StorageMessageKind,
 } from './storage/types';
+import { Intakes } from './storage/intakes';
 import { selectionCandidates, pickSpread, fallbackAddrs, declaredDomain } from './storage/selection';
 import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './storage/ownership';
 import { blockToBase64 } from '../engine/core/block-codec';
@@ -110,7 +111,7 @@ import { kv } from './kv';
 export interface PresenceTransport {
   post(envelope: unknown): Promise<unknown>;
   /** Beacons the relays hold for `pubs`, unverified; `onBeacons` gets each relay's share as it arrives. */
-  fetch(pubs: readonly string[], onBeacons?: (beacons: unknown[]) => void): Promise<unknown[]>;
+  fetch(pubs: readonly string[], onBeacons?: (beacons: unknown[]) => void, onGot?: (got: unknown, asked: readonly string[]) => void): Promise<unknown[]>;
 }
 
 /**
@@ -207,6 +208,9 @@ export class StorageManager extends EventEmitter {
    * injected by node.ts, which owns the relay bases. Unset: no presence I/O.
    */
   private presenceTransport?: PresenceTransport;
+
+  /** What each provider got to keep lately: whose turn it is (selection.ts → pickSpread). */
+  private readonly intakes = new Intakes();
 
   /** Holders a receipt named, queued for this owner's own probe (nominations.ts, D7). */
   private readonly nominations: Nominations;
@@ -668,6 +672,7 @@ export class StorageManager extends EventEmitter {
     }
     this.observed.sweep(now);
     this.nominations.sweep(now);
+    this.intakes.sweep(pub => !!this.providerOf(pub), now);
     // A proof is kept as long as its holder: known, holding, or asked to hold.
     this.proofs.sweep(pub => !!this.providerOf(pub) || this.isHolder(pub));
     // Co-failure history: silent past retention, or no longer a known provider.
@@ -912,7 +917,7 @@ export class StorageManager extends EventEmitter {
     };
     // Applied as they come only for a read that waits; the final pass is the count, over all of them.
     const early = onAnswer && ((beacons: unknown[]) => { apply(beacons); onAnswer(); });
-    return apply(await this.presenceTransport.fetch([...asked], early).catch(() => []));
+    return apply(await this.presenceTransport.fetch([...asked], early, (got, of) => this.intakes.heard(got, of)).catch(() => []));
   }
 
   /**
@@ -1521,6 +1526,7 @@ export class StorageManager extends EventEmitter {
         `${p.pub.slice(0, 12)}… cap=${p.capacityGB}GB score=${p.score.toFixed(3)} country=${p.countryCode ?? '?'}`));
     }
 
+    const gotOf = (pub: string) => this.intakes.of(pub);
     const picked: StorageProvider[] = [], take = (p: StorageProvider) => {
       picked.push(p); near.push(p); used.add(domainOf(p.pub)!); used.add(declaredDomain(p));
     };
@@ -1528,10 +1534,18 @@ export class StorageManager extends EventEmitter {
       const p = candidates.find(c => c.pub === pub);
       if (picked.length < count && p && !after.has(pub) && !used.has(domainOf(pub)!) && !used.has(declaredDomain(p))) take(p);
     }
-    const rest = pickSpread(candidates.filter(p => !after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near });
+    const rest = pickSpread(candidates.filter(p => !after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near, gotOf });
     rest.forEach(take);
     if (picked.length >= count || after.size === 0) return picked;
-    return [...picked, ...pickSpread(candidates.filter(p => after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near })];
+    return [...picked, ...pickSpread(candidates.filter(p => after.has(p.pub)), count - picked.length, Math.random, { domainOf, used, near, gotOf })];
+  }
+
+  /** These were just asked to keep a file: they are behind the others now. Its pieces are all one size but the last. */
+  private noteGiven(to: readonly StorageProvider[], cid: string, additionalCids: readonly string[]): void {
+    void (async () => {
+      const size = await this.store.blockSize(additionalCids[0] ?? cid) ?? 0;
+      this.intakes.gave(to.map(p => p.pub), size * Math.max(1, additionalCids.length));
+    })().catch(() => {});
   }
 
   /** Remote providers holding a live lease, addressed or not. */
@@ -1663,6 +1677,7 @@ export class StorageManager extends EventEmitter {
       if (this.trackedCids.get(cid) === tracked) this.saveTracked(cid, tracked);
       const fallbackCount = request.confirmedProviderSmokeAddrs?.length ?? 0;
       this.deliver('cache', request, request.targetProviders);
+      this.noteGiven(additional, cid, tracked.additionalCids);
       void pushBlocksToProviders(this.store, cid, tracked.additionalCids, additional).catch(() => {}).finally(pushed);
       console.log(`[StorageManager] Re-replication: ${cid.slice(0, 16)}... at ${live}/${target} live `
         + `(${tracked.confirmedProviders.size} confirmed ever) → adding ${additional.length} providers `
@@ -1763,6 +1778,7 @@ export class StorageManager extends EventEmitter {
     console.log(`[StorageManager] distributeContent: uploaderSmokeAddr=${request.uploaderSmokeAddr ?? '(none)'} sending CacheRequest to ${providers.length} providers: ${providers.map(p => p.pub.slice(0, 12)).join(', ')}`);
 
     this.deliver('cache', request, request.targetProviders);
+    this.noteGiven(providers, cid, additionalCids);
 
     // Push too (unawaited) — see pushBlocksToProviders.
     if (!released) {

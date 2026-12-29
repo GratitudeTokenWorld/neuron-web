@@ -102,6 +102,29 @@ describe('pickSpread', () => {
     expect(n.get('m0')! / 2_000).toBeLessThan(2.7 / 21);
   });
 
+  const GB = 1024 ** 3, got = (g: Record<string, number>) => ({ gotOf: (pub: string) => (g[pub] ?? 0) * GB });
+
+  it('first in, first out: of those far enough apart, the one that got least lately for its free space', () => {
+    const near = [{ countryCode: 'Europe/London' }], two = [at('seoul', 'Asia/Seoul', { capacityGB: 100 }), at('tokyo', 'Asia/Tokyo', { capacityGB: 100 })];
+    expect(tally(two, 1, { near }).seoul!).toBeLessThan(20);                            // Tokyo is a little farther
+    expect(tally(two, 1, { near, ...got({ tokyo: 10 }) }).seoul!).toBeGreaterThan(280);
+    expect(tally(two, 1, { near, ...got({ tokyo: 4 }) }).seoul!).toBeLessThan(20);      // a few files move nobody
+    // The same 10 GB are much for a phone and little for a server.
+    const sizes = [at('phone', 'Asia/Tokyo', { capacityGB: 60 }), at('server', 'Asia/Seoul', { capacityGB: 900 })];
+    expect(tally(sizes, 1, { near, ...got({ phone: 10, server: 10 }) }).server!).toBeGreaterThan(290);
+  });
+
+  it('distance comes first: whoever got nothing does not take a copy next to another', () => {
+    const fleet = [at('paris', 'Europe/Paris'), at('tokyo', 'Asia/Tokyo')];
+    expect(tally(fleet, 1, { near: [{ countryCode: 'Europe/London' }], ...got({ tokyo: 9 }) })).toEqual({ paris: 0, tokyo: 300 });
+  });
+
+  it('what one device got counts for all its person\'s devices: a new one is not first in line', () => {
+    const fleet = [at('old', 'Asia/Tokyo'), at('new', 'Asia/Tokyo'), at('other', 'Asia/Seoul', { capacityGB: 20 })];
+    const n = tally(fleet, 1, { near: [{ countryCode: 'Europe/London' }], domainOf: pub => (pub === 'other' ? 'other' : 'one'), ...got({ old: 5 }) });
+    expect(n.other!).toBeGreaterThan(290);
+  });
+
   it('one that tells no place is asked, but a crowd of them does not get the places its number would bring', () => {
     const quiet = Array.from({ length: 20 }, (_, i) => at(`q${i}`, undefined));
     const fleet = [...quiet, at('london', 'Europe/London'), at('tokyo', 'Asia/Tokyo'), at('lima', 'America/Lima')];
