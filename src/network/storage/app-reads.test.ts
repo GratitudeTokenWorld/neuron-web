@@ -109,6 +109,7 @@ function memoryStore(): { store: SmokeStore; files: Map<string, Uint8Array> } {
     read: async (p: string) => { const f = files.get(p); if (!f) throw new Error(`ENOENT ${p}`); return f; },
     write: async (p: string, d: Uint8Array) => { files.set(p, d); },
     delete: async (p: string) => { files.delete(p); },
+    readdir: async (dir: string) => [...files.keys()].filter(p => p.startsWith(`${dir}/`)).map(p => p.slice(dir.length + 1)),
   };
   const store = new SmokeStore('ws://unused');
   Object.assign(store as unknown as Record<string, unknown>, { fs, started: true, network });

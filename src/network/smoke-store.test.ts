@@ -604,7 +604,6 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
     async function reader(room = Infinity) {
       quiet();
       const t = await servedBy(new Uint8Array(3000).map((_, i) => i * 7));
-      t.records.readdir = async (dir: string) => [...t.files.keys()].filter(p => p.startsWith(`${dir}/`)).map(p => p.slice(dir.length + 1));
       const used = () => [...t.held.values()].reduce((n, d) => n + d.byteLength, 0);
       Object.assign(t.blocks, { lease: undefined, bytesUsed: async () => used() });
       t.blocks.write.mockImplementation(async (c: string, d: Uint8Array) => {
