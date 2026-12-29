@@ -160,6 +160,53 @@ describe('NeuronChainAPI — a payment', () => {
   });
 });
 
+describe('NeuronChainAPI — a file given out', () => {
+  /** What the store says of each root; the record as the storage manager keeps it. */
+  function files(described: Record<string, { size: number; mimeType: string; encrypted: boolean }>) {
+    const api = new NeuronChainAPI('testnet'), node = (api as unknown as { node: NeuronNode }).node, did: string[] = [], index = new Map<string, { uploaderPub: string }>();
+    Object.assign(node.store, {
+      isStarted: () => true, blockSize: async () => 700,
+      checkAvailability: async (cid: string) => { did.push('described'); return { available: true, isStream: false, meta: described[cid] }; },
+    });
+    const announce = vi.fn(async (cid: string, _size: number, _mime: string | undefined, uploaderPub: string) => { did.push('recorded'); index.set(cid, { uploaderPub }); });
+    Object.assign(node.storage, { getFileIndex: () => index, announceFile: announce });
+    const out = async () => { did.push('sent'); return { providers: ['h'] }; };
+    vi.spyOn(node, 'distributeContent').mockImplementation(out);
+    vi.spyOn(node, 'replaceContent').mockImplementation(out);
+    return { api, announce, did, index };
+  }
+  const keys = {} as never;
+
+  it('is entered in its owner\'s record, public only when it is readable without a key', async () => {
+    const f = files({ open: { size: 5, mimeType: 'image/png', encrypted: false }, shut: { size: 6, mimeType: 'text/plain', encrypted: true } });
+    expect(await f.api.distributeContent(['open', 'inner'], 'me', keys)).toEqual({ providers: ['h'] });
+    await f.api.distributeContent('shut', 'me', keys);
+    expect(f.announce.mock.calls).toEqual([['open', 5, 'image/png', 'me', keys, true], ['shut', 6, 'text/plain', 'me', keys, false]]);
+    expect(f.did).toEqual(['described', 'sent', 'recorded', 'described', 'sent', 'recorded']);
+  });
+
+  it('with no description, as JSON has none, is private and as large as its blocks', async () => {
+    const f = files({});
+    await f.api.distributeContent(['a', 'b'], 'me', keys);
+    expect(f.announce.mock.calls).toEqual([['a', 1_400, undefined, 'me', keys, false]]);
+  });
+
+  it('is recorded once, however often it is given out; a new version is recorded as well', async () => {
+    const f = files({ v1: { size: 5, mimeType: 'a/b', encrypted: true }, v2: { size: 9, mimeType: 'a/b', encrypted: true } });
+    await f.api.distributeContent('v1', 'me', keys);
+    await f.api.distributeContent('v1', 'me', keys);
+    await f.api.replaceContent(['v1'], ['v2'], 'me', keys);
+    expect(f.announce.mock.calls.map(c => c[0])).toEqual(['v1', 'v2']);
+  });
+
+  it('that could not be placed yet is recorded all the same: it is stored here and goes out later', async () => {
+    const f = files({ v1: { size: 5, mimeType: 'a/b', encrypted: true } });
+    vi.spyOn((f.api as unknown as { node: NeuronNode }).node, 'distributeContent').mockResolvedValue({ providers: [], error: 'no providers' });
+    expect(await f.api.distributeContent('v1', 'me', keys)).toEqual({ providers: [], error: 'no providers' });
+    expect(f.announce).toHaveBeenCalledOnce();
+  });
+});
+
 describe('NeuronChainAPI — every read learns the file\'s sources first (S63)', () => {
   it('for each read method, before the store is asked', async () => {
     const api = new NeuronChainAPI('testnet');

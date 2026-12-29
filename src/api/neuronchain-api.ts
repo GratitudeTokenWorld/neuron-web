@@ -259,7 +259,25 @@ export class NeuronChainAPI extends EventEmitter {
     keys: KeyPair,
   ): Promise<{ providers: string[]; error?: string }> {
     if (!this.node.store.isStarted()) throw new Error('Node not started');
-    return this.node.replaceContent(oldCids, newCids, ownerPub, keys);
+    return this.recorded(newCids, ownerPub, keys, () => this.node.replaceContent(oldCids, newCids, ownerPub, keys));
+  }
+
+  /**
+   * Distributes, and enters the file in its owner's signed record: only a file in it is on a line, and a holder treats one on no line as a spare
+   * (ARCHITECTURE.md §9). Described before it is sent out, while its first block is surely here. Public only if it is readable without a key.
+   */
+  private async recorded<T>(cids: string[], owner: string, keys: KeyPair, distribute: () => Promise<T>): Promise<T> {
+    const { store, storage } = this.node, [cid] = cids;
+    if (!cid || storage.getFileIndex().get(cid)?.uploaderPub === owner) return distribute();
+    const { meta } = await store.checkAvailability(cid, keys);
+    let size = meta?.size;
+    if (!Number.isSafeInteger(size) || size! < 0) {      // JSON and text have no description
+      size = 0;
+      for (const c of cids) size += await store.blockSize(c) ?? 0;
+    }
+    const result = await distribute();
+    await storage.announceFile(cid, size!, meta?.mimeType, owner, keys, meta?.encrypted === false);
+    return result;
   }
 
   /** Store a JSON object encrypted. Returns CID. */
@@ -404,10 +422,11 @@ export class NeuronChainAPI extends EventEmitter {
 
   /**
    * Distribute CIDs to up to 10 providers, who fetch them over HTTP-over-WebRTC
-   * and pin them. Pass both the meta CID and contentCid. Returns the chosen pubs.
+   * and pin them. Pass both the meta CID and contentCid. Returns the chosen pubs. The file joins the owner's signed
+   * record, which its storage fee is counted from: a `storage-commit` follows.
    */
   async distributeContent(cids: string | string[], uploaderPub: string, keys: KeyPair): Promise<{ providers: string[]; error?: string }> {
-    return this.node.distributeContent(cids, uploaderPub, keys);
+    return this.recorded([cids].flat(), uploaderPub, keys, () => this.node.distributeContent(cids, uploaderPub, keys));
   }
 
   // ── Block explorer ────────────────────────────────────────────────────────

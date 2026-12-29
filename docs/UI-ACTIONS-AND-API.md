@@ -22,7 +22,7 @@ By safety: 20 are safe as they are, 24 need a confirmation or a limit, 16 must s
 
 What has to change, in five lines:
 
-1. **Repair what is there.** The NFT methods want another key shape than the rest, and a file published through the API is left out of its owner's record (C1, C2).
+1. **Repair what is there.** The NFT methods want another key shape than the rest (C1). That a file published through the API was left out of its owner's record is repaired since 2026-12-29 (C2).
 2. **Take the app's logic out of the screens** and give it one complete, versioned API that the UI itself uses (C3 to C6).
 3. **Keep the keys away from apps.** A *signer* holds the keys, shows what is asked and signs. Apps send requests, never keys (C7, C8, C11).
 4. **Let an app have its own small account**: a sub-account with its own key, its own money and an off switch. The chain already has this (C9).
@@ -83,10 +83,9 @@ send, mint, transfer and burn through the public class only; malformed amounts. 
 ### C2. One operation to publish, replace and remove a file (medium)
 
 **Missing now.** The UI makes three calls: store, `distributeContent`, then `node.storage.announceFile`. The third puts the
-file in the owner's signed record and schedules the `storage-commit`. The API has only the first two. `OwnerLines` takes its
-files from that record (`filesOf`, [`storage-manager.ts`](../src/network/storage-manager.ts)), so a file published through the API is on no
-line: holders treat it as a spare, which does not count and goes first when room is needed
-([ARCHITECTURE.md](ARCHITECTURE.md) §9). `replaceContent` has the same hole for the new version.
+file in the owner's signed record and schedules the `storage-commit`. The API had only the first two, so a file
+published through it was on no line and its holders treated it as a spare ([ARCHITECTURE.md](ARCHITECTURE.md) §9). **Repaired 2026-12-29:** `distributeContent` and
+`replaceContent` of the API enter the file in the record. What is still missing is one call for the whole, the cost beforehand, and the list of one's files.
 
 **Change**
 ```ts
@@ -446,7 +445,7 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 | A59 | See providers and network figures | `getStorageProviders`, `getLiveStorageProviders`; the file count is `node.lookupFiles` | none | part | Safe | C4 |
 | A60 | Choose file, type, visibility, name; preview | Form only | none | no | Out: each UI's own | - |
 | A61 | Check JSON text | Form only | none | no | Out: each UI's own | - |
-| A62 | Publish a file | `storeContent` or `storeContentPublic`, `distributeContent`; the announcement is missing; `storage-commit` block; WebRTC to holders | account | part | Limit | C2, C8 |
+| A62 | Publish a file | `storeContent` or `storeContentPublic`, `distributeContent`, which records it too; `storage-commit` block; WebRTC to holders | account | part | Limit | C2, C8 |
 | A63 | Warning: too few places for this file | `ledger.checkPublishFeasibility` | none | internal | Safe | C2 |
 | A64 | Fetch a file by CID | `retrieveContentAuto`; `/files`, WebRTC | none; own private files need the content key | yes | Limit | C7 for private files |
 | A65 | Play a large file | Service worker, `registerStreamURL` | the same | internal | Limit | C12 |
@@ -455,7 +454,7 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 | A68 | List own files and their copies | `storage.getFileIndex`, `holderCounts`; the UI also keeps its own list | none | internal | Limit | C2 |
 | A69 | Use a CID from the list | Fills a field | none | no | Out: each UI's own | - |
 | A70 | Distribute again | `distributeContent` | account | yes | Limit | C2 |
-| A71 | Replace a file | `replaceContent`; the new version is not announced | account | part | Limit | C2, C8 |
+| A71 | Replace a file | `replaceContent` | account | part | Limit | C2, C8 |
 | A72 | Remove a file | `deleteContent`; signed request to holders and relays | account | yes | Limit | C2, C8 |
 | A73 | Clear the list (the files stay) | Local list | none | no | Out: each UI's own | - |
 
