@@ -12,7 +12,7 @@ describe('the escrow, over years', () => {
 
   it('the run is not an idle one: people earn, get back, are refused, lose what they never collect', () => {
     const rs = Array.from({ length: 5 }, (_, i) => runEscrow({ seed: i + 1, periods: 40 }));
-    for (const k of ['burned', 'collected', 'back', 'pot'] as const) expect(rs.every(r => r[k] > 0n), k).toBe(true);
+    for (const k of ['burned', 'collected', 'back', 'expired'] as const) expect(rs.every(r => r[k] > 0n), k).toBe(true);
     expect(rs.some(r => r.refused > 0)).toBe(true);
   });
 

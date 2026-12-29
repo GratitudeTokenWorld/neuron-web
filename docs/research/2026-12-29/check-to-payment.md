@@ -32,7 +32,7 @@ bytes and day, `D1` this one's day, `fee(B)` = 1/30 of 10 UNIT per GiB beyond th
 checkpoint that takes 334 days back until a close has paid them: UNIT from nothing (shown by a script; a crash at the wrong moment does the same). The cosignatures so move out of what the block's hash covers.
 
 So the stock of a storer that stays away drains by itself, one can lock for a year ahead, and holders read the coverage from the chain. The app writes a
-checkpoint the day something was added, one a day at most. The charge of D2, taken by each block, goes.
+checkpoint on the second day after something was added, before the grace ends: one for every two days of uploads at most, and none where nothing changed (a smaller chain comes first, 2026-12-29). The charge of D2, taken by each block, goes.
 
 ## 2. What is paid for
 
@@ -40,7 +40,8 @@ checkpoint the day something was added, one a day at most. The charge of D2, tak
 hashes only their total lets one fee pay any number of lines); one leaf per holder: `(holder account, filesRoot, bytes)`. `filesRoot` is the same kind of tree over `(block name, size)` of all this holder
 keeps for this owner, and `bytes` is its sum. A block's name is the hash of the whole block and proves no piece of it, so its leaf also has the root over its pieces of 1 KB; the holder works that out itself before it accepts the line. Because of the total, a holder's pay for a day, `bytes ÷ (10 × storedBytes) × fee`, never depends on another's.
 
-- Space for space (decided 2026-12-27) is not in this yet: a person's closed holding would have to count against its fee in the lock rule. With a tenth burned, 11.1 GB held pay for 1 GB, not 10. **Lucian's to decide**, or the netting is taken before the burn.
+- Space for space (decided 2026-12-27; before the burn, 2026-12-29): the burn is taken at the close, from what a person's devices earned beyond what its own storing paid others in that period (`closeRow`). Ten GB held pay for one.
+  Its cost, seen after the answer: a burn on everything earned made self-made files dear, this one does not. A group that has more people than its shelves have strangers can dilute the walk with them for nothing. A line for the owner's own person never pays.
 - The owner sends each holder its leaf and branch. A holder's app keeps an owner's files only while its line covers what it keeps (three days of grace). An
   owner that lists a friend with a large number has no room left for its real holders, and loses its copies.
 - A stand-in has a line in a second tree of the same commit, in order; it is paid from what the owner's holders did not earn that day.
@@ -57,7 +58,7 @@ keeps for this owner, and `bytes` is its sum. A block's name is the hash of the 
 2. *The day's number:* the hash of every referee's `vrfProve(day, hash of all the lists)`. Each gives its value only once it has all lists, so nobody can
    shape a list knowing the number. Each has exactly one valid value and can only withhold it (missing at the close = missing): no number, no paid day for anyone, the fees go back.
 3. *Three seats per holder account:* the three people nearest on a ring to `hash(number, holder account)`, people placed by `hash(number, person)`, never the holder's own.
-4. *With fewer than 20 people in the network* (counted by attested openings, not by that day's list): each referee checks every holder, and a day needs all of them (**Lucian's to decide**, else nothing is paid until then).
+4. *With fewer than 20 people in the network* (counted by attested openings, not by that day's list): each referee checks every holder, and a day needs all of them (decided 2026-12-29).
 
 ## 4. The check
 
@@ -79,14 +80,14 @@ In the period after, a holder sends **every** referee its report: the shelf root
 a receipt. At the end:
 1. each publishes the signed list of reports it has receipted; those on **all** lists count, so all count the same. In the same step they exchange the head of every account that counts, and fetch what they lack: a block that reached only one of them would give two results. Of a fork the common part counts. Left out in spite of a receipt: that is proof against that referee.
 2. each computes, for every storer and day covered by its chain: each line whose holder's day was paid and whose `filesRoot` is on that day's shelf (the previous commit's
-   line counts too, the smaller of the two, since a commit may arrive after the morning); then stand-ins; `b` of it burned; the rest is the storer's again. A shelf leaf the holder cannot
+   line counts too, the smaller of the two, since a commit may arrive after the morning); then stand-ins; the rest is the storer's again. A shelf leaf the holder cannot
    show to be a line of some commit of that owner of the last three days makes its whole day unpaid, or self-made owners would dilute the walk; one that is only outdated is just not paid;
-3. one row per **person**: `(earned, given back)`, all their devices together, so a stolen server cannot collect. The rows' root is signed by k referees and archived with the rows. Only then the reports are dropped.
+3. one row per **person**: `(earned, given back)`, a tenth burned of what was earned beyond what its own storing paid, all their devices together, so a stolen server cannot collect. The rows' root is signed by k referees and archived with the rows. Only then the reports are dropped.
    A referee that lost its disk reads the rows again.
 
 No penalty for a drawn checker that does nothing, until step 4 has measured how often that happens: every rule tried lets a dishonest holder put its own refusal on an honest checker. More seats are the first answer.
 
-**Collecting** is the statement's `paid` and `paidThrough`, exactly like `ubi`: the closed periods since the last time, twelve back at most, and never past one whose root is not signed yet. Only a person's main chain collects. What is not collected goes to the pot for everybody (`PotTable`). A closed row can be paid once,
+**Collecting** is the statement's `paid` and `paidThrough`, exactly like `ubi`: the closed periods since the last time, twelve back at most, and never past one whose root is not signed yet. Only a person's main chain collects. What is not collected in twelve periods expires (2026-12-29): nothing is written for it, and the rows are dropped. A closed row can be paid once,
 because `paidThrough` only rises along the chain.
 
 ## Costs, DERIVED, with one signature check at 2.96 ms (MEASURED on this laptop, plain JavaScript)

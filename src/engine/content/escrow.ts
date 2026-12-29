@@ -15,11 +15,11 @@ import { STORAGE_CHARGE_MILLI_PER_GB_PERIOD } from './storage-charge.js';
 export const PERIOD_DAYS = 30;
 /** Copies the fee is divided by. */
 export const PAID_COPIES = 10;
-/** Of what holders earn, in hundredths. PROPOSED, Lucian's to decide. */
+/** Of what a person earns beyond what its own storing paid others, in hundredths (DECISIONS 2026-12-29). */
 export const BURN_PERCENT = 10;
 /** Days a holder keeps what is stored beyond the last checkpoint, the day it was added being the first: copies must not wait for a checkpoint. */
 export const GRACE_DAYS = 3;
-/** Closed periods one can still collect; older go to the pot for everybody. */
+/** Closed periods one can still collect. An older row is dropped and its UNIT is gone: the fee left the storer's lock long ago, so nothing is written or counted for it (DECISIONS 2026-12-29). */
 export const COLLECT_PERIODS = 12;
 
 /** What a checkpoint leaves: in escrow, stored, and its day. */
@@ -64,7 +64,8 @@ export function lockError(before: Lock, next: Lock, spendable: bigint): string |
 }
 
 export interface Share { holder: string; bytes: number }
-export interface DaySplit { earned: Map<string, bigint>; burned: bigint; back: bigint }
+/** `earned`: before the burn, which is taken from a person's whole period ({@link closeRow}). */
+export interface DaySplit { earned: Map<string, bigint>; back: bigint }
 
 /**
  * One storer's day: `paid` by its lock, for the `storedBytes` of its last checkpoint, among that commit's lines whose holder passed. A holder's part
@@ -73,20 +74,29 @@ export interface DaySplit { earned: Map<string, bigint>; burned: bigint; back: b
  */
 export function splitDay(paid: bigint, storedBytes: number, lines: readonly Share[], standIns: readonly Share[] = []): DaySplit {
   const earned = new Map<string, bigint>();
-  let left = paid, burned = 0n;
+  let left = paid;
   if (lines.reduce((s, l) => s + l.bytes, 0) > PAID_COPIES * storedBytes) throw new RangeError('more lines than the fee is for');
   if (storedBytes > 0) {
     for (const { holder, bytes } of [...lines, ...standIns]) {
-      const part = min(left, (paid * BigInt(Math.max(0, bytes))) / (BigInt(storedBytes) * BigInt(PAID_COPIES))), burn = (part * BigInt(BURN_PERCENT) + 99n) / 100n;
-      left -= part; burned += burn;
-      if (part > burn) earned.set(holder, (earned.get(holder) ?? 0n) + part - burn);
+      const part = min(left, (paid * BigInt(Math.max(0, bytes))) / (BigInt(storedBytes) * BigInt(PAID_COPIES)));
+      left -= part;
+      if (part > 0n) earned.set(holder, (earned.get(holder) ?? 0n) + part);
     }
   }
-  return { earned, burned, back: left };
+  return { earned, back: left };
 }
 
-/** One person's row of a closed period. */
+/** One person's row of a closed period, all their devices together. */
 export interface Row { earned: bigint; back: bigint }
+
+/**
+ * A person's period, closed. `gross`: what their devices earned; `spent`: what their own storing paid others in it. Space pays for space 1:10, so only what
+ * was earned beyond that is burned from: 10 GB held pay for 1 GB stored, not 11.1.
+ */
+export function closeRow(gross: bigint, spent: bigint, back: bigint): { row: Row; burned: bigint } {
+  const burned = (max0(gross - spent) * BigInt(BURN_PERCENT) + 99n) / 100n;
+  return { row: { earned: gross - burned, back }, burned };
+}
 
 /**
  * What a checkpoint may collect: every closed period after `through`, `COLLECT_PERIODS` back at most, and none past one that is not closed

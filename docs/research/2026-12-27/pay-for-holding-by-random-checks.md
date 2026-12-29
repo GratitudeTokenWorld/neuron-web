@@ -532,14 +532,14 @@ nothing on disk, 915 GB self-made and 84 GB of strangers' files borrowed when as
    then dilute nothing unless the group has more people than the shelf has strangers: with 100 strangers' files and 30 or 100 people in the group the gain is 0; with 1,000 people against
    100 strangers it is still whole. An account is a person, so people cannot be made up.
 2. *A tenth of the fee is burned* when a day is earned, on the gross amount also where space pays for space. Alone it is not enough (0.04 UNIT per GB left of 0.9, and nearly all with a
-   partner that has the same files 40 ms away; nothing below 60 % stops that). With rule 1 it covers the case of the large group: 0.17 of 0.9 left. **Lucian's to decide**: the holders would get 0.9 UNIT per GB instead of 1.
+   partner that has the same files 40 ms away; nothing below 60 % stops that). With rule 1 it covers the case of the large group: 0.17 of 0.9 left. Decided 2026-12-29: the holders get 0.9 UNIT per GB instead of 1; but the swap of space for space comes before the burn, which takes this rule away for self-made files.
 3. *The owner's own timed check decides where its copies are, never what is paid*: a holder that keeps failing it is replaced. It walks one owner's files only, so nothing dilutes it, but an owner with less than about 200 MB
    on a device can be fooled by fetching all of it first; those are the ones rule 1 covers. It needs the wait on ordinary reads, so it comes with the payment.
 
 Also from the attack: once the number is sent, no answer in time is a failure, not "never met" (or a cheater hangs up and tries again); the paid walk covers exactly the files with
 a locked fee that day, with the owner's signed sizes, since free files and spares would dilute for nothing; nothing about the check is told before the number; the checkers' exemption
 from the wait holds for the check itself, never for block reads; days earned are burned even if never collected; below 20 people nothing is paid on one pass of just anybody, because two friends can pass
-each other for ever (this changes the starting rule decided on 2026-12-27, so it is **Lucian's to decide**: relays as the checkers until then, or logging only).
+each other for ever (this changes the starting rule decided on 2026-12-27, decided 2026-12-29: relays are the checkers until then).
 *Left:* space "filled and proven" must not weigh in the picking while owners pick, because self-made files prove it for the price of the burn: space stays stated, limited per person
 (built: 1 TB of free space a person, all devices together). A liar who never admits to be filling keeps that weight; the signed list of what it holds, which the payment needs anyway, ends it. A partner that really has the same
 file and answers at once still saves a group 4 % of its disks at 1 % of the space, 20 % at 5 %, 35 % at 10 %. Self-made files on top of such a partner 40 ms away bring next to nothing, with rules 1 and 2, where strangers outnumber the group three to one, and most of the pay where the group is the larger. The public number is still needed for who checks, and for extra copies, which are paid

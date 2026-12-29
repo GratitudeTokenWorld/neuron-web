@@ -1,18 +1,18 @@
 /**
  * Does the escrow of check-to-payment.md make or lose a milli? Many people store, change what they store, lock, take back, stay away; days pass or not; two
  * referees close each period, each from the blocks it holds; people collect or forget to. After every period:
- * balances + locks + closed and not collected + burned + pot = what there was at the start.
+ * balances + locks + closed and not collected + burned + expired = what there was at the start.
  *
  * Two mistakes the design had can be put back: `hidden`: the account signs last, so it may keep a cosigned checkpoint to itself until
  * a close has passed; `oneSided`: referees close without exchanging what they hold. That sum says nothing about the price: what a storer
  * bent on paying less gets kept for what it pays is {@link cheapest}. DERIVED, all of it: nothing here is measured on devices.
  */
 
-import { collectable, COLLECT_PERIODS, dayFee, drained, keptOn, lockError, paidOn, PERIOD_DAYS, raiseFee, splitDay, type Lock, type Row } from '../content/escrow.js';
+import { closeRow, collectable, COLLECT_PERIODS, dayFee, drained, keptOn, lockError, paidOn, PERIOD_DAYS, raiseFee, splitDay, type Lock, type Row } from '../content/escrow.js';
 import { GB_BYTES } from '../content/storage-settlement.js';
 
 export interface EscrowRun { people?: number; periods?: number; seed?: number; hidden?: boolean; oneSided?: boolean }
-export interface EscrowResult { start: bigint; end: bigint; burned: bigint; pot: bigint; collected: bigint; back: bigint; /** Periods whose two referees found different rows. */ split: number; refused: number }
+export interface EscrowResult { start: bigint; end: bigint; burned: bigint; expired: bigint; collected: bigint; back: bigint; /** Periods whose two referees found different rows. */ split: number; refused: number }
 
 interface Block { lock: Lock; /** Of the two referees, those it reached. */ at: [boolean, boolean]; /** The day the network first sees it. */ seen: number }
 interface Person { balance: bigint; chain: Block[]; bytes: number; through: number; /** Away, in days: `from` to `to`, longer than anybody may leave it uncollected. */ from: number; to: number }
@@ -32,7 +32,7 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
     ...(i % 4 === 0 ? { from: 90 + pick(90), to: 700 + pick(60) } : { from: 0, to: 0 }),
   }));
   const start = all.reduce((s, p) => s + p.balance, 0n), rows = new Map<number, Row[]>();
-  let burned = 0n, pot = 0n, collected = 0n, back = 0n, split = 0, refused = 0;
+  let burned = 0n, expired = 0n, collected = 0n, back = 0n, split = 0, refused = 0;
 
   const checkpoint = (p: Person, day: number, wants: (left: bigint) => bigint, at: [boolean, boolean], seen = day) => {
     const before = p.chain.at(-1)!.lock, left = before.locked - drained(before, day);
@@ -51,8 +51,7 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
   };
 
   const rowsBy = (referee: 0 | 1 | 'both', today: number, period: number, passes: (holder: number, day: number) => boolean): { rows: Row[]; burned: bigint } => {
-    const out = all.map((): Row => ({ earned: 0n, back: 0n }));
-    let burn = 0n;
+    const sums = all.map(() => ({ gross: 0n, spent: 0n, back: 0n }));
     for (const [i, p] of all.entries()) {
       // What this one holds: its chain up to the first block that did not reach it.
       const gap = referee === 'both' ? -1 : p.chain.findIndex(b => !b.at[referee]), held = (gap < 0 ? p.chain : p.chain.slice(0, gap)).filter(b => b.seen <= today);
@@ -61,11 +60,12 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
         if (!l) continue;
         const paid = paidOn(l, d), lines = Array.from({ length: 11 }, (_, k) => ({ holder: String((i + 1 + k) % people), bytes: k < 10 ? l.bytes : Math.floor(l.bytes / 3) }));
         const s = splitDay(paid, l.bytes, lines.slice(0, 10).filter(h => passes(Number(h.holder), d)), lines.slice(10).filter(h => passes(Number(h.holder), d)));
-        for (const [h, n] of s.earned) out[Number(h)]!.earned += n;
-        out[i]!.back += s.back; burn += s.burned;
+        for (const [h, n] of s.earned) sums[Number(h)]!.gross += n;
+        sums[i]!.back += s.back; sums[i]!.spent += paid - s.back;
       }
     }
-    return { rows: out, burned: burn };
+    const closed = sums.map(s => closeRow(s.gross, s.spent, s.back));
+    return { rows: closed.map(c => c.row), burned: closed.reduce((s, c) => s + c.burned, 0n) };
   };
 
   for (let day = 0; day < periods * PERIOD_DAYS; day++) {
@@ -97,23 +97,23 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
       checkpoint(p, day, left => [left, need, need * 12n, left + 1n, 0n, left + BigInt(pick(100_000))][pick(6)]!, at);
       if (pick(10) === 0) checkpoint(p, day, () => need, at);            // twice a day
     }
-    // What nobody collected in time goes to the pot.
+    // What nobody collected in time is dropped with its row.
     if (day % PERIOD_DAYS === 0) {
       const old = day / PERIOD_DAYS - COLLECT_PERIODS - 1, gone = rows.get(old);
-      if (gone) { for (const [i, r] of gone.entries()) if (all[i]!.through < old) pot += r.earned + r.back; rows.delete(old); }
+      if (gone) { for (const [i, r] of gone.entries()) if (all[i]!.through < old) expired += r.earned + r.back; rows.delete(old); }
     }
   }
 
   // At the end: a last checkpoint for everybody, so every day is in a lock or drained; days drained and not closed are counted as they are.
   const last = periods * PERIOD_DAYS - 1, closed = Math.max(...rows.keys(), -1);
-  let end = burned + pot;
+  let end = burned + expired;
   for (const [i, p] of all.entries()) {
     for (let d = (closed + 1) * PERIOD_DAYS; d <= last; d++) end += paidOn(lastBefore(p.chain, d)!, d);
     const l = p.chain.at(-1)!.lock;
     end += p.balance + l.locked - drained(l, last);
     for (const [q, r] of rows) if (q > p.through) end += r[i]!.earned + r[i]!.back;
   }
-  return { start, end, burned, pot, collected, back, split, refused };
+  return { start, end, burned, expired, collected, back, split, refused };
 }
 
 export interface PriceRun { days?: number; seed?: number; /** Without the fee at the commit, as in the version before. */ free?: boolean }
