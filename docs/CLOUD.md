@@ -92,7 +92,7 @@ before them, at generation 9, had been removed earlier the same day at Lucian's 
 `b2i.2c-2g` (2 vCPU, 2 GB RAM, 40 GB disk), image `base-ubuntu-26.04` (`e321df69-7b8f-4d0b-9375-88a10eb42527`), network `public`,
 key `neuron-ops`, security group `neuron-relay`; no volume, no floating IP. Verified the same day: `g1-resolve-smoke` (93 checks)
 and `backfill-smoke` passed, certificates valid, STUN and TURN answer, no relay restarts. Relay program and app
-updated to `8a224c7` on both on 2026-12-29, relay and app; after the restart both found the same number of the day as before (`[Day]` in the log) (95 checks and `backfill-smoke` passed; opened from both hosts in a browser,
+updated to `1b48374` on both on 2026-12-29 in the evening, without a wipe but for the pay tables (97 checks and `backfill-smoke` passed). Before that: updated to `8a224c7` on both on 2026-12-29, relay and app; after the restart both found the same number of the day as before (`[Day]` in the log) (95 checks and `backfill-smoke` passed; opened from both hosts in a browser,
 connected to both relays). **Not run:** the cross-relay recall race.
 
 A rebuild gets new IPs, peerIds and attester keys, so update the baked addresses and `engine/core/trusted-attesters.ts`, and
@@ -220,6 +220,7 @@ IPs/peerIds you get.
    - STUN/TURN from outside: a STUN Binding Request to `<IP>:3478` answers
      Binding Success; an unauthenticated TURN Allocate answers 401 realm `neuron`;
      `/turn-credentials` → 200;
+   - one after the other, a minute apart (together they run into the relays' limit per address and fail):
    - `npx tsx scripts/g1-resolve-smoke.mts` → ALL CHECKS PASSED (the count is in
      the script's header: 31 per relay + 19 network-wide, 81 with two relays). Since D14 its probe identity is
      signed on each box over ssh (`scripts/probe-identity.mts`), so it needs the
