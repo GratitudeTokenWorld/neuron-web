@@ -18,20 +18,45 @@ index 701bd49..84e25bd 100644
      return new Response(readable, responseInit);
  }
 diff --git a/node_modules/@sinclair/smoke/http/listener.mjs b/node_modules/@sinclair/smoke/http/listener.mjs
-index 3ab6464..0796cc2 100644
+index 3ab6464..4344158 100644
 --- a/node_modules/@sinclair/smoke/http/listener.mjs
 +++ b/node_modules/@sinclair/smoke/http/listener.mjs
-@@ -54,7 +54,8 @@ export class HttpListener {
+@@ -31,11 +31,14 @@ import * as Stream from '../stream/index.mjs';
+ import * as Signal from './signal.mjs';
+ import { HttpServerWebSocket } from './index.mjs';
+ export const UpgradeMap = new WeakMap();
++// neuron-web: requests one peer may have open at a time; a reader asks for 8 parts of a file at once
++const MAX_OPEN_PER_PEER = 128;
+ // prettier-ignore
+ export class HttpListener {
+     #listener;
+     #accept;
+     #options;
++    #open = new Map();
+     constructor(net, options, accept) {
+         this.#listener = net.listen({ port: options.port }, (socket) => this.#onSocket(socket));
+         this.#options = options;
+@@ -54,7 +57,18 @@ export class HttpListener {
      // Internal
      // ----------------------------------------------------------------
      #onSocket(socket) {
 -        this.#onRequest(socket);
 +        // neuron-web: nothing awaits this; a reader gone mid-response or a malformed request would be an unhandled rejection
-+        this.#onRequest(socket).catch(() => socket.close().catch(() => { }));
++        const from = socket.remote.hostname, n = this.#open.get(from) ?? 0;
++        if (n >= MAX_OPEN_PER_PEER)
++            return void socket.close().catch(() => { });
++        this.#open.set(from, n + 1);
++        this.#onRequest(socket).catch(() => socket.close().catch(() => { })).finally(() => {
++            const left = this.#open.get(from) - 1;
++            if (left > 0)
++                this.#open.set(from, left);
++            else
++                this.#open.delete(from);
++        });
      }
      async #readListenerRequestInit(stream) {
          const buffer = await stream.read();
-@@ -76,16 +77,28 @@ export class HttpListener {
+@@ -76,16 +90,28 @@ export class HttpListener {
          const headerEncoded = Buffer.encode(headerData);
          await stream.write(headerEncoded);
          if (response.body === null) {

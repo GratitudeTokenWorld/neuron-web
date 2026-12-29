@@ -7,7 +7,7 @@
 
 import { verify as engineVerify } from '../src/engine/core/keys.js';
 import { MAX_FUTURE_SKEW_MS } from '../src/engine/core/timestamps.js';
-import { isWellFormedFileRecord, payloadFor, tombstoneExpired } from '../src/engine/content/file-index.js';
+import { FILE_QUERY_LIMIT_MAX, isWellFormedFileRecord, payloadFor, selectFileRecords, tombstoneExpired } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import { trimFairest } from '../src/engine/net/bounded-store.js';
 import { ARCHIVE_ENABLED, FILES_FILE, dlog } from './config.js';
@@ -16,7 +16,66 @@ import { atomicWrite, readStoredList } from './persist.js';
 /** An archived row: the uploader's record plus the network it was archived under. */
 export type StoredFileRecord = FileRecord & { network: string };
 
-export const fileStore = new Map<string, StoredFileRecord>();
+interface OfCid { rows: Map<string, StoredFileRecord>; live: number }
+
+/**
+ * The rows, also by CID and by owner: each `/files` question would else read all 200,000 (SCREENING.md §1c). A CID or an owner costs
+ * what it has; only the page of the newest reads them all, so one is kept a while, longer the more rows there are.
+ */
+class FileStore extends Map<string, StoredFileRecord> {
+  private byCid = new Map<string, OfCid>();
+  private byOwner = new Map<string, Map<string, StoredFileRecord>>();
+  private liveCids = new Map<string, number>();
+  private pages = new Map<string, { at: number; page: FileRecord[] }>();
+
+  override set(key: string, r: StoredFileRecord): this {
+    this.delete(key);   // insertion order = last update
+    super.set(key, r);
+    const c = `${r.network}:${r.cid}`, o = `${r.network}:${r.uploaderPub}`;
+    let of = this.byCid.get(c), own = this.byOwner.get(o);
+    if (!of) this.byCid.set(c, of = { rows: new Map(), live: 0 });
+    if (!own) this.byOwner.set(o, own = new Map());
+    of.rows.set(key, r);
+    own.set(key, r);
+    if (!r.removed && of.live++ === 0) this.liveCids.set(r.network, (this.liveCids.get(r.network) ?? 0) + 1);
+    return this;
+  }
+
+  override delete(key: string): boolean {
+    const r = this.get(key);
+    if (!r) return false;
+    super.delete(key);
+    const c = `${r.network}:${r.cid}`, o = `${r.network}:${r.uploaderPub}`, of = this.byCid.get(c)!, own = this.byOwner.get(o)!;
+    of.rows.delete(key);
+    own.delete(key);
+    if (!r.removed && --of.live === 0) this.liveCids.set(r.network, this.liveCids.get(r.network)! - 1);
+    if (of.rows.size === 0) this.byCid.delete(c);
+    if (own.size === 0) this.byOwner.delete(o);
+    return true;
+  }
+
+  override clear(): void {
+    super.clear();
+    for (const m of [this.byCid, this.byOwner, this.liveCids, this.pages]) m.clear();
+  }
+
+  ofCid(network: string, cid: string): StoredFileRecord[] { return [...this.byCid.get(`${network}:${cid}`)?.rows.values() ?? []]; }
+  ofOwner(network: string, owner: string): StoredFileRecord[] { return [...this.byOwner.get(`${network}:${owner}`)?.values() ?? []]; }
+  /** Files with a record that is not withdrawn; however many published one, it is one file. */
+  live(network: string): number { return this.liveCids.get(network) ?? 0; }
+
+  newest(network: string, withdrawn: boolean, limit: number | undefined, now = Date.now()): FileRecord[] {
+    const key = `${network}:${withdrawn}`, known = this.pages.get(key);
+    let page = known?.page;
+    if (!known || !page || now < known.at || now - known.at >= Math.floor(this.size / 40)) {
+      page = selectFileRecords([...this.values()].filter(r => r.network === network), { withdrawn: withdrawn || undefined, limit: FILE_QUERY_LIMIT_MAX });
+      this.pages.set(key, { at: now, page });
+    }
+    return selectFileRecords(page, { withdrawn: withdrawn || undefined, limit });
+  }
+}
+
+export const fileStore = new FileStore();
 let filesDirty = false;
 // Big but bounded, and never silent: past this the humans with most records lose their oldest, AND it is logged.
 export const MAX_FILE_RECORDS = 200_000;
@@ -93,7 +152,6 @@ export async function archiveFileRecord(rec: unknown, network: string, now = Dat
   if (existing && Number(existing.timestamp) >= Number(rec.timestamp)) return false;
   if (!verifyFileSignature(rec.signature, rec.uploaderPub, payloadFor(rec))) return false;
   // A tombstone is stored, not deleted: an absent row cannot tell a holder it was withdrawn.
-  fileStore.delete(key);   // insertion order = last update here
   fileStore.set(key, { ...rec, network });
   filesDirty = true;
   // O(1) per write: expired tombstones go on TOMBSTONE_SWEEP_MS, and the cap

@@ -9,13 +9,13 @@ import { fetch as smokeFetch } from '@sinclair/smoke/http/fetch.mjs';
  */
 
 /** A data channel under the test's control, and smoke's socket on it. */
-function channel() {
+function channel(from = 'stranger') {
   const dc = Object.assign(new EventTarget(), {
     readyState: 'open', bufferedAmount: 0, binaryType: '', label: '5891', sent: [] as Uint8Array[], closes: 0,
     send(b: Uint8Array) { this.sent.push(b); },
     close() { this.closes++; this.readyState = 'closed'; },
   });
-  const peer = { datachannels: new Set([dc]), localAddress: 'server', remoteAddress: 'stranger', bytesSent: 0, bytesReceived: 0 };
+  const peer = { datachannels: new Set([dc]), localAddress: 'server', remoteAddress: from, bytesSent: 0, bytesReceived: 0 };
   const socket = new NetSocket(peer as never, dc as never);
   return { dc, socket, message: (data: unknown) => dc.dispatchEvent(new MessageEvent('message', { data })) };
 }
@@ -28,6 +28,8 @@ const frame = (ordinal: number, body: Uint8Array, length = body.byteLength) => {
 const text = (s: string) => new TextEncoder().encode(s);
 const request = (o: unknown) => frame(0, text(typeof o === 'string' ? o : JSON.stringify(o)));
 
+/** As in the patch. */
+const MAX_OPEN_PER_PEER = 128;
 let unhandled: unknown[];
 const note = (e: unknown) => { unhandled.push(e); };
 beforeEach(() => { unhandled = []; process.on('unhandledRejection', note); });
@@ -75,6 +77,29 @@ describe('the smoke library as patched', () => {
     await settle();
     expect(unhandled).toEqual([]);
     expect(c.dc.closes).toBeGreaterThan(0);
+  });
+
+  it('one peer has at most so many requests open; the next is closed, others are served, and each that ends makes room', async () => {
+    let accept!: (s: unknown) => void, served = 0;
+    const ends: Array<() => void> = [];
+    new HttpListener({ listen: (_o: unknown, cb: (s: unknown) => void) => { accept = cb; return { dispose() {} }; } } as never, { port: 5891 },
+      (() => { served++; return new Promise<Response>(r => { ends.push(() => r(new Response(null))); }); }) as never);
+    const ask = (from: string) => {
+      const c = channel(from);
+      accept(c.socket);
+      c.message(request({ url: '/block/x', method: 'GET', headers: {} }));
+      return c;
+    };
+    const all = Array.from({ length: MAX_OPEN_PER_PEER }, () => ask('greedy'));
+    const over = ask('greedy');
+    await settle();
+    expect([served, over.dc.closes > 0, all.some(c => c.dc.closes > 0)]).toEqual([MAX_OPEN_PER_PEER, true, false]);
+    ask('other');
+    await settle();
+    expect(served).toBe(MAX_OPEN_PER_PEER + 1);
+    all[0]!.dc.readyState = 'closed';
+    ends[0]!();
+    await vi.waitFor(() => { ask('greedy'); expect(served).toBeGreaterThan(MAX_OPEN_PER_PEER + 1); }, { timeout: 3_000 });
   });
 
   describe('a write', () => {

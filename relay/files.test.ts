@@ -1,7 +1,7 @@
 import './test-data-dir.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
-import { payloadFor, tombstoneRetainMs } from '../src/engine/content/file-index.js';
+import { countLiveFiles, payloadFor, selectFileRecords, tombstoneRetainMs } from '../src/engine/content/file-index.js';
 import type { FileRecord } from '../src/engine/content/file-index.js';
 import {
   archiveFileRecord, fileKey, fileStore, retireExpiredTombstones, setFileHumans, MAX_FILE_RECORDS, MAX_FUTURE_SKEW_MS,
@@ -134,5 +134,44 @@ describe('the cap', () => {
       expect(fileStore.has(fileKey('testnet', kept))).toBe(true);
       expect(fileStore.get(fileKey('testnet', gone))?.removed).toBe(true);
     } finally { setFileHumans(() => undefined); vi.restoreAllMocks(); }
+  });
+});
+
+describe('asking by file, by owner, and for the newest', () => {
+  const rec = (i: number, cid: string, owner: string, network = 'testnet', removed?: true) => ({ cid, sizeBytes: 1, timestamp: i, uploaderPub: owner, signature: 's', network, ...(removed && { removed }) });
+
+  it('says what a walk over all rows says, whatever was stored, replaced, withdrawn, deleted or trimmed', () => {
+    let x = 7;
+    const rnd = (n: number) => (x = (x * 1103515245 + 12345) % 2147483648) % n;
+    for (let i = 0; i < 6_000; i++) {
+      const r = rec(i, `c${rnd(40)}`, `o${rnd(15)}`, rnd(5) ? 'testnet' : 'mainnet', rnd(4) ? undefined : true), key = fileKey(r.network, r);
+      if (rnd(6) === 0) fileStore.delete(key); else fileStore.set(key, r);
+      if (i === 3_000) fileStore.clear();
+      if (i % 50) continue;
+      for (const network of ['testnet', 'mainnet']) {
+        const all = [...fileStore.values()].filter(v => v.network === network), c = `c${rnd(40)}`, o = `o${rnd(15)}`;
+        expect(fileStore.live(network)).toBe(countLiveFiles(all));
+        for (const q of [{ cid: c }, { cid: c, owner: o }, { cid: c, withdrawn: true }]) expect(selectFileRecords(fileStore.ofCid(network, c), q)).toEqual(selectFileRecords(all, q));
+        expect(selectFileRecords(fileStore.ofOwner(network, o), { owner: o })).toEqual(selectFileRecords(all, { owner: o }));
+        for (const w of [true, false]) expect(fileStore.newest(network, w, 9, i * 1_000_000)).toEqual(selectFileRecords(all, { withdrawn: w || undefined, limit: 9 }));
+      }
+    }
+    fileStore.clear();
+    expect([fileStore.live('testnet'), fileStore.ofCid('testnet', 'c1'), fileStore.newest('testnet', false, 5)]).toEqual([0, [], []]);
+  });
+
+  it('with many rows, a question about one file or owner reads only theirs, and the newest are read again only now and then', () => {
+    for (let i = 0; i < 20_000; i++) fileStore.set(`testnet:c${i}:o${i % 100}`, rec(i, `c${i}`, `o${i % 100}`));
+    const walks = vi.spyOn(fileStore, 'values');
+    expect(fileStore.ofCid('testnet', 'c7')).toHaveLength(1);
+    expect(fileStore.ofOwner('testnet', 'o7')).toHaveLength(200);
+    expect(fileStore.live('testnet')).toBe(20_000);
+    expect(walks).not.toHaveBeenCalled();
+    expect(fileStore.newest('testnet', false, 2, 1_000).map(r => r.cid)).toEqual(['c19999', 'c19998']);
+    fileStore.set('testnet:new:o1', rec(30_000, 'new', 'o1'));
+    fileStore.newest('testnet', false, 2, 1_400);
+    expect(walks).toHaveBeenCalledTimes(1);
+    expect(fileStore.newest('testnet', false, 1, 1_600).map(r => r.cid)).toEqual(['new']);
+    walks.mockRestore();
   });
 });

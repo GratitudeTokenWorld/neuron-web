@@ -272,7 +272,7 @@ describe('ServedBlocks: spares and own uploads', () => {
       s.write(own.name, own.bytes, undefined, true), s.intake(pushed.name, chunks(pushed.bytes), 1_048_576, () => true)]);
     // Whichever came first, an upload that said "stored" is there and pinned.
     if (wrote.status === 'fulfilled') { expect(push.status).toBe('rejected'); expect(s.keeper.classOf(own.name)).toBe('leased'); }
-    expect(wrote.status).toBe('fulfilled');
+    expect([wrote.status, push.status].sort()).toEqual(['fulfilled', 'rejected']);   // under load the push may be first
   });
 
   it('own bytes already held for someone else are pinned too', async () => {
