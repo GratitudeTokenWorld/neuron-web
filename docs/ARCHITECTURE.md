@@ -1297,6 +1297,13 @@ owner per piece of state, each with its own tests).
    stand-ins in repair, so one that has the file only confirms it. Two holders whose lists differ exchange them (`storage/list-exchange.ts`). A liar can have copies made
    that are not needed, never past the 30 names, and can take no place from anybody. Not covered: an owner that lost its device does not know the holders of its
    private files; a holder of 500,000 small files needs about eleven days a round. A stand-in that took a file goes on asking about it when the owner is back, until the owner counts it or signs a new list. It earns nothing. The whole path on complete devices: `storage/owner-away.test.ts`.
+   **The timed check, only a measurement** (`smoke/timed.ts`, `storage/timed-checks.ts`, 2026-12-29): about once a day an owner has each serving
+   holder read 100 times 1 KB, one after another, each place following from the bytes before, over up to 500 blocks it holds for that owner, by their
+   size. The hourly question waits meanwhile, at most 2.5 s. The holder states the sizes, or is busy (one check at a time), before it is told the number that starts the walk; it answers the last
+   hash, which is timed, then the pieces, from which the owner walks the same way again. The log and `results` (the last 200, in memory) say how long it took and how long the line alone.
+   Nothing follows from it: no lease, place or payment. Not proven by it: that the pieces are the file's, since most owners have given their own copy up
+   (the shelf question compares holders for that), nor that a fast answer was not borrowed: there is no wait on ordinary reads yet, and a small shelf can be fetched between the first step and the number.
+   MEASURED between two Chromium pages on one PC (`research/2026-12-29/timed-live.mjs`): 0.13 to 0.19 s over 40 blocks of 47 MB.
    **Fetches** (`storage/spot-checks.ts`): each sweep (hourly up to 100 known providers, at most 6 h apart) four roots a holder are
    fetched whole and hashed, two drawn blind, the rest longest unasked first. They renew the lease, and find holders that all answer the
    same wrong thing. One "not found" opens a pass over all it has of this owner, at most every 24 sweeps and two minutes a sweep. A
@@ -1400,7 +1407,7 @@ Placement and handoff mechanics (`src/network/storage-manager.ts` and
   `MAX_PUSH_BYTES` = 1 MB because smoke's HTTP POST times out at ~4 s; larger
   blocks (8 MB chunks) are left for the provider to pull.
 - **Copies go far apart first, then to free space** (`pickSpread`, 2026-12-29; DECISIONS 2026-12-27/28). For each copy 16 devices are
-  drawn by free space (stated, counted to 1 TB) × score, and the one farthest from the copies there are, those of a repaired file included, gets
+  drawn by free space (stated, counted to 1 TB a person, all their devices together) × score, and the one farthest from the copies there are, those of a repaired file included, gets
   it. The place is the time zone the device states (`engine/content/places.ts`), unproven; one that states none counts as 2,000 km away. DERIVED in
   `sim/placement.ts`: 3,700–3,800 km between copies, against 3,062 with one a time zone. First in, first out is **not** in it: who waited
   longest is only the device's own word, and lying about it brings 5 % of the devices 70 % of the copies (33 % without; `ringCapture`).

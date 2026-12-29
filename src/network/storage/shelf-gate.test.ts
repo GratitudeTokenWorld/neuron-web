@@ -2,8 +2,9 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { generateKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
 import { parseShelfQuestion, SHELF_ROOTS, shelfPayload, type ShelfQuestion } from '../smoke/shelf';
+import { timedPayload, type TimedQuestion } from '../smoke/timed';
 import { signStorageMsg } from '../storage-signing';
-import { LISTS_A_QUESTION, mayAskShelf, SHELF_CLOCK_MS, type ShelfGateDeps } from './shelf-gate';
+import { LISTS_A_QUESTION, mayAskShelf, mayAskTimed, SHELF_CLOCK_MS, type ShelfGateDeps } from './shelf-gate';
 import type { Claim } from './claims';
 import type { HolderList } from '../../engine/content/holder-list';
 
@@ -52,6 +53,23 @@ describe('who gets a shelf answered', () => {
     const attested = { ...here(), claims: async (c: string) => (c === 'f1' ? { claims: [{ uploaderPub: pub, publishedAt: 1, attested: true }] } : null) };
     expect((await mayAskShelf(ask({ blocks: [...Array(SHELF_ROOTS).fill('x'), 'f1'] }), attested))?.human).toBe(false);
     expect(await mayAskShelf(ask(), { ...here(), claims: async () => { throw new Error('disk'); } })).toBeUndefined();
+  });
+});
+
+describe('who may time this device', () => {
+  const time = (o: Partial<TimedQuestion> = {}, keys = alice): TimedQuestion => {
+    const q = { owner: pub, to: 'me', ts: NOW, blocks: ['f1', 'p1'], ...o };
+    return { ...q, sig: signStorageMsg(timedPayload(q), keys) };
+  };
+  it('the owner of a file here, over its own, by a signature that is good for nothing else', async () => {
+    const pass = await mayAskTimed(time(), here());
+    expect([pass!.human, ...await Promise.all(['f1', 'p1'].map(pass!.mine))]).toEqual([false, true, false]);
+    const attested = { ...here(), claims: async () => ({ claims: [{ uploaderPub: pub, publishedAt: 1, attested: true }] }) };
+    expect((await mayAskTimed(time(), attested))?.human).toBe(true);
+    const refused: Array<[TimedQuestion, ShelfGateDeps]> = [[time({}, mallory), here()], [{ ...time(), blocks: ['f1'] }, here()], [time({ to: 'another' }), here()], [time(), here('someone-else')],
+      [time({ ts: NOW + SHELF_CLOCK_MS + 1 }), here()], [{ ...time(), sig: ask().sig }, here()], [time(), { ...here(), address: undefined }],
+      [time(), { ...here(), claims: async () => { throw new Error('disk'); } }]];
+    for (const [q, h] of refused) expect(await mayAskTimed(q, h)).toBeUndefined();
   });
 });
 

@@ -524,9 +524,31 @@ the name to get ten of its own among them. What is left to try: the owner writes
 number published **later**, and the ten among them follow from a fixed rule over proven places and proven filled space, not from
 the owner's choice. Until the final holders are known the file sits on ordinary, unpaid copies. To be attacked before it is built.
 
-**Order of building**, each useful alone: (1) (a), done; (2) the timed check, with disguised reads as a measurement: results
-logged, nobody paid; (3) the candidates' draw, proven space and places, a limit per human; (4) pay for the ten copies by rule (d)4,
-needs a wipe; (5) extra copies. Nothing is paid before (3): with owners picking holders and space only stated, the attacks at the
+**An answer to that without a draw of holders** (2026-12-29, proposed, attacked once in an earlier form; `../2026-12-29/burn-share.mjs`, `by-person.mjs`; ASSUMED: ten
+steps of a check can be borrowed from honest sources with the 0.2 s wait; all figures DERIVED). An honest owner's app picks by spread and space, and protects its owner as well as a
+draw would. A dishonest owner only moves its own money to its friends. What the draw was for is the shelf filled with self-made files, whose answers cost no time:
+nothing on disk, 915 GB self-made and 84 GB of strangers' files borrowed when asked, brings 74 UNIT a month at the limit of 1,000 GB. Three rules in its place:
+1. *Most steps of a check are drawn by person, the rest by size*: 75 of 100 choose an owner on the shelf, each equally often, then a place in that owner's files. Self-made files
+   then dilute nothing unless the group has more people than the shelf has strangers: with 100 strangers' files and 30 or 100 people in the group the gain is 0; with 1,000 people against
+   100 strangers it is still whole. An account is a person, so people cannot be made up.
+2. *A tenth of the fee is burned* when a day is earned, on the gross amount also where space pays for space. Alone it is not enough (0.04 UNIT per GB left of 0.9, and nearly all with a
+   partner that has the same files 40 ms away; nothing below 60 % stops that). With rule 1 it covers the case of the large group: 0.17 of 0.9 left. **Lucian's to decide**: the holders would get 0.9 UNIT per GB instead of 1.
+3. *The owner's own timed check decides where its copies are, never what is paid*: a holder that keeps failing it is replaced. It walks one owner's files only, so nothing dilutes it, but an owner with less than about 200 MB
+   on a device can be fooled by fetching all of it first; those are the ones rule 1 covers. It needs the wait on ordinary reads, so it comes with the payment.
+
+Also from the attack: once the number is sent, no answer in time is a failure, not "never met" (or a cheater hangs up and tries again); the paid walk covers exactly the files with
+a locked fee that day, with the owner's signed sizes, since free files and spares would dilute for nothing; nothing about the check is told before the number; the checkers' exemption
+from the wait holds for the check itself, never for block reads; days earned are burned even if never collected; below 20 people nothing is paid on one pass of just anybody, because two friends can pass
+each other for ever (this changes the starting rule decided on 2026-12-27, so it is **Lucian's to decide**: relays as the checkers until then, or logging only).
+*Left:* space "filled and proven" must not weigh in the picking while owners pick, because self-made files prove it for the price of the burn: space stays stated, limited per person
+(built: 1 TB of free space a person, all devices together). A liar who never admits to be filling keeps that weight; the signed list of what it holds, which the payment needs anyway, ends it. A partner that really has the same
+file and answers at once still saves a group 4 % of its disks at 1 % of the space, 20 % at 5 %, 35 % at 10 %. Self-made files on top of such a partner 40 ms away bring next to nothing, with rules 1 and 2, where strangers outnumber the group three to one, and most of the pay where the group is the larger. The public number is still needed for who checks, and for extra copies, which are paid
+in new UNIT.
+
+**Order of building**, each useful alone: (1) (a), done; (2) the timed check: results
+logged, nobody paid, built 2026-12-29 (`storage/timed-checks.ts`; without the wait on reads, which only slows readers until something is paid, and
+without disguised reads, dropped in (b)); (3) the limit per person, built 2026-12-29; the draw of candidates replaced by the three rules above, which come with (4); (4) pay for the ten copies by rule (d)4,
+needs a wipe; (5) extra copies. Nothing is paid without those rules: the attacks at the
 top of this page work.
 
 ## Open

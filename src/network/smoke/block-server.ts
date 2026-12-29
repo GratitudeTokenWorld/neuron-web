@@ -8,6 +8,7 @@ import { computeCID } from './cid';
 import { OPFS_WRITE_THRESHOLD, parseByteRange } from './manifest';
 import type { OpfsBlocks } from './opfs';
 import { parseShelfQuestion, SHELF_BODY_MAX, type ShelfQuestion } from './shelf';
+import { answerTimed } from './timed';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './local-blocks';
 
 /** Virtual HTTP port each SmokeStore node serves blocks on. */
@@ -39,6 +40,8 @@ export interface BlockServerDeps {
   blocks?: LocalBlocks;
   /** Answers a question about many blocks at once (shelf.ts); undefined = busy, or not for this asker. */
   shelf?: (q: ShelfQuestion) => Promise<Uint8Array | undefined>;
+  /** The holder's side of the timed check (timed.ts): one step of it. */
+  timed?: (step: string, body: string) => ReturnType<typeof answerTimed>;
   /** Read at request time: the store's handlers are set after `start()`. */
   onReadReceipt: () => ((envelope: unknown) => unknown) | undefined;
   /** Which provider accounts run here, signed over the asker's nonce (storage/provider-proof.ts). */
@@ -105,6 +108,15 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
       const answer = await deps.shelf(q).catch(() => undefined);
       return answer ? new Response(answer as Uint8Array<ArrayBuffer>, { headers: { 'Content-Length': String(answer.byteLength) } })
         : new Response('Busy', { status: 503 });
+    }
+
+    if (pathname.startsWith('/timed/') && req.method === 'POST' && deps.timed) {
+      const body = await readBounded(req, SHELF_BODY_MAX).catch(() => null);
+      if (!body) return new Response('Bad Request', { status: 400 });
+      const answer = await deps.timed(pathname.slice('/timed/'.length), new TextDecoder().decode(body)).catch(() => ({ status: 500, body: undefined }));
+      if (answer.body === undefined) return new Response('No', { status: answer.status });
+      const out = typeof answer.body === 'string' ? new TextEncoder().encode(answer.body) : answer.body;
+      return new Response(out as Uint8Array<ArrayBuffer>, { headers: { 'Content-Length': String(out.byteLength) } });
     }
 
     const cid = pathname.startsWith('/block/') ? pathname.slice('/block/'.length) : '';

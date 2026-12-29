@@ -8,6 +8,7 @@
  */
 
 import { SHELF_ROOTS, shelfPayload, type ShelfQuestion } from '../smoke/shelf';
+import { timedPayload, type TimedQuestion } from '../smoke/timed';
 import { verifyStorageMsg } from '../storage-signing';
 import { claimOf, type Claim, type ClaimSet } from './claims';
 import type { HolderList } from '../../engine/content/holder-list';
@@ -54,6 +55,19 @@ export async function mayAskShelf(q: ShelfQuestion, here: ShelfGateDeps): Promis
     return { human: !!claim.attested, mine };
   }
   return nothingHere ? { human: false, mine } : undefined;
+}
+
+/** Who may time this device (smoke/timed.ts), and over which blocks: an owner, over what is held for it. */
+export async function mayAskTimed(q: TimedQuestion, here: Pick<ShelfGateDeps, 'address' | 'claims' | 'now'>): Promise<ShelfPass | undefined> {
+  const { sig, ...signed } = q;
+  if (!here.address || q.to !== here.address || Math.abs((here.now ?? Date.now()) - q.ts) > SHELF_CLOCK_MS) return undefined;
+  if (!verifyStorageMsg(sig, timedPayload(signed), q.owner)) return undefined;
+  const mine = async (cid: string) => !!claimOf(await here.claims(cid), q.owner);
+  for (const cid of q.blocks.slice(0, SHELF_ROOTS)) {
+    const claim = claimOf(await here.claims(cid).catch(() => undefined), q.owner);
+    if (claim) return { human: !!claim.attested, mine };
+  }
+  return undefined;
 }
 
 const names = (list: HolderList | undefined, pub: string): boolean => !!list && (list.holders.includes(pub) || list.standIns.includes(pub));

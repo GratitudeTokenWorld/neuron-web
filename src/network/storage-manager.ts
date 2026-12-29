@@ -66,8 +66,10 @@ import { OwnFiles } from './storage/own-files';
 import { CacheIntake } from './storage/cache-intake';
 import { applyWithdrawal, handleDeleteRequest, handleReplaceRequest, type WithdrawalDeps } from './storage/delete-replace';
 import { runSpotChecks, SpotCheckMemory, type SpotCheckDeps } from './storage/spot-checks';
-import { mayAskShelf } from './storage/shelf-gate';
+import { mayAskShelf, mayAskTimed } from './storage/shelf-gate';
 import { shelfPayload, type ShelfQuestion } from './smoke/shelf';
+import { timedPayload } from './smoke/timed';
+import { runTimedChecks, TimedMemory, type TimedCheckDeps } from './storage/timed-checks';
 import { callPayload, Watch, type RelayWord } from './storage/watch';
 import { StandIn } from './storage/stand-in';
 import { ListExchange } from './storage/list-exchange';
@@ -224,6 +226,7 @@ export class StorageManager extends EventEmitter {
   private readonly spotCheckDeps: SpotCheckDeps;
   private readonly dataCheckDeps: DataCheckDeps;
   private readonly shelfCheckDeps: ShelfCheckDeps;
+  private readonly timedCheckDeps: TimedCheckDeps;
   /** Who lost which own file lately: asked again for it only when nobody else is left. */
   private readonly dropped = new DroppedCopies();
   /** Pushes of repaired copies under way: a holder that lost everything must not start them all at once. */
@@ -429,6 +432,17 @@ export class StorageManager extends EventEmitter {
       isThere: pub => spotMemory.there.has(pub),
       noteDropped: (cid, pub) => this.dropped.note(cid, pub),
       memory: dataMemory,
+    };
+    this.timedCheckDeps = {
+      ledger, store,
+      memory: new TimedMemory(),
+      trackedCids: this.trackedCids,
+      pauseStandingOf: pub => this.presence.pauseStandingOf(pub),
+      isMine: owner => this.localKeys.has(owner),
+      sign: q => {
+        const keys = this.localKeys.get(q.owner);
+        return keys && { ...q, sig: this.signMsg(timedPayload(q), keys) };
+      },
     };
     this.shelfCheckDeps = {
       ledger, store,
@@ -867,6 +881,7 @@ export class StorageManager extends EventEmitter {
       ownerAsked: owner => this.watch.ownerAsked(owner),
       outdated: (asker, list) => { void this.lists.handOver(asker, list); },
     });
+    this.store.mayAskTimed = async (q) => mayAskTimed(q, { address: await this.store.getSmokeHostname(), claims: cid => this.store.readClaims(cid) });
     this.store.onStorageMessage = (kind, msg) => { void this.onStorageMessage(kind, msg); };
     this.store.onCustodyLost = (files) => { void this.dropLostCustody(files); };
     // Every app read reports here (PROPOSALS D10).
@@ -1220,7 +1235,10 @@ export class StorageManager extends EventEmitter {
     this.shelfTimer = setTimeout(() => {
       runShelfChecks(this.shelfCheckDeps)
         .catch(err => console.warn('[StorageManager] a shelf check stopped:', err))
-        .finally(() => this.scheduleNextShelfCheck());
+        .finally(() => {
+          this.scheduleNextShelfCheck();
+          if (this.started) runTimedChecks(this.timedCheckDeps).catch(err => console.warn('[StorageManager] a timed check stopped:', err));
+        });
     }, pollIntervalMs(base, 1));
   }
 

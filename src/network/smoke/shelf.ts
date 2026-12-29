@@ -107,7 +107,7 @@ export async function localShelfWord(blocks: Pick<LocalBlocks, 'size' | 'read'>,
  * alone could stand in line for ever, and they get only a few of the places.
  */
 export function shelfAnswerer(
-  blocks: Pick<LocalBlocks, 'size' | 'read'>, now: () => number = Date.now,
+  blocks: Pick<LocalBlocks, 'size' | 'read'>, now: () => number = Date.now, quiet: () => Promise<void> = async () => {},
 ): (q: Pick<ShelfQuestion, 'owner' | 'nonce' | 'blocks'>, human: boolean, mine?: (cid: string) => Promise<boolean>) => Promise<Uint8Array | undefined> {
   const people: Array<() => Promise<void>> = [], keys: Array<() => Promise<void>> = [], waiting = new Set<string>();
   let busy = false;
@@ -125,6 +125,7 @@ export function shelfAnswerer(
         const until = Math.min(askedAt + SHELF_WAIT_MS, now() + SHELF_WORK_MS);
         let out: Uint8Array | undefined = new Uint8Array(q.blocks.length * SHELF_WORD);
         for (const [i, cid] of q.blocks.entries()) {
+          await quiet();   // a timed check is under way (timed.ts)
           if (now() > until) { out = undefined; break; }
           const word = await mine(cid).then(yes => (yes ? localShelfWord(blocks, q.nonce, cid) : GONE), () => UNSURE);
           out.set(bytesOf(word), i * SHELF_WORD);

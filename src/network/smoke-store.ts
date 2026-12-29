@@ -33,6 +33,8 @@ import { BrowserBlocks } from './smoke/browser-blocks';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/local-blocks';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 import { localShelfWord, shelfAnswerer, SHELF_WAIT_MS, SHELF_WORD, shelfWords, type ShelfQuestion } from './smoke/shelf';
+import { bytesToHex, randomBytes } from '@noble/hashes/utils';
+import { answerTimed, parseReady, TIMED_PIECE, TIMED_STEPS, TIMED_WORK_MS, TimedHolder, type TimedQuestion, type TimedShelf } from './smoke/timed';
 import { admitClaim, withdrawClaim, withList, claimOf, coveredBy, parseClaimSet, type AdmitOutcome, type ClaimSet } from './storage/claims';
 import type { ShelfPass } from './storage/shelf-gate';
 import type { HolderList } from '../engine/content/holder-list';
@@ -131,6 +133,9 @@ function observe(fn: () => void): void {
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
+/** What a holder answered in a timed check (smoke/timed.ts), not judged yet. */
+export interface TimedAnswer { shelf: TimedShelf; nonce: string; hash: Uint8Array; pieces: Uint8Array; ms: number; pingMs: number }
+
 /** "Not found" from a peer that is there. Not a 503: a server says that when it cannot read its disk now, which is no loss. */
 export class PeerRefusal extends Error {}
 /** The peer replied, and will not answer this question, or not now: it is there. */
@@ -158,6 +163,9 @@ export class SmokeStore {
 
   /** Set by StorageManager: may this asker be answered, and about what (storage/shelf-gate.ts)? None set: nobody is. */
   mayAskShelf?: (q: ShelfQuestion) => Promise<ShelfPass | undefined>;
+
+  /** Set by StorageManager: may this asker time this device, and over which blocks (storage/shelf-gate.ts)? None set: nobody may. */
+  mayAskTimed?: (q: TimedQuestion) => Promise<ShelfPass | undefined>;
 
   /** Set by StorageManager: storage messages sent to this node (smoke/storage-channel.ts). */
   onStorageMessage?: (kind: string, msg: unknown) => void;
@@ -280,7 +288,7 @@ export class SmokeStore {
 
     await this.blocks.open();
 
-    const answerShelf = shelfAnswerer(this.blocks);
+    const timed = new TimedHolder(this.blocks), answerShelf = shelfAnswerer(this.blocks, Date.now, () => timed.quiet());
     this.network.Http.listen({ port: SMOKE_BLOCK_PORT }, createBlockHandler({
       fs: this.fs,
       opfs: this.opfs,
@@ -289,6 +297,7 @@ export class SmokeStore {
         const pass = await this.mayAskShelf?.(q);
         return pass && answerShelf(q, pass.human, pass.mine);
       },
+      timed: (step, body) => answerTimed(step, body, timed, async q => this.mayAskTimed?.(q)),
       onReadReceipt: () => this.onReadReceipt,
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
@@ -1189,6 +1198,35 @@ export class SmokeStore {
       if (!words) throw new Error(`peer ${smokeAddr.slice(0, 8)} did not answer for every block`);
       return words;
     });
+  }
+
+  /** Time one holder (smoke/timed.ts). Throws PeerBusy when it is worth asking again soon, another error otherwise. */
+  async askTimed(smokeAddr: string, q: TimedQuestion): Promise<TimedAnswer> {
+    this.assertStarted();
+    const step = (name: string, body: unknown, ms: number, max: number) => within(ms, `timed check, ${name},`, async (signal) => {
+      const resp = await this.peerFetch(smokeAddr, `http://${smokeAddr}:${SMOKE_BLOCK_PORT}/timed/${name}`,
+        { method: 'POST', body: new TextEncoder().encode(JSON.stringify(body)) });
+      if (!resp.ok) { unread(resp); throw new (resp.status === 503 && name === 'ready' ? PeerBusy : Error)(`peer ${smokeAddr.slice(0, 8)} returned ${resp.status}`); }
+      return readBody(resp, undefined, { signal, max });
+    });
+    const timed = async <T>(run: () => Promise<T>): Promise<[T, number]> => {
+      const from = performance.now(), got = await run();
+      return [got, performance.now() - from];
+    };
+    const ready = parseReady(JSON.parse(new TextDecoder().decode(await step('ready', q, TIMED_WORK_MS + 10_000, 32 * 1024))), q.blocks);
+    if (!ready) throw new Error(`peer ${smokeAddr.slice(0, 8)} did not state a size for every block`);
+    const { id, shelf } = ready;
+    let pingMs = Infinity;
+    for (let i = 0; i < 3; i++) pingMs = Math.min(pingMs, (await timed(() => step('ping', { id }, 3_000, 16)))[1]);
+    const nonce = bytesToHex(randomBytes(16));
+    const [hash, ms] = await timed(() => step('go', { id, nonce }, TIMED_WORK_MS + 5_000, 32));
+    return { shelf, nonce, hash, pieces: await step('proof', { id }, 30_000, TIMED_STEPS * TIMED_PIECE), ms, pingMs };
+  }
+
+  /** Bytes [start, end) of a block held here; null when it is not. */
+  localRange(cid: string, start: number, end: number): Promise<Uint8Array | null> {
+    this.assertStarted();
+    return this.blocks.read(cid, start, end);
   }
 
   /** What this device itself would answer for a block. */

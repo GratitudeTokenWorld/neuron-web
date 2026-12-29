@@ -92,6 +92,16 @@ describe('pickSpread', () => {
     expect(Math.min(big.boast!, big.server!)).toBeGreaterThan(110);
   });
 
+  it('one person counts for 1 TB, however many devices they have, and those share it by what is free on each', () => {
+    const many = Array.from({ length: 20 }, (_, i) => P(`m${i}`, { deviceId: `m${i}`, capacityGB: i === 0 ? 1_000 : 500 }));
+    const fleet = [...many, P('other', { deviceId: 'o', capacityGB: 1_000 })], n = new Map(fleet.map(p => [p.pub, 0]));
+    const domainOf = (pub: string) => (pub.startsWith('m') ? 'one person' : pub), rand = prng(7);
+    for (let i = 0; i < 4_000; i++) for (const p of pickSpread(fleet, 1, rand, { domainOf })) n.set(p.pub, n.get(p.pub)! + 1);
+    expect(n.get('other')! / 4_000).toBeCloseTo(0.5, 1);
+    expect(n.get('m0')! / 2_000).toBeGreaterThan(1.4 / 21);
+    expect(n.get('m0')! / 2_000).toBeLessThan(2.7 / 21);
+  });
+
   it('one that tells no place is asked, but a crowd of them does not get the places its number would bring', () => {
     const quiet = Array.from({ length: 20 }, (_, i) => at(`q${i}`, undefined));
     const fleet = [...quiet, at('london', 'Europe/London'), at('tokyo', 'Asia/Tokyo'), at('lima', 'America/Lima')];

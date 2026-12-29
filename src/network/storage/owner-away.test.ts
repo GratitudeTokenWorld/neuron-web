@@ -62,6 +62,7 @@ import type { FileIndexRecord } from '../node-records';
 import type { GossipSubAdapter } from '../smoke-store';
 import type { TrackedCid } from './types';
 import { runShelfChecks, type ShelfCheckDeps } from './shelf-checks';
+import { runTimedChecks, TIMED_SWEEPS, type TimedCheckDeps } from './timed-checks';
 import { deletePayload } from './payloads';
 import { signStorageMsg } from '../storage-signing';
 
@@ -71,7 +72,7 @@ afterEach(() => { for (const s of stops.splice(0)) s(); net.servers.clear(); net
 
 type Inner = {
   files: { index: Map<string, FileIndexRecord> }; holderLists: { publishDue(): Promise<number> }; watch: { round(): Promise<number> };
-  shelfCheckDeps: ShelfCheckDeps; trackedCids: Map<string, TrackedCid>; standIn: { deps: { graceMs?: number } }; lastPresenceAsk: number; retryUnconfirmedDistributions(): Promise<void>;
+  shelfCheckDeps: ShelfCheckDeps; timedCheckDeps: TimedCheckDeps; trackedCids: Map<string, TrackedCid>; standIn: { deps: { graceMs?: number } }; lastPresenceAsk: number; retryUnconfirmedDistributions(): Promise<void>;
 };
 
 async function world(size: number) {
@@ -154,6 +155,26 @@ async function world(size: number) {
   const restart = async (d: typeof owner) => { d.sm.stop(); return boot(d, d.store, d.saved, [...d.inner.files.index.values()]); };
   return { relay, owner, others, restart, root, cids, having, publish, hours, settle };
 }
+
+describe('the timed check between complete devices', () => {
+  it('the owner times each of its ten holders once a day; one that lost a part is seen to have less', async () => {
+    const w = await world(12);
+    await w.publish();
+    const held = await w.having(), deps = w.owner.inner.timedCheckDeps, { results } = deps.memory;
+    await held[0]!.store.deleteHeld(w.cids[1]!);
+    for (let i = 0; i <= TIMED_SWEEPS; i++) {
+      vi.setSystemTime(Date.now() + HOUR);
+      await runTimedChecks({ ...deps, pauseStandingOf: () => 'serving' });
+    }
+    expect(new Set(results.map(r => r.pub))).toEqual(new Set(held.map(d => d.pub)));
+    expect(results.length).toBeLessThanOrEqual(20);
+    // The owner gave its own copy up when the ten were there: nothing to compare the pieces with.
+    for (const r of results) {
+      expect(r).toMatchObject({ honestWalk: true, compared: 0, wrong: 0, asked: 3, blocks: r.pub === held[0]!.pub ? 2 : 3 });
+      expect(r.ms).toBeGreaterThan(0);
+    }
+  }, 120_000);
+});
 
 describe('ten complete devices hold a file whose owner is away', () => {
   it('a copy says it is gone: the first stand-in of the owner\'s list takes the file over; the owner, back, counts it without sending it again', async () => {
