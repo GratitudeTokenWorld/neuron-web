@@ -305,7 +305,7 @@ with the code:**
 - **S2 — the burn was taken as given**: a settle block's `storedBytes` was
   what the provider said it stores, so under-reporting shrank the burn. Moved
   2026-12-20 by D2: the storer declares and pays on its own chain; what is left
-  is ARCHITECTURE §13 S36, holders not checking the declaration.
+  is ARCHITECTURE §13 S36, answered 2026-12-29 by lines for everybody.
 - **S4 — the credit window is applied reader-side only**, when the reader signs
   a receipt; validation does not re-apply it. `selectChallenges` is unwired, and
   so is `distinctHumans` (above).

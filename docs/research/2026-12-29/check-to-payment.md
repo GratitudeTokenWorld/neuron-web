@@ -1,6 +1,6 @@
 # From a passed check to UNIT
 
-> **Status, 2026-12-29: a proposal, second version, attacked too ("sound with changes"); the changes are in the text. Steps 5 and 6 are built on the branch `storage-pay` and not deployed.** The first version was attacked and broken: a cosigned unlock could be written
+> **Status, 2026-12-29: a proposal, second version, attacked too ("sound with changes"); the changes are in the text. Steps 5, 6 and 8 and the answer to hidden lines are built; 5 and 6 run since 2026-12-29 (generation 11).** The first version was attacked and broken: a cosigned unlock could be written
 > into a chain several times (UNIT from nothing, shown with real signatures), and money kept in a table at each referee split the referees for good
 > after one half-signed request or one late report. This version keeps no money outside the chains. The terms are those of DECISIONS 2026-12-27 and
 > 2026-12-28; who picks the holders, the burn and the draw by person are in [the draft](../2026-12-27/pay-for-holding-by-random-checks.md).
@@ -96,9 +96,9 @@ not there, none given up more than two days ago. One a holder and day. So two re
 They exchange them as they do the attendance lists: on disk before it is shown, the first one stands, and a referee that lost its disk takes back from the others what it had signed. **Paid is what all statements name with the same person and root; a storer's fee is the least of them, `reserved` the most.** So a
 difference between two archives costs the one account that caused it, never the others, and no heads are exchanged. A day a referee was down has no holders in its statement: the fees go back.
 
-**The month.** What a day pays is added up for each person: earned, paid to others, back. When every day of a period is in, a row each is `closeRow`, and the referees sign the root over all rows. Kept twelve periods; the statements and shelves go once the period is closed.
+**The month.** What a day pays is added up for each person: earned, paid to others, back. When every day of a period is in, a row each is `closeRow`, and the referees sign the root over all rows. Kept 36 periods; the statements and shelves go once the period is closed.
 
-**Collecting** is the statement's `paid` and `paidThrough`, exactly like `ubi`: the closed periods since the last time, twelve back at most, and never past one whose root is not signed by all. Only a person's main chain collects. What is not collected in twelve periods expires (2026-12-29): nothing is written for it, and the rows are dropped. A closed row can be paid once,
+**Collecting** is the statement's `paid` and `paidThrough`, exactly like `ubi`: the closed periods since the last time, 36 back at most, and never past one whose root is not signed by all. Only a person's main chain collects. What is not collected in 36 periods expires (twelve at first, three years since the evening of 2026-12-29): nothing is written for it, and the rows are dropped. A closed row can be paid once,
 because `paidThrough` only rises along the chain.
 
 As built, no block is written for pay alone: it comes in with any checkpoint written anyway. One is written for it only before a payment the balance does not cover without it, or when the oldest period is about to expire
@@ -168,7 +168,16 @@ One agent, with scripts that ran; each is now a test. The arithmetic of the lock
 | *(third look)* One person with many holders on two devices ran into the daily count of changes; after a restart one relay took what the other refused, and the holders' lines were unlike | new lines and ends are not counted, the count survives a restart, and the app paces itself over all devices |
 | *(third look)* A wipe during a step wrote the old network's days into the new one | the step stops |
 
-**Not closed:** an owner that gives no lines, or each relay a different one, gets its whole fee back, and its holders keep its files. The answer is the one of section 2, a holder that sees no line keeps only the free gigabyte after three days; it is not built, and needs no wipe. It has to be designed together with step 9: the eleventh holder of a popular file has no line either, and is honest.
+**The four issues left when the reset was decided, and what answers each (built 2026-12-29, no wipe needed).** Rules and limits: ARCHITECTURE §9 and §13 S36.
+
+| issue | answer |
+|---|---|
+| Made-up files stored within a group cost nothing, for space swapped for space is not burned | only the first 10 GB a person are swapped unburned; the owners' own look at each file bounds what such files hide (`sim/self-made.ts`) |
+| A device that hangs up is only not paid | wrong answers on seven days burn its pay of the period; on and not passed on seven of 30 days, new files go to others first |
+| An owner that gives no lines gets its fee back and its files are kept | every owner gives lines, free ones too; a file on none is a spare |
+| Pay under 0.1 UNIT can expire | three years instead of one, and the devices say what waits and until when |
+
+Two of a day's three drawn checkers who work together can call a day failed; it takes seven such days in a period, and the draw is new each day.
 
 ### Step 7, how a stand-in could be paid (2026-12-29, not built, not attacked)
 
@@ -177,7 +186,7 @@ bytes, stand-ins, time)`, where the leaf is the file's place in a line, its bloc
 its line from the leaves, and it goes on its shelf and is checked like any other. It is paid from what the owner's holders did not earn that day, in the order of the list, never more: with ten good copies there is nothing left, so taking a
 file without need earns nothing. Cost: one more signature a file when it is published, about 300 bytes a file at its holders, and at the referees only the tickets in use. The owner, back, gives it a line, and the ticket ends with that.
 
-### Step 8, what the week rule can reach
+### Step 8, what the week rule can reach (built)
 
 A failure needs the holder's own signature under a wrong answer. A device that knows what it lacks hangs up instead, and is only unpaid; so the rule reaches broken disks and careless cheats, not careful ones. What keeps a careful one from
 gaining is that an unpaid day is unpaid, and that its owners see for themselves what it lacks and move the copy.

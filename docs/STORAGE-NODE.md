@@ -109,7 +109,9 @@ supported yet.
   waiting for a relay. A figure it cannot measure reads "not known".
 - **What it earns** is counted together with your other devices and goes to your main account by itself. `status` shows what your
   account has earned so far this period. Pay is ready after 30 days, and your browser takes it in with the next checkpoint it writes.
-  **Open your main account in a browser at least once in about eleven months**: pay older than twelve periods is gone.
+  **Open your main account in a browser at least once in three years**: older pay is gone. `status` says how much waits and until when.
+- **Failed checks cost.** Seven days of wrong answers in a 30-day period, from a damaged disk for example, and the server gets nothing for that period; your other
+  devices keep theirs. Seven of the last 30 days on without passing, and you get new files only when nobody else can take them.
 - `journalctl -u neuron-storage` shows the log. It never contains keys.
 - **Never run two copies of the same `dataDir`**, for example a server and its restored backup. Two writers on one
   account freeze it for good. A backup older than the last block refuses to start for this reason.

@@ -48,7 +48,7 @@ Paths are under `src/`; `content/` and `core/` mean `engine/content/` and
 | **Open** | H1 and H3 (read-frequency distribution; hot/cold proof cost) | unrun — no sim models them |
 | | H-P3 (reciprocity under one-sided demand) | unrun — moot while payment stands, but the finding is not made |
 | | `MIN_DISTINCT_READERS = 3` | D4: mine, never decided; a barrier to a new provider earning anything — and **not a security bound**: readers need not be accounts, so three fresh keys pass |
-| | custody gated on the storage commitment | D2 (2026-12-20) put the burn on the storer's chain: every block carries `storedBytes` from its last `storage-commit` (Merkle-sum `publishRoot`) and pays the accrual since its parent, capped at its balance; past coverage the owner repairs only its free prefix (ARCHITECTURE §8.7). Holders do not yet require an inclusion proof against the commit, so an under-declaring client is still stored (ARCHITECTURE §13 S36) |
+| | custody gated on the storage commitment | D2 (2026-12-20) put the burn on the storer's chain: every block carries `storedBytes` from its last `storage-commit` (Merkle-sum `publishRoot`) and pays the accrual since its parent, capped at its balance; past coverage the owner repairs only its free prefix (ARCHITECTURE §8.7). Since 2026-12-29 the relays bound every owner's lines, and a file on none is a spare (ARCHITECTURE §9, §13 S36) |
 | | derived per-pair ceiling (from distinct files held, catalogue size committed in the service record) | designed in D1, not built; D6 removed the flat cap without it |
 | | whose testimony counts toward liveness | **fixed 2026-12-19 (D7, ARCHITECTURE §13 S11)**: a receipt is only a nomination (`network/storage/nominations.ts`); only the owner's own probe, spot check, read or custody proof records liveness or admits a holder. Until then any validly-signed receipt from a fresh key did |
 | | `distinctHumans` unwired | the distinct-reader floor counts keys, not humans (matters once sub-accounts are wired) |
@@ -515,7 +515,7 @@ chain grows by one settlement per claim, not per file and not per read.
 > *Since D2 (2026-12-20):* `publishRoot` moved to the owner's `storage-commit`
 > (a Merkle-sum root, so a proof shows a file's position and the total), the
 > settle carries `serviceRoot` alone, and `storedBytes` is consensus state the
-> owner pays for; whether holders check it is §13 S36.
+> owner pays for; how holders treat what is not on a line is §13 S36.
 
 This also answers "where should the values live" from the original proposal:
 concatenated and compressed in the off-chain record, committed by one root
