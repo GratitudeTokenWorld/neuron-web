@@ -757,10 +757,9 @@ Net effect: a reset landing on any one relay propagates to all of them within
   ```bash
   pm2 stop neuron-relay
   cd ~/neuron-web/.relay-data
-  rm -f .relay-engine-blocks.bin .relay-keyblobs.json .relay-usernames.json \
-        .relay-accounts.json .relay-files.json .relay-holder-lists.json .relay-operators.json \
-        .relay-recovery-shares.json .relay-send-outcomes.json .relay-sub-cuts.json \
-        .relay-ubi-pot.json .relay-attendance.json .relay-heard.json .relay-day-checks.json .relay-day-pay.snap .relay-day-pay.log .relay-face-db.json.bak   # operators re-elect
+  # Everything but this relay's identity, its epoch and the face list goes, each .bak too; operators re-elect. Named by what stays: a store added since is not forgotten.
+  find . -maxdepth 1 -type f -name '.relay-*' ! -name '.relay-peer-id.json*' ! -name '.relay-signing-key.json*' ! -name '.relay-attester-key.json*' \
+    ! -name '.relay-turn-secret' ! -name '.relay-generation.json' ! -name '.relay-face-db.json' -delete
   # ^ shares go with the accounts they unlock: a wipe destroys the chains, so
   #   keeping orphaned third factors around would only be attack surface.
   node -e 'const f=require("fs");
@@ -771,7 +770,7 @@ Net effect: a reset landing on any one relay propagates to all of them within
     }'   # as eraseTestnetFaces: testnet faces go, a mainnet one would stay
   cd .. && pm2 start neuron-relay
   ```
-  Do it on **one** relay and the generation follower carries it to the others
+  With a new version whose chain differs, stop **all** relays first, wipe and update each, then start them: an old one would hand its blocks on. Otherwise do it on **one** relay and the generation follower carries it to the others
   within 60 s; do it on the local dev relay too if you run one, since browsers
   take the max epoch across all of them.
 
