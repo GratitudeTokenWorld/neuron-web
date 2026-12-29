@@ -74,7 +74,7 @@ src/engine/                  the pure, tested core (@noble/* only, runs in Node)
   node/        partial replication, delta sync, archival tiering
   consensus/   VRF sortition, committees, age-weighted weight, slashing, fraud proofs
   content/     CIDs, chunking, provider ledger + lease clock, custody, presence,
-               read receipts and settlement, file index
+               storage fee and daily checks, file index
   net/         relay directory, archive backfill limiter, bounded stores
   sim/         reproducible scale and economy measurements
 src/storage/                 Node-side block backends: filesystem (default), packed files, your own S3-style server (opt-in);
@@ -113,9 +113,9 @@ docs/                        see above
 - **Storage** — content-addressed, with an on-chain provider registry. A copy
   counts toward redundancy only while its holder's lease is live, and a lease
   is renewed by *observed service*, not self-report; one human's devices count
-  as one copy; repair is triggered by use; providers are paid from
-  reader-signed receipts settled on-chain, and storing beyond the free 1 GB is
-  charged on the storer's own chain and burned. Durability
+  as one copy; repair is triggered by use; storing beyond the free 1 GB
+  costs a fee, set aside on the storer's own chain and paid to the people who
+  keep the copies for every day a check finds them there. Durability
   under churn is measured in `src/engine/sim/` (index: ARCHITECTURE.md §12.2).
 - **Governance** — decided (DECISIONS.md, D30: a vote of active verified humans,
   built into the app, advisory until the attesters are independent) and **not

@@ -58,8 +58,8 @@ finding, not a performance one.
   receipts were unbounded, then selected first-256-by-insertion and cleared
   wholesale after one settlement — so 256 throwaway keys pushed out every
   honest receipt and starved settlement (2026-10-17). Admission and eviction
-  must rank by something costly to fake (`network/storage/economy.ts`:
-  unsettled credit, zero credit displaces nothing); otherwise evict oldest
+  must rank by something costly to fake (there: unsettled
+  credit, zero credit displaces nothing); otherwise evict oldest
   *of the flooder's own* (`p2p/known-relays.ts`: gossip candidates never
   displace a confirmed relay).
 - **An exemption is an allowance.** The relay's rate limiter exempted
@@ -295,34 +295,12 @@ and kept as an adversarial control in `provider-ledger.test.ts`. The reward,
 `rewardTerms` and the heartbeat are all deleted now (DECISIONS.md, 2026-09-22;
 remnants 2026-09-23).
 
-**What replaced it, as shipped.** Service is metered on reader-signed
-cumulative receipts (`engine/content/read-receipts.ts`), so the payee never
-reports its own served volume: self-attestation is refused and
-`MIN_DISTINCT_READERS` (3) asks for three reader keys — **not** a security
-bound, since readers need not be accounts and three fresh keys pass.
-Settlement is wired end to end — `network/storage/economy.ts` decides when a
-period is due (`settlementDue`, computed from the block's own envelopes with
-the rule validators run) and `EngineLedger.createStorageSettle` writes a
-`storage-settle` block whose amount `ProviderLedger.validate` re-derives from
-the receipts it carries — which bounds the payee's arithmetic, not the receipts
-(S9 below). The lease is
-no longer a payment input at all: it is observed service
-(`custody-sampling.ts` → `CustodyLiveness`). The flat per-pair cap (8 GB, then
-128 MB, then 1 GB) is gone — `NO_FLAT_PER_PAIR_CAP` — and what bounds credit is
-the credit window (`read-credit.ts`, prices self-dealing out) plus sampled
-custody on held bytes. The free tier is `FREE_TIER_BYTES` = 1 GB.
+**What replaced it.** First receipts the readers signed, a payment per read: that bounded the payee's arithmetic, not the
+receipts, since a reader needed no account (S9). It was removed on 2026-12-29 (HISTORY.md §5.2). Now others check what is
+held and the referees state the sum (ARCHITECTURE §9).
 
-The 2026-09-22 re-screen MUTED wash-reading on the grounds that a year of it
-earns less than the free allowance, "pinned by tests" in
-`sim/token-economy.test.ts`. **Both of that argument's conditions have moved,
-so treat the mute as unverified until re-measured:** the per-pair cap it relied
-on no longer exists (the test still pins the historical 128 MB literal), and
-"the distinct-reader floor must count HUMANS" is **not true in the running
-path** — `SubAccountRegistry.distinctHumans` (`engine/core/sub-accounts.ts`)
-has no production caller, and `rootOf` in `storage-settlement.ts` defaults to
-the identity, so the floor counts keys.
-
-**Open (2026-09-23, S9 added 2026-09-26), each a self-report or a one-sided check:**
+**What the same screen found (2026-09-23, S9 2026-09-26), each a self-report or a one-sided check; S2, S4 and S9 are gone
+with the code:**
 
 - **S2 — the burn was taken as given**: a settle block's `storedBytes` was
   what the provider said it stores, so under-reporting shrank the burn. Moved

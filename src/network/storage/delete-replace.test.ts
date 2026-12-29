@@ -109,7 +109,6 @@ function node(
       get: (pub: string) => providers.get(pub),
       allProviders: () => [...providers.values()],
       liveness: { record: () => {}, sweep: () => 0 },
-      settledFor: () => new Map(),
     },
     isProviderLive: () => true,
     getStorageProviders: () => [...providers.values()],

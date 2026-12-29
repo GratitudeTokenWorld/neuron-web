@@ -5,19 +5,17 @@
  * the files in the free prefix are kept at full redundancy (`coveredFiles`).
  */
 
-import { FREE_TIER_BYTES, GB_BYTES, MINT_MILLI_PER_GB_SERVED, STORE_SERVE_RATIO, settlementPeriodMs } from './storage-settlement.js';
+import { FREE_TIER_BYTES, GB_BYTES, MILLI_PER_GB_COPY, COPIES_CHARGED, pricePeriodMs } from './storage-price.js';
 import { STORAGE_EPOCH_MS } from './provider-ledger.js';
 
 /**
- * Milli-UNIT per GiB beyond the free tier per settlement period (10 UNIT per
- * GiB per 30 days at production timing): storing a byte costs what serving ten
- * earns (DECISIONS.md #35, `STORE_SERVE_RATIO`).
+ * Milli-UNIT per GiB beyond the free tier per period (10 UNIT per GiB per 30 days at production timing): one for each copy.
  */
-export const STORAGE_CHARGE_MILLI_PER_GB_PERIOD = MINT_MILLI_PER_GB_SERVED * STORE_SERVE_RATIO;
+export const STORAGE_CHARGE_MILLI_PER_GB_PERIOD = MILLI_PER_GB_COPY * COPIES_CHARGED;
 
-/** The charge period: the settlement period of the active timing profile (consensus-visible). */
+/** The charge period of the active timing profile (consensus-visible). */
 export function storageChargePeriodMs(): number {
-  return settlementPeriodMs(STORAGE_EPOCH_MS);
+  return pricePeriodMs(STORAGE_EPOCH_MS);
 }
 
 /** The storage state a block leaves its account in. An open block carries none. */

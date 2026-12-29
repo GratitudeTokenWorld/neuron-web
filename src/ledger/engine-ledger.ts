@@ -39,12 +39,12 @@ import {
 import { NftState, nftTokenId, type PendingNft } from './engine/nft-state.js';
 import { checkGenesis, checkLinkedBlock, type RuleContext } from './engine/block-rules.js';
 import { PendingCredits } from './engine/pending-credits.js';
-import { buildSettlePayload, settlePayable, storageEventFor, publishFeasibility, type SettleRoots } from './engine/storage-blocks.js';
+import { storageEventFor, publishFeasibility } from './engine/storage-blocks.js';
 import {
   chargeableBytes, storageChargePeriodMs, storedBytesOf,
   STORAGE_CHARGE_MILLI_PER_GB_PERIOD,
 } from '../engine/content/storage-charge.js';
-import { FREE_TIER_BYTES } from '../engine/content/storage-settlement.js';
+import { FREE_TIER_BYTES } from '../engine/content/storage-price.js';
 import type { PublishCommitment } from '../engine/content/publish-commitment.js';
 import { EpochWeights, snapshotWeights } from './engine/epoch-weights.js';
 import { classifyBlockStatus, countBlockStatuses } from './engine/status.js';
@@ -192,10 +192,9 @@ export class EngineLedger extends EventEmitter {
   /** Committee finality (V5): fast `final` status above optimistic `confirmed`. */
   private committee = this.makeCommittee();
   /**
-   * Storage economy: registrations, lease liveness (observed service) and
-   * settlement validation; the ledger adds signing and balance conservation.
-   * Public so the network layer can feed observations and reader-attested
-   * service — the only thing that makes a settlement payable.
+   * Storage economy: registrations, lease liveness (observed service);
+   * the ledger adds signing and balance conservation. Public so the network
+   * layer can feed observations.
    */
   readonly providerLedger = new ProviderLedger();
 
@@ -1109,10 +1108,8 @@ export class EngineLedger extends EventEmitter {
 
   // ── Storage economy ──────────────────────────────────────────────────────────
   //
-  // Owner-signed register / deregister / settle. The lease is observed service
+  // Owner-signed register / deregister / commit. The lease is observed service
   // (`CustodyLiveness`), never an on-chain renewal (growth driven by the clock).
-  // Settle mints, so the rules bounding it live in `ProviderLedger.validate` /
-  // `settlementOutcome`, applied identically when issuing and in `addBlock`.
 
   /** Declare storage capacity — registering, or revising an existing declaration. */
   async createStorageRegister(
@@ -1140,29 +1137,6 @@ export class EngineLedger extends EventEmitter {
   }
 
   /**
-   * Settle reader-attested service into a minted payout. The receipts ride IN
-   * the block so every peer re-derives the same figure (`settlementCredit`), and
-   * the amount is computed with validation's own function, never claimed.
-   */
-  async createStorageSettle(
-    pub: string, keys: SignerKeys, receipts: ReadonlyArray<{ receipt: unknown; signature: string }>,
-    periodIndex: number,
-    roots?: SettleRoots,
-  ): Promise<{ block?: Block; error?: string }> {
-    const head = this.getAccountHead(pub);
-    if (!head) return { error: 'Account not opened' };
-    const provider = this.providerLedger.providers.get(pub);
-    if (!provider || provider.capacityGB <= 0) return { error: 'Not a registered storage provider' };
-    if (receipts.length === 0) return { error: 'No receipts to settle' };
-
-    const storage = buildSettlePayload(receipts, periodIndex, roots);
-    const probe = { accountId: pub, storage } as unknown as Block;
-    const r = settlePayable(this.providerLedger.settlementCredit(probe), periodIndex);
-    if ('error' in r) return { error: r.error };
-    return this.appendStorageBlock(pub, keys, 'storage-settle', storage, { amount: r.amount });
-  }
-
-  /**
    * Declare what this account asks the network to keep (D2): the publish
    * record's Merkle-sum root and total. What it adds costs three days at once
    * (escrow.ts `raiseFee`), burned; the fee itself is locked by a checkpoint. Written by the
@@ -1182,15 +1156,14 @@ export class EngineLedger extends EventEmitter {
 
   private appendStorageBlock(
     pub: string, keys: SignerKeys, type: Block['type'],
-    storage: StoragePayload, opts: { amount?: bigint; storedBytes?: number; fee?: bigint } = {},
+    storage: StoragePayload, opts: { storedBytes?: number; fee?: bigint } = {},
   ): { block?: Block; error?: string } {
     const head = this.getAccountHead(pub)!;
     const h = this.held.get(pub)!;
     const { fields, base } = this.linkedFields(head);
     const content: BlockContent = {
-      ...fields, type, balance: base + (opts.amount ?? 0n) - (opts.fee ?? 0n), storage,
+      ...fields, type, balance: base - (opts.fee ?? 0n), storage,
       ...(opts.fee ? { storageCharge: opts.fee } : {}),
-      ...(opts.amount !== undefined ? { amount: opts.amount } : {}),
       ...(opts.storedBytes !== undefined ? { storedBytes: opts.storedBytes } : {}),
     };
     // The rules every peer applies in addBlock (the provider rules among them),
@@ -1216,7 +1189,7 @@ export class EngineLedger extends EventEmitter {
    * Install the provider set learned from the archives (see
    * engine/content/provider-discovery). Kept apart from the providers whose
    * chains we hold: discovered records are verified SIGNATURES, not verified
-   * chain state, so they feed selection and never settlement validation.
+   * chain state, so they feed selection and nothing else.
    */
   setDiscoveredProviders(records: readonly StorageProviderState[]): void {
     this.providerLedger.setDiscovered(records);

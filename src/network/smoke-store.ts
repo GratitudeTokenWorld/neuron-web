@@ -158,12 +158,6 @@ export class SmokeStore {
   /** Set by StorageManager; every app read path reports through `readBlock`. */
   readObserver?: ReadObserver;
 
-  /**
-   * Set by StorageManager to receive read receipts delivered by readers. A
-   * returned value is sent back as the JSON reply (resume evidence).
-   */
-  onReadReceipt?: (envelope: unknown) => unknown;
-
   /** Set by StorageManager: prove which provider accounts run here (storage/provider-proof.ts). */
   onProviderProof?: (nonce: string) => Promise<unknown>;
 
@@ -319,7 +313,6 @@ export class SmokeStore {
       }),
       line: async (raw) => this.onLineAsk?.(raw),
       gone: (cid) => this.going.has(cid),
-      onReadReceipt: () => this.onReadReceipt,
       onProviderProof: () => this.onProviderProof,
       onBlockPush: () => this.blockPushHandler,
       write: (p, d) => this.writes.write(p, d),
@@ -365,22 +358,6 @@ export class SmokeStore {
       }
       throw e;
     }
-  }
-
-  /**
-   * Hand a signed read receipt to the peer that served us. Best-effort, unawaited:
-   * receipts are cumulative, so the next one recovers a loss, and retrying would
-   * put work on the read path.
-   */
-  async sendReadReceipt(peer: string, envelope: unknown): Promise<unknown> {
-    const res = await this.peerFetch(peer, `http://${peer}:${SMOKE_BLOCK_PORT}/receipt`, {
-      method: 'POST', body: JSON.stringify(envelope),
-    });
-    // The provider's reply is untrusted: the caller verifies anything it uses.
-    if (Number(res.headers.get('content-length') ?? 0) > 8192) { unread(res); return undefined; }
-    const text = await res.text().catch(() => '');
-    if (!text.startsWith('{') || text.length > 8192) return undefined;
-    try { return JSON.parse(text) as unknown; } catch { return undefined; }
   }
 
   /** Ask `peer` which provider accounts run there. Untrusted: ProvenProviders verifies it. */

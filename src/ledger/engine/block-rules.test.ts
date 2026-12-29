@@ -71,17 +71,20 @@ describe('checkLinkedBlock — balance conservation', () => {
     expect(checkLinkedBlock(blk({ type: 'update', balance: 101n }), head, ctx())).toBe('update must preserve balance');
   });
 
-  it('storage-settle must move balance by exactly its amount; register/deregister by none', () => {
-    expect(checkLinkedBlock(blk({ type: 'storage-settle', amount: 5n, balance: 105n }), head, ctx())).toBeUndefined();
-    expect(checkLinkedBlock(blk({ type: 'storage-settle', amount: 5n, balance: 999n }), head, ctx())).toBe('storage-settle balance inconsistent');
-    expect(checkLinkedBlock(blk({ type: 'storage-settle', balance: 100n }), head, ctx())).toBe('storage-settle amount must be positive');
+  it('a type without a rule is refused whatever it says: no storage block mints', () => {
+    for (const type of ['storage-settle', 'storage-x', 'mint', 'open', 'sub-open']) {
+      for (const over of [{ amount: 5n, balance: 105n }, { balance: 100n }]) expect(checkLinkedBlock(blk({ type: type as Block['type'], ...over }), head, ctx())).toMatch(/does not extend a chain/);
+    }
+  });
+
+  it('register/deregister move no balance', () => {
     expect(checkLinkedBlock(blk({ type: 'storage-register', balance: 1n }), head, ctx())).toBe('storage-register must preserve balance');
   });
 
   it('balance is checked BEFORE provider rules, which run only for storage blocks', () => {
     const validateStorage = vi.fn(() => 'provider says no');
-    expect(checkLinkedBlock(blk({ type: 'storage-settle', amount: 5n, balance: 1n }), head, ctx({ validateStorage })))
-      .toBe('storage-settle balance inconsistent');
+    expect(checkLinkedBlock(blk({ type: 'storage-deregister', balance: 1n }), head, ctx({ validateStorage })))
+      .toBe('storage-deregister must preserve balance');
     expect(validateStorage).not.toHaveBeenCalled();
     expect(checkLinkedBlock(blk({ type: 'storage-register', balance: 100n }), head, ctx({ validateStorage })))
       .toBe('provider says no');

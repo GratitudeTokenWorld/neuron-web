@@ -25,12 +25,6 @@ vi.mock('@chainsafe/libp2p-gossipsub', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@chainsafe/libp2p-gossipsub')>()),
   gossipsub: () => () => ({}),
 }));
-// Passed through; watched to see what run hands it.
-vi.mock('./program-forward', async (importOriginal) => {
-  const m = await importOriginal<typeof import('./program-forward')>();
-  return { ...m, keepForwarding: vi.fn(m.keepForwarding) };
-});
-
 import { initCommand, joinCommand, runCommand, type ProgramIo, type Running } from './headless-program';
 import { parseConfig } from './program-config';
 import { readStatus, statusEndpoint } from './program-status';
@@ -49,13 +43,9 @@ import { provenGroups } from '../engine/content/holder-proof';
 import type { SignedPresence } from '../engine/content/presence';
 import { testLedger } from '../ledger/test-ledger';
 import { FakeS3 } from '../storage/fake-s3-server';
-import { keepForwarding } from './program-forward';
 import { accountRecordPayload } from '../network/account-resolver';
 import { sign } from '../engine/core/keys';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
-import { receiptPayload, type ReadReceipt } from '../engine/content/read-receipts';
-import { periodIndexAt, settlementPeriodMs } from '../engine/content/storage-settlement';
-import { STORAGE_EPOCH_MS } from '../engine/content/provider-ledger';
 
 const A = '/ip4/10.0.0.1/tcp/9090/ws/p2p/12D3KooWLxaSJvfHcAKZdH8Qfc1kRpqJQY3pBn5AbbCDLtBfnAp8';
 const B = '/ip4/10.0.0.2/tcp/9090/ws/p2p/12D3KooWRtaM1nkJbGkn2FGU8oN8T7rn9nZBs6SxxgHEkzJJaAXS';
@@ -178,28 +168,11 @@ describe('run in front of an S3 account', () => {
   }, 60_000);
 });
 
-describe('run forwards the earnings to the account (D33.1)', () => {
-  it('starts forwarding by itself, and its status says how much went and when', async () => {
+describe('what the account earns, in the status', () => {
+  it('is what the relays say, and not known while one of them does not', async () => {
     const p = await program('node-c', KEY);
-    expect((await p.status()).lastForwarded).toBe('none yet');
-    const s = running!.server;
-    await vi.waitFor(() => { for (const r of relays) expect([...r.blocks.values()].some(b => b.accountId === s.pub && b.type === 'storage-register')).toBe(true); }, { timeout: 20_000 });
-    // A settlement, saved and gossiped as the node's gate would.
-    const keys = engineKeysFromAppPrivate(s.node.localKeys.get(s.pub)!.priv);
-    const envelopes = [0, 1, 2].map(() => {
-      const k = generateKeyPair();
-      const r: ReadReceipt = { reader: k.pub, provider: s.pub, counter: 1, bytesTotal: 300 * 1024 * 1024, readsTotal: 1, lastLatencyMs: 10, ts: Date.now() };
-      return { receipt: r, signature: sign(receiptPayload(r), k.priv) };
-    });
-    const settled = (await s.node.ledger.createStorageSettle(s.pub, keys, envelopes, periodIndexAt(Date.now(), settlementPeriodMs(STORAGE_EPOCH_MS)))).block!;
-    await s.node.net.saveEngineBlock(settled);
-    s.node.net.publishEngineBlock(settled);
-    await vi.waitFor(() => { for (const r of relays) expect(r.blocks.has(settled.hash)).toBe(true); });
-    // What run handed the loop is this node's forward.
-    const deps = vi.mocked(keepForwarding).mock.calls.at(-1)![0];
-    expect(await deps.forward()).toMatchObject({ sent: { amount: settled.amount } });
-    const shown = (await p.status()).lastForwarded;
-    expect(shown).toMatchObject({ amount: String(settled.amount), collected: 'not known' });
-    expect(s.node.ledger.getAccountHead(s.pub)!.recipient).toBe(p.main.pub);
+    expect((await p.status()).pay).toBe('not known');
+    vi.spyOn(running!.server.node.storage, 'payFigures').mockResolvedValue({ days: 3, soFar: 878n });
+    expect((await p.status()).pay).toEqual({ days: 3, soFar: '878' });
   }, 60_000);
 });

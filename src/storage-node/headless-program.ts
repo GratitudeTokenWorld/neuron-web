@@ -17,7 +17,6 @@ import { accountFigures, describeAccount, type AccountOptions, type Pause } from
 import { watchPause } from './program-pause';
 import { keepSharedKey, type SharedKey } from './program-group';
 import { keepOffer } from './program-offer';
-import { forwardFigures, keepForwarding } from './program-forward';
 import { figure, NOT_KNOWN, RelayStanding, serveStatus, statusEndpoint, type StatusFigures } from './program-status';
 import { exitOnSignals, type Ending } from './program-process';
 
@@ -115,15 +114,7 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
           connected: await figure(() => new Set(s.node.net.libp2p.getConnections().map(c => c.remotePeer.toString()).filter(p => relayIds.has(p))).size),
           given: relays.length,
         },
-        lastSettlement: await figure(() => {
-          const last = chain.filter(b => b.type === 'storage-settle').at(-1);
-          return last ? new Date(last.timestamp).toISOString() : 'none yet';
-        }),
-        lastForwarded: await figure(() => {
-          const f = forwardFigures(chain);
-          // Collected is known only where the main's chain is held here, which a server's ledger rarely does.
-          return f === 'none yet' ? f : { ...f, collected: ledger.isSendClaimed(f.hash) ? true : NOT_KNOWN };
-        }),
+        pay: await figure(async () => { const p = await s.node.storage.payFigures(s.pub); return p && { days: p.days, soFar: String(p.soFar) }; }),
         reachableFromOutside: NOT_KNOWN,
         peerId: await figure(() => s.node.net.libp2p.peerId.toString()),
         paused: store.pause(),
@@ -151,7 +142,6 @@ export async function runCommand(cfg: ProgramConfig, io: ProgramIo): Promise<Run
       sleep,
       stopped: () => stopped,
     });
-    void keepForwarding({ forward: () => s.forwardEarnings(), log: io.log, sleep, stopped: () => stopped });
     io.log(`running: offering ${cfg.offerGB} GB from ${cfg.blocksDir}${store.account ? ` (${cfg.localGB} GB of it) in front of ${describeAccount(store.account.where)}` : ''}`);
     await store.running();
     return {

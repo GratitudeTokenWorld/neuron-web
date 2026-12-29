@@ -10,10 +10,9 @@ import {
  * Register, be discovered, deregister, and come back. Rewritten 2026-09-23:
  * the previous version clicked `#btnManualHeartbeat` and `#btnClaimReward` and
  * waited for `Reward issued:` — all deleted with the heartbeat and the storage
- * reward on 2026-09-22, so it could never pass. Payment is now a
- * `storage-settle` block priced from reader-signed receipts, which needs three
- * distinct readers and a whole settlement period; that is covered by
- * `settlement-validation.test.ts` and has no E2E row yet. The rule the old
+ * reward on 2026-09-22, so it could never pass. Pay is per
+ * day held, stated by the relays, and needs days: `relay/day-pay-devices.test.ts`
+ * covers it. The rule the old
  * step 4 guarded — leaving must not launder the account's history — now lives
  * in `provider-ledger.test.ts` (the joining grace survives a
  * deregister/re-register cycle), because observing it here would mean waiting

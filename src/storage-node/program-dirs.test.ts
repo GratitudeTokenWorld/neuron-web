@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { FakeS3, type FaultRule } from '../storage/fake-s3-server';
 import type { BudgetLimits } from '../storage/transfer-budget';
 import { OWNER_NOTE } from './program-account';
-import { GB_BYTES } from '../engine/content/storage-settlement';
+import { GB_BYTES } from '../engine/content/storage-price';
 import { computeCID } from '../network/smoke/cid';
 import type { ServedBlocks } from './block-store-served';
 import { openDataDir } from './data-dir';

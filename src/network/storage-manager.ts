@@ -3,8 +3,8 @@
  *
  * Providers register via a storage-register block and announce their address
  * in an OFF-CHAIN presence beacon (routing only, proves nothing). The lease is
- * observed service: spot checks and reads feed `CustodyLiveness`. Payment is a
- * `storage-settle` block carrying reader-signed receipts.
+ * observed service: spot checks and reads feed `CustodyLiveness`. Payment is
+ * per day held and passed, stated by the relays (content/day-pay.ts).
  *
  * To store content, the owner selects providers (`selectProviders`: weighted by
  * capacity × score, spread by region hint and failure domain) up to the CID's
@@ -14,12 +14,12 @@
  * (DECISIONS.md D8). A receipt is a NOMINATION, never evidence
  * (DECISIONS.md D7): only this node's own observations — spot checks, reads,
  * the probe a nomination triggers, custody proofs — renew a lease, admit a
- * holder or move the displayed score (never settlement validation).
+ * holder or move the displayed score (never the pay).
  *
  * This class is the façade: it owns the custody state of OWN CIDs and the
  * timers, and delegates each concern to `./storage/`:
  *   selection (pure) · ownership (pure) · receipts · domains · calibration-book
- *   · economy (read receipts + settlement) · presence-routing · own-files
+ *   · presence-routing · own-files
  *   · holder-list-publisher / listed-holders (D32 (a): who holds a public file)
  *   · cache-intake (provider side) · delete-replace · spot-checks · handoff
  */
@@ -41,7 +41,6 @@ import {
   CustodySignals, planRepair, planRejoin, pollIntervalMs, liveHolders,
 } from '../engine/content/custody';
 import { planBySaturation } from '../engine/content/device-capacity';
-import type { SignedReceipt } from '../engine/content/read-receipts';
 // One builder for signer and verifier (SCREENING.md §3).
 import { fileRemovePayload } from '../engine/content/file-index';
 import {
@@ -59,8 +58,6 @@ import { FailureDomains } from './storage/domains';
 import { HolderProofs } from './storage/holder-proofs';
 import { signBacking } from '../engine/content/holder-proof';
 import { CalibrationBook, type CalibrationTransport, type ProberIdentity } from './storage/calibration-book';
-import { ReadEconomy, type KeptReceipts } from './storage/economy';
-import type { KeyValueStore } from './kv';
 import { ProviderPresence } from './storage/presence-routing';
 import { OwnFiles } from './storage/own-files';
 import { CacheIntake } from './storage/cache-intake';
@@ -239,7 +236,6 @@ export class StorageManager extends EventEmitter {
   private readonly proofs: HolderProofs;
   private genesisTransport?: GenesisTransport;
   private readonly calibration: CalibrationBook;
-  private readonly economy: ReadEconomy;
   private readonly proven: ProvenProviders;
   private readonly presence: ProviderPresence;
   private readonly files: OwnFiles;
@@ -362,12 +358,6 @@ export class StorageManager extends EventEmitter {
       ask: (addr, nonce) => store.askProviderProof(addr, nonce),
       isProvider,
       isClaimed: addr => !!this.providerBySmokeAddr(addr),
-    });
-    this.economy = new ReadEconomy({
-      localKeys, ledger, store,
-      providerBySmokeAddr: addr => this.proven.at(addr),
-      isCut: pub => this.proofs.isCut(pub),
-      ownWriteGate,
     });
     this.presence = new ProviderPresence({
       ledger, net, store,
@@ -585,7 +575,6 @@ export class StorageManager extends EventEmitter {
    * the maps are keyed by provider keys, which outsiders choose (SCREENING.md §1).
    */
   private sweepProviderState(): void {
-    this.economy.rollReadWindow();
     // Known = held or discovered (ProviderLedger.get): a holder of own content
     // may be on a shard this node does not hold.
     const dropped = this.calibration.sweep({ has: pub => !!this.providerOf(pub) });
@@ -597,29 +586,15 @@ export class StorageManager extends EventEmitter {
     }
   }
 
-  /** Settle, if this account's slot has come round and enough is owed. */
-  private async settleIfDue(): Promise<void> {
-    if (!this.started) return;
-    await this.economy.settleIfDue();
+  /** A block read from `addr` hashed to its name: whoever PROVED that address (S35) is alive and serving. Undefined: our own disk. */
+  private async noteServed(addr: string | undefined): Promise<void> {
+    const provider = addr && await this.proven.at(addr);
+    if (provider && !this.localKeys.has(provider) && !this.proofs.isCut(provider)) this.ledger.providerLedger.liveness.record(provider, true);
   }
 
-  /** Which registered provider CLAIMS a smoke address: a routing hint. Credit asks `proven` (S35). */
+  /** Which registered provider CLAIMS a smoke address: a routing hint. A read served asks `proven` (S35). */
   private providerBySmokeAddr(addr: string): string | undefined {
     return this.ledger.providerLedger.providerAt(addr);
-  }
-
-  /**
-   * `provider`'s receipts for its next settlement: newest per reader, most
-   * unsettled credit first, capped at `MAX_RECEIPTS_PER_SETTLEMENT` (the rest
-   * roll over — baselines move only on settlement).
-   */
-  settlementReceipts(provider: string): SignedReceipt[] {
-    return this.economy.settlementReceipts(provider);
-  }
-
-  /** A server keeps the receipts readers handed it over a restart (ReadEconomy.keepReceiptsIn); the browser does not. */
-  keepReceiptsIn(store: KeyValueStore, key: string): KeptReceipts {
-    return this.economy.keepReceiptsIn(store, key);
   }
 
   /**
@@ -676,7 +651,6 @@ export class StorageManager extends EventEmitter {
     // Two leases of silence: forgetting cannot revive it (a re-noted
     // registration starts from its chain time).
     this.ledger.providerLedger.liveness.sweep(now, 2 * MAX_OFFLINE_MS);
-    this.economy.sweep(now);
     // Addresses only for CIDs still tracked, and only of holders still in the
     // (capped) confirmed set — repair and spot checks remove holders too.
     const holding = new Set<string>();
@@ -737,7 +711,7 @@ export class StorageManager extends EventEmitter {
   private calibrationTransport: CalibrationTransport | undefined;
   private ownWriteGate: OwnWriteGate | undefined;
 
-  /** A server's rule for its own chain, over settlements and commits (node.ts → useOwnWriteGate). */
+  /** A server's rule for its own chain, over registrations and commits (node.ts → useOwnWriteGate). */
   setOwnWriteGate(gate: OwnWriteGate | undefined): void {
     this.ownWriteGate = gate;
   }
@@ -1009,9 +983,7 @@ export class StorageManager extends EventEmitter {
     // After the own CIDs are known: held bytes no request claimed expire too.
     void this.intake.adoptUnclaimed().catch(() => {});
 
-    // Read receipts, and every other storage message, arrive point to point on
-    // the smoke channel — none rides a topic (DECISIONS.md D8).
-    this.store.onReadReceipt = (env) => this.economy.acceptReadReceipt(env);
+    // Every storage message arrives point to point on the smoke channel: none rides a topic (DECISIONS.md D8).
     this.store.onProviderProof = async (nonce) => answerProviderProof(
       nonce, await this.store.getSmokeHostname(), this.localKeys, pub => (this.providerOf(pub)?.capacityGB ?? 0) > 0);
     this.store.mayAskShelf = async (q) => mayAskShelf(q, {
@@ -1350,7 +1322,7 @@ export class StorageManager extends EventEmitter {
   }
 
   /**
-   * Reschedule the spot-check sweep (then calibration, then settlement) at a
+   * Reschedule the spot-check sweep (then calibration) at a
    * population-scaled, jittered cadence — a fixed timer is a thundering herd at
    * scale (ARCHITECTURE.md §11, principle 5; custody.ts → pollIntervalMs).
    */
@@ -1362,7 +1334,6 @@ export class StorageManager extends EventEmitter {
       runSpotChecks(this.spotCheckDeps)
         .then(() => runDataChecks(this.dataCheckDeps))
         .then(() => this.runDueCalibration())
-        .then(() => this.settleIfDue())
         .catch(() => {})
         .finally(() => this.scheduleNextSpotCheck());
     }, delay);
@@ -2378,8 +2349,8 @@ export class StorageManager extends EventEmitter {
       listedFor: (root) => this.listed.sourcesFor(root),
       listedServed: (root, addr) => this.listed.served(root, addr),
       listedFailed: (root, addr) => this.listed.failed(root, addr),
-      // Unawaited: kept off the read path; the next receipt supersedes a lost one.
-      blockRead: (r) => { void this.economy.creditServingPeer(r.cid, r.bytes, r.latencyMs, r.servedBy); },
+      // Unawaited: kept off the read path.
+      blockRead: (r) => { void this.noteServed(r.servedBy); },
       // Rate × service time = concurrency (Little's Law, custody.ts →
       // `concurrentReads`), which drives replication.
       // Its size, with that time, is what a read draws from a holder's bandwidth (targetFor).

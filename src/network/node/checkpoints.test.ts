@@ -10,7 +10,7 @@ import { bytesToBase64 } from '../../engine/core/block-codec';
 import type { Block } from '../../engine/core/block';
 import { COLLECT_PERIODS, dayFee, payPeriodOf } from '../../engine/content/escrow';
 import { dayOf } from '../../engine/content/checker-draw';
-import { GB_BYTES as GB } from '../../engine/content/storage-settlement';
+import { GB_BYTES as GB } from '../../engine/content/storage-price';
 import type { LockWish } from '../../engine/core/storage-lock';
 
 async function account() {

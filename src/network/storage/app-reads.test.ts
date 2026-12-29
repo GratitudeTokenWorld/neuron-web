@@ -6,7 +6,6 @@ vi.mock('../node/device', () => ({ getDeviceId: () => 'this-device', getRegionHi
 
 import { SmokeStore, type ReadObserver } from '../smoke-store';
 import { StorageManager } from '../storage-manager';
-import { ReadEconomy } from './economy';
 import { answerProviderProof } from './provider-proof';
 import { computeCID } from '../smoke/cid';
 import { OPFS_WRITE_THRESHOLD, STREAM_CHUNK_SIZE } from '../smoke/manifest';
@@ -16,10 +15,7 @@ import { testLedger } from '../../ledger/test-ledger';
 import type { EngineLedger } from '../../ledger/engine-ledger';
 import { deriveCommitment } from '../../engine/core/identity';
 import { attestAt } from '../../engine/core/test-identity';
-import { STORAGE_EPOCH_MS, type StorageProviderState } from '../../engine/content/provider-ledger';
-import {
-  settlementPeriodMs, periodIndexAt, GB_BYTES, MINT_MILLI_PER_GB_SERVED, MIN_SETTLE_BYTES,
-} from '../../engine/content/storage-settlement';
+import type { StorageProviderState } from '../../engine/content/provider-ledger';
 import type { TrackedCid } from './types';
 import { presencePayload } from '../../engine/content/presence';
 import { holderListPayload, verifiedHolderLists, type HolderList } from '../../engine/content/holder-list';
@@ -27,21 +23,16 @@ import { fileAnnouncePayload } from '../../engine/content/file-index';
 import { signStorageMsg, verifyStorageMsg } from '../storage-signing';
 
 /**
- * PROPOSALS D10: an app read — the paths the UI and the API use — reaches the
- * read economy exactly as `StorageManager.retrieve` once did: a served block
- * credits its registered server once per file per cache window, through a
- * reader-signed receipt sent to that server only; reading your own copy, or
- * from yourself, mints nothing; a failed or forged read credits nothing and
- * re-places the file; and real volume settles once per real period (R0).
+ * Every app read (the paths the UI and the API use) reports the same way: a block a registered holder served says that
+ * holder is alive, if it proved the address; reading your own copy, or from yourself, says nothing; a failed or forged
+ * read says nothing and re-places the file. Nothing is paid for a read (DECISIONS 2026-12-27).
  *
- * Real SmokeStores (in-memory FS, no OPFS) on a fake smoke transport, real
- * StorageManager/ReadEconomy, real ledgers. Only the wire is faked.
+ * Real SmokeStores (in-memory FS, no OPFS) on a fake smoke transport, real StorageManager, real ledgers.
  */
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const MiB = 1024 * 1024;
-const PERIOD = settlementPeriodMs(STORAGE_EPOCH_MS);
 
 interface Acct { keys: KeyPair; pub: string }
 const accounts = new Map<string, Acct>();
@@ -60,14 +51,13 @@ function bytesOf(n: number, seed: number): Uint8Array {
   return b;
 }
 
-/** A peer on the fake smoke transport: the blocks it serves, and where receipts sent to it go. */
+/** A peer on the fake smoke transport: the blocks it serves. */
 interface Peer {
   blocks: Map<string, Uint8Array>;
   /** Serve bytes that do not hash to the CID. */
   corrupt?: boolean;
   /** Answer probes, then send one byte a second for ever. */
   trickle?: boolean;
-  onReceipt?: (env: unknown) => unknown;
   servedCount: Map<string, number>;
   /** The account really running there: what it proves when asked (S35). */
   account?: Acct;
@@ -83,14 +73,10 @@ function peer(addr: string, opts: Partial<Peer> = {}): Peer {
 /** smoke's `Network.Http.fetch`, routed to the in-memory peers by host. */
 const network = {
   Http: {
-    fetch: async (url: string, init?: { method?: string; body?: string; headers?: { Range?: string } }) => {
-      const m = /^http:\/\/([^:/]+):\d+\/(block\/(.+)|receipt|provider\/(.+))$/.exec(url);
+    fetch: async (url: string, init?: { headers?: { Range?: string } }) => {
+      const m = /^http:\/\/([^:/]+):\d+\/(block\/(.+)|provider\/(.+))$/.exec(url);
       const p = m ? peers.get(m[1]!) : undefined;
       if (!m || !p) throw new Error(`unreachable ${url}`);
-      if (m[2] === 'receipt') {
-        const reply = p.onReceipt?.(JSON.parse(init?.body ?? 'null'));
-        return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(reply ?? {}) };
-      }
       if (m[4]) {
         const answer = answerProviderProof(m[4], m[1]!, new Map(p.account ? [[p.account.pub, p.account.keys]] : []), () => true);
         return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(answer) };
@@ -169,6 +155,8 @@ function readerDevice(local: Acct[], known: Array<{ pub: string; addr: string }>
   const localKeys = new Map(local.map(a => [a.pub, a.keys]));
   const sm = new StorageManager(ledger, { saveTrackedCid: () => {} } as never, store, localKeys);
   const obs = (sm as unknown as { readObserver(): ReadObserver }).readObserver();
+  const seen: string[] = [], record = ledger.providerLedger.liveness.record.bind(ledger.providerLedger.liveness);
+  vi.spyOn(ledger.providerLedger.liveness, 'record').mockImplementation((pub, ok, ...rest) => { if (ok) seen.push(pub); return record(pub, ok, ...rest); });
   const events = { blocks: [] as Array<{ root: string; cid: string; servedBy?: string }>, files: [] as string[], failed: [] as string[] };
   store.readObserver = {
     sourcesFor: (root, cid) => obs.sourcesFor(root, cid),
@@ -184,44 +172,16 @@ function readerDevice(local: Acct[], known: Array<{ pub: string; addr: string }>
     const p = peers.get(k.addr);
     if (p) p.account ??= accounts.get(k.pub);
   }
-  return { store, files, sm, ledger, events };
+  return { store, files, sm, ledger, events, seen };
 }
 
-/** A provider's receiving side: its real ReadEconomy, on its own ledger. */
-function providerEconomy(p: Acct, ledger: EngineLedger, own: Peer): ReadEconomy {
-  const e = new ReadEconomy({
-    localKeys: new Map([[p.pub, p.keys]]),
-    ledger,
-    store: { sendReadReceipt: async () => undefined },
-    providerBySmokeAddr: () => undefined,
-  });
-  own.onReceipt = (env) => e.acceptReadReceipt(env);
-  own.account = p;
-  return e;
-}
-
-/** Receipts a peer was sent, by reader, newest last. */
-function receiptsTo(p: Peer): Array<{ reader: string; provider: string; bytesTotal: number; readsTotal: number }> {
-  const got: Array<{ reader: string; provider: string; bytesTotal: number; readsTotal: number }> = [];
-  const inner = p.onReceipt;
-  p.onReceipt = (env) => { got.push((env as { receipt: typeof got[number] }).receipt); return inner?.(env); };
-  return got;
-}
-
-/** Receipts are sent unawaited, off the read path: let them land. */
+/** What a read says of its server is noted unawaited, off the read path: let it land. */
 const settle = () => new Promise(r => setTimeout(r, 20));
 
 async function drain(stream: ReadableStream<Uint8Array>): Promise<number> {
   const r = stream.getReader();
   let n = 0;
   for (;;) { const { done, value } = await r.read(); if (done) return n; n += value.byteLength; }
-}
-
-async function openAccount(ledger: EngineLedger, a: Acct, name: string): Promise<void> {
-  const nullifier = `nid-${name}`;
-  await ledger.openAccount(a.pub, engineKeysFromAppPrivate(a.keys.priv), {
-    nullifier, attestations: attestAt(a.pub, deriveCommitment(nullifier, a.pub)),
-  });
 }
 
 let P: Acct, R: Acct, R2: Acct, R3: Acct;
@@ -235,40 +195,32 @@ function quiet(): void {
 const logged = (re: RegExp) => [...vi.mocked(console.log).mock.calls, ...vi.mocked(console.warn).mock.calls]
   .map(c => c.map(String).join(' ')).filter(l => re.test(l));
 
-describe('D10 — every app read path reports to the read economy', () => {
-  it('a file read from a provider credits it once per block; a repeat read in the window is a local hit and credits nothing', async () => {
+describe('every app read path reports', () => {
+  it('a file read from a provider says it is alive, once per block; a repeat read is a local hit and says nothing', async () => {
     quiet();
     const p = peer('prov-a');
-    const got = receiptsTo(p);
     const f = await publicFile(p, bytesOf(300_000, 1));
-    const { store, events } = readerDevice([R], [{ pub: P.pub, addr: 'prov-a' }]);
+    const { store, events, seen } = readerDevice([R], [{ pub: P.pub, addr: 'prov-a' }]);
 
     const first = await store.retrieveAuto(f.root);
     await settle();
     expect(first?.data.byteLength).toBe(300_000);
-    // Both blocks came from the provider and each is credited once, in one
-    // cumulative receipt per read, signed by the reader, sent to that peer only.
     expect(events.blocks.map(b => b.servedBy)).toEqual(['prov-a', 'prov-a']);
-    expect(got).toHaveLength(2);
-    expect(got.every(r => r.reader === R.pub && r.provider === P.pub)).toBe(true);
-    const manifestBytes = p.blocks.get(f.root)!.byteLength;
-    expect(got.at(-1)!.bytesTotal).toBe(300_000 + manifestBytes);
-    expect(got.at(-1)!.readsTotal).toBe(2);
+    expect(seen).toEqual([P.pub, P.pub]);
     expect(events.files).toEqual([f.root]);                     // demand: one read of the file
 
-    // Read again, same window: served from our own copy — no server, no receipt.
+    // Read again: served from our own copy, so nobody served it.
     const again = await store.retrieveAuto(f.root);
     await settle();
     expect(again?.data.byteLength).toBe(300_000);
     expect(events.blocks.slice(2).map(b => b.servedBy)).toEqual([undefined, undefined]);
-    expect(got).toHaveLength(2);
+    expect(seen).toHaveLength(2);
     expect(events.files).toEqual([f.root, f.root]);             // still demand
   });
 
   it('a private file (retrieveAuto with keys) and the API\'s JSON/text reads report the same way', async () => {
     quiet();
     const p = peer('prov-b');
-    const got = receiptsTo(p);
     // The publisher's store makes the encrypted blocks; the provider serves them.
     const { store: pub, files } = memoryStore();
     const { cid: root } = await pub.storeWithMeta(bytesOf(50_000, 2), { mimeType: 'image/png', name: 'x.png' }, R.keys);
@@ -277,23 +229,22 @@ describe('D10 — every app read path reports to the read economy', () => {
     p.blocks.set(jsonCid, files.get(`/blocks/${jsonCid}`)!);
 
     // The owner reads its own released file back on a new device.
-    const { store, events } = readerDevice([R], [{ pub: P.pub, addr: 'prov-b' }]);
+    const { store, events, seen } = readerDevice([R], [{ pub: P.pub, addr: 'prov-b' }]);
     const r = await store.retrieveAuto(root, R.keys);
     expect(r?.wasEncrypted).toBe(true);
     expect(await store.retrieveJSON(jsonCid, R.keys)).toEqual({ hello: 'world' });
     await settle();
     expect(events.blocks.map(b => b.servedBy)).toEqual(['prov-b', 'prov-b', 'prov-b']);
-    expect(got).toHaveLength(3);
+    expect(seen).toEqual([P.pub, P.pub, P.pub]);
     expect(events.files).toEqual([root, jsonCid]);
   });
 
   it('a stream stays a stream: a chunk is fetched only when pulled, each reported under its file; demand counts the stream once', async () => {
     quiet();
     const p = peer('prov-c');
-    const got = receiptsTo(p);
     const chunks = [0, 1, 2, 3].map(i => bytesOf(256 * 1024, 10 + i));
     const f = await chunkedFile(p, chunks);
-    const { store, events } = readerDevice([R], [{ pub: P.pub, addr: 'prov-c' }]);
+    const { store, events, seen } = readerDevice([R], [{ pub: P.pub, addr: 'prov-c' }]);
 
     const s = await store.retrieveStream(f.root);
     const reader = s!.stream.getReader();
@@ -304,7 +255,7 @@ describe('D10 — every app read path reports to the read economy', () => {
     await settle();
     expect(events.blocks.map(b => b.root)).toEqual(Array(5).fill(f.root));
     expect(events.files).toEqual([f.root]);
-    expect(got.at(-1)!.bytesTotal).toBe(4 * 256 * 1024 + p.blocks.get(f.root)!.byteLength);
+    expect(seen).toHaveLength(5);
   });
 
   it('a seek is not a new read: the range reader counts demand only from byte 0', async () => {
@@ -325,19 +276,18 @@ describe('D10 — every app read path reports to the read economy', () => {
     ]);
   });
 
-  it('an availability check earns for the manifest it fetched but is no demand', async () => {
+  it('an availability check hears from the server of the manifest but is no demand', async () => {
     quiet();
     const p = peer('prov-e');
-    const got = receiptsTo(p);
     const f = await publicFile(p, bytesOf(10_000, 3));
-    const { store, events } = readerDevice([R], [{ pub: P.pub, addr: 'prov-e' }]);
+    const { store, events, seen } = readerDevice([R], [{ pub: P.pub, addr: 'prov-e' }]);
     const avail = await store.checkAvailability(f.root, R.keys);
     await settle();
     expect(avail.meta).toBeDefined();
     expect(avail.available).toBe(false);                        // content not HERE yet
     expect(events.files).toEqual([]);
     expect(events.failed).toEqual([]);                          // not here is not a failure
-    expect(got).toHaveLength(1);
+    expect(seen).toEqual([P.pub]);
   });
 
   it('a read asks the file\'s known holders first', async () => {
@@ -352,54 +302,50 @@ describe('D10 — every app read path reports to the read economy', () => {
   });
 });
 
-describe('D10 — what must not mint', () => {
-  it('self-serve: a provider whose key is on this device is never credited — not even by another local account', async () => {
+describe('what says nothing of a holder', () => {
+  it('self-serve: a provider whose key is on this device says nothing of it: this device is no witness of itself', async () => {
     quiet();
     const p = peer('self');
-    const got = receiptsTo(p);
     const f = await publicFile(p, bytesOf(100_000, 5));
     // The provider's own account, on a second device, alongside another account.
-    const { store, events } = readerDevice([R, P], [{ pub: P.pub, addr: 'self' }]);
+    const { store, events, seen } = readerDevice([R, P], [{ pub: P.pub, addr: 'self' }]);
     expect((await store.retrieveAuto(f.root))?.data.byteLength).toBe(100_000);
     await settle();
     expect(events.blocks.map(b => b.servedBy)).toEqual(['self', 'self']);
-    expect(got).toEqual([]);
+    expect(seen).toEqual([]);
   });
 
-  it('reading your own cached copy credits nothing', async () => {
+  it('reading your own cached copy says nothing', async () => {
     quiet();
     const p = peer('prov-g');
-    const got = receiptsTo(p);
     const f = await publicFile(p, bytesOf(20_000, 6));
-    const { store, files, events } = readerDevice([R], [{ pub: P.pub, addr: 'prov-g' }]);
+    const { store, files, events, seen } = readerDevice([R], [{ pub: P.pub, addr: 'prov-g' }]);
     for (const cid of [f.root, f.content]) files.set(`/blocks/${cid}`, p.blocks.get(cid)!);
     await store.retrieveAuto(f.root);
     await settle();
     expect(p.servedCount.size).toBe(0);
     expect(events.blocks.every(b => b.servedBy === undefined)).toBe(true);
-    expect(got).toEqual([]);
+    expect(seen).toEqual([]);
   });
 
-  it('a mesh peer that is not a registered provider serves for free', async () => {
+  it('a mesh peer that is not a registered provider is noted nowhere', async () => {
     quiet();
     const p = peer('cache-peer');
-    const got = receiptsTo(p);
     const f = await publicFile(p, bytesOf(20_000, 7));
-    const { store, events } = readerDevice([R], []);
+    const { store, events, seen } = readerDevice([R], []);
     store.addPeerFallback('cache-peer');
     await store.retrieveAuto(f.root);
     await settle();
     expect(events.blocks.map(b => b.servedBy)).toEqual(['cache-peer', 'cache-peer']);
-    expect(got).toEqual([]);
+    expect(seen).toEqual([]);
   });
 
-  it('bad bytes: the forging server is not credited, the read fails, and the owner re-places the file at once', async () => {
+  it('bad bytes: the forging server is not heard as alive, the read fails, and the owner re-places the file at once', async () => {
     quiet();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const bad = peer('forger', { corrupt: true });
-    const got = receiptsTo(bad);
     const f = await publicFile(bad, bytesOf(20_000, 8));
-    const { store, sm, events } = readerDevice([R], [{ pub: P.pub, addr: 'forger' }]);
+    const { store, sm, events, seen } = readerDevice([R], [{ pub: P.pub, addr: 'forger' }]);
     // This device owns the file and tracks it.
     (sm as unknown as { track(cid: string, e: TrackedCid): void }).track(f.root, {
       ownerPub: R.pub, confirmedProviders: new Set([P.pub]), additionalCids: [f.content], lastDistributed: Date.now(),
@@ -416,29 +362,25 @@ describe('D10 — what must not mint', () => {
     // However many attempts failed, ONE repair pass runs.
     vi.advanceTimersByTime(1_000);
     expect(repair).toHaveBeenCalledTimes(1);
-    expect(got).toEqual([]);
+    expect(seen).toEqual([]);
   });
 
-  it('a forging server racing an honest one: the read succeeds and only the honest server is credited', async () => {
+  it('a forging server racing an honest one: the read succeeds and only the honest server is heard', async () => {
     quiet();
     const bad = peer('forger-2', { corrupt: true });
     const good = peer('honest');
-    const gotBad = receiptsTo(bad);
-    const gotGood = receiptsTo(good);
     const f = await publicFile(good, bytesOf(30_000, 9));
     for (const [c, d] of good.blocks) bad.blocks.set(c, d);
-    const { store, events } = readerDevice([R], [{ pub: P.pub, addr: 'forger-2' }, { pub: R2.pub, addr: 'honest' }]);
+    const { store, events, seen } = readerDevice([R], [{ pub: P.pub, addr: 'forger-2' }, { pub: R2.pub, addr: 'honest' }]);
     expect((await store.retrieveAuto(f.root))?.data.byteLength).toBe(30_000);
     await settle();
     expect(events.blocks.map(b => b.servedBy)).toEqual(['honest', 'honest']);
-    expect(gotBad).toEqual([]);
-    expect(gotGood.at(-1)!.provider).toBe(R2.pub);
+    expect(seen).toEqual([R2.pub, R2.pub]);
   });
 
-  it('a manifest naming one chunk 100 times pays for that chunk once', async () => {
+  it('a manifest naming one chunk 100 times fetches it once', async () => {
     quiet();
     const p = peer('prov-h');
-    const got = receiptsTo(p);
     const chunk = bytesOf(64 * 1024, 11);
     const f = await chunkedFile(p, [chunk], Array(100).fill(0));
     const { store } = readerDevice([R], [{ pub: P.pub, addr: 'prov-h' }]);
@@ -446,149 +388,41 @@ describe('D10 — what must not mint', () => {
     expect(await drain(s!.stream)).toBe(100 * 64 * 1024);
     await settle();
     expect(p.servedCount.get(f.chunkCids[0]!)).toBe(1);
-    expect(got.at(-1)!.bytesTotal).toBe(64 * 1024 + p.blocks.get(f.root)!.byteLength);
-  });
-
-  it('re-fetching a block the reader could not keep earns NOTHING after the first read in the window (#69 exactly)', async () => {
-    // Blocks ≥ OPFS_WRITE_THRESHOLD go to OPFS; where OPFS is unavailable the
-    // copy is not kept and every read refetches (also a colluder clearing its
-    // cache). DECISIONS 2026-12-20: one paid read per file per reader per
-    // window — the 11 re-fetches are served but credit nothing (the former
-    // geometric ½ taper paid up to 2× the file here).
-    quiet();
-    const p = peer('prov-i');
-    const got = receiptsTo(p);
-    const big = bytesOf(OPFS_WRITE_THRESHOLD, 12);
-    const cid = await serve(p, big);
-    const { store } = readerDevice([R], [{ pub: P.pub, addr: 'prov-i' }]);
-    for (let i = 0; i < 12; i++) await store.retrieve(cid);
-    await settle();
-    expect(p.servedCount.get(cid)).toBe(12);
-    // Denominated independently of read-credit.ts: the file's own byte length.
-    expect(got.length).toBeGreaterThan(0);
-    expect(Math.max(...got.map(r => r.bytesTotal))).toBe(big.byteLength);
   });
 });
 
-describe('D10 — credit goes to the provider that proves the address, not the one that claims it (ARCHITECTURE §13 S35)', () => {
+describe('a read speaks for the provider that proves the address, not the one that claims it (ARCHITECTURE §13 S35)', () => {
   // Any registered provider can sign a presence beacon naming ANOTHER peer's smoke address (beacons are public).
-  it('an honest provider keeps its credit when another key claims its address', async () => {
+  it('an honest provider is heard when another key claims its address', async () => {
     quiet();
-    const honest = peer('honest-h');
-    const econ = providerEconomy(R2, testLedger(), honest);
-    const got = receiptsTo(honest);
+    const honest = peer('honest-h', { account: R2 });
     const f = await publicFile(honest, bytesOf(20_000, 13));
     // The impostor's record is learned first — discovery order is the archive's.
-    const { store } = readerDevice([R], [{ pub: R3.pub, addr: 'honest-h' }, { pub: R2.pub, addr: 'honest-h' }]);
+    const { store, seen } = readerDevice([R], [{ pub: R3.pub, addr: 'honest-h' }, { pub: R2.pub, addr: 'honest-h' }]);
     await store.retrieveAuto(f.root);
     await settle();
-    expect(got.length).toBeGreaterThan(0);
-    expect(got.every(r => r.provider === R2.pub)).toBe(true);
-    expect(econ.pendingCount(R2.pub)).toBe(1);
+    expect(seen).toEqual([R2.pub, R2.pub]);
   });
 
-  it('an impostor nobody can see through earns no credit and no liveness when the honest key is unknown to the reader', async () => {
+  it('an impostor nobody can see through is not heard as alive when the honest key is unknown to the reader', async () => {
     quiet();
     const honest = peer('honest-only', { account: R2 });
-    const got = receiptsTo(honest);
     const f = await publicFile(honest, bytesOf(20_000, 14));
-    const { store, ledger } = readerDevice([R], [{ pub: R3.pub, addr: 'honest-only' }]);
-    const seen = vi.spyOn(ledger.providerLedger.liveness, 'record');
+    const { store, seen } = readerDevice([R], [{ pub: R3.pub, addr: 'honest-only' }]);
     await store.retrieveAuto(f.root);
     await settle();
-    expect(got).toEqual([]);
-    expect(seen.mock.calls.filter(c => c[0] === R3.pub)).toEqual([]);
+    expect(seen).toEqual([]);
   });
 
   it('reading many blocks from one address asks for its proof once', async () => {
     quiet();
-    const p = peer('prov-once');
-    providerEconomy(R2, testLedger(), p);
+    const p = peer('prov-once', { account: R2 });
     const asked = vi.spyOn(network.Http, 'fetch');
     const { store } = readerDevice([R], [{ pub: R2.pub, addr: 'prov-once' }]);
     for (const seed of [21, 22, 23]) await store.retrieveAuto((await publicFile(p, bytesOf(9_000, seed))).root);
     await settle();
     expect(asked.mock.calls.filter(c => c[0].includes('/provider/'))).toHaveLength(1);
   });
-});
-
-describe('D10 + R0 — real reads settle once per real period, for exactly what was read', () => {
-  /** Pin the clock near the end of the current period, past every account's slot. */
-  function endOfPeriod(): number {
-    const p = periodIndexAt(Date.now(), PERIOD);
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime((p + 1) * PERIOD - 1);
-    return p;
-  }
-
-  it('three readers stream from one provider; it settles once, a stranger agrees, the readers\' chains record nothing, and the next period pays only the delta', async () => {
-    quiet();
-    const provLedger = testLedger();
-    await openAccount(provLedger, P, 'provider');
-    expect((await provLedger.createStorageRegister(P.pub, 100, engineKeysFromAppPrivate(P.keys.priv), 'dev-p')).error).toBeUndefined();
-    const own = peer('prov-r0');
-    const econ = providerEconomy(P, provLedger, own);
-    const got = receiptsTo(own);
-
-    // One reader is a full account on its own ledger; reading must not touch its chain.
-    const r1Ledger = testLedger();
-    await openAccount(r1Ledger, R, 'reader-1');
-    const r1Head = r1Ledger.getAccountHead(R.pub)!.hash;
-    const readers = [
-      readerDevice([R], [{ pub: P.pub, addr: 'prov-r0' }], r1Ledger),
-      readerDevice([R2], [{ pub: P.pub, addr: 'prov-r0' }]),
-      readerDevice([R3], [{ pub: P.pub, addr: 'prov-r0' }]),
-    ];
-
-    // Enough volume to be worth a settlement: 3 × 24 MiB > MIN_SETTLE_BYTES.
-    const fileA = await chunkedFile(own, Array.from({ length: 8 }, (_, i) => bytesOf(3 * MiB, 100 + i)));
-    const manifestA = own.blocks.get(fileA.root)!.byteLength;
-    for (const r of readers) {
-      expect(await drain((await r.store.retrieveStream(fileA.root))!.stream)).toBe(24 * MiB);
-      expect(await drain((await r.store.retrieveStream(fileA.root))!.stream)).toBe(24 * MiB);  // re-read: local
-    }
-    await settle();
-    expect(got).toHaveLength(3 * 9);                             // one receipt per served block, none for re-reads
-    const perReader = 24 * MiB + manifestA;
-    expect(3 * perReader).toBeGreaterThan(MIN_SETTLE_BYTES);
-    expect(econ.pendingCount(P.pub)).toBe(3);
-
-    const period = endOfPeriod();
-    const before = provLedger.getAccountChain(P.pub).length;
-    await econ.settleIfDue();
-    await econ.settleIfDue();                                     // same period: nothing more
-    const chain = provLedger.getAccountChain(P.pub);
-    expect(chain.length).toBe(before + 1);
-    const block = chain.at(-1)!;
-    expect(block.type).toBe('storage-settle');
-    expect(block.storage?.periodIndex).toBe(period);
-    // Through the rate, never a magic number (DECISIONS → D7).
-    expect(Number(block.amount)).toBe(Math.floor(3 * perReader * MINT_MILLI_PER_GB_SERVED / GB_BYTES));
-    expect(econ.pendingCount(P.pub)).toBe(0);
-
-    // A node that saw none of it accepts the chain and derives the same balance.
-    const stranger = testLedger();
-    for (const b of chain) expect(stranger.addBlock(b).success).toBe(true);
-    expect(stranger.getAccountBalance(P.pub)).toBe(provLedger.getAccountBalance(P.pub));
-    // Reading is free to the reader: its chain is where it was.
-    expect(r1Ledger.getAccountHead(R.pub)!.hash).toBe(r1Head);
-    expect(r1Ledger.getAccountChain(R.pub)).toHaveLength(1);
-
-    // Next period, a second file: only the delta is paid, again exactly once.
-    // (Only Date is faked, so the receipts' timers still run.)
-    vi.setSystemTime((period + 2) * PERIOD - 1);
-    const fileB = await chunkedFile(own, Array.from({ length: 8 }, (_, i) => bytesOf(3 * MiB, 200 + i)));
-    const manifestB = own.blocks.get(fileB.root)!.byteLength;
-    for (const r of readers) await drain((await r.store.retrieveStream(fileB.root))!.stream);
-    await settle();
-    await econ.settleIfDue();
-    await econ.settleIfDue();
-    const chain2 = provLedger.getAccountChain(P.pub);
-    expect(chain2.length).toBe(before + 2);
-    expect(Number(chain2.at(-1)!.amount)).toBe(Math.floor(3 * (24 * MiB + manifestB) * MINT_MILLI_PER_GB_SERVED / GB_BYTES));
-    const stranger2 = testLedger();
-    for (const b of chain2) expect(stranger2.addBlock(b).success).toBe(true);
-  }, 120_000);
 });
 
 describe('D32 (a) — a reader finds a file\'s holders from the list its owner signed (S63)', () => {

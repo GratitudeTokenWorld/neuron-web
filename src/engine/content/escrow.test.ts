@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { closeRow, collectable, dayFee, drained, keptOn, lockError, paidOn, raiseFee, splitDay, type Lock } from './escrow.js';
-import { GB_BYTES } from './storage-settlement.js';
+import { GB_BYTES } from './storage-price.js';
 
 const GB = GB_BYTES, lock = (locked: bigint, gb: number, day = 0): Lock => ({ locked, bytes: gb * GB, day });
 

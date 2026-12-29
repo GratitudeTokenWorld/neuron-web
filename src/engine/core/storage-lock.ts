@@ -6,7 +6,7 @@ import { dayFee, drained, GRACE_DAYS, PERIOD_DAYS, type Lock } from '../content/
 import { dayOf } from '../content/checker-draw.js';
 import { STORAGE_EPOCH_MS } from '../content/provider-ledger.js';
 import { storedBytesOf } from '../content/storage-charge.js';
-import { FREE_TIER_BYTES, GB_BYTES } from '../content/storage-settlement.js';
+import { FREE_TIER_BYTES, GB_BYTES } from '../content/storage-price.js';
 import { anchorBefore, checkpointFromHex, lightBackingError } from './checkpoint.js';
 import type { Block } from './block.js';
 

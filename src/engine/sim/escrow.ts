@@ -9,7 +9,7 @@
  */
 
 import { closedOn, closeRow, collectable, COLLECT_PERIODS, dayFee, drained, keptOn, lockError, paidOn, PERIOD_DAYS, raiseFee, splitDay, type Lock, type Row } from '../content/escrow.js';
-import { GB_BYTES } from '../content/storage-settlement.js';
+import { GB_BYTES } from '../content/storage-price.js';
 
 export interface EscrowRun { people?: number; periods?: number; seed?: number; hidden?: boolean; forgetful?: boolean; oneSided?: boolean }
 export interface EscrowResult { start: bigint; end: bigint; burned: bigint; expired: bigint; collected: bigint; back: bigint; /** Periods whose two referees found different rows. */ split: number; refused: number }

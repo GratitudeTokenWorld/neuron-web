@@ -38,7 +38,6 @@ export type BlockType =
   // is observed service, never a block.
   | 'storage-register'
   | 'storage-deregister'
-  | 'storage-settle'
   // D2: the account declares what it asks the network to keep (content/storage-charge.ts).
   | 'storage-commit'
   // Chain retention step 2: a k-cosigned statement of the parent's state (checkpoint.ts).
@@ -50,17 +49,6 @@ export type BlockType =
   | 'sub-open'
   // … and the main's revocation of one: cut at an index, its funds moved to the main.
   | 'sub-revoke';
-
-/** The receipt shape as it appears on the wire (mirrors `content/read-receipts.ts`). */
-export interface ReadReceiptWire {
-  reader: string;
-  provider: string;
-  counter: number;
-  bytesTotal: number;
-  readsTotal: number;
-  lastLatencyMs: number;
-  ts: number;
-}
 
 /** Payload for the `storage-*` block types (`canonicalJson` sorts nested keys). */
 export interface StoragePayload {
@@ -74,17 +62,6 @@ export interface StoragePayload {
    */
   deviceClass?: string;
   declaredConcurrency?: number;
-  /**
-   * settle: the reader-signed receipts the payout is derived from. Carried IN the
-   * block so any node re-derives the same amount — validation must not depend on
-   * state a node happens to hold, or an honest block is rejected mid-chain.
-   * Bounded by `MAX_RECEIPTS_PER_SETTLEMENT`; the overflow rolls to the next period.
-   */
-  receipts?: ReadonlyArray<{ receipt: ReadReceiptWire; signature: string }>;
-  /** settle: the settlement period, strictly increasing per account. */
-  periodIndex?: number;
-  /** settle: root of the off-chain service record (what it served). */
-  serviceRoot?: string;
   /**
    * commit: Merkle-sum root of the publish record (`content/publish-commitment.ts`),
    * whose total is the block's `storedBytes`.
@@ -123,7 +100,7 @@ export interface BlockContent {
   recipientName?: string;
   senderPub?: Hex;
   senderName?: string;
-  // storage-*: provider payload. On storage-settle, `amount` is the minted milli-UNIT.
+  // storage-*: provider payload.
   storage?: StoragePayload;
   /**
    * Every linked block (D2, content/storage-charge.ts): `storedBytes` is the
@@ -199,11 +176,6 @@ function canonicalContent(c: BlockContent): Record<string, unknown> {
     c.type === 'storage-register' || c.type === 'storage-deregister'
   ) {
     out.storage = c.storage;
-  } else if (c.type === 'storage-settle') {
-    // Receipts AND minted amount are both signed: any node re-derives the amount
-    // from the receipts and compares it with what the signer committed to.
-    out.storage = c.storage;
-    out.amount = c.amount?.toString();
   } else if (c.type === 'storage-commit') {
     out.storage = c.storage;
   } else if (c.type === 'checkpoint') {

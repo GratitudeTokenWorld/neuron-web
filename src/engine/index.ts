@@ -1,6 +1,6 @@
 /**
  * Barrel for the early engine modules. Not exhaustive — later modules
- * (sortition, finality, custody, settlement, …) are imported by path.
+ * (sortition, finality, custody, …) are imported by path.
  */
 export * from './core/hash.js';
 export * from './core/keys.js';
@@ -36,5 +36,4 @@ export * from './content/dht.js';
 export * from './content/replication.js';
 
 // Economy (superseded model) & relay federation
-export * from './economy/rewards.js';
 export * from './net/relay-directory.js';

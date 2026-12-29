@@ -1997,12 +1997,12 @@ function getCount() { return state.counter; }"></textarea>
             <ul>
               <li><strong>1,000,000 UNIT</strong> minted per new account at creation (FaceID mandatory)</li>
               <li><strong>3 decimal precision</strong> - smallest unit is 0.001 UNIT (1 milli-UNIT)</li>
-              <li><strong>Zero fees</strong> - transfers and NFTs; storage is free up to 1 GB per account, and publishing beyond that is charged against what you earn by serving (see below)</li>
-              <li><strong>Inflationary</strong> - supply grows with each new account and with storage service (see below); there is no maximum</li>
+              <li><strong>Zero fees</strong> - transfers and NFTs; storing is free up to 1 GB per person, and beyond that you pay the people who keep your files (see below)</li>
+              <li><strong>Inflationary</strong> - supply grows with each new account and there is no maximum; storage creates no UNIT, and a part of its fee is burned</li>
               <li><strong>Mainnet:</strong> 1 account per face &nbsp;|&nbsp; <strong>Testnet:</strong> up to 3 per face</li>
               <li>Usernames are always lowercase (auto-converted)</li>
             </ul>
-            <p style="margin-top:12px;">Storage providers also earn UNIT via <code>storage-settle</code> blocks, settled automatically about once every 30 days: 1 UNIT is minted per GB served to readers (attested by reader-signed receipts), and content you have published beyond the 1 GB free tier burns 10 UNIT per GB. Supply is therefore inflationary and tied to activity, with no maximum.</p>
+            <p style="margin-top:12px;">Keeping other people's files earns UNIT: 1 UNIT for each GB kept for 30 days. It comes from the people whose files they are: storing beyond the free gigabyte costs 10 UNIT per GB per 30 days, one for each of its ten copies. Reading is free and pays nobody.</p>
           </div>
 
           <!-- BLOCK TYPES -->
@@ -2019,7 +2019,7 @@ function getCount() { return state.counter; }"></textarea>
                 <tr><td class="mono">recall</td><td>Takes back your own send that nobody claimed, once 360 days have passed. Carries the relays' cosigned outcome, so a send is either claimed or recalled, never both.</td><td>Yes</td></tr>
                 <tr><td class="mono">checkpoint</td><td>A statement of the account's state at its parent block (balance, pending credit, tokens), cosigned by the relays after replaying the chain. Also credits the account's UBI share.</td><td>-</td></tr>
                 <tr><td class="mono">nft-mint / nft-send / nft-receive / nft-burn</td><td>Native NFTs: minted on the owner's chain, transferred like a payment, claimed on receive, burned by the holder.</td><td>No</td></tr>
-                <tr><td class="mono">storage-register / -deregister / -settle / -commit</td><td>Storage provider lifecycle, the periodic settlement of reader-attested service, and what the account asks the network to keep.</td><td>No</td></tr>
+                <tr><td class="mono">storage-register / -deregister / -commit</td><td>Offering storage and withdrawing the offer, and what the account asks the network to keep.</td><td>No</td></tr>
                 <tr><td class="mono">sub-open / sub-revoke</td><td>A device sub-account's first block, signed by its main account (no mint), and the main account's revocation of it (see Devices).</td><td>Yes</td></tr>
                 <tr><td class="mono">update</td><td>A signed metadata patch (<code>updates</code>) that leaves the balance unchanged. Defined and validated, but the app does not issue one yet: changing your PIN or face re-signs the account's directory record instead.</td><td>-</td></tr>
               </tbody>
@@ -2030,8 +2030,7 @@ function getCount() { return state.counter; }"></textarea>
               <tbody>
                 <tr><td class="mono">storage-register</td><td>Announces capacity in GB. Starts the provider's on-chain profile. Send again to update capacity.</td></tr>
                 <tr><td class="mono">storage-deregister</td><td>Removes the provider from the storage ledger entirely.</td></tr>
-                <tr><td class="mono">storage-settle</td><td>Issued automatically once per 30-day period, in a slot derived from the account id so the network does not settle all at once. Carries the reader-signed receipts it is paid for; every node recomputes the amount from them (1 UNIT per GB served) and rejects a block that claims more. A period cannot be settled twice.</td></tr>
-                <tr><td class="mono">storage-commit</td><td>Written by the device that published or removed a file: the Merkle-sum root of the account's publish record, its file count and total bytes. Every later block of the account carries that total and pays the storage charge for the time since its parent.</td></tr>
+                <tr><td class="mono">storage-commit</td><td>Written by the device that published or removed a file: the Merkle-sum root of the account's publish record, its file count and total bytes. Every later block of the account carries that total. The fee is set aside and drained by the account's checkpoints.</td></tr>
               </tbody>
             </table>
           </div>
@@ -2139,7 +2138,7 @@ function getCount() { return state.counter; }"></textarea>
             <ul>
               <li>Blocks are sharded by account id (4,096 shards). A node subscribes only to the shards of its own and followed accounts, so traffic follows what it chose, not the size of the network</li>
               <li>Each shard has topics for blocks, catch-up requests, equivocation evidence and committee votes; inbox signals, reset notices and relay announcements have their own. A client publishes its own account record and file announcements for the relays to archive, but does not subscribe to anyone else's: it asks the archives on demand</li>
-              <li>Storage requests (cache, delete, replace) and read receipts go directly to the nodes concerned, never by gossip</li>
+              <li>Storage requests (cache, delete, replace) go directly to the nodes concerned, never by gossip</li>
               <li>WebRTC ICE candidates for smoke are routed via GossipSub (<code>neuronchain/&lt;net&gt;/ws/&lt;peerId&gt;</code>) - relay WebSocket is fallback only</li>
             </ul>
             <h3>Relay roles</h3>
@@ -2304,20 +2303,20 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
               <li><strong>Register</strong> - publish a <code>storage-register</code> block with a declared capacity limit in GB (and a device class). The node immediately starts accepting content from uploaders. Declared capacity is a starting point only: peers calibrate what the node can really serve by fetching from it at increasing concurrency, and until that has happened it is credited the smallest rung.</li>
               <li><strong>Presence</strong> - the node announces where it can be reached with a signed <strong>off-chain presence beacon</strong> (smoke Hub address, a coarse region hint, and capacity / bytes held for display). It is posted to the relays (only for an account whose open, or a device's sub-open, they hold), and other nodes ask the relays for it. It writes nothing to the chain, and it is routing information only: it is never evidence of custody and never a payment input.</li>
               <li><strong>Lease</strong> - a provider counts toward a file's redundancy only while it is <strong>observed serving</strong>: successful reads and spot checks renew it, and a failed check never does. After 12 hours with no observed service (<code>MAX_OFFLINE_MS</code>) the lease lapses and the network re-homes those replicas. A newly registered provider is live for one window so it can join. A returning node keeps the bytes it held as uncounted spare copies and goes on serving them; space is reclaimed only when the disk is actually full.</li>
-              <li><strong>Settlement</strong> - once per 30-day period, in a slot derived from the account id, the node issues a <code>storage-settle</code> block carrying the reader-signed receipts for what it served. There is no manual claim, and a period whose credit is too small to be worth a block simply carries over.</li>
+              <li><strong>Pay</strong> - the owners of the files a node keeps sign, for each node, how much it keeps for them. Every day some people's nodes are drawn by lot to check what others keep, and the relays together state who passed and what each earned. After 30 days the sum is ready; it comes in with the next checkpoint your account writes anyway, so it needs no block of its own. What is not collected within about a year is gone.</li>
             </ol>
             <h3>Earning rate</h3>
-            <pre class="help-pre">minted per period = 1 UNIT &#215; GB_served        (rounded down; the settle only mints)
+            <pre class="help-pre">pay per day = 1 UNIT &#215; GB kept / 30        (for a day the check was passed)
 
-GB_served = bytes readers signed receipts for, from at least 3 distinct readers
-            (a provider's receipts for itself are ignored)</pre>
+What you keep first pays for what you store, at 10 to 1: 10 GB kept covers 1 GB of your own.
+From what you earn beyond that, a tenth is burned.</pre>
+            <p>Pay goes to the person's main account, also for a server or another device of that account. A day that is not passed earns nothing; seven of them in a period cost that device the whole period, and the person is given no new files for 30 days. Capacity that is only declared, the kind of device and time online never enter the amount.</p>
             <h3>Storage charge (every account, provider or not)</h3>
             <pre class="help-pre">fee per day = 10 UNIT &#215; max(0, GB_reserved &#8722; 1 GB free) / 30   (rounded up)
 
 GB_reserved = what your latest checkpoint reserves: what you store, and a little room
 added files = three days of their fee at once, burned</pre>
             <p>The fee is set aside for about three months at a time by a checkpoint on your own chain, and drains by the day: no block is written for time passing. When it runs out, nothing is owed and you can still send and receive; the free gigabyte stays covered (your oldest files first) and the rest are no longer repaired, though nothing is deleted.</p>
-            <p>Every node recomputes the amount from the receipts inside the block and rejects a settlement that claims more. Only reads the cache mesh could not serve reach a registered provider, so only those are paid. Declared capacity, device class and uptime never enter the amount.</p>
             <h3>Score</h3>
             <pre class="help-pre">score            = latency_factor &#215; spotcheck_factor     (each floored at 0.1)
 latency_factor   = 1000ms / avg_retrieval_latency           (max 1.0)
@@ -2363,14 +2362,13 @@ spotcheck_factor = spot_checks_passed / spot_checks_received</pre>
                 <tr><td class="mono">avgLatencyMs</td><td>number</td><td>Rolling average retrieval latency observed by this node</td></tr>
                 <tr><td class="mono">spotCheckPassRate</td><td>number</td><td>Fraction of spot-check requests answered correctly (0–1, default 1)</td></tr>
                 <tr><td class="mono">score</td><td>number</td><td>Composite score: latency × spot-check factors (0–1); selection only, never pay</td></tr>
-                <tr><td class="mono">lastSettledPeriod</td><td>number?</td><td>Highest settlement period applied for this provider (absent = never settled)</td></tr>
                 <tr><td class="mono">discovered</td><td>boolean?</td><td>True when learned from an archive query rather than from a chain this node holds; its score is then not a measurement</td></tr>
               </tbody>
             </table>
             <h3>Content deletion</h3>
             <p>The owner sends a signed <code>DeleteRequest</code> to every holder it knows of. A node that holds a copy verifies the ECDSA signature and drops the blocks only when the signer is the uploader it cached them for - a valid signature from anyone else does nothing. Because a request can be missed, relay archives also keep the signed withdrawal for 30 days; a holder that was offline checks for it when it returns and drops the file then.</p>
             <h3>Content replacement</h3>
-            <p>The owner stores new content locally (obtaining a new CID), then calls <code>replaceContent(oldCids, newCids, ownerPub, keys)</code>. This sends a signed <code>ReplaceRequest</code> to the old version's holders. Every provider that holds the old CID for that owner verifies the signature, drops the old blocks, and fetches the new blocks from the owner via smoke Http. A <code>CacheRequest</code> is simultaneously sent to ensure the new content reaches the full redundancy target. Nothing about payment needs adjusting: providers are paid for bytes readers actually fetch, so the new version earns as it is read.</p>
+            <p>The owner stores new content locally (obtaining a new CID), then calls <code>replaceContent(oldCids, newCids, ownerPub, keys)</code>. This sends a signed <code>ReplaceRequest</code> to the old version's holders. Every provider that holds the old CID for that owner verifies the signature, drops the old blocks, and fetches the new blocks from the owner via smoke Http. A <code>CacheRequest</code> is simultaneously sent to ensure the new content reaches the full redundancy target. Pay follows by itself: a node is paid for the days it kept each version.</p>
           </div>
 
           <!-- SMART CONTRACTS -->
@@ -2511,7 +2509,7 @@ videoEl.<span class="hp-fn">play</span>();
                 <li>Store the new version locally to get a new CID</li>
                 <li>Call <code>replaceContent</code> with the old and new CID arrays</li>
                 <li>Providers that hold the old blocks drop them and cache the new ones</li>
-                <li>No payment adjustment is needed: providers are paid per byte readers actually fetch</li>
+                <li>No payment adjustment is needed: a node is paid for the days it kept each version</li>
               </ol>
 <pre class="help-pre"><span class="hp-cmt">// Store updated image</span>
 <span class="hp-kw">const</span> newHandle = <span class="hp-kw">await</span> api.<span class="hp-fn">storeContent</span>(newImageBytes, <span class="hp-str">'image/jpeg'</span>, myKeys);
@@ -2599,7 +2597,7 @@ videoEl.<span class="hp-fn">play</span>();
               <table class="help-table">
                 <thead><tr><th>Method</th><th>Returns</th><th>Description</th></tr></thead>
                 <tbody>
-                  <tr><td class="mono">registerStorage(pub, capacityGB, keys)</td><td class="mono">{ success, error? }</td><td>Register as a provider (publishes a <code>storage-register</code> block). The node accepts uploads immediately; presence beacons, custody sampling and settlement then run automatically while the node is running.</td></tr>
+                  <tr><td class="mono">registerStorage(pub, capacityGB, keys)</td><td class="mono">{ success, error? }</td><td>Register as a provider (publishes a <code>storage-register</code> block). The node accepts uploads immediately; presence beacons, custody sampling and the daily checks then run automatically while the node is running.</td></tr>
                   <tr><td class="mono">deregisterStorage(pub, keys)</td><td class="mono">{ success, error? }</td><td>Leave the storage ledger (publishes a <code>storage-deregister</code> block; the provider entry is removed)</td></tr>
                   <tr><td class="mono">getStorageProviders()</td><td class="mono">StorageProvider[]</td><td>All registered providers this node knows, best score first - <strong>not</strong> lease-filtered, so it includes lapsed ones</td></tr>
                   <tr><td class="mono">getLiveStorageProviders()</td><td class="mono">StorageProvider[]</td><td>Providers whose lease holds now (observed serving) - the set that counts toward redundancy</td></tr>
@@ -2628,7 +2626,6 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'account:synced'</span>, 
 <span class="hp-cmt">// Storage ledger — a storage block applied here (one of yours, or one this node received)</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:registered'</span>,     ({ pub, capacityGB }) =&gt; { });  <span class="hp-cmt">// storage-register</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:deregistered'</span>,   ({ pub }) =&gt; { });  <span class="hp-cmt">// storage-deregister</span>
-api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:settled'</span>,        ({ pub, amount, periodIndex, readers }) =&gt; { });  <span class="hp-cmt">// storage-settle</span>
 
 <span class="hp-cmt">// Storage custody — this node, as a provider</span>
 api.<span class="hp-fn">on</span>(<span class="hp-str">'storage:cached'</span>,         ({ pub, cid }) =&gt; { });  <span class="hp-cmt">// cached content for its owner</span>
@@ -2716,8 +2713,8 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                   <tr><td>Smart contracts</td><td>No contract VM - deploy and call always return an error</td></tr>
                   <tr><td>Content integrity</td><td>SHA-256(fetched bytes) verified against CID on every retrieve, cache and spot-check, before the bytes are stored</td></tr>
                   <tr><td>Delete ownership</td><td>A holder drops a file only on a delete signed by the uploader it cached that file for</td></tr>
-                <tr><td>Receipt gaming</td><td>Self-signed receipts (provider = requester) are discarded, and a settlement needs receipts from at least 3 distinct readers</td></tr>
-                <tr><td>Settlement double-issue</td><td>A <code>storage-settle</code> block must name a period after the last one settled; every node recomputes the amount from the reader-signed receipts inside it and rejects any over-claim</td></tr>
+                <tr><td>Pay for files not kept</td><td>Checkers are drawn by lot from a number nobody can choose, a node is asked for pieces of the files its owners signed for, and pay needs the relays to state the same amount</td></tr>
+                <tr><td>Collecting twice</td><td>A checkpoint names the period up to which pay was collected, the relays sign the amount, and that period only moves forward</td></tr>
                   <tr><td>Balance arithmetic</td><td>Balances are integers (bigint) on-chain; each block's balance must equal the previous one &#177; its amount; amounts typed in the UI are parsed strictly</td></tr>
                   <tr><td>XSS</td><td>Peer-supplied data is HTML-escaped before rendering, values placed in click handlers are JS-escaped, numbers are coerced, and downloads are served as <code>application/octet-stream</code></td></tr>
                   <tr><td>Quantum-safe</td><td>ML-DSA-65 and ML-KEM-768 keys generated per account; not yet used for signing or encryption</td></tr>
@@ -2763,8 +2760,8 @@ api.<span class="hp-fn">on</span>(<span class="hp-str">'resync'</span>,         
                   <tr><td>Local persistence</td><td>IndexedDB + OPFS - held chains, account records, key blobs, content</td></tr>
                   <tr><td>Contracts</td><td>None - no contract VM by design; NFTs are native block types</td></tr>
                   <tr><td>Balances</td><td>bigint milli-UNIT on-chain; the API returns a number (safe up to Number.MAX_SAFE_INTEGER milli-UNIT)</td></tr>
-                <tr><td>Storage settlement period</td><td>30 days (one <code>storage-settle</code> block per period, slot spread by account id)</td></tr>
-                <tr><td>Storage payment</td><td>1 UNIT minted per GB served (settle); 10 UNIT per GB stored beyond the 1 GB free tier per 30 days, charged on the storer's own next block and burned</td></tr>
+                <tr><td>Storage pay period</td><td>30 days</td></tr>
+                <tr><td>Storage price</td><td>10 UNIT per GB beyond the free gigabyte per 30 days, paid by the storer: 1 UNIT for each of ten copies, to the people who keep them, less a tenth burned</td></tr>
                 <tr><td>Storage lease</td><td>12 hours without observed service before a replica stops counting</td></tr>
                 <tr><td>Payment recall</td><td>After 360 days unclaimed; after 10 years unclaimed and unrecalled, the UBI pot</td></tr>
                 <tr><td>Checkpoints</td><td>Written before a send: yearly, after 256 blocks, or when spending credit received since the last one; cosigned by 2 relays of the built-in set</td></tr>

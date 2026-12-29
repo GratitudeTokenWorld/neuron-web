@@ -105,7 +105,7 @@ describe('one question about many blocks', () => {
     const held = { b1: bytes(10_000), b2: bytes(20) };
     const answerer = shelfAnswerer(disk(held));
     const handler = (shelf: (q: ShelfQuestion) => Promise<Uint8Array | undefined> = q => answerer(q, true)) => createBlockHandler({
-      fs: {} as never, opfs: {} as never, shelf, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+      fs: {} as never, opfs: {} as never, shelf, onBlockPush: () => undefined,
     });
     const ask = (body: string, h = handler()) => h(new Request('http://peer:5891/shelf', { method: 'POST', body }));
     const q = { ...Q, blocks: ['b1', 'none', 'b2'] };

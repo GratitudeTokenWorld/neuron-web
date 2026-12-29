@@ -1,7 +1,7 @@
 /**
  * The smoke HTTP handler each node serves: blocks to peers (smoke FS first —
  * small blocks + manifests — then OPFS large chunks, both with Range support
- * for spot-checks), blocks pushed by uploaders, and point-to-point read receipts.
+ * for spot-checks), and blocks pushed by uploaders.
  */
 
 import { computeCID } from './cid';
@@ -47,9 +47,7 @@ export interface BlockServerDeps {
   line?: (raw: unknown) => Promise<Uint8Array | undefined>;
   /** Deleted, and only kept until the shelf it was signed on is over. */
   gone?: (cid: string) => boolean;
-  /** Read at request time: the store's handlers are set after `start()`. */
-  onReadReceipt: () => ((envelope: unknown) => unknown) | undefined;
-  /** Which provider accounts run here, signed over the asker's nonce (storage/provider-proof.ts). */
+  /** Which provider accounts run here, signed over the asker's nonce (storage/provider-proof.ts). Read at request time: the handlers are set after `start()`. */
   onProviderProof?: () => ((nonce: string) => Promise<unknown>) | undefined;
   /** None set: pushes are refused. */
   onBlockPush: () => BlockPushHandler | undefined;
@@ -83,23 +81,6 @@ export function createBlockHandler(deps: BlockServerDeps): (req: Request) => Pro
   const { fs, opfs } = deps;
   return async (req: Request) => {
     const pathname = new URL(req.url).pathname;
-
-    // Read receipts, delivered POINT TO POINT — never on a network-wide topic
-    // (a message per read would be an O(N) firehose).
-    // The one interested party is the provider that just served us. Nothing
-    // is trusted here: consumers re-verify the reader's signature.
-    if (pathname === '/receipt' && req.method === 'POST') {
-      try {
-        const body = await readBounded(req, 4096);
-        if (!body) return new Response('Too Large', { status: 413 });
-        const reply = deps.onReadReceipt()?.(JSON.parse(new TextDecoder().decode(body)));
-        return new Response(reply === undefined ? 'OK' : JSON.stringify(reply));
-      } catch {
-        // Logged so a malformed receipt never looks like one that never arrived.
-        console.warn('[SmokeStore] rejected a malformed read receipt');
-        return new Response('Bad Request', { status: 400 });
-      }
-    }
 
     if (pathname.startsWith('/provider/') && req.method === 'GET') {
       const answer = await deps.onProviderProof?.()?.(pathname.slice('/provider/'.length)).catch(() => undefined);

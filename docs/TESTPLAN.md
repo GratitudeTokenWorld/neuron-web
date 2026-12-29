@@ -448,7 +448,7 @@ cross-relay check, unrun against rebuilt relays.
 
 ## Running T8–T10 in a sitting: compressed timing
 
-At production timing the lease is 12 hours and a settlement period 30 days, so
+At production timing the lease is 12 hours and a pay period 30 days, so
 T8's grace step and T9 step 5 are untestable in one session.
 `STORAGE_TIMING=fast` divides every storage duration by 120 — 2-minute tick,
 12-minute epoch, 6-minute lease — leaving every ratio identical, so the rules
@@ -456,8 +456,8 @@ exercised are the rules that ship. The profile is honoured only by the dev
 server (`vite serve`); a build always bakes `normal`.
 
 ```powershell
-# 1. WIPE FIRST. Settlement periods are floor(ts / period), so an existing
-#    chain's period numbering is meaningless under the other profile.
+# 1. WIPE FIRST. Storage days and pay periods are counted in the profile's own
+#    clock, so an existing chain's days are meaningless under the other profile.
 #    (Relay side: docs/SUPERNODE.md → Resets. Client side: clear site data.)
 # 2. Restart the dev server. BOTH devices load from it, so both get the profile.
 #    (Add $env:LOCAL_ONLY = '1' for a standalone stack.)
@@ -478,8 +478,8 @@ match on every device` at startup (production logs `Storage timing: production
 (…)`, so the absence of a line is never the signal) — on the phone too, so no
 DevTools needed — and the Storage tab shows a `⚠ Timing  fast (2m tick)` chip.
 Both must appear on *both* devices. If one is missing it, that device is on
-production timing and disagrees with the other about which settlement periods
-exist, so it rejects the other's `storage-settle` blocks mid-chain, and its
+production timing and disagrees with the other about which storage day
+it is, so it rejects the other's checkpoints mid-chain, and its
 leases run 120× longer — the two will look like they are on different
 networks, because in the way that matters they are.
 
@@ -501,7 +501,7 @@ visible is part of the test setup, not a nicety.
 > The lease is **observed service** (`CustodyLiveness`), a new provider is live
 > for one **joining grace** window (`MAX_OFFLINE_MS`, 12 h / 6 min fast) so
 > joining is possible, routing details ride a signed off-chain **presence
-> beacon**, and payment is reader-signed receipts settled automatically (not
+> beacon**, and payment is by the day a file is kept and checked (not
 > covered here — see the gap at the end). There is no heartbeat, uptime column
 > or per-epoch reward (DECISIONS.md #29/#40).
 >
@@ -564,11 +564,9 @@ relays are not rebuilt — T9 has the stack line).
    > `serving`. Record what each device shows; a mismatch is this gap, not a
    > test failure.
 
-**Not covered — separate row needed:** automatic settlement (`storage-settle`:
-reader receipts → minted credit, spread by `settlementSlot`; since D2 the
-storage charge is on the storer's own chain, and its commit is covered by
-`e2e/storage-charge.spec.ts`). No manual claim path exists to press, and no TESTPLAN row or
-E2E spec exercises settlement end-to-end yet.
+**Not covered:** a whole pay period. The lines, shelves, statements, close and collecting run through both relays'
+real code in `relay/day-pay-devices.test.ts` and `day-pay-archive.test.ts`; the commit is covered by
+`e2e/storage-charge.spec.ts`.
 
 ## T9 — Publish handoff and repair (passed 2026-10-17, local-only — see the result log)
 

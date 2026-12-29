@@ -60,12 +60,6 @@ export function wireNodeEvents() {
     addLog(`Rejected: ${block.type ?? 'block'} ${trunc(block.hash, 12)}`, 'error');
     debouncedRefreshTab();
   });
-  uiOn(node, 'storage:settled', (d: unknown) => {
-    const { pub, amount, readers } = d as { pub: string; amount: number; readers: number };
-    addLog(`Settled: +${formatUNIT(amount)} UNIT for ${resolveNamePlain(pub)}`
-      + ` (attested by ${readers} reader${readers === 1 ? '' : 's'})`, 'success');
-    refreshStorage();
-  });
   uiOn(node, 'storage:cached', (d: unknown) => {
     const { pub, cid } = d as { pub: string; cid: string };
     addLog(`Cached ${trunc(cid, 12)} for ${resolveNamePlain(pub)}`, 'info');

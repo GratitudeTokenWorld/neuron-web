@@ -8,7 +8,7 @@ import type { Block, StoragePayload } from '../core/block.js';
 /**
  * The storage custody rules, tested at the layer that owns them.
  *
- * Every rule here is one the settlement arithmetic or the lease model depends on, and
+ * Every rule here is one the lease model depends on, and
  * each is stated in a comment somewhere in provider-ledger.ts — which is exactly
  * why it also needs a test. (The share-refresh ordering rule was described
  * correctly in a comment, shipped without a guard, and destroyed a live account's
@@ -103,15 +103,10 @@ describe('lease liveness', () => {
     expect(pl.isLive(PUB, later + 2)).toBe(false);
   });
 
-  it('forgets settlement baselines and liveness on clear', () => {
-    // A reset that kept baselines would judge the next chain's settle blocks
-    // against the previous chain's history.
+  it('forgets liveness on clear', () => {
     const pl = registered(10, DAY);
     pl.liveness.record(PUB, true, DAY + 1);
-    (pl as unknown as { settledBytes: Map<string, Map<string, number>> }).settledBytes
-      .set(PUB, new Map([['reader', 5]]));
     pl.clear();
-    expect(pl.settledFor(PUB).size).toBe(0);
     expect(pl.liveness.size()).toBe(0);
     expect(pl.allProviders()).toHaveLength(0);
   });

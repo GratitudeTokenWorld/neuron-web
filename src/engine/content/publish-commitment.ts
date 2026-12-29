@@ -1,8 +1,8 @@
 /**
  * The publish record as a Merkle-SUM tree: what an account asks the network to
  * keep, committed on its own chain by a `storage-commit` block (root + total).
- * DECISIONS.md 2026-12-19 D2; research stream A option (c′), measured in
- * `sim/storage-burn.ts` (H-A3).
+ * DECISIONS.md 2026-12-19 D2; research stream A option (c′)
+ * (docs/research/2026-09-26/A-storage-burn.md).
  *
  * Leaves are in the OWNER's priority order. A leaf's cumulative offset (the sum
  * of everything left of it, provable from its inclusion path) decides whether

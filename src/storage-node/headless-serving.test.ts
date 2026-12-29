@@ -38,7 +38,7 @@ async function node(limitBytes = 1 << 20) {
   open.push(blocks, store);
   const pushes: string[] = [];
   const handler = createBlockHandler({
-    fs: {} as never, opfs: {} as never, blocks, onReadReceipt: () => undefined,
+    fs: {} as never, opfs: {} as never, blocks, 
     onBlockPush: () => ({ admit: () => true, received: (cid) => pushes.push(cid) }),
   });
   return { blocks, store, handler, pushes };

@@ -1,4 +1,5 @@
 import type { Block } from '../../engine/core/block.js';
+import { isBlockType } from '../../engine/core/block-codec.js';
 import type { QuorumPolicy } from '../../engine/core/attestation.js';
 import { checkOpenBlock } from '../../engine/core/open-identity.js';
 import { mintsItsToken } from '../../engine/core/nft.js';
@@ -39,6 +40,8 @@ export function checkGenesis(block: Block, identityPolicy: QuorumPolicy): string
  * arrival order. What a receive may credit is the ledger's pending rule (D16).
  */
 export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): string | undefined {
+  // Fail closed: a type with no rule below could name any balance it likes.
+  if (!isBlockType(block.type) || block.type === 'open' || block.type === 'sub-open') return `a ${block.type} block does not extend a chain`;
   // T1, the storage charge (D2) and a transfer's arithmetic — the step a light
   // (G2) claim checks too. Deterministic (the parent is held), so it never
   // refuses an honest author.
@@ -84,20 +87,13 @@ export function checkLinkedBlock(block: Block, head: Block, ctx: RuleContext): s
     if (!block.tokenId) return 'nft-burn missing token';
     if (!ctx.nftAcquired(block.accountId, block.tokenId)) return 'nft-burn: not the owner';
   }
-  // Storage: balance conservation FIRST, separately from the provider rules —
-  // settle is the one minting type, and nothing else in the stack catches a
-  // validly-signed settle naming any balance it likes.
+  // Storage: balance conservation FIRST, separately from the provider rules. No storage block mints: pay comes in with a checkpoint.
   if (block.type === 'storage-register' || block.type === 'storage-deregister' || block.type === 'storage-commit') {
     if (block.balance !== base) return `${block.type} must preserve balance`;
   }
   if (block.type === 'storage-commit') {
     const err = storageCommitError(block);
     if (err) return err;
-  }
-  if (block.type === 'storage-settle') {
-    // Amount must equal the balance movement, so what is validated is what is paid.
-    if (block.amount === undefined || block.amount <= 0n) return 'storage-settle amount must be positive';
-    if (block.balance !== base + block.amount) return 'storage-settle balance inconsistent';
   }
   if (block.type.startsWith('storage-')) {
     const err = ctx.validateStorage(block);

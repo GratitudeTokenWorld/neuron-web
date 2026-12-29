@@ -22,7 +22,7 @@ const b64 = (r: EngineRow) => bytesToBase64(r.block);
 /**
  * Provider discovery (ARCHITECTURE.md §8.4): the PROVIDERS' own signed blocks,
  * base64 binary, capped at `limit`, from the asker's `salt` on the ring (T4) —
- * selectDiscoveryBlocks' answer, kept by the store as rows arrive (settle blocks are never decoded here).
+ * selectDiscoveryBlocks' answer, kept by the store as rows arrive.
  */
 export function selectProviderBlocks(store: EngineRowStore, network: string, limit: number, now: number, salt = '') {
   return store.providerRows(network, limit, now, salt).map(b64);

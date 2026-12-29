@@ -9,7 +9,7 @@ import { verifyBlock, type Block, type BlockContent } from './block.js';
 import { drained, lockError, payPeriodOf, type Lock } from '../content/escrow.js';
 import { dayOf } from '../content/checker-draw.js';
 import { storedBytesOf } from '../content/storage-charge.js';
-import { FREE_TIER_BYTES } from '../content/storage-settlement.js';
+import { FREE_TIER_BYTES } from '../content/storage-price.js';
 
 /**
  * Chain retention step 2 (DECISIONS.md 2026-12-19 / 2026-12-20): the per-account
@@ -652,7 +652,7 @@ export function anchorBefore(chain: readonly Block[], beforeIndex: number): Chec
 /**
  * D19 (S34) on a light claim: is `send` covered by credit a cosigned anchor
  * vouched for? From the anchor (P = its pending; an open's is 0) every step
- * that RAISES the balance — a receive, a settle, anything — counts as unshown,
+ * that RAISES the balance — a receive, collected pay, anything — counts as unshown,
  * since a light verifier cannot see its source. So the send is backed iff its
  * balance after still covers P plus every rise since the anchor: what D16's
  * `isBacked` asks of a holder, with less evidence, so never more permissive.

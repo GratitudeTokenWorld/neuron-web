@@ -55,10 +55,10 @@ import { bytesToHex, hashHex, utf8ToBytes, type Hex } from '../core/hash.js';
 import { generateKeyPair, sign, verify, type KeyPair } from '../core/keys.js';
 import type { AccountAccumulator } from '../core/accumulator.js';
 import { MerkleSumTree, verifySumProof, type FileLeaf, type SumProofStep } from '../content/publish-commitment.js';
-import { GB_BYTES } from '../content/storage-settlement.js';
+import { GB_BYTES } from '../content/storage-price.js';
 import { REDUNDANCY_TARGET } from '../content/custody.js';
 import { measureBlock, measureBlockSizes, sizeOf, type BlockSize } from './chain-retention.js';
-import { PRICE_MILLI_PER_GB_PERIOD } from './holding-pay.js';
+import { STORAGE_CHARGE_MILLI_PER_GB_PERIOD as PRICE_MILLI_PER_GB_PERIOD } from '../content/storage-charge.js';
 
 /** The blob cap this was measured at (2026-12-21; the codec's rose to 8,192 with checkpoint v3). */
 const MAX_BLOB_BYTES = 4096;

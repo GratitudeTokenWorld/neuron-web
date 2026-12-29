@@ -8,9 +8,9 @@ import { OwnFiles } from './own-files';
 /**
  * Own-account file records another device announced, now asked of the
  * archives (D8: clients no longer subscribe to the file topic). The
- * own-files index feeds the settlement's stored-bytes burn and is re-signed
+ * own-files index feeds what the account pays for and is re-signed
  * with the owner's key by `reannounce` — so an unsigned record written into it
- * is a signing oracle and a lever on the owner's settlement.
+ * is a signing oracle and a lever on the owner's bill.
  */
 
 let alice: KeyPair, mallory: KeyPair, alicePub: string;

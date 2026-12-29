@@ -8,7 +8,7 @@ import { balanceAfter, checkpointFromHex, checkpointToHex, cosign, type Checkpoi
 import { coveredUntil, lockOn, lockPlan, OTHERS_REFILL_DAYS, REFILL_DAYS, storageLockOf, type LockWish } from '../engine/core/storage-lock.js';
 import { dayFee, GRACE_DAYS, lockError as lockErrorOf, payPeriodOf, raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
-import { FREE_TIER_BYTES, GB_BYTES as GB } from '../engine/content/storage-settlement.js';
+import { FREE_TIER_BYTES, GB_BYTES as GB } from '../engine/content/storage-price.js';
 import { buildPacketFromChain, verifyPacket } from '../engine/core/counterparty-proof.js';
 import { BlockCodecError } from '../engine/core/block-codec.js';
 import { decodeBlock, encodeBlock, type Block } from '../engine/core/block.js';

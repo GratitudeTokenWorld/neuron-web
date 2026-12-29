@@ -12,6 +12,10 @@
 > the code.** The table's module names and wiring were re-checked against the
 > code on 2026-12-26.
 > The heartbeat era is HISTORY.md §4.4 and §5.1.
+>
+> **2026-12-29: pay per read is gone.** The storer pays the people who keep the files, a read pays nobody, and storage
+> mints nothing (ARCHITECTURE §9, HISTORY §5.2). Every row and section below on reader-signed receipts, `storage-settle`,
+> the credit window, per-pair caps and their simulations describes code that no longer exists.
 
 ## Where it landed (2026-09-23; module names and wiring re-checked 2026-12-26)
 

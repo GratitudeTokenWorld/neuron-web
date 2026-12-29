@@ -7,11 +7,10 @@ import {
 } from './block.js';
 import {
   encodeBlock, decodeBlock, encodedFieldsOf, BlockCodecError, BLOCK_CODEC_VERSION, MAX_BLOCK_BYTES,
-  MAX_CODEC_RECEIPTS, MAX_CODEC_ATTESTATIONS, MAX_MAP_ENTRIES,
+  MAX_CODEC_ATTESTATIONS, MAX_MAP_ENTRIES,
   encodeBlockMessage, decodeBlockMessage, encodeBlockPair, decodeBlockPair,
   bytesToBase64, base64ToBytes, blockToBase64, blockFromBase64,
 } from './block-codec.js';
-import { MAX_RECEIPTS_PER_SETTLEMENT } from '../content/read-receipts.js';
 import { MAX_OPEN_ATTESTATIONS } from './open-identity.js';
 import { attestAt } from './test-identity.js';
 import { deriveCommitment } from './identity.js';
@@ -88,10 +87,6 @@ function blockOf(type: BlockType, seed: number): Block {
       case 'sub-revoke': return { recipient: OTHER.pub, sourceHash: h32(), cutIndex: pick([0, 1, 1_000_000_007]), amount: pick(BIGINTS), outcome: maybe(h32()) };
       case 'storage-register': return { storage: { capacityGB: pick([0.5, 1, 100, 2.25]), deviceId: maybe(pick(STRINGS)), deviceClass: maybe('phone'), declaredConcurrency: maybe(pick(NUMBERS)) } };
       case 'storage-deregister': return { storage: { capacityGB: pick([1, 100]) } };
-      case 'storage-settle': {
-        const n = pick([0, 1, 3, 16]);
-        return { storage: { periodIndex: Math.floor(r() * 1e5), receipts: Array.from({ length: n }, receipt), serviceRoot: maybe(h32()) }, amount: pick(BIGINTS) };
-      }
       case 'storage-commit': return { storage: { publishRoot: h32(), fileCount: Math.floor(r() * 1e3) }, storedBytes: Math.floor(r() * 1e12) };
       // The codec carries the record as opaque bytes; its own strictness is checkpoint.test.ts's.
       case 'checkpoint': return { checkpoint: h32() + (r() < 0.5 ? h32() : '') };
@@ -105,7 +100,7 @@ function blockOf(type: BlockType, seed: number): Block {
 
 const TYPES: BlockType[] = [
   'open', 'send', 'receive', 'update', 'nft-mint', 'nft-send', 'nft-receive', 'nft-burn',
-  'storage-register', 'storage-deregister', 'storage-settle', 'storage-commit', 'checkpoint',
+  'storage-register', 'storage-deregister', 'storage-commit', 'checkpoint',
   'recall', 'sub-open', 'sub-revoke',
 ];
 const SEEDS = Array.from({ length: 24 }, (_, i) => i + 1);
@@ -208,6 +203,7 @@ describe('block codec — the encoder refuses what it could not reproduce', () =
     ['null field', { recipientName: null }],
     ['lone surrogate', { recipientName: 'a\uD800b' }],
     ['unknown type', { type: 'mint' }],
+    ['the settle block of before 2026-12-29, which minted', { type: 'storage-settle' }],
     ['unknown field', { foo: 1 }],
   ];
   it.each(cases)('%s', (_, patch) => codecError(() => encodeBlock({ ...send, ...patch } as unknown as Block)));
@@ -221,15 +217,9 @@ describe('block codec — the encoder refuses what it could not reproduce', () =
     codecError(() => encodeBlock({ ...upd, updates: Object.fromEntries(Array.from({ length: MAX_MAP_ENTRIES + 1 }, (_, i) => [`k${i}`, 'v'])) }));
     const open = blockOf('open', 2);
     codecError(() => encodeBlock({ ...open, attestations: Array(MAX_CODEC_ATTESTATIONS + 1).fill(open.attestations![0]) }));
-    const settle = blockOf('storage-settle', 9);
-    const env = { receipt: { reader: OTHER.pub, provider: OTHER.pub, counter: 1, bytesTotal: 1, readsTotal: 1, lastLatencyMs: 1, ts: 1 }, signature: sign('x', OTHER.priv) };
-    codecError(() => encodeBlock({ ...settle, storage: { ...settle.storage, receipts: Array(MAX_CODEC_RECEIPTS + 1).fill(env) } }));
-    codecError(() => encodeBlock({ ...settle, storage: { ...settle.storage, receipts: [{ ...env, extra: 1 }] } } as unknown as Block));
-    codecError(() => encodeBlock({ ...settle, storage: { ...settle.storage, receipts: [{ ...env, receipt: { ...env.receipt, counter: '1' } }] } } as unknown as Block));
   });
 
   it('caps agree with the validators', () => {
-    expect(MAX_CODEC_RECEIPTS).toBe(MAX_RECEIPTS_PER_SETTLEMENT);
     expect(MAX_CODEC_ATTESTATIONS).toBe(MAX_OPEN_ATTESTATIONS);
   });
 });

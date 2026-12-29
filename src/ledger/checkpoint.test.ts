@@ -11,7 +11,7 @@ import {
   cosign, checkpointToHex, checkpointFromHex, encodeCheckpoint, type CheckpointStatement,
 } from '../engine/core/checkpoint.js';
 import { bytesToHex } from '../engine/core/hash.js';
-import { FREE_TIER_BYTES } from '../engine/content/storage-settlement.js';
+import { FREE_TIER_BYTES } from '../engine/content/storage-price.js';
 import { stateHashOf } from './test-chains.js';
 import type { EngineLedger } from './engine-ledger.js';
 import { testLedger } from './test-ledger.js';

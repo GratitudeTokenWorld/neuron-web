@@ -8,7 +8,7 @@
  * days of grace, and the commit that adds them pays those days at once ({@link raiseFee}).
  */
 
-import { FREE_TIER_BYTES, GB_BYTES } from './storage-settlement.js';
+import { FREE_TIER_BYTES, GB_BYTES } from './storage-price.js';
 import { STORAGE_CHARGE_MILLI_PER_GB_PERIOD } from './storage-charge.js';
 
 /** Days in a period: what must stay locked for what is stored, and what one close covers. */

@@ -1,30 +1,27 @@
-import { creditFromSignedReceipts, receiptPayload, MAX_RECEIPTS_PER_SETTLEMENT } from './read-receipts.js';
 import { CustodyLiveness } from './custody-sampling.js';
-import { settlementOutcome, settlementPeriodMs, periodIndexAt, GB_BYTES } from './storage-settlement.js';
-import { verify } from '../core/keys.js';
+import { GB_BYTES } from './storage-price.js';
 import type { Block } from '../core/block.js';
 
 export { GB_BYTES };
 
 /**
- * Storage-provider registry: `storage-register` / `-deregister` / `-settle`
+ * Storage-provider registry: `storage-register` / `-deregister` / `-commit`
  * blocks on the provider's OWN chain. A replica is held under a liveness LEASE
  * (lapses `MAX_OFFLINE_MS` after the provider was last observed serving), and
- * only live leases count toward redundancy (ARCHITECTURE.md §8.2). Settlement
- * is re-derived from reader-signed receipts (§9).
+ * only live leases count toward redundancy (ARCHITECTURE.md §8.2).
  */
 
 /**
  * ⚠ DEV-ONLY `fast` profile (CLAUDE.md → *Remove before production*): every
- * duration ÷120, ratios unchanged. Consensus-visible — the epoch sets settlement
- * periods, so all nodes must agree and switching needs a wipe. It must never
+ * duration ÷120, ratios unchanged. Consensus-visible — the epoch sets the
+ * price period, so all nodes must agree and switching needs a wipe. It must never
  * ship (a 6-minute lease); vite.config.ts honours it only under `vite serve`.
  */
 export interface StorageTimingProfile {
   name: string;
   /** The base unit every storage duration is derived from (lease, demand window, cadences). */
   tickMs: number;
-  /** The unit settlement periods and rolling receipt windows are measured in. */
+  /** The unit the price period and rolling receipt windows are measured in. */
   epochMs: number;
 }
 
@@ -36,7 +33,7 @@ export const STORAGE_TIMING_PROFILES: Record<string, StorageTimingProfile> = {
 /** Storage clock base unit (4 h at production timing); every storage duration derives from it. */
 export let STORAGE_TICK_MS = STORAGE_TIMING_PROFILES.normal!.tickMs;
 
-/** Storage epoch: a day at production timing. Settlement periods are multiples of it. */
+/** Storage epoch: a day at production timing. The price period is 30 of them. */
 export let STORAGE_EPOCH_MS = STORAGE_TIMING_PROFILES.normal!.epochMs;
 
 /**
@@ -48,7 +45,7 @@ export let MAX_OFFLINE_MS = 3 * STORAGE_TICK_MS;
 /**
  * Switch the timing profile, recomputing every derived value (ESM live bindings
  * carry it to importers). Call before any block is applied: switching mid-chain
- * re-numbers settlement periods.
+ * changes what stored bytes cost.
  */
 export function applyStorageTiming(profile: StorageTimingProfile | string): StorageTimingProfile {
   const p = typeof profile === 'string' ? STORAGE_TIMING_PROFILES[profile] : profile;
@@ -78,7 +75,7 @@ try {
 /**
  * A provider's live profile. Chain-derived fields are authoritative;
  * `avgLatencyMs` / `spotCheckPassRate` are off-chain telemetry written in by
- * `StorageManager` — they move `score`, never a settlement.
+ * `StorageManager` — they move `score`, never pay.
  */
 export interface StorageProviderState {
   pub: string;
@@ -102,42 +99,11 @@ export interface StorageProviderState {
   avgLatencyMs: number;
   spotCheckPassRate: number;
   score: number;
-  /** Highest settlement period applied for this provider (-1 = never settled). */
-  lastSettledPeriod?: number;
   /**
    * From discovery, not a chain we hold (provider-discovery.ts): its `score` is
    * not a measurement and must render as unknown (SCREENING.md §5).
    */
   discovered?: boolean;
-}
-
-/**
- * The per-reader baselines a settle block can move: its receipts that verify
- * (so a rejected receipt's reader can still settle later). The ONE definition
- * — `applySettle` folds it, and `core/pruning.ts` reads it to decide whether a
- * settle may be dropped (every baseline it set must be carried by a later one).
- */
-export function settleBaselines(block: Block): ReadonlyArray<readonly [reader: string, bytesTotal: number]> {
-  let out = baselinesOf.get(block);
-  if (!out) baselinesOf.set(block, out = verifiedBaselines(block));
-  return out;
-}
-/** One verification per receipt per block object: every checkpoint of a provider's chain reads all its settles (anchor-state.ts). */
-const baselinesOf = new WeakMap<Block, ReadonlyArray<readonly [string, number]>>();
-function verifiedBaselines(block: Block): Array<readonly [string, number]> {
-  const out: Array<readonly [string, number]> = [];
-  for (const env of block.storage?.receipts ?? []) {
-    const r = env.receipt;
-    if (r.provider !== block.accountId || r.reader === r.provider) continue;
-    if (!verify(env.signature, receiptPayload(r), r.reader)) continue;
-    out.push([r.reader, r.bytesTotal]);
-  }
-  return out;
-}
-
-/** A counter a validator does arithmetic on: exact (≤ 2⁵³ − 1) and never negative. */
-function isCount(n: unknown): n is number {
-  return Number.isSafeInteger(n) && (n as number) >= 0;
 }
 
 export class ProviderLedger {
@@ -146,7 +112,7 @@ export class ProviderLedger {
 
   /**
    * Providers learned by asking an archive: verified signatures, not verified
-   * chain state, so they feed selection but never settlement validation.
+   * chain state, so they feed selection and nothing else.
    * Authoritative `providers` wins on conflict.
    */
   private discovered = new Map<string, StorageProviderState>();
@@ -157,15 +123,6 @@ export class ProviderLedger {
    * unobserved forever. Bounded by the chains this node holds.
    */
   private readonly durable = new Map<string, { firstRegisteredAt: number }>();
-
-  /**
-   * Cumulative bytes settled per (provider, reader), derived only from APPLIED
-   * settle blocks — so validation is deterministic across nodes on one chain.
-   */
-  private readonly settledBytes = new Map<string, Map<string, number>>();
-
-  /** Highest settled period per provider, so a period can never be replayed. */
-  private readonly lastSettledPeriod = new Map<string, number>();
 
   /** Observed custody (spot checks, reads, sampled challenges) — the lease's only input. */
   readonly liveness = new CustodyLiveness();
@@ -270,22 +227,6 @@ export class ProviderLedger {
     return Math.max(0, p.capacityGB * GB_BYTES - p.lastActualStoredBytes);
   }
 
-  /** Baselines for one provider — empty until its first settlement. */
-  settledFor(pub: string): ReadonlyMap<string, number> {
-    return this.settledBytes.get(pub) ?? new Map();
-  }
-
-  /** What a settle block is worth, re-derived from its receipts and the applied baselines only. */
-  settlementCredit(block: Block): { payableBytes: number; distinctReaders: number; reason: string } {
-    const receipts = block.storage?.receipts ?? [];
-    return creditFromSignedReceipts({
-      provider: block.accountId,
-      receipts: receipts.map(r => ({ receipt: r.receipt, signature: r.signature })),
-      verify: (payload, signature, reader) => verify(signature, payload, reader),
-      settledBytes: this.settledFor(block.accountId),
-    });
-  }
-
   /**
    * Validate a storage block; returns an error, or null to apply. A rejection
    * truncates the chain behind it, so it must only be reachable by a lying
@@ -305,61 +246,6 @@ export class ProviderLedger {
         if (!p || p.capacityGB <= 0) return 'storage-deregister: not a registered storage provider';
         return null;
       }
-      case 'storage-settle': {
-        const st = block.storage;
-        if (!st) return 'storage-settle: missing storage payload';
-        // R0 (DECISIONS.md 2026-12-19, D1): without these three, 20 forged
-        // settles at one timestamp minted 12.6M UNIT (sim/mint-integrity.ts).
-        const p = this.providers.get(block.accountId);
-        if (!p || p.capacityGB <= 0) return 'storage-settle: not a registered storage provider';
-        if (!isCount(st.periodIndex)) return 'storage-settle: periodIndex must be a safe non-negative integer';
-        // One settlement per real period: the period is the block's own (T1-monotone) time.
-        const period = periodIndexAt(block.timestamp, settlementPeriodMs(STORAGE_EPOCH_MS));
-        if (st.periodIndex !== period) {
-          return `storage-settle: period ${st.periodIndex} is not the period of its timestamp (${period})`;
-        }
-        const last = this.lastSettledPeriod.get(block.accountId) ?? -1;
-        if (st.periodIndex <= last) {
-          // A replayed period would pay twice for the same bytes.
-          return `storage-settle: period ${st.periodIndex} is not after ${last}`;
-        }
-        const receipts = st.receipts ?? [];
-        if (!Array.isArray(receipts)) return 'storage-settle: receipts must be a list';
-        if (receipts.length > MAX_RECEIPTS_PER_SETTLEMENT) {
-          // Bounds block size; readers that do not fit settle next period.
-          return `storage-settle: ${receipts.length} receipts exceeds ${MAX_RECEIPTS_PER_SETTLEMENT}`;
-        }
-        // Unbounded counters minted 5.6×10²⁹¹ milli-UNIT from one receipt, and
-        // past 2⁵³ the baseline arithmetic stops being exact.
-        for (const env of receipts) {
-          const r = env?.receipt;
-          if (!r || !isCount(r.counter) || !isCount(r.bytesTotal) || !isCount(r.readsTotal)) {
-            return 'storage-settle: receipt counters must be safe non-negative integers';
-          }
-        }
-        const derived = this.settlementCredit(block);
-        if (derived.payableBytes <= 0) return `storage-settle: ${derived.reason}`;
-
-        // Bytes are not currency: `settlementOutcome` converts to milli-UNIT
-        // (DECISIONS.md D7 — the 10⁶ unit error). A settle only mints: storage
-        // is charged on the storer's own chain (D2, storage-charge.ts).
-        const payable = settlementOutcome({
-          claim: {
-            creditedBytes: derived.payableBytes,
-            distinctReaders: derived.distinctReaders,
-            periodIndex: st.periodIndex,
-          },
-        }).minted;
-        const claimed = Number(block.amount ?? 0n);
-        if (!(claimed > 0)) return 'storage-settle: amount must be positive';
-        if (claimed > payable) {
-          // THE check: the payee signs the block but cannot choose the number —
-          // every node recomputes it from the reader-signed receipts.
-          return `storage-settle: amount ${claimed} exceeds ${payable} milli-UNIT supported by receipts`;
-        }
-        return null;
-      }
-
       default:
         return null;
     }
@@ -370,7 +256,6 @@ export class ProviderLedger {
     switch (block.type) {
       case 'storage-register': return this.applyRegister(block);
       case 'storage-deregister': return this.applyDeregister(block);
-      case 'storage-settle': return this.applySettle(block);
       default: return;
     }
   }
@@ -407,23 +292,6 @@ export class ProviderLedger {
   }
 
   /**
-   * Advance baselines so bytes never settle twice — only for receipts that
-   * verify, so a rejected receipt's reader can still settle later.
-   */
-  private applySettle(block: Block): void {
-    const st = block.storage;
-    if (!st || typeof st.periodIndex !== 'number') return;
-    let baselines = this.settledBytes.get(block.accountId);
-    if (!baselines) { baselines = new Map(); this.settledBytes.set(block.accountId, baselines); }
-    for (const [reader, bytesTotal] of settleBaselines(block)) {
-      if (bytesTotal > (baselines.get(reader) ?? 0)) baselines.set(reader, bytesTotal);
-    }
-    this.lastSettledPeriod.set(block.accountId, st.periodIndex);
-    const p = this.providers.get(block.accountId);
-    if (p) p.lastSettledPeriod = st.periodIndex;
-  }
-
-  /**
    * Composite score: latency × spot-check, each floored at 0.1 so one bad signal
    * cannot zero a provider out entirely.
    */
@@ -440,10 +308,6 @@ export class ProviderLedger {
     this.providers.clear();
     this.discovered.clear();
     this.durable.clear();
-    // Baselines and liveness are ledger state: left behind, the next chain's
-    // settle blocks would validate against the previous chain's baselines.
-    this.settledBytes.clear();
-    this.lastSettledPeriod.clear();
     this.liveness.clear();
   }
 }

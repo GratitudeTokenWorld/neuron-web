@@ -79,7 +79,6 @@ export function accountDetailHtml(pub: string): string {
     else if (b.type === 'open') detail2 = `+${formatUNIT(VERIFICATION_MINT_AMOUNT)} UNIT (genesis)`;
     else if ((b.type as string) === 'deploy' && b.contractData) { try { const d = JSON.parse(b.contractData) as { name?: string }; detail2 = escHtml(d.name || 'contract'); } catch { /**/ } }
     else if ((b.type as string) === 'call' && b.contractData) { try { const d = JSON.parse(b.contractData) as { contractId: string; method: string }; const c = node.ledger.contracts.get(d.contractId); detail2 = `${escHtml(c?.name ?? trunc(d.contractId))}.${escHtml(d.method)}()`; } catch { /**/ } }
-    else if ((b.type as string) === 'storage-settle') detail2 = `+${formatUNIT(blockAmount(eb))} UNIT (storage settlement)`;
     else if (b.type === 'storage-register' || b.type === 'storage-deregister') detail2 = storageCapacityText(b) ?? '-';
     else if ((b.type as string) === 'checkpoint') detail2 = checkpointText(eb);
     return `<tr>
@@ -232,9 +231,6 @@ export function renderExplorerRow(b: ExplorerBlock): string {
         amount = `init`;
       }
     } catch { /* skip */ }
-  } else if ((b.type as string) === 'storage-settle') {
-    amount = formatUNIT(blockAmount(eb));
-    name = 'storage settlement';
   } else if (b.type === 'storage-register' || b.type === 'storage-deregister') {
     amount = storageCapacityText(b) ?? '-';
   }

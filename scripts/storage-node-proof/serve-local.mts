@@ -69,7 +69,6 @@ async function server(): Promise<void> {
         readdir: async () => readdirSync(join(dir, 'files')),
       },
       opfs: { read: async () => null, write: async () => {} } as any,
-      onReadReceipt: () => undefined,
       onBlockPush: () => ({ admit: () => true, received: () => {} }),
     });
     const rh = new RelayHub(hub);

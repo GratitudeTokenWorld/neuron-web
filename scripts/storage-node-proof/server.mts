@@ -75,7 +75,6 @@ const handler = createBlockHandler({
     },
     write: async (cid: string, d: Uint8Array) => writeFileSync(file(cid), d),
   } as any,
-  onReadReceipt: () => undefined,
   onProviderProof: () => async (nonce) => ({ nonce }),
   onBlockPush: () => ({ admit: () => true, received: () => {} }),
 });

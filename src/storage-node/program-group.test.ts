@@ -316,7 +316,7 @@ describe('the private key stays inside', () => {
       const figures = accountFigures(account, undefined, a.shared.figures());
       texts.push(JSON.stringify(figures), formatStatus({
         running: true, joined: false, registered: false, waitingForRelays: null, resetTo: null, offeredGB: 1, blocksHeld: 0, bytesHeld: 0,
-        diskFree: 0, bytesServedSinceStart: 0, relays: { connected: 0, given: 1 }, lastSettlement: 'none yet', lastForwarded: 'none yet', reachableFromOutside: 'not known',
+        diskFree: 0, bytesServedSinceStart: 0, relays: { connected: 0, given: 1 }, pay: 'not known', reachableFromOutside: 'not known',
         peerId: 'p', paused: { paused: false, reasons: [] }, account: figures,
       }));
     };

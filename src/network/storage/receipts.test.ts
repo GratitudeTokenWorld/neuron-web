@@ -1,11 +1,9 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { generateKeyPair as appKeyPair, type KeyPair } from '../../core/crypto';
 import { engineAccountId } from '../../ledger/key-bridge';
-import { signStorageMsg, verifyReceipt } from '../storage-signing';
+import { verifyReceipt } from '../storage-signing';
 import { REDUNDANCY_TARGET, MAX_REPLICA_TARGET } from '../../engine/content/custody';
-import { receiptPayload, type ReadReceipt, type SignedReceipt } from '../../engine/content/read-receipts';
 import { signReceipt, askedRedundancyTarget, receiptScore, appendWindowed } from './receipts';
-import { ReadEconomy, type EconomyDeps } from './economy';
 import type { StorageReceipt } from './types';
 
 afterEach(() => vi.restoreAllMocks());
@@ -70,71 +68,5 @@ describe('receipt window and score', () => {
 
   it('leaves latency unset when nothing succeeded', () => {
     expect(receiptScore([R({ success: false })])).toEqual({ passRate: 0 });
-  });
-});
-
-describe('ReadEconomy.acceptReadReceipt — receipts others hand us', () => {
-  const read = (o: Partial<ReadReceipt> = {}): ReadReceipt => ({
-    reader: readerPub, provider: providerPub, counter: 1, bytesTotal: 1_000, readsTotal: 1, lastLatencyMs: 10, ts: 1, ...o,
-  });
-  const signed = (r: ReadReceipt, by: KeyPair): SignedReceipt => ({ receipt: r, signature: signStorageMsg(receiptPayload(r), by) });
-
-  function economy(settled = new Map<string, number>()): ReadEconomy {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const deps = {
-      localKeys: new Map([[providerPub, provider]]),
-      ledger: {
-        storageProviders: new Map(),
-        providerLedger: { settledFor: () => settled },
-        getAccountChain: () => [],
-      },
-      store: {},
-      providerBySmokeAddr: () => undefined,
-    } as unknown as EconomyDeps;
-    return new ReadEconomy(deps);
-  }
-
-  it('keeps a receipt signed by its reader', () => {
-    const e = economy();
-    const env = signed(read(), reader);
-    e.acceptReadReceipt(env);
-    expect(e.settlementReceipts(providerPub)).toEqual([env]);
-  });
-
-  it('refuses one signed by anyone else, and holds nothing for it', () => {
-    const e = economy();
-    e.acceptReadReceipt(signed(read(), other));
-    expect(e.settlementReceipts(providerPub)).toEqual([]);
-    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('read receipt refused: signature does not verify'));
-  });
-
-  it('refuses a provider vouching for itself', () => {
-    const e = economy();
-    e.acceptReadReceipt(signed(read({ reader: providerPub }), provider));
-    expect(e.settlementReceipts(providerPub)).toEqual([]);
-  });
-
-  it('ignores malformed envelopes without throwing', () => {
-    const e = economy();
-    for (const bad of [undefined, null, {}, { receipt: read() }, { receipt: read(), signature: 7 }]) {
-      expect(e.acceptReadReceipt(bad)).toBeUndefined();
-    }
-    expect(e.settlementReceipts(providerPub)).toEqual([]);
-  });
-
-  it('a replayed counter does not displace the receipt held', () => {
-    const e = economy();
-    const first = signed(read({ counter: 2, bytesTotal: 2_000 }), reader);
-    e.acceptReadReceipt(first);
-    e.acceptReadReceipt(signed(read({ counter: 2, bytesTotal: 9_000 }), reader));
-    expect(e.settlementReceipts(providerPub)).toEqual([first]);
-  });
-
-  it('a regressed receipt gets the reader\'s OWN higher receipt back to resume from', () => {
-    const e = economy();
-    const high = signed(read({ counter: 5, bytesTotal: 5_000, readsTotal: 5 }), reader);
-    e.acceptReadReceipt(high);
-    const reply = e.acceptReadReceipt(signed(read({ counter: 1, bytesTotal: 100 }), reader));
-    expect(reply?.resume).toContainEqual(high);
   });
 });

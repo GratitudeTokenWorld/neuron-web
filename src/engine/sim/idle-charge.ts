@@ -61,8 +61,33 @@
 import { MINT_AMOUNT } from '../core/block.js';
 import { MAX_SUBS_PER_PARENT } from '../core/sub-accounts.js';
 import { D21_DEFAULTS } from '../core/checkpoint.js';
-import { SUPPLY_MIX } from './storage-burn.js';
-import { HOLDER_MIX } from './holding-pay.js';
+import { GB_BYTES } from '../content/storage-price.js';
+
+/**
+ * ASSUMED population (no testnet population exists to measure): what share of
+ * humans stores how much, and how much reading each credits to providers per
+ * period. Every output that uses it inherits the label: a projection.
+ */
+const SUPPLY_MIX: ReadonlyArray<{ share: number; storedBytes: number; creditedPerPeriod: number }> = [
+  { share: 0.60, storedBytes: 0.5 * GB_BYTES, creditedPerPeriod: 5 * GB_BYTES },
+  { share: 0.25, storedBytes: 5 * GB_BYTES, creditedPerPeriod: 10 * GB_BYTES },
+  { share: 0.10, storedBytes: 50 * GB_BYTES, creditedPerPeriod: 20 * GB_BYTES },
+  { share: 0.04, storedBytes: 200 * GB_BYTES, creditedPerPeriod: 50 * GB_BYTES },
+  { share: 0.01, storedBytes: 2048 * GB_BYTES, creditedPerPeriod: 100 * GB_BYTES },
+];
+
+/**
+ * ASSUMED: who offers how much disk. No population exists to measure. Chosen
+ * so the fleet (382.8 GiB per human) covers `SUPPLY_MIX`'s demand at ten
+ * copies (350.3 GiB per human); every output inherits the label.
+ */
+const HOLDER_MIX: ReadonlyArray<{ name: string; share: number; offeredGiB: number }> = [
+  { name: 'none', share: 0.50, offeredGiB: 0 },
+  { name: 'phone', share: 0.30, offeredGiB: 16 },
+  { name: 'laptop', share: 0.14, offeredGiB: 200 },
+  { name: 'desktop', share: 0.05, offeredGiB: 2_000 },
+  { name: 'server', share: 0.01, offeredGiB: 25_000 },
+];
 
 export const UNIT_MILLI = 1000n;
 /** Lucian's line: twice the signup grant. */
@@ -174,7 +199,7 @@ export class RuleLedger {
     this.blocks++;
     return charge;
   }
-  /** A credit from outside the model (a customer's claimed payment, a settle). */
+  /** A credit from outside the model (a customer's claimed payment, pay). */
   income(id: string, amount: bigint): bigint { return this.credit(id, amount); }
   send(from: string, to: string, amount: bigint, ts: number): number {
     const x = this.a(from);
@@ -439,7 +464,7 @@ const T_UNIT = Number(THRESHOLD_MILLI / UNIT_MILLI);
 const GRANT_UNIT = Number(MINT_AMOUNT / UNIT_MILLI);
 const GB = 1024 ** 3;
 // CODE defaults (DYN_DEFAULTS): 10 UNIT per GiB per 30 days beyond 1 GiB; 1 UNIT minted per GiB served
-// (storage-charge.ts, storage-settlement.ts). Parameters, because those rates are not settled.
+// (storage-charge.ts, storage-price.ts). Parameters, because those rates are not settled.
 
 function pickClass<T extends { share: number }>(mix: readonly T[], u: number): T {
   let acc = 0;

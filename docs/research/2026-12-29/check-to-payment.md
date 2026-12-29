@@ -1,6 +1,6 @@
 # From a passed check to UNIT
 
-> **Status, 2026-12-29: a proposal, second version, attacked too ("sound with changes"); the changes are in the text. Nothing with money in it is built.** The first version was attacked and broken: a cosigned unlock could be written
+> **Status, 2026-12-29: a proposal, second version, attacked too ("sound with changes"); the changes are in the text. Steps 5 and 6 are built on the branch `storage-pay` and not deployed.** The first version was attacked and broken: a cosigned unlock could be written
 > into a chain several times (UNIT from nothing, shown with real signatures), and money kept in a table at each referee split the referees for good
 > after one half-signed request or one late report. This version keeps no money outside the chains. The terms are those of DECISIONS 2026-12-27 and
 > 2026-12-28; who picks the holders, the burn and the draw by person are in [the draft](../2026-12-27/pay-for-holding-by-random-checks.md).
@@ -41,7 +41,7 @@ reserve more bytes than are stored: what no line covers goes back at the close. 
 Third version, 2026-12-29, written after the lock was built. The one before had each holder send a monthly report with a proof for every line, had the referees sign receipts for them, and exchange the heads of all chains. **If
 the owners leave their lines with the referees, a referee can work out a holder's shelf root by itself**, and all of that goes.
 
-- **A line** is `(owner, holder, number, filesRoot, bytes)`: this holder keeps these blocks for this owner. Nothing of it is on the chain: lines change with every copy that moves. The owner signs what changed, all its holders in one message, and
+- **A line** is `(owner, part, holder, number, filesRoot, bytes)`, `part` naming which of the owner's own devices published these files (each device knows only its own): this holder keeps these blocks for this owner. Nothing of it is on the chain: lines change with every copy that moves. The owner signs what changed, all its holders in one message, and
   sends it to every referee, at most about once a day. A referee keeps the newest line of each pair, and the one before it for three days; `bytes` 0 ends it. Only owners who pay have lines.
 - `number` is the owner's own clock, which orders nobody's lines but its own.
 - A referee refuses lines that together say more than `10 × reserved` of the owner's last checkpoint. So an owner that lists a friend with a large number has no room for its real holders, who see at the referees that they have no line, and
@@ -85,7 +85,7 @@ The shelf root is written to disk before it is signed, or a restart would sign t
 **The shelf.** Each day a holder sends every referee its signed shelf root, that day's salt and the `(owner, number)` of the lines on it. A referee makes the root again from its own lines and takes the shelf only if it is the same: no line that is
 not there, none given up more than two days ago. One a holder and day. So two referees that took the same root hold the same lines, and nothing about them has to be compared.
 
-**Below 20 people** the referees check, and need no connection to the holder: with its half-hourly sign of life a holder asks "now?". At a moment only the referee knows it answers with its number (its one VRF value for that shelf), the hash must be there within 2.5 s, the proof after it.
+**Below 20 people** the referees check, and need no connection to the holder: with its half-hourly sign of life a holder asks "now?". What a relay tells a device about its lines and pay (`/my-pay`) is signed: the device counts referees, not addresses. At a moment only the referee knows it answers with its number (its one VRF value for that shelf), the hash must be there within 2.5 s, the proof after it.
 
 **The day's statement.** An hour after midnight each referee signs, once, for the day before:
 - the holders it would pay: `(holder, person, shelf root)` with two drawn passes, or its own pass below 20 people;
@@ -99,10 +99,10 @@ difference between two archives costs the one account that caused it, never the 
 **Collecting** is the statement's `paid` and `paidThrough`, exactly like `ubi`: the closed periods since the last time, twelve back at most, and never past one whose root is not signed by all. Only a person's main chain collects. What is not collected in twelve periods expires (2026-12-29): nothing is written for it, and the rows are dropped. A closed row can be paid once,
 because `paidThrough` only rises along the chain.
 
-No penalty for a drawn checker that does nothing, until step 4 has measured how often that happens: every rule tried lets a dishonest holder put its own refusal on an honest checker. More seats are the first answer.
+As built, no block is written for pay alone: it comes in with any checkpoint written anyway. One is written for it only before a payment the balance does not cover without it, or when the oldest period is about to expire
+and the sum is 0.1 UNIT or more. It may fund the lock of the same checkpoint.
 
-**Collecting** is the statement's `paid` and `paidThrough`, exactly like `ubi`: the closed periods since the last time, twelve back at most, and never past one whose root is not signed yet. Only a person's main chain collects. What is not collected in twelve periods expires (2026-12-29): nothing is written for it, and the rows are dropped. A closed row can be paid once,
-because `paidThrough` only rises along the chain.
+No penalty for a drawn checker that does nothing, until step 4 has measured how often that happens: every rule tried lets a dishonest holder put its own refusal on an honest checker. More seats are the first answer.
 
 ## Costs, DERIVED, with one signature check at 2.96 ms (MEASURED on this laptop, plain JavaScript)
 
@@ -133,4 +133,4 @@ day's ring and send each checker its seats with the neighbours' proofs, or every
    - *Block names are hidden from the checker* as owners are: a relay tells anybody whose file a name is. So the owner's line (step 5) needs a secret name for each block too, which the owner sends its holder.
    - *The holder answers for each person once a day*, or a checker could have a phone prove itself every ten minutes.
    - *A checker writes down that it gave its number before it gives it*, or a restart would give the holder a second try.
-5. The chain: statement fields, D2's charge out. **A wipe. Written 2026-12-29 on the branch `storage-pay`, not deployed.** 6. Close and collect, by daily statements. 7. Stand-ins paid. 8. The week rule. 9. Extra copies, their own design.
+5. The chain: statement fields, D2's charge out. **A wipe. Written 2026-12-29 on the branch `storage-pay`, not deployed.** 6. Close and collect, by daily statements: **written 2026-12-29 on the same branch**, relays and devices, and pay per read removed. 7. Stand-ins paid. 8. The week rule. 9. Extra copies, their own design.

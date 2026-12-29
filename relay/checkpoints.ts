@@ -43,7 +43,7 @@ import type { AttesterKey } from './identity-keys.js';
 import { admissionPolicyFor, engineArchiveVersion, engineBlockStore } from './engine-blocks.js';
 import type { EngineRowStore } from './engine-row-store.js';
 import { networkParam } from './http-util.js';
-import { FREE_TIER_BYTES } from '../src/engine/content/storage-settlement.js';
+import { FREE_TIER_BYTES } from '../src/engine/content/storage-price.js';
 import {
   CHECKPOINT_IP_MAX, OUTCOME_IP_MAX, PRESENCE_IP_WINDOW_MS, checkAndRecordIp, getClientIp, ipCheckpointLog, ipOutcomeLog,
 } from './rate-limit.js';

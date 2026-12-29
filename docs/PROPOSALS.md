@@ -13,9 +13,6 @@ drift findings of its 2026-09-22 reverse pass, a different series.
 | item | the question | recommendation | state in code | evidence |
 |---|---|---|---|---|
 | **D22** | Pay for holding. **Mostly decided 2026-12-27** (DECISIONS, that day's section): the storer's fee pays the holders, the timed check and its limits, who may check, the penalty, no rented storage. A refusal means the device does not have the file, and picking is first in, first out under spread and free space (2026-12-28). The fee works like an escrow, and the holders watch each other (2026-12-28). Its terms are agreed. (d), how a check becomes a payment, decided 2026-12-29. Open: how extra copies of a popular file come and go; (c) a partner who really has the file and answers for a cheater | an extra copy is a one-day term, renewed while the file is read; (b) a reader's report makes the owner ask at once, and three different humans' reports in a day cost the place for that file only; (c) nothing for the ten copies if the draw weighs proven space; extra copies stay as decided (receipts say how many, the draw says who); (d) three seats drawn from a signed list, two passes make a paid day, holders share only the fee already destroyed, by a list per file that they signed, one claim per 30 days that the referees sign. In place of a draw of holders that anyone can recheck (2026-12-29): most steps of a check drawn by person, a tenth of the fee burned (decided 2026-12-29), the owner's own timed check deciding placement; below 20 people only the relays check (decided 2026-12-29). **Still his:** the 1:10 swap before the burn, as decided, makes self-made files free for a group larger than the strangers whose files it holds; recommended: before the burn only up to 10 GB stored a person ([draft](research/2026-12-27/pay-for-holding-by-random-checks.md), *The four open parts*) | (a), all files of a holder in one question an hour, and "not here" counting at once, built 2026-12-28; the holders' watching while the owner is away, built 2026-12-29 (ARCHITECTURE §8.2, item 0); the timed check as a measurement in the log, and free space counted to 1 TB a person, built 2026-12-29; the same day, logged only: who was there, the day's number, and the three people it draws checking each holder, with proofs; written and read by nothing: the escrow's arithmetic; the rest not | the draft; [from a check to a payment](research/2026-12-29/check-to-payment.md); [D22-paying-for-holding.md](research/2026-12-21/D22-paying-for-holding.md) |
-| **D23** | Pay storage faster ("like streaming payments"). Deferred to last with D22 | Show earnings live from receipts in hand; split the one period constant into price period, read window and settle spacing; not daily; measure the 256-receipt cap on the testnet first ([below](#d23--pay-storage-faster)) | Nothing built; sim only | [D23-streaming-settlement.md](research/2026-12-21/D23-streaming-settlement.md); `sim/settlement-cadence.ts` |
-| **D26** | What a pruned provider settle must leave behind. Deferred to last with D22 | Scope receipts to an epoch, so an old baseline can never be referenced and old settles go like payments ([below](#d26--what-a-pruned-settle-must-leave-behind)) | Evidence and the format-free rule built (`content/settle-pruning.test.ts`, `prunePlan`); it frees 0–6 % of old settles in practice. Nothing deletes | ARCHITECTURE §4.6 (prerequisite 8); `sim/chain-retention.ts` `settlePruningYield` |
-| **Earning rates** | The September target (1,000 UNIT per 30 days for a small device with 100 GB filled) was never checked against the shipped rate; Lucian's 1 UNIT/day per TB pays for holding, which #33 rules out. "What do you think." (DECISIONS 2026-12-20) | Keep #35's ratio (storing 1 GB beyond the free tier costs what serving 10 GB earns; the live rates match) and measure real earnings on the testnet. Decided together with D22/D23 | 1 UNIT per GiB served; 10 UNIT per GiB stored per 30 days | DECISIONS #33, #35 |
 | **D0b.2's further check** | Decided: a person wrongly refused as someone else's look-alike is let in without the signup grant, UBI share and vote until a further check clears them. Open: what that check is | Not yet proposed. One option already on the table: both people appear live together, which proves they are two (needs the other person; useless with a stranger) | Not built; testnet keeps 3 accounts per face (`FACE_MAX`, `relay/config.ts`) | DECISIONS 2026-12-24 (later) |
 | **A second face check** | Recommended with D0b.1, not taken up: not decided | — | Not built | DECISIONS D0b.1 |
 | **D0b.8 as a gate** | Whether the eye-closure measurement (now logged only) may refuse anyone | A later decision, once traces exist; the checker must then measure it too | Logged by the judge only (`core/face/eye-patch.ts`) | DECISIONS D0b.8 |
@@ -23,7 +20,6 @@ drift findings of its 2026-09-22 reverse pass, a different series.
 | **Referee groups when a relay leaves** | Decided: each account's referees are a small group drawn by a fixed rule from its ID. Open: how a group changes when a relay leaves for good | — | Today the group is the whole baked set | DECISIONS 2026-12-24 (later) |
 | **Free storage per human or per account** | Built per chain, so every account and device gets 1 GB. Since 2026-12-27 the free gigabyte needs 10 GB offered | One free gigabyte per human, tied to 10 GB offered | `content/storage-charge.ts` `chargeableBytes` | ARCHITECTURE §9 |
 | **D18's addition** | The built claimant set lets an owner whose request carries its attested open displace the oldest unattested claim of a full set. This goes beyond the decision's wording | Ratify or remove | Built (`storage/claims.ts`, `84efac6`) | DECISIONS 2026-12-19 (D18) |
-| **`MIN_DISTINCT_READERS` = 3** | Never asked for (DECISIONS reverse pass D4): a barrier to a new provider earning anything. D3's recommendation would have dropped it to 1; D3 was rejected, so it stands at 3 | Decide with D22/D23 | `read-receipts.ts`; the floor counts keys, not humans (`rootOf` is never passed, §13 S4) | DECISIONS reverse pass D4 |
 | **Queued research** | Account labels for moderation (counts visible, users build their own filters); multi-device custody ("how do others do it?") | Not started | — | DECISIONS 2026-12-20 (evening), "Research queued" |
 
 ## Decided — where each now lives
@@ -35,7 +31,8 @@ DECISIONS.md under the date given.
 |---|---|---|
 | D0 | Identity at consensus: attestation v2, one open rule, baked attesters, k = 2 — built. Not built: deferral of opens by unknown keys (refused today), an account-key signature on the attestation request, testnet-scoped resets ([d0-d14](research/2026-12-19/d0-d14.md) §7 steps 1.3, 1.6, 2) | DECISIONS 2026-12-19; ARCHITECTURE §10.2 |
 | D1 | Settle bounds (R0) and timestamp rules T1/T2, with a wipe — built | DECISIONS 2026-12-19 |
-| D2 | Storage paid from the storer's own balance, burned — built; holders do not gate custody on the commitment yet (§13 S36) | DECISIONS 2026-12-19; ARCHITECTURE §8.7 |
+| D2 | Storage paid from the storer's own balance; since 2026-12-29 a fee in escrow that pays the holders, on the branch `storage-pay` | DECISIONS 2026-12-19 and 2026-12-29; ARCHITECTURE §8.7, §9 |
+| D23, D26, the earning rates, `MIN_DISTINCT_READERS` | Faster settlement, pruning settles, what a read earns, how many readers must sign: **no longer questions**, for a read is not paid and there is no settle (2026-12-27, removed 2026-12-29). Keeping one GiB earns 1 UNIT per 30 days, so a device with 100 GB filled earns 100 | DECISIONS 2026-12-27; HISTORY §5.2 |
 | D3, D4 | Rejected: no per-human read cap; one human = one account is the cap | DECISIONS 2026-12-19 |
 | D5 | The signup grant is 1M UNIT in code too (`MINT_AMOUNT`, `engine/core/block.ts`) — built | DECISIONS 2026-12-19 |
 | D6 | The publisher releases its copy at 5 proven failure domains — built | DECISIONS 2026-12-19 |
@@ -107,62 +104,13 @@ rule** (keep observed co-failure) — never as the payment authority, never
 described as proof of storage. Before any of it: grouped placement and a claim
 threshold. Seven plain-language choices: research doc §12.
 
-### D23 — pay storage faster
-
-One settle per 30-day period today; the same constant also sets the price
-period, the read-credit window and the receipt sweep.
-
-**Measured:**
-- A settle is 248 B + 144 B per receipt and one signature check per receipt (716 ms for a full 256).
-- **Live earnings** computed from receipts in hand equal what the next settle mints, to the milli, for 0 chain bytes.
-- Shortening the constant to 1 day is a 30× price and 300 paid re-reads a month. Decoupled, the cadence is in neither side of the self-dealing bound and never mints more.
-- ASSUMED profiles at 10¹⁰: settles are **421 TB a year today (+7 % on the payments chain), 1.43 PB weekly (+24 %), 3.17 PB daily (+54 %)**. A phone is paced by the 3-reader and 64 MiB thresholds, not the spacing.
-- The **256-receipt cap** pays a provider with 7,214 small readers 32 % of its first year (99 % if the same volume comes from 225 large readers).
-- A fresh mint is **not light-spendable until a checkpoint** vouches for it, so read → spend does not shorten with the cadence, and daily spending would put ~58,000 cosign requests a second on the cosigners at 10¹⁰.
-
-**Recommendation.** Show earnings live now (no consensus change). Split the
-constant into price period / read-credit window / settle spacing at today's
-values. **Not daily.** Measure real reader counts per provider on the testnet
-before touching the cap; then either "≥ 7 days after my previous settle"
-(shorter wait) or receipts carried once they hold ¼ UNIT (+9 %, lighter than any
-faster cadence; a small credit waits 5–6 weeks). Five plain-language choices:
-research doc §10.
-
-### D26 — what a pruned settle must leave behind
-
-Decided 2026-12-21: provider settles are pruned like payments. A settle pays
-`bytesTotal − baseline` on cumulative, reader-signed receipts with no expiry;
-the baselines exist only as the fold of the applied settles.
-
-**Measured** (`content/settle-pruning.test.ts`): a holder that dropped a
-ten-year-old settle pays the same receipts again (3 GB) and a holder that kept
-it refuses the block — a fork that mints; honest readers returning after ten
-years have their old bytes paid again (1,025× the service). "Summarised by the
-checkpoint" would mean the whole map `reader → highest settled bytesTotal`,
-≈ 41 B per reader ever paid, committed in the statement and held by every holder
-of the provider's chain — it never shrinks. The rule that needs no format change
-(drop a settle only once every baseline it set is carried by a later kept one)
-frees 100 % of old settles with only returning readers, 5.6 % with 1 % one-time
-readers, 0 % with 10 % (ASSUMED mix).
-
-**Recommendation: scope receipts to an epoch** (one checkpoint period, by the
-provider's cosigner-dated checkpoints): a reader's total restarts each epoch, a
-settle may carry only receipts of the current and previous epoch, and a baseline
-older than that can never be referenced — so settles older than the retention go
-like payments and nothing is carried. Costs a receipt-format change (one field)
-and one boundary case (service in the last days of an epoch settles in the
-next). Alternatives: carry the map (a keyed structure with no remover — against
-the scale invariant), or keep the format-free rule and accept that a provider's
-settles effectively stay (~0.25 MB a year at the cap, 25 MB at 50 years).
-
 ---
 
 ## What we do not know yet
 
 | unknown | what it decides | how to find out |
 |---|---|---|
-| Reading per human per month | real earnings (the earning rates, D22, D23) | Every `storage-settle` carries reader-signed cumulative receipts `{reader, provider, bytesTotal, readsTotal}`, and every archive holds them: a reader's credited bytes in a period are the sum over providers of its `bytesTotal` delta between consecutive settles. This counts *credited* reading (after the per-file rule, without local and cache-mesh hits, and only once a provider settles: ≥ 3 readers, ≥ 64 MiB). Needs a testnet period with real readers |
-| Distinct readers per provider per period | D23's 256-receipt cap | the same settle blocks: receipts per block |
+| How much each person stores and offers | what a holder really earns, and how much UNIT storage destroys | the storers' fees and the holders' rows of a closed period, at the relays (`relay/day-pay.ts`) |
 | Clock drift across real devices | the 5-min skew (D9) | relays log `received − timestamp` by device class for a week. One host MEASURED at +10 ms; ~1 % of honest devices deferred at 5 min is ASSUMED |
 | Handoff latencies | the real (not swept) loss per publish | time cache receipts during T9 |
 | Proof refresh cost for frequent re-commits | whether the custody gate (§13 S36) needs an append-friendly tree | a sim of commit rate × holders × proof size |

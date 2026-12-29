@@ -107,8 +107,9 @@ supported yet.
 
 - `status` shows what the node holds, whether the relays have its registration, and whether its own writes are
   waiting for a relay. A figure it cannot measure reads "not known".
-- **What it earns** goes to your main account by itself, at most once a day and from 0.1 UNIT up. `status` shows the last
-  one, and your browser collects it. There is no setting for the address.
+- **What it earns** is counted together with your other devices and goes to your main account by itself. `status` shows what your
+  account has earned so far this period. Pay is ready after 30 days, and your browser takes it in with the next checkpoint it writes.
+  **Open your main account in a browser at least once in about eleven months**: pay older than twelve periods is gone.
 - `journalctl -u neuron-storage` shows the log. It never contains keys.
 - **Never run two copies of the same `dataDir`**, for example a server and its restored backup. Two writers on one
   account freeze it for good. A backup older than the last block refuses to start for this reason.
@@ -120,7 +121,5 @@ supported yet.
   hold its last block; with two relays, that means both.
 - **When it refuses to start**, the log says why. The service retries what may pass by itself, such as a relay outage or
   a disk not mounted yet, for as long as it takes. It stops (exit code 78) on what only you can fix.
-- **If it says that its read receipts are unreadable**, the disk or the records in `dataDir` are damaged. It stops rather than
-  lose income without telling you. Check the disk first.
 - **After a network reset** it stops and keeps its data. Move `dataDir`, `markDir` and `blocksDir` away, and set it up
   again as a new device.

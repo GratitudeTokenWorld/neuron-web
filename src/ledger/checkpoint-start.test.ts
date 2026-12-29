@@ -37,7 +37,7 @@ function view(l: EngineLedger, w: Pick<World, 'chains' | 'names' | 'sends'>) {
         nfts: l.getNftsOwnedBy(p).sort((a, b) => (a.tokenId < b.tokenId ? -1 : 1)), pendingNfts: l.getPendingNftsForAccount(p).map(x => x.receiveHash).sort(),
         incoming: l.getUnclaimedNftsForAccount(p).map(x => x.nftSendHash).sort(),
         cut: l.cutOffOf(p), main: l.rootOf(p), frozen: l.isEquivocated(p),
-        provider: prov && { ...prov }, baselines: [...l.providerLedger.settledFor(p)].sort(),
+        provider: prov && { ...prov },
       }];
     })),
     sends: w.sends.filter(offered).map(s => ({
@@ -107,7 +107,7 @@ describe('a chain started at a checkpoint = the same chain replayed in full', ()
 
   it('the worlds hold what they must', () => {
     console.log(`  MEASURED ${SEEDS.length} worlds: ${JSON.stringify(seen)}; ${started} started chains, ${dropped} earlier receives outside their claimed lists`);
-    for (const k of ['forged', 'repeat', 'stolen', 'recall', 'pooled', 'sub-revoke', 'nft-send', 'nft-receive', 'nft-forged', 'nft-stolen', 'nft-collected', 'settle', 'deregister', 'commit', 'checkpoint']) expect(seen[k], k).toBeGreaterThan(0);
+    for (const k of ['forged', 'repeat', 'stolen', 'recall', 'pooled', 'sub-revoke', 'nft-send', 'nft-receive', 'nft-forged', 'nft-stolen', 'nft-collected', 'deregister', 'commit', 'checkpoint']) expect(seen[k], k).toBeGreaterThan(0);
     expect(started).toBeGreaterThan(50);
     expect(dropped).toBeGreaterThan(0);
   });

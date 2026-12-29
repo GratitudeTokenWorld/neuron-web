@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { runSustainedLoad, DEFAULT_LOAD, type Subject } from './sustained-load.js';
 import { CustodySignals, demandWindowMs } from '../content/custody.js';
-import { ReceiptLedger, ReaderReceiptBook, type ReadReceipt } from '../content/read-receipts.js';
 import { PresenceStore } from '../content/presence.js';
 import { CustodyLiveness } from '../content/custody-sampling.js';
 import { FailureCorrelation } from '../content/failure-domain.js';
@@ -28,16 +27,11 @@ const TTL = demandWindowMs() * 4;
 
 function subjects(): Subject[] {
   const signals = new CustodySignals();
-  const inbound = new ReceiptLedger();
-  const book = new ReaderReceiptBook('me');
   const presence = new PresenceStore();
   const liveness = new CustodyLiveness();
   const correlation = new FailureCorrelation();
   const calibrations = new Map<string, CalibrationRun>();
   const subs = new SubAccountRegistry();
-  /** Cumulative bytes per PAIR, as a real receipt carries. */
-  const served = new Map<string, number>();
-  const counters = new Map<string, number>();
 
   return [
     {
@@ -50,38 +44,6 @@ function subjects(): Subject[] {
         for (let i = 0; i < PROFILE.distinctCids; i++) if (signals.reads(`cid-${i}`, now) > 0) n++;
         return n;
       },
-    },
-    {
-      name: 'ReceiptLedger',
-      step: (now, _cid, peer) => {
-        // Cumulative PER PAIR. A first version used one global counter, which
-        // made every reader look like it was owed hundreds of megabytes and
-        // hid whether the sweep worked.
-        const n = (counters.get(peer) ?? 0) + 1;
-        counters.set(peer, n);
-        const bytes = (served.get(peer) ?? 0) + 8192;
-        served.set(peer, bytes);
-        const r: ReadReceipt = {
-          reader: peer, provider: 'me', counter: n,
-          bytesTotal: bytes, readsTotal: n, lastLatencyMs: 10, ts: now,
-        };
-        inbound.record(r, ok);
-      },
-      // A quiet pair owing less than a settlement is worth is dropped: the
-      // node would never write a block for it anyway.
-      sweep: (now) => { inbound.sweep(now, TTL, 64 * 1024 * 1024); },
-      size: () => inbound.size(),
-    },
-    {
-      name: 'ReaderReceiptBook',
-      // `now` passed explicitly: `record` defaults to Date.now() while `sweep`
-      // takes the clock as an argument, so a harness that omits it feeds
-      // wall-clock timestamps into a simulated-time sweep and nothing ever
-      // matches. Production passes neither and gets real time for both, which
-      // is consistent — but the default is a trap worth naming.
-      step: (now, _cid, peer) => { book.record({ provider: peer, creditedBytes: 1000, latencyMs: 5, now }); },
-      sweep: (now) => { book.sweep(now, TTL); },
-      size: () => book.size(),
     },
     {
       name: 'PresenceStore',
@@ -172,11 +134,6 @@ describe('H-L1: nothing grows with the clock', () => {
       // structure keyed by interactions rather than by counterparties.
       expect(size, `${name} holds ${size} after ${ops} operations`).toBeLessThan(ops / 20);
     }
-  });
-
-  it('keeps receipt state at one record per counterparty', () => {
-    // 360,000 receipts, and the ledger holds one per peer it still owes.
-    expect(result.finalSizes.ReceiptLedger).toBeLessThanOrEqual(PROFILE.distinctPeers * 2);
   });
 
   it('keeps calibration samples capped however long it runs', () => {

@@ -63,8 +63,8 @@ export class NeuronChainAPI extends EventEmitter {
       'inbox:signal', 'auto:received', 'resync',
       // A local account claimed an NFT sent to it ({ from, tokenId }).
       'nft:received',
-      // Ledger: a register/deregister/settle block was applied.
-      'storage:registered', 'storage:deregistered', 'storage:settled',
+      // Ledger: a register/deregister block was applied.
+      'storage:registered', 'storage:deregistered',
       // This node, as a holder: cached content, replaced it, or deleted it on
       // its owner's withdrawal ({ ownerPub, cids }).
       'storage:cached', 'storage:replaced', 'storage:deleted',
@@ -370,7 +370,7 @@ export class NeuronChainAPI extends EventEmitter {
 
   /**
    * Register as a storage provider (a storage-register block); StorageManager
-   * then runs presence, custody sampling and settlement while the node runs.
+   * then runs presence, custody sampling and the daily checks while the node runs.
    */
   async registerStorage(pub: string, capacityGB: number, keys: KeyPair): Promise<{ success: boolean; error?: string }> {
     return this.node.registerStorage(pub, capacityGB, keys);

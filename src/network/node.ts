@@ -305,7 +305,7 @@ export class NeuronNode extends EventEmitter {
     });
 
     // Every storage event NeuronChainAPI declares, from the collaborator that raises it.
-    for (const ev of ['storage:registered', 'storage:deregistered', 'storage:settled']) {
+    for (const ev of ['storage:registered', 'storage:deregistered']) {
       this.ledger.on(ev, (d: unknown) => this.emit(ev, d));
     }
     for (const ev of ['storage:cached', 'storage:replaced', 'storage:deleted']) {

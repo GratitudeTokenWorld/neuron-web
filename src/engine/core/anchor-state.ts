@@ -13,7 +13,6 @@
  */
 import { Reader, Writer, fail } from './block-codec.js';
 import { bytesToHex, hashHex, hexToBytes, type Hex } from './hash.js';
-import { settleBaselines } from '../content/provider-ledger.js';
 import { checkpointFromHex } from './checkpoint.js';
 import { anchorsAround, firstPermanentAfter, permanentCheckpoints, retentionMs, type PermanentCheckpoint, type RetentionClock } from './stale-source.js';
 import type { Block } from './block.js';
@@ -62,9 +61,8 @@ export function anchorStateOf(
 
   const refs = new Map<number, Hex>();
   const keep = (b: Block | undefined) => { if (b && b.index > 0) refs.set(b.index, b.hash); };
-  let username: Block | undefined, commit: Block | undefined, settle: Block | undefined;
+  let username: Block | undefined, commit: Block | undefined;
   let register: Block | undefined, device: Block | undefined, deregister: Block | undefined, firstRegister = true;
-  const baselines = new Map<string, { total: number; by: Block }>();
   const claimed = new Map((base?.state.claimed ?? []).map(c => [c.index, c.source]));
   const held = new Set(base?.state.refs.map(r => r.index));
   const pooled = new Set(base?.state.pooled);
@@ -79,12 +77,9 @@ export function anchorStateOf(
       if (firstRegister) { keep(b); firstRegister = false; }   // dates the joining grace
       register = b;
       if (b.storage?.deviceId) device = b;                     // a later register without one inherits it
-    } else if (b.type === 'storage-settle') {
-      settle = b;
-      for (const [reader, total] of settleBaselines(b)) if (total > (baselines.get(reader)?.total ?? 0)) baselines.set(reader, { total, by: b });
     }
   }
-  for (const b of [username, commit, settle, register, device, deregister, ...[...baselines.values()].map(x => x.by)]) keep(b);
+  for (const b of [username, commit, register, device, deregister]) keep(b);
 
   // A claim may be forgotten once every repeat of it is dated out: one written from here on, and any
   // listed as pending below — a repeat right behind its original would else become the first (SCREENING §33).

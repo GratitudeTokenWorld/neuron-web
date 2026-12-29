@@ -6,15 +6,11 @@
  */
 import { EngineLedger } from './engine-ledger.js';
 import { append, forgedReceive, head, mint, open, pub, revoke, sub, type Chain } from './test-chains.js';
-import { buildSettlePayload, settlePayable } from './engine/storage-blocks.js';
 import { TEST_ATTESTERS, testIdentityPolicy } from '../engine/core/test-identity.js';
 import {
   balanceAfter, checkpointPolicyFrom, checkpointToHex, cosign, type CheckpointPolicy, type CheckpointStatement,
 } from '../engine/core/checkpoint.js';
 import { cosignOutcome, outcomeToHex, OUTCOME_RECALL } from '../engine/core/send-outcome.js';
-import { receiptPayload, type ReadReceipt } from '../engine/content/read-receipts.js';
-import { periodIndexAt, settlementPeriodMs } from '../engine/content/storage-settlement.js';
-import { STORAGE_EPOCH_MS } from '../engine/content/provider-ledger.js';
 import { storedBytesOf } from '../engine/content/storage-charge.js';
 import { raiseFee } from '../engine/content/escrow.js';
 import { dayOf } from '../engine/content/checker-draw.js';
@@ -67,7 +63,6 @@ export function buildWorld(seed: number, steps = 150): World {
   const names = ['alice', 'bob', 'carol', 'eve'];
   const chains = names.map(() => open(now));
   const eve = chains[3]!, provider = chains[1]!;
-  const readers = Array.from({ length: 4 }, () => ({ keys: generateKeyPair(), bytes: 0, n: 0 }));
   const sends: Block[] = [], count: Record<string, number> = {};
   const subs = new Map<Chain, Chain>();
   const taken = new Set<string>(), gone = new Set<string>(), stopped = new Set<Chain>();
@@ -79,11 +74,6 @@ export function buildWorld(seed: number, steps = 150): World {
   for (const c of chains) add('open', head(c));
   const live = () => chains.filter(c => !stopped.has(c));
   const spendable = (c: Chain) => head(c).balance - BigInt(v.getPendingCredit(pub(c)));
-
-  const receipt = (r: { keys: KeyPair; bytes: number; n: number }) => {
-    const x: ReadReceipt = { reader: r.keys.pub, provider: pub(provider), counter: r.n, bytesTotal: r.bytes, readsTotal: r.n, lastLatencyMs: 9, ts: now };
-    return { receipt: x, signature: sign(receiptPayload(x), r.keys.priv) };
-  };
 
   for (let i = 0; i < steps; i++) {
     now += DAY + rnd(48) * DAY;
@@ -159,18 +149,8 @@ export function buildWorld(seed: number, steps = 150): World {
     } else if (roll < 86) {
       const p = v.providerLedger.providers.get(pub(provider)), pt = Math.max(now, head(provider).timestamp);
       const what = rnd(8);
-      if (!p || what === 0) add('register', at(provider, pt, { type: 'storage-register', storage: { capacityGB: 1 + rnd(50), ...(rnd(2) ? { deviceId: `d${rnd(3)}` } : {}) } }));
-      else if (what === 1) add('deregister', at(provider, pt, { type: 'storage-deregister', storage: { capacityGB: p.capacityGB } }));
-      else {
-        const some = readers.filter(() => rnd(2) === 0);
-        for (const r of some) { r.bytes += 1e9 + rnd(1e9); r.n++; }
-        const periodIndex = periodIndexAt(pt, settlementPeriodMs(STORAGE_EPOCH_MS));
-        const storage = buildSettlePayload(some.map(receipt), periodIndex);
-        const pay = settlePayable(v.providerLedger.settlementCredit({ accountId: pub(provider), storage } as unknown as Block), periodIndex);
-        if ('error' in pay || periodIndex <= (p.lastSettledPeriod ?? -1)) continue;
-        const b = { type: 'storage-settle' as const, storage, amount: pay.amount };
-        add('settle', at(provider, pt, b, pay.amount));
-      }
+      if (!p || what > 1) add('register', at(provider, pt, { type: 'storage-register', storage: { capacityGB: 1 + rnd(50), ...(rnd(2) ? { deviceId: `d${rnd(3)}` } : {}) } }));
+      else add('deregister', at(provider, pt, { type: 'storage-deregister', storage: { capacityGB: p.capacityGB } }));
     } else if (roll < 88) {
       const who = chains[0]!;
       add('commit', at(who, Math.max(now, head(who).timestamp), { type: 'storage-commit', storage: { publishRoot: 'ab'.repeat(32), fileCount: 1 }, storedBytes: 1e9 * (1 + rnd(4)) }));

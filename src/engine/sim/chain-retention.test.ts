@@ -3,7 +3,7 @@ import {
   measureBuiltCheckpoint, freshNodeBytes,
   measureBlockSizes, measureCheckpoint, measureCodecTiming, sizeOf, yearlyCost, BINARY_ENVELOPE, heldBytes, deviceYearsFit, mixPerYear,
   projectArchive, measuredArchiveBalance, shardSubscriptionBytesPerYear, measureAccumulator,
-  secondsPerBlockAt, probePruning, measurePruning, prunedSteadyState, settlePruningYield,
+  secondsPerBlockAt, probePruning, measurePruning, prunedSteadyState,
   PROFILES, WINDOWS, FOREVER_HORIZON_YEARS, DEVICE_BUDGETS, MIXES, KB, MB, GB, TB,
   type YearlyCost,
 } from './chain-retention.js';
@@ -37,7 +37,6 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     typical: yearlyCost(PROFILES.typical, m.sizes),
     heavy: yearlyCost(PROFILES.heavy, m.sizes),
     machine: yearlyCost(PROFILES.machine, m.sizes),
-    provider: yearlyCost(PROFILES.provider, m.sizes),
   };
 
   it('MEASURED: bytes per block, as stored and as gossiped (real signed engine blocks)', () => {
@@ -61,8 +60,6 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     }
     // A send is under 270 B: the ~265 B the 2026-12-19 estimate promised is real.
     expect(sizeOf(m.sizes, 'send').binary).toBeLessThan(270);
-    // A settle at the receipt cap is the largest block the protocol allows by orders of magnitude.
-    expect(sizeOf(m.sizes, 'storage-settle (256 receipts)').binary).toBeGreaterThan(50 * sizeOf(m.sizes, 'send').binary);
   });
 
   it('MEASURED: the built checkpoint (step 2) — block, record, and what a fresh node downloads (DERIVED at 10^10)', () => {
@@ -110,13 +107,13 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     const age = FOREVER_HORIZON_YEARS;
     console.log(`\n  ONE DEVICE, own history (IndexedDB rows), account age ${age}y`);
     console.log(`  profile                               ${WINDOWS.map((w) => wname(w).padStart(13)).join('')}`);
-    for (const c of [costs.idle, costs.typical, costs.heavy, costs.machine, costs.provider]) {
+    for (const c of [costs.idle, costs.typical, costs.heavy, costs.machine]) {
       console.log(`  ${c.profile.name.padEnd(37)} ${WINDOWS.map((w) => fmt(heldBytes(c.device, w, age, permanent)).padStart(13)).join('')}`);
     }
     console.log('\n  YEARS OF OWN HISTORY THAT FIT (after open + 50 checkpoints)');
     console.log(`  profile                               ${Object.values(DEVICE_BUDGETS).map((b) => b.name.slice(0, 22).padStart(24)).join('')}`);
     const perm = open.idbRow + age * cp.checkpointBytes;
-    for (const c of [costs.idle, costs.typical, costs.heavy, costs.machine, costs.provider]) {
+    for (const c of [costs.idle, costs.typical, costs.heavy, costs.machine]) {
       console.log(`  ${c.profile.name.padEnd(37)} ${Object.values(DEVICE_BUDGETS).map((b) => deviceYearsFit(c, b.bytes, perm).toFixed(c === costs.machine ? 3 : 1).padStart(24)).join('')}`);
     }
 
@@ -227,10 +224,8 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     let mixBefore = 0; let mixAfter = 0; let mixLeaves = 0;
     for (const [name, c] of Object.entries(costs)) {
       for (const age of [20, 50]) {
-        const settles = c.profile.settlesPerYear;
         const s = prunedSteadyState({
           perYear: c.relayRow, blocksPerYear: c.blocksPerYear, ageYears: age, open: open.relayRow, checkpoint: ck,
-          keptPerYear: settles * sizeOf(m.sizes, 'storage-settle (256 receipts)').relayRow, keptBlocksPerYear: settles,
         });
         rows.push(`  ${name.padEnd(8)} age ${age}: ${fmt(s.before)} → ${fmt(s.after)} (with leaves ${fmt(s.afterWithLeaves)})`);
         if (age === 50 && name in MIXES.humans) {
@@ -247,29 +242,5 @@ describe('chain retention — what 1 / 10 / 25 years / forever of history costs'
     const at = (age: number) => prunedSteadyState({ perYear: t.relayRow, blocksPerYear: t.blocksPerYear, ageYears: age, open: open.relayRow, checkpoint: ck }).after;
     expect(at(50) - at(20)).toBe(30 * ck);
     expect(mixAfter).toBeLessThan(mixBefore / 4);
-  }, 120_000);
-
-  it('H-S1: settles are pruned too — how many the sound rule actually lets go (ASSUMED reader mix)', () => {
-    // 40 years × 12 settles; a returning pool 4× the receipts per settle; the shipping prunePlan decides.
-    const rows: string[] = [];
-    const share = (receipts: number, oneTime: number) => {
-      const r = settlePruningYield({ years: 40, settlesPerYear: 12, receipts, pool: receipts * 4, oneTime, seed: receipts + 1 });
-      rows.push(`  ${String(receipts).padStart(3)} receipts, ${(oneTime * 100).toFixed(0).padStart(2)} % one-time readers: ` +
-        `${r.dropped} of ${r.oldEnough} old settles go (${(100 * r.dropped / r.oldEnough).toFixed(1)} %; (1−q)^n = ${(100 * r.expectedShare).toFixed(1)} %)`);
-      return { share: r.dropped / r.oldEnough, expected: r.expectedShare, n: r.oldEnough };
-    };
-    const stable = share(256, 0);
-    const one = share(256, 0.01);
-    const ten = share(256, 0.1);
-    const small = share(8, 0.1);
-    console.log('\n' + rows.join('\n'));
-    expect(stable.n).toBeGreaterThan(300);
-    // Every reader keeps returning: every old settle is carried forward and goes.
-    expect(stable.share).toBe(1);
-    // One visitor in a hundred already pins most settles; one in ten pins all of them at the 256 cap.
-    expect(one.share).toBeLessThan(0.2);
-    expect(ten.share).toBe(0);
-    // The share tracks (1 − q)^n: it is the one-time readers, not the rule's bookkeeping, that keep a settle.
-    expect(Math.abs(small.share - small.expected)).toBeLessThan(0.1);
   }, 120_000);
 });

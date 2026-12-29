@@ -895,12 +895,15 @@ describe('a revoked device (storage-node.md §3)', () => {
     for (let i = 0; i < 10; i++) expect(o.sm.selectProviders(10).map(p => p.pub)).not.toContain(dev.pub);
   });
 
-  it('is not paid for new reads: the economy is told it is cut', async () => {
+  it('a read from it does not renew its lease, whoever proves the address', async () => {
     const { luci, dev, hs, o } = setup();
     showing(o, pubs => [...relayShowing([dev, luci, ...hs])(pubs), ...(pubs.includes(dev.pub) ? [revokeText(luci, dev)] : [])]);
     await o.sm.showHumans();
-    const isCut = (o.sm as unknown as { economy: { deps: { isCut(pub: string): boolean } } }).economy.deps.isCut;
-    expect([dev.pub, hs[0]!.pub].map(isCut)).toEqual([true, false]);
+    const sm = o.sm as unknown as { proven: { at(addr: string): Promise<string> }; noteServed(addr: string): Promise<void> };
+    vi.spyOn(sm.proven, 'at').mockImplementation(async addr => addr);
+    const heard = vi.spyOn(o.ledger.providerLedger.liveness, 'record');
+    for (const pub of [dev.pub, hs[0]!.pub]) await sm.noteServed(pub);
+    expect(heard.mock.calls).toEqual([[hs[0]!.pub, true]]);
   });
 
   it('what is known to be cut is saved with the file it holds, and survives a restart', async () => {

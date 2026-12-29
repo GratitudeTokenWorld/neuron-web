@@ -1,5 +1,5 @@
 /**
- * Cache/spot-check receipts (the gossip kind, not read receipts): signing,
+ * Cache/spot-check receipts: signing,
  * the rolling per-provider window and the displayed score it yields, and the
  * clamp on the attacker-written replica target a cache request carries.
  */

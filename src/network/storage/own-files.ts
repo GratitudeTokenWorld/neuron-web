@@ -81,7 +81,7 @@ export class OwnFiles {
     const a = ann as unknown as FileIndexRecord & { removed?: boolean };
     if (!this.deps.localKeys.has(a.uploaderPub)) return false;
     // ⚠ Only the account's own signature may write its index: the index feeds
-    // the settlement's stored-bytes burn, and `reannounce` re-signs every record
+    // what the account's storage-commit pays for, and `reannounce` re-signs every record
     // with the account's key — an unsigned one made that a signing oracle.
     if (!isWellFormedFileRecord(ann) || !verifyStorageMsg(ann.signature, payloadFor(ann), ann.uploaderPub)) {
       console.warn(`[StorageManager] Ignored a file announcement for ${String(a.cid).slice(0, 16)}… `

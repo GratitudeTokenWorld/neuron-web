@@ -14,8 +14,6 @@
  *   npx tsx scripts/storage-node-proof/program-browser.mts read b    # a fresh profile reads both; hashes compared, sources named
  *   # stop the program (Ctrl-C), start it again, and read from another fresh profile:
  *   npx tsx scripts/storage-node-proof/program-browser.mts read c
- *   # a reader with an account signs read receipts for the node (a settlement needs three readers and 64 MiB):
- *   npx tsx scripts/storage-node-proof/program-browser.mts read d account
  *
  * NODE_CONFIG (publish, read): the program's settings file; its status socket and its disk are read.
  * WORK: profiles, page logs and state.json (default <tmp>/neuron-program-browser). E2E_BASE_URL: the page
@@ -182,8 +180,7 @@ async function publish(): Promise<void> {
   say('A closed (its browser and profile are no longer running)');
 }
 
-/** `account`: the reader opens an account first, so it can sign read receipts for the node (economy.ts). */
-async function read(profile: string, account: boolean): Promise<void> {
+async function read(profile: string): Promise<void> {
   const st = load();
   if (st.files.length === 0) throw new Error('nothing published yet: run publish first');
   const status0 = await nodeStatus();
@@ -191,10 +188,7 @@ async function read(profile: string, account: boolean): Promise<void> {
   say(`node: peer ${server}, blocks ${status0.blocksHeld}, served since start ${status0.bytesServedSinceStart} bytes`);
   const dir = join(WORK, `profile-${profile}`);
   if (existsSync(dir)) throw new Error(`profile ${profile} was used before, so its own copy may answer: name another`);
-  const b = account
-    ? await newAccountDevice(profile, { userDataDir: dir, fresh: true, channel: 'msedge' })
-    : await openDevice(profile, { userDataDir: dir, headless: true, channel: 'msedge' });
-  if (account) say(`${profile} opened account ${b.username}`);
+  const b = await openDevice(profile, { userDataDir: dir, headless: true, channel: 'msedge' });
   try {
     for (const f of st.files) {
       await openStorageTab(b);
@@ -216,12 +210,12 @@ async function read(profile: string, account: boolean): Promise<void> {
       say(`${f.name}: ${got.byteLength} bytes read in ${ms.toFixed(0)} ms (MEASURED, from the click to the saved file); sha256 ${same ? 'matches' : 'DIFFERS'}`);
       if (!same) process.exitCode = 1;
     }
-    await sleep(account ? 15_000 : 3_000);
+    await sleep(3_000);
     const status1 = await nodeStatus();
     // Bytes the node put on the channel, delivered or not; the hashes above say what arrived.
     const served = (status1.bytesServedSinceStart as number) - (status0.bytesServedSinceStart as number);
     say(`node: served since start ${status1.bytesServedSinceStart} bytes (+${served})`);
-    const lines = b.log.all(/\[SmokeStore\] retrieve: (received|fetching)|read of .* credited|receipt/);
+    const lines = b.log.all(/\[SmokeStore\] retrieve: (received|fetching)/);
     for (const l of lines) say(`  ${profile}: ${l}`);
     const from = new Set(b.log.all(/received .* MB from |fetching .* from /).map(l => / from (\S+)/.exec(l)![1]!));
     say(`${profile} received blocks from: ${[...from].join(', ') || 'nobody'} (the node is ${server.slice(0, 12)})`);
@@ -235,7 +229,7 @@ async function read(profile: string, account: boolean): Promise<void> {
 
 const run = phase === 'join' ? () => join_(args[0]!, args[1]!)
   : phase === 'publish' ? publish
-  : phase === 'read' ? () => read(args[0] || 'b', args[1] === 'account')
+  : phase === 'read' ? () => read(args[0] || 'b')
   : undefined;
-if (!run) { console.error('use: join <request-file> <answer-file> | publish | read [profile] [account]'); process.exit(2); }
+if (!run) { console.error('use: join <request-file> <answer-file> | publish | read [profile]'); process.exit(2); }
 run().then(() => process.exit(process.exitCode ?? 0), (e: unknown) => { console.error(e); process.exit(1); });

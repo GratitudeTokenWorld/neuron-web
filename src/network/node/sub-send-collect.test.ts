@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 /**
- * A storage server's forward reaching its owner (DECISIONS D33.1, ARCHITECTURE §10.7): the server, a sub-account,
- * sends its settled earnings to its main; the owner's browser, offline meanwhile, collects them through the real claim
- * paths (Claims) on a real EngineLedger. The relay is a full holder that replays everything (relay/checkpoints.ts →
- * replayPersisted); its archive queries are answered from it. A light (G2) claim of a device's send is refused, so the
- * owner pulls the device's chain and claims from it.
+ * What a device sends back to its main account (ARCHITECTURE §10.7): the device, a sub-account, sends on what it was
+ * given; the owner's browser, offline meanwhile, collects it through the real claim paths (Claims) on a real
+ * EngineLedger. The relay is a full holder that replays everything (relay/checkpoints.ts → replayPersisted); its
+ * archive queries are answered from it. A light (G2) claim of a device's send is refused, so the owner pulls the
+ * device's chain and claims from it.
  */
 const relay = vi.hoisted(() => ({ ledger: null as null | import('../../ledger/engine-ledger').EngineLedger, proofsAsked: 0 }));
 vi.mock('../account-resolver', () => ({
@@ -29,20 +29,16 @@ import { generateKeyPair, sign, type KeyPair } from '../../engine/core/keys';
 import { testIdentity, testIdentityPolicy, TEST_ATTESTERS } from '../../engine/core/test-identity';
 import { checkpointPolicyFrom, cosign } from '../../engine/core/checkpoint';
 import { outcomeAnswerPayload, type OutcomeAnswer } from '../../engine/core/send-outcome';
-import { receiptPayload, type ReadReceipt } from '../../engine/content/read-receipts';
-import { periodIndexAt, settlementPeriodMs } from '../../engine/content/storage-settlement';
-import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { encodeJoinRequest, newJoinRequest } from '../../engine/core/join-request';
 import type { Block } from '../../engine/core/block';
 
 const DAY = 24 * 3600_000;
-const MiB = 1024 * 1024;
 afterEach(() => { vi.useRealTimers(); relay.ledger = null; relay.proofsAsked = 0; });
 
 const ok = (l: EngineLedger, b: Block) => { const r = l.addBlock(b); if (!r.success) throw new Error(`${b.type}#${b.index}: ${r.error}`); };
 const account = (pub: string, username: string) => ({ pub, username, balance: 0, nonce: 0, createdAt: 1, faceMapHash: '' });
 
-/** The world up to the server's forward: an owner with a main account, its server joined, registered, paid and forwarding. */
+/** The world up to the device's send: an owner with a main account, its server joined, registered, given 5 UNIT and sending them back. */
 async function world(o: { checkpoint?: boolean } = {}) {
   relay.ledger = testLedger();
   const owner = testLedger(), server = testLedger();
@@ -63,13 +59,13 @@ async function world(o: { checkpoint?: boolean } = {}) {
   write(opened.block, opened.error);
   const reg = await server.createStorageRegister(device.pub, 10, device, 'rack1-device');
   write(reg.block, reg.error);
-  const readers = [0, 1, 2].map(() => generateKeyPair());
-  const envelopes = readers.map((k) => {
-    const r: ReadReceipt = { reader: k.pub, provider: device.pub, counter: 1, bytesTotal: 400 * MiB, readsTotal: 4, lastLatencyMs: 10, ts: Date.now() };
-    return { receipt: r, signature: sign(receiptPayload(r), k.priv) };
-  });
-  const settled = await server.createStorageSettle(device.pub, device, envelopes, periodIndexAt(Date.now(), settlementPeriodMs(STORAGE_EPOCH_MS)));
-  write(settled.block, settled.error);
+  owner.registerAccount(account(device.pub, 'rack1'));
+  const given = (await owner.createSend(main.pub, device.pub, 5_000, main)).block!;
+  ok(relay.ledger, given);
+  for (const x of owner.getAccountChain(main.pub)) ok(server, x);
+  const taken = await server.createReceive(device.pub, given.hash, device);
+  write(taken.block, taken.error);
+  ok(owner, given);
   if (o.checkpoint) {
     // The device's yearly checkpoint, cosigned by the referees over what their replay states.
     const at = Date.now();
@@ -77,10 +73,9 @@ async function world(o: { checkpoint?: boolean } = {}) {
     const cp = server.createCheckpoint(device.pub, device, st, TEST_ATTESTERS.map(a => cosign(st, a, at)), at);
     write(cp.block, cp.error);
   }
-  // The forward: everything spendable, to the parent its genesis names (program-forward.ts → forwardPlan).
   server.registerAccount(account(main.pub, 'luci'));
   const amount = server.getAccountBalance(device.pub);
-  expect(BigInt(amount)).toBe(settled.block!.amount);
+  expect(amount).toBe(5_000);
   const sent = await server.createSend(device.pub, chain[0]!.parent!, amount, device);
   const send = write(sent.block, sent.error);
 
@@ -113,7 +108,7 @@ async function collect(w: Awaited<ReturnType<typeof world>>, days: number) {
   return w.owner.getAccountHead(w.main.pub)!;
 }
 
-describe('the owner collects what its server forwarded', () => {
+describe('the owner collects what its device sent', () => {
   it('back after days: the light claim is refused, the device\'s chain is pulled, and the credit is spendable', async () => {
     const w = await world();
     const before = w.owner.getAccountBalance(w.main.pub);
@@ -127,12 +122,12 @@ describe('the owner collects what its server forwarded', () => {
     expect(w.owner.getAccountBalance(w.main.pub)).toBe(before + Number(w.amount));
     expect(w.owner.isSendClaimed(w.send.hash)).toBe(true);
 
-    // Spendable: all of it, the forward included, goes on to someone else.
+    // Spendable: all of it, the device's send included, goes on to someone else.
     const all = w.owner.getAccountBalance(w.main.pub);
     const on = await w.owner.createSend(w.main.pub, w.bob.pub, all, w.main);
     expect(on.error).toBeUndefined();
     ok(relay.ledger!, on.block!);
-    // The relay, replaying everything, agrees, and offers the forward to nobody again.
+    // The relay, replaying everything, agrees, and offers it to nobody again.
     expect(relay.ledger!.getPendingCredit(w.main.pub)).toBe(0);
     expect(relay.ledger!.getUnclaimedForAccount(w.main.pub)).toEqual([]);
     expect(relay.ledger!.isSendClaimed(w.send.hash)).toBe(true);
@@ -149,7 +144,7 @@ describe('the owner collects what its server forwarded', () => {
 
   it('the device\'s chain started at its checkpoint, as a relay that has one serves it: the same', async () => {
     const w = await world({ checkpoint: true });
-    expect(w.chain.map(b => b.type)).toEqual(['sub-open', 'storage-register', 'storage-settle', 'checkpoint', 'send']);
+    expect(w.chain.map(b => b.type)).toEqual(['sub-open', 'storage-register', 'receive', 'checkpoint', 'send']);
     const before = w.owner.getAccountBalance(w.main.pub);
     await collect(w, 5);
     expect(w.started).toEqual([w.device.pub]);
@@ -158,7 +153,8 @@ describe('the owner collects what its server forwarded', () => {
   });
 
   it('back after more than the recall horizon (D21): collected, but pending until the referees say it was claimed, not recalled', async () => {
-    const w = await world();
+    // With its checkpoint, for the device's own credit is as old: covered by one it is final (D27).
+    const w = await world({ checkpoint: true });
     const policy = checkpointPolicyFrom(testIdentityPolicy('testnet'));
     const receive = await collect(w, policy.recallAfterMs / DAY + 5);
     expect(receive.type).toBe('receive');

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { coveredFiles, chargeableBytes } from './storage-charge.js';
-import { FREE_TIER_BYTES, GB_BYTES } from './storage-settlement.js';
+import { FREE_TIER_BYTES, GB_BYTES } from './storage-price.js';
 
 const GB = GB_BYTES;
 

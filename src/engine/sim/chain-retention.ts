@@ -28,7 +28,7 @@
  *
  * MEASURED — block sizes are the bytes of real signed engine blocks built here
  * with the same fields `EngineLedger`'s creators write (src/ledger/engine-ledger.ts
- * createSend/createReceive/createUpdate/createMintNft/…/createStorageSettle),
+ * createSend/createReceive/createUpdate/createMintNft/…),
  * validated by the engine's own `AccountStore` (signature, linkage, accumulator
  * root) and, for storage blocks, `ProviderLedger.validate`. Encodings: the
  * shipping binary one (core/block-codec.ts, since chain-retention step 1) as
@@ -58,8 +58,6 @@ import { bytesToHex, canonicalJson, hashHex, hashJson, utf8ToBytes, type Hex } f
 import { buildPacketFromChain, verifyPacket } from '../core/counterparty-proof.js';
 import { AccountStore } from '../node/account-store.js';
 import { ProviderLedger, STORAGE_EPOCH_MS } from '../content/provider-ledger.js';
-import { receiptPayload, type ReadReceipt } from '../content/read-receipts.js';
-import { settlementOutcome, settlementPeriodMs, periodIndexAt, GB_BYTES } from '../content/storage-settlement.js';
 import { castCommitteeVote, seatQuorum } from '../consensus/finality.js';
 import { DEFAULT_NUM_SHARDS } from '../core/partition.js';
 import { runArchivalScenario } from './archival.js';
@@ -93,7 +91,7 @@ const STORAGE_CHARGE = 166_667n;
 // ── 1. Block sizes (MEASURED) ──────────────────────────────────────────────────
 
 export interface BlockSize {
-  /** Block type, plus the receipt count for settles. */
+  /** Block type. */
   label: string;
   type: Block['type'];
   /** canonicalJson bytes — what the hash covers (+ the three envelope fields). */
@@ -216,43 +214,6 @@ function append(c: Chain, patch: Omit<BlockContent, 'accountId' | 'index' | 'pre
   return block;
 }
 
-function signedReceipt(reader: KeyPair, provider: Hex, bytesTotal: number, ts: number) {
-  const receipt: ReadReceipt = { reader: reader.pub, provider, counter: 1, bytesTotal, readsTotal: 1, lastLatencyMs: 42, ts };
-  return { receipt, signature: sign(receiptPayload(receipt), reader.priv) };
-}
-
-/**
- * A provider chain (open → storage-register → storage-settle carrying
- * `receipts` reader-signed receipts), every storage block accepted by the
- * shipping `ProviderLedger.validate` before it is measured.
- */
-export function buildSettleChain(receipts: number, attesters: KeyPair[], ts: number): Chain {
-  const c = openChain(attesters, ts);
-  const ledger = new ProviderLedger();
-  const register = append(c, {
-    type: 'storage-register', timestamp: ts, balance: head(c).balance,
-    storage: { capacityGB: 100, deviceId: DEVICE_ID },
-  });
-  const regErr = ledger.validate(register);
-  if (regErr) throw new Error(regErr);
-  ledger.apply(register);
-
-  const periodIndex = periodIndexAt(ts, settlementPeriodMs(STORAGE_EPOCH_MS));
-  const env = Array.from({ length: receipts }, () => signedReceipt(generateKeyPair(), c.keys.pub, GB_BYTES, ts));
-  const storage: StoragePayload = { periodIndex, receipts: env, serviceRoot: hashHex(utf8ToBytes('service')) };
-  const credit = ledger.settlementCredit({ accountId: c.keys.pub, storage } as unknown as Block);
-  const outcome = settlementOutcome({
-    claim: { creditedBytes: credit.payableBytes, distinctReaders: credit.distinctReaders, periodIndex },
-  });
-  const amount = BigInt(Math.max(1, outcome.minted));
-  const settle = append(c, {
-    type: 'storage-settle', timestamp: ts, balance: head(c).balance + amount, storage, amount,
-  });
-  const err = ledger.validate(settle);
-  if (err) throw new Error(`settle refused by the shipping validator: ${err}`);
-  return c;
-}
-
 export interface MeasuredChains {
   /** Account A: open, update, send, receive, nft-mint, nft-send, nft-receive, nft-burn, storage-register, storage-commit. */
   a: Chain;
@@ -266,9 +227,7 @@ export interface MeasuredChains {
 }
 
 /**
- * Two real counterparties exercising every block type a person writes, plus
- * three provider chains whose settles carry 3 (the distinct-reader floor), 16
- * and 256 (`MAX_RECEIPTS_PER_SETTLEMENT`) receipts.
+ * Two real counterparties exercising every block type a person writes.
  */
 export function measureBlockSizes(ts = Date.UTC(2026, 11, 19)): MeasuredChains {
   const attesters = Array.from({ length: OPEN_ATTESTERS }, () => generateKeyPair());
@@ -330,11 +289,6 @@ export function measureBlockSizes(ts = Date.UTC(2026, 11, 19)): MeasuredChains {
   for (const blk of [...a.blocks, ...b.blocks]) if (!store.apply(blk).ok) allValid = false;
 
   const labelled = a.blocks.map((blk) => ({ label: blk === charged ? 'send (storing, charged)' : blk.type, block: blk }));
-  for (const n of [3, 16, 256]) {
-    const p = buildSettleChain(n, attesters, ts);
-    for (const blk of p.blocks) if (!store.apply(blk).ok) allValid = false;
-    labelled.push({ label: `storage-settle (${n} receipts)`, block: head(p) });
-  }
   // Labels are unique: the first send/receive is the plain one.
   const seen = new Set<string>();
   const blocks = labelled.filter((x) => !seen.has(x.label) && seen.add(x.label));
@@ -355,17 +309,13 @@ export interface ActivityProfile {
   txPerYear: number;
   /** ASSUMED: share of those that are sends (the rest are receives). */
   sendShare: number;
-  /** ASSUMED: storage settlements per year (a provider settles once per 30-day period at most). */
-  settlesPerYear: number;
 }
 
-export const PROFILES: Record<'idle' | 'typical' | 'heavy' | 'machine' | 'provider', ActivityProfile> = {
-  idle: { name: 'idle (1 tx/month)', txPerYear: 12, sendShare: 0.5, settlesPerYear: 0 },
-  typical: { name: 'typical (3 tx/day)', txPerYear: 3 * 365, sendShare: 0.5, settlesPerYear: 0 },
-  heavy: { name: 'heavy (100 tx/day)', txPerYear: 100 * 365, sendShare: 0.5, settlesPerYear: 0 },
-  machine: { name: 'machine (1 tx/min)', txPerYear: 60 * 24 * 365, sendShare: 0.5, settlesPerYear: 0 },
-  // A typical human who also provides storage: 12 settles/yr at the 256-receipt cap (worst case).
-  provider: { name: 'typical + provider (12 settles @256)', txPerYear: 3 * 365, sendShare: 0.5, settlesPerYear: 12 },
+export const PROFILES: Record<'idle' | 'typical' | 'heavy' | 'machine', ActivityProfile> = {
+  idle: { name: 'idle (1 tx/month)', txPerYear: 12, sendShare: 0.5 },
+  typical: { name: 'typical (3 tx/day)', txPerYear: 3 * 365, sendShare: 0.5 },
+  heavy: { name: 'heavy (100 tx/day)', txPerYear: 100 * 365, sendShare: 0.5 },
+  machine: { name: 'machine (1 tx/min)', txPerYear: 60 * 24 * 365, sendShare: 0.5 },
 };
 
 export interface YearlyCost {
@@ -394,11 +344,10 @@ export interface YearlyCost {
 export function yearlyCost(p: ActivityProfile, sizes: readonly BlockSize[]): YearlyCost {
   const send = sizeOf(sizes, 'send');
   const recv = sizeOf(sizes, 'receive');
-  const settle = sizeOf(sizes, 'storage-settle (256 receipts)');
   const sends = p.txPerYear * p.sendShare;
   const recvs = p.txPerYear - sends;
-  const blocksPerYear = p.txPerYear + p.settlesPerYear;
-  const per = (f: (s: BlockSize) => number) => sends * f(send) + recvs * f(recv) + p.settlesPerYear * f(settle);
+  const blocksPerYear = p.txPerYear;
+  const per = (f: (s: BlockSize) => number) => sends * f(send) + recvs * f(recv);
   return {
     profile: p,
     blocksPerYear,
@@ -435,7 +384,7 @@ export interface CheckpointCandidate {
   /** Balance at `throughIndex` (the block already carries it; restated so the record stands alone). */
   balance: string;
   timestamp: number;
-  /** Storage: last settled period and the root over per-reader settled baselines (settle's serviceRoot). */
+  /** Storage, as proposed in September (the paid reads these counted are gone): kept so the measured size stands. */
   lastSettledPeriod: number;
   serviceRoot: Hex;
   /** Root over (tokenId → custody index) for tokens held, and over the profile record (username, pqPub…). */
@@ -811,58 +760,12 @@ export function measurePruning(years: number, paymentsPerYear: number, ts0 = Dat
  */
 export function prunedSteadyState(args: {
   perYear: number; blocksPerYear: number; ageYears: number; open: number; checkpoint: number; retention?: number;
-  /** Bytes and blocks per year that are never pruned (storage settles: only payments go). */
-  keptPerYear?: number; keptBlocksPerYear?: number;
 }): { before: number; after: number; afterWithLeaves: number } {
   const retention = args.retention ?? 10;
   const years = Math.ceil(args.ageYears);
-  const kept = args.keptPerYear ?? 0;
-  const payments = args.perYear - kept;
   const before = args.open + args.ageYears * args.perYear + Math.max(0, years - 1) * args.checkpoint;
   const keptYears = Math.min(args.ageYears, retention + 2);
-  const after = args.open + args.ageYears * kept + keptYears * payments + Math.max(0, years - 1) * args.checkpoint;
-  const droppedBlocks = Math.max(0, args.ageYears - keptYears) * (args.blocksPerYear - (args.keptBlocksPerYear ?? 0));
+  const after = args.open + keptYears * args.perYear + Math.max(0, years - 1) * args.checkpoint;
+  const droppedBlocks = Math.max(0, args.ageYears - keptYears) * args.blocksPerYear;
   return { before, after, afterWithLeaves: after + droppedBlocks * 32 };
-}
-
-/**
- * How many old settles the shipping rule lets go (`prunePlan`: a settle goes
- * only once every per-reader baseline it set is carried by a later kept one).
- * Hypothesis H-S1: with the receipt cap at 256, almost none do unless nearly
- * every reader keeps reading from the same provider. Falsified by a drop share
- * well above (1 − oneTime)^receipts.
- *
- * ASSUMED: `settles` blocks a year apart for `years`, `receipts` distinct
- * readers each; a reader is a one-time visitor with probability `oneTime`,
- * else drawn from a returning pool of `pool` readers whose totals only grow.
- * MEASURED here: the share of old-enough settles in `drop` under that model.
- */
-export function settlePruningYield(args: { years: number; settlesPerYear: number; receipts: number; pool: number; oneTime: number; seed?: number }):
-{ settles: number; oldEnough: number; dropped: number; expectedShare: number } {
-  let s = args.seed ?? 1;
-  const rand = () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 2 ** 32; };
-  const shape = (index: number, type: Block['type'], timestamp: number) => ({ type, index, timestamp, hash: `s${index}` }) as unknown as Block;
-  const chain: Block[] = [shape(0, 'open', 0)];
-  const sets = new Map<number, Array<[string, number]>>();
-  const totals = new Map<string, number>();
-  let visitors = 0;
-  for (let y = 0; y < args.years; y++) {
-    chain.push(shape(chain.length, 'checkpoint', y * YEAR_MS + 1));
-    for (let k = 0; k < args.settlesPerYear; k++) {
-      const set = new Map<string, number>();
-      while (set.size < args.receipts) {
-        const reader = rand() < args.oneTime ? `v${visitors++}` : `p${Math.floor(rand() * args.pool)}`;
-        if (set.has(reader)) continue;
-        const total = (totals.get(reader) ?? 0) + 1;
-        totals.set(reader, total);
-        set.set(reader, total);
-      }
-      sets.set(chain.length, [...set]);
-      chain.push(shape(chain.length, 'storage-settle', y * YEAR_MS + 2 + k));
-    }
-  }
-  chain.push(shape(chain.length, 'checkpoint', args.years * YEAR_MS + 1), shape(chain.length + 1, 'update', args.years * YEAR_MS + 2));
-  const plan = prunePlan(chain, { sendResolved: () => true, receiveReleased: () => true, settleBaselines: b => sets.get(b.index) ?? [] }, YEAR_MS);
-  const dropped = plan.drop.filter(i => chain[i]!.type === 'storage-settle').length;
-  return { settles: sets.size, oldEnough: dropped + plan.heldSettles.length, dropped, expectedShare: (1 - args.oneTime) ** args.receipts };
 }

@@ -85,7 +85,7 @@ vi.mock('../storage-manager', async () => {
       setPresenceTransport() {}
       setGenesisTransport() {}
       async showHumans() {}
-      setCalibrationTransport() {}
+      setCalibrationTransport() {} setPayBases() {}
       setHolderListTransport() {} setSeatsTransport() {} setFeeLocker() {} setRelayWord() {}
       async refreshPresence() { return 0; }
       async start() { await h.duringStart?.(); }

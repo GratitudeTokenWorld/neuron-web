@@ -1,5 +1,5 @@
 import { bytesToHex, type Hex } from './hash.js';
-import type { Block, BlockType, StoragePayload, ReadReceiptWire } from './block.js';
+import type { Block, BlockType, StoragePayload } from './block.js';
 import type { TypedAttestation } from './attestation.js';
 
 /**
@@ -25,12 +25,10 @@ import type { TypedAttestation } from './attestation.js';
  */
 
 export const BLOCK_CODEC_VERSION = 1;
-/** Whole-block cap: a 256-receipt settle is ~45 KB, an update with a PQ key ~4 KB. */
+/** Whole-block cap: a checkpoint is up to ~7.4 KB, an update with a PQ key ~4 KB. */
 export const MAX_BLOCK_BYTES = 256 * 1024;
 /** open-identity.ts MAX_OPEN_ATTESTATIONS — checkOpenBlock refuses more. */
 export const MAX_CODEC_ATTESTATIONS = 8;
-/** read-receipts.ts MAX_RECEIPTS_PER_SETTLEMENT — ProviderLedger.validate refuses more. */
-export const MAX_CODEC_RECEIPTS = 256;
 /** Map entries (updates, nftMeta). */
 export const MAX_MAP_ENTRIES = 64;
 const MAX_UBIG = (1n << 128n) - 1n;
@@ -47,12 +45,13 @@ export class BlockCodecError extends Error {
 /** Tag = position. Append only: a tag's meaning never changes within a version. */
 const TYPES: readonly BlockType[] = [
   'open', 'send', 'receive', 'update', 'nft-mint', 'nft-send', 'nft-receive', 'nft-burn',
-  'storage-register', 'storage-deregister', 'storage-settle', 'storage-commit',
+  'storage-register', 'storage-deregister', 'storage-commit',
   'checkpoint', 'recall', 'sub-open', 'sub-revoke',
 ];
 const TYPE_TAG = new Map(TYPES.map((t, i) => [t, i]));
+export const isBlockType = (t: string): t is BlockType => TYPE_TAG.has(t as BlockType);
 
-type Kind = 'pub' | 'h32' | 'sig' | 'uint' | 'num' | 'ubig' | 'str' | 'map' | 'storage' | 'atts' | 'receipts' | 'blob';
+type Kind = 'pub' | 'h32' | 'sig' | 'uint' | 'num' | 'ubig' | 'str' | 'map' | 'storage' | 'atts' | 'blob';
 type FieldSpec = readonly [name: string, kind: Kind];
 
 /** Every linked block signs these (block.ts canonicalContent); an open does not. */
@@ -75,7 +74,6 @@ const TYPE_FIELDS: Readonly<Record<BlockType, readonly FieldSpec[]>> = {
   'nft-burn': [['tokenId', 'h32'], ...LINKED],
   'storage-register': [['storage', 'storage'], ...LINKED],
   'storage-deregister': [['storage', 'storage'], ...LINKED],
-  'storage-settle': [['storage', 'storage'], ['amount', 'ubig'], ...LINKED],
   'storage-commit': [['storage', 'storage'], ...LINKED],
   // The k-cosigned record (checkpoint.ts), carried as its exact bytes: what the
   // cosigners signed. The block rule decodes it strictly (block-rules.ts).
@@ -94,13 +92,11 @@ export const MAX_BLOB_BYTES = 8192;
 const HEADER_KEYS = ['accountId', 'index', 'type', 'previousHash', 'shard', 'timestamp', 'balance'] as const;
 const ENVELOPE_KEYS = ['accumulatorRoot', 'hash', 'signature'] as const;
 
-/** StoragePayload, bit = position (a register uses bits 0–1, a settle 2–4, a commit 5–6: one mask byte). */
+/** StoragePayload, bit = position (a register uses bits 0–1 and 4–5, a commit 2–3: one mask byte). */
 const STORAGE_FIELDS: readonly FieldSpec[] = [
-  ['capacityGB', 'num'], ['deviceId', 'str'], ['periodIndex', 'num'], ['receipts', 'receipts'],
-  ['serviceRoot', 'h32'], ['publishRoot', 'h32'], ['fileCount', 'num'], ['deviceClass', 'str'],
+  ['capacityGB', 'num'], ['deviceId', 'str'], ['publishRoot', 'h32'], ['fileCount', 'num'], ['deviceClass', 'str'],
   ['declaredConcurrency', 'num'],
 ];
-const RECEIPT_KEYS = ['reader', 'provider', 'counter', 'bytesTotal', 'readsTotal', 'lastLatencyMs', 'ts'] as const;
 const ATTESTATION_KEYS = ['attesterPub', 'type', 'typeVersion', 'claimHash', 'issuedAt', 'expiresAt', 'sig'] as const;
 
 const WIDTH = { pub: 33, h32: 32, sig: 64 } as const;
@@ -371,47 +367,6 @@ function readAttestations(r: Reader): TypedAttestation[] {
   return out;
 }
 
-function writeReceipts(w: Writer, v: unknown) {
-  if (!Array.isArray(v)) fail('storage.receipts must be an array');
-  if (v.length > MAX_CODEC_RECEIPTS) fail(`more than ${MAX_CODEC_RECEIPTS} receipts`);
-  w.uv(v.length, 'storage.receipts');
-  const envKeys = new Set(['receipt', 'signature']);
-  const rKeys = new Set<string>(RECEIPT_KEYS);
-  for (const env of v as unknown[]) {
-    if (!isPlainObject(env) || !isPlainObject(env.receipt)) fail('receipt envelope must be { receipt, signature }');
-    checkKeys(env, envKeys, 'receipt envelope');
-    const rc = env.receipt;
-    checkKeys(rc, rKeys, 'receipt');
-    w.hex(rc.reader, WIDTH.pub, 'receipt.reader');
-    w.hex(rc.provider, WIDTH.pub, 'receipt.provider');
-    w.num(rc.counter, 'receipt.counter');
-    w.num(rc.bytesTotal, 'receipt.bytesTotal');
-    w.num(rc.readsTotal, 'receipt.readsTotal');
-    w.num(rc.lastLatencyMs, 'receipt.lastLatencyMs');
-    w.num(rc.ts, 'receipt.ts');
-    w.hex(env.signature, WIDTH.sig, 'receipt.signature');
-  }
-}
-
-function readReceipts(r: Reader): { receipt: ReadReceiptWire; signature: string }[] {
-  const n = r.uv('storage.receipts');
-  if (n > MAX_CODEC_RECEIPTS) fail(`more than ${MAX_CODEC_RECEIPTS} receipts`);
-  const out: { receipt: ReadReceiptWire; signature: string }[] = [];
-  for (let i = 0; i < n; i++) {
-    const receipt: ReadReceiptWire = {
-      reader: r.hex(WIDTH.pub, 'receipt.reader'),
-      provider: r.hex(WIDTH.pub, 'receipt.provider'),
-      counter: r.num('receipt.counter'),
-      bytesTotal: r.num('receipt.bytesTotal'),
-      readsTotal: r.num('receipt.readsTotal'),
-      lastLatencyMs: r.num('receipt.lastLatencyMs'),
-      ts: r.num('receipt.ts'),
-    };
-    out.push({ receipt, signature: r.hex(WIDTH.sig, 'receipt.signature') });
-  }
-  return out;
-}
-
 function writeStorage(w: Writer, v: unknown) {
   if (!isPlainObject(v)) fail('storage must be a plain object');
   checkKeys(v, new Set(STORAGE_FIELDS.map(f => f[0])), 'storage');
@@ -446,7 +401,6 @@ function writeValue(w: Writer, kind: Kind, v: unknown, what: string) {
     case 'map': return writeMap(w, v, what);
     case 'storage': return writeStorage(w, v);
     case 'atts': return writeAttestations(w, v);
-    case 'receipts': return writeReceipts(w, v);
     case 'blob': return writeBlob(w, v, what);
   }
 }
@@ -470,31 +424,12 @@ function readValue(r: Reader, kind: Kind, what: string): unknown {
     case 'map': return readMap(r, what);
     case 'storage': return readStorage(r);
     case 'atts': return readAttestations(r);
-    case 'receipts': return readReceipts(r);
     case 'blob': {
       const n = r.uv(what);
       if (n === 0 || n > MAX_BLOB_BYTES) fail(`${what}: ${n} bytes`);
       return r.hex(n, what);
     }
   }
-}
-
-/**
- * A receipt envelope reduced to exactly what a settle block encodes, or null
- * if it cannot be encoded. Receipts arrive from peers, and anything the
- * signature does not cover (`receiptPayload`'s seven fields) may be dropped
- * without touching its validity — while one extra key or a string counter
- * would make the provider's own settle unencodable, every period.
- */
-export function receiptEnvelopeForBlock(env: unknown): { receipt: ReadReceiptWire; signature: string } | null {
-  if (!isPlainObject(env) || !isPlainObject(env.receipt)) return null;
-  const rc = env.receipt;
-  const out = {
-    receipt: Object.fromEntries(RECEIPT_KEYS.map(k => [k, rc[k]])) as unknown as ReadReceiptWire,
-    signature: env.signature as string,
-  };
-  try { writeReceipts(new Writer(), [out]); } catch { return null; }
-  return out;
 }
 
 // ── Block ───────────────────────────────────────────────────────────────────

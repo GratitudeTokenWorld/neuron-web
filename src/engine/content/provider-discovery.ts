@@ -11,7 +11,7 @@ import { MAX_OFFLINE_MS, type StorageProviderState } from './provider-ledger.js'
  * from presence (`content/presence.ts`), merged by the caller.
  *
  * Does NOT prove the blocks are current or that the account has not equivocated:
- * proportionate, because this feeds selection only, never settlement validation.
+ * proportionate, because this feeds selection only, never the pay.
  */
 
 /**

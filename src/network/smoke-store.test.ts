@@ -351,7 +351,7 @@ describe('SmokeStore reads a block once, however many peers have it (sim/popular
     const sent = new Map<string, number>();
     const serve = createBlockHandler({
       fs: { exists: async (p: string) => p === `/blocks/${cid}`, read: async () => block } as never,
-      opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+      opfs: {} as never, onBlockPush: () => undefined,
     });
     const { store } = storeWith(async (url, init) => {
       const res = await serve(new Request(url, init));
@@ -397,7 +397,7 @@ describe('SmokeStore — a read ends at the last byte the peer declared, not whe
     const cid = await computeCID(block);
     const serve = createBlockHandler({
       fs: { exists: async (p: string) => p === `/blocks/${cid}`, read: async () => block } as never,
-      opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+      opfs: {} as never, onBlockPush: () => undefined,
     });
     const { store } = storeWith(async (url, init) => {
       const res = await serve(new Request(url, init));
@@ -561,7 +561,7 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
     const cid = await computeCID(block);
     const serve = createBlockHandler({
       fs: { exists: async (p: string) => p === `/blocks/${cid}`, read: async () => block } as never,
-      opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+      opfs: {} as never, onBlockPush: () => undefined,
     });
     const t = injected();
     const store = new SmokeStore({ blocks: t.blocks, records: t.records });
@@ -710,7 +710,7 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
       for (const c of chunkCids) t.held.delete(c);
       const serve = createBlockHandler({
         fs: { exists: async (p: string) => remote.has(p.slice('/blocks/'.length)), read: async (p: string) => remote.get(p.slice('/blocks/'.length))! } as never,
-        opfs: {} as never, onReadReceipt: () => undefined, onBlockPush: () => undefined,
+        opfs: {} as never, onBlockPush: () => undefined,
       });
       Object.assign(store as unknown as Record<string, unknown>, {
         network: { Http: { fetch: (url: string, init?: RequestInit) => serve(new Request(url, init)) }, WebRtc: { terminate: async () => {} } },

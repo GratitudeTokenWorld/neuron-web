@@ -237,7 +237,7 @@ describe.skipIf(!LIVE)('the storage node program on a local relay', () => {
     expect(f.registered).toEqual({ capacityGB: 1, onRelays: true });
     expect(f.joined).toMatchObject({ as: 'box' });
     expect(f.relays).toEqual({ connected: 1, given: 1 });
-    expect([f.blocksHeld, f.bytesHeld, f.bytesServedSinceStart, f.reachableFromOutside, f.lastSettlement]).toEqual([0, 0, 0, 'not known', 'none yet']);
+    expect([f.blocksHeld, f.bytesHeld, f.bytesServedSinceStart, f.reachableFromOutside]).toEqual([0, 0, 0, 'not known']);
     expect(typeof f.diskFree).toBe('number');
     const pub = request.split(' ')[2]!;
     await waitFor('the register block on the relay', 30_000, async () => (await relayHead(pub)) === 1 ? true : undefined);

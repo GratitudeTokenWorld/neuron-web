@@ -12,19 +12,9 @@ import { testLedger } from './test-ledger.js';
 import { attestAt } from '../engine/core/test-identity.js';
 
 /**
- * The storage economy on the engine: register / deregister / settle as signed
- * account-chain blocks.
- *
- * Two things are load-bearing here and neither is covered by the layers above:
- *
- *   1. **The settle block mints.** Hash, signature, index linkage and accumulator
- *      root all pass for a self-signed block, and the chain stays single and
- *      valid — so fraud proofs and committees never look at it. The only thing
- *      between a provider and infinite UNIT is the arithmetic in `addBlock` plus
- *      the receipts the block carries. Tested adversarially below.
- *   2. **The custody lease is observed service.** Content survives because
- *      repair outruns churn, and "is this holder still live?" is answered by the
- *      lease, not by whether it once registered.
+ * Storage on the engine: register, deregister and commit as signed account-chain blocks, and the custody lease as
+ * observed service: content survives because repair outruns churn, and "is this holder still live?" is answered by the
+ * lease, not by whether it once registered.
  */
 
 const MINT = 1_000_000_000n;

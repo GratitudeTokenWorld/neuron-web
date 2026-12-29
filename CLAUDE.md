@@ -76,7 +76,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-29): **4,088 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 332 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2026-12-29): **3,835 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 322 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -95,8 +95,8 @@ Baseline (2026-12-29): **4,088 tests, four of them Linux-only and four opt-in (a
   something in it is denominated independently (DECISIONS.md → D7). Check a
   "grep for absence" can actually match (SCREENING.md).
 - `git grep` for callers before believing a module is wired — several complete,
-  tested modules were connected to nothing. `engine/content/custody.ts`,
-  `read-receipts.ts` and `file-index.ts` contain NUL bytes, so plain grep treats
+  tested modules were connected to nothing. `engine/content/custody.ts`
+  and `file-index.ts` contain NUL bytes, so plain grep treats
   them as binary; use `git grep -a` or `grep -a`.
 - The machine is fragile under load: don't run several `tsc`/vitest/build
   processes at once.
@@ -131,7 +131,7 @@ src/core/         legacy app core + identity: face-verify (I/O) + face/ (pure li
                   shamir, eye-hold, test-face (dev only)
 src/network/      node.ts (orchestrator) + node/, libp2p-network + p2p/, smoke-store + smoke/,
                   storage-manager (façade) +
-                  storage/ (selection, ownership, economy, spot checks, … — one owner per state),
+                  storage/ (selection, ownership, owner-lines / line-book / pay-relays (pay), spot checks, … — one owner per state),
                   storage-signing (signer + verifier together), account-resolver
                   (archive queries, every response verified), recovery-share, judge-client
 src/ledger/       EngineLedger — app↔engine bridge (+ engine/ pure rules) + integration tests
@@ -142,16 +142,15 @@ src/engine/       pure, tested core (`@noble/*` only, no browser):
   node/           partial replication, delta sync, archival, snapshots
   consensus/      VRF, sortition, committees, weight, slashing, fraud
   content/        CIDs, chunking, provider-ledger (+ lease clock), custody,
-                  custody-sampling, presence, read-receipts/read-credit/
-                  storage-settlement (economy), calibration, device-capacity,
-                  failure-domain, file-index, read-patterns (measured negative, unwired)
-  economy/        rewards.ts — SUPERSEDED, sims only
+                  custody-sampling, presence, storage-price / storage-charge / escrow (the fee), checker-draw /
+                  day-check / shelf-root / line-names (the daily checks), day-pay (statement, close, collecting), calibration,
+                  device-capacity, failure-domain, file-index
   net/            relay-directory, archive-backfill, window-limiter
   sim/            reproducible measurements, one file + test each (index: ARCHITECTURE §12.2)
 src/storage/      Node block backends: filesystem (default, CI), packed files (used by nothing yet), opt-in client for the operator's own S3-style server,
                   disk in front of an account + its spending limit (§8.6)
 src/storage-node/ the Linux storage node (§8.6; docs/STORAGE-NODE.md): headless-program (init, join, run, status)
-                  + program-* (settings, directories, offer, the operator's own S3-style server and the key its nodes share, pause, forward (earnings to the owner), status, how it ends), rtc-adapter (node-datachannel for smoke),
+                  + program-* (settings, directories, offer, the operator's own S3-style server and the key its nodes share, pause, status, how it ends), rtc-adapter (node-datachannel for smoke),
                   block-store (names, ranges, 503) + space (operator's limit, eviction, leases on disk) behind
                   SmokeStore via block-store-served, journal + file-records + data-dir (what the browser keeps in
                   IndexedDB and localStorage), headless-node (the app's node in plain Node; its key joins only once
@@ -310,8 +309,8 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   failure domains) goes through the attested human (`rootOf` on held chains, `humanOf` in storage), never the pub.
 - Pruning (`core/pruning.ts`) is a selection only: every store replays
   genesis-forward, so no store may delete on it until §4.6's prerequisites
-  hold (all but settles, D26, are built) and the deleting step is written;
-  `dropSends` also needs the claim COVERED by the recipient's checkpoint, a settle goes only when superseded (D26).
+  hold (they are built) and the deleting step is written;
+  `dropSends` also needs the claim COVERED by the recipient's checkpoint.
   Before any state may be forgotten, replay every rule that reads it on the
   node that forgot; age and staleness are read between cosigner-dated
   PERMANENT checkpoints (`core/stale-source.ts`), never a payment's own time.
@@ -333,6 +332,10 @@ Changes here need adversarial tests, not just happy paths. Reasons: ARCHITECTURE
   `storage-commit`, which burns three days of what it adds. The fee is locked and drained by fields of the
   checkpoint, in the cosigners' days; no new block type or transaction for it (smallest chain, DECISIONS 2026-12-29).
   A relay writes down what it signs about a lock BEFORE it signs (`relay/unseen-locks.ts`), or a hidden checkpoint pays twice.
+- Nothing is paid for a read and storage mints nothing: the storer's fee pays whoever keeps the files, per day two drawn checkers
+  (below 20 people: the relays) passed. Paid is only what EVERY referee's statement names with the same person and shelf root.
+  Pay is collected with a checkpoint written anyway; never add a block for it.
+- A block type with no rule of its own is refused (`checkLinkedBlock`, `isBlockType`): it could name any balance.
 
 **Storage** — the decided rules are in ARCHITECTURE §8 and DECISIONS.md; the ones
 most often broken:
@@ -389,7 +392,7 @@ anyway before any shipped build. Verify against `dist/` after `npm run build`.
 
 | workaround | why it can't ship | verify absent in `dist/` |
 |---|---|---|
-| `STORAGE_TIMING=fast` (120× faster storage clock) | 6-min lease; consensus-visible settlement periods; switching needs a wipe | build bakes `'normal'` |
+| `STORAGE_TIMING=fast` (120× faster storage clock) | 6-min lease; consensus-visible storage days and pay periods; switching needs a wipe | build bakes `'normal'` |
 | Synthetic face `TEST_FACE=1` (`core/test-face.ts`) | bypasses the camera = the liveness gate = one-human-one-account | `grep -r "neuron_test_face\|SYNTHETIC FACE" dist/` finds nothing |
 | `REQUIRED_ATTESTERS` / `LOCAL_ONLY` lowering the quorum | a 1-attester client — and since D0 it is the client's CONSENSUS k | a build floors at 2 (`requiredAttesters`) |
 | Dev attester key (`__DEV_ATTESTERS__`, serve + `LOCAL_ONLY`) and the relay's LOCAL_ONLY self-trust at admission | trusts a key outside the baked set — since D21, INSTEAD of it (n = 1, so the dev stack can referee: 2k > n) | a build throws if non-empty; never set `LOCAL_ONLY` on a relay box |

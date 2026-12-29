@@ -97,8 +97,8 @@ describe('wireNodeEvents / unwireNodeEvents', () => {
 
   it('after a Stop/Start an event is handled exactly once', () => {
     wireNodeEvents(); unwireNodeEvents(); wireNodeEvents();
-    fake.node.emit('storage:settled', { pub: 'p', amount: 1500, readers: 1 });
-    expect(fake.logs).toEqual([['Settled: +1.5 UNIT for name(p) (attested by 1 reader)', 'success']]);
+    fake.node.emit('storage:cached', { pub: 'p', cid: 'c' });
+    expect(fake.logs).toEqual([['Cached c for name(p)', 'info']]);
     expect(fake.refreshes.storage).toBe(1);
   });
 
@@ -115,7 +115,7 @@ describe('wireNodeEvents / unwireNodeEvents', () => {
 
   it('after unwire, events reach no UI handler', () => {
     wireNodeEvents(); unwireNodeEvents();
-    fake.node.emit('storage:settled', { pub: 'p', amount: 1, readers: 2 });
+    fake.node.emit('storage:cached', { pub: 'p', cid: 'c' });
     fake.node.storage.emit('storage:providers-updated');
     fake.node.net.emit('relays:updated');
     expect(fake.logs).toEqual([]);
@@ -130,11 +130,6 @@ describe('event → log text', () => {
     fake.node.emit('inbox:signal', { sender: 's', amount: 0 });
     fake.node.emit('inbox:signal', { sender: 's', amount: 2000 });
     expect(fake.logs.map(l => l[0])).toEqual(['Inbox: incoming transfer from name(s)', 'Inbox: incoming 2 UNIT from name(s)']);
-  });
-
-  it('pluralises the settlement reader count', () => {
-    fake.node.emit('storage:settled', { pub: 'p', amount: 1000, readers: 3 });
-    expect(fake.logs[0]![0]).toContain('attested by 3 readers');
   });
 
   it('an empty resync is not logged', () => {

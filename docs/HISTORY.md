@@ -1195,6 +1195,21 @@ bytes, a distinct-reader floor and the identity gate, not made impossible
 gone (`NO_FLAT_PER_PAIR_CAP` is +∞ — DECISIONS → D6), and three of the remaining
 bounds are weaker in the code than on paper — ARCHITECTURE.md → §13 (S2, S4).
 
+### 5.2 Pay per read (2026-09-22 → removed 2026-12-29)
+
+A reader signed a cumulative receipt for the bytes it was served, and once in 30 days the provider wrote a
+`storage-settle` block that carried up to 256 of them and minted 1 UNIT per GB. What was wrong with it, all measured
+at the time: files nobody reads earned nothing, so rational providers would drop them (`sim/incentive-coverage.ts`);
+readers did not have to be accounts, so three fresh keys could attest anything (S4, S9); a settle was the largest block
+by far (248 B and 144 B a receipt); and its per-reader baselines could never be forgotten, so settles could not be
+pruned (D26). Lucian decided on 2026-12-27 that holding is paid and reads are not. Removed with the escrow
+(ARCHITECTURE §9): the block type, `read-receipts.ts`, `read-credit.ts`, `storage-settlement.ts` (its prices are now
+`storage-price.ts`), `network/storage/economy.ts`, the server's forwarding of earnings to its owner (D33.1: pay now goes
+to the person's main account by itself), the capped-inflation model in `economy/rewards.ts`, and the simulations that
+measured only this: `mint-integrity`, `settlement-cadence`, `reader-concentration`, `read-patterns`, `token-economy`,
+`cache-gated-credit`, `reward-formula`, `storage-burn`, `holding-pay`, `accrued-charge`. The last commit that has them
+is `bf1e9f4`. The record of those numbers stays in CUSTODY-PROOFS.md and `docs/research/`.
+
 ---
 
 ## 6. Identity

@@ -7,7 +7,7 @@ import { attestAt } from '../../engine/core/test-identity';
 import { engineKeysFromAppPrivate } from '../../ledger/key-bridge';
 import { generateKeyPair as appKeyPair } from '../../core/crypto';
 import { publishCommitment } from '../../engine/content/publish-commitment';
-import { FREE_TIER_BYTES, GB_BYTES } from '../../engine/content/storage-settlement';
+import { FREE_TIER_BYTES, GB_BYTES } from '../../engine/content/storage-price';
 import { storageChargePeriodMs } from '../../engine/content/storage-charge';
 
 /**

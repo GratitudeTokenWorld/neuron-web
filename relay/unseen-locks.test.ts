@@ -9,7 +9,7 @@ import { TEST_ATTESTERS } from '../src/engine/core/test-identity.js';
 import { closedOn, dayFee, raiseFee } from '../src/engine/content/escrow.js';
 import { dayOf } from '../src/engine/content/checker-draw.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
-import { GB_BYTES as GB } from '../src/engine/content/storage-settlement.js';
+import { GB_BYTES as GB } from '../src/engine/content/storage-price.js';
 import { generateKeyPair, sign } from '../src/engine/core/keys.js';
 import { archiveEngineBlock, clearEngineBlocks, engineBlockStore } from './engine-blocks.js';
 import { clearCosignerLedgers, cosignCheckpoint, cosignerView, readCheckpointAsk } from './checkpoints.js';

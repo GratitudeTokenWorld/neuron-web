@@ -11,7 +11,7 @@ import { sign } from '../src/engine/core/keys.js';
 import { DAY_PAY_FILE } from './config.js';
 import { clearDayPay, loadDayPay } from './day-pay.js';
 import { dayOf } from '../src/engine/content/checker-draw.js';
-import { GB_BYTES as GB } from '../src/engine/content/storage-settlement.js';
+import { GB_BYTES as GB } from '../src/engine/content/storage-price.js';
 import { TEST_ATTESTERS } from '../src/engine/core/test-identity.js';
 import { all, head, open, pub, receive, revoke, send, sub, type Chain } from '../src/ledger/test-chains.js';
 import { at, checkpointAt, DAY, worldLedger } from '../src/ledger/test-world.js';

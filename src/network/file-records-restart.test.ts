@@ -20,7 +20,7 @@ vi.mock('./storage-manager', async () => {
   return {
     StorageManager: class extends EventEmitter {
       setArchiveProbe() {} setPresenceTransport() {} setGenesisTransport() {} async showHumans() {}
-      setCalibrationTransport() {} setHolderListTransport() {} setSeatsTransport() {} setFeeLocker() {} setRelayWord() {} async refreshPresence() { return 0; }
+      setCalibrationTransport() {} setPayBases() {} setHolderListTransport() {} setSeatsTransport() {} setFeeLocker() {} setRelayWord() {} async refreshPresence() { return 0; }
       async start() {} stop() {}
     },
   };

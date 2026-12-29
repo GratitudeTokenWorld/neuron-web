@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statfsSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { GB_BYTES } from '../engine/content/storage-settlement.js';
+import { GB_BYTES } from '../engine/content/storage-price.js';
 import { blockNameOfHex } from '../storage/block-name.js';
 import { FileSystemBackend } from '../storage/fs-backend.js';
 import { TieredBackend, type RemoteStore, type TierState } from '../storage/tiered-backend.js';

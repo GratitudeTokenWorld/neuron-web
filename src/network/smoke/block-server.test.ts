@@ -15,7 +15,6 @@ describe('block server — a pushed block', () => {
     const handler = createBlockHandler({
       fs: { write: async (p: string, d: Uint8Array) => { written.set(p, d); } } as never,
       opfs: { write: async () => {} } as never,
-      onReadReceipt: () => undefined,
       onBlockPush: () => onPush,
     });
     const bytes = new TextEncoder().encode('alice\'s file');
@@ -34,7 +33,6 @@ describe('block server — a pushed block', () => {
     const handler = createBlockHandler({
       fs: { write: async (p: string) => { written.push(p); } } as never,
       opfs: { write: async (c: string) => { written.push(`opfs:${c}`); } } as never,
-      onReadReceipt: () => undefined,
       onBlockPush: () => push,
     });
     return { handler, written };
@@ -76,7 +74,6 @@ describe('block server — a pushed block', () => {
     const handler = createBlockHandler({
       fs: { write: async () => {} } as never,
       opfs: { write: async () => {} } as never,
-      onReadReceipt: () => undefined,
       onBlockPush: () => onPush,
     });
     const cid = await computeCID(new TextEncoder().encode('one'));
@@ -100,7 +97,7 @@ describe('block server — over a server\'s own blocks', () => {
     const onPush = { admit: vi.fn(async () => true), received: vi.fn() };
     const browser = new Proxy({}, { get: (_t, k) => { touched.push(String(k)); return async () => { throw new Error('browser store used'); }; } });
     const handler = createBlockHandler({
-      fs: browser as never, opfs: browser as never, blocks, onReadReceipt: () => undefined, onBlockPush: () => onPush,
+      fs: browser as never, opfs: browser as never, blocks, onBlockPush: () => onPush,
     });
     return { handler, blocks, onPush, touched };
   }
@@ -143,7 +140,7 @@ describe('block server — the browser\'s stores', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const get = async (fs: object, opfs: object) => (await createBlockHandler({
       fs: { exists: async () => false, readdir: async () => [], ...fs } as never, opfs: { available: true, read: async () => null, ...opfs } as never,
-      onReadReceipt: () => undefined, onBlockPush: () => undefined,
+      onBlockPush: () => undefined,
     })(new Request('http://peer:5891/block/bafkreiabc'))).status;
     const fail = async () => { throw new Error('disk'); };
     expect(await get({}, {})).toBe(404);
@@ -151,22 +148,5 @@ describe('block server — the browser\'s stores', () => {
     expect(await get({ exists: async () => true, read: fail }, {})).toBe(503);
     expect(await get({}, { read: fail })).toBe(503);
     expect(await get({}, { available: false })).toBe(503);
-  });
-});
-
-describe('block server — a read receipt', () => {
-  it('is read no further than its size limit', async () => {
-    const onReceipt = vi.fn(() => ({ ok: true }));
-    const handler = createBlockHandler({
-      fs: {} as never, opfs: {} as never, onReadReceipt: () => onReceipt, onBlockPush: () => undefined,
-    });
-    const post = (body: BodyInit) => handler(new Request('http://peer:5891/receipt', { method: 'POST', body, duplex: 'half' } as RequestInit));
-    let pulled = 0;
-    const endless = new ReadableStream({ pull(c) { if (++pulled > 1000) c.close(); else c.enqueue(new Uint8Array(1024)); } }, { highWaterMark: 0 });
-    expect((await post(endless)).status).toBe(413);
-    expect(pulled).toBeLessThan(10);
-    expect(onReceipt).not.toHaveBeenCalled();
-    expect(await (await post('{"a":"é"}')).json()).toEqual({ ok: true });
-    expect(onReceipt.mock.calls).toEqual([[{ a: 'é' }]]);
   });
 });

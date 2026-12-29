@@ -54,7 +54,7 @@ import { challengesForConfidence, FAILURES_BEFORE_EVICTION } from '../content/cu
 import { FailureCorrelation, observationBucketMs } from '../content/failure-domain.js';
 import { planRepair, REDUNDANCY_TARGET, RELEASE_AT, MIN_REPLICAS } from '../content/custody.js';
 import { MAX_OFFLINE_MS } from '../content/provider-ledger.js';
-import { GB_BYTES } from '../content/storage-settlement.js';
+import { GB_BYTES } from '../content/storage-price.js';
 import { Writer } from '../core/block-codec.js';
 import { hash } from '../core/hash.js';
 

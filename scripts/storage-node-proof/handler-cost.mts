@@ -34,11 +34,10 @@ const before = createBlockHandler({
     readdir: async () => readdirSync(join(dir, 'files')),
   },
   opfs: { read: async () => null, write: async () => {} } as never,
-  onReadReceipt: () => undefined,
   onBlockPush: () => undefined,
 });
 const served = await ServedBlocks.open(new FileSystemBackend(join(dir, 'blocks')), { dir: join(dir, 'index'), limitBytes: 64 << 20 });
-const after = createBlockHandler({ fs: {} as never, opfs: {} as never, blocks: served, onReadReceipt: () => undefined, onBlockPush: () => undefined });
+const after = createBlockHandler({ fs: {} as never, opfs: {} as never, blocks: served, onBlockPush: () => undefined });
 
 const at = (v: number[], q: number) => [...v].sort((a, b) => a - b)[Math.min(v.length - 1, Math.floor(v.length * q))]!;
 for (const size of [16 * 1024, 1024 * 1024]) {
