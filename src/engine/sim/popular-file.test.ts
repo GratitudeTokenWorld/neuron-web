@@ -98,6 +98,14 @@ describe('H2: copies needed grow with the audience — falsified if readers pass
     expect(copiesNeeded(brief, WAIT)).toBeGreaterThan(20 * MAX_REPLICA_TARGET);
   }, 60_000);
 
+  it('only one reader in ten passes it on, a device that offers storage and stays an hour: a big crowd waits seconds, not a quarter of an hour; a small one gains nothing', () => {
+    const tenth = { readerShare: 0.25 * 0.1, staySec: 3_600 }, wait = (n: number, over = {}) => serveCrowd(crowd(n, over), MAX_REPLICA_TARGET).worstWaitSec;
+    for (const n of [1_000, 100_000, 1_000_000]) console.log(`  ${n} readers, 30 copies: nobody passes on ${wait(n).toFixed(0)} s, one in ten ${wait(n, tenth).toFixed(0)} s`);
+    expect(wait(100_000)).toBeGreaterThan(900);
+    expect(wait(100_000, tenth)).toBeLessThan(60);
+    expect(wait(1_000)).toBeLessThanOrEqual(WAIT);
+  });
+
   it('video: a viewer passes on more than it takes only below its own given upload', () => {
     // Two hours watched, so the viewer is online for the whole film.
     const film = (mbit: number) => passOnRatio({ uplink: 10 * Mbit, readerShare: 0.25, staySec: 7_200, fileBytes: mbit * Mbit * 7_200, sentPerRead: 1 });

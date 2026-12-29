@@ -33,6 +33,7 @@ import { BrowserBlocks } from './smoke/browser-blocks';
 import { BlockRefusedError, type LocalBlocks, type RecordFs } from './smoke/local-blocks';
 import { SMOKE_BLOCK_PORT, createBlockHandler, type BlockPushHandler } from './smoke/block-server';
 import { piecesRootOf } from './smoke/pieces';
+import { ReadCache } from './smoke/read-cache';
 import { LINE_BODY_MAX } from './storage/line-book';
 import { localShelfWord, shelfAnswerer, SHELF_WAIT_MS, SHELF_WORD, shelfWords, type ShelfQuestion } from './smoke/shelf';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils';
@@ -136,7 +137,7 @@ function observe(fn: () => void): void {
 
 // ── SmokeStore ────────────────────────────────────────────────────────────────
 
-const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces', 'unlisted'] as const;
+const NOTE_DIRS = ['pieces', 'day-shelf', 'going', 'agreed', 'own-pieces', 'unlisted', 'reads'] as const;
 type NoteDir = typeof NOTE_DIRS[number];
 
 /** What a holder answered in a timed check (smoke/timed.ts), not judged yet. */
@@ -218,6 +219,25 @@ export class SmokeStore {
 
   /** A block somebody was given from here (storage/room.ts). */
   onServed?: (cid: string) => void;
+
+  /** Set by StorageManager: is this one of the account's own files here, or a part of one? */
+  isOwnBlock?: (cid: string) => boolean;
+  /** What is here only because it was opened (smoke/read-cache.ts). A server's disk orders its own spares. */
+  private readonly reads = new ReadCache({
+    notes: { list: d => this.notes.list(d), read: (d, c) => this.notes.read(d, c), write: (d, c, b) => this.notes.write(d, c, b), drop: (d, c) => this.notes.drop(d, c) },
+    needed: async cid => !!this.isOwnBlock?.(cid) || await this.fs.exists(`/cached/${cid}`) || (await this.listingRoots(cid)).length > 0,
+    remove: cid => this.blocks.delete(cid),
+  });
+  private get keepsReads(): boolean { return !this.blocks.lease; }
+
+  /** Writes a block that counts for somebody. A full browser gives up what was only read first. */
+  private async put(cid: string, data: Uint8Array, place?: 'small' | 'large', own?: boolean): Promise<void> {
+    if (this.keepsReads) await this.reads.forget(cid);
+    try { await this.blocks.write(cid, data, place, own); } catch (e) {
+      if (!this.keepsReads || e instanceof BlockRefusedError || !await this.reads.free(data.byteLength)) throw e;
+      await this.blocks.write(cid, data, place, own);
+    }
+  }
 
   /** Called when a block arrives via push (POST); StorageManager issues a receipt. */
   private blockPushHandler?: BlockPushHandler;
@@ -507,7 +527,7 @@ export class SmokeStore {
     const cid = await computeCID(data);
     console.log(`[SmokeStore] store: CID=${cid.slice(0, 20)}… writing to IDB (${mb} MB)`);
     try {
-      await this.blocks.write(cid, data, 'small', true);
+      await this.put(cid, data, 'small', true);
       console.log(`[SmokeStore] store: IDB write done in ${(performance.now() - t0).toFixed(0)} ms`);
     } catch (err) {
       console.error(`[SmokeStore] store: IDB write FAILED for ${mb} MB block`, err);
@@ -595,12 +615,7 @@ export class SmokeStore {
       servedBy ??= peer;
       const mb = (data.byteLength / 1_048_576).toFixed(2);
       console.log(`[SmokeStore] retrieve: received ${mb} MB from ${peer.slice(0, 12)} in ${(performance.now() - t0).toFixed(0)} ms`);
-      try {
-        await this.keepRead(cidStr, data);
-      } catch (err) {
-        console.error(`[SmokeStore] retrieve: local write FAILED for ${mb} MB`, err);
-        throw err;
-      }
+      await this.keepRead(cidStr, data);
     });
 
     const isListed = new Set([...listed.addrs, ...(listed.served ? [listed.served] : [])]);
@@ -662,13 +677,22 @@ export class SmokeStore {
   }
 
   /**
-   * Keeps bytes a read fetched. A server refusing them (full, its disk gone) is logged: the verified bytes are still
-   * the answer, and the peer that served them did nothing wrong. Only `cache()`, which takes custody, must fail.
+   * Keeps bytes a read fetched. A disk that has no room for them is logged: the verified bytes are still the answer,
+   * and the peer that served them did nothing wrong. Only `cache()`, which takes custody, must fail.
    */
-  private async keepRead(cid: string, data: Uint8Array, place?: 'large'): Promise<void> {
-    try { await this.blocks.write(cid, data, place); } catch (e) {
-      if (!(e instanceof BlockRefusedError)) throw e;
-      console.warn(`[SmokeStore] ${cid.slice(0, 20)}… read, but not kept here: ${e.message}`);
+  private async keepRead(cid: string, data: Uint8Array): Promise<void> {
+    try {
+      // An own file read back is no mere copy: its holders may be going.
+      if (!this.keepsReads || this.isOwnBlock?.(cid)) { await this.blocks.write(cid, data); return; }
+      if (await this.blocks.has(cid) || !await this.reads.keep(cid, data.byteLength)) return;
+      try { await this.blocks.write(cid, data); } catch (e) {
+        await this.reads.forget(cid);
+        if (!await this.reads.free(data.byteLength) || !await this.reads.keep(cid, data.byteLength)) throw e;
+        await this.blocks.write(cid, data);
+      }
+    } catch (e) {
+      if (this.keepsReads) await this.reads.forget(cid).catch(() => {});
+      console.warn(`[SmokeStore] ${cid.slice(0, 20)}… read, but not kept here: ${smokeErrStr(e)}`);
     }
   }
 
@@ -751,7 +775,7 @@ export class SmokeStore {
       const slice = slices[idx];
       const stored = aesKey ? await encryptBytes(slice, aesKey) : slice;
       const cid = await computeCID(stored);
-      await this.blocks.write(cid, stored, 'large', true);
+      await this.put(cid, stored, 'large', true);
       await this.stays(cid);
       chunks.push({ cid, size: stored.byteLength, pieces: await piecesRootOf(stored) });
       console.log(`[SmokeStore] storeChunks: chunk ${idx} CID=${cid.slice(0, 16)}… (${(stored.byteLength / 1_048_576).toFixed(2)} MB)`);
@@ -983,11 +1007,7 @@ export class SmokeStore {
         if (chunkIdx >= chunks.length) { controller.close(); return; }
         const chunk = chunks[chunkIdx++];
         try {
-          let raw = await store.localBlock(chunk.cid);
-          if (!raw) {
-            raw = await store.readBlock(chunk.cid, ctx);
-            await store.keepRead(chunk.cid, raw, 'large');
-          }
+          const raw = await store.localBlock(chunk.cid) ?? await store.readBlock(chunk.cid, ctx);
           if (aesKey) {
             const plain = await decryptBytes(raw, aesKey);
             if (!plain) { controller.error(new Error(`Chunk ${chunkIdx} decryption failed`)); return; }
@@ -1042,6 +1062,7 @@ export class SmokeStore {
   async cache(cidStr: string, timeoutMs = 600_000, peerHostname?: string, owner?: CachedOwner, extraFallbacks?: string[]): Promise<void> {
     this.assertStarted();
 
+    if (this.keepsReads) await this.reads.forget(cidStr);   // before the look: it may be on its way out
     if (!(await this.blocks.has(cidStr))) {
       // Only the uploader address and confirmed-provider fallbacks — the untargeted
       // peerFallbacks set mostly 404s or times out for any given CID.
@@ -1055,7 +1076,7 @@ export class SmokeStore {
       }
 
       const data = await fetchInStages({ mesh: [], custody: candidates }, this.blockSource(cidStr, 'cache'), timeoutMs, () => {});
-      await this.blocks.write(cidStr, data);
+      await this.put(cidStr, data);
     }
 
     await this.markCached(cidStr);
@@ -1144,6 +1165,7 @@ export class SmokeStore {
   async markCached(cid: string): Promise<void> {
     this.assertStarted();
     await this.writes.write(`/cached/${cid}`, new Uint8Array(0));
+    if (this.keepsReads) await this.reads.forget(cid);
     await this.stays(cid);
   }
 
@@ -1155,6 +1177,7 @@ export class SmokeStore {
 
   /** For a read that can go to the network instead: a local store that fails is a miss. */
   private localBlock(cid: string): Promise<Uint8Array | null> {
+    if (this.keepsReads) this.reads.used(cid);
     return this.blocks.read(cid).catch((e) => {
       console.warn(`[SmokeStore] ${cid.slice(0, 16)}… could not be read here: ${smokeErrStr(e)}`);
       return null;
@@ -1317,7 +1340,7 @@ export class SmokeStore {
     this.assertStarted();
     // The browser reads its small store first, so a damaged copy there would hide the new one. A server's write repairs in place.
     if (!this.blocks.serve) await this.blocks.delete(cidStr);
-    await this.blocks.write(cidStr, data, 'large', true);
+    await this.put(cidStr, data, 'large', true);
   }
 
   /**
@@ -1422,6 +1445,7 @@ export class SmokeStore {
   private readonly going = new Set<string>();
 
   private async dropBytes(cid: string): Promise<void> {
+    if (this.keepsReads) await this.reads.forget(cid);
     if (!this.onTodaysShelf?.(cid) || !(await this.blocks.has(cid).catch(() => false))) return this.blocks.delete(cid);
     this.going.add(cid);
     await this.notes.write('going', cid, new Uint8Array(0));
@@ -1483,9 +1507,10 @@ export class SmokeStore {
     try { return await this.fs.readdir('/cached'); } catch { return []; }
   }
 
-  /** Delete all files cached for serving other nodes' content. Leaves own uploaded blocks intact. */
+  /** Delete all files cached for serving other nodes' content, and what was kept of files opened here. Leaves own uploaded blocks intact. */
   async clearCached(): Promise<number> {
     this.assertStarted();
+    if (this.keepsReads) await this.reads.clear();
     const cids = await this.listCached();
 
     // Sub-CIDs per root, most reliable source first: /cache-groups/, then
@@ -1534,12 +1559,17 @@ export class SmokeStore {
       } catch { /* dir may not exist */ }
     }
     await this.blocks.clear();
+    this.reads.reset();
   }
 
-  /** Bytes of blocks held here: the browser walks its stores, a server's backend keeps the count. */
+  /**
+   * Bytes of blocks held here: the browser walks its stores, a server's backend keeps the count. Without what was only
+   * read: that goes when room is needed, and must not take up what the device offers.
+   */
   async storageUsedBytes(): Promise<number> {
     this.assertStarted();
-    return this.blocks.bytesUsed();
+    const all = await this.blocks.bytesUsed();
+    return this.keepsReads ? Math.max(0, all - await this.reads.bytes()) : all;
   }
 
   /** `file` (its root CID) is held here whole for its owners. Resolves with the CIDs not held; on a browser, none. */

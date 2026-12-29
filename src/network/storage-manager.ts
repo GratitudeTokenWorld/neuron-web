@@ -476,6 +476,7 @@ export class StorageManager extends EventEmitter {
       listed: (files, doubtful, day) => this.room.round(files, doubtful, day),
     });
     store.onServed = cid => this.room.read(cid);
+    store.isOwnBlock = cid => this.ownCids.has(cid);
     store.onTodaysShelf = cid => this.dayShelf.has(cid);
     this.ownCheck = new OwnCheck({ ...drawn, shelf: this.dayShelf, relays: this.payRelays });
     this.ownPieces = new OwnPieces(store, (owner, cid, from) => this.readOwnBlocks(owner, cid, from));

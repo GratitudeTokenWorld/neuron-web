@@ -39,6 +39,7 @@ function storeOverMemoryFs() {
     read: async (p: string) => { const f = files.get(p); if (!f) throw new Error(`ENOENT ${p}`); return f; },
     write: async (p: string, d: Uint8Array) => { files.set(p, d); },
     delete: async (p: string) => { files.delete(p); },
+    readdir: async (dir: string) => [...files.keys()].filter(p => p.startsWith(`${dir}/`)).map(p => p.slice(dir.length + 1)),
   };
   const store = new SmokeStore('ws://unused');
   Object.assign(store as unknown as Record<string, unknown>, { fs, started: true });
@@ -585,7 +586,7 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
     expect(u.files.has(`/cached/${u.cid}`)).toBe(false);
   });
 
-  it('a read this server refuses to keep (full) still returns the verified bytes and blames no peer; any other write failure fails as before', async () => {
+  it('a read this server refuses to keep (full) still returns the verified bytes and blames no peer; so does any other write that fails', async () => {
     quiet();
     const block = new Uint8Array(3000).map((_, i) => i * 3);
     const t = await servedBy(block);
@@ -595,7 +596,55 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
     expect([read.data, read.servedBy, failed.mock.calls]).toEqual([block, 'h0', []]);
     const u = await servedBy(block);
     u.blocks.write.mockRejectedValueOnce(new Error('quota'));
-    await expect(u.store.retrieveWithSource(u.cid, 1_000, ['h0'])).rejects.toThrow();
+    expect((await u.store.retrieveWithSource(u.cid, 1_000, ['h0'])).data).toEqual(block);
+  });
+
+  describe('in a browser, a file only opened', () => {
+    /** The browser's blocks have no leases; `room`: what its disk takes before it refuses. */
+    async function reader(room = Infinity) {
+      quiet();
+      const t = await servedBy(new Uint8Array(3000).map((_, i) => i * 7));
+      t.records.readdir = async (dir: string) => [...t.files.keys()].filter(p => p.startsWith(`${dir}/`)).map(p => p.slice(dir.length + 1));
+      const used = () => [...t.held.values()].reduce((n, d) => n + d.byteLength, 0);
+      Object.assign(t.blocks, { lease: undefined, bytesUsed: async () => used() });
+      t.blocks.write.mockImplementation(async (c: string, d: Uint8Array) => {
+        if (used() + d.byteLength > room) throw new Error('QuotaExceededError');
+        t.held.set(c, d);
+      });
+      const open = () => t.store.retrieveWithSource(t.cid, 5_000, ['h0']);
+      return { ...t, open };
+    }
+
+    it('takes nothing of the space the device offers, and "clear" removes it', async () => {
+      const t = await reader();
+      await t.open();
+      expect([t.held.has(t.cid), await t.store.storageUsedBytes()]).toEqual([true, 0]);
+      await t.store.clearCached();
+      expect([t.held.has(t.cid), [...t.files.keys()]]).toEqual([false, []]);
+    });
+
+    it('counts from the moment it is held for somebody, and is not cleared as something read', async () => {
+      const t = await reader();
+      await t.open();
+      await t.store.cache(t.cid, 1_000, undefined, { uploaderPub: 'alice', publishedAt: 1 });
+      expect([await t.store.storageUsedBytes(), [...t.files.keys()].some(p => p.startsWith('/reads/'))]).toEqual([3000, false]);
+    });
+
+    it('gives way to an upload when the browser is full, and a full browser still opens files', async () => {
+      const t = await reader(4000);
+      await t.open();
+      const own = await t.store.store(new Uint8Array(2000));
+      expect([t.held.has(own), t.held.has(t.cid), await t.store.storageUsedBytes()]).toEqual([true, false, 2000]);
+      expect((await t.open()).data.byteLength).toBe(3000);
+      expect([[...t.held.keys()], [...t.files.keys()].some(p => p.startsWith('/reads/'))]).toEqual([[own], false]);
+    });
+
+    it('of this account itself is no mere copy: it counts, and no other read pushes it out', async () => {
+      const t = await reader();
+      t.store.isOwnBlock = () => true;
+      await t.open();
+      expect([await t.store.storageUsedBytes(), [...t.files.keys()].some(p => p.startsWith('/reads/'))]).toEqual([3000, false]);
+    });
   });
 
   it('getBlock reads the given blocks only; store() writes an own upload as its own', async () => {
@@ -722,7 +771,7 @@ describe('SmokeStore — blocks and records given, off a browser', () => {
       const out = new Uint8Array(await new Response(got!.stream).arrayBuffer());
       // By hash: toEqual on 8 MB lists every byte, and ran out of a 2 GB heap on Linux.
       expect([out.byteLength, await computeCID(out)]).toEqual([data.byteLength, await computeCID(data)]);
-      // Each fetched chunk is offered to the blocks (by the read, and again by the stream: the browser's own repeat).
+      // Each fetched chunk is offered to the blocks.
       expect([...new Set(t.blocks.write.mock.calls.map(c => c[0]))].sort()).toEqual([...chunkCids].sort());
       expect(chunkCids.every(c => t.held.has(c))).toBe(!refuse);
     }

@@ -197,3 +197,27 @@ on how long owners are away and how often holders leave for good, and neither ha
 
 A failure needs the holder's own signature under a wrong answer. A device that knows what it lacks hangs up instead, and is only unpaid; so the rule reaches broken disks and careless cheats, not careful ones. What keeps a careful one from
 gaining is that an unpaid day is unpaid, and that its owners see for themselves what it lacks and move the copy.
+
+### Step 9, extra copies: what paying them would buy (2026-12-29, a proposal, nothing built)
+
+**Paying a popular copy as a quiet one does not bring what a popular file lacks.** It lacks upload, not disk. At 1 UNIT per GB per 30 days a 1 GB file earns its holder 0.033 UNIT a day, whether nobody reads it or it is sent 50 times that
+day (50 GB, the load at which the draft asks for one more copy). So a device that chooses gains by holding quiet files. For a photo of 3 MB the 60 extra copies of a million readers share 0.01 UNIT a day (DERIVED).
+
+**And the count of readers has a price.** To say how many copies are due, the relays would learn from signed notes which person opened which file, every day. Nothing today tells them that.
+
+**What does bring upload is readers passing the file on** (D32 (b), decided, not built). `sim/popular-file.ts`, a 1 MB image, readers arriving over ten minutes, 30 copies, one reader in ten passing it on (a device that offers storage, a quarter of
+its upload, for an hour; ASSUMED), the longest wait (DERIVED):
+
+| readers | nobody passes it on | one in ten does |
+|---|---|---|
+| 1,000 | under 1 s | under 1 s |
+| 100,000 | 20 min | 23 s |
+| 1,000,000 | 6.6 h | 91 s |
+
+The model leaves out the 1.6 to 2 s a new connection takes, so these are lower bounds. Below some 20,000 readers in ten minutes the 30 copies suffice and nothing is gained.
+
+**How it could work without telling anybody in quiet times:** a holder that was asked for a public block ten times in ten minutes says so in its answer; a device that offers storage and kept the block tells that holder, which checks it with one small
+question; and only while it is busy does it name a few of them to the next readers. By key, never by address, as in the owner's list, or a holder could aim a crowd at anybody. Other readers of that file then see that the device has it, which
+was put to Lucian with D32 (b).
+
+**Recommended:** no pay for extra copies; passing on instead, built when a file first has readers enough to need it; the limit of 30 stays until then. This would change the decision of 2026-12-27 that copies past ten are paid in new UNIT, so it is his.
