@@ -15,10 +15,10 @@ import type { DayShelf } from '../src/engine/content/day-check.js';
 import {
   myPayAnswerPayload, myPayPayload,
   addDay, agreedHolders, closedPayload, closeMonth, isShelfOf, parseLines, parseShelfPost, parseStatement, signStatement, statementToWire,
-  type DayStatement, type HeldLine, type Month, type MyPay, type Rows, type ShelfPost, type Storer,
+  type DayStatement, type Devices, type HeldLine, type Month, type MyPay, type Rows, type ShelfPost, type Storer,
 } from '../src/engine/content/day-pay.js';
 import { COLLECT_PERIODS, collectable, PAID_COPIES, payPeriodOf, PERIOD_DAYS } from '../src/engine/content/escrow.js';
-import { gotPayload, intakeAfter, intakeAt, type GotAnswer, type Intake } from '../src/engine/content/intake.js';
+import { gotPayload, intakeAfter, intakeAt, MISSED_DAYS, MISSED_OF_DAYS, type GotAnswer, type Intake } from '../src/engine/content/intake.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { hashHex, utf8ToBytes, type Hex } from '../src/engine/core/hash.js';
 import { sign, verify } from '../src/engine/core/keys.js';
@@ -51,6 +51,9 @@ const GIVEN_UP_AFTER = 3;
 interface Version { number: number; filesRoot: Hex; bytes: number; /** The day another took its place. */ gone?: number }
 /** Days on which a holder's lines were the same, so they are kept once. */
 interface Run { lines: HeldLine[]; days: Map<number, { shelf: DayShelf; salt: string }>; /** Its name on disk: the first of its days. */ id: number; /** The last of them; the days themselves go with their period. */ last: number }
+interface OpenMonth { sums: Month; days: Set<number>; devices: Devices }
+/** The days a device was there and did not pass, of the last {@link MISSED_OF_DAYS}. */
+interface Missed { person: Hex; days: number[] }
 interface Net {
   lines: Map<Hex, Map<string, Version[]>>;        // owner → `holder part` → newest first
   owners: Map<Hex, Set<Hex>>;                     // holder → who has a line for it; made from `lines`, for every device asks for its own each hour
@@ -58,7 +61,7 @@ interface Net {
   changes: { day: number; by: Map<Hex, number> }; // person → lines changed today
   shelves: Map<Hex, Run[]>;                       // holder → its runs
   statements: Map<number, Map<Hex, DayStatement>>;
-  months: Map<number, { sums: Month; days: Set<number> }>;
+  months: Map<number, OpenMonth>;
   closed: Map<number, { rows: Rows; sigs: Map<Hex, Hex> }>;
   /** The first period with pay in it. */
   first?: number;
@@ -66,12 +69,13 @@ interface Net {
   shown: Set<number>;
   /** Person → what came onto their devices' shelves lately: whose turn it is to get a file. */
   got: Map<Hex, Intake>;
+  missed: Map<Hex, Missed>;                       // device →
 }
 const nets = new Map<string, Net>();
-const fresh = (): Net => ({ lines: new Map(), owners: new Map(), changes: { day: 0, by: new Map() }, shelves: new Map(), statements: new Map(), months: new Map(), closed: new Map(), shown: new Set(), got: new Map() });
+const fresh = (): Net => ({ lines: new Map(), owners: new Map(), changes: { day: 0, by: new Map() }, shelves: new Map(), statements: new Map(), months: new Map(), closed: new Map(), shown: new Set(), got: new Map(), missed: new Map() });
 const netOf = (network: string): Net => { let n = nets.get(network); if (!n) nets.set(network, n = fresh()); return n; };
 
-const TABLES = ['first', 'lines', 'shelves', 'statements', 'months', 'closed', 'got'] as const;
+const TABLES = ['first', 'lines', 'shelves', 'statements', 'months', 'closed', 'got', 'missed'] as const;
 type Table = typeof TABLES[number];
 let disk: Journal | undefined, written: Promise<void> = Promise.resolve(), failed = false;
 const openDisk = (): Journal => (disk ??= Journal.open(path.dirname(DAY_PAY_FILE), path.basename(DAY_PAY_FILE, '.json'), () => true, { log: m => console.error(`[Pay] ${m}`) }));
@@ -85,7 +89,7 @@ const saved = (): Promise<void> => written;
 const putLine = (network: string, owner: Hex, key: string, v: Version[] | undefined): void => put(network, 'lines', `${owner} ${key}`, v);
 const putRun = (network: string, holder: Hex, r: Run, gone = false): void => put(network, 'shelves', `${holder} ${r.id}`, gone ? undefined : { lines: r.lines, days: [...r.days], last: r.last });
 const putStatement = (network: string, s: DayStatement): void => put(network, 'statements', `${s.day} ${s.referee}`, statementToWire(s));
-const putMonth = (network: string, p: number, m: { sums: Month; days: Set<number> }): void => put(network, 'months', p, [[...m.days], [...m.sums].map(([who, s]) => [who, String(s.gross), String(s.spent), String(s.back)])]);
+const putMonth = (network: string, p: number, m: OpenMonth): void => put(network, 'months', p, [[...m.days], [...m.sums].map(([who, s]) => [who, String(s.gross), String(s.spent), String(s.back)]), [...m.devices].map(([d, x]) => [d, x.person, String(x.earned), x.failed])]);
 const putClosed = (network: string, p: number, c: { rows: Rows; sigs: Map<Hex, Hex> }): void => put(network, 'closed', p, [rowsToWire(c.rows), [...c.sigs]]);
 const rowsToWire = (rows: Rows): Array<[Hex, string, string]> => [...rows].map(([who, r]) => [who, String(r.earned), String(r.back)]);
 const rowsFromWire = (raw: Array<[Hex, string, string]>): Rows => new Map(raw.map(([who, e, b]) => [who, { earned: BigInt(e), back: BigInt(b) }]));
@@ -172,11 +176,36 @@ export function intakesOf(network: string, pubs: readonly Hex[], a: Archive, now
   return pubs.flatMap(pub => { const person = a.personOf(pub), bytes = person ? Math.round(intakeAt(got.get(person), now)) : 0; return bytes > 0 ? [[pub, bytes] as [Hex, number]] : []; });
 }
 
+/**
+ * Whether these people are to get nothing new. A day counts when the device was there for most of it, had something to show, and was not passed: whoever hangs up
+ * is no better off than one that answers wrong. Something to show: lines of its own last shelf, of two people at least, that still stand; a line it never signed for
+ * may be anybody's, and one owner alone could leave a line standing for files it took away. Not a day on which most did not pass: then it was the relays, or the way to them.
+ */
+function noteMissed(network: string, n: Net, day: number, paid: ReadonlySet<Hex>, t: Closing): void {
+  const there = [...n.shelves.keys()].filter(h => {
+    const run = lastRun(n, h)!;
+    return run.last >= day - PERIOD_DAYS && t.there(day, h) && new Set(run.lines.filter(l => (n.lines.get(l.owner)?.get(`${h} ${l.part}`)?.[0]?.bytes ?? 0) > 0).map(l => l.person)).size >= 2;
+  }), missed = there.filter(h => !paid.has(h));
+  if (2 * missed.length > there.length) return;
+  for (const holder of missed) {
+    const person = t.personOf(holder), had = n.missed.get(holder)?.days ?? [];
+    if (!person || had.includes(day)) continue;
+    const m = { person, days: [...had.filter(d => d > day - MISSED_OF_DAYS), day] };
+    n.missed.set(holder, m);
+    put(network, 'missed', holder, m);
+  }
+}
+function outOf(n: Net | undefined, pubs: readonly Hex[], a: Archive, today: number): Hex[] {
+  const out = new Set([...n?.missed.values() ?? []].filter(m => m.days.filter(d => d > today - MISSED_OF_DAYS).length >= MISSED_DAYS).map(m => m.person));
+  return out.size === 0 ? [] : pubs.filter(p => { const person = a.personOf(p); return person !== undefined && out.has(person); });
+}
+
 /** The same, signed by a referee. One that has counted nothing at all (just wiped) says nothing: it would say that nobody got anything. */
 export function gotAnswer(network: string, pubs: readonly Hex[], a: Archive, referees: readonly Hex[], me: { pub: Hex; priv: Hex }, now = Date.now()): GotAnswer | undefined {
-  if (!nets.get(network)?.got.size || !referees.includes(me.pub)) return undefined;
-  const of = intakesOf(network, pubs, a, now);
-  return { by: me.pub, ts: now, of, sig: sign(gotPayload(network, pubs, now, of), me.priv) };
+  const n = nets.get(network);
+  if (!(n?.got.size || n?.missed.size) || !referees.includes(me.pub)) return undefined;
+  const of = intakesOf(network, pubs, a, now), out = outOf(n, pubs, a, dayOf(now));
+  return { by: me.pub, ts: now, of, out, sig: sign(gotPayload(network, pubs, now, of, out), me.priv) };
 }
 
 /** The lines a holder has now, and the ones an owner gave. */
@@ -237,6 +266,10 @@ export interface Closing extends Archive {
   referees: readonly Hex[];
   /** Did the drawn people, or this relay below 20 people, pass this holder over this shelf that day? */
   passed: (day: number, holder: Hex, root: Hex) => boolean;
+  /** Did it answer wrong? */
+  failed: (day: number, holder: Hex) => boolean;
+  /** Was this device heard for most of that day? */
+  there: (day: number, holder: Hex) => boolean;
   /** Every storer with a lock, and what it pays for the day. */
   storers: (day: number) => Storer[];
   /** Every other relay's answer to this path. */
@@ -290,7 +323,8 @@ async function step(network: string, t: Closing): Promise<void> {
         const shelf = shelfOn(network, holder, day), person = shelf && t.personOf(holder);
         return shelf && person && t.passed(day, holder, shelf.root.hash) ? [{ holder, person, root: shelf.root.hash }] : [];
       });
-      const s = signStatement({ network, day, holders, storers: t.storers(day) }, me);
+      const s = signStatement({ network, day, holders, storers: t.storers(day), failed: [...n.shelves.keys()].filter(h => t.failed(day, h)) }, me);
+      noteMissed(network, n, day, new Set(holders.map(h => h.holder)), t);
       n.statements.set(day, (n.statements.get(day) ?? new Map<Hex, DayStatement>()).set(me.pub, s));
       putStatement(network, s);
       if (s.storers.length + holders.length > 0) console.log(`[Pay] ${network} ${day}: stated ${holders.length} holder(s) to pay and ${s.storers.length} storer(s)`);
@@ -302,14 +336,14 @@ async function step(network: string, t: Closing): Promise<void> {
 
   // Days all of them stated.
   for (const [day, m] of [...n.statements].sort((a, b) => a[0] - b[0])) {
-    const p = payPeriodOf(day), month = n.months.get(p) ?? { sums: new Map() as Month, days: new Set<number>() };
+    const p = payPeriodOf(day), month = n.months.get(p) ?? { sums: new Map() as Month, days: new Set<number>(), devices: new Map() as Devices };
     if (n.closed.has(p) || month.days.has(day) || !n.shown.has(day) || !referees.every(r => m.has(r))) continue;
     const all = referees.map(r => m.get(r)!);
     const here = await haveShelves(network, n, day, all, t);
     if (wiped()) return;
     if (!here) continue;
     // A day that cannot be added up must cost that day, at every referee alike: thrown from here it would stop every close after it.
-    try { addDay(month.sums, all, (holder, root) => { const r = runOn(n, holder, day); return r?.days.get(day)?.shelf.root.hash === root ? r.lines : []; }); } catch (e) { console.error(`[Pay] ${network} ${day}: pays nobody:`, e); }
+    try { addDay(month.sums, all, (holder, root) => { const r = runOn(n, holder, day); return r?.days.get(day)?.shelf.root.hash === root ? r.lines : []; }, month.devices); } catch (e) { console.error(`[Pay] ${network} ${day}: pays nobody:`, e); }
     month.days.add(day);
     n.months.set(p, month);
     putMonth(network, p, month);
@@ -318,7 +352,7 @@ async function step(network: string, t: Closing): Promise<void> {
   // Periods all days of which are in.
   for (const [p, m] of n.months) {
     if (p >= period || m.days.size < PERIOD_DAYS || n.closed.has(p)) continue;
-    const { rows, burned } = closeMonth(m.sums);
+    const { rows, burned } = closeMonth(m.sums, m.devices);
     const c = { rows, sigs: new Map([[me.pub, sign(closedPayload(network, p, rows), me.priv)]]) };
     n.closed.set(p, c);
     putClosed(network, p, c);
@@ -402,6 +436,7 @@ function sweep(network: string, n: Net, t: Closing, period: number, today: numbe
   if (sweptOn.get(network) === today) return;
   sweptOn.set(network, today);
   for (const [who, i] of n.got) if (intakeAt(i, today * STORAGE_EPOCH_MS) === 0) { n.got.delete(who); put(network, 'got', who, undefined); }
+  for (const [holder, m] of n.missed) if (!m.days.some(d => d > today - MISSED_OF_DAYS)) { n.missed.delete(holder); put(network, 'missed', holder, undefined); }
   for (const [owner, m] of n.lines) {
     const paid = t.reservedOf(owner) > 0;
     for (const [holder, versions] of m) {
@@ -527,11 +562,13 @@ export async function loadDayPay(): Promise<void> {
     n.statements.set(d, (n.statements.get(d) ?? new Map<Hex, DayStatement>()).set(is.referee, is));
     n.shown.add(d);
   }
-  for (const [n, [p], [days, sums]] of rows<[number[], Array<[Hex, string, string, string]>]>('months')) {
-    n.months.set(Number(p), { days: new Set(days), sums: new Map(sums.map(([who, g, sp, b]) => [who, { gross: BigInt(g), spent: BigInt(sp), back: BigInt(b) }])) });
+  for (const [n, [p], [days, sums, devices]] of rows<[number[], Array<[Hex, string, string, string]>, Array<[Hex, Hex, string, number]>?]>('months')) {
+    n.months.set(Number(p), { days: new Set(days), sums: new Map(sums.map(([who, g, sp, b]) => [who, { gross: BigInt(g), spent: BigInt(sp), back: BigInt(b) }])),
+      devices: new Map((devices ?? []).map(([d, person, e, failed]) => [d, { person, earned: BigInt(e), failed }])) });
   }
   for (const [n, [p], [closed, sigs]] of rows<[Array<[Hex, string, string]>, Array<[Hex, Hex]>]>('closed')) n.closed.set(Number(p), { rows: rowsFromWire(closed), sigs: new Map(sigs) });
   for (const [n, [person], i] of rows<Intake>('got')) n.got.set(person!, i);
+  for (const [n, [holder], m] of rows<Missed>('missed')) n.missed.set(holder!, m);
   for (const n of nets.values()) n.owners = ownersOf(n.lines);
 }
 /** When the relay stops. */

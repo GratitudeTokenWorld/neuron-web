@@ -1493,7 +1493,7 @@ export class StorageManager extends EventEmitter {
    * Select up to `count` live providers, far apart and with free space
    * (selection.ts): this device excluded, and only ones that would COUNT — their
    * human shown (D33.2), at most one per failure domain and declared device, and
-   * none in one that the file's live `holders` already fill. `after`: taken only when the others do not suffice.
+   * none in one that the file's live `holders` already fill. `after`: taken only when the others do not suffice, and so is who keeps failing its checks (intakes.ts).
    * `first`: before anyone else, in this order — a file's stand-ins were picked by the same rule, and may have it by now.
    */
   selectProviders(
@@ -1507,6 +1507,7 @@ export class StorageManager extends EventEmitter {
     const reachable = addressed.filter(p => this.presence.pauseStandingOf(p.pub) === 'serving');
     const domainOf = this.domains.domainOf();
     const candidates = reachable.filter(p => domainOf(p.pub) !== undefined);
+    after = new Set([...after, ...candidates.filter(p => this.intakes.isOut(p.pub)).map(p => p.pub)]);
     const used = new Set<string>(), near: StorageProvider[] = [];
     for (const pub of liveHolders(holders, p => this.ledger.isProviderLive(p))) {
       const domain = domainOf(pub);

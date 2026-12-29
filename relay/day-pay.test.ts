@@ -21,7 +21,7 @@ import type { Closing } from './day-pay.js';
 const PART = 'aa'.repeat(4), N = 'testnet', DAY = STORAGE_EPOCH_MS, P = 700, D = P * PERIOD_DAYS, FEE = 1000n, GB = 100;
 type Key = ReturnType<typeof generateKeyPair>;
 type Mod = typeof import('./day-pay.js');
-interface Relay { key: Key; file: string; mod: Mod; down?: boolean; storers: (day: number) => Storer[]; passed: Closing['passed'] }
+interface Relay { key: Key; file: string; mod: Mod; down?: boolean; storers: (day: number) => Storer[]; passed: Closing['passed']; failed?: Closing['failed']; there?: Closing['there'] }
 const owner = generateKeyPair(), other = generateKeyPair(), h1 = generateKeyPair(), h2 = generateKeyPair();
 let relays: [Relay, Relay], n = 0;
 
@@ -59,7 +59,7 @@ const archive = { personOf: (p: Hex) => p as Hex | undefined, humanOf: (p: Hex) 
 const tick = async (now: number, which: Relay[] = relays): Promise<void> => {
   for (const r of which) if (!r.down) {
     const peers = relays.filter(x => x !== r);
-    await r.mod.dayPayTick(N, { ...archive, me: r.key, referees: relays.map(x => x.key.pub), passed: r.passed, storers: r.storers, now,
+    await r.mod.dayPayTick(N, { ...archive, me: r.key, referees: relays.map(x => x.key.pub), passed: r.passed, failed: r.failed ?? (() => false), there: r.there ?? (() => true), storers: r.storers, now,
       ask: async p => (await Promise.all(peers.filter(x => !x.down).map(x => get(x, p)))).filter(x => x !== null) });
   }
 };
@@ -288,7 +288,7 @@ describe('an owner\'s lines', () => {
     const r = relays[0], shown = async () => ((await get(r, `/day-pay?network=${N}&from=0&closed=0`)) as { statements?: unknown[] } | null)?.statements ?? [];
     expect((await shown()).length).toBeGreaterThan(0);
     let answer!: (v: unknown[]) => void;
-    const step = r.mod.dayPayTick(N, { ...archive, me: r.key, referees: [r.key.pub], passed: r.passed, storers: r.storers, now: after(D + 4), ask: () => new Promise(res => { answer = res; }) });
+    const step = r.mod.dayPayTick(N, { ...archive, me: r.key, referees: [r.key.pub], passed: r.passed, failed: () => false, there: () => true, storers: r.storers, now: after(D + 4), ask: () => new Promise(res => { answer = res; }) });
     r.mod.clearDayPay();
     answer([]);
     await step;
@@ -372,6 +372,58 @@ describe('who got files lately', () => {
   });
 });
 
+describe('a holder that fails', () => {
+  const refs = () => relays.map(x => x.key.pub), asked = [h1.pub, h2.pub, other.pub];
+  const out = (day: number, r = relays[0], a = archive) => r.mod.gotAnswer(N, asked, a, refs(), r.key, after(day))?.out ?? [];
+  /** Two people's files on both holders. */
+  const twoOwners = () => { lines(D * DAY); for (const r of relays) expect(r.mod.acceptLines(N, give([[h1, 10], [h2, 10]], D * DAY, other), archive, D * DAY)).toBe('stored'); };
+  const h1Fails = (from: number, to: number) => { for (const r of relays) r.passed = (d, h) => !(h === h1.pub && d >= D + from && d < D + to); };
+
+  it('on seven days of a period, by wrong answers all relays saw, loses the pay of that period; on six it does not', async () => {
+    for (const n of [6, 7]) {
+      for (const r of relays) { r.file = r.file.replace('.json', `-${n}.json`); r.mod = await start(r.key, r.file); r.failed = (d, h) => h === h1.pub && d < D + n; }
+      h1Fails(0, n);
+      await tick(D * DAY); lines(D * DAY);
+      await days(D, D + 15);
+      relays[0].mod = await restart(relays[0]);                       // what it counted is on disk
+      await days(D + 15, D + 30);
+      for (let i = 0; i < 3; i++) await tick(after(D + 30) + i * 60_000);
+      for (const r of relays) expect([pay(r, h1)?.paid ?? 0n, pay(r, h2)!.paid]).toEqual([n === 7 ? 0n : 24n * 90n, 30n * 45n]);
+    }
+  });
+
+  it('by hanging up is to get nothing new after seven days of it, until they are a month old; also after a restart', async () => {
+    await tick(D * DAY); twoOwners(); h1Fails(0, 7);
+    await days(D, D + 6);
+    expect(out(D + 6)).toEqual([]);
+    await days(D + 6, D + 8);
+    expect(out(D + 8)).toEqual([h1.pub]);
+    expect(out(D + 8, relays[0], { ...archive, personOf: p => (p === other.pub ? h1.pub : p) })).toEqual([h1.pub, other.pub]);   // the person, on whichever device
+    relays[0].mod = await restart(relays[0]);
+    expect([out(D + 8), out(D + 8, relays[1])]).toEqual([[h1.pub], [h1.pub]]);
+    expect(out(D + 31)).toEqual([]);
+  });
+
+  it('is not one that was away, or that has one owner\'s files only, or on days most did not pass', async () => {
+    await tick(D * DAY); twoOwners(); h1Fails(0, 30);
+    relays[0].there = (_d, h) => h !== h1.pub;                        // the second relay heard it all day
+    await days(D, D + 9);
+    expect([out(D + 9), out(D + 9, relays[1])]).toEqual([[], [h1.pub]]);
+    for (const r of relays) { r.there = undefined; r.passed = () => false; }
+    await days(D + 9, D + 18);
+    expect(out(D + 18)).toEqual([]);
+  });
+
+  it('is not one whose other owner left its line standing alone', async () => {
+    await tick(D * DAY); twoOwners();
+    await days(D, D + 1);
+    for (const r of relays) r.mod.acceptLines(N, give([[h1, 0], [h2, 0]], (D + 1) * DAY, other), archive, (D + 1) * DAY);
+    h1Fails(1, 30);
+    await days(D + 1, D + 12, () => {});
+    expect(out(D + 12)).toEqual([]);
+  });
+});
+
 describe('what a relay tells anybody about who got files', () => {
   it('is signed, to the question it was asked, by a referee that has counted something', () => {
     const at = D * DAY, r = relays[0], refs = relays.map(x => x.key.pub), asked = [h2.pub, h1.pub];
@@ -380,7 +432,7 @@ describe('what a relay tells anybody about who got files', () => {
     r.mod.acceptShelf(N, shelf(h1, D, r.mod.linesFor(N, h1.pub, archive).held), archive, at);
     const a = r.mod.gotAnswer(N, asked, archive, refs, r.key, at)!;
     expect(a).toMatchObject({ by: r.key.pub, ts: at, of: [[h1.pub, 40 * 1024 ** 2]] });
-    expect([verify(a.sig, gotPayload(N, asked, at, a.of), a.by), verify(a.sig, gotPayload(N, [h1.pub], at, a.of), a.by)]).toEqual([true, false]);
+    expect([verify(a.sig, gotPayload(N, asked, at, a.of, []), a.by), verify(a.sig, gotPayload(N, [h1.pub], at, a.of, []), a.by)]).toEqual([true, false]);
     expect(r.mod.gotAnswer(N, asked, archive, refs, other, at)).toBeUndefined();
   });
 });

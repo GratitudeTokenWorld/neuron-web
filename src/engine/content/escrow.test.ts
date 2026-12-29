@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closeRow, collectable, dayFee, drained, keptOn, lockError, paidOn, paysFor, raiseFee, splitDay, type Lock } from './escrow.js';
+import { closeRow, collectable, dayFee, drained, keptOn, lockError, paidOn, paysFor, raiseFee, splitDay, SWAP_MILLI, type Lock } from './escrow.js';
 import { GB_BYTES } from './storage-price.js';
 
 const GB = GB_BYTES, lock = (locked: bigint, gb: number, day = 0): Lock => ({ locked, bytes: gb * GB, day });
@@ -89,6 +89,7 @@ describe('closing a person\'s period', () => {
     expect(closeRow(10_000n, 0n, 0n)).toEqual({ row: { earned: 9_000n, back: 0n }, burned: 1_000n });
     expect(closeRow(10_000n, 4_000n, 0n)).toEqual({ row: { earned: 9_400n, back: 0n }, burned: 600n });
     expect(closeRow(1n, 0n, 0n)).toEqual({ row: { earned: 0n, back: 0n }, burned: 1n });           // dust is burned, never made
+    expect(closeRow(2n * SWAP_MILLI, 2n * SWAP_MILLI, 0n)).toEqual({ row: { earned: 2n * SWAP_MILLI - SWAP_MILLI / 10n, back: 0n }, burned: SWAP_MILLI / 10n });   // past ten gigabytes the swap is burned from
     expect(closeRow(3n, 10n, 0n)).toEqual({ row: { earned: 3n, back: 0n }, burned: 0n });
   });
 });
@@ -100,6 +101,6 @@ describe('collecting', () => {
     expect(collectable(4, 7, of)).toEqual({ paid: 0n, through: 4 });
     expect(collectable(3, 5, of)).toEqual({ paid: 7n, through: 4 });
     expect(collectable(5, 6, of)).toEqual({ paid: 0n, through: 5 });
-    expect(collectable(-1, 16, of)).toEqual({ paid: 7n, through: 4 });               // period 3 is more than twelve back
+    expect(collectable(-1, 16, of, 12)).toEqual({ paid: 7n, through: 4 });               // period 3 is more than twelve back
   });
 });

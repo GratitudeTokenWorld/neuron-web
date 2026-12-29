@@ -11,7 +11,7 @@
 
 import { hashHex, utf8ToBytes, type Hex } from '../core/hash.js';
 import { sign, verify } from '../core/keys.js';
-import { closeRow, COLLECT_PERIODS, PAID_COPIES, splitDay, type Row, type Share } from './escrow.js';
+import { closeRow, COLLECT_PERIODS, FAILED_DAYS, PAID_COPIES, splitDay, type Row, type Share } from './escrow.js';
 import { parseDayShelf, type DayShelf } from './day-check.js';
 import { shelfRootOf, type ShelfLine } from './shelf-root.js';
 
@@ -147,15 +147,16 @@ export const MAX_STATED = 20_000;
 export interface PaidHolder { holder: Hex; person: Hex; root: Hex }
 /** `fee`: what the lock pays for the day (escrow.ts `closedOn`), of `reserved` bytes. */
 export interface Storer { owner: Hex; person: Hex; fee: bigint; reserved: number }
-export interface DayStatement { network: string; day: number; referee: Hex; holders: PaidHolder[]; storers: Storer[]; sig: Hex }
+/** `failed`: holders that answered wrong over what they signed for. */
+export interface DayStatement { network: string; day: number; referee: Hex; holders: PaidHolder[]; storers: Storer[]; failed: Hex[]; sig: Hex }
 
-const statementHash = (s: Omit<DayStatement, 'sig'>): Hex => hashHex(utf8ToBytes(`day-pay-v1|${s.network}|${s.day}|${s.referee}`
-  + `|${s.holders.map(h => `${h.holder},${h.person},${h.root}`).join(';')}|${s.storers.map(o => `${o.owner},${o.person},${o.fee},${o.reserved}`).join(';')}`));
+const statementHash = (s: Omit<DayStatement, 'sig'>): Hex => hashHex(utf8ToBytes(`day-pay-v2|${s.network}|${s.day}|${s.referee}`
+  + `|${s.holders.map(h => `${h.holder},${h.person},${h.root}`).join(';')}|${s.storers.map(o => `${o.owner},${o.person},${o.fee},${o.reserved}`).join(';')}|${s.failed.join(';')}`));
 
 export function signStatement(s: Omit<DayStatement, 'sig' | 'referee'>, referee: { pub: Hex; priv: Hex }): DayStatement {
   const out = {
     network: s.network, day: s.day, referee: referee.pub,
-    holders: [...s.holders].sort((a, b) => (a.holder < b.holder ? -1 : 1)), storers: [...s.storers].sort((a, b) => (a.owner < b.owner ? -1 : 1)),
+    holders: [...s.holders].sort((a, b) => (a.holder < b.holder ? -1 : 1)), storers: [...s.storers].sort((a, b) => (a.owner < b.owner ? -1 : 1)), failed: [...s.failed].sort(),
   };
   return { ...out, sig: sign(statementHash(out), referee.priv) };
 }
@@ -165,13 +166,13 @@ export const statementToWire = (s: DayStatement): unknown => ({ ...s, storers: s
 
 export function parseStatement(raw: unknown, network: string, referees: readonly Hex[]): DayStatement | null {
   const s = raw as (Omit<DayStatement, 'storers'> & { storers: Array<Omit<Storer, 'fee'> & { fee: string }> }) | null;
-  if (!s || s.network !== network || !isCount(s.day) || !referees.includes(s.referee) || !Array.isArray(s.holders) || !Array.isArray(s.storers)) return null;
-  if (s.holders.length > MAX_STATED || s.storers.length > MAX_STATED) return null;
+  if (!s || s.network !== network || !isCount(s.day) || !referees.includes(s.referee) || !Array.isArray(s.holders) || !Array.isArray(s.storers) || !Array.isArray(s.failed)) return null;
+  if (s.holders.length > MAX_STATED || s.storers.length > MAX_STATED || s.failed.length > MAX_STATED || !s.failed.every(isKey) || !rising(s.failed, h => h)) return null;
   if (!s.holders.every(h => h && isKey(h.holder) && isKey(h.person) && isHash(h.root)) || !rising(s.holders, h => h.holder)) return null;
   if (!s.storers.every(o => o && isKey(o.owner) && isKey(o.person) && typeof o.fee === 'string' && AMOUNT.test(o.fee) && isCount(o.reserved)) || !rising(s.storers, o => o.owner)) return null;
   const out = {
     network, day: s.day, referee: s.referee, holders: s.holders.map(({ holder, person, root }) => ({ holder, person, root })),
-    storers: s.storers.map(({ owner, person, fee, reserved }) => ({ owner, person, fee: BigInt(fee), reserved })),
+    storers: s.storers.map(({ owner, person, fee, reserved }) => ({ owner, person, fee: BigInt(fee), reserved })), failed: [...s.failed],
   };
   return signed(s.sig, statementHash(out), s.referee) ? { ...out, sig: s.sig } : null;
 }
@@ -199,20 +200,23 @@ export function agreedStorers(statements: readonly DayStatement[]): Storer[] {
 /** A person's period so far, before the burn. */
 export interface Sum { gross: bigint; spent: bigint; back: bigint }
 export type Month = Map<Hex, Sum>;
+/** What each device brought its person so far, and the days it failed. */
+export type Devices = Map<Hex, { person: Hex; earned: bigint; failed: number }>;
 
 /**
  * Adds a day to its period. `linesOf`: the lines of a shelf all referees took, by its root. Every storer's fee is handed out or goes back, to the milli. A line
  * for the owner's own person earns nothing, and what an owner without a lock lists does not either. All or nothing: a throw leaves the month as it was.
  */
-export function addDay(month: Month, statements: readonly DayStatement[], linesOf: (holder: Hex, root: Hex) => ReadonlyArray<{ owner: Hex; bytes: number }>): void {
+export function addDay(month: Month, statements: readonly DayStatement[], linesOf: (holder: Hex, root: Hex) => ReadonlyArray<{ owner: Hex; bytes: number }>, devices: Devices = new Map()): void {
   const sum = (person: Hex): Sum => { let s = month.get(person); if (!s) month.set(person, s = { gross: 0n, spent: 0n, back: 0n }); return s; };
-  const storers = new Map(agreedStorers(statements).map(o => [o.owner, o])), shares = new Map<Hex, Share[]>();
+  const storers = new Map(agreedStorers(statements).map(o => [o.owner, o])), shares = new Map<Hex, Share[]>(), personOf = new Map<Hex, Hex>();
   for (const h of agreedHolders(statements)) {
+    personOf.set(h.holder, h.person);
     for (const { owner, bytes } of linesOf(h.holder, h.root)) {
       const o = storers.get(owner);
       if (!o || o.person === h.person) continue;
       const l = shares.get(owner);
-      if (l) l.push({ holder: h.person, bytes }); else shares.set(owner, [{ holder: h.person, bytes }]);
+      if (l) l.push({ holder: h.holder, bytes }); else shares.set(owner, [{ holder: h.holder, bytes }]);
     }
   }
   const copies = BigInt(PAID_COPIES), splits = [...storers.values()].filter(o => o.fee > 0n).map(o => {
@@ -221,20 +225,33 @@ export function addDay(month: Month, statements: readonly DayStatement[], linesO
     return { o, ...splitDay(o.fee, over > BigInt(o.reserved) ? over : BigInt(o.reserved), lines) };
   });
   for (const { o, earned, back } of splits) {
-    for (const [person, n] of earned) sum(person).gross += n;
+    for (const [holder, n] of earned) {
+      const person = personOf.get(holder)!, d = devices.get(holder);
+      sum(person).gross += n;
+      if (d) { d.earned += n; d.person = person; } else devices.set(holder, { person, earned: n, failed: 0 });
+    }
     const s = sum(o.person);
     s.back += back;
     s.spent += o.fee - back;
+  }
+  // One that failed on some of the days earned on others, before or after.
+  const [first, ...rest] = statements;
+  for (const h of first?.failed ?? []) {
+    if (personOf.has(h) || !rest.every(s => s.failed.includes(h))) continue;
+    const d = devices.get(h);
+    if (d) d.failed++; else devices.set(h, { person: '', earned: 0n, failed: 1 });
   }
 }
 
 export type Rows = Map<Hex, Row>;
 /** A period whose days are all in. People it comes to nothing for have no row. */
-export function closeMonth(month: Month): { rows: Rows; burned: bigint } {
-  const rows: Rows = new Map();
+export function closeMonth(month: Month, devices: Devices = new Map()): { rows: Rows; burned: bigint } {
+  const rows: Rows = new Map(), lost = new Map<Hex, bigint>();
   let burned = 0n;
+  // Burned, not given back: a storer must gain nothing by a holder's failure.
+  for (const d of devices.values()) if (d.failed >= FAILED_DAYS && d.earned > 0n) { lost.set(d.person, (lost.get(d.person) ?? 0n) + d.earned); burned += d.earned; }
   for (const [person, s] of [...month].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const c = closeRow(s.gross, s.spent, s.back);
+    const less = lost.get(person) ?? 0n, c = closeRow(s.gross > less ? s.gross - less : 0n, s.spent, s.back);
     burned += c.burned;
     if (c.row.earned > 0n || c.row.back > 0n) rows.set(person, c.row);
   }

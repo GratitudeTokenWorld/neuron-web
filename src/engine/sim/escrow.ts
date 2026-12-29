@@ -8,11 +8,14 @@
  * bent on paying less gets kept for what it pays is {@link cheapest}. DERIVED, all of it: nothing here is measured on devices.
  */
 
-import { closedOn, closeRow, collectable, COLLECT_PERIODS, dayFee, drained, keptOn, lockError, paidOn, PERIOD_DAYS, raiseFee, splitDay, type Lock, type Row } from '../content/escrow.js';
+import { closedOn, closeRow, collectable, dayFee, drained, keptOn, lockError, paidOn, PERIOD_DAYS, raiseFee, splitDay, type Lock, type Row } from '../content/escrow.js';
 import { GB_BYTES } from '../content/storage-price.js';
 
 export interface EscrowRun { people?: number; periods?: number; seed?: number; hidden?: boolean; forgetful?: boolean; oneSided?: boolean }
 export interface EscrowResult { start: bigint; end: bigint; burned: bigint; expired: bigint; collected: bigint; back: bigint; /** Periods whose two referees found different rows. */ split: number; refused: number }
+
+/** Periods within which one must collect, here: fewer than the real ones (escrow.ts), so that some are late within a run. */
+const WITHIN = 12;
 
 interface Block { lock: Lock; /** Of the two referees, those it reached. */ at: [boolean, boolean]; /** The day the network first sees it. */ seen: number }
 interface Person { balance: bigint; chain: Block[]; bytes: number; through: number; /** Away, in days: `from` to `to`, longer than anybody may leave it uncollected. */ from: number; to: number }
@@ -39,7 +42,7 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
     const next: Lock = { locked: wants(left), bytes: p.bytes, day };
     if (lockError(before, next, p.balance, p.bytes)) { refused++; next.locked = left; }
     p.balance -= next.locked - left;
-    const now = Math.floor(day / PERIOD_DAYS), got = collectable(p.through, now, q => rows.get(q)?.[all.indexOf(p)]);
+    const now = Math.floor(day / PERIOD_DAYS), got = collectable(p.through, now, q => rows.get(q)?.[all.indexOf(p)], WITHIN);
     p.balance += got.paid; collected += got.paid; p.through = got.through;
     p.chain.push({ lock: next, at, seen });
   };
@@ -100,7 +103,7 @@ export function runEscrow({ people = 12, periods = 30, seed = 1, hidden = false,
     }
     // What nobody collected in time is dropped with its row.
     if (day % PERIOD_DAYS === 0) {
-      const old = day / PERIOD_DAYS - COLLECT_PERIODS - 1, gone = rows.get(old);
+      const old = day / PERIOD_DAYS - WITHIN - 1, gone = rows.get(old);
       if (gone) { for (const [i, r] of gone.entries()) if (all[i]!.through < old) expired += r.earned + r.back; rows.delete(old); }
     }
   }

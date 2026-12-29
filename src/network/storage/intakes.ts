@@ -4,8 +4,11 @@
  *
  * Of the referees' counts the LEAST: one that adds to a count, or is told more than another, sends nobody to the back alone. It can still leave out whom it
  * likes and have them picked first, as the holders that hide what they got do (sim/placement.ts); even spread and free space bound both.
+ *
+ * And who is to get nothing new, for not passing its checks while it was there: only as ALL referees say, or one of them could shut people out.
  */
 import { gotPayload, intakeAfter, intakeAt, type GotAnswer, type Intake } from '../../engine/content/intake';
+import { STORAGE_EPOCH_MS } from '../../engine/content/provider-ledger';
 import { verify } from '../../engine/core/keys';
 
 /** A referee may say anything; more than this (a petabyte) would only take longer to be forgotten. */
@@ -18,16 +21,21 @@ export class Intakes {
   private readonly given = new Map<string, Intake>();
   /** Account → referee → its last count, with what was given from here since. */
   private readonly counted = new Map<string, Map<string, Intake>>();
+  /** Referee → the accounts it said are to get nothing new, and when. */
+  private readonly out = new Map<string, Map<string, number>>();
   constructor(private readonly deps: IntakesDeps) {}
 
   /** One relay's answer about the accounts it was `asked` for. */
   heard(raw: unknown, asked: readonly string[], now = Date.now()): void {
     const a = raw as GotAnswer | null | undefined;
     if (!a || typeof a !== 'object' || typeof a.by !== 'string' || !this.deps.referees().has(a.by) || !(Math.abs(now - a.ts) <= CLOCK_MS)) return;
-    if (!Array.isArray(a.of) || a.of.length > asked.length || typeof a.sig !== 'string') return;
-    try { if (!verify(a.sig, gotPayload(this.deps.network(), asked, a.ts, a.of), a.by)) return; } catch { return; }
+    if (!Array.isArray(a.of) || a.of.length > asked.length || !Array.isArray(a.out) || typeof a.sig !== 'string') return;
+    try { if (!verify(a.sig, gotPayload(this.deps.network(), asked, a.ts, a.of, a.out), a.by)) return; } catch { return; }
     const said = new Map(a.of.filter(x => Array.isArray(x) && typeof x[1] === 'number' && x[1] > 0));
+    const out = this.out.get(a.by) ?? new Map<string, number>();
+    this.out.set(a.by, out);
     for (const pub of asked) {
+      if (a.out.includes(pub)) out.set(pub, now); else out.delete(pub);
       const m = this.counted.get(pub) ?? new Map<string, Intake>();
       this.counted.set(pub, m.set(a.by, { bytes: Math.min(said.get(pub) ?? 0, MAX_BYTES), at: now }));
     }
@@ -45,8 +53,15 @@ export class Intakes {
     return Math.max(intakeAt(this.given.get(pub), now), counts.length > 0 ? Math.min(...counts) : 0);
   }
 
+  /** A day old at most: a relay that has nothing to say any more says nothing. */
+  isOut(pub: string, now = Date.now()): boolean {
+    const referees = [...this.deps.referees()];
+    return referees.length > 0 && referees.every(r => now - (this.out.get(r)?.get(pub) ?? -Infinity) < STORAGE_EPOCH_MS);
+  }
+
   sweep(isKnown: (pub: string) => boolean, now = Date.now()): void {
     for (const [pub, i] of this.given) if (intakeAt(i, now) === 0 || !isKnown(pub)) this.given.delete(pub);
     for (const [pub, m] of this.counted) if (!isKnown(pub) || [...m.values()].every(i => intakeAt(i, now) === 0)) this.counted.delete(pub);
+    for (const m of this.out.values()) for (const [pub, at] of m) if (!isKnown(pub) || now - at >= STORAGE_EPOCH_MS) m.delete(pub);
   }
 }

@@ -15,7 +15,7 @@ import { verify } from '../src/engine/core/keys.js';
 import { heardOn, isRevoked, personsOf, ringOf } from './attendance.js';
 import { DAY_CHECKS_FILE } from './config.js';
 import { networkHeader, networkParam, readJsonBody } from './http-util.js';
-import { LATE_DAYS, ownPassed } from './own-checks.js';
+import { LATE_DAYS, ownFailed, ownPassed } from './own-checks.js';
 import { durableSaver, readStored } from './persist.js';
 import { checkAndRecordIp, DAY_CHECK_IP_MAX, getClientIp, ipDayCheckLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
 
@@ -30,10 +30,10 @@ const HEARD_SLOTS = 3;
 /** Results of a day are counted this long after it ended. */
 const COUNT_AFTER_MS = STORAGE_EPOCH_MS / 24;
 
-interface Day { /** `${holder} ${person}` → its result. */ results: Map<string, CheckResult>; counted: boolean; /** Of a counted day: holder → the shelf two people passed it over. */ passed?: Map<Hex, Hex> }
+interface Day { /** `${holder} ${person}` → its result. */ results: Map<string, CheckResult>; counted: boolean; /** Of a counted day: holder → the shelf two people passed it over. */ passed?: Map<Hex, Hex>; /** Those two people caught at a wrong answer. */ failed?: Set<Hex> }
 const days = new Map<string, Day>();                    // `${network} ${day}`
 const seated = new Map<string, { at: number; day: number; byPerson: Map<Hex, Hex[]> }>();
-const saver = durableSaver(DAY_CHECKS_FILE, () => JSON.stringify([...days].map(([k, d]) => [k, d.counted, [...d.results], [...d.passed ?? []]])));
+const saver = durableSaver(DAY_CHECKS_FILE, () => JSON.stringify([...days].map(([k, d]) => [k, d.counted, [...d.results], [...d.passed ?? []], [...d.failed ?? []]])));
 
 /** The one person behind a device that may act for it. */
 function personOf(network: string, pub: Hex): Hex | undefined {
@@ -94,6 +94,20 @@ export function dayPassed(network: string, day: number, holder: Hex, root: Hex, 
   return n >= 2;
 }
 
+/**
+ * Did this holder answer wrong that day, before two drawn people or this relay? Two people's word, not a proof: the holder signs its hash, not the pieces. Who is drawn is not
+ * theirs to choose, and it takes FAILED_DAYS of a period to cost anything (engine/content/escrow.ts).
+ */
+export function dayFailed(network: string, day: number, holder: Hex): boolean {
+  const d = days.get(`${network} ${day}`);
+  return ownFailed(network, day, holder) || (d?.failed ?? failedOf(d?.results.values() ?? [])).has(holder);
+}
+function failedOf(results: Iterable<CheckResult>): Set<Hex> {
+  const n = new Map<Hex, number>();
+  for (const r of results) if (r.verdict === 'fail') n.set(r.holder, (n.get(r.holder) ?? 0) + 1);
+  return new Set([...n].filter(([, k]) => k >= 2).map(([h]) => h));
+}
+
 /** Holder → the shelf two people passed it over. Three are drawn, so no two shelves have two. */
 function passedOf(results: Iterable<CheckResult>): Map<Hex, Hex> {
   const n = new Map<string, number>(), out = new Map<Hex, Hex>();
@@ -128,7 +142,7 @@ export async function dayChecksTick(network: string, now = Date.now()): Promise<
   for (const k of days.keys()) if (Number(k.split(' ')[1]) < today - LATE_DAYS) { days.delete(k); saver.mark(); }
   if (now - today * STORAGE_EPOCH_MS >= COUNT_AFTER_MS && !days.get(key)?.counted) {
     if (days.has(key) || heardOn(network, over).size > 0) console.log(countDay(network, over));
-    days.set(key, { results: new Map(), counted: true, passed: passedOf(days.get(key)?.results.values() ?? []) });
+    days.set(key, { results: new Map(), counted: true, passed: passedOf(days.get(key)?.results.values() ?? []), failed: failedOf(days.get(key)?.results.values() ?? []) });
     saver.mark();
   }
   await saver.save();
@@ -163,8 +177,8 @@ export async function handleCheckResult(req: IncomingMessage, res: ServerRespons
 }
 
 export async function loadDayChecks(): Promise<void> {
-  for (const [k, counted, results, passed] of (await readStored(DAY_CHECKS_FILE) as Array<[string, boolean, Array<[string, CheckResult]>, Array<[Hex, Hex]>]> | null) ?? []) {
-    days.set(k, { counted, results: new Map(results), ...(counted ? { passed: new Map(passed) } : {}) });
+  for (const [k, counted, results, passed, failed] of (await readStored(DAY_CHECKS_FILE) as Array<[string, boolean, Array<[string, CheckResult]>, Array<[Hex, Hex]>, Hex[]?]> | null) ?? []) {
+    days.set(k, { counted, results: new Map(results), ...(counted ? { passed: new Map(passed), failed: new Set(failed ?? []) } : {}) });
   }
 }
 export const saveDayChecks = (): Promise<void> => saver.save();

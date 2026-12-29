@@ -7,7 +7,7 @@ import { Intakes } from './intakes';
 const GB = 1024 ** 3, WEEK = 7 * STORAGE_EPOCH_MS, N = 'testnet';
 const r1 = generateKeyPair(), r2 = generateKeyPair(), stranger = generateKeyPair();
 const intakes = () => new Intakes({ network: () => N, referees: () => new Set([r1.pub, r2.pub]) });
-const says = (r: KeyPair, asked: string[], of: Array<[string, number]>, ts = 0, network = N) => ({ by: r.pub, ts, of, sig: sign(gotPayload(network, asked, ts, of), r.priv) });
+const says = (r: KeyPair, asked: string[], of: Array<[string, number]>, ts = 0, network = N, out: string[] = []) => ({ by: r.pub, ts, of, out, sig: sign(gotPayload(network, asked, ts, of, out), r.priv) });
 const read = (i: Intakes, pubs: string[], now = 0) => pubs.map(p => i.of(p, now) / GB);
 
 describe('Intakes', () => {
@@ -23,13 +23,24 @@ describe('Intakes', () => {
 
   it('listens to referees only, about what it asked, now, in this network, and as they signed it', () => {
     const i = intakes(), asked = ['a', 'b'], good = says(r1, asked, [['a', GB]]);
-    for (const bad of [undefined, null, 'x', {}, [['a', GB]], { ...good, of: [['a', 2 * GB]] }, { ...good, of: 7 }, { ...good, sig: 'zz' }, { ...good, by: r2.pub }, says(stranger, asked, [['a', GB]]),
+    for (const bad of [undefined, null, 'x', {}, [['a', GB]], { ...good, of: [['a', 2 * GB]] }, { ...good, of: 7 }, { ...good, out: ['b'] }, { ...good, out: undefined }, { ...good, sig: 'zz' }, { ...good, by: r2.pub }, says(stranger, asked, [['a', GB]]),
       says(r1, ['a'], [['a', GB]]), says(r1, asked, [['a', GB]], 11 * 60_000), says(r1, asked, [['a', GB]], 0, 'mainnet')]) i.heard(bad, asked, 0);
     expect(read(i, asked)).toEqual([0, 0]);
     i.heard(good, asked, 0);
     expect(read(i, asked)).toEqual([1, 0]);
     i.heard(good, asked, 11 * 60_000);                               // the same again, later
     expect(i.of('a', WEEK) / GB).toBeCloseTo(0.5);
+  });
+
+  it('turns away only whom every referee turns away, and for a day at most', () => {
+    const i = intakes(), asked = ['a', 'b'], out = (now = 0) => asked.map(p => i.isOut(p, now));
+    i.heard(says(r1, asked, [], 0, N, ['a', 'b']), asked, 0);
+    expect(out()).toEqual([false, false]);
+    i.heard(says(r2, asked, [], 0, N, ['a']), asked, 0);
+    expect(out()).toEqual([true, false]);
+    expect(out(STORAGE_EPOCH_MS)).toEqual([false, false]);
+    i.heard(says(r1, asked, [], 1), asked, 1);
+    expect(out(1)).toEqual([false, false]);
   });
 
   it('nonsense a referee signed is nothing, and a boast is forgotten in the end', () => {

@@ -373,7 +373,7 @@ cloudify.ro (OpenStack, `eu-east-1`); runbook [docs/CLOUD.md](docs/CLOUD.md).
 - `os.ps1` from PowerShell, `os.sh` from Git Bash — the wrong one fails
   silently. No table printed = it did not run.
 - Ubuntu 26 images only; SSH keys created in the panel only.
-- Two relays run since 2026-12-28 (generation 10; CLOUD.md → *Relay boxes*), each also serving the app at
+- Two relays run since 2026-12-28 (generation 11; CLOUD.md → *Relay boxes*), each also serving the app at
   `https://<a-b-c-d>.nip.io`. Creating these two and deploying to them need no question (DECISIONS 2026-12-28);
   quorum and Shamir k are both 2, so a production client
   needs **both** up to open an account or recover on a fresh device; clients

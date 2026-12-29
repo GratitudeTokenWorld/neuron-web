@@ -87,7 +87,7 @@ boots straight onto it and its interface carries the public address. If
 
 ## Relay boxes
 
-Rebuilt 2026-12-28 by the checklist below, at `2add68b`, on a fresh network at **generation 10** (no account, no face). The pair
+Rebuilt 2026-12-28 by the checklist below, at `2add68b`, on a fresh network at generation 10; wiped to **generation 11** on 2026-12-29 with storage pay, same boxes and keys (DECISIONS). The pair
 before them, at generation 9, had been removed earlier the same day at Lucian's instruction; nothing was copied from it. Flavor
 `b2i.2c-2g` (2 vCPU, 2 GB RAM, 40 GB disk), image `base-ubuntu-26.04` (`e321df69-7b8f-4d0b-9375-88a10eb42527`), network `public`,
 key `neuron-ops`, security group `neuron-relay`; no volume, no floating IP. Verified the same day: `g1-resolve-smoke` (93 checks)

@@ -23,7 +23,7 @@ import { checkAndRecordIp, DAY_PAY_IP_MAX, getClientIp, ipDayPayLog, PRESENCE_IP
 /** What passed on a day is kept this long: a relay states a day only when the others answer, and a link between them may be down for days while holders pass at both. ASSUMED. */
 export const LATE_DAYS = 7;
 const CLOCK_MS = 10 * 60_000, PROOF_WITHIN_MS = 60_000;
-interface Own { /** When it is given the number. */ due: number; given?: true; /** The shelf it passed over. */ passed?: Hex; }
+interface Own { /** When it is given the number. */ due: number; given?: true; /** The shelf it passed over. */ passed?: Hex; /** Its own signed answer was wrong. */ failed?: true }
 /** Between the number and the proof; in memory: after a restart the day's one try is gone. */
 interface Going { number: Hex; sent: number; hash?: Hex; ms?: number; token?: string }
 const table = new Map<string, Own>();        // `${network} ${day} ${holder}`
@@ -32,6 +32,7 @@ const saver = durableSaver(OWN_CHECKS_FILE, () => JSON.stringify([...table]));
 const keyOf = (network: string, day: number, holder: Hex): string => `${network} ${day} ${holder}`;
 
 export const ownPassed = (network: string, day: number, holder: Hex): Hex | undefined => table.get(keyOf(network, day, holder))?.passed;
+export const ownFailed = (network: string, day: number, holder: Hex): boolean => table.get(keyOf(network, day, holder))?.failed === true;
 
 export type OwnAnswer = { wait: true } | { over: true } | { pi: Hex; checker: Hex } | { refused: string };
 /** "Now?" The number is given once. */
@@ -81,6 +82,8 @@ export function proveOwn(network: string, holder: Hex, token: string, proof: Uin
   going.delete(key!);
   const shelf = shelfOn(network, holder, Number(key!.split(' ')[1]))!, steps = decodeWalk(proof), wrong = steps ? walkError(shelf.root, g.number, g.hash!, steps) : 'not a proof';
   if (!wrong) { table.get(key!)!.passed = shelf.root.hash; saver.mark(); }
+  // One cut short on its way says nothing of the holder.
+  else if (steps) { table.get(key!)!.failed = true; saver.mark(); }
   log(network, holder, wrong ?? `passed in ${g.ms} ms over ${(shelf.root.bytes / 1_048_576).toFixed(1)} MB for ${shelf.root.people} people`);
   return { passed: !wrong };
 }

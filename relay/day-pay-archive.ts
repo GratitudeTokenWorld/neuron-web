@@ -2,13 +2,13 @@
 import { closedOn, paysFor } from '../src/engine/content/escrow.js';
 import type { Storer } from '../src/engine/content/day-pay.js';
 import type { Hex } from '../src/engine/core/hash.js';
-import { dayOf } from '../src/engine/content/checker-draw.js';
+import { dayOf, SLOTS_NEEDED } from '../src/engine/content/checker-draw.js';
 import { anchorBefore } from '../src/engine/core/checkpoint.js';
 import { lockOn } from '../src/engine/core/storage-lock.js';
-import { humansOn, isRevoked, personsOf, refereesOf } from './attendance.js';
+import { heardOn, humansOn, isRevoked, personsOf, refereesOf } from './attendance.js';
 import { cosignerLedger } from './checkpoints.js';
 import type { Archive, Closing } from './day-pay.js';
-import { dayPassed } from './day-checks.js';
+import { dayFailed, dayPassed } from './day-checks.js';
 import { unseenLocks } from './unseen-locks.js';
 
 type Network = 'testnet' | 'mainnet';
@@ -37,5 +37,6 @@ export function storersOn(network: string, day: number): Storer[] {
 }
 
 export const closingOf = (network: string, me: Closing['me'], ask: Closing['ask']): Closing => ({
-  ...archiveOf(network), me, ask, referees: refereesOf(network), passed: (day, holder, root) => dayPassed(network, day, holder, root, humansOn(network, day)), storers: day => storersOn(network, day),
+  ...archiveOf(network), me, ask, referees: refereesOf(network), passed: (day, holder, root) => dayPassed(network, day, holder, root, humansOn(network, day)),
+  failed: (day, holder) => dayFailed(network, day, holder), there: (day, holder) => (heardOn(network, day).get(holder)?.n ?? 0) >= SLOTS_NEEDED, storers: day => storersOn(network, day),
 });

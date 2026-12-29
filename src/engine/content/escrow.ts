@@ -19,8 +19,15 @@ export const PAID_COPIES = 10;
 export const BURN_PERCENT = 10;
 /** Days a holder keeps what is stored beyond the last checkpoint, the day it was added being the first: copies must not wait for a checkpoint. */
 export const GRACE_DAYS = 3;
-/** Closed periods one can still collect. An older row is dropped and its UNIT is gone: the fee left the storer's lock long ago, so nothing is written or counted for it (DECISIONS 2026-12-29). */
-export const COLLECT_PERIODS = 12;
+/**
+ * Closed periods one can still collect: three years, for somebody may run only servers and seldom open the account they earn for. An older row is dropped and
+ * its UNIT is gone: the fee left the storer's lock long ago, so nothing is written or counted for it (DECISIONS 2026-12-29).
+ */
+export const COLLECT_PERIODS = 36;
+/** What a person may store for a period against space kept for others before anything is burned: 10 GB. More, and a group could pass its made-up files round for nothing (engine/sim/self-made.ts). */
+export const SWAP_MILLI = 10n * BigInt(STORAGE_CHARGE_MILLI_PER_GB_PERIOD);
+/** Days of a period on which a device was shown not to have what it signed for, that cost it the period's pay (DECISIONS 2026-12-29). */
+export const FAILED_DAYS = 7;
 
 /**
  * What a checkpoint leaves: in escrow, the bytes it pays for, and its day. Those may be more than is stored: what no holder's line covers goes back
@@ -121,20 +128,20 @@ export interface Row { earned: bigint; back: bigint }
 
 /**
  * A person's period, closed. `gross`: what their devices earned; `spent`: what their own storing paid others in it. Space pays for space 1:10, so only what
- * was earned beyond that is burned from: 10 GB held pay for 1 GB stored, not 11.1.
+ * was earned beyond that is burned from: 10 GB held pay for 1 GB stored, not 11.1. Up to {@link SWAP_MILLI}.
  */
 export function closeRow(gross: bigint, spent: bigint, back: bigint): { row: Row; burned: bigint } {
-  const burned = (max0(gross - spent) * BigInt(BURN_PERCENT) + 99n) / 100n;
+  const burned = (max0(gross - min(spent, SWAP_MILLI)) * BigInt(BURN_PERCENT) + 99n) / 100n;
   return { row: { earned: gross - burned, back }, burned };
 }
 
 /**
- * What a checkpoint may collect: every closed period after `through`, `COLLECT_PERIODS` back at most, and none past one that is not closed
+ * What a checkpoint may collect: every closed period after `through`, `within` back at most, and none past one that is not closed
  * yet. `now`: the checkpoint's period; `rowOf`: undefined while that period's root is unsigned.
  */
-export function collectable(through: number, now: number, rowOf: (period: number) => Row | undefined): { paid: bigint; through: number } {
+export function collectable(through: number, now: number, rowOf: (period: number) => Row | undefined, within = COLLECT_PERIODS): { paid: bigint; through: number } {
   let paid = 0n;
-  for (let p = Math.max(through + 1, now - COLLECT_PERIODS); p < now; p++) {
+  for (let p = Math.max(through + 1, now - within); p < now; p++) {
     const row = rowOf(p);
     if (!row) break;
     paid += row.earned + row.back;

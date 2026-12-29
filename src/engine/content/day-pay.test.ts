@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { generateKeyPair, sign } from '../core/keys.js';
 import { hashHex, utf8ToBytes } from '../core/hash.js';
+import { COLLECT_PERIODS } from './escrow.js';
 import { signDayShelf } from './day-check.js';
 import { shelfRootOf } from './shelf-root.js';
 import {
   addDay, agreedStorers, closedPayload, closeMonth, isShelfOf, MAX_LINES, parseLines, parseShelfPost, parseStatement, paySoFar, readyPay, shelfLines, signLines, signStatement, statementToWire,
-  type DayStatement, type HeldLine, type Month, type MyPay, type PaidHolder, type Storer,
+  type DayStatement, type Devices, type HeldLine, type Month, type MyPay, type PaidHolder, type Storer,
 } from './day-pay.js';
 
 const N = 'testnet', keys = Array.from({ length: 8 }, generateKeyPair).sort((a, b) => (a.pub < b.pub ? -1 : 1));
@@ -14,9 +15,9 @@ const [A, B, H1, H2, H3, R1, R2] = keys as [Key, Key, Key, Key, Key, Key, Key];
 const root = (s: string) => hashHex(utf8ToBytes(s)), by = (k: { priv: string }) => (p: string) => sign(p, k.priv);
 const holder = (k: { pub: string }, r = root('r'), person = k.pub): PaidHolder => ({ holder: k.pub, person, root: r });
 const storer = (k: { pub: string }, fee: bigint, reserved = 100, person = k.pub): Storer => ({ owner: k.pub, person, fee, reserved });
-const both = (one: [PaidHolder[], Storer[]], two = one): DayStatement[] => [[R1, one], [R2, two]].map(([r, s]) => {
+const both = (one: [PaidHolder[], Storer[]], two = one, failed: [string[], string[]] = [[], []]): DayStatement[] => [[R1, one], [R2, two]].map(([r, s], i) => {
   const [holders, storers] = s as typeof one;
-  return signStatement({ network: N, day: 5, holders, storers }, r as Key);
+  return signStatement({ network: N, day: 5, holders, storers, failed: failed[i]! }, r as Key);
 });
 
 describe('lines', () => {
@@ -96,11 +97,39 @@ describe('a day', () => {
   });
 });
 
+describe('a device shown not to have what it signed for', () => {
+  const lines = () => [{ owner: A.pub, bytes: 100 }];
+  /** H1 and H2 are one person's; H1 passes some days, and fails on `n`, as both or only one of the referees saw. */
+  const month = (n: number, seenBy = 2) => {
+    const m: Month = new Map(), d: Devices = new Map();
+    for (let i = 0; i < 10; i++) addDay(m, both([[holder(H1, root('r'), B.pub), holder(H2, root('r'), B.pub)], [storer(A, 1000n)]]), lines, d);
+    for (let i = 0; i < n; i++) addDay(m, both([[holder(H2, root('r'), B.pub)], [storer(A, 1000n)]], undefined, [[H1.pub], seenBy === 2 ? [H1.pub] : []]), lines, d);
+    return closeMonth(m, d);
+  };
+  it('on seven days of a period loses what that device earned in it: burned, not given back', () => {
+    const [six, seven] = [month(6), month(7)];
+    expect([six.rows.get(B.pub)!.earned, seven.rows.get(B.pub)!.earned]).toEqual([(2600n * 9n) / 10n, (1700n * 9n) / 10n]);
+    expect(seven.rows.get(A.pub)!.back).toBe(six.rows.get(A.pub)!.back + 900n);          // the seventh day's fee, and no more
+    expect(seven.burned).toBe(1000n + 170n);
+  });
+  it('to one referee alone loses nothing, nor does one that all of them would pay that day', () => {
+    expect(month(9, 1).rows.get(B.pub)!.earned).toBe((2900n * 9n) / 10n);
+    const m: Month = new Map(), d: Devices = new Map();
+    for (let i = 0; i < 8; i++) addDay(m, both([[holder(H1)], [storer(A, 1000n)]], undefined, [[H1.pub], [H1.pub]]), lines, d);
+    expect(closeMonth(m, d).rows.get(H1.pub)!.earned).toBe(720n);
+  });
+  it('is under the referee\'s signature, each once and in order', () => {
+    const [s] = both([[], []], undefined, [[H2.pub, H1.pub], []]), wire = statementToWire(s!) as DayStatement;
+    expect(parseStatement(wire, N, [R1.pub])).toEqual(s);
+    for (const failed of [undefined, [], [H1.pub], [H2.pub, H1.pub], [H1.pub, H1.pub], ['x']]) expect(parseStatement({ ...wire, failed }, N, [R1.pub])).toBeNull();
+  });
+});
+
 describe('what a person can collect', () => {
   type Pay = NonNullable<MyPay['pay']>;
   const said = (closed: Pay['closed'], open: Pay['open'] = []): MyPay => ({ held: [], given: [], pay: { closed, open } });
   it('is what the referee that knows least has, after what was collected, not expired, and nothing past a period still open', () => {
-    const rows: Pay['closed'] = [[87, '1', '0'], [88, '10', '1'], [90, '100', '0'], [98, '1000', '0']];
+    const rows: Pay['closed'] = [[100 - COLLECT_PERIODS - 1, '1', '0'], [88, '10', '1'], [90, '100', '0'], [98, '1000', '0']];
     expect(readyPay([said(rows), said(rows)], 0, 100)).toEqual({ amount: 1111n, oldest: 88 });
     expect(readyPay([said(rows)], 88, 100)).toEqual({ amount: 1100n, oldest: 90 });
     expect(readyPay([said(rows), said(rows.slice(0, 3))], 88, 100)).toEqual({ amount: 100n, oldest: 90 });
