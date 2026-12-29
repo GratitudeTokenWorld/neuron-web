@@ -94,15 +94,20 @@ function admissibleSubOpen(block: Block, network: string): boolean {
   return !set || set.has(block.accountId) || set.size < MAX_SUBS_PER_PARENT;
 }
 
-/** network → day → attested openings dated in it, each account once. A genesis is never pruned; a wipe clears it. */
+/** network → day → accounts opened in it, each by the earliest of its attested openings here: of two signed round midnight each relay could else know another. A genesis is never pruned; a wipe clears it. */
 const openedOn = new Map<string, Map<number, number>>();
 /** People whose accounts opened before a day: by the date their attesters signed for, so every relay with the same openings says the same. */
 export const openedBefore = (network: string, day: number): number => [...openedOn.get(network) ?? []].reduce((s, [d, n]) => (d < day ? s + n : s), 0);
 
 function noteFirstArchived(block: Block, network: string): void {
-  if (block.type === 'open' && engineBlockStore.atIndex(network, block.accountId, 0).length === 1) {
-    const m = openedOn.get(network) ?? new Map<number, number>(), day = Math.floor(block.timestamp / STORAGE_EPOCH_MS);
-    openedOn.set(network, m.set(day, (m.get(day) ?? 0) + 1));
+  if (block.type === 'open') {
+    const m = openedOn.get(network) ?? new Map<number, number>(), dayOf = (b: Block) => Math.floor(b.timestamp / STORAGE_EPOCH_MS), day = dayOf(block);
+    const before = Math.min(...engineBlockStore.atIndex(network, block.accountId, 0).map(r => decodeBlock(r.block)).filter(b => b.type === 'open' && b.hash !== block.hash).map(dayOf));
+    if (day < before) {
+      m.set(day, (m.get(day) ?? 0) + 1);
+      if (before !== Infinity) m.set(before, m.get(before)! - 1);
+      openedOn.set(network, m);
+    }
   }
 
   if (block.type !== 'sub-open' || !block.parent) return;

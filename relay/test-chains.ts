@@ -19,11 +19,12 @@ setOpenAdmissionPolicy((network) => testIdentityPolicy(network));
 export const b64Of = (b: Block) => bytesToBase64(encodeBlock(b));
 
 export class TestChain {
-  readonly kp = generateKeyPair();
+  readonly kp: ReturnType<typeof generateKeyPair>;
   readonly blocks: Block[] = [];
   readonly #acc = new AccountAccumulator();
 
-  constructor(timestamp = 1_000) {
+  constructor(timestamp = 1_000, kp = generateKeyPair()) {
+    this.kp = kp;
     const commitment = deriveCommitment(this.kp.pub.slice(0, 16), this.kp.pub);
     const attester = generateKeyPair();
     this.blocks.push(createOpenBlock(

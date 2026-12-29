@@ -164,9 +164,11 @@ One agent, with scripts that ran; each is now a test. The arithmetic of the lock
 | A light client refused honest checkpoints of a storer whose lock had run dry | it takes the bytes the relays signed |
 | An honest owner that uploads all day had its whole message refused, a new holder's first line in it too | the count is of a person and a day, and the app changes a line that only grows every six hours at most |
 | An owner could keep a holder's book of lines busy with made-up names | one question at a time per owner, and it stops after 1,000 names that are not there |
-| Near 20 people two relays could check by different rules | both count the accounts opened before that day |
+| Near 20 people two relays could check by different rules | both count the accounts opened before that day, each by its earliest opening |
+| *(third look)* One person with many holders on two devices ran into the daily count of changes; after a restart one relay took what the other refused, and the holders' lines were unlike | new lines and ends are not counted, the count survives a restart, and the app paces itself over all devices |
+| *(third look)* A wipe during a step wrote the old network's days into the new one | the step stops |
 
-**Not closed:** an owner that gives no lines, or each relay a different one, gets its whole fee back, and its holders keep its files. The answer is the one of section 2, a holder that sees no line keeps only the free gigabyte after three days; it is not built, and needs no wipe.
+**Not closed:** an owner that gives no lines, or each relay a different one, gets its whole fee back, and its holders keep its files. The answer is the one of section 2, a holder that sees no line keeps only the free gigabyte after three days; it is not built, and needs no wipe. It has to be designed together with step 9: the eleventh holder of a popular file has no line either, and is honest.
 
 ### Step 7, how a stand-in could be paid (2026-12-29, not built, not attacked)
 

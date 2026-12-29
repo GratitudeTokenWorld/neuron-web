@@ -211,6 +211,14 @@ describe('what it is wired to', () => {
     clearEngineBlocks();
     expect(humansOn(N, days + 1)).toBe(0);
   });
+  it('and one who signed two openings, one before midnight and one after, counts from the earlier, whichever came first', () => {
+    const at = 18_000 * DAY, days = at / DAY, early = new TestChain(at - 5), late = new TestChain(at + 5, early.kp), read = () => [days, days + 1].map(d => humansOn(N, d));
+    for (const order of [[early, late], [late, early]]) {
+      clearEngineBlocks();
+      for (const c of order) archiveEngineBlock(encodeBlock(c.blocks[0]!), N);
+      expect(read()).toEqual([1, 1]);
+    }
+  });
 
   it('a device\'s person is its main, by the archive; an unknown one has none', () => {
     const main = new TestChain(), child = generateKeyPair();

@@ -2131,7 +2131,7 @@ asked first and registered holders only on a miss, so popularity adds capacity.
 | The amount of `paid` | each referee, from the rows all of them signed (`relay/checkpoints.ts`) | **k referees** |
 | A block of a type with no rule is refused, whatever balance it names | `checkLinkedBlock`, `isBlockType` | **consensus** |
 | A `storage-commit` has a 64-hex Merkle-sum root, a file count, no bytes without files | `storageCommitError` (`ledger/engine/block-rules.ts`) | **consensus** (shape) |
-| Lines of an owner, those given up in the last two days included, say no more than ten copies of what its lock still pays for; a person changes 3,000 a day at most and has 4,000 | `relay/day-pay.ts` | **k referees** |
+| Lines of an owner, those given up in the last two days included, say no more than ten copies of what its lock still pays for; a person changes 6,000 a day at most and has 4,000 | `relay/day-pay.ts` | **k referees** |
 | The committed `storedBytes` equals what the account asks holders to keep | `storage-commit` (declared) | ⚠ **declared**, limited by the lines (S36) |
 | Custody follows coverage: a lapsed account's files beyond the free prefix are not repaired | `StorageCommits.isCovered` | **owner-side** (S36) |
 

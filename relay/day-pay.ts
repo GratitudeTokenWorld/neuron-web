@@ -36,8 +36,11 @@ const GONE_DAYS = 2;
 const MAX_HOLDERS = 2_000;
 /** Of one person, all devices together. */
 const MAX_PERSON_LINES = 2 * MAX_HOLDERS;
-/** Lines one person may change in a day: each stays for GONE_DAYS. The app changes one every six hours at most (owner-lines.ts). */
-export const MAX_CHANGES_A_DAY = 3_000;
+/**
+ * Lines one person may change in a day: each stays for GONE_DAYS. The app changes one every six hours at most, or once a day when it has many (owner-lines.ts).
+ * A holder's first line and one that ends are not counted: refused, they cost holders their pay and the owner its room, and MAX_PERSON_LINES bounds them.
+ */
+export const MAX_CHANGES_A_DAY = 6_000;
 /** A day is stated this long after it ended, when the last results are in. */
 const STATE_AFTER_MS = STORAGE_EPOCH_MS / 24;
 /** Statements shown in one answer. */
@@ -51,7 +54,7 @@ interface Run { lines: HeldLine[]; days: Map<number, { shelf: DayShelf; salt: st
 interface Net {
   lines: Map<Hex, Map<string, Version[]>>;        // owner → `holder part` → newest first
   owners: Map<Hex, Set<Hex>>;                     // holder → who has a line for it; made from `lines`, for every device asks for its own each hour
-  persons: Map<Hex, Set<Hex>>;                    // person → its accounts with lines; the same
+  persons?: Map<Hex, Set<Hex>>;                   // person → its accounts with lines; the same, made when it is asked for (personsIn)
   changes: { day: number; by: Map<Hex, number> }; // person → lines changed today
   shelves: Map<Hex, Run[]>;                       // holder → its runs
   statements: Map<number, Map<Hex, DayStatement>>;
@@ -65,7 +68,7 @@ interface Net {
   got: Map<Hex, Intake>;
 }
 const nets = new Map<string, Net>();
-const fresh = (): Net => ({ lines: new Map(), owners: new Map(), persons: new Map(), changes: { day: 0, by: new Map() }, shelves: new Map(), statements: new Map(), months: new Map(), closed: new Map(), shown: new Set(), got: new Map() });
+const fresh = (): Net => ({ lines: new Map(), owners: new Map(), changes: { day: 0, by: new Map() }, shelves: new Map(), statements: new Map(), months: new Map(), closed: new Map(), shown: new Set(), got: new Map() });
 const netOf = (network: string): Net => { let n = nets.get(network); if (!n) nets.set(network, n = fresh()); return n; };
 
 const TABLES = ['first', 'lines', 'shelves', 'statements', 'months', 'closed', 'got'] as const;
@@ -115,11 +118,10 @@ export function acceptLines(network: string, raw: unknown, a: Archive, now = Dat
   const after = before + fresh.reduce((s, l) => s + Math.max(0, l.bytes - standing(mine.get(key(l)), today)), 0);
   // A message that only takes away stands, or an owner over its bound could never come under it. One whose lock is dry has no lines, however small.
   if ((after > before && after > PAID_COPIES * reserved) || (reserved === 0 && fresh.some(l => l.bytes > 0))) return 'more-than-reserved';
-  const added = fresh.filter(l => l.bytes > 0 && !mine.has(key(l))).length, all = [...n.persons.get(person) ?? []].reduce((s, o) => s + (n.lines.get(o)?.size ?? 0), 0);
+  const persons = personsIn(n, a, today), added = fresh.filter(l => l.bytes > 0 && !mine.has(key(l))).length, all = [...persons.get(person) ?? []].reduce((s, o) => s + (n.lines.get(o)?.size ?? 0), 0);
   if (added > 0 && (mine.size + added > MAX_HOLDERS || all + added > MAX_PERSON_LINES)) return 'more-than-reserved';
-  if (n.changes.day !== today) n.changes = { day: today, by: new Map() };
-  const changed = (n.changes.by.get(person) ?? 0) + fresh.length;
-  if (changed > MAX_CHANGES_A_DAY) return 'not-now';
+  const changes = fresh.filter(l => l.bytes > 0 && mine.has(key(l))).length, changed = (n.changes.by.get(person) ?? 0) + changes;
+  if (changes > 0 && changed > MAX_CHANGES_A_DAY) return 'not-now';
   n.changes.by.set(person, changed);
   for (const { holder, filesRoot, bytes } of fresh) {
     const k = key({ holder }), had = mine.get(k);
@@ -129,8 +131,23 @@ export function acceptLines(network: string, raw: unknown, a: Archive, now = Dat
     mine.set(k, versions);
     putLine(network, post.owner, k, versions);
   }
-  if (mine.size > 0) { n.lines.set(post.owner, mine); note(n.persons, person, post.owner); }
+  if (mine.size > 0) { n.lines.set(post.owner, mine); note(persons, person, post.owner); }
   return 'stored';
+}
+
+/** Who has which accounts with lines; after a start also how many lines each changed today, or a relay that restarted would take what the others refuse. */
+function personsIn(n: Net, a: Pick<Archive, 'personOf'>, today: number): Map<Hex, Set<Hex>> {
+  const count = n.changes.day === 0;
+  if (n.changes.day !== today) n.changes = { day: today, by: new Map() };
+  if (n.persons && !count) return n.persons;
+  n.persons = new Map();
+  for (const [owner, m] of n.lines) {
+    const p = a.personOf(owner);
+    if (!p) continue;
+    note(n.persons, p, owner);
+    if (count) for (const v of m.values()) for (const x of v.slice(0, -1)) if (x.bytes > 0 && dayOf(x.number) === today) n.changes.by.set(p, (n.changes.by.get(p) ?? 0) + 1);
+  }
+  return n.persons;
 }
 
 const note = (m: Map<Hex, Set<Hex>>, key: Hex, of: Hex): void => { const s = m.get(key); if (s) s.add(of); else m.set(key, new Set([of])); };
@@ -247,12 +264,15 @@ interface Answer { /** Statements from later days than this are there and not in
 
 async function step(network: string, t: Closing): Promise<void> {
   const now = t.now ?? Date.now(), today = dayOf(now), period = payPeriodOf(today), n = netOf(network), { referees, me } = t;
+  /** A wipe came while this waited: what is in hand is the old network's, and would be written into the new one. */
+  const wiped = (): boolean => nets.get(network) !== n;
   if (n.first === undefined) { n.first = period; put(network, 'first', '-', period); }
   const open = (): number => { let p = Math.max(n.first!, period - GIVEN_UP_AFTER + 1); while (p < period && isFinal(n.closed.get(p), referees)) p++; return p; };
 
   // What the others have, and of which days this asks.
   const asked = firstOpenDay(n, open());
   const answers = (await t.ask(`/day-pay?network=${network}&from=${asked}&closed=${open()}`)).filter((x): x is Answer => !!x && typeof x === 'object');
+  if (wiped()) return;
   for (const x of answers) {
     // One of them has been at it for longer: its days need this relay's statement too.
     if (Number.isSafeInteger(x.first) && (x.first as number) < n.first && n.closed.size === 0 && (x.first as number) >= period - COLLECT_PERIODS) { n.first = x.first as number; put(network, 'first', '-', n.first); }
@@ -277,6 +297,7 @@ async function step(network: string, t: Closing): Promise<void> {
     }
   }
   await saved();
+  if (wiped()) return;
   for (const [d, m] of n.statements) if (m.has(me.pub)) n.shown.add(d);
 
   // Days all of them stated.
@@ -284,7 +305,9 @@ async function step(network: string, t: Closing): Promise<void> {
     const p = payPeriodOf(day), month = n.months.get(p) ?? { sums: new Map() as Month, days: new Set<number>() };
     if (n.closed.has(p) || month.days.has(day) || !n.shown.has(day) || !referees.every(r => m.has(r))) continue;
     const all = referees.map(r => m.get(r)!);
-    if (!await haveShelves(network, n, day, all, t)) continue;
+    const here = await haveShelves(network, n, day, all, t);
+    if (wiped()) return;
+    if (!here) continue;
     // A day that cannot be added up must cost that day, at every referee alike: thrown from here it would stop every close after it.
     try { addDay(month.sums, all, (holder, root) => { const r = runOn(n, holder, day); return r?.days.get(day)?.shelf.root.hash === root ? r.lines : []; }); } catch (e) { console.error(`[Pay] ${network} ${day}: pays nobody:`, e); }
     month.days.add(day);
@@ -346,7 +369,9 @@ const warned = new Set<string>();
 async function haveShelves(network: string, n: Net, day: number, all: readonly DayStatement[], t: Closing): Promise<boolean> {
   for (const h of agreedHolders(all)) {
     if (shelfOn(network, h.holder, day)?.root.hash === h.root) continue;
-    for (const raw of await t.ask(`/shelf-day?network=${network}&day=${day}&holder=${h.holder}`)) {
+    const answers = await t.ask(`/shelf-day?network=${network}&day=${day}&holder=${h.holder}`);
+    if (nets.get(network) !== n) return false;
+    for (const raw of answers) {
       const x = raw as { post?: unknown; lines?: HeldLine[] } | null, post = parseShelfPost(x?.post, network, day);
       if (!post || post.shelf.holder !== h.holder || post.shelf.root.hash !== h.root || !Array.isArray(x?.lines) || !isShelfOf(post, x.lines)) continue;
       keepShelf(network, n, h.holder, day, { shelf: post.shelf, salt: post.salt }, x.lines);
@@ -390,8 +415,7 @@ function sweep(network: string, n: Net, t: Closing, period: number, today: numbe
     if (m.size === 0) n.lines.delete(owner);
   }
   n.owners = ownersOf(n.lines);
-  n.persons = new Map();
-  for (const owner of n.lines.keys()) { const p = t.personOf(owner); if (p) note(n.persons, p, owner); }
+  n.persons = undefined;
 }
 function ownersOf(lines: Net['lines']): Net['owners'] {
   const out: Net['owners'] = new Map();

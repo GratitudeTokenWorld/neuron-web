@@ -266,10 +266,35 @@ describe('an owner\'s lines', () => {
   it('a person changes so many lines a day, and has so many, over all their devices; an active one is far from it', () => {
     const devices = Array.from({ length: 200 }, () => generateKeyPair().pub).sort(), max = relays[0].mod.MAX_CHANGES_A_DAY, one = { personOf: () => owner.pub };
     const change = (i: number, by: Key, now: number, bytes = 1 + (i % 2)) => put(signLines({ network: N, owner: by.pub, part: PART, number: now, lines: devices.map(holder => ({ holder, filesRoot: root('x'), bytes })) }, p => sign(p, by.priv)), now, one);
-    const said = Array.from({ length: max / 200 }, (_, i) => change(i, i % 2 ? owner : other, at + i));
+    const said = Array.from({ length: max / 200 + 2 }, (_, i) => change(i, i % 2 ? owner : other, at + i));   // the first of each device are new lines
     expect(said.every(s => s === 'stored')).toBe(true);
-    expect([change(0, owner, at + 100), change(0, h1, at + 100), put(give([[h2, 1]], at + 100, h1), at + 100)]).toEqual(['not-now', 'not-now', 'stored']);   // `h1` is somebody else in the last
+    expect([change(0, owner, at + 100), change(0, h1, at + 100), put(give([[h2, 1]], at + 100, h1), at + 100)]).toEqual(['not-now', 'stored', 'stored']);
+    expect(change(0, owner, at + 101, 0)).toBe('stored');                                              // nor is an end refused
     expect(change(0, owner, at + DAY)).toBe('stored');
+  });
+  it('after a restart it still knows how much a person changed today and has, or the relays would take different lines', async () => {
+    const one = { ...archive, personOf: () => owner.pub }, far = (i: number, k: number) => Array.from({ length: k }, (_, j) => h1.pub.slice(0, -64) + hashHex(utf8ToBytes(`${i} ${j}`))).sort();
+    const give200 = (by: Key, holders: string[], now: number, bytes: number) => relays[0].mod.acceptLines(N, signLines({ network: N, owner: by.pub, part: PART, number: now, lines: holders.map(holder => ({ holder, filesRoot: root('x'), bytes })) }, p => sign(p, by.priv)), { ...one, reservedOf: () => 1e6 }, now);
+    const same = far(0, 200), rounds = relays[0].mod.MAX_CHANGES_A_DAY / 200;
+    for (let i = 0; i <= rounds; i++) expect(give200(owner, same, at + i, 1 + (i % 2))).toBe('stored');
+    for (let i = 1; i < 20; i++) expect(give200(i < 10 ? owner : other, far(i, 200), at + 100 + i, 1)).toBe('stored');   // 4,000 in all
+    await new Promise(r => setTimeout(r, 50));
+    relays[0].mod = await restart(relays[0]);
+    expect(give200(owner, same, at + 200, 5)).toBe('not-now');
+    expect(give200(h1, [h2.pub], at + 201, 1)).toBe('more-than-reserved');
+  });
+  it('a wipe while a step waits for the others leaves nothing of the old network, on disk or in memory', async () => {
+    for (let d = D; d < D + 4; d++) await tick(after(d));
+    const r = relays[0], shown = async () => ((await get(r, `/day-pay?network=${N}&from=0&closed=0`)) as { statements?: unknown[] } | null)?.statements ?? [];
+    expect((await shown()).length).toBeGreaterThan(0);
+    let answer!: (v: unknown[]) => void;
+    const step = r.mod.dayPayTick(N, { ...archive, me: r.key, referees: [r.key.pub], passed: r.passed, storers: r.storers, now: after(D + 4), ask: () => new Promise(res => { answer = res; }) });
+    r.mod.clearDayPay();
+    answer([]);
+    await step;
+    expect(await shown()).toEqual([]);
+    r.mod = await restart(r);
+    expect(await shown()).toEqual([]);
   });
   it('one whose lock is dry gives none, however small, and takes away what it has', () => {
     const dry = { reservedOf: () => 0 };

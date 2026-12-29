@@ -147,7 +147,7 @@ export class OwnerLines {
     if (sized.length > 0) for (const h of own.holders()) {
       if (!plan.has(h) && !unsure.has(h)) { lines.push({ holder: h, filesRoot: NOTHING, bytes: 0 }); this.agreed.delete(`${owner.pub} ${h} ${part}`); }
     }
-    const soon = now - GROWN_AGAIN_MS(own.holders().length), waits = (holder: string, files: readonly PaidFile[]): boolean => {
+    const soon = now - GROWN_AGAIN_MS([own, ...others.map(inPart)].reduce((k, g) => k + g.holders().length, 0)), waits = (holder: string, files: readonly PaidFile[]): boolean => {
       const had = own.alike(holder), kept = this.agreed.get(`${owner.pub} ${holder} ${part}`), cids = new Set(files.map(f => f.cid));
       return !!had && had.bytes > 0 && had.number > soon && files.reduce((n, f) => n + blocks.get(f.cid)!.reduce((s, b) => s + b.size, 0), 0) > had.bytes && (!kept || [...kept].every(c => cids.has(c)));
     };
