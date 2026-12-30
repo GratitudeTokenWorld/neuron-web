@@ -14,7 +14,7 @@ import { bytesToHex } from '../src/engine/core/hash.js';
 import { bytesToBase64 } from '../src/engine/core/block-codec.js';
 import { engineBlockStore } from './engine-blocks.js';
 import {
-  buildEarlierAnswer, buildStartAnswer, selectGenesisBlocks, selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends,
+  buildEarlierAnswer, buildStartAnswer, selectGenesisBlocks, selectProviderBlocks, buildHeadProof, buildTokenProof, findPendingSends, wholeThrough,
 } from './block-queries.js';
 import { fileStore } from './files.js';
 import { holderListsFor } from './holder-lists.js';
@@ -206,5 +206,6 @@ export function handlePendingSends(req: IncomingMessage, res: ServerResponse) {
   // sent, or may mean we slept through it. Ask a peer which it is.
   if (pub && sends.length === 0) requestInboundBackfill(pub, network);
   res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
-  res.end(JSON.stringify({ headIndex, sends }));
+  // `whole`: so a device whose block never arrived here sends it again (network/node/claims.ts).
+  res.end(JSON.stringify({ headIndex, whole: pub ? wholeThrough(engineBlockStore, network, pub) : -1, sends }));
 }

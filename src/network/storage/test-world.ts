@@ -81,7 +81,8 @@ export type Inner = {
 
 export type World = Awaited<ReturnType<typeof world>>;
 export async function world(size: number) {
-  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+  // Always eight in the evening: a test that goes on to the next day must not come 25 hours later because it was started at midnight.
+  vi.useFakeTimers({ toFake: ['Date'], now: Math.floor(Date.now() / (24 * HOUR)) * 24 * HOUR + 20 * HOUR });
   for (const m of ['log', 'warn'] as const) vi.spyOn(console, m).mockImplementation(() => {});
   const topics = new Map<string, Set<EventListener>>();
   const relay = { lists: new Map<string, HolderList>(), withdrawnAt: undefined as number | undefined, answers: true };

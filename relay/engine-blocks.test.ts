@@ -20,7 +20,7 @@ import { EngineRowStore } from './engine-row-store.js';
 /** No provider question is asked of this store. */
 const LIST_ALL = () => true;
 import {
-  buildHeadProof, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous,
+  buildHeadProof, buildTokenProof, deltaRows, findPendingSends, isContiguous, wholeThrough,
 } from './block-queries.js';
 import { pendingFaceUses } from './face-slots.js';
 import { faceDB, provisionalBindings, setFaceDB } from './face.js';
@@ -268,14 +268,20 @@ describe('block queries', () => {
     expect(buildTokenProof(engineBlockStore, 'testnet', 'f'.repeat(64))).toBeNull();
   });
 
-  it('delta / highestIndex / isContiguous', () => {
+  it('delta / wholeThrough / isContiguous', () => {
     const r = '02' + 'aa'.repeat(32);
     const c = chain([r, r, r]);
     for (const b of c.blocks) archiveEngineBlock(bin(b), 'testnet');
     expect(deltaRows(rows(), c.kp.pub, 'testnet', 1).map(x => x.index)).toEqual([2, 3]);
     expect(deltaRows(rows(), c.kp.pub, 'mainnet', -1)).toEqual([]);
-    expect(highestIndex(rows(), 'testnet', c.kp.pub)).toBe(3);
-    expect(highestIndex(rows(), 'testnet', 'nobody')).toBe(-1);
+    expect(wholeThrough(rows(), 'testnet', c.kp.pub)).toBe(3);
+    expect(wholeThrough(rows(), 'testnet', 'nobody')).toBe(-1);
+    // Blocks that arrived without those before them: asked for from the gap on, or the missing one never comes.
+    const late = chain([r, r, r]);
+    for (const i of [1, 3]) archiveEngineBlock(bin(late.blocks[i]!), 'testnet');
+    expect(wholeThrough(rows(), 'testnet', late.kp.pub)).toBe(-1);
+    archiveEngineBlock(bin(late.blocks[0]!), 'testnet');
+    expect(wholeThrough(rows(), 'testnet', late.kp.pub)).toBe(1);
     expect(isContiguous([])).toBe(false);
     expect(isContiguous([{ index: 1 } as EngineRow])).toBe(false);
   });

@@ -88,7 +88,7 @@ describe('archive queries answer from indexes — a request never walks the arch
     expect((head.body.history as string[]).map(blockFromBase64)).toEqual([sender.blocks[0]]);
 
     const pending = get(handlePendingSends, `/pending-sends?network=testnet&pub=${me.pub}`);
-    expect(pending.body).toEqual({ headIndex: 0, sends: [{ sender: sender.pub, blockHash: send.hash, shard: send.shard, type: 'send' }] });
+    expect(pending.body).toEqual({ headIndex: 0, whole: 0, sends: [{ sender: sender.pub, blockHash: send.hash, shard: send.shard, type: 'send' }] });
 
     const token = get(handleToken, `/token?network=testnet&id=${tokenId}`);
     expect(token.status).toBe(200);

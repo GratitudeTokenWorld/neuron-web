@@ -1,16 +1,17 @@
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeAll, beforeEach } from 'vitest';
 
 // Counting fakes for the archive queries Claims makes.
 const archive = vi.hoisted(() => ({
   pendingCalls: 0,
   headProofCalls: 0,
   headIndex: -1,
+  whole: undefined as number | undefined,
   sends: [] as Array<{ sender: string; blockHash: string; shard: number; type: 'send' }>,
 }));
 vi.mock('../account-resolver', () => ({
   fetchPendingSends: async () => {
     archive.pendingCalls++;
-    return { headIndex: archive.headIndex, sends: archive.sends };
+    return { headIndex: archive.headIndex, whole: archive.whole, sends: archive.sends };
   },
   fetchHeadProof: async () => { archive.headProofCalls++; return null; },   // ⇒ fall back to the chain pull
   fetchMintProof: async () => null,
@@ -71,6 +72,47 @@ describe('checkPendingInbound — one archive round trip for the own-head gate',
     const { h } = host();
     await new Claims(h).claimViaProof('me', 's1', 'h1');
     expect(archive.pendingCalls).toBe(1);
+  });
+});
+
+describe('a block of our own that a relay never got', () => {
+  afterEach(() => { archive.whole = undefined; });
+  const sent: number[] = [];
+  const claims = () => {
+    const { h } = host();
+    Object.assign(h.ledger, { getAccountHead: () => ({ index: 3 }), getAccountChain: () => [0, 1, 2, 3].map(index => ({ index })) });
+    Object.assign(h.net, { publishEngineBlock: (b: { index: number }) => { sent.push(b.index); } });
+    (h.localKeys as Map<string, unknown>).set('me', {});
+    return new Claims(h);
+  };
+  beforeEach(() => { sent.length = 0; archive.sends = []; archive.headIndex = 3; });
+
+  it('is sent again from the gap on, though the relay has later ones', async () => {
+    archive.whole = -1;
+    const c = claims();
+    await c.checkPendingInbound('me');
+    expect(sent).toEqual([0, 1, 2, 3]);
+    archive.whole = 3; sent.length = 0;
+    await c.checkPendingInbound('me');
+    expect(sent).toEqual([]);
+  });
+
+  it('three times and no more to one that goes on saying so; again once it has got further', async () => {
+    archive.whole = 2;
+    const c = claims();
+    for (let i = 0; i < 10; i++) await c.checkPendingInbound('me');
+    expect(sent).toEqual([3, 3, 3]);
+    archive.whole = 1; sent.length = 0;
+    await c.checkPendingInbound('me');
+    expect(sent).toEqual([2, 3]);
+  });
+
+  it('nothing for somebody else\'s account, or a relay that does not say', async () => {
+    archive.whole = undefined;
+    await claims().checkPendingInbound('me');
+    archive.whole = -1;
+    await claims().checkPendingInbound('other');
+    expect(sent).toEqual([]);
   });
 });
 

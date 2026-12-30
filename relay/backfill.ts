@@ -17,7 +17,7 @@ import { archiveFileRecord } from './files.js';
 import { acceptHolderList } from './holder-lists.js';
 import { MAX_LISTS_PER_ANSWER } from '../src/engine/content/holder-list.js';
 import { engineBlockStore } from './engine-blocks.js';
-import { highestIndex } from './block-queries.js';
+import { wholeThrough } from './block-queries.js';
 
 export interface PubsubHandle { subscribe(topic: string): void; publish(topic: string, data: Uint8Array): Promise<unknown> }
 
@@ -82,7 +82,7 @@ export function requestRecordBackfill(kind: 'account' | 'file', query: string, n
         console.log(`[Backfill] healed account ${String(rec.pub).slice(0, 12)}… from a peer`);
       } else if (rec && typeof rec.pub === 'string' && hasPendingAccount(network, rec.pub)) {
         // Held: the directory admits it once its open is here (S40 (c)) — so fetch the chain too.
-        requestArchiveBackfill(rec.pub, network, highestIndex(engineBlockStore, network, rec.pub));
+        requestArchiveBackfill(rec.pub, network, wholeThrough(engineBlockStore, network, rec.pub));
       }
     } else if (kind === 'file') {
       const body = await fetchFromPeers(`/files?${query}&network=${network}`);
@@ -132,7 +132,7 @@ export function requestInboundBackfill(pub: string, network: string) {
       + `${pub.slice(0, 12)}… — backfilling their chains`);
     for (const sender of senders) {
       // Through the ordinary limiter, so this cannot fan out without bound.
-      const haveIndex = highestIndex(engineBlockStore, network, sender as string);
+      const haveIndex = wholeThrough(engineBlockStore, network, sender as string);
       requestArchiveBackfill(sender as string, network, haveIndex);
     }
   })();

@@ -337,6 +337,16 @@ export class EngineRowStore extends Map<string, EngineRow> {
     return this.#accounts.get(at(network, accountId))?.head ?? -1;
   }
 
+  /** The last index before the first one missing in `accountId`'s chain, or −1. Asked by every device each minute: no walk unless there is a gap. */
+  whole(network: string, accountId: string): number {
+    const bucket = this.#accounts.get(at(network, accountId));
+    if (!bucket) return -1;
+    if (bucket.at.size === bucket.head + 1) return bucket.head;
+    let i = 0;
+    while (bucket.at.has(i)) i++;
+    return i - 1;
+  }
+
   /** The rows archived at `index` of `accountId` in `network`, first archived first; more than one is a double-spend. */
   atIndex(network: string, accountId: string, index: number): EngineRow[] {
     return (this.#accounts.get(at(network, accountId))?.at.get(index) ?? []).map(k => super.get(k)!);

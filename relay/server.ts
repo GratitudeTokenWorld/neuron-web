@@ -58,6 +58,7 @@ import { loadRecoveryShares, saveRecoveryShares } from './recovery.js';
 import { engineBlockStore, loadEngineBlocks, releaseDeferredEngineBlocks, saveEngineBlocks, setOpenAdmissionPolicy } from './engine-blocks.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { askPeers, requestArchiveBackfill } from './backfill.js';
+import { wholeThrough } from './block-queries.js';
 import { identityPolicy } from '../src/engine/core/trusted-attesters.js';
 import { loadKeyBlobs, saveKeyBlobs } from './keyblobs.js';
 import { loadAccounts, saveAccounts, sweepPendingAccounts } from './accounts.js';
@@ -163,7 +164,7 @@ async function main() {
   }
   // A beacon from a directory-known account whose open we lack: we probably
   // missed its gossip, so ask peers (through the one limiter) — S40's race.
-  onPresenceOpenMissing((network, pub) => requestArchiveBackfill(pub, network, engineBlockStore.head(network, pub)));
+  onPresenceOpenMissing((network, pub) => requestArchiveBackfill(pub, network, wholeThrough(engineBlockStore, network, pub)));
 
   // D14: the judge's worker processes, before HTTP so /judge never answers
   // without them. A pool that cannot start leaves a relay that cannot attest —

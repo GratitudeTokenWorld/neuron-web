@@ -8,7 +8,7 @@ import { selectDiscoveryBlocks } from '../src/engine/content/provider-discovery.
 import { MAX_OFFLINE_MS } from '../src/engine/content/provider-ledger.js';
 import { EngineRowStore, type EngineRow } from './engine-row-store.js';
 import {
-  buildEarlierAnswer, buildHeadProof, buildStartAnswer, buildTokenProof, deltaRows, findPendingSends, highestIndex, isContiguous, selectProviderBlocks,
+  buildEarlierAnswer, buildHeadProof, buildStartAnswer, buildTokenProof, deltaRows, findPendingSends, isContiguous, selectProviderBlocks, wholeThrough,
 } from './block-queries.js';
 import { TestChain, b64Of } from './test-chains.js';
 import { generateKeyPair } from '../src/engine/core/keys.js';
@@ -206,7 +206,8 @@ function expectAgreement(
     for (const pub of pubs) {
       expect(store.chain(network, pub)).toEqual(scan.chain(rows, pub, network));
       expect(findPendingSends(store, network, pub)).toEqual(scan.pending(rows, network, pub));
-      expect(highestIndex(store, network, pub)).toBe(scan.pending(rows, network, pub).headIndex);
+      const held = new Set(scan.chain(rows, pub, network).map(r => r.index));
+      expect(wholeThrough(store, network, pub)).toBe([...Array(held.size + 1).keys()].find(i => !held.has(i))! - 1);
       for (let have = -1; have <= 8; have++) {
         expect(deltaRows(store, pub, network, have)).toEqual(scan.delta(rows, pub, network, have));
       }

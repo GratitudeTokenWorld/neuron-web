@@ -19,7 +19,7 @@ export interface ClaimHost {
   ledger: Pick<EngineLedger,
     | 'isEquivocated' | 'createReceive' | 'createReceiveNft' | 'addBlock'
     | 'getUnclaimedForAccount' | 'getUnclaimedNftsForAccount' | 'transferSettled' | 'getAccountHead'
-    | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'getShardOf' | 'network'>;
+    | 'getAccountChain' | 'getNftInfo' | 'registerVerifiedMint' | 'registerVerifiedSend' | 'getShardOf' | 'network'>;
   net: Pick<Libp2pNetwork, 'publishEngineBlock' | 'saveEngineBlock' | 'subscribeEngineShard'>;
   /** Keyed by engine accountId; app keys (the engine signer is derived). */
   localKeys: ReadonlyMap<string, KeyPair>;
@@ -35,7 +35,12 @@ export interface ClaimHost {
   ownWriteGate?(): OwnWriteGate | undefined;
 }
 
+/** Times a missing block is sent again to relays that go on saying they lack it, and most blocks at once. A relay that lies costs no more. ASSUMED. */
+const SEND_AGAIN = 3, SEND_AGAIN_BLOCKS = 256;
+
 export class Claims {
+  /** Own accounts a relay lacks blocks of: from where, and how often they were sent for it. One entry an own account. */
+  private readonly lacking = new Map<string, { whole: number; times: number }>();
   /** Answers a server's gate counted (enough relays stated them); weak, so nothing to sweep. */
   private readonly counted = new WeakSet<PendingSendsResult>();
 
@@ -141,6 +146,7 @@ export class Claims {
     const { ledger } = this.host;
     try {
       let pending = await fetchPendingSends(this.host.bases(), pub, ledger.network);
+      this.sendWhatRelaysLack(pub, pending.whole);
       // A server counts a head only from enough relays (ownChainIsCurrent): asked once here, for every send below.
       const gate = this.host.ownWriteGate?.();
       if (gate && pending.sends.length > 0) {
@@ -164,6 +170,21 @@ export class Claims {
         if (!await this.claimViaProof(pub, h.sender, h.blockHash, pending)) this.host.resync(h.sender, h.blockHash);
       }
     } catch { /* best-effort — the 60s backstop retries */ }
+  }
+
+  /**
+   * Gossip promises nothing: a new account's first block goes out before the relays have joined its shard's topic, and nobody
+   * sends it again. Without it the relay has no such account: it can neither be paid nor store, and loses its face slot.
+   */
+  private sendWhatRelaysLack(pub: string, whole: number | undefined): void {
+    if (whole === undefined || !this.host.localKeys.has(pub)) return;
+    const missing = this.host.ledger.getAccountChain(pub).filter(b => b.index > whole);
+    if (missing.length === 0) { this.lacking.delete(pub); return; }
+    const before = this.lacking.get(pub), times = before?.whole === whole ? before.times + 1 : 1;
+    this.lacking.set(pub, { whole, times });
+    if (times > SEND_AGAIN) return;
+    console.log(`[Claims] a relay has ${pub.slice(0, 12)}… only through #${whole}: sent again from there`);
+    for (const b of missing.slice(0, SEND_AGAIN_BLOCKS)) this.host.net.publishEngineBlock(b);
   }
 
   /**

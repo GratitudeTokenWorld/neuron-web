@@ -175,9 +175,9 @@ export function findPendingSends(store: EngineRowStore, network: string, pub: st
   return { headIndex: store.head(network, pub), sends };
 }
 
-/** The highest index we hold for `accountId` in `network`, or −1. */
-export function highestIndex(store: EngineRowStore, network: string, accountId: string) {
-  return store.head(network, accountId);
+/** How far our copy of the chain is whole from its first block, or −1: where to ask from. After the highest, a block missing below it is never asked for. */
+export function wholeThrough(store: EngineRowStore, network: string, accountId: string): number {
+  return store.whole(network, accountId);
 }
 
 /** An archived chain's tail past `haveIndex`, in order — what a delta request is served. */

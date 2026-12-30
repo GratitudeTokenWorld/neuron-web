@@ -1,3 +1,4 @@
+import { parseName } from '../engine/core/sub-accounts';
 import { verify as engineVerify } from '../engine/core/keys';
 import { verifyBlock, type Block } from '../engine/core/block';
 import { blockFromBase64 } from '../engine/core/block-codec';
@@ -189,7 +190,7 @@ export async function resolveAccountDetailed(
   for (const r of results) {
     if (r.status !== 'fulfilled') continue;
     const rec = r.value;
-    if (!rec || typeof rec !== 'object' || !rec.pub || !rec.username) continue;
+    if (!rec || typeof rec !== 'object' || !rec.pub || !parseName(String(rec.username))) continue;   // a name is shown to people: letters, digits, hyphens and one dot
     if (!verifyAccountRecordSig(rec)) continue; // forged/unsigned → not an answer, so not a dissent
     // The username asked for must be the one the record binds (a relay must not
     // answer "alice" with a valid record for "mallory").
@@ -228,6 +229,8 @@ export interface PendingSendsResult {
    * from a deliberate double-spend and freezes the account network-wide.
    */
   headIndex: number;
+  /** How far the relay that has least of it holds the asking account's chain without a gap; absent if none said. */
+  whole?: number;
   sends: PendingSendHint[];
 }
 
@@ -250,22 +253,23 @@ export async function fetchPendingSends(
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) throw new Error(`pending-sends ${res.status}`);
-      return (await res.json()) as { headIndex?: number; sends?: PendingSendHint[] } | PendingSendHint[];
+      return (await res.json()) as { headIndex?: number; whole?: number; sends?: PendingSendHint[] } | PendingSendHint[];
     }),
   );
   const byHash = new Map<string, PendingSendHint>();
-  let headIndex = -1;
+  let headIndex = -1, whole: number | undefined;
   for (const r of results) {
     if (r.status !== 'fulfilled' || !r.value) continue;
     // Tolerate the pre-headIndex relay shape (bare array) during rollout.
-    const body = Array.isArray(r.value) ? { headIndex: -1, sends: r.value } : r.value;
+    const body = Array.isArray(r.value) ? { headIndex: -1, whole: undefined, sends: r.value } : r.value;
     headIndex = Math.max(headIndex, Number(body.headIndex ?? -1));
+    if (Number.isSafeInteger(body.whole)) whole = Math.min(whole ?? Infinity, Math.max(-1, body.whole!));
     for (const hint of body.sends ?? []) {
       if (!hint || typeof hint.sender !== 'string' || typeof hint.blockHash !== 'string') continue;
       byHash.set(hint.blockHash, hint);
     }
   }
-  return { headIndex, sends: [...byHash.values()] };
+  return { headIndex, ...(whole !== undefined && { whole }), sends: [...byHash.values()] };
 }
 
 /**
