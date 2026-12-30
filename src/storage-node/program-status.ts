@@ -36,6 +36,8 @@ export interface StatusFigures {
   peerId: Known<string>;
   /** Taking in nothing new, and why; what is held is still served. */
   paused: Pause;
+  /** Set to leave: whose files still count on it, as the relays say; null when it is not leaving. */
+  leaving: Known<{ people: number; bytes: number }> | null;
   /** The account behind the blocks; null with the local disk alone. */
   account: AccountFigures | null;
 }
@@ -131,6 +133,9 @@ export function formatStatus(f: StatusFigures | null): string {
     ...f.pay !== NOT_KNOWN && f.pay.waiting ? [['ready for the account', `${f.pay.waiting.amount} milli-UNIT: open the main account before ${f.pay.waiting.until}`] as [string, string]] : [],
     ['reachable from outside', f.reachableFromOutside === NOT_KNOWN ? NOT_KNOWN : f.reachableFromOutside ? 'yes' : 'no'],
     ['paused', formatPause(f.paused)],
+    ...f.leaving === null ? [] : [['leaving', f.leaving === NOT_KNOWN ? 'yes; whether files still count on it: not known, keep it running'
+      : f.leaving.people === 0 ? 'yes: no file counts on it any more, it can be switched off'
+        : `yes: files of ${f.leaving.people} person(s) still count on it (${bytes(f.leaving.bytes)}), keep it running`] as [string, string]],
     ...f.account ? accountRows(f.account) : [],
   ];
   return rows.map(([k, v]) => `${`${k}:`.padEnd(24)}${v}\n`).join('');

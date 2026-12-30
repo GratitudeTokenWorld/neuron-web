@@ -52,6 +52,8 @@ export class ProviderPresence {
     onBackings?: (envelope: SignedPresence) => void;
     /** Since when this node has been paused, on its own clock, or 'full' (D33.3); unset in the browser, which never is. */
     paused?: () => number | 'full' | undefined;
+    /** Can all it holds be read now? Then it is checked and paid, though it takes in nothing new. Unset: unless paused since a time. */
+    servesAll?: () => boolean;
   }) {}
 
   /**
@@ -86,8 +88,8 @@ export class ProviderPresence {
       ...(backings.length > 0
         ? { backings, backingsSignature: signStorageMsg(backingsPayload(ledger.network, beacon, backings), keys) } : {}),
     };
-    // A device that stores for others, and is not paused, offers to check others tomorrow.
-    if ((provider?.capacityGB ?? 0) > 0 && paused === undefined) envelope.checkMe = this.checkMe(pub, keys, ts);
+    // A device that stores for others, and can serve all of it, offers to check others tomorrow. One that is only full does (S88).
+    if ((provider?.capacityGB ?? 0) > 0 && (this.deps.servesAll?.() ?? typeof paused !== 'number')) envelope.checkMe = this.checkMe(pub, keys, ts);
     this.accept(envelope);                      // our own routing, without a round trip
     await this.deps.post?.(envelope);
   }

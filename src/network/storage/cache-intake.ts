@@ -33,6 +33,8 @@ export interface IntakeDeps {
   store: SmokeStore;
   localKeys: Map<string, KeyPair>;
   servesFromThisDevice: (pub: string) => boolean;
+  /** This node is going for good: it takes in nothing. */
+  leaving?: () => boolean;
   localDeviceId: () => string;
   /**
    * Is this CID part of a file this node uploaded and tracks (primary or inner)?
@@ -396,6 +398,11 @@ export class CacheIntake {
     const provider = ledger.storageProviders.get(myProviderPub);
     if (!provider || provider.capacityGB === 0) {
       console.warn(`[StorageManager] Ignoring cache request: ${myProviderPub.slice(0, 12)}… is not a registered provider here`);
+      return;
+    }
+
+    if (this.deps.leaving?.()) {
+      console.warn('[StorageManager] Ignoring cache request: this node is leaving');
       return;
     }
 

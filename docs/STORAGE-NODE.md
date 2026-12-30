@@ -42,6 +42,7 @@ leave files the service cannot read.
 | `markDir` | a note that this key has been used, outside `dataDir`; on another disk if you can |
 | `blocksDir` | the stored blocks; by default inside `dataDir`. One node per directory |
 | `offerGB` | the space you offer, in GB (1 GB = 1024³ bytes) |
+| `leaving` | `true` when you want to switch this server off for good; see *Switching it off for good* |
 | `label` | the device's name in your account; by default the host name |
 | `relays` | the relays to use; by default the ones the app uses |
 | `udpPorts` | `[first, last]`: the UDP ports to use, so that a firewall can open just those |
@@ -116,7 +117,7 @@ supported yet.
 - **Never run two copies of the same `dataDir`**, for example a server and its restored backup. Two writers on one
   account freeze it for good. A backup older than the last block refuses to start for this reason.
 - **Lowering `offerGB`** works down to what the node holds for files. Below that it refuses to start, because it would
-  delete copies that people count on. There is no command yet to hand those copies over and leave.
+  delete copies that people count on. To give those copies up, let the server leave.
 - **A damaged or missing block** takes its file off the list of what you hold; the file's other blocks stay as spares and
   are reused if the block comes back.
 - **While a relay is down**, the node keeps serving files. It writes nothing new to its chain until most of its relays
@@ -125,3 +126,16 @@ supported yet.
   a disk not mounted yet, for as long as it takes. It stops (exit code 78) on what only you can fix.
 - **After a network reset** it stops and keeps its data. Move `dataDir`, `markDir` and `blocksDir` away, and set it up
   again as a new device.
+
+## Switching it off for good
+
+1. Set `"leaving": true` in the settings and restart the service. The server takes in nothing new. It keeps serving what
+   it holds, and is still paid for it, while other devices copy its files.
+2. Wait until `status` says `leaving: yes: no file counts on it any more`. That takes as long as the people whose files
+   you hold take to open the app: only their own devices choose who replaces you.
+3. Stop the service, and remove the device in the app under Account → Devices.
+
+You may stop earlier. The files are then like those of any device that disappeared: copied from the others that have
+them, but later. In a network with fewer than eleven people who store, nobody can replace you, and `status` never says so.
+
+To stay after all, remove `leaving` and restart: the files you still hold count again.
