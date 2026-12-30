@@ -164,7 +164,7 @@ describe('/providers lists registered providers this relay has heard from lately
     expect(engineBlockStore.listedProviders('testnet')).toBe(0);
     // Unlisted is not forgotten: the beacon still routes for its lease, and the block stays archived.
     expect(lookupPresence('testnet', [p.chain.pub], now + DISCOVERY_LISTED_MS + 1)).toHaveLength(1);
-    expect(engineBlockStore.has(p.reg.hash)).toBe(true);
+    expect(engineBlockStore.has(`testnet:${p.reg.hash}`)).toBe(true);
 
     const later = now + DISCOVERY_LISTED_MS + 2;
     acceptPresence(beaconOf(p.chain, later), 'testnet', later, () => true);

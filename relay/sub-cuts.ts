@@ -28,6 +28,7 @@ import { durableSaver } from './persist.js';
 import { outcomeOf, RECALL_REQUEST_SKEW_MS, settledThrough } from './send-outcomes.js';
 import { readJsonBody } from './http-util.js';
 import { CHECKPOINT_IP_MAX, PRESENCE_IP_WINDOW_MS, checkAndRecordIp, getClientIp, ipCheckpointLog } from './rate-limit.js';
+import { forgetNetwork } from './network-keys.js';
 
 interface SubRec { covered?: number; cut?: { index: number; hash: string } }
 
@@ -143,4 +144,4 @@ export async function loadSubCuts(file = SUB_CUTS_FILE): Promise<void> {
 export function saveSubCuts(file = SUB_CUTS_FILE): Promise<void> { return saver.save(file); }
 
 /** Wipe (generation bump), and tests. */
-export function clearSubCuts(): void { table.clear(); version++; saver.mark(); }
+export function clearSubCuts(network?: string): void { forgetNetwork(network, table); version++; saver.mark(); }

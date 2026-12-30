@@ -1,5 +1,5 @@
 /**
- * Operators, the reset epoch ("generation") and the network wipe. Owns
+ * Operators, the reset epoch ("generation") and the wipe, all of the testnet: no other network is ever reset. Owns
  * `operators` and `currentGeneration`; the wipe reaches into every other store
  * through that store's own clear function.
  */
@@ -26,10 +26,11 @@ import { clearAccounts } from './accounts.js';
 import { clearFiles } from './files.js';
 import { clearHolderLists } from './holder-lists.js';
 import { clearPresence } from './presence.js';
-import { clearProbeResults } from './calibration.js';
-import { eraseTestnetFaces, faceDB } from './face.js';
+import { forgetProbeResults } from './calibration.js';
+import { eraseFaces } from './face.js';
 import { pendingFaceUses } from './face-slots.js';
 import { clearTickets } from './judge/tickets.js';
+import { forgetNetwork } from './network-keys.js';
 
 // ── Operators: first OPERATOR_COUNT accounts attested ─────────────────────────
 let operators: string[] = []; // ordered accountIds; only these can wipe the relay
@@ -50,47 +51,36 @@ export async function loadOperators() {
   operators = await readStoredList<string>(OPERATORS_FILE);
   if (operators.length) console.log(`[Attester] Loaded ${operators.length} operator(s)`);
 }
-export function recordOperator(accountId: string) {
-  if (operators.length >= OPERATOR_COUNT || operators.includes(accountId)) return;
+export function recordOperator(network: string, accountId: string) {
+  if (network !== 'testnet' || operators.length >= OPERATOR_COUNT || operators.includes(accountId)) return;
   operators.push(accountId);
   atomicWrite(OPERATORS_FILE, JSON.stringify(operators));
   console.log(`[Attester] operator #${operators.length}: ${accountId.slice(0, 12)}…`);
 }
 
+/** What holds records of accounts, each emptied of one network's (S62). A new store joins this list. */
+const STORES: ReadonlyArray<(network: string) => void> = [
+  clearEngineBlocks, clearCosignerLedgers, clearSendOutcomes, clearSubCuts, clearUnseen, clearUbiPot, clearAttendance,
+  clearDayChecks, clearDayPay, clearOwnChecks, clearKeyBlobs, clearRecoveryShares, clearUsernames, clearAccounts,
+  clearFiles, clearHolderLists, clearPresence, forgetProbeResults, clearTickets,
+  n => forgetNetwork(n, pendingFaceUses),
+];
+
 /**
- * The full network wipe (operator-signed reset, or a peer relay at a higher
- * generation). Clears every account-derived store, testnet faces included: no
- * biometrics of people without an account (S59). Never run by a software update.
- * Re-elects operators, whose old accounts the wipe made unrecoverable.
+ * The full testnet wipe (operator-signed reset, or a peer relay at a higher
+ * generation). Clears every account-derived testnet store, its faces included:
+ * no biometrics of people without an account (S59). Never run by a software
+ * update, and never touches another network. Re-elects operators, whose old
+ * accounts the wipe made unrecoverable.
  */
-export function performNetworkWipe(newGeneration: number, source: string) {
-  clearEngineBlocks();
-  clearCosignerLedgers();
-  clearSendOutcomes();
-  clearSubCuts();
-  clearUnseen();
-  clearUbiPot();
-  clearAttendance();
-  clearDayChecks();
-  clearDayPay();
-  clearOwnChecks();
-  backfill.clear();   // the generation changed; what we could not find no longer means anything
-  clearKeyBlobs();
-  clearRecoveryShares();
-  clearUsernames();                                     // free the names
-  clearAccounts();                                      // wipe the directory too
-  clearFiles();                                         // and the file index
-  clearHolderLists();
-  clearPresence();                                      // beacons name accounts that no longer exist
-  clearProbeResults();                                  // so do calibration results and their opens
-  for (const e of faceDB()) { e.count = 0; e.bound = {}; delete e.meta; delete e.released; delete e.releasedAt; }
-  pendingFaceUses.clear();                              // provisional holds are moot now
-  clearTickets();                                       // D14 picks name destroyed accounts
-  eraseTestnetFaces().catch((e) => console.error('[FaceVerify] ⚠ faces NOT erased from disk:', e));   // reindexes
+export function performTestnetWipe(newGeneration: number, source: string) {
+  for (const clear of STORES) clear('testnet');
+  backfill.clear();   // what we could not find no longer means anything; at worst the other network asks once more
+  eraseFaces('testnet').catch((e) => console.error('[FaceVerify] ⚠ faces NOT erased from disk:', e));   // reindexes
   operators = []; atomicWrite(OPERATORS_FILE, JSON.stringify(operators));
   currentGeneration = newGeneration;
   atomicWrite(GENERATION_FILE, JSON.stringify(currentGeneration));
-  console.log(`[Archive] WIPED by ${source} → generation ${currentGeneration}`);
+  console.log(`[Archive] testnet WIPED by ${source} → generation ${currentGeneration}`);
 }
 
 /**
@@ -103,7 +93,7 @@ export function handleResetMessage(network: string, m: Record<string, unknown>) 
   const ok = m.operatorPub && operators.includes(m.operatorPub as string) &&
     engineVerify(String(m.signature || ''), `reset:${m.generation}:${m.resetAt}`, m.operatorPub as string);
   if (!ok) { console.log('[Archive] Ignored reset — not an authorized operator'); return; }
-  performNetworkWipe(Number(m.generation) || currentGeneration + 1,
+  performTestnetWipe(Number(m.generation) || currentGeneration + 1,
     `operator ${String(m.operatorPub).slice(0, 12)}…`);
 }
 
@@ -124,7 +114,7 @@ export async function followPeerGenerations() {
       if (!res.ok) continue;
       const info = await res.json() as { generation?: unknown };
       if (typeof info.generation === 'number' && info.generation > currentGeneration) {
-        performNetworkWipe(info.generation, `peer relay ${base} (generation follower)`);
+        performTestnetWipe(info.generation, `peer relay ${base} (generation follower)`);
         break; // one wipe is enough — the rest agree or will follow
       }
     } catch { /* peer unreachable — try again next tick */ }

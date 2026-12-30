@@ -20,7 +20,8 @@ import { trimOldest } from '../src/engine/net/bounded-store.js';
 import { ARCHIVE_ENABLED, KEYBLOBS_FILE, dlog } from './config.js';
 import { MAX_FUTURE_SKEW_MS } from './files.js';
 import { atomicWrite, readStoredList } from './persist.js';
-import { usernameRegistry, type UsernameClaim } from './usernames.js';
+import { nameKey, usernameRegistry, type UsernameClaim } from './usernames.js';
+import { forgetNetwork } from './network-keys.js';
 
 export type KeyBlob = Record<string, unknown>;
 
@@ -40,7 +41,6 @@ export const keyBlobStore = new Map<string, KeyBlob>();
 /** `${network}:${username}` → the pub holding that name. A hint: holderOf re-checks it against the store. */
 const nameHolder = new Map<string, string>();
 const blobKey = (network: string, pub: unknown) => `${network}:${String(pub)}`;
-const nameKey = (network: string, username: string) => `${network}:${username}`;
 let keyBlobDirty = false;
 export const blobTs = keyBlobTs;
 
@@ -61,8 +61,8 @@ function rebuildNameIndex() {
   for (const b of keyBlobStore.values()) nameHolder.set(nameKey(String(b.network), String(b.username)), String(b.pub));
 }
 
-const isClaimant = (registry: ReadonlyMap<string, UsernameClaim>, username: unknown, pub: unknown) =>
-  String(registry.get(String(username))?.accountId ?? '').toLowerCase() === String(pub);
+const isClaimant = (registry: ReadonlyMap<string, UsernameClaim>, network: unknown, username: unknown, pub: unknown) =>
+  String(registry.get(nameKey(String(network), String(username)))?.accountId ?? '').toLowerCase() === String(pub);
 
 export async function loadKeyBlobs() {
   for (const b of await readStoredList<KeyBlob>(KEYBLOBS_FILE)) {
@@ -109,8 +109,8 @@ export function archiveKeyBlob(
   // Who may hold this NAME here. The attested registry is authoritative; with
   // no claim, the first verified holder keeps it (a later stranger cannot take
   // over GET ?username=).
-  const claim = registry.get(username);
-  if (claim?.accountId && !isClaimant(registry, username, pub)) return 'name-taken';
+  const claim = registry.get(nameKey(network, username));
+  if (claim?.accountId && !isClaimant(registry, network, username, pub)) return 'name-taken';
   const holder = holderOf(network, username);
   if (holder && holder !== pub) {
     if (!claim?.accountId) return 'name-taken';
@@ -132,7 +132,7 @@ export function archiveKeyBlob(
   // dormant honest accounts: rows whose pub the registry attests for their name
   // go last.
   const dropped = trimOldest(keyBlobStore, MAX_KEY_BLOBS, KEY_BLOB_TRIM_HEADROOM,
-    (b) => keyBlobTs(b) - (isClaimant(registry, b.username, b.pub) ? 0 : UNATTESTED_AGE_PENALTY));
+    (b) => keyBlobTs(b) - (isClaimant(registry, b.network, b.username, b.pub) ? 0 : UNATTESTED_AGE_PENALTY));
   if (dropped > 0) {
     rebuildNameIndex();
     console.log(`[Archive] Key-blob store at cap — dropped ${dropped} oldest blob(s), unattested first`);
@@ -150,10 +150,10 @@ export function findKeyBlob(
   const holder = holderOf(network, username);
   if (!holder) return null;
   // A claim that arrived after the holder did: never answer the name with a non-claimant.
-  const claim = registry.get(username);
-  if (claim?.accountId && !isClaimant(registry, username, holder)) return null;
+  const claim = registry.get(nameKey(network, username));
+  if (claim?.accountId && !isClaimant(registry, network, username, holder)) return null;
   return keyBlobStore.get(blobKey(network, holder)) ?? null;
 }
 
 /** Wipe. */
-export function clearKeyBlobs() { keyBlobStore.clear(); nameHolder.clear(); keyBlobDirty = true; }
+export function clearKeyBlobs(network?: string) { forgetNetwork(network, keyBlobStore, nameHolder); keyBlobDirty = true; }

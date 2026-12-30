@@ -77,10 +77,10 @@ export class Journal {
   /** Applied and durable when it returns. */
   putNow(table: string, key: string, value: unknown): void { this.flush([this.record(table, key, value)], true); }
 
-  /** Empties `tables`, durably. */
-  clear(tables: readonly string[]): void {
+  /** Empties `tables`, durably; with `prefix`, only of the keys that begin with it. */
+  clear(tables: readonly string[], prefix = ''): void {
     this.flush([], true);
-    for (const t of tables) this.tables.delete(t);
+    for (const t of tables) for (const k of this.tables.get(t)?.keys() ?? []) if (k.startsWith(prefix)) this.tables.get(t)!.delete(k);
     this.guard(() => this.compact());
   }
 

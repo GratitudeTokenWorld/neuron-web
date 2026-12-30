@@ -9,6 +9,7 @@ import { MAX_ATTESTATION_TTL_MS } from '../src/engine/core/attestation.js';
 import type { Lock } from '../src/engine/content/escrow.js';
 import { UNSEEN_LOCKS_FILE } from './config.js';
 import { durableSaver } from './persist.js';
+import { forgetNetwork } from './network-keys.js';
 
 /** Different statements over one head: one a day while another relay is down and none can be written. ASSUMED. */
 export const MAX_UNSEEN = 120;
@@ -78,4 +79,4 @@ export async function loadUnseen(file = UNSEEN_LOCKS_FILE): Promise<void> {
 /** Resolves once everything noted so far is on disk; rejects if it could not be. */
 export function saveUnseen(file = UNSEEN_LOCKS_FILE): Promise<void> { return saver.save(file); }
 /** Wipe (generation bump), and tests. */
-export function clearUnseen(): void { table.clear(); askers.clear(); saver.mark(); }
+export function clearUnseen(network?: string): void { forgetNetwork(network, table, askers); saver.mark(); }

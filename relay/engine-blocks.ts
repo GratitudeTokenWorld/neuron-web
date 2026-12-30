@@ -24,6 +24,7 @@ import { checkpointPolicyFrom } from '../src/engine/core/checkpoint.js';
 import { mintsItsToken } from '../src/engine/core/nft.js';
 import { STORAGE_EPOCH_MS } from '../src/engine/content/provider-ledger.js';
 import { MAX_SUBS_PER_PARENT, subOpenError } from '../src/engine/core/sub-accounts.js';
+import { forgetNetwork } from './network-keys.js';
 
 export type { EngineRow };
 
@@ -31,7 +32,7 @@ let engineStoreDirty = false;
 /** Bumped on every archive change: the checkpoint cosigner's ledger (checkpoints.ts) rebuilds only when it moved. */
 let archiveVersion = 0;
 export function engineArchiveVersion(): number { return archiveVersion; }
-// hash → { accountId, index, shard, network, block (binary), type?, recipient?, tokenId? },
+// `network:hash` → { accountId, index, shard, network, block (binary), type?, recipient?, tokenId? },
 // indexed for the archive queries (engine-row-store.ts).
 // Discovery lists only providers whose presence this relay has heard lately
 // (presence.ts → DISCOVERY_LISTED_MS); the presence sweep is that ring's remover.
@@ -227,7 +228,7 @@ export async function loadEngineBlocks() {
       const block = decodeBlock(r.bytes);
       if (!verifyBlock(block) || !wellFormedForArchive(block) || !admissibleOpen(block, r.network)) { dropped++; continue; }
       const row = rowOf(block, r.bytes, r.network);
-      engineBlockStore.set(row.hash, row);
+      engineBlockStore.put(row);
       announceFork(row);
       archiveVersion++;
       const policy = checkpointPolicyFrom(admissionPolicy(r.network));
@@ -253,15 +254,15 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   let block;
   try { block = decodeBlock(bytes); } catch { return; }
   if (!verifyBlock(block) || !wellFormedForArchive(block)) return;
-  if (engineBlockStore.has(block.hash)) return;
+  if (engineBlockStore.byHash(network, block.hash)) return;
   if (!admissibleOpen(block, network)) return;
   // T2 at first sight only — loadEngineBlocks never applies it, so a reload
   // cannot drop what was admitted. A far-future block would otherwise be
   // served to every asker as current history.
-  if (!deferredBlocks.admit({ hash: block.hash, timestamp: block.timestamp, bytes, network }, now)) return;
+  if (!deferredBlocks.admit({ hash: `${network}:${block.hash}`, timestamp: block.timestamp, bytes, network }, now)) return;
   // A copy: `bytes` may be a view into a larger gossip message.
   const row = rowOf(block, bytes.slice(), network);
-  engineBlockStore.set(block.hash, row);
+  engineBlockStore.put(row);
   announceFork(row);
   engineStoreDirty = true;
   archiveVersion++;
@@ -273,7 +274,7 @@ export function archiveEngineBlock(bytes: Uint8Array, network: string, now = Dat
   backfill.settle(`${network}:${block.accountId}`);
   // The account exists — its face slot is now held for good (face-slots.ts).
   if (block.index === 0) {
-    pendingFaceUses.delete(block.accountId);
+    pendingFaceUses.delete(`${network}:${block.accountId}`);
     noteOpenArchived(network, block.accountId);
     admitPendingAccount(network, block.accountId);   // its directory record may have won the race (S40 (c))
   }
@@ -289,8 +290,11 @@ export function releaseDeferredEngineBlocks(now = Date.now()) {
 export function deferredEngineBlockCount(): number { return deferredBlocks.size; }
 
 /** Wipe: the archive (its indexes go with it). */
-export function clearEngineBlocks() {
+export function clearEngineBlocks(network?: string) {
+  // Refilled, not deleted from: a chain taken out block by block has its head looked for again each time.
+  const kept = network === undefined ? [] : [...engineBlockStore.values()].filter(r => r.network !== network);
   engineBlockStore.clear(); engineStoreDirty = true; archiveVersion++;
-  subsByParent.clear(); openedOn.clear(); mainOfSub.clear();
-  deferredBlocks.clear();
+  for (const r of kept) engineBlockStore.put(r);
+  forgetNetwork(network, subsByParent, openedOn, mainOfSub);
+  deferredBlocks.drop(b => network === undefined || b.network === network);
 }

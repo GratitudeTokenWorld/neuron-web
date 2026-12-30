@@ -29,6 +29,7 @@ import {
   checkAndRecordIp, getClientIp, ipCalibrationGetLog, ipCalibrationPostLog,
   CALIBRATION_GET_IP_MAX, CALIBRATION_POST_IP_MAX, PRESENCE_IP_WINDOW_MS,
 } from './rate-limit.js';
+import { ofNetwork } from './network-keys.js';
 
 /**
  * Results held at once, all networks. ASSUMED: each costs ~0.4 KB plus, at
@@ -168,6 +169,11 @@ export function sweepProbeResults(now = Date.now()): number {
 
 /** Held opens — for tests: every one must back a held result. */
 export function heldProberOpens(): number { return proberOpens.size; }
+
+/** A reset: one network's results, and the opens they rest on. */
+export function forgetProbeResults(network: string) {
+  for (const key of [...probeResultStore.keys()]) if (ofNetwork(key, network)) drop(key);
+}
 
 /** Empty the store and draw a new salt — or set one (tests). */
 export function clearProbeResults(salt: Uint8Array = randomBytes(32)) {

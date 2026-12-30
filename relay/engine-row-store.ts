@@ -292,6 +292,13 @@ export class EngineRowStore extends Map<string, EngineRow> {
     this.discoveryRingKey = ringKey ?? bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
   }
 
+  /**
+   * Filed under its network and hash: only a genesis names its network, so anybody can post a stranger's later block
+   * on the other network's topic, and one file for both would then refuse the real one (S87).
+   */
+  put(row: EngineRow): this { return this.set(`${row.network}:${row.hash}`, row); }
+  byHash(network: string, hash: string): EngineRow | undefined { return super.get(`${network}:${hash}`); }
+
   override set(key: string, row: EngineRow): this {
     const prior = this.#filed.get(key);
     if (prior) this.#unfile(key, prior);

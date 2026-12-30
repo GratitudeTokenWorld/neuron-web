@@ -20,24 +20,24 @@ describe('sub-account admission', () => {
     const main = new TestChain();
     const early = subOf(main.kp);
     archiveEngineBlock(encodeBlock(early.block), 'testnet');
-    expect(engineBlockStore.has(early.block.hash)).toBe(false);          // the main's open is not archived yet
+    expect(engineBlockStore.has(`testnet:${early.block.hash}`)).toBe(false);          // the main's open is not archived yet
     archiveEngineBlock(encodeBlock(main.blocks[0]!), 'testnet');
     archiveEngineBlock(encodeBlock(early.block), 'testnet');
-    expect(engineBlockStore.has(early.block.hash)).toBe(true);
+    expect(engineBlockStore.has(`testnet:${early.block.hash}`)).toBe(true);
     expect(engineBlockStore.hasOpen('testnet', early.child.pub)).toBe(true);   // presence/discovery see a device
     const deep = subOf(early.child);
     archiveEngineBlock(encodeBlock(deep.block), 'testnet');
-    expect(engineBlockStore.has(deep.block.hash)).toBe(false);           // depth one
+    expect(engineBlockStore.has(`testnet:${deep.block.hash}`)).toBe(false);           // depth one
     const mal = generateKeyPair(), child = generateKeyPair();
     const forged = createBlock({
       accountId: child.pub, index: 0, type: 'sub-open', previousHash: GENESIS_PREV, shard: getShard(child.pub), timestamp: 2_000, balance: 0n,
       parent: main.pub, label: 'evil', delegation: sign(delegationPayload('testnet', main.pub, child.pub, 'evil'), mal.priv),
     }, child.priv, new AccountAccumulator());
     archiveEngineBlock(encodeBlock(forged), 'testnet');
-    expect(engineBlockStore.has(forged.hash)).toBe(false);
+    expect(engineBlockStore.has(`testnet:${forged.hash}`)).toBe(false);
     for (let i = 1; i < MAX_SUBS_PER_PARENT; i++) archiveEngineBlock(encodeBlock(subOf(main.kp, `d${i}`).block), 'testnet');
     const over = subOf(main.kp, 'one-too-many');
     archiveEngineBlock(encodeBlock(over.block), 'testnet');
-    expect(engineBlockStore.has(over.block.hash)).toBe(false);
+    expect(engineBlockStore.has(`testnet:${over.block.hash}`)).toBe(false);
   });
 });

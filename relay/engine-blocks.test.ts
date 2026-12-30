@@ -74,11 +74,32 @@ beforeEach(() => {
 });
 
 describe('archiveEngineBlock', () => {
+  it('a block posted first on the other network\'s topic does not keep the real one out (S87)', () => {
+    const c = chain(['02' + 'aa'.repeat(32)]), [open, send] = c.blocks as [Block, Block];
+    archiveEngineBlock(bin(open), 'testnet');
+    archiveEngineBlock(bin(send), 'mainnet');
+    archiveEngineBlock(bin(send), 'testnet');
+    expect(engineBlockStore.chain('testnet', c.kp.pub).map(r => r.index)).toEqual([0, 1]);
+    clearEngineBlocks('mainnet');
+    expect(engineBlockStore.byHash('mainnet', send.hash)).toBeUndefined();
+    expect(engineBlockStore.byHash('testnet', send.hash)).toBeDefined();
+  });
+
+  it('nor while it waits for its time', () => {
+    const c = chain(['02' + 'aa'.repeat(32)]), late = forkAt(c, 1, 5_000_000), now = late.timestamp - MAX_FUTURE_SKEW_MS - 1;
+    archiveEngineBlock(bin(late), 'mainnet', now);
+    archiveEngineBlock(bin(late), 'testnet', now);
+    expect(deferredEngineBlockCount()).toBe(2);
+    clearEngineBlocks('mainnet');
+    releaseDeferredEngineBlocks(now + 1);
+    expect([...engineBlockStore.keys()]).toEqual([`testnet:${late.hash}`]);
+  });
+
   it('stores a verified block with its denormalized fields', () => {
     const c = chain(['02' + 'aa'.repeat(32)]);
     for (const b of c.blocks) archiveEngineBlock(bin(b), 'testnet');
     expect(engineBlockStore.size).toBe(2);
-    expect(engineBlockStore.get(c.blocks[1].hash)).toMatchObject({
+    expect(engineBlockStore.get(`testnet:${c.blocks[1].hash}`)).toMatchObject({
       accountId: c.kp.pub, index: 1, type: 'send', recipient: '02' + 'aa'.repeat(32), network: 'testnet',
     });
   });
@@ -106,7 +127,7 @@ describe('archiveEngineBlock', () => {
     archiveEngineBlock(bin(honest), 'mainnet');           // attested for testnet
     expect(engineBlockStore.size).toBe(0);
     archiveEngineBlock(bin(honest), 'testnet');
-    expect(engineBlockStore.has(honest.hash)).toBe(true);
+    expect(engineBlockStore.has(`testnet:${honest.hash}`)).toBe(true);
   });
 
   it('drops an unattested open from the archive file on load', async () => {
@@ -115,17 +136,17 @@ describe('archiveEngineBlock', () => {
     const good = chain().blocks[0]!;
     await fsp.writeFile(ENGINE_BLOCKS_FILE, encodeArchiveFile([fileRow(bare), fileRow(good)]));
     await loadEngineBlocks();
-    expect(engineBlockStore.has(good.hash)).toBe(true);
-    expect(engineBlockStore.has(bare.hash)).toBe(false);
+    expect(engineBlockStore.has(`testnet:${good.hash}`)).toBe(true);
+    expect(engineBlockStore.has(`testnet:${bare.hash}`)).toBe(false);
   });
 
   it('makes a provisional face slot permanent when the account\'s OPEN block lands', () => {
     const c = chain(['02' + 'aa'.repeat(32)]);
-    pendingFaceUses.set(c.kp.pub, { nid: 'n', username: 'u', at: 0, network: 'testnet' });
+    pendingFaceUses.set(`testnet:${c.kp.pub}`, { nid: 'n', username: 'u', at: 0, network: 'testnet' });
     archiveEngineBlock(bin(c.blocks[1]), 'testnet');   // a send does not
-    expect(pendingFaceUses.has(c.kp.pub)).toBe(true);
+    expect(pendingFaceUses.has(`testnet:${c.kp.pub}`)).toBe(true);
     archiveEngineBlock(bin(c.blocks[0]), 'testnet');
-    expect(pendingFaceUses.has(c.kp.pub)).toBe(false);
+    expect(pendingFaceUses.has(`testnet:${c.kp.pub}`)).toBe(false);
   });
 
   it('an archived open holds its judge-only face binding for good (never a release candidate)', () => {
@@ -150,9 +171,9 @@ describe('archiveEngineBlock', () => {
     expect(conflicts.length).toBe(1);
     expect(engineBlockStore.size).toBe(4);
     // The rows are the only index of heights: gone with them, and a fork over a removed row is none.
-    engineBlockStore.delete(c.blocks[1].hash); engineBlockStore.delete(fork1.hash);
+    engineBlockStore.delete(`testnet:${c.blocks[1].hash}`); engineBlockStore.delete(`testnet:${fork1.hash}`);
     expect(engineBlockStore.atIndex('testnet', c.blocks[1].accountId, 1).map(r => r.hash)).toEqual([fork2.hash]);
-    engineBlockStore.delete(fork2.hash);
+    engineBlockStore.delete(`testnet:${fork2.hash}`);
     archiveEngineBlock(bin(fork1), 'testnet');
     expect(conflicts.length).toBe(1);
     engineBlockStore.clear();
@@ -176,7 +197,7 @@ describe('archiveEngineBlock', () => {
     const junk: EngineRow = { ...fileRow(honest.blocks[0]!), block: Uint8Array.of(1, 99, 0) };
     await fsp.writeFile(ENGINE_BLOCKS_FILE, encodeArchiveFile([fileRow(evil.blocks[0]!), fileRow(forged), junk, ...honest.blocks.map(b => fileRow(b))]));
     await loadEngineBlocks();
-    expect(engineBlockStore.has(forged.hash)).toBe(false);
+    expect(engineBlockStore.has(`testnet:${forged.hash}`)).toBe(false);
     expect(engineBlockStore.chain('testnet', honest.kp.pub)).toHaveLength(2);
     expect(engineBlockStore.size).toBe(3);   // evil's open, and the honest chain
   });
@@ -189,7 +210,7 @@ describe('archiveEngineBlock', () => {
     expect([...file.subarray(0, 5)]).toEqual([0x4e, 0x45, 0x42, 0x41, 1]);
     clearEngineBlocks();
     await loadEngineBlocks();
-    for (const b of c.blocks) expect(engineBlockStore.get(b.hash)!.block).toEqual(bin(b));
+    for (const b of c.blocks) expect(engineBlockStore.get(`testnet:${b.hash}`)!.block).toEqual(bin(b));
     expect(engineBlockStore.chain('testnet', c.kp.pub).map(r => r.index)).toEqual([0, 1, 2]);
     // Cut mid-record: the whole records before the cut load.
     const cut = decodeArchiveFile(file.subarray(0, file.length - 10));
@@ -293,12 +314,12 @@ describe('T2 at the archive: a future-dated block is deferred at first sight, ne
   it('holds a block dated past now + 5 min unarchived, then archives it once due', () => {
     const c = new TestChain(NOW + 10 * 60_000);
     archiveEngineBlock(bin(c.blocks[0]), 'testnet', NOW);
-    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(false);
+    expect(engineBlockStore.has(`testnet:${c.blocks[0].hash}`)).toBe(false);
     expect(deferredEngineBlockCount()).toBe(1);
     releaseDeferredEngineBlocks(NOW + 4 * 60_000);
-    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(false);
+    expect(engineBlockStore.has(`testnet:${c.blocks[0].hash}`)).toBe(false);
     releaseDeferredEngineBlocks(NOW + 5 * 60_000);
-    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(true);
+    expect(engineBlockStore.has(`testnet:${c.blocks[0].hash}`)).toBe(true);
     expect(deferredEngineBlockCount()).toBe(0);
   });
 
@@ -307,19 +328,19 @@ describe('T2 at the archive: a future-dated block is deferred at first sight, ne
     const far = new TestChain(NOW + 365 * 24 * 3_600_000);
     archiveEngineBlock(bin(edge.blocks[0]), 'testnet', NOW);
     archiveEngineBlock(bin(far.blocks[0]), 'testnet', NOW);
-    expect(engineBlockStore.has(edge.blocks[0].hash)).toBe(true);
-    expect(engineBlockStore.has(far.blocks[0].hash)).toBe(false);
+    expect(engineBlockStore.has(`testnet:${edge.blocks[0].hash}`)).toBe(true);
+    expect(engineBlockStore.has(`testnet:${far.blocks[0].hash}`)).toBe(false);
   });
 
   it('a reload keeps what was admitted, whatever the clock reads now — the check is one-sided', async () => {
     const c = new TestChain(Date.now() + 4 * 60_000);    // admissible now
     archiveEngineBlock(bin(c.blocks[0]), 'testnet');
-    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(true);
+    expect(engineBlockStore.has(`testnet:${c.blocks[0].hash}`)).toBe(true);
     await saveEngineBlocks();
     clearEngineBlocks();
     vi.useFakeTimers({ now: Date.now() - 3_600_000, toFake: ['Date'] });   // the clock stepped back an hour
     try { await loadEngineBlocks(); } finally { vi.useRealTimers(); }
-    expect(engineBlockStore.has(c.blocks[0].hash)).toBe(true);
+    expect(engineBlockStore.has(`testnet:${c.blocks[0].hash}`)).toBe(true);
   });
 
   it('a wipe drops what is deferred', () => {

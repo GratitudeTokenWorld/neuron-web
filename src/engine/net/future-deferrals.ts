@@ -51,4 +51,5 @@ export class FutureDeferrals<B extends { hash: string; timestamp: number }> {
   get size(): number { return this.#held.size; }
 
   clear(): void { this.#held.clear(); }
+  drop(which: (b: B) => boolean): void { for (const [k, b] of this.#held) if (which(b)) this.#held.delete(k); }
 }

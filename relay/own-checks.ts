@@ -19,6 +19,7 @@ import { shelfOn } from './day-pay.js';
 import { networkHeader, readJsonBody } from './http-util.js';
 import { durableSaver, readStored } from './persist.js';
 import { checkAndRecordIp, DAY_PAY_IP_MAX, getClientIp, ipDayPayLog, PRESENCE_IP_WINDOW_MS } from './rate-limit.js';
+import { forgetNetwork } from './network-keys.js';
 
 /** What passed on a day is kept this long: a relay states a day only when the others answer, and a link between them may be down for days while holders pass at both. ASSUMED. */
 export const LATE_DAYS = 7;
@@ -121,4 +122,4 @@ export async function handleOwnCheck(req: IncomingMessage, res: ServerResponse, 
 export async function loadOwnChecks(): Promise<void> { for (const [k, o] of (await readStored(OWN_CHECKS_FILE) as Array<[string, Own]> | null) ?? []) table.set(k, o); }
 export const saveOwnChecks = (): Promise<void> => saver.save();
 /** Wipe, and tests. */
-export function clearOwnChecks(): void { table.clear(); going.clear(); saver.mark(); }
+export function clearOwnChecks(network?: string): void { forgetNetwork(network, table, going); saver.mark(); }

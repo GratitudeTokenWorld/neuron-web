@@ -80,7 +80,7 @@ describe('a judged pass that never became an account gives its slot back (mainne
     expect(await releaseUnopenedSlots(deps())).toBe(1);
     expect(faceDB()[0]!.count).toBe(0);
     expect(faceForAccount('mainnet', k1)).toBeUndefined();
-    expect(usernameRegistry.has('alice')).toBe(false);
+    expect(usernameRegistry.has('testnet:alice')).toBe(false);
     const k2 = key();
     const again = await attest(k2);
     expect(again.ok).toBe(true);

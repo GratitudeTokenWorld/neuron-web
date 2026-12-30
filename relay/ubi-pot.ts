@@ -14,6 +14,7 @@ import { checkpointFromHex, cosignedStatement, D21_DEFAULTS, type CheckpointPoli
 import { PotTable, type PotEvents, type PotTableJson } from '../src/engine/core/ubi.js';
 import { UBI_POT_FILE } from './config.js';
 import { durableSaver } from './persist.js';
+import { forgetNetwork } from './network-keys.js';
 
 /** network → its table: two at most (networkParam); emptied by a wipe. */
 const tables = new Map<string, PotTable>();
@@ -54,4 +55,4 @@ export async function loadUbiPot(file = UBI_POT_FILE): Promise<void> {
 export function saveUbiPot(file = UBI_POT_FILE): Promise<void> { return saver.save(file); }
 
 /** Wipe (generation bump), and tests. */
-export function clearUbiPot(): void { tables.clear(); saver.mark(); }
+export function clearUbiPot(network?: string): void { forgetNetwork(network, tables); saver.mark(); }

@@ -12,6 +12,7 @@ import type { FileRecord } from '../src/engine/content/file-index.js';
 import { trimFairest } from '../src/engine/net/bounded-store.js';
 import { ARCHIVE_ENABLED, FILES_FILE, dlog } from './config.js';
 import { atomicWrite, readStoredList } from './persist.js';
+import { forgetNetwork } from './network-keys.js';
 
 /** An archived row: the uploader's record plus the network it was archived under. */
 export type StoredFileRecord = FileRecord & { network: string };
@@ -105,7 +106,7 @@ export async function saveFiles() {
 }
 
 /** Wipe the file index. */
-export function clearFiles() { fileStore.clear(); filesDirty = true; }
+export function clearFiles(network?: string) { forgetNetwork(network, fileStore); filesDirty = true; }
 
 /**
  * Retire expired tombstones, or the archive grows one row per deletion forever.

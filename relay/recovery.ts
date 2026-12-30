@@ -19,6 +19,7 @@ import { pendingFaceUses } from './face-slots.js';
 import { usernameRegistry } from './usernames.js';
 import { humanDistance, matchesHuman } from './face.js';
 import { checkAndRecordIp, ipReleaseLog, RELEASE_IP_MAX_PER_DAY } from './rate-limit.js';
+import { forgetNetwork, ofNetwork } from './network-keys.js';
 
 export interface RecoveryShareRecord {
   accountId: string; nid: string; network: string; shareHex: string; ts: number;
@@ -47,7 +48,7 @@ export async function saveRecoveryShares() {
 }
 
 /** Wipe: shares go with the accounts they unlock — an orphaned third factor is pure attack surface. */
-export function clearRecoveryShares() { recoveryShareStore.clear(); recoverySharesDirty = true; }
+export function clearRecoveryShares(network?: string) { forgetNetwork(network, recoveryShareStore); recoverySharesDirty = true; }
 
 /**
  * The client's pin-crypto schedule (3 free, then 30 s·4^(n-4) for failure n,
@@ -69,13 +70,13 @@ export function recoverySharePayload(accountId: string, network: string, x: numb
 }
 
 /** The nid this relay bound to `accountId` at attestation time, if any. */
-export function nidForAccount(accountId: string) {
-  const pending = pendingFaceUses.get(accountId);
+export function nidForAccount(network: string, accountId: string) {
+  const pending = pendingFaceUses.get(`${network}:${accountId}`);
   if (pending?.nid) return pending.nid;
   // Attestation consumed (open block landed) → the persistent username registry
   // still maps the human: entries are { accountId, nid }.
-  for (const claim of usernameRegistry.values()) {
-    if (claim && claim.accountId === accountId && claim.nid) return claim.nid;
+  for (const [key, claim] of usernameRegistry) {
+    if (ofNetwork(key, network) && claim.accountId === accountId && claim.nid) return claim.nid;
   }
   return null;
 }

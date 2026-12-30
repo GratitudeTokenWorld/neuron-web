@@ -107,7 +107,7 @@ describe('resolveAccount — /resolve username selection', () => {
     const owner = record('alice').rec;
     const squatter = record('alice').rec;
     archiveAccountRecord(squatter, 'testnet');
-    registry.set('alice', { accountId: owner.pub, nid: 'n1' });
+    registry.set('testnet:alice', { accountId: owner.pub, nid: 'n1' });
     // Owner's record not held yet: answer nothing, and backfill the OWNER's pub, not the name.
     let r = resolve(null, 'alice');
     expect(r.record).toBeNull();
@@ -120,10 +120,10 @@ describe('resolveAccount — /resolve username selection', () => {
   it('nor by its own key: a record with the name of another is no answer, stored before or after', () => {
     const owner = record('alice').rec, squatter = record('alice').rec;
     archiveAccountRecord(squatter, 'testnet');
-    registry.set('alice', { accountId: owner.pub, nid: 'n1' });
+    registry.set('testnet:alice', { accountId: owner.pub, nid: 'n1' });
     expect(resolve(squatter.pub).record).toBeNull();
-    usernameRegistry.set('alice', { accountId: owner.pub, nid: 'n1' });
-    try { expect([archiveAccountRecord(record('Alice').rec, 'testnet'), archiveAccountRecord(owner, 'testnet')]).toEqual([false, true]); } finally { usernameRegistry.delete('alice'); }
+    usernameRegistry.set('testnet:alice', { accountId: owner.pub, nid: 'n1' });
+    try { expect([archiveAccountRecord(record('Alice').rec, 'testnet'), archiveAccountRecord(owner, 'testnet')]).toEqual([false, true]); } finally { usernameRegistry.delete('testnet:alice'); }
   });
 
   it('an unattested name is answered only when EXACTLY one account claims it', () => {

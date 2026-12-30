@@ -51,16 +51,16 @@ describe('nidForAccount — the human a share is bound to', () => {
   beforeEach(() => { pendingFaceUses.clear(); usernameRegistry.clear(); });
 
   it('prefers the provisional attestation, then the username registry, else null', () => {
-    expect(nidForAccount('acct')).toBeNull();
-    usernameRegistry.set('alice', { accountId: 'acct', nid: 'nid-registry' });
-    expect(nidForAccount('acct')).toBe('nid-registry');
-    pendingFaceUses.set('acct', { nid: 'nid-pending', username: 'alice', at: 0, network: 'testnet' });
-    expect(nidForAccount('acct')).toBe('nid-pending');
+    expect(nidForAccount('testnet', 'acct')).toBeNull();
+    usernameRegistry.set('testnet:alice', { accountId: 'acct', nid: 'nid-registry' });
+    expect(nidForAccount('testnet', 'acct')).toBe('nid-registry');
+    pendingFaceUses.set('testnet:acct', { nid: 'nid-pending', username: 'alice', at: 0, network: 'testnet' });
+    expect(nidForAccount('testnet', 'acct')).toBe('nid-pending');
   });
 
   it('does not bind from a registry entry with no nid (the legacy string-only format)', () => {
-    usernameRegistry.set('bob', { accountId: 'acct', nid: undefined });
-    expect(nidForAccount('acct')).toBeNull();
+    usernameRegistry.set('testnet:bob', { accountId: 'acct', nid: undefined });
+    expect(nidForAccount('testnet', 'acct')).toBeNull();
   });
 });
 

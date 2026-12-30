@@ -24,6 +24,7 @@ import { atomicWrite, readStoredList } from './persist.js';
 import {
   checkAndRecordIp, getClientIp, ipHolderListPostLog, HOLDER_LIST_POST_IP_MAX, PRESENCE_IP_WINDOW_MS,
 } from './rate-limit.js';
+import { forgetNetwork } from './network-keys.js';
 
 /** ASSUMED, not measured; at most about 50 MB of JSON. */
 export const MAX_HOLDER_LISTS = 20_000;
@@ -101,7 +102,7 @@ export function sweepHolderLists(now = Date.now()): number {
   return dropped;
 }
 
-export function clearHolderLists() { holderListStore.clear(); dirty = true; }
+export function clearHolderLists(network?: string) { forgetNetwork(network, holderListStore); dirty = true; }
 
 /** After loadFiles: a list means nothing without its record. */
 export async function loadHolderLists() {

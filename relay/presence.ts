@@ -36,6 +36,7 @@ import {
   checkAndRecordIp, getClientIp, ipPresenceGetLog, ipPresencePostLog,
   PRESENCE_IP_WINDOW_MS, PRESENCE_GET_IP_MAX, PRESENCE_POST_IP_MAX,
 } from './rate-limit.js';
+import { forgetNetwork } from './network-keys.js';
 
 /**
  * Beacons held at once, all networks. ASSUMED: far above the accounts one relay
@@ -252,9 +253,9 @@ export function logPresenceCounts(log: (line: string) => void = console.log): vo
 }
 
 /** Wipe: every listing goes with its beacon. */
-export function clearPresence() {
-  const listed = [...presenceStore.values()].filter(h => h.listed);
-  presenceStore.clear();
+export function clearPresence(network?: string) {
+  const listed = [...presenceStore.values()].filter(h => h.listed && (network === undefined || h.network === network));
+  forgetNetwork(network, presenceStore);
   for (const h of listed) listingChanged(h);
 }
 
