@@ -3,6 +3,7 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
+import { NeuronError } from '../api/neuronchain-api';
 import { addToContentLibrary } from './content-library';
 import { $, cpBtn, escHtml, toast } from './dom';
 import { addLog } from './log';
@@ -169,7 +170,8 @@ export function wireStoreContent(): void {
       const isEncrypted = visibility === 'private';
 
       // D6: warn if the network lacks enough free capacity for 2-node redundancy
-      const { canPlace, warning: noRoom } = api.estimatePublish(data.length, pub);
+      const { canPlace, refused, warning: noRoom } = api.estimatePublish(data.length, pub);
+      if (refused) { toast(noRoom!, 'error'); addLog(noRoom!, 'warn'); return; }
       if (!canPlace && noRoom) {
         addLog(noRoom, 'warn');
         toast(noRoom, 'info');
@@ -192,7 +194,7 @@ export function wireStoreContent(): void {
       toast(`Content stored (${visLabel})`, 'success');
       refreshStorage();
     } catch (err) {
-      toast(`Error: ${err}`, 'error');
+      toast(err instanceof NeuronError ? err.message : `Error: ${err}`, 'error');
     }
   });
 }

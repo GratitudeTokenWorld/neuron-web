@@ -68,6 +68,49 @@ describe('publishFile', () => {
   });
 });
 
+describe('when space is short', () => {
+  const GB = 1024 ** 3;
+  /** What the devices last said they keep, of the 10 GB each offers. */
+  const filled = (share: number, n = w.others.length) => {
+    const { ledger } = sm as unknown as { ledger: NeuronNode['ledger'] };
+    for (const d of w.others.slice(0, n)) ledger.getStorageProviders().find(p => p.pub === d.pub)!.lastActualStoredBytes = share * 10 * GB;
+  };
+
+  it('a new file is refused before anything is stored, recorded or sent', async () => {
+    const f = await api.publishFile(bytes(900), { owner, mimeType: 'a/b' });
+    filled(0.95);
+    const put = vi.spyOn(store, 'storeWithMeta'), send = vi.spyOn(sm, 'distributeContent'), before = sm.getFileIndex().size;
+    expect(api.getStorageSpace()).toEqual({ state: 'full', middle: 0.95, people: w.others.length });
+    expect(await code(api.publishFile(bytes(900, 9), { owner, mimeType: 'a/b' }))).toBe('NO_PROVIDERS');
+    expect(await code(api.replaceFile(f.cid, bytes(901, 9)))).toBe('NO_PROVIDERS');
+    expect(api.estimatePublish(900, owner)).toMatchObject({ canPlace: false, refused: true });
+    expect([put.mock.calls.length, send.mock.calls.length, sm.getFileIndex().size, sm.getFileIndex().has(f.cid)]).toEqual([0, 0, before, true]);
+    expect((await api.replaceFile(f.cid, bytes(900, 9))).sentTo).toBeGreaterThan(0);   // no larger than the one it replaces
+  }, 60_000);
+
+  it('a lost copy is made again all the same', async () => {
+    const f = await api.publishFile(bytes(900), { owner, mimeType: 'a/b' });
+    filled(0.95);
+    await api.redistributeFile(f.cid);
+    await vi.waitFor(async () => expect(await holding([f.cid])).toBeGreaterThanOrEqual(TEN), { timeout: 20_000 });
+  }, 60_000);
+
+  it('at 85 % the free gigabyte stays open, and more is for those who keep ten times as much', async () => {
+    expect(api.getStorageSpace().state).toBe('unknown');               // nobody asked yet: not "open", not "full"
+    await sm.askRoomFor(owner, 1);
+    filled(0.85);
+    expect(api.getStorageSpace().state).toBe('short');
+    expect(api.estimatePublish(GB / 2, owner).refused).toBeUndefined();
+    expect(api.estimatePublish(Math.round(1.2 * GB), owner)).toMatchObject({ refused: true });
+    const { proofs } = sm as unknown as { proofs: { humanOf(p: string): string | undefined } }, real = proofs.humanOf.bind(proofs);
+    vi.spyOn(proofs, 'humanOf').mockImplementation(p => real(p === w.others[0]!.pub || p === w.others[1]!.pub ? owner : p));   // two devices of the owner's own person keep 17 GB
+    expect(api.estimatePublish(Math.round(1.4 * GB), owner).refused).toBeUndefined();
+    expect(api.estimatePublish(Math.round(1.8 * GB), owner).refused).toBe(true);
+  });
+
+  it('half with room is enough', async () => { await sm.askRoomFor(owner, 1); filled(1, 5); expect(api.getStorageSpace().state).toBe('open'); });
+});
+
 describe('replaceFile and removeFile', () => {
   it('only the new version is in the record and at the holders; name, type and visibility stay', async () => {
     const a = await api.publishFile(bytes(9_000), { owner, mimeType: 'image/png', name: 'a.png', visibility: 'public' }), old = [a.cid, ...sm.partsOf(a.cid)!];

@@ -98,7 +98,7 @@ function node(
     return r.bytesGo;
   };
   const providers = new Map<string, Record<string, unknown>>([
-    [local.pub, { pub: local.pub, capacityGB: 10, deviceId: 'this-device', score: 1 }],
+    [local.pub, { pub: local.pub, capacityGB: 20, deviceId: 'this-device', score: 1 }],
     ...extraProviders.map(p => [p.pub, { capacityGB: 10, score: 1, smokeAddr: `addr-${p.pub.slice(0, 6)}`, ...p }] as const),
   ]);
   const ledger = {
@@ -564,6 +564,16 @@ describe('holder: the withdrawal clock is not flushed by CIDs a request never de
     expect(h.held.size).toBe(0);
     await h.cacheRequest(cacheReq(cids(MAX_REQUEST_CIDS, 'max'), alice, alicePub, 1_000));
     expect(h.held.size).toBe(MAX_REQUEST_CIDS);
+  });
+
+  it('a file larger than the space offered is not begun', async () => {
+    const h = node({ pub: holderPub, keys: holder });
+    h.providers.get(holderPub)!.capacityGB = 1;
+    const cids = Array.from({ length: 1024 / 8 + 3 }, (_, i) => `big-${i}`);
+    await h.cacheRequest(cacheReq(cids, alice, alicePub, 1_000));
+    expect(h.held.size).toBe(0);
+    await h.cacheRequest(cacheReq(cids.slice(0, 1024 / 8 + 1), alice, alicePub, 1_001));
+    expect(h.held.size).toBe(1024 / 8 + 1);
   });
 
   it('requests naming more CIDs than the clock holds, none of them delivered, leave the owner\'s withdrawal standing', async () => {

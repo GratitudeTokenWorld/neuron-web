@@ -48,6 +48,8 @@ export interface PublishedFile extends OwnFile {
 export interface PublishEstimate {
   /** Is there room for it on at least two devices now? If not, `warning` says what is missing. */
   canPlace: boolean;
+  /** True: publishing it now would throw NO_PROVIDERS, for space is short in the network; `warning` says what helps. */
+  refused?: true;
   warning?: string;
   /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
   burnedNow: bigint;
@@ -65,6 +67,7 @@ export class Files {
   /** Stores it here, sends it to its holders and enters it in the owner's record; the storage fee then counts it. */
   async publish(data: Uint8Array, o: PublishOptions): Promise<PublishedFile> {
     const keys = keysOf(this.node, o.owner), visibility = visibilityOf(o.visibility);
+    await this.mustFit(o.owner, data);
     const { cid, parts } = await this.put(data, o, visibility, keys);
     const sent = await this.node.distributeContent([cid, ...parts], o.owner, keys);
     return this.record(cid, data.length, o, visibility, keys, sent);
@@ -75,6 +78,7 @@ export class Files {
     const owner = this.ownerOf(cid, o.owner), keys = keysOf(this.node, owner), old = await this.describe(cid, keys);
     const visibility = o.visibility === undefined ? this.known(cid, old) ?? 'private' : visibilityOf(o.visibility);
     const next = { owner, mimeType: o.mimeType ?? old?.mimeType ?? 'application/octet-stream', name: o.name ?? old?.name };
+    await this.mustFit(owner, data, this.node.storage.getFileIndex().get(cid)?.sizeBytes ?? old?.size ?? 0);
     const { cid: fresh, parts } = await this.put(data, next, visibility, keys);
     const sent = await this.node.replaceContent([cid, ...await this.blocksOf(cid, keys, old)], [fresh, ...parts], owner, keys);
     return this.record(fresh, data.length, next, visibility, keys, sent);
@@ -101,9 +105,9 @@ export class Files {
   /** What publishing `size` more bytes costs this account, before anything is signed. */
   estimate(size: number, owner: string): PublishEstimate {
     if (!Number.isSafeInteger(size) || size < 0) throw new NeuronError('INVALID_INPUT', 'A size in whole bytes is needed');
-    const { ledger, storage } = this.node, now = storage.storageAccount(owner)?.localStoredBytes ?? 0, { feasible, warning } = ledger.checkPublishFeasibility(size);
+    const { ledger, storage } = this.node, now = storage.storageAccount(owner)?.localStoredBytes ?? 0, { feasible, warning } = ledger.checkPublishFeasibility(size), why = storage.noRoomFor(owner, size);
     return {
-      canPlace: feasible, ...(warning ? { warning } : {}),
+      ...(why ? { canPlace: false, refused: true as const, warning: why } : { canPlace: feasible, ...(warning ? { warning } : {}) }),
       burnedNow: raiseFee(now, now + size), feePer30Days: BigInt(PERIOD_DAYS) * (dayFee(now + size) - dayFee(now)),
     };
   }
@@ -137,6 +141,13 @@ export class Files {
     const recorded = this.node.storage.getFileIndex().get(cid)?.uploaderPub, owner = recorded ?? said;
     if (!owner || (said && said !== owner)) throw new NeuronError('NOT_FOUND', 'This file is not one of this account');
     return owner;
+  }
+
+  /** Before anything is stored or signed: a file nobody has room for would cost its fee and stay on this device. */
+  private async mustFit(owner: string, data: Uint8Array, instead = 0): Promise<void> {
+    if (!(data instanceof Uint8Array) || !this.node.store.isStarted()) return;   // refused for that, by `put`
+    const why = await this.node.storage.askRoomFor(owner, data.length, data.length - instead);
+    if (why) throw new NeuronError('NO_PROVIDERS', why);
   }
 
   private async put(data: Uint8Array, o: { mimeType: string; name?: string }, visibility: Visibility, keys: KeyPair): Promise<{ cid: string; parts: string[] }> {

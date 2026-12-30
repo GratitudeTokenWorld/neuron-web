@@ -27,6 +27,13 @@ export interface ProviderView {
   discovered?: boolean;
 }
 
+/** Asks for more space before the network is full (Lucian, 2026-12-29). */
+export function spaceNoticeText(state: string): string {
+  if (state === 'short') return 'Storage space is getting short. If you have room, offer more: who keeps files for others can go on storing their own.';
+  if (state === 'full') return 'The network has no room for new files right now. If you have space, please offer more.';
+  return '';
+}
+
 const dash = (why: string) => `<span style="color:var(--text-muted)" title="${why}">&mdash;</span>`;
 const NO_CHAIN = dash('not measured — we hold none of this provider’s chain');
 const NO_PROBE = dash('not measured — no content has been fetched from this provider yet');

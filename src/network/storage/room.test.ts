@@ -115,6 +115,19 @@ describe('files on no line of their owner\'s', () => {
     expect([await d.room.hasRoom(), d.files.has('a'), d.files.has('b')]).toEqual([false, true, true]);
   });
 
+  it('a file larger than what is left is not taken in, and spares go for the whole of it', async () => {
+    const d = device(100);
+    for (const [r, gb] of [['a', 50], ['b', 20], ['c', 20]] as const) d.put(r, gb);
+    expect([await d.room.hasRoom(9 * GB), await d.room.hasRoom(11 * GB), d.dropped]).toEqual([true, false, []]);
+    await d.days(4, ['a']);                                            // b and c are spares now
+    expect(await d.room.hasRoom(51 * GB)).toBe(false);
+    expect(d.dropped).toEqual([]);                                     // nothing goes for a file that does not fit anyway
+    expect(await d.room.hasRoom(25 * GB)).toBe(true);
+    expect(d.dropped).toHaveLength(1);
+    expect(await d.room.hasRoom(45 * GB)).toBe(true);
+    expect([...d.files.keys()]).toEqual(['a']);
+  });
+
   it('take a tenth of what is offered after a month, and those somebody reads stay', async () => {
     const d = device(100);
     d.put('a', 30); d.put('b', 6); d.put('c', 6); d.put('e', 3);

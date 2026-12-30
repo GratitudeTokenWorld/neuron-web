@@ -1587,6 +1587,7 @@
           </span>
         </div>
 
+        <div id="storageSpaceNotice" role="status" style="display:none;background:rgba(245,158,11,.1);border:1px solid var(--warning);border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:13px;"></div>
         <div id="storagePay" style="margin-bottom:16px;"><span style="color:var(--text-muted)">&mdash;</span></div>
 
         <!-- My provider stats (shown when serving) -->
@@ -2412,6 +2413,7 @@ stop();</pre>
 <tr><td class="mono">removeFile(cid: string, owner?: string): Promise&lt;void&gt;</td><td>Deletes an own file here, at its holders and at the relays. Cannot be undone.</td></tr>
 <tr><td class="mono">dropLocalCopy(cid: string): Promise&lt;void&gt;</td><td>Deletes only what this device has of a file: its holders keep theirs. For a file whose owner's key is no longer here.</td></tr>
 <tr><td class="mono">redistributeFile(cid: string, owner?: string): Promise&lt;{ sentTo: number; warning?: string }&gt;</td><td>Gives an own file to its holders again.</td></tr>
+<tr><td class="mono">getStorageSpace(): SpaceNow</td><td>Is there space for new files, as the devices this one knows say? <code>short</code>: an account may store a gigabyte, or a tenth of what its person keeps for others; <code>full</code>: no new files. <code>publishFile</code> then throws NO_PROVIDERS and stores nothing.</td></tr>
 <tr><td class="mono">estimatePublish(size: number, owner: string): PublishEstimate</td><td>What publishing a file of this size costs, before anything is signed.</td></tr>
 <tr><td class="mono">waitUntilSafe(cid: string, timeoutMs?: number): Promise&lt;{ safe: boolean; copies: number }&gt;</td><td>Waits until enough holders have shown that they keep the file, so this device may be switched off.</td></tr>
 <tr><td class="mono">listMyFiles(owner: string, page: Page = {}): OwnFile[]</td><td>An account's own files, newest first. <code>before</code>: the <code>publishedAt</code> of the last one of the page before.</td></tr>
@@ -2658,6 +2660,8 @@ interface PublishedFile extends OwnFile {
 interface PublishEstimate {
   /** Is there room for it on at least two devices now? If not, `warning` says what is missing. */
   canPlace: boolean;
+  /** True: publishing it now would throw NO_PROVIDERS, for space is short in the network; `warning` says what helps. */
+  refused?: true;
   warning?: string;
   /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
   burnedNow: bigint;

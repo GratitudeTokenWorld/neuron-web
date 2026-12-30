@@ -1,7 +1,44 @@
 # How full is the network, and what to do before it is full
 
-> **Status, 2026-12-30: a proposal. Nothing is built.** It carries out what Lucian decided on 2026-12-29 (DECISIONS, that night): copies of a popular file past the ten live
-> in spare space; near a critical point everybody is asked to offer more; then the 10 GB kept for 1 GB stored costs what paid space does. For Lucian to decide, and for whoever builds it.
+> **Status, 2026-12-30 (evening).** Lucian answered: step 2 needs a better answer than the lost discount, the rising fee makes sense, and refusing uploads
+> when there is no room "might just be the main safety. Find the best solution." **§0 is that solution. Its first half is built** (`network/storage/upload-room.ts`);
+> the second half, the rising fee and the relays' own check, comes with the next reset. §1 to §4 are the proposal he answered, kept for the measure and the attacks; its step 2 is dropped.
+
+## 0. The answer: stop new files while there is still room to repair
+
+**What happens without it.** DERIVED with [`sim/upload-refusal.ts`](../../../src/engine/sim/upload-refusal.ts): 300 people, 24 months, more asked for than fits, one device in ten leaving a month and
+an empty one coming for it, eight seeds each (sizes, churn and demand ASSUMED). "Short": stored files with fewer than ten copies at the end; mean of the seeds, worst in brackets.
+
+| Rule | Files lost for good | Short | Short, after a tenth of all left at once | Short, after a fifth left at once |
+|---|---|---|---|---|
+| Nothing refused (until today) | 1.2 % | 76 % (85) | 82 % (92) | 92 % (94) |
+| Each device keeps its last fifth for repair | 0 | 30 % (65) | 50 % (75) | 73 % (88) |
+| **New files stop when the middle device is 80 % full** | **0** | **0 (0)** | **0 (0)** | 8 % (47) |
+| The same at 90 % | 0 | 0 (0) | 12 % (59) | 54 % (74) |
+| At 80 %, 10 % of the people claim to be empty | 0 | 0 (0) | 0 (0) | 37 % (75) |
+| At 80 %, 30 % of the people claim to be empty | 0 | 16 % (43) | 28 % (48) | 65 % (82) |
+
+- **Refusing costs little**: where nothing is refused, some 65 % of what is asked for finds no place anyway; with the rule about 77 %.
+- **A reserve on each device is not a reserve of the network.** Repair fills the old devices, new files all the room that newcomers bring, and it ends full. The decision has to look at the middle of all.
+- **What it cannot do**: in a network that shrinks for good (half of those who leave are replaced) most files end short under every rule, though almost none are lost. Only more space helps there: the notice, and the fee.
+- Small networks swing more: one run with 200 people had 13 % short where 300 had none.
+
+**The rules, as built.**
+
+| The person in the middle is | New files | Lost copies |
+|---|---|---|
+| under 80 % full | anybody's | always |
+| 80 to 90 % | **who gives, may store**: up to the free gigabyte, or a tenth of what the person keeps for others | always |
+| 90 % or more | none | always |
+
+This replaces "the swap loses its discount": giving space is then not 11 % dearer, it is the way to go on storing. The app asks the devices it knows, one voice a person, before anything is stored, signed or paid, and says what helps.
+A file must also fit: ten people need room for the whole of it on one device (of fewer than twenty, half of them). A file in place of one as large is never refused. From 80 % on the Storage tab asks everybody to offer more.
+A device now also refuses a file larger than the space it has left; until today it looked only at whether any was left.
+
+**What it does not stop** (ARCHITECTURE §13 S86): a changed app that does not ask, and what a device keeps is its own word here. **With the next reset**, both built on the relays' count of §1:
+
+1. *The relays' own check*: while the relays count the network as short, a referee takes no line that raises what an owner has kept ten times above what its lock paid for when the shortage began. A file on no line is a spare: not paid, first to go when a lost copy needs the room. So a changed app gains nothing that lasts.
+2. *The fee rises* with the same count, from 80 % on, up to three times, all of it to those who keep files (§2, step 3). To be attacked by itself first.
 
 ## 1. The measure
 
@@ -32,7 +69,7 @@ Below 20 people there is no number, for then only the relays check.
 | | When the middle device is | What happens | Needs |
 |---|---|---|---|
 | 1 | 80 % full (about 70 % in truth) | Every app says: *Storage space is getting short. If you have room, offer more.* | app and relays |
-| 2 | 92 % full (about 85 %), on 20 days of the 30 | What you keep no longer pays for what you store free of the burned tenth: 11.1 GB kept for 1 GB, not 10 | relays only |
+| ~~2~~ (dropped, §0) | 92 % full (about 85 %), on 20 days of the 30 | What you keep no longer pays for what you store free of the burned tenth: 11.1 GB kept for 1 GB, not 10 | relays only |
 | 3 | from 80 % on, rising | The fee for paid space rises, up to three times, and all of it goes to those who keep files | a new field in the checkpoints: a **reset** |
 
 A step ends ten points below where it began, so it does not go on and off.
@@ -50,7 +87,6 @@ and it changes the chain's rules.
 - **One person with many devices** counts once.
 - **Not covered:** a real shortage that comes within days, for example when one large server that keeps a third of everything leaves. No measure of yesterday warns of that; the repair of copies has to.
 
-## 4. For Lucian
+## 4. What Lucian said
 
-1. **Steps 1 and 2 as above, now?** Recommended: yes. No reset, a small change.
-2. **Step 3, a fee that rises while space is short?** Recommended: yes, but with the next reset there is for another reason, and after its own attack.
+Step 1: built with §0. Step 2: "Find a fix": §0. Step 3: "I guess that makes sense": with the next reset, after its own attack.

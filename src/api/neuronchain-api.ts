@@ -29,6 +29,7 @@ import { engineAccountId, engineKeysFromAppPrivate } from '../ledger/key-bridge'
 import { relayPeerIdFromAddr } from '../network/p2p/known-relays';
 import { useRelays } from '../network/p2p/relay-info';
 import type { ContentMeta } from '../network/smoke-store';
+import type { SpaceNow } from '../network/storage/upload-room';
 import { openStreamUrl } from '../network/stream-sw';
 import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS, STORAGE_TICK_MS, storageTiming } from '../engine/content/provider-ledger';
 import { identifier, keysOf } from '../app/accounts';
@@ -38,7 +39,7 @@ import { Payments } from '../app/payments';
 import { ApiEventSource, type ApiEvents } from './events';
 
 export { formatUNIT, parseUNIT, parseUnitAmount, NeuronError, ERRORS };
-export type { ApiEvents, Block, ErrorCode, FileRecord, KeyPair, NetworkType, NodeStats, OwnFile, PublishedFile, PublishEstimate, PublishOptions, StorageProvider, Visibility };
+export type { ApiEvents, Block, ErrorCode, FileRecord, KeyPair, NetworkType, NodeStats, OwnFile, PublishedFile, PublishEstimate, PublishOptions, SpaceNow, StorageProvider, Visibility };
 
 export interface AccountView {
   pub: string;
@@ -321,6 +322,11 @@ export class NeuronChainAPI {
   dropLocalCopy(cid: string): Promise<void> { return this.files.dropHere(cid); }
   /** Gives an own file to its holders again. */
   redistributeFile(cid: string, owner?: string): Promise<{ sentTo: number; warning?: string }> { return this.files.redistribute(cid, owner); }
+  /**
+   * Is there space for new files, as the devices this one knows say? `short`: an account may store a gigabyte, or a tenth of what its person keeps for others;
+   * `full`: no new files. {@link publishFile} then throws NO_PROVIDERS and stores nothing.
+   */
+  getStorageSpace(): SpaceNow { return this.node.storage.spaceNow(); }
   /** What publishing a file of this size costs, before anything is signed. */
   estimatePublish(size: number, owner: string): PublishEstimate { return this.files.estimate(size, owner); }
   /** Waits until enough holders have shown that they keep the file, so this device may be switched off. */

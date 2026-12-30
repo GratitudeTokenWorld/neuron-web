@@ -345,6 +345,14 @@ redistributeFile(cid: string, owner?: string): Promise<{ sentTo: number; warning
 
 Gives an own file to its holders again.
 
+### getStorageSpace
+
+```ts
+getStorageSpace(): SpaceNow
+```
+
+Is there space for new files, as the devices this one knows say? `short`: an account may store a gigabyte, or a tenth of what its person keeps for others; `full`: no new files. `publishFile` then throws NO_PROVIDERS and stores nothing.
+
 ### estimatePublish
 
 ```ts
@@ -751,6 +759,8 @@ interface PublishedFile extends OwnFile {
 interface PublishEstimate {
   /** Is there room for it on at least two devices now? If not, `warning` says what is missing. */
   canPlace: boolean;
+  /** True: publishing it now would throw NO_PROVIDERS, for space is short in the network; `warning` says what helps. */
+  refused?: true;
   warning?: string;
   /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
   burnedNow: bigint;

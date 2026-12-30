@@ -12,6 +12,7 @@ import type { EngineLedger } from '../../ledger/engine-ledger';
 import type { Libp2pNetwork } from '../libp2p-network';
 import type { CachedOwner, SmokeStore } from '../smoke-store';
 import { verifyStorageMsg } from '../storage-signing';
+import { STREAM_CHUNK_SIZE } from '../smoke/manifest';
 import { askedRedundancyTarget, signReceipt } from './receipts';
 import { cachePayload, cacheRequestExpired, requestCids } from './payloads';
 import { staleCacheRequest, type WithdrawalClock } from './withdrawal-clock';
@@ -40,7 +41,7 @@ export interface IntakeDeps {
    */
   isOwnUpload: (cid: string) => boolean;
   /** Is there room for a file that is not here yet (room.ts)? Unset: always. */
-  hasRoom?: () => Promise<boolean>;
+  hasRoom?: (bytes?: number) => Promise<boolean>;
   /** What is held that counts (room.ts); unset: all of it. */
   usedBytes?: () => Promise<number>;
   /**
@@ -425,9 +426,10 @@ export class CacheIntake {
 
     if (!store.isStarted()) { console.warn('[StorageManager] SmokeStore not started, cannot cache'); return; }
 
-    let here = true;
-    for (const c of allCids) if (!await store.isCached(c).catch(() => false)) { here = false; break; }
-    if (!here && await this.deps.hasRoom?.() === false) {
+    let absent = 0;
+    for (const c of allCids) if (!await store.isCached(c).catch(() => false)) absent++;
+    // Every piece but the last is one full chunk; the root is small. So this is the least it takes.
+    if (absent > 0 && await this.deps.hasRoom?.(Math.max(0, absent - 2) * STREAM_CHUNK_SIZE) === false) {
       console.warn(`[StorageManager] Not taking in ${req.cid.slice(0, 16)}…: no room left of what is offered`);
       return;
     }
@@ -502,6 +504,10 @@ export class CacheIntake {
           await store.recordOwner(c, owner);
           await this.notePublished(c, owner);
           this.releaseUnclaimed(c);
+        } else if (allCids.length > 2 && await this.deps.hasRoom?.() === false) {
+          // Files taken in side by side each had room at the start.
+          console.warn(`[StorageManager] ${req.cid.slice(0, 16)}… stopped: the space offered is used up`);
+          return false;
         } else if (await this.fetchFor(c, req, claim, providedFallbacks)) {
           await this.notePublished(c, owner);
           this.releaseUnclaimed(c);

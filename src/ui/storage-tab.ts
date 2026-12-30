@@ -6,7 +6,7 @@
 import type { StorageOffer } from '../api/neuronchain-api';
 import { loadContentLibrary } from './content-library';
 import { $, escHtml } from './dom';
-import { libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, storageStatBarHtml } from './storage-view';
+import { libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, spaceNoticeText, storageStatBarHtml } from './storage-view';
 import { api, appState } from './state';
 
 export function setStorageTypeFields(type: string): void {
@@ -103,6 +103,8 @@ export function refreshStorage() {
     // What the archives report (see archiveFileCount); "—" until one answers, never 0.
     const figures = storageNetworkFigures(providers, archiveFileCount);
     statBar.innerHTML = storageStatBarHtml(figures, api.storageClock);
+    const space = api.getStorageSpace(), notice = document.getElementById('storageSpaceNotice');
+    if (notice) { notice.style.display = space.state === 'short' || space.state === 'full' ? 'block' : 'none'; notice.textContent = spaceNoticeText(space.state); }
   }
 
   // Render storage network table

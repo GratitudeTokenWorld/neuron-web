@@ -79,7 +79,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-30): **4,084 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 342 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2026-12-30): **4,102 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 344 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -356,6 +356,8 @@ most often broken:
   counts for nothing (D33.2); `deviceId` merges nobody, it only keeps two holders off one file.
 - ≥ `REDUNDANCY_TARGET` (10) copies; demand is a sliding window; growth capped
   at `MAX_REPLICA_TARGET` (30) because the target is attacker-written.
+- New files stop while there is still room to repair (`storage/upload-room.ts`, §8.2): asked before anything is stored or signed, by the person in
+  the middle, never by a sum of offers or each device's own reserve (SCREENING §41). Making a lost copy again is never refused by it.
 - Custody follows coverage: past `coveredUntil` the owner repairs only its free
   prefix; nothing is deleted, nothing is owed (ARCHITECTURE §8.7).
 - Every owner gives lines, the free gigabyte too. A file on no line is a spare: uncounted, first to go, a tenth of the offer at most

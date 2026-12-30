@@ -87,19 +87,20 @@ export class Room {
     return Math.max(0, used - [...files.values()].reduce((n, u) => n + (this.isSpare(u) ? u.bytes : 0), 0));
   }
 
-  /** Is there room for one more file? In the browser what must go for it goes now; a server drops spares block by block as it needs. */
-  hasRoom(): Promise<boolean> {
+  /** Is there room for one more file, of at least so many `bytes`? In the browser what must go for it goes now; a server drops spares block by block as it needs. */
+  hasRoom(bytes = 0): Promise<boolean> {
     return this.alone(async () => {
-      if (await this.usedBytes() >= this.deps.offered()) return false;
-      if (!this.deps.store.dropsSpares) await this.makeRoom();
+      const used = await this.usedBytes(), offered = this.deps.offered();
+      if (used >= offered || used + bytes > offered) return false;
+      if (!this.deps.store.dropsSpares) await this.makeRoom(bytes);
       return true;
     });
   }
-  private async makeRoom(): Promise<void> {
-    const files = await this.known(), offered = this.deps.offered(), out: string[] = [];
+  private async makeRoom(bytes = 0): Promise<void> {
+    const files = await this.known(), offered = this.deps.offered() - bytes, out: string[] = [];
     let used = await this.deps.store.storageUsedBytes();
-    for (const [root, u] of used >= offered ? this.spares(files) : []) {
-      if (used < offered) break;
+    for (const [root, u] of this.spares(files)) {
+      if (used < offered || (bytes > 0 && used === offered)) break;
       used -= u.bytes;
       out.push(root);
     }

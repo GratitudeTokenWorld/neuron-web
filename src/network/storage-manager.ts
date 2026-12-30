@@ -50,6 +50,7 @@ import {
   type StorageMessageKind,
 } from './storage/types';
 import { Intakes } from './storage/intakes';
+import { spaceNow, whyNoRoom, type Offer, type SpaceNow } from './storage/upload-room';
 import { selectionCandidates, pickSpread, fallbackAddrs, declaredDomain } from './storage/selection';
 import { servesFromThisDevice, provableOwnersOf, type OwnerRecord } from './storage/ownership';
 import { blockToBase64 } from '../engine/core/block-codec';
@@ -401,7 +402,7 @@ export class StorageManager extends EventEmitter {
       servesFromThisDevice: servesHere,
       localDeviceId: getDeviceId,
       isOwnUpload: cid => this.ownCids.has(cid),
-      hasRoom: () => this.room.hasRoom(),
+      hasRoom: bytes => this.room.hasRoom(bytes),
       usedBytes: () => this.room.usedBytes(),
       clock: this.withdrawalClock,
     });
@@ -1587,6 +1588,37 @@ export class StorageManager extends EventEmitter {
       localDeviceId: getDeviceId(), now, inWarmup,
       isLive: (pub, t) => this.ledger.isProviderLive(pub, t),
     });
+  }
+
+  // ── Room for new files (storage/upload-room.ts) ───────────────────────────
+
+  /** What the devices this node could ask say of themselves; a paused one takes nothing in, so it counts as full. */
+  private offers(): Offer[] {
+    return this.liveCandidates().flatMap(p => {
+      const person = this.proofs.humanOf(p.pub), capacityBytes = p.capacityGB * 1024 ** 3;
+      if (person === undefined) return [];
+      return [{ person, capacityBytes, usedBytes: this.presence.pauseStandingOf(p.pub) === 'serving' ? p.lastActualStoredBytes : capacityBytes }];
+    });
+  }
+
+  spaceNow(): SpaceNow { return spaceNow(this.offers()); }
+
+  /** Why `owner` may not store a new file of `size` bytes now, by what this device knows; `grows`: how much more it stores in all then. */
+  noRoomFor(owner: string, size: number, grows = size): string | undefined {
+    const person = this.proofs.humanOf(owner);
+    const keeps = person === undefined ? 0 : this.ledger.getStorageProviders().reduce((n, p) => n + (this.proofs.humanOf(p.pub) === person ? p.lastActualStoredBytes : 0), 0);
+    return whyNoRoom(this.offers(), size, { grows, stores: this.commits.localStoredBytes(owner), keeps });
+  }
+
+  /** The same, after asking who is there. */
+  async askRoomFor(owner: string, size: number, grows = size): Promise<string | undefined> {
+    await this.askPresenceIfStale();
+    const why = this.noRoomFor(owner, size, grows);
+    if (why) {
+      const { middle, people } = this.spaceNow();
+      console.warn(`[StorageManager] No room for a new file of ${size} B: ${people} people's devices seen, the middle one ${Math.round((middle ?? 0) * 100)} % full`);
+    }
+    return why;
   }
 
   // ── Content distribution ──────────────────────────────────────────────────

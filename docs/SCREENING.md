@@ -967,6 +967,13 @@ newest I have, or from the first I lack? And who notices a message that gossip d
 The call of the test face had never been in a build, because nothing there used it. With a second page the bundler began to share pieces between the two, kept what one of them might use, and it was in. **Search the built files after every change to what is
 built, not only after a change to the code in question, and let the forbidden function refuse by itself.**
 
+### 41. A reserve each keeps is not a reserve of all (2026-12-30)
+
+Every device keeping its last fifth for repair looked like a network with a fifth in reserve. In the simulation it ended full: repair filled the old devices, new files took all that newcomers brought. **A limit that holds for each part
+says nothing of the whole; simulate the whole, with parts coming and going.**
+
+---
+
 ## Stress-test for these
 
 Ordered by what would hurt most, not by ease.

@@ -28,7 +28,7 @@ export const API_CALLS = [
   'mintNft', 'transferNft', 'burnNft', 'claimNft', 'listNfts', 'listPendingNfts',
   'publishFile', 'replaceFile', 'removeFile', 'dropLocalCopy', 'redistributeFile', 'estimatePublish', 'waitUntilSafe', 'listMyFiles', 'getMyFile',
   'readFile', 'checkFile', 'lookupFiles', 'countFiles',
-  'serveStorage', 'announceStorage', 'stopServing', 'getStorageOffer', 'listStorageProviders', 'lookupStorageProviders', 'clearCache', 'getStorageAccount', 'getStoragePay',
+  'serveStorage', 'announceStorage', 'stopServing', 'getStorageOffer', 'getStorageSpace', 'listStorageProviders', 'lookupStorageProviders', 'clearCache', 'getStorageAccount', 'getStoragePay',
   'getBlock', 'lookupBlock', 'getBlockStatus', 'getChain', 'getRecentBlocks',
 ] as const satisfies readonly (keyof NeuronChainAPI)[];
 
