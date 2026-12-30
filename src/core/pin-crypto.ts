@@ -122,7 +122,7 @@ export function generatePinSalt(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(32));
 }
 
-/** 32 raw PIN bytes for the XOR-combined keys; same KDF parameters as derivePinKey. */
+/** 32 raw PIN bytes for the XOR-combined keys. */
 export async function derivePinRawBits(pin: string, salt: Uint8Array): Promise<Uint8Array> {
   const encoded = new TextEncoder().encode(pin);
   const keyMaterial = await crypto.subtle.importKey('raw', encoded, 'PBKDF2', false, ['deriveBits']);
@@ -134,21 +134,18 @@ export async function derivePinRawBits(pin: string, salt: Uint8Array): Promise<U
   return new Uint8Array(bits);
 }
 
+/** What a PIN opens: the key that checks it, and the bits the account's keys are sealed under together with face and share. */
+export interface PinFactor { salt: string; key: CryptoKey; rawBits: Uint8Array }
+
 /**
- * AES-256-GCM key from a PIN. 600k PBKDF2-SHA-512 iterations (OWASP 2024):
- * ~300 ms per guess in a browser, so all 10,000 PINs is only ~50 min offline —
- * hence the PIN is never the only factor sealing a public blob (v3).
+ * One slow derivation for both. 600k PBKDF2-SHA-512 iterations (OWASP 2024): ~300 ms per guess in a browser, so all 10,000
+ * PINs is only ~50 min offline — hence the PIN is never the only factor sealing a public blob. Without `salt`: a new PIN.
  */
-export async function derivePinKey(pin: string, salt: Uint8Array): Promise<CryptoKey> {
-  const encoded = new TextEncoder().encode(pin);
-  const keyMaterial = await crypto.subtle.importKey('raw', encoded, 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: salt as unknown as BufferSource, iterations: KDF_ITERATIONS, hash: 'SHA-512' },
-    keyMaterial,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
+export async function pinFactor(pin: string, salt?: string): Promise<PinFactor> {
+  const bytes = salt === undefined ? generatePinSalt() : Uint8Array.from(atob(salt), c => c.charCodeAt(0));
+  const rawBits = await derivePinRawBits(pin, bytes);
+  const key = await crypto.subtle.importKey('raw', rawBits as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  return { salt: salt ?? btoa(String.fromCharCode(...bytes)), key, rawBits };
 }
 
 // ── PIN AES-256-GCM encrypt / decrypt ─────────────────────────────────────────

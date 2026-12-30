@@ -14,8 +14,7 @@ import { DESCRIPTOR_LENGTH, FACE_MODEL, unitLength } from './sface.js';
 export const MATCH_THRESHOLD = 0.9;
 export const ENROLLMENT_SAMPLES = 3;
 /**
- * Quantization bin size. ⚠ For KEY DERIVATION ONLY (`deriveFaceKey` /
- * `deriveFaceRawBits` / `hashDescriptor`), applied to the stored canonical from
+ * Quantization bin size. ⚠ For KEY DERIVATION ONLY (`deriveFaceRawBits` / `hashDescriptor`), applied to the stored canonical from
  * the blob, so the bins reproduce exactly. NEVER quantize before a distance
  * comparison: 0.1 bins vs per-component RMS ~0.088 add noise to every distance.
  */
@@ -87,16 +86,20 @@ export function averageDescriptors(descriptors: number[][]): number[] {
   return unitLength(sum);
 }
 
-/** The canonical as it goes into a key blob (before encryption), named after the model that made it. */
-export function writeCanonical(descriptor: number[]): string {
-  return JSON.stringify({ model: FACE_MODEL, descriptor });
-}
+/** A face with the name of the model that made it: two models' numbers have no distance. */
+export interface StoredFace { model: string; descriptor: number[] }
+
+/** A face just measured on this device. */
+export const measuredFace = (descriptor: number[]): StoredFace => ({ model: FACE_MODEL, descriptor });
+
+/** The canonical as it goes into a key blob (before encryption). */
+export function writeCanonical({ model, descriptor }: StoredFace): string { return JSON.stringify({ model, descriptor }); }
 
 /**
  * The reverse, or null when malformed. Keys derive from a stored canonical of ANY model (exact bytes, no comparison);
  * only comparing it with a live face needs the same model.
  */
-export function readCanonical(json: string): { model: string; descriptor: number[] } | null {
+export function readCanonical(json: string): StoredFace | null {
   try {
     const v = JSON.parse(json) as { model?: unknown; descriptor?: unknown } | null;
     if (!v || typeof v.model !== 'string' || !Array.isArray(v.descriptor) || !v.descriptor.length || !v.descriptor.every(Number.isFinite)) return null;

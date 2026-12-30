@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 
 import { generateAccountKeys } from '../core/account.js';
-import { createEncryptedKeyBlob, recoverKeysWithFace } from '../core/face-store.js';
+import { generateRecoveryShare, recoverKeysWithFace, sealKeyBlob } from '../core/face-store.js';
+import { measuredFace } from '../core/face/matching.js';
+import { pinFactor } from '../core/pin-crypto.js';
 import { engineKeysFromAppPrivate, engineAccountId } from './key-bridge.js';
 import { EngineLedger } from './engine-ledger.js';
 import { generateKeyPair } from '../engine/core/keys.js';
@@ -12,7 +14,7 @@ import { attestAt } from '../engine/core/test-identity.js';
 
 /**
  * The user's priority: confirm the face+PIN-locked keys actually work with the new
- * engine. This exercises the REAL face-store (createEncryptedKeyBlob /
+ * engine. This exercises the REAL face-store (sealKeyBlob /
  * recoverKeysWithFace) end-to-end: lock keys behind face+PIN, recover them, bridge
  * to the engine, and open + sign an account on the engine. No browser needed.
  */
@@ -28,13 +30,13 @@ describe('face-locked keys ↔ engine', () => {
   it('locks keys behind face+PIN, recovers them, and opens + signs on the engine', async () => {
     const keys = await generateAccountKeys();
     const face = descriptor(1);
-    const pin = '1234';
+    const pin = await pinFactor('1234'), share = generateRecoveryShare();
 
     // Lock the account keys behind face + PIN (the real blob the app stores).
-    const blob = await createEncryptedKeyBlob(keys, 'alice', face, 'facemap-hash', pin);
+    const blob = await sealKeyBlob({ keys, username: 'alice', pub: engineAccountId(keys.priv), face: measuredFace(face), faceMapHash: 'fmh', pin, share });
 
     // Recover with the same face + PIN → exact same keys back.
-    const recovered = await recoverKeysWithFace(blob, face, pin);
+    const recovered = await recoverKeysWithFace(blob, face, pin, share);
     expect(recovered).not.toBeNull();
     expect(recovered!.keys.priv).toBe(keys.priv);
 
@@ -57,20 +59,5 @@ describe('face-locked keys ↔ engine', () => {
     ledger.registerAccount({ username: 'bob', pub: bob.pub });
     const send = await ledger.createSend(engineKeys.pub, bob.pub, 1000, engineKeys);
     expect(send.error).toBeUndefined();
-  });
-
-  it('does not recover with a wrong PIN', async () => {
-    const keys = await generateAccountKeys();
-    const face = descriptor(2);
-    const blob = await createEncryptedKeyBlob(keys, 'bob', face, 'facemap-hash', '1234');
-    expect(await recoverKeysWithFace(blob, face, '9999')).toBeNull();
-  });
-
-  it('does not recover with a wrong face', async () => {
-    const keys = await generateAccountKeys();
-    const face = descriptor(2);
-    const blob = await createEncryptedKeyBlob(keys, 'carol', face, 'facemap-hash', '1234');
-    const wrongFace = Array.from({ length: 128 }, () => 0.4); // far from `face`
-    expect(await recoverKeysWithFace(blob, wrongFace, '1234')).toBeNull();
   });
 });

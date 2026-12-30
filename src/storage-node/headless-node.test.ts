@@ -53,7 +53,7 @@ import { testIdentity } from '../engine/core/test-identity';
 import { testLedger } from '../ledger/test-ledger';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { ConfigError } from './program-config';
-import { accountRecordPayload } from '../network/account-resolver';
+import { accountRecordPayload, verifyAccountRecordSig } from '../network/account-resolver';
 import { generateKeyPair as appKeyPair } from '../core/crypto';
 import { checkpointPolicyFrom, cosign, encodeStatement } from '../engine/core/checkpoint';
 import { testIdentityPolicy, TEST_ATTESTERS } from '../engine/core/test-identity';
@@ -89,7 +89,7 @@ async function fakeFetch(input: string | URL | Request): Promise<Response> {
     return json({ headIndex: Math.max(-1, ...own.map(b => b.index)), sends: [] });
   }
   if (url.pathname === '/resolve') {
-    const rec = accountRecords.get(url.searchParams.get('pub') ?? '');
+    const rec = accountRecords.get(url.searchParams.get('pub') ?? '') ?? [...accountRecords.values()].find(x => (x as { username?: string }).username === url.searchParams.get('username'));
     return rec ? json(rec) : json({ error: 'not found' }, 404);
   }
   if (url.pathname === '/providers') return json({ genesis: r.genesis ?? [] });
@@ -194,6 +194,18 @@ describe('startServerNode', () => {
     expect(s.node.ledger.getAccountChain(pub).map(b => b.hash)).toEqual(chain);
     expect(s.node.ledger.getAccountChain(pub).map(b => b.type)).toEqual(['sub-open', 'storage-register']);
     expect(s.node.localKeys.has(pub)).toBe(true);
+  });
+
+  it('takes its name from its main account, which it asks the relays for: without one no relay keeps its record', async () => {
+    const own = await owner(), s = await start({ init: true });
+    const saved = vi.spyOn(s.node.net, 'saveAccount');   // from before the join: the node asks by itself, too, a moment after it
+    expect((await s.join(own.answer(s.joinRequest('box')))).ok).toBe(true);
+    await s.node.nameOwnDevice(s.pub);
+    const name = `box.own${own.main.pub.slice(2, 8)}`;
+    expect(s.node.ledger.getAccountByPub(s.pub)?.username).toBe(name);
+    const rec = saved.mock.calls.map(c => c[0]).find(r => r.pub === s.pub && r.username)!;
+    expect(rec).toMatchObject({ pub: s.pub, username: name });
+    expect(verifyAccountRecordSig(JSON.parse(JSON.stringify(rec)))).toBe(true);
   });
 
   it('a data directory restored from an older copy refuses to write', async () => {

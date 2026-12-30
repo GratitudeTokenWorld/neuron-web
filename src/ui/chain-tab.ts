@@ -7,12 +7,12 @@ import { VERIFICATION_MINT_AMOUNT, formatUNIT } from '../core/dag-block';
 import { type AnyBlock, type ExplorerBlock, blockAccount, blockAmount, storageCapacityText } from './blocks';
 import { $, copyBtn, escHtml } from './dom';
 import { resolveName } from './names';
-import { node } from './state';
+import { api } from './state';
 
 export function refreshChain() {
-  const s = node.ledger.getStats();
-  const ns = node.getStats();
-  const chainBytes = node.ledger.estimateBlockchainSizeBytes();
+  const s = api.getLedgerStats();
+  const ns = api.getStats();
+  const chainBytes = s.sizeBytes;
   const chainSize = chainBytes >= 1_073_741_824
     ? `${(chainBytes / 1_073_741_824).toFixed(2)} GB`
     : `${(chainBytes / 1_048_576).toFixed(2)} MB`;
@@ -29,11 +29,11 @@ export function refreshChain() {
     <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">Block-Lattice DAG</div></div>
   `;
 
-  const blocks = node.ledger.getRecentBlocks(15);
+  const blocks = api.getRecentBlocks(15);
   $('#recentBlocks').innerHTML = blocks.length === 0
     ? '<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">No blocks yet</td></tr>'
     : blocks.map((b: ExplorerBlock) => {
-        const status = node.ledger.getBlockStatus(b.hash);
+        const status = api.getBlockStatus(b.hash);
         const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : (status as string) === 'conflict' ? 'var(--danger)' : 'var(--warning)';
         return `<tr>
           <td>${copyBtn(b.hash)}</td>

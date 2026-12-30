@@ -3,12 +3,13 @@
  *
  * Two shapes, by how the value changes:
  *
- * - `node`, `api` and `savedNetwork` are set exactly once, by `initState()`, and never
+ * - `api`, `wallet` and `savedNetwork` are set exactly once, by `initState()`, and never
  *   reassigned. They are exported as live `let` bindings so call sites keep
- *   reading `node.ledger…`; only this module ever assigns them (an importer
+ *   reading `api.getAccount(…)`; only this module ever assigns them (an importer
  *   cannot — an ES module binding is read-only from outside). `initState()` is
  *   called by main.ts AFTER the single-tab lock and the reload monitor, which is
- *   where the original script constructed the node.
+ *   where the node is constructed. The node itself is not here: every screen
+ *   goes through the API other apps have (UI-ACTIONS-AND-API.md C3).
  *
  * - Everything that changes during a session lives on `appState`, one object, so
  *   a write anywhere is visibly a write to shared state (`appState.x = …`).
@@ -18,30 +19,31 @@
  * needs another's private state changes it through a function that module
  * exports (e.g. explorer.ts → resetExplorerSyncTracking).
  */
-import { NeuronNode } from '../network/node';
-import { NeuronChainAPI } from '../api/neuronchain-api';
-import type { AccountWithKeys } from '../core/account';
-import type { NetworkType } from '../core/dag-ledger';
+import type { NetworkType, NeuronChainAPI } from '../api/neuronchain-api';
+import { WalletAPI, type Log, type OwnAccount } from '../api/wallet-api';
 
 export let savedNetwork!: NetworkType;
-export let node!: NeuronNode;
-/** The API other apps use, over the same node: what the UI does goes through it, one screen after the other (UI-ACTIONS-AND-API.md C3). */
+/** The API other apps use. */
 export let api!: NeuronChainAPI;
+/** The accounts of this device and what only their owner may do with them; their keys stay in there. */
+export let wallet!: WalletAPI;
 
 /** Construct the node from the saved network. Called once, from main.ts. */
-export function initState(): void {
+export function initState(log: Log): void {
   savedNetwork = (localStorage.getItem('neuronchain_network') || 'testnet') as NetworkType;
-  node = new NeuronNode(savedNetwork);
-  api = new NeuronChainAPI(node);
+  wallet = new WalletAPI(savedNetwork, { log });
+  api = wallet.api;
 }
 
+export const isRunning = (): boolean => api.getStats().status !== 'stopped';
+
 export const appState = {
-  /** The local wallet's accounts (keys included). Replaced wholesale on load, delete and wipe. */
-  localAccounts: [] as AccountWithKeys[],
+  /** The accounts on this device, without their keys. */
+  get localAccounts(): OwnAccount[] { return wallet.listAccounts(); },
   /** The live camera stream while the capture modal is open; hideCameraModal stops and clears it. */
   cameraStream: null as MediaStream | null,
   /** True while a face recovery runs, so a network reset defers its reload. */
   isRecovering: false,
-  /** A network reset arrived mid-recovery; finishRecovery reloads. */
+  /** A network reset arrived mid-recovery; the recovery reloads when it ends. */
   pendingGenerationReset: false,
 };

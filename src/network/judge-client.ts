@@ -20,6 +20,8 @@ import {
 } from '../core/judge-protocol';
 import type { CaptureCue } from '../core/face/cues';
 
+declare const __TEST_FACE__: boolean | undefined;
+
 export interface JudgeTickets {
   purpose: JudgePurpose;
   network: string;
@@ -348,6 +350,8 @@ export function spotCheck(
 export async function devSyntheticJudgement(
   t: JudgeTickets, username: string, descriptor: number[], fetchFn: typeof fetch = fetch,
 ): Promise<SpotOutcome> {
+  // Here too, not only where it is called: with two pages in the build the bundler keeps what one of them might use.
+  if (typeof __TEST_FACE__ !== 'undefined' && !__TEST_FACE__) throw new Error('not in this build');
   const base = t.baseOf.get(t.pick.judge) ?? '';
   const res = await fetchFn(`${base}/judge/dev-synthetic`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-network': t.network },

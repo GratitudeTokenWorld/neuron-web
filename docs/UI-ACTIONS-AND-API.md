@@ -1,32 +1,31 @@
 # What the UI can do, and what the API needs to match it
 
-**Decided 2026-12-29, being built** (DECISIONS.md, that day): C1, C2, C4, C5 and C15 are done and most of C14; the rest follows in the order below. The API as it is now: [API.md](API.md). It lists what has to change so that people can build their own interface or a dApp on
+**Decided 2026-12-29, built 2026-12-29 and 30** (DECISIONS.md, that day): all of C1 to C15 is built. What an app can reach is in ARCHITECTURE §10.8. The API as it is now: [API.md](API.md). It lists what has to change so that people can build their own interface or a dApp on
 this network without the app in this repository, and without putting accounts at risk. For developers who want to build,
 and for the project owner. Read from the code on 2026-12-29; no program was run for it except one check of the signing
 library. Where something was not checked, it says so.
 
 ## 1. Summary
 
-The UI has **77 actions**. Through `NeuronChainAPI` today:
+The UI has **77 actions**. Through the API since 2026-12-29:
 
 | | Actions |
 |---|---|
-| Work | **37** |
-| Exist, but incomplete | **3** |
-| Code exists, no API method | **12** |
-| Only a relay route | **2** |
-| Nothing, or only in the UI | **23** |
+| Work, for any app (`NeuronChainAPI`) | **44** |
+| Work, for a program the person trusts with their keys (`WalletAPI`) | **14** |
+| Exist, but incomplete | **1** |
+| Not in the API, most of them on purpose | **18** |
 
-By safety: 20 are safe as they are, 24 need a confirmation or a limit, 16 must stay in a trusted signer, and 17 do not belong in an API
-(form fields, clipboard, removed stubs, the network reset). "Work" means from inside a clone of this repository, with the account's raw keys in the app's hands.
+By safety: 20 are safe as they are, 24 need a confirmation or a limit, 15 must stay in a trusted signer, and 18 do not belong in an API
+(form fields, clipboard, removed stubs, the network reset). "Work" means with the account's keys in the program's hands. An app of somebody else needs no key: it asks the signer (C7).
 
 What has to change, in five lines:
 
-1. **Repair what is there.** Done 2026-12-29: exact amounts, whole file operations, complete reads and events, fixed error codes, and keys given once instead of at every call (C1, C2, C4, C5).
-2. **Take the app's logic out of the screens** and give it one complete, versioned API that the UI itself uses (C3 to C6).
-3. **Keep the keys away from apps.** A *signer* holds the keys, shows what is asked and signs. Apps send requests, never keys (C7, C8, C11).
-4. **Let an app have its own small account**: a sub-account with its own key, its own money and an off switch. The chain already has this (C9).
-5. **Keep the face check, the PIN and recovery inside the signer**, and let apps only ask for them (C10).
+1. **Repair what is there.** Done: exact amounts, whole file operations, complete reads and events, fixed error codes, and keys given once instead of at every call (C1, C2, C4, C5).
+2. **Take the app's logic out of the screens** and give it one complete, versioned API that the UI itself uses. Done (C3 to C5), also as a package (C6).
+3. **Keep the keys away from apps.** Done: a *signer* holds the keys, shows what is asked and signs. Apps send requests, never keys (C7, C8, C11).
+4. **Let an app have its own small account**: a sub-account with its own key, its own money and an off switch. Done (C9).
+5. **Keep the face check, the PIN and recovery inside the signer**, and let apps only ask for them. Done (C10).
 
 None of these needs a chain-rule change or a network reset. Two optional extras would need one (§2, *Later*).
 
@@ -34,12 +33,12 @@ None of these needs a chain-rule change or a network reset. Two optional extras 
 
 | Way in | State |
 |---|---|
-| [`NeuronChainAPI`](../src/api/neuronchain-api.ts) | A class in the source. The Storage and Transfer tabs use it; the other tabs still call `node.*` directly |
-| As a package | No. [`package.json`](../package.json) has no `exports` and no types, and `main` is the UI (`src/main.ts`). Vite builds the app only |
+| [`NeuronChainAPI`](../src/api/neuronchain-api.ts) | A class in the source, beside [`WalletAPI`](../src/api/wallet-api.ts). Our own app uses nothing else. Described in [API.md](API.md) |
+| As a package | `npm run build:lib` makes it in `dist-lib/` (C6). Not in a public registry yet. `npm run devnet` starts a network to try it on, with two example apps (C13) |
 | On `window` | No. The globals are a few helpers for the page's own buttons |
-| From a page on another origin | No. There is no `postMessage` bridge |
+| From a page on another origin | Yes, through the signer's window, `connect.html` (C7): the app asks, the person answers |
 | By importing the source | Yes, inside a clone of this repository. It needs the build constants of [`vite.config.ts`](../vite.config.ts) and the patched `@sinclair/smoke` |
-| In plain Node | The same node runs there ([`headless-node.ts`](../src/storage-node/headless-node.ts), `startServerNode`), for the storage server. `NeuronChainAPI` is not offered |
+| In plain Node | The same node runs there ([`headless-node.ts`](../src/storage-node/headless-node.ts), `startServerNode`), for the storage server; with the API as `openNode`, and for programs in other languages as `neuron-node` over loopback (C6) |
 | Relay HTTP ([`relay/http.ts`](../relay/http.ts)) | Yes, for reads, from any origin. Listed in [SUPERNODE.md](SUPERNODE.md). Answers must be verified by the reader. No route takes a block: blocks travel by gossip only |
 
 ## 2. The changes
@@ -51,18 +50,18 @@ In build order. Sizes: **small** = one or two modules; **medium** = several modu
 |---|---|---|---|
 | **C1** Repair the API that exists | small | - | no |
 | **C2** One operation to publish, replace and remove a file | medium | C1 | no |
-| **C3** Take the app's logic out of the screens | large | C1, C2 | no |
+| **C3** Take the app's logic out of the screens (built) | large | C1, C2 | no |
 | **C4** Complete the reads and the events | medium | C1 | no |
 | **C5** Errors with fixed codes, and a version promise | small | C1 | no |
-| **C6** A package that loads in a browser and in Node | medium | C3 to C5 | no |
-| **C7** The signer: keys in one place, apps in another | large | C3, C5, C6 | no |
-| **C8** Permissions and limits for each app | medium | C7 | no |
-| **C9** An app with its own sub-account | medium | C3, C5 | no |
-| **C10** Sign-up, recovery, PIN and face change as signer windows | medium | C3, C7 | no |
-| **C11** The rest of the account's actions | medium | C3, C7, C8 | no |
-| **C12** Playing large files | small | C6 | no |
-| **C13** A local network and test accounts for developers | medium | C6, C7, C9 | no |
-| **C14** Docs that cannot drift from the code | medium | C4, C5 | no |
+| **C6** A package that loads in a browser and in Node (built) | medium | C3 to C5 | no |
+| **C7** The signer: keys in one place, apps in another (built) | large | C3, C5, C6 | no |
+| **C8** Permissions and limits for each app (built) | medium | C7 | no |
+| **C9** An app with its own sub-account (built) | medium | C3, C5 | no |
+| **C10** Sign-up, recovery, PIN and face change as signer windows (built) | medium | C3, C7 | no |
+| **C11** The rest of the account's actions (built) | medium | C3, C7, C8 | no |
+| **C12** Playing large files (built) | small | C6 | no |
+| **C13** A local network and test accounts for developers (built) | medium | C6, C7, C9 | no |
+| **C14** Docs that cannot drift from the code (built) | medium | C4, C5 | no |
 | **C15** Remove what does nothing | small | - | no |
 
 ### C1. Repair the API that exists (small)
@@ -111,19 +110,18 @@ the file is in the signed record, a commit is scheduled and the owner's lines na
 
 ### C3. Take the app's logic out of the screens (large)
 
-**Missing now.** Much of what makes an account work lives in `src/ui/` and touches the page. An app that calls `api.start()` misses:
-- the rest of the start, in [`node-control.ts`](../src/ui/node-control.ts): leases, withdrawn files, unannounced files, the recovery-share repair, the lock against a second tab;
-- the wallet: [`wallet.ts`](../src/ui/wallet.ts), [`device-seal.ts`](../src/ui/device-seal.ts), [`backup-key.ts`](../src/ui/backup-key.ts);
-- sign-up and recovery: [`account-create.ts`](../src/ui/account-create.ts), [`recovery.ts`](../src/ui/recovery.ts), [`key-recovery.ts`](../src/ui/key-recovery.ts), [`update-pin.ts`](../src/ui/update-pin.ts), [`update-face.ts`](../src/ui/update-face.ts);
-- devices and recall: [`devices.ts`](../src/ui/devices.ts), [`transfer.ts`](../src/ui/transfer.ts).
+**Was missing.** Much of what makes an account work lived in `src/ui/` and touched the page: the start and its repairs, the wallet, sign-up, recovery, PIN, face, devices.
 
 **Change**
-- New `src/app/`, with no DOM: `session.ts` (start, stop, repair, network switch), `wallet.ts`, `signup.ts`, `recovery.ts`, `devices.ts`, `payments.ts`, `files.ts`. What needs a person is a callback: `askPin()`, `showCamera(stream)`, `confirm(summary)`.
-- `NeuronChainAPI` becomes a thin class over these. **The UI becomes its first user**, one tab at a time, so a broken method breaks the app and is seen.
-- Add a test that `src/ui/` imports only `src/api/` and view helpers.
+- [`src/app/`](../src/app/), with no DOM: `session.ts` (start, stop, repair, wipe), `wallet.ts`, `pins.ts`, `signup.ts`, `recovery.ts`, `security.ts`, `devices.ts`, `payments.ts`, `files.ts`. What needs a person is a callback ([`person.ts`](../src/app/person.ts)).
+- Two thin classes over these: `NeuronChainAPI` for any app, [`WalletAPI`](../src/api/wallet-api.ts) for a program the person trusts with their keys. **The UI is their first user**, so a broken method breaks the app and is seen.
+- A test that `src/ui/` imports only `src/api/` and named helpers of the page ([`boundary.test.ts`](../src/ui/boundary.test.ts)).
 
 **Opens** A1, A8, A16, A20, A21, A25; the base of C7 to C11. **Safe because** the rules move unchanged, with their tests. **Test:** the
-existing browser suite, unchanged; the new modules in plain Node. **Depends on** C1, C2. Do it tab by tab.
+existing browser suite, unchanged; the new modules in plain Node. **Depends on** C1, C2.
+
+**Built 2026-12-29.** No screen touches the node any more. Changed on the way: a wallet that cannot be read is kept aside instead of being written over; a recovery
+or a new PIN also corrects the account's public record; the old kinds of sealed keys are gone from the code. Still in the screens: the camera itself, which talks to the judging relay (C10).
 
 ### C4. Complete the reads and the events (medium)
 
@@ -184,6 +182,10 @@ type ErrorCode = 'NOT_STARTED' | 'NOT_FOUND' | 'UNKNOWN_ACCOUNT' | 'INVALID_INPU
 **Opens** every "yes" action to apps outside this repository. **Safe because** consensus values stay baked, and no dev switch is in the build.
 **Test:** build it, import it from an empty project in both places, read a balance on a local network; search the build for the dev switches as for `dist/`. **Depends on** C3 to C5.
 
+**Built 2026-12-29** ([`build-lib.mts`](../scripts/build-lib.mts), [`src/lib/`](../src/lib/)). One package, `neuron-web`, with `./api`, `./wallet`, `./connect`, `./node` and the stream worker `./sw.js`; types, licences of what is inside
+and `SHA256SUMS` are in it. `npm run lib-smoke` uses it from an empty project against the live relays. `openNode({ dataDir, network, relays?, … })` runs the node in Node; the command `neuron-node` offers the API on 127.0.0.1 only: a random token in a file, `Host` and `Origin`
+checked. An app may choose its relays; faces and key shares go only to the built-in ones, whatever it chose. The trusted attesters, the quorum and the recall time cannot be set.
+
 ### C7. The signer: keys in one place, apps in another (large)
 
 **Missing now.** An app hands the raw keys to `registerKey`. An app that has them can do everything, for ever, and read all private files.
@@ -218,6 +220,15 @@ type Intent =
 can change it, and a false signer page can ask for a PIN. The user must know their signer's address; a local copy or an extension removes the first risk.
 **Test:** a hostile app page: false origin, framing, replayed `id`, two requests at once, a changed amount between display and signature, a flood of requests, a closed window. **Depends on** C3, C5, C6.
 
+**Built 2026-12-29** ([`src/connect/`](../src/connect/), [`connect.html`](../connect.html); browser test [`connect.spec.ts`](../e2e/connect.spec.ts)). What differs from the plan:
+- Intents carry no account: the signer uses the one the person connected. They are listed, with their exact form, in [`protocol.ts`](../src/connect/protocol.ts); anything else in a message refuses it.
+- One page of an origin has the node and the keys (a Web Lock, [`tab-lock.ts`](../src/core/tab-lock.ts)). If our own app is open, the window asks there; if not, the window is that page. When it closes, the next one goes on.
+- What is about to be done is written down before it is done. If the window dies in between, the same `id` answers `UNCERTAIN`, never a second payment.
+- The login is bound to the app's origin and the nonce its server gave. The server checks it with `verifyLogin`.
+
+**Attacked 2026-12-30** by an agent that had not built it. Eleven findings; those that lost money, an account or a file are ARCHITECTURE §13 S80 to S83, with their fixes and tests, and what stays as a limit is in §10.8. The other
+fixes: grant, limits and cost are read again when signing; one app fills neither the queue nor the disk; *Allow* waits also after the window moved, scrolled or changed size; an app's text cannot push the buttons out of sight.
+
 ### C8. Permissions and limits for each app (medium)
 
 **Missing now.** Nothing.
@@ -231,6 +242,8 @@ can change it, and a false signer page can ask for a PIN. The user must know the
 - The confirmation shows app origin, action, amount with fee, and the recipient's name *and* key. The app's own text is shown as a quote.
 
 **Opens** safe use without a question each time. **Safe because** the limit sits where the key is. **Test:** limits across restarts and midnight, many small sends, a revoked app, reading another app's file. **Depends on** C7.
+
+**Built 2026-12-29** ([`grants.ts`](../src/connect/grants.ts)). Nothing is allowed beforehand: every payment and file asks, unless the person typed a sum or a size for each day into that question. A day is any 24 hours, not a calendar day. Connected apps are listed, limited and cut off in `connect.html`, linked from the Account tab.
 
 ### C9. An app with its own sub-account (medium)
 
@@ -250,6 +263,9 @@ What it cannot do: no vote, no UBI, no private files of the main account. Limits
 included* (`MAX_SUBS_PER_PARENT`), and each writes its own chain. What a stolen app key spends before the revocation stays spent.
 **Opens** A26 to A30 for apps. **Safe because** the main key never leaves the signer. **Test:** the existing attacks in `sub-accounts.test.ts`, run through these methods; money above what was moved in cannot be spent. **Depends on** C3, C5 (C6 for apps outside the repository).
 
+**Built 2026-12-29** as `createDeviceKey(label)` and `joinAsDevice({ keys, request, madeAt, answer })` in `NeuronChainAPI`, with the intent `device.approve` between them; the person then pays the new account like any other. `joinAsDevice` returns once a relay can look the account up. Found by the browser test: such an
+account, and a storage server's too, had no name, because it did not know its main account's; relays keep no record without one, so nobody could pay it from elsewhere. It now asks the relays for it (`nameOwnDevice`).
+
 ### C10. Sign-up, recovery, PIN and face change as signer windows (medium)
 
 **Missing now.** No API at all.
@@ -262,24 +278,30 @@ included* (`MAX_SUBS_PER_PARENT`), and each writes its own chain. What a stolen 
 
 **Opens** A15 to A22, A31 to A33. **Safe because** the camera and the PIN are only ever on the signer's page. **Test:** the existing sign-up and recovery browser tests through the window; an app page that searches every message for secrets. **Depends on** C3, C7.
 
+**Built 2026-12-29.** `connect()` leads a person without an account to our own app in the same window, to sign up or recover there, and back; `open('pin')` and `open('face')` do the same for those two and return only whether it was done. The camera, the PIN and the backup key stay on our page.
+
 ### C11. The rest of the account's actions (medium)
 
-**Missing now.** `node.revokeSub`, `node.announceRelay` and `store.clearCached` have no API method. (`recallPayment`, `claimNft`, `serveStorage` and `stopServing` came with C4.)
-**Change.** `revokeDevice(pub)`, `announceRelay(address)`, `clearCache()`; these and the four above each an intent of C7 with the scope of C8. `forgetRelay(address)` for the app's own list.
-**Also close a gap in today's UI:** the PIN is asked for payments, recall and devices, but not to transfer or burn an NFT, remove a file or stop providing. The signer asks for all of them.
+**Built 2026-12-29:** `announceRelay`, `forgetRelay`, `clearCache` in `NeuronChainAPI`; `revokeDevice` in `WalletAPI`. The PIN is asked in our app to transfer or burn an NFT, to remove a file and to stop providing, too.
+Each is an intent of C7 with the scope of C8, together with `recallPayment`, `claimNft`, `serveStorage` and `stopServing`; `forgetRelay` and `clearCache` are the device's own business and are not.
 **Opens** A4, A6, A39, A44, A54 to A56, A58. **Safe because** each is confirmed. **Test:** each once allowed, once refused, once over the limit. **Depends on** C3, C7, C8.
 
 ### C12. Playing large files (small)
 
-**Missing now.** `/__nc_stream__/{cid}` works only after `initStreamSW` and `registerStreamURL` ([`stream-sw.ts`](../src/network/stream-sw.ts)); the API has neither. A service worker must also come from the app's own origin.
-**Change.** `openStreamUrl(cid): Promise<{ url, close() }>`; ship `sw.js` with the package; without it, fall back to `retrieveStream`.
-**Opens** A65. **Safe because** a URL is good only in the page that opened it. **Test:** seek in a large public and a large private file. **Depends on** C6; private files of the main account also need C7.
+**Built 2026-12-29:** `openStreamUrl(cid)` gives an address for the page's own player and `close()`. It says so when the browser cannot; `openFile` always works. Two faults were
+found and closed: the address answered with whatever type the publisher wrote, so a "film" of type `text/html` would have run as this app; and a player asking for "the rest" got the whole file at once.
+`sw.js` comes with the package; an app serves it from its own address, for a browser takes it from nowhere else.
+**Opens** A65. **Safe because** a URL is good only in the page that opened it. **Test:** [`stream.spec.ts`](../e2e/stream.spec.ts), two places in a large private file. Private files of the main account in another app need C7.
 
 ### C13. A local network and test accounts for developers (medium)
 
 **Missing now.** `LOCAL_ONLY=1` and `TEST_FACE=1` start a network without a camera, but only from this repository's dev server.
 **Change.** `npm run devnet`: one local relay, its own data directory, some funded test accounts, short clocks. Two example apps: one with its own sub-account, one through the signer.
 **Safe because** its key is outside the trusted set, so the real network refuses its accounts; it listens on loopback only and is not in the package. **Test:** the examples run in the browser suite; the search of the build finds none of it. **Depends on** C6; the examples on C7 and C9.
+
+**Built 2026-12-30** ([`devnet.mts`](../scripts/devnet.mts), [`examples/`](../examples/), browser test [`examples.spec.ts`](../e2e/examples.spec.ts)): `npm run devnet` starts one relay on this
+computer alone, with test persons instead of a camera and short storage clocks; `--clean` empties it. No accounts are made beforehand: one click makes a person with the usual million UNIT. *Shop* asks the
+signer for each payment and checks a login; *Tip jar* has its own small account. The package is built for the real network and refuses this one, so an app under test takes the API from the local server's address; `neuron-web/connect` works with both.
 
 ### C14. Docs that cannot drift from the code (medium)
 
@@ -291,7 +313,7 @@ included* (`MAX_SUBS_PER_PARENT`), and each writes its own chain. What a stolen 
 
 **Opens** A74. **Depends on** C4, C5.
 
-**Built 2026-12-29:** `npm run api-docs` writes [API.md](API.md) and the Docs tab from the comments and the type-checked examples ([`examples.ts`](../src/api/examples.ts)); a test fails when they differ. Open: the relay routes against SUPERNODE.md, and numbers in the hand-written sections.
+**Built 2026-12-29:** `npm run api-docs` writes [API.md](API.md) and the Docs tab from the comments and the type-checked examples ([`examples.ts`](../src/api/examples.ts)); a test fails when they differ. Every relay route is in SUPERNODE.md, and no other (`relay/routes-doc.test.ts`); the numbers in the hand-written sections of the Docs tab are compared with the constants (`docs-numbers.test.ts`).
 
 ### C15. Remove what does nothing (small)
 
@@ -357,7 +379,7 @@ Private keys, the backup key, the PIN, face data, camera frames, recovery shares
 
 ## 4. Every action in the UI
 
-**API today:** `yes` = a method of `NeuronChainAPI` does it. `part` = a method exists but is broken or does less than the UI.
+**API today:** `yes` = a method of `NeuronChainAPI` does it. `wallet` = one of `WalletAPI`, for a program the person trusts with their keys. `part` = a method exists but is broken or does less than the UI.
 `internal` = code exists behind the UI, no API method. `relay` = only a relay route. `no` = only in the UI.
 **Kind** is from §3. **Key** is what signs: *account* = the account's signing key; *none* = nothing is signed.
 Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and drop, no passkeys and no warning on closing the page were found in the code.
@@ -366,14 +388,14 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 
 | # | Action | What happens | Key | API today | Kind | Change |
 |---|---|---|---|---|---|---|
-| A1 | Node starts when the page opens | `start()`. The UI also runs repairs the API skips; asks relays, joins gossip | none | part | Safe | C3 |
+| A1 | Node starts when the page opens | `start()`; for the accounts kept on a device, with the repairs, `WalletAPI.start()` | none | yes | Safe | - |
 | A2 | Stop the node | `stop()`. The UI starts it again within a minute | none | yes | Safe | - |
 | A3 | See status, peers, uptime | `getStats()`, `network` | none | yes | Safe | - |
-| A4 | Announce a relay | `node.announceRelay(addr, keys)`; gossip | account | internal | Limit | C11 |
+| A4 | Announce a relay | `announceRelay`; gossip | account | yes | Limit | C8 |
 | A5 | See known relays | `listRelays` | none | yes | Safe | - |
-| A6 | Remove a relay from the list | `net.markRelayFailed` three times; local | none | internal | Safe | C11 |
-| A7 | Change tab (also asks for a resync) | `node.requestResync` | none | internal | Out: moving around is each UI's own; the resync belongs to C3 | C3 |
-| A8 | Return to the page | Republishes own data: `node.broadcastLocalState()` | none | internal | Safe | C3 |
+| A6 | Remove a relay from the list | `forgetRelay`; local | none | yes | Safe | - |
+| A7 | Change tab (also asks for a resync) | `resync` | none | yes | Out: moving around is each UI's own | - |
+| A8 | Return to the page | `republish`, `lookupStorageProviders` | none | yes | Safe | - |
 | A9 | Only one open tab | `acquireTabLock`, per origin | none | no | Signer | C7 |
 | A10 | Close or reload the page; keep the screen awake | Releases the lock; `POST /log-reload`. No warning about files not yet copied | none | no | Out: the app's own page; it can ask `waitUntilSafe` first | C2 |
 
@@ -382,7 +404,7 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 | # | Action | What happens | Key | API today | Kind | Change |
 |---|---|---|---|---|---|---|
 | A11 | Switch testnet / mainnet | Save, stop, reload. In the API: the constructor's argument | none | yes | Safe | - |
-| A12 | Reset the test network, or wipe this device | `net.clearAll`; gossip; an operator's key resets everybody | account | internal | Out: an operator's tool; far too destructive for an app | - |
+| A12 | Reset the test network, or wipe this device | `reset`; gossip; an operator's key resets everybody | account | wallet | Out: an operator's tool; far too destructive for an app | - |
 | A13 | Chain statistics and size | `getLedgerStats` (with `sizeBytes`) | none | yes | Safe | - |
 | A14 | Recent blocks with their status | `getRecentBlocks`, `getBlockStatus` | none | yes | Safe | - |
 
@@ -391,24 +413,24 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 | # | Action | What happens | Key | API today | Kind | Change |
 |---|---|---|---|---|---|---|
 | A15 | Choose a username | `resolveAccount(name)` shows whether it is taken; the relay decides | none | part | Safe | C10 |
-| A16 | Create an account | `signup-attempt.ts`: `/judge/ticket`, `/judge/session`, `/judge/spot`, `/recovery-share`, `/keyblob`; `open` block | account (new) | internal | Signer | C10 |
-| A17 | Follow the camera steps, or close them | `face-verify.ts`; frames go to the judging relay only | none | no | Signer | C10 |
-| A18 | Try again after a failed sign-up | Same new key is used again | account (new) | no | Signer | C10 |
-| A19 | Copy the backup key (shown once) | `backup-key.ts`; nothing leaves the device | none | no | Signer | C10 |
-| A20 | Recover with face and PIN | `recovery.ts`: `/keyblob`, judged session, released shares | a one-time key | relay | Signer | C10 |
-| A21 | Recover with the backup key or older JSON | `key-recovery.ts`; the API can only `registerKey` | none | part | Signer | C10 |
-| A22 | Add a PIN to an old account | `recovery.ts`; new sealed blob | account | no | Signer | C10 |
+| A16 | Create an account | `signUp`: `/judge/ticket`, `/judge/session`, `/judge/spot`, `/recovery-share`, `/keyblob`; `open` block | account (new) | wallet | Signer | C10 |
+| A17 | Follow the camera steps, or close them | The caller's camera ([`person.ts`](../src/app/person.ts)); frames go to the judging relay only | none | no | Signer | C10 |
+| A18 | Try again after a failed sign-up | `signUp` again: the same new key, and no second face check while the first one counts | account (new) | wallet | Signer | C10 |
+| A19 | Copy the backup key (shown once) | In the result of `signUp`; later `exportBackupKey`; PIN | none | wallet | Signer | C10 |
+| A20 | Recover with face and PIN | `recover`: `/keyblob`, judged session, released shares | a one-time key | wallet | Signer | C10 |
+| A21 | Recover with the backup key or older JSON | `importBackupKey` | none | wallet | Signer | C10 |
+| A22 | Add a PIN to an old account | Removed: every account has a PIN since the reset of 2026-12-29 | account | no | Out: does nothing | - |
 | A23 | List own accounts, balance and waiting credit | `getAccount`: balance and waiting credit, or unknown | none | yes | Limit | C8 |
 | A24 | Copy a username or key | Clipboard | none | no | Out: each UI's own | - |
-| A25 | Remove an account from this device | `account-tab.ts`; the API cannot forget a key | none | no | Signer | C3 |
-| A26 | Add this device as a sub-account | `ledger.createSubAccount`; `sub-open` block; PIN | account and device | internal | Signer | C9 |
-| A27 | Paste and check a server's request | `parseJoinRequest`, `joinFingerprint` | none | internal | Signer | C9 |
-| A28 | Approve a server | `ledger.answerJoinRequest`; PIN | account | internal | Signer | C9 |
+| A25 | Remove an account from this device | `removeAccount` | none | wallet | Signer | - |
+| A26 | Add this device as a sub-account | `addDevice`; `sub-open` block; PIN | account and device | wallet | Signer | C9 |
+| A27 | Paste and check a server's request | `readServerRequest` | none | wallet | Signer | C9 |
+| A28 | Approve a server | `approveServer`; PIN | account | wallet | Signer | C9 |
 | A29 | List devices | `listDevices` | none | yes | Limit | C8 |
-| A30 | Revoke a device | `node.revokeSub`; `/sub-cut`, `sub-revoke` block; PIN | account | internal | Signer | C9, C11 |
-| A31 | Change the PIN | `update-pin.ts`; `/keyblob`, `/recovery-share` | account | no | Signer | C10 |
-| A32 | Re-enroll the face | `update-face.ts`; judged session `rebind` | account | relay | Signer | C10 |
-| A33 | Enter the PIN; wait after wrong ones | `pin.ts` | none | no | Signer | C10 |
+| A30 | Revoke a device | `revokeDevice`; `/sub-cut`, `sub-revoke` block; PIN | account | wallet | Signer | C9 |
+| A31 | Change the PIN | `changePin`; `/keyblob` | account | wallet | Signer | C10 |
+| A32 | Re-enroll the face | `changeFace`; judged session `rebind` | account | wallet | Signer | C10 |
+| A33 | Enter the PIN; wait after wrong ones | `pinState`, `unlock`, `lock` | none | wallet | Signer | C10 |
 
 ### Transfer and NFTs
 
@@ -453,14 +475,14 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 | A55 | Change the offered space | `serveStorage` again | account | yes | Limit | C8 |
 | A56 | Stop offering | `stopServing`; `storage-deregister` block; PIN | account | yes | Limit | C8 |
 | A57 | See what the storage earned | `getStoragePay`; `/my-pay` | account | yes | Limit | C8 |
-| A58 | Clear the cache | `store.clearCached()`; local | none | internal | Limit | C11 |
+| A58 | Clear the cache | `clearCache`; local | none | yes | Limit | C8 |
 | A59 | See providers and network figures | `listStorageProviders`, `lookupFiles` | none | yes | Safe | - |
 | A60 | Choose file, type, visibility, name; preview | Form only | none | no | Out: each UI's own | - |
 | A61 | Check JSON text | Form only | none | no | Out: each UI's own | - |
 | A62 | Publish a file | `publishFile`; `storage-commit` block; WebRTC to holders | account | yes | Limit | C8 |
 | A63 | Warning: too few places for this file | `estimatePublish` | none | yes | Safe | - |
 | A64 | Fetch a file by CID | `readFile`; `/files`, WebRTC | none; own private files need the content key | yes | Limit | C7 for private files |
-| A65 | Play a large file | Service worker, `registerStreamURL` | the same | internal | Limit | C12 |
+| A65 | Play a large file | `openStreamUrl`; service worker | the same | yes | Limit | C7 for private files |
 | A66 | Download a large file | `openFile` | the same | yes | Limit | C7 for private files |
 | A67 | See own storage, fee, days covered | `getStorageAccount` | none | yes | Limit | C8 |
 | A68 | List own files and their copies | `listMyFiles` | none | yes | Limit | C8 |
@@ -487,7 +509,7 @@ Methods are from `NeuronChainAPI` unless a prefix says otherwise. No drag and dr
 |---|---|---|---|
 | D1 | API: `send(from, to, amount, keys)` works with the account's keys | It throws with them (C1) | Until C1: `keys` is the hex pair `{ pub, priv }` from `engineKeysFromAppPrivate(keys.priv)`, as for NFTs |
 | D2 | "when you distribute a file, its announcement (CID, size, uploader) is signed" | `distributeContent` announces nothing; `node.storage.announceFile` does, and only the UI calls it | "Publishing has three steps: store, distribute, announce. The API does not have the third yet; without it the file is a spare that does not count" |
-| D3 | `videoEl.src = '/__nc_stream__/' + cid` plays a file (three places) | Only after `initStreamSW` and `registerStreamURL`, which the API lacks | "Use `retrieveStream`. The stream URL works only inside this app" |
+| D3 | `videoEl.src = '/__nc_stream__/' + cid` plays a file (three places) | Only after steps the API lacked | `openStreamUrl(cid)` (C12) |
 | D4 | Pay "not collected within about a year is gone" | 36 periods of 30 days (`COLLECT_PERIODS`, [`escrow.ts`](../src/engine/content/escrow.ts)). The Storage tab repeats the error: "pay nobody collects for a year expires" | "within about three years" |
 | D5 | "A day that is not passed earns nothing; seven of them in a period cost that device the whole period" | Only *failed* days count (a wrong answer, or two shelf roots for one day): `FAILED_DAYS`. A missed day costs only that day | "Seven days with wrong answers in a period cost that device its pay for the period" |
 | D6 | "and the person is given no new files for 30 days" | Another rule: there most of the day but not passed, on 7 of the last 30 days, and all relays say so. The person then goes to the end of the list (`MISSED_DAYS`, [`intake.ts`](../src/engine/content/intake.ts)) | "A device that is there but does not pass on seven of the last 30 days puts its person last in line for new files" |

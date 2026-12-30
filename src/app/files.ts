@@ -30,6 +30,8 @@ export interface OwnFile {
   publishedAt: number;
   /** Copies whose holders this device knows to be there now. Absent if another device looks after the file. */
   copies?: number;
+  /** Holders that ever showed it, those gone since included. Not copies. */
+  copiesEver?: number;
 }
 
 export interface PublishedFile extends OwnFile {
@@ -37,13 +39,16 @@ export interface PublishedFile extends OwnFile {
   visibility: Visibility;
   /** Holders it was sent to. Being sent is not being kept: {@link Files.waitUntilSafe}. */
   sentTo: number;
+  /** True if the account had this very file already: the same bytes, name, type and visibility are the same file. */
+  again: boolean;
   /** Why it could not be sent to all it should; it is stored here and goes out later. */
   warning?: string;
 }
 
 export interface PublishEstimate {
-  /** Is there room for it on at least two devices now? */
+  /** Is there room for it on at least two devices now? If not, `warning` says what is missing. */
   canPlace: boolean;
+  warning?: string;
   /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
   burnedNow: bigint;
   feePer30Days: bigint;
@@ -81,6 +86,11 @@ export class Files {
     await this.node.deleteContent([cid, ...await this.blocksOf(cid, keys)], pub, keys);
   }
 
+  async dropHere(cid: string): Promise<void> {
+    if (!this.node.store.isStarted()) throw new NeuronError('NOT_STARTED', 'The node is not started');
+    for (const c of this.node.storage.notShared([cid, ...this.node.storage.partsOf(cid) ?? []])) await this.node.store.deleteBlock(c);
+  }
+
   /** Sends a file that is stored here to its holders again. */
   async redistribute(cid: string, owner?: string): Promise<{ sentTo: number; warning?: string }> {
     const pub = this.ownerOf(cid, owner), keys = keysOf(this.node, pub);
@@ -91,9 +101,9 @@ export class Files {
   /** What publishing `size` more bytes costs this account, before anything is signed. */
   estimate(size: number, owner: string): PublishEstimate {
     if (!Number.isSafeInteger(size) || size < 0) throw new NeuronError('INVALID_INPUT', 'A size in whole bytes is needed');
-    const { ledger, storage } = this.node, now = storage.storageAccount(owner)?.localStoredBytes ?? 0;
+    const { ledger, storage } = this.node, now = storage.storageAccount(owner)?.localStoredBytes ?? 0, { feasible, warning } = ledger.checkPublishFeasibility(size);
     return {
-      canPlace: ledger.checkPublishFeasibility(size).feasible,
+      canPlace: feasible, ...(warning ? { warning } : {}),
       burnedNow: raiseFee(now, now + size), feePer30Days: BigInt(PERIOD_DAYS) * (dayFee(now + size) - dayFee(now)),
     };
   }
@@ -108,15 +118,19 @@ export class Files {
   list(owner: string, { limit = 100, before = Infinity }: { limit?: number; before?: number } = {}): OwnFile[] {
     const { storage } = this.node;
     return [...storage.getFileIndex().values()].filter(r => r.uploaderPub === owner && r.timestamp < before)
-      .sort((a, b) => b.timestamp - a.timestamp).slice(0, Math.max(0, limit))
-      .map(r => {
-        const mine = storage.partsOf(r.cid) !== undefined;   // sent out from this device
-        return {
-          cid: r.cid, owner, size: r.sizeBytes, mimeType: r.mimeType, publishedAt: r.timestamp,
-          ...(r.public || mine ? { visibility: r.public ? 'public' as const : 'private' as const } : {}),
-          ...(mine ? { copies: storage.holderCounts(r.cid).live } : {}),
-        };
-      });
+      .sort((a, b) => b.timestamp - a.timestamp).slice(0, Math.max(0, limit)).map(r => this.own(r.cid)!);
+  }
+
+  /** One of the files of the accounts here; undefined for any other. */
+  own(cid: string): OwnFile | undefined {
+    const { storage } = this.node, r = storage.getFileIndex().get(cid);
+    if (!r) return undefined;
+    const mine = storage.partsOf(cid) !== undefined, copies = storage.holderCounts(cid);   // mine: sent out from this device
+    return {
+      cid, owner: r.uploaderPub, size: r.sizeBytes, mimeType: r.mimeType, publishedAt: r.timestamp,
+      ...(r.public || mine ? { visibility: r.public ? 'public' as const : 'private' as const } : {}),
+      ...(mine ? { copies: copies.live, copiesEver: copies.ever } : {}),
+    };
   }
 
   private ownerOf(cid: string, said?: string): string {
@@ -135,10 +149,11 @@ export class Files {
   private async record(
     cid: string, size: number, o: { owner: string; mimeType: string; name?: string }, visibility: Visibility, keys: KeyPair, sent: { providers: string[]; error?: string },
   ): Promise<PublishedFile> {
+    const again = this.node.storage.getFileIndex().has(cid);
     await this.node.storage.announceFile(cid, size, o.mimeType, o.owner, keys, visibility === 'public');
     return {
       cid, owner: o.owner, size, mimeType: o.mimeType, name: o.name, visibility, publishedAt: this.node.storage.getFileIndex().get(cid)?.timestamp ?? Date.now(),
-      copies: this.node.storage.holderCounts(cid).live, sentTo: sent.providers.length, ...(sent.error ? { warning: sent.error } : {}),
+      copies: this.node.storage.holderCounts(cid).live, sentTo: sent.providers.length, again, ...(sent.error ? { warning: sent.error } : {}),
     };
   }
 

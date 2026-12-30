@@ -6,8 +6,8 @@
 import { $, escHtml, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
-import { appState, node } from './state';
-import { refreshStorage } from './storage-tab';
+import { api, appState } from './state';
+import { refreshStorage, servingOffer } from './storage-tab';
 
 export function wireStorageProvider(): void {
   $('#btnServeStorage')?.addEventListener('click', async () => {
@@ -19,10 +19,9 @@ export function wireStorageProvider(): void {
 
     const acc = appState.localAccounts.find(a => a.pub === pub);
     if (!acc) { toast('Account not found', 'error'); return; }
-    if (!node.store.isStarted()) { toast('Start the node first', 'error'); return; }
 
-    const result = await node.registerStorage(pub, capacityGB, acc.keys);
-    if (result.success) {
+    try {
+      await api.serveStorage({ account: pub, capacityGB });
       toast(`Registered as storage provider: ${capacityGB} GB`, 'success');
       addLog(`Storage registered: ${capacityGB} GB for ${acc.username}`, 'success');
       refreshStorage();
@@ -39,7 +38,7 @@ export function wireStorageProvider(): void {
           if (statusEl) statusEl.innerHTML = `<span class="spinner"></span> Announcing presence in ${remaining}s…`;
         } else {
           clearInterval(ticker);
-          node.storage.broadcastStorageStats(pub, acc.keys).then(() => {
+          api.announceStorage(pub).then(() => {
             if (statusEl) statusEl.innerHTML =
               `<span style="color:var(--success)">&#10003; Announced — you are now discoverable to peers.</span>`;
             addLog(`Presence announced for ${acc.username}`, 'success');
@@ -50,34 +49,28 @@ export function wireStorageProvider(): void {
           });
         }
       }, 1000);
-    } else {
-      toast(`Error: ${result.error}`, 'error');
-    }
+    } catch (e) { toast(`Error: ${(e as Error).message}`, 'error'); }
   });
 
   $('#btnAdjustCapacity')?.addEventListener('click', async () => {
-    const servingAcc = appState.localAccounts.find(a => node.storage.isServing(a.pub));
-    if (!servingAcc) { toast('Not currently serving storage', 'error'); return; }
+    const offer = servingOffer();
+    if (!offer) { toast('Not currently serving storage', 'error'); return; }
 
     const newGB = parseInt($<HTMLInputElement>('#adjustCapacityGB').value, 10);
     if (!newGB || newGB <= 0) { toast('Enter a valid capacity in GB', 'error'); return; }
 
-    const result = await node.registerStorage(servingAcc.pub, newGB, servingAcc.keys);
-    if (result.success) { toast(`Capacity updated to ${newGB} GB`, 'success'); refreshStorage(); }
-    else { toast(`Error: ${result.error}`, 'error'); }
+    try { await api.serveStorage({ account: offer.pub, capacityGB: newGB }); toast(`Capacity updated to ${newGB} GB`, 'success'); refreshStorage(); }
+    catch (e) { toast(`Error: ${(e as Error).message}`, 'error'); }
   });
 
   $('#btnStopServing')?.addEventListener('click', async () => {
-    const servingAcc = appState.localAccounts.find(a => node.storage.isServing(a.pub));
-    if (!servingAcc) { toast('Not currently serving storage', 'error'); return; }
-    if (!await requirePin(servingAcc)) return;
+    const offer = servingOffer();
+    if (!offer) { toast('Not currently serving storage', 'error'); return; }
+    if (!await requirePin(offer)) return;
 
-    const result = await node.deregisterStorage(servingAcc.pub, servingAcc.keys);
-    if (result.success) { toast('Deregistered from storage network', 'info'); refreshStorage(); }
-    else { toast(`Error: ${result.error}`, 'error'); }
+    try { await api.stopServing(offer.pub); toast('Deregistered from storage network', 'info'); refreshStorage(); }
+    catch (e) { toast(`Error: ${(e as Error).message}`, 'error'); }
   });
-
-
 
   $('#btnClearCache')?.addEventListener('click', () => {
     $('#clearCacheDialog').classList.add('active');
@@ -87,13 +80,13 @@ export function wireStorageProvider(): void {
   });
   $('#btnClearCacheConfirm')?.addEventListener('click', async () => {
     $('#clearCacheDialog').classList.remove('active');
-    if (!node.store.isStarted()) { toast('Start the node first', 'error'); return; }
     const btn = $<HTMLButtonElement>('#btnClearCache');
     btn.disabled = true;
-    const count = await node.store.clearCached().catch(() => 0);
+    try {
+      const count = await api.clearCache();
+      toast(`Cleared ${count} cached file${count !== 1 ? 's' : ''}`, 'success');
+    } catch (e) { toast((e as Error).message, 'error'); }
     btn.disabled = false;
-    toast(`Cleared ${count} cached file${count !== 1 ? 's' : ''}`, 'success');
-    node.storage.broadcastStorageStatsForLocalProviders().catch(() => {});
     refreshStorage();
   });
 }

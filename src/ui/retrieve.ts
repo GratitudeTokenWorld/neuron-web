@@ -7,7 +7,8 @@ import { loadContentLibrary } from './content-library';
 import { $, escHtml, toast } from './dom';
 import { fmtBytes } from './format';
 import { downloadFilename, manifestView, streamCardHtml } from './retrieve-view';
-import { appState, node } from './state';
+import type { FileCheck, FileContent } from '../api/neuronchain-api';
+import { api, appState, isRunning } from './state';
 
 export function wireRetrieve(): void {
   $('#btnRetrieveContent')?.addEventListener('click', async () => {
@@ -16,53 +17,43 @@ export function wireRetrieve(): void {
 
     const pub = $<HTMLSelectElement>('#retrieveContentFrom').value;
     const acc = appState.localAccounts.find(a => a.pub === pub);
-    if (!node.store.isStarted()) { toast('Node not started', 'error'); return; }
+    if (!isRunning()) { toast('Node not started', 'error'); return; }
 
     const resultEl = $('#retrieveResult');
     resultEl.style.display = 'block';
     resultEl.innerHTML = `<span class="spinner"></span> Checking…`;
 
     const knownRecord = loadContentLibrary().find(r => r.cid === cid);
-    const hintKeys = knownRecord?.encrypted !== false ? acc?.keys : undefined;
+    const owner = knownRecord?.encrypted !== false ? acc?.pub : undefined;
 
-    // A CID not held here: ask who uploaded it and where they and the providers
-    // are before fetching — no topic tells every node every address (D8).
-    await node.prepareRead(cid, hintKeys);
-
-    // ── Step 1: fast availability check ─────────────────────────────────────
-    let avail: Awaited<ReturnType<typeof node.store.checkAvailability>>;
+    // ── Step 1: what it is ──────────────────────────────────────────────────
+    let about: FileCheck;
     try {
-      avail = await node.store.checkAvailability(cid, hintKeys);
+      about = await api.checkFile(cid, { owner });
     } catch (err) {
       resultEl.innerHTML = `<span style="color:var(--danger)">Error: ${escHtml(String(err))}</span>`;
       return;
     }
 
-    // A failed fetch reports itself (SmokeStore.readBlock → repair, PROPOSALS
-    // D10). `available` only says whether the content is HERE, which for a
-    // first read never is — no reason to repair, or to forget its sources.
-
-    if (!avail.available && !avail.meta) {
-      const owned = node.storage.getFileIndex().has(cid);
-      resultEl.innerHTML = owned
+    if (about.size === undefined) {
+      resultEl.innerHTML = api.getMyFile(cid)
         ? `<span style="color:var(--warning)">No holder answered. Re-placing it on the network now — try again shortly.</span>`
         : `<span style="color:var(--danger)">Content not found. Ensure the uploader's node is online.</span>`;
       return;
     }
 
     // ── Step 2a: large file — show placeholder with download / play ──────────
-    if (avail.isStream && avail.meta) {
-      const ownerPub = knownRecord?.ownerPub ?? pub;
-      resultEl.innerHTML = streamCardHtml(cid, manifestView(avail.meta as unknown as Record<string, unknown>), ownerPub);
+    if (about.pieces) {
+      resultEl.innerHTML = streamCardHtml(cid, manifestView(about), knownRecord?.ownerPub ?? pub);
       return;
     }
 
     // ── Step 2b: small file — full retrieve and inline preview ───────────────
     resultEl.innerHTML = `<span class="spinner"></span> Retrieving…`;
-    let result: Awaited<ReturnType<typeof node.store.retrieveAuto>> = undefined;
+    let result: FileContent | undefined;
     let lastErr: unknown;
     try {
-      result = await node.store.retrieveAuto(cid, hintKeys);
+      result = await api.readFile(cid, { owner });
     } catch (err) { lastErr = err; }
 
     try {
@@ -72,9 +63,8 @@ export function wireRetrieve(): void {
         return;
       }
 
-      const { data, wasEncrypted } = result;
-      // Coerced: the manifest is publisher-chosen JSON (retrieve-view.ts).
-      const meta = manifestView(result.meta as unknown as Record<string, unknown>);
+      const { data } = result, wasEncrypted = result.visibility === 'private';
+      const meta = manifestView(result);
       const visLabel = wasEncrypted ? 'private / encrypted' : 'public / unencrypted';
       const mime = meta.mime;
       const sizeStr = fmtBytes(data.length);

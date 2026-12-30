@@ -82,10 +82,17 @@ export function setAccountOpenGate(fn: (network: string, pub: string) => boolean
 let deviceOf: (network: string, pub: string) => { main: string; label: string } | undefined = () => undefined;
 export function setDeviceLookup(fn: typeof deviceOf) { deviceOf = fn; }
 
+/** Does the attested registry give this name to another account? Anybody can sign a record of their own account with it. */
+function takenFrom(pub: string, name: string, registry: ReadonlyMap<string, UsernameClaim>): boolean {
+  const holder = registry.get(name)?.accountId;
+  return !!holder && holder !== pub;
+}
+
 /** A name with a dot belongs to a device of the person it names (ARCHITECTURE §10.7), and to nobody else: `home.maria` would pass for Maria's. */
 function mayBear(network: string, pub: string, username: string): boolean {
   const name = parseName(username.toLowerCase());
-  if (!name?.label) return !!name;
+  if (!name) return false;
+  if (!name.label) return !takenFrom(pub, name.root, usernameRegistry);
   const is = deviceOf(network, pub);
   return is?.label === name.label && resolveAccount(network, null, name.root, accountStore, usernameRegistry).record?.pub === is.main;
 }
@@ -247,6 +254,7 @@ export function resolveAccount(
   let missQuery = pub ? `pub=${encodeURIComponent(pub)}` : `username=${encodeURIComponent(uname || '')}`;
   if (pub) {
     record = store.get(`${network}:${pub}`) || null;
+    if (record && takenFrom(pub, String(record.username).toLowerCase(), registry)) record = null;   // stored before the name was attested to another
   } else if (uname) {
     const claim = registry.get(uname);
     if (claim && claim.accountId) {

@@ -6,7 +6,7 @@ const CID = 'bafkreiabcdef0123';
 
 describe('manifestView — a manifest is publisher-chosen JSON', () => {
   it('coerces every field to its declared type', () => {
-    const v = manifestView({ name: 7, mimeType: {}, size: '1);alert(1);//', streamChunks: 'abc', encrypted: 'yes' });
+    const v = manifestView({ name: 7, mimeType: {}, size: '1);alert(1);//', pieces: 'abc', visibility: 'yes' });
     expect(v).toEqual({ name: '', mime: 'application/octet-stream', size: undefined, chunks: 0, encrypted: true });
   });
   it('a negative or infinite size is unknown', () => {
@@ -21,7 +21,7 @@ describe('manifestView — a manifest is publisher-chosen JSON', () => {
 
 describe('streamCardHtml — hostile manifest fields', () => {
   it('a string size can neither inject markup (fmtBytes) nor code (the numeric onclick argument)', () => {
-    const card = streamCardHtml(CID, manifestView({ size: '<img src=x onerror=alert(1)>', streamChunks: [{}], mimeType: 'video/mp4' }), 'owner');
+    const card = streamCardHtml(CID, manifestView({ size: '<img src=x onerror=alert(1)>', pieces: 1, mimeType: 'video/mp4' }), 'owner');
     expect(hasInjectedMarkup(card)).toBe(false);
     const { calls, globals } = callRecorder('ncPlayStream', 'ncDownloadStream');
     for (const h of handlersOf(card)) runHandler(h, globals);
@@ -30,7 +30,7 @@ describe('streamCardHtml — hostile manifest fields', () => {
   });
 
   it('name and MIME reach Download/Play as exact data, never as code', () => {
-    const meta = manifestView({ name: HOSTILE.jsBreak, mimeType: `video/mp4');alert(1);('`, size: 123, streamChunks: [{}, {}] });
+    const meta = manifestView({ name: HOSTILE.jsBreak, mimeType: `video/mp4');alert(1);('`, size: 123, pieces: 2 });
     const card = streamCardHtml(CID, meta, HOSTILE.backslash);
     expect(hasInjectedMarkup(card)).toBe(false);
     const { calls, globals } = callRecorder('ncPlayStream', 'ncDownloadStream');
@@ -56,7 +56,7 @@ describe('streamCardHtml — hostile manifest fields', () => {
 
   it('shows Play only for audio/video, and the chunk count', () => {
     expect(streamCardHtml(CID, manifestView({ mimeType: 'application/zip', size: 1 }), 'o')).not.toContain('ncPlayStream');
-    expect(streamCardHtml(CID, manifestView({ mimeType: 'audio/ogg', size: 1, streamChunks: [1, 2, 3] }), 'o')).toContain('3 chunks');
+    expect(streamCardHtml(CID, manifestView({ mimeType: 'audio/ogg', size: 1, pieces: 3 }), 'o')).toContain('3 chunks');
   });
 });
 

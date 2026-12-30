@@ -2,27 +2,24 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { accountDetailHtml, numOrDash, renderExplorerRow, unitOrDash } from './explorer.js';
 import { HOSTILE, callRecorder, handlersOf, hasInjectedMarkup, runHandler } from './test-html.js';
 
-// The explorer reads the live node through ./state; replace it with a plain
-// fake so the builders run in Node without libp2p.
+// The explorer reads the API through ./state; a plain fake lets the builders run in Node without libp2p.
 const fake = vi.hoisted(() => {
-  const ledger = {
-    accounts: new Map<string, { pub: string; username: string }>(),
-    storageProviders: new Map<string, Record<string, unknown>>(),
-    chains: new Map<string, unknown[]>(),
+  const api = {
+    names: new Map<string, string>(),
+    offer: null as Record<string, unknown> | null,
     nfts: [] as Array<{ tokenId: string; contentRef: string; meta: Record<string, unknown> }>,
-    known: true,
-    balance: 0,
-    getAccountByPub(pub: string) { return [...this.accounts.values()].find(a => a.pub === pub); },
-    knowsAccountBalance() { return this.known; },
-    getAccountBalance() { return this.balance; },
-    getAccountChain(pub: string) { return this.chains.get(pub) ?? []; },
-    getNftsOwnedBy() { return this.nfts; },
     pendingNfts: [] as Array<{ tokenId: string }>,
-    getPendingNftsForAccount() { return this.pendingNfts; },
+    balance: undefined as number | undefined,
+    chain: [] as unknown[],
+    getAccount(pub: string) { return { pub, username: this.names.get(pub), balance: this.balance }; },
+    getChain() { return this.chain; },
+    getStorageOffer() { return this.offer; },
+    listNfts() { return this.nfts; },
+    listPendingNfts() { return this.pendingNfts; },
     getBlockStatus() { return 'final'; },
     getBlock() { return undefined; },
   };
-  return { node: { ledger }, appState: { localAccounts: [] as Array<{ pub: string; username: string }> } };
+  return { api, isRunning: () => true, appState: { localAccounts: [] as Array<{ pub: string; username: string }> } };
 });
 vi.mock('./state', () => fake);
 
@@ -30,9 +27,9 @@ type Row = Parameters<typeof renderExplorerRow>[0];
 
 const PUB = 'cd'.repeat(32);
 beforeEach(() => {
-  const l = fake.node.ledger;
-  l.accounts.clear(); l.storageProviders.clear(); l.chains.clear();
-  l.nfts = []; l.pendingNfts = []; l.known = true; l.balance = 0;
+  const a = fake.api;
+  a.names.clear();
+  a.offer = null; a.nfts = []; a.pendingNfts = []; a.balance = 0; a.chain = [];
 });
 
 describe('renderExplorerRow — block fields are network data', () => {
@@ -70,16 +67,16 @@ describe('renderExplorerRow — block fields are network data', () => {
 
 describe('accountDetailHtml', () => {
   it('a balance we cannot know is "—", never "0 UNIT" (SCREENING.md §5)', () => {
-    fake.node.ledger.known = false;
+    fake.api.balance = undefined;
     const html = accountDetailHtml(PUB);
     expect(html).toContain('&mdash;');
     expect(html).not.toContain('0 UNIT');
-    fake.node.ledger.known = true;
+    fake.api.balance = 0;
     expect(accountDetailHtml(PUB)).toContain('0 UNIT');
   });
 
   it('escapes NFT names, metadata keys/values and content refs', () => {
-    fake.node.ledger.nfts = [{ tokenId: HOSTILE.attrBreak, contentRef: HOSTILE.jsUrl, meta: { name: HOSTILE.tag, [HOSTILE.tag]: HOSTILE.attrBreak } }];
+    fake.api.nfts = [{ tokenId: HOSTILE.attrBreak, contentRef: HOSTILE.jsUrl, meta: { name: HOSTILE.tag, [HOSTILE.tag]: HOSTILE.attrBreak } }];
     const html = accountDetailHtml(PUB);
     expect(hasInjectedMarkup(html)).toBe(false);
     expect(html).not.toContain(HOSTILE.attrBreak);
@@ -87,30 +84,35 @@ describe('accountDetailHtml', () => {
   });
 
   it('a received NFT whose transfer is not shown is listed as not owned, its id escaped (D24)', () => {
-    fake.node.ledger.pendingNfts = [{ tokenId: HOSTILE.attrBreak }];
+    fake.api.pendingNfts = [{ tokenId: HOSTILE.attrBreak }];
     const html = accountDetailHtml(PUB);
     expect(html).toContain('so not owned');
     expect(html).not.toContain(HOSTILE.attrBreak);
   });
 
-  it('escapes the username and a hostile generation value', () => {
-    fake.node.ledger.accounts.set(PUB, { pub: PUB, username: HOSTILE.tag, generation: HOSTILE.tag } as never);
+  it('escapes the username', () => {
+    fake.api.names.set(PUB, HOSTILE.tag);
     expect(hasInjectedMarkup(accountDetailHtml(PUB))).toBe(false);
   });
 
   it('a discovered provider with markup fields shows "—" instead of injecting', () => {
-    fake.node.ledger.storageProviders.set(PUB, { capacityGB: HOSTILE.tag, score: 'x', avgLatencyMs: HOSTILE.tag });
+    fake.api.offer = { capacityGB: HOSTILE.tag, score: 'x', avgLatencyMs: HOSTILE.tag };
     const html = accountDetailHtml(PUB);
     expect(hasInjectedMarkup(html)).toBe(false);
     expect(html).toContain('Storage Provider');
   });
 
   it('renders a real provider’s figures', () => {
-    fake.node.ledger.storageProviders.set(PUB, { capacityGB: 5, score: 0.5, avgLatencyMs: 12 });
+    fake.api.offer = { capacityGB: 5, score: 0.5, avgLatencyMs: 12 };
     const html = accountDetailHtml(PUB);
     expect(html).toContain('5 GB');
     expect(html).toContain('0.50');
     expect(html).toContain('12 ms');
+  });
+
+  it('the count of blocks is the chain\'s length, not how many are shown (a long one is cut, a followed one may start late)', () => {
+    fake.api.chain = [{ hash: 'ab'.repeat(32), type: 'send', accountId: PUB, index: 4_999, timestamp: 0 }];
+    expect(accountDetailHtml(PUB)).toContain('Block History (5000)');
   });
 });
 

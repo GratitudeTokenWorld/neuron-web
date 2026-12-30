@@ -121,6 +121,38 @@ listRelays(): Relay[]
 
 The relays this device knows, with when each was last reached.
 
+### announceRelay
+
+```ts
+announceRelay(o: { address: string; by: string }): Promise<void>
+```
+
+Tells the network of a relay, signed by an account registered here. `address`: a multiaddr that ends in /p2p/ and its peer id.
+
+### forgetRelay
+
+```ts
+forgetRelay(address: string): Promise<void>
+```
+
+Takes an address off this device's list. It comes back if the relay is announced again.
+
+### resync
+
+```ts
+resync(): void
+```
+
+Asks again for what the accounts here may have missed. The node does this by itself; an app may when a person looks.
+
+### republish
+
+```ts
+republish(): Promise<void>
+```
+
+Says again what this device holds, for an app that was asleep: a phone stops a hidden page's timers.
+
 ### on
 
 ```ts
@@ -155,6 +187,22 @@ resolveAccount(nameOrKey: string): Promise<string | null>
 
 The public key behind a username or key, asked of the relays and verified if this device does not know it. Null: no relay knows it.
 
+### createDeviceKey
+
+```ts
+createDeviceKey(label: string): Promise<{ keys: KeyPair; request: string; code: string; madeAt: number }>
+```
+
+A key for an account of this app's own, under a person's: it spends what they send to it and nothing else, and they can cut it off. Keep all of it before anything else. The person approves the request in their signer (`device.approve`) or under Account, Devices, if `code` is the same there; `joinAsDevice` takes the answer. `label`: lowercase letters, digits and hyphens.
+
+### joinAsDevice
+
+```ts
+joinAsDevice(o: { keys: KeyPair; request: string; madeAt: number; answer: string }): Promise<string>
+```
+
+Writes that account's first block and registers its key. Returns its public key once a relay can look it up, since nobody can pay an account no relay knows; NOT_ENOUGH_RELAYS when none can within half a minute. Safe to call again.
+
 ### listDevices
 
 ```ts
@@ -180,6 +228,14 @@ listWaitingSends(pub: string): WaitingSend[]
 ```
 
 Payments of this account that nobody has taken yet, with the time from which each can be recalled.
+
+### recallAfterMs
+
+```ts
+recallAfterMs: number
+```
+
+How long a payment waits before it can be recalled.
 
 ### recallPayment
 
@@ -242,7 +298,7 @@ The NFTs an account owns, as far as this device holds the chains.
 ### listPendingNfts
 
 ```ts
-listPendingNfts(owner: string): { tokenId: string }[]
+listPendingNfts(owner: string): (Partial<Nft> & { tokenId: string })[]
 ```
 
 Received, but its transfer is not shown to this device yet: not owned, and not movable, until it is.
@@ -272,6 +328,14 @@ removeFile(cid: string, owner?: string): Promise<void>
 ```
 
 Deletes an own file here, at its holders and at the relays. Cannot be undone.
+
+### dropLocalCopy
+
+```ts
+dropLocalCopy(cid: string): Promise<void>
+```
+
+Deletes only what this device has of a file: its holders keep theirs. For a file whose owner's key is no longer here.
 
 ### redistributeFile
 
@@ -305,6 +369,14 @@ listMyFiles(owner: string, page: Page = {}): OwnFile[]
 
 An account's own files, newest first. `before`: the `publishedAt` of the last one of the page before.
 
+### getMyFile
+
+```ts
+getMyFile(cid: string): OwnFile | undefined
+```
+
+One of them. Undefined: it is not a file of an account registered here.
+
 ### readFile
 
 ```ts
@@ -320,6 +392,14 @@ openFile(cid: string, o: { owner?: string } = {}): Promise<FileStream>
 ```
 
 Reads a file piece by piece, so that a large one is never in memory as a whole.
+
+### openStreamUrl
+
+```ts
+openStreamUrl(cid: string, o: { owner?: string } = {}): Promise<{ url: string; close(): void }>
+```
+
+An address for the `src` of a video or audio element, which can seek in it: only what is played is read. Close it when done. Browser only; `sw.js` of this package must be served at `/sw.js` of the page's own address.
 
 ### checkFile
 
@@ -337,6 +417,14 @@ lookupFiles(o: { cid?: string; owner?: string; limit?: number } = {}): Promise<F
 
 Files announced in the network, asked of the relays and verified: by CID, by owner, or the newest.
 
+### countFiles
+
+```ts
+countFiles(): Promise<number | null>
+```
+
+How many files the relays hold records of: the most any one of them says. Null: none answered.
+
 ## Offering storage
 
 ### serveStorage
@@ -347,6 +435,14 @@ serveStorage(o: { account: string; capacityGB: number }): Promise<void>
 
 Offers space on this device to others under `account`, or changes how much. Paid from the storers' fees for each day the checks are passed.
 
+### announceStorage
+
+```ts
+announceStorage(account: string): Promise<void>
+```
+
+Tells the network where this device is, so it can be asked for files. The node does it by itself, soon after `serveStorage` too.
+
 ### stopServing
 
 ```ts
@@ -355,13 +451,45 @@ stopServing(account: string): Promise<void>
 
 Stops offering it.
 
+### getStorageOffer
+
+```ts
+getStorageOffer(account: string): StorageOffer | null
+```
+
+What an account offers. Null: nothing, as far as this device knows.
+
 ### listStorageProviders
 
 ```ts
-listStorageProviders(o: { live?: boolean; limit?: number } = {}): StorageProvider[]
+listStorageProviders(o: { live?: boolean; limit?: number } = {}): Provider[]
 ```
 
 Providers this device knows, best first. `live`: only those seen serving now, the ones that count as copies.
+
+### lookupStorageProviders
+
+```ts
+lookupStorageProviders(): Promise<number>
+```
+
+Asks the relays for providers this device does not know yet; `listStorageProviders` then has them. Returns how many they named.
+
+### clearCache
+
+```ts
+clearCache(): Promise<number>
+```
+
+Deletes the files of others from this device: those it keeps for them and those it read. Returns how many. Own files stay.
+
+### storageClock
+
+```ts
+storageClock: StorageClock
+```
+
+How long the storage network's steps take.
 
 ### getStorageAccount
 
@@ -466,11 +594,16 @@ Blocks of the chains this device holds, newest first.
 | `INSUFFICIENT_BALANCE` | Less can be spent than that. What was received but is not shown to this device yet does not count. |
 | `NOT_ENOUGH_RELAYS` | Too few relays answered or agreed. Nothing was done; try again. |
 | `NO_PROVIDERS` | No device can take the file now. |
-| `USER_REJECTED` | The person said no. |
+| `USER_REJECTED` | The person said no, or closed the window. |
+| `PIN_REQUIRED` | The PIN of this account must be entered first; it then counts for five minutes. |
+| `WRONG_PIN` | Not the PIN of this account. With `retryAfterMs`, none is taken for that long. |
+| `FACE_CHECK_FAILED` | The face check did not pass, or it is not the face of this account. |
+| `NAME_TAKEN` | Another account has that username. |
 | `NOT_PERMITTED` | The network's rules do not allow it, or not yet: then `retryAfterMs` says how long. |
 | `LIMIT_REACHED` | More than this app may do. |
 | `BUSY` | Something must happen first that happens by itself; try again. |
 | `ACCOUNT_FROZEN` | The account signed two blocks for one place in its chain. Nothing can be done with it any more. |
+| `UNCERTAIN` | It was begun, and nobody knows how it ended. Look first; asking again under the same id is safe, under another it is not. |
 | `NETWORK_RESET` | The test network was reset; everything on this device is gone. |
 | `INTERNAL` | Anything else. The text says what. |
 
@@ -528,11 +661,54 @@ interface WaitingSend {
 
 interface Incoming { payments: { from: string; amount: number }[]; nfts: { from: string; tokenId: string }[] }
 
-interface FileCheck { here: boolean; mimeType?: string; size?: number; name?: string }
+interface FileCheck {
+  here: boolean;
+  mimeType?: string;
+  size?: number;
+  name?: string;
+  visibility?: Visibility;
+  /** In how many pieces a large file is kept: read it with NeuronChainAPI.openFile. Absent for one that is not. */
+  pieces?: number;
+}
 
-interface Device { pub: string; label: string; balance: number; revoked: boolean }
+interface Device {
+  pub: string;
+  label: string;
+  balance: number;
+  revoked: boolean;
+  /** Its last block that counts, once it is revoked. */
+  cutAt?: number;
+}
 
-interface Relay { address: string; lastSeen: number; failures: number }
+interface Relay {
+  address: string;
+  /** The machine behind it; one relay may have several addresses. */
+  peerId: string;
+  lastSeen: number;
+  failures: number;
+  /** Is there a direct connection now? Without one it is still reached over https. */
+  connected: boolean;
+}
+
+interface Provider extends StorageProvider {
+  /** Seen serving within the last lease, so its copies count. */
+  live: boolean;
+  /** Has this device read from it? If not, latency and pass rate are not measurements. */
+  measured: boolean;
+}
+
+interface StorageOffer extends Provider {
+  /** Does the account serve from this device? Its space is of one device; the others only show it. */
+  onThisDevice: boolean;
+}
+
+interface StorageClock {
+  /** 'normal', or a faster one in development; all devices must have the same. */
+  name: string;
+  tickMs: number;
+  epochMs: number;
+  leaseMs: number;
+}
 
 interface Page { limit?: number; before?: number }
 
@@ -557,6 +733,8 @@ interface OwnFile {
   publishedAt: number;
   /** Copies whose holders this device knows to be there now. Absent if another device looks after the file. */
   copies?: number;
+  /** Holders that ever showed it, those gone since included. Not copies. */
+  copiesEver?: number;
 }
 
 interface PublishedFile extends OwnFile {
@@ -564,15 +742,267 @@ interface PublishedFile extends OwnFile {
   visibility: Visibility;
   /** Holders it was sent to. Being sent is not being kept: waitUntilSafe. */
   sentTo: number;
+  /** True if the account had this very file already: the same bytes, name, type and visibility are the same file. */
+  again: boolean;
   /** Why it could not be sent to all it should; it is stored here and goes out later. */
   warning?: string;
 }
 
 interface PublishEstimate {
-  /** Is there room for it on at least two devices now? */
+  /** Is there room for it on at least two devices now? If not, `warning` says what is missing. */
   canPlace: boolean;
+  warning?: string;
   /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
   burnedNow: bigint;
   feePer30Days: bigint;
+}
+```
+
+# WalletAPI
+
+For programs a person trusts with their keys: a wallet, or an interface of your own for this network. It keeps the accounts of a device, sealed, and has everything only their owner may do. Its `api` is the class above, already knowing those accounts. Any other app should take that class alone and never ask for a PIN or a face. `person` is what only the person can do, as your interface shows it: open the camera, enter a PIN.
+
+## This device
+
+### load
+
+```ts
+load(): Promise<void>
+```
+
+Reads the accounts kept on this device, without connecting. `start` does it too.
+
+### start
+
+```ts
+start(): Promise<void>
+```
+
+Connects with every account kept here. Instead of `api.start()`, which knows none of them.
+
+### stop
+
+```ts
+stop(): Promise<void>
+```
+
+Leaves the network. The accounts stay.
+
+### listAccounts
+
+```ts
+listAccounts(): OwnAccount[]
+```
+
+The accounts kept on this device.
+
+### removeAccount
+
+```ts
+removeAccount(pub: string): Promise<void>
+```
+
+Takes an account off this device; it still exists. Without its face and PIN or its backup key it is lost.
+
+### reset
+
+```ts
+reset(): Promise<boolean>
+```
+
+Clears this device: accounts, chains, files. Only on the test network. If the first account here is one of the network's operators, the whole test network is reset, and the result is true.
+
+### wipe
+
+```ts
+wipe(): Promise<void>
+```
+
+After the event `generation:reset`: clears what belonged to the old network.
+
+## The PIN
+
+### pinState
+
+```ts
+pinState(pub: string): Promise<PinState>
+```
+
+Must the PIN be asked for?
+
+### unlock
+
+```ts
+unlock(pub: string, pin: string): Promise<void>
+```
+
+The PIN then counts for five minutes. After a few wrong ones none is taken for a while, longer each time.
+
+### lock
+
+```ts
+lock(pub?: string): void
+```
+
+Forgets that the PIN was entered.
+
+## Accounts
+
+### signUp
+
+```ts
+signUp(username: string, person: Person): Promise<NewAccount>
+```
+
+A new account: a face check by the relays, then a PIN. One person, one account.
+
+### recover
+
+```ts
+recover(username: string, person: Person): Promise<string>
+```
+
+Brings an account back by its PIN and face. Returns its public key.
+
+### importBackupKey
+
+```ts
+importBackupKey(username: string, backupKey: string): Promise<string>
+```
+
+Brings an account back by its backup key. Returns its public key.
+
+### exportBackupKey
+
+```ts
+exportBackupKey(pub: string): Promise<string>
+```
+
+The two private keys as one text. Needs the PIN. Whoever has it has the account.
+
+### changePin
+
+```ts
+changePin(pub: string, person: Person): Promise<void>
+```
+
+Another PIN. Needs the present one.
+
+### changeFace
+
+```ts
+changeFace(pub: string, person: Person): Promise<void>
+```
+
+The face as it is now, beside the one the relays have. Needs the PIN.
+
+### signIn
+
+```ts
+signIn(pub: string, o: { origin: string; nonce: string }): Promise<LoginProof>
+```
+
+Proves to the server of an app who this is, for `verifyLogin` of `neuron-web/connect`. `origin`: the app's address as the browser states it, never as the app does. `nonce`: from that server, used once.
+
+## Devices
+
+### addDevice
+
+```ts
+addDevice(pub: string, label: string): Promise<{ pub: string; username: string }>
+```
+
+An account of its own for a device, named `label.username`, whose key is made here. Needs the PIN.
+
+### readServerRequest
+
+```ts
+readServerRequest(request: string): ServerRequest
+```
+
+What a server's join request says, before anything is signed.
+
+### approveServer
+
+```ts
+approveServer(pub: string, request: string): Promise<{ answer: string; username: string }>
+```
+
+Lets a server join as a device; the answer goes to that server. Needs the PIN.
+
+### revokeDevice
+
+```ts
+revokeDevice(pub: string, device: string): Promise<{ cutAt: number }>
+```
+
+Cuts a device off for good; what it holds goes to the account. Needs the PIN. `cutAt`: its last block that counts.
+
+## Its types
+
+```ts
+interface OwnAccount { pub: string; username: string; createdAt: number; /** A device of another account of the same person. */ isDevice: boolean }
+
+interface ServerRequest { name: string; code: string }
+
+interface WalletOptions {
+  /** Where the sealed accounts are kept; the browser's localStorage unless given. */
+  store?: KV;
+  /** Lines for whoever looks into a problem. Never a key, PIN or face. */
+  log?: Log;
+}
+
+interface NewAccount {
+  pub: string;
+  username: string;
+  /** Its two private keys as one text: a second way back in, for its owner alone. */
+  backupKey: string;
+  faceMapHash: string;
+}
+
+type PinState = { is: 'none' | 'open' | 'needed' } | { is: 'locked'; retryAfterMs: number };
+
+type FaceFailure =
+  // Out of frame or underexposed past the allowance, tracked across the whole run.
+  | { kind: 'presence' }
+  | { kind: 'setup'; reason: 'flat' | 'multi-face' | 'timeout' | 'no-face' }
+  | { kind: 'challenge'; action: string }
+  | { kind: 'capture' }
+  | { kind: 'quality' }
+  // Judged sessions only (D14): what the relay decided.
+  | { kind: 'multi' }
+  | { kind: 'static' }
+  | { kind: 'identity' }
+  | { kind: 'spot'; reason?: string }
+  | { kind: 'judge'; error: string }
+  // After a judged pass: the step on this device (ui/post-judge.ts).
+  | { kind: 'template'; reason: 'timeout' | 'error'; detail?: string };
+
+interface CameraRun {
+  /** `p`, or USER_REJECTED the moment the person closes the camera. */
+  unlessClosed<T>(p: Promise<T>): Promise<T>;
+  /** Judged by the relays, for a new account under `username`. */
+  judged(t: JudgeTickets, username: string): Promise<JudgedCapture>;
+  /** Judged by the relays, which then release their shares. */
+  recovery(t: JudgeTickets): Promise<JudgedRecovery>;
+  /** Judged by the relays, which then add this face to the one they hold for the account. */
+  rebind(t: JudgeTickets): Promise<JudgedRebind>;
+  /** Checked on this device only: enough where it already holds the account's share. */
+  local(): Promise<{ faceMap: FaceMap } | Refused>;
+  close(): void;
+}
+
+type Step = 'connecting' | 'pin' | 'saving' | 'calculating' | 'creating' | 'checking' | 'recovering' | 'preparing';
+
+type PinAnswer = 'ok' | 'wrong' | { lockedMs: number };
+
+interface Person {
+  /** Opens the camera, ready to run. */
+  camera(): Promise<CameraRun>;
+  /** A new four-digit PIN, entered twice; null if the person gives up. */
+  newPin(): Promise<string | null>;
+  /** Asks until `check` says 'ok'; anything else is shown, and asked again. Null if the person gives up. */
+  pin(check: (pin: string) => Promise<PinAnswer>): Promise<string | null>;
+  progress(step: Step): void;
 }
 ```

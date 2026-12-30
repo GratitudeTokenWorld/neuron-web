@@ -82,11 +82,14 @@ vi.mock('../network/account-resolver', async (importOriginal) => ({
 
 import { NeuronChainAPI, type ApiEvents } from './neuronchain-api';
 import { NeuronNode } from '../network/node';
+import { RELAY_FAIL_EVICT } from '../network/p2p/known-relays';
 import { generateKeyPair } from '../core/crypto';
 import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
 import { NeuronError } from '../app/errors';
 import { testIdentity, testIdentityPolicy } from '../engine/core/test-identity';
 import type { Block } from '../engine/core/block';
+import { generateKeyPair as generateKeyPairEngine } from '../engine/core/keys';
+import { testLedger } from '../ledger/test-ledger';
 
 describe('NeuronChainAPI — declared events reach dApps', () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -279,5 +282,126 @@ describe('NeuronChainAPI — every read learns the file\'s sources first (S63)',
     Object.assign(node.store, { isStarted: () => true, retrieveStream: async () => null });
     expect((await refused(api.readFile('c')))[0]).toBe('NOT_FOUND');
     expect((await refused(api.openFile('c')))[0]).toBe('NOT_FOUND');
+  });
+});
+
+describe('NeuronChainAPI — what the screens needed beside it (C3, C11, C12)', () => {
+  function withNode() {
+    const api = new NeuronChainAPI('testnet'), node = (api as unknown as { node: NeuronNode }).node;
+    Object.assign(node.store, { isStarted: () => true });
+    vi.spyOn(node, 'prepareRead').mockResolvedValue(undefined as never);
+    return { api, node };
+  }
+
+  it('a relay is connected if its machine is, whichever of its addresses is listed; announcing one needs an account and its peer id', async () => {
+    const { api, node } = withNode(), announced: unknown[] = [];
+    Object.assign(node.net, {
+      getKnownRelays: () => [{ addr: '/ip4/1.1.1.1/p2p/A', peerId: 'A', lastSeen: 5, failCount: 1 }, { addr: '/ip4/2.2.2.2/p2p/B', peerId: 'B', lastSeen: 6, failCount: 0 }],
+      publishRelayAnnouncement: async (...a: unknown[]) => { announced.push(a); },
+    });
+    (node.net.libp2p as unknown as { getConnections(): unknown[] }).getConnections = () => [{ remotePeer: { toString: () => 'B' } }];
+    expect(api.listRelays()).toEqual([
+      { address: '/ip4/1.1.1.1/p2p/A', peerId: 'A', lastSeen: 5, failures: 1, connected: false },
+      { address: '/ip4/2.2.2.2/p2p/B', peerId: 'B', lastSeen: 6, failures: 0, connected: true },
+    ]);
+    const address = '/dns4/x.org/tcp/443/wss/p2p/12D3KooWA';
+    expect((await refused(api.announceRelay({ address, by: 'nobody' })))[0]).toBe('UNKNOWN_ACCOUNT');
+    const keys = await generateKeyPair(), by = api.registerKey(keys);
+    expect((await refused(api.announceRelay({ address: '/dns4/x.org/tcp/443/wss', by })))[0]).toBe('INVALID_INPUT');
+    expect(announced).toEqual([]);
+    await api.announceRelay({ address, by });
+    expect(announced).toEqual([[address, keys]]);
+  });
+
+  it('forgetting a relay takes as many failures as evict one', async () => {
+    const { api, node } = withNode(), failed: string[] = [];
+    Object.assign(node.net, { markRelayFailed: async (a: string) => { failed.push(a); } });
+    await api.forgetRelay('r');
+    expect(failed).toEqual(Array(RELAY_FAIL_EVICT).fill('r'));
+  });
+
+  it('an account whose name is only its key has no name', () => {
+    const { api, node } = withNode();
+    node.ledger.registerAccount({ pub: 'p', username: 'p', balance: 0, nonce: 0, createdAt: 1, faceMapHash: '' } as never);
+    expect(api.getAccount('p').username).toBeUndefined();
+  });
+
+  it('how many files there are is unknown, not zero, when no relay answers', async () => {
+    const { api, node } = withNode(), ask = vi.spyOn(node, 'lookupFiles');
+    ask.mockResolvedValue({ records: [], archiveTotals: [] });
+    expect(await api.countFiles()).toBeNull();
+    ask.mockResolvedValue({ records: [], archiveTotals: [3, 7] });
+    expect(await api.countFiles()).toBe(7);
+  });
+
+  it('an offer says whether it is of this device, is live, and was ever measured', () => {
+    const { api, node } = withNode(), p = { pub: 'p', capacityGB: 5, score: 1 };
+    expect(api.getStorageOffer('p')).toBeNull();
+    node.ledger.storageProviders.set('p', p as never);
+    vi.spyOn(node.ledger, 'isProviderLive').mockReturnValue(true);
+    Object.assign(node.storage, { registeredOnAnotherDevice: () => true, getReceipts: () => [] });
+    expect(api.getStorageOffer('p')).toEqual({ ...p, live: true, measured: false, onThisDevice: false });
+    expect(api.listStorageProviders()).toMatchObject([{ pub: 'p', live: true, measured: false }]);
+    p.capacityGB = 0;
+    expect(api.getStorageOffer('p')).toBeNull();
+  });
+
+  it('a stream address is for a large file; for a small, a hidden or an absent one it says so', async () => {
+    const { api, node } = withNode(), answer = (r: object) => Object.assign(node.store, { checkAvailability: async () => r });
+    answer({ available: false, isStream: false });
+    expect((await refused(api.openStreamUrl('c')))[0]).toBe('NOT_FOUND');
+    answer({ available: true, isStream: false, meta: { mimeType: 'video/mp4', size: 9 } });
+    expect((await refused(api.openStreamUrl('c')))[0]).toBe('INVALID_INPUT');
+    answer({ available: true, isStream: true, meta: { mimeType: 'video/mp4', size: 9, encrypted: true, streamChunks: [{}, {}] } });
+    expect(await api.checkFile('c')).toEqual({ here: true, mimeType: 'video/mp4', size: 9, visibility: 'private', pieces: 2 });
+    expect(await refused(api.openStreamUrl('c'))).toEqual(['INTERNAL', 'This browser cannot play a file while it arrives']);
+  });
+});
+
+describe('NeuronChainAPI — an account of the app\'s own (C9)', () => {
+  const setup = async () => {
+    const main = generateKeyPairEngine(), owner = testLedger();
+    await owner.openAccount(main.pub, main, testIdentity(main.pub, 'nid-main'));
+    const device = async () => {
+      const api = new NeuronChainAPI('testnet'), node = (api as unknown as { node: NeuronNode }).node, sent = new Set<string>();
+      Object.assign(node.store, { isStarted: () => true });
+      Object.assign(node.net, { publishEngineBlock: (b: Block) => { sent.add(b.hash); } });
+      vi.spyOn(node, 'relaysKnow').mockResolvedValue(true);
+      return { api, node, sent };
+    };
+    const a = await device(), key = await a.api.createDeviceKey('shop'), answer = owner.answerJoinRequest(main.pub, main, key.request).answer!;
+    return { a, device, o: { ...key, answer } };
+  };
+
+  it('joined twice at once, again later, and again from an empty browser it is one and the same first block', async () => {
+    const { a, device, o } = await setup();
+    const [x, y] = await Promise.all([a.api.joinAsDevice(o), a.api.joinAsDevice(o)]);
+    expect(await a.api.joinAsDevice(o)).toBe(x);
+    await new Promise(r => setTimeout(r, 5));
+    const b = await device();
+    expect([y, await b.api.joinAsDevice(o)]).toEqual([x, x]);
+    expect([a.sent.size, [...b.sent]]).toEqual([1, [...a.sent]]);
+    expect(a.api.getAccount(x).frozen).toBe(false);
+  });
+
+  it('is refused without the time the key was made at, or with another key', async () => {
+    const { a, o } = await setup();
+    expect((await refused(a.api.joinAsDevice({ ...o, madeAt: undefined as never })))[0]).toBe('INVALID_INPUT');
+    expect((await refused(a.api.joinAsDevice({ ...o, madeAt: Date.now() + 60_000 })))[0]).toBe('INVALID_INPUT');
+    expect((await refused(a.api.joinAsDevice({ ...o, keys: await generateKeyPair() })))[0]).toBe('INVALID_INPUT');
+    expect(a.sent.size).toBe(0);
+  });
+});
+
+describe('NeuronChainAPI — a payment goes to the key that was found', () => {
+  it('whatever the name leads to on this device', async () => {
+    const api = new NeuronChainAPI('testnet'), node = (api as unknown as { node: NeuronNode }).node, pub = api.registerKey(await generateKeyPair());
+    Object.assign(node.store, { isStarted: () => true });
+    vi.spyOn(node, 'resolveAccount').mockResolvedValue('the key found');
+    vi.spyOn(node, 'writeOwn').mockImplementation(async (_, make) => make());
+    const made = vi.spyOn(node.ledger, 'createSend').mockResolvedValue({ error: 'x' } as never), given = vi.spyOn(node.ledger, 'createTransferNft').mockResolvedValue({ error: 'x' } as never);
+    await refused(api.send({ from: pub, to: 'maria', amount: 5 }));
+    await refused(api.transferNft({ from: pub, tokenId: 't', to: 'maria' }));
+    expect([made.mock.calls[0]![1], given.mock.calls[0]![2]]).toEqual(['the key found', 'the key found']);
   });
 });

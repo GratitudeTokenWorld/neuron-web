@@ -153,6 +153,11 @@ $TLS_HOST {
 	}
 	handle @app {
 		header Cache-Control "no-cache"
+		# Another site could lay our page, invisible, under its own buttons.
+		# (No Cross-Origin-Opener-Policy: connect.html answers the page that opened it.)
+		header Content-Security-Policy "frame-ancestors 'none'"
+		header X-Frame-Options "DENY"
+		header X-Content-Type-Options "nosniff"
 		root * /var/www/neuron-app
 		try_files {path} {path}/index.html
 		file_server

@@ -3,9 +3,11 @@
  * a camera until the relay gave up ("out of frame"), holding the relay's place, and a camera still starting stayed on.
  */
 
+import { NeuronError } from '../api/neuronchain-api';
+
 /** Thrown by whatever was waiting when the person closed the window: not a failure, nothing to report. */
-export class CameraClosed extends Error {
-  constructor() { super('Cancelled'); this.name = 'CameraClosed'; }
+export class CameraClosed extends NeuronError {
+  constructor() { super('USER_REJECTED', 'Cancelled.'); }
 }
 
 /** `p`, or CameraClosed the moment the window is closed; a result that arrives later is dropped. */

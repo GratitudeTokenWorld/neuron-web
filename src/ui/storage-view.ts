@@ -119,11 +119,10 @@ export interface StorageNetworkFigures {
  * (in practice its own accounts; ARCHITECTURE.md §11), never the network.
  */
 export function storageNetworkFigures(
-  providers: readonly ProviderView[],
-  isLive: (pub: string) => boolean,
+  providers: readonly (ProviderView & { live: boolean })[],
   fileCount: number | null,
 ): StorageNetworkFigures {
-  const active = providers.filter(p => isLive(p.pub));
+  const active = providers.filter(p => p.live);
   const totalCapGB = providers.reduce((s, p) => s + (finiteNum(p.capacityGB) ?? 0), 0);
   const storedBytes = active.reduce((s, p) => s + (finiteNum(p.lastActualStoredBytes) ?? 0), 0);
   const freeGB = Math.max(0, totalCapGB - storedBytes / 1_073_741_824);

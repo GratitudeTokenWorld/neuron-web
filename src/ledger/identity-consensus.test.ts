@@ -400,7 +400,7 @@ describe('the restart replay never re-seats a block the ledger refused', () => {
   });
 });
 
-describe('a sign-up retry never signs a second open for its key (src/ui/signup-attempt.ts)', () => {
+describe('a sign-up retry never signs a second open for its key (src/app/signup-attempt.ts)', () => {
   it('the creating device refuses a second open; a peer shown two opens for one key does not take the second', async () => {
     const l = ledger();
     const k = generateKeyPair();

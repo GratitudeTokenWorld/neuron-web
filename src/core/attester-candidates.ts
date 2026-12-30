@@ -52,7 +52,7 @@ export function selectAttesterCandidates(
   return out;
 }
 
-/** HTTP bases for share storage/release: same-origin first, then each candidate once. */
-export function attesterBases(candidates: readonly RelayLike[], baseOf: (r: RelayLike) => string): string[] {
-  return [...new Set(['', ...candidates.map(baseOf)])];
+/** HTTP bases for share storage/release: this page's own relay first (`own`, empty where no relay serves the page), then each candidate once. */
+export function attesterBases(candidates: readonly RelayLike[], baseOf: (r: RelayLike) => string, own: readonly string[] = ['']): string[] {
+  return [...new Set([...own, ...candidates.map(baseOf)])];
 }

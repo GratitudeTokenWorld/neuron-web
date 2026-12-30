@@ -49,7 +49,8 @@ export interface ResolveDeps {
   /** The verified archive query across the relay bases. */
   query(q: { pub: string } | { username: string }): Promise<ResolveOutcome>;
   /** Register in the ledger, cache locally (NO gossip re-publish: we are not the owner), notify. */
-  adopt(account: LedgerAccount & Record<string, unknown>, rec: AccountRecord): Promise<void>;
+  /** `rec` null: a name nobody confirmed is not kept. */
+  adopt(account: LedgerAccount & Record<string, unknown>, rec: AccountRecord | null): Promise<void>;
 }
 
 /**
@@ -62,10 +63,12 @@ export async function resolveAccountWith(identifier: string, deps: ResolveDeps):
   const local = deps.resolveLocal(identifier);
   if (localIsAuthoritative(identifier, local, deps.isOwnAccount)) return local;
 
-  const { record: rec, conflict } = await deps.query(resolveQueryFor(identifier));
+  const q = resolveQueryFor(identifier), { record: rec, conflict } = await deps.query(q);
   if (conflict.length > 0) return null;
   if (!rec) return local;
 
-  await deps.adopt(accountFromRecord(rec), rec);
+  // Asked by key, its record names it as it likes: the name counts only if the relays, asked for the name, say this key.
+  const named = 'username' in q || (await deps.query({ username: rec.username })).record?.pub === rec.pub;
+  await deps.adopt(accountFromRecord(named ? rec : { ...rec, username: '' }), named ? rec : null);
   return String(rec.pub);
 }

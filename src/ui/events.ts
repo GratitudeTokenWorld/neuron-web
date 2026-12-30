@@ -3,35 +3,24 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { formatUNIT } from '../core/dag-block';
+import { type ApiEvents, formatUNIT } from '../api/neuronchain-api';
 import { writeReloadLog } from '../core/reload-monitor';
-import { type AnyBlock, blockAccount } from './blocks';
 import { toast, trunc } from './dom';
 import { refreshExplorer } from './explorer';
 import { addLog } from './log';
 import { resolveNamePlain } from './names';
 import { refreshNode, refreshRelays } from './node-tab';
 import { wipeLocalDeviceState } from './reset';
-import { appState, node } from './state';
+import { api, appState } from './state';
 import { refreshStorage } from './storage-tab';
 import { activeTab, refreshTab } from './tabs';
 import { refreshTransfer } from './transfer-view';
 
 let nodeEventsWired = false;
 let visibilityWired = false;
-/**
- * Every UI handler, on every emitter (node, net, storage, ledger): removed one
- * by one on unwire. The net, storage and ledger also carry the node's OWN
- * listeners, so removeAllListeners there would strip the node's internals, and
- * leaving UI handlers behind made every Stop/Start add another copy.
- * Pinned by events.test.ts.
- */
-const uiHandlers: Array<{ off: () => void }> = [];
-function uiOn(em: { on(e: string, h: (...a: unknown[]) => void): void; off(e: string, h: (...a: unknown[]) => void): void },
-  event: string, handler: (...a: unknown[]) => void): void {
-  em.on(event, handler);
-  uiHandlers.push({ off: () => em.off(event, handler) });
-}
+/** What takes each UI handler off again: leaving them behind made every Stop/Start add another copy. Pinned by events.test.ts. */
+const uiHandlers: Array<() => void> = [];
+function uiOn<E extends keyof ApiEvents>(event: E, handler: (data: ApiEvents[E]) => void): void { uiHandlers.push(api.on(event, handler)); }
 // Debounce for high-frequency events (block:received, account:synced) so they
 // don't cause continuous DOM mutations that interfere with native select pickers on mobile.
 let _refreshDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -46,65 +35,52 @@ function debouncedRefreshTab() {
 export function wireNodeEvents() {
   if (nodeEventsWired) return;
   nodeEventsWired = true;
-  uiOn(node, 'block:confirmed', (b: unknown) => {
-    const block = b as AnyBlock;
-    addLog(`Confirmed: ${String(block.type)} by ${resolveNamePlain(blockAccount(block))}`, 'success');
+  uiOn('block:confirmed', block => {
+    addLog(`Confirmed: ${block.type} by ${resolveNamePlain(block.accountId)}`, 'success');
     debouncedRefreshTab();
     // Storage blocks need an immediate refresh so provider stats stay current even
     // when the confirmed block arrives while the user is on another tab.
-    if (String(block.type).startsWith('storage-')) refreshStorage();
+    if (block.type.startsWith('storage-')) refreshStorage();
   });
-  uiOn(node, 'block:rejected', (b: unknown) => {
-    const block = b as { hash: string; type: string };
-    addLog(`Rejected: ${block.type ?? 'block'} ${trunc(block.hash, 12)}`, 'error');
+  uiOn('block:rejected', ({ hash }) => {
+    addLog(`Rejected: ${api.getBlock(hash)?.type ?? 'block'} ${trunc(hash, 12)}`, 'error');
     debouncedRefreshTab();
   });
-  uiOn(node, 'storage:cached', (d: unknown) => {
-    const { pub, cid } = d as { pub: string; cid: string };
+  uiOn('storage:cached', ({ pub, cid }) => {
     addLog(`Cached ${trunc(cid, 12)} for ${resolveNamePlain(pub)}`, 'info');
     refreshStorage();
   });
-  uiOn(node.storage, 'storage:replaced', (d: unknown) => {
-    const { pub, oldCid, newCid } = d as { pub: string; oldCid: string; newCid: string };
+  uiOn('storage:replaced', ({ pub, oldCid, newCid }) => {
     addLog(`Replaced ${trunc(oldCid, 12)} → ${trunc(newCid, 12)} for ${resolveNamePlain(pub)}`, 'info');
     refreshStorage();
   });
-  uiOn(node.storage, 'file:index-updated', () => { refreshStorage(); });
-  uiOn(node.storage, 'storage:providers-updated', () => { refreshStorage(); });
-  // Discovery emits on the NODE, not on StorageManager — listening only on the
-  // latter meant the Storage tab never re-rendered when providers were found.
-  uiOn(node, 'storage:providers-updated', () => { refreshStorage(); });
-  uiOn(node.ledger, 'storage:deregistered', () => { refreshStorage(); });
-  uiOn(node, 'peer:connected', () => { refreshNode(); });
-  uiOn(node, 'peer:disconnected', () => { refreshNode(); });
-  uiOn(node, 'auto:received', (data: unknown) => {
-    const d = data as { from: string; amount: number };
-    addLog(`Auto-received: +${formatUNIT(d.amount)} UNIT`, 'success');
+  for (const e of ['file:index-updated', 'storage:providers-updated', 'storage:deregistered'] as const) uiOn(e, () => { refreshStorage(); });
+  uiOn('peer:connected', ({ peerId }) => { addLog(`Relay connected: ${peerId}`, 'success'); refreshNode(); });
+  uiOn('peer:disconnected', ({ peerId }) => { addLog(`Relay disconnected: ${peerId}`, 'warn'); refreshNode(); });
+  uiOn('auto:received', ({ amount }) => {
+    addLog(`Auto-received: +${formatUNIT(amount)} UNIT`, 'success');
     refreshTab();
   });
-  uiOn(node, 'nft:received', (data: unknown) => {
-    const d = data as { from: string; tokenId?: string };
-    addLog(`NFT received from ${resolveNamePlain(d.from)}`, 'success');
+  uiOn('nft:received', ({ from }) => {
+    addLog(`NFT received from ${resolveNamePlain(from)}`, 'success');
     refreshTab();
   });
-  uiOn(node, 'inbox:signal', (data: unknown) => {
-    const sig = data as { sender: string; amount: number };
+  uiOn('inbox:signal', ({ from, amount }) => {
     // NFT transfers signal the inbox too, and carry no amount — don't claim
     // "incoming 0 UNIT" for them.
-    const what = sig.amount > 0 ? `${formatUNIT(sig.amount)} UNIT` : 'transfer';
-    addLog(`Inbox: incoming ${what} from ${resolveNamePlain(sig.sender)}`, 'info');
+    const what = amount > 0 ? `${formatUNIT(amount)} UNIT` : 'transfer';
+    addLog(`Inbox: incoming ${what} from ${resolveNamePlain(from)}`, 'info');
   });
-  uiOn(node, 'account:synced', () => {
+  uiOn('account:synced', () => {
     debouncedRefreshTab();
   });
-  uiOn(node, 'resync', (data: unknown) => {
-    const d = data as { newAccounts: number; newBlocks: number };
+  uiOn('resync', d => {
     if (d.newAccounts > 0 || d.newBlocks > 0) {
       addLog(`Resync: +${d.newAccounts} accounts, +${d.newBlocks} blocks`, 'info');
       refreshTab();
     }
   });
-  uiOn(node, 'generation:reset', () => {
+  uiOn('generation:reset', () => {
     // A network reset (gossip, the 2-min poll, or offline catch-up): clear exactly
     // what the button clears. Mid-recovery, defer only the reload so the face
     // scan is not lost; the wipe still runs.
@@ -134,30 +110,20 @@ export function wireNodeEvents() {
       const awayMs = Date.now() - hiddenSince;
       hiddenSince = 0;
       addLog(`Foreground after ${Math.round(awayMs / 1000)}s — re-publishing local state`, 'info');
-      void node.broadcastLocalState().catch(() => {});
+      void api.republish().catch(() => {});
       // A long pause may have let leases lapse; re-read the provider set rather
       // than trusting whatever the throttled timers last saw.
-      void node.refreshStorageProviders();
+      void api.lookupStorageProviders();
     });
   }
 
-  uiOn(node.net, 'peer:connected', (url: unknown) => {
-    addLog(`Relay connected: ${url}`, 'success');
-  });
-  uiOn(node.net, 'peer:disconnected', (url: unknown) => {
-    addLog(`Relay disconnected: ${url}`, 'warn');
-  });
-  // Here, not in node-control: unwire clears node.net, so a one-time listener
-  // there died on the first Stop and the relay table stopped refreshing.
-  uiOn(node.net, 'relays:updated', () => { if (document.getElementById('tab-node')?.classList.contains('active')) refreshRelays(); });
+  uiOn('relays:updated', () => { if (document.getElementById('tab-node')?.classList.contains('active')) refreshRelays(); });
 }
 
 export function unwireNodeEvents() {
   if (!nodeEventsWired) return;
   nodeEventsWired = false;
-  // Only what the UI added: removeAllListeners would also strip listeners the
-  // node or any other consumer registered on the same emitters.
-  for (const h of uiHandlers.splice(0)) h.off();
+  for (const off of uiHandlers.splice(0)) off();
 }
 
 let refreshInterval: ReturnType<typeof setInterval> | null = null;

@@ -3,11 +3,10 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { registerStreamURL, unregisterStreamURL } from '../network/stream-sw';
 import { escHtml, toast, trunc } from './dom';
 import { fmtBytes } from './format';
 import { addLog } from './log';
-import { appState, node } from './state';
+import { api, appState } from './state';
 
 /** Collect all chunks from a ReadableStream into a single Uint8Array. */
 export async function drainStream(
@@ -34,16 +33,15 @@ export async function drainStream(
 /** Trigger a browser download from a ReadableStream, showing progress in statusEl. */
 async function downloadFromStream(
   cid: string,
-  keys: typeof appState.localAccounts[0]['keys'] | undefined,
+  owner: string | undefined,
   filename: string,
   statusEl: HTMLElement,
   totalBytes: number,
 ): Promise<void> {
   statusEl.innerHTML = `<span class="spinner"></span> Streaming… 0 / ${fmtBytes(totalBytes)}`;
   try {
-    const result = await node.store.retrieveStream(cid, keys);
-    if (!result) { statusEl.innerHTML = `<span style="color:var(--danger)">Content not found.</span>`; return; }
-    const data = await drainStream(result.stream, loaded => {
+    const { stream } = await api.openFile(cid, { owner });
+    const data = await drainStream(stream, loaded => {
       statusEl.innerHTML = `<span class="spinner"></span> Streaming… ${fmtBytes(loaded)} / ${fmtBytes(totalBytes)}`;
     });
     // octet-stream: a blob: URL runs in our origin (see retrieve.ts).
@@ -61,26 +59,21 @@ async function downloadFromStream(
 /** Load a large audio/video file via the Service Worker range-request proxy. Fully seekable. */
 async function playFromStream(
   cid: string,
-  keys: typeof appState.localAccounts[0]['keys'] | undefined,
+  owner: string | undefined,
   mime: string,
   mediaEl: HTMLVideoElement | HTMLAudioElement,
   statusEl: HTMLElement,
   totalBytes: number,
 ): Promise<void> {
   statusEl.innerHTML = `<span class="spinner"></span> Preparing stream…`;
-  const swReady = !!navigator.serviceWorker?.controller;
-  addLog(`Stream play: ${trunc(cid, 12)} ${mime} ${fmtBytes(totalBytes)} SW=${swReady}`, 'info');
-  if (!swReady) {
-    statusEl.innerHTML = `<span style="color:var(--danger)">Service Worker not ready — reload the page and try again.</span>`;
-    return;
-  }
+  addLog(`Stream play: ${trunc(cid, 12)} ${mime} ${fmtBytes(totalBytes)}`, 'info');
   try {
-    const url = registerStreamURL(cid, totalBytes, mime, keys);
+    const { url, close } = await api.openStreamUrl(cid, { owner });
     mediaEl.src = url;
     mediaEl.style.display = 'block';
     mediaEl.play().catch(() => {});
     statusEl.innerHTML = '';
-    mediaEl.addEventListener('emptied', () => unregisterStreamURL(cid), { once: true });
+    mediaEl.addEventListener('emptied', close, { once: true });
   } catch (err) {
     statusEl.innerHTML = `<span style="color:var(--danger)">Error: ${escHtml(String(err))}</span>`;
   }
@@ -92,7 +85,7 @@ export function wireStreamGlobals(): void {
     const acc = appState.localAccounts.find(a => a.pub === ownerPub);
     const statusEl = document.getElementById(statusId);
     if (!statusEl) return;
-    await downloadFromStream(cid, acc?.keys, filename, statusEl, totalBytes);
+    await downloadFromStream(cid, acc?.pub, filename, statusEl, totalBytes);
   };
 
   (window as unknown as Record<string, unknown>)['ncPlayStream'] = async (cid: string, ownerPub: string, mime: string, totalBytes: number, mediaId: string, statusId: string) => {
@@ -100,7 +93,7 @@ export function wireStreamGlobals(): void {
     const mediaEl = document.getElementById(mediaId) as HTMLVideoElement | HTMLAudioElement | null;
     const statusEl = document.getElementById(statusId);
     if (!mediaEl || !statusEl) return;
-    await playFromStream(cid, acc?.keys, mime, mediaEl, statusEl, totalBytes);
+    await playFromStream(cid, acc?.pub, mime, mediaEl, statusEl, totalBytes);
   };
 
   (window as unknown as Record<string, unknown>)['ncCopyToClip'] = (text: string, label = 'Copied') => {

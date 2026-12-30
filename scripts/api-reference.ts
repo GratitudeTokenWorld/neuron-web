@@ -6,12 +6,12 @@
 import ts from 'typescript';
 
 /** File name → its text. */
-export type Sources = Readonly<Record<'api' | 'files' | 'events' | 'errors' | 'examples', string>>;
+export type Sources = Readonly<Record<'api' | 'files' | 'events' | 'errors' | 'examples' | 'wallet' | 'person' | 'pins' | 'signup', string>>;
 
 interface Entry { name: string; signature: string; doc: string }
 interface Section { title: string; entries: Entry[] }
 interface Example { title: string; code: string }
-export interface Reference { sections: Section[]; types: Entry[]; events: Entry[]; errors: Entry[]; examples: Example[] }
+export interface Reference { sections: Section[]; types: Entry[]; wallet: { sections: Section[]; types: Entry[] }; events: Entry[]; errors: Entry[]; examples: Example[] }
 
 const parse = (name: string, text: string) => ts.createSourceFile(name, text.replace(/\r\n/g, '\n'), ts.ScriptTarget.ES2022, true);
 
@@ -26,14 +26,15 @@ function docOf(node: ts.Node): string {
 const isPrivate = (m: ts.ClassElement) => ts.canHaveModifiers(m) && !!ts.getModifiers(m)?.some(x => x.kind === ts.SyntaxKind.PrivateKeyword);
 const oneLine = (s: string) => s.replace(/\/\*\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
 
-export function readReference(src: Sources): Reference {
-  const api = parse('api.ts', src.api), text = api.getFullText();
-  const cls = api.statements.find((s): s is ts.ClassDeclaration => ts.isClassDeclaration(s) && s.name?.text === 'NeuronChainAPI');
-  if (!cls) throw new Error('class NeuronChainAPI not found');
+/** A class's public methods and getters, under the headings its source has. */
+function methodsOf(file: ts.SourceFile, className: string): Section[] {
+  const text = file.getFullText();
+  const cls = file.statements.find((s): s is ts.ClassDeclaration => ts.isClassDeclaration(s) && s.name?.text === className);
+  if (!cls) throw new Error(`class ${className} not found`);
   const headings = [...text.matchAll(/\/\/ ── (.+?) ─+/g)].map(m => ({ at: m.index, title: m[1]! }));
   const sections: Section[] = headings.map(h => ({ title: h.title, entries: [] }));
   for (const m of cls.members) {
-    if (isPrivate(m) || ts.isConstructorDeclaration(m)) continue;
+    if (isPrivate(m) || (m.name && ts.isPrivateIdentifier(m.name)) || ts.isConstructorDeclaration(m)) continue;
     const name = m.name?.getText() ?? '', at = headings.filter(h => h.at < m.getStart()).length - 1;
     if (at < 0) continue;   // VERSION, told in the introduction
     if (ts.isMethodDeclaration(m)) {
@@ -44,14 +45,29 @@ export function readReference(src: Sources): Reference {
       sections[at]!.entries.push({ name, signature: `${name}: ${m.type?.getText() ?? ''}`, doc: docOf(m) });
     }
   }
+  return sections;
+}
 
+/** The types the files export; `only` names those that matter to a caller, if not all do. */
+function typesOf(files: readonly ts.SourceFile[], only?: readonly string[]): Entry[] {
   const types: Entry[] = [];
-  for (const file of [api, parse('files.ts', src.files)]) {
+  for (const file of files) {
     for (const s of file.statements) {
-      if (!(ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) || !ts.getModifiers(s)?.some(x => x.kind === ts.SyntaxKind.ExportKeyword)) continue;
+      if (!(ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s)) || !ts.getModifiers(s)?.some(x => x.kind === ts.SyntaxKind.ExportKeyword) || (only && !only.includes(s.name.text))) continue;
       types.push({ name: s.name.text, signature: s.getText().replace(/^export /, '').replace(/\/\*\*([\s\S]*?)\*\//g, (_, d: string) => `/** ${d.replace(/\n\s*\*/g, ' ').replace(/\{@link (?:Files\.)?([^}]+)\}/g, '$1').trim()} */`), doc: docOf(s) });
     }
   }
+  return types;
+}
+
+export function readReference(src: Sources): Reference {
+  const api = parse('api.ts', src.api), walletFile = parse('wallet.ts', src.wallet);
+  const sections = methodsOf(api, 'NeuronChainAPI'), types = typesOf([api, parse('files.ts', src.files)]);
+  const wallet = {
+    sections: methodsOf(walletFile, 'WalletAPI'),
+    types: typesOf([walletFile, parse('signup.ts', src.signup), parse('pins.ts', src.pins), parse('person.ts', src.person)],
+      ['OwnAccount', 'ServerRequest', 'WalletOptions', 'NewAccount', 'PinState', 'Person', 'CameraRun', 'Step', 'PinAnswer', 'FaceFailure']),
+  };
 
   const map = parse('events.ts', src.events).statements.find((s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === 'ApiEvents');
   const events = [...(map?.members ?? [])].filter((m): m is ts.PropertySignature => ts.isPropertySignature(m)).map(m => ({ name: (m.name as ts.StringLiteral).text, signature: m.type!.getText().replace('None', '{}'), doc: docOf(m) }));
@@ -70,11 +86,15 @@ export function readReference(src: Sources): Reference {
     const lines = code!.trimEnd().split('\n'), indent = Math.min(...lines.filter(l => l.trim()).map(l => l.length - l.trimStart().length));
     return { title: title!, code: lines.map(l => l.slice(indent)).join('\n') };
   });
-  return { sections, types, events, errors, examples };
+  return { sections, types, wallet, events, errors, examples };
 }
 
 const HEAD = 'An app names an account by its public key; the key pair is given once, to `registerKey`. A method returns its result or throws a `NeuronError`: decide by its `code`, the text may change. '
   + 'Amounts are whole milli-UNIT (1 UNIT = 1,000). What this device cannot know is left out, never shown as 0. While the network is in development the API may still change (`NeuronChainAPI.VERSION`).';
+
+const WALLET = 'For programs a person trusts with their keys: a wallet, or an interface of your own for this network. It keeps the accounts of a device, sealed, and has everything only their owner may do. '
+  + 'Its `api` is the class above, already knowing those accounts. Any other app should take that class alone and never ask for a PIN or a face. '
+  + '`person` is what only the person can do, as your interface shows it: open the camera, enter a PIN.';
 
 export function toMarkdown(r: Reference): string {
   const cell = (s: string) => s.replace(/\|/g, '\\|');
@@ -88,6 +108,12 @@ export function toMarkdown(r: Reference): string {
   out.push('## Events', '', '`on(event, listener)` returns the function that takes the listener off again.', '', '| Event | Payload | Meaning |', '|---|---|---|', ...r.events.map(e => `| \`${e.name}\` | \`${cell(e.signature)}\` | ${cell(e.doc)} |`), '');
   out.push('## Error codes', '', '| Code | Meaning |', '|---|---|', ...r.errors.map(e => `| \`${e.name}\` | ${cell(e.doc)} |`), '');
   out.push('## Types', '', '```ts', r.types.map(t => t.signature).join('\n\n'), '```', '');
+  out.push('# WalletAPI', '', WALLET, '');
+  for (const s of r.wallet.sections) {
+    out.push(`## ${s.title}`, '');
+    for (const e of s.entries) out.push(`### ${e.name}`, '', '```ts', e.signature, '```', '', ...(e.doc ? [e.doc, ''] : []));
+  }
+  out.push('## Its types', '', '```ts', r.wallet.types.map(t => t.signature).join('\n\n'), '```', '');
   return out.join('\n');
 }
 
@@ -109,6 +135,9 @@ export function toHtml(r: Reference): string {
     table(['Event', 'Payload', 'Meaning'], r.events.map(e => [esc(e.name), esc(e.signature), inline(e.doc)])), '</div>',
     '<div id="help-api-errors">', '<h3>Error codes</h3>', table(['Code', 'Meaning'], r.errors.map(e => [esc(e.name), inline(e.doc)])), '</div>',
     '<div id="help-api-types">', '<h3>Types</h3>', `<pre class="help-pre">${esc(r.types.map(t => t.signature).join('\n\n'))}</pre>`, '</div>',
+    '<div id="help-api-wallet">', '<h3>WalletAPI</h3>', `<p>${inline(WALLET)}</p>`,
+    ...r.wallet.sections.map(s => `<h4>${esc(s.title)}</h4>\n${table(['Method', 'Description'], s.entries.map(e => [esc(e.signature), inline(e.doc)]))}`),
+    `<pre class="help-pre">${esc(r.wallet.types.map(t => t.signature).join('\n\n'))}</pre>`, '</div>',
   ].join('\n');
 }
 

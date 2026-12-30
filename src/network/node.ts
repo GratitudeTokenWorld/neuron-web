@@ -24,6 +24,7 @@ import { type CommitteeVote } from '../engine/consensus/finality';
 import { getDeviceId } from './node/device';
 import { kv } from './kv';
 import { ledgerAccountFrom, ownAccountRecord, signAccountData, verifyAccountData } from './node/account-records';
+import { subAccountName } from '../engine/core/sub-accounts';
 import { resolveAccountWith } from './node/account-resolution';
 import { publishBlocks, PublishScheduler } from './node/publish';
 import {
@@ -39,6 +40,7 @@ import { recallableAt, recallSend, refereesVoided, type RecallAttempt } from './
 import type { SignerKeys } from '../ledger/engine/types';
 import { gossipSubAdapter, type PubsubLike } from './node/peers';
 import { RelayBases, checkRelayLivenessWith, RELAY_LIVENESS_INTERVAL_MS } from './node/relays';
+import { RELAY_FAIL_EVICT } from './p2p/known-relays';
 import { PendingBlocks, BoundedSeen, inboxSignalKey, inboxSignalPayload, MAX_INBOX, MAX_PENDING_BLOCKS } from './node/ingest';
 import { localCommitteeVotes } from './node/votes';
 import { FutureDeferrals } from '../engine/net/future-deferrals';
@@ -470,9 +472,22 @@ export class NeuronNode extends EventEmitter {
       // An account added after start (recovery, new device) pulls its own chain
       // and asks the archive for sends made while it was offline.
       this.later(() => {
-        this.engineResyncAccount(pub); void this.claims.checkPendingInbound(pub); void this.syncOwnFiles();
+        this.engineResyncAccount(pub); void this.claims.checkPendingInbound(pub); void this.syncOwnFiles(); void this.nameOwnDevice(pub);
       }, 1500);
     }
+  }
+
+  /**
+   * A device's name ends in its main account's, which a server or an app's own account does not know: it asks the relays. Without a
+   * name no relay keeps the record, and nobody can look the device up to pay it.
+   */
+  async nameOwnDevice(pub: string): Promise<void> {
+    const acc = this.ledger.getAccountByPub(pub), open = this.ledger.getAccountChain(pub).find(b => b.type === 'sub-open'), keys = this.localKeys.get(pub);
+    if (!acc || acc.username || !open?.parent || !keys || !await this.resolveAccount(open.parent)) return;
+    const main = this.ledger.getAccountByPub(open.parent)?.username, username = main && subAccountName(main, open.label ?? '');
+    if (!username) return;
+    this.ledger.updateAccountFields(pub, { username, createdAt: open.timestamp, faceMapHash: '' });
+    this.net.saveAccount(signAccountData(ownAccountRecord(acc), keys));
   }
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -785,6 +800,7 @@ export class NeuronNode extends EventEmitter {
     if (result.success) {
       // Best-effort: a publish failure never breaks the local commit.
       try { this.net.publishEngineBlock(eb); } catch { /* best-effort */ }
+      if (eb.index === 0 && this.localKeys.has(eb.accountId)) for (const ms of [5_000, 20_000]) this.later(() => { void this.claims.checkPendingInbound(eb.accountId); }, ms);   // did it arrive?
       // Wake the recipient's inbox — it does not follow the sender's shard.
       // NFTs too: without it a transferred NFT appeared only after a refresh.
       if ((eb.type === 'send' || eb.type === 'nft-send') && eb.recipient) {
@@ -1101,6 +1117,7 @@ export class NeuronNode extends EventEmitter {
    * request to its holders (StorageManager.publishDelete).
    */
   async deleteContent(cids: string[], ownerPub: string, keys: KeyPair): Promise<void> {
+    cids = this.storage.notShared(cids);
     for (const cid of cids) {
       await this.store.deleteBlock(cid);
     }
@@ -1120,6 +1137,8 @@ export class NeuronNode extends EventEmitter {
     ownerPub: string,
     keys: KeyPair,
   ): Promise<{ providers: string[]; error?: string }> {
+    // Identical bytes published twice share their content: what another own file lists is not this one's to withdraw.
+    oldCids = this.storage.notShared(oldCids);
     // Bytes the new version still lists (same content, new meta) stay: holders keep them too.
     const kept = new Set(newCids);
     for (const cid of oldCids) {
@@ -1143,6 +1162,11 @@ export class NeuronNode extends EventEmitter {
     return this.net.getKnownRelays();
   }
 
+  connectedPeerIds(): string[] { return (this.net.libp2p?.getConnections?.() ?? []).map(c => c.remotePeer.toString()); }
+
+  /** Off the list as if it had failed as often as evicts one. */
+  async forgetRelay(addr: string): Promise<void> { for (let i = 0; i < RELAY_FAIL_EVICT; i++) await this.net.markRelayFailed(addr); }
+
   // ── G1: on-demand account resolution ──────────────────────────────────────
 
   /** A query's per-base outcome → the relay registry (RelayBases.report). */
@@ -1163,13 +1187,18 @@ export class NeuronNode extends EventEmitter {
       isOwnAccount: (pub) => this.localKeys.has(pub),
       query: (q) => resolveAccountDetailed(this.relayResolveBases(), q, this.ledger.network),
       adopt: async (account, rec) => {
-        this.ledger.registerAccount(account);
-        // Cache locally — NO gossip re-publish: we are not the owner.
-        await this.net.cacheAccount(rec as unknown as Record<string, unknown>);
-        this.emit('account:synced', rec);
+        const mine = this.ledger.getAccountByUsername(account.username);
+        if (mine && mine.pub !== account.pub && this.localKeys.has(mine.pub)) { account.username = ''; rec = null; }   // no relay gives our own name away
+        this.ledger.registerAccount(account, true);
+        // Cache locally — NO gossip re-publish: we are not the owner. Without a name that holds it is not kept: the next start would believe it.
+        if (rec) await this.net.cacheAccount(rec as unknown as Record<string, unknown>);
+        this.emit('account:synced', rec ?? { pub: account.pub });
       },
     });
   }
+
+  /** Whether a relay can look this account up, whatever this device knows of it. */
+  async relaysKnow(pub: string): Promise<boolean> { return !!(await resolveAccountDetailed(this.relayResolveBases(), { pub }, this.ledger.network)).record; }
 
   /** Explorer: fetch one verified block by hash from the archives. Display-only — never applied to the ledger. */
   async fetchNetworkBlock(hash: string): Promise<EngineBlock | null> {
@@ -1182,7 +1211,7 @@ export class NeuronNode extends EventEmitter {
     if (this.status === 'stopped') return;
     await checkRelayLivenessWith({
       relays: () => this.net.getKnownRelays(),
-      connectedPeerIds: () => (this.net.libp2p?.getConnections?.() ?? []).map(c => c.remotePeer.toString()),
+      connectedPeerIds: () => this.connectedPeerIds(),
       dial: async (addr) => { await this.net.libp2p.dial(multiaddr(addr) as unknown as DialTarget); },
       upsert: (addr, announcerPub) => this.net.upsertKnownRelay(addr, announcerPub),
       markFailed: (addr) => this.net.markRelayFailed(addr),

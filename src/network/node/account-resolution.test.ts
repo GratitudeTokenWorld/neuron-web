@@ -60,6 +60,16 @@ describe('resolveAccountWith', () => {
     expect(await resolveAccountWith('nobody', deps({}, { record: null, conflict: [] }).d)).toBeNull();
   });
 
+  it('a stranger whose record says "maria" is found by its key and never becomes maria here', async () => {
+    const adopt = vi.fn(async (_: { username: string }, __: unknown) => {}), names: Record<string, string> = { maria: PUB_A };
+    const query = async (q: { pub: string } | { username: string }) => ({ record: 'pub' in q ? record(q.pub, 'maria') : record(names[q.username]!, q.username), conflict: [] });
+    const d: ResolveDeps = { resolveLocal: () => null, isOwnAccount: () => false, query, adopt };
+    expect(await resolveAccountWith(PUB_B, d)).toBe(PUB_B);
+    expect(adopt.mock.calls[0]).toEqual([expect.objectContaining({ pub: PUB_B, username: '' }), null]);
+    await resolveAccountWith(PUB_A, d);
+    expect(adopt.mock.calls[1]).toEqual([expect.objectContaining({ pub: PUB_A, username: 'maria' }), expect.anything()]);
+  });
+
   it('an unknown pub is asked for by pub, lower-cased', async () => {
     const upper = '02' + 'A'.repeat(64);
     const { d, query } = deps({}, { record: record(PUB_A, 'x'), conflict: [] });

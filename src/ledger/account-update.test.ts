@@ -25,6 +25,19 @@ async function openAcct(ledger: EngineLedger, keys: SignerKeys, username: string
   return open;
 }
 
+describe('a name here belongs to one key', () => {
+  it('another record with it changes nothing, until the relays were asked for the name itself', () => {
+    const ledger = new EngineLedger('testnet'), maria = generateKeyPair().pub, evil = generateKeyPair().pub;
+    ledger.registerAccount({ username: 'maria', pub: maria });
+    ledger.registerAccount({ username: 'maria', pub: evil });
+    expect(ledger.resolveToPublicKey('maria')).toBe(maria);
+    ledger.updateAccountFields(evil, { username: 'eve' });               // leaving a name it never had
+    expect(ledger.resolveToPublicKey('maria')).toBe(maria);
+    ledger.registerAccount({ username: 'maria', pub: evil }, true);
+    expect([ledger.resolveToPublicKey('maria'), ledger.getAccountByPub(maria)!.username, ledger.resolveToPublicKey('eve')]).toEqual([evil, '', null]);
+  });
+});
+
 describe('account-update block', () => {
   it('updates the username on-chain and re-indexes the lookup', async () => {
     const ledger = testLedger();

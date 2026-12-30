@@ -1,8 +1,10 @@
 'use strict';
 
 const STREAM_PREFIX = '/__nc_stream__/';
+/** At most this much per answer: a player asks for "the rest", which would read the whole file into memory. It then asks on. */
+const ANSWER_MAX = 4 * 1024 * 1024;
 
-// metaCid → { totalSize: number, mimeType: string, clientId: string }
+// opening (network/stream-sw.ts) → { totalSize: number, mimeType: string, clientId: string }
 const registry = new Map();
 
 self.addEventListener('install', () => self.skipWaiting());
@@ -40,7 +42,7 @@ async function handleStreamRequest(request, metaCid, info) {
     const m = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
     if (m) {
       start = parseInt(m[1], 10);
-      end = m[2] ? Math.min(parseInt(m[2], 10), totalSize - 1) : totalSize - 1;
+      end = Math.min(m[2] ? parseInt(m[2], 10) : totalSize - 1, totalSize - 1, start + ANSWER_MAX - 1);
       status = 206;
     }
   }
@@ -77,6 +79,7 @@ async function handleStreamRequest(request, metaCid, info) {
       'Content-Length': String(length),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     });
     if (status === 206) {
       headers.set('Content-Range', `bytes ${start}-${end}/${totalSize}`);

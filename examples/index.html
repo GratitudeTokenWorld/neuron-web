@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local test network</title>
+<link rel="stylesheet" href="./examples.css">
+</head>
+<body>
+<h1>Local test network</h1>
+<p>One relay on this computer, no camera. Its accounts are worth nothing: the real network refuses them.</p>
+<ol>
+  <li><button id="person">New test person</button> <span id="made"></span><br>
+    Opens NeuronChain in this tab. Type a name under Account and choose a PIN; the account comes with UNIT to spend. Each press is another
+    person: one person has one account.</li>
+  <li><a id="shop">The shop</a>: asks the person's signer for each payment. Its source: <code>examples/shop.ts</code>.</li>
+  <li><a id="jar">The tip jar</a>: has a small account of its own under the person's, and pays by itself. Its source: <code>examples/tip-jar.ts</code>.</li>
+</ol>
+<p>The examples run at another address (127.0.0.1) than the signer (localhost), as somebody else's app does.</p>
+<script type="module" src="./index.ts"></script>
+</body>
+</html>

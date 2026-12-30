@@ -19,16 +19,16 @@ export interface ManifestView {
   encrypted: boolean;
 }
 
-export function manifestView(meta: Record<string, unknown> | undefined): ManifestView {
-  const m = meta ?? {};
+export function manifestView(meta: object | undefined): ManifestView {
+  const m = (meta ?? {}) as Record<string, unknown>;
   const name = typeof m.name === 'string' ? m.name : '';
   const mime = typeof m.mimeType === 'string' && m.mimeType ? m.mimeType : 'application/octet-stream';
   const size = finiteNum(m.size);
   return {
     name, mime,
     size: size !== undefined && size >= 0 ? size : undefined,
-    chunks: Array.isArray(m.streamChunks) ? m.streamChunks.length : 0,
-    encrypted: !!m.encrypted,
+    chunks: finiteNum(m.pieces) ?? 0,
+    encrypted: m.visibility !== 'public',
   };
 }
 

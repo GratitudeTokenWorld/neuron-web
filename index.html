@@ -1430,6 +1430,7 @@
             <tbody id="myAccounts"></tbody>
           </table>
         </div>
+        <p style="margin:12px 0 0;font-size:13px;"><a href="connect.html" target="_blank" rel="noopener">Connected apps</a>: what you allowed other apps to do with your account.</p>
       </div>
 
       <!-- Sub-accounts: one per device, all one human (engine/core/sub-accounts.ts) -->
@@ -1949,8 +1950,8 @@
                 <tr><td class="mono">receive</td><td>Credits <code>amount</code> to the recipient. References the matching send by <code>sourceHash</code>. Auto-claimed when node is online; it counts once the send is verified (see Payments &amp; Finality).</td><td>No</td></tr>
                 <tr><td class="mono">recall</td><td>Takes back your own send that nobody claimed, once 360 days have passed. Carries the relays' cosigned outcome, so a send is either claimed or recalled, never both.</td><td>Yes</td></tr>
                 <tr><td class="mono">checkpoint</td><td>A statement of the account's state at its parent block (balance, pending credit, tokens), cosigned by the relays after replaying the chain. Also credits the account's UBI share.</td><td>-</td></tr>
-                <tr><td class="mono">nft-mint / nft-send / nft-receive / nft-burn</td><td>Native NFTs: minted on the owner's chain, transferred like a payment, claimed on receive, burned by the holder.</td><td>No</td></tr>
-                <tr><td class="mono">storage-register / -deregister / -commit</td><td>Offering storage and withdrawing the offer, and what the account asks the network to keep.</td><td>No</td></tr>
+                <tr><td class="mono">nft-mint / nft-send / nft-receive / nft-burn</td><td>Native NFTs: minted on the owner's chain, transferred like a payment, claimed on receive, burned by the holder.</td><td>To transfer or burn</td></tr>
+                <tr><td class="mono">storage-register / -deregister / -commit</td><td>Offering storage and withdrawing the offer, and what the account asks the network to keep.</td><td>To stop offering; to remove or replace a file</td></tr>
                 <tr><td class="mono">sub-open / sub-revoke</td><td>A device sub-account's first block, signed by its main account (no mint), and the main account's revocation of it (see Devices).</td><td>Yes</td></tr>
                 <tr><td class="mono">update</td><td>A signed metadata patch (<code>updates</code>) that leaves the balance unchanged. Defined and validated, but the app does not issue one yet: changing your PIN or face re-signs the account's directory record instead.</td><td>-</td></tr>
               </tbody>
@@ -1988,8 +1989,8 @@
             <h3>PIN</h3>
             <ul>
               <li>Set once at creation; independent per account</li>
-              <li><strong>Required for:</strong> sending or recalling UNIT, recovery, updating PIN or face, adding or revoking a device</li>
-              <li><strong>Not required for:</strong> receives (claimed automatically), NFT actions, storage actions</li>
+              <li><strong>Required for:</strong> sending or recalling UNIT, transferring or burning an NFT, removing or replacing a file, ending your storage offer, recovery, updating PIN or face, adding or revoking a device</li>
+              <li><strong>Not required for:</strong> receives (claimed automatically), minting or claiming an NFT, publishing a file, offering storage</li>
               <li><strong>5-minute session cache</strong> - no re-prompt for quick consecutive actions; cleared on page close</li>
             </ul>
             <h3>Blob binding</h3>
@@ -2088,6 +2089,8 @@
               <li><code>npm run dev</code> - starts Vite + relay on port 9090</li>
               <li><code>npm run tunnel</code> - HTTPS tunnel for multi-device testing</li>
               <li><code>npm run relay</code> - standalone relay (9090 WebSocket, 9091 TCP, 9092 HTTP)</li>
+              <li><code>npm run devnet</code> - a network on this computer alone, with test persons and two example apps, for building your own app</li>
+              <li><code>npm run build:lib</code> - the API as a package, in <code>dist-lib/</code></li>
               <li>Custom bootstrap: <code>localStorage.setItem('neuronchain_bootstrap', JSON.stringify([...multiaddrs]))</code></li>
             </ul>
             <h3 id="help-p2p-multi-relay">Running multiple relays</h3>
@@ -2187,9 +2190,9 @@ PEER_RELAYS=/dns4/relay-a.example.com/tcp/9090/ws/p2p/12D3KooWAaa...,\
    AES-GCM     AES-GCM     AES-GCM     (private only — public chunks are raw bytes)</pre>
             <p>The CID of a file is always that of its <strong>manifest</strong>; publishing sends the manifest and every chunk to the holders.</p>
             <h3>Retrieving large files</h3>
-            <p>For video and audio, the <strong>Play</strong> button goes through a Service Worker, so the browser can seek to any position without loading the whole file. This works only inside this app so far. Another app reads a large file piece by piece with <code>openFile</code> (<a href="#help-api">API for Apps</a>).</p>
+            <p>For video and audio, the <strong>Play</strong> button goes through a Service Worker, so the browser can seek to any position without loading the whole file. Another app can do the same with <code>openStreamUrl</code> once it serves the package's <code>sw.js</code> from its own address, or read the file piece by piece with <code>openFile</code> (<a href="#help-api">API for Apps</a>).</p>
             <h4>How the Service Worker proxy works</h4>
-            <p><code>/sw.js</code> is registered at startup. When a <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> element requests <code>/__nc_stream__/{cid}</code>, the SW intercepts each <code>Range</code> request, asks the main thread for the relevant bytes via a <code>MessageChannel</code>, and returns a <code>206 Partial Content</code> response. The main thread reads the matching OPFS chunk(s), decrypts if private, and sends back only the requested byte slice — so scrubbing a 2 GB video only reads the 8 MB chunk covering that timestamp.</p>
+            <p><code>/sw.js</code> is registered when a large file is first played (<code>openStreamUrl</code>). When a <code>&lt;video&gt;</code> or <code>&lt;audio&gt;</code> element requests the address it was given (<code>/__nc_stream__/…</code>), the SW intercepts each <code>Range</code> request, asks the main thread for the relevant bytes via a <code>MessageChannel</code>, and returns a <code>206 Partial Content</code> response. The main thread reads the matching OPFS chunk(s), decrypts if private, and sends back only the requested byte slice — so scrubbing a 2 GB video only reads the 8 MB chunk covering that timestamp.</p>
             <p>When you click <strong>Retrieve &amp; Decrypt</strong>, the Storage tab shows for large files a placeholder with the file type icon, size, and <strong>Play</strong> / <strong>Download</strong> buttons. Small files are previewed inline as before.</p>
             <h3>Visibility modes</h3>
             <table class="help-table">
@@ -2358,6 +2361,10 @@ stop();</pre>
 <tr><td class="mono">getStats(): NodeStats</td><td>Status, connected peers and running time of this node.</td></tr>
 <tr><td class="mono">getLedgerStats(): LedgerCounts</td><td>Counts over the chains this device holds: its own and those it follows, not the network's.</td></tr>
 <tr><td class="mono">listRelays(): Relay[]</td><td>The relays this device knows, with when each was last reached.</td></tr>
+<tr><td class="mono">announceRelay(o: { address: string; by: string }): Promise&lt;void&gt;</td><td>Tells the network of a relay, signed by an account registered here. <code>address</code>: a multiaddr that ends in /p2p/ and its peer id.</td></tr>
+<tr><td class="mono">forgetRelay(address: string): Promise&lt;void&gt;</td><td>Takes an address off this device's list. It comes back if the relay is announced again.</td></tr>
+<tr><td class="mono">resync(): void</td><td>Asks again for what the accounts here may have missed. The node does this by itself; an app may when a person looks.</td></tr>
+<tr><td class="mono">republish(): Promise&lt;void&gt;</td><td>Says again what this device holds, for an app that was asleep: a phone stops a hidden page's timers.</td></tr>
 <tr><td class="mono">on&lt;E extends keyof ApiEvents&gt;(event: E, listener: (data: ApiEvents[E]) =&gt; void): () =&gt; void</td><td>Calls <code>listener</code> for each such event; returns what ends that.</td></tr>
 </tbody>
 </table>
@@ -2368,6 +2375,8 @@ stop();</pre>
 <tr><td class="mono">registerKey(keys: KeyPair): string</td><td>Hands over an account's key: from then on this node signs for it when asked, and takes in what is sent to it. Returns its public key. ⚠ The same key must never be used in two places at once: two blocks for one place in the chain freeze the account for good.</td></tr>
 <tr><td class="mono">getAccount(pub: string): AccountView</td><td>Balance, name and state of an account, as far as this device knows them.</td></tr>
 <tr><td class="mono">resolveAccount(nameOrKey: string): Promise&lt;string | null&gt;</td><td>The public key behind a username or key, asked of the relays and verified if this device does not know it. Null: no relay knows it.</td></tr>
+<tr><td class="mono">createDeviceKey(label: string): Promise&lt;{ keys: KeyPair; request: string; code: string; madeAt: number }&gt;</td><td>A key for an account of this app's own, under a person's: it spends what they send to it and nothing else, and they can cut it off. Keep all of it before anything else. The person approves the request in their signer (<code>device.approve</code>) or under Account, Devices, if <code>code</code> is the same there; <code>joinAsDevice</code> takes the answer. <code>label</code>: lowercase letters, digits and hyphens.</td></tr>
+<tr><td class="mono">joinAsDevice(o: { keys: KeyPair; request: string; madeAt: number; answer: string }): Promise&lt;string&gt;</td><td>Writes that account's first block and registers its key. Returns its public key once a relay can look it up, since nobody can pay an account no relay knows; NOT_ENOUGH_RELAYS when none can within half a minute. Safe to call again.</td></tr>
 <tr><td class="mono">listDevices(pub: string): Device[]</td><td>The devices and servers under an account, revoked ones included.</td></tr>
 </tbody>
 </table>
@@ -2377,6 +2386,7 @@ stop();</pre>
 <tbody>
 <tr><td class="mono">send(o: { from: string; to: string; amount: number | bigint }): Promise&lt;Block&gt;</td><td><code>amount</code>: whole milli-UNIT, never rounded (parseUNIT converts what a person typed). <code>to</code>: a username or public key.</td></tr>
 <tr><td class="mono">listWaitingSends(pub: string): WaitingSend[]</td><td>Payments of this account that nobody has taken yet, with the time from which each can be recalled.</td></tr>
+<tr><td class="mono">recallAfterMs: number</td><td>How long a payment waits before it can be recalled.</td></tr>
 <tr><td class="mono">recallPayment(o: { from: string; sendHash: string }): Promise&lt;Block&gt;</td><td>Takes back such a payment. Too early is NOT_PERMITTED, with the wait in <code>retryAfterMs</code>.</td></tr>
 <tr><td class="mono">listIncoming(pub: string): Incoming</td><td>What was sent to this account and not taken in yet; the node does that by itself.</td></tr>
 </tbody>
@@ -2390,7 +2400,7 @@ stop();</pre>
 <tr><td class="mono">burnNft(o: { owner: string; tokenId: string }): Promise&lt;Block&gt;</td><td>Destroys it for good.</td></tr>
 <tr><td class="mono">claimNft(o: { owner: string; tokenId: string }): Promise&lt;Block&gt;</td><td>Takes in an NFT of <code>listIncoming</code> at once instead of waiting for the node.</td></tr>
 <tr><td class="mono">listNfts(owner: string): Nft[]</td><td>The NFTs an account owns, as far as this device holds the chains.</td></tr>
-<tr><td class="mono">listPendingNfts(owner: string): { tokenId: string }[]</td><td>Received, but its transfer is not shown to this device yet: not owned, and not movable, until it is.</td></tr>
+<tr><td class="mono">listPendingNfts(owner: string): (Partial&lt;Nft&gt; &amp; { tokenId: string })[]</td><td>Received, but its transfer is not shown to this device yet: not owned, and not movable, until it is.</td></tr>
 </tbody>
 </table>
 <h4>Files</h4>
@@ -2400,14 +2410,18 @@ stop();</pre>
 <tr><td class="mono">publishFile(data: Uint8Array, o: PublishOptions): Promise&lt;PublishedFile&gt;</td><td>Stores a file, gives it to its holders and enters it in its owner's record. Private unless <code>visibility</code> is 'public'.</td></tr>
 <tr><td class="mono">replaceFile(cid: string, data: Uint8Array, o?: Partial&lt;PublishOptions&gt;): Promise&lt;PublishedFile&gt;</td><td>Puts a new version in place of an own file; the holders drop the old one. It keeps the old one's visibility, name and type unless told otherwise.</td></tr>
 <tr><td class="mono">removeFile(cid: string, owner?: string): Promise&lt;void&gt;</td><td>Deletes an own file here, at its holders and at the relays. Cannot be undone.</td></tr>
+<tr><td class="mono">dropLocalCopy(cid: string): Promise&lt;void&gt;</td><td>Deletes only what this device has of a file: its holders keep theirs. For a file whose owner's key is no longer here.</td></tr>
 <tr><td class="mono">redistributeFile(cid: string, owner?: string): Promise&lt;{ sentTo: number; warning?: string }&gt;</td><td>Gives an own file to its holders again.</td></tr>
 <tr><td class="mono">estimatePublish(size: number, owner: string): PublishEstimate</td><td>What publishing a file of this size costs, before anything is signed.</td></tr>
 <tr><td class="mono">waitUntilSafe(cid: string, timeoutMs?: number): Promise&lt;{ safe: boolean; copies: number }&gt;</td><td>Waits until enough holders have shown that they keep the file, so this device may be switched off.</td></tr>
 <tr><td class="mono">listMyFiles(owner: string, page: Page = {}): OwnFile[]</td><td>An account's own files, newest first. <code>before</code>: the <code>publishedAt</code> of the last one of the page before.</td></tr>
+<tr><td class="mono">getMyFile(cid: string): OwnFile | undefined</td><td>One of them. Undefined: it is not a file of an account registered here.</td></tr>
 <tr><td class="mono">readFile(cid: string, o: { owner?: string } = {}): Promise&lt;FileContent&gt;</td><td>Reads a whole file. A private one needs <code>owner</code>, an account registered here. For a large one, <code>openFile</code>.</td></tr>
 <tr><td class="mono">openFile(cid: string, o: { owner?: string } = {}): Promise&lt;FileStream&gt;</td><td>Reads a file piece by piece, so that a large one is never in memory as a whole.</td></tr>
+<tr><td class="mono">openStreamUrl(cid: string, o: { owner?: string } = {}): Promise&lt;{ url: string; close(): void }&gt;</td><td>An address for the <code>src</code> of a video or audio element, which can seek in it: only what is played is read. Close it when done. Browser only; <code>sw.js</code> of this package must be served at <code>/sw.js</code> of the page's own address.</td></tr>
 <tr><td class="mono">checkFile(cid: string, o: { owner?: string; localOnly?: boolean } = {}): Promise&lt;FileCheck&gt;</td><td>Is the file on this device, and what does it say of itself? Asks the network for the description if it is not here, for some seconds; with <code>localOnly</code> it asks nobody.</td></tr>
 <tr><td class="mono">lookupFiles(o: { cid?: string; owner?: string; limit?: number } = {}): Promise&lt;FileRecord[]&gt;</td><td>Files announced in the network, asked of the relays and verified: by CID, by owner, or the newest.</td></tr>
+<tr><td class="mono">countFiles(): Promise&lt;number | null&gt;</td><td>How many files the relays hold records of: the most any one of them says. Null: none answered.</td></tr>
 </tbody>
 </table>
 <h4>Offering storage</h4>
@@ -2415,8 +2429,13 @@ stop();</pre>
 <thead><tr><th>Method</th><th>Description</th></tr></thead>
 <tbody>
 <tr><td class="mono">serveStorage(o: { account: string; capacityGB: number }): Promise&lt;void&gt;</td><td>Offers space on this device to others under <code>account</code>, or changes how much. Paid from the storers' fees for each day the checks are passed.</td></tr>
+<tr><td class="mono">announceStorage(account: string): Promise&lt;void&gt;</td><td>Tells the network where this device is, so it can be asked for files. The node does it by itself, soon after <code>serveStorage</code> too.</td></tr>
 <tr><td class="mono">stopServing(account: string): Promise&lt;void&gt;</td><td>Stops offering it.</td></tr>
-<tr><td class="mono">listStorageProviders(o: { live?: boolean; limit?: number } = {}): StorageProvider[]</td><td>Providers this device knows, best first. <code>live</code>: only those seen serving now, the ones that count as copies.</td></tr>
+<tr><td class="mono">getStorageOffer(account: string): StorageOffer | null</td><td>What an account offers. Null: nothing, as far as this device knows.</td></tr>
+<tr><td class="mono">listStorageProviders(o: { live?: boolean; limit?: number } = {}): Provider[]</td><td>Providers this device knows, best first. <code>live</code>: only those seen serving now, the ones that count as copies.</td></tr>
+<tr><td class="mono">lookupStorageProviders(): Promise&lt;number&gt;</td><td>Asks the relays for providers this device does not know yet; <code>listStorageProviders</code> then has them. Returns how many they named.</td></tr>
+<tr><td class="mono">clearCache(): Promise&lt;number&gt;</td><td>Deletes the files of others from this device: those it keeps for them and those it read. Returns how many. Own files stay.</td></tr>
+<tr><td class="mono">storageClock: StorageClock</td><td>How long the storage network's steps take.</td></tr>
 <tr><td class="mono">getStorageAccount(pub: string): StorageAccount | null</td><td>What an account stores, what it pays and until when that is covered. Null: this device does not hold its chain.</td></tr>
 <tr><td class="mono">getStoragePay(pub: string): Promise&lt;StoragePay | null&gt;</td><td>What an account registered here has earned by keeping files. Null: the relays did not all say.</td></tr>
 </tbody>
@@ -2481,11 +2500,16 @@ stop();</pre>
 <tr><td class="mono">INSUFFICIENT_BALANCE</td><td>Less can be spent than that. What was received but is not shown to this device yet does not count.</td></tr>
 <tr><td class="mono">NOT_ENOUGH_RELAYS</td><td>Too few relays answered or agreed. Nothing was done; try again.</td></tr>
 <tr><td class="mono">NO_PROVIDERS</td><td>No device can take the file now.</td></tr>
-<tr><td class="mono">USER_REJECTED</td><td>The person said no.</td></tr>
+<tr><td class="mono">USER_REJECTED</td><td>The person said no, or closed the window.</td></tr>
+<tr><td class="mono">PIN_REQUIRED</td><td>The PIN of this account must be entered first; it then counts for five minutes.</td></tr>
+<tr><td class="mono">WRONG_PIN</td><td>Not the PIN of this account. With <code>retryAfterMs</code>, none is taken for that long.</td></tr>
+<tr><td class="mono">FACE_CHECK_FAILED</td><td>The face check did not pass, or it is not the face of this account.</td></tr>
+<tr><td class="mono">NAME_TAKEN</td><td>Another account has that username.</td></tr>
 <tr><td class="mono">NOT_PERMITTED</td><td>The network's rules do not allow it, or not yet: then <code>retryAfterMs</code> says how long.</td></tr>
 <tr><td class="mono">LIMIT_REACHED</td><td>More than this app may do.</td></tr>
 <tr><td class="mono">BUSY</td><td>Something must happen first that happens by itself; try again.</td></tr>
 <tr><td class="mono">ACCOUNT_FROZEN</td><td>The account signed two blocks for one place in its chain. Nothing can be done with it any more.</td></tr>
+<tr><td class="mono">UNCERTAIN</td><td>It was begun, and nobody knows how it ended. Look first; asking again under the same id is safe, under another it is not.</td></tr>
 <tr><td class="mono">NETWORK_RESET</td><td>The test network was reset; everything on this device is gone.</td></tr>
 <tr><td class="mono">INTERNAL</td><td>Anything else. The text says what.</td></tr>
 </tbody>
@@ -2544,11 +2568,54 @@ interface WaitingSend {
 
 interface Incoming { payments: { from: string; amount: number }[]; nfts: { from: string; tokenId: string }[] }
 
-interface FileCheck { here: boolean; mimeType?: string; size?: number; name?: string }
+interface FileCheck {
+  here: boolean;
+  mimeType?: string;
+  size?: number;
+  name?: string;
+  visibility?: Visibility;
+  /** In how many pieces a large file is kept: read it with NeuronChainAPI.openFile. Absent for one that is not. */
+  pieces?: number;
+}
 
-interface Device { pub: string; label: string; balance: number; revoked: boolean }
+interface Device {
+  pub: string;
+  label: string;
+  balance: number;
+  revoked: boolean;
+  /** Its last block that counts, once it is revoked. */
+  cutAt?: number;
+}
 
-interface Relay { address: string; lastSeen: number; failures: number }
+interface Relay {
+  address: string;
+  /** The machine behind it; one relay may have several addresses. */
+  peerId: string;
+  lastSeen: number;
+  failures: number;
+  /** Is there a direct connection now? Without one it is still reached over https. */
+  connected: boolean;
+}
+
+interface Provider extends StorageProvider {
+  /** Seen serving within the last lease, so its copies count. */
+  live: boolean;
+  /** Has this device read from it? If not, latency and pass rate are not measurements. */
+  measured: boolean;
+}
+
+interface StorageOffer extends Provider {
+  /** Does the account serve from this device? Its space is of one device; the others only show it. */
+  onThisDevice: boolean;
+}
+
+interface StorageClock {
+  /** 'normal', or a faster one in development; all devices must have the same. */
+  name: string;
+  tickMs: number;
+  epochMs: number;
+  leaseMs: number;
+}
 
 interface Page { limit?: number; before?: number }
 
@@ -2573,6 +2640,8 @@ interface OwnFile {
   publishedAt: number;
   /** Copies whose holders this device knows to be there now. Absent if another device looks after the file. */
   copies?: number;
+  /** Holders that ever showed it, those gone since included. Not copies. */
+  copiesEver?: number;
 }
 
 interface PublishedFile extends OwnFile {
@@ -2580,16 +2649,132 @@ interface PublishedFile extends OwnFile {
   visibility: Visibility;
   /** Holders it was sent to. Being sent is not being kept: waitUntilSafe. */
   sentTo: number;
+  /** True if the account had this very file already: the same bytes, name, type and visibility are the same file. */
+  again: boolean;
   /** Why it could not be sent to all it should; it is stored here and goes out later. */
   warning?: string;
 }
 
 interface PublishEstimate {
-  /** Is there room for it on at least two devices now? */
+  /** Is there room for it on at least two devices now? If not, `warning` says what is missing. */
   canPlace: boolean;
+  warning?: string;
   /** Milli-UNIT burned when it is published, and paid for each 30 days it is kept. Both 0 within the free gigabyte. */
   burnedNow: bigint;
   feePer30Days: bigint;
+}</pre>
+</div>
+<div id="help-api-wallet">
+<h3>WalletAPI</h3>
+<p>For programs a person trusts with their keys: a wallet, or an interface of your own for this network. It keeps the accounts of a device, sealed, and has everything only their owner may do. Its <code>api</code> is the class above, already knowing those accounts. Any other app should take that class alone and never ask for a PIN or a face. <code>person</code> is what only the person can do, as your interface shows it: open the camera, enter a PIN.</p>
+<h4>This device</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">load(): Promise&lt;void&gt;</td><td>Reads the accounts kept on this device, without connecting. <code>start</code> does it too.</td></tr>
+<tr><td class="mono">start(): Promise&lt;void&gt;</td><td>Connects with every account kept here. Instead of <code>api.start()</code>, which knows none of them.</td></tr>
+<tr><td class="mono">stop(): Promise&lt;void&gt;</td><td>Leaves the network. The accounts stay.</td></tr>
+<tr><td class="mono">listAccounts(): OwnAccount[]</td><td>The accounts kept on this device.</td></tr>
+<tr><td class="mono">removeAccount(pub: string): Promise&lt;void&gt;</td><td>Takes an account off this device; it still exists. Without its face and PIN or its backup key it is lost.</td></tr>
+<tr><td class="mono">reset(): Promise&lt;boolean&gt;</td><td>Clears this device: accounts, chains, files. Only on the test network. If the first account here is one of the network's operators, the whole test network is reset, and the result is true.</td></tr>
+<tr><td class="mono">wipe(): Promise&lt;void&gt;</td><td>After the event <code>generation:reset</code>: clears what belonged to the old network.</td></tr>
+</tbody>
+</table>
+<h4>The PIN</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">pinState(pub: string): Promise&lt;PinState&gt;</td><td>Must the PIN be asked for?</td></tr>
+<tr><td class="mono">unlock(pub: string, pin: string): Promise&lt;void&gt;</td><td>The PIN then counts for five minutes. After a few wrong ones none is taken for a while, longer each time.</td></tr>
+<tr><td class="mono">lock(pub?: string): void</td><td>Forgets that the PIN was entered.</td></tr>
+</tbody>
+</table>
+<h4>Accounts</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">signUp(username: string, person: Person): Promise&lt;NewAccount&gt;</td><td>A new account: a face check by the relays, then a PIN. One person, one account.</td></tr>
+<tr><td class="mono">recover(username: string, person: Person): Promise&lt;string&gt;</td><td>Brings an account back by its PIN and face. Returns its public key.</td></tr>
+<tr><td class="mono">importBackupKey(username: string, backupKey: string): Promise&lt;string&gt;</td><td>Brings an account back by its backup key. Returns its public key.</td></tr>
+<tr><td class="mono">exportBackupKey(pub: string): Promise&lt;string&gt;</td><td>The two private keys as one text. Needs the PIN. Whoever has it has the account.</td></tr>
+<tr><td class="mono">changePin(pub: string, person: Person): Promise&lt;void&gt;</td><td>Another PIN. Needs the present one.</td></tr>
+<tr><td class="mono">changeFace(pub: string, person: Person): Promise&lt;void&gt;</td><td>The face as it is now, beside the one the relays have. Needs the PIN.</td></tr>
+<tr><td class="mono">signIn(pub: string, o: { origin: string; nonce: string }): Promise&lt;LoginProof&gt;</td><td>Proves to the server of an app who this is, for <code>verifyLogin</code> of <code>neuron-web/connect</code>. <code>origin</code>: the app's address as the browser states it, never as the app does. <code>nonce</code>: from that server, used once.</td></tr>
+</tbody>
+</table>
+<h4>Devices</h4>
+<table class="help-table">
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td class="mono">addDevice(pub: string, label: string): Promise&lt;{ pub: string; username: string }&gt;</td><td>An account of its own for a device, named <code>label.username</code>, whose key is made here. Needs the PIN.</td></tr>
+<tr><td class="mono">readServerRequest(request: string): ServerRequest</td><td>What a server's join request says, before anything is signed.</td></tr>
+<tr><td class="mono">approveServer(pub: string, request: string): Promise&lt;{ answer: string; username: string }&gt;</td><td>Lets a server join as a device; the answer goes to that server. Needs the PIN.</td></tr>
+<tr><td class="mono">revokeDevice(pub: string, device: string): Promise&lt;{ cutAt: number }&gt;</td><td>Cuts a device off for good; what it holds goes to the account. Needs the PIN. <code>cutAt</code>: its last block that counts.</td></tr>
+</tbody>
+</table>
+<pre class="help-pre">interface OwnAccount { pub: string; username: string; createdAt: number; /** A device of another account of the same person. */ isDevice: boolean }
+
+interface ServerRequest { name: string; code: string }
+
+interface WalletOptions {
+  /** Where the sealed accounts are kept; the browser's localStorage unless given. */
+  store?: KV;
+  /** Lines for whoever looks into a problem. Never a key, PIN or face. */
+  log?: Log;
+}
+
+interface NewAccount {
+  pub: string;
+  username: string;
+  /** Its two private keys as one text: a second way back in, for its owner alone. */
+  backupKey: string;
+  faceMapHash: string;
+}
+
+type PinState = { is: 'none' | 'open' | 'needed' } | { is: 'locked'; retryAfterMs: number };
+
+type FaceFailure =
+  // Out of frame or underexposed past the allowance, tracked across the whole run.
+  | { kind: 'presence' }
+  | { kind: 'setup'; reason: 'flat' | 'multi-face' | 'timeout' | 'no-face' }
+  | { kind: 'challenge'; action: string }
+  | { kind: 'capture' }
+  | { kind: 'quality' }
+  // Judged sessions only (D14): what the relay decided.
+  | { kind: 'multi' }
+  | { kind: 'static' }
+  | { kind: 'identity' }
+  | { kind: 'spot'; reason?: string }
+  | { kind: 'judge'; error: string }
+  // After a judged pass: the step on this device (ui/post-judge.ts).
+  | { kind: 'template'; reason: 'timeout' | 'error'; detail?: string };
+
+interface CameraRun {
+  /** `p`, or USER_REJECTED the moment the person closes the camera. */
+  unlessClosed&lt;T&gt;(p: Promise&lt;T&gt;): Promise&lt;T&gt;;
+  /** Judged by the relays, for a new account under `username`. */
+  judged(t: JudgeTickets, username: string): Promise&lt;JudgedCapture&gt;;
+  /** Judged by the relays, which then release their shares. */
+  recovery(t: JudgeTickets): Promise&lt;JudgedRecovery&gt;;
+  /** Judged by the relays, which then add this face to the one they hold for the account. */
+  rebind(t: JudgeTickets): Promise&lt;JudgedRebind&gt;;
+  /** Checked on this device only: enough where it already holds the account's share. */
+  local(): Promise&lt;{ faceMap: FaceMap } | Refused&gt;;
+  close(): void;
+}
+
+type Step = 'connecting' | 'pin' | 'saving' | 'calculating' | 'creating' | 'checking' | 'recovering' | 'preparing';
+
+type PinAnswer = 'ok' | 'wrong' | { lockedMs: number };
+
+interface Person {
+  /** Opens the camera, ready to run. */
+  camera(): Promise&lt;CameraRun&gt;;
+  /** A new four-digit PIN, entered twice; null if the person gives up. */
+  newPin(): Promise&lt;string | null&gt;;
+  /** Asks until `check` says 'ok'; anything else is shown, and asked again. Null if the person gives up. */
+  pin(check: (pin: string) =&gt; Promise&lt;PinAnswer&gt;): Promise&lt;string | null&gt;;
+  progress(step: Step): void;
 }</pre>
 </div>
 <!-- api-reference:end -->

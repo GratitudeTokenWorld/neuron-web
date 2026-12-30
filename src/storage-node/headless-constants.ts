@@ -3,8 +3,7 @@
  * setting, and the baked production relays its only default. Every development switch keeps its production value:
  * nothing here can set one, and a start refuses if anything else did.
  */
-import { relayHttpBase } from '../network/account-resolver';
-import { bakedBootstrapAddrs, peerIdFromMultiaddr } from '../network/p2p/relay-info';
+import { bakedBootstrapAddrs, relayListError } from '../network/p2p/relay-info';
 import { REQUIRED_ATTESTERS, DEV_ATTESTERS, DEV_RECALL_AFTER_MS } from '../ledger/engine/types';
 import { storageTiming, STORAGE_TIMING_PROFILES } from '../engine/content/provider-ledger';
 import { TEST_FACE_BUILD } from '../core/test-face';
@@ -20,18 +19,6 @@ export const PRODUCTION_RELAYS: readonly string[] = [
 const PRODUCTION_VALUES: Record<string, unknown> = {
   __REQUIRED_ATTESTERS__: 2, __DEV_ATTESTERS__: [], __RECALL_AFTER_MS__: undefined, __STORAGE_TIMING__: 'normal', __TEST_FACE__: false,
 };
-
-/** Why `relays` cannot be a server's relay list, or undefined. */
-export function relayListError(relays: unknown): string | undefined {
-  if (!Array.isArray(relays) || relays.length === 0) return 'no relays given';
-  if (new Set(relays).size !== relays.length) return 'a relay is listed twice';
-  for (const r of relays) {
-    if (typeof r !== 'string' || !peerIdFromMultiaddr(r)) return `${String(r)} names no /p2p/ peer ID`;
-    // A server dials relays over WebSockets and asks them over HTTP (askRelays, headless-relay-heads.ts).
-    if (!relayHttpBase(r) || !/\/wss?(\/|$)/.test(r)) return `${r} is not a WebSocket relay address`;
-  }
-  return undefined;
-}
 
 /**
  * Sets the relays as the baked list and checks every switch, as globals and as the modules already loaded read

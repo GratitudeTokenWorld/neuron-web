@@ -589,13 +589,19 @@ export class EngineLedger extends EventEmitter {
 
   // ── Accounts / lookup ───────────────────────────────────────────────────────
 
-  registerAccount(account: LedgerAccount): void {
-    if (!this.accountsByPub.has(account.pub)) {
-      this.accountsByPub.set(account.pub, account);
-      if (account.username) this.usernameToPub.set(account.username, account.pub);
-      this.emit('account:created', account);
+  /** `named`: the relays were asked for the name itself and said this key. Otherwise a name another key has here stays with it: anybody can sign a record with any name. */
+  registerAccount(account: LedgerAccount, named = false): void {
+    const { pub, username } = account, known = this.accountsByPub.get(pub), holder = username ? this.usernameToPub.get(username) : undefined;
+    if (!known) this.accountsByPub.set(pub, account);
+    if (username && (named || !known) && (named || !holder)) {
+      if (holder && holder !== pub) this.accountsByPub.get(holder)!.username = '';
+      if (known && known.username !== username) { this.dropName(known); known.username = username; }
+      this.usernameToPub.set(username, pub);
     }
+    if (!known) this.emit('account:created', account);
   }
+
+  private dropName(acc: LedgerAccount): void { if (this.usernameToPub.get(acc.username) === acc.pub) this.usernameToPub.delete(acc.username); }
 
   /**
    * Merge rotated fields into the in-memory record — LOCAL key/PIN/face rotations
@@ -609,7 +615,7 @@ export class EngineLedger extends EventEmitter {
     if (!acc) return;
     const nextUsername = typeof fields.username === 'string' ? fields.username : undefined;
     if (nextUsername && nextUsername !== acc.username) {
-      this.usernameToPub.delete(acc.username);
+      this.dropName(acc);
       this.usernameToPub.set(nextUsername, pub);
     }
     Object.assign(acc, fields);
@@ -990,7 +996,7 @@ export class EngineLedger extends EventEmitter {
   private applyAccountUpdate(pub: string, updates: Record<string, string>): void {
     const acc = this.accountsByPub.get(pub);
     if (acc && typeof updates.username === 'string' && updates.username && updates.username !== acc.username) {
-      this.usernameToPub.delete(acc.username);
+      this.dropName(acc);
       acc.username = updates.username;
       this.usernameToPub.set(updates.username, pub);
     }
@@ -1906,7 +1912,7 @@ export class EngineLedger extends EventEmitter {
     for (const set of this.subsByParent.values()) set.delete(pub);
     this.providerLedger.providers.delete(pub);
     const acc = this.accountsByPub.get(pub);
-    if (acc) this.usernameToPub.delete(acc.username);
+    if (acc) this.dropName(acc);
     this.accountsByPub.delete(pub);
   }
   reset(): void {

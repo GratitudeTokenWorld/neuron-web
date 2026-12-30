@@ -9,25 +9,22 @@ import { type AnyBlock, type ExplorerBlock, blockAccount, blockAmount, storageCa
 import { $, copyBtn, cpBtn, escHtml, fmtTime, trunc } from './dom';
 import { finiteNum } from './format';
 import { resolveName, senderDisplay } from './names';
-import { node } from './state';
+import { api, isRunning } from './state';
 
 /** The account detail card's HTML: identity, balance (or "—" when we hold none of the chain), NFTs, storage, history. */
 export function accountDetailHtml(pub: string): string {
-  const acc = node.ledger.getAccountByPub ? node.ledger.getAccountByPub(pub) : undefined;
-  const username = acc?.username ?? trunc(pub);
-  // "0 UNIT" and "we hold none of this chain" differ, and the second is normal
-  // for a stranger (SCREENING.md §5).
-  const balanceKnown = node.ledger.knowsAccountBalance(pub);
-  const balance = node.ledger.getAccountBalance(pub);
-  const chain = node.ledger.getAccountChain(pub);
-  const provider = node.ledger.storageProviders.get(pub);
+  const acc = api.getAccount(pub);
+  const username = acc.username ?? trunc(pub);
+  const chain = api.getChain(pub, { limit: 1000 });
+  const blockCount = chain.length ? chain[0]!.index + 1 : 0;
+  const provider = api.getStorageOffer(pub);
 
   // NFTs owned (native)
   const nftRows: string[] = [];
-  for (const p of node.ledger.getPendingNftsForAccount(pub)) {
+  for (const p of api.listPendingNfts(pub)) {
     nftRows.push(`<tr><td><span class="hash truncate" title="${escHtml(p.tokenId)}">${escHtml(trunc(p.tokenId, 12))}</span></td><td colspan="3" style="color:var(--warning);">received — the sender's transfer is not shown here yet, so not owned</td></tr>`);
   }
-  for (const nft of node.ledger.getNftsOwnedBy(pub)) {
+  for (const nft of api.listNfts(pub)) {
     const name = nft.meta.name ?? '(unnamed)';
     const metaStr = Object.entries(nft.meta).filter(([k]) => k !== 'name').map(([k, v]) => `${k}=${v}`).join(', ') || '-';
     nftRows.push(`<tr><td><span class="hash truncate" title="${escHtml(nft.tokenId)}">${escHtml(trunc(nft.tokenId, 12))}</span></td><td>${escHtml(name)}</td><td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escHtml(metaStr)}">${escHtml(metaStr)}</td><td><span class="hash truncate" title="${escHtml(nft.contentRef)}">${escHtml(trunc(nft.contentRef, 16))}</span></td></tr>`);
@@ -50,7 +47,7 @@ export function accountDetailHtml(pub: string): string {
 
   // Block history
   const blockRows = chain.map((b: ExplorerBlock) => {
-    const status = node.ledger.getBlockStatus(b.hash);
+    const status = api.getBlockStatus(b.hash);
     const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : 'var(--warning)';
     const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : 'badge-call';
     let detail2 = '-';
@@ -78,12 +75,12 @@ export function accountDetailHtml(pub: string): string {
       <div class="stats-grid" style="margin-bottom:0;">
         <div class="stat-item"><div class="stat-label">Public Key</div><div class="stat-value small">${cpBtn(pub)}${escHtml(trunc(pub, 24))}</div></div>
         <div class="stat-item"><div class="stat-label">UNIT Balance</div><div class="stat-value">${
-          balanceKnown
-            ? `${formatUNIT(balance)} UNIT`
+          // "0 UNIT" and "we hold none of this chain" differ, and the second is normal for a stranger (SCREENING.md §5).
+          acc.balance !== undefined
+            ? `${formatUNIT(acc.balance)} UNIT`
             : '<span style="color:var(--text-muted)" title="This node holds none of this account&apos;s chain, so its balance is unknown here — not zero.">&mdash;</span>'
         }</div></div>
-        <div class="stat-item"><div class="stat-label">Blocks</div><div class="stat-value">${chain.length}</div></div>
-        ${acc ? `<div class="stat-item"><div class="stat-label">Generation</div><div class="stat-value">${escHtml(String((acc as unknown as Record<string, unknown>).generation ?? 0))}</div></div>` : ''}
+        <div class="stat-item"><div class="stat-label">Blocks</div><div class="stat-value">${blockCount}</div></div>
       </div>
     </div>
 
@@ -98,7 +95,7 @@ export function accountDetailHtml(pub: string): string {
     ${storageHtml}
 
     <div class="card" style="margin-top:0;">
-      <div class="card-title">Block History (${chain.length})</div>
+      <div class="card-title">Block History (${blockCount})</div>
       <div class="table-wrap"><table>
         <thead><tr><th>Hash</th><th>Type</th><th>Time</th><th>Detail</th><th>Status</th></tr></thead>
         <tbody>${blockRows || '<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">No blocks.</td></tr>'}</tbody>
@@ -148,7 +145,7 @@ export function resetExplorerSyncTracking(): void {
 
 /** One explorer table row. Exported for explorer.test.ts. */
 export function renderExplorerRow(b: ExplorerBlock): string {
-  const status = node.ledger.getBlockStatus(b.hash);
+  const status = api.getBlockStatus(b.hash);
   const statusColor = (status === 'final' || status === 'confirmed') ? 'var(--success)' : status === 'rejected' ? 'var(--danger)' : (status as string) === 'conflict' ? 'var(--danger)' : 'var(--warning)';
   const typeClass = b.type === 'send' ? 'badge-transfer' : b.type === 'receive' ? 'badge-create' : 'badge-call';
 
@@ -179,16 +176,13 @@ export function renderExplorerRow(b: ExplorerBlock): string {
 }
 
 export function refreshExplorer() {
-  const allBlocks = node.ledger.getRecentBlocks();
-  const blocks = allBlocks.slice(0, explorerDisplayCount);
+  const blocks = api.getRecentBlocks(explorerDisplayCount);
   const tbody = $('#explorerTxs');
   const loadMoreEl = $('#explorerLoadMore');
   const syncEl = $('#explorerSyncStatus');
 
   // Sync status indicator
-  const stats = node.ledger.getStats();
-  const nodeStats = node.getStats();
-  const isRunning = nodeStats.status !== 'stopped';
+  const stats = api.getLedgerStats();
   const total = stats.totalBlocks;
   const accounts = stats.totalAccounts;
   const pending = stats.pendingBlocks;
@@ -202,7 +196,7 @@ export function refreshExplorer() {
   const recentlyStarted = Date.now() - nodeStartedAt < 15000;
   const isSyncing = recentlyStarted || stableFor < 10000;
 
-  if (!isRunning) {
+  if (!isRunning()) {
     syncEl.innerHTML = '<span style="color:var(--danger)">Node offline - start node to sync</span>';
   } else if (total === 0 && isSyncing) {
     syncEl.innerHTML = '<span class="spinner"></span> Connecting to relay and syncing...';
@@ -220,9 +214,9 @@ export function refreshExplorer() {
 
   tbody.innerHTML = blocks.map(renderExplorerRow).join('');
 
-  if (allBlocks.length > explorerDisplayCount) {
+  if (total > blocks.length && blocks.length === explorerDisplayCount) {
     loadMoreEl.style.display = 'block';
-    loadMoreEl.textContent = `Load more (${explorerDisplayCount} of ${allBlocks.length})`;
+    loadMoreEl.textContent = `Load more (${blocks.length} of ${total})`;
   } else {
     loadMoreEl.style.display = 'none';
   }
@@ -246,11 +240,11 @@ export function wireExplorer(): void {
     if (!query) return;
     const detail = $('#explorerDetail');
 
-    const block = node.ledger.getBlock(query);
+    const block = api.getBlock(query);
     if (block) {
-      const status = node.ledger.getBlockStatus(block.hash);
+      const status = api.getBlockStatus(block.hash);
       // Finality is what this node has seen a committee quorum for; "not seen" is not "not final".
-      const finality = node.ledger.isFinal(block.hash) ? 'committee-final' : 'no committee quorum seen';
+      const finality = status === 'final' ? 'committee-final' : 'no committee quorum seen';
       detail.innerHTML = `<div class="card"><div class="card-title">Block Detail</div><div class="stats-grid">
       <div class="stat-item"><div class="stat-label">Hash</div><div class="stat-value small">${cpBtn(block.hash)}${escHtml(block.hash)}</div></div>
       <div class="stat-item"><div class="stat-label">Type</div><div class="stat-value small">${escHtml(block.type)}</div></div>
@@ -263,10 +257,7 @@ export function wireExplorer(): void {
       return;
     }
 
-    const acc = node.ledger.getAccountByUsername(query);
-    if (acc) { showAccountDetail(acc.pub); return; }
-
-    if (node.ledger.getAccountChain(query).length > 0) { showAccountDetail(query); return; }
+    if (api.getChain(query, { limit: 1 }).length > 0) { showAccountDetail(query); return; }
 
     // Not known locally — ask the network. The local view is interest-scoped
     // (G1/G2), so misses here are normal, not exceptional.
@@ -275,7 +266,7 @@ export function wireExplorer(): void {
     // A 64-hex query is a block hash → the relays' archive holds every block.
     // The result is signature+hash verified client-side; display-only.
     if (/^[0-9a-f]{64}$/.test(query)) {
-      const nb = await node.fetchNetworkBlock(query);
+      const nb = await api.lookupBlock(query);
       if (nb) {
         const eb = nb as unknown as AnyBlock;
         detail.innerHTML = `<div class="card"><div class="card-title">Block Detail <span class="badge badge-verify">network archive</span></div><div class="stats-grid">
@@ -294,7 +285,7 @@ export function wireExplorer(): void {
 
     // G1: otherwise resolve as a username/accountId from the relay directory.
     // The record is signature-verified before use.
-    const resolved = await node.resolveAccount(query);
+    const resolved = await api.resolveAccount(query);
     if (resolved) { showAccountDetail(resolved); return; }
 
     detail.innerHTML = '<div class="card" style="color:var(--text-muted);text-align:center;">No results found.</div>';

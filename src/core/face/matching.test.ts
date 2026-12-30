@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   MATCH_THRESHOLD, QUANT_BIN, ENROLL_SPREAD_LIMIT, ENROLL_SPREAD_WARN,
   compareFaces, descriptorSpread, classifySpread, averageDescriptors, quantizeDescriptor,
-  readCanonical, writeCanonical,
+  measuredFace, readCanonical, writeCanonical,
 } from './matching';
 import { FACE_MODEL } from './sface';
 
@@ -88,7 +88,7 @@ describe('enrollment spread', () => {
 describe('the canonical as stored in a key blob', () => {
   it('carries the model that made it, and comes back exactly', () => {
     const d = averageDescriptors([shifted(1), shifted(1, 7)]);
-    expect(readCanonical(writeCanonical(d))).toEqual({ model: FACE_MODEL, descriptor: d });
+    expect(readCanonical(writeCanonical(measuredFace(d)))).toEqual({ model: FACE_MODEL, descriptor: d });
   });
 
   it('refuses anything else, a bare list of numbers included', () => {

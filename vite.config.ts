@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import { libp2pRelay } from './relay/vite-plugin';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import { generateKeyPair, publicKeyFromPrivate } from './src/engine/core/keys';
 
 /**
@@ -65,7 +66,7 @@ export default defineConfig(({ command }) => {
       // which reads like a network fault rather than a file-watch one.
       // `profileDir()` keeps them in the OS temp dir so this never applies;
       // this is the guard for a profile pointed somewhere else by hand.
-      ignored: ['**/.relay-data/**', '**/.relay-*.json', '**/e2e/.profiles/**', '**/e2e/.sessions/**'],
+      ignored: ['**/.relay-data/**', '**/.devnet/**', '**/.relay-*.json', '**/e2e/.profiles/**', '**/e2e/.sessions/**'],
     },
     proxy: {
       // Proxy relay WebSocket through Vite so the tunnel URL (port 5173/443)
@@ -130,6 +131,8 @@ export default defineConfig(({ command }) => {
   build: {
     outDir: 'dist',
     target: 'esnext',
+    // connect.html: the window in which a person answers other people's apps (src/connect/page.ts).
+    rolldownOptions: { input: { index: 'index.html', connect: 'connect.html' } },
   },
   define: {
     'process.env': {},
@@ -197,6 +200,9 @@ export default defineConfig(({ command }) => {
     alias: {
       // Node.js Buffer polyfill for libp2p dependencies
       buffer: 'buffer/',
+      // As the examples/ would import the package (npm run build:lib) outside this repository.
+      'neuron-web/api': fileURLToPath(new URL('src/lib/api.ts', import.meta.url)),
+      'neuron-web/connect': fileURLToPath(new URL('src/lib/connect.ts', import.meta.url)),
     },
   },
   optimizeDeps: {

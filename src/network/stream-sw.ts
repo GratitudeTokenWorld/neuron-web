@@ -1,93 +1,55 @@
-import type { SmokeStore } from './smoke-store';
+/**
+ * A large file as an address a media element can seek in: the Service Worker (public/sw.js) turns each Range request into
+ * a question to this page, which reads and decrypts only those bytes. Keys stay in the page.
+ */
 import type { KeyPair } from '../core/crypto';
+import type { SmokeStore } from './smoke-store';
 
-let smokeStore: SmokeStore | null = null;
+type Source = Pick<SmokeStore, 'getChunkBytes'>;
+const open = new Map<string, { store: Source; cid: string; keys?: KeyPair }>();
 
-// Keys stay in the main thread — never sent to the Service Worker
-const streamKeys = new Map<string, KeyPair | undefined>();
+const WORKER_WAIT_MS = 10_000;
+let starting: Promise<ServiceWorkerContainer> | null = null;
 
-/**
- * Register the Service Worker and wire up the NC_CHUNK_REQUEST handler.
- * Safe to call before node.start() — the handler only runs when the user
- * actually plays a file (by which time the node will be running).
- */
-export async function initStreamSW(store: SmokeStore): Promise<void> {
-  if (!('serviceWorker' in navigator)) {
-    console.warn('[StreamSW] Service workers not supported — seekable video unavailable');
-    return;
+/** The type is the publisher's word and the address is of our own origin: as text/html it would run as this app. */
+export const streamType = (mime: string): string => /^(video|audio)\/[\w.+-]+$/.test(mime) ? mime : 'application/octet-stream';
+
+async function start(): Promise<ServiceWorkerContainer> {
+  const sw = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;
+  if (!sw) throw new Error('This browser cannot play a file while it arrives');
+  await sw.register('/sw.js');
+  // A page loaded past the worker (a forced reload) is never controlled by it.
+  if (!sw.controller) {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Reload the page and try again')), WORKER_WAIT_MS);
+      sw.addEventListener('controllerchange', () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
   }
+  sw.addEventListener('message', (event: MessageEvent) => { void answer(event.data as ChunkRequest); });
+  return sw;
+}
 
-  smokeStore = store;
+interface ChunkRequest { type?: string; metaCid?: string; start?: number; end?: number; port?: MessagePort }
 
+async function answer({ type, metaCid: id, start, end, port }: ChunkRequest): Promise<void> {
+  if (type !== 'NC_CHUNK_REQUEST' || !id || start === undefined || end === undefined || !port) return;
   try {
-    await navigator.serviceWorker.register('/sw.js');
-    await navigator.serviceWorker.ready;
-    // On first install the SW activates and calls clients.claim(), but the
-    // controller property on this page may not be set until controllerchange fires.
-    if (!navigator.serviceWorker.controller) {
-      await new Promise<void>(resolve => {
-        navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true });
-      });
-    }
-  } catch (err) {
-    console.error('[StreamSW] Registration failed:', err);
-    return;
-  }
-
-  navigator.serviceWorker.addEventListener('message', async (event: MessageEvent) => {
-    const data = event.data as {
-      type?: string;
-      metaCid?: string;
-      start?: number;
-      end?: number;
-      port?: MessagePort;
-    };
-    if (data?.type !== 'NC_CHUNK_REQUEST') return;
-    const { metaCid, start, end, port } = data;
-    if (!metaCid || start === undefined || end === undefined || !port) return;
-
-    try {
-      if (!smokeStore) throw new Error('Store not initialised');
-      const keys = streamKeys.get(metaCid);
-      const bytes = await smokeStore.getChunkBytes(metaCid, start, end, keys);
-      if (!bytes) throw new Error(`No data for ${metaCid} [${start}-${end}]`);
-      port.postMessage({ bytes }, [bytes.buffer]);
-    } catch (err) {
-      port.postMessage({ error: String(err) });
-    }
-  });
-
-  console.log('[StreamSW] Ready — seekable video/audio streaming enabled');
+    const s = open.get(id);
+    if (!s) throw new Error('This stream was closed');
+    const bytes = await s.store.getChunkBytes(s.cid, start, end, s.keys);
+    if (!bytes) throw new Error(`No data for ${s.cid} [${start}-${end}]`);
+    port.postMessage({ bytes }, [bytes.buffer]);
+  } catch (err) { port.postMessage({ error: String(err) }); }
 }
 
-/**
- * Register a large file for range-request streaming through the Service Worker.
- * Returns the URL to use as <video>/<audio> src.
- * Keys never leave the main thread.
- */
-export function registerStreamURL(
-  metaCid: string,
-  totalSize: number,
-  mimeType: string,
-  keys?: KeyPair,
-): string {
-  streamKeys.set(metaCid, keys);
-
-  const controller = navigator.serviceWorker?.controller;
-  if (controller) {
-    controller.postMessage({ type: 'NC_REGISTER_STREAM', metaCid, totalSize, mimeType });
-  } else {
-    console.warn('[StreamSW] No active SW controller — reload the page if streaming fails');
-  }
-
-  return `/__nc_stream__/${metaCid}`;
-}
-
-/** Clean up when the media element is done. */
-export function unregisterStreamURL(metaCid: string): void {
-  streamKeys.delete(metaCid);
-  navigator.serviceWorker?.controller?.postMessage({
-    type: 'NC_UNREGISTER_STREAM',
-    metaCid,
-  });
+/** An address of its own for each opening, so that closing one does not end another of the same file. */
+export async function openStreamUrl(store: Source, cid: string, o: { size: number; mimeType: string; keys?: KeyPair }): Promise<{ url: string; close(): void }> {
+  const sw = await (starting ??= start().catch(e => { starting = null; throw e; }));
+  const id = crypto.randomUUID();
+  open.set(id, { store, cid, keys: o.keys });
+  sw.controller?.postMessage({ type: 'NC_REGISTER_STREAM', metaCid: id, totalSize: o.size, mimeType: streamType(o.mimeType) });
+  return {
+    url: `/__nc_stream__/${id}`,
+    close: () => { if (open.delete(id)) sw.controller?.postMessage({ type: 'NC_UNREGISTER_STREAM', metaCid: id }); },
+  };
 }

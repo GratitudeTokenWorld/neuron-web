@@ -6,7 +6,7 @@
 import { addToContentLibrary } from './content-library';
 import { $, cpBtn, escHtml, toast } from './dom';
 import { addLog } from './log';
-import { api, appState, node } from './state';
+import { api, appState, isRunning } from './state';
 import { refreshStorage, setStorageTypeFields } from './storage-tab';
 
 export function wirePublishForm(): void {
@@ -92,7 +92,7 @@ export function wireStoreContent(): void {
     const pub = $<HTMLSelectElement>('#storageContentFrom').value;
     const acc = appState.localAccounts.find(a => a.pub === pub);
     if (!acc) { toast('Select an account', 'error'); return; }
-    if (!node.store.isStarted()) { toast('Node not started', 'error'); return; }
+    if (!isRunning()) { toast('Node not started', 'error'); return; }
 
     const contentType = $<HTMLSelectElement>('#storageContentType').value;
     const contentName = $<HTMLInputElement>('#storageContentName').value.trim() || contentType;
@@ -169,10 +169,10 @@ export function wireStoreContent(): void {
       const isEncrypted = visibility === 'private';
 
       // D6: warn if the network lacks enough free capacity for 2-node redundancy
-      const feasibility = node.ledger.checkPublishFeasibility(data.length);
-      if (!feasibility.feasible) {
-        addLog(feasibility.warning!, 'warn');
-        toast(feasibility.warning!, 'info');
+      const { canPlace, warning: noRoom } = api.estimatePublish(data.length, pub);
+      if (!canPlace && noRoom) {
+        addLog(noRoom, 'warn');
+        toast(noRoom, 'info');
       }
 
       const file = await api.publishFile(data, { owner: pub, mimeType, name: finalName, visibility: isEncrypted ? 'private' : 'public' });

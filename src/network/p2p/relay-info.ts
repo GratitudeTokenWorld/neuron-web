@@ -25,10 +25,42 @@ declare const __BOOTSTRAP_ADDRS__: string[] | undefined;
  * ARE the attesters, so identity flows reach them without waiting for gossip —
  * a fresh browser knows no relays yet.
  */
-export function bakedBootstrapAddrs(): string[] {
+export function bakedBootstrapAddrs(): string[] { return chosen ? [...chosen] : builtInRelays(); }
+
+/** Those of the build itself, whatever an app chose: a face or a recovery share goes to no other (app/attesters.ts). */
+export function builtInRelays(): string[] {
   return (typeof __BOOTSTRAP_ADDRS__ !== 'undefined' && Array.isArray(__BOOTSTRAP_ADDRS__))
     ? [...__BOOTSTRAP_ADDRS__] : [];
 }
+
+let chosen: readonly string[] | undefined;
+
+/** An app's own list instead of the baked one (NeuronChainAPI's `relays`), before its node is built. Who may attest stays baked: trusted-attesters.ts. */
+export function useRelays(addrs: readonly string[]): void {
+  const bad = relayListError(addrs);
+  if (bad) throw new Error(bad);
+  if (chosen && JSON.stringify(chosen) !== JSON.stringify(addrs)) throw new Error('other relays are in use in this program');
+  chosen = [...addrs];
+}
+
+/** Why `relays` cannot be a relay list, or undefined. */
+export function relayListError(relays: unknown): string | undefined {
+  if (!Array.isArray(relays) || relays.length === 0) return 'no relays given';
+  if (new Set(relays).size !== relays.length) return 'a relay is listed twice';
+  for (const r of relays) {
+    if (typeof r !== 'string' || !peerIdFromMultiaddr(r)) return `${String(r)} names no /p2p/ peer ID`;
+    // Relays are dialled over WebSockets and asked over HTTP at an address relayHttpBase can derive.
+    if (!/^\/(dns[46]\/[^/]+\/.*wss?|ip4\/[^/]+\/tcp\/\d+\/ws)(\/|$)/.test(r)) return `${r} is not a WebSocket relay address`;
+  }
+  return undefined;
+}
+
+declare const __SERVED_BY_A_RELAY__: boolean | undefined;
+/**
+ * The origin of this page as a relay's base, first in every list of them: a relay serves the app. False in the package
+ * (scripts/build-lib.mts): an app's own web server is no relay, and its answers are not asked for.
+ */
+export const OWN_ORIGIN: readonly string[] = typeof __SERVED_BY_A_RELAY__ !== 'undefined' && !__SERVED_BY_A_RELAY__ ? [] : [''];
 
 /** Extract `/p2p/<peerId>` from a multiaddr, or '' when absent. */
 export function peerIdFromMultiaddr(addr: string): string {
@@ -66,7 +98,7 @@ export function bootstrapAddrFor(loc: { hostname: string; port: string; protocol
  * makes one background dial 3 s later if these are exhausted.
  */
 export async function fetchRelayInfo(retries = 5, delayMs = 1500): Promise<RelayInfo | null> {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined' || !OWN_ORIGIN.length) return null;
   for (let i = 0; i < retries; i++) {
     try {
       const res = await fetch('/relay-info', { signal: AbortSignal.timeout(4000) });

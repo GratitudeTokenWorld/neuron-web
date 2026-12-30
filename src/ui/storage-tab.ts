@@ -3,11 +3,11 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { storageTiming } from '../engine/content/provider-ledger';
+import type { StorageOffer } from '../api/neuronchain-api';
 import { loadContentLibrary } from './content-library';
 import { $, escHtml } from './dom';
 import { libraryRowHtml, myProviderStatsRowHtml, myStorageHtml, payHtml, providerRowHtml, storageNetworkFigures, storageStatBarHtml } from './storage-view';
-import { appState, node } from './state';
+import { api, appState } from './state';
 
 export function setStorageTypeFields(type: string): void {
   document.querySelectorAll<HTMLElement>('.storage-type-fields').forEach(el => { el.style.display = 'none'; });
@@ -24,9 +24,9 @@ let archiveFileCount: number | null = null;
 /** Refresh that figure from the relays — when the Storage tab opens, never on a timer. */
 export async function refreshArchiveFileCount(): Promise<void> {
   try {
-    const { archiveTotals } = await node.lookupFiles({ limit: 1 });
-    if (archiveTotals.length === 0) return;   // keep "—" rather than claim zero
-    archiveFileCount = Math.max(...archiveTotals);
+    const n = await api.countFiles();
+    if (n === null) return;   // keep "—" rather than claim zero
+    archiveFileCount = n;
     refreshStorage();
   } catch { /* offline — leave the last measurement, or "—" */ }
 }
@@ -35,9 +35,14 @@ export async function refreshArchiveFileCount(): Promise<void> {
 export async function refreshStoragePay(): Promise<void> {
   const el = document.getElementById('storagePay');
   if (!el) return;
-  const rows = await Promise.all(appState.localAccounts.map(async a => payHtml(a.username, await node.storage.payFigures(a.pub).catch(() => undefined) ?? null)));
+  const rows = await Promise.all(appState.localAccounts.map(async a => payHtml(a.username, await api.getStoragePay(a.pub).catch(() => null))));
   el.innerHTML = rows.join('') || '<span style="color:var(--text-muted)">No account opened on this device</span>';
 }
+
+/** The account here that offers storage, if one does. */
+export const servingOffer = (): StorageOffer | undefined => appState.localAccounts.map(a => api.getStorageOffer(a.pub)).find(o => o !== null) ?? undefined;
+
+const copiesOf = (cid: string) => { const f = api.getMyFile(cid); return { live: f?.copies ?? 0, ever: f?.copiesEver ?? 0 }; };
 
 export function refreshStorage() {
   const options = appState.localAccounts.map(a => `<option value="${escHtml(a.pub)}">${escHtml(a.username)}</option>`).join('');
@@ -55,15 +60,14 @@ export function refreshStorage() {
   }
 
   // Determine if any local account is already a provider
-  const servingAccount = appState.localAccounts.find(a => node.storage.isServing(a.pub));
+  const offer = servingOffer();
   const serveForm = $('#serveStorageForm');
   const statsDiv = $('#myStorageStats');
   const stopArea = $('#stopServingArea');
 
   // Custody is per-DEVICE: on another browser the registration is inert (no
   // announce, earnings or cache requests), so say so rather than show a serving row.
-  const otherDevice = servingAccount && node.storage.registeredOnAnotherDevice(servingAccount.pub);
-  if (otherDevice) {
+  if (offer && !offer.onThisDevice) {
     serveForm.style.display = 'block';
     statsDiv.style.display = 'none';
     stopArea.style.display = 'none';
@@ -80,14 +84,12 @@ export function refreshStorage() {
         + 'frozen permanently.';
       note.prepend(div);
     }
-  } else if (servingAccount) {
+  } else if (offer) {
     document.querySelector('[data-other-device]')?.remove();
     serveForm.style.display = 'none';
     statsDiv.style.display = 'block';
     stopArea.style.display = 'block';
-    // Populate my stats row
-    const p = node.ledger.storageProviders.get(servingAccount.pub);
-    if (p) $('#myProviderStatsRow').innerHTML = myProviderStatsRowHtml(p);
+    $('#myProviderStatsRow').innerHTML = myProviderStatsRowHtml(offer);
   } else {
     serveForm.style.display = 'block';
     statsDiv.style.display = 'none';
@@ -96,12 +98,11 @@ export function refreshStorage() {
 
   // Render storage network stat bar
   const statBar = $('#storageNetworkStatBar') as HTMLElement | null;
-  const providers = node.ledger.getStorageProviders();
+  const providers = api.listStorageProviders({ limit: 1000 });
   if (statBar) {
-    const now = Date.now();
     // What the archives report (see archiveFileCount); "—" until one answers, never 0.
-    const figures = storageNetworkFigures(providers, pub => node.ledger.isProviderLive(pub, now), archiveFileCount);
-    statBar.innerHTML = storageStatBarHtml(figures, storageTiming());
+    const figures = storageNetworkFigures(providers, archiveFileCount);
+    statBar.innerHTML = storageStatBarHtml(figures, api.storageClock);
   }
 
   // Render storage network table
@@ -112,8 +113,8 @@ export function refreshStorage() {
     const myPubs = new Set(appState.localAccounts.map(a => a.pub));
     providersList.innerHTML = providers.map(p => providerRowHtml(p, {
       isMine: myPubs.has(p.pub),
-      live: node.ledger.isProviderLive(p.pub),
-      measuredPerf: node.storage.getReceipts(p.pub).length > 0,
+      live: p.live,
+      measuredPerf: p.measured,
     })).join('');
   }
 
@@ -122,7 +123,7 @@ export function refreshStorage() {
   if (panel) {
     const pub = $<HTMLSelectElement>('#storageContentFrom').value || appState.localAccounts[0]?.pub;
     const acc = appState.localAccounts.find(a => a.pub === pub);
-    const mine = acc ? node.storage.storageAccount(acc.pub) : null;
+    const mine = acc ? api.getStorageAccount(acc.pub) : null;
     panel.innerHTML = acc && mine
       ? myStorageHtml({ ...mine, username: acc.username })
       : '<span style="color:var(--text-muted)">No account opened on this device</span>';
@@ -134,6 +135,6 @@ export function refreshStorage() {
   if (records.length === 0) {
     libraryList.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted)">No content stored yet</td></tr>';
   } else {
-    libraryList.innerHTML = records.map(r => libraryRowHtml(r, node.storage.holderCounts(r.cid))).join('');
+    libraryList.innerHTML = records.map(r => libraryRowHtml(r, copiesOf(r.cid))).join('');
   }
 }

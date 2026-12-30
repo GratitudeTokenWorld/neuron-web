@@ -1,0 +1,7 @@
+{
+  // The type files of the package (scripts/build-lib.mts); also type-checks src/lib, which runs in a browser and in Node.
+  "extends": "./tsconfig.headless.json",
+  "compilerOptions": { "noEmit": false, "emitDeclarationOnly": true, "declarationMap": false, "outDir": "./dist-lib/types" },
+  "include": ["src/lib/*.ts"],
+  "exclude": []
+}

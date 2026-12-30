@@ -9,7 +9,7 @@ import { refreshChain } from './chain-tab';
 import { $, $$ } from './dom';
 import { refreshExplorer } from './explorer';
 import { refreshNode } from './node-tab';
-import { node } from './state';
+import { api } from './state';
 import { refreshArchiveFileCount, refreshStorage, refreshStoragePay } from './storage-tab';
 import { refreshTransfer } from './transfer-view';
 
@@ -24,7 +24,7 @@ export function wireTabs(): void {
       $(`#tab-${tabId}`).classList.add('active');
       localStorage.setItem('neuronchain_tab', tabId);
       if (['explorer', 'account', 'transfer'].includes(tabId)) {
-        node.requestResync();
+        api.resync();
       }
       refreshTab();
     });
@@ -62,7 +62,7 @@ export function refreshTab() {
     // itself a refresh rather than a view of whenever the last poll happened.
     case 'storage':
       refreshStorage();
-      void node.refreshStorageProviders();
+      void api.lookupStorageProviders();
       void refreshArchiveFileCount();
       void refreshStoragePay();
       break;

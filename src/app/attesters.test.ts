@@ -4,16 +4,11 @@ const fake = vi.hoisted(() => ({
   known: [] as Array<Record<string, unknown>>,
   baked: [] as string[],
 }));
-vi.mock('./state', () => ({
-  node: { ledger: { network: 'testnet' }, getKnownRelays: () => fake.known },
-}));
-// The real module pulls in libp2p; only these two pure helpers are used here.
-vi.mock('../network/libp2p-network', () => ({
-  bakedBootstrapAddrs: () => fake.baked,
-  peerIdFromMultiaddr: (a: string) => a.match(/\/p2p\/([A-Za-z0-9]+)/)?.[1] ?? '',
-}));
+vi.mock('../network/p2p/relay-info', async (real) => ({ ...await real<object>(), builtInRelays: () => fake.baked }));
 
-import { attesterCandidates, attesterHttpBases } from './attestation.js';
+import { attesterCandidates, attesterHttpBases } from './attesters.js';
+
+const node = { getKnownRelays: () => fake.known } as unknown as Parameters<typeof attesterCandidates>[0];
 
 const relay = (peerId: string, over: Record<string, unknown> = {}) => ({
   addr: `/ip4/10.0.0.${peerId.length}/tcp/9090/ws/p2p/${peerId}`, peerId, lastSeen: 0, failCount: 0,
@@ -27,8 +22,8 @@ describe('which relays are asked', () => {
     fake.baked = ['/ip4/1.1.1.1/tcp/9090/ws/p2p/BAKED'];
     // A gossiped record claiming the baked peerId on an attacker's address, plus a stranger.
     fake.known = [relay('BAKED', { addr: '/ip4/6.6.6.6/tcp/9090/ws/p2p/BAKED', faceVerifyUrl: 'https://evil' }), relay('STRANGER')];
-    const c = attesterCandidates();
+    const c = attesterCandidates(node);
     expect(c.map(r => r.addr)).toEqual(['/ip4/1.1.1.1/tcp/9090/ws/p2p/BAKED']);
-    expect(attesterHttpBases()).toEqual(['', 'http://1.1.1.1:9092']);
+    expect(attesterHttpBases(node)).toEqual(['', 'http://1.1.1.1:9092']);
   });
 });

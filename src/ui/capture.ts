@@ -8,7 +8,7 @@
  */
 import { CHALLENGE_EXPRESSIONS, type ChallengeAction, EXPRESSIONS_PER_RUN, calibrateNeutral, detectChallenge, enrollFace, faceMapFromFrames, holdPresence, jpegFrame, newPresenceGuard, stopCamera, type FaceMap } from '../core/face-verify';
 import { TEST_FACE_BUILD, testFaceSeed } from '../core/test-face';
-import type { TypedAttestation } from '../engine/core/attestation';
+import type { FaceFailure, JudgedCapture, JudgedRebind, JudgedRecovery, Refused } from '../api/wallet-api';
 import {
   devSyntheticJudgement, judgeSession, spotCheck, type JudgeFailure, type JudgeOutcome, type JudgeTickets, type SpotOutcome, type WrappedShare,
 } from '../network/judge-client';
@@ -219,26 +219,7 @@ function resetCaptureCue(): void {
   g?.style.removeProperty('--depth-scale');
 }
 
-/** Why a face capture run was rejected — callers render their own copy. */
-type FaceCaptureFailure =
-  | { kind: 'presence' }
-  | { kind: 'setup'; reason: 'flat' | 'multi-face' | 'timeout' | 'no-face' }
-  | { kind: 'challenge'; action: string }
-  | { kind: 'capture' }
-  | { kind: 'quality' }
-  // Judged sessions only (D14): what the relay decided.
-  | { kind: 'multi' }
-  | { kind: 'static' }
-  | { kind: 'identity' }
-  | { kind: 'spot'; reason?: string }
-  | { kind: 'judge'; error: string }
-  // After a judged pass: the device-side template step (post-judge.ts).
-  | { kind: 'template'; reason: 'timeout' | 'error'; detail?: string };
-
-/** Too few relays answered, or one refused; the log says which. */
-export const CHECK_NOT_STARTED = 'The face check could not start. Check your internet connection and try again in a few minutes.';
-
-export function faceCaptureErrorHtml(f: FaceCaptureFailure): string {
+export function faceCaptureErrorHtml(f: FaceFailure): string {
   if (f.kind === 'presence') {
     return '<span style="color:var(--danger)">Out of frame or too dark! Stay in view, and well lit, from the first check to the last sample.</span>';
   }
@@ -297,7 +278,7 @@ export async function challengeAndCapture(
   video: HTMLVideoElement,
   closed: AbortSignal,
   turnHint?: 'look-left' | 'look-right',
-): Promise<{ faceMap: FaceMap } | { failure: FaceCaptureFailure }> {
+): Promise<{ faceMap: FaceMap } | { failure: FaceFailure }> {
   const presence = newPresenceGuard(undefined, undefined, false);   // armed by the first face
   // Every loop below stops at its next look; waiting for that keeps two runs from reading one camera.
   closed.addEventListener('abort', () => { presence.armed = true; presence.lost = true; }, { once: true });
@@ -308,7 +289,7 @@ export async function challengeAndCapture(
 
 async function challenged(
   video: HTMLVideoElement, presence: PresenceGuard, showCue: (cue: CaptureCue) => void, turnHint?: 'look-left' | 'look-right',
-): Promise<{ faceMap: FaceMap } | { failure: FaceCaptureFailure }> {
+): Promise<{ faceMap: FaceMap } | { failure: FaceFailure }> {
   const turn = turnHint ?? (Math.random() < 0.5 ? 'look-left' : 'look-right');
   // Every expression plus the head turn, order drawn fresh each run.
   const sequence: ChallengeAction[] = [...CHALLENGE_EXPRESSIONS.slice(0, EXPRESSIONS_PER_RUN), turn];
@@ -369,16 +350,7 @@ async function challenged(
   return { faceMap };
 }
 
-export type JudgedCapture =
-  | { faceMap: FaceMap; attestations: TypedAttestation[]; nullifier: string }
-  | { failure: FaceCaptureFailure; refusal?: string };
-
-/** A recovery session's yield: the local canonical (from the judge's own sample frames) and every share released. */
-export type JudgedRecovery =
-  | { faceMap: FaceMap; shares: WrappedShare[] }
-  | { failure: FaceCaptureFailure; refusal?: string; retryAfterS?: number };
-
-function fromJudge(f: JudgeFailure | undefined, error: string): FaceCaptureFailure {
+function fromJudge(f: JudgeFailure | undefined, error: string): FaceFailure {
   switch (f?.kind) {
     case 'presence': case 'capture': case 'quality': case 'multi': case 'static': case 'identity': return { kind: f.kind };
     case 'setup': return { kind: 'setup', reason: (f.reason ?? 'timeout') as 'flat' | 'multi-face' | 'timeout' | 'no-face' };
@@ -388,10 +360,6 @@ function fromJudge(f: JudgeFailure | undefined, error: string): FaceCaptureFailu
   }
 }
 
-/** A rebind session's yield: the face both relays added; the device then re-seals its keys under it. */
-export type JudgedRebind = { faceMap: FaceMap } | Refused;
-
-type Refused = { failure: FaceCaptureFailure; refusal?: string; retryAfterS?: number };
 const refused = (o: { failure?: JudgeFailure; error: string; refusal?: string; retryAfterS?: number }): Refused =>
   ({ failure: fromJudge(o.failure, o.error), refusal: o.refusal, ...(o.retryAfterS !== undefined ? { retryAfterS: o.retryAfterS } : {}) });
 

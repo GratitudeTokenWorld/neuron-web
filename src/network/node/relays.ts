@@ -4,6 +4,8 @@
  * the relay registry), plus the periodic liveness pass.
  */
 
+import { OWN_ORIGIN } from '../p2p/relay-info';
+
 /** How often the known-relay table is re-checked (dial or confirm each entry). */
 export const RELAY_LIVENESS_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -32,7 +34,7 @@ export class RelayBases {
     const addrs = new Set<string>();
     for (const a of this.src.knownRelayAddrs()) if (a) addrs.add(a);
     for (const a of this.src.bootstrapAddrs()) addrs.add(a);
-    const bases = new Set<string>(['']);
+    const bases = new Set<string>(OWN_ORIGIN);
     this.baseAddr.clear();
     for (const a of addrs) {
       const base = this.src.httpBase(a);
@@ -44,7 +46,7 @@ export class RelayBases {
 
   /** The same, with those the app was built with before those somebody announced. */
   bakedFirst(): string[] {
-    const baked = new Set(['', ...[...this.src.bootstrapAddrs()].map(a => this.src.httpBase(a))]);
+    const baked = new Set([...OWN_ORIGIN, ...[...this.src.bootstrapAddrs()].map(a => this.src.httpBase(a))]);
     return [...baked, ...this.bases().filter(b => !baked.has(b))];
   }
 

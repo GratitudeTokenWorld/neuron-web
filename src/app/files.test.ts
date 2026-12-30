@@ -132,3 +132,18 @@ describe('estimatePublish and listMyFiles', () => {
     expect(api.listMyFiles(owner)[0]!.copies).toEqual(expect.any(Number));
   });
 });
+
+describe('the same bytes in two files of one owner', () => {
+  it('replacing or removing one leaves every block of the other on its holders', async () => {
+    const put = (name: string) => api.publishFile(bytes(3_000), { owner, mimeType: 'a/b', name, visibility: 'public' });
+    const first = await put('a'), parts = sm.partsOf(first.cid)!, second = await put('b'), third = await put('c');
+    expect([first.again, second.again, await put('a')]).toMatchObject([false, false, { cid: first.cid, again: true }]);
+    expect([sm.partsOf(second.cid), new Set([first.cid, second.cid, third.cid]).size]).toEqual([parts, 3]);
+    await vi.waitFor(async () => expect(await holding([first.cid, ...parts])).toBeGreaterThanOrEqual(TEN), { timeout: 20_000 });
+    await api.replaceFile(second.cid, bytes(1), { owner, mimeType: 'a/b' });
+    await api.removeFile(third.cid, owner);
+    await new Promise(r => setTimeout(r, 500));
+    expect(await holding([first.cid, ...parts])).toBeGreaterThanOrEqual(TEN);
+    expect(await holding([third.cid])).toBe(0);                          // its own block did go
+  }, 60_000);
+});

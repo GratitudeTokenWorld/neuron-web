@@ -3,9 +3,9 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { NetworkType } from '../core/dag-ledger';
+import type { NetworkType } from '../api/neuronchain-api';
 import { $ } from './dom';
-import { node, savedNetwork } from './state';
+import { isRunning, savedNetwork, wallet } from './state';
 
 export function wireNetworkSwitch(): void {
   $('#btnTestnet').addEventListener('click', () => switchNet('testnet'));
@@ -20,6 +20,6 @@ export function wireNetworkSwitch(): void {
 async function switchNet(network: NetworkType) {
   if (network === savedNetwork) return;
   localStorage.setItem('neuronchain_network', network);
-  if (node.net.running) await node.stop().catch(() => {});
+  if (isRunning()) await wallet.stop().catch(() => {});
   location.reload();
 }

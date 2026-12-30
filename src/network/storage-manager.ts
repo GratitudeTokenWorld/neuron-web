@@ -1182,6 +1182,9 @@ export class StorageManager extends EventEmitter {
     return false;
   }
 
+  /** A file's CIDs, its own first, without those another own file lists too. */
+  notShared(cids: string[]): string[] { return cids.filter((c, i) => i === 0 || !this.listedByOtherOwnFile(c, cids[0]!)); }
+
   /** The own tracked file that lists this CID, as its primary or an inner CID. */
   private ownTrackedOf(cid: string): TrackedCid | undefined {
     const direct = this.trackedCids.get(cid);
@@ -1983,7 +1986,7 @@ export class StorageManager extends EventEmitter {
    * bytes published twice share it).
    */
   publishDelete(cids: string[], ownerPub: string, keys: KeyPair): string[] {
-    if (cids.length > 0) cids = [cids[0], ...cids.slice(1).filter(c => !this.listedByOtherOwnFile(c, cids[0]))];
+    cids = this.notShared(cids);
     const ts = Date.now();
     const signature = this.signMsg(deletePayload(this.ledger.network, cids, ownerPub, ts), keys);
     this.withdrawalClock.note(cids, ownerPub, ts, 'withdrawal');
@@ -2009,7 +2012,8 @@ export class StorageManager extends EventEmitter {
     newAdditionalCids: string[] = [],
   ): Promise<{ providers: string[]; error?: string }> {
     const ts = Date.now();
-    const oldCids = [oldCid, ...oldAdditionalCids];
+    const oldCids = this.notShared([oldCid, ...oldAdditionalCids]);
+    oldAdditionalCids = oldCids.slice(1);
     const newCids = [newCid, ...newAdditionalCids];
     const signature = this.signMsg(replacePayload(this.ledger.network, oldCids, newCids, ownerPub, ts), keys);
     this.withdrawalClock.note(oldCids, ownerPub, ts, 'withdrawal');

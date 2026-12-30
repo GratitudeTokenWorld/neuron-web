@@ -86,15 +86,14 @@ describe('myProviderStatsRowHtml', () => {
 });
 
 describe('storageNetworkFigures + storageStatBarHtml', () => {
-  const live = new Set(['a', 'b']);
-  const isLive = (pub: string) => live.has(pub);
+  const known = (over: Parameters<typeof provider>[0] & { pub: string }) => ({ ...provider(over), live: over.pub !== 'c' });
 
   it('counts active by LEASE, sums capacity over all providers, and coerces garbage to 0', () => {
     const f = storageNetworkFigures([
-      provider({ pub: 'a', capacityGB: 4, lastActualStoredBytes: 1_073_741_824 }),
-      provider({ pub: 'b', capacityGB: '6' }),   // a string must not concatenate into "046"
-      provider({ pub: 'c', capacityGB: 100 }),
-    ], isLive, null);
+      known({ pub: 'a', capacityGB: 4, lastActualStoredBytes: 1_073_741_824 }),
+      known({ pub: 'b', capacityGB: '6' }),   // a string must not concatenate into "046"
+      known({ pub: 'c', capacityGB: 100 }),
+    ], null);
     expect(f.activeCount).toBe(2);
     expect(f.providerCount).toBe(3);
     expect(f.totalCapGB).toBe(104);
@@ -103,16 +102,16 @@ describe('storageNetworkFigures + storageStatBarHtml', () => {
 
   it('averages score only over providers whose chain we hold, and carries the sample size', () => {
     const f = storageNetworkFigures([
-      provider({ pub: 'a', score: 0.6 }),
-      provider({ pub: 'b', score: 0.2, discovered: true }),
-    ], isLive, null);
+      known({ pub: 'a', score: 0.6 }),
+      known({ pub: 'b', score: 0.2, discovered: true }),
+    ], null);
     expect(f.sampleSize).toBe(1);
     expect(f.avgScore).toBeCloseTo(0.6);
     expect(storageStatBarHtml(f, { name: 'normal', tickMs: 0 })).toContain('Score (1 measured)');
   });
 
   it('with no measured provider, the score is "—" (none measured), never 0.000', () => {
-    const f = storageNetworkFigures([provider({ pub: 'a', discovered: true })], isLive, null);
+    const f = storageNetworkFigures([known({ pub: 'a', discovered: true })], null);
     expect(f.avgScore).toBeUndefined();
     const html = storageStatBarHtml(f, { name: 'normal', tickMs: 0 });
     expect(html).toContain('Score (none measured)');
@@ -120,19 +119,19 @@ describe('storageNetworkFigures + storageStatBarHtml', () => {
   });
 
   it('the archived file count is "—" until an archive answers, and a real 0 stays 0', () => {
-    const none = storageStatBarHtml(storageNetworkFigures([], isLive, null), { name: 'normal', tickMs: 0 });
+    const none = storageStatBarHtml(storageNetworkFigures([], null), { name: 'normal', tickMs: 0 });
     expect(none).toMatch(/Files \(archived\)[\s\S]*?>—</);
-    const zero = storageStatBarHtml(storageNetworkFigures([], isLive, 0), { name: 'normal', tickMs: 0 });
+    const zero = storageStatBarHtml(storageNetworkFigures([], 0), { name: 'normal', tickMs: 0 });
     expect(zero).toMatch(/Files \(archived\)[\s\S]*?>0</);
   });
 
   it('free space never goes negative when more is stored than declared', () => {
-    const f = storageNetworkFigures([provider({ pub: 'a', capacityGB: 1, lastActualStoredBytes: 5 * 1_073_741_824 })], isLive, null);
+    const f = storageNetworkFigures([known({ pub: 'a', capacityGB: 1, lastActualStoredBytes: 5 * 1_073_741_824 })], null);
     expect(f.freeGB).toBe(0);
   });
 
   it('shows the ⚠ timing chip only off the production profile', () => {
-    const f = storageNetworkFigures([], isLive, null);
+    const f = storageNetworkFigures([], null);
     expect(storageStatBarHtml(f, { name: 'normal', tickMs: 4 * 3_600_000 })).not.toContain('Timing');
     expect(storageStatBarHtml(f, { name: 'fast', tickMs: 120_000 })).toContain('fast (2m tick)');
   });

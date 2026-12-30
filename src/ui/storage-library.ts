@@ -7,7 +7,7 @@ import { addToContentLibrary, loadContentLibrary, removeFromContentLibrary, save
 import { $, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
-import { api, appState, node } from './state';
+import { api, appState, isRunning } from './state';
 import { refreshStorage } from './storage-tab';
 
 async function doRemoveFromLibrary(cid: string): Promise<void> {
@@ -17,13 +17,8 @@ async function doRemoveFromLibrary(cid: string): Promise<void> {
   removeFromContentLibrary(cid);
   refreshStorage();
 
-  if (!node.store.isStarted() || !record) return;
-  if (node.localKeys.has(record.ownerPub)) {
-    await api.removeFile(cid, record.ownerPub).catch((e: Error) => addLog(`Remove: ${e.message}`, 'warn'));
-  } else {
-    // Its owner's key is gone from this device: only the bytes here.
-    for (const c of [cid, ...node.storage.partsOf(cid) ?? []]) await node.store.deleteBlock(c).catch(() => {});
-  }
+  if (!isRunning() || !record) return;
+  await (owner ? api.removeFile(cid, owner.pub) : api.dropLocalCopy(cid)).catch((e: Error) => addLog(`Remove: ${e.message}`, 'warn'));
 }
 
 let _pendingRemoveCid: string | null = null;
@@ -51,7 +46,7 @@ export function wireStorageLibrary(): void {
   (window as unknown as Record<string, unknown>)['distributeFromLibrary'] = async (cid: string) => {
     const record = loadContentLibrary().find(r => r.cid === cid);
     if (!record) { toast('Record not found in library', 'error'); return; }
-    if (!node.store.isStarted()) { toast('Node not started', 'error'); return; }
+    if (!isRunning()) { toast('Node not started', 'error'); return; }
     const acc = appState.localAccounts.find(a => a.pub === record.ownerPub);
     if (!acc) { toast('Owner account not loaded in wallet', 'error'); return; }
     toast('Distributing…', 'info');
@@ -92,7 +87,7 @@ export function wireStorageLibrary(): void {
 
     const acc = appState.localAccounts.find(a => a.pub === record.ownerPub);
     if (!acc) { toast('Wallet not loaded for owner account', 'error'); return; }
-    if (!node.store.isStarted()) { toast('Node not started', 'error'); return; }
+    if (!isRunning()) { toast('Node not started', 'error'); return; }
 
     if (!await requirePin(acc)) return;   // it deletes the old version
 

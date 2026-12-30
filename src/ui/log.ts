@@ -60,61 +60,58 @@ export function installConsoleCapture(): void {
   }
 }
 
-/** Wire the log FAB and panel after DOM is ready. */
+/** A module runs once the document is parsed; DOMContentLoaded may be over by now, since main.ts awaits the tab lock first. */
 export function wireLogPanel(): void {
-  // Wire up log FAB and panel after DOM is ready
-  document.addEventListener('DOMContentLoaded', () => {
-    const fab = document.getElementById('logFab');
-    const panel = document.getElementById('mobileLogPanel');
-    const scroller = document.getElementById('mobileLogScroller');
-    const closeBtn = document.getElementById('mobileLogClose');
-    const copyBtn = document.getElementById('mobileLogCopy');
-    const clearBtn = document.getElementById('mobileLogClear');
-    const badge = document.getElementById('logFabBadge');
-    if (!fab || !panel || !scroller || !closeBtn || !copyBtn || !clearBtn || !badge) return;
+  const fab = document.getElementById('logFab');
+  const panel = document.getElementById('mobileLogPanel');
+  const scroller = document.getElementById('mobileLogScroller');
+  const closeBtn = document.getElementById('mobileLogClose');
+  const copyBtn = document.getElementById('mobileLogCopy');
+  const clearBtn = document.getElementById('mobileLogClear');
+  const badge = document.getElementById('logFabBadge');
+  if (!fab || !panel || !scroller || !closeBtn || !copyBtn || !clearBtn || !badge) return;
 
-    const openPanel = () => {
-      // Populate from buffer (replace scroller contents)
-      scroller.innerHTML = logBuffer.map(e => e.html).join('');
-      panel.classList.add('open');
-      scroller.scrollTop = scroller.scrollHeight;
-      unreadLogCount = 0;
-      badge.style.display = 'none';
-    };
+  const openPanel = () => {
+    // Populate from buffer (replace scroller contents)
+    scroller.innerHTML = logBuffer.map(e => e.html).join('');
+    panel.classList.add('open');
+    scroller.scrollTop = scroller.scrollHeight;
+    unreadLogCount = 0;
+    badge.style.display = 'none';
+  };
 
-    const closePanel = () => panel.classList.remove('open');
+  const closePanel = () => panel.classList.remove('open');
 
-    fab.addEventListener('click', () => {
-      if (panel.classList.contains('open')) closePanel(); else openPanel();
-    });
-    closeBtn.addEventListener('click', closePanel);
-
-    clearBtn.addEventListener('click', () => {
-      logBuffer.length = 0;
-      scroller.innerHTML = '';
-      unreadLogCount = 0;
-      badge.style.display = 'none';
-    });
-
-    copyBtn.addEventListener('click', async () => {
-      const text = logBuffer.map(e => {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = e.html;
-        return tmp.textContent ?? '';
-      }).join('\n');
-      try {
-        await navigator.clipboard.writeText(text);
-        const orig = copyBtn.innerHTML;
-        copyBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="var(--success)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="2,8 6,12 14,4"/></svg>';
-        setTimeout(() => { copyBtn.innerHTML = orig; }, 1200);
-      } catch { /* clipboard denied */ }
-    });
-
-    // P6: start loading face models as soon as the user begins typing a username,
-    // so models are ready by the time they click Create Account.
-    const newUsernameInput = document.getElementById('newUsername');
-    if (newUsernameInput) {
-      newUsernameInput.addEventListener('input', () => { loadModels().catch(() => {}); }, { once: true });
-    }
+  fab.addEventListener('click', () => {
+    if (panel.classList.contains('open')) closePanel(); else openPanel();
   });
+  closeBtn.addEventListener('click', closePanel);
+
+  clearBtn.addEventListener('click', () => {
+    logBuffer.length = 0;
+    scroller.innerHTML = '';
+    unreadLogCount = 0;
+    badge.style.display = 'none';
+  });
+
+  copyBtn.addEventListener('click', async () => {
+    const text = logBuffer.map(e => {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = e.html;
+      return tmp.textContent ?? '';
+    }).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      const orig = copyBtn.innerHTML;
+      copyBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="var(--success)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="2,8 6,12 14,4"/></svg>';
+      setTimeout(() => { copyBtn.innerHTML = orig; }, 1200);
+    } catch { /* clipboard denied */ }
+  });
+
+  // P6: start loading face models as soon as the user begins typing a username,
+  // so models are ready by the time they click Create Account.
+  const newUsernameInput = document.getElementById('newUsername');
+  if (newUsernameInput) {
+    newUsernameInput.addEventListener('input', () => { loadModels().catch(() => {}); }, { once: true });
+  }
 }

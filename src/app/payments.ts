@@ -55,9 +55,9 @@ export class Payments {
   }
 
   private async recipient(to: string): Promise<string> {
-    const who = identifier(to);
-    if (!await this.node.resolveAccount(who)) throw new NeuronError('NOT_FOUND', 'Recipient not found');   // G1: fetched and verified if unknown here
-    return who;
+    const pub = await this.node.resolveAccount(identifier(to));   // G1: fetched and verified if unknown here
+    if (!pub) throw new NeuronError('NOT_FOUND', 'Recipient not found');
+    return pub;   // the key just found, never the name again: what the name means here may be another's word
   }
 
   private async write(pub: string, make: () => Promise<Made>, before?: () => Promise<string | void>): Promise<Block> {

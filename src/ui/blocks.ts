@@ -4,7 +4,7 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import type { Block as EngineBlock } from '../engine/core/block';
+import type { Block as EngineBlock } from '../api/neuronchain-api';
 
 export type AnyBlock = Record<string, unknown>;
 export type ExplorerBlock = EngineBlock;

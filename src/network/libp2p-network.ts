@@ -57,11 +57,12 @@ import {
 } from './p2p/known-relays';
 import { capSet, PeerRateLimiter } from './p2p/bounded';
 import {
-  fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction, denyDial, askRelays, serverRelayView,
+  fetchRelayInfo, fetchNetworkStatus, buildBootstrapList, bakedBootstrapAddrs, generationAction, denyDial, askRelays, serverRelayView, OWN_ORIGIN,
 } from './p2p/relay-info';
 import { NeuronStore } from './p2p/store';
 import type { NodeRecords, TrackedCidRecord, FileIndexRecord } from './node-records';
 import { kv } from './kv';
+import { signData } from '../core/crypto';
 
 export { bakedBootstrapAddrs, peerIdFromMultiaddr } from './p2p/relay-info';
 export type { FileIndexRecord } from './node-records';
@@ -253,7 +254,6 @@ export class Libp2pNetwork extends EventEmitter {
     if (!this.running) return;
     const peerId = relayPeerIdFromAddr(addr);
     if (!peerId) throw new Error('Address must include /p2p/<peerId> suffix');
-    const { signData } = await import('../core/crypto');
     const timestamp = Date.now();
     const signature = await signData(relayAnnouncePayload(addr, timestamp), keys);
     this.publish(topicRelays(this.network), { addr, peerId, timestamp, pub: keys.pub, signature });
@@ -694,7 +694,7 @@ export class Libp2pNetwork extends EventEmitter {
     const addrs = new Set<string>();
     for (const r of this.getKnownRelays()) if (r.addr) addrs.add(r.addr);
     for (const a of bakedBootstrapAddrs()) addrs.add(a);
-    const bases = new Set<string>(['']);
+    const bases = new Set<string>(OWN_ORIGIN);
     for (const a of addrs) bases.add(relayHttpBase(a));
     return [...bases];
   }

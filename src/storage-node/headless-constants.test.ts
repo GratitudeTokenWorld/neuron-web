@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { installServerConstants, PRODUCTION_RELAYS, relayListError } from './headless-constants';
+import { installServerConstants, PRODUCTION_RELAYS } from './headless-constants';
+import { relayListError } from '../network/p2p/relay-info';
 import { bakedBootstrapAddrs } from '../network/p2p/relay-info';
 
 const g = globalThis as Record<string, unknown>;

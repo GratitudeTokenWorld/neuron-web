@@ -951,6 +951,22 @@ live. **Ask of every deletion: who can make this list shorter, and does it look 
 Here it does: a broken relay is missing many people's lines, an owner that cheats only its own. The first repair, to stop judging while many were
 missing, was attacked too: a relay could hide one chosen person, and a few owners that left stopped the judging for good. So a doubt now slows the deletion and never stops it.
 
+### 38. "No" said about something that vanished (2026-12-30)
+
+An app asked for a payment and the window closed. It was told "the person said no", also when the payment was already on its way, so it asked again and the person paid twice. The same week a device's first
+block was made anew at each try, and two of them freeze an account. **Ask of every answer "it did not happen": who saw that it did not? If nobody did, the answer is "not known". And ask of every step that
+may be repeated: does the second try make the same thing, or another one?**
+
+### 39. A gap below the newest is never asked for (2026-12-30)
+
+"I have up to 1, send what comes after" is wrong when 0 is missing. The relay said so for an account whose first block was lost, was answered with nothing, and settled for it. **Ask of every "send me the rest": from the
+newest I have, or from the first I lack? And who notices a message that gossip dropped: is there anybody whose job it is to look?** It showed as a browser test that failed once in a few runs. The first reading was "flaky".
+
+### 40. What a build leaves out depends on how it is cut (2026-12-30)
+
+The call of the test face had never been in a build, because nothing there used it. With a second page the bundler began to share pieces between the two, kept what one of them might use, and it was in. **Search the built files after every change to what is
+built, not only after a change to the code in question, and let the forbidden function refuse by itself.**
+
 ## Stress-test for these
 
 Ordered by what would hurt most, not by ease.

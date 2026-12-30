@@ -66,7 +66,9 @@ npm run storage-node # a Linux storage node: init | join | run | status (docs/ST
 npm run build        # → dist/
 npm test             # vitest: src/**/*.test.ts and relay/**/*.test.ts
 npm run api-docs     # docs/API.md and the API part of the Docs tab, from the comments in src/api and src/app (a test fails when they are behind)
-npm run typecheck    # engine, storage, relay, app and app-in-Node — all must stay at 0
+npm run typecheck    # engine, storage, relay, app (with examples/), app-in-Node and the package — all must stay at 0
+npm run devnet       # a network on this computer for app builders, with examples/ (scripts/devnet.mts)
+npm run build:lib    # the API as a package → dist-lib/; npm run lib-smoke loads it in Node
 npm run e2e          # Playwright (e2e/), see .claude/skills/e2e-browser-test
 ```
 
@@ -77,7 +79,7 @@ undo). Headless accounts: `$env:TEST_FACE='1'; npm run dev` (add
 `E2E_RELAYS=http://localhost:9092`). Fast storage clock for lease/repair tests:
 `$env:STORAGE_TIMING='fast'` (wipe first; restart both devices).
 
-Baseline (2026-12-29): **4,007 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 331 files**, typecheck clean (all five configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
+Baseline (2026-12-30): **4,084 tests, four of them Linux-only and four opt-in (a server, and its program with and without an S3-style server, on a live local relay: `NEURON_LIVE_RELAY=1`), no expected-fail holes / 342 files**, typecheck clean (all six configs), build clean. `sim/manifest-encoding`, `sim/holder-audit` and `storage/pack-backend` depend on wall-clock time and can miss a threshold under full-suite load; they pass alone.
 
 - **Per change:** `npx vitest run path/to/changed.test.ts`.
 - **Full `npm test`:** before a commit series, a deploy, or a cross-subsystem change.
@@ -125,8 +127,13 @@ argues from a finding, check the finding is still live.
 
 ```
 src/main.ts       small entry: boots, then wires the UI modules in order
-src/ui/           the browser UI, one module per area; shared state has ONE owner (ui/state.ts)
-src/api/          neuronchain-api.ts — app-facing API
+src/ui/           the browser UI, one module per area; it uses `api` and `wallet` from ui/state.ts and nothing below (boundary.test.ts)
+src/api/          the API: neuronchain-api.ts (any app), wallet-api.ts (a program trusted with the keys), events.ts, examples.ts
+src/app/          what the API does, without a DOM: session, wallet, pins, signup, recovery, security, devices, payments,
+                  files, errors (fixed codes), person.ts (the callbacks that need a human)
+src/connect/      the signer: what another app may ask (protocol, client) and the window that asks the person (connect.html; ARCHITECTURE §10.8)
+src/lib/          the entries of the package: api, wallet, connect, node (+ the loopback program neuron-node)
+examples/         two example apps, served by `npm run devnet`; never in a build
 src/core/         legacy app core + identity: face-verify (I/O) + face/ (pure liveness and
                   matching decisions, tested at frame rates; sface.ts = the face model), face-store,
                   judge-protocol (D14 tickets/receipts), camera-status-text (D34), pin-crypto,
@@ -166,7 +173,7 @@ scripts/          os.ps1/os.sh (OpenStack), setup-relay-box.sh, smoke probes
 ## The migration seam — read before editing app code
 
 - `npm run typecheck` covers everything — engine, storage, relay and the app
-  layer, plus the network code run in Node (`tsconfig.headless.json`) — and all five are at **0 errors** (2026-12-27). Vite doesn't
+  layer, plus the network code run in Node (`tsconfig.headless.json`) and the package (`tsconfig.lib.json`) — and all six are at **0 errors** (2026-12-30). Vite doesn't
   typecheck, so run it; never add an error, `@ts-ignore` or blanket `any`.
 - The legacy block and vote path is deleted (types, topics, IndexedDB readers);
   the app speaks engine `Block`/`LedgerAccount`. `core/dag-block.ts` now holds

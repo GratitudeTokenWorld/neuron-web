@@ -6,39 +6,13 @@
  * startNode() fires are both observable, so keep this sequence when editing).
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-// Library modules first, in the order the single-script main.ts imported them,
-// so module evaluation order is unchanged by the split. (Its type-only imports —
-// core/dag-ledger, engine/core/attestation, core/recovery-challenge (deleted with D14 recovery) — were
-// elided by the compiler and are deliberately absent here.)
-import './network/node';
-import './core/account';
-import './core/crypto';
-import './core/keepalive';
-import './core/reload-monitor';
-import './core/dag-block';
-import './network/libp2p-network';
-import './core/face-verify';
-import './core/face-store';
-import './network/recovery-share';
-import './core/tab-lock';
-import './ledger/key-bridge';
-import './engine/core/keys';
-import './network/account-resolver';
-import './ledger/engine-ledger';
-import './core/attester-candidates';
-import './core/test-face';
-import './engine/content/provider-ledger';
-import './engine/core/block';
-import './engine/core/hash';
-import './network/stream-sw';
-import './core/pin-crypto';
 import { initReloadMonitor } from './core/reload-monitor';
-import { acquireTabLock } from './core/tab-lock';
-import { initStreamSW } from './network/stream-sw';
+import { acquireTabLock, tabLockFree } from './core/tab-lock';
+import { type Channel, hostSigner, SIGNER_CHANNEL } from './connect/channel';
+import { Signer } from './connect/signer';
 import { $, $$ } from './ui/dom';
-import { appState, initState, node, savedNetwork } from './ui/state';
+import { appState, initState, isRunning, savedNetwork, wallet } from './ui/state';
 import { addLog, installConsoleCapture, wireLogPanel } from './ui/log';
-import { loadWallet } from './ui/wallet';
 import { refreshTab, setNodeDependentTabs, wireTabs } from './ui/tabs';
 import { wireMintNft } from './ui/transfer-view';
 import { wireNetworkSwitch } from './ui/network';
@@ -46,10 +20,8 @@ import { wireReset } from './ui/reset';
 import { startNode, startWatchdog, wireNodeControls } from './ui/node-control';
 import { wireAccountCreate } from './ui/account-create';
 import { wireCameraModalClose } from './ui/capture';
-import { wireFaceRecovery } from './ui/recovery';
-import { wireKeyRecovery } from './ui/key-recovery';
-import { wireUpdatePin } from './ui/update-pin';
-import { wireUpdateFace } from './ui/update-face';
+import { wireRecovery } from './ui/recovery';
+import { wireUpdateSecurity } from './ui/update-security';
 import { wireTransfer } from './ui/transfer';
 import { wireDevices } from './ui/devices';
 import { wireExplorer } from './ui/explorer';
@@ -58,26 +30,32 @@ import { wirePublishForm, wireStoreContent } from './ui/storage-publish';
 import { wireStorageProvider } from './ui/storage-provider';
 import { wireStreamGlobals } from './ui/streams';
 import { wireRetrieve } from './ui/retrieve';
+import { showVisit } from './ui/visit-bar';
 
 // ──── Single-tab lock ────
-if (!acquireTabLock()) {
+if (!await acquireTabLock()) {
   document.body.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;background:#0a0e17;color:#e2e8f0;font-family:system-ui;text-align:center;padding:24px;">
       <div>
         <div style="font-size:48px;margin-bottom:16px;">&#128683;</div>
         <h2 style="margin-bottom:8px;">NeuronChain is already running in another tab</h2>
-        <p style="color:#94a3b8;font-size:14px;">Only one tab per browser profile runs a node, so two tabs cannot race to write the same chains and local storage.<br>Close the other tab first, then refresh this page.</p>
+        <p style="color:#94a3b8;font-size:14px;">Only one tab per browser profile runs a node, so two tabs cannot race to write the same chains and local storage.<br>Close the other tab, or the window an app opened to ask you something. This page then goes on by itself.</p>
       </div>
     </div>`;
+  await tabLockFree();
+  location.reload();
   throw new Error('Tab locked - another NeuronChain tab is active');
 }
 
 initReloadMonitor();
 
 // ──── State ────
-initState();
-// Register Service Worker for seekable video/audio streaming (range-request proxy)
-initStreamSW(node.store);
+initState(addLog);
+
+// The windows of other people's apps ask this page while it has the node (connect/channel.ts).
+const running = async () => { for (const end = Date.now() + 15_000; !isRunning() && Date.now() < end;) await new Promise(ok => setTimeout(ok, 200)); };
+const endSigner = hostSigner(new Signer(wallet, localStorage, running), () => wallet.listAccounts().length, new BroadcastChannel(SIGNER_CHANNEL) as unknown as Channel);
+window.addEventListener('pagehide', endSigner);
 
 // ──── Wiring, in the original top-level order ────
 installConsoleCapture();
@@ -93,10 +71,8 @@ startWatchdog();
 wireNodeControls();
 
 wireAccountCreate();
-wireFaceRecovery();
-wireKeyRecovery();
-wireUpdatePin();
-wireUpdateFace();
+wireRecovery();
+wireUpdateSecurity();
 wireTransfer();
 wireDevices();
 wireExplorer();
@@ -108,10 +84,13 @@ wireStoreContent();
 wireStreamGlobals();
 wireRetrieve();
 wireClearLibrary();
+showVisit();
+// Brought back by the browser's Back: its lock and its channel are gone.
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
 // ──── Boot ────
 (async () => {
-  await loadWallet();
+  await wallet.load();
 
   if (savedNetwork !== 'testnet') {
     $('#networkBadge').textContent = savedNetwork.toUpperCase();

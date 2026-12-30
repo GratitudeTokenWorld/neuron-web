@@ -5,6 +5,8 @@
  */
 
 export const PORT = parseInt(process.env.PORT || '9090', 10);
+// The one address it listens on: 127.0.0.1 for a network on this machine alone (scripts/devnet.mts). Unset: all of them.
+export const LISTEN = process.env.RELAY_LISTEN || '';
 // All runtime state (identity keys, face DB, archives, logs) lives under one
 // gitignored directory; each *_FILE env var overrides one path.
 export const DATA_DIR = process.env.RELAY_DATA_DIR || '.relay-data';

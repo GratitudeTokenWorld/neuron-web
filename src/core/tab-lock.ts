@@ -1,65 +1,40 @@
 /**
- * Single-tab lock: one node per browser profile. A localStorage record
- * refreshed every HEARTBEAT_MS; one older than STALE_MS counts as released.
- * It stops two tabs of one profile racing the same chain and IndexedDB; it is
- * NOT a Sybil control — another profile or browser skips it entirely.
+ * One page per browser profile runs the node: two would race for the same chains and IndexedDB, and two blocks for one place freeze an
+ * account. A Web Lock: the browser gives it to one page at a time and takes it back when that page ends, however it ends. NOT a Sybil
+ * control: another profile or browser skips it entirely.
  */
+const LOCK = 'neuronchain-node';
+/** A page that is loaded again asks before its old self has let go. ASSUMED. */
+const WAIT_MS = 1_500;
 
-const LOCK_KEY = 'neuronchain_tab_lock';
-const HEARTBEAT_MS = 2000;
-const STALE_MS = 5000;
+const hold = () => new Promise<never>(() => {});
 
-let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
-let tabId: string = '';
-
-function generateTabId(): string {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+/** True if this page may run the node; it then holds the lock until it ends. */
+export async function acquireTabLock(waitMs = WAIT_MS): Promise<boolean> {
+  const { locks } = navigator as Partial<Navigator>;
+  if (!locks) return oldLock();
+  return new Promise(ok => {
+    locks.request(LOCK, { signal: AbortSignal.timeout(waitMs) }, () => { ok(true); return hold(); }).catch(() => ok(false));
+  });
 }
 
-/** True if this tab may run, false if another tab holds a fresh lock. */
-export function acquireTabLock(): boolean {
-  tabId = generateTabId();
+/** Resolves once the page that has it is gone. */
+export function tabLockFree(): Promise<void> {
+  const { locks } = navigator as Partial<Navigator>;
+  return locks ? locks.request(LOCK, async () => {}).then(() => {}) : hold();
+}
 
-  try {
-    const raw = localStorage.getItem(LOCK_KEY);
-    if (raw) {
-      const lock = JSON.parse(raw) as { id: string; ts: number };
-      if (lock.id !== tabId && Date.now() - lock.ts < STALE_MS) {
-        return false;
-      }
-    }
-  } catch { /* corrupt lock data */ }
+// Web Locks need https or localhost. A page over plain http in a home network has only this, which two pages opened at one moment both pass.
+const KEY = 'neuronchain_tab_lock', BEAT_MS = 2_000, STALE_MS = 5_000;
 
-  writeLock();
-
-  heartbeatInterval = setInterval(() => {
-    writeLock();
-  }, HEARTBEAT_MS);
-
-  window.addEventListener('beforeunload', releaseTabLock);
-
+function oldLock(): boolean {
+  const id = crypto.getRandomValues(new Uint32Array(2)).join('-');
+  const held = () => { try { return JSON.parse(localStorage.getItem(KEY) ?? 'null') as { id: string; ts: number } | null; } catch { return null; } };
+  const now = held();
+  if (now && Date.now() - now.ts < STALE_MS) return false;
+  const beat = () => { try { localStorage.setItem(KEY, JSON.stringify({ id, ts: Date.now() })); } catch { /* full */ } };
+  beat();
+  const timer = setInterval(beat, BEAT_MS);
+  window.addEventListener('beforeunload', () => { clearInterval(timer); if (held()?.id === id) localStorage.removeItem(KEY); });
   return true;
-}
-
-function writeLock(): void {
-  try {
-    localStorage.setItem(LOCK_KEY, JSON.stringify({ id: tabId, ts: Date.now() }));
-  } catch { /* localStorage full or unavailable */ }
-}
-
-/** Release the tab lock (on tab close or manual release). */
-export function releaseTabLock(): void {
-  if (heartbeatInterval) {
-    clearInterval(heartbeatInterval);
-    heartbeatInterval = null;
-  }
-  try {
-    const raw = localStorage.getItem(LOCK_KEY);
-    if (raw) {
-      const lock = JSON.parse(raw) as { id: string };
-      if (lock.id === tabId) {
-        localStorage.removeItem(LOCK_KEY);
-      }
-    }
-  } catch { /* ignore */ }
 }

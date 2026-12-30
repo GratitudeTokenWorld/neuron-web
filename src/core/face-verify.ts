@@ -27,7 +27,7 @@ import { ACTION_TIMEOUT_MS, ChallengeDetector } from './face/challenges';
 export { type ChallengeAction, CHALLENGE_EXPRESSIONS, EXPRESSIONS_PER_RUN } from './face/cues';
 export { newPresenceGuard } from './face/presence';
 export { quantizeDescriptor } from './face/matching';
-export { deriveFaceKey, deriveFaceRawBits, encryptWithFaceKey } from './face/face-crypto';
+export { deriveFaceRawBits } from './face/face-crypto';
 
 let modelsLoaded: Promise<void> | null = null;
 /** Set by `loadModels`. */

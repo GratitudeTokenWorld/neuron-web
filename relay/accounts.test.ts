@@ -13,7 +13,7 @@ import { TestChain } from './test-chains.js';
 import { createSubOpenBlock } from '../src/engine/core/sub-accounts.js';
 import { AccountAccumulator } from '../src/engine/core/accumulator.js';
 import type { AccountRecord } from './accounts.js';
-import type { UsernameClaim } from './usernames.js';
+import { usernameRegistry, type UsernameClaim } from './usernames.js';
 
 /** A self-signed account record exactly as a client gossips it. */
 function record(username: string, extra: Record<string, unknown> = {}, kp = generateKeyPair()) {
@@ -115,6 +115,15 @@ describe('resolveAccount — /resolve username selection', () => {
     archiveAccountRecord(owner, 'testnet');
     r = resolve(null, 'alice');
     expect(r.record).toMatchObject({ pub: owner.pub });
+  });
+
+  it('nor by its own key: a record with the name of another is no answer, stored before or after', () => {
+    const owner = record('alice').rec, squatter = record('alice').rec;
+    archiveAccountRecord(squatter, 'testnet');
+    registry.set('alice', { accountId: owner.pub, nid: 'n1' });
+    expect(resolve(squatter.pub).record).toBeNull();
+    usernameRegistry.set('alice', { accountId: owner.pub, nid: 'n1' });
+    try { expect([archiveAccountRecord(record('Alice').rec, 'testnet'), archiveAccountRecord(owner, 'testnet')]).toEqual([false, true]); } finally { usernameRegistry.delete('alice'); }
   });
 
   it('an unattested name is answered only when EXACTLY one account claims it', () => {

@@ -7,7 +7,7 @@ import { formatUNIT, NeuronError, parseUnitAmount } from '../api/neuronchain-api
 import { $, toast } from './dom';
 import { addLog } from './log';
 import { requirePin } from './pin';
-import { api, appState, node } from './state';
+import { api, appState } from './state';
 import { refreshTab } from './tabs';
 import { refreshPendingSends } from './transfer-view';
 
@@ -20,12 +20,10 @@ export function wireTransfer(): void {
     const seq = ++warnSeq;
     warn.style.display = 'none';
     if (!to) return;
-    const rec = await node.resolveAccount(to).catch(() => null);
-    if (seq !== warnSeq) return;
-    const pub = node.ledger.resolveToPublicKey(to);
-    if (!rec || !pub) return;
-    if ((node.ledger.getAccountHead(pub)?.index ?? 0) > 0) return;   // seen active here
-    const days = Math.round(node.ledger.checkpointPolicy.recallAfterMs / (24 * 3600_000) * 1000) / 1000;
+    const pub = await api.resolveAccount(to).catch(() => null);
+    if (seq !== warnSeq || !pub) return;
+    if ((api.getChain(pub, { limit: 1 })[0]?.index ?? 0) > 0) return;   // seen active here
+    const days = Math.round(api.recallAfterMs / (24 * 3600_000) * 1000) / 1000;
     warn.textContent = `This device has never seen ${to} active. A payment waits until they claim it; if they never do, you can recall it only after ${days} days.`;
     warn.style.display = '';
   };

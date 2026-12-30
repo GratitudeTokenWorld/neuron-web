@@ -1,43 +1,8 @@
-/**
- * PIN session cache and the PIN dialog.
- *
- * Shared mutable state has one owner: src/ui/state.ts.
- */
-import { AccountWithKeys } from '../core/account';
-import { checkPinLockout, decryptWithPinKey, derivePinRawBits, recordPinFailure, recordPinSuccess } from '../core/pin-crypto';
+/** The PIN dialog. What a PIN is good for, and for how long, is app/pins.ts. */
+import type { NeuronError } from '../api/neuronchain-api';
 import { toast } from './dom';
 import { fmtLockRemaining } from './format';
-import { node } from './state';
-import { saveWallet } from './wallet';
-
-// ──── PIN Session Cache ────
-// Holds the derived CryptoKey and raw PBKDF2 bits per account for 5 minutes.
-// rawBits are needed for combined-key face+PIN operations (face update, PIN change).
-const PIN_CACHE_TTL_MS = 5 * 60 * 1000;
-const pinSessionCache = new Map<string, { key: CryptoKey; rawBits?: Uint8Array; expiry: number }>();
-
-export function getCachedPinKey(accountPub: string): CryptoKey | null {
-  const entry = pinSessionCache.get(accountPub);
-  if (!entry || entry.expiry < Date.now()) { pinSessionCache.delete(accountPub); return null; }
-  return entry.key;
-}
-
-export function getCachedPinRawBits(accountPub: string): Uint8Array | null {
-  const entry = pinSessionCache.get(accountPub);
-  if (!entry || entry.expiry < Date.now()) { pinSessionCache.delete(accountPub); return null; }
-  return entry.rawBits ?? null;
-}
-
-export function cachePinKey(accountPub: string, key: CryptoKey, rawBits?: Uint8Array): void {
-  pinSessionCache.set(accountPub, { key, rawBits, expiry: Date.now() + PIN_CACHE_TTL_MS });
-}
-
-export function clearPinCache(accountPub?: string): void {
-  if (accountPub) pinSessionCache.delete(accountPub);
-  else pinSessionCache.clear();
-}
-
-// ──── PIN Dialog ────
+import { wallet } from './state';
 
 /**
  * Modal 4-digit PIN entry; resolves the PIN, or null if cancelled. With
@@ -206,71 +171,21 @@ export function promptPin(
 }
 
 /**
- * PIN confirmation for a sensitive action, honouring the lockout. False on
- * cancel, lockout or a wrong PIN; true at once for legacy no-PIN accounts. The
- * derived key is cached in pinSessionCache for 5 minutes.
+ * The PIN before a sensitive action, unless it was entered less than five minutes ago (app/pins.ts). False on cancel,
+ * lockout or a wrong PIN.
  */
-export async function requirePin(account: AccountWithKeys): Promise<boolean> {
-  const acc = account as AccountWithKeys & { pinSalt?: string; pinVerifier?: string };
-  const { pub } = acc;
-  let pinSalt = acc.pinSalt;
-  let pinVerifier = acc.pinVerifier;
-
-  // Older wallets may lack these fields: fetch them from the key blob in IDB.
-  if (!pinSalt || !pinVerifier) {
-    const blobData = await node.net.loadKeyBlob(pub)
-      || await node.net.findKeyBlobByUsername(acc.username, pub);
-    if (blobData) {
-      pinSalt = blobData.pinSalt ? String(blobData.pinSalt) : undefined;
-      pinVerifier = blobData.pinVerifier ? String(blobData.pinVerifier) : undefined;
-      if (pinSalt && pinVerifier) {
-        // Patch the live account object and persist so this lookup only happens once
-        Object.assign(acc, { pinSalt, pinVerifier });
-        saveWallet();
-      }
-    }
-  }
-
-  if (!pinSalt || !pinVerifier) return true;
-
-  // Check session cache - PIN already verified recently
-  if (getCachedPinKey(pub)) return true;
-
-  const lockout = await checkPinLockout(pub);
-  if (lockout.locked) {
-    toast(`PIN locked - try again in ${fmtLockRemaining(lockout.remainingMs)}`, 'error');
-    return false;
-  }
-
-  const saltBytes = Uint8Array.from(atob(pinSalt), c => c.charCodeAt(0));
-  const storedVerifier = pinVerifier;
-
-  const pin = await promptPin('Enter your PIN', '', async (enteredPin) => {
-    // derivePinRawBits + importKey = one PBKDF2 call; produces identical key to derivePinKey
-    const rawBits = await derivePinRawBits(enteredPin, saltBytes);
-    const pinKey = await crypto.subtle.importKey('raw', rawBits as unknown as BufferSource, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-
-    // Verify against stored verifier (fast - no full blob decryption needed)
-    const result = await decryptWithPinKey(storedVerifier, pinKey);
-    if (result === 'PINOK') {
-      await recordPinSuccess(pub);
-      cachePinKey(pub, pinKey, rawBits);
-      return 'ok';
-    }
-
-    // The backoff is this device's (IndexedDB). No lockout notice is gossiped:
-    // nothing ever read one (DECISIONS.md D8).
-    const state = await recordPinFailure(pub);
-
-    if (state.lockedUntil > Date.now()) {
-      toast(`Wrong PIN - locked for ${fmtLockRemaining(state.lockedUntil - Date.now())}`, 'error');
+export async function requirePin({ pub }: { pub: string }): Promise<boolean> {
+  const s = await wallet.pinState(pub);
+  if (s.is === 'none' || s.is === 'open') return true;
+  if (s.is === 'locked') { toast(`PIN locked - try again in ${fmtLockRemaining(s.retryAfterMs)}`, 'error'); return false; }
+  return await promptPin('Enter your PIN', '', async pin => {
+    try { await wallet.unlock(pub, pin); return 'ok'; } catch (e) {
+      const { retryAfterMs, message } = e as NeuronError;
+      if (!retryAfterMs) return message;
+      toast(`Wrong PIN - locked for ${fmtLockRemaining(retryAfterMs)}`, 'error');
       return 'cancel';
     }
-
-    return `Wrong PIN (attempt ${state.failedAttempts}) - try again`;
-  });
-
-  return pin !== null;
+  }) !== null;
 }
 
 /** Prompt user to set a new 4-digit PIN, confirming entry twice. Returns the PIN string or null. */

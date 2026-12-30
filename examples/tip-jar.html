@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The tip jar</title>
+<link rel="stylesheet" href="./examples.css">
+</head>
+<body>
+<h1>The tip jar</h1>
+<p>It has an account of its own under the person's. Whoever pays into it gets half back at once, without a question: it can spend only what it was given.</p>
+<div id="join" hidden>
+  <p>Its code: <strong id="code"></strong></p>
+  <p><button id="ask">Ask the signer</button> or paste this under Account, Devices, Add a server:</p>
+  <textarea id="request" rows="4" readonly></textarea>
+  <p><input id="answer" placeholder="The answer"> <button id="take">Join</button></p>
+</div>
+<p id="state">Starting…</p>
+<pre id="log"></pre>
+<script type="module" src="./tip-jar.ts"></script>
+</body>
+</html>

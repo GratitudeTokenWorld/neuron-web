@@ -5,10 +5,10 @@
  */
 import { $, escHtml, trunc } from './dom';
 import { fmtAgo, fmtUptime } from './format';
-import { appState, node } from './state';
+import { api, appState } from './state';
 
 export function refreshNode() {
-  const s = node.getStats();
+  const s = api.getStats();
   const uptime = fmtUptime(s.uptime);
   $('#nodeStats').innerHTML = `
     <div class="stat-item"><div class="stat-label">Status</div><div class="stat-value small" style="color:${s.status === 'stopped' ? 'var(--danger)' : s.status === 'validating' ? 'var(--success)' : 'var(--accent)'}">${s.status.toUpperCase()}</div></div>
@@ -20,10 +20,7 @@ export function refreshNode() {
 }
 
 export function refreshRelays() {
-  const relays = node.getKnownRelays();
-  const connected = new Set(
-    (node.net.libp2p?.getConnections?.() ?? []).map((c: { remotePeer: { toString(): string } }) => c.remotePeer.toString())
-  );
+  const relays = api.listRelays();
   const sel = document.getElementById('relayAccountSelect') as HTMLSelectElement | null;
   if (sel) {
     const prev = sel.value;
@@ -56,21 +53,21 @@ export function refreshRelays() {
       <th style="padding:4px 8px;">Failures</th>
       <th style="padding:4px 8px;"></th>
     </tr></thead>
-    <tbody>${byPeer.map(([peerId, addrs]) => {
-      const live = connected.has(peerId);
+    <tbody>${byPeer.map(([, addrs]) => {
+      const live = addrs.some(a => a.connected);
       const lastSeen = Math.max(...addrs.map(a => a.lastSeen));
       const agoStr = fmtAgo(Date.now() - lastSeen);
-      const fails = Math.min(...addrs.map(a => a.failCount));
+      const fails = Math.min(...addrs.map(a => a.failures));
       return `<tr>
         <td style="padding:4px 8px;vertical-align:top;" title="${live
           ? 'direct libp2p connection open to this relay'
           : 'no direct libp2p connection. An https page (e.g. the tunnel) cannot dial a raw-IP ws:// relay (mixed content), only a wss:// one. A relay without a P2P link is still reached over HTTP(S) and still carries your traffic via relay-to-relay federation.'}"><span style="color:${
           live ? 'var(--success)' : 'var(--warning)'}">&#9679;</span> ${live ? 'Live' : 'No P2P link'}</td>
         <td style="padding:4px 8px;font-family:monospace;color:var(--text-dim);">${addrs.map(a =>
-          `<div title="${escHtml(a.addr)}">${escHtml(trunc(a.addr, 40))}</div>`).join('')}</td>
+          `<div title="${escHtml(a.address)}">${escHtml(trunc(a.address, 40))}</div>`).join('')}</td>
         <td style="padding:4px 8px;vertical-align:top;">${agoStr}</td>
         <td style="padding:4px 8px;vertical-align:top;">${fails}</td>
-        <td style="padding:4px 8px;vertical-align:top;"><button class="btn btn-outline" style="padding:2px 8px;font-size:11px;" data-remove-relay="${escHtml(addrs.map(a => a.addr).join('|'))}">Remove</button></td>
+        <td style="padding:4px 8px;vertical-align:top;"><button class="btn btn-outline" style="padding:2px 8px;font-size:11px;" data-remove-relay="${escHtml(addrs.map(a => a.address).join('|'))}">Remove</button></td>
       </tr>`;
     }).join('')}</tbody></table></div>`;
   const scroller = list.querySelector('div') as HTMLDivElement | null;
@@ -79,9 +76,7 @@ export function refreshRelays() {
     btn.addEventListener('click', async () => {
       // Remove drops the RELAY, so every address it is known by goes — leaving
       // one behind would resurrect the row on the next gossip.
-      for (const addr of btn.getAttribute('data-remove-relay')!.split('|')) {
-        for (let i = 0; i < 3; i++) await node.net.markRelayFailed(addr);
-      }
+      for (const address of btn.getAttribute('data-remove-relay')!.split('|')) await api.forgetRelay(address);
       refreshRelays();
     });
   });

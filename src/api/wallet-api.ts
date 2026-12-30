@@ -1,0 +1,139 @@
+/**
+ * WalletAPI — a person's accounts on their own device: sign-up, recovery, PIN, face, devices, and the keys, which stay in here.
+ *
+ *   const wallet = new WalletAPI('testnet');
+ *   await wallet.start();
+ *   const me = await wallet.signUp('maria', person);
+ *   await wallet.unlock(me.pub, '1234');
+ *   await wallet.api.send({ from: me.pub, to: 'luci', amount: parseUNIT('1.5') });
+ *
+ * For programs a person trusts with their keys: a wallet, the signing page, this app. Any other app takes
+ * {@link NeuronChainAPI}, which never sees a PIN or a face. `person` is what only the person can do, as this class asks for
+ * it ({@link Person}). A method returns its result or throws a NeuronError.
+ */
+import type { NetworkType } from '../core/dag-ledger';
+import { addDevice, approveServer, revokeDevice } from '../app/devices';
+import { encodeBackupKey } from '../app/backup-key';
+import type { KV } from '../app/device-seal';
+import { NeuronError } from '../app/errors';
+import {
+  FaceCheckError, type CameraRun, type FaceFailure, type JudgedCapture, type JudgedRebind, type JudgedRecovery, type Person, type PinAnswer, type Refused, type Step,
+} from '../app/person';
+import type { PinState } from '../app/pins';
+import { importBackupKey, recover } from '../app/recovery';
+import { changeFace, changePin } from '../app/security';
+import { type Log, Session } from '../app/session';
+import { type NewAccount, signUp } from '../app/signup';
+import { type JoinRequest, joinFingerprint, parseJoinRequest } from '../engine/core/join-request';
+import { LOGIN_FOR_MS, type LoginProof, signLogin } from '../connect/protocol';
+import { engineKeysFromAppPrivate } from '../ledger/key-bridge';
+import { NeuronNode } from '../network/node';
+import { NeuronChainAPI } from './neuronchain-api';
+
+export { FaceCheckError };
+export type { LoginProof, CameraRun, FaceFailure, JudgedCapture, JudgedRebind, JudgedRecovery, KV, Log, NewAccount, Person, PinAnswer, PinState, Refused, Step };
+
+export interface OwnAccount { pub: string; username: string; createdAt: number; /** A device of another account of the same person. */ isDevice: boolean }
+/** What a server asks for. `code` is on its screen too: approve only if they are the same. */
+export interface ServerRequest { name: string; code: string }
+
+export interface WalletOptions {
+  /** Where the sealed accounts are kept; the browser's localStorage unless given. */
+  store?: KV;
+  /** Lines for whoever looks into a problem. Never a key, PIN or face. */
+  log?: Log;
+}
+
+export class WalletAPI {
+  /** Everything an account does once it is here. */
+  readonly api: NeuronChainAPI;
+  private readonly session: Session;
+
+  constructor(network: NetworkType | NeuronNode = 'testnet', { store = localStorage, log = () => {} }: WalletOptions = {}) {
+    const node = typeof network === 'string' ? new NeuronNode(network) : network;
+    this.api = new NeuronChainAPI(node);
+    this.session = new Session(node, store, log);
+  }
+
+  // ── This device ───────────────────────────────────────────────────────────
+
+  /** Reads the accounts kept on this device, without connecting. {@link start} does it too. */
+  load(): Promise<void> { return this.session.wallet.load(); }
+  /** Connects with every account kept here. Instead of `api.start()`, which knows none of them. */
+  start(): Promise<void> { return this.session.start(); }
+  /** Leaves the network. The accounts stay. */
+  stop(): Promise<void> { return this.session.stop(); }
+  /** The accounts kept on this device. */
+  listAccounts(): OwnAccount[] {
+    const { ledger } = this.session.node;
+    return this.session.wallet.accounts.map(({ pub, username, createdAt }) => ({ pub, username, createdAt, isDevice: ledger.isSubAccount(pub) }));
+  }
+  /** Takes an account off this device; it still exists. Without its face and PIN or its backup key it is lost. */
+  async removeAccount(pub: string): Promise<void> {
+    this.session.wallet.get(pub);
+    this.session.pins.forget(pub);
+    await this.session.wallet.remove(pub);
+  }
+  /**
+   * Clears this device: accounts, chains, files. Only on the test network. If the first account here is one of the
+   * network's operators, the whole test network is reset, and the result is true.
+   */
+  async reset(): Promise<boolean> {
+    if (this.api.network !== 'testnet') throw new NeuronError('NOT_PERMITTED', 'Reset is available on testnet only');
+    return this.session.reset();
+  }
+  /** After the event `generation:reset`: clears what belonged to the old network. */
+  wipe(): Promise<void> { return this.session.wipe(); }
+
+  // ── The PIN ───────────────────────────────────────────────────────────────
+
+  /** Must the PIN be asked for? */
+  pinState(pub: string): Promise<PinState> { return this.session.pins.state(pub); }
+  /** The PIN then counts for five minutes. After a few wrong ones none is taken for a while, longer each time. */
+  unlock(pub: string, pin: string): Promise<void> { return this.session.pins.unlock(pub, pin); }
+  /** Forgets that the PIN was entered. */
+  lock(pub?: string): void { this.session.pins.forget(pub); }
+
+  // ── Accounts ──────────────────────────────────────────────────────────────
+
+  /** A new account: a face check by the relays, then a PIN. One person, one account. */
+  signUp(username: string, person: Person): Promise<NewAccount> { return signUp(this.session, person, username); }
+  /** Brings an account back by its PIN and face. Returns its public key. */
+  recover(username: string, person: Person): Promise<string> { return recover(this.session, person, username); }
+  /** Brings an account back by its backup key. Returns its public key. */
+  importBackupKey(username: string, backupKey: string): Promise<string> { return importBackupKey(this.session, username, backupKey); }
+  /** The two private keys as one text. Needs the PIN. Whoever has it has the account. */
+  async exportBackupKey(pub: string): Promise<string> {
+    await this.session.pins.require(pub);
+    return encodeBackupKey(this.session.wallet.get(pub).keys);
+  }
+  /** Another PIN. Needs the present one. */
+  changePin(pub: string, person: Person): Promise<void> { return changePin(this.session, person, pub); }
+  /** The face as it is now, beside the one the relays have. Needs the PIN. */
+  changeFace(pub: string, person: Person): Promise<void> { return changeFace(this.session, person, pub); }
+
+  /**
+   * Proves to the server of an app who this is, for `verifyLogin` of `neuron-web/connect`. `origin`: the app's address as the browser
+   * states it, never as the app does. `nonce`: from that server, used once.
+   */
+  signIn(pub: string, o: { origin: string; nonce: string }): Promise<LoginProof> {
+    const { keys, username } = this.session.wallet.get(pub);
+    return Promise.resolve(signLogin({ network: this.api.network, origin: o.origin, pub, username, nonce: o.nonce, expiresAt: Date.now() + LOGIN_FOR_MS }, engineKeysFromAppPrivate(keys.priv).priv));
+  }
+
+  // ── Devices ───────────────────────────────────────────────────────────────
+
+  /** An account of its own for a device, named `label.username`, whose key is made here. Needs the PIN. */
+  addDevice(pub: string, label: string): Promise<{ pub: string; username: string }> { return addDevice(this.session, pub, label); }
+  /** What a server's join request says, before anything is signed. */
+  readServerRequest(request: string): ServerRequest {
+    const { request: r, error } = parseJoinRequest(request) as { request?: JoinRequest; error?: string };
+    if (!r) throw new NeuronError('INVALID_INPUT', `This is not a server request (${error ?? ''}). Copy the whole line the server printed.`);
+    if (r.network !== this.api.network) throw new NeuronError('INVALID_INPUT', `This server is on ${r.network}; you are on ${this.api.network}.`);
+    return { name: r.label, code: joinFingerprint(r.child) };
+  }
+  /** Lets a server join as a device; the answer goes to that server. Needs the PIN. */
+  approveServer(pub: string, request: string): Promise<{ answer: string; username: string }> { return approveServer(this.session, pub, request); }
+  /** Cuts a device off for good; what it holds goes to the account. Needs the PIN. `cutAt`: its last block that counts. */
+  revokeDevice(pub: string, device: string): Promise<{ cutAt: number }> { return revokeDevice(this.session, pub, device); }
+}

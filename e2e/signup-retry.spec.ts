@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { appLog, E2E_RUN, enterPin, openDevice, pinDialogUp, profileDir, type Device } from './device';
 
 /**
- * A sign-up retry reuses the attempt's account key (src/ui/signup-attempt.ts):
+ * A sign-up retry reuses the attempt's account key (src/app/signup-attempt.ts):
  * relays bind a face slot to the first key they attest (F1, D0), so a retry
  * with a new key would spend a second slot of FACE_MAX. In the same page it
  * also reuses the attestations (no new camera session); after a reload only

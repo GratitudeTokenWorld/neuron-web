@@ -10,7 +10,7 @@ import { handleSubCut } from './sub-cuts.js';
 import { createServer } from 'http';
 import type { IncomingMessage, Server, ServerResponse } from 'http';
 import { promises as fs } from 'fs';
-import { PORT, PUBLIC_HOST, RELOAD_LOG_FILE, RELOAD_LOG_MAX_BYTES, RELOAD_LOG_MAX_LINE, TLS_HOST } from './config.js';
+import { LISTEN, PORT, PUBLIC_HOST, RELOAD_LOG_FILE, RELOAD_LOG_MAX_BYTES, RELOAD_LOG_MAX_LINE, TLS_HOST } from './config.js';
 import { tlsRelayAddr } from '../src/network/account-resolver.js';
 import { getGeneration, getOperators } from './generation.js';
 import { mintTurnCredentials, readTurnSecret } from './turn.js';
@@ -200,5 +200,5 @@ export function listenOrExit(
       + 'a supervisor restart will retry, and a persistent conflict shows as a climbing pm2 restart count.');
     exit(1);
   });
-  server.listen(port, onListening);
+  if (LISTEN) server.listen(port, LISTEN, onListening); else server.listen(port, onListening);
 }

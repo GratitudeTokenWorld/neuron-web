@@ -121,7 +121,7 @@ describe('the other gates', () => {
   });
 });
 
-describe('a sign-up retry reuses its key (src/ui/signup-attempt.ts): the key never multiplies a face', () => {
+describe('a sign-up retry reuses its key (src/app/signup-attempt.ts): the key never multiplies a face', () => {
   it('a full face retrying its bound key, any number of times, still holds the same slots', async () => {
     const [a, b, c, d] = [generateKeyPair(), generateKeyPair(), generateKeyPair(), generateKeyPair()];
     for (const k of [a, b, c]) expect((await attest('testnet', k.pub)).ok).toBe(true);

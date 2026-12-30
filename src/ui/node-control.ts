@@ -3,35 +3,30 @@
  *
  * Shared mutable state has one owner: src/ui/state.ts.
  */
-import { AccountWithKeys } from '../core/account';
 import { startKeepAlive, stopKeepAlive } from '../core/keepalive';
 import { markNodeStopped } from '../core/reload-monitor';
 import { TEST_FACE_BUILD, testFaceSeed } from '../core/test-face';
-import { MAX_OFFLINE_MS, STORAGE_EPOCH_MS, STORAGE_TICK_MS, storageTiming } from '../engine/content/provider-ledger';
-import type { Block as EngineBlock } from '../engine/core/block';
-import { loadContentLibrary } from './content-library';
 import { $, toast } from './dom';
 import { startRefreshInterval, stopRefreshInterval, unwireNodeEvents, wireNodeEvents } from './events';
 import { resetExplorerSyncTracking } from './explorer';
 import { addLog } from './log';
 import { refreshNode, refreshRelays } from './node-tab';
-import { sweepShareRedundancy } from './share-redundancy';
-import { appState, node } from './state';
+import { api, appState, isRunning, wallet } from './state';
 import { refreshTab, setNodeDependentTabs } from './tabs';
-import { registerLocalKeys } from './wallet';
+import { openForVisit } from './visit-bar';
 
 let nodeStarting = false;
 
 export async function startNode() {
-  if (nodeStarting || node.net.running) return;
+  if (nodeStarting || isRunning()) return;
   nodeStarting = true;
   try {
     // Log the storage clock unconditionally, in-app too (readable on a phone): a
     // compressed profile is a CONSENSUS input and a mismatch is otherwise silent.
     {
-      const t = storageTiming();
+      const t = api.storageClock;
       const mins = (ms: number) => `${Math.round(ms / 60_000)}min`;
-      const detail = `${mins(STORAGE_TICK_MS)} tick / ${mins(STORAGE_EPOCH_MS)} epoch / ${mins(MAX_OFFLINE_MS)} lease`;
+      const detail = `${mins(t.tickMs)} tick / ${mins(t.epochMs)} epoch / ${mins(t.leaseMs)} lease`;
       // BOTH profiles: a marker only in the abnormal case cannot be told from no
       // logging at all (the E2E smoke spec reads this line).
       console.log(`[Storage] timing profile = ${t.name} — ${detail}`);
@@ -61,53 +56,12 @@ export async function startNode() {
         document.body.appendChild(banner);
       }
     }
-    await node.start();
-    registerLocalKeys();
-    // Announce any library entries never announced.
-    setTimeout(async () => {
-      const fileIndex = node.storage.getFileIndex();
-      for (const rec of loadContentLibrary()) {
-        if (fileIndex.has(rec.cid)) continue;
-        const acc = appState.localAccounts.find(a => a.pub === rec.ownerPub);
-        if (!acc) continue;
-        await node.storage.announceFile(rec.cid, rec.sizeBytes, rec.mimeType, rec.ownerPub, acc.keys, rec.encrypted === false).catch(() => {});
-      }
-    }, 6_000);
-    // Heal share custody once the relay set is actually reachable. Delayed so
-    // relay discovery has settled: probing too early would see a thin fleet,
-    // and the expand-only rule would (correctly) decline the repair we want.
-    setTimeout(() => { void sweepShareRedundancy(); }, 8_000);
-    // Report whether our lease lapsed while away. Nothing is deleted for being
-    // away: lapsed copies stop COUNTING, not existing (custody.ts → planRejoin).
-    await node.storage.reclaimLapsedLeases();
-    // Drop foreign file records an older build persisted (the O(N) global index).
-    // Here because "ours" is only decidable once keys are registered.
-    await node.storage.pruneForeignFileIndex();
-    // And drop anything whose owner withdrew it while this device was away —
-    // the delete gossip is not replayed, so without this the bytes stay forever.
-    void node.sweepWithdrawnContent().catch(() => {});
-    for (const acc of appState.localAccounts) {
-      if (node.ledger.getAccountHead(acc.pub)) continue;
-      const stored = (acc as AccountWithKeys & { openBlock?: EngineBlock }).openBlock;
-      try {
-        if (stored) {
-          // Replay the original signed engine open block verbatim (carries its
-          // attestations + accumulator root) — re-creating it would fork the chain.
-          await node.submitBlock(stored);
-        } else {
-          // No stored open block (e.g. legacy/imported): can't re-open without a fresh
-          // attestation; the ledger will sync it from the network. Don't abort startup.
-          addLog(`Account ${acc.username}: no stored open block; will sync from network`, 'warn');
-        }
-      } catch (e) {
-        addLog(`Account ${acc.username}: open block not replayed (${(e as Error).message}); will sync from network`, 'warn');
-      }
-    }
-    node.publishLocalData();
+    await wallet.start();
 
     $('#btnStopNode').removeAttribute('disabled');
     $('#statusDot').classList.add('active');
     setNodeDependentTabs(true);
+    openForVisit();
     startKeepAlive(() => refreshTab());
     wireNodeEvents();
     startRefreshInterval();
@@ -123,7 +77,7 @@ export async function startNode() {
 export function startWatchdog(): void {
   // Watchdog: restart every minute if the node is not running
   setInterval(() => {
-    if (!node.net.running && !nodeStarting) {
+    if (!isRunning() && !nodeStarting) {
       addLog('Node not running — restarting...', 'warn');
       startNode();
     }
@@ -137,7 +91,7 @@ export function wireNodeControls(): void {
     btn.innerHTML = '<span class="spinner"></span> Stopping...';
     btn.setAttribute('disabled', '');
 
-    await node.stop();
+    await wallet.stop();
 
     btn.innerHTML = origText;
     $('#statusDot').classList.remove('active');
@@ -159,14 +113,12 @@ export function wireNodeControls(): void {
     if (!addr) { toast('Enter a relay multiaddr', 'error'); return; }
     if (!addr.includes('/p2p/')) { toast('Address must include /p2p/<peerId> suffix', 'error'); return; }
     if (!pub) { toast('Select an account to sign with', 'error'); return; }
-    const acc = appState.localAccounts.find(a => a.pub === pub);
-    if (!acc) { toast('Account not found', 'error'); return; }
-    if (node.getStats().status === 'stopped') { toast('Start the node first', 'error'); return; }
+    if (!isRunning()) { toast('Start the node first', 'error'); return; }
     const origText = btn.innerHTML;
     btn.innerHTML = '<span class="spinner"></span>';
     btn.setAttribute('disabled', '');
     try {
-      await node.announceRelay(addr, acc.keys);
+      await api.announceRelay({ address: addr, by: pub });
       addrInput.value = '';
       toast('Relay announced to the network', 'success');
       refreshRelays();
